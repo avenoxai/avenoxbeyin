@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -63,8 +64,7 @@ from beyin_v3_chat_backfill import claude_projects_root, project_dirs, sanitized
 
 
 def synthetic_turn(prompt):
-    """The hook's classifier, independent of this machine's BEYIN_V3_FILTER_HARNESS_TURNS opt-out:
-    the report counts what a turn was, not whether retrieval was filtered for it."""
+    """Without this machine's opt-out: the report counts what a turn was, not what was filtered for it."""
     saved = os.environ.pop('BEYIN_V3_FILTER_HARNESS_TURNS', None)
     try:
         return is_synthetic_prompt(prompt)
@@ -111,7 +111,6 @@ def slash(path):
 
 
 def transcripts(folder, since):
-    """(path, is_subagent) for main transcripts and <session>/subagents/*.jsonl, newest window only."""
     for path, subagent in [(p, False) for p in sorted(folder.glob('*.jsonl'))] + \
                           [(p, True) for p in sorted(folder.glob('*/subagents/*.jsonl'))]:
         try:
@@ -140,9 +139,9 @@ class Roots:
             path = self.home + path[1:]
         if not (path.startswith('/') or re.match(r'^[A-Za-z]:/', path)):
             path = slash(cwd or self.roots[0]).rstrip('/') + '/' + path
-        drive = re.match(r'^[A-Za-z]:', path)
-        head, rest = (path[:2], path[2:]) if drive else ('', path)
-        return head + posixpath.normpath(rest)
+        if re.match(r'^[A-Za-z]:', path):
+            return path[:2] + posixpath.normpath(path[2:])
+        return posixpath.normpath(path)
 
     def relative(self, path, cwd, *, strict_posix=False):
         if not isinstance(path, str) or not path.strip():
@@ -152,20 +151,14 @@ class Roots:
             if len(path) <= len(root) + 1 or path[len(root)] != '/':
                 continue
             prefix = path[:len(root)]
-            if strict_posix and not re.match(r'^[A-Za-z]:/', root):
-                matches = prefix == root
-            else:
-                matches = prefix.casefold() == root.casefold()
-            if matches:
+            exact = strict_posix and not re.match(r'^[A-Za-z]:/', root)
+            if prefix == root or (not exact and prefix.casefold() == root.casefold()):
                 return path[len(root) + 1:]
         return None
 
 
 def clean_source(source):
-    source = slash(source).strip()
-    while source.startswith('./'):
-        source = source[2:]
-    return source
+    return re.sub(r'^(?:\./)+', '', slash(source).strip())
 
 
 def is_note(relative):
@@ -173,10 +166,15 @@ def is_note(relative):
 
 
 def parse_context(text):
-    """Return injected items [(kind, source, detail)] or None when the V3 marker is not parseable.
+    """Rank each distinct source once. Only hook section labels delimit companion text."""
+    items, seen = [], set()
 
-    kind: ranked (detail=rank), companion (detail='full'|'clipped'), map, receipt.
-    """
+    def ranked(raw):
+        source = clean_source(raw)
+        if source not in seen:
+            seen.add(source)
+            items.append(('ranked', source, len(seen)))
+
     start = text.find(JSON_MARKER)
     if start >= 0:
         try:
@@ -186,43 +184,30 @@ def parse_context(text):
         records = data.get('records') if isinstance(data, dict) else None
         if not isinstance(records, list):
             return None
-        items, seen = [], set()
         for record in records:
-            source = record.get('source') if isinstance(record, dict) else None
-            if not isinstance(source, str) or not source.strip():
-                return None
-            source = clean_source(source)
-            if source not in seen:
-                seen.add(source)
-                items.append(('ranked', source, len(seen)))
+            match record:
+                case {'source': str(source)} if source.strip():
+                    ranked(source)
+                case _:
+                    return None
         receipt = RECEIPT.search(text, end)
         if receipt:
             items.append(('receipt', clean_source(receipt.group(1)), None))
         return items
     start = text.find(MARKER)
-    if start < 0:
+    if start < 0 or 'companion protocol' not in text[start:start + 200]:
         return None
     body = text[start:]
-    if 'companion protocol' not in body[:200]:
-        return None
-    # The receipt is appended last; a note quoting the hook's own wording must not end the sections early.
-    receipt = None
-    for receipt in RECEIPT.finditer(body):
-        pass
+    # Only the last receipt is the hook's. Earlier mentions may be quoted in notes.
+    receipt = max(RECEIPT.finditer(body), key=lambda m: m.start(), default=None)
     end = receipt.start() if receipt else len(body)
-    # Only the hook's own section labels are boundaries; a bracketed line inside a note is body text.
     labels = [m for m in LABEL.finditer(body, 0, end) if m.group(1).startswith(('Related source: ', 'Knowledge map: '))
               or posixpath.basename(slash(m.group(1))) in COMPANION_NAMES]
-    items, rank, seen = [], 0, set()
     for i, label in enumerate(labels):
         name = label.group(1)
         section = body[label.end():labels[i + 1].start() if i + 1 < len(labels) else end]
         if name.startswith('Related source: '):
-            source = clean_source(name[len('Related source: '):])
-            if source not in seen:
-                seen.add(source)
-                rank += 1
-                items.append(('ranked', source, rank))
+            ranked(name[len('Related source: '):])
         elif name.startswith('Knowledge map: '):
             items.append(('map', clean_source(name[len('Knowledge map: '):]), None))
         else:
@@ -233,26 +218,17 @@ def parse_context(text):
 
 
 def shell_paths(command, powershell=False):
-    """Path-like .md tokens of a shell command (globs and URLs skipped)."""
     try:
         lexer = shlex.shlex(command, posix=not powershell, punctuation_chars=True)
         lexer.whitespace_split = True
         tokens = list(lexer)
-        if powershell:
-            tokens = [t[1:-1] if len(t) > 1 and t[0] == t[-1] and t[0] in '"\'' else t for t in tokens]
     except ValueError:
         tokens = re.split(r'[\s;|&()<>]+', command)
-    found = []
-    for token in tokens:
-        for part in token.split('='):
-            part = part.strip('\'"`,;')
-            if (part.lower().endswith('.md') and '://' not in part and not any(c in part for c in '*?[{$')):
-                found.append(part)
-    return found
+    parts = (part.strip('\'"`,;') for token in tokens for part in token.split('='))
+    return [p for p in parts if p.lower().endswith('.md') and '://' not in p and not any(c in p for c in '*?[{$')]
 
 
 def note_read_source(command, roots, cwd, powershell=False):
-    """Recognize a single literal invocation of this vault's CLI, not its outcome."""
     if re.search(r'[;&|()<>\r\n`$#*?\[\]{}]', command):
         return None  # don't interpret shell syntax, expansions or globbing
     if powershell and not re.fullmatch(r"""[^\s'"]+(?:[ \t]+(?:[^\s'"]+|'[^']*'|"[^"]*"))*""", command.strip(' \t')):
@@ -283,7 +259,6 @@ def note_read_source(command, roots, cwd, powershell=False):
         return None
     if roots.relative(launch, cwd, strict_posix=True) != 'beyin.py':
         return None
-    # note-read takes a vault-relative POSIX path, independent of the shell cwd.
     if ('\\' in source or ':' in source or source.startswith(('-', '~'))
             or any(not part or part.startswith('.') or part.endswith((' ', '.')) for part in source.split('/'))
             or not is_note(source)):
@@ -305,8 +280,6 @@ class Scope:
 
 
 class Session:
-    """What one transcript injected and opened so far, for the Claude Code and the Hermes reader."""
-
     def __init__(self, roots, scope, errors):
         self.roots, self.scope, self.errors = roots, scope, errors
         self.position = 0
@@ -320,11 +293,9 @@ class Session:
     def context(self, items, event, prompt):
         scope = self.scope
         self.has_context = True
-        synthetic = False
-        if event == 'UserPromptSubmit':
-            if prompt is None:
-                scope.counts['contexts_without_prompt'] += 1
-            synthetic = prompt is not None and synthetic_turn(prompt)
+        if event == 'UserPromptSubmit' and prompt is None:
+            scope.counts['contexts_without_prompt'] += 1
+        synthetic = event == 'UserPromptSubmit' and prompt is not None and synthetic_turn(prompt)
         label = 'UserPromptSubmit_synthetic' if synthetic else event
         scope.counts['contexts_' + label] += 1
         if not any(item[0] == 'ranked' for item in items):
@@ -343,7 +314,6 @@ class Session:
             self.injections.append((self.position, keys, source))
 
     def read(self, path, cwd, *, search):
-        """A read of one file, or a search whose path is one note."""
         relative = self.roots.relative(path, cwd)
         if relative is not None and (not search or relative.lower().endswith('.md')):
             self._opened({relative}, ('read_grep', 'with_shell'))
@@ -367,9 +337,7 @@ class Session:
         for token in shell_paths(command, powershell=powershell):
             relative = roots.relative(token, cwd)
             tail = clean_source(token)
-            # Inside the vault, or after a cd in the same command, a file may be named by its tail
-            # only: match sources injected so far by whole path components, and then do not also
-            # count the cwd-joined guess. An absolute path names exactly one file.
+            # Prefer injected suffixes to guessing a cwd after cd. Absolute names are exact.
             matches = set() if ABSOLUTE.match(tail) or (relative is None and not moves) else \
                 {s for s in self.injected if s == tail or s.endswith('/' + tail)}
             if relative is not None and (relative in self.injected or not matches):
@@ -398,8 +366,14 @@ class Session:
                 target['attempted_note_read'] += self.last_note_read.get(source, 0) > position
 
 
+def _json(value):
+    try:
+        return json.loads(value) if isinstance(value, str) else value
+    except ValueError:
+        return None
+
+
 def analyse(path, roots, scope, errors):
-    """Stream one transcript; update scope counters in place."""
     session = Session(roots, scope, errors)
     prompt = None
     with open(path, encoding='utf-8', errors='replace') as handle:
@@ -407,37 +381,34 @@ def analyse(path, roots, scope, errors):
             session.position += 1
             if not ('hook_additional_context' in line or 'tool_use' in line or '"user"' in line):
                 continue
-            try:
-                record = json.loads(line)
-            except ValueError:
+            record = _json(line)
+            if record is None:
                 errors['malformed_lines'] += 1
                 continue
             if not isinstance(record, dict):
                 errors['unrecognized_records'] += 1
                 continue
             kind = record.get('type')
-            cwd = record.get('cwd') if isinstance(record.get('cwd'), str) else None
             attachment = record.get('attachment')
             if isinstance(attachment, dict) and attachment.get('type') == 'hook_additional_context':
-                content = attachment.get('content')
-                texts = [content] if isinstance(content, str) else content if isinstance(content, list) else None
-                if texts is None or not all(isinstance(t, str) for t in texts):
+                texts = attachment.get('content')
+                if isinstance(texts, str):
+                    texts = [texts]
+                if not isinstance(texts, list) or not all(isinstance(t, str) for t in texts):
                     errors['unrecognized_contexts'] += 1
                     continue
                 event = attachment.get('hookEvent')
                 for text in texts:
                     if MARKER not in text:
                         errors['other_hook_contexts'] += 1
-                        continue
-                    items = parse_context(text)
-                    if items is None or event not in EVENTS:
+                    elif (items := parse_context(text)) is None or event not in EVENTS:
                         errors['unrecognized_contexts'] += 1
-                        continue
-                    session.context(items, event, prompt)
+                    else:
+                        session.context(items, event, prompt)
                 continue
+            message = record.get('message')
+            content = message.get('content') if isinstance(message, dict) else None
             if kind == 'user':
-                message = record.get('message')
-                content = message.get('content') if isinstance(message, dict) else None
                 if isinstance(content, list) and any(isinstance(b, dict) and b.get('type') == 'tool_result' for b in content):
                     continue
                 if content is None:
@@ -450,24 +421,21 @@ def analyse(path, roots, scope, errors):
                 continue
             if kind != 'assistant':
                 continue
-            message = record.get('message')
-            content = message.get('content') if isinstance(message, dict) else None
             if not isinstance(content, list):
                 errors['unrecognized_records'] += 1
                 continue
+            cwd = record.get('cwd') if isinstance(record.get('cwd'), str) else None
             for block in content:
-                if not isinstance(block, dict) or block.get('type') != 'tool_use':
-                    continue
-                name, data = block.get('name'), block.get('input')
-                if name not in READ_TOOLS + SHELL_TOOLS:
-                    continue
-                if not isinstance(data, dict):
-                    errors['unrecognized_tool_inputs'] += 1
-                    continue
-                if name in READ_TOOLS:
-                    session.read(data.get('file_path' if name == 'Read' else 'path'), cwd, search=name == 'Grep')
-                else:
-                    session.shell(data.get('command'), cwd, powershell=name == 'PowerShell')
+                match block:
+                    case {'type': 'tool_use', 'name': name} if name in READ_TOOLS + SHELL_TOOLS:
+                        data = block.get('input')
+                        if not isinstance(data, dict):
+                            errors['unrecognized_tool_inputs'] += 1
+                        elif name in READ_TOOLS:
+                            key = 'file_path' if name == 'Read' else 'path'
+                            session.read(data.get(key), cwd, search=name == 'Grep')
+                        else:
+                            session.shell(data.get('command'), cwd, powershell=name == 'PowerShell')
     session.finish()
 
 
@@ -486,10 +454,11 @@ def scope_report(scope, names):
     pick = lambda key: finish(rows[key]) if key in rows else finish(row())
     companion = {}
     for detail in ('full', 'clipped'):
-        companion[detail] = {'all': pick('companion.' + detail)}
+        prefix = 'companion.' + detail
+        companion[detail] = {'all': pick(prefix)}
         for name in COMPANION_NAMES:
-            if f'companion.{detail}.{name}' in rows:
-                companion[detail][name] = pick(f'companion.{detail}.{name}')
+            if (key := f'{prefix}.{name}') in rows:
+                companion[detail][name] = pick(key)
     report = {
         'transcripts': scope.counts['transcripts'],
         'transcripts_with_v3_context': scope.counts['transcripts_with_v3_context'],
@@ -523,14 +492,10 @@ def scope_report(scope, names):
 
 
 def _decode_hermes_content(raw):
-    """Decode a Hermes messages.content / api_content column to plain text."""
     if not isinstance(raw, str):
         return None
     if raw.startswith(HERMES_CONTENT_JSON_PREFIX):
-        try:
-            parsed = json.loads(raw[len(HERMES_CONTENT_JSON_PREFIX):])
-        except ValueError:
-            return raw
+        parsed = _json(raw[len(HERMES_CONTENT_JSON_PREFIX):])
         if isinstance(parsed, list):
             return '\n\n'.join(item['text'] for item in parsed if isinstance(item, dict) and item.get('type') == 'text'
                                and isinstance(item.get('text'), str))
@@ -538,7 +503,6 @@ def _decode_hermes_content(raw):
 
 
 def _verify_hermes_schema(conn):
-    """Verify the pinned Hermes v0.23.5 SQLite schema without writing anything."""
     tables = {row[0] for row in conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('schema_version', 'sessions', 'messages')"
     )}
@@ -574,47 +538,30 @@ def _analyse_hermes_session(conn, session_row, roots, scope, errors):
             api_text = _decode_hermes_content(row['api_content'])
             content_text = _decode_hermes_content(row['content'])
             text = api_text if (api_text and MARKER in api_text) else content_text
-            if not text or MARKER not in text:
+            if not text or (start := text.find(MARKER)) < 0:
                 continue
-            items = parse_context(text)
-            if items is None:
+            if (items := parse_context(text)) is None:
                 errors['unrecognized_contexts'] += 1
                 continue
-            start = text.find(MARKER)
             event = 'SessionStart' if 'companion protocol' in text[start:start + 200] else 'UserPromptSubmit'
             prompt = {'prompt': content_text} if content_text is not None else None
             session.context(items, event, prompt)
             continue
         if role != 'assistant' or not row['tool_calls']:
             continue
-        try:
-            tool_calls = json.loads(row['tool_calls']) if isinstance(row['tool_calls'], str) else row['tool_calls']
-        except ValueError:
-            errors['unrecognized_tool_inputs'] += 1
-            continue
+        tool_calls = _json(row['tool_calls'])
         if not isinstance(tool_calls, list):
             errors['unrecognized_tool_inputs'] += 1
             continue
-        for tc in tool_calls:
-            if not isinstance(tc, dict):
-                errors['unrecognized_tool_inputs'] += 1
-                continue
-            fn = tc.get('function')
-            if not isinstance(fn, dict) or not isinstance(fn.get('name'), str):
-                errors['unrecognized_tool_inputs'] += 1
-                continue
-            name = fn['name']
-            if name not in ('read_file', 'search_files', 'terminal'):
-                continue
-            raw_args = fn.get('arguments')
-            if isinstance(raw_args, str):
-                try:
-                    data = json.loads(raw_args)
-                except ValueError:
+        for call in tool_calls:
+            match call:
+                case {'function': {'name': str(name)} as fn}:
+                    if name not in ('read_file', 'search_files', 'terminal'):
+                        continue
+                    data = _json(fn.get('arguments'))
+                case _:
                     errors['unrecognized_tool_inputs'] += 1
                     continue
-            else:
-                data = raw_args
             if not isinstance(data, dict):
                 errors['unrecognized_tool_inputs'] += 1
                 continue
@@ -626,9 +573,8 @@ def _analyse_hermes_session(conn, session_row, roots, scope, errors):
     session.finish()
 
 
-# The copy of state.db and its -wal together: larger databases are skipped, not copied.
+# Shared budget for state.db and its WAL.
 HERMES_COPY_MAX_BYTES = 1 << 30
-# A copy taken while Hermes wrote is discarded; after this many attempts the source is unavailable.
 HERMES_SNAPSHOT_ATTEMPTS = 3
 
 
@@ -636,18 +582,13 @@ class HermesSnapshotTooLarge(Exception):
     pass
 
 
-class HermesSnapshotUnstable(Exception):
-    pass
-
-
 def _hermes_open(path):
-    """Open for reading; never follow a link or wait for a pipe."""
+    """Never follow a link or wait for a pipe."""
     flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_NOFOLLOW', 0)
     return open(os.open(path, flags), 'rb')
 
 
 def _hermes_mark(path):
-    """Identity, size, mtime and header bytes of one file, or None when it does not exist."""
     try:
         info = os.lstat(path)
     except FileNotFoundError:
@@ -663,8 +604,7 @@ def _hermes_copy_once(db_path, copied):
     sources = [(Path(str(db_path) + suffix), Path(str(copied) + suffix)) for suffix in ('-wal', '')]
     budget = HERMES_COPY_MAX_BYTES
     for source, target in sources:
-        if target.exists():
-            target.unlink()
+        target.unlink(missing_ok=True)
         try:
             info = os.lstat(source)
         except FileNotFoundError:
@@ -684,14 +624,9 @@ def _hermes_copy_once(db_path, copied):
 
 
 def _hermes_snapshot(db_path, directory):
-    """Copy state.db (and its -wal) into a private folder; never open the original with SQLite.
-
-    Even `mode=ro` makes SQLite create -wal and -shm beside a WAL database, and a reader of
-    the live file shares its locks. A copy is kept only when neither file changed while it
-    was taken (device, inode, size, mtime and header bytes before and after) and the copy
-    passes SQLite's quick_check: a commit plus a checkpoint between the two copies otherwise
-    leaves a torn database. A changed copy is retried, then reported unavailable. This runs
-    in its own process: a raw read of the file there never touches the locks Hermes holds.
+    """SQLite may write beside even a read-only database. Open only the private copy.
+    Retry on concurrent writes (including checkpoints) or a failed quick_check.
+    This report is its own process, so a raw read never drops the locks Hermes holds.
     """
     copied = directory / 'state.db'
     wal = Path(str(db_path) + '-wal')
@@ -704,17 +639,16 @@ def _hermes_snapshot(db_path, directory):
         _hermes_copy_once(db_path, copied)
         if (_hermes_mark(db_path), _hermes_mark(wal)) != before:
             continue
+        conn = None
         try:
-            check = sqlite3.connect(f'{copied.resolve().as_uri()}?mode=ro', uri=True, timeout=1.0)
-            try:
-                ok = check.execute('PRAGMA quick_check').fetchone() == ('ok',)
-            finally:
-                check.close()
+            conn = sqlite3.connect(f'{copied.resolve().as_uri()}?mode=ro', uri=True, timeout=1.0)
+            if conn.execute('PRAGMA quick_check').fetchone() == ('ok',):
+                return conn
         except sqlite3.Error:
-            ok = False
-        if ok:
-            return copied
-    raise HermesSnapshotUnstable()
+            pass
+        if conn is not None:
+            conn.close()
+    return None
 
 
 # Hermes platform names a report may show; any other sessions.source value is counted as 'other'.
@@ -725,11 +659,6 @@ HERMES_REPORTED_SOURCES = frozenset({'cli', 'tui', 'gui', 'desktop', 'acp', 'cro
 
 
 def _hermes_served_keys(vault):
-    """Session keys (sha256 of the Hermes session id) this vault's Beyin plugin served.
-
-    The plugin records them in the vault's state (hermes-turns.json, last 7 days, at most
-    200 sessions). The state is resolved as beyin.py resolves it. Read only.
-    """
     try:
         import beyin_v3
         from beyin_v3_hermes import load_turns
@@ -749,35 +678,18 @@ def _hermes_served_keys(vault):
 
 
 def _hermes_cwd_inside(vault_info, cwd):
-    """True only for an absolute cwd that exists here and whose canonical path is the vault or
-    lies under it. Compared by file identity, not by spelling: case never conflates two POSIX
-    folders, a case-insensitive volume still matches, and a symlink out of the vault is out."""
-    if vault_info is None or not isinstance(cwd, str) or '\0' in cwd:
+    """By file identity: case never conflates two folders, and a link out of the vault is out."""
+    if vault_info is None or '\0' in cwd or not Path(cwd).is_absolute():
         return False
-    path = Path(cwd)
-    if not path.is_absolute():
-        return False  # A relative cwd names no folder on its own.
     try:
-        real = path.resolve(strict=True)
-        for candidate in (real, *real.parents):
-            if os.path.samestat(os.stat(candidate), vault_info):
-                return True
+        real = Path(cwd).resolve(strict=True)
+        return any(os.path.samestat(os.stat(path), vault_info) for path in (real, *real.parents))
     except (OSError, RuntimeError, ValueError):
         return False
-    return False
 
 
 def _hermes_in_vault(rows, vault, served):
-    """Session ids of this vault. Precedence, first match decides:
-
-    1. a recorded cwd: inside the vault (canonical containment) or not;
-    2. no cwd, and this vault's Beyin plugin served the session (a gateway chat, which
-       Hermes v0.23.5 stores without cwd): inside;
-    3. no own evidence: the parent session's membership (a subagent of a served chat);
-    4. otherwise outside.
-    A session's own cwd is the strongest fact: a subagent started in another vault's
-    folder works there, whatever its parent was.
-    """
+    """An explicit cwd overrides plugin evidence. Inherit only when both are absent."""
     try:
         vault_info = os.stat(Path(vault).resolve(strict=True)) if vault is not None else None
     except (OSError, RuntimeError, ValueError):
@@ -785,30 +697,27 @@ def _hermes_in_vault(rows, vault, served):
     by_id = {row['id']: row for row in rows}
     decided = {}
 
-    def inside(session_id, seen=()):
+    def inside(session_id):
+        if session_id not in by_id:
+            return False
         if session_id in decided:
             return decided[session_id]
-        row = by_id.get(session_id)
-        if row is None or session_id in seen:
-            return False
+        decided[session_id] = False  # parent cycles without evidence remain outside
+        row = by_id[session_id]
         cwd = row['cwd']
         if isinstance(cwd, str) and cwd.strip():
-            result = _hermes_cwd_inside(vault_info, cwd)
+            decided[session_id] = _hermes_cwd_inside(vault_info, cwd)
         elif isinstance(session_id, str) and hashlib.sha256(
                 session_id.encode('utf-8', errors='surrogatepass')).hexdigest() in served:
-            result = True
+            decided[session_id] = True
         elif row['parent_session_id'] is not None:
-            result = inside(row['parent_session_id'], (*seen, session_id))
-        else:
-            result = False
-        decided[session_id] = result
-        return result
+            decided[session_id] = inside(row['parent_session_id'])
+        return decided[session_id]
 
-    return {row['id'] for row in rows if inside(row['id'])}
+    return {key for key in by_id if inside(key)}
 
 
 def analyse_hermes_db(hermes_db, roots, since, names, vault=None):
-    """Read a private copy of a Hermes Agent v0.23.5 state.db; only this vault's sessions count."""
     db_path = Path(hermes_db)
     try:
         exists = db_path.is_file()
@@ -818,31 +727,24 @@ def analyse_hermes_db(hermes_db, roots, since, names, vault=None):
         return {'status': 'unsupported', 'schema_version': None, 'reason': 'missing_db'}
     with tempfile.TemporaryDirectory(prefix='beyin-hermes-usage-') as private:
         try:
-            copied = _hermes_snapshot(db_path, Path(private))
+            conn = _hermes_snapshot(db_path, Path(private))
         except HermesSnapshotTooLarge:
             return {'status': 'skipped', 'schema_version': None, 'reason': 'too_large',
                     'limit_bytes': HERMES_COPY_MAX_BYTES}
-        except HermesSnapshotUnstable:
-            return {'status': 'unavailable', 'schema_version': None, 'reason': 'unstable_snapshot'}
         except OSError:
             return {'status': 'unsupported', 'schema_version': None, 'reason': 'unreadable_db'}
-        try:
-            conn = sqlite3.connect(f'{copied.resolve().as_uri()}?mode=ro', uri=True, timeout=1.0)
-        except sqlite3.Error:
-            return {'status': 'unsupported', 'schema_version': None, 'reason': 'unreadable_db'}
-        conn.row_factory = sqlite3.Row
-        try:
+        if conn is None:
+            return {'status': 'unavailable', 'schema_version': None, 'reason': 'unstable_snapshot'}
+        with closing(conn):
+            conn.row_factory = sqlite3.Row
+            version = None
             try:
                 version, reason = _verify_hermes_schema(conn)
-            except sqlite3.Error:
-                return {'status': 'unsupported', 'schema_version': None, 'reason': 'invalid_sqlite'}
-            if reason is not None:
-                return {'status': 'unsupported', 'schema_version': version, 'reason': reason}
-            scopes = {'main': Scope(), 'subagent': Scope()}
-            errors = collections.Counter()
-            source_counts = collections.Counter()
-            sessions_total = outside = 0
-            try:
+                if reason is not None:
+                    return {'status': 'unsupported', 'schema_version': version, 'reason': reason}
+                scopes = {'main': Scope(), 'subagent': Scope()}
+                errors, source_counts = collections.Counter(), collections.Counter()
+                outside = 0
                 rows = conn.execute('SELECT id, source, parent_session_id, started_at, ended_at, cwd '
                                     'FROM sessions ORDER BY started_at, id').fetchall()
                 own = _hermes_in_vault(rows, vault, _hermes_served_keys(vault) if vault is not None else set())
@@ -854,7 +756,6 @@ def analyse_hermes_db(hermes_db, roots, since, names, vault=None):
                     if srow['id'] not in own:
                         outside += 1
                         continue
-                    sessions_total += 1
                     source = srow['source']
                     source_counts[source if source in HERMES_REPORTED_SOURCES else 'other'] += 1
                     scope_key = 'subagent' if srow['parent_session_id'] is not None else 'main'
@@ -864,7 +765,7 @@ def analyse_hermes_db(hermes_db, roots, since, names, vault=None):
             return {
                 'status': 'ok',
                 'schema_version': version,
-                'sessions': sessions_total,
+                'sessions': source_counts.total(),
                 'sessions_outside_vault': outside,
                 'sources': dict(sorted(source_counts.items())),
                 'skipped': {key: errors[key] for key in ('unrecognized_records', 'unrecognized_contexts',
@@ -872,8 +773,6 @@ def analyse_hermes_db(hermes_db, roots, since, names, vault=None):
                 'main': scope_report(scopes['main'], names),
                 'subagent': scope_report(scopes['subagent'], names),
             }
-        finally:
-            conn.close()
 
 
 def build(vault, projects_dir=None, days=14, names=False, now=None, hermes_db=None):

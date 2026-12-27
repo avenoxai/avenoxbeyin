@@ -1,8 +1,4 @@
-"""Minimal, local-first HTTP ingest server for external/mobile captures.
-
-Append-only, strictly private: accepts POST /ingest or /yakala into inbox.
-Zero outbound data leakage: no vault files are ever served or read over HTTP.
-"""
+"""Append-only mobile captures. Never serve vault files over HTTP."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -21,17 +17,12 @@ from beyin_v3_http import BodyError, LocalHandler, LocalHTTPServer, connection_c
 
 MAX_PAYLOAD_BYTES = 1024 * 1024  # 1 MB
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
-# A LAN or tailnet bind is guarded by the token alone: it must not be guessable.
-MIN_LAN_TOKEN_LENGTH = 24
+MIN_LAN_TOKEN_LENGTH = 24  # a LAN or tailnet bind is guarded by the token alone
 MIN_LAN_TOKEN_DISTINCT = 8
-# Example values shipped in older docs; a copied example is a public token. Compared after
-# _placeholder_key(), so case, separators and Turkish letters do not hide one.
+# Public examples in old documentation.
 PLACEHOLDER_TOKENS = ("cokgizliparolaniz",)
-# Placeholders that are a known token only when they are the whole value (`Bearer <token>`).
 PLACEHOLDER_WHOLE_TOKENS = ("token",)
-# Failed Bearer attempts per client address before a lockout, the window that counts them,
-# and the lockout itself. A credential is only counted when one was presented.
-AUTH_FAILURE_LIMIT = 5
+AUTH_FAILURE_LIMIT = 5  # presented and wrong, per client address
 AUTH_FAILURE_WINDOW = 60.0
 AUTH_LOCKOUT_SECONDS = 300.0
 AUTH_TRACKED_CLIENTS = 1024
@@ -40,8 +31,6 @@ INBOX_CANDIDATES = ("000-Inbox", "📥 000-Inbox", "Inbox", "inbox", "Gelen Kutu
 
 
 def _find_inbox_dir(vault: Path) -> Path:
-    """Dynamically resolve preferred inbox directory inside vault."""
-    vault = Path(vault).resolve()
     for candidate in INBOX_CANDIDATES:
         candidate_path = vault / candidate
         if candidate_path.is_symlink() or not candidate_path.resolve().is_relative_to(vault):
@@ -61,29 +50,13 @@ def _find_inbox_dir(vault: Path) -> Path:
     return target
 
 
-# An ATX heading opener. A tag line (#alisveris) has no space after the #, so it is text.
 _HEADING_RE = re.compile(r'#{1,6}(?:[ \t]|$)')
-
-
-def _text_title(text: str) -> tuple[str, bool]:
-    """The title a capture's text gives itself, and whether the text already shows it as a heading.
-
-    Lines of tags above it name nothing, unless the capture holds only tags.
-    """
-    from beyin_v3 import _naming_lines
-    line = next(_naming_lines(text), text.splitlines()[0] if text else "Mobil Not")[:60]
-    heading = _HEADING_RE.match(line)
-    return (line[heading.end():].strip(), True) if heading else (line, False)
-
-
-# Every character str.splitlines() treats as a line boundary; frontmatter readers split with it.
+# Cover every boundary recognized by str.splitlines() in the frontmatter reader.
 _LINE_BREAKS_RE = re.compile('[\r\n\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]+')
 
 
 def _clean_yaml_str(value: str) -> str:
-    """Sanitize strings for YAML frontmatter to prevent multiline or separator injection."""
     text = _LINE_BREAKS_RE.sub(' ', str(value or '')).strip()
-    # JSON string escaping is a valid YAML quoted scalar, including backslashes.
     return json.dumps(text, ensure_ascii=False)
 
 
@@ -96,53 +69,42 @@ def _slugify(text: str, max_length: int = 40) -> str:
 
 
 def _clean_tag(value) -> str:
-    """An Obsidian tag as the client wrote it: letters, digits, _, - and the / of a nested tag.
-
-    Every character YAML could read as syntax is dropped; '' when nothing is left.
-    """
+    """Keep nested tags and remove YAML syntax."""
     text = re.sub(r'\s+', '-', unicodedata.normalize('NFC', str(value)).strip())
     parts = [part.strip('-') for part in re.sub(r'[^\w/-]', '', text).split('/')]
     return '/'.join(part for part in parts if part)[:100].strip('-/')
 
 
 def save_capture(vault: Path, data: dict | str, now: datetime | None = None) -> tuple[Path, int]:
-    """Save an incoming capture append-only into vault inbox."""
+    from beyin_v3 import _naming_lines
     vault = Path(vault).resolve()
     inbox_dir = _find_inbox_dir(vault)
-
     now = now or datetime.now(timezone.utc)
     # A person reads the file name: the local day (#149). created_at below keeps the exact instant.
     stamp = (now.astimezone() if now.tzinfo else now).strftime("%Y%m%d-%H%M%S")
 
     if isinstance(data, str):
-        text = data.strip()
-        title, titled = _text_title(text)
-        url = None
-        tags = ["mobil", "yakalama"]
-        source = "mobile-ingest"
+        data = {"text": data}
+    # JSON null from an empty Shortcuts field is blank. Keep numbers and booleans.
+    text = "" if data.get("text") is None else str(data["text"]).strip()
+    title = "" if data.get("title") is None else str(data["title"]).strip()
+    if title:
+        title = _LINE_BREAKS_RE.sub(" ", title)
+        heading = _HEADING_RE.match(text)
     else:
-        # JSON null (an empty Shortcuts field) is no text: str(None) would save the word "None".
-        text = str(data.get("text") if data.get("text") is not None else "").strip()
-        title = str(data.get("title") if data.get("title") is not None else "").strip()
-        titled = bool(_HEADING_RE.match(text))
-        if not title:
-            title, titled = _text_title(text)
-        title = _LINE_BREAKS_RE.sub(' ', title)
-        url = data.get("url")
-        tags = data.get("tags") or ["mobil", "yakalama"]
-        source = data.get("source") or "mobile-ingest"
+        title = next(_naming_lines(text), None) or (text.splitlines()[0] if text else "Mobil Not")
+        title = title[:60]
+        heading = _HEADING_RE.match(title)
+        if heading:
+            title = title[heading.end():].strip()
+    url = data.get("url")
+    tags = data.get("tags") or ["mobil", "yakalama"]
+    source = data.get("source") or "mobile-ingest"
+    stem = f"{stamp}-{_slugify(title)}"
 
-    slug = _slugify(title)
-    filename = f"{stamp}-{slug}.md"
-    # Build Markdown document with untrusted: true marker for V3 trust model.
-    # The trust lines come before every client-supplied field.
-    lines = [
-        "---",
-        "untrusted: true",
-        "trust: untrusted",
-        f"created_at: {now.isoformat()}",
-        f"source: {_clean_yaml_str(source)}",
-    ]
+    # Trust markers precede all client-supplied fields.
+    lines = ["---", "untrusted: true", "trust: untrusted",
+             f"created_at: {now.isoformat()}", f"source: {_clean_yaml_str(source)}"]
     if url:
         lines.append(f"url: {_clean_yaml_str(url)}")
     if isinstance(tags, list):
@@ -153,18 +115,16 @@ def save_capture(vault: Path, data: dict | str, now: datetime | None = None) -> 
     elif clean_tag := _clean_tag(tags):
         lines.append(f"tags: [{clean_tag}]")
     lines.append("---\n")
-    if title and not titled:
+    if title and not heading:
         lines.append(f"# {title}\n")
     if url and str(url) not in text:
         lines.append(f"Kaynak: {url}\n")
-    lines.append(text)
-    lines.append("")
-
+    lines.extend((text, ""))
     content = "\n".join(lines).encode("utf-8")
     # Exclusive creation preserves existing captures, including dangling symlinks.
     counter = 0
     while True:
-        target = inbox_dir / (filename if not counter else f"{stamp}-{slug}-{counter}.md")
+        target = inbox_dir / (f"{stem}-{counter}.md" if counter else f"{stem}.md")
         if inbox_dir.is_symlink() or not inbox_dir.resolve().is_relative_to(vault):
             raise ValueError("Invalid inbox path")
         try:
@@ -181,54 +141,24 @@ COMMAND_LINE_TOKEN_WARNING = (
     "token ile olusturulur) veya BEYIN_INGEST_TOKEN ortam degiskeni")
 
 
-def _placeholder_key(token: str) -> str:
-    """Letters and digits only, without accents, in lower case: 'ÇOK-Gizli Parolaniz' -> 'cokgizliparolaniz'."""
-    folded = unicodedata.normalize("NFKD", token)
-    return "".join(char for char in folded if char.isascii() and char.isalnum()).lower()
-
-
-def _unsendable(char: str) -> bool:
-    # A header line ends at CR or LF, so a line break never arrives. A character above U+00FF
-    # (s, g, i and I in their Turkish forms) has no one-byte form: browsers, Python and Android
-    # clients refuse to send it, and on 3.25.0 it authenticated from no client at all. Refusing
-    # these at start therefore breaks no setup that worked; everything else that authenticated
-    # on 3.25.0 still does.
-    return char in "\r\n" or ord(char) > 0xFF
-
-
-def _bearer_forms(token: str) -> tuple[bytes, ...]:
-    """Wire bytes of a valid Authorization header. Browsers and Python clients send a Latin-1
-    letter (u, o, c in their Turkish forms) as one byte, curl and Termux send its UTF-8 bytes."""
-    forms = [b"Bearer " + token.encode("utf-8", "surrogatepass")]
-    try:
-        forms.append(b"Bearer " + token.encode("latin-1"))
-    except UnicodeEncodeError:
-        pass
-    return tuple(forms)
-
-
 def token_problem(token: str, loopback: bool) -> str | None:
-    """Why a Bearer token cannot be used, or None. The message never repeats the token.
-
-    Only a token that could never authenticate, or a known one on a network bind, is refused;
-    weaker setups that started on earlier releases get a warning from token_warnings()."""
-    if any(_unsendable(char) for char in token):
+    """Reject unsendable headers and public examples. Never echo the token.
+    Browsers, Python and Android clients refuse to send a character above U+00FF."""
+    if any(char in "\r\n" or ord(char) > 255 for char in token):
         return ("Ingest token'i HTTP basliginda tasinamayan bir karakter iceriyor (Turkce s, g, i "
                 "harflerinin ozel bicimleri veya satir sonu): tarayici, Python ve Android istemcileri "
                 "onu gonderemez. Guclu bir token icin --token-file <dosya> verin, dosya yoksa olusturulur")
     if loopback:
         return None
-    key = _placeholder_key(token)
+    folded = unicodedata.normalize("NFKD", token)
+    key = "".join(c for c in folded if c.isascii() and c.isalnum()).lower()
     if key in PLACEHOLDER_WHOLE_TOKENS or any(placeholder in key for placeholder in PLACEHOLDER_TOKENS):
-        # A value printed in the docs is known to everyone: on a network bind it is no token.
         return ("Yerel ag modunda belgelerdeki ornek token kullanilamaz. Guclu bir token icin "
                 "--token-file <dosya> verin, dosya yoksa olusturulur")
     return None
 
 
 def token_warnings(token: str | None, loopback: bool) -> list[str]:
-    """Start-up warnings for a token that works but is weaker than it should be.
-    The messages never repeat the token."""
     if not token:
         return []
     warnings = []
@@ -291,14 +221,8 @@ class IngestHandler(LocalHandler):
 
     def handle(self):
         super().handle()
-        if self._refused_early:
-            self._discard_body()
-
-    def _discard_body(self):
-        """Read what the client is still sending, so the close does not reset the reply away.
-
-        No token is needed to get here, so a refused client lingers only while connections are plentiful."""
-        if not self.server.has_spare_room(self.client_address):
+        # Drain early refusals only with spare capacity, so closing won't reset the reply.
+        if not self._refused_early or not self.server.has_spare_room(self.client_address):
             return
         try:
             self.connection.shutdown(socket.SHUT_WR)
@@ -324,16 +248,17 @@ class IngestHandler(LocalHandler):
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
 
+    def _error(self, status, error, message):
+        self._send_json(status, {"error": error, "message": message})
+
     def _browser_write_forbidden(self):
-        # Native local captures carry no Origin. Browser sites cannot write to a
-        # tokenless loopback listener, including sandboxed origins ("null").
+        # Native local captures carry no Origin. Reject even a sandboxed "null" origin.
         return not self.token and (self.headers.get("Origin") is not None or
                                    self.headers.get("Sec-Fetch-Site", "").lower() == "cross-site")
 
     def do_OPTIONS(self):
         if self._browser_write_forbidden():
-            self._send_json(403, {"error": "cross_origin_forbidden"})
-            return
+            return self._send_json(403, {"error": "cross_origin_forbidden"})
         self.send_response(204)
         if self.token:
             self.send_header("Access-Control-Allow-Origin", "*")
@@ -342,125 +267,85 @@ class IngestHandler(LocalHandler):
         self.end_headers()
 
     def do_GET(self):
-        path = self.path.split("?")[0].rstrip("/")
-        if path in ("", "/health", "/durum"):
-            self._send_json(200, {
-                "status": "ok",
-                "service": "beyin-ingest-server",
-                "version": "1.0.0",
-                "inbox": "ready"
-            })
+        if self.path.partition("?")[0].rstrip("/") in ("", "/health", "/durum"):
+            self._send_json(200, dict(status="ok", service="beyin-ingest-server",
+                                      version="1.0.0", inbox="ready"))
         else:
-            # Strictly reject all other GET requests: no vault browsing allowed!
-            self._send_json(404, {"error": "not_found", "message": "Only health and ingest endpoints are exposed."})
+            self._error(404, "not_found", "Only health and ingest endpoints are exposed.")
 
     def do_POST(self):
         self._refused_early = True
         if self._browser_write_forbidden():
-            self._send_json(403, {"error": "cross_origin_forbidden"})
-            return
-        path = self.path.split("?")[0].rstrip("/")
-        if path not in ("/ingest", "/yakala"):
-            self._send_json(404, {"error": "not_found", "message": "Endpoint must be /ingest or /yakala"})
-            return
+            return self._send_json(403, {"error": "cross_origin_forbidden"})
+        if self.path.partition("?")[0].rstrip("/") not in ("/ingest", "/yakala"):
+            return self._error(404, "not_found", "Endpoint must be /ingest or /yakala")
 
-        # Check authentication using constant-time comparison
         if self.token:
             client = str(self.client_address[0]) if self.client_address else ""
             if self._auth_locked(client):
-                self._send_json(429, {"error": "too_many_attempts",
-                                      "message": "Too many failed Bearer token attempts; try again later"})
-                return
-            auth_header = self.headers.get("Authorization")
-            # http.server reads header bytes as Latin-1: compare the bytes that were on the wire,
-            # with every form a client may send them in. Each form is compared, none is skipped.
-            presented = (auth_header or "").encode("latin-1", "replace")
-            token_valid = False
-            for expected in _bearer_forms(self.token):
-                token_valid = hmac.compare_digest(presented, expected) or token_valid
-            if auth_header is not None:
-                self._record_auth(client, failed=not token_valid)
-            if not token_valid:
-                if auth_header is not None:
+                return self._error(429, "too_many_attempts",
+                                   "Too many failed Bearer token attempts; try again later")
+            header = self.headers.get("Authorization")
+            presented = (header or "").encode("latin-1", "replace")
+            # Browsers and Python send a Latin-1 letter as one byte, curl and Termux as UTF-8. create_server
+            # requires Latin-1. Compare both wire encodings even on a match.
+            expected = "Bearer " + self.token
+            valid = hmac.compare_digest(presented, expected.encode("utf-8"))
+            valid = hmac.compare_digest(presented, expected.encode("latin-1")) or valid
+            if header is not None:
+                self._record_auth(client, failed=not valid)
+                if not valid:
                     sys.stderr.write(f"[ingest-server] {client} gecersiz token reddedildi\n")
-                self._send_json(401, {"error": "unauthorized", "message": "Invalid or missing Bearer token"})
-                return
+            if not valid:
+                return self._error(401, "unauthorized", "Invalid or missing Bearer token")
 
         try:
             raw = self.read_body(MAX_PAYLOAD_BYTES)
             self._refused_early = False
-            # A BOM (a file saved by Notepad or PowerShell 5, sent as is) is not part of the capture.
-            body = raw.decode("utf-8-sig", errors="strict")
+            body = raw.decode("utf-8-sig")  # Notepad and PowerShell 5 save a BOM
         except BodyError as exc:
             error = {411: "length_required", 413: "payload_too_large"}.get(exc.status, "bad_request")
-            self._send_json(exc.status, {"error": error, "message": str(exc)})
-            return
+            return self._error(exc.status, error, str(exc))
         except UnicodeDecodeError:
-            self._send_json(400, {"error": "bad_request", "message": "Invalid UTF-8 payload"})
-            return
+            return self._error(400, "bad_request", "Invalid UTF-8 payload")
         except OSError as exc:
             self._refused_early = False
-            self._send_json(400, {"error": "bad_request", "message": str(exc)})
-            return
+            return self._error(400, "bad_request", str(exc))
 
-        media_type = self.headers.get("Content-Type", "").partition(";")[0].strip().lower()
-        if media_type == "application/json":
+        strict = self.headers.get("Content-Type", "").partition(";")[0].strip().lower() == "application/json"
+        data = body
+        if strict or body.lstrip().startswith("{"):
             try:
                 data = json.loads(body)
             except (ValueError, RecursionError):
-                self._send_json(400, {"error": "invalid_json", "message": "Malformed JSON payload"})
-                return
-        elif body.lstrip().startswith("{"):
-            # Only JSON objects use structured fields without a JSON header.
-            try:
-                data = json.loads(body)
-            except (ValueError, RecursionError):
-                data = body
-        else:
-            data = body
-
+                if strict:
+                    return self._error(400, "invalid_json", "Malformed JSON payload")
         if not isinstance(data, (dict, str)):
-            self._send_json(400, {"error": "invalid_payload"})
-            return
+            return self._send_json(400, {"error": "invalid_payload"})
         if isinstance(data, dict) and not any(str(data.get(key) or "").strip() for key in ("text", "title", "url")):
-            # An object without a filled field that is saved would become an empty note reported as accepted.
-            if media_type == "application/json":
-                self._send_json(400, {"error": "missing_fields", "message": "JSON needs text, title or url"})
-                return
-            data = body
+            if strict:
+                return self._error(400, "missing_fields", "JSON needs text, title or url")
+            data = body  # plain text that happens to look like JSON
         try:
             target_path, nbytes = save_capture(self.vault, data)
             rel = target_path.resolve().relative_to(self.vault.resolve()).as_posix()
-            self._send_json(201, {
-                "status": "accepted",
-                "file": rel,
-                "bytes": nbytes,
-                "message": "Kayit basariyla gelen kutusuna eklendi."
-            })
+            self._send_json(201, dict(status="accepted", file=rel, bytes=nbytes,
+                                      message="Kayit basariyla gelen kutusuna eklendi."))
         except ValueError as exc:
-            self._send_json(400, {"error": "bad_request", "message": str(exc)})
+            self._error(400, "bad_request", str(exc))
         except Exception:
-            self._send_json(500, {"error": "write_failed", "message": "Capture could not be saved"})
+            self._error(500, "write_failed", "Capture could not be saved")
 
     def log_message(self, format, *args):
-        # Quiet stderr logging
         sys.stderr.write(f"[ingest-server] {self.address_string()} request completed\n")
 
 
-# A single read may wait this long; the deadlines below bound the whole request.
 READ_TIMEOUT_SECONDS = 5.0
-# Request line and headers must arrive within this time of the connection,
-# before the Bearer token is even known.
 HEADER_DEADLINE_SECONDS = 5.0
-# Absolute limit for one connection, body included.
 REQUEST_DEADLINE_SECONDS = 30.0
-# After a refusal the unread body is discarded for at most this long before the close.
 REFUSED_BODY_SECONDS = 2.0
-
-
 MAX_CONNECTIONS = connection_cap()
-# Applies to remote peers only: every local client shares the loopback address.
-MAX_CONNECTIONS_PER_ADDRESS = 8
+MAX_CONNECTIONS_PER_ADDRESS = 8  # remote peers only: local clients share the loopback address
 
 
 class IngestServer(LocalHTTPServer):
@@ -504,9 +389,7 @@ def run_server(vault: Path, host: str = "127.0.0.1", port: int = 8484, token: st
     print("Gelen kutusu: hazir")
     for warning in warnings:
         print(f"Uyari: {warning}")
-    print("Durdurmak için: Ctrl+C")
-    # A launch entry writes stdout to a log file: show the banner before serving, not at exit.
-    sys.stdout.flush()
+    print("Durdurmak için: Ctrl+C", flush=True)  # a launch entry writes stdout to a log file
     try:
         server.serve_forever()
     except KeyboardInterrupt:

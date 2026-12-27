@@ -1,18 +1,8 @@
-"""Hermes Agent plugin for Beyin V3: same hook contract, no model or network calls.
+"""Hermes calls register through the installed plugin shim.
 
-Hermes (NousResearch/hermes-agent) loads the thin ``~/.hermes/plugins/<name>/__init__.py`` that
-``plan_plugin`` writes; it loads this file by its path and calls ``register(ctx)`` (docs/v3/HERMES.md).
-
-* ``pre_llm_call(session_id, turn_id, user_message, is_first_turn)``: ``{"context": text}`` is the
-  only injection channel (``SessionStart`` on the first turn, ``UserPromptSubmit`` afterwards).
-* ``on_session_finalize(session_id)``: the real session boundary, queued as ``SessionEnd``.
-
-Everything runs through ``beyin_v3_hook.py`` as a subprocess that waits at most ``HOOK_TIMEOUT``. The
-adapter keeps its own failures in ``hook-error.json``; transport failures go to Hermes' plugin logger
-and the turn proceeds without context.
+Only pre_llm_call injects context. on_session_finalize queues SessionEnd.
+The shared hook runs in a bounded subprocess. Transport failures leave the turn silent.
 """
-from __future__ import annotations
-
 from contextlib import contextmanager
 import errno
 import hashlib
@@ -34,22 +24,17 @@ MAX_HOOK_TIMEOUT = 25.0  # Leave room inside Hermes' 30-second hook budget.
 _INVALID_HOOK_TIMEOUT_WARNED = False
 PLUGIN_NAME = "beyin-v3"
 LOGGER = logging.getLogger(__name__)
-# Sessions nobody sits in front of never submit receipts, so their SessionEnd must not count as a
-# missing one. Hermes reports a generic platform at finalize: the one seen on the first turn is kept.
+# Nobody sits in front of these to submit a receipt: their SessionEnd is not a missing one.
 DEFAULT_UNATTENDED_PLATFORMS = frozenset({"a2a", "cron", "telegram", "discord", "slack", "whatsapp", "signal", "matrix", "email", "sms", "webhook"})
-# Gateway context (see ``make_hooks``) is for Hermes' built-in messaging channels (gateway/config.py
-# ``Platform``), ``a2a``/``cron`` and channels named in hermes-platforms.json, never for a local surface.
 MESSAGING_PLATFORMS = frozenset({"telegram", "discord", "whatsapp", "whatsapp_cloud", "slack", "signal", "mattermost",
                                  "matrix", "email", "sms", "dingtalk", "feishu", "wecom", "wecom_callback", "weixin",
                                  "bluebubbles", "qqbot", "yuanbao", "relay"})
 GATEWAY_PLATFORMS = DEFAULT_UNATTENDED_PLATFORMS | MESSAGING_PLATFORMS
 LOCAL_PLATFORMS = frozenset({"cli", "tui", "gui", "desktop", "acp", "tool", "oneshot", "local"})
 SETTINGS_FILE = "hermes-platforms.json"
-# Remind a long interactive session to write a receipt.
 REMINDER_EVERY = 15
 REMINDER = "[Hafıza] {n}. mesaj. Anlamlı iş bittiyse `beyin.py receipt --harness hermes` ile kaynak bağlantılı makbuz yaz."
-# Per-session turn count and first-turn platform, kept in state so a gateway restart neither
-# resets the reminder cadence nor forgets that a running chat session is unattended.
+# Keep the first platform across restarts. Finalize only knows a generic platform.
 TURNS_FILE = "hermes-turns.json"
 TURNS_LOCK = "hermes-turns.lock"
 TURNS_LOCK_TIMEOUT = 1.0
@@ -64,7 +49,6 @@ def _clean_platforms(items):
 
 
 def read_platforms(state=None, vault=None):
-    """(settings, valid): the 'attended' and 'unattended' lists; a damaged file reads as empty and invalid."""
     empty = {"attended": [], "unattended": []}
     path = Path(state) / SETTINGS_FILE if state else None
     if not path or not path.exists():
@@ -90,7 +74,7 @@ def resolve_unattended_platforms(vault=None, state=None):
 
 
 def _files():
-    """beyin_v3_files, also where this module was loaded by its path, without its folder on sys.path."""
+    # Hermes loads this plugin by path, outside sys.path.
     def load(name):
         try:
             return importlib.import_module(name)
@@ -107,7 +91,6 @@ def _files():
 
 
 def save_platforms(state, attended=None, unattended=None, reset=False):
-    """Add platforms to the machine-local lists in state; reset=True goes back to the defaults."""
     state = Path(state)
     state.mkdir(parents=True, exist_ok=True)
     path = state / SETTINGS_FILE
@@ -116,14 +99,10 @@ def save_platforms(state, attended=None, unattended=None, reset=False):
         return {"attended": [], "unattended": [], "effective_unattended": sorted(DEFAULT_UNATTENDED_PLATFORMS)}
 
     current, _ = read_platforms(state=state)
-    new_attended, new_unattended = set(current["attended"]), set(current["unattended"])
-    for p in _clean_platforms(attended):
-        new_attended.add(p)
-        new_unattended.discard(p)
-    for p in _clean_platforms(unattended):
-        new_unattended.add(p)
-        new_attended.discard(p)
-
+    attend = set(_clean_platforms(attended))
+    ignore = set(_clean_platforms(unattended))
+    new_attended = (set(current["attended"]) | attend) - ignore
+    new_unattended = (set(current["unattended"]) - attend) | ignore
     lists = {"attended": sorted(new_attended), "unattended": sorted(new_unattended)}
     data = {"schema": 1, **lists}
     _files().write_file(path, (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
@@ -135,7 +114,6 @@ def _session_key(session_id):
 
 
 def _opted_out(state, session_id):
-    """[kaydetme] in this session: the marker beyin_v3_hook.receipt_reminder keeps; it is never swept."""
     return os.path.exists(Path(state) / "receipt-reminders" / (_session_key(session_id) + ".optout"))
 
 
@@ -236,12 +214,7 @@ def save_turns(state, sessions):
 
 
 def _update_turns(state, sessions, session_id, platform=None, first=False, finalize=False):
-    """Commit one delta, or keep a bounded local delta if persistence is unavailable.
-
-    Only uncommitted increments are added to a fresh disk snapshot on recovery: a
-    max(memory, disk) merge loses counts when another writer advanced meanwhile.
-    Healthy cached records never resurrect a session another process finalized.
-    """
+    """Merge only uncommitted increments with fresh disk counts. Another writer may have finalized."""
     now = time.time()
     recent = _recent_turns(sessions, now)
     sessions.clear()
@@ -311,8 +284,7 @@ RUNTIME_PIN_BYTES = 64 * 1024  # the installer writes about a hundred bytes
 
 
 def _runtime_pin_bytes(vault):
-    """The raw .beyin-runtime.json, read like `beyin.py` reads it (scripts/beyin_entry.py): only a small
-    regular file, so that a pipe or device never blocks Hermes. Raises OSError or ValueError."""
+    """Bound the runtime pin read and refuse pipes and devices, including after open."""
     import stat
     path = os.path.join(vault, ".beyin-runtime.json")
     if not stat.S_ISREG(os.stat(path).st_mode):
@@ -329,7 +301,6 @@ def _runtime_pin_bytes(vault):
 
 def _runtime(vault):
     runtime = Path(vault) / ".beyin-runtime.json"
-    # A file that does not parse names itself; the exception type, which register() logs, is kept.
     try:
         data = json.loads(_runtime_pin_bytes(vault).decode("utf-8-sig"))
     except RecursionError:  # as beyin_v3.load_json: nesting past the decoder's limit is malformed JSON
@@ -352,8 +323,7 @@ LOCAL_CONTEXT_FILE = "hermes-local-context.json"
 
 
 def record_local_context(state, enabled):
-    """For ``doctor``: whether this Hermes has the packaged compatibility patch and so gets local context.
-    Best effort: a state that cannot be written never affects Hermes."""
+    """For doctor. A state that cannot be written never affects Hermes."""
     try:
         value = {"enabled": bool(enabled), "at": time.time(), "module_sha256": LOADED_SHA256}
         _files().write_file(Path(state) / LOCAL_CONTEXT_FILE, json.dumps(value).encode("utf-8"), durable=False)
@@ -367,7 +337,6 @@ def hook_command(vault, state, python=None):
 
 
 def _hook_timeout():
-    """Read a bounded per-process override, retaining the platform default on bad input."""
     global _INVALID_HOOK_TIMEOUT_WARNED
     raw = os.environ.get(HOOK_TIMEOUT_ENV)
     if raw is None:
@@ -385,25 +354,20 @@ def _hook_timeout():
 
 
 def run_hook(vault, state, payload, python=None, timeout=None):
-    """Run one lifecycle event through the shared adapter; return injected text or ''."""
     if timeout is None:
         timeout = _hook_timeout()
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8")
-    # A prompt or directory from Hermes can hold a lone surrogate, which UTF-8 cannot carry.
-    # It only occurs inside JSON strings, so backslashreplace writes it as the JSON escape
-    # the adapter decodes back to the same text; any other text is sent unchanged.
+    # Lone surrogates round-trip as JSON escapes.
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8", "backslashreplace")
     reminder_turn = payload.get('hermes_reminder_turn')
     command = hook_command(vault, state, python)
     if reminder_turn:
         command.append('--hermes-receipt-gate')
     try:
-        # Bytes, decoded here: on Windows subprocess decodes text output in a reader thread,
-        # where a codec error is printed as a stray traceback and the output becomes None.
+        # Decode here so a Windows reader thread cannot swallow the codec error.
         completed = subprocess.run(command, input=body, capture_output=True, timeout=timeout, env=env)
         stdout = completed.stdout.decode("utf-8")
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
-        # ValueError covers codec failures (undecodable adapter output) as a transport failure.
         LOGGER.warning("Beyin V3 adapter transport failed (%s)", type(exc).__name__)
         return ""
     if completed.returncode:
@@ -424,14 +388,9 @@ def run_hook(vault, state, payload, python=None, timeout=None):
 
 
 def make_hooks(vault, state=None, python=None, session_cwd=None, submission_cwd=None, is_viewer_submission=None):
-    """Build Hermes hooks. A viewer needs a fresh native-local directory on each submission.
-
-    A messaging channel keeps its existing attendance and workspace policy. A session's
-    remembered platform, directory and conversation history cannot authorize a viewer.
-    """
+    """Viewers need a fresh native-local directory every turn, even on a remembered channel."""
     vault = Path(vault).expanduser().resolve()
     state = Path(state).expanduser().resolve() if state else _runtime(vault)
-    # Hash-keyed, bounded cache of acknowledged counts and uncommitted deltas.
     sessions = {}
     # Kept separate from turn state so filesystem paths never go to disk.
     session_cwds = {}
@@ -502,8 +461,7 @@ def make_hooks(vault, state=None, python=None, session_cwd=None, submission_cwd=
             selected_cwd = cwd_payload(kw)
             _touch_turn(session_cwds, _session_key(session_id), {"at": time.time(), "payload": selected_cwd})
             session_cwds = _recent_turns(session_cwds, time.time())
-        unattended = resolve_unattended_platforms(vault, state)
-        due = turns % REMINDER_EVERY == 0 and platform not in unattended
+        due = turns % REMINDER_EVERY == 0 and platform not in resolve_unattended_platforms(vault, state)
         # The runtime is not on sys.path here: the usual hook subprocess reads a configured switch.
         configured = False
         if due:
@@ -546,13 +504,10 @@ def make_hooks(vault, state=None, python=None, session_cwd=None, submission_cwd=
 
 
 def register(ctx, vault=None, state=None):
-    """Hermes entry point. ``vault`` defaults to ``BEYIN_VAULT`` so one plugin serves any vault."""
     vault = vault or os.environ.get("BEYIN_VAULT")
     if not vault or not (Path(vault) / ".beyin-runtime.json").is_file():
         return  # An unmounted or uninstalled vault must leave Hermes fully usable.
     try:
-        # Older Hermes releases expose register_hook only. session_cwd is read inside each turn: the
-        # gateway serves many sessions.
         cwd_reader = getattr(ctx, "session_cwd", None)
         hooks = make_hooks(vault, state, session_cwd=(lambda: ctx.session_cwd()) if callable(cwd_reader) else None,
                            submission_cwd=getattr(ctx, "submission_cwd", None),
@@ -568,7 +523,6 @@ def register(ctx, vault=None, state=None):
 
 
 def plan_plugin(vault, state):
-    """Files the installer drops into the vault for the user to link into ``~/.hermes/plugins``."""
     vault = Path(vault).resolve()
     init = (
         '"""Hermes plugin shim for Beyin V3; the implementation lives in the vault."""\n'
