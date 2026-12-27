@@ -587,13 +587,9 @@ def _files():
 
 
 def _index_uri(database):
-    """The read-only address of the index; the shared one also opens a state folder on a network share."""
-    _ensure_scripts_path()
-    try:
-        from beyin_v3_files import sqlite_uri
-    except ImportError:  # an older one or none beside this file (interrupted update, rollback)
-        sqlite_uri = lambda file, mode='ro': file.as_uri() + '?mode=' + mode
-    return sqlite_uri(database.resolve())
+    """Read-only. An older beyin_v3_files.py (interrupted update, rollback) has no address for a network share."""
+    sqlite_uri = lambda file: file.as_uri() + '?mode=ro'
+    return getattr(_files(), 'sqlite_uri', sqlite_uri)(database.resolve())
 
 
 def _ensure_scripts_path():
