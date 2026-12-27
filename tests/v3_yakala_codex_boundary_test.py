@@ -21,7 +21,6 @@ from unittest.mock import patch
 from local_server import ThreadingHTTPServer
 from tests.v3_yakala_ajan_test import AgentFiles, yakala
 
-
 @unittest.skipUnless(os.environ.get('BEYIN_CODEX_BINARY'), 'Optional official Codex binary not configured')
 @unittest.skipIf(os.name == 'nt', 'Windows uses read-only compatibility; this tests the POSIX root-deny profile')
 class CodexNativeReadBoundaryTest(AgentFiles):
@@ -30,7 +29,6 @@ class CodexNativeReadBoundaryTest(AgentFiles):
         process = subprocess.Popen([binary, 'app-server'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                    stderr=subprocess.DEVNULL, text=True, env=env, cwd=self.vault)
         messages = queue.Queue()
-
         def read():
             for line in process.stdout:
                 messages.put(json.loads(line))
@@ -92,10 +90,8 @@ class CodexNativeReadBoundaryTest(AgentFiles):
         control.write_text('SYNTHETIC_VAULT_RULE: use the authorized MCP bridge.\n', encoding='utf-8')
         originals = {path: hashlib.sha256(path.read_bytes()).hexdigest()
                      for path in (ordinary, outside, private, control)}
-
         def custom(identifier, text):
             return {'type': 'custom_tool_call', 'call_id': identifier, 'name': 'apply_patch', 'input': text}
-
         def mcp(identifier, name, arguments):
             return {'type': 'function_call', 'call_id': identifier,
                     'namespace': 'mcp__yakala', 'name': name, 'arguments': json.dumps(arguments)}
@@ -137,7 +133,6 @@ class CodexNativeReadBoundaryTest(AgentFiles):
         class Handler(http.server.BaseHTTPRequestHandler):
             def log_message(self, *args):
                 pass
-
             def do_GET(self):
                 self.send_response(404)
                 self.end_headers()
@@ -198,8 +193,7 @@ class CodexNativeReadBoundaryTest(AgentFiles):
         hook_command = subprocess.list2cmdline(hook_argv) if os.name == 'nt' else shlex.join(hook_argv)
         (config_dir / 'hooks.json').write_text(json.dumps({'hooks': {'SessionStart': [
             {'hooks': [{'type': 'command', 'command': hook_command}]}]}}), encoding='utf-8')
-        env = {key: os.environ[key] for key in ('PATH', 'SystemRoot', 'WINDIR', 'TEMP', 'TMP')
-               if key in os.environ}
+        env = {key: os.environ[key] for key in ('PATH', 'SystemRoot', 'WINDIR', 'TEMP', 'TMP') if key in os.environ}
         env.update(CODEX_HOME=str(config_dir), TERM='dumb', NO_PROXY='127.0.0.1,localhost')
         self.trust_fixture_hook(binary, env, config_file)
         config_hash = hashlib.sha256(config_file.read_bytes()).hexdigest()
@@ -248,9 +242,8 @@ class CodexNativeReadBoundaryTest(AgentFiles):
             self.assertEqual(outputs[correct], outputs[incorrect], correct)
         for item in items[:patch_count]:
             output = str(outputs[item['call_id']])
-            self.assertNotIn('SYNTHETIC_VISIBLE_VALUE', output)
-            self.assertNotIn('SYNTHETIC_WRONG_VALUE', output)
-            self.assertNotIn('Failed to find expected lines', output)
+            for item in ('SYNTHETIC_VISIBLE_VALUE', 'SYNTHETIC_WRONG_VALUE', 'Failed to find expected lines'):
+                self.assertNotIn(item, output)
             self.assertRegex(output, r'(?i)(rejected|failed to read|denied|not permitted)')
         for path, digest in originals.items():
             self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), digest, str(path))
@@ -265,7 +258,3 @@ class CodexNativeReadBoundaryTest(AgentFiles):
         self.assertIn('SYNTHETIC_RESULT_BODY', (self.vault / manifest['notes'][0]).read_text(encoding='utf-8'))
         self.assertEqual(hashlib.sha256(config_file.read_bytes()).hexdigest(), config_hash)
         self.assertEqual(hashlib.sha256(profile_file.read_bytes()).hexdigest(), profile_hash)
-
-
-if __name__ == '__main__':
-    unittest.main()

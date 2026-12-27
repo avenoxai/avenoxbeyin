@@ -1,72 +1,40 @@
-"""_agent_music_run() never closes a stream that one of its I/O threads still holds."""
 from pathlib import Path
-import sys
-import tempfile
+from types import SimpleNamespace
 import threading
-import types
 import unittest
-from unittest import mock
+from unittest.mock import Mock, patch
 
-ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = ROOT / 'template' / '.claude' / 'scripts'
-if str(SCRIPTS) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS))
-
-import beyin_v3_yakala as yakala
-
-
-class BlockingStream:
-    """Both directions of a pipe; a read or a write blocks until `release` is set."""
-
-    def __init__(self, release):
-        self.release, self.entered = release, threading.Event()
-        self.closed = self.closed_while_blocked = False
-
-    def block(self):
-        self.entered.set()
-        self.release.wait(timeout=5.0)
-
-    def read1(self, _size):
-        self.block()
-        return b''
-
-    def write(self, data):
-        self.block()
-        return len(data)
-
-    def close(self):
-        self.closed = True
-        self.closed_while_blocked |= not self.release.is_set()
-
+from v3_yakala_helpers import yakala
 
 class TestAgentMusicRunStreamClose(unittest.TestCase):
-    def run_tool(self, stdout, stdin=None, **options):
-        process = types.SimpleNamespace(stdout=stdout, stdin=stdin, returncode=0, poll=lambda: 0,
-                                        wait=lambda timeout=None: 0, kill=lambda: None)
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(yakala.subprocess, 'Popen', return_value=process):
-            yakala._agent_music_run(['fake-tool'], Path(tmp), timeout=1.0, limit=1024, **options)
+    def test_only_finished_streams_are_closed(self):
+        class Worker(threading.Thread):
+            def join(self, timeout=None):
+                super().join(min(timeout, 0.05) if timeout else timeout)
 
-    def blocked_stream(self):
-        release = threading.Event()
-        self.addCleanup(release.set)
-        return BlockingStream(release)
+        for blocked in ('stdin', 'stdout'):
+            entered, release = threading.Event(), threading.Event()
+            def wait(*args):
+                entered.set()
+                release.wait(10)
+                return b''
 
-    def test_stdout_not_closed_while_reader_thread_is_alive(self):
-        stdout = self.blocked_stream()
-        with self.assertRaises(ValueError):
-            self.run_tool(stdout)
-        self.assertTrue(stdout.entered.is_set())
-        self.assertFalse(stdout.closed_while_blocked)
-
-    def test_stdin_not_closed_while_feeder_thread_is_alive(self):
-        finished = threading.Event()
-        finished.set()
-        stdout, stdin = BlockingStream(finished), self.blocked_stream()
-        self.run_tool(stdout, stdin, input_bytes=b'abc')
-        self.assertTrue(stdin.entered.is_set())
-        self.assertFalse(stdin.closed_while_blocked)
-        self.assertTrue(stdout.closed, 'finished reader stream should still be closed')
-
-
-if __name__ == '__main__':
-    unittest.main()
+            proc = Mock(returncode=0)
+            proc.poll.return_value = 0
+            proc.stdout.read1.return_value = b''
+            stream = getattr(proc, blocked)
+            (stream.read1 if blocked == 'stdout' else stream.write).side_effect = wait
+            with self.subTest(blocked=blocked), patch.object(yakala.subprocess, 'Popen', return_value=proc), \
+                    patch.object(yakala, 'threading', SimpleNamespace(Thread=Worker, Event=threading.Event)):
+                try:
+                    def run():
+                        yakala._agent_music_run(['tool'], Path.cwd(), timeout=1, limit=1024, input_bytes=b'abc')
+                    if blocked == 'stdout':
+                        self.assertRaises(ValueError, run)
+                    else:
+                        run()
+                        proc.stdout.close.assert_called_once()
+                    self.assertTrue(entered.is_set())
+                    stream.close.assert_not_called()
+                finally:
+                    release.set()

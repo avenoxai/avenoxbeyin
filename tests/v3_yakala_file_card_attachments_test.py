@@ -1,17 +1,8 @@
-"""File card attachments: isle reads the files the capture attached, by the host-written list.
-
-- A captured file name cannot forge a `## Dosyalar` link to another card's attachment: the stored
-  copy gets a name that is safe inside a wikilink, and the reader takes whole host-format lines only.
-- Reading the `## Dosyalar` section stays linear on hostile bracket runs.
-- A selected file that is a symlink is refused, not followed: its target is not the file the user saw.
-"""
 import os
 import re
 import time
-import unittest
 
 from v3_yakala_helpers import NO_TOOLS, YakalaCase, yakala
-
 
 class FileCardAttachmentsTest(YakalaCase):
     def setUp(self):
@@ -38,7 +29,6 @@ class FileCardAttachmentsTest(YakalaCase):
         self.assertEqual(entry['durum'], 'cikarildi', entry)
         self.assertIn('Toplanti notlari.', raw)
         self.assertNotIn('MAAS-BORDROSU-GIZLI', raw)
-        # the link the host wrote is one whole link to the card's own copy
         lines = [line for line in card['body'].splitlines() if line.startswith('- [[')]
         self.assertEqual(len(lines), 1)
         self.assertRegex(lines[0], r'^- \[\[[^\[\]|#^\\\r\n]+\]\]$')
@@ -70,7 +60,6 @@ class FileCardAttachmentsTest(YakalaCase):
                 self.assertIn(marker, text)
 
     def test_a_card_from_an_older_release_is_read_by_whole_lines_only(self):
-        """No `ekli_dosyalar` list: the `## Dosyalar` lines decide, but only whole host-format links."""
         yakala.capture(self.vault, files=[self.source('bordro.txt', 'MAAS-BORDROSU-GIZLI')])
         own = yakala.capture(self.vault, files=[self.source('kendi.txt', 'KENDI-ICERIGI')])
         card = self.card(own)
@@ -88,17 +77,15 @@ class FileCardAttachmentsTest(YakalaCase):
                 self.assertNotIn('MAAS-BORDROSU-GIZLI', text)
         if os.name != 'nt':  # a backslash is a separator only on Windows
             yakala.write_card(card['path'], meta, '## Dosyalar\n\n- [[' + store.replace('/', '\\') + '\\bordro.txt]]\n')
-            with self.assertRaises(ValueError):
-                yakala.extract(self.vault, self.card(own), NO_TOOLS)
+            self.assertRaises(ValueError, yakala.extract, self.vault, self.card(own), NO_TOOLS)
             entry, raw = self.isle(own['id'])
             self.assertEqual(entry['durum'], 'hata')
             self.assertNotIn('MAAS-BORDROSU-GIZLI', raw)
-        # a plain older card still reads its link, with or without the list marker
         for body in ('## Dosyalar\n\n- [[' + own_link + ']]\n', '## Dosyalar\n\n[[' + own_link + ']]\n'):
             yakala.write_card(card['path'], meta, body)
             self.assertIn('KENDI-ICERIGI', yakala.extract(self.vault, self.card(own), NO_TOOLS)[0])
 
-    def test_a_bracket_run_in_the_files_section_is_read_in_linear_time(self):
+    def test_long_bracket_run_in_the_files_section_is_read_in_linear_time(self):
         own = yakala.capture(self.vault, files=[self.source('kendi.txt', 'KENDI-ICERIGI')])
         card = self.card(own)
         run = 160 * 1024
@@ -122,18 +109,12 @@ class FileCardAttachmentsTest(YakalaCase):
         plain = self.source('duz.txt', 'DUZ-DOSYA')
         for files in ([link], [plain, link]):
             with self.subTest(files=[f.name for f in files]):
-                with self.assertRaisesRegex(ValueError, 'kisayol'):
-                    yakala.capture(self.vault, files=files)
+                self.assertRaisesRegex(ValueError, 'kisayol', yakala.capture, self.vault, files=files)
                 self.assertEqual([c['id'] for c in yakala.cards(self.vault)], [])
         for path in self.vault.rglob('*'):
             if path.is_file() and not path.is_symlink():
                 self.assertNotIn('OZEL-ANAHTAR-ICERIGI', path.read_text(encoding='utf-8', errors='replace'), path)
-        # a regular file behind a linked folder is still the file the user selected
         folder = self.root / 'bagli-klasor'
         self.link(folder, self.downloads, folder=True)
         result = yakala.capture(self.vault, files=[folder / 'duz.txt'])
         self.assertIn('DUZ-DOSYA', yakala.extract(self.vault, self.card(result), NO_TOOLS)[0])
-
-
-if __name__ == '__main__':
-    unittest.main()

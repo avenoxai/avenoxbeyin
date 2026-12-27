@@ -1,14 +1,3 @@
-"""Desktop context readers hand the capture only what the OS really selected.
-
-- Linux: a file list comes only from a file manager's clipboard target, never from plain text
-  shaped like `file://` lines (any web page can write plain text to the clipboard).
-- macOS: the Finder selection is parsed so a line separator inside a path cannot split it into a
-  different, relative path.
-- capture() refuses relative file paths, so no caller depends on the process working directory.
-- A lone UTF-16 surrogate (a window title on Windows) never makes the card write fail.
-
-Offline; no clipboard tool, osascript or Win32 call runs.
-"""
 import contextlib
 import ctypes
 import io
@@ -16,22 +5,15 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 from urllib.parse import quote
 
-from v3_package_helpers import isolate_user_state
-
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
-import beyin_v3_yakala as yakala  # noqa: E402
-isolate_user_state(yakala)
+from v3_yakala_helpers import yakala
 
 PLAIN_TYPES = ['TIMESTAMP', 'TARGETS', 'MULTIPLE', 'UTF8_STRING', 'COMPOUND_TEXT', 'TEXT', 'STRING',
                'text/plain;charset=utf-8', 'text/plain']
-
 
 class FolderCase(unittest.TestCase):
     def setUp(self):
@@ -43,7 +25,6 @@ class FolderCase(unittest.TestCase):
         self.vault, self.state = self.root / 'vault', self.root / 'state'
         self.vault.mkdir()
         self.state.mkdir()
-
 
 class LinuxClipboardFilesTest(FolderCase):
     def setUp(self):
@@ -129,7 +110,6 @@ class LinuxClipboardFilesTest(FolderCase):
         context, _ = self.context({'text/uri-list': broken, 'text/plain': b'x'}, wayland=True)
         self.assertNotIn('dosyalar', context)
 
-
 @unittest.skipUnless(os.name == 'posix', 'Finder paths are POSIX paths')
 class FinderSelectionTest(FolderCase):
     def setUp(self):
@@ -168,8 +148,7 @@ class FinderSelectionTest(FolderCase):
         good.write_text('x', encoding='utf-8')
         for output in ('', str(good) + '\n', '2\n' + str(good) + '\n', 'x\n' + str(good) + '\n',
                        '1\nUsers/victim/Documents/private.txt\n', '٣\n' + str(good) + '\n'):
-            with self.subTest(output=output):
-                self.assertNotIn('dosyalar', self.finder(output=output))
+            self.assertNotIn('dosyalar', self.finder(output=output), output)
         with contextlib.chdir(self.root), patch.object(yakala, '_osascript', return_value=None):
             self.assertNotIn('dosyalar', yakala.mac_context(front=dict(self.front)))
 
@@ -181,7 +160,6 @@ class FinderSelectionTest(FolderCase):
                          [str(first), str(second)])
         self.assertNotIn('dosyalar', self.finder())
 
-
 class CaptureFilePathTest(FolderCase):
     def setUp(self):
         super().setUp()
@@ -190,10 +168,8 @@ class CaptureFilePathTest(FolderCase):
 
     def test_relative_file_path_is_refused(self):
         with contextlib.chdir(self.root):
-            with self.assertRaises(ValueError):
-                yakala.capture(self.vault, files=['rel.txt'], state=self.state)
-        self.assertEqual(yakala.cards(self.vault, self.state), [])
-        self.assertEqual(list(self.vault.rglob('rel.txt')), [])
+            self.assertRaises(ValueError, yakala.capture, self.vault, files=['rel.txt'], state=self.state)
+        self.assertEqual((yakala.cards(self.vault, self.state), list(self.vault.rglob('rel.txt'))), ([], []))
 
     def test_cli_still_takes_a_path_relative_to_where_it_runs(self):
         out = io.StringIO()
@@ -204,7 +180,6 @@ class CaptureFilePathTest(FolderCase):
         self.assertEqual(result['status'], 'yakalandi')
         stored = [p for p in self.vault.rglob('rel.txt')]
         self.assertEqual([p.read_text(encoding='utf-8') for p in stored], ['relative'])
-
 
 class LoneSurrogateTest(FolderCase):
     def test_capture_writes_a_card_for_a_title_with_a_lone_surrogate(self):
@@ -225,7 +200,6 @@ class LoneSurrogateTest(FolderCase):
         user32 = MagicMock()
         user32.GetForegroundWindow.return_value = 1234
         user32.GetPhysicalCursorPos.return_value = 0
-
         def text(window, buffer, size):
             buffer.value = title
             return len(title)
@@ -241,7 +215,3 @@ class LoneSurrogateTest(FolderCase):
             context = yakala.windows_context(read_url=False)
         self.assertEqual(context.get('pencere'), 'Haber � basligi - Google Chrome')
         json.dumps(context, ensure_ascii=False).encode('utf-8')
-
-
-if __name__ == '__main__':
-    unittest.main()

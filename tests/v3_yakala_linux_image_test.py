@@ -1,4 +1,3 @@
-"""Linux/Wayland clipboard pictures: synthetic producers only, never touch the user's clipboard."""
 import os
 from pathlib import Path
 import sys
@@ -7,11 +6,8 @@ import time
 import unittest
 from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
-import beyin_v3_yakala as yakala  # noqa: E402
-from v3_yakala_pano_test import make_png, picture  # noqa: E402
-
+from v3_yakala_helpers import yakala
+from v3_yakala_pano_test import make_png, picture
 
 @unittest.skipUnless(sys.platform.startswith('linux'), 'Wayland subprocess fixtures require Linux')
 class WaylandImageTest(unittest.TestCase):
@@ -72,7 +68,3 @@ class WaylandImageTest(unittest.TestCase):
             with patch.object(yakala, 'CLIP_TIMEOUT', 0.1):
                 self.assertIsNone(self.read(self.reader(folder, 'time.sleep(10)\n')))
             self.assertLess(time.monotonic() - started, 9)
-
-
-if __name__ == '__main__':
-    unittest.main()

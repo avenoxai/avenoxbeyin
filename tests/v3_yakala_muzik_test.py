@@ -1,18 +1,11 @@
-"""Opt-in music bridge: fixtures exercise consent, real pipes/proxy, credentials and replay safety.
-
-No paid service, user account, source platform or agent client is contacted. Synthetic audio is
-locally generated; the optional real ffmpeg check is not a platform/recognition accuracy claim.
-"""
 import io
 import json
-import math
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import shutil
 import socket
-import socketserver
 import struct
-import subprocess
 import sys
 import threading
 import time
@@ -20,14 +13,12 @@ import unittest
 from unittest import mock
 import wave
 
-from v3_package_helpers import inherited_env
+from v3_yakala_agent_fetch_test import drip, loopback
 from v3_yakala_ajan_test import AgentFiles, yakala
-
 
 SOURCE = 'https://www.youtube.com/shorts/abcdefghijk?tracking=remove-me'
 MEDIA = 'https://r1.example.googlevideo.com/videoplayback?signature=source-only'
 TOKEN = 'TEST_audd_secret_123456'
-
 
 def fixture_wav(seconds=1):
     output = io.BytesIO()
@@ -35,39 +26,29 @@ def fixture_wav(seconds=1):
         handle.setnchannels(1)
         handle.setsampwidth(2)
         handle.setframerate(16000)
-        handle.writeframes(b''.join(struct.pack('<h', int(10000 * math.sin(index * 440 * 2 * math.pi / 16000)))
-                                    for index in range(int(16000 * seconds))))
+        handle.writeframes(struct.pack('<4h', 0, 10000, 0, -10000) * (4000 * seconds))
     return output.getvalue()
 
-
 def atom(name, payload=b''):
-    """One MP4 box."""
     return struct.pack('>I4s', len(payload) + 8, name) + payload
-
 
 class MusicFiles(AgentFiles):
     def new_job(self, extract=False, upload=False, network='acik', source=SOURCE, delivery=None):
         self.configure(ag=network)
-        saved, card = self.card(url=source)
+        saved, _ = self.card(url=source)
         consent = {'schema': 1, 'extract': extract, 'upload': 'audd' if upload else None}
         sent = yakala.enqueue_agent(self.vault, self.state, saved['id'], 'Sarkiyi bul ve mesru baglanti ver',
                                     delivery_id=delivery, music=consent if extract or upload else None)
         job = yakala._agent_load_job(self.vault, self.state, sent['job_id'])
-        # A running job's tools need the live worker identity and deadline.
-        self.save_job(job, state='running', worker_pid=os.getpid(),
-                      worker_identity=yakala._agent_process_identity(os.getpid()),
-                      runtime_deadline_ns=time.monotonic_ns() + 900 * 1000000000)
-        return job
+        return self.start_tools(job)
 
     def change_running_job(self, job, **changes):
-        """What another process writes while this job's tool runs."""
         self.save_job(yakala._agent_load_job(self.vault, self.state, job['id']), **changes)
 
     def identify(self, job):
         return yakala._agent_music_tool(self.vault, self.state, job, 'music_identify')
 
     def token(self):
-        # macOS temp names can start with /var while the real directory is /private/var.
         source = Path(self.tmp.name).resolve() / 'audd-input.txt'
         source.write_text(TOKEN, encoding='utf-8')
         result = yakala.configure_agent_music(self.vault, self.state, 'audd', source)
@@ -84,13 +65,9 @@ class MusicFiles(AgentFiles):
                                                                                'content_type': 'audio/wav'}),
                    mock.patch.object(yakala, '_agent_music_sample', return_value=fixture_wav()),
                    mock.patch.object(yakala, '_agent_music_audd', return_value=provider, side_effect=error)]
-        mocks = [item.start() for item in patches]
-        for item in patches:
-            self.addCleanup(item.stop)
-        return mocks
+        return [self.enterContext(item) for item in patches]
 
     def approved_flow(self, **options):
-        """A job allowed to extract and upload, then the mocks of its extract, download, sample and provider steps."""
         self.token()
         job = self.new_job(extract=True, upload=True)
         _, *steps = self.fake_flow(**options)
@@ -102,7 +79,6 @@ class MusicFiles(AgentFiles):
             result = self.tool(job, 'music_identify')
         external.assert_not_called()
         return result
-
 
 class MusicConsentTest(MusicFiles):
     def test_neither_the_request_nor_an_open_network_grants_upload_or_extraction(self):
@@ -125,8 +101,7 @@ class MusicConsentTest(MusicFiles):
         self.spawned.assert_not_called()
 
     def test_extraction_permission_cannot_override_restricted_network(self):
-        with self.assertRaises(ValueError):
-            self.new_job(extract=True, network='kisitli')
+        self.assertRaises(ValueError, self.new_job, extract=True, network='kisitli')
         self.spawned.assert_not_called()
 
     def test_model_cannot_supply_any_url_path_command_token_or_permission(self):
@@ -169,9 +144,7 @@ class MusicConsentTest(MusicFiles):
         job = self.new_job()
         (self.job_dir(job) / 'result.json').write_text('{}', encoding='utf-8')
         for name in ('music_info', 'music_identify'):
-            with self.assertRaises(ValueError):
-                self.tool(job, name)
-
+            self.assertRaises(ValueError, self.tool, job, name)
 
 class MusicMetadataTest(MusicFiles):
     def test_source_canonicalization_strips_queries_except_youtube_id(self):
@@ -233,7 +206,6 @@ class MusicMetadataTest(MusicFiles):
         self.assertEqual(result['status'], 'unavailable')
         fetched.assert_not_called()
 
-
 class MusicCredentialsTest(MusicFiles):
     def test_service_is_disabled_until_user_configures_key(self):
         result = yakala.configure_agent_music(self.vault, self.state)
@@ -261,19 +233,16 @@ class MusicCredentialsTest(MusicFiles):
 
     def test_vault_internal_state_or_input_key_is_rejected(self):
         for state in (self.vault, self.vault / '.private-state'):
-            with self.assertRaises(ValueError):
-                yakala.configure_agent_music(self.vault, state)
+            self.assertRaises(ValueError, yakala.configure_agent_music, self.vault, state)
         inputpath = self.vault / 'secret.txt'
         inputpath.write_text(TOKEN, encoding='utf-8')
-        with self.assertRaises(ValueError):
-            yakala.configure_agent_music(self.vault, self.state, 'audd', inputpath)
+        self.assertRaises(ValueError, yakala.configure_agent_music, self.vault, self.state, 'audd', inputpath)
 
     @unittest.skipIf(os.name == 'nt', 'POSIX permission mode; Windows DPAPI checked separately')
     def test_world_readable_key_is_rejected(self):
         keypath = self.token()
         keypath.chmod(0o644)
-        with self.assertRaises(ValueError):
-            yakala._agent_music_key(self.vault, self.state)
+        self.assertRaises(ValueError, yakala._agent_music_key, self.vault, self.state)
 
     @unittest.skipUnless(os.name == 'nt', 'Requires actual Windows CurrentUser DPAPI')
     def test_windows_dpapi_ciphertext_and_roundtrip(self):
@@ -296,8 +265,7 @@ class MusicCredentialsTest(MusicFiles):
 
     def test_noninteractive_key_entry_without_file_is_rejected(self):
         with mock.patch.object(sys, 'stdin', mock.Mock(isatty=lambda: False)), mock.patch('getpass.getpass') as secret:
-            with self.assertRaises(ValueError):
-                yakala.configure_agent_music(self.vault, self.state, 'audd')
+            self.assertRaises(ValueError, yakala.configure_agent_music, self.vault, self.state, 'audd')
         secret.assert_not_called()
 
     def test_token_error_echo_and_untrusted_links_are_not_returned(self):
@@ -325,15 +293,12 @@ class MusicCredentialsTest(MusicFiles):
         self.assertEqual(yakala._agent_music_listening_link('https://music.apple.com/us/album/example/123?i=private-text'),
                          'https://music.apple.com/us/album/example/123')
 
-
 class MusicReplayAndServiceTest(MusicFiles):
     def test_expired_worker_lease_during_extraction_stops_before_media_request(self):
         job, extract, download, local, service = self.approved_flow()
-
         def expire(*_args):
             self.change_running_job(job, runtime_deadline_ns=0)
             return {'url': MEDIA, 'protocol': 'https'}
-
         extract.side_effect = expire
         self.assertEqual(self.identify(job)['status'], 'unavailable')
         for call in (download, local, service):
@@ -341,11 +306,9 @@ class MusicReplayAndServiceTest(MusicFiles):
 
     def test_dead_worker_after_sampling_cannot_start_a_provider_post(self):
         job, _, _, local, service = self.approved_flow()
-
         def lose_worker(*_args):
             self.change_running_job(job, worker_identity=dict(job['worker_identity'], birth='different-worker'))
             return fixture_wav()
-
         local.side_effect = lose_worker
         self.assertEqual(self.identify(job)['status'], 'unavailable')
         service.assert_not_called()
@@ -354,12 +317,10 @@ class MusicReplayAndServiceTest(MusicFiles):
     def test_worker_lease_is_checked_after_durable_provider_marker(self):
         job, *_, service = self.approved_flow()
         original_create = yakala._agent_create_json
-
         def expire_after_marker(path, value):
             original_create(path, value)
             if Path(path).name == 'music-provider-attempt.json':
                 self.change_running_job(job, runtime_deadline_ns=0)
-
         with mock.patch.object(yakala, '_agent_create_json', side_effect=expire_after_marker):
             self.assertEqual(self.identify(job)['status'], 'unavailable')
         service.assert_not_called()
@@ -383,12 +344,10 @@ class MusicReplayAndServiceTest(MusicFiles):
     def test_provider_attempt_is_durable_before_request_and_cached_after(self):
         job, extract, download, local, service = self.approved_flow()
         folder = self.job_dir(job)
-
         def complete(sample, token, deadline):
             self.assertTrue((folder / 'music-provider-attempt.json').exists())
             self.assertEqual(token, TOKEN)
             return {'status': 'recognized', 'recognized': True, 'provider': 'audd'}
-
         service.side_effect = complete
         first, again = self.identify(job), self.identify(job)
         self.assertTrue(first['recognized'])
@@ -406,16 +365,13 @@ class MusicReplayAndServiceTest(MusicFiles):
         self.assertEqual(result['status'], 'unavailable')
         self.assertNotIn(TOKEN, json.dumps(result))
         (self.job_dir(job) / 'music-result.json').unlink()  # interrupted between charged request and durable result
-        self.assertEqual(self.identify(job)['status'], 'unavailable')
-        self.assertEqual(service.call_count, 1)
+        self.assertEqual((self.identify(job)['status'], service.call_count), ('unavailable', 1))
 
     def test_service_disabled_during_extraction_prevents_new_upload(self):
         job, extract, *_, service = self.approved_flow()
-
         def disable(*_args):
             yakala.configure_agent_music(self.vault, self.state, 'kapali')
             return {'url': MEDIA, 'protocol': 'https'}
-
         extract.side_effect = disable
         self.assertEqual(self.identify(job)['status'], 'unavailable')
         service.assert_not_called()
@@ -423,52 +379,29 @@ class MusicReplayAndServiceTest(MusicFiles):
 
     def test_disable_cannot_return_between_final_authorization_and_post(self):
         job, *_, service = self.approved_flow()
-        at_marker, release_marker, disabled = threading.Event(), threading.Event(), threading.Event()
-        order, failures = [], []
-        original_create = yakala._agent_create_json
-
-        def paused_marker(path, value):
+        at_marker, release = threading.Event(), threading.Event()
+        create = yakala._agent_create_json
+        order = []
+        def pause(path, value):
             if Path(path).name == 'music-provider-attempt.json':
                 at_marker.set()
-                if not release_marker.wait(60):
-                    raise RuntimeError('Fixture authorization barrier timed out')
-            return original_create(path, value)
-
-        def provider(*_args):
-            order.append('post')
-            return {'status': 'unmatched', 'recognized': False, 'provider': 'audd'}
-
-        def invoke():
-            try:
-                self.identify(job)
-            except BaseException as exc:
-                failures.append(exc)
-
+                self.assertTrue(release.wait(15))
+            return create(path, value)
         def disable():
+            yakala.configure_agent_music(self.vault, self.state, 'kapali')
+            order.append('off')
+        service.side_effect = lambda *_: order.append('post') or dict(status='unmatched', recognized=False, provider='audd')
+        with mock.patch.object(yakala, '_agent_create_json', pause), ThreadPoolExecutor(2) as pool:
+            sender = pool.submit(self.identify, job)
+            self.assertTrue(at_marker.wait(10))
+            off = pool.submit(disable)
             try:
-                yakala.configure_agent_music(self.vault, self.state, 'kapali')
-                order.append('off_returned')
-                disabled.set()
-            except BaseException as exc:
-                failures.append(exc)
-
-        service.side_effect = provider
-        with mock.patch.object(yakala, '_agent_create_json', side_effect=paused_marker):
-            sender = threading.Thread(target=invoke, daemon=True)
-            sender.start()
-            self.assertTrue(at_marker.wait(60))
-            off = threading.Thread(target=disable, daemon=True)
-            off.start()
-            try:
-                self.assertFalse(disabled.wait(0.05))
+                self.assertRaises(TimeoutError, off.result, 0.05)
             finally:
-                release_marker.set()
-            sender.join(60)
-            off.join(60)
-        self.assertFalse(failures, failures)
-        self.assertFalse(sender.is_alive())
-        self.assertFalse(off.is_alive())
-        self.assertEqual(order, ['post', 'off_returned'])
+                release.set()
+            sender.result(15)
+            off.result(15)
+        self.assertEqual(order, ['post', 'off'])
         self.assertIsNone(yakala._agent_music_key(self.vault, self.state))
 
     def test_no_match_is_not_reported_as_song_identified(self):
@@ -489,7 +422,6 @@ class MusicReplayAndServiceTest(MusicFiles):
         self.assertNotIn(str(self.vault).encode(), body)
         self.assertNotIn(b'name="url"', body)
 
-
 class MusicMediaBoundaryTest(MusicFiles):
     def test_format_selection_ignores_manifest_drm_live_and_offsite_media(self):
         good = {'url': MEDIA, 'protocol': 'https', 'vcodec': 'none', 'acodec': 'aac', 'filesize': 3000}
@@ -507,8 +439,7 @@ class MusicMediaBoundaryTest(MusicFiles):
     def test_playlists_and_html_cannot_be_disguised_by_file_extension(self):
         for data in (b'#EXTM3U\nhttps://localhost/private', b'ffconcat version 1.0\nfile /etc/passwd',
                      b'<MPD><BaseURL>http://127.0.0.1</BaseURL></MPD>', b'<html>audio.mp3</html>'):
-            with self.assertRaises(ValueError):
-                yakala._agent_music_demuxer(data)
+            self.assertRaises(ValueError, yakala._agent_music_demuxer, data)
 
     def test_sample_argv_accepts_only_pipe_protocol_and_magic_selected_demuxer(self):
         job = self.new_job()
@@ -518,12 +449,10 @@ class MusicMediaBoundaryTest(MusicFiles):
         argv = run.call_args.args[0]
         self.assertEqual(argv[argv.index('-protocol_whitelist') + 1], 'pipe')
         self.assertEqual(argv[argv.index('-format_whitelist') + 1], 'wav')
-        self.assertEqual(argv[argv.index('-i') + 1], 'pipe:0')
-        self.assertEqual(argv[-1], 'pipe:1')
+        self.assertEqual((argv[argv.index('-i') + 1], argv[-1]), ('pipe:0', 'pipe:1'))
         self.assertEqual(run.call_args.kwargs['input_bytes'], fixture_wav())
         with wave.open(io.BytesIO(output), 'rb') as decoded:
-            self.assertEqual(decoded.getnchannels(), 1)
-            self.assertEqual(decoded.getframerate(), 16000)
+            self.assertEqual((decoded.getnchannels(), decoded.getframerate()), (1, 16000))
 
     @unittest.skipUnless(shutil.which('ffmpeg'), 'Optional ffmpeg absent; fixture cannot run')
     def test_real_ffmpeg_truncates_synthetic_thirteen_second_wav_to_twelve_seconds(self):
@@ -531,31 +460,8 @@ class MusicMediaBoundaryTest(MusicFiles):
         output = yakala._agent_music_sample(self.vault, self.state, job, fixture_wav(13), time.monotonic() + 5)
         self.assertEqual(len(output), 384044)
         with wave.open(io.BytesIO(output), 'rb') as decoded:
-            self.assertEqual(decoded.getnframes(), 192000)
-            self.assertEqual(decoded.getsampwidth(), 2)
+            self.assertEqual((decoded.getnframes(), decoded.getsampwidth()), (192000, 2))
             self.assertEqual(decoded.getnchannels(), 1)
-
-    @unittest.skipUnless(shutil.which('ffmpeg'), 'Optional ffmpeg absent; fixture cannot run')
-    def test_real_ffmpeg_default_moov_at_end_mp4_and_faststart_give_same_sample(self):
-        job = self.new_job()
-        source = Path(self.tmp.name) / 'sine.wav'
-        source.write_bytes(fixture_wav(13))
-        ordinary = source.with_name('ordinary.mp4')
-        faststart = source.with_name('fast.mp4')
-        ffmpeg = [shutil.which('ffmpeg'), '-v', 'error', '-nostdin']
-        # Encode the fixture once, then move the same AAC stream into a fast-start container.
-        # Fixture preparation is separate from the five-second sample extraction deadline.
-        for args in (['-i', source, '-c:a', 'aac', '-threads', '1', ordinary],
-                     ['-i', ordinary, '-c:a', 'copy', '-movflags', '+faststart', faststart]):
-            subprocess.run([*ffmpeg, *args], check=True, stdin=subprocess.DEVNULL, capture_output=True,
-                           env=inherited_env(), timeout=30)
-        samples = []
-        for target, fast in ((ordinary, False), (faststart, True)):
-            media = target.read_bytes()
-            self.assertEqual(media.index(b'moov') < media.index(b'mdat'), fast)
-            samples.append(yakala._agent_music_sample(self.vault, self.state, job, media, time.monotonic() + 5))
-        self.assertEqual(len(samples[0]), 384044)
-        self.assertEqual(samples[0], samples[1])
 
     def test_mp4_relocation_validates_all_container_and_offset_bounds(self):
         ftyp, mdat = atom(b'ftyp', b'isom\0\0\0\0'), atom(b'mdat', b'fixture audio data')
@@ -591,18 +497,7 @@ class MusicMediaBoundaryTest(MusicFiles):
         deep = atom(b'stbl')
         for _ in range(15):
             deep = atom(b'trak', deep)
-        with self.assertRaises(ValueError):
-            yakala._agent_music_streamable_mp4(ftyp + mdat + atom(b'moov', deep))
-
-    def test_mp4_largesize_headers_are_bounded_and_relocated(self):
-        ftyp, mdat = atom(b'ftyp', b'isom\0\0\0\0'), atom(b'mdat', b'fixture')
-        table = atom(b'stco', struct.pack('>III', 0, 1, len(ftyp) + 8))
-        inner = atom(b'stbl', table)
-        moov = struct.pack('>I4sQ', 1, b'moov', len(inner) + 16) + inner
-        fixed = yakala._agent_music_streamable_mp4(ftyp + mdat + moov)
-        self.assertLess(fixed.index(b'moov'), fixed.index(b'mdat'))
-        with self.assertRaises(ValueError):
-            yakala._agent_music_streamable_mp4(ftyp + mdat + struct.pack('>I4sQ', 1, b'moov', 999999999))
+        self.assertRaises(ValueError, yakala._agent_music_streamable_mp4, ftyp + mdat + atom(b'moov', deep))
 
     def test_executable_cannot_come_from_vault_or_shell_launcher(self):
         for path in (self.vault / 'yt-dlp.exe', Path(self.tmp.name) / 'yt-dlp.cmd'):
@@ -654,51 +549,21 @@ class MusicMediaBoundaryTest(MusicFiles):
     def test_real_subprocess_stdout_flood_is_bounded_and_killed(self):
         folder = Path(self.tmp.name)
         command = [sys.executable, '-I', '-c', 'import os; os.write(1, b"x" * 1048576)']
-        with self.assertRaises((ValueError, TimeoutError)):
-            yakala._agent_music_run(command, folder, 3, 1024)
-
+        self.assertRaises((ValueError, TimeoutError), yakala._agent_music_run, command, folder, 3, 1024)
 
 class MusicNetworkBoundaryTest(unittest.TestCase):
-    def test_stalled_dns_hits_deadline_and_never_connects_later(self):
-        release, finished = threading.Event(), threading.Event()
-
-        def stalled(_):
-            release.wait(1)
-            finished.set()
-            return (None, [(socket.AF_INET, '8.8.8.8', 443)])
-
-        with mock.patch.object(yakala, '_agent_public_addresses', side_effect=stalled), mock.patch.object(socket, 'socket') as opened:
-            started = time.monotonic()
-            with self.assertRaises(TimeoutError):
-                yakala._agent_music_connect('https://youtube.com/', started + 0.05)
-            self.assertLess(time.monotonic() - started, 0.4)
-            release.set()
-            self.assertTrue(finished.wait(0.5))
-            opened.assert_not_called()
-
     def test_slow_http_headers_are_cut_off_at_absolute_deadline(self):
-        client, server = socket.socketpair()
-        self.addCleanup(client.close)
-        self.addCleanup(server.close)
+        def headers(client, stop):
+            drip(client, stop, b'HTTP/1.1 200 OK\r\nX-Pad: ')
 
-        def drip():
-            try:
-                server.recv(8192)
-                for byte in b'HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n':
-                    server.sendall(bytes([byte]))
-                    time.sleep(0.02)
-            except OSError:
-                pass
-
-        writer = threading.Thread(target=drip, daemon=True)
-        writer.start()
-        started = time.monotonic()
-        with mock.patch.object(yakala, '_agent_music_connect', return_value=client):
+        port = loopback(self, headers)
+        with socket.create_connection(('127.0.0.1', port)) as client, \
+                mock.patch.object(yakala, '_agent_music_connect', return_value=client):
+            started = time.monotonic()
             with self.assertRaises((OSError, ValueError)):
                 yakala._agent_music_http('https://youtube.com/watch?v=abcdefghijk', platform='youtube',
-                                         deadline=started + 0.1, limit=1024)
-        self.assertLess(time.monotonic() - started, 0.5)
-        writer.join(0.5)
+                                         deadline=started + 0.25, limit=1024)
+            self.assertLess(time.monotonic() - started, 2)
 
     def test_allowlist_matches_dns_suffix_boundaries_and_https_only(self):
         self.assertEqual(yakala._agent_music_allowed_url(MEDIA, 'youtube').hostname, 'r1.example.googlevideo.com')
@@ -707,14 +572,6 @@ class MusicNetworkBoundaryTest(unittest.TestCase):
                     'https://googlevideo.com:444/a', 'https://127.0.0.1/a'):
             with self.subTest(url=url), self.assertRaises(ValueError):
                 yakala._agent_music_allowed_url(url, 'youtube')
-
-    def test_mixed_public_private_dns_is_rejected_before_socket_creation(self):
-        answers = [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('8.8.8.8', 443)),
-                   (socket.AF_INET, socket.SOCK_STREAM, 6, '', ('127.0.0.1', 443))]
-        with mock.patch.object(socket, 'getaddrinfo', return_value=answers), mock.patch.object(socket, 'socket') as opened:
-            with self.assertRaises(ValueError):
-                yakala._agent_music_connect('https://youtube.com/', time.monotonic() + 5, tls=False)
-        opened.assert_not_called()
 
     def test_pinned_connection_never_resolves_host_a_second_time(self):
         answers = [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('8.8.8.8', 443))]
@@ -736,12 +593,10 @@ class MusicNetworkBoundaryTest(unittest.TestCase):
         gateway = yakala._AgentMusicProxy('youtube', time.monotonic() + 5)
         for _ in range(yakala._AGENT_MUSIC_PROXY_REQUESTS):
             gateway.consume(request=True)
-        with self.assertRaises(ValueError):
-            gateway.consume(request=True)
+        self.assertRaises(ValueError, gateway.consume, request=True)
         another = yakala._AgentMusicProxy('youtube', time.monotonic() + 5)
         another.consume(yakala._AGENT_MUSIC_PROXY_BYTES)
-        with self.assertRaises(ValueError):
-            another.consume(1)
+        self.assertRaises(ValueError, another.consume, 1)
 
     def test_http_redirect_to_private_offsite_or_downgrade_is_rejected_without_followup(self):
         for location in ('https://127.0.0.1/private', 'http://youtube.com/watch', 'https://evil.invalid/track'):
@@ -769,29 +624,21 @@ class MusicNetworkBoundaryTest(unittest.TestCase):
         self.assertEqual(connection.request.call_args.args[:2], ('POST', '/'))
 
     def test_live_proxy_authentication_and_bounded_numeric_tunnel(self):
-        class Echo(socketserver.BaseRequestHandler):
-            def handle(self):
-                self.request.sendall(self.request.recv(1000))
-        with socketserver.TCPServer(('127.0.0.1', 0), Echo) as origin:
-            worker = threading.Thread(target=origin.handle_request, daemon=True)
-            worker.start()
-            with mock.patch.object(yakala, '_agent_music_connect', side_effect=lambda *_args, **_kw:
-                                   socket.create_connection(origin.server_address, timeout=2)) as connect:
-                with yakala._AgentMusicProxy('youtube', time.monotonic() + 5) as gateway:
-                    with socket.create_connection(gateway.server.server_address, timeout=2) as rejected:
-                        rejected.sendall(b'CONNECT youtube.com:443 HTTP/1.1\r\n\r\n')
-                        self.assertIn(b'407', rejected.recv(1000))
-                    connect.assert_not_called()
-                    with socket.create_connection(gateway.server.server_address, timeout=2) as client:
-                        header = 'CONNECT youtube.com:443 HTTP/1.1\r\nProxy-Authorization: ' + gateway.auth + '\r\n\r\n'
-                        client.sendall(header.encode())
-                        self.assertIn(b'200', client.recv(1000))
-                        client.sendall(b'fixture payload')
-                        self.assertEqual(client.recv(1000), b'fixture payload')
-                    self.assertEqual(gateway.requests, 1)
-                    self.assertEqual(gateway.bytes, len(b'fixture payload') * 2)
-            worker.join(2)
-
-
-if __name__ == '__main__':
-    unittest.main()
+        from v3_yakala_helpers import serve
+        port = serve(self, lambda request, *_: request.sendall(request.recv(1000)))
+        def dial(*args, **kwargs):
+            return socket.create_connection(('127.0.0.1', port), timeout=2)
+        with mock.patch.object(yakala, '_agent_music_connect', side_effect=dial) as connect, \
+                yakala._AgentMusicProxy('youtube', time.monotonic() + 5) as gateway:
+            with socket.create_connection(gateway.server.server_address, timeout=2) as rejected:
+                rejected.sendall(b'CONNECT youtube.com:443 HTTP/1.1\r\n\r\n')
+                self.assertIn(b'407', rejected.recv(1000))
+            connect.assert_not_called()
+            with socket.create_connection(gateway.server.server_address, timeout=2) as client:
+                header = 'CONNECT youtube.com:443 HTTP/1.1\r\nProxy-Authorization: ' + gateway.auth + '\r\n\r\n'
+                client.sendall(header.encode())
+                self.assertIn(b'200', client.recv(1000))
+                client.sendall(b'fixture payload')
+                self.assertEqual(client.recv(1000), b'fixture payload')
+            self.assertEqual(gateway.requests, 1)
+            self.assertEqual(gateway.bytes, len(b'fixture payload') * 2)

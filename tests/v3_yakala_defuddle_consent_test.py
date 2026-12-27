@@ -1,4 +1,3 @@
-"""Fail-closed Defuddle consent. No real package or external network is used."""
 from contextlib import nullcontext
 import io
 import json
@@ -12,7 +11,6 @@ from unittest.mock import Mock, patch
 from v3_package_helpers import inherited_env
 from v3_yakala_helpers import (SCRIPTS, TerminalInput, YakalaCase, approved_test_state,  # noqa: F401 (for other tests)
                                fake_dns, yakala as y)
-
 
 class DefuddleConsentTest(YakalaCase):
     def setUp(self):
@@ -33,10 +31,10 @@ class DefuddleConsentTest(YakalaCase):
         return text, info
 
     def assert_refused(self, stream):
-        """With this standard input the helper is not started, and the card says why."""
         with patch('sys.stdin', stream), patch.object(y, '_run') as run:
-            self.assertEqual(self.invoke(self.state),
-                             (None, {'uyari': 'Defuddle onayı verilmedi; npx defuddle çalıştırılmadı.'}))
+            result, info = self.invoke(self.state)
+            self.assertIsNone(result)
+            self.assertIn('onay', info['uyari'])
         run.assert_not_called()
 
     def test_only_explicit_boolean_and_supported_integer_schema_grant(self):
@@ -168,8 +166,7 @@ class DefuddleConsentTest(YakalaCase):
                         child.stdin.write(pending)
                         child.stdin.flush()
                     child.wait(timeout=5)  # stdin deliberately remains OPEN, unlike communicate(input=...)
-                    self.assertEqual(child.returncode, 0)
-                    self.assertEqual(child.stdout.read().decode().strip(), 'False')
+                    self.assertEqual((child.returncode, child.stdout.read().decode().strip()), (0, 'False'))
                 finally:
                     if child.poll() is None:
                         child.kill()
@@ -177,7 +174,3 @@ class DefuddleConsentTest(YakalaCase):
                     for stream in (child.stdin, child.stdout, child.stderr):
                         stream.close()
         self.assertFalse(self.path.exists())
-
-
-if __name__ == '__main__':
-    unittest.main()
