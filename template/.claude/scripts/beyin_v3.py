@@ -2598,6 +2598,7 @@ class MemoryStore:
         those but their id, the hash of the path: every session would open with the same few old ones.
         """
         records, allowed = self._records(), _allowed_statuses(("active", "waiting", "inbox"))
+        records = [r for r in records if r.get("id")]  # an odd row costs only itself
         superseded = self._superseded_ids(records)
         # The Turkish words open a task only: a waiting Yakala card (durum: bekliyor) has its own notice.
         records = [r for r in records if r["id"] not in superseded and (_status_allowed(r, allowed) or _is_open_task(r)) and (
@@ -2606,10 +2607,10 @@ class MemoryStore:
         due = _due_order([r for r in records if is_due_task(r, today)])
         ids, fresh, stale = {r["id"] for r in due}, [], 0
         records = due + [r for r in records if r["id"] not in ids]
-        for at in range(0, len(records), 16):  # only what is about to be delivered has to be read
-            current, changed = self._eligible(audience, project, records=records[at:at + 16])
+        for at in range(0, len(records), max(1, limit)):  # only what is about to be delivered has to be read
+            current, changed = self._eligible(audience, project, records=records[at:at + max(1, limit)])
             fresh, stale = fresh + current, stale + changed
-            if len(fresh) >= 2 * limit:
+            if len(fresh) >= limit:
                 break
         return pack_context(fresh, limit, budget_chars, stale)
 

@@ -48,8 +48,7 @@ class TermDictionaryBoundsTest(unittest.TestCase):
         self.ingest('dict', dictionary, 'knowledge/Sozluk.md')
         self.assertLessEqual(len(dictionary.encode('utf-8')), self.module.TERM_DICTIONARY_MAX_BYTES)
         started = time.perf_counter()
-        ids = [r['id'] for r in self.store._retrieve(query, explicit=True, term_dictionary=True,
-                                                    candidate_only=True)]
+        ids = [r['id'] for r in self.store.candidates(query)]
         elapsed = time.perf_counter() - started
         self.assertIn('note', ids)
         self.assertLess(elapsed, TIME_LIMIT, f'dictionary expansion took {elapsed:.1f}s')
@@ -92,8 +91,7 @@ class TermDictionaryBoundsTest(unittest.TestCase):
         self.assertEqual(expanded, set(stems[:self.module.TERM_DICTIONARY_CAP]))
 
     def list_text(self, query, rid):
-        records = self.store._retrieve(query, explicit=True, term_dictionary=True, limit=32,
-                                       list_mode=True)['records']
+        records = self.store.retrieve(query, explicit=True, limit=32, list_mode=True)['records']
         found = [r for r in records if r['id'] == rid]
         self.assertTrue(found, f'{rid} missing from the list')
         return found[0]['text']

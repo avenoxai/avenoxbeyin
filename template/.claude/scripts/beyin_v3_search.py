@@ -109,7 +109,7 @@ WHOLE = 0.66  # "X hakkında ne var" asks for notes: one that holds this share o
 NAMED = 0.8  # and so is one that holds every word of a prompt that says nothing but names ("zirkon"), from this score on
 BY_NAME = 1.5  # a note whose name holds all that was asked for goes before others by this much; it makes none certain
 EVERYDAY_WEIGHT = 0.3
-SPELLED_WEIGHT = 0.6  # of a word one letter away from the one that was written
+SPELLED_WEIGHT = 0.6  # of a word one letter away from the one that was written, or that the user's dictionary has for it
 WEAKER = 0.7  # an automatic turn leaves out notes below this share of the best one
 MOST = 3  # notes with one automatic turn
 ROOMY = 3 * PASSAGE  # a note up to this long is delivered whole where there is room, of a longer one the parts around
@@ -342,11 +342,11 @@ def _spelled(db, word, level):
         "SELECT 1 FROM notes WHERE note = p.passage >> ? AND level <= ? AND NOT retired)", [*near[at:at + 900], BITS, level])]
 
 
-def rank(db, words, level, long=False, light=frozenset()):
+def rank(db, words, level, long=False, light=frozenset(), meant={}):
     """([[score, note id, digest, passage number, the note's second passage or None, share]], {word: spellings one letter
     away}, {spelling: its weight}), best first.
 
-    words: {word: [spellings, those of a vault without the first ones]}. A score is counted in words that only one note
+    words: {word: [spellings, those of a vault without the first ones]}. meant: {word: the user's own words for it}. A score is counted in words that only one note
     holds: 1.0 is one such word, met once. share: how much of what was asked, the light words aside, the passage holds;
     9 when it holds a code like D-68.
     """
@@ -372,6 +372,7 @@ def rank(db, words, level, long=False, light=frozenset()):
         if not any(ask(word, sorted(spellings)) for spellings in words[word]) and len(fixes) < 12 and 5 <= len(word) <= 24 and word.isalpha():
             fixes[word] = [near for near in _spelled(db, word, level) if near not in words]
             ask(word, fixes[word], SPELLED_WEIGHT)
+        ask(word, sorted(meant.get(word, ())), SPELLED_WEIGHT)
     asked = sorted(asked, key=lambda row: (-row[0], row[1]))[:LONG_WORDS if long else QUERY_WORDS]
     if not asked:
         return [], fixes, {}
@@ -423,7 +424,7 @@ def _needed(query, words):
 
 
 def _users_words(store, db, words, audience):
-    """Adds the user's own spellings to words, and returns them: knowledge/Sozluk.md and the dictation aliases."""
+    """{word: the user's own words for it}, of knowledge/Sozluk.md and the dictation aliases."""
     rows = db.execute("SELECT payload FROM vault.records JOIN notes USING (id) WHERE NOT retired AND instr(payload, ?)",
                       (TERM_DICTIONARY_SOURCE,)).fetchall()
     records = [record for record in (json.loads(payload) for payload, in rows) if record["source"] == TERM_DICTIONARY_SOURCE]
@@ -432,8 +433,6 @@ def _users_words(store, db, words, audience):
         _dictionary_expansion(_term_dictionary(store._eligible(audience, records=records)[0]), set(words), meant)
     for heard, name in _dictation_aliases(store.vault_root).items():
         meant.setdefault(_stem(heard), set()).add(_stem(name))
-    for word in words.keys() & meant.keys():
-        words[word][0] |= meant[word]
     return meant
 
 
@@ -483,7 +482,7 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         # Beside the name of a project an everyday word is the topic: "Lale Bahçe kontrol listesi".
         common = frozenset() if own else EVERYDAY if about else _LIGHT
         light = linked | {word for word in words if common & (words[word][0] | {word})}
-        rows, fixes, weights = rank(db, words, LEVELS[audience], long=length > LONG_CHARS or len(words) > LONG_TERMS, light=light)
+        rows, fixes, weights = rank(db, words, LEVELS[audience], long=length > LONG_CHARS or len(words) > LONG_TERMS, light=light, meant=meant)
         spelled.append({**meant, **{word: near for word, near in fixes.items() if near}})
         doubts += [(word, stem, test, weights[stem]) for word, (stem, test) in second.items() if stem in weights]
         for row in rows:  # a note is as good as the better wording says, and better when both bring it
@@ -627,10 +626,12 @@ def context_for(store, harness, query, project=None, audience="internal", status
         return _strict_pack(chosen, limit, budget_chars, stale)
     chosen, more = chosen[:2 * limit], len(chosen[2 * limit:])
     wording, records = {row[1]["id"]: row[4] for row in chosen}, [row[1] for row in chosen]
-    # The text around a word that was corrected answers as well.
-    near = {words: " ".join([words, *sorted({form for forms in found.values() for form in forms})])
-            for words, found in zip((query, also), fixes)}
-    around = {id: near[words] for id, words in wording.items()}
+    # A note without the word that was typed is cut around the one that brought it.
+    around, other = dict(wording), dict(zip((query, also), fixes))
+    for record in records:
+        if found := other[wording[record["id"]]]:
+            lost = found.keys() - _counts(record["text"]).keys()
+            around[record["id"]] += "".join(" " + form for word in sorted(lost) for form in sorted(found[word]))
     if list_mode:
         result = pack_list_context([dict(row[1], score=round(row[0], 3)) for row in chosen], limit, budget_chars, stale, around, project)
     else:
