@@ -156,7 +156,7 @@ class DoctorUnreadableAndCompanionTest(InstalledCase):
         self.assertEqual(report['status'], 'needs_attention')
         self.assertEqual([(row['path'], row['reason']) for row in report['katman']['degisen_yonetilen']],
                          [('.claude/settings.local.json', 'deleted')])
-        self.assertIn('.claude/settings.local.json', self.beyin('doctor', '--human'))
+        self.assertIn('silinmiş: .claude/settings.local.json', self.beyin('doctor', '--human'))
         self.install()
         self.assertTrue(hooks.is_file())
         self.assertEqual(self.doctor()['katman']['degisen_yonetilen'], [])
@@ -421,6 +421,11 @@ class CompanionEdgeCasesTest(unittest.TestCase):
         self.assertNotIn('knowledge/v3/outcomes.md', human)
     def test_unreadable_note_reason_sanitizes_fallback(self):
         entry = load_entry()
+        self.assertIn('izin', entry.unreadable_note_reason('Permission denied'))
+        self.assertIn('JSON', entry.unreadable_note_reason('Expecting property name enclosed in double quotes'))
+        self.assertIn('git çakışma', entry.unreadable_note_reason('unresolved git conflict markers'))
+        self.assertIn('.diverged', entry.unreadable_note_reason(
+            'interrupted receipt of an earlier version cannot be read back (unresolved git conflict markers)'))
         fallback = entry.unreadable_note_reason('custom\nline\u202e\x1b[31merror')
         for fragment in ('\n', '\u202e', '\x1b'):
             self.assertNotIn(fragment, fallback)

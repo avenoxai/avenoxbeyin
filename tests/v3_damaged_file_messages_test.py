@@ -88,7 +88,7 @@ class ExplainTest(unittest.TestCase):
     def setUp(self):
         self.path = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'ayar.json'
     def hint(self, exc=None):
-        with self.assertRaises(type(exc or ValueError())) as caught, files.about(self.path):
+        with self.assertRaises(type(exc or ValueError())) as caught, files.about('outer.json'), files.about(self.path):
             raise exc or ValueError('refused')
         found = files.explain(caught.exception)
         self.assertEqual(found['file'], str(self.path))
@@ -102,14 +102,15 @@ class ExplainTest(unittest.TestCase):
             with self.subTest(problem):
                 self.path.write_bytes(raw)
                 self.assertIn('ayar.json ' + problem, self.hint())
-    def test_missing_field_is_named(self):
+    def test_missing_file_and_missing_field_are_distinct(self):
+        self.assertIn('ayar.json bulunamadı', self.hint())
         self.path.write_bytes(b'{"schema": 1}')
         self.assertIn('ayar.json eksik: "vault" alanı yok', self.hint(KeyError('vault')))
     def test_unreadable_file_asks_for_the_permission(self):
         self.path.write_bytes(b'{}')
         with patch('builtins.open', side_effect=PermissionError(13, 'Permission denied')):
             hint = self.hint()
-        self.assertIn('okuma izni', hint)
+        self.assertIn('okuma iznini geri verin', hint)
     def test_a_write_that_failed_does_not_blame_a_healthy_file(self):
         self.path.write_bytes(b'{}')
         for code in (errno.ENOSPC, errno.EROFS, errno.EACCES):
