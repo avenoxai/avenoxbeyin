@@ -644,6 +644,22 @@ class HookInstallerTest(unittest.TestCase):
             self.assertNotIn('160.000', json.dumps(result))
         self.assertFalse(list((self.state / 'receipt-reminders').glob('*.pending-context-fill')))
 
+    def test_claude_context_fill_switched_off_after_stop_is_not_said(self):
+        from beyin_v3_context_fill import save_config
+        transcript = self.fill_transcript()
+        self.env['BEYIN_V3_RECEIPT_REMINDER'] = 'context'
+        # Disabling context-fill after Stop suppresses delivery and clears the stale marker.
+        self.assertEqual(self.lifecycle('Stop', 'disabled', transcript=transcript), {})
+        save_config(self.state, dict(enabled=False, first_threshold=150000, repeat_threshold=75000))
+        self.assertEqual(self.lifecycle('UserPromptSubmit', 'disabled', prompt='merhaba'), {})
+        self.assertFalse(list((self.state / 'receipt-reminders').glob('*.pending-context-fill')))
+        # Muting reminders via BEYIN_V3_NO_RECEIPT_REMINDER=1 suppresses delivery and clears the stale marker.
+        save_config(self.state, dict(enabled=True, first_threshold=150000, repeat_threshold=75000))
+        self.assertEqual(self.lifecycle('Stop', 'muted', transcript=transcript), {})
+        self.env['BEYIN_V3_NO_RECEIPT_REMINDER'] = '1'
+        self.assertEqual(self.lifecycle('UserPromptSubmit', 'muted', prompt='merhaba'), {})
+        self.assertFalse(list((self.state / 'receipt-reminders').glob('*.pending-context-fill')))
+
     def test_claude_context_fill_is_said_at_once_when_it_cannot_be_kept(self):
         transcript = self.fill_transcript()
         self.env['BEYIN_V3_RECEIPT_REMINDER'] = 'context'

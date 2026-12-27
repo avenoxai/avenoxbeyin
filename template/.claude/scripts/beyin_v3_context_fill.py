@@ -275,7 +275,9 @@ def context_fill_reminder(payload, state_dir, harness, event, *, transcript_sess
         deferred = harness == "claude" and (note.with_suffix(".prompt").is_file() if bridged else
                                             os.environ.get("BEYIN_V3_RECEIPT_REMINDER") == "context")
         if event == "UserPromptSubmit" and deferred:
-            return _kept_reminder(payload, note, bridged)
+            kept = _kept_reminder(payload, note, bridged)  # taken off the disk even when it was switched off since
+            off = kept and (os.environ.get("BEYIN_V3_NO_RECEIPT_REMINDER") == "1" or not load_config(state_dir)["enabled"])
+            return None if off else kept
         from beyin_v3_hook import antigravity_continued_stop, reminder_opt_out
         if (event != "Stop" or payload.get("stop_hook_active") is True
                 or os.environ.get("BEYIN_V3_NO_RECEIPT_REMINDER") == "1"
