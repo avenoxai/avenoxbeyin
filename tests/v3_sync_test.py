@@ -475,8 +475,8 @@ class SourceSyncTest(unittest.TestCase):
         # Each side may hold words written on one device only: said once, and never with the advice to delete one.
         line, = [line for line in text.splitlines() if name in line]
         reason, = [w['reason'] for w in report['warnings'] if w['source'] == name]
-        from beyin_v3_recap import _format_unreadable_line
-        for advice in (line, _format_unreadable_line(dict(source=name, kind='sync_copy'))):
+        from beyin_v3_recap import _UNREADABLE_TR
+        for advice in (line, _UNREADABLE_TR['sync_copy']):
             self.assertIn('asıl notta birleştirin', advice)
             self.assertNotIn('sil', advice)
         self.assertNotIn('delete', reason)
