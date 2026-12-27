@@ -714,20 +714,26 @@ def search(store, query, project=None, audience="internal", statuses=None, limit
     # promised to write nothing (--no-sync, the panel) takes the index as it is.
     chosen, spelled, stale, partial = _ask(store, 1.0 if strict else 20.0, write and (strict or not store.read_only), ask)
     # A note can move or turn private while others were read: look once more before it leaves.
-    ready, more = chosen[:2 * limit], chosen[2 * limit:]
-    still = {r["id"] for r in store._eligible(audience, project, records=[row[1] for row in ready])[0]}
-    ready = [row for row in ready if row[1]["id"] in still]
-    if any(_is_task(row[1]) and not row[1].keys().isdisjoint(TASK_SEARCH_FIELDS) for row in ready):
-        # Secrets in the fields of a task stay here, and a note that only they brought.
-        screen = store.task_screen()
-        for row in ready[:]:
-            shown = screen(row[1])
-            if shown != row[1]:
-                asked = _question(row[4], project, strict)[0]
-                if asked and asked.keys().isdisjoint(_counts(_delivered_text([shown.get(key) for key in shown if key != "source_sha256"]))):
-                    ready.remove(row)
-                row[1] = shown
-    return ready + more, spelled, stale, partial
+    if not chosen or limit == 0:
+        store._eligible(audience, project, records=[])
+    need, ready, at, screen = 2 * limit, [], 0, None
+    while len(ready) < need and at < len(chosen):
+        batch = chosen[at:at + need - len(ready)]
+        at += len(batch)
+        still = {r["id"] for r in store._eligible(audience, project, records=[row[1] for row in batch])[0]}
+        batch = [row for row in batch if row[1]["id"] in still]
+        if any(_is_task(row[1]) and not row[1].keys().isdisjoint(TASK_SEARCH_FIELDS) for row in batch):
+            # Secrets in the fields of a task stay here, and a note that only they brought.
+            screen = screen or store.task_screen()
+            for row in batch[:]:
+                shown = screen(row[1])
+                if shown != row[1]:
+                    asked = _question(row[4], project, strict)[0]
+                    if asked and asked.keys().isdisjoint(_counts(_delivered_text([shown.get(key) for key in shown if key != "source_sha256"]))):
+                        batch.remove(row)
+                    row[1] = shown
+        ready.extend(batch)
+    return ready + chosen[at:], spelled, stale, partial
 
 
 def _originals(chosen):
