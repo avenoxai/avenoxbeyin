@@ -1107,12 +1107,15 @@ def read_shortcut(link, scratch):
     """Target, arguments and hotkey as the shell reads them back from the file, character for character.
 
     Through Shell.Application, not WScript.Shell: that one answers in the ANSI code page too.
+    GetLink.Arguments stops at 259 UTF-16 code units; the item property returns the full string.
     """
     out, link = Path(scratch) / 'shortcut.json', Path(link)
     powershell("$ErrorActionPreference = 'Stop'\n"
-               '$l = (New-Object -ComObject Shell.Application).NameSpace(' + yakala._ps_quote(link.parent) + ').ParseName(' +
-               yakala._ps_quote(link.name) + ').GetLink\n'
-               '$o = @{ target = $l.Path; arguments = $l.Arguments; hotkey = [int]$l.Hotkey }\n'
+               '$item = (New-Object -ComObject Shell.Application).NameSpace(' + yakala._ps_quote(link.parent) + ').ParseName(' +
+               yakala._ps_quote(link.name) + ')\n'
+               '$l = $item.GetLink\n'
+               '$arguments = $item.ExtendedProperty("System.Link.Arguments")\n'
+               '$o = @{ target = $l.Path; arguments = $arguments; hotkey = [int]$l.Hotkey }\n'
                '[IO.File]::WriteAllText(' + yakala._ps_quote(out) + ', (ConvertTo-Json $o), (New-Object Text.UTF8Encoding $false))')
     return json.loads(out.read_text(encoding='utf-8'))
 
@@ -1266,7 +1269,8 @@ class WindowsListenerTest(unittest.TestCase):
 
     def test_shortcut_content_and_clean_rewrite(self):
         link = self.root / 'kısayollar' / 'Beyne At Dinleyici deneme.lnk'
-        runner = self.state / 'yakala' / MODULE.name
+        # Keep the argument line longer than MAX_PATH even under a short TEMP.
+        runner = self.state / ('x' * 120) / 'yakala' / MODULE.name
         command = [str(runner), 'dinle', '--vault', str(self.vault), '--tus', KEY]
         yakala._windows_shortcut(link, sys.executable, yakala._argline(command))
         give_key(link)
