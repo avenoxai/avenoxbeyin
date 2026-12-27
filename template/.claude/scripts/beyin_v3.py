@@ -2310,7 +2310,8 @@ class MemoryStore:
         retired = self._superseded_ids() if records else ()
         records = [record for record in records
                    if record.get("id") not in retired and _status_allowed(record, None)]
-        records, stale_count = self._eligible(audience, records=records, source_filter=requested)
+        verified = {}
+        records, stale_count = self._eligible(audience, records=records, source_filter=requested, verified=verified)
         candidates = {name: [] for name in source_names}
         for record in records:
             source = record["source"]
@@ -2327,9 +2328,11 @@ class MemoryStore:
             chosen.append({key: record[key] for key in ("id", "source", "title", "kind", "status", "updated_at") if key in record})
             text = record.get("text", "")
             chosen[-1]["text"] = text_transform(name, text) if text_transform else text
-        result = {"records": chosen, "citations": [{"id": record["id"], "source": record["source"]} for record in chosen],
-                  "requested_sources": list(source_names), "missing_sources": missing,
-                  "stale_excluded": stale_count, "truncated": False}
+        result = PackedContext({
+            "records": chosen, "citations": [{"id": record["id"], "source": record["source"]} for record in chosen],
+            "requested_sources": list(source_names), "missing_sources": missing,
+            "stale_excluded": stale_count, "truncated": False})
+        result.sources = verified  # the exact bytes that passed the gate, for a caller that needs more than the text
         empty = json.loads(json.dumps(result))
         for record in empty["records"]:
             record["text"] = ""
@@ -2434,9 +2437,9 @@ class MemoryStore:
         return check
 
     def _eligible(self, audience="internal", project=None, rejected_only=False, records=None, max_read=None,
-                  *, source_filter=None):
+                  *, source_filter=None, verified=None):
         """Check visibility and scope before reading sources. Count only stale matches.
-        Homepage dependencies always resolve against the full index.
+        Homepage dependencies always resolve against the full index. `verified` receives {source: bytes}.
         """
         allowed = _allowed_visibilities(audience)
         if records is None:
@@ -2483,6 +2486,8 @@ class MemoryStore:
             except (ValueError, OSError):
                 stale_count += 1
                 continue
+            if verified is not None:
+                verified[source] = raw
             eligible.append(record)
         return eligible, stale_count
 

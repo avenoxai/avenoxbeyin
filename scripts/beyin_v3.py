@@ -1771,8 +1771,8 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
             pass
 
     for kind, name, expected in planned:
-        if not (vault / name).is_file():
-            continue
+        if (vault / name).is_symlink() or not (vault / name).is_file():
+            continue  # the user's own link stays, as in the check above
         try:
             original = (vault / name).read_bytes()
             if as_installed(name, original) and (original != expected or force):
