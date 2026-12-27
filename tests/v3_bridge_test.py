@@ -156,6 +156,30 @@ console.log(JSON.stringify(result))
 process.exit(0)
 """
 
+# Every place of the plugin that sees a prompt or a tool, with an interpreter that only writes down what it is sent.
+OPENCODE_PRIVACY_DRIVER = OPENCODE_HOOKS + r"""
+import { readFileSync, writeFileSync } from "node:fs"
+const [plugin, settings, python, recorder, sent, project] = process.argv.slice(1)
+writeFileSync(settings, JSON.stringify({ managed_by: "beyin-v3-bridge", python, command: [recorder, sent] }))
+const mod = await import(pathToFileURL(plugin).href)
+const session = { id: "s", location: { directory: project }, directory: project }
+const ctx = { session: { hook: register("session"), get: async () => session }, tool: { hook: register("tool") },
+              event: { subscribe: async function* () {} } }
+const cleanup = await mod.default.setup(ctx)
+await openSession("two")
+await openSession("two")
+await hooks["tool.execute.after"]?.({ sessionID: "two", tool: "edit", status: "completed", input: { text: "hi" } })
+await cleanup()
+const old = await mod.BeyinV3({ client: { session: { get: async () => ({ data: session }) } } })
+const parts = [{ type: "text", text: "hi" }]
+await old["chat.message"]({ sessionID: "one" }, { parts })
+await old["chat.message"]({ sessionID: "one" }, { parts })
+await old["tool.execute.after"]?.({ sessionID: "one", tool: "edit", args: { text: "hi" } })
+await old["experimental.session.compacting"]({ sessionID: "one" })
+console.log(JSON.stringify(readFileSync(sent, "utf8").trim().split("\n").map(JSON.parse)))
+process.exit(0)
+"""
+
 
 class BridgeFixture(unittest.TestCase):
     home_dir = 'home'
@@ -1815,7 +1839,7 @@ class BridgeTest(BridgeFixture):
         text = target.read_text(encoding='utf-8')
         self.assertIn(bridge.OPENCODE_MARKER, text)
         # The module is the same for every install; paths and roots live in the settings file.
-        self.assertEqual(text, bridge.OPENCODE_PLUGIN)
+        self.assertEqual(text, bridge.opencode_plugin())
         self.assertNotIn(str(self.vault), text)
         data = json.loads(settings.read_bytes())
         self.assertEqual(data['managed_by'], 'beyin-v3-bridge')
@@ -1883,6 +1907,15 @@ class BridgeTest(BridgeFixture):
         self.assertEqual({e['project'] for e in done}, {self.project.name},
                          'The session directory names the project, not the service directory')
         self.assertEqual(sorted(e['event'] for e in done), ['SessionEnd', 'SessionStart', 'Stop'])
+
+    def test_opencode_bridge_plugin_never_sends_a_prompt_or_a_tool(self):
+        recorder, sent = self.root / 'recorder.py', self.root / 'sent.jsonl'
+        recorder.write_text('import sys\nopen(sys.argv[1], "a").write(sys.stdin.read() + "\\n")\n', encoding='utf-8')
+        rows = self.run_plugin(OPENCODE_PRIVACY_DRIVER, bridge.global_opencode_settings_path(home=self.home),
+                               sys.executable, recorder, sent, self.project)
+        self.assertEqual(rows, [dict(hook_event_name=event, session_id=session, cwd=str(self.project))
+                                for session, event in (('two', 'SessionStart'), ('two', 'SessionEnd'),
+                                                       ('one', 'SessionStart'), ('one', 'PreCompact'))])
 
     def test_opencode_bridge_plugin_without_a_session_folder_sends_nothing(self):
         data = self.run_plugin(OPENCODE_NO_FOLDER_DRIVER, cwd=self.project)

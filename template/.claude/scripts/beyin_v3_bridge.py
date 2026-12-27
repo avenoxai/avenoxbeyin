@@ -1180,7 +1180,9 @@ def remove_gemini_md(home=None):
 OPENCODE_MARKER = '// beyin-v3-bridge: installer-owned, removed by --uninstall'
 OPENCODE_MANAGED = 'beyin-v3-bridge'
 
-OPENCODE_PLUGIN = r'''// beyin-v3-bridge: installer-owned, removed by --uninstall.
+# The global plugin follows sessions with the vault plugin's own code. Only its start differs: where it reads its
+# settings, and the four events it forwards.
+_OPENCODE_START = r'''// beyin-v3-bridge: installer-owned, removed by --uninstall.
 // OpenCode loads this global plugin in every directory; the bridge itself stays
 // silent inside a vault and outside the project roots it was installed for.
 import { execFile } from "node:child_process"
@@ -1192,6 +1194,9 @@ import { fileURLToPath } from "node:url"
 // a managed file read on every event: other roots or an uninstall apply to the next event.
 const SETTINGS = fileURLToPath(new URL("../beyin-v3-bridge.json", import.meta.url))
 const TIMEOUT = process.platform === "win32" ? 20000 : 6000
+const EVENTS = new Set(["SessionStart", "Stop", "PreCompact", "SessionEnd"])
+const WRITE_TOOLS = new Set()
+const runtimeState = () => true
 
 function settings() {
   try {
@@ -1204,9 +1209,10 @@ function settings() {
   }
 }
 
-function runBridge(payload) {
+function runHook(_state, { hook_event_name, session_id, cwd }) {
+  // Never a prompt or a tool. Without a session folder the bridge would see the service's own directory: send nothing.
   // Fail open: missing settings or interpreter, timeout or invalid output means no context.
-  const bridge = settings()
+  const bridge = EVENTS.has(hook_event_name) && cwd ? settings() : null
   if (!bridge) return Promise.resolve("")
   return new Promise((resolve) => {
     try {
@@ -1222,157 +1228,20 @@ function runBridge(payload) {
         })
       child.on("error", () => resolve(""))
       child.stdin.on("error", () => {})
-      child.stdin.end(JSON.stringify(payload))
+      child.stdin.end(JSON.stringify({ hook_event_name, session_id, cwd }))
     } catch {
       resolve("")
     }
   })
 }
 
-// The session's own folder: 2.x keeps it under location (checked on 2.0.18 and 2.2.6),
-// 1.x on the session itself.
-function directoryOf(value) {
-  const directory = value?.location?.directory ?? value?.directory
-  return typeof directory === "string" && directory ? directory : undefined
-}
-
-// Only the four lifecycle boundaries the bridge forwards; the project comes from the
-// session directory, never from the directory the OpenCode service was started in.
-function lifecycle(infoOf) {
-  const sessions = new Map()
-  const send = (event, id) => {
-    const info = sessions.get(id)
-    // Without a session folder the bridge would see the service's own directory: send nothing.
-    return info?.cwd ? runBridge({ hook_event_name: event, session_id: id, cwd: info.cwd }) : Promise.resolve("")
-  }
-  const tracked = (id) => {
-    const info = typeof id === "string" && id ? sessions.get(id) : undefined
-    return info && !info.child ? info : undefined
-  }
-  async function open(id) {
-    if (!sessions.has(id)) {
-      let info = {}
-      try {
-        info = (await infoOf(id)) || {}
-      } catch {}
-      // Sub-agent sessions never submit receipts; tracking them would report false gaps.
-      sessions.set(id, { child: Boolean(info.child), cwd: info.cwd, start: null, ended: false })
-    }
-    return sessions.get(id)
-  }
-  return {
-    sessions,
-    tracked,
-    async message(id) {
-      if (typeof id !== "string" || !id) return
-      const info = await open(id)
-      if (info.child || info.start !== null) return
-      info.start = await send("SessionStart", id)
-    },
-    // SessionStart context stays for the whole session.
-    context(id) {
-      const info = tracked(id)
-      return info && info.start ? [info.start] : []
-    },
-    async compact(id) {
-      if (tracked(id)) await send("PreCompact", id)
-    },
-    async stop(id) {
-      if (tracked(id)) await send("Stop", id)
-    },
-    async end(id) {
-      const info = tracked(id)
-      if (info && !info.ended) {
-        info.ended = true
-        await send("SessionEnd", id)
-      }
-      sessions.delete(id)
-    },
-  }
-}
-
-// OpenCode 1.x: a factory returning named hooks.
-export const BeyinV3 = async ({ client, directory } = {}) => {
-  const core = lifecycle(async (id) => {
-    let session
-    try {
-      session = (await client?.session?.get?.({ path: { id } }))?.data
-    } catch {}
-    return { child: session?.parentID, cwd: directoryOf(session) ?? directoryOf({ directory }) }
-  })
-  return {
-    "chat.message": async (input) => {
-      await core.message(input?.sessionID)
-    },
-    "experimental.chat.system.transform": async (input, output) => {
-      if (Array.isArray(output?.system)) output.system.push(...core.context(input?.sessionID))
-    },
-    "experimental.session.compacting": async (input) => {
-      await core.compact(input?.sessionID)
-    },
-    event: async ({ event } = {}) => {
-      if (event?.type === "session.idle") await core.stop(event.properties?.sessionID)
-      else if (event?.type === "session.deleted") await core.end(event.properties?.info?.id)
-    },
-  }
-}
-
-// OpenCode 2.x ends a turn with an execution event and no longer emits session.idle;
-// idle stays accepted so a release that brings it back cannot double Stop.
-const TURN_END = new Set(["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted", "session.idle"])
-
-// OpenCode 2.x: setup(ctx) registers hooks on the context and returns a cleanup.
-async function setup(ctx) {
-  const core = lifecycle(async (id) => {
-    let session
-    try {
-      session = await ctx?.session?.get?.({ sessionID: id })
-    } catch {}
-    return { child: session?.parentID, cwd: directoryOf(session) ?? directoryOf(ctx) }
-  })
-  const hook = async (register) => {
-    try {
-      await register()
-    } catch {}
-  }
-
-  await hook(() => ctx.session.hook("prompt", async (event) => {
-    await core.message(event?.sessionID)
-    const info = core.tracked(event?.sessionID)
-    if (info) info.awaitingStop = true
-  }))
-  await hook(() => ctx.session.hook("context", async (event) => {
-    if (Array.isArray(event?.system))
-      for (const text of core.context(event?.sessionID)) event.system.push({ type: "text", text })
-  }))
-  await hook(() => ctx.session.hook("compaction", async (event) => {
-    await core.compact(event?.sessionID)
-  }))
-
-  const controller = new AbortController()
-  ;(async () => {
-    try {
-      for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
-        const id = event?.data?.sessionID
-        const info = core.tracked(id)
-        if (TURN_END.has(event?.type) && info?.awaitingStop) {
-          info.awaitingStop = false
-          await core.stop(id)
-        } else if (event?.type === "session.deleted") await core.end(id)
-      }
-    } catch {}
-  })()
-
-  // The background service outlives any client, so SessionEnd also comes from cleanup.
-  return async () => {
-    controller.abort()
-    await Promise.all([...core.sessions.keys()].map((id) => core.end(id)))
-  }
-}
-
-// 2.x reads { id, setup }; 1.x (1.3.4+) reads { id, server } and ignores setup.
-export default { id: "beyin-v3-bridge", server: BeyinV3, setup }
 '''
+
+
+def opencode_plugin():
+    from beyin_v3_opencode import PLUGIN
+    sessions = PLUGIN[PLUGIN.index('// The hook reads at most'):]
+    return _OPENCODE_START + sessions.replace('id: "beyin-v3"', 'id: "beyin-v3-bridge"')
 
 
 def opencode_settings_content(vault, state, roots, events, context_chars):
@@ -1492,7 +1361,7 @@ def install_bridge(vault, state, harness, roots, events=None, context_chars=1500
         files = ((settings_path, snapshot, data.get('managed_by') == OPENCODE_MANAGED,
                   opencode_settings_content(vault, state, roots, events, context_chars)),
                  (target, plugin_snapshot, _managed_opencode_file(plugin_snapshot[0]),
-                  OPENCODE_PLUGIN))
+                  opencode_plugin()))
         for path, previous, managed, _ in files:
             if path.is_symlink() or (previous[1] is not None and not managed):
                 raise ValueError(f'{path.name} exists and is not managed; preserved')
@@ -1759,7 +1628,7 @@ def main(argv=None):
             roots = _checked_roots(args.project_root, vault)
             events = selected_events(harness, args.event)
             if harness == 'opencode':
-                result = {'plugin': str(global_opencode_plugin_path()), 'content': OPENCODE_PLUGIN,
+                result = {'plugin': str(global_opencode_plugin_path()), 'content': opencode_plugin(),
                           'settings': str(global_opencode_settings_path()),
                           'settings_content': opencode_settings_content(vault, state, roots, events, args.context_chars)}
                 return answer(result)
