@@ -2888,11 +2888,29 @@ def rollback_removes_beyin(state):
     return False
 
 
+def _stdin_is_terminal():
+    if sys.stdin is None or not sys.stdin.isatty():
+        return False
+    if sys.platform != 'win32':
+        return True
+    # Windows reports NUL as a tty, but GetConsoleMode rejects it with ERROR_INVALID_HANDLE.
+    try:
+        import ctypes
+        import msvcrt
+        handle = ctypes.c_void_p(msvcrt.get_osfhandle(sys.stdin.fileno()))
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        if not kernel.GetConsoleMode(handle, ctypes.byref(ctypes.c_ulong())):
+            return ctypes.get_last_error() != 6
+    except (AttributeError, ImportError, OSError, ValueError):
+        pass  # Keep asking if we cannot check the stream.
+    return True
+
+
 def _confirm_removal(human, state):
     """Say what this rollback does; in a terminal, ask. False when the user stops it."""
     print_human("Dikkat: bu kasada önceki bir Beyin sürümü yok. rollback ilk kurulumu geri alır, yani Beyin'i bu klasörden "
                 'kaldırır. Notlarınız silinmez. Yeniden kurmak için: ' + INSTALL_URL + '\n' + kept_state_text(state), sys.stderr)
-    if not (human and sys.stdin is not None and sys.stdin.isatty()):
+    if not (human and _stdin_is_terminal()):
         return True  # an agent or a script asked for exactly this command
     try:
         answer = input(safe_stream_text('Beyin kaldırılsın mı? [e/H] '))

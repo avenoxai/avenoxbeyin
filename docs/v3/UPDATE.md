@@ -102,7 +102,7 @@ Başka bir güncelleyici ya da yazıcı çalışıyor. Komut güncelleme kilidin
 python3 beyin.py rollback
 ```
 
-Yalnız son sistem işlemini geri alır, bir adım geriye gider; ikinci kez çalıştırınca `no update backup available` der. Notların silinmez, vault geçmişi geri sarılmaz. Hiç güncelleme yapmadıysan `rollback` ilk kurulumu geri alır: Beyin'i kaldırır, Kapı'yı da istemcilerden siler ve `uninstalled` döner. Terminalde önce sorar. Yakala kuruluysa durur, önce `yakala kaldir` ister. Aynı sürümü kurucuyla yeniden kurmak yedeği korur; kurucunun `--plan` çıktısındaki `preserved_rollback_version` hangi sürüme dönebileceğini gösterir.
+Yalnız son sistem işlemini geri alır, bir adım geriye gider; ikinci kez çalıştırınca `no update backup available` der. Notların silinmez, vault geçmişi geri sarılmaz. Hiç güncelleme yapmadıysan `rollback` ilk kurulumu geri alır: Beyin'i kaldırır, Kapı'yı da istemcilerden siler ve `uninstalled` döner. Terminalde önce sorar. Windows'ta standart girdi `NUL` ise onay beklemeden devam eder. Yakala kuruluysa durur, önce `yakala kaldir` ister. Aynı sürümü kurucuyla yeniden kurmak yedeği korur; kurucunun `--plan` çıktısındaki `preserved_rollback_version` hangi sürüme dönebileceğini gösterir.
 
 Güncellemeden sonra değiştirdiğin yönetilen bir dosya varsa `rollback conflict` ile durur ve dosyanın adını verir. Sonradan eklediğin izinler, kancalar, `AGENTS.md` ve `CLAUDE.md` içinde Beyin bloğunun dışına yazdıkların ve `.codex/config.toml` ayarların kalır.
 

@@ -19,7 +19,7 @@ Bu işlerin çoğunu ajanına söyleyerek de yaptırabilirsin. Terminalde komutl
 
 Türkçe harf kullanmadan da yazabilirsin: `bugun`, `esitle`, `guncelle`. Bu adlar 3.39.0 ile geldi. Eski adlar da çalışır: `context`, `recap`, `sync`, `doctor`, `update`, `preferences`. Belgelerde ve ajanının yazdıklarında bunları görürsün.
 
-Hiç güncelleme yapmadıysan `rollback` ilk kurulumu geri alır, yani Beyin'i kaldırır. Terminalde önce sorar. Notların kalır.
+Hiç güncelleme yapmadıysan `rollback` ilk kurulumu geri alır, yani Beyin'i kaldırır. Terminalde önce sorar. Windows'ta standart girdi `NUL` ise onay beklemeden devam eder. Notların kalır.
 
 ## Sık kullanılan ayarlar
 

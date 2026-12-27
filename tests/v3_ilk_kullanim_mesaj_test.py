@@ -655,6 +655,16 @@ class RollbackMessageTest(InstalledCase):
         done = self.run_beyin('rollback', '--json')
         self.assertEqual((done.returncode, done.stderr), (0, b''))
 
+    def test_rollback_with_devnull_stdin_removes_beyin_without_asking(self):
+        done = subprocess.run([sys.executable, 'beyin.py', 'rollback', '--human'], cwd=self.vault, env=self.env,
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+        shown = (done.stdout + done.stderr).decode('utf-8')
+        self.assertEqual(done.returncode, 0, shown)
+        self.assertNotIn('[e/H]', shown)
+        self.assertIn("Beyin'i bu klasörden kaldırır", shown)
+        self.assertFalse((self.vault / 'beyin.py').exists())
+        self.assertTrue((self.vault / 'Notlar/kahve.md').is_file())
+
     def test_a_person_in_a_terminal_is_asked_first(self):
         class Terminal(io.StringIO):
             def isatty(self):
