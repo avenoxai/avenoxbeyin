@@ -106,7 +106,7 @@ Kurulumdan sonra ajanına şunları söyle. Bunlar örnek mesajlar; kendi bilgil
 | **Geri bul** | Yeni bir sohbet aç: “Örnek projede hangi dili seçmiştik, neden? Kaynak notu göster.” |
 | **Görev oluştur** | “Örnek projenin ilk taslağını hazırlamam için bir görev oluştur.” |
 
-Üçüncü adımda cevabı ve notun dosya adını görürsen yeni sohbet notlarına ulaşıyor demektir.
+Üçüncü adımda cevabı ve notun dosya adını görürsen yeni sohbet notlarına ulaşıyor demektir. Beyin her mesajda not göstermez, yalnız emin olunca gösterir. Cevap gelmezse “Beyin'de ‘örnek proje’ diye ara ve dosya adını göster” de. [Not bulunamıyorsa](docs/v3/KOMUTLAR.md#bir-not-bulunamıyorsa)
 
 <details>
 <summary><strong>Kurulan beş skill ve isteğe bağlı paketler</strong></summary>
@@ -135,7 +135,7 @@ Kendi skill'lerin sessizce ezilmez. **İsteğe bağlı paketleri** kurucu getirm
 | **Claude Code** | Vault klasöründe yeni oturum aç. |
 | **Codex** | Yeni hook tanımlarını terminalde `/hooks`, masaüstünde `Settings > Hooks` ile incele; yeni oturum aç. |
 | **Cursor masaüstü** | Kasa klasörünü aç. Cursor, Claude ayarlarını kullanabilir. Notların sohbete otomatik geldiği henüz doğrulanmadı. [Ayarı kontrol et](docs/v3/PLATFORM-TESTS.md#cursor) |
-| **Google Antigravity** | Vault'u workspace olarak aç ve klasöre güven. [Kurulum](SETUP-V3.md) |
+| **Google Antigravity** | Vault'u workspace olarak aç ve klasöre güven. [Kurulum](SETUP-ANTIGRAVITY.md) |
 | **Kiro** | Hook'ları incele; yeni oturum aç. [Rehber](docs/v3/KIRO.md) |
 | **Hermes Agent** | Profilde `beyin-v3` eklentisini etkinleştir. Normal CLI/TUI için paketle gelen dizin uyarlamasını kur. [Rehber](docs/v3/HERMES.md) |
 | **OpenCode** | Vault klasöründe aç; eklenti yüklenir. [Rehber](docs/v3/OPENCODE.md) |

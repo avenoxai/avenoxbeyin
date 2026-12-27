@@ -149,6 +149,42 @@ class ShownCommandsTest(unittest.TestCase):
             self.assertEqual(done.returncode, 0, (command, done.stderr))
         self.assertFalse((self.vault / 'beyin.py').exists())
 
+    def test_agent_can_answer_from_the_literal_example_even_in_a_terminal(self):
+        self.install()
+        recipe = read('beyin.md').split('\n## 5.', 1)[1]
+        example = re.search(r'`(\{.*?\})`', recipe)[1]
+        (self.vault / 'not.json').write_text(example, encoding='utf-8')
+        create, search = split(recipe)[1][0][1]
+        saved = self.python(*shlex.split(create.replace('NOTE_JSON', 'not.json'))[1:])
+        self.assertEqual(saved.returncode, 0, saved.stderr)
+        # The agent needs the fields even when the terminal defaults to human output.
+        result = self.python('-c', 'import runpy, sys; sys.stdout.isatty = lambda: True; sys.argv.pop(0); '
+                             'runpy.run_path(sys.argv[0], run_name="__main__")', *shlex.split(search)[1:])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        source = json.loads(example)['source']
+        found = next(r for r in json.loads(result.stdout)['records'] if r['source'] == source)
+        self.assertIn('Çınar Parkı', found['text'])
+        self.assertIn('gölgelik', found['text'])
+
+    def test_quickstart_search_and_receipt_have_a_source_in_a_new_vault(self):
+        self.install()
+        page = 'docs/v3/QUICKSTART.md'
+        for lang, lines in split(read(page))[1]:
+            if lang == 'json':
+                (self.vault / 'toplanti.json').write_text('\n'.join(lines), encoding='utf-8')
+            if lang == 'sh':
+                for line in lines:
+                    if 'note-create ' in line or 'receipt --event-id' in line:
+                        done = self.python(*shlex.split(line)[1:])
+                        self.assertEqual(done.returncode, 0, (line, done.stderr))
+                if any('receipt --event-id' in line for line in lines):
+                    break
+        found = self.python(*shlex.split(shown(page, 'context ', '--project'))[1:])
+        record = json.loads(found.stdout)['records'][0]
+        self.assertEqual(record['source'], 'knowledge/toplanti.md')
+        self.assertIn('Deniz', record['text'])
+        self.assertTrue(list((self.vault / 'receipts').glob('*.md')))
+
     def test_quickstart_checkpoint_after_forgetting_the_example_receipt(self):
         self.install()
         page = 'docs/v3/QUICKSTART.md'
