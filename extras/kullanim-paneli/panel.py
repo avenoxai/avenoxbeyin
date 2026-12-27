@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
-"""Bağımsız kullanım paneli (#1029): yalnız token, gecikme ve hata istatistikleri.
-
-Çekirdek `beyin_v3_web` sunucusunun `index_page`, `Handler`, `RUNNING` veya `STATIC`
-nesnelerini değiştirmez; kendi yerel loopback (127.0.0.1) sunucusuyla ayrı çalışır.
-Vault'a, konuşma geçmişine veya envanter dosyalarına dokunmaz; ham kullanıcı mesajı
-metnini saklamaz. Saf Python standart kütüphanesi kullanır.
-"""
+"""Bağımsız kullanım paneli. Sunucu yalnız 127.0.0.1 üzerinde çalışır."""
 import argparse
 from contextlib import contextmanager
 import hashlib
@@ -186,12 +180,7 @@ RUNTIME_PIN_BYTES = 64 * 1024  # the installer writes about a hundred bytes
 
 
 def _runtime_pin(vault):
-    """The parsed .beyin-runtime.json, read like `beyin.py` reads it (scripts/beyin_entry.py in the repo).
-
-    Only a regular file of at most RUNTIME_PIN_BYTES is read, and a pipe or device never blocks
-    the reader. A UTF-8 BOM (Notepad, PowerShell 5) is accepted, as the installer accepts it.
-    Raises OSError or ValueError (a JSONDecodeError for nesting past the decoder limit too).
-    """
+    """scripts/beyin_entry.py ile aynı boyut, dosya türü ve UTF-8 BOM kuralları."""
     path = os.path.join(vault, '.beyin-runtime.json')
     if not stat.S_ISREG(os.stat(path).st_mode):
         raise OSError('.beyin-runtime.json normal bir dosya degil')
@@ -898,10 +887,7 @@ def _human_ozet(usage_data, jev_data):
 
 
 def _detect_cwd_vault():
-    """Çalışma dizini yalnız panel o kasanın içine kurulmuşsa (<kasa>/scripts/kullanim-paneli ya da
-    <kasa>/extras/kullanim-paneli) kasa sayılır. Başka bir klasör, deponun ya da kasanın üstündeki
-    klasörler dahil, kasaya benzese de Python modülleri yüklenmez ve .beyin-runtime.json dosyası
-    ambarın yerini seçemez; o kasa için --vault açıkça verilmeli."""
+    """Yalnız panelin kurulu olduğu kasa kökü. Üst klasörlerin koduna ve ayarlarına güvenilmez."""
     try:
         cwd = Path.cwd().resolve()
     except OSError:
@@ -944,8 +930,8 @@ def main(argv=None):
         parser.error('--vault mevcut bir klasör olmalı')
 
     vault_arg = args.vault if args.vault is not None else _detect_cwd_vault()
-    # Explicit state needs no CLI, even if the terminal happens to be inside a vault.
-    cli = load_cli(vault_arg) if args.state is None else None
+    # Kasa kodu yalnız o kasanın state klasörünü bulmak için gerekli.
+    cli = load_cli(vault_arg) if vault_arg is not None and args.state is None else None
     try:
         resolved_vault, resolved_state = resolve_state(vault=vault_arg, state=args.state, cli=cli)
         cmd = args.komut or 'ac'
@@ -954,20 +940,19 @@ def main(argv=None):
             _say(args.json, result, _human(result))
             return 0 if result['durum'] != 'durdurulamadi' else 1
         usage.prepare_state(resolved_state, owned=resolved_state == _default_state_root())
+        if cmd == 'ac':
+            core = PanelCore(resolved_state, vault=resolved_vault, projects_dir=args.projects_dir)
+            return serve(core, port=port, open_browser=not getattr(args, 'no_browser', False), as_json=args.json)
+        result = usage.ingest(resolved_state, projects_dir=args.projects_dir)
         if cmd == 'guncelle':
-            result = usage.ingest(resolved_state, projects_dir=args.projects_dir)
             _say(args.json, result, f"Tarandı: {result.get('taranan', 0)} · güncellendi: {result.get('guncellenen', 0)}")
-            return 0
-        if cmd == 'ozet':
-            usage.ingest(resolved_state, projects_dir=args.projects_dir)
+        else:
             days = args.days or None
             u = usage.summary(resolved_state, days=days, project=args.project, projects_dir=args.projects_dir)
             u['gun'] = days
-            j = jev.summary(resolved_state, cli)
+            j = jev.summary(resolved_state)
             _say(args.json, {'usage': u, 'jev': j}, _human_ozet(u, j))
-            return 0
-        core = PanelCore(resolved_state, vault=resolved_vault, cli=cli, projects_dir=args.projects_dir)
-        return serve(core, port=port, open_browser=not getattr(args, 'no_browser', False), as_json=args.json)
+        return 0
     except PanelError as exc:
         _say(args.json, {'durum': 'hata', 'mesaj': exc.message}, 'Hata: ' + exc.message)
         return 1
