@@ -190,6 +190,7 @@ python3 beyin.py kaldir
 4. **State klasörü ayrı bir karardır.** Komut yolunu yazar. İçinde yerel indeks, geçmiş ve notlarının bir kopyası vardır; istemiyorsan sil, geri gelmez. İçinde `changed-files/` varsa önce onu al: elle değiştirdiğin Beyin dosyalarının tek kopyası odur. Varsayılan konumda yanındaki `beyin-v3-modules/` yalnız derlenmiş modül taşır, silinebilir.
 
 Geride kalanlar: notların, companion dosyaları, `receipts/`, receipt özetlerini taşıyan `daily/v3/` ve `knowledge/v3/`, hariç tuttuğun ama değiştirdiğin dosyalar, `📋 Templates/`, `.agents/skills-local/`, kendi becerilerin, `.beyin-exclusions.json`, not yedeği varsa `.beyin-note-write/`, istemci ayarlarının `.bak` kopyaları ve `AGENTS.md` gibi ortak dosyalara eklediğin metin (`kept_user_text`).
+Kurucunun `.codex/config.toml` içinde `[features]` altına yazdığı `hooks = true` satırının sonuna eklediğin yorum da ayrı bir satırda kalır.
 
 ## Git kullanmadan ilk kurulum
 
