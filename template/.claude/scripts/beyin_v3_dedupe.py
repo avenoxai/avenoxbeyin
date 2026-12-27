@@ -52,8 +52,8 @@ DELIVERY_DIR = 'session-delivery'
 MAX_SESSIONS = 128
 MAX_AGE_SECONDS = 24 * 3600
 MAX_FILE_BYTES = 262144
-MAX_RECORDS = 512    # ~140 bytes per id with one window: far below MAX_FILE_BYTES
-MAX_WINDOWS = 16     # keys remembered per id, two for each section delivered, one more for a joined passage
+MAX_RECORDS = 256    # up to ~750 bytes per id: below MAX_FILE_BYTES
+MAX_WINDOWS = 32     # keys remembered per id: one for each passage a turn showed and one for its whole text
 WHOLE = '*'          # stands for every window of a revision delivered in full
 SILENT_COMPACTION = frozenset(('hermes', 'kiro'))  # they compact without sending any event
 WINDOW_PREFIX = 150  # beyin_v3.MIN_CONTEXT_TEXT: clipping keeps at least this much of a window
@@ -144,9 +144,10 @@ def _exact(record):
 
 
 def _holds(record, passage):
-    """Whether the delivered text carries this passage; its heading may be shared, so only the body counts."""
-    text = str(passage.get('text'))
-    return (text.partition('\n\n')[2] or text) in str(record.get('text'))
+    """Whether the delivered text carries this passage, whole or cut; its heading may be shared, so only the body counts."""
+    from beyin_v3 import CONTEXT_MARKER
+    text, shown = str(passage.get('text')), str(record.get('text'))
+    return (text.partition('\n\n')[2] or text) in shown or bool(shown) and shown.removesuffix(CONTEXT_MARKER) in text
 
 
 def receipt_key(receipt):
@@ -228,40 +229,47 @@ def drop_delivered(state, harness, session, context, now=None):
     them from the originals and hands the budget of the held-back records to the new ones instead
     of re-clipping earlier clips.
 
-    A record that joins two passages opens with the earlier one in the note, so a session that
-    was given only that one would lose the other without a word. The one it lacks goes alone.
+    A record joins the passages that match with those around them, so it may begin with one the
+    session has and still bring something new, or the other way round. A note whose matching
+    passages were all given is held back; of another one only a missing one goes, without the
+    versions that repeat what was given.
     """
-    duplicates = filter_novel(state, harness, session, list(context.get('records') or []), now=now)[1]
-    passages = passages_of(context) if duplicates else {}
-    if passages:
-        delivered = _read_ledger(_session_file(state, harness, session), now=now)[0]
-        unseen = {}
-        for r in duplicates:
-            windows = delivered[r['id']]['windows']
-            missing = [p for p in passages.get(r['id'], ()) if _window(p) not in windows]
-            if missing and WHOLE not in windows and (_exact(r) not in windows or not _holds(r, missing[0])):
-                unseen[r['id']] = missing[0]
-        if unseen:
-            context = _swapped(context, unseen)
-            duplicates = [r for r in duplicates if r['id'] not in unseen]
-    return _without(context, duplicates)
+    records = list(context.get('records') or [])
+    duplicates = filter_novel(state, harness, session, records, now=now)[1]
+    passages = passages_of(context) if is_enabled(state) else {}
+    delivered = _read_ledger(_session_file(state, harness, session), now=now)[0] if passages else {}
+    held, unseen, wider = {id(r) for r in duplicates}, {}, dict(getattr(context, 'wider', {}))
+    for r in records:
+        entry = delivered.get(r.get('id'))
+        if not entry or entry['sha'] != r.get('source_sha256') or WHOLE in entry['windows'] or r['id'] not in passages:
+            continue
+        given = [p for p in passages[r['id']] if _window(p) in entry['windows']
+                 or _exact(r) in entry['windows'] and _holds(r, p)]
+        missing = [p for p in context.matching[r['id']] if p not in given]
+        if given and missing:
+            held.discard(id(r))
+            unseen[r['id']] = missing[0]
+            wider[r['id']] = [w for w in wider.get(r['id'], ()) if not any(_holds(w, p) for p in given)]
+        elif given:
+            held.add(id(r))
+    duplicates = [r for r in records if id(r) in held]
+    return _without(_swapped(context, unseen, wider) if unseen else context, duplicates)
 
 
 def passages_of(context):
-    """id -> (best passage, second passage), each a record of its own, for the records that have both."""
-    seconds = getattr(context, 'seconds', None) or {}
-    return {s['id']: (s, seconds[s['id']]) for s in getattr(context, 'sources', ()) if s.get('id') in seconds}
+    """id -> every passage a turn may show of that note, each a record of its own: those that match, then those around."""
+    beside = getattr(context, 'beside', {})
+    return {key: [*found, *beside.get(key, ())] for key, found in getattr(context, 'matching', {}).items()}
 
 
-def _swapped(context, replacements):
+def _swapped(context, replacements, wider):
     """The context with these records (id -> record) in place of its own, in the same rank order."""
     swapped = type(context)(context)
     swapped.__dict__.update(context.__dict__)
     swapped['records'] = [replacements.get(r.get('id'), r) if isinstance(r, dict) else r
                           for r in context['records']]
     swapped.sources = tuple(replacements.get(s['id'], s) for s in getattr(context, 'sources', ()))
-    # A wider version leads with the passage the session already has.
-    swapped.wider = {key: value for key, value in getattr(context, 'wider', {}).items() if key not in replacements}
+    swapped.wider = wider
     return swapped
 
 
@@ -288,7 +296,7 @@ def _without(context, duplicates):
     # Every per-record attribute travels with its kept record (#530, #574): the
     # final envelope repacks from these, so a dropped record must not take a
     # retained record's second passage or evidence ranges with it.
-    for name in ('wider', 'seconds', 'evidence', 'local_feedback'):
+    for name in ('wider', 'matching', 'beside', 'evidence', 'local_feedback'):
         value = getattr(context, name, None)
         if isinstance(value, dict):
             setattr(kept, name, {key: item for key, item in value.items() if key in kept_ids})

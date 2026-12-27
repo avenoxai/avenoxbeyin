@@ -52,7 +52,7 @@ def reference(record, spans, channel):
 
 
 def delivered_ranges(ref, record):
-    """Only source characters actually shown, including a partially clipped last span."""
+    """Only source characters actually shown, including partially clipped spans at either end."""
     from beyin_v3 import CONTEXT_MARKER
     if any(ref.get(k) != record.get(k) for k in ('id', 'revision', 'source_sha256')):
         return []
@@ -60,10 +60,11 @@ def delivered_ranges(ref, record):
     # Try the exact text first: a source can itself end with the clipping marker.
     for prefix in (shown, shown[:-len(CONTEXT_MARKER)] if shown.endswith(CONTEXT_MARKER) else shown):
         for variant in ref['variants']:
-            if not variant['text'].startswith(prefix):
-                continue
-            return [[start, start + min(end - start, len(prefix) - offset)]
-                    for start, end, offset in variant['spans'] if offset < len(prefix)]
+            at = variant['text'].find(prefix)
+            stop = at + len(prefix)
+            if at >= 0:
+                return [[start + max(0, at - offset), start + min(end - start, stop - offset)]
+                        for start, end, offset in variant['spans'] if offset < stop and at < offset + end - start]
     return []
 
 
@@ -81,13 +82,14 @@ def query_terms(query, project=None):
     return _strict_terms(_tokens(query) - STOPWORDS - _tokens(project or ''))
 
 
-def loose_passages(record, query, project=None):
-    """Select within an already admitted loose source; no new admission or policy gate."""
+def loose_passages(record, query, project=None, within=None):
+    """Select within an already admitted loose source; no new admission or policy gate. within: only near these spans."""
     from beyin_v3_passage import split_blocks, _partial
     from beyin_v3 import STOPWORDS, _tokens
     terms = query_terms(query, project)
     ignored = STOPWORDS | _tokens(project or '')
-    blocks = split_blocks(record['text'])
+    blocks = [block for block in split_blocks(record['text'])
+              if within is None or any(block[1] < end and start < block[2] for start, end, _ in within)]
     # Selected body evidence keeps its source-order ties (#530). Shared heading
     # words must not crowd it off the two-passage card. Heading-only matches are
     # a fallback when no body matches, retaining upstream's subsection repair.

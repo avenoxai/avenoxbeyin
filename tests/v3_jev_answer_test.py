@@ -221,11 +221,11 @@ class AnswerTest(unittest.TestCase):
     def test_eligibility_is_read_once_per_phase_not_per_claim(self):
         self.config('on')
         seen = []
-        original = self.store._retrieve
+        original = self.store._eligible
         def counting(*args, **kwargs):
             seen.append(1)
             return original(*args, **kwargs)
-        self.store._retrieve = counting
+        self.store._eligible = counting
         self.verify(self.many(8))
         self.assertEqual(len(seen), 2)
 

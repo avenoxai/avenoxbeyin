@@ -192,12 +192,17 @@ def _clean_query_urls(query):
     return pattern.sub(clean, re.sub(r"\S+", trim, query))
 
 
+def written_names(query):
+    """The words with a capital inside, as terms: VaR is a name and not the everyday word."""
+    return _tokens(" ".join(re.findall(r"\b\w{0,30}[a-zçğıöşü][A-ZÇĞİÖŞÜ]\w{0,30}", query)))
+
+
 def _query_terms(query, ignored, loose=False):
     """(terms, compounds) of a question: _query_compounds plus the question's identifiers.
 
     loose: somebody asked for a search, so a single letter, a short number and a particle count as well."""
     query = _clean_query_urls(query)
-    if not loose and empty_question(query):
+    if not loose and empty_question(query) and not written_names(query):
         return set(), {}
     if loose:
         terms = _explicit_query_tokens(strip_query_fillers(query)) - ignored
