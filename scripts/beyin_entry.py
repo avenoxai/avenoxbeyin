@@ -2367,7 +2367,7 @@ def human_result(result, command, installed_version=None, *, brief=False):
         message = 'Beyin güncel: ' + str(result.get('version', installed_version or '?'))
     elif status == 'dismissed':
         message = 'Bu sürümün oturum bildirimi susturuldu: ' + result['version']
-    elif status in ('uninstalled', 'rolled_back'):
+    elif status in ('uninstalled', 'rolled_back') and command != 'bridge':
         message = ('Kurulum geri alındı: Beyin bu klasörden kaldırıldı. Notlarınız duruyor.\nYeniden kurmak için: ' + INSTALL_URL +
                    ('\n' + kept_state_text(result['state_folder']) if result.get('state_folder') else '')
                    if status == 'uninstalled' else 'Önceki sürüme dönüldü: ' + str(result.get('version', '?')))
