@@ -19,9 +19,10 @@ import unicodedata
 import zipfile
 
 try:
-    from beyin_v3_files import about, names_file
+    from beyin_v3_files import about, names_file, sqlite_uri
 except ImportError:  # not beside this module: an interrupted update, or a load by path
     from contextlib import nullcontext as about
+    sqlite_uri = lambda file, mode='ro': file.as_uri() + '?mode=' + mode
 
     def names_file(_name):
         return lambda read: read
@@ -362,7 +363,7 @@ def locked(vault, state):
                 # Open the existing index only, escaping path characters that could select a different file.
                 if not path.is_file():
                     continue
-                connection = sqlite3.connect(path.resolve().as_uri() + '?mode=rw', uri=True, timeout=5)
+                connection = sqlite3.connect(sqlite_uri(path.resolve(), 'rw'), uri=True, timeout=5)
             else:
                 # Another updater may still be journaling and replacing the release files.
                 connection = sqlite3.connect(path, timeout=30)

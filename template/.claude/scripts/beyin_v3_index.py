@@ -14,8 +14,10 @@ import stat
 import unicodedata
 
 try:
-    from beyin_v3_files import write_file
-except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    from beyin_v3_files import sqlite_uri, write_file
+except ImportError:  # an older one or none beside this file (interrupted update, rollback)
+    sqlite_uri = lambda file, mode='ro': file.as_uri() + '?mode=' + mode
+
     def write_file(path, data, **_):
         from beyin_v3_update import atomic
         atomic(path, data)
@@ -172,8 +174,7 @@ def _last_applied_rows(state):
     import sqlite3
     rows = 'index_excluded_dirs', 'index_root_excluded_dirs'
     try:
-        uri = database.resolve().as_uri() + '?mode=ro'
-        with closing(sqlite3.connect(uri, uri=True, timeout=2)) as db:
+        with closing(sqlite3.connect(sqlite_uri(database.resolve()), uri=True, timeout=2)) as db:
             stored = dict(db.execute('SELECT key, value FROM metadata WHERE key IN (?,?)', rows))
     except (OSError, sqlite3.Error):
         return empty

@@ -61,12 +61,15 @@ def within(path, root):
 
 def recorded_vault(state):
     """Read the index binding without creating a database."""
+    try:
+        from beyin_v3_files import sqlite_uri
+    except ImportError:  # an older one or none beside this file (interrupted update, rollback)
+        sqlite_uri = lambda file, mode='ro': file.as_uri() + '?mode=' + mode
     database = state / "memory.sqlite3"
     try:
         if database.is_symlink() or not database.is_file():
             return None  # the runtime reports a linked database itself
-        uri = database.resolve().as_uri() + "?mode=ro"
-        with closing(sqlite3.connect(uri, uri=True, timeout=5)) as connection:
+        with closing(sqlite3.connect(sqlite_uri(database.resolve()), uri=True, timeout=5)) as connection:
             row = connection.execute("SELECT value FROM metadata WHERE key='vault_root'").fetchone()
     except sqlite3.OperationalError as exc:
         if "locked" in str(exc) or "busy" in str(exc):

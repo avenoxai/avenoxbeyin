@@ -586,6 +586,16 @@ def _files():
         return argparse.Namespace(write_file=write_file)
 
 
+def _index_uri(database):
+    """The read-only address of the index; the shared one also opens a state folder on a network share."""
+    _ensure_scripts_path()
+    try:
+        from beyin_v3_files import sqlite_uri
+    except ImportError:  # an older one or none beside this file (interrupted update, rollback)
+        sqlite_uri = lambda file, mode='ro': file.as_uri() + '?mode=' + mode
+    return sqlite_uri(database.resolve())
+
+
 def _ensure_scripts_path():
     """Put the runtime scripts directory on sys.path without importing the sync engine.
     In the source tree it must stay first, so `beyin_v3` is the runtime and never this CLI file."""
@@ -804,7 +814,7 @@ def moved_vault_hint(state, vault):
 
     try:
         database = Path(state) / "memory.sqlite3"
-        db = sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
+        db = sqlite3.connect(_index_uri(database), uri=True, timeout=1)
         try:
             row = db.execute("SELECT value FROM metadata WHERE key='vault_root'").fetchone()
         finally:
@@ -1025,7 +1035,7 @@ def damaged_index(state):
     try:
         if database.is_symlink() or not database.is_file():
             return False
-        db = sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)
+        db = sqlite3.connect(_index_uri(database), uri=True, timeout=1)
         try:
             row = db.execute('PRAGMA quick_check(1)').fetchone()
         finally:

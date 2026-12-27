@@ -921,7 +921,7 @@ def _attach_bound_logs(connection, state):
         if log.is_symlink() or not log.is_file():
             continue
         try:
-            connection.execute("ATTACH DATABASE ? AS " + alias, (log.resolve().as_uri() + "?mode=rw",))
+            connection.execute("ATTACH DATABASE ? AS " + alias, (file_errors.sqlite_uri(log.resolve(), "rw"),))
         except sqlite3.DatabaseError as exc:
             if getattr(exc, "sqlite_errorcode", None) in (sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT):
                 continue  # A damaged optional log stays unavailable after the move.
@@ -938,7 +938,7 @@ def _attach_bound_logs(connection, state):
 
 @contextmanager
 def _bound_index(state):
-    uri = (state / "memory.sqlite3").resolve().as_uri() + "?mode=rw"
+    uri = file_errors.sqlite_uri((state / "memory.sqlite3").resolve(), "rw")
     with closing(sqlite3.connect(uri, uri=True, timeout=10, isolation_level=None)) as connection:
         try:
             attached, unusable = _attach_bound_logs(connection, state)
@@ -995,7 +995,7 @@ def former_vaults(state):
         if not stat.S_ISREG(info.st_mode) or getattr(info, "st_reparse_tag", 0):
             continue
         try:
-            with closing(sqlite3.connect(backup.resolve().as_uri() + "?mode=ro", uri=True)) as copy:
+            with closing(sqlite3.connect(file_errors.sqlite_uri(backup.resolve()), uri=True)) as copy:
                 values = dict(copy.execute("SELECT key, value FROM metadata WHERE key IN ('vault_root', 'index_id')"))
         except sqlite3.DatabaseError:
             continue
