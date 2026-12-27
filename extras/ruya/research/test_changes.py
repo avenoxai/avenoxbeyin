@@ -1,55 +1,43 @@
+from contextlib import ExitStack
 import unittest
 import test_delivery
+from delivery import _ruya3_conflict as conflict
+
+
 class Changes(unittest.TestCase):
-    def setUp(self):
-        self.f=f=test_delivery.Delivery()
-        f.setUp()
-        self.addCleanup(f.doCleanups)
-        f.answer('reddet')
-        self.idx=f.v/'index.md'
-        self.idx.write_text('Fener kontrolü önceki konular arasında.\n\nBaşka bir karar.\n',encoding='utf8')
-        f.card.update(kind='link')
-        self.assertEqual(f.publish()['published'],1)
-    def test_other_row(self):
-        with self.idx.open('a',encoding='utf8') as w:w.write('Kitap incelemesi güncellendi.\n')
-        self.assertTrue(self.f.call())
-    def test_changed_line(self):
-        self.idx.write_text('Fener kontrolü artık yasak.',encoding='utf8')
-        self.assertFalse(self.f.call())
-    def test_changed_heading(self):
-        self.idx.write_text('# İptal\nFener kontrolü önceki konular arasında.\n\nBaşka bir karar.\n',encoding='utf8')
-        self.assertFalse(self.f.call())
-    def test_single_word(self):
-        with self.idx.open('a',encoding='utf8') as w:w.write('Fener artık yasak.\n')
-        self.assertFalse(self.f.call())
-    def test_multiline(self):
-        self.idx.write_text('Fener kontrolü önceki konular arasında.\nİptal edildi.\n',encoding='utf8')
-        self.assertFalse(self.f.call())
-    def test_nonadjacent(self):
-        (self.f.v/'new.md').write_text('Fener bugün aydınlık.\n\nKayıt kontrolü sürüyor.',encoding='utf8')
-        self.assertTrue(self.f.call())
+    def test_new_or_changed_entries(self):
+        original = "Fener kontrolü önceki konular arasında.\n\nBaşka bir karar.\n"
+        cases = [
+            ("index.md", original + "Kitap incelemesi güncellendi.\n", True),
+            ("index.md", "Fener kontrolü artık yasak.", False),
+            ("index.md", "# İptal\n" + original, False),
+            ("index.md", original + "Fener artık yasak.\n", False),
+            ("index.md", "Fener kontrolü önceki konular arasında.\nİptal edildi.\n", False),
+            ("index.md", original + "Bu da eskisini geçersiz kılmaz. Fener yasak.\n", False),
+            ("index.md", original + "Okuma isteği bu testi geçersiz kılmaz. Fener açık.\n", True),
+            ("index.md", original + "| Fener | iptal edildi |\n", False),
+            ("new.md", "Fener bugün aydınlık.\n\nKayıt kontrolü sürüyor.", True),
+            ("new.md", "## İptal edilenler\n\n```sh\n# kur\n```\n\nFener eski usulde.\n", False),
+        ]
+        for path, text, expected in cases:
+            with self.subTest(text=text), ExitStack() as stack:
+                fixture = test_delivery.DeliveryFixture()
+                stack.callback(fixture.doCleanups)
+                fixture.setUp()
+                fixture.answer("reddet")
+                (fixture.v / "index.md").write_text(original, encoding="utf8")
+                fixture.card.update(kind="link")
+                self.assertEqual(fixture.publish()["published"], 1)
+                (fixture.v / path).write_text(text, encoding="utf8")
+                self.assertEqual(bool(fixture.call()), expected)
 
-
-    def test_a_comment_in_code_does_not_hide_the_heading_above_it(self):
-        (self.f.v/'new.md').write_text('## İptal edilenler\n\n```sh\n# kur\n```\n\nFener eski usulde.\n',encoding='utf8')
-        self.assertFalse(self.f.call())
     def test_a_condition_above_a_code_block_changes_the_evidence_below_it(self):
         from freshness import anchor
         lines=['---','# yorum','title: Sera','---','# Sera','','```sh','# kur','```','','Vana kapalı kalsın.']
         self.assertEqual(anchor(lines,11,11),anchor(['---','title: Sera','# baska','---',*lines[4:]],11,11))
         self.assertNotEqual(anchor(lines,11,11),anchor([*lines[:5],'Yalnız kışın geçerli.',*lines[5:]],12,12))
-    def test_direct_rule_after_disclaimer(self):
-        with self.idx.open('a',encoding='utf8') as w:w.write('Bu da eskisini geçersiz kılmaz. Fener yasak.\n')
-        self.assertFalse(self.f.call())
-    def test_exception_in_other_room(self):
-        with self.idx.open('a',encoding='utf8') as w:w.write('Okuma isteği bu testi geçersiz kılmaz. Fener açık.\n')
-        self.assertTrue(self.f.call())
-    def test_table_revoked(self):
-        with self.idx.open('a',encoding='utf8') as w:w.write('| Fener | iptal edildi |\n')
-        self.assertFalse(self.f.call())
 
     def test_secondary_term_in_page_name(self):
-        from delivery import _ruya3_conflict as conflict
         item=dict(names=['atlas-proje'],target='Fener kontrolü',terms=['atlas','fener','kontrol'])
         page='Atlas-rehberi.md'
         for line,expect in [('Bağımsız bir istisna gözden kaçabilir.',False),
@@ -58,7 +46,6 @@ class Changes(unittest.TestCase):
             self.assertEqual(conflict(item,page,[('# Atlas',line,'')],True),expect)
 
     def test_timed_cancel_has_its_own_subject(self):
-        from delivery import _ruya3_conflict as conflict
         item=dict(names=['atlas-tasarim'],target='Fener kontrolü',terms=['atlas','fener','kontrol'])
         page='Atlas-rapor.md'
         for line,expect in [('Fener çalıştı. Eski 11:30 randevusu iptal edildi.',False),
@@ -75,7 +62,6 @@ class Changes(unittest.TestCase):
         self.assertTrue(conflict(item,page,[('# Fener','Önceki 16.45 planı geçersiz.','')],True))
 
     def test_separate_log_entries_and_change_marker(self):
-        from delivery import _ruya3_conflict as conflict
         entry = "0 yayın. 09.15 (Client 12abcdef) Takip sistemi eski girdileri artık yeni saymıyor."
         for name in ("Yayın takvimi","Artık dosya"):
             item=dict(names=[],target=name,terms=['yayin','takvimi'] if name.startswith('Y') else ['artik','dosya'])

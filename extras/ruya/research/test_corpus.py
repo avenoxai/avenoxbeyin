@@ -8,7 +8,8 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
-import unittest.mock
+from unittest.mock import patch
+import corpus
 
 from corpus import Corpus
 from tools_read import ToolsRead
@@ -19,31 +20,35 @@ from concurrent.futures import ThreadPoolExecutor
 ENGINE = Path(os.environ.get("BEYIN_ENGINE_ROOT", Path.cwd()/"template"/".claude"/"scripts"))
 
 
-class TestCorpus(unittest.TestCase):
+class VaultFixture(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix="ruya-corpus-test-")
-        self.addCleanup(self.temp.cleanup)
-        self.base = Path(self.temp.name).resolve()
-        self.vault = self.base / "Vault"
-        self.state = self.base / "State"
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.vault = self.base / "vault"
+        self.state = self.base / "state"
         self.vault.mkdir()
         self.state.mkdir()
         self.sqlite = self.state / "memory.sqlite3"
         with closing(sqlite3.connect(self.sqlite)) as db, db:
             for table in ("records", "receipts"):
                 db.execute(f"create table {table}(id text primary key, payload text)")
-        self.corpus = Corpus(self.vault, self.state, self.base / "test-index.sqlite3", engine_root=ENGINE)
-        self.addCleanup(self.corpus.close)
 
-    def note(self, path, content, **fields):
+    def note(self, path, content, *, record_id=None, **fields):
         file = self.vault / path
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_bytes(content.encode("utf-8"))
         payload = dict(source=path, kind="note", visibility="internal",
                        source_sha256=hashlib.sha256(file.read_bytes()).hexdigest(), **fields)
         with closing(sqlite3.connect(self.sqlite)) as db, db:
-            db.execute("insert or replace into records values(?, ?)", (path, json.dumps(payload)))
+            db.execute("insert or replace into records values(?, ?)", (record_id or path, json.dumps(payload)))
         return file
+
+
+class TestCorpus(VaultFixture):
+    def setUp(self):
+        super().setUp()
+        self.corpus = self.enterContext(closing(
+            Corpus(self.vault, self.state, self.base / "test-index.sqlite3", engine_root=ENGINE)
+        ))
 
     def key(self, name):
         return self.corpus.search(name, 4)[0]
@@ -67,8 +72,6 @@ class TestCorpus(unittest.TestCase):
                 self.assertEqual(sections, {"Kurulum", "Sera"})
 
     def test_an_index_from_before_the_section_fix_is_read_again_without_touching_the_note(self):
-        from unittest.mock import patch
-        import corpus
         def old_ranges(lines, body_start):  # 3.33.0: one line of ```code``` left every later heading unread
             yield "Kurulum", body_start, 2, 0, None
             yield "Kurulum", 3, len(lines), 0, None
@@ -122,7 +125,6 @@ class TestCorpus(unittest.TestCase):
                          {"Projeler/ev/Kararlar.md", "Gun/24.12.2026 Ekip.md"})
 
     def test_policy_rebuild_keeps_ids_and_rolls_back_on_error(self):
-        from unittest.mock import patch
         c = self.corpus
         self.note("knowledge/Orchard.md","Kayısıormanı için sulama kararı onaylandı.")
         c.refresh()
@@ -290,30 +292,27 @@ class TestCorpus(unittest.TestCase):
         derivative = self.key("privatecanaryderived")
         self.assertEqual(tools.call("read", {"doc_id": derivative.doc_id}), {"error": "unavailable"})
 
-    def test_a_phone_number_with_the_country_code_stays_local(self):
-        for i, number in enumerate(("+90 532 123 45 67", "+905321234567", "+90 (532) 123-45-67", "0532 123 45 67")):
+    def remote_text(self):
+        self.corpus.refresh()
+        return " ".join(chunk.text for chunk in self.corpus.chunks(remote=True))
+
+    def test_phone_numbers_stay_local_including_pasted_spaces_and_country_codes(self):
+        numbers = (
+            "+90 532 123 45 67", "+905321234567", "+90 (532) 123-45-67", "0532 123 45 67",
+            "0090 532 123 45 67", "00905321234567",
+            "+90\u00a0532\u00a0123\u00a045\u00a067", "0532\u00a0123\u00a045\u00a067",
+        )
+        for i, number in enumerate(numbers):
             self.note(f"knowledge/Usta{i}.md", f"Bahçe ustasına {number} üzerinden ulaşılır.\n\nVana kapalı kalır.")
         self.note("knowledge/Derece.md", "Sera sıcaklığı +90 dakika sonra 1234 adımda ölçülür.")
-        self.corpus.refresh()
-        sent = " ".join(chunk.text for chunk in self.corpus.chunks(remote=True))
+        self.note("knowledge/Olcum.md", "Depo kodu 0090 olan rafta 12 kutu ve 2026 etiketi var.")
+        sent = self.remote_text()
         self.assertNotIn("532", sent)
         self.assertIn("Vana kapalı kalır.", sent)
         self.assertIn("+90 dakika", sent)
-
-    def test_a_phone_number_pasted_from_a_page_or_dialled_with_zeros_stays_local(self):
-        for i, number in enumerate(("0090 532 123 45 67", "00905321234567", "+90\u00a0532\u00a0123\u00a045\u00a067",
-                                    "0532\u00a0123\u00a045\u00a067")):
-            self.note(f"knowledge/Usta{i}.md", f"Bahçe ustasına {number} üzerinden ulaşılır.\n\nVana kapalı kalır.")
-        self.note("knowledge/Olcum.md", "Depo kodu 0090 olan rafta 12 kutu ve 2026 etiketi var.")
-        self.corpus.refresh()
-        sent = " ".join(chunk.text for chunk in self.corpus.chunks(remote=True))
-        self.assertNotIn("532", sent)
-        self.assertIn("Vana kapalı kalır.", sent)
         self.assertIn("Depo kodu 0090", sent)
 
     def test_an_index_from_before_the_phone_fix_drops_the_number_without_touching_the_note(self):
-        from unittest.mock import patch
-        import corpus
         before = corpus.re.compile(corpus.PERSONAL.pattern.replace(r"(?:(?:\+|\b00)90|\b0)", r"\b(?:\+90|0)"))
         self.assertNotEqual(before.pattern, corpus.PERSONAL.pattern)
         self.note("knowledge/Usta.md", "Bahçe ustasına +90 532 123 45 67 üzerinden ulaşılır.\n\nVana kapalı kalır.")
@@ -358,57 +357,51 @@ class TestCorpus(unittest.TestCase):
         self.corpus.refresh()
         return json.dumps(ToolsRead(self.corpus).packet(sorted(self.corpus.candidate_ids())), ensure_ascii=False)
 
-    def test_every_spelling_of_a_private_tag_stays_local(self):
-        self.note("knowledge/Shared.md", "---\ntags: [sera, sulama]\n---\n# Sera\n\nortakkanarya bahçe")
-        spellings = ("tag: sensitive", "Tags: [sensitive]", "TAG: Gizli", "tags: sera, Kisisel", "tags: 'sera #private'",
-                     "tags: ['#Sensitive/aile']", "Tags:\n  - sera\n  - KİŞİSEL", "etiketler: [hassas]", "tag: local-only")
-        for number, line in enumerate(spellings):
-            self.note(f"knowledge/Etiket{number}.md", f"---\n{line}\n---\n# Not {number}\n\ngizlikanarya{number} Müşteri")
+    def test_private_tags_and_other_owner_marks_stay_local(self):
+        private = (
+            "tag: sensitive", "Tags: [sensitive]", "TAG: Gizli", "tags: sera, Kisisel", "tags: 'sera #private'",
+            "tags: ['#Sensitive/aile']", "Tags:\n  - sera\n  - KİŞİSEL", "etiketler: [hassas]", "tag: local-only",
+            "workspace: aile", "Embargo: 2027-01-01", "kisisel: evet", "sensitivity: high",
+            "remote_allowed: bazen", "type: Person", "tags: [untrusted]", "review_only: true",
+        )
+        public = ("tags: [sera, sulama]", "sensitivity: internal")
+        for i, line in enumerate(private + public):
+            self.note(f"knowledge/Not{i}.md", f"---\n{line}\n---\n# Not {i}\n\nkanarya{i}son Müşteri")
         sent = self.packets()
-        self.assertIn("ortakkanarya", sent)
-        self.assertEqual([line for number, line in enumerate(spellings) if f"gizlikanarya{number}" in sent], [])
+        for i, line in enumerate(private + public):
+            self.assertEqual(f"kanarya{i}son" in sent, line in public, line)
 
-    def test_every_other_owner_mark_stays_local(self):
-        marks = ("workspace: aile", "Embargo: 2027-01-01", "kisisel: evet", "sensitivity: high", "remote_allowed: bazen",
-                 "type: Person", "tags: [untrusted]", "review_only: true")
-        for number, line in enumerate(marks):
-            self.note(f"knowledge/Isaret{number}.md", f"---\n{line}\n---\n# Not {number}\n\ngizlikanarya{number} Müşteri")
-        self.note("knowledge/Normal.md", "---\nsensitivity: internal\n---\n# Not\n\nortakkanarya bahçe")
+    def assert_list_visibility(self, text, expected):
+        rel = "knowledge/Sera.md"
+        file = self.note(rel, text)
         sent = self.packets()
-        self.assertIn("ortakkanarya", sent)
-        self.assertEqual([line for number, line in enumerate(marks) if f"gizlikanarya{number}" in sent], [])
+        survey = self.survey()
+        digest = hashlib.sha256(file.read_bytes()).hexdigest()
+        for number, word, visible in expected:
+            ref = dict(path=rel, start=number, end=number, source_hash=digest)
+            self.assertEqual(survey.allows([ref]), visible, number)
+            if word:
+                self.assertEqual(word in sent, visible, word)
 
     def test_lazy_continuation_of_private_item_stays_local_until_a_block_boundary(self):
         self.note("knowledge/Ek.md", "# Ek", remote_allowed=False)
-        rel = "knowledge/Sera.md"
-        file = self.note(rel, "- [[Ek]]\n  Gizliorkide büyüdü.\nGizlilale de büyüdü.\n"
-                         "- Serbestnane ekildi.\n- [[Ek]]\nGizlisümbül satıldı.\n\nSerbestpapatya satıldı.")
-        sent = self.packets()
-        self.assertNotIn("Gizlilale", sent)
-        self.assertNotIn("Gizlisümbül", sent)
-        self.assertIn("Serbestnane", sent)
-        self.assertIn("Serbestpapatya", sent)
-        survey = self.survey()
-        digest = hashlib.sha256(file.read_bytes()).hexdigest()
-        self.assertEqual([survey.allows([dict(path=rel, start=n, end=n, source_hash=digest)])
-                          for n in (3, 4, 6, 8)], [False, True, False, True])
+        self.assert_list_visibility(
+            "- [[Ek]]\n  Gizliorkide büyüdü.\nGizlilale de büyüdü.\n"
+            "- Serbestnane ekildi.\n- [[Ek]]\nGizlisümbül satıldı.\n\nSerbestpapatya satıldı.",
+            [(3, "Gizlilale", False), (4, "Serbestnane", True),
+             (6, "Gizlisümbül", False), (8, "Serbestpapatya", True)],
+        )
 
     def test_private_list_item_keeps_its_children_but_not_its_siblings_local(self):
         self.note("knowledge/Ek.md", "# Ek", remote_allowed=False)
-        rel = "knowledge/Sera.md"
         for marker in ("-", "+", "*", "2.", "3)", "- [ ]", "- [x]"):
             with self.subTest(marker=marker):
-                file = self.note(rel, f"# Sera\n\n- Serbestvanalar açıldı.\n{marker} [[Ek]]\n"
-                                 "    Gizliorkideler açtı.\n\n\t- Gizlilaleler satıldı.\n- Serbestfideler ekildi.")
-                sent = self.packets()
-                self.assertIn("Serbestvanalar", sent)
-                self.assertIn("Serbestfideler", sent)
-                self.assertNotIn("Gizliorkideler", sent)
-                self.assertNotIn("Gizlilaleler", sent)
-                digest = hashlib.sha256(file.read_bytes()).hexdigest()
-                survey = self.survey()
-                self.assertEqual([survey.allows([dict(path=rel, start=n, end=n, source_hash=digest)])
-                                  for n in (3, 4, 5, 7, 8)], [True, False, False, False, True])
+                self.assert_list_visibility(
+                    f"# Sera\n\n- Serbestvanalar açıldı.\n{marker} [[Ek]]\n"
+                    "    Gizliorkideler açtı.\n\n\t- Gizlilaleler satıldı.\n- Serbestfideler ekildi.",
+                    [(3, "Serbestvanalar", True), (4, None, False), (5, "Gizliorkideler", False),
+                     (7, "Gizlilaleler", False), (8, "Serbestfideler", True)],
+                )
 
     def test_a_private_list_link_still_covers_what_its_list_hangs_from(self):
         self.note("knowledge/Ek.md", "# Ek", remote_allowed=False)
@@ -460,8 +453,7 @@ class TestCorpus(unittest.TestCase):
         self.note("knowledge/Ana.md", "Ayrıntı [[Şehir Planı]] notunda.\n\nTartım [[ölçüm]] notunda.\n\n"
                   "Sıra [[İş Akışı]] notunda.\n\nYol [[istanbul gezisi]] notunda.\n\nEksik [[Çatı Planı]] notunda.")
         self.note("knowledge/Kaynakli.md", "Vapur saatleri kaynağından alınır.", sources=["[[istanbul gezisi]]"])
-        self.corpus.refresh()
-        sent = " ".join(chunk.text for chunk in self.corpus.chunks(remote=True))
+        sent = self.remote_text()
         for word in ("Ayrıntı", "Tartım", "Sıra", "Yol", "Vapur"):
             self.assertIn(word, sent)
         self.assertNotIn("Eksik", sent)
@@ -512,7 +504,7 @@ class TestCorpus(unittest.TestCase):
                         if len(calls) > fail_after:
                             raise PermissionError()
                     return read(path)
-                with unittest.mock.patch.object(Path, "read_bytes", guarded):
+                with patch.object(Path, "read_bytes", guarded):
                     self.assertFalse(self.corpus.search("orkide", remote=True))
                     self.assertFalse(self.survey().allows([], sentence))
         hidden.unlink()
@@ -520,7 +512,6 @@ class TestCorpus(unittest.TestCase):
 
     def test_links_of_an_ordinary_vault_do_not_stop_sharing(self):
         # SETUP.md itself links AGENTS.md and .agents/skills. A link is not entered, and that is no reason to stop.
-        import corpus
         self.note("knowledge/Sera.md", "# Sera\n\nKuzey raftaki orkide satılacak.")
         links = [self.vault / name for name in (".agents/skills", "Projeler/kod", "AGENTS.md")]
         for link in links[:2]:
@@ -531,9 +522,9 @@ class TestCorpus(unittest.TestCase):
         def guarded(path):
             self.assertFalse({path, path.parent} & set(links))
             return read(path)
-        with unittest.mock.patch.object(corpus, "is_alias", lambda info: any(
+        with patch.object(corpus, "is_alias", lambda info: any(
                 os.path.samestat(info, link) for link in linked) or alias(info)), \
-                unittest.mock.patch.object(Path, "read_bytes", guarded):
+                patch.object(Path, "read_bytes", guarded):
             self.assertIn("orkide", self.packets())
             self.assertTrue(self.survey().allows(["knowledge/Sera.md"], "Kuzey raftaki orkide satılacak."))
 
@@ -565,7 +556,7 @@ class TestCorpus(unittest.TestCase):
                 raise PermissionError(13, "denied", str(path))
             return listing(path)
         self.assertTrue(self.survey().allows([], sentence))
-        with unittest.mock.patch.object(os, "scandir", guarded):
+        with patch.object(os, "scandir", guarded):
             survey = self.survey()
             self.assertNotIn("orkide", self.packets())
         self.assertFalse(survey.allows([], sentence))
@@ -606,8 +597,7 @@ class TestCorpus(unittest.TestCase):
         self.note("knowledge/Ana.md", "Karar [[26.12 toplantısı]] notunda.\n\n"
                   "Ayrıntı [[knowledge/v3.2 planı]] notunda.\n\nEksik [[27.12 toplantısı]] notunda.")
         self.note("knowledge/Kaynakli.md", "Sulama eşiği kaynağından alınır.", sources=["[[knowledge/v3.2 planı]]"])
-        self.corpus.refresh()
-        sent = " ".join(chunk.text for chunk in self.corpus.chunks(remote=True))
+        sent = self.remote_text()
         for word in ("Karar", "Ayrıntı", "Sulama"):
             self.assertIn(word, sent)
         self.assertNotIn("Eksik", sent)
@@ -616,8 +606,7 @@ class TestCorpus(unittest.TestCase):
         self.note("knowledge/Yirmi.md", "# 27\nKoliler salı günü gelir.")
         self.note("knowledge/Gun.md", "# 28.12 toplantısı\nEşik haftalık ölçülür.")
         self.note("knowledge/Ana.md", "Eksik [[27.12 toplantısı]] notunda.\n\nKarar [[28.12 toplantısı]] notunda.")
-        self.corpus.refresh()
-        sent = " ".join(chunk.text for chunk in self.corpus.chunks(remote=True))
+        sent = self.remote_text()
         self.assertNotIn("Eksik", sent)
         self.assertIn("Karar", sent)
 
@@ -625,8 +614,7 @@ class TestCorpus(unittest.TestCase):
         self.note("knowledge/Rapor.md", "# Rapor\nKoliler salı günü gelir.")
         self.note("knowledge/Ana.md", "Karar ![[Rapor.pdf]] dosyasında.\n\nEksik [[Rapor.12 taslağı]] notunda.")
         self.note("knowledge/Kaynakli.md", '---\nsources: ["Rapor.pdf"]\n---\nVana kapalı kalır.')
-        self.corpus.refresh()
-        sent = " ".join(chunk.text for chunk in self.corpus.chunks(remote=True))
+        sent = self.remote_text()
         self.assertIn("Karar", sent)
         self.assertIn("Vana kapalı kalır.", sent)
         self.assertNotIn("Eksik", sent)
@@ -636,18 +624,16 @@ class TestCorpus(unittest.TestCase):
         self.note(normalize("NFD", "projects/Gümüş Şehir.md"), "# Gündem\nKoliler salı günü gelir.")
         self.note("knowledge/Ana.md", "Karar [[Gümüş Şehir]] notunda.\n\n"
                   "Ayrıntı [[projects/Gümüş Şehir]] notunda.\n\nEksik [[Gümüş Çatı]] notunda.")
-        self.corpus.refresh()
-        sent = " ".join(chunk.text for chunk in self.corpus.chunks(remote=True))
+        sent = self.remote_text()
         for word in ("Karar", "Ayrıntı"):
             self.assertIn(word, sent)
         self.assertNotIn("Eksik", sent)
 
     def test_a_stored_title_follows_its_note(self):
-        from corpus import Permissions
         self.note("knowledge/Lale.md", "# Lale\n\nSoğan dikildi.")
         self.note("knowledge/Kayitsiz.md", "# Kayıtsız\n\nSoğan.")
         def shown(rel="knowledge/Lale.md"):
-            return Permissions(self.vault, self.state, engine_root=ENGINE).survey().allows([rel])
+            return self.survey().allows([rel])
         self.assertTrue(shown())
         (self.vault / "knowledge/Lale.md").write_text("# Lale\n\nÖneri uygulandı.", encoding="utf-8")
         self.assertTrue(shown())  # An applied suggestion changes its note.
@@ -663,8 +649,7 @@ class TestCorpus(unittest.TestCase):
         self.assertFalse(shown(None))
 
     def survey(self, **kwargs):
-        from corpus import Permissions
-        return Permissions(self.vault, self.state, engine_root=ENGINE).survey(**kwargs)
+        return corpus.Permissions(self.vault, self.state, engine_root=ENGINE).survey(**kwargs)
 
     def test_a_hand_written_homepage_list_is_followed_instead_of_ending_the_run(self):
         (self.vault / ".beyin-remote.json").write_text('{"local_only_folders":["Depo"]}', encoding="utf-8")
@@ -754,7 +739,6 @@ class TestCorpus(unittest.TestCase):
         self.assertFalse(self.survey().allows([rel]))
 
     def test_a_file_written_a_moment_ago_is_read_again(self):
-        import corpus
         from dataclasses import replace
         self.note("knowledge/Saat.md", "# Saat")
         source = corpus.Permissions(self.vault, self.state, engine_root=ENGINE)
@@ -762,7 +746,7 @@ class TestCorpus(unittest.TestCase):
         self.assertFalse(source.note("knowledge/Saat.md").settled)
         corpus._NOTES[key] = replace(corpus._NOTES[key], title="Eski")
         self.assertEqual(source.note("knowledge/Saat.md").title, "Saat")
-        with unittest.mock.patch.object(corpus.time, "time_ns", return_value=corpus.time.time_ns() + 10**10):
+        with patch.object(corpus.time, "time_ns", return_value=corpus.time.time_ns() + 10**10):
             source.note("knowledge/Saat.md")
         corpus._NOTES[key] = replace(corpus._NOTES[key], title="Bellek")
         self.assertEqual(source.note("knowledge/Saat.md").title, "Bellek")
@@ -770,7 +754,6 @@ class TestCorpus(unittest.TestCase):
         self.assertEqual(source.note("knowledge/Saat.md").title, "Yeni saat")
 
     def test_status_counters_and_navigation_edges_are_not_derivatives(self):
-        import corpus
         perf = "🌙 860-Ruya/Performans.md"
         center = "🌙 860-Ruya/Bekleyen Öneriler.md"
         self.note(perf,"- 2026-03-12 10.20 · 0.3.0 · tamamlandı · kart 5 · Jev istekleri 41")
@@ -804,12 +787,9 @@ class TestCorpus(unittest.TestCase):
         self.corpus.refresh()
         self.corpus.db.execute("BEGIN IMMEDIATE")
         # A second process would similarly get the last committed snapshot.
-        second = Corpus(self.vault, self.state, self.base / "test-index.sqlite3", engine_root=ENGINE)
-        try:
-            self.assertTrue(second.search("transactionfixture"))
-        finally:
-            second.close()
-            self.corpus.db.rollback()
+        self.addCleanup(self.corpus.db.rollback)
+        with closing(Corpus(self.vault, self.state, self.base / "test-index.sqlite3", engine_root=ENGINE)) as reader:
+            self.assertTrue(reader.search("transactionfixture"))
 
 
 if __name__ == "__main__":

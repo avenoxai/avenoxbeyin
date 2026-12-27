@@ -1,5 +1,5 @@
 """Synthetic V3 send-boundary regression tests. Never open the real memory DB."""
-from contextlib import closing, ExitStack
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 import hashlib
@@ -12,11 +12,14 @@ import unittest
 import notes_auto as n
 
 
+def messages(*texts):
+    return [dict(id=f"{i:064x}", session="b"*20, at="2026-12-15T12:00:00+00:00",
+                 role="user", text=text) for i, text in enumerate(texts)]
+
+
 class NoteBoundary(unittest.TestCase):
     def setUp(self):
-        stack = ExitStack()
-        self.addCleanup(stack.close)
-        self.base = Path(stack.enter_context(tempfile.TemporaryDirectory())).resolve()
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.vault = self.base/"Synthetic"
         self.state = self.base/"State"
         self.work = self.base/"secure"
@@ -24,12 +27,10 @@ class NoteBoundary(unittest.TestCase):
         self.state.mkdir()
         self.identity = self.base/"remote-identities.json"
         self.identity.write_text(json.dumps(dict(hard=["TangoSim"],aliases=["TestFixture"])),encoding="utf8")
-        stack.enter_context(patch.object(n, "IDENTITIES", self.identity))
-        stack.enter_context(patch.object(n, "EXPANDED", False))
-        stack.enter_context(patch.object(n, "CHOSEN", False))
-        stack.enter_context(patch.object(n, "HISTORY", None))
-        stack.enter_context(patch.object(n.weekly.ozet, "motor", return_value=None))
-        stack.enter_context(patch.object(n,"_ENGINE",Path(os.environ.get("BEYIN_ENGINE_ROOT", Path.cwd()/"template"/".claude"/"scripts"))))
+        engine = Path(os.environ.get("BEYIN_ENGINE_ROOT", Path.cwd()/"template"/".claude"/"scripts"))
+        self.enterContext(patch.multiple(n, IDENTITIES=self.identity, EXPANDED=False,
+                                         CHOSEN=False, HISTORY=None, _ENGINE=engine))
+        self.enterContext(patch.object(n.weekly.ozet, "motor", return_value=None))
         self.db = self.state/"memory.sqlite3"
         with closing(sqlite3.connect(self.db)) as db,db:
             for t in ("receipts","records"):
@@ -83,14 +84,12 @@ class NoteBoundary(unittest.TestCase):
         key="tasks/Tower.md"
         body="Çatı yenileme işi tamamlanacak."
         self.add(key,body)
-        notes,links,_=self.collect()
-        self.assertTrue(n.guard(*self.args,notes,links))
+        _, notes, links = self.sent()
         self.add(key,body,remote_allowed=False)
         self.assertFalse(n.guard(*self.args,notes,links))
         self.assertEqual(self.collect()[0],[])
         self.add(key,body)
-        notes,links,_=self.collect()
-        self.assertTrue(n.guard(*self.args,notes,links))
+        _, notes, links = self.sent()
         (self.vault/".beyin-remote.json").write_text('{"local_only_folders":["tasks"]}', encoding="utf8")
         self.assertFalse(n.guard(*self.args,notes,links))
 
@@ -147,8 +146,7 @@ class NoteBoundary(unittest.TestCase):
 
     def test_incomplete_survey_holds_chat_only_requests_too(self):
         self.add("tasks/Tower.md","Kol uzunluğu ölçümü gerekli.")
-        message = dict(id="a"*64, session="b"*20, role="user", at="2026-12-15T12:00:00+00:00",
-                       text="Kuzey raftaki orkide satılacak.")
+        message, = messages("Kuzey raftaki orkide satılacak.")
         self.assertTrue(n.guard(*self.args, [], {}, [message]))
         hidden = self.add("tasks/Ek.md", message["text"], remote_allowed=False)
         read = Path.read_bytes
@@ -165,9 +163,9 @@ class NoteBoundary(unittest.TestCase):
         bad=["Parola: benim", "Adresim: Sokak No 2", "TangoSim başvurdu", "example@invalid.test",
              "Dosya /home/test/sample.md", "private içerik", "[[Not]] açıklama", "remote_allowed: false",
              "gönderme [nosave]", "anahtarım gizli", "00007771234567"]
-        msgs=[dict(id=f"{i:064x}",session="a"*20,role="user",at="2026-12-15T12:00:00+00:00",
-                   text=text,extra="raw path")
-              for i,text in enumerate(bad+["TestFixture kutuyu üç kez kontrol etti."])]
+        msgs = messages(*bad, "TestFixture kutuyu üç kez kontrol etti.")
+        for message in msgs:
+            message["extra"] = "raw path"
         keep=n.filter_messages(*self.args,msgs)
         self.assertEqual(len(keep),1)
         self.assertEqual(keep[0]["text"],"[operator] kutuyu üç kez kontrol etti.")
@@ -216,12 +214,10 @@ class NoteBoundary(unittest.TestCase):
         self.assertNotIn(center,_ruya3_inventory(self.vault))
         with patch.object(n,"EXPANDED",True):
             for mode in ("weekly","monthly"):
-                notes,links,_=self.collect(mode)
+                _, notes, _ = self.sent(mode)
                 self.assertNotIn(code,str(notes))
                 self.assertIn("Lacivertkedi",str(notes))
-                self.assertTrue(n.guard(*self.args,notes,links))
-            msgs=[dict(id=f"{i:064x}",session="b"*20,at="2026-12-15T12:00:00+00:00",
-                       role="user",text=text) for i,text in enumerate((body,"Rüya Merkezi","Sera açıldı."))]
+            msgs = messages(body, "Rüya Merkezi", "Sera açıldı.")
             self.assertEqual(n.filter_messages(*self.args,msgs),msgs[-1:])
 
     def test_astra_only_expansion_and_live_revocation(self):
@@ -326,12 +322,10 @@ class NoteBoundary(unittest.TestCase):
                 self.assertFalse(any(body in str(items) for body in center_clones+core_clones))
         with patch.object(n,"EXPANDED",True):
             for mode in ("weekly","monthly"):
-                notes,links,_=self.collect(mode)
-                self.assertTrue(n.guard(*self.args,notes,links))
+                _, notes, _ = self.sent(mode)
                 self.assertFalse(any(body in str(notes) for body in center_clones+core_clones))
                 self.assertIn("Erik",str(notes))
-            msgs = [dict(id=f"{i:064x}",session="b"*20,at="2026-12-15T12:00:00+00:00",
-                         role="user",text=text) for i,text in enumerate(center_clones+core_clones)]
+            msgs = messages(*center_clones, *core_clones)
             self.assertFalse(n.filter_messages(*self.args,msgs))
 
     def test_restricted_note_echoes_and_adjacent_citations(self):
@@ -358,19 +352,18 @@ class NoteBoundary(unittest.TestCase):
         self.add("tasks/Acik.md","Limon ağacı için karar bekliyor.")
         for expanded in (False,True):
             with self.subTest(expanded=expanded),patch.object(n,"EXPANDED",expanded):
-                notes,links,_=self.collect()
+                _, notes, links = self.sent()
                 self.assertEqual({row["text"] for row in notes},
                                  {"Depo sayımı için karar bekliyor.","Limon ağacı için karar bekliyor."})
-                self.assertTrue(n.guard(*self.args,notes,links))
                 file=self.state/"index.json"
                 file.write_text('{"excluded_dirs":["Depo"]}',encoding="utf8")
                 self.assertFalse(n.guard(*self.args,notes,links))
                 self.assertEqual([row["text"] for row in self.collect()[0]],["Limon ağacı için karar bekliyor."])
                 file.unlink()
 
-    def sent(self,**kwargs):
-        """One weekly selection: what the prompt would carry, and whether the check before the send agrees."""
-        notes,links,_=self.collect(**kwargs)
+    def sent(self, mode="weekly"):
+        """Return the prompt text only after the send check agrees."""
+        notes,links,_=self.collect(mode)
         self.assertTrue(n.guard(*self.args,notes,links))
         return "\n".join(row["text"] for row in notes),notes,links
 
@@ -409,8 +402,7 @@ class NoteBoundary(unittest.TestCase):
                     change()
                     self.assertFalse(n.guard(*self.args,notes,links))
                     self.assertEqual(self.sent()[0],"Limon ağacı için karar bekliyor.")
-                    msg=dict(id="a"*64,session="b"*20,at="2026-12-15T12:00:00+00:00",role="user",text=copy)
-                    self.assertFalse(n.filter_messages(*self.args,[msg]))
+                    self.assertFalse(n.filter_messages(*self.args, messages(copy)))
                     if change is edited:
                         self.add("tasks/Kopya.md","Eski metin burada duruyordu. Karar bekliyor.")
                         self.assertNotIn("Eski",self.sent()[0])
@@ -600,7 +592,7 @@ class NoteBoundary(unittest.TestCase):
         self.assertTrue(n.guard(*self.args,notes,links))
         # The center page now lists the topic of this packet in the words of its own note.
         self.add("🌙 860-Ruya/Bekleyen Öneriler.md","- [Hafta](file:///x) · Çatı yenileme işi")
-        msg=dict(id="a"*64,session="b"*20,at="2026-12-15T12:00:00+00:00",role="user",text=body)
+        msg, = messages(body)
         self.assertEqual((self.collect()[0],n.guard(*self.args,notes,links),n.filter_messages(*self.args,[msg])),([],False,[]))
         with patch.object(n,"CHOSEN",True):
             n.renew(*self.args,links)
@@ -634,15 +626,12 @@ class NoteBoundary(unittest.TestCase):
             self.assertFalse(c.search("Sislikıyı"))
             self.assertTrue(c.search("kayıklar"))
         with patch.object(n,"EXPANDED",True),patch.object(n,"HISTORY",history):
-            notes,links,_=self.collect()
-            self.assertEqual([row["text"] for row in notes],["Sadece liman içindeki kayıklar."])
-            self.assertTrue(n.guard(*self.args,notes,links))
+            self.assertEqual(self.sent()[0], "Sadece liman içindeki kayıklar.")
 
     def test_new_frontmatter_restriction_before_refresh(self):
         text = "Limonluk bakımı haftaya ertelendi."
         self.add("tasks/One.md",text)
-        msg = dict(id="a"*64,session="b"*20,at="2026-12-15T12:00:00+00:00",
-                   role="user",text=text)
+        msg, = messages(text)
         with patch.object(n,"EXPANDED",True):
             notes,links,_=self.collect()
             self.assertTrue(n.guard(*self.args,notes,links,[msg]))
