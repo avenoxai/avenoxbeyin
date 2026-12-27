@@ -66,22 +66,21 @@ _FILE_NUMBER = re.compile(r"(?<![a-z0-9/])(?:((?:19|20)[0-9]{2})/([1-9][0-9]{1,9
                           r"|[a-z]{1,10}\.(?!(?:19|20)[0-9]{2}/)[0-9]{1,10}/[0-9]{1,10})(?![a-z0-9/])")
 
 
-_CODE = re.compile(r"[a-z]{1,12}[0-9]{2,10}")  # the same without the hyphen: D68, kedi26
+_CODE = re.compile(r"[a-z]{1,12}[0-9]{2,20}")  # the same without the hyphen: D68, kedi26
 _SYMBOL = re.compile(r"(?<![a-z0-9])[a-z](?:\+\+|#)(?![a-z0-9])")  # C++, C#
-_DAY = re.compile(r"(?<![0-9.,:/])0?([1-9]|[12][0-9]|3[01]) (ocak|subat|mart|nisan|mayis|haziran|temmuz|agustos|eylul|ekim|kasim|aralik)\b")
+_DAY = re.compile(r"(?<![0-9.,:/])0?([1-9]|[12][0-9]|3[01]) (ocak|subat|mart|nisan|mayis|haziran|temmuz|agustos|eylul|ekim|kasim|aralik)\b")  # 7 Ağustos is not 17 Ağustos
+_GROUPED = re.compile(r"(?<![\w.,])[1-9]\d{0,2}(?:\.\d{3})+(?!\w|\.\d)")  # 18.500
 
 
 def _folded_identifiers(text):
-    out = set(_SYMBOL.findall(text)) | {".".join(day) for day in _DAY.findall(text)}  # 7 Ağustos is not 17 Ağustos
+    out = {".".join(day) for day in _DAY.findall(text)}.union(_SYMBOL.findall(text), _GROUPED.findall(text))
     if "/" in text:
         for match in _FILE_NUMBER.finditer(text):
             # Keep months (2026/12) and school years (2026/2027) as ordinary date words.
             if not match[2] or int(match[2]) > 12 and int(match[2]) != int(match[1]) + 1:
                 out.add(match[0])
-    for match in _IDENTIFIER.finditer(text.replace("\u2010", "-")):
-        out.add(match.group())
-        out.add(match.group().replace("-", ""))
-    return out
+    # ADR-0007 and ADR0007 are one code.
+    return out | {code.replace("-", "") for code in _IDENTIFIER.findall(text.replace("\u2010", "-"))}
 
 
 _SECOND_LEVEL_TLDS = frozenset(("co", "com", "net", "org", "gov", "edu", "ac"))
@@ -206,31 +205,10 @@ def _query_terms(query, ignored, loose=False):
     else:
         topic = _particle_stripped_tokens(strip_query_fillers(query) if asks_about_topic(query) else query)
         terms, compounds = _query_compounds(query, _strict_terms(topic - ignored))
-    owner = {value: key for key, value in compounds.items()}
-    for identifier in sorted(_folded_identifiers(_fold(query))):
-        if "/" in identifier:
-            terms.difference_update(identifier.split("/"))  # the year alone points to unrelated files
-            terms.add(identifier)
-            continue
-        if identifier[-1] in "+#":
-            terms.discard(identifier[0])  # C++ is not the letter
-        if identifier[-1] in "+#" or "." in identifier:
-            terms.add(identifier)
-        if "-" not in identifier:
-            continue
-        terms.add(identifier)
-        joined = identifier.replace("-", "")
-        if joined in terms:
-            continue
-        # _query_compounds already attaches joined (e.g. adr0007) to a component part (adr, 100);
-        # rebind it to the identifier so search() matches it even when the part also appears alone.
-        previous = owner.get(joined)
-        if previous is not None and not _IDENTIFIER.fullmatch(previous):
-            del compounds[previous]
-            owner.pop(joined, None)
-        if joined not in owner:
-            compounds[identifier] = joined
-            owner[joined] = identifier
+    for code in _folded_identifiers(_fold(query)):
+        # Of 2026/481 the year alone points to unrelated files, 18.500 is not 18 and 500, and C++ is not the letter.
+        terms.difference_update(code[0] if code[-1] in "+#" else re.split("[/.]", code) if code[-1].isdigit() else ())
+        terms.add(code)
     return terms, compounds
 
 

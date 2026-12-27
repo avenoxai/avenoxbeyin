@@ -21,6 +21,10 @@ NOTES["knowledge/uzun.md"] = "Uzun kayıt. " + LONG + " Karar D-71 burada kayıt
 NOTES.update({f"knowledge/filler{n}.md": f"Sentetik dolgu notu {n}: bütçe fatura tahsilat iade kargo palet stok sayım {n}." for n in range(12)})
 
 
+def codes(text):
+    return passage._folded_identifiers(runtime._fold(text))
+
+
 class StrictIdentifierTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="v3-identifier-")
@@ -64,22 +68,15 @@ class StrictIdentifierTest(unittest.TestCase):
     def test_another_identifier_does_not_match(self):
         self.assertNotIn("knowledge/kararlar.md", self.sources("D-70"))
 
-    def test_the_identifier_tokens_are_emitted_on_the_passage_side(self):
-        self.assertEqual(passage._identifier_tokens("bkz. D-68'i ve ADR-0007; 2026-11-17 tarihli"), {"d-68", "d68", "adr-0007", "adr0007"})
-        self.assertEqual(passage._identifier_tokens("CVE-2026-109619 ve utf-8, gpt-4, e-posta"), {"cve-2026-109619", "cve2026109619"})
-
-    def test_the_words_and_codes_of_a_passage_come_from_one_fold(self):
-        for text in ("GÖREV-42 kaydı, claude\u2010mem ve D-68'i", "İSTANBUL ıhlamur e-posta məktəb", "\u210c-10 ﬁnans-12 ２０２６", "plain", ""):
-            with self.subTest(text=text), patch.object(passage, "_fold", wraps=passage._fold) as fold:
-                tokens = passage._passage_tokens(text)
-                self.assertEqual(fold.call_count, 1)
-                self.assertEqual(tokens, passage._tokens(text) | passage._identifier_tokens(text))
+    def test_a_code_is_one_word(self):
+        self.assertEqual(codes("bkz. D-68'i ve ADR-0007; 2026-11-17 tarihli"), {"d68", "adr0007"})
+        self.assertEqual(codes("CVE-2026-109619 ve utf-8, gpt-4, e-posta"), {"cve2026109619"})
 
     def test_a_turkish_letter_stays_inside_the_identifier(self):
         for text, code in (("GÖREV-42", "gorev-42"), ("APİ-42", "api-42"), ("ÇÖZÜM-10", "cozum-10"), ("SÜRÜM-10", "surum-10"),
                            ("IŞIK-15'i", "isik-15"), ("I\u0307Ş-77", "is-77"), ("görev‑42", "gorev-42")):
             with self.subTest(text=text):
-                self.assertEqual(passage._identifier_tokens(text), {code, code.replace("-", "")})
+                self.assertEqual(codes(text), {code.replace("-", "")})
 
     def test_codes_that_share_only_their_last_letter_do_not_match(self):
         self._add_note("knowledge/cozum.md", "ÇÖZÜM-10 kaydı: mercek hizası yenilendi.")
@@ -97,10 +94,10 @@ class StrictIdentifierTest(unittest.TestCase):
                             ("İŞ-45'i aç", "proje-İŞ-45"), ("ADR-0046'ya bak", "2026-12-02-ADR-0046")):
             with self.subTest(query=query):
                 self.assertEqual(self.sources(query), [f"knowledge/{name}.md"])
-        for text, codes in (("2026-12-01-GÖREV-42-not", {"gorev-42", "gorev42"}), ("2026-12-01-ADR-7", set()),
+        for text, found in (("2026-12-01-GÖREV-42-not", {"gorev42"}), ("2026-12-01-ADR-7", set()),
                             ("2026-12-01-15 claude-mem", set())):
             with self.subTest(text=text):
-                self.assertEqual(passage._identifier_tokens(text), codes)
+                self.assertEqual(codes(text), found)
 
     def _add_note(self, source, text, visibility="internal"):
         (self.vault / source).write_text(text, encoding="utf-8")
@@ -170,42 +167,17 @@ class StrictIdentifierTest(unittest.TestCase):
     def test_a_long_prompt_keeps_a_rare_catenated_identifier(self):
         self._add_note("knowledge/optik.md", "AB12 mercek prizma yansıma.")
         self._add_note("knowledge/katalog.md", "AB bileşen kataloğu ve radar denetimi.")
-        (self.store.state_dir / "retrieval.json").write_text('{"strict_floor": 0.0}', encoding="utf-8")
         tail = " mercek prizma yansıma radar " + "varsayımsal " * 150
         self.assertIn("knowledge/optik.md", self.sources("AB-12" + tail))
         self.assertNotIn("knowledge/optik.md", self.sources("AB-13" + tail))
 
-    def test_long_prompt_catenated_matches_still_need_shared_terms(self):
+    def test_a_code_is_enough_in_a_long_prompt_too(self):
         self._add_note("knowledge/optik.md", "AB12 mercek prizma yansıma.")
         self._add_note("knowledge/katalog.md", "kuvars gözlemevi kalibrasyon zirkon.")
-        (self.store.state_dir / "retrieval.json").write_text('{"strict_floor": 0.0}', encoding="utf-8")
         padding = " varsayımsal" * 150
         self.assertIn("knowledge/optik.md", self.sources("AB-12"))
         self.assertEqual(self.sources("AB-12" + padding), ["knowledge/optik.md"])
-        self.assertEqual(self.sources("AB-12 kuvars gözlemevi kalibrasyon zirkon" + padding),
-                         ["knowledge/katalog.md"])
 
-    def test_long_prompt_drops_common_catenated_spelling_beside_a_rare_exact_one(self):
-        self._add_note("knowledge/exact.md", "AB-12 optik kodu.")
-        self._add_note("knowledge/optik.md", "AB12 mercek prizma yansıma.")
-        for n in range(8):
-            self._add_note(f"knowledge/code{n}.md", "AB12 örnek kodu.")
-        self._add_note("knowledge/katalog.md", "radar.")
-        (self.store.state_dir / "retrieval.json").write_text('{"strict_floor": 0.0}', encoding="utf-8")
-        tail = " mercek prizma yansıma radar " + "varsayımsal " * 150
-        self.assertEqual(self.sources("AB-12" + tail), ["knowledge/exact.md"])
-
-    def test_query_terms_rebinds_identifier_compounds_without_duplicating_colliding_joins(self):
-        _terms, compounds = passage._query_terms("ADR-0007", set())
-        self.assertEqual(compounds.get("adr-0007"), "adr0007")
-        self.assertNotIn("adr", compounds)
-
-        _terms2, compounds2 = passage._query_terms("ADR-0007 ve ADR-0008", set())
-        self.assertEqual(compounds2.get("adr-0007"), "adr0007")
-        self.assertEqual(compounds2.get("adr-0008"), "adr0008")
-
-        _terms3, compounds3 = passage._query_terms("A-10-20 ve A-1020", set())
-        self.assertEqual(list(compounds3.values()).count("a1020"), 1)
 
 
 if __name__ == "__main__":

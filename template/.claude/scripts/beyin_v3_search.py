@@ -29,7 +29,7 @@ import time
 import unicodedata
 
 from beyin_v3 import (CONTEXT_MARKER, CONTEXT_SHARE_MODES, HARNESSES, STOPWORDS, TERM_DICTIONARY_SOURCE, TASK_SEARCH_FIELDS, _allowed_statuses, _check_deadline,
-                      _context_deadline, _delivered_text, _dictation_aliases, _dictionary_expansion, _fold, _folded_counts, _is_closed_task,
+                      _context_deadline, _delivered_text, _dictation_aliases, _dictionary_expansion, _fold, _folded_counts, _grouped_numbers, _is_closed_task,
                       _is_task, _link_topic, _name_candidates, _rejected_inference, _short_root, _status_allowed, _stem, _term_dictionary,
                       _tokens, _untrusted, asks_about_topic, blank_person_form, effective_visibility, is_due_task, pack_context,
                       pack_list_context, pack_widened, resolve_supersedes, sensitive_source)
@@ -37,7 +37,7 @@ try:
     from beyin_v3_files import remove_file, sqlite_uri
 except ImportError:  # an older one or none beside this file (interrupted update, rollback)
     remove_file, sqlite_uri = os.unlink, lambda file, mode="ro": file.as_uri() + "?mode=" + mode
-from beyin_v3_passage import (ACK_WORDS, FLOOR, LONG_CHARS, LONG_TERMS, META_CHARS, _CODE, _IDENTIFIER, _compile_dotted_patterns,
+from beyin_v3_passage import (ACK_WORDS, FLOOR, LONG_CHARS, LONG_TERMS, META_CHARS, _CODE, _compile_dotted_patterns,
                               _dotted_match_score, _folded_identifiers, _query_dotted_names, _query_terms, _requested_name, pool,
                               second_stems, settings, split_blocks)
 
@@ -77,13 +77,13 @@ CODE = frozenset(map(_stem, """
     merge method modal module node npm null object output package page parse patch php pr python push query react refactor regex
     release repo repository request response route script server sql state string sunucu table tablo terminal test token type
     typescript uygulama url user value variable veri veritabani version web yaml fonksiyon hata satir sutun sayfa buton klasor
-    ekran degisken dizi sorgu derle calistir yukle kur kurulum ayar
+    ekran degisken dizi sorgu derle calistir yukle ayar
 """.split()))
 _LIGHT = EVERYDAY | CODE
 # The person means something that was said, done or decided before.
 _REMEMBERED = re.compile(r"\b(?!(?:artik|plastik|klasik|otomatik|grafik|pratik|elastik|mantik|sandik|yastik|bitik|acik)\b)"
-                         r"(?:\w{2,}[dt][iu]k|\w{2,}m[iu]s(?:t[iu]k?|[iu][mz])|\w+[iu]yordu\w*|\w+[ae]cakt[iu]\w*|ney[dt]i|kimdi|"
-                         r"hangisiydi|neresiydi|nere[dy]e?ydi|zamandi|kacti|kactaydi|kadardi|did (?:we|i)|our)\b")
+                         r"(?:\w{2,}[dt][iu]k|\w{2,}m[iu]s(?:t[iu][kmn]?|[iu][mz])|\w+[iu]yordu\w*|\w+[ae]cakt[iu]\w*|ney[dt]i|kimdi|"
+                         r"hangisiydi|neresiydi|nere[dy]e?ydi|zamandi|hatirlat|kacti|kactaydi|kadardi|did (?:we|i)|our)\b")
 
 INDEX = "search.sqlite3"
 # Another way to read words is another index: the version holds what this release makes of a few. Not the Unicode
@@ -98,7 +98,7 @@ QUERY_WORDS = 32  # the rarest words of a prompt
 LONG_WORDS, LONG_TOGETHER, LONG_COMMON = 12, 4, 0.25
 LEVELS = {"public": 0, "internal": 1, "private": 2}
 NOBODY = 9  # the level of a note that no search may bring
-CERTAIN = 1.75  # below this an automatic turn stays silent
+CERTAIN = 1.7  # below this an automatic turn stays silent
 UNASKED = 0.3  # more is needed when nothing says that the person asks about something of theirs
 CODED = 1.0  # and more again when such a prompt speaks of code, in two words or more
 LENGTHY = 0.2  # and for every time that a prompt is 2.7 times as long as one of 8 words: it meets more by chance
@@ -118,7 +118,6 @@ _SCHEMA = (
     "replaces INTEGER NOT NULL, retired INTEGER NOT NULL DEFAULT 0, updated TEXT NOT NULL, words TEXT NOT NULL)",
     "CREATE TABLE postings(word TEXT, passage INTEGER, value INTEGER, PRIMARY KEY(word, passage)) WITHOUT ROWID",
 )
-_GROUPED = re.compile(r"(?<![\w.,])[1-9]\d{0,2}(?:\.\d{3})+(?![\w]|[.]\d)")
 
 
 def passages(record):
@@ -138,10 +137,8 @@ def passages(record):
 def _counts(text):
     folded = _fold(text)
     counts = _folded_counts(folded)
-    for word in _folded_identifiers(folded):  # D-68 is one word more
+    for word in _folded_identifiers(folded):  # D-68 is one word more, D68
         counts.setdefault(word, 1)
-    for number in _GROUPED.findall(text):
-        counts[number.replace(".", "")] = 1  # 18.500 is asked for as 18500
     return counts
 
 
@@ -326,22 +323,24 @@ def missing(store):
 
 
 def _spelled(db, word, level):
-    """The words of visible notes one letter away from a word the vault does not hold."""
+    """The words of visible notes one letter away from a word the vault does not hold. A short word with another
+    letter, or without its last one, is another word: kural is not kurul, nor altın altı."""
     letters, near = "abcdefghijklmnopqrstuvwxyz", set()
     for i in range(len(word) + 1):
         left, right = word[:i], word[i:]
         near |= {left + right[1:], left + right[1:2] + right[:1] + right[2:]}
-        near |= {left + letter + rest for letter in letters for rest in (right, right[1:])}
-    near = sorted(near - {word, ""})
+        near |= {left + letter + rest for letter in letters for rest in (right, right[1:])[:1 + (len(word) > 5)]}
+    near = sorted(near - {word, "", word[:-1] if len(word) < 6 else ""})
     return [found for at in range(0, len(near), 900) for found, in db.execute(  # an older SQLite takes 999 values
         f"SELECT DISTINCT word FROM postings AS p WHERE word IN ({','.join('?' * len(near[at:at + 900]))}) AND EXISTS("
         "SELECT 1 FROM notes WHERE note = p.passage >> ? AND level <= ? AND NOT retired)", [*near[at:at + 900], BITS, level])]
 
 
 def rank(db, words, level, long=False, light=_LIGHT):
-    """([[score, note id, digest, passage number, the note's second passage or None, share]], {word: spellings}), best first.
+    """([[score, note id, digest, passage number, the note's second passage or None, share]], {word: spellings one letter
+    away}, {spelling: its weight}), best first.
 
-    words: {word: its other spellings}; the best spelling counts. A score is counted in words that only one note
+    words: {word: [spellings, those of a vault without the first ones]}. A score is counted in words that only one note
     holds: 1.0 is one such word, met once. share: how much of what was asked, the light words aside, the passage holds;
     9 when it holds a code like D-68.
     """
@@ -349,26 +348,28 @@ def rank(db, words, level, long=False, light=_LIGHT):
     # Only the notes this reader may see count: private ones must not change what the others bring.
     notes = db.execute("SELECT COUNT(*) FROM notes WHERE level <= ? AND NOT retired", (level,)).fetchone()[0]
     total, common = max(100, notes), max(3, LONG_COMMON * notes) if long else notes
-    asked, fixes = [], {}
+    asked, fixes, seen = [], {}, set()
 
     def ask(word, spellings, share=1.0):
+        spellings = [spelled for spelled in spellings if spelled not in seen]  # boyum boyun: one "boy" answers one word
+        seen.update(spellings)
         rows = [(spelled, db.execute("SELECT COUNT(DISTINCT note) FROM postings CROSS JOIN notes ON note = passage >> ? "
                                      "WHERE word=? AND level <= ? AND NOT retired", (BITS, spelled, level)).fetchone()[0]) for spelled in spellings]
         for spelled, found in rows:
             if 0 < found <= common:
                 weight = share * math.log(1 + (total - found + 0.5) / (found + 0.5)) / math.log(2 * total + 2)
                 asked.append((weight * (EVERYDAY_WEIGHT if word in light else 1), spelled, word,
-                              99 if _IDENTIFIER.fullmatch(word) or _CODE.fullmatch(word) or "/" in word else word in subject))
+                              99 if _CODE.fullmatch(word) or "/" in word else word in subject))
         return any(found for _, found in rows)
     subject = words.keys() - light
     for word in sorted(words, key=lambda word: (-len(word), word)):
-        if not ask(word, sorted({word, *words[word]})) and len(fixes) < 12 and 5 <= len(word) <= 24 and word.isalpha():
+        if not any(ask(word, sorted(spellings)) for spellings in words[word]) and len(fixes) < 12 and 5 <= len(word) <= 24 and word.isalpha():
             fixes[word] = [near for near in _spelled(db, word, level) if near not in words]
             ask(word, fixes[word], SPELLED_WEIGHT)
     asked = sorted(asked, key=lambda row: (-row[0], row[1]))[:LONG_WORDS if long else QUERY_WORDS]
     if not asked:
-        return [], fixes
-    best = {}
+        return [], fixes, {}
+    best, weights = {}, {row[1]: row[0] for row in asked}
     for score, id, digest, number, held in db.execute(
             f"WITH asked(weight, word, meant, subject) AS (VALUES {','.join(['(?,?,?,?)'] * len(asked))}), "
             "held AS (SELECT passage, subject, MAX(weight * value) AS score FROM asked CROSS JOIN postings "
@@ -383,23 +384,28 @@ def rank(db, words, level, long=False, light=_LIGHT):
         elif best[id][4] is None:
             best[id][4] = number
     if any("/" in word and word[0].isdigit() for word in words):  # 2026/481: another file can match all the rest
-        return [row for row in best.values() if row[5] == 9], fixes
-    return list(best.values()), fixes
+        return [row for row in best.values() if row[5] == 9], fixes, weights
+    return list(best.values()), fixes, weights
 
 
 def _question(query, project, automatic):
-    """({word: its other spellings}, the words that name the project, those only a pasted link holds).
-    Empty: nothing was asked."""
+    """({word: [spellings, those of a vault without the first ones]}, the words that name the project, those only a pasted
+    link holds, {word: (second stem, test)}). No words: nothing was asked."""
     own = _tokens(project or "")
     terms, joined = _query_terms(query, STOPWORDS, loose=not automatic)
     if automatic and terms - own <= ACK_WORDS or terms <= own:
-        return {}, own, set()
+        return {}, own, set(), {}
     second = second_stems(query, terms, STOPWORDS)
-    words = {term: {other for other in (_short_root(term), second.get(term, (None,))[0]) if other} if term.isalpha() else set()
-             for term in terms}  # the index holds 18.500 as 18500: no second spelling of a number
-    words.update((name, set()) for name in joined.values())  # claude-mem is three words: its parts and the name itself
+    second = {term: found for term, found in second.items() if term.isalpha()}
+    # durum is a word of its own, and dur only what is left of it in a vault that never says durum.
+    words = {term: [{term, second.get(term, (term,))[0]}, {_short_root(term)} - own - {None}] for term in terms}
+    for term in terms:  # a note writes 18.500, a question 18500
+        if re.fullmatch(r"[\d.]+", term):
+            words[term][0].add(term.replace(".", "") if "." in term else _grouped_numbers(query).get(term, (0, term))[1])
+    for part, name in joined.items():  # claude-mem is also claudemem, and no more than its two words
+        words.setdefault(part, [{part}])[0].add(name)
     # The project was chosen by its name: all its notes hold that, so it says nothing about any of them.
-    return {word: words[word] for word in words if word not in own}, own & terms, set(_link_topic(query, terms)[1])
+    return {word: words[word] for word in words if word not in own}, own & terms, set(_link_topic(query, terms)[1]), second
 
 
 def _needed(query, words):
@@ -411,7 +417,7 @@ def _needed(query, words):
 
 
 def _users_words(store, db, words, audience):
-    """Adds the user's own spellings to words, {word: spellings}: knowledge/Sozluk.md and the dictation aliases."""
+    """Adds the user's own spellings to words, and returns them: knowledge/Sozluk.md and the dictation aliases."""
     rows = db.execute("SELECT payload FROM vault.records JOIN notes USING (id) WHERE NOT retired AND instr(payload, ?)",
                       (TERM_DICTIONARY_SOURCE,)).fetchall()
     records = [record for record in (json.loads(payload) for payload, in rows) if record["source"] == TERM_DICTIONARY_SOURCE]
@@ -421,7 +427,7 @@ def _users_words(store, db, words, audience):
     for heard, name in _dictation_aliases(store.vault_root).items():
         meant.setdefault(_stem(heard), set()).add(_stem(name))
     for word in words.keys() & meant.keys():
-        words[word] |= meant[word]
+        words[word][0] |= meant[word]
     return meant
 
 
@@ -443,17 +449,33 @@ def _named(query, records, project, own):
     return found if len(found) == 1 else set()
 
 
+def _look(db, row, record, dotted, doubts):
+    """What only the text can tell: mavi.example.com is one name, not three words, and kulübesini is not kulüp."""
+    start, end = passages(record)[row[3]]
+    row[0] += _dotted_match_score(record, start, end, dotted)
+    text = "\n".join((*_name_candidates(record), record["text"][start:end])) if doubts else ""
+    for word, stem, test, weight in doubts:
+        if not test(text) and word not in _tokens(text):
+            for value, in db.execute("SELECT value FROM postings JOIN notes ON note = passage >> ? WHERE word=? AND id=? AND passage & ? = ?",
+                                     (BITS, stem, row[1], (1 << BITS) - 1, row[3])):
+                row[0], row[5] = row[0] - weight * value / 1000, 0
+
+
 def _find(store, db, wordings, project, audience, statuses, automatic, limit, gone, today=None):
     """([[score, record, passage number, second one, its wording]], [{word: spellings} of each wording], notes changed
     since the sync), best first: fresh, visible and of the statuses asked for; `limit` of them, or None for all."""
-    query, about, spelled, best = wordings[0], automatic and asks_about_topic(wordings[0]), [], {}
+    query, about, spelled, best, names, doubts = wordings[0], automatic and asks_about_topic(wordings[0]), [], {}, [], []
     for wording in wordings:
-        words, own, linked = _question(wording, project, automatic)
+        words, own, linked, second = _question(wording, project, automatic)
         meant = {} if automatic else _users_words(store, db, words, audience)
+        # The site of a link that only goes along with a question is not what it asks for.
+        beside = re.sub(r"\S+://\S+", " ", wording)
+        names += _query_dotted_names(beside if _tokens(beside) - STOPWORDS else wording)
         length = sum(len(word) + 1 for word in wording.split() if len(word) <= 64)  # a pasted key or hash is one word
-        rows, fixes = rank(db, words, LEVELS[audience], long=length > LONG_CHARS or len(words) > LONG_TERMS,
+        rows, fixes, weights = rank(db, words, LEVELS[audience], long=length > LONG_CHARS or len(words) > LONG_TERMS,
                            light=(EVERYDAY if about else _LIGHT) | linked)
         spelled.append({**meant, **{word: near for word, near in fixes.items() if near}})
+        doubts += [(word, stem, test, weights[stem]) for word, (stem, test) in second.items() if stem in weights]
         for row in rows:  # a note is as good as the better wording says, and better when both bring it
             better, worse = sorted((best.get(row[1], [0]), [*row, wording]), key=lambda row: -row[0])
             best[row[1]] = [better[0] + 0.3 * worse[0], *better[1:]]
@@ -462,8 +484,10 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         # Nothing but the name of the project: its notes, the latest ones first.
         found = [[0, id, digest, 0, None, 0, query] for id, digest in db.execute(
             "SELECT id, digest FROM notes WHERE level <= ? AND NOT retired ORDER BY updated DESC, id", (LEVELS[audience],))]
+    if automatic and any(row[5] == 9 for row in found):  # a code is certain, and then nothing else is
+        found = [row for row in found if row[5] == 9]
     allowed, config = _allowed_statuses(statuses), settings(store.state_dir)
-    dotted, chosen, stale = _compile_dotted_patterns(_query_dotted_names(" ".join(wordings))), [], 0
+    dotted, chosen, stale = _compile_dotted_patterns(tuple(names)), [], 0
 
     def read(rows):
         """{id: record} of those of these rows that may be delivered."""
@@ -481,23 +505,22 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
     ratio = config["floor"] / FLOOR  # strict_floor of the user's settings moves the lines in the same proportion
     line = certain = _needed(query, words) * ratio if automatic and words else 0
     enough = WHOLE if about else 1 if words.keys().isdisjoint(_LIGHT | linked) else 9
-    size, at = 24 if dotted else 8, 0
+    size, at = 24 if dotted or doubts else 8, 0
     while at < len(found) and (limit is None or len(chosen) < limit):
         _check_deadline()
         part, at = found[at:at + size], at + size
         fresh = read(part)
-        if dotted:  # mavi.example.com is one name, not three words
+        if dotted or doubts:
             for row in part:
                 if row[1] in fresh:
-                    start, end = passages(fresh[row[1]])[row[3]]
-                    row[0] += _dotted_match_score(fresh[row[1]], start, end, dotted)
+                    _look(db, row, fresh[row[1]], dotted, doubts)
             part.sort(key=lambda row: -row[0])
         for score, id, _, number, second, share, wording in part:
             if id not in fresh:
                 continue
             # The best note a reader may get decides, not the best one there is.
-            if (score < line and share < 9 and (share < enough or score < NAMED * ratio)
-                    or automatic and chosen and score < WEAKER * chosen[0][0]):
+            if share < 9 and (score < line and (share < enough or score < NAMED * ratio)
+                              or automatic and chosen and score < WEAKER * chosen[0][0]):
                 at = len(found)
                 break
             line = 0

@@ -174,8 +174,9 @@ class ContextRefreshTest(unittest.TestCase):
         clipped = json.loads(self.run_cli('context', query, '--budget-chars', '1500').stdout)
         self.assertEqual([r['id'] for r in clipped['records']], ['calibration'])
         self.assertTrue(clipped['records'][0]['text_truncated'])
-        self.assertNotIn('Zorblat', clipped['records'][0]['text'])
-        self.assertNotIn('corrected_terms', clipped)
+        # The excerpt is cut around the word that was meant, and only what it shows is named.
+        self.assertIn('Zorblat', clipped['records'][0]['text'])
+        self.assertEqual(clipped['corrected_terms'], {'zorbat': 'zorblat', 'truncatd': 'truncated'})
         empty = json.loads(self.run_cli('context', query, '--budget-chars', '0').stdout)
         self.assertTrue(empty['abstained'])
         self.assertNotIn('corrected_terms', empty)
