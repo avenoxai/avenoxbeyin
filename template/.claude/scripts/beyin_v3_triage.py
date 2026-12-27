@@ -65,7 +65,7 @@ def _parse_timestamp(val: str) -> float | None:
                 return None
             moment = datetime.fromisoformat(text.replace('Z', '+00:00'))
             return (moment.replace(tzinfo=timezone.utc) if moment.tzinfo is None else moment).timestamp()
-        day = re.search(r'\d{1,2}[-/. ]\d{1,2}[-/. ]\d{4}|\d{4}/\d{2}/\d{2}', text)
+        day = re.search(r'\d{1,2}[-/. ]\d{1,2}[-/. ]\d{4}|\d{4}[-/]\d{2}[-/]\d{2}', text)
         match = re.match(r'(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?',
                          iso_date_text(text) or day and iso_date_text(day[0].replace(' ', '.')) or '')
         return datetime(*(int(part) for part in match.groups() if part),
