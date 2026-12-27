@@ -458,6 +458,15 @@ class HivemindPackTest(Hives, unittest.TestCase):
         self.real = True  # the exit code of the process
         self.assertEqual(self.hive(self.a, "oku", "--bekle", "0", ok=False).returncode, 2)
 
+    def test_wait_reads_a_line_of_receipts_once_per_poll(self):
+        self.commit_to_remote({"konular/hat/%04d-bora.md" % n: "ALINDI %04d" % n for n in range(1, 6)})
+        module = self.module("waiting_for_a_reply")
+        with mock.patch.object(module, "toplu_oku", wraps=module.toplu_oku) as batches:
+            result = run_here(module, ["oku", "--kovan", str(self.a), "--bekle", "0"], self.env)
+        self.assertEqual((result.returncode, result.stdout), (2, "Süre doldu, yeni mesaj yok.\n"))
+        self.assertEqual(batches.call_count, 1)
+        self.assertEqual(len(self.body_lines(self.hive(self.a, "oku").stdout)), 5)
+
     def test_one_run_shows_a_bounded_number_of_messages(self):
         self.commit_to_remote({"konular/hat/%04d-bora.md" % number: "mesaj %d" % number for number in range(1, 24)})
         first = self.hive(self.a, "oku").stdout
