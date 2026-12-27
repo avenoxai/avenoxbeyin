@@ -772,16 +772,10 @@ def _percent_or_hex_value(match):
     return _shown(code) if code < 0x80 else None
 
 
-def _pos_start(item):
-    return item[0] if isinstance(item, tuple) else item
-
-
-def _pos_stop(item):
-    return item[1] if isinstance(item, tuple) else item + 1
-
-
 def _span_bounds(index, start, stop):
-    return _pos_start(index[start]), _pos_stop(index[stop - 1])
+    """Where a part of a reading stands in the original. A character made from several there holds (start, stop)."""
+    first, last = index[start], index[stop - 1]
+    return first[0] if type(first) is tuple else first, last[1] if type(last) is tuple else last + 1
 
 
 def _rewrite(text, index, changes, original=None):
@@ -798,8 +792,7 @@ def _rewrite(text, index, changes, original=None):
         if original is not None:
             original.append((orig_start, orig_stop, value))
         mapped.extend(index[end:start])
-        marker = (orig_start, orig_stop) if orig_stop > orig_start + 1 else orig_start
-        mapped.extend([marker] * len(value))
+        mapped.extend([(orig_start, orig_stop) if orig_stop > orig_start + 1 else orig_start] * len(value))
         end = stop
     if not end:
         return text, index
@@ -1481,7 +1474,7 @@ def recovery_phrase_spans(value, sequences=(list, tuple), prose=False):
     # Where each leaf starts in the probe (the map back to the original only grows).
     probe_starts = starts
     if positions:
-        probe_starts = [bisect.bisect_left(positions, start, key=_pos_start) for start in starts]
+        probe_starts = [bisect.bisect_left(positions, start, key=lambda at: at[0] if type(at) is tuple else at) for start in starts]
         probe_starts[-1] = len(probe) + 1
 
     def touched(start, end):
