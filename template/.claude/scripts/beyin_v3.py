@@ -2674,6 +2674,7 @@ class MemoryStore:
                 query, params = "SELECT payload FROM records WHERE " + clause + " ORDER BY id", ids + needles
             records = [json.loads(row[0]) for row in db.execute(query, params)]
         records = self._homepage_policy(records)
+        retired = self._superseded_ids() if records else ()
         candidates = {name: [] for name in source_names}
         check_link = self._link_check()
         stale_count = 0
@@ -2681,6 +2682,8 @@ class MemoryStore:
             if sensitive_source(record.get("source")):
                 continue
             if effective_visibility(record) not in allowed or _untrusted(record) or _rejected_inference(record):
+                continue
+            if record.get("id") in retired or not _status_allowed(record, None):
                 continue
             source = record.get("source", "")
             if source_directory is not None and Path(source).parent.as_posix() != source_directory:
@@ -2891,8 +2894,10 @@ class MemoryStore:
         """Ids retired by any trusted record, not only by the ones this reader may see (#201)."""
         if records is None:
             with self._connect() as db:
-                if _certified_map(db) == "independent":
-                    return set()  # sync looked at every record, the private ones too
+                if _certified_map(db) == "independent" or not db.execute(  # sync looked at the private ones too
+                        "SELECT 1 FROM records WHERE instr(replace(payload, ?, ''), ?) LIMIT 1",
+                        ('"supersedes":[]', '"supersedes"')).fetchone():
+                    return set()
             records = self._records()
         # Common case: there is no edge to resolve. Avoid constructing path/name
         # maps or rechecking trust for the entire vault. Even one hidden or stale
