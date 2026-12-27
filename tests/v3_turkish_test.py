@@ -333,6 +333,18 @@ class TurkishRetrievalTest(VaultTestCase):
         self.answers('claude', 'Claude ayarları nerede', "Claude'da bellek ayarları", "Claude'un ayarları", 'Claude')
         self.answers(None, 'clau')
 
+    def test_case_endings_after_a_name_in_x(self):
+        self.notes(linux='Linux makinede yedek betiği cron ile çalışır.', windows='Windows makinede yedek betiği elle çalışır.',
+                   nginx='Nginx ters vekil ayarı.', apache='Apache ters vekil ayarı.')
+        for query, expected in (('linuxta', 'linux'), ('linuxtan', 'linux'), ('linuxtaki', 'linux'), ('linuxda', 'linux'),
+                                ('linuxdan', 'linux'), ("Linux'tan", 'linux'), ('nginxte', 'nginx'), ('nginxten', 'nginx')):
+            with self.subTest(query=query):
+                self.assertEqual(self.ids(query), [expected])
+        self.answers('nginx', 'nginxten ters vekil')
+        # A word in -xt with the dative keeps its t.
+        for word in ('context', 'richtext', 'plaintext', 'hypertext', 'text'):
+            self.assertEqual({runtime._stem(word + ending) for ending in ('', 'e', 'i', 'te', 'ten')}, {word})
+
     def test_active_verbs_vowel_loss_and_infinitive_requests(self):
         # #430. Infinitives and imperatives should not bring back a past tense.
         self.notes(zirkon='Zirkon yedekleme servisi her gece çalışır.', kobalt='Kobalt kuyruğu dün gece çalıştı, sonra kapatıldı.',
