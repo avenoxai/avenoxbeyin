@@ -3197,8 +3197,10 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         # Packed as JSON, this room held three short tasks and hid the others due today. They share it as text.
         # The receipt keeps its place, the tasks share what they need, and notes without a date get the rest.
         retrieval_cap = min(retrieval_cap, 1500, max(200, remaining - 100 - min(len(receipt), 600)))
-        from beyin_v3 import _is_task
-        found = sorted(found, key=lambda record: not _is_task(record))[:max(1, retrieval_cap // 200)]
+        # A list under tasks/ without a date is a note here: it would take the room of the project's decisions.
+        from beyin_v3 import is_due_task
+        is_work = lambda record: record.get('kind') == 'task' or is_due_task(record)
+        found = sorted(found, key=lambda record: not is_work(record))[:max(1, retrieval_cap // 200)]
     uncut = getattr(ranked, 'sources', ())  # retrieval's copies before it cut a record to its share
     for index, record in enumerate(found):
         # An ambient snapshot can otherwise reintroduce the same handoff as an ordinary note.
@@ -3213,7 +3215,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         label = _related_label(record)
         room = min(budget - len(text) - len(extra) - len(label), retrieval_cap - retrieval_used - len(label))
         if not query:
-            sharing = sum(1 for other in found[index:] if _is_task(other) == _is_task(record))
+            sharing = sum(1 for other in found[index:] if is_work(other) == is_work(record))
             room = min(room, max(80, (retrieval_cap - retrieval_used) // sharing - len(label)))
         if room > 40:
             task = _task_line(record, store)

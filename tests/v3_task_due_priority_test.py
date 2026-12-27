@@ -352,6 +352,12 @@ class TaskDuePriorityTest(unittest.TestCase):
             output = companion_mod.context(self.store, 8000, 'session-12345678', 'claude', ambient_snapshot=ambient)
             self.assertRegex(output, r'(?s)tasks/kdv\.md.*tasks/is-')
 
+    def test_an_undated_list_under_tasks_leaves_room_for_the_project_notes(self):
+        self.record('liste', source='tasks/alisveris.md', kind='note', text='Süt, ekmek, peynir. ' * 100)
+        self.record('karar', source='proje/karar.md', kind='decision', text='Sunucu Hetzner olacak.')
+        output = companion_mod.context(self.store, 8000, 'session-12345678', 'claude', ambient_snapshot=True)
+        self.assertIn('Hetzner', output)
+
     def test_opening_notes_take_no_room_from_a_due_task_or_the_receipt(self):
         from datetime import date
         self.record('kasko', source='tasks/kasko.md', kind='task', title='Kasko', due_at=date.today().isoformat(),
