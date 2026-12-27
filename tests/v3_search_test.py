@@ -122,6 +122,24 @@ class SearchTest(unittest.TestCase):
                 # Whoever ranks or sends the notes on asks without the diary.
                 self.assertEqual([r["id"] for r in self.store.candidates(question, strict=True)], ["eski"])
 
+    def test_daily_excerpt_prefers_heading_and_topic_words_over_filler_chatter(self):
+        self.write("eski.md", "Bez torbalara Ketenim logosu 8 cm eninde, tam ortaya.", updated_at="2026-03-28")
+        diary = (
+            "Günlük notlar\n\n"
+            "Bugün çok güzel bir gün oldu. Her şey için bu konuyu da ekip ile konuştuk, "
+            "ne kadar güzel bir ilerleme var, nasıl olacak bakalım.\n\n"
+            "## Ketenim bez torba logosu\n\n"
+            "Artık 5 santime indi, film parası almadı."
+        )
+        self.write("daily/2026-04-03.md", diary, updated_at="")
+        result = self.store.context_for("claude", "Ketenim bez torba logosu için bu konu ne oldu, nasıl olacak?", strict=True)
+        found = result["records"]
+        self.assertEqual([r["id"] for r in found], ["eski", "daily/2026-04-03"])
+        self.assertIn("5 santime", found[-1]["text"])
+        self.assertNotIn("Bugün çok güzel", found[-1]["text"])
+        ranges = delivered_ranges(result.evidence["daily/2026-04-03"], found[-1])
+        self.assertIn("5 santime", "".join(diary[start:end] for start, end in ranges))
+
     def test_what_happens_while_it_searches_is_seen_before_delivery(self):
         def private():
             (self.vault / "private").mkdir()
