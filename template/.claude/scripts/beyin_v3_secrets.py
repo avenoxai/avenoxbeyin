@@ -231,6 +231,15 @@ _TABLE_ROW = _pattern(
     + r"""[*_~\x60]{0,6}:?[*_~\x60]{0,6}""" + _SPACE + r"""*\|""" + _SPACE
     + r"""*(?P<redact>(?:\\{1,8}\||(?!\\{1,8}(?-i:[nrt]))[^|\s]){8,512})(?=""" + _SPACE
     + r"""*(?:\||\r|\n|\Z|(?-i:\\{1,8}[nr])))""")
+# A label on its own line and its value alone below it: a list item after `Label:`, or anything under a heading
+# that ends with the label. In serialized text the value stops at the escaped break or the closing quote.
+_BELOW_LABEL = _pattern(
+    r"""(?im)(?:(?P<heading>(?:^[ \t>]{0,16}|(?<=["'])|(?<=\\n))#{1,6}[ \t]+[^\r\n\\]{0,80}?))?""" + _NAME_START
+    + r"""(?=\w)""" + _SECRET_NAME + r"""[*_~\x60]{0,6}(?:""" + _QUALIFIER + r""")?[*_~\x60]{0,6}(?(heading):?|:)[*_~\x60]{0,6}"""
+    + _SPACE + r"""*(?:(?P<escaped>(?-i:(?:\\{1,8}r)?\\{1,8}n))|\r\n?|\n)(?:[ \t>]{0,16}(?(escaped)(?-i:(?:\\{1,8}r)?\\{1,8}n)|(?:\r\n?|\n))){0,3}"""
+    r"""[ \t>]{0,16}(?(heading)(?:(?:[-*+]|[0-9]{1,3}[.)])[ \t]+)?|(?:[-*+]|[0-9]{1,3}[.)])[ \t]+)"""
+    r"""(?P<redact>(?(escaped)(?:(?!\\{0,8}"|\\{1,8}(?-i:[nrt]))\S){8,512}|\S{8,512}))"""
+    + _SPACE + r"""*(?:(?=\r|\n|\Z)|(?(escaped)(?=\\{0,8}"|(?-i:\\{1,8}[nr]))|(?!)))""")
 
 _BARE_TOKEN_NAME = _pattern(r"(?i)\Atoken\Z")
 # A Turkish token count has grouping dots. Plain digits may be a code.
@@ -669,6 +678,7 @@ BUILTIN_PATTERNS = (
     _APP_PASSWORD,
     _STATEMENT_PASSWORD,
     _TABLE_ROW,
+    _BELOW_LABEL,
 )
 
 _PROVIDER_TOKEN_PATTERNS = (
@@ -1010,7 +1020,7 @@ def _is_login_text(match):
 
 
 def _is_table_text(value):
-    """True when a table cell beside a label explains the field instead of holding its value."""
+    """True when a table cell beside a label, or the line below one, explains the field instead of holding its value."""
     text = value.strip(' .,;:!?')
     if len(text) < 8 or '[REDACTED]' in text or _is_template(text):
         return True
@@ -1065,7 +1075,7 @@ def _match_span(pattern, text, match):
         named = words and re.search(r"(?<![^_-])(?:pass(?:word)?|(?:parola|şifre|sifre)[a-zçğıöşü]*|token|secret|key|anahtar)(?![^_-])",
                                     value.lower())
         is_text = named or _is_template(value)
-    elif pattern is _TABLE_ROW:
+    elif pattern is _TABLE_ROW or pattern is _BELOW_LABEL:
         while stop - start > 2 and text[start] == text[stop - 1] and text[start] in '*_~\x60"\'':
             start, stop = start + 1, stop - 1
         is_text = _is_table_text(text[start:stop])

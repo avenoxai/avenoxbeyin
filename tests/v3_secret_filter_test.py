@@ -659,6 +659,26 @@ class SecretFilterTest(unittest.TestCase):
             with self.subTest(sent=text):
                 self.assertIsNone(_safe(SimpleNamespace(state_dir=self.state), {'statement': text}))
 
+    def test_a_value_below_its_label_is_masked(self):
+        for text in (
+                'Şifre:\n- %s', 'Şifre:\n  - %s', 'Password:\n* %s', '**Şifre:**\n- %s', '- Wi-Fi şifresi:\n  - %s',
+                'API key:\n1. %s', 'Şifre:\r\n\r\n- %s\r\nsonraki satır', 'Şifre 2:\n- %s', 'Parola:\n- `%s`', 'Parola:\n- **%s**',
+                '## Şifre\n%s', '# Password\n\n%s\n', '### Modem şifresi\n- %s', '## **API key**\n\n`%s`', '> ## Şifre\n> %s',
+                'Şifre:\\n- %s\\nsonraki', '{"body": "## Şifre\\n%s"}'):
+            with self.subTest(hidden=text):
+                expected = text % '[REDACTED]'
+                self.assertEqual(redact(text % VALUE, self.state), (expected, 1))
+                self.assertEqual(redact(expected, self.state), (expected, 0))
+        self.assertEqual(redact('Şifre:\n- k#9"x}Lm2,p!q', self.state), ('Şifre:\n- [REDACTED]', 1))
+        for text in (
+                'Token:\n- beyin_v3_search.py\n- beyin_v3_passage.py', 'Şifre:\n- 2026-12-27 yenilendi', 'Şifre:\n- 2026-12-27',
+                'Şifre:\n- 1Password', 'Şifre:\n- [[Modem 2026]]', 'Şifre:\n- https://example.com/kasa1',
+                'Parola:\n- değiştirilecek', 'Şifre:\n- en az 12 karakter', 'Token:\n- 12.500.000', 'API key:\n- ${API_KEY_2}',
+                '## Token\n\nGPT-5 sayımı', '## Şifre politikası\n%s' % VALUE, '## Token sayısı\n%s' % VALUE,
+                '## Şifre\n\nNot %s' % VALUE, 'Şifre\n%s' % VALUE, '## pad_token\n%s' % VALUE):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (text, 0))
+
     def test_configuration_lines_alone_and_as_one_note(self):  # #907, #910, #1025
         rows = LINES + (('\n'.join(row[0] for row in LINES), '\n'.join(row[1] for row in LINES)),)
         for text, expected in rows:
@@ -893,7 +913,9 @@ class SecretFilterTest(unittest.TestCase):
                 'mysql -p' + '\\a' * 12500, 'mysql -p' + "a'b" * 20000, 'mysql' + ' ' * 25000 + 'x',
                 'docker login ' * 5000, 'docker -a login -a ' * 3000, 'sshpass -P a -v ' * 4000,
                 'redis-cli -h a ' * 4000, 'sqlcmd -S a ' * 4000, 'bcp a out b -c ' * 3000,
-                ('<password><![CDATA[' + 'a' * 50) * 2000, 'password:[REDACTED]\\n' * 6000):
+                ('<password><![CDATA[' + 'a' * 50) * 2000, 'password:[REDACTED]\\n' * 6000,
+                'password:' + '\n' * 25000, 'password:\n- ' * 8000, 'password:\n- ' + 'a1' * 12500, '## ' + 'a ' * 12500,
+                '## password\n' * 8000, '#' * 25000, '> ' * 12500 + '## password'):
             with self.subTest(text=text[:12], length=len(text)):
                 for attempt in range(3):
                     text_seconds = seconds(text)
