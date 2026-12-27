@@ -1099,8 +1099,7 @@ def drain_queue(vault, state, maintenance=False):
                     rename_file(path, path.with_suffix('.' + uuid.uuid4().hex + '.invalid'))
                     quarantined += 1
         gate = 'jobs/receipt-gate' not in off
-        if gate:
-            record_checkpoints(engine, events.values())
+        record_checkpoints(engine, events.values(), gate)
         result = engine.sync(receipt_gate=gate)
         # Replaying a queue file must keep the same delivery id.
         record_editor_writes(engine, [dict(entry, delivery=path.stem) for path, entry in events.items()])

@@ -209,7 +209,7 @@ Yeniden kurulum gerekmez. Beyin öbür motorun kayıtlarını aramaz, yorumlamaz
 | --- | --- |
 | Kancalar ve global köprü | Düzenleme işareti açılmaz. Stop receipt ya da öğrenim için durdurmaz, bekleyen hatırlatma teslim edilmez. |
 | Bildirimler | Receipt bildirimi ve tur sayacı, receipt isteyen bağlam doluluk uyarısı, Hermes'in 15 mesajlık hatırlatması ve açılıştaki bağlantısız öğrenim uyarısı susar. |
-| İşçi ve eşitleme | Kontrol noktası, `receipt-gaps.json`, günlük receipt görünümü (`flat` düzeninde de) ve `knowledge/v3/outcomes.md` üretilmez; mevcut görünümler kalır. Kapalı dönemin olayları yeniden açınca da sayılmaz. |
+| İşçi ve eşitleme | Yalnız son mesajın zamanı tutulur, `companion-compact` süren oturumun kartını taşımasın diye. Kontrol noktası, `receipt-gaps.json`, günlük receipt görünümü (`flat` düzeninde de) ve `knowledge/v3/outcomes.md` üretilmez; mevcut görünümler kalır. Kapalı dönemin olayları yeniden açınca da sayılmaz. |
 | Doctor | Kapalı parçayı bilgi olarak yazar. `potential_missing_receipts` ve `receipt_coverage` `null` olur. |
 | Ajan talimatları | Oturum açılışı ajana ürün receipt adımlarını atlamasını söyler. Yönetilen AGENTS.md bloğu bir sonraki kurulum ya da güncellemede aynı cümleyi taşır. Skill metinleri değişmez: kanca devralınmış ve `agents_block` kapalıysa hala receipt isteyebilirler. |
 

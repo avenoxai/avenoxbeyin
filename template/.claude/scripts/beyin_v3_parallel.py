@@ -305,7 +305,7 @@ def _prompted_session_keys(state, now):
             return set()
         # An older index may lack a column until a writer migrates it (receipt_coverage).
         last = 'MAX(%s)' % ','.join('COALESCE(%s,0)' % field if field in columns else '0'
-                                    for field in ('turn_at', 'prompt_at'))
+                                    for field in ('turn_at', 'prompt_at', 'seen_at'))
         rows = db.execute(f'SELECT session FROM receipt_checkpoints WHERE {last} BETWEEN ? AND ?',
                           (now - ACTIVE_SECONDS, now + 60))
         return {session[:8] for (session,) in rows
