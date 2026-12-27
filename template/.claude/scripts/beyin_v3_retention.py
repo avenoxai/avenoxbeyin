@@ -1,32 +1,19 @@
 """Bounded local state growth (#585): event snapshots, stale temp files and free pages.
 
-Every real record change appends a full snapshot to the `events` table. Its readers need little of it
-(`history` reads one record's snapshots, the receipt-view quarantine MAX(sequence)), so retention keeps
+Retention keeps the newest event of every current record, at most EVENTS_PER_RECORD newest events of
+each record while they are younger than EVENT_RETENTION_DAYS, and the newest row of the table, so
+MAX(sequence) never moves back. The table has no time column, and adding one would change the schema
+an older release reads after a rollback. Age comes from sequence marks instead: at most once a day
+MAX(sequence) is saved with the time in `metadata`.
 
-- the newest event of every record that still exists, so `history` of a current record is never empty,
-- at most EVENTS_PER_RECORD newest events of each record, and only while they are younger than
-  EVENT_RETENTION_DAYS; a deleted record keeps its trail, ending in the `delete` event, for that window,
-- the newest row of the table, so MAX(sequence) never moves back.
-
-The table has no time column, and adding one would change the schema that an older release reads after
-a rollback. Age comes from sequence marks instead: at most once a day the current MAX(sequence) is
-saved with the time in `metadata`. An event at or below a mark saved EVENT_RETENTION_DAYS ago is at
-least that old. Events written before the first mark count as new for one full window.
-
-Pruning runs in bounded batches from the background queue worker, never from one that a prompt or
-session-start hook is waiting for, and never reads the vault. VACUUM rewrites the whole file under an
-exclusive lock, so it runs only from `beyin.py state-compact`, which also switches the file to
-incremental auto-vacuum; from then on the worker returns a bounded number of free pages.
-
-Temp files, markers and cache entries go only by exact name, in the folders this runtime writes, and by
-age. In the vault, `state-compact` alone removes the staging copy that a killed write left beside its
-target, under the vault writer lock and in the folders the engine writes; it never walks the vault.
-Never removed: `antigravity-sessions/key.json` (the prompt digest key) and a person's [kaydetme]. A
-conversation whose marker aged out gets its opening once more. A Jev score older than the largest
-accepted `cache_ttl` (JEV_CACHE_MAX_AGE_SECONDS) can never be a cache hit.
+Pruning runs in bounded batches from the background queue worker, never while a hook waits for it.
+VACUUM rewrites the whole file under an exclusive lock, so only `beyin.py state-compact` runs it; that
+command alone also removes the staging copies a killed write left in the vault, under the writer lock.
+Never removed: `antigravity-sessions/key.json` (the prompt digest key) and a person's [kaydetme].
 """
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager, suppress
 import json
+from functools import cache
 import math
 import os
 from pathlib import Path
@@ -68,6 +55,7 @@ _ROOT_TEMP = re.compile(
     # What a rollback says about an index it could not delete (beyin_v3_update); this release uses the index.
     r'|arama-dizini-silinemedi\.txt')
 _FOLDER_TEMP = {
+    '.': _ROOT_TEMP,
     'hook-queue': re.compile(r'[0-9a-f]{64}\.json\.[0-9a-f]{32}\.tmp'),
     'receipt-reminders': re.compile(r'[0-9a-f]{64}\.edited\.[0-9a-f]{32}\.tmp'),
     'antigravity-sessions': re.compile(r'(?:[0-9a-f]{64}|key)\.json\.[0-9a-f]{32}\.tmp'),
@@ -75,7 +63,7 @@ _FOLDER_TEMP = {
     'correction-cues': re.compile(r'[a-z]+-[0-9a-f]{24}\.(?:json|optout)\.[0-9a-f]{32}\.tmp'),
     'bridged-sessions': re.compile(r'[0-9a-f]{64}\.json\.[0-9a-f]{32}\.tmp'),
     # beyin_v3_sync.atomic stages every journal entry here; the replay reads only *.json.
-    'markdown-journal': re.compile(r'\.beyin-[a-z0-9_]{8}'),
+    'markdown-journal': _WRITE_TEMP,
 }
 
 # Temp names the engine's vault writers stage beside their target. A note replaced on POSIX is staged
@@ -99,9 +87,9 @@ _SESSION_MARKERS = {
     'antigravity-sessions': (re.compile(r'[0-9a-f]{64}\.json'), SESSION_MARKER_MAX_AGE_SECONDS),
     'antigravity-notices': (re.compile(r'[0-9a-f]{64}\.json'), SESSION_MARKER_MAX_AGE_SECONDS),
     'correction-cues': (re.compile(r'[a-z]+-[0-9a-f]{24}\.(?:json|optout)'), 7 * 86400),
-    'bridged-sessions': (re.compile(r'[0-9a-f]{64}\.json'), EVENT_RETENTION_DAYS * 86400),
-    'receipt-reminders': (re.compile(r'[0-9a-f]{64}\.(?:k?done|edited|cli|prompt|pending-(?:receipt|knowledge))'),
-                          EVENT_RETENTION_DAYS * 86400),
+    'bridged-sessions': (re.compile(r'[0-9a-f]{64}\.json'), WINDOW_SECONDS),
+    'receipt-reminders': (re.compile(r'[0-9a-f]{64}\.(?:k?done|edited|cli|prompt|pending-(?:receipt|knowledge|context-fill))'),
+                          WINDOW_SECONDS),
 }
 
 _JEV_CACHE_ENTRY = re.compile(r'[0-9a-f]{64}\.json|\.beyin-[a-z0-9_]{8}')  # a score, or its temporary file
@@ -124,17 +112,20 @@ def _busy(exc):
     return 'locked' in text or 'busy' in text
 
 
-def _marks(db):
-    row = db.execute('SELECT value FROM metadata WHERE key=?', (MARKS_KEY,)).fetchone()
+def _metadata(db, key, decode):
+    row = db.execute('SELECT value FROM metadata WHERE key=?', (key,)).fetchone()
     try:
-        value = json.loads(row[0]) if row else []
+        return decode(row[0]) if row else None
     except (TypeError, ValueError):
-        value = []
-    marks = []
-    for item in value if isinstance(value, list) else ():
-        if (isinstance(item, list) and len(item) == 2 and
-                all(type(part) is int and part >= 0 for part in item)):
-            marks.append((item[0], item[1]))
+        return None
+
+
+def _marks(db):
+    value = _metadata(db, MARKS_KEY, json.loads)
+    if not isinstance(value, list):
+        return [], []
+    marks = [tuple(pair) for pair in value if isinstance(pair, list) and len(pair) == 2
+             and all(type(part) is int and part >= 0 for part in pair)]
     # Each part is in time order. A mark older than the one before it starts the second part: the clock went back.
     turn = next((index for index in range(1, len(marks)) if marks[index][0] < marks[index - 1][0]), len(marks))
     return marks[:turn], marks[turn:]
@@ -169,7 +160,7 @@ def _record_mark(db, now, due):
     # Daily marks of one window are far fewer; a clock that jumps about can save more.
     kept = (old + [mark for mark in marks if mark[0] > threshold])[-MARKS_KEPT:] + apart
     db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)',
-               (MARKS_KEY, json.dumps([list(mark) for mark in kept], separators=(',', ':'))))
+               (MARKS_KEY, json.dumps(kept, separators=(',', ':'))))
     return _cutoff(marks, due)
 
 
@@ -179,21 +170,16 @@ def _due(db, now):
     After a gap since the last check the clock may have jumped ahead, which would age the whole window at once.
     Only what was old at that check goes now; the gap counts once the new date has held for a day, whatever
     runs in between. A clock that went back says nothing about any age yet: for a day nothing goes for its age."""
-    row = db.execute('SELECT value FROM metadata WHERE key=?', (CHECK_KEY,)).fetchone()
-    try:
-        last = float(row[0]) if row else None
-    except (TypeError, ValueError):
-        last = None
+    last = _metadata(db, CHECK_KEY, float)
     if last is None:
         return last, now, None
     if not 0 <= now - last <= CLOCK_JUMP_SECONDS:
         return last, last if last < now else min([now, *(mark[0] for mark in _marks(db)[0][:1])]), now
-    row = db.execute('SELECT value FROM metadata WHERE key=?', (HOLD_KEY,)).fetchone()
     try:
-        due, since = map(float, json.loads(row[0])) if row else (now, None)
+        due, since = map(float, _metadata(db, HOLD_KEY, json.loads))
     except (TypeError, ValueError):
-        due, since = now, None
-    return (last, due, since) if since is not None and 0 <= now - since < CHECK_INTERVAL_SECONDS else (last, now, None)
+        return last, now, None
+    return (last, due, since) if 0 <= now - since < CHECK_INTERVAL_SECONDS else (last, now, None)
 
 
 def _save_wait(db, due, since):
@@ -214,9 +200,8 @@ def _parameters(cutoff, limit=None):
 def prune_events(db, now, limit, due=None):
     """Delete at most `limit` events prunable at `due`; the caller holds a write transaction."""
     cutoff = _record_mark(db, now, now if due is None else due)
-    removed = db.execute('DELETE FROM events WHERE sequence IN (SELECT e.sequence ' + _PRUNABLE +
-                         ' ORDER BY e.sequence LIMIT :limit)', _parameters(cutoff, limit)).rowcount
-    return removed
+    return db.execute('DELETE FROM events WHERE sequence IN (SELECT e.sequence ' + _PRUNABLE +
+                      ' ORDER BY e.sequence LIMIT :limit)', _parameters(cutoff, limit)).rowcount
 
 
 def window_start(db, table, column, now):
@@ -224,7 +209,7 @@ def window_start(db, table, column, now):
 
     Every append prunes, so a clock a year ahead would empty the log with its first write. After
     a gap that long the rows wait until the new date has held for a day, as in maintain()."""
-    start = now - EVENT_RETENTION_DAYS * 86400
+    start = now - WINDOW_SECONDS
     older = db.execute(f'SELECT MAX({column}) FROM {table} WHERE {column} < ?', (start,)).fetchone()[0]
     newer = db.execute(f'SELECT MIN({column}) FROM {table} WHERE {column} >= ?', (start,)).fetchone()[0]
     newer = now if newer is None else newer
@@ -240,10 +225,7 @@ def prune_write_log(db, now, limit=None):
 
 
 def _write_log_retention(store, now, limit=None, dry_run=False):
-    """Prune (or count) expired rows in the separate write log database; 0 when it is absent.
-
-    The log has its own file and transactions: a damaged or busy log never blocks index
-    maintenance, and index maintenance never waits on it."""
+    """The separate write log has its own transaction. A busy log cannot block index maintenance."""
     from beyin_v3_writelog import connect_log, log_path
     try:
         if not log_path(store.state_dir, store.write_log_generation).exists():
@@ -256,16 +238,15 @@ def _write_log_retention(store, now, limit=None, dry_run=False):
             if log.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='receipt_write_context'").fetchone():
                 removed += log.execute('DELETE FROM receipt_write_context WHERE rowid IN (SELECT rowid FROM '
                                        'receipt_write_context WHERE cutoff < ? LIMIT ?)',
-                                       (now - EVENT_RETENTION_DAYS * 86400, -1 if limit is None else int(limit))).rowcount
+                                       (now - WINDOW_SECONDS, -1 if limit is None else int(limit))).rowcount
             return removed
     except (sqlite3.Error, OSError, ValueError):
         return 0
 
 
 def prunable_write_log(db, now):
-    """Expired write_log rows plus expired receipt contexts, as `state-compact --dry-run` reports them."""
     tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    cutoff = now - EVENT_RETENTION_DAYS * 86400
+    cutoff = now - WINDOW_SECONDS
     rows = db.execute('SELECT COUNT(*) FROM write_log WHERE at < ?', (window_start(db, 'write_log', 'at', now),)).fetchone()[0] if 'write_log' in tables else 0
     if 'receipt_write_context' in tables:
         rows += db.execute('SELECT COUNT(*) FROM receipt_write_context WHERE cutoff < ?', (cutoff,)).fetchone()[0]
@@ -280,7 +261,6 @@ def prunable_events(db, now):
 
 
 def _incremental_vacuum(db):
-    """Return up to INCREMENTAL_VACUUM_PAGES free pages to the file system when the file allows it."""
     if db.execute('PRAGMA auto_vacuum').fetchone()[0] != 2:
         return 0
     free = db.execute('PRAGMA freelist_count').fetchone()[0]
@@ -291,40 +271,35 @@ def _incremental_vacuum(db):
     return count
 
 
-def _regular_files(folder, patterns):
+def _matching(folder, *patterns):
+    """(path, lstat) of the entries here whose name matches a pattern."""
+    with suppress(OSError):
+        with os.scandir(folder) as listing:
+            paths = [entry.path for entry in listing if any(p.fullmatch(entry.name) for p in patterns)]
+        for path in paths:
+            with suppress(OSError):
+                yield Path(path), os.lstat(path)
+
+
+def _regular_files(folder, *patterns):
     """(path, lstat) of the regular files here whose name matches a pattern; never follows a link."""
     from beyin_v3 import _path_redirected
-    try:
-        if _path_redirected(folder) or not folder.is_dir():  # also a junction on Python 3.11
-            return
-        with os.scandir(folder) as listing:
-            entries = list(listing)
-    except OSError:
+    if _path_redirected(folder):  # also missing; a junction on Python 3.11
         return
-    for entry in entries:
-        if any(pattern.fullmatch(entry.name) for pattern in patterns):
-            try:
-                info = os.lstat(entry.path)
-            except OSError:
-                continue
-            if stat.S_ISREG(info.st_mode) and not getattr(info, 'st_reparse_tag', 0):
-                yield entry.path, info
+    for path, info in _matching(folder, *patterns):
+        if stat.S_ISREG(info.st_mode) and not getattr(info, 'st_reparse_tag', 0):
+            yield path, info
 
 
 def stale_temp_files(state, now=None):
     """Our own leftover temp files older than TEMP_MAX_AGE_SECONDS; never follows a link."""
     now = time.time() if now is None else now
-    state = Path(state)
+    state, folders = Path(state), set(_FOLDER_TEMP)
+    with suppress(OSError), os.scandir(state) as listing:  # write_file stages beside its target, in any folder
+        folders.update(entry.name for entry in listing if entry.is_dir(follow_symlinks=False))
     found = []
-    try:
-        with os.scandir(state) as listing:  # write_file stages beside its target, whichever folder that is
-            folders = {entry.name for entry in listing if entry.is_dir(follow_symlinks=False)}
-    except OSError:
-        folders = set()
-    for name in ('.', *sorted(folders | set(_FOLDER_TEMP))):
-        folder = state / name
-        pattern = _ROOT_TEMP if name == '.' else _FOLDER_TEMP.get(name, _WRITE_TEMP)
-        found += [Path(path) for path, info in _regular_files(folder, (pattern, _WRITE_TEMP))
+    for name in folders:
+        found += [path for path, info in _regular_files(state / name, _FOLDER_TEMP.get(name, _WRITE_TEMP), _WRITE_TEMP)
                   if now - info.st_mtime > TEMP_MAX_AGE_SECONDS]
     return sorted(found)
 
@@ -335,19 +310,17 @@ def stale_session_markers(state, now=None):
     found = []
     for name, (pattern, max_age) in _SESSION_MARKERS.items():
         # An empty pair is a [kaydetme] from before .optout (#754).
-        found += [Path(path) for path, info in _regular_files(Path(state) / name, (pattern,))
-                  if now - info.st_mtime > max_age and (info.st_size or not path.endswith('done'))]
+        found += [path for path, info in _regular_files(Path(state) / name, pattern)
+                  if now - info.st_mtime > max_age and (info.st_size or not path.name.endswith('done'))]
     return sorted(found)
 
 
-def _sweep(paths):
+def _sweep(paths, *, dir_fd=None):
     removed = 0
     for path in paths:
-        try:
-            path.unlink()
+        with suppress(OSError):  # gone already, or still held open on Windows; the next sweep retries
+            os.unlink(path, dir_fd=dir_fd)
             removed += 1
-        except OSError:
-            pass  # gone already, or still held open on Windows; the next sweep retries
     return removed
 
 
@@ -359,50 +332,39 @@ def sweep_temp_files(state, now=None):
     return _sweep(stale_temp_files(state, now))
 
 
-def _journal_sources(state):
-    """Sources named by pending markdown journal entries; a damaged entry names none."""
-    from beyin_v3 import _path_redirected
-    found, folder = [], Path(state) / 'markdown-journal'
-    try:
-        if _path_redirected(folder):  # also missing; a junction on Python 3.11
-            return found
-        with os.scandir(folder) as listing:
-            entries = [entry for entry in listing if entry.name.endswith('.json')]
-    except OSError:
-        return found
-    for entry in entries:
-        try:
-            info = os.lstat(entry.path)
-            if not stat.S_ISREG(info.st_mode) or info.st_size > 64 * 1024 * 1024:
-                continue
-            with open(entry.path, encoding='utf-8') as handle:
-                source = json.load(handle).get('source')
-        except (OSError, ValueError, AttributeError, RecursionError):
-            continue
-        if isinstance(source, str):
-            found.append(source)
-    return found
-
-
 def _vault_folders(store):
     """Folders the engine writes into, each a real directory inside the vault; never walks the vault.
 
     The fixed engine folders, the folders of indexed markdown sources and receipt views, and the
     folders of sources a pending journal entry names."""
     relatives = set(_VAULT_WRITTEN)
-    try:
-        with store._connect() as db:
-            tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            for table, column in (('markdown_sources', 'source'), ('receipt_views', 'path'),
-                                  ('receipt_flat_views', 'path')):
-                if table in tables:
-                    relatives.update(value.rpartition('/')[0] for (value,) in
-                                     db.execute(f'SELECT DISTINCT {column} FROM {table}') if isinstance(value, str))
-    except sqlite3.Error:
-        pass
-    relatives.update(source.rpartition('/')[0] for source in _journal_sources(store.state_dir))
+    with suppress(sqlite3.Error), store._connect() as db:
+        tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        for table, column in (('markdown_sources', 'source'), ('receipt_views', 'path'),
+                              ('receipt_flat_views', 'path')):
+            if table in tables:
+                relatives.update(value.rpartition('/')[0] for (value,) in
+                                 db.execute(f'SELECT DISTINCT {column} FROM {table}') if isinstance(value, str))
+    journal = Path(store.state_dir) / 'markdown-journal'
+    for path, info in _regular_files(journal, re.compile(r'.*\.json', re.S)):
+        if info.st_size > 64 * 1024 * 1024:
+            continue
+        with suppress(OSError, ValueError, AttributeError, RecursionError):
+            with path.open(encoding='utf-8') as handle:
+                source = json.load(handle).get('source')
+            if isinstance(source, str):
+                relatives.add(source.rpartition('/')[0])
+
     vault = Path(store.vault_root)
-    checked, folders = {}, []
+
+    @cache
+    def plain(folder):
+        with suppress(OSError):
+            info = folder.lstat()
+            return stat.S_ISDIR(info.st_mode) and not getattr(info, 'st_reparse_tag', 0)
+        return False
+
+    folders = []
     for relative in sorted(relatives):
         parts = relative.split('/') if relative else []
         # A stored path is relative POSIX; anything else is not a folder this sweep may touch.
@@ -411,15 +373,7 @@ def _vault_folders(store):
         folder = vault
         for part in parts:
             folder = folder / part
-            key = os.path.normcase(str(folder))
-            if key not in checked:
-                try:
-                    info = os.lstat(folder)
-                    # lstat: a link is never a directory here; also a junction on Python 3.11
-                    checked[key] = stat.S_ISDIR(info.st_mode) and not getattr(info, 'st_reparse_tag', 0)
-                except OSError:
-                    checked[key] = False
-            if not checked[key]:
+            if not plain(folder):
                 break
         else:
             folders.append(folder)
@@ -427,12 +381,10 @@ def _vault_folders(store):
 
 
 def _dead(info, now):
-    """A regular entry of this user that no live writer can still own."""
-    if getattr(info, 'st_reparse_tag', 0):
-        return False
-    if hasattr(os, 'geteuid') and info.st_uid != os.geteuid():
-        return False
-    return now - info.st_mtime > VAULT_TEMP_MAX_AGE_SECONDS
+    """An entry of this user that no live writer can still own."""
+    return (not getattr(info, 'st_reparse_tag', 0)
+            and (not hasattr(os, 'geteuid') or info.st_uid == os.geteuid())
+            and now - info.st_mtime > VAULT_TEMP_MAX_AGE_SECONDS)
 
 
 def _dead_stage(path, now):
@@ -452,18 +404,8 @@ def _dead_stage(path, now):
 def _stale_vault_entries(store, now):
     found = []
     for folder in _vault_folders(store):
-        try:
-            with os.scandir(folder) as listing:
-                names = [entry.name for entry in listing
-                         if _VAULT_TEMP.fullmatch(entry.name) or _VAULT_STAGE_DIR.fullmatch(entry.name)]
-        except OSError:
-            continue
-        for name in names:
-            path = folder / name
-            try:
-                info = os.lstat(path)
-            except OSError:
-                continue
+        for path, info in _matching(folder, _VAULT_TEMP, _VAULT_STAGE_DIR):
+            name = path.name
             if not _dead(info, now):
                 continue
             if stat.S_ISREG(info.st_mode) and _VAULT_TEMP.fullmatch(name):
@@ -476,9 +418,7 @@ def _stale_vault_entries(store, now):
 
 
 def stale_vault_temp_files(store, now=None):
-    """Staging copies a killed vault write left beside its target; a staging folder counts once.
-
-    Only regular entries of this user that are not links and are older than VAULT_TEMP_MAX_AGE_SECONDS."""
+    """Staging copies a killed vault write left beside its target; a staging folder counts once."""
     now = time.time() if now is None else now
     return [path for path, _ in _stale_vault_entries(store, now)]
 
@@ -510,19 +450,14 @@ def sweep_vault_temp_files(store, now=None, timeout=VAULT_SWEEP_LOCK_SECONDS):
         return 0  # nothing to do: never create the lock folder or wait for a writer
     from beyin_v3_notes import NoteConflict, vault_locked
     removed = 0
-    try:
-        with vault_locked(store.vault_root, timeout=timeout):
-            for path, children in _stale_vault_entries(store, now):  # again, now that no writer runs
-                try:
-                    if children is None:
-                        os.unlink(path)
-                    else:
-                        _remove_stage(path, children)
-                    removed += 1
-                except OSError:
-                    pass  # gone already, held open on Windows or changed; the next sweep retries
-    except (NoteConflict, OSError, ValueError):
-        pass  # a writer holds the vault, or its lock folder is a link
+    with suppress(NoteConflict, OSError, ValueError), vault_locked(store.vault_root, timeout=timeout):
+        for path, children in _stale_vault_entries(store, now):  # again, now that no writer runs
+            with suppress(OSError):
+                if children is None:
+                    os.unlink(path)
+                else:
+                    _remove_stage(path, children)
+                removed += 1
     return removed
 
 
@@ -536,24 +471,19 @@ def jev_cache_directory(state):
     if os.name != 'posix' or not hasattr(os, 'O_NOFOLLOW'):
         yield None
         return
-    descriptors = []
-    try:
-        import fcntl
-        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-        descriptors.append(os.open(state, flags))
-        for name in ('.cache', 'jev'):
-            descriptors.append(os.open(name, flags, dir_fd=descriptors[-1]))
-        fcntl.flock(descriptors[-1], fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        for fd in reversed(descriptors):
-            os.close(fd)
-        yield None
-        return
-    try:
-        yield descriptors[-1]
-    finally:
-        for fd in reversed(descriptors):
-            os.close(fd)
+    import fcntl
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    with ExitStack() as stack:
+        fd = None
+        try:
+            for name in (state, '.cache', 'jev'):
+                fd = os.open(name, flags, dir_fd=fd)
+                stack.callback(os.close, fd)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            stack.close()
+            fd = None
+        yield fd
 
 
 def _expired_jev_names(fd, now):
@@ -561,7 +491,7 @@ def _expired_jev_names(fd, now):
     for name in os.listdir(fd):
         if not _JEV_CACHE_ENTRY.fullmatch(name):
             continue
-        try:
+        with suppress(OSError):
             info = os.stat(name, dir_fd=fd, follow_symlinks=False)
             if not stat.S_ISREG(info.st_mode) or now - info.st_mtime <= JEV_CACHE_MAX_AGE_SECONDS:
                 continue
@@ -572,48 +502,31 @@ def _expired_jev_names(fd, now):
                 if not stat.S_ISREG(current.st_mode) or current.st_size > 1024 * 1024:
                     continue
                 raw = stream.read(1024 * 1024 + 1)
-            try:
-                data = json.loads(raw)
-                created = data.get('created_at') if isinstance(data, dict) else None
-            except (ValueError, UnicodeError, RecursionError):
-                created = None
+            created = None
+            with suppress(ValueError, RecursionError, AttributeError):
+                created = json.loads(raw).get('created_at')
             if type(created) is int or (type(created) is float and math.isfinite(created)):
                 if created >= now - JEV_CACHE_MAX_AGE_SECONDS:
                     continue
             found.append(name)
-        except OSError:
-            continue
     return sorted(found)
 
 
 def expired_jev_cache(state, now=None):
-    """Count only entries that this platform can safely sweep; never writes."""
+    """Only entries that this platform can safely sweep; never writes."""
     now = time.time() if now is None else now
-    try:
-        with jev_cache_directory(state) as fd:
-            if fd is None:
-                return []
+    with suppress(OSError), jev_cache_directory(state) as fd:
+        if fd is not None:
             return [Path(state) / '.cache' / 'jev' / name for name in _expired_jev_names(fd, now)]
-    except OSError:
-        return []
+    return []
 
 
 def sweep_jev_cache(state, now=None):
     now = time.time() if now is None else now
-    removed = 0
-    try:
-        with jev_cache_directory(state) as fd:
-            if fd is None:
-                return 0
-            for name in _expired_jev_names(fd, now):
-                try:
-                    os.unlink(name, dir_fd=fd)
-                    removed += 1
-                except OSError:
-                    pass
-    except OSError:
-        pass
-    return removed
+    with suppress(OSError), jev_cache_directory(state) as fd:
+        if fd is not None:
+            return _sweep(_expired_jev_names(fd, now), dir_fd=fd)
+    return 0
 
 
 def maintain(store, now=None, batch=PRUNE_BATCH):
@@ -647,14 +560,17 @@ def maintain(store, now=None, batch=PRUNE_BATCH):
     return result
 
 
-def _sizes(database):
+def _sizes(database, *, events=False):
     with closing(sqlite3.connect(Path(database).resolve().as_uri() + '?mode=ro', uri=True, timeout=1)) as db:
         page_size = db.execute('PRAGMA page_size').fetchone()[0]
         pages = db.execute('PRAGMA page_count').fetchone()[0]
         free = db.execute('PRAGMA freelist_count').fetchone()[0]
         mode = db.execute('PRAGMA auto_vacuum').fetchone()[0]
-    return {'database_bytes': pages * page_size, 'free_bytes': free * page_size,
-            'auto_vacuum': AUTO_VACUUM.get(mode, 'unknown')}
+        sizes = {'database_bytes': pages * page_size, 'free_bytes': free * page_size,
+                 'auto_vacuum': AUTO_VACUUM.get(mode, 'unknown')}
+        if events:
+            sizes['events'] = db.execute('SELECT COUNT(*) FROM events').fetchone()[0]
+        return sizes
 
 
 def compact(store, dry_run=False, now=None):
@@ -734,9 +650,7 @@ def storage_report(state, now=None):
               'event_retention': {'days': EVENT_RETENTION_DAYS, 'per_record': EVENTS_PER_RECORD}}
     if database.is_symlink() or not database.is_file():
         return dict(report, status='absent')
-    report.update(_sizes(database))
-    with closing(sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)) as db:
-        report['events'] = db.execute('SELECT COUNT(*) FROM events').fetchone()[0]
+    report.update(_sizes(database, events=True))
     free = report['free_bytes']
     report['compact_suggested'] = free >= COMPACT_HINT_BYTES and free * 4 >= report['database_bytes']
     return dict(report, status='ok')

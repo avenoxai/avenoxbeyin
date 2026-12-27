@@ -237,18 +237,12 @@ class UzunCikti(unittest.TestCase):
         self.calistir('kaldir')
         self.assertEqual(json.loads(self.ayar.read_text(encoding='utf-8')), {})
 
-    def test_unreadable_settings_are_left_alone(self):
-        self.ayar.parent.mkdir()
-        for bozuk in (b'{"a": 1,}', b'[]', b'{"hooks": []}', b'{"a": "g\xfcn"}', '{}'.encode('utf-16')):
-            self.ayar.write_bytes(bozuk)
-            s = self.calistir('kur')
-            self.assertEqual(s.returncode, 1)
-            self.assertIn(os.path.realpath(self.ayar), s.stderr.decode('utf-8'))  # hangi dosya olduğu yazar
-            self.assertEqual(self.ayar.read_bytes(), bozuk)
-
     def test_unreadable_settings_name_the_file_and_the_next_step(self):
         self.ayar.parent.mkdir()
-        for veri, neden in ((b'', 'boş.'), (b'{"a": 1,\n"gizli-metin', 'geçerli JSON değil (satır 2).'),
+        for veri, neden in ((b'{"a": 1,}', 'geçerli JSON değil'), (b'[]', 'beklenen biçimde değil.'),
+                            (b'{"hooks": []}', 'beklenen biçimde değil.'), (b'{"a": "g\xfcn"}', 'UTF-8 değil.'),
+                            ('{}'.encode('utf-16'), 'UTF-8 değil.'),
+                            (b'', 'boş.'), (b'{"a": 1,\n"gizli-metin', 'geçerli JSON değil (satır 2).'),
                             ('{"a": "gizli-metin ş"}'.encode('cp1254'), 'UTF-8 değil.'),
                             (b'["gizli-metin"]', 'beklenen biçimde değil.'),
                             (b'{"hooks": {"PostToolUse": [{"a": "gizli-metin"}]}}', 'beklenen biçimde değil.'),

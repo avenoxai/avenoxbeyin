@@ -2,6 +2,7 @@
 
 Hiçbir komut çalıştırılmaz; sentetik dökümler ve geçici klasörlerle yalnız kancanın kararı sınanır.
 """
+import base64
 import importlib.util
 import json
 import os
@@ -221,6 +222,68 @@ class SilmeKapisiTest(unittest.TestCase):
                     'git worktree remove --force ../eski', 'git worktree remove -f ../eski',
                     'git checkout -- a.py', 'git checkout .', 'git restore a.py', 'git stash drop', 'git rm a.txt',
                     'systemctl --user disable yedek.timer', 'crontab -r', "sqlite3 a.db 'delete from kisiler'"], True)
+
+    def test_dd_only_stops_for_devices(self):
+        self.hepsi([
+            'dd if=/dev/zero of=/dev/sda bs=1M', 'dd if=/dev/zero of=/dev/nvme0n1',
+            'dd if=/dev/urandom of=/dev/disk0', 'dd of=/dev/sdb if=/tmp/image.iso status=progress',
+            'sudo dd if=/dev/zero of=/dev/sda', "bash -c 'dd if=/dev/zero of=/dev/sda'"], True)
+        self.hepsi([
+            'dd if=/dev/zero of=disk.img bs=1M count=10', 'dd if=/dev/zero of=/dev/shm/deneme bs=1M count=1',
+            'dd if=/dev/zero of=/dev/null bs=1M count=1', 'dd if=/dev/urandom of=/dev/stdout bs=16 count=1',
+            'dd if=/dev/zero of=/tmp/test.img bs=1M count=1', 'dd if=/tmp/in.bin bs=1024 count=2', 'dd --help'], False)
+
+    def test_sqlite_options_are_not_the_database(self):
+        for secenek in ('-init /tmp/init.sql', '-cmd /tmp/x', '-separator /tmp/sep', '-cmd ".mode csv" -init /tmp/x'):
+            self.assertEqual(kapi.neden(f'sqlite3 {secenek} prod.db "DROP TABLE users;"', CWD), 'veritabanı silme')
+        for komut in ('sqlite3 -header -init /tmp/init.sql prod.db "DELETE FROM users;"',
+                      'sqlite3 -init /tmp/init.sql /home/user/app.db "TRUNCATE TABLE logs;"',
+                      'sqlite3 -cmd "ATTACH \'prod.db\' AS p;" /tmp/a.db "DROP TABLE p.users;"'):
+            self.assertEqual(kapi.neden(komut, CWD), 'veritabanı silme')
+        self.hepsi([
+            'sqlite3 -header /tmp/a.db "DROP TABLE users;"', 'sqlite3 -init /tmp/init.sql /tmp/a.db "DROP TABLE users;"',
+            'sqlite3 -cmd "DROP TABLE users;" /tmp/a.db', 'sqlite3 /tmp/a.db -cmd "SELECT 1;"',
+            'sqlite3 -init /tmp/init.sql prod.db "SELECT * FROM users;"'], False)
+
+    def test_powershell_encoded_commands(self):
+        def enc(text):
+            return base64.b64encode(text.encode('utf-16le')).decode('ascii')
+
+        self.hepsi([
+            f'powershell -EncodedCommand {enc("Remove-Item -Recurse -Force C:/important")}',
+            f'powershell.exe -NoProfile -enc {enc("rm -rf /important")}',
+            f'pwsh -e {enc("Remove-Item ./data -Force")}', f'pwsh.exe -NonInteractive -ec {enc("ri -r -fo ./data")}',
+            f'powershell -EncodedCommand {enc("del /s /q C:/data")}',
+            f'powershell -EncodedCommand {enc("git reset --hard HEAD~1")}'], True)
+        self.hepsi([f'powershell -EncodedCommand {enc("Get-ChildItem C:/safe")}', f'pwsh -enc {enc("Write-Host hello")}',
+                    'powershell -EncodedCommand not-valid-base64!!!'], False)
+
+    def test_powershell_stdin(self):
+        self.hepsi([
+            'echo "git reset --hard" | pwsh -Command -', 'echo "rm -rf ~/x" | pwsh', 'pwsh -Command - <<< "git clean -fd"',
+            'echo "Remove-Item -Recurse ./data" | powershell -NoProfile -Command -',
+            "pwsh -Command - <<'E'\nRemove-Item ./data\nE", 'echo "git reset --hard" | pwsh -File -'], True)
+        self.hepsi(['echo "Get-Date" | pwsh -Command -', 'echo "del x" | pwsh -File say.ps1',
+                    "pwsh -File say.ps1 <<'E'\nrd x\nE"], False)
+
+    def test_powershell_deletions_and_dry_runs(self):
+        sil = 'Remove-Item -Recurse -Force /home/user/kasa-ornek/klasor'
+        self.hepsi([
+            sil, f'powershell -NoProfile -Command "{sil}"', "powershell.exe -Command \"remove-item 'C:/Users/ornek/not.md'\"",
+            'pwsh -Command "Remove-Item -Recurse -Force ./data"', 'powershell -c "del /s /q C:\\\\data"',
+            'powershell -Command "rd /s /q C:\\\\data"', 'powershell -Command "rmdir -Recurse ./data"',
+            'powershell -Command "ri -r ./data"', 'pwsh -Command "Clear-Content ./important.txt"',
+            'pwsh -c "Get-ChildItem eski | Remove-Item"', 'powershell -Command "Clear-Content gunluk.txt"',
+            'pwsh -c "Remove-Item /tmp/a,C:/b"', 'cd /tmp && pwsh -c "Remove-Item C:/Users/ornek/not.md"',
+            r'cd /tmp && powershell -Command "del C:\Users\ornek\not.md"',
+            'pwsh -c "Remove-Item -WhatIf eski; Remove-Item eski"', 'pwsh -c "Remove-Item -ErrorAction Stop eski"',
+            'Remove-Item /home/user/kasa-ornek/not.md -WhatIf:$false'], True)
+        self.hepsi([
+            sil + ' -WhatIf', 'Remove-Item /tmp/gecici.txt', 'powershell -Command "Remove-Item -Recurse eski -WhatIf"',
+            'pwsh -c "Remove-Item -Recurse -Force /tmp/deneme; Get-Date"', 'pwsh -c "if (Test-Path /tmp/x) { ri /tmp/x }"',
+            'pwsh -c "Remove-Item Env:FOO"', 'echo "ri is not a delete here"', 'powershell -Command "Get-Date"',
+            'pwsh -Command "Write-Host hello"', 'powershell -Command "Get-ChildItem | Select-Object Name"',
+            'ri Array', 'kaydet "Git push --force kullanma"', 'kaydet "RM 500 odendi"', 'grep -rn Remove-Item .'], False)
 
     def test_sql_written_against_the_option_stops(self):
         self.hepsi(['mysql -e"DROP TABLE k" db', "psql -c'DELETE FROM k' db", 'psql -tAc"TRUNCATE TABLE k" db',
@@ -464,6 +527,9 @@ class SilmeKapisiTest(unittest.TestCase):
         self.assertEqual(kapi.karar("KULLANICI_SOZU='uydurma söz' ls", str(self.dokum), CWD), '')
 
     def test_hook_exit_codes(self):
+        bom = self.kos('\ufeff' + self.olay('rm "/srv/kasa-Şule/not.md"'))
+        self.assertEqual(bom.returncode, 2)
+        self.assertIn('DURDU', bom.stderr)
         durdu = self.kos(self.olay('rm a.txt'))
         self.assertEqual((durdu.returncode, durdu.stdout), (2, ''))
         self.assertIn('KULLANICI_SOZU=', durdu.stderr)

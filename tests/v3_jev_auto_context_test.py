@@ -357,6 +357,23 @@ class AutoContextTest(unittest.TestCase):
         self.assertEqual(len(sent), advisor.AUTO_POOL)
         self.assertIn('handbook', sent)
 
+    def test_full_pool_stops_screening_but_rechecks_sent_notes(self):
+        query = self.long_note_vault()
+        self.config('shadow')
+        gate = advisor.advisor_gate(self.store)
+        checked = []
+
+        def screen(record):
+            checked.append(record['title'])
+            return gate(record)
+
+        with patch.object(advisor, 'advisor_gate', return_value=screen):
+            self.filtered(query)
+        sent = self.sent_titles()
+        self.assertEqual(len(sent), advisor.AUTO_POOL)
+        self.assertEqual(set(checked), set(sent))
+        self.assertTrue(all(checked.count(title) > 1 for title in sent))
+
     def test_strict_exclude_applied_to_loose_candidates(self):
         (self.state / 'retrieval.json').write_text(json.dumps({'strict_exclude': ['archive/']}), encoding='utf-8')
         # Loose candidate in archive/ folder

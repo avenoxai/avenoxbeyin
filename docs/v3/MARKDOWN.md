@@ -295,7 +295,7 @@ arayarak bulursun.
 Receipt, bir ajanın ne yaptığını ve hangi nota dayandığını yazdığı değişmez kayıttır:
 
 ```bash
-python3 beyin.py receipt --harness codex --event-id rapor-1-bitti --summary "Rapor yazıldı" --ref notes/sonuc.md
+python3 beyin.py receipt --harness codex --event-id rapor-1-bekliyor --summary "Rapor için rakamları bekliyoruz" --ref tasks/rapor.md
 python3 beyin.py recap
 ```
 

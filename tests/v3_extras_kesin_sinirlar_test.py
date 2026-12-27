@@ -14,7 +14,7 @@ import unicodedata
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from v3_package_helpers import inherited_env  # noqa: E402
+from v3_package_helpers import clean_environ, inherited_env  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 DUVAR = ROOT / 'extras/kesin-sinirlar/duvar.py'
@@ -54,6 +54,10 @@ class KesinSinirlarTest(unittest.TestCase):
         return subprocess.run([sys.executable, str(DUVAR), 'kanca', '--kurallar', str(kurallar or self.kurallar), *ek],
                               input=girdi, capture_output=True, env=inherited_env(), timeout=60)
 
+    def durum(self, yol=None):
+        return subprocess.run([sys.executable, str(DUVAR), 'durum', '--kurallar', str(yol or self.kurallar)],
+                              capture_output=True, env=inherited_env(), timeout=60)
+
     def test_destructive_git_stops(self):
         self.hepsi('git-destructive', (
             'git push --force', 'git push -f origin main', 'git push -uf origin main', 'git push origin +main',
@@ -81,6 +85,8 @@ class KesinSinirlarTest(unittest.TestCase):
 
     def test_wrappers_and_piped_heredocs_do_not_hide_git(self):
         self.hepsi('git-destructive', (
+            'runuser -u user -- git push --force', 'flock /tmp/kilit git push --force',
+            "busybox sh -c 'git push --force'", 'systemd-run --scope git reset --hard',
             'sudo -u ali git reset --hard', 'timeout 60 git push -f', 'timeout -k 5 1.5m git push -f', 'nice -n 5 git push -f',
             'env -u A B=1 git push -f', 'ls | xargs -n 1 git push -f', 'sudo -n git push -f', 'sudo -- git push -f',
             'cat <<E | bash\ngit reset --hard\nE', 'cat <<E | sudo bash -s\ngit reset --hard\nE',
@@ -187,6 +193,23 @@ class KesinSinirlarTest(unittest.TestCase):
         self.hepsi('no-code-in-vault', ("'x' | Out-File a.ps1", "Set-Content -Path notlar/a.py -Value 'x'",
                                         "'x' > notlar\\a.py" if os.name == 'nt' else "'x' > notlar/a.py"),
                    arac='PowerShell')
+
+    def test_downloads_and_in_place_edits(self):
+        kod = (self.kasa / 'app.py').as_posix()
+        not_ = (self.kasa / 'not.md').as_posix()
+        dis = (self.proje / 'app.py').as_posix()
+        self.hepsi('no-code-in-vault', (
+            f"sed -i 's/a/b/' {kod}", f"sed -i'' -e 's/a/b/' {kod}", f"sed -i '' 's/a/b/' {kod}",
+            f"sed --in-place=.bak 's/a/b/' {kod}", f"sed -i -e's/a/b/' {kod}",
+            f"sed -i --expression='s/a/b/' {kod}", f"sed --in-place --file=degisim.sed {kod}",
+            f'dd if=/dev/zero of={kod} count=1', f'touch {kod}'))
+        for secenek in ('curl -o ', 'curl --output=', 'curl -fsSLo ', 'wget -O ', 'wget -qO ', 'wget --output-document='):
+            self.hepsi('no-code-in-vault', (f'{secenek}{kod} https://example.com/a.py',))
+            self.hepsi(None, (f'{secenek}{not_} https://example.com/a.md', f'{secenek}{dis} https://example.com/a.py'))
+        self.hepsi(None, (
+            f"sed -i 's/a/b/' {not_}", f"sed -i '' 's/eski.py/yeni.py/' {not_}", f"sed 's/a/b/' {kod}",
+            f"sed -i -e's/eski.py/yeni.py/' {not_}", f"sed -e'i\\\\baslik' {kod}",
+            f'dd if=/dev/zero of={dis} count=1', f'touch {not_}', f'touch {dis}'))
 
     def test_directory_is_followed_back(self):
         yer = self.proje.as_posix()
@@ -324,6 +347,23 @@ class KesinSinirlarTest(unittest.TestCase):
         olay = {'tool_name': 'Bash', 'cwd': str(self.kasa), 'tool_input': {'command': 'git push --force'}}
         self.assertEqual(self.kanca(b'\xef\xbb\xbf' + json.dumps(olay).encode(), '--kasa', str(self.kasa)).returncode, 2)
 
+    def test_tilde_in_vault_rules_and_write_targets(self):
+        kasa = self.root / 'kasa-Şule'
+        kasa.mkdir()
+        yaz = {'tool_name': 'Write', 'cwd': str(self.proje)}
+        yama = '*** Begin Patch\n*** Add File: ~/kasa-Şule/betik.py\n+print(1)\n*** End Patch'
+        with clean_environ(HOME=str(self.root), USERPROFILE=str(self.root)):
+            self.assertTrue(duvar.kasada_kod(str(kasa / 'app.py'), '~/kasa-Şule'))
+            for olay, kok, kural in (
+                ({**yaz, 'tool_input': {'file_path': str(kasa / 'script.py')}}, '~/kasa-Şule', '~/kasa/Kurallar.md'),
+                ({**yaz, 'tool_input': {'file_path': '~/kasa-Şule/arac.py'}}, str(kasa), self.kurallar),
+                ({**yaz, 'tool_name': 'apply_patch', 'tool_input': {'command': yama}}, str(kasa), self.kurallar),
+            ):
+                with self.subTest(olay):
+                    sonuc = self.kanca(olay, '--kasa', kok, kurallar=kural)
+                    self.assertEqual(sonuc.returncode, 2, sonuc.stderr)
+                    self.assertIn(b'no-code-in-vault', sonuc.stderr)
+
     def test_tilde_in_a_patch_may_be_a_folder_in_the_vault(self):
         olay = {'tool_name': 'apply_patch', 'cwd': str(self.kasa),
                 'tool_input': {'command': '*** Begin Patch\n*** Add File: ~/a.py\n+x\n*** End Patch'}}
@@ -383,9 +423,7 @@ class KesinSinirlarTest(unittest.TestCase):
                 self.kurallar.write_bytes(METIN.replace('Kod yok.', 'Kod yazılmaz, işte bu.').encode(kodlama))
                 sonuc = self.kanca(push, '--kasa', str(self.kasa))
                 self.assertEqual(sonuc.returncode, 2, sonuc.stderr)
-                durum = subprocess.run([sys.executable, str(DUVAR), 'durum', '--kurallar', str(self.kurallar)],
-                                       capture_output=True, env=inherited_env(), timeout=60)
-                self.assertIn('no-code-in-vault: işaretli (satır 3)', durum.stdout.decode('utf-8'))
+                self.assertIn('no-code-in-vault: işaretli (satır 3)', self.durum().stdout.decode('utf-8'))
         self.kurallar.write_bytes('- Force-push yok, işaretsiz.\n'.encode('cp1254'))
         self.assertEqual(self.kanca(push, '--kasa', str(self.kasa)).returncode, 0)
 
@@ -413,9 +451,7 @@ class KesinSinirlarTest(unittest.TestCase):
         klasor = self.root / 'klasor.md'
         klasor.mkdir()
         for yol, neden in ((klasor, 'klasör.'), (self.root / 'yok.md', 'bulunamadı.')):
-            durum = subprocess.run([sys.executable, str(DUVAR), 'durum', '--kurallar', str(yol)],
-                                   capture_output=True, env=inherited_env(), timeout=60)
-            for sonuc in (durum, self.kanca(olay, '--kasa', str(self.kasa), kurallar=yol)):
+            for sonuc in (self.durum(yol), self.kanca(olay, '--kasa', str(self.kasa), kurallar=yol)):
                 with self.subTest(yol.name):
                     hata = sonuc.stderr.decode('utf-8')
                     self.assertEqual(sonuc.returncode, 1)  # 2 olsaydı araç çağrısı engellenirdi
@@ -424,14 +460,11 @@ class KesinSinirlarTest(unittest.TestCase):
                     self.assertNotIn('codec', hata)
 
     def test_status_lists_walls_and_unknown_names(self):
-        def durum():
-            return subprocess.run([sys.executable, str(DUVAR), 'durum', '--kurallar', str(self.kurallar)],
-                                  capture_output=True, env=inherited_env(), timeout=60)
-        sonuc = durum()
+        sonuc = self.durum()
         self.assertEqual(sonuc.returncode, 0)
         self.assertIn('git-destructive: işaretli (satır 2)', sonuc.stdout.decode('utf-8'))
         self.kurallar.write_text('- x <!-- beyin-guard: git-destructve -->\n', encoding='utf-8')
-        sonuc = durum()
+        sonuc = self.durum()
         self.assertEqual(sonuc.returncode, 1)
         self.assertIn('"git-destructve" tanınmıyor', sonuc.stdout.decode('utf-8'))
         self.assertIn('git-destructive: işaret yok', sonuc.stdout.decode('utf-8'))

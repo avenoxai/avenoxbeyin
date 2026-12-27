@@ -28,6 +28,22 @@ class ClientTests(unittest.TestCase):
         return j.evaluate(self.vault,'question',self.cards,transport=self.transport,**kw)
     def test_default_off(self):
         self.assertEqual(self.run_client()['mode'],'off');self.assertFalse(self.calls)
+
+    def test_status_uses_one_settings_snapshot(self):
+        self.config(provider='laya')
+        read = Path.read_text
+        def switch_after_read(path, *args, **kwargs):
+            data = read(path, *args, **kwargs)
+            if path.name == 'jev.json':
+                path.write_text('{"mode":"off"}', encoding='utf-8')
+            return data
+
+        with patch.object(Path, 'read_text', switch_after_read):
+            status = j.status(self.vault)
+        self.assertEqual((status['saved_mode'], status['mode']), ('shadow', 'shadow'))
+        self.assertEqual(status['laya']['model'], 'multilingual')
+        self.assertEqual(j.status(self.vault)['mode'], 'off')
+
     def test_cache_source_and_scope_binding(self):
         self.config()
         a=self.run_client(source_versions={'a':'1'});self.assertEqual(a['scores'],{'one':1.8})

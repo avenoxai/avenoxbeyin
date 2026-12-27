@@ -1,16 +1,12 @@
 """Opt-in parallel-session notice (#170): one line when another session is open on this vault.
 
-Each session keeps one small marker under `<state>/session-markers/`, named by the hash
-of harness and session id. The marker holds only `schema, harness, session, first_at,
-last_at, announced`: never the prompt, never the working directory. The runtime state is
-per vault and machine-local, so markers never enter git or iCloud and a session elsewhere
-on the machine is not counted.
-
-The switch lives in `<state>/parallel-sessions.json` (default off), never in
-`.beyin-preferences.json`: an older release rejects unknown preference keys, so a
-rollback would break its doctor and hooks. Every function here fails open: a marker
-error drops the line, never the hook. The doctor reads, never writes.
+Each session keeps one small local marker, and with a vault one presence file under `.presence`
+for the user's other devices (#205). Neither holds the prompt or the working directory. The switch
+lives in `<state>/parallel-sessions.json`, never in `.beyin-preferences.json`: an older release
+rejects unknown preference keys, so a rollback would break its doctor and hooks. A marker error
+drops the line, never the hook.
 """
+from contextlib import closing, suppress
 import hashlib
 import json
 import math
@@ -37,6 +33,8 @@ MAX_AGE_SECONDS = 24 * 3600   # older markers are pruned on every write
 MAX_MARKERS = 128
 MAX_SHOWN = 2
 MAX_MARKER_BYTES = 8192
+# What a killed write left: write_file's name, or the one of an older release.
+_temporary = re.compile(r'\.beyin-[0-9a-f]{8}|\.marker-.*\.tmp').fullmatch
 
 
 def read_settings(state):
@@ -75,19 +73,8 @@ def receipt_session(session_id):
     return hashlib.sha256(str(session_id).encode()).hexdigest()[:24]
 
 
-def _folder(state, create=False):
-    folder = Path(state) / MARKERS
-    if folder.is_symlink():
-        return None
-    if create:
-        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    return folder
-
-
-def _presence_folder(vault, create=False):
-    if vault is None:
-        return None
-    folder = Path(vault) / PRESENCE_DIR
+def _folder(state, create=False, name=MARKERS):
+    folder = Path(state) / name
     if folder.is_symlink():
         return None
     if create:
@@ -102,38 +89,33 @@ def _marker_name(harness, session_id):
     return hashlib.sha256((harness + '\0' + session_id).encode()).hexdigest() + '.json'
 
 
-def _load(path):
+def _load(path, *, presence=False):
     try:
         with open(path, encoding='utf-8') as source:
             raw = source.read(MAX_MARKER_BYTES + 1)
         if len(raw) > MAX_MARKER_BYTES:
             return None
         value = json.loads(raw)
-        if (not isinstance(value, dict) or value.get('schema') != 1 or not isinstance(value.get('harness'), str) or
-                not isinstance(value.get('session'), str) or len(value['session']) != 24 or
-                any(type(value.get(key)) not in (int, float) for key in ('first_at', 'last_at')) or
-                not isinstance(value.get('announced'), list)):
+        if not isinstance(value, dict) or value.get('schema') != 1:
+            return None
+        session = value.get('session')
+        if not isinstance(session, str) or len(session) != 24 or type(value.get('last_at')) not in (int, float):
+            return None
+        if presence:
+            state = value.get('state')
+            if (not re.fullmatch(r'[0-9a-f]{24}', session) or not isinstance(state, str)
+                    or not re.fullmatch(r'[0-9a-f]{16,32}', state) or not math.isfinite(value['last_at'])):
+                return None
+        elif (not isinstance(value.get('harness'), str) or type(value.get('first_at')) not in (int, float)
+              or not isinstance(value.get('announced'), list)):
             return None
         return value
-    except (OSError, ValueError, UnicodeDecodeError):
+    except (OSError, ValueError):
         return None
 
 
 def _load_presence(path):
-    try:
-        with open(path, encoding='utf-8') as source:
-            raw = source.read(MAX_MARKER_BYTES + 1)
-        if len(raw) > MAX_MARKER_BYTES:
-            return None
-        value = json.loads(raw)
-        if (not isinstance(value, dict) or value.get('schema') != 1 or
-                not isinstance(value.get('session'), str) or not re.fullmatch(r'[0-9a-f]{24}', value['session']) or
-                not isinstance(value.get('state'), str) or not re.fullmatch(r'[0-9a-f]{16,32}', value['state']) or
-                type(value.get('last_at')) not in (int, float) or not math.isfinite(value['last_at'])):
-            return None
-        return value
-    except (OSError, ValueError, UnicodeDecodeError):
-        return None
+    return _load(path, presence=True)
 
 
 def _ago(seconds):
@@ -152,11 +134,8 @@ def line(others, now):
 
 
 def _state_key(state, create=False):
-    """A local identity, since two devices can use exactly the same state pathname.
-
-    Doctor only reads. Creation happens only on an enabled, real prompt; state is
-    machine-local and this file must stay out of the vault's sync.
-    """
+    """A local identity, since two devices can use exactly the same state pathname. It stays out of
+    the vault's sync, and only an enabled, real prompt creates it."""
     path = Path(state) / 'parallel-presence-device.json'
     if path.is_symlink():
         return None
@@ -180,13 +159,19 @@ def _state_key(state, create=False):
         return None
 
 
-def touch(state, harness, session_id, now=None, vault=None):
-    """Refresh this session's marker; return the notice line for newly seen sessions, or ''.
+def _entries(folder, skip=None, *, temporary=False):
+    if folder is None:
+        return
+    with os.scandir(folder) as listing:
+        for entry in listing:
+            if entry.name == skip or entry.is_symlink():
+                continue
+            if entry.name.endswith('.json') or temporary and _temporary(entry.name):
+                yield entry
 
-    Runs on a real user prompt only. Prunes markers older than a day and keeps at most
-    128. Announces each other session once per session, at most two named per line.
-    When vault is provided, maintains cross-machine presence files in vault/.presence (#205).
-    """
+
+def touch(state, harness, session_id, now=None, vault=None):
+    """Refresh this session's marker; return the notice line for newly seen sessions, or ''."""
     try:
         name = _marker_name(harness, session_id)
         folder = _folder(state, create=True) if name else None
@@ -199,47 +184,33 @@ def touch(state, harness, session_id, now=None, vault=None):
         saved = None if own.is_symlink() else _load(own)
         announced = [key for key in (saved or {}).get('announced', []) if isinstance(key, str)][-MAX_MARKERS:]
 
-        # Maintain vault/.presence/<session_key>.json for cross-machine awareness (#205)
-        pfolder = _presence_folder(vault, create=True) if vault is not None and current_state_key else None
-        if pfolder is not None and session_key:
-            pown = pfolder / f"{session_key}.json"
-            psaved = None if pown.is_symlink() else _load_presence(pown)
-            # Throttle writes to at most once per 300 seconds if file exists and is recent
-            if psaved is None or not 0 <= (now - psaved.get('last_at', 0)) < 300:
-                pmarker = {
-                    'schema': 1,
-                    'session': session_key,
-                    'harness': harness,
-                    'last_at': now,
-                    'state': current_state_key,
-                }
-                _write(pown, pmarker)
+        pfolder = _folder(vault, True, PRESENCE_DIR) if current_state_key else None
+        presence_name = session_key + '.json'
+        if pfolder is not None:
+            path = pfolder / presence_name
+            previous = None if path.is_symlink() else _load_presence(path)
+            # A synced file, so it is written at most once in five minutes.
+            if previous is None or not 0 <= now - previous['last_at'] < 300:
+                _write(path, dict(schema=1, session=session_key, harness=harness,
+                                  last_at=now, state=current_state_key))
 
         entries = []
-        with os.scandir(folder) as listing:
-            for entry in listing:
-                temporary = _temporary(entry.name)
-                if entry.name == name or not (entry.name.endswith('.json') or temporary) or entry.is_symlink():
+        for entry in _entries(folder, name, temporary=True):
+            with suppress(OSError):
+                if not entry.is_file():
                     continue
-                try:
-                    if not entry.is_file():
-                        continue
-                    modified = entry.stat().st_mtime
-                    if now - modified > MAX_AGE_SECONDS:
-                        os.unlink(entry.path)
-                        continue
-                except OSError:
-                    continue  # gone, or held open by another process on Windows
-                entries.append((modified, entry))
+                modified = entry.stat().st_mtime
+                if now - modified > MAX_AGE_SECONDS:
+                    os.unlink(entry.path)
+                else:
+                    entries.append((modified, entry))
         entries.sort(key=lambda item: item[0], reverse=True)
         for _, entry in entries[MAX_MARKERS - 1:]:
-            try:
+            with suppress(OSError):
                 os.unlink(entry.path)
-            except OSError:
-                pass
 
         fresh = []
-        active_local_sessions = set()
+        active = set()
         for modified, entry in entries[:MAX_MARKERS - 1]:
             if _temporary(entry.name):
                 continue
@@ -248,52 +219,32 @@ def touch(state, harness, session_id, now=None, vault=None):
             key = entry.name[:24]
             value = _load(entry.path)
             if value is not None and -60 <= now - value['last_at'] <= ACTIVE_SECONDS:
-                active_local_sessions.add(value['session'])
+                active.add(value['session'])
                 if key not in announced:
                     fresh.append(dict(value, key=key))
 
-        # Also inspect vault/.presence/ for cross-machine peer sessions (#205)
-        if pfolder is not None and pfolder.is_dir():
-            try:
-                with os.scandir(pfolder) as plisting:
-                    for pentry in plisting:
-                        if not pentry.name.endswith('.json') or pentry.is_symlink():
-                            continue
-                        if pentry.name == f"{session_key}.json":
-                            continue
-                        try:
-                            if not pentry.is_file():
-                                continue
-                            pmod = pentry.stat().st_mtime
-                            pdata = _load_presence(pentry.path)
-                            if pdata is None or pentry.name != pdata['session'] + '.json':
-                                continue
-                            peer_session = pdata['session']
-                            # If this presence file was written by this same machine/state:
-                            if pdata.get('state') == current_state_key:
-                                if peer_session not in active_local_sessions:
-                                    try:
-                                        os.unlink(pentry.path)
-                                    except OSError:
-                                        pass
-                                    continue
-                            else:
-                                if now - pmod > MAX_AGE_SECONDS or not -60 <= now - pdata['last_at'] <= ACTIVE_SECONDS:
-                                    if now - pmod > MAX_AGE_SECONDS or now - pdata['last_at'] > MAX_AGE_SECONDS:
-                                        try:
-                                            os.unlink(pentry.path)
-                                        except OSError:
-                                            pass
-                                    continue
-                            if peer_session in active_local_sessions:
-                                continue
-                            active_local_sessions.add(peer_session)
-                            if peer_session not in announced:
-                                fresh.append(dict(pdata, key=peer_session))
-                        except OSError:
-                            continue
-            except OSError:
-                pass
+        with suppress(OSError):
+            for entry in _entries(pfolder, presence_name):
+                with suppress(OSError):
+                    if not entry.is_file():
+                        continue
+                    age = now - entry.stat().st_mtime
+                    value = _load_presence(entry.path)
+                    if value is None or entry.name != value['session'] + '.json':
+                        continue
+                    peer = value['session']
+                    if value['state'] == current_state_key:
+                        # Our device's local markers are authoritative.
+                        if peer not in active:
+                            os.unlink(entry.path)
+                        continue
+                    idle = now - value['last_at']
+                    if age > MAX_AGE_SECONDS or idle > MAX_AGE_SECONDS:
+                        os.unlink(entry.path)
+                    elif -60 <= idle <= ACTIVE_SECONDS and peer not in active:
+                        active.add(peer)
+                        if peer not in announced:
+                            fresh.append(dict(value, key=peer))
 
         fresh.sort(key=lambda item: item['last_at'], reverse=True)
         marker = {'schema': 1, 'harness': harness, 'session': session_key,
@@ -304,11 +255,6 @@ def touch(state, harness, session_id, now=None, vault=None):
         return line(fresh, now) if fresh else ''
     except Exception:
         return ''
-
-
-def _temporary(name):
-    """What a killed write left: write_file's name, or the one of an older release."""
-    return re.fullmatch(r'\.beyin-[0-9a-f]{8}|\.marker-.*\.tmp', name) is not None
 
 
 def _write(path, value):
@@ -326,22 +272,19 @@ def end(state, harness, session_id, vault=None):
     """SessionEnd removes this session's own marker, so /clear leaves no ghost session.
 
     One attempt each: the client ends that hook after 3 seconds, and an old marker is pruned anyway."""
-    try:
+    with suppress(OSError):
         name = _marker_name(harness, session_id)
         folder = _folder(state) if name else None
         if folder is not None:
             remove_file(folder / name, waits=())
         if vault is not None and session_id:
-            pfolder = _presence_folder(vault)
+            pfolder = _folder(vault, name=PRESENCE_DIR)
             if pfolder is not None:
-                session_key = receipt_session(session_id)
-                remove_file(pfolder / f"{session_key}.json", waits=())
-    except OSError:
-        pass
+                remove_file(pfolder / (receipt_session(session_id) + '.json'), waits=())
 
 
 def active_session_keys(state, vault=None, now=None):
-    """Return the short keys of active local and remote sessions without writing markers.
+    """Short keys of active local and remote sessions; reads only.
 
     The markers exist only with the notice on; the hook records every real prompt in
     receipt_checkpoints either way, so a session that prompted recently counts too (#759)."""
@@ -353,14 +296,12 @@ def active_session_keys(state, vault=None, now=None):
 
 
 def _prompted_session_keys(state, now):
-    """Short keys of sessions whose last prompt the hook recorded within ACTIVE_SECONDS. Read-only.
-    A read error raises, so compaction can keep every card instead of guessing."""
+    """A read error raises, so compaction can keep every card instead of guessing."""
     import sqlite3
     database = Path(state) / 'memory.sqlite3'
     if database.is_symlink() or not database.is_file():
         return set()
-    db = sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)
-    try:
+    with closing(sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)) as db:
         db.execute('PRAGMA query_only=ON')
         columns = {row[1] for row in db.execute('PRAGMA table_info(receipt_checkpoints)')}
         if 'session' not in columns:
@@ -372,54 +313,32 @@ def _prompted_session_keys(state, now):
                           (now - ACTIVE_SECONDS, now + 60))
         return {session[:8] for (session,) in rows
                 if isinstance(session, str) and re.fullmatch(r'[0-9a-f]{24}', session)}
-    finally:
-        db.close()
 
 
 def _sessions(state, vault, now):
-    folder = _folder(state)
-    all_sessions = {}
-    active_sessions = set()
-    current_state_key = _state_key(state)
-    if folder is not None and folder.is_dir():
-        try:
-            with os.scandir(folder) as listing:
-                for entry in listing:
-                    if entry.name.endswith('.json') and not entry.is_symlink() and entry.is_file():
-                        val = _load(entry.path)
-                        if val is not None:
-                            all_sessions[val['session']] = val
-                            if now - entry.stat().st_mtime <= ACTIVE_SECONDS and -60 <= now - val['last_at'] <= ACTIVE_SECONDS:
-                                active_sessions.add(val['session'])
-        except OSError:
-            pass
-    if vault is not None:
-        pfolder = _presence_folder(vault)
-        if pfolder is not None and pfolder.is_dir():
-            try:
-                with os.scandir(pfolder) as plisting:
-                    for pentry in plisting:
-                        if pentry.name.endswith('.json') and not pentry.is_symlink() and pentry.is_file():
-                            pval = _load_presence(pentry.path)
-                            if pval is not None:
-                                peer = pval['session']
-                                if pval.get('state') == current_state_key and peer not in all_sessions:
-                                    continue
-                                if peer not in all_sessions:
-                                    all_sessions[peer] = pval
-                                    if now - pentry.stat().st_mtime <= ACTIVE_SECONDS and -60 <= now - pval['last_at'] <= ACTIVE_SECONDS:
-                                        active_sessions.add(peer)
-            except OSError:
-                pass
-    return len(all_sessions), active_sessions
+    seen, active = set(), set()
+    device = _state_key(state)
+    remote = _folder(vault, name=PRESENCE_DIR) if vault is not None else None
+    for folder, presence in ((_folder(state), False), (remote, True)):
+        with suppress(OSError):
+            for entry in _entries(folder):
+                if not entry.is_file():
+                    continue
+                value = _load(entry.path, presence=presence)
+                if value is None:
+                    continue
+                session = value['session']
+                if presence and (value['state'] == device or session in seen):
+                    continue
+                seen.add(session)
+                if now - entry.stat().st_mtime <= ACTIVE_SECONDS and -60 <= now - value['last_at'] <= ACTIVE_SECONDS:
+                    active.add(session)
+    return len(seen), active
 
 
 def doctor(state, vault=None, now=None):
     """Read-only: the switch and how many markers look active. Never creates the folder."""
     now = time.time() if now is None else now
     value, valid = read_settings(state)
-    result = {'enabled': value, 'valid': valid, 'markers': 0, 'active': 0}
-    marker_count, active_sessions = _sessions(state, vault, now)
-    result['markers'] = marker_count
-    result['active'] = len(active_sessions)
-    return result
+    markers, active = _sessions(state, vault, now)
+    return dict(enabled=value, valid=valid, markers=markers, active=len(active))

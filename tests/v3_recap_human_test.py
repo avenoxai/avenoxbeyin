@@ -536,7 +536,7 @@ class RecapHumanDailySummaryTest(unittest.TestCase):
         skill = (ROOT / 'template/.agents/skills/beyin/SKILL.md').read_text(encoding='utf-8')
         self.assertIn('recap --human', skill)
         self.assertIn('bugün ne yaptık', skill.lower())
-        self.assertIn('nerede kaldık', skill.lower())
+        self.assertIn('nerede kal', skill.lower())
         instructions = next(line for line in skill.splitlines() if 'recap --human' in line)
         self.assertNotIn('--write', instructions)
         self.assertIn('recap --days 7', instructions)

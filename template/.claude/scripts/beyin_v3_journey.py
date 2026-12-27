@@ -1,9 +1,4 @@
-"""Read-only monthly counts of records with verifiable dates and sources (#971).
-
-Counts only records whose explicit date and source file can both be verified
-without model calls, filesystem mtime guessing, rule-history inference, or
-creating permanent vault pages.
-"""
+"""Monthly counts from verified sources and explicit dates, plus optional private publication."""
 from __future__ import annotations
 
 from collections import Counter
@@ -16,35 +11,23 @@ from pathlib import Path
 import re
 import unicodedata
 
-from beyin_v3 import (
-    CLOSED_TASK_STATUSES,
-    _status_word,
-    _trusted_record,
-    effective_visibility,
-)
+from beyin_v3 import CLOSED_TASK_STATUSES, _status_word, _trusted_record, effective_visibility
 from beyin_v3_compact import DATE as _WRITTEN_DATE_RE, MONTHS as _MONTH_NAMES, _frontmatter_end, archive_directory
 from beyin_v3_hygiene import companion_names, fold
 from beyin_v3_projections import (
-    _hidden_ref_sources,
-    _local_zone,
-    _receipt_instant,
-    _withheld_view_receipts,
-    external_work_reason,
-    is_distilled_note,
-    is_receipt_view_source,
+    _hidden_ref_sources, _local_zone, _receipt_instant, _withheld_view_receipts,
+    external_work_reason, is_distilled_note, is_receipt_view_source,
 )
 from beyin_v3_recap import plain_text, source_filter, write_human_output
 from beyin_v3_triage import _threads_source, _unfenced_thread_lines
 
-# The core closed words less the cancellations: a cancelled task is closed, not completed.
-COMPLETED_TASK_STATUSES = CLOSED_TASK_STATUSES - {'cancelled', 'canceled', 'iptal'}
+COMPLETED_TASK_STATUSES = CLOSED_TASK_STATUSES - {'cancelled', 'canceled', 'iptal'}  # closed, not completed
 _THREAD_CLOSED_STATUSES = COMPLETED_TASK_STATUSES | frozenset({'kapatildi'})
 _THREAD_STATUS_KEYS = frozenset({'status', 'durum'})
 _THREAD_CLOSING_KEYS = frozenset({
-    'closed', 'closed_at', 'closed at', 'closed on', 'closed date', 'closed_date',
-    'completed', 'completed_at', 'completed at', 'completed on', 'completed date', 'completed_date',
-    'done', 'done_at', 'done at', 'done on',
-    'resolved', 'resolved_at', 'resolved at', 'resolved on',
+    'closed', 'closed at', 'closed on', 'closed date',
+    'completed', 'completed at', 'completed on', 'completed date',
+    'done', 'done at', 'done on', 'resolved', 'resolved at', 'resolved on',
     'tamamlandi', 'tamamlanma', 'tamamlanma tarihi',
     'kapandi', 'kapanis', 'kapanis tarihi', 'kapatildi', 'kapatilma tarihi',
     'bitti', 'cozuldu',
@@ -89,7 +72,6 @@ def _total(counts):
 
 
 def _verifiable_date(raw) -> date | None:
-    """Parse an explicit metadata date/timestamp into a calendar date without guessing."""
     if not isinstance(raw, str):
         return None
     text = raw.strip()
@@ -108,13 +90,12 @@ def _verifiable_date(raw) -> date | None:
     return None
 
 
-def _first_month(record, keys) -> str | None:
-    """YYYY-MM of the first of these fields that holds a verifiable date."""
-    return next((day.isoformat()[:7] for key in keys if (day := _verifiable_date(record.get(key))) is not None), None)
+def _first_day(record, keys):
+    days = (_verifiable_date(record.get(key)) for key in keys)
+    return next((day.isoformat() for day in days if day), None)
 
 
 def _first_inline_date(text: str) -> date | None:
-    """The first valid calendar date embedded in prose/headings."""
     text = unicodedata.normalize('NFC', text)
     found = [(match.start(), match[1], match[2], match[3]) for match in _INLINE_ISO_DAY_RE.finditer(text)]
     found += [(match.start(), match[3], _MONTH_NAMES.get(match[2].replace('İ', 'i').lower(), 0), match[1])
@@ -128,18 +109,9 @@ def _first_inline_date(text: str) -> date | None:
     return None
 
 
-def _companion_dirs(vault: Path, state: Path | None, threads_source: Path | None) -> set[str]:
-    folders = [folder for name in companion_names(vault, state)
-               if (folder := vault / name).is_relative_to(vault) and folder.is_dir() and not folder.is_symlink()]
-    if threads_source is not None:
-        folders.append(threads_source.parent)
-    return {folder.relative_to(vault).as_posix() for folder in folders}
-
-
 def _is_companion_structural(source: str, comp_dirs: set[str]) -> bool:
     rel = unicodedata.normalize('NFC', source.replace('\\', '/'))
-    name = Path(rel).name
-    if name == 'Kurallar.md':
+    if Path(rel).name == 'Kurallar.md':
         return True
     for cdir in comp_dirs:
         prefix = unicodedata.normalize('NFC', cdir.rstrip('/')) + '/'
@@ -150,37 +122,31 @@ def _is_companion_structural(source: str, comp_dirs: set[str]) -> bool:
     return False
 
 
-def _read_visible_companion_text(path: Path | None, vault: Path, allowed) -> str | None:
-    """Read a companion markdown file only when safe, allowed, visible, and trusted."""
+def _companion_lines(path, vault, allowed):
+    """Unfenced body lines, only of a file that is allowed, visible and trusted."""
     if path is None or not path.exists() or not allowed(path.relative_to(vault).as_posix()):
-        return None
+        return
     try:
         from beyin_v3_sync import parse
         text = path.read_text(encoding='utf-8').lstrip('\ufeff')
         meta, _ = parse(text)
-    except (OSError, ValueError, UnicodeError, TypeError):
-        return None
-    if effective_visibility(meta) not in ('public', 'internal') or not _trusted_record(meta):
-        return None
-    return text
+    except (OSError, ValueError, TypeError):
+        return
+    if effective_visibility(meta) in ('public', 'internal') and _trusted_record(meta):
+        lines = text.splitlines()
+        yield from _unfenced_thread_lines(lines[_frontmatter_end(lines):])
+
+
+_CARDS = re.compile(r'(?m)^(?=###[ \t]+\S)')
 
 
 def _split_closed_section_entries(lines: list[str]) -> list[str]:
-    """Split lines under a closed-threads heading into discrete thread entries."""
-    lines = _COMMENT_BLOCK.sub('', '\n'.join(lines)).split('\n')
-    preface, cards = [], []
-    for line in lines:
-        if re.match(r'^###[ \t]+\S', line):
-            cards.append([line])
-        else:
-            (cards[-1] if cards else preface).append(line)
-    return _split_bullet_entries(preface) + ['\n'.join(card) for card in cards]
-
-
-def _split_bullet_entries(lines: list[str]) -> list[str]:
+    """Before the first card, a bullet and its continuations make one entry."""
+    text = _COMMENT_BLOCK.sub('', '\n'.join(lines))
+    preface, *cards = _CARDS.split(text)
     entries = []
     in_item = False  # an indented line belongs to the list item above it
-    for line in lines:
+    for line in preface.split('\n'):
         stripped = line.strip()
         indented = in_item and line[:1] in (' ', '\t')
         if (not stripped or stripped.casefold() in _PLACEHOLDER_ENTRIES or _POINTER_LINE.match(stripped)
@@ -191,144 +157,68 @@ def _split_bullet_entries(lines: list[str]) -> list[str]:
         else:
             entries.append([line])
             in_item = re.match(r'(?:[-*+]|\d+[.)])[ \t]+\S', line) is not None
-    return ['\n'.join(entry) for entry in entries]
+    return ['\n'.join(entry) for entry in entries] + [card.removesuffix('\n') for card in cards]
 
 
-def _strip_thread_field_line(raw_line: str) -> str:
-    cleaned = raw_line.strip()
-    cleaned = re.sub(r'^(?:[-*+]|\d+[.)])[ \t]+', '', cleaned)
-    cleaned = re.sub(r'^\[[ xX]\][ \t]*', '', cleaned)
-    return cleaned.replace('*', '').replace('`', '').strip()
+_FIELD_PREFIX = re.compile(r'^(?:(?:[-*+]|\d+[.)])[ \t]+)?(?:\[[ xX]\][ \t]*)?')
 
 
 def _closing_date(value: str) -> date | None:
-    """Accept a whole field value, optionally enclosed in parentheses."""
     value = value.strip()
     if value.startswith('(') and value.endswith(')'):
         value = value[1:-1].strip()
     return _verifiable_date(value) or (_first_inline_date(value) if _WRITTEN_DATE_RE.fullmatch(value) else None)
 
 
-def _closed_thread_date(lines: list[str], *, in_closed_section: bool) -> tuple[bool, date | None]:
-    """Only attribute dates directly attached to a thread's closure."""
-    closed = in_closed_section
+def _thread_dates(entry, in_closed_section):
+    """Read opening and closure together. Conflicting opening dates count as unknown."""
+    opened = set()
+    closed, active = in_closed_section, False
     explicit = status_date = heading_date = None
-    for i, raw in enumerate(lines):
-        cleaned = _strip_thread_field_line(raw)
+    for i, raw in enumerate(entry.splitlines()):
+        cleaned = _FIELD_PREFIX.sub('', raw.strip()).replace('*', '').replace('`', '').strip()
         head, colon, value = cleaned.partition(':')
         if not colon:
             continue
-        key = fold(head).strip().replace('_', ' ')
+        field = fold(head)
+        if field.replace('_', ' ') in ('opened', 'opened at', 'opened on', 'opened date',
+                                        'acilis', 'acilis tarihi', 'acilma tarihi'):
+            if day := _closing_date(value):
+                opened.add(day)
+        key = field.strip().replace('_', ' ')
         if key in _THREAD_STATUS_KEYS:
-            # The seeded Threads.md writes "🟢 Active: created DATE": an icon may lead and a colon or dash may follow.
+            # The seeded Threads.md writes "🟢 Active: created DATE": an icon may lead, a colon or dash may follow.
             status = re.match(r'[\s\u2300-\u23ff\u2600-\u27bf\U0001f000-\U0001faff\ufe0f\u200d]*(\w+)\s*(?:[:\u2013\u2014-]\s*)?(.*)$', value)
             if status and fold(status[1]) in _THREAD_CLOSED_STATUSES:
                 closed = True
                 status_date = status_date or _closing_date(status[2])
             elif not in_closed_section:
-                return False, None
+                active = True
         elif key in _THREAD_CLOSING_KEYS:
             explicit = explicit or _closing_date(value)
         elif i == 0 and in_closed_section and fold(value.strip().rstrip('.')) in _THREAD_CLOSED_STATUSES:
             # Historical bullet form: "Topic (12 Ekim 2026): Tamamlandı."
             suffix = re.search(r'\(([^()]*)\)\s*$', head)
             heading_date = _closing_date(suffix[1] if suffix else head)
-    return closed, explicit or status_date or heading_date
+    opening = opened.pop() if len(opened) == 1 else None
+    return opening, closed and not active, explicit or status_date or heading_date
 
 
-def _opening_month(entry: list[str]) -> str | None:
-    """YYYY-MM of a thread's opening field; None without one or when two of them disagree."""
-    days = set()
-    for line in entry:
-        head, _, value = _strip_thread_field_line(line).partition(':')
-        if fold(head).replace('_', ' ') in ('opened', 'opened at', 'opened on', 'opened date',
-                                            'acilis', 'acilis tarihi', 'acilma tarihi'):
-            days.add(_closing_date(value))
-    days.discard(None)
-    return days.pop().isoformat()[:7] if len(days) == 1 else None
+def _threads(lines):
+    """All cards, plus plain and bulleted entries under a closed heading."""
+    for section in re.split(r'(?m)^(?=##[ \t]+\S)', '\n'.join(lines)):
+        if _CLOSED_THREADS_HEADING.match(section):
+            entries = _split_closed_section_entries(section.split('\n')[1:])
+            closed = True
+        else:
+            entries = _CARDS.split(section)[1:]
+            closed = False
+        for entry in entries:
+            yield _thread_dates(entry, closed)
 
 
-def _collect_closed_threads(vault: Path, state: Path | None, allowed) -> tuple[list[str], int, Path | None, Counter]:
-    """Return (list of YYYY-MM for dated closed threads, undated count, threads_source, opened threads by month)."""
-    source, reason = _threads_source(vault, state)
-    if reason:
-        return [], 0, None, Counter()
-    text = _read_visible_companion_text(source, vault, allowed)
-    if text is None:
-        return [], 0, source, Counter()
-
-    lines = text.splitlines()
-    open_cards, closed_sections = [], []
-    current, in_closed = None, False
-    for line in _unfenced_thread_lines(lines[_frontmatter_end(lines):]):
-        if re.match(r'^##[ \t]+\S', line):
-            in_closed = bool(_CLOSED_THREADS_HEADING.match(line))
-            current = [] if in_closed else None
-            if in_closed:
-                closed_sections.append(current)
-        elif not in_closed and re.match(r'^###[ \t]+\S', line):
-            current = [line]
-            open_cards.append(current)
-        elif current is not None:
-            current.append(line)
-
-    months, undated = [], 0
-    entries = [(card, False) for card in open_cards]
-    entries += [(entry.splitlines(), True)
-                for section in closed_sections for entry in _split_closed_section_entries(section)]
-    for entry, in_closed in entries:
-        is_closed, closed_day = _closed_thread_date(entry, in_closed_section=in_closed)
-        if is_closed and closed_day is not None:
-            months.append(closed_day.isoformat()[:7])
-        elif is_closed:
-            undated += 1
-    opened = Counter(month for entry, _ in entries if (month := _opening_month(entry)))
-    return months, undated, source, opened
-
-
-def _has_archived_threads(threads_source: Path | None) -> bool:
-    """Whether companion-compact moved text out of Threads.md. The archive is private: it is not opened or counted."""
-    if threads_source is None:
-        return False
-    folder = threads_source.parent
-    return next((folder / archive_directory(folder)).glob('Threads-????-??.md'), None) is not None
-
-
-def _collect_journal_entries(vault: Path, state: Path | None, threads_source: Path | None,
-                             allowed) -> tuple[list[str], int]:
-    """Return (list of YYYY-MM for dated Journal.md headings, undated heading count)."""
-    if threads_source is not None:
-        journal_path = threads_source.parent / 'Journal.md'
-    else:
-        candidates = [vault / folder / 'Journal.md' for folder in sorted(_companion_dirs(vault, state, None))]
-        journal_path = next((path for path in candidates if path.exists()), None)
-    text = _read_visible_companion_text(journal_path, vault, allowed)
-    if text is None:
-        return [], 0
-
-    lines = text.splitlines()
-    days = [_first_inline_date(line[2:]) for line in _unfenced_thread_lines(lines[_frontmatter_end(lines):])
-            if re.match(r'^##[ \t]+\S', line) and not ('{{' in line and '}}' in line)]
-    return [day.isoformat()[:7] for day in days if day], days.count(None)
-
-
-def _month_window(months: int, today: date) -> tuple[str, str]:
-    year, month = divmod(today.year * 12 + today.month - months, 12)
-    return f'{year:04d}-{month + 1:02d}', today.isoformat()[:7]
-
-
-def collect_journey(
-    vault: Path,
-    state: Path | None,
-    store,
-    db,
-    *,
-    months: int | None = None,
-    today: date | None = None,
-    details: bool = False,
-    publication: bool = False,
-) -> dict:
-    """Count verifiable dated records by calendar month (read-only, no model calls)."""
+def collect_journey(vault: Path, state: Path | None, store, db, *, months: int | None = None,
+                    today: date | None = None, details: bool = False, publication: bool = False) -> dict:
     if months is not None and not 1 <= months <= 120:
         raise ValueError('journey months must be 1..120')
 
@@ -337,29 +227,41 @@ def collect_journey(
     local_today = today or datetime.now(_local_zone()).date()
 
     buckets: dict[str, dict[str, int]] = {}
-    undated = {
-        'notes': 0,
-        'completed_tasks': 0,
-        'closed_threads': 0,
-        'journal_entries': 0,
-        'receipts': 0,
-    }
+    undated = dict.fromkeys((key for key in _COUNT_KEYS if key != 'knowledge_notes'), 0)
     missing_receipt_sources = 0
 
-    def bump(ym: str, key: str) -> None:
-        buckets.setdefault(ym, dict.fromkeys(_COUNT_KEYS, 0))[key] += 1
+    def bump(ym, key):
+        if ym is None:
+            undated[key] += 1
+        else:
+            buckets.setdefault(ym, dict.fromkeys(_COUNT_KEYS, 0))[key] += 1
 
-    # 1. Closed threads and journal entries from visible companion sources
-    first_clients = {}
-    thread_months, undated['closed_threads'], threads_source, opened = _collect_closed_threads(vault, state, allowed)
-    for ym in thread_months:
-        bump(ym, 'closed_threads')
-    journal_months, undated['journal_entries'] = _collect_journal_entries(vault, state, threads_source, allowed)
-    for ym in journal_months:
-        bump(ym, 'journal_entries')
+    opened = Counter()
+    threads_source, _ = _threads_source(vault, state)
+    for opening, closed, day in _threads(_companion_lines(threads_source, vault, allowed)):
+        if opening:
+            opened[opening.isoformat()[:7]] += 1
+        if closed:
+            bump(day.isoformat()[:7] if day else None, 'closed_threads')
 
-    # 2. Notes and completed tasks from indexed records (verified against current vault files)
-    comp_dirs = _companion_dirs(vault, state, threads_source)
+    folders = [folder for name in companion_names(vault, state)
+               if (folder := vault / name).is_relative_to(vault) and folder.is_dir() and not folder.is_symlink()]
+    if threads_source is not None:
+        folders.append(threads_source.parent)
+    comp_dirs = {folder.relative_to(vault).as_posix() for folder in folders}
+    archived = False
+    if threads_source is not None:
+        folder = threads_source.parent
+        journal = folder / 'Journal.md'
+        archived = any((folder / archive_directory(folder)).glob('Threads-????-??.md'))
+    else:
+        candidates = (vault / folder / 'Journal.md' for folder in sorted(comp_dirs))
+        journal = next((path for path in candidates if path.exists()), None)
+    for line in _companion_lines(journal, vault, allowed):
+        if re.match(r'^##[ \t]+\S', line) and not ('{{' in line and '}}' in line):
+            day = _first_inline_date(line[2:])
+            bump(day.isoformat()[:7] if day else None, 'journal_entries')
+
     try:
         superseded = store._superseded_ids()
     except Exception:  # also without a store: then no task counts as replaced
@@ -392,15 +294,12 @@ def collect_journey(
             keys, counted = _TASK_DATE_KEYS, 'completed_tasks'
         else:
             keys, counted = _NOTE_DATE_KEYS, 'notes'
-        ym = _first_month(record, keys)
-        if ym is None:
-            undated[counted] += 1
-            continue
-        bump(ym, counted)
-        if counted == 'notes' and is_distilled_note(rel):
-            bump(ym, 'knowledge_notes')
+        day = _first_day(record, keys)
+        bump(day and day[:7], counted)
+        if day and counted == 'notes' and is_distilled_note(rel):
+            bump(day[:7], 'knowledge_notes')
 
-    # 3. Receipts from receipts table + live receipts/ directory
+    first_clients = {}
     withheld = _withheld_view_receipts(db)
     try:
         present_names = {entry.name for entry in os.scandir(vault / 'receipts') if entry.is_file(follow_symlinks=False)}
@@ -456,9 +355,9 @@ def collect_journey(
             observed = (day.isoformat(), source)
             first_clients[client] = min(observed, first_clients.get(client, observed))
 
-    # Filter window if --months N was requested
     if months is not None:
-        from_month, through_month = _month_window(months, local_today)
+        year, month = divmod(local_today.year * 12 + local_today.month - months, 12)
+        from_month, through_month = f'{year:04d}-{month + 1:02d}', local_today.isoformat()[:7]
     else:
         from_month, through_month = min(buckets, default=None), max(buckets, default=None)
     selected_months = sorted(ym for ym in buckets if from_month <= ym <= through_month)
@@ -469,21 +368,13 @@ def collect_journey(
         'status': 'ok',
         'read_only': True,
         'timezone': 'local',
-        'window': {
-            'months': months,
-            'from': from_month,
-            'through': through_month,
-        },
+        'window': {'months': months, 'from': from_month, 'through': through_month},
         'months': month_rows,
-        'totals': {
-            'months': len(month_rows),
-            **totals,
-            'total': _total(totals),
-        },
+        'totals': {'months': len(month_rows), **totals, 'total': _total(totals)},
         'omitted': {
             'undated': {**undated, 'total': sum(undated.values())},
             'missing_receipt_sources': missing_receipt_sources,
-            'archived_threads': _has_archived_threads(threads_source),
+            'archived_threads': archived,
         },
         'meaning': (
             'Read-only monthly counts of records with verifiable dates and sources; '
@@ -517,8 +408,7 @@ def live_details(vault, state, store, window, first_clients):
         if (record['id'] in superseded or record.get('generated') or not allowed(source)
                 or source.startswith(('receipts/', 'knowledge/v3/')) or source in _NON_CONTENT_NOTES):
             continue
-        day = next((stamp.isoformat() for field in ('created', 'created_at', 'date', 'tarih')
-                    if (stamp := _verifiable_date(record.get(field))) is not None), None)
+        day = _first_day(record, ('created', 'created_at', 'date', 'tarih'))
         if not day:
             continue
         if is_distilled_note(source) and in_window(day):
@@ -601,7 +491,6 @@ def write_journey(vault, state, result):
 
 
 def format_human(result: dict) -> str:
-    """Render plain-language Turkish monthly counts without commentary or permanent writes."""
     lines = [
         '## Aylık kayıt sayıları',
         'Yalnız tarihi ve kaynağı doğrulanabilen kayıtlar sayılır; dosya değişiklik zamanı veya kural geçmişi kullanılmaz.',

@@ -19,7 +19,7 @@ güncellenir ya da geri alınırsa sunucu bir sonraki istekte kapanır; yeniden 
 - **Zaten çalışıyorsa** `web ac` aynı sunucuyu açar. Yazma açık sunucuya `--read-only` ile
   bağlanılmaz; önce `web durdur`.
 - **Tarayıcı açılmazsa** ya da "erişim reddedildi" derse ayrı bir terminalde
-  `beyin.py web ac --no-browser --json` çalıştır ve çıktıdaki `adres` değerini tarayıcıya yapıştır.
+  `python3 beyin.py web ac --no-browser --json` çalıştır ve çıktıdaki `adres` değerini tarayıcıya yapıştır.
   Bu, tek kullanımlık giriş bağlantısıdır; paylaşma. Linux'ta snap paketli tarayıcılar (Ubuntu'da
   Firefox ve Chromium) ve WSL içinden açılan Windows tarayıcısı için gerekir, çünkü açılış dosyasını
   okuyamazlar.

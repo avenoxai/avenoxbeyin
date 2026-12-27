@@ -181,8 +181,10 @@ def _transcripts(folders):
             except OSError:
                 continue
             if stat.S_ISREG(info.st_mode) and not getattr(info, 'st_reparse_tag', 0):
-                found.setdefault(session_hash(path.stem), (info.st_mtime, path.stem, path, info.st_size))
-    return sorted(found.values())
+                # Receipt reminders use the full digest, traces its 24-character prefix.
+                digest = hashlib.sha256(path.stem.encode()).hexdigest()
+                found.setdefault(digest[:24], (info.st_mtime, path, info.st_size, digest))
+    return sorted(found.values(), key=lambda row: (row[0], row[1].stem))
 
 
 def _records(path, counts, wanted):
@@ -192,30 +194,21 @@ def _records(path, counts, wanted):
     can push a message that says [kaydetme] past MAX_LINE. Any hit counts, whoever wrote it;
     excluding too much is the safe side.
     """
-    scanned = 0
+    scanned, tail = 0, b''  # tail: the end of the last chunk while one overlong line is being read
+    overlap = max(map(len, OPT_OUT_BYTES)) - 1  # a marker split across two reads
     with path.open('rb') as handle:
-        while True:
-            if scanned >= MAX_SCAN_BYTES:
-                counts['partial'] += 1
-                return
-            line = handle.readline(MAX_LINE + 1)
+        while scanned < MAX_SCAN_BYTES:
+            line = handle.readline(MAX_LINE if tail else MAX_LINE + 1)
             if not line:
                 return
             scanned += len(line)
-            if len(line) > MAX_LINE:
-                counts['long_lines'] += 1
-                tail = b''
-                while True:
-                    chunk = tail + line.lower()  # ASCII-only lowering; the marker is ASCII
-                    if any(tag in chunk for tag in OPT_OUT_BYTES):
-                        counts['opt_out_unread'] += 1
-                    tail = chunk[-(max(map(len, OPT_OUT_BYTES)) - 1):]  # a marker split across two reads
-                    if line.endswith(b'\n') or scanned >= MAX_SCAN_BYTES:
-                        break
-                    line = handle.readline(MAX_LINE)
-                    if not line:
-                        return
-                    scanned += len(line)
+            if tail or len(line) > MAX_LINE:
+                if not tail:
+                    counts['long_lines'] += 1
+                chunk = tail + line.lower()  # ASCII-only lowering; the marker is ASCII
+                if any(tag in chunk for tag in OPT_OUT_BYTES):
+                    counts['opt_out_unread'] += 1
+                tail = b'' if line.endswith(b'\n') else chunk[-overlap:]
                 continue
             if not wanted(line):
                 continue
@@ -228,32 +221,25 @@ def _records(path, counts, wanted):
                 yield record
             else:
                 counts['unrecognized_records'] += 1
+        counts['partial'] += 1
 
 
 def _clean(text, innermost=True):
     """Drop closed client wrapper blocks in one linear pass; an unclosed one stays visible. A block opens at the
     last such tag before its end: one typed earlier in the message is text, and an opt-out may follow it.
     With innermost=False it opens at the first one: the text of a block can name the tag as well."""
-    kept, position, unclosed, ends = [], 0, set(), {}
-    while True:
-        match = WRAPPER.search(text, position)
-        if match is None:
-            break
+    kept, ends, position = [], {}, 0
+    while match := WRAPPER.search(text, position):
         tag = match.group(1)
-        end = -1 if tag in unclosed else ends.get(tag, -1)
-        if end < match.end() and tag not in unclosed:
+        end = ends.get(tag, 0)
+        if 0 <= end < match.end():  # -1 means no closing tag remains
             end = ends[tag] = text.find('</' + tag + '>', match.end())
-        if end < 0:
-            unclosed.add(tag)  # no later block of this tag can close either
+        if end < 0 or (innermost and text.find(match.group(), match.end(), end) >= 0):
             kept.append(text[position:match.end()])
             position = match.end()
-            continue
-        if innermost and text.find('<' + tag + '>', match.end(), end) >= 0:
-            kept.append(text[position:match.end()])
-            position = match.end()
-            continue
-        kept.append(text[position:match.start()])
-        position = end + len(tag) + 3
+        else:
+            kept.append(text[position:match.start()])
+            position = end + len(tag) + 3
     kept.append(text[position:])
     return re.sub(r'\n{3,}', '\n\n', ''.join(kept)).strip()
 
@@ -493,21 +479,34 @@ def _record_locked(state, session, status):
     return status
 
 
-def _marker_suppressed(state, stem, session):
-    """The hooks' own opt-out records: the chat trace counter and the receipt reminder marker."""
+def _marker_suppressed(state, digest):
+    """The hooks' own opt-out records: the chat trace counter and the receipt reminder marker, which the
+    hook sets for [kaydetme] even while chat trace is off (beyin_v3_hook.py)."""
     import beyin_v3_chat_trace as trace
     from beyin_v3_hook import reminder_opt_out
-    # The receipt reminder hook marks [kaydetme] even while chat trace is off (beyin_v3_hook.py).
-    digest = hashlib.sha256(stem.encode('utf-8')).hexdigest()
     if reminder_opt_out(Path(state) / 'receipt-reminders', digest):
         return True
     try:
-        value = trace._read(Path(state) / trace.SESSIONS / ('claude-' + session + '.json'))
+        value = trace._read(Path(state) / trace.SESSIONS / ('claude-' + digest[:24] + '.json'))
         return isinstance(value, dict) and value.get('suppressed') is True
     except FileNotFoundError:
         return False
     except (OSError, ValueError):
         return True  # an unreadable counter must not be bypassed by a backfill
+
+
+def _exclusion(info, state, digest):
+    """Why a session is not backfilled: (its count in `plan`, the refusal of `show`), or None."""
+    if not info['cwd_ok']:
+        return 'other_cwd', 'session did not start in this vault; choose its folder explicitly with --projects-dir'
+    if info['suppressed'] or _marker_suppressed(state, digest):
+        return 'suppressed', 'session was excluded by [kaydetme]; it is never backfilled'
+    if info['partial']:  # also one that grew past the limit while being read
+        return 'too_large', ('session is larger than the %d MiB scan limit; it is not backfilled because an '
+                             'opt-out past the limit cannot be ruled out' % (MAX_SCAN_BYTES >> 20))
+    if not info['human_turns'] or info['date'] is None:
+        return 'empty', 'session has no human turn to summarise'
+    return None
 
 
 def _current():
@@ -530,8 +529,8 @@ def plan(vault, state, projects_dir=None, limit=LIST_DEFAULT):
     current, keys = _current(), _vault_keys(vault)
     files = _transcripts(folders)
     counts, pending = Counter(transcripts=len(files)), []
-    for mtime, stem, path, size in files:
-        session = session_hash(stem)
+    for mtime, path, size, digest in files:
+        session = digest[:24]
         if session in ledger:
             counts[ledger[session]] += 1
             continue
@@ -550,14 +549,9 @@ def plan(vault, state, projects_dir=None, limit=LIST_DEFAULT):
         except OSError:
             counts['unreadable'] += 1
             continue
-        if not info['cwd_ok']:
-            counts['other_cwd'] += 1
-        elif info['suppressed'] or _marker_suppressed(state, stem, session):
-            counts['suppressed'] += 1
-        elif info['partial']:
-            counts['too_large'] += 1  # grew past the scan limit while being read
-        elif not info['human_turns'] or info['date'] is None:
-            counts['empty'] += 1
+        reason = _exclusion(info, state, digest)
+        if reason:
+            counts[reason[0]] += 1
         else:
             pending.append({'session': session, 'date': info['date'].isoformat(),
                             'last_activity': datetime.fromtimestamp(mtime).date().isoformat(),
@@ -578,21 +572,17 @@ def _locate(vault, state, session, projects_dir, collect):
     if not isinstance(session, str) or not SESSION.fullmatch(session):
         raise ValueError('use a 24-character session value from the backfill dry run')
     folders, explicit = _folders(vault, projects_dir)
-    match = next((path for _, stem, path, _ in _transcripts(folders) if session_hash(stem) == session), None)
-    if match is None:
+    for _, path, _, digest in _transcripts(folders):
+        if digest.startswith(session):
+            break
+    else:
         raise ValueError('session not found among the selected Claude Code transcripts')
     if session == _current():
         raise ValueError('the running session is covered by receipts and chat-trace write, not by backfill')
-    info = _session(match, _vault_keys(vault), explicit, state, collect=collect)
-    if not info['cwd_ok']:
-        raise ValueError('session did not start in this vault; choose its folder explicitly with --projects-dir')
-    if info['suppressed'] or _marker_suppressed(state, match.stem, session):
-        raise ValueError('session was excluded by [kaydetme]; it is never backfilled')
-    if info['partial']:
-        raise ValueError('session is larger than the %d MiB scan limit; it is not backfilled because an '
-                         'opt-out past the limit cannot be ruled out' % (MAX_SCAN_BYTES >> 20))
-    if not info['human_turns'] or info['date'] is None:
-        raise ValueError('session has no human turn to summarise')
+    info = _session(path, _vault_keys(vault), explicit, state, collect=collect)
+    reason = _exclusion(info, state, digest)
+    if reason:
+        raise ValueError(reason[1])
     return info
 
 
@@ -772,7 +762,7 @@ def hook_times(vault, state, now=None):
     since, keys, timeouts = now - HOOK_DAYS * 86400, _vault_keys(vault), recent_timeouts(state, now)
     recent = [row for row in reversed(_transcripts(project_dirs(vault, claude_projects_root()))) if row[0] >= since]
     found, seen, budget, read, partial, unmeasured = {}, set(), HOOK_MAX_BYTES, 0, False, 0
-    for _, _, path, size in recent[:HOOK_MAX_FILES]:
+    for _, path, size, _ in recent[:HOOK_MAX_FILES]:
         if budget <= 0:
             break
         try:

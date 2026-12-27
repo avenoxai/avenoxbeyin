@@ -130,20 +130,17 @@ APP_JS = r"""
     needs_attention: 'Dikkat', compacted: 'Taşındı', ok: 'Sağlıklı', dry_run: 'Önizleme', conflict: 'Başka bir işlem sürüyor' };
   if (!CSRF) { return; }
 
-  function el(tag, props) {
+  function el(tag, props, ...children) {
     const node = document.createElement(tag);
-    Object.entries(props || {}).forEach(function (pair) {
-      const key = pair[0], value = pair[1];
-      if (value === undefined || value === null) { return; }
+    for (const [key, value] of Object.entries(props || {})) {
+      if (value == null) { continue; }
       if (key === 'text') { node.textContent = String(value); }
       else if (key === 'class') { node.className = value; }
       else if (key in node) { node[key] = value; }
       else { node.setAttribute(key, String(value)); }
-    });
-    for (let i = 2; i < arguments.length; i += 1) {
-      const child = arguments[i];
-      if (child === null || child === undefined || child === false) { continue; }
-      node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+    }
+    for (const child of children) {
+      if (child != null && child !== false) { node.append(child); }
     }
     return node;
   }
@@ -181,25 +178,53 @@ APP_JS = r"""
     return data;
   }
 
-  // --- bugün ------------------------------------------------------------
-  let sonKutu = 0;
-  async function kutuAc(id) {
-    const istek = ++sonKutu;
-    $('kutu-baslik').textContent = 'Yükleniyor…'; $('kutu-kaynak').textContent = ''; $('kutu-metin').textContent = '';
-    if (!$('kutu').open) { $('kutu').showModal(); }
+  function listele(liste, satirlar, ciz, bos) {
+    if (!satirlar.length && bos) { liste.append(el('li', { class: 'bos', text: bos })); }
+    for (const satir of satirlar) { liste.append(ciz(satir)); }
+  }
+
+  // Only the latest preview for each panel may update it.
+  const onizlemeler = new Map();
+  async function onizle(id, hedef) {
+    const kutu = hedef === 'kutu' ? $('kutu') : null;
+    const alan = $(kutu ? 'kutu-metin' : hedef);
+    const baslik = $(hedef + '-baslik');
+    const istek = {};
+    onizlemeler.set(hedef, istek);
+    if (kutu) {
+      baslik.textContent = 'Yükleniyor…';
+      $('kutu-kaynak').textContent = alan.textContent = '';
+      if (!kutu.open) { kutu.showModal(); }
+    }
     try {
       const kayit = await api('/api/kayit?id=' + encodeURIComponent(id));
-      if (istek !== sonKutu) { return; }
-      $('kutu-baslik').textContent = kayit.baslik; $('kutu-kaynak').textContent = kayit.kaynak;
-      $('kutu-metin').textContent = kayit.metin + (kayit.kisaltildi ? '\n\n[Kısaltıldı]' : '');
+      if (onizlemeler.get(hedef) !== istek) { return; }
+      baslik.textContent = kutu ? kayit.baslik : kayit.baslik + ' (' + kayit.kaynak + ')';
+      if (kutu) { $('kutu-kaynak').textContent = kayit.kaynak; }
+      alan.textContent = kayit.metin + (kayit.kisaltildi ? '\n\n[Kısaltıldı]' : '');
     } catch (error) {
-      if (istek === sonKutu) { $('kutu-baslik').textContent = 'Açılamadı'; $('kutu-metin').textContent = error.message; }
+      if (onizlemeler.get(hedef) !== istek) { return; }
+      baslik.textContent = kutu ? 'Açılamadı' : 'Önizleme';
+      alan.textContent = error.message;
     }
   }
+  function sonucSatiri(kayit, hedef, bilgi, ozet) {
+    const satir = el('li', { class: 'sonuc', tabIndex: 0 }, el('strong', { text: kayit.baslik }), bilgi, ozet);
+    const ac = () => onizle(kayit.id, hedef);
+    satir.addEventListener('click', ac);
+    satir.addEventListener('keydown', e => { if (e.key === 'Enter') { ac(); } });
+    return satir;
+  }
+  function aramaBilgisi(s, tag) {
+    return el(tag, { class: 'ust-bilgi' },
+      el('span', { text: TUR[s.tur] || s.tur || 'not' }), el('span', { text: s.kaynak || '' }));
+  }
+
+  // --- bugün ------------------------------------------------------------
   function acilirSatir(id, baslik, bilgi, ozet) {
     const dugme = el('button', { type: 'button' }, el('strong', { text: baslik }), bilgi,
       ozet ? el('span', { class: 'ozet', text: ozet }) : null);
-    dugme.addEventListener('click', function () { kutuAc(id); });
+    dugme.addEventListener('click', () => onizle(id, 'kutu'));
     return el('li', { class: 'acilir' }, dugme);
   }
   // The days from today to a due date; null when it is not written as YYYY-MM-DD, because guessing would swap day and month.
@@ -252,8 +277,7 @@ APP_JS = r"""
     try {
       const veri = await api('/api/makbuzlar');
       bosalt(liste);
-      if (!veri.makbuzlar.length) { liste.append(el('li', { class: 'bos', text: 'Son ' + veri.gun + ' günde kayıtlı çalışma yok.' })); }
-      veri.makbuzlar.slice(0, 3).forEach(function (m) { liste.append(makbuzSatiri(m)); });
+      listele(liste, veri.makbuzlar.slice(0, 3), makbuzSatiri, 'Son ' + veri.gun + ' günde kayıtlı çalışma yok.');
     } catch (error) { bosalt(liste).append(el('li', { class: 'bos', text: error.message })); }
   }
   function bugunTarihi() {
@@ -283,10 +307,7 @@ APP_JS = r"""
       if (istek !== sonArama) { return; }
       $('bugun-sonuc-notu').textContent = hata || (veri.sonuclar.length ? veri.sonuclar.length + ' sonuç' : 'Sonuç yok.');
       if (hata) { return; }
-      veri.sonuclar.forEach(function (s) {
-        liste.append(acilirSatir(s.id, s.baslik, el('span', { class: 'ust-bilgi' },
-          el('span', { text: TUR[s.tur] || s.tur || 'not' }), el('span', { text: s.kaynak || '' })), s.ozet));
-      });
+      listele(liste, veri.sonuclar, s => acilirSatir(s.id, s.baslik, aramaBilgisi(s, 'span'), s.ozet));
     }
   }
   function bugunTus(event) {
@@ -332,8 +353,7 @@ APP_JS = r"""
     const liste = bosalt($('kokpit-makbuzlar'));
     if (sonuclar[2].status === 'fulfilled') {
       const items = sonuclar[2].value.makbuzlar.slice(0, 5);
-      if (!items.length) { liste.append(el('li', { class: 'bos', text: 'Son ' + sonuclar[2].value.gun + ' günde receipt yok.' })); }
-      items.forEach(function (m) { liste.append(makbuzSatiri(m)); });
+      listele(liste, items, makbuzSatiri, 'Son ' + sonuclar[2].value.gun + ' günde receipt yok.');
     } else {
       liste.append(el('li', { class: 'bos', text: sonuclar[2].reason.message }));
     }
@@ -422,44 +442,20 @@ APP_JS = r"""
 
   // --- arama ------------------------------------------------------------
   let sonAramaIstek = 0;
-  let sonAramaOnizleme = 0;
   async function ara(event) {
     event.preventDefault();
     const istek = ++sonAramaIstek;
-    sonAramaOnizleme += 1;
+    onizlemeler.delete('onizleme');
     const sorgu = $('arama-sorgu').value.trim();
     const liste = bosalt($('arama-sonuclari'));
     if (sorgu.length < 2) { liste.append(el('li', { class: 'bos', text: 'En az iki harf yaz.' })); return; }
     try {
       const veri = await api('/api/ara?q=' + encodeURIComponent(sorgu));
       if (istek !== sonAramaIstek) { return; }
-      if (!veri.sonuclar.length) { liste.append(el('li', { class: 'bos', text: 'Sonuç yok.' })); }
-      veri.sonuclar.forEach(function (s) {
-        const satir = el('li', { class: 'sonuc', tabIndex: 0 },
-          el('strong', { text: s.baslik }),
-          el('div', { class: 'ust-bilgi' }, el('span', { text: TUR[s.tur] || s.tur || 'not' }), el('span', { text: s.kaynak || '' })),
-          el('div', { class: 'ozet', text: s.ozet }));
-        const ac = function () { onizle(s.id); };
-        satir.addEventListener('click', ac);
-        satir.addEventListener('keydown', function (e) { if (e.key === 'Enter') { ac(); } });
-        liste.append(satir);
-      });
+      listele(liste, veri.sonuclar, s => sonucSatiri(s, 'onizleme', aramaBilgisi(s, 'div'),
+        el('div', { class: 'ozet', text: s.ozet })), 'Sonuç yok.');
     } catch (error) {
       if (istek === sonAramaIstek) { liste.append(el('li', { class: 'bos', text: error.message })); }
-    }
-  }
-  async function onizle(id) {
-    const istek = ++sonAramaOnizleme;
-    const alan = $('onizleme'); const baslik = $('onizleme-baslik');
-    try {
-      const kayit = await api('/api/kayit?id=' + encodeURIComponent(id));
-      if (istek !== sonAramaOnizleme) { return; }
-      baslik.textContent = kayit.baslik + ' (' + kayit.kaynak + ')';
-      alan.textContent = kayit.metin + (kayit.kisaltildi ? '\n\n[Kısaltıldı]' : '');
-    } catch (error) {
-      if (istek !== sonAramaOnizleme) { return; }
-      baslik.textContent = 'Önizleme';
-      alan.textContent = error.message;
     }
   }
 
@@ -480,8 +476,7 @@ APP_JS = r"""
       const veri = await api('/api/makbuzlar');
       const kalan = veri.toplam > veri.makbuzlar.length ? ' En yeni ' + veri.makbuzlar.length + ' tanesi gösteriliyor.' : '';
       $('makbuz-notu').textContent = 'Son ' + veri.gun + ' gün, ' + veri.toplam + ' receipt.' + kalan + ' Özetler ajan beyanıdır; kaynaklarla doğrula.';
-      if (!veri.makbuzlar.length) { liste.append(el('li', { class: 'bos', text: 'Receipt yok.' })); }
-      veri.makbuzlar.forEach(function (m) { liste.append(makbuzSatiri(m)); });
+      listele(liste, veri.makbuzlar, makbuzSatiri, 'Receipt yok.');
     } catch (error) { liste.append(el('li', { class: 'bos', text: error.message })); }
   }
 
@@ -565,41 +560,34 @@ APP_JS = r"""
 
   // --- gözden geçir -----------------------------------------------------
   let sonGozdenYukleme = 0;
-  let sonGozdenOnizleme = 0;
-  async function gozdenOnizle(id) {
-    const istek = ++sonGozdenOnizleme;
-    const alan = $('gozden-onizleme'); const baslik = $('gozden-onizleme-baslik');
-    try {
-      const kayit = await api('/api/kayit?id=' + encodeURIComponent(id));
-      if (istek !== sonGozdenOnizleme) { return; }
-      baslik.textContent = kayit.baslik + ' (' + kayit.kaynak + ')';
-      alan.textContent = kayit.metin + (kayit.kisaltildi ? '\n\n[Kısaltıldı]' : '');
-    } catch (error) {
-      if (istek !== sonGozdenOnizleme) { return; }
-      baslik.textContent = 'Önizleme';
-      alan.textContent = error.message;
-    }
-  }
   function gozdenKaynak(row) {
     if (!row.record_id) { return el('span', { text: row.path }); }
     const dugme = el('button', { type: 'button', text: row.path });
-    dugme.addEventListener('click', function () { gozdenOnizle(row.record_id); });
+    dugme.addEventListener('click', () => onizle(row.record_id, 'gozden-onizleme'));
     return dugme;
   }
-  function gozdenTarihsiz(hedef, rows) {
+  const yas = row => row.age_days == null ? '' : 'Yaş: ' + row.age_days + ' gün';
+  function gozdenSatiri(row, ilk, son) {
+    const bilgi = el('div', { class: 'ust-bilgi' }, gozdenKaynak(row),
+      el('span', { text: ilk }), el('span', { text: son }));
+    return el('li', {}, el('strong', { text: row.title }), bilgi);
+  }
+  function altListe(hedef, rows, ciz, sinir = rows.length) {
     if (!rows.length) { return; }
     const ul = el('ul', { class: 'liste' });
-    rows.slice(0, 20).forEach(function (row) {
-      ul.append(el('li', {}, el('strong', { text: row.title }),
-        el('div', { class: 'ust-bilgi' }, gozdenKaynak(row), el('span', { text: row.status || '' }), el('span', { text: 'Tarihsiz' }))));
-    });
-    if (rows.length > 20) { ul.append(el('li', { class: 'bos', text: '… ve ' + (rows.length - 20) + ' kayıt daha' })); }
+    listele(ul, rows.slice(0, sinir), ciz);
+    if (rows.length > sinir) {
+      ul.append(el('li', { class: 'bos', text: '… ve ' + (rows.length - sinir) + ' kayıt daha' }));
+    }
     hedef.append(ul);
+  }
+  function gozdenTarihsiz(hedef, rows) {
+    altListe(hedef, rows, row => gozdenSatiri(row, row.status || '', 'Tarihsiz'), 20);
   }
 
   async function gozgecir() {
     const istek = ++sonGozdenYukleme;
-    sonGozdenOnizleme += 1;
+    onizlemeler.delete('gozden-onizleme');
     $('gozden-onizleme-baslik').textContent = 'Önizleme';
     $('gozden-onizleme').textContent = 'Kayıt seçin…';
     const inboxDiv = bosalt($('gozden-inbox'));
@@ -612,64 +600,26 @@ APP_JS = r"""
       if (istek !== sonGozdenYukleme) { return; }
       const inbox = veri.inbox || {};
       inboxDiv.append(el('p', { text: 'Öğe sayısı: ' + (inbox.count ?? 0) + (inbox.status ? ' (' + inbox.status + ')' : '') }));
-      if (inbox.folders && inbox.folders.length) {
-        const ul = el('ul', { class: 'liste' });
-        inbox.folders.forEach(function (f) {
-          ul.append(el('li', {}, el('strong', { text: f.folder }), el('div', { class: 'ust-bilgi', text: 'Öğe: ' + (f.notes ?? 0) +
-            (f.oldest_days == null ? '' : ' · En eski: ' + f.oldest_days + ' gün') })));
-        });
-        inboxDiv.append(ul);
-      }
-      const bayat = veri.bayat_konular || [];
-      if (!bayat.length) {
-        konularList.append(el('li', { class: 'bos', text: 'Bayat konu yok.' }));
-      } else {
-        bayat.forEach(function (k) {
-          konularList.append(el('li', {},
-            el('strong', { text: k.title }),
-            el('div', { class: 'ust-bilgi' },
-              gozdenKaynak(k),
-              el('span', { text: k.age_days == null ? '' : 'Yaş: ' + k.age_days + ' gün' }),
-              el('span', { text: k.last_date ? 'Son: ' + k.last_date : '' }))
-          ));
-        });
-      }
+      altListe(inboxDiv, inbox.folders || [], f => el('li', {}, el('strong', { text: f.folder }),
+        el('div', { class: 'ust-bilgi', text: 'Öğe: ' + (f.notes ?? 0) +
+          (f.oldest_days == null ? '' : ' · En eski: ' + f.oldest_days + ' gün') })));
+      listele(konularList, veri.bayat_konular || [],
+        k => gozdenSatiri(k, yas(k), k.last_date ? 'Son: ' + k.last_date : ''), 'Bayat konu yok.');
       const tarihsizKonular = veri.tarihsiz_konular || [];
       if (tarihsizKonular.length) { tarihsizDiv.append(el('p', { text: 'Tarihsiz: ' + tarihsizKonular.length })); }
       gozdenTarihsiz(tarihsizDiv, tarihsizKonular);
       const gorevlerData = veri.gorevler || {};
       gorevDiv.append(el('p', { text: 'Açık: ' + (gorevlerData.open_count ?? 0) + ' · Bayat: ' + (gorevlerData.stale_count ?? 0) +
         ' · Tarihsiz: ' + (gorevlerData.undated_count ?? 0) }));
-      const staleTasks = gorevlerData.stale_tasks || [];
-      if (staleTasks.length) {
-        const ul = el('ul', { class: 'liste' });
-        staleTasks.forEach(function (st) {
-          ul.append(el('li', {}, el('strong', { text: st.title }),
-            el('div', { class: 'ust-bilgi' }, gozdenKaynak(st),
-              el('span', { text: st.status }), el('span', { text: st.age_days == null ? '' : 'Yaş: ' + st.age_days + ' gün' }))));
-        });
-        gorevDiv.append(ul);
-      }
+      altListe(gorevDiv, gorevlerData.stale_tasks || [], st => gozdenSatiri(st, st.status, yas(st)));
       gozdenTarihsiz(gorevDiv, gorevlerData.undated_tasks || []);
-      const taslaklar = veri.taslaklar || [];
-      if (!taslaklar.length) {
-        taslaklarList.append(el('li', { class: 'bos', text: 'Taslak not yok.' }));
-      } else {
-        taslaklar.forEach(function (t) {
-          const satir = el('li', { class: 'sonuc', tabIndex: 0 },
-            el('strong', { text: t.baslik }),
-            el('div', { class: 'ust-bilgi' }, el('span', { text: t.durum }), el('span', { text: t.kaynak || '' }), el('span', { text: zaman(t.tarih) }))
-          );
-          const ac = function () { gozdenOnizle(t.id); };
-          satir.addEventListener('click', ac);
-          satir.addEventListener('keydown', function (e) { if (e.key === 'Enter') { ac(); } });
-          taslaklarList.append(satir);
-        });
-      }
+      listele(taslaklarList, veri.taslaklar || [], t => {
+        const bilgi = el('div', { class: 'ust-bilgi' }, el('span', { text: t.durum }),
+          el('span', { text: t.kaynak || '' }), el('span', { text: zaman(t.tarih) }));
+        return sonucSatiri(t, 'gozden-onizleme', bilgi);
+      }, 'Taslak not yok.');
     } catch (error) {
-      if (istek === sonGozdenYukleme) {
-        inboxDiv.append(el('p', { class: 'bos', text: error.message }));
-      }
+      if (istek === sonGozdenYukleme) { inboxDiv.append(el('p', { class: 'bos', text: error.message })); }
     }
   }
 
@@ -681,7 +631,7 @@ APP_JS = r"""
     if ($('kutu').open) { $('kutu').close(); }
     if (ad !== 'gozden-gecir') {
       sonGozdenYukleme += 1;
-      sonGozdenOnizleme += 1;
+      onizlemeler.delete('gozden-onizleme');
     }
     document.querySelectorAll('.gorunum').forEach(function (g) { g.hidden = g.id !== 'gorunum-' + ad; });
     document.querySelectorAll('.yan nav a').forEach(function (a) { a.classList.toggle('secili', a.dataset.gorunum === ad); });

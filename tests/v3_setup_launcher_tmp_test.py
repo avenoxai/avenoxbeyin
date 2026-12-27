@@ -228,6 +228,19 @@ class LauncherBlockBehaviorTest(unittest.TestCase):
 
 @unittest.skipIf(os.name == "nt" or shutil.which("bash") is None, "POSIX runbook")
 class PlaceVaultBlockTest(unittest.TestCase):
+    def test_legacy_copy_leaves_an_existing_vault_alone(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = Path(tmp).resolve() / "Örnek Beyin"
+            vault.mkdir()
+            note = vault / "CLAUDE.md"
+            note.write_text("Kendi kurallarım", encoding="utf-8")
+            block = _block_after((ROOT / "SETUP.md").read_text(encoding="utf-8"), "## PHASE 2: Place the vault")
+            result = subprocess.run(["bash", "-e", "-c", block.replace("{{VAULT_PATH}}", str(vault))],
+                                    cwd=ROOT, env=inherited_env(HOME=tmp), capture_output=True, timeout=60)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(list(vault.iterdir()), [note])
+            self.assertEqual(note.read_text(encoding="utf-8"), "Kendi kurallarım")
+
     def test_phase_2_links_one_skill_store_without_a_broken_link(self) -> None:
         with tempfile.TemporaryDirectory(prefix="v2-place-vault-") as tmp:
             vault = Path(tmp).resolve() / "Örnek Beyin"

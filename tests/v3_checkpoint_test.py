@@ -1787,6 +1787,25 @@ class CheckpointTest(unittest.TestCase):
                 self.assertNotIn('SENTINEL', json.dumps(result))
                 self.assertFalse((self.state / 'learning-state.jsonl').exists())
 
+    def test_a_card_does_not_repeat_a_private_note_that_is_large_or_cited_through_a_receipt(self):
+        private, filler = '---\nvisibility: private\n---\n# Not', '\n' + 'x' * (8 * 1024 * 1024)
+        texts = {'büyük-gizli.md': private + filler, 'büyük-açık.md': '# Not' + filler, 'açık.md': '# Not',
+                 'gizli.md': private, 'taşınan.md': private, 'sonradan.md': '# Not'}
+        for name, text in texts.items():
+            (self.vault / name).write_text(text, encoding='utf-8')
+        cited = {name: self.sync.receipt(name, 'İş', [name], 'claude')['source'] for name in list(texts)[2:]}
+        (self.vault / 'taşınan.md').rename(self.vault / 'yeni yeri.md')
+        (self.vault / 'sonradan.md').write_text(private, encoding='utf-8')
+        for name, open_ in (('büyük-gizli.md', False), ('büyük-açık.md', True), ('açık.md', True),
+                            ('gizli.md', False), ('taşınan.md', False), ('sonradan.md', False)):
+            with self.subTest(name):
+                result = run_checkpoint(self.sync, self.vault, self.state, {
+                    'card': {'body': 'SÖZ ' + name}, 'receipt': {'event_id': 'yeni ' + name, 'summary': 'Bitti.',
+                                                                 'refs': [cited.get(name, name)]}},
+                    harness='claude', session='s')
+                self.assertEqual(result['steps']['receipt'], 'succeeded')
+                self.assertEqual(('SÖZ ' + name) in (self.comp / 'Last-Session.md').read_text(encoding='utf-8'), open_, result)
+
     def test_quickstart_checkpoint_example(self):
         quickstart = Path(__file__).resolve().parents[1] / "docs" / "v3" / "QUICKSTART.md"
         section = quickstart.read_text(encoding="utf-8").split("### Oturum kontrol noktası", 1)[1]

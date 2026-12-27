@@ -1,4 +1,5 @@
 """Weekly measurement, offline fixtures only. No keys, vault, provider or disk state."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import sys
@@ -70,10 +71,11 @@ class WeeklyMeter(unittest.TestCase):
                          project="private", batch="batch", pending=[], rejected=[], accepted=[])
         self.notes = [dict(id="n1", date="2026-11-01", project="p1", text="Özel not gövdesi.")]
         self.ask = Mock(return_value=response("msg1","msg2","msg3","n1"))
-        for mock in [patch.object(j,"_client", return_value=self.client),
-                     patch.object(weekly_auto.weekly.ozet,"motor",return_value=None)]:
-            mock.start()
-            self.addCleanup(mock.stop)
+        self.enterContext(patch.object(j, "_client", return_value=self.client))
+        self.enterContext(patch.object(weekly_auto.weekly.ozet, "motor", return_value=None))
+
+    def check(self, info, **expected):
+        self.assertEqual({key: info[key] for key in expected}, expected)
 
     def run_week(self):
         packet,result = weekly_auto.build(self.view,self.notes,self.ask,jev=self.meter)
@@ -88,19 +90,15 @@ class WeeklyMeter(unittest.TestCase):
         self.assertEqual(list(body["state"]["messages"].values()), ["Sarı boya.","Kule sarı."])
         for value in ("Özel not", "Asistan", "Astra", "password", "msg1", "msg2", "localmsg", "2026"):
             self.assertNotIn(value, json.dumps(body, ensure_ascii=False))
-        self.assertEqual([info[k] for k in ("eligible","attempted","scored","failed","flagged",
-                                            "astra","caught","missed","unmeasured")],
-                         [2,2,2,0,1,2,1,1,0])
-        self.assertEqual([info[k] for k in ("coverage","flag_rate","recall")], [1,0.5,0.5])
+        self.check(info, eligible=2, attempted=2, scored=2, failed=0, flagged=1, astra=2,
+                   caught=1, missed=1, unmeasured=0, coverage=1, flag_rate=0.5, recall=0.5)
         self.assertEqual(info["usage"],dict(input_tokens=12, output_tokens=4))
         self.assertNotIn("Kule", json.dumps(info, ensure_ascii=False))
 
     def test_timeout_is_not_a_miss(self):
         self.client._transport = Mock(side_effect=TimeoutError("private diagnostic"))
         info = self.run_week()
-        self.assertEqual((info["failed"],info["unmeasured"],info["missed"]), (2,2,0))
-        self.assertIsNone(info["recall"])
-        self.assertIsNone(info["flag_rate"])
+        self.check(info, failed=2, unmeasured=2, missed=0, recall=None, flag_rate=None)
         self.assertIn("ölçülemedi",j.render(info))
         self.assertNotIn("private diagnostic",str(info))
 
@@ -136,9 +134,7 @@ class WeeklyMeter(unittest.TestCase):
         self.view["messages"]=[]
         self.ask.return_value=response("n1")
         info=self.run_week()
-        self.assertEqual((info["eligible"],info["status"]), (0,"empty"))
-        for field in ("coverage","flag_rate","recall"):
-            self.assertIsNone(info[field])
+        self.check(info, eligible=0, status="empty", coverage=None, flag_rate=None, recall=None)
         self.assertFalse(self.client.sent)
 
 
@@ -171,9 +167,8 @@ class WeeklyMeter(unittest.TestCase):
         self.client.cfg["max_questions"] = 1
         self.guard.side_effect = [True,True,True,False]
         info = self.run_week()
-        self.assertEqual((info["attempted"],info["scored"],info["failed"]), (1,1,0))
-        self.assertEqual((info["caught"],info["missed"],info["unmeasured"]), (1,0,1))
-        self.assertEqual((info["coverage"],info["recall"]), (0.5,1))
+        self.check(info, attempted=1, scored=1, failed=0, caught=1, missed=0, unmeasured=1,
+                   coverage=0.5, recall=1)
 
     def test_malformed_and_over_budget(self):
         self.client._transport = Mock(return_value={"answers":{}})
@@ -189,8 +184,7 @@ class WeeklyMeter(unittest.TestCase):
     def test_oversize_does_not_hide_or_split_other_messages(self):
         self.client.cfg["max_input_chars"] = 600
         info = j.compare([msg("a","A" * 1000), msg("b","B")], [], self.meter)
-        self.assertEqual((info["status"],info["oversize"],info["scored"]), ("partial",1,1))
-        self.assertEqual((info["eligible"],info["attempted"],info["failed"]), (2,1,0))
+        self.check(info, status="partial", oversize=1, scored=1, eligible=2, attempted=1, failed=0)
         self.assertEqual([r["state"]["messages"] for r in self.client.sent], [{"u0":"B"}])
 
     def test_oversize_in_middle_keeps_one_batch_and_correct_score_aliases(self):
@@ -199,8 +193,7 @@ class WeeklyMeter(unittest.TestCase):
         self.client.cfg["max_input_chars"] = len(json.dumps(body, ensure_ascii=False))
         with patch.object(j, "MAX_REQUESTS", 1):
             info = j.compare(messages, response("c")["candidates"], self.meter)
-        self.assertEqual((info["oversize"], info["requests"], info["scored"]), (1, 1, 2))
-        self.assertEqual((info["missed"], info["unmeasured"]), (1, 0))
+        self.check(info, oversize=1, requests=1, scored=2, missed=1, unmeasured=0)
         self.assertEqual([r["state"]["messages"] for r in self.client.sent], [{"u0":"A", "u1":"C"}])
 
     def test_oversize_is_counted_even_after_an_early_stop(self):
@@ -211,34 +204,47 @@ class WeeklyMeter(unittest.TestCase):
             info = j.compare(order, [], self.meter)
             self.assertEqual((info["status"], info["requests"], info["oversize"]), ("stopped", 0, 1))
 
+    def timeout_during(self, stage, error):
+        """Pause a worker at validation or transport until the caller gives up."""
+        entered, release = threading.Event(), threading.Event()
+        workers = []
+        def pause(*args):
+            entered.set()
+            return release.wait(5)
+        if stage == "validation":
+            self.guard.side_effect = lambda: self.guard.call_count == 1 or pause()
+        else:
+            self.client._transport = pause
+        def timeout(send, *args):
+            workers.append(pool.submit(send, *args))
+            entered.wait(5)
+            raise error
+        self.client._bounded_transport = timeout
+        with ThreadPoolExecutor() as pool:
+            try:
+                info = self.run_week()
+                self.assertTrue(entered.is_set())
+            finally:
+                release.set()
+        worker, = workers
+        if stage == "validation":
+            with self.assertRaises(PermissionError):
+                worker.result()
+            self.assertFalse(self.client.sent)
+        else:
+            self.assertTrue(worker.result())
+        return info
+
     def test_caller_timeout_does_not_overlap_an_inflight_request(self):
         self.client.cfg["max_questions"] = 1
         for error in (ValueError("deadline_exceeded"), TimeoutError()):
             with self.subTest(error=type(error)):
-                entered, release = threading.Event(), threading.Event()
-                workers = []
-                def blocked(*args):
-                    entered.set()
-                    release.wait(5)
-                def timeout(send, *args):
-                    worker = threading.Thread(target=send, args=args)
-                    workers.append(worker)
-                    worker.start()
-                    entered.wait(5)
-                    raise error
-                self.client._transport = blocked
-                self.client._bounded_transport = timeout
-                try:
-                    info = self.run_week()
-                    self.assertTrue(entered.is_set())
-                    self.assertEqual(len(workers), 1)
-                    self.assertEqual((info["requests"], info["attempted"], info["failed"]), (1, 1, 1))
-                    self.assertEqual((info["unmeasured"], info["missed"]), (2, 0))
-                finally:
-                    release.set()
-                    for worker in workers:
-                        worker.join(5)
-                        self.assertFalse(worker.is_alive())
+                info = self.timeout_during("transport", error)
+                self.check(info, requests=1, attempted=1, failed=1, unmeasured=2, missed=0)
+
+    def test_caller_timeout_while_worker_validates_cancels_dispatch(self):
+        info = self.timeout_during("validation", TimeoutError())
+        self.check(info, status="unavailable", attempted=0)
 
     def test_completed_failure_keeps_later_batches_eligible(self):
         self.client.cfg["max_questions"] = 1
@@ -248,8 +254,7 @@ class WeeklyMeter(unittest.TestCase):
             raise ValueError("invalid_response")
         self.client._transport = first_fails
         info = self.run_week()
-        self.assertEqual((info["status"], info["requests"], info["scored"]), ("partial", 2, 1))
-        self.assertEqual((info["failed"], info["unmeasured"]), (1, 1))
+        self.check(info, status="partial", requests=2, scored=1, failed=1, unmeasured=1)
 
     def test_send_rechecks_guard_and_permission(self):
         for check, values in [(self.guard, [True, False]), (self.guard, [True, 1]),
@@ -284,35 +289,6 @@ class WeeklyMeter(unittest.TestCase):
             info = self.run_week()
         self.assertEqual((info["requests"], info["status"]), (1, "partial"))
 
-    def test_caller_timeout_while_worker_validates_cancels_dispatch(self):
-        entered, release = threading.Event(), threading.Event()
-        worker = []
-        def paused():
-            entered.set()
-            return release.wait(5)
-        self.guard.side_effect = lambda: True if self.guard.call_count == 1 else paused()
-        def timeout(send, *args):
-            def run():
-                try:
-                    send(*args)
-                except PermissionError:
-                    pass
-            worker.append(threading.Thread(target=run))
-            worker[0].start()
-            entered.wait(5)
-            raise TimeoutError
-
-        self.client._bounded_transport = timeout
-        try:
-            info = self.run_week()
-            self.assertTrue(entered.is_set())
-            self.assertEqual((info["status"],info["attempted"]), ("unavailable",0))
-        finally:
-            release.set()
-            worker[0].join(5)
-        self.assertFalse(worker[0].is_alive())
-        self.assertFalse(self.client.sent)
-
     def test_late_worker_cannot_send(self):
         delayed = []
         def delay(send,*args):
@@ -336,8 +312,7 @@ class WeeklyMeter(unittest.TestCase):
             return send(*args)
         self.client._bounded_transport = timeout
         info = self.run_week()
-        self.assertEqual((info["status"], info["requests"], info["scored"]), ("partial",1,1))
-        self.assertEqual((info["failed"], info["unmeasured"]), (0,1))
+        self.check(info, status="partial", requests=1, scored=1, failed=0, unmeasured=1)
 
     def test_bad_chronology(self):
         self.notes[0].update(date="2026-11-12",text="- [ ] Sarı boya al.")

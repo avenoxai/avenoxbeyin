@@ -32,7 +32,7 @@ flowchart TB
 
 Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
 
-> **V3.40.1** Kararını değiştirdiysen yeni karar da geliyor, eskisi tek başına kalmıyor. Oturum açılışı yarı yarıya kısaldı, kart metni kaybolmuyor, gizli notların adı hiçbir uyarıda geçmiyor. 3.40 ile Beyin yalnız emin olduğunda konuşuyor. [Sürüm notu](docs/v3/releases/3.40.1.md) · [Önceki sürüm](docs/v3/releases/3.40.0.md).
+> **V3.41.0** Ajanın her oturumda okuduğu metin yarıya indi, aynı işi daha ucuza yapıyor. Program da küçüldü, komutlar ve ayarlar aynı. Yarıda kalan kayıt senin cümleni silmiyor. 3.40 ile Beyin yalnız emin olduğunda konuşuyor. [Sürüm notu](docs/v3/releases/3.41.0.md) · [Önceki sürüm](docs/v3/releases/3.40.1.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum
@@ -106,7 +106,7 @@ Kurulumdan sonra ajanına şunları söyle. Bunlar örnek mesajlar; kendi bilgil
 | **Geri bul** | Yeni bir sohbet aç: “Çınar Fırını için hangi kutuyu seçtik, neden? Kaynak notu göster.” |
 | **Görev oluştur** | “Çınar Fırını kutularının siparişi için bir görev oluştur.” |
 
-Üçüncü adımda cevabı ve notun dosya adını görürsen yeni sohbet notlarına ulaşıyor demektir.
+Üçüncü adımda cevabı ve notun dosya adını görürsen yeni sohbet notlarına ulaşıyor demektir. Beyin her mesajda not göstermez, yalnız emin olunca gösterir. Cevap gelmezse “Beyin'de ‘Çınar Fırını’ diye ara ve dosya adını göster” de. [Not bulunamıyorsa](docs/v3/KOMUTLAR.md#bir-not-bulunamıyorsa)
 
 <details>
 <summary><strong>Kurulan beş skill ve isteğe bağlı paketler</strong></summary>
@@ -135,7 +135,7 @@ Kendi skill'lerin sessizce ezilmez. **İsteğe bağlı paketleri** kurucu getirm
 | **Claude Code** | Vault klasöründe yeni oturum aç. |
 | **Codex** | Yeni hook tanımlarını terminalde `/hooks`, masaüstünde `Settings > Hooks` ile incele; yeni oturum aç. |
 | **Cursor masaüstü** | Kasa klasörünü aç. Cursor, Claude ayarlarını kullanabilir. Notların sohbete otomatik geldiği henüz doğrulanmadı. [Ayarı kontrol et](docs/v3/PLATFORM-TESTS.md#cursor) |
-| **Google Antigravity** | Vault'u workspace olarak aç ve klasöre güven. [Kurulum](SETUP-V3.md) |
+| **Google Antigravity** | Vault'u workspace olarak aç ve klasöre güven. [Kurulum](SETUP-ANTIGRAVITY.md) |
 | **Kiro** | Hook'ları incele; yeni oturum aç. [Rehber](docs/v3/KIRO.md) |
 | **Hermes Agent** | Profilde `beyin-v3` eklentisini etkinleştir. Normal CLI/TUI için paketle gelen dizin uyarlamasını kur. [Rehber](docs/v3/HERMES.md) |
 | **OpenCode** | Vault klasöründe aç; eklenti yüklenir. [Rehber](docs/v3/OPENCODE.md) |

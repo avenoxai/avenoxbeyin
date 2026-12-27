@@ -11,7 +11,7 @@ description: Kapak, sosyal medya görseli veya karakter sayfası hazırlanırken
 
 1. Seçilen projenin tasarım notunu aç. İlk işte [tasarım defteri şablonunu](sablonlar/Tasarim-Defteri.md) projeye özgü bir adla kullan. Varsa mevcut deftere ekle. Bir şablonu mevcut notun üzerine kopyalama.
 2. İstenen çıktıyla ilişkili onaylı kararları ve kullanıma uygun varlıkları seç. Yeni bir dosya oluşturmadan önce varlık kaydındaki aslı aç. Bir önizleme, ekran görüntüsü veya eski türev ancak kullanıcı onu referans olarak seçmişse asıl kabul edilebilir.
-3. Bu işin ayrı medya klasöründe [teslim kaydını](sablonlar/Teslim.md) aç. Referansın adı ve sürümü, kullanılabileceği yer, en-boy, kırpma sınırı ve teslim biçimini kaydet. Özel dosya veya metni haricî bir üreticiye aktarmadan önce bu kullanımın proje için onaylandığını kontrol et.
+3. Bu işin ayrı medya klasöründe [teslim kaydını](sablonlar/Teslim.md) aç. Referansın adı ve sürümü, kullanılabileceği yer, en-boy, kırpma sınırı ve teslim biçimini kaydet. Özel dosya veya metni harici bir üreticiye aktarmadan önce bu kullanımın proje için onaylandığını kontrol et.
 
 ## Üretim ve kontrol
 
@@ -23,4 +23,4 @@ description: Kapak, sosyal medya görseli veya karakter sayfası hazırlanırken
 
 ## Sonraki işe ne kalır
 
-Kullanıcının kabul ettiği düzeltmeyi hangi proje ve çıktı türüne uyguladığını da yazarak tasarım defterine ekle. “Bu kapakta başlık büyüsün” yalnız o kapağa ait olabilir. Bir sonraki işe taşıma kararı açıklığa kavuşana kadar tek işe özgü geri bildirim olarak kalsın. Kabul edilen son varlığın kimliğini ve medya klasörüne göre yolunu kaydet. Sonraki iş başladığında bu yoldaki dosyanın hâlâ aynı sürüm olduğunu kontrol et.
+Kullanıcının kabul ettiği düzeltmeyi hangi proje ve çıktı türüne uyguladığını da yazarak tasarım defterine ekle. “Bu kapakta başlık büyüsün” yalnız o kapağa ait olabilir. Bir sonraki işe taşıma kararı açıklığa kavuşana kadar tek işe özgü geri bildirim olarak kalsın. Kabul edilen son varlığın kimliğini ve medya klasörüne göre yolunu kaydet. Sonraki iş başladığında bu yoldaki dosyanın aynı sürüm olduğunu kontrol et.

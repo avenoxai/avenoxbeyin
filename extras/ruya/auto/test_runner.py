@@ -1,31 +1,33 @@
 from datetime import datetime, date
 from pathlib import Path
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext, redirect_stdout
+from io import StringIO
 from unittest.mock import MagicMock, patch
 import json, unittest, tempfile, sys
 sys.path.append(str(Path(__file__).resolve().parent))
 import runner as r
+from test_weekly_jev import FakeClient
 
 ALLOWED=r.config.allowed
 
 class Flow(unittest.TestCase):
     def setUp(self):
-        context=tempfile.TemporaryDirectory()
-        self.addCleanup(context.cleanup)
-        self.dest=Path(context.name).resolve()
-        for k,v in dict(PRIVATE=self.dest,PROJECT=self.dest/"unused",V3=self.dest/"no_trial").items():
-            p=patch.object(r,k,v)
-            p.start()
-            self.addCleanup(p.stop)
-        for field,value in (("FIRST",dict(weekly=date(2026,12,20),monthly=date(2027,1,1))),
-                            ("TRIAL",self.dest/"unused")):
-            p=patch.object(r,field,value)
-            p.start()
-            self.addCleanup(p.stop)
-        opt=patch.object(r.config,"allowed",side_effect=lambda flag:flag in ("weekly","monthly","astra"))
-        opt.start()
-        self.addCleanup(opt.stop)
-        self.now=datetime(2026,12,20,12,tzinfo=r.TZ)
+        self.dest = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        first = dict(weekly=date(2026,12,20), monthly=date(2027,1,1))
+        self.enterContext(patch.multiple(r, PRIVATE=self.dest, FIRST=first, V3=self.dest/"no_trial",
+                                         PROJECT=self.dest/"unused", TRIAL=self.dest/"unused"))
+        self.enterContext(self.only("weekly", "monthly", "astra"))
+        self.now = datetime(2026,12,20,12,tzinfo=r.TZ)
+
+    def only(self, *grants):
+        return patch.object(r.config, "allowed", side_effect=grants.__contains__)
+
+    def cli(self, action, mode="weekly"):
+        out = StringIO()
+        with redirect_stdout(out), patch.object(sys, "argv", ["runner.py", action, mode]), \
+             patch.object(r.config, "SETTINGS", {"auto_dir":str(r.HERE)}), \
+             patch.object(r.ozet, "tam_suzgec", return_value=True):
+            return r.main(), out.getvalue()
 
     def test_boundaries(self):
         self.assertEqual(r.period("monthly",datetime(2027,1,1,12,30,tzinfo=r.TZ))[1],date(2026,12,31))
@@ -39,7 +41,6 @@ class Flow(unittest.TestCase):
         self.assertEqual(r.refresh(self.now), dict(status="disabled"))
 
     def test_a_broken_status_file_is_named_beside_the_error_type(self):
-        import contextlib, io
         folder=self.dest/"weekly-2026-12-20"
         folder.mkdir()
         status=folder/"status.json"
@@ -48,18 +49,15 @@ class Flow(unittest.TestCase):
                                   (b'{"a":'*100_000+b"1"+b"}"*100_000,"RecursionError","çok derin"),
                                   (b'{"status":"failed"}',"ValueError","attempt")):
             status.write_bytes(data)
-            out=io.StringIO()
-            with self.subTest(reason=reason), contextlib.redirect_stdout(out), \
-                 patch.object(sys,"argv",["runner.py","run","weekly"]), patch.object(r.ozet,"tam_suzgec",return_value=True), \
-                 patch.object(r.config,"SETTINGS",{"auto_dir":str(r.HERE)}), \
-                 patch.object(r,"datetime",MagicMock(now=lambda tz:self.now)), \
+            with self.subTest(reason=reason), patch.object(r,"datetime",MagicMock(now=lambda tz:self.now)), \
                  patch.object(r,"run_review",side_effect=AssertionError("paid job")):
-                self.assertEqual(r.main(),2)
-            answer=json.loads(out.getvalue())
+                code, out = self.cli("run")
+                self.assertEqual(code, 2)
+            answer=json.loads(out)
             self.assertEqual((answer["status"],answer["error"]),("error",error))
             self.assertTrue(answer["mesaj"].startswith(str(status)),answer)
             self.assertIn(reason,answer["mesaj"])
-            self.assertNotIn("gizli-metin",out.getvalue())
+            self.assertNotIn("gizli-metin",out)
 
     def test_only_a_plain_broken_file_lets_the_weekly_run_go_on_without_the_chat(self):
         def broken(cause):
@@ -88,14 +86,11 @@ class Flow(unittest.TestCase):
             self.assertIsInstance(raised.exception.__cause__,cause)
 
     def test_the_answer_is_ascii_for_any_console(self):
-        import contextlib, io
         for effect in (dict(side_effect=r.ozet.DosyaHatasi("ş bozuk")),dict(return_value=dict(status="ok",mesaj="ş"))):
-            out=io.StringIO()
-            with contextlib.redirect_stdout(out), patch.object(sys,"argv",["runner.py","status","weekly"]), \
-                 patch.object(r.config,"SETTINGS",{"auto_dir":str(r.HERE)}), patch.object(r,"execute",**effect):
-                r.main()
-            self.assertTrue(out.getvalue().isascii(),out.getvalue())
-            self.assertIn("ş",json.loads(out.getvalue())["mesaj"])
+            with patch.object(r, "execute", **effect):
+                _, out = self.cli("status")
+            self.assertTrue(out.isascii(), out)
+            self.assertIn("ş", json.loads(out)["mesaj"])
 
     def test_no_duplicate(self):
         with patch.object(r,"run_review",return_value={}) as fn:
@@ -129,91 +124,76 @@ class Flow(unittest.TestCase):
         self.assertEqual(r.execute("weekly","run",self.now)["status"],"stopped")
 
     def test_each_grant_opens_only_its_own_call(self):
-        def only(*grants):
-            return patch.object(r.config,"allowed",side_effect=grants.__contains__)
         for mode,grants in (("weekly",("weekly",)),("weekly",("astra","monthly")),
                             ("monthly",("monthly",)),("monthly",("astra","weekly"))):
-            with self.subTest(mode=mode,grants=grants),only(*grants), \
-                 patch.object(r.sys,"argv",["runner.py","run",mode]), \
-                 patch.object(r.config,"SETTINGS",{"auto_dir":str(r.HERE)}), \
-                 patch.object(r.ozet,"tam_suzgec",return_value=True), \
-                 patch.object(r,"execute",return_value={}) as execute,patch("builtins.print"):
+            with self.subTest(mode=mode,grants=grants), self.only(*grants), patch.object(r,"execute") as execute:
                 with self.assertRaises(PermissionError):self.example(mode)
                 self.assertFalse((self.dest/"REPORT.md").exists())
-                self.assertEqual(r.main(),2)
+                self.assertEqual(self.cli("run", mode)[0], 2)
                 execute.assert_not_called()
         for extra in ((),("weekly_jev",)):
-            with self.subTest(jev=extra),only("weekly","astra",*extra), \
+            with self.subTest(jev=extra), self.only("weekly","astra",*extra), \
                  patch.object(r.weekly_jev,"_client",side_effect=ValueError) as client:
                 self.example("weekly")
                 self.assertEqual(client.called,bool(extra))
 
-    def session(self,on):
-        """The real modelio.Session without a program: what reached turn/start is in self.sent."""
-        import contextlib
-        self.sent=[]
-        def ask(tid,call,events,i,prompt,schema):
+    @contextmanager
+    def session(self, on):
+        """Record real Session prompts at the transport boundary, without a CLI."""
+        self.sent = []
+        def ask(tid, call, events, i, prompt, schema):
             self.sent.append(prompt)
-            return dict(candidates=[],audit=[]),{},tid
-        stack=contextlib.ExitStack()
-        for name,value in dict(remaining=lambda:50.0,_command=lambda:["fixture"],_ask=ask,
-                               _connect=lambda p,cwd:("t",None,None)).items():
-            stack.enter_context(patch.object(r.modelio,name,value))
-        stack.enter_context(patch.object(r.modelio.subprocess,"Popen",return_value=MagicMock()))
-        stack.enter_context(patch.object(r.config,"allowed",side_effect=on.__contains__))
-        return stack
+            return dict(candidates=[], audit=[]), {}, tid
+        with patch.multiple(r.modelio, remaining=lambda: 50, _command=lambda: ["fixture"],
+                            _ask=ask, _connect=lambda p, cwd: ("t", None, None)), \
+             patch.object(r.modelio.subprocess, "Popen"), \
+             patch.object(r.config, "allowed", side_effect=on.__contains__):
+            yield
+
+    @contextmanager
+    def withdraw(self, on, change, at, *, after_answer=False):
+        """Withdraw a source or permission while the numbered source scan runs."""
+        calls = []
+        def sources(*args):
+            if after_answer and not self.sent:
+                return True
+            calls.append(1)
+            if len(calls) != at:
+                return True
+            on.discard(change)
+            if change == "DUR":
+                (self.dest/"DUR").touch()
+            return change != "source"
+        with self.session(on), patch.object(r.notes_auto, "guard", side_effect=sources):
+            try:
+                yield calls
+            finally:
+                (self.dest/"DUR").unlink(missing_ok=True)
 
     def test_a_grant_withdrawn_during_the_last_source_check_stops_the_send(self):
-        for mode in ("weekly","monthly"):
-            for gone in (mode,"astra","DUR","expanded_astra"):
-                with self.subTest(mode=mode,gone=gone):
-                    on={"weekly","monthly","astra","expanded_astra"}
-                    calls=[]
-                    def sources(*args):
-                        # 1: before the session opens, 2: as it opens, 3: right before the prompt leaves.
-                        calls.append(1)
-                        if len(calls)==3:
-                            on.discard(gone)
-                            if gone=="DUR":(self.dest/"DUR").touch()
-                        return True
-                    with self.session(on),patch.object(r.notes_auto,"EXPANDED",True), \
-                         patch.object(r.notes_auto,"guard",side_effect=sources),self.assertRaises(RuntimeError):
-                        self.example(mode,real=True,guarded=True)
-                    self.assertEqual((len(calls),self.sent),(3,[]))
-                    (self.dest/"DUR").unlink(missing_ok=True)
+        # Before the session opens, as it opens, then right before the prompt leaves.
+        for mode in ("weekly", "monthly"):
+            for gone in (mode, "astra", "DUR", "expanded_astra"):
+                grants = {"weekly", "monthly", "astra", "expanded_astra"}
+                with self.subTest(mode=mode, gone=gone), self.withdraw(grants, gone, 3) as calls, \
+                     patch.object(r.notes_auto, "EXPANDED", True), self.assertRaises(RuntimeError):
+                    self.example(mode, real=True, guarded=True)
+                self.assertEqual((len(calls), self.sent), (3, []))
 
     def test_weekly_consent_is_asked_again_when_the_jev_request_leaves(self):
-        class Client:
-            def __init__(self):self.sent=[]
-            def inspect_config(self,state):return dict(valid=True)
-            def load_config(self,state):
-                return dict(model="m",base_url="https://api.typesafe.ai",mode="on",provider="typesafe",features=["context"],
-                            timeout=3,max_candidates=8,max_questions=8,max_input_chars=9000)
-            def killed(self,state):return False
-            def _environment(self,config):return dict(TYPESAFE_API_KEY="fiction")
-            def _endpoint(self,base):return base+"/v1/systemone"
-            def _bounded_transport(self,send,*args):return send(*args)
-            def _transport(self,*args):
-                self.sent.append(args)
-                raise ValueError("offline")
-        for gone in (None,"weekly","astra","weekly_jev","DUR"):
-            with self.subTest(gone=gone):
-                on={"weekly","astra","weekly_jev"}
-                client=Client()
-                def sources(*args):
-                    # The worker's own scan of the citations. The user acts while it runs.
-                    if self.sent:calls.append(1)
-                    if len(calls)==2:
-                        on.discard(gone)
-                        if gone=="DUR":(self.dest/"DUR").touch()
-                    return True
-                calls=[]
-                with self.session(on),patch.object(r.notes_auto,"guard",side_effect=sources), \
-                     patch.object(r.weekly_jev,"_client",return_value=client):
-                    try:self.example("weekly",real=True,guarded=True)
-                    except PermissionError:pass
-                self.assertEqual((len(calls)>=2,len(client.sent)),(True,int(gone is None)))
-                (self.dest/"DUR").unlink(missing_ok=True)
+        client = FakeClient()
+        client.cfg["mode"] = "on"
+        for gone in (None, "weekly", "astra", "weekly_jev", "DUR"):
+            client._transport = MagicMock(side_effect=ValueError("offline"))
+            grants = {"weekly", "astra", "weekly_jev"}
+            with self.subTest(gone=gone), self.withdraw(grants, gone, 2, after_answer=True) as calls, \
+                 patch.object(r.weekly_jev, "_client", return_value=client):
+                try:
+                    self.example("weekly", real=True, guarded=True)
+                except PermissionError:
+                    pass
+                self.assertGreaterEqual(len(calls), 2)
+                self.assertEqual(client._transport.call_count, int(gone is None))
 
     def test_switching_another_grant_does_not_discard_a_paid_answer(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -308,28 +288,19 @@ class Flow(unittest.TestCase):
             self.assertEqual(answers,[False]*3)
 
     def test_no_report_is_written_when_the_last_look_at_the_sources_says_no(self):
-        for mode in ("weekly","monthly"):
-            for change in (None,"source",mode,"DUR"):
-                with self.subTest(mode=mode,change=change):
-                    calls=[]
-                    def sources(*args):
-                        calls.append(1)
-                        if len(calls)!=last:return True
-                        on.discard(change)
-                        if change=="DUR":(self.dest/"DUR").touch()
-                        return change!="source"
-                    for last in (0,None):
-                        on={mode,"astra"}
-                        if last is None:last=len(calls)  # the look right before the files are written
-                        calls.clear()
-                        for name in ("REPORT.md","packet.json"):(self.dest/name).unlink(missing_ok=True)
-                        with self.session(on),patch.object(r.notes_auto,"guard",side_effect=sources):
-                            if last and change:
-                                with self.assertRaises(PermissionError):self.example(mode,guarded=True)
-                            else:self.example(mode,guarded=True)
-                        self.assertEqual((self.dest/"REPORT.md").exists(),not (last and change))
-                        self.assertEqual((self.dest/"packet.json").exists(),mode=="weekly" and not (last and change))
-                    (self.dest/"DUR").unlink(missing_ok=True)
+        for mode in ("weekly", "monthly"):
+            with self.withdraw({mode, "astra"}, None, None) as scans:
+                self.example(mode, guarded=True)
+            last = len(scans)
+            self.assertGreater(last, 0)
+            for change in (None, "source", mode, "DUR"):
+                for name in ("REPORT.md", "packet.json"):
+                    (self.dest / name).unlink(missing_ok=True)
+                with self.subTest(mode=mode, change=change), self.withdraw({mode, "astra"}, change, last):
+                    with self.assertRaises(PermissionError) if change else nullcontext():
+                        self.example(mode, guarded=True)
+                    self.assertEqual((self.dest/"REPORT.md").exists(), not change)
+                    self.assertEqual((self.dest/"packet.json").exists(), mode == "weekly" and not change)
 
     def test_a_source_that_changes_after_the_answer_leaves_no_report(self):
         fresh=[True]
@@ -391,8 +362,6 @@ class Flow(unittest.TestCase):
             else:
                 self.assertGreaterEqual(counts["goals"],1)
             return counts
-
-    def test_weekly(self): self.example("weekly")
 
     def test_weekly_names_each_gap_in_the_chat_scan(self):
         warning="Sohbet kapsamı eksik. Görünmeyen konuşmadan sonuç çıkarma."
@@ -465,8 +434,6 @@ class Flow(unittest.TestCase):
                 self.example("weekly")
                 self.assertIn("msg1 (2026-12-"+day+")",(self.dest/"REPORT.md").read_text("utf8"))
 
-
-    def test_monthly(self): self.example("monthly")
 
     def test_monthly_report_counts_decisions_in_the_runner_timezone(self):
         # Closed on 1 January 00:30 at UTC+3, still 31 December at UTC.

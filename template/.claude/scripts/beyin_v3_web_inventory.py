@@ -79,7 +79,7 @@ def client_root():
 
 
 def nested_entries(root, folder):
-    """Claude Code also reads commands, agents and rules from subfolders (`commands/git/commit.md`)."""
+    """Claude Code also reads subfolders (`commands/git/commit.md`)."""
     for item in sorted(folder.iterdir()):
         if not safe_entry(root, item, directory=True):
             yield item
@@ -125,10 +125,7 @@ def markdown_paths(vault, state):
 
 
 def read_header(text):
-    """(metadata, body) as the note parser reads them; when it refuses, once more without CLIENT_FIELD entries.
-
-    Everything else in the header still has to pass the parser, so a privacy or trust mark counts as in any note.
-    """
+    """On retry omit only client fields. Even nested privacy and trust marks still block it."""
     from beyin_v3_sync import parse
     try:
         return parse(text)
@@ -149,6 +146,10 @@ def read_header(text):
 
 
 def markdown_items(vault, state, selected=None):
+    yield from _visible(vault, state, markdown_paths(vault, state), selected)
+
+
+def _visible(vault, state, paths, selected=None):
     from beyin_v3 import _untrusted, effective_visibility, sensitive_source
     from beyin_v3_index import exclusions, path_excluded, root_keys
     from beyin_v3_lint import _withheld_metadata
@@ -157,7 +158,7 @@ def markdown_items(vault, state, selected=None):
     root_excluded = root_keys(report)
     if report and report.get('error'):
         return
-    for root, category, label, name, path, detail in markdown_paths(vault, state):
+    for root, category, label, name, path, detail in paths:
         if selected is not None and str(path) != selected:
             continue
         relative = path.relative_to(root)
@@ -186,8 +187,9 @@ def inventory(vault, state):
     def add(category, group, name, path, detail):
         categories[category].append({'grup': group, 'ad': name, 'yol': str(path), 'bilgi': detail})
 
-    withheld = {path for _, _, _, _, path, _ in markdown_paths(vault, state)}  # Kurallar.md stands in two categories
-    for _, category, label, name, path, detail in markdown_items(vault, state):
+    paths = list(markdown_paths(vault, state))
+    withheld = {path for _, _, _, _, path, _ in paths}  # Kurallar.md appears twice
+    for _, category, label, name, path, detail in _visible(vault, state, paths):
         add(category, label, name, path, detail)
         withheld.discard(path)
 
@@ -203,9 +205,8 @@ def inventory(vault, state):
                             detail = 'Etkin' if value is True else 'Kapalı'
                         add(category, label, name, path, detail)
 
-    # Claude Code stores user-scoped MCP server names beside the default configuration directory.
     if client == Path.home() / '.claude':
-        path = Path.home() / '.claude.json'
+        path = Path.home() / '.claude.json'  # user-scoped MCP servers
         data = configuration(Path.home(), path)
         projects = data.get('projects')
         # Windows keys use forward slashes (D:/notes/vault); Path equality also ignores case there.
@@ -241,7 +242,6 @@ def inventory(vault, state):
 
 
 def preview(vault, state, selected):
-    """Use the same admission and privacy checks for listings and individual previews."""
     from beyin_v3_secrets import redact
     if not selected:
         return None

@@ -1,5 +1,5 @@
 """Read-preserving V2 cutover guards and receipts; no legacy replay/model calls."""
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, suppress
 from datetime import datetime, timezone
 import errno
 import fnmatch
@@ -20,25 +20,14 @@ except ImportError:  # no beyin_v3_files.py beside this file (interrupted update
 
 LEGACY_RUNNERS = ['.claude/scripts/flush.py', '.claude/scripts/compile.py'] + ['.claude/hooks/'+name+suffix for name in ('session-start', 'session-end', 'pre-compact', 'prompt-counter') for suffix in ('.sh', '.ps1')]
 
-# How old a flush sentinel has to be, by the start time it recorded, before a free lock is taken
-# as proof that its writer died. A stock V2 flush is done within about ten minutes of taking its
-# lock (two model attempts of at most 270 seconds each), a little later when it first waited for
-# another flush of the same session, and V2 itself sweeps a flush's hook input after this same
-# hour (STALE_HOOK_INPUT_SECONDS in flush.py).
+# A stock V2 flush ends within about ten minutes, and V2 sweeps its hook input after this same hour.
 ORPHANED_FLUSH_SECONDS = 3600
 RECONCILE_HINT = ' with no V2 writer running, set its status to a terminal value such as "fail" and rerun'
-# V2's prompt counter locks with mkdir, not with a lock on a file: prompt_count.<key>.lock is a
-# directory it holds for some milliseconds and removes again. A hook killed in between leaves
-# the directory behind, and no V2 hook ever steals it; the only thing that removes it is V2's
-# own session-start sweep, which takes an empty prompt_count.*.lock directory once it is eight
-# days old (find -mtime +7 counts whole days; the PowerShell port takes it at seven). The guard
-# reads that same rule and never removes anything itself.
+# Only empty prompt counter directories this old would be swept by V2.
 STALE_LOCK_DIRECTORY_SECONDS = 8 * 86400
 FOREIGN_HINT = '; review it locally and move it out of the V2 state directory, then rerun'
-# The guard holds every V2 lock open until the cutover ends, one file descriptor each, and V2
-# flush leaves a flush-<key>.lock behind for every session it summarized: a long-used vault holds
-# hundreds, while macOS starts a process with a soft limit of 256 open files. The soft limit is
-# raised for the cutover to the lock count plus this many for what the installer opens meanwhile.
+# Leave room for installer files while holding one descriptor per V2 lock: V2 leaves one behind for
+# every session, and macOS starts a process with a soft limit of 256 open files.
 OPEN_FILE_HEADROOM = 128
 
 
@@ -47,12 +36,11 @@ def _hash(path):
 
 
 def _legacy_root(vault):
-    path = vault/'.claude/scripts/.state'
-    cursor = path
-    while cursor != vault:
-        if cursor.is_symlink():
+    path = vault
+    for part in ('.claude', 'scripts', '.state'):
+        path = path / part
+        if path.is_symlink():
             raise RuntimeError('legacy state symlink requires explicit reconciliation')
-        cursor = cursor.parent
     return path
 
 
@@ -69,9 +57,7 @@ def _inventory(vault):
             if name.lower().endswith('.md') and name.casefold() not in EXCLUDED_FILES and not p.is_symlink():
                 sources[p.relative_to(vault).as_posix()] = _hash(p)
     legacy = _legacy_root(vault)
-    # Lock files are coordination artifacts, not user state. On Windows their
-    # mandatory locks also make reopening them for hashing fail against the
-    # installer process's own migration guard.
+    # Windows mandatory locks also block our own reads for hashing.
     states = {p.relative_to(vault).as_posix(): _hash(p) for p in legacy.rglob('*')
               if p.is_file() and not p.is_symlink() and p.suffix.casefold() != '.lock'} if legacy.exists() else {}
     return sources, states
@@ -88,7 +74,7 @@ def _legacy_lock(path):
             else:
                 import fcntl
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except (OSError, BlockingIOError) as exc:
+        except OSError as exc:
             raise RuntimeError('legacy writer lock is active; wait for completion') from exc
         try:
             yield
@@ -101,12 +87,8 @@ def _legacy_lock(path):
 
 
 def _make_room_for_locks(stack, count):
-    """Raise the soft open-file limit within the hard one until stack closes; best effort."""
     try:
         import resource
-    except ImportError:  # Windows: no such soft limit
-        return
-    try:
         soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
         wanted = count + OPEN_FILE_HEADROOM
         if hard != resource.RLIM_INFINITY:
@@ -114,16 +96,13 @@ def _make_room_for_locks(stack, count):
         if soft == resource.RLIM_INFINITY or soft >= wanted:
             return
         resource.setrlimit(resource.RLIMIT_NOFILE, (wanted, hard))
-    except (ValueError, OSError):
-        return  # the lock that does not open then says how to raise it
+    except (ImportError, ValueError, OSError):
+        return  # Windows lacks resource. The actual open reports any failure.
 
     def restore():
-        try:
+        with suppress(ValueError, OSError):
             resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
-        except (ValueError, OSError):
-            pass
-    # Pushed before any lock is entered, so it runs after the last lock is released.
-    stack.callback(restore)
+    stack.callback(restore)  # pushed before any lock, so it runs after the last release
 
 
 @contextmanager
@@ -139,8 +118,7 @@ def migration_guard(vault_root, state_dir):
         if legacy.exists():
             now = time.time()
             if legacy.is_dir():
-                # pathlib's glob swallows a directory it may not read and yields nothing, which
-                # would wave an unseen writer through and record an empty legacy state.
+                # glob suppresses permission errors, which could hide a writer.
                 try:
                     os.listdir(legacy)
                     searchable = os.access(legacy, os.X_OK)
@@ -155,8 +133,6 @@ def migration_guard(vault_root, state_dir):
             _make_room_for_locks(stack, len(locks))
             for path in locks:
                 relative = path.relative_to(vault).as_posix()
-                if path.is_symlink():
-                    raise RuntimeError('legacy writer lock in ' + relative + ' is a symlink' + FOREIGN_HINT)
                 try:
                     info = path.lstat()
                 except FileNotFoundError:
@@ -164,6 +140,8 @@ def migration_guard(vault_root, state_dir):
                 except OSError as exc:
                     raise RuntimeError('legacy writer lock in ' + relative + ' cannot be examined (' +
                                        (exc.strerror or type(exc).__name__) + '); make it readable for this user, then rerun') from exc
+                if stat.S_ISLNK(info.st_mode):
+                    raise RuntimeError('legacy writer lock in ' + relative + ' is a symlink' + FOREIGN_HINT)
                 if stat.S_ISDIR(info.st_mode):
                     try:
                         swept_by_v2 = fnmatch.fnmatchcase(path.name, 'prompt_count.*.lock') and not any(path.iterdir())
@@ -200,7 +178,7 @@ def migration_guard(vault_root, state_dir):
                     continue
                 try:
                     item = json.loads(path.read_text(encoding='utf-8'))
-                except (ValueError, UnicodeError):
+                except ValueError:
                     raise RuntimeError('legacy writer state unreadable in ' + path.relative_to(vault).as_posix() + '; review locally')
                 except OSError as exc:
                     raise RuntimeError('legacy writer state in ' + path.relative_to(vault).as_posix() + ' cannot be read (' +
@@ -208,24 +186,13 @@ def migration_guard(vault_root, state_dir):
                                        '); make it a readable file for this user or review it locally, then rerun') from exc
                 if isinstance(item, dict) and any(item.get(key) in ('inflight', 'running', 'pending') for key in ('status', 'state')):
                     relative = path.relative_to(vault).as_posix()
-                    # Every V2 release that writes status "inflight" to flush-<key>.json takes
-                    # flush-<key>.lock first and keeps it until its terminal status, so on this
-                    # machine holding that lock proves the writer is gone (a logout or shutdown
-                    # mid-summary), which the sentinel's age alone never was. No other record or
-                    # state has that guarantee: stock V2 writes none of them, so whatever left
-                    # one follows rules this guard does not know.
+                    # Only stock flush holds the matching lock until terminal status.
+                    # Also require age: a synced copy cannot prove a remote lock is free.
                     if (path.name.startswith('flush-') and item.get('status') == 'inflight'
                             and item.get('state') not in ('inflight', 'running', 'pending')
                             and path.with_suffix('.lock').name in held):
-                        # The lock is only as wide as this machine and this lock interface, and
-                        # the state directory travels with a synced vault: a flush that is still
-                        # running on another machine leaves the same sentinel beside a lock that
-                        # is free here, and one under WSL next to a Windows Python may too. Such a
-                        # writer is done within minutes of the start time it recorded, so the proof
-                        # also needs that time to be an hour old. A record without it is not a
-                        # stock sentinel.
                         started = item.get('ts')
-                        if (isinstance(started, (int, float)) and not isinstance(started, bool)
+                        if (type(started) in (int, float)
                                 and 0 <= started <= now - ORPHANED_FLUSH_SECONDS):
                             orphaned.append(relative)
                             continue
@@ -283,9 +250,7 @@ def finalize_migration(vault_root, state_dir, plan):
         if path.exists() and ('BEYIN_V3_LEGACY_RETIRED' not in path.read_text(encoding='utf-8')):
             raise RuntimeError('legacy runner not retired; use supported installer cutover')
     if plan.get('previous'):
-        # An earlier cutover already left its success receipt, so there is nothing to prove or
-        # write here. The plan's source digests may be old (recovering an interrupted update),
-        # and a note edited since must not make recovery impossible.
+        # A retry may follow later edits. The first receipt already proves success.
         return plan['previous']
     sources, states = _inventory(vault)
     if any(sources.get(name) != digest for name, digest in plan['sources'].items()) or states != plan['legacy_state']:
@@ -306,7 +271,6 @@ def finalize_migration(vault_root, state_dir, plan):
         atomic(state/'v2-migration.json', json.dumps(result, ensure_ascii=False, indent=2).encode('utf-8'))
         return result
     except Exception:
-        # Rollback partial state copy
         for path in written:
             remove_file(path)
         raise

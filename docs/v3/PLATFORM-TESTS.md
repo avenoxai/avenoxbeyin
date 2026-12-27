@@ -1,35 +1,16 @@
-# Platform kanıtı ve kalan doğrulamalar
+# Platform testleri
 
 Kısaca: motor, kurucu, güncelleyici, kuyruk ve skill'ler Windows, macOS ve Ubuntu'da Python 3.11 ve
 3.13 ile otomatik test edilir. Bu testler gerçek bir istemcinin (Claude Code, Codex, Desktop
 uygulamaları...) hook'u çalıştırdığını kanıtlamaz; onlar [gerçek istemci kontrollerindedir](LIVE-CLIENTS.md).
 
 Testler sentetik veri, geçici klasör ve geçici ev dizini kullanır; model çağırmaz, gerçek vault'a
-dokunmaz. Kendi bilgisayarında çalıştırmak için:
+dokunmaz. Hangi işin hangi ortamda koştuğu [iş akışlarında](../../.github/workflows) yazar. Kendi bilgisayarında çalıştırmak için:
 
 ```sh
 python scripts/run_v3_tests.py
 python scripts/evaluate_v3.py
 ```
-
-## CI neyi kapsar
-
-| İş akışı | Ortam | Ne çalışır |
-| --- | --- | --- |
-| `v3.yml` | Windows, macOS, Ubuntu; Python 3.11 ve 3.13 | Tüm V3 testleri ve sabit arama değerlendirmesi |
-| `release.yml` | Aynı altı ortam | Sürüm ZIP'inden temiz kurulum; 3.0.2, 3.0.2 sonrası bir ara sürüm ve 3.1.0'dan güncelleme, geri alma, yarım işlemi tamamlama. Yayında indirilen paket yeniden doğrulanır |
-| `windows.yml` | Windows ve Ubuntu, Python 3.13 | V2 motoru, PowerShell ön kontrolü, temiz kurulum, Antigravity adaptörü |
-| `launcher-windows.yml` | Windows, Python 3.13 | Kullanıcı başlatıcısının npm ile kurulan gerçek Codex ve Claude Code komutlarını bulması |
-| `jev-quality.yml` | Karar ölçümü Ubuntu; kurulum aynı altı ortam | İsteğe bağlı Jev'in kurulu pakette açılıp kapanması ve geri alınması |
-
-- `v3.yml` içinde Windows testleri ikiye bölünür.
-- `windows.yml` dışındaki işler yalnız ilgili dosyalar değişince başlar. Başlamayan iş, geçmiş test
-  değildir.
-- Tam testler yayın için elle başlatılan `release.yml` koşusunda yeniden çalışır.
-- Bun kurulmaz: Pi ve OMP eklentilerini gerçekten çalıştıran testler Bun olmayan ortamda atlanır.
-  OpenCode eklentisi testleri de `node` ister.
-- Eski koşuların makine kayıtları [`evidence/`](evidence/) klasöründedir; bugünkü
-  sürümün kanıtı değildir.
 
 ## Ne kanıtlanmadı
 

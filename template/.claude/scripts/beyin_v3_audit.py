@@ -199,95 +199,54 @@ def _norm_slot(text: str) -> str:
 
 
 def _extract_template_structure(body: str, explicit_title: str, title_tokens: set[str]) -> dict | None:
-    """Split a structured card into template slots (headings + field labels) and value tokens.
+    """Split a structured card into template slots (short headings, field labels) and value tokens.
 
-    Fenced code blocks stay inside value tokens so YAML/config snippets are never stripped as
-    template scaffold. Returns None when the note has fewer than _MIN_SHARED_TEMPLATE_SLOTS
-    structural slots, keeping plain prose notes at zero extra tokenization cost.
+    Fenced code stays inside the values, so a YAML snippet is never taken for template scaffold. None
+    when the note has fewer than _MIN_SHARED_TEMPLATE_SLOTS slots: plain prose costs no extra tokens.
     """
-    headings: set[str] = set()
-    fields: set[str] = set()
-    value_parts: list[str] = []
-    fence_char = ''
-    fence_len = 0
-
+    headings, fields = set(), set()
+    values = []
+    fence = None
     for line in body.splitlines():
-        if fence_char:
-            value_parts.append(line)
-            stripped = line.lstrip(' \t')
-            if len(line) - len(stripped) <= 3:
-                run = len(stripped) - len(stripped.lstrip(fence_char))
-                if run >= fence_len and not stripped[run:].strip(' \t'):
-                    fence_char = ''
-            continue
-
-        fence_match = _FENCE_OPEN_RE.match(line)
-        if fence_match:
-            marker, info = fence_match.group(1), fence_match.group(2)
-            if marker[0] == '~' or '`' not in info:
-                fence_char = marker[0]
-                fence_len = len(marker)
-                value_parts.append(line)
-                continue
-
-        heading_match = _HEADING_RE.match(line)
-        if heading_match:
-            raw_h = re.sub(r'[ \t]+#+$', '', heading_match.group(1).rstrip()).strip()
-            key = _norm_slot(raw_h)
-            if key and len(key) <= 80 and len(key.split()) <= 8 and any(ch.isalpha() for ch in key):
+        mark = _FENCE_OPEN_RE.match(line)
+        if fence:
+            if mark and mark[1].startswith(fence) and not mark[2].strip(' \t'):
+                fence = None
+        elif mark and (mark[1][0] == '~' or '`' not in mark[2]):
+            fence = mark[1]
+        elif heading := _HEADING_RE.match(line):
+            key = _norm_slot(re.sub(r'[ \t]+#+$', '', heading[1].rstrip()).strip())
+            if len(key) <= 80 and len(key.split()) <= 8 and any(c.isalpha() for c in key):
                 headings.add(key)
                 continue
-            value_parts.append(line)
-            continue
-
-        if ':' in line[:96]:
-            field_match = _FIELD_RE.match(line)
-            if field_match:
-                raw_label = field_match.group(1)
-                if '__' not in raw_label:
-                    key = _norm_slot(raw_label)
-                    if key and len(key) <= 60 and len(key.split()) <= 6 and any(ch.isalpha() for ch in key):
-                        fields.add(key)
-                        raw_val = (field_match.group(2) or '').strip()
-                        if raw_val:
-                            value_parts.append(raw_val)
-                        continue
-
-        value_parts.append(line)
+        elif ':' in line[:96] and (field := _FIELD_RE.match(line)) and '__' not in field[1]:
+            key = _norm_slot(field[1])
+            if len(key) <= 60 and len(key.split()) <= 6 and any(c.isalpha() for c in key):
+                fields.add(key)
+                if value := (field[2] or '').strip():
+                    values.append(value)
+                continue
+        values.append(line)
 
     if len(headings) + len(fields) < _MIN_SHARED_TEMPLATE_SLOTS:
         return None
-
-    value_tokens = _strict_terms(_tokens('\n'.join(value_parts)) - STOPWORDS) if value_parts else set()
     return {
         'headings': frozenset(headings),
         'fields': frozenset(fields),
-        'value_tokens': frozenset(value_tokens),
+        'value_tokens': frozenset(_terms('\n'.join(values))),
         'norm_title': _norm_slot(explicit_title) if explicit_title else '',
         'title_tokens': frozenset(title_tokens) if explicit_title else frozenset(),
     }
 
 
+def _terms(text):
+    return _strict_terms(_tokens(text) - STOPWORDS)
+
+
 @functools.lru_cache(maxsize=4096)
-def _slot_terms(slot: str) -> frozenset[str]:
+def _slot_terms(slot):
     """Terms of one folded heading or field label; labels repeat across every card of a template."""
-    return frozenset(_strict_terms(_tokens(slot) - STOPWORDS))
-
-
-def _non_scaffold_tokens(cand: dict, shared_headings: frozenset[str], shared_fields: frozenset[str]) -> set[str]:
-    """Substantive tokens of a structured note after discounting shared template slots."""
-    tpl = cand['template']
-    tokens = set(tpl['value_tokens'])
-    if tpl['norm_title'] and tpl['norm_title'] not in shared_headings:
-        tokens |= tpl['title_tokens']
-    for slot in (tpl['headings'] - shared_headings) | (tpl['fields'] - shared_fields):
-        tokens |= _slot_terms(slot)
-    return tokens
-
-
-def _record_words(title: str) -> frozenset[str]:
-    """Folded words of the record name a card carries: its title, or its file name without one."""
-    return frozenset(re.findall(r'[^\W_]+', fold(title)))
+    return frozenset(_terms(slot))
 
 
 def _template_only_overlap(a: dict, b: dict, threshold: float) -> bool:
@@ -298,27 +257,29 @@ def _template_only_overlap(a: dict, b: dict, threshold: float) -> bool:
     The rest pass the overlap gate again without the shared headings and field labels; two empty
     templates report as well.
     """
-    tpl_a = a.get('template')
-    tpl_b = b.get('template')
-    if not tpl_a or not tpl_b:
+    left, right = a.get('template'), b.get('template')
+    if not left or not right:
+        return False
+    titles_a = left.get('record_words', frozenset())
+    titles_b = right.get('record_words', frozenset())
+    if titles_a <= titles_b or titles_b <= titles_a:
+        return False
+    headings = left['headings'] & right['headings']
+    fields = left['fields'] & right['fields']
+    if len(headings) + len(fields) < _MIN_SHARED_TEMPLATE_SLOTS:
         return False
 
-    words_a = tpl_a.get('record_words', frozenset())
-    words_b = tpl_b.get('record_words', frozenset())
-    if words_a <= words_b or words_b <= words_a:
-        return False
+    def content(card):
+        tokens = set(card['value_tokens'])
+        if card['norm_title'] and card['norm_title'] not in headings:
+            tokens.update(card['title_tokens'])
+        for slot in (card['headings'] - headings) | (card['fields'] - fields):
+            tokens.update(_slot_terms(slot))
+        return tokens
 
-    shared_headings = tpl_a['headings'] & tpl_b['headings']
-    shared_fields = tpl_a['fields'] & tpl_b['fields']
-    if len(shared_headings) + len(shared_fields) < _MIN_SHARED_TEMPLATE_SLOTS:
-        return False
-
-    val_a = _non_scaffold_tokens(a, shared_headings, shared_fields)
-    val_b = _non_scaffold_tokens(b, shared_headings, shared_fields)
-    if not val_a or not val_b:
-        return False
-
-    return len(val_a & val_b) / min(len(val_a), len(val_b)) < threshold
+    one, two = content(left), content(right)
+    smaller = min(len(one), len(two))
+    return smaller > 0 and len(one & two) / smaller < threshold
 
 
 def _capture_url(meta: dict) -> str | None:
@@ -345,8 +306,8 @@ def _candidate(path: Path, rel_path: str, meta: dict, body: str) -> dict:
         updated_ts = created_ts if created_ts is not None else 0.0
     if created_ts is None:
         created_ts = updated_ts
-    body_tokens = _strict_terms(_tokens(body) - STOPWORDS)
-    title_tokens = _strict_terms(_tokens(title) - STOPWORDS)
+    body_tokens = _terms(body)
+    title_tokens = _terms(title)
     supersedes = meta.get('supersedes', [])
     if isinstance(supersedes, str):
         supersedes = [supersedes]
@@ -355,7 +316,7 @@ def _candidate(path: Path, rel_path: str, meta: dict, body: str) -> dict:
     note_id = meta.get('id')
     template = _extract_template_structure(body, explicit_title, title_tokens)
     if template is not None:
-        template['record_words'] = _record_words(title)
+        template['record_words'] = frozenset(re.findall(r'[^\W_]+', fold(title)))
     return {
         # The id sync gives the record, so `supersedes: [<id>]` from note-create resolves here too.
         'id': note_id if isinstance(note_id, str) and note_id else 'md-' + _hash(rel_path)[:24],
@@ -464,42 +425,26 @@ def _detect_status_conflict(older: dict, newer: dict, allow_body: bool = True) -
 
 def _evaluate_pair(a: dict, b: dict, threshold: float, min_shared: int) -> dict | None:
     """Evaluate two candidate notes for lexical overlap, status contradiction, and context bloat."""
-    tokens_a = a['tokens']
-    tokens_b = b['tokens']
-    if not tokens_a or not tokens_b:
-        return None
-
-    shared = tokens_a & tokens_b
+    shared = a['tokens'] & b['tokens']
     shared_count = len(shared)
-    if shared_count < min_shared:
+    small, large = sorted((len(a['tokens']), len(b['tokens'])))
+    if not small or shared_count < min_shared:
         return None
-
-    min_vocab = min(len(tokens_a), len(tokens_b))
-    max_vocab = max(len(tokens_a), len(tokens_b))
-    overlap = shared_count / min_vocab
+    overlap = shared_count / small
     if overlap < threshold:
         return None
 
-    jaccard = shared_count / len(tokens_a | tokens_b)
-    vocab_ratio = max_vocab / min_vocab
-
+    jaccard = shared_count / (small + large - shared_count)
+    vocab_ratio = large / small
     # An asymmetric pair (e.g. giant note containing words of a tiny note)
     # is neither a true near duplicate nor a valid context for body-level status conflict.
     symmetric_pair = vocab_ratio <= 3.0 and jaccard >= 0.20
 
     time_a = a.get('updated_ts') or a.get('created_ts') or 0.0
     time_b = b.get('updated_ts') or b.get('created_ts') or 0.0
-    if time_a < time_b:
-        older, newer = a, b
-    elif time_b < time_a:
+    older, newer = a, b
+    if (time_b, b['path']) < (time_a, a['path']):  # the path only breaks a tie
         older, newer = b, a
-    else:
-        # Tie-break deterministically by path
-        if a['path'] <= b['path']:
-            older, newer = a, b
-        else:
-            older, newer = b, a
-
     # If newer note explicitly supersedes older note, it is already resolved
     if any(ref in (older['path'], Path(older['path']).stem) for ref in newer.get('supersedes', [])):
         return None
@@ -507,9 +452,19 @@ def _evaluate_pair(a: dict, b: dict, threshold: float, min_shared: int) -> dict 
     # A path tie-break keeps output stable but cannot establish a change over time.
     chronology_known = time_a > 0 and time_b > 0 and time_a != time_b
     conflict = _detect_status_conflict(older, newer, allow_body=symmetric_pair) if chronology_known else None
+    if not conflict and (jaccard < 0.20 or vocab_ratio > 4.0):
+        return None
+    if a.get('capture_url') and b.get('capture_url') and a['capture_url'] != b['capture_url']:
+        # Two Yakala cards record two sources; what they share is the card's own form.
+        return _TEMPLATE_PAIR
+    if _template_only_overlap(a, b, threshold):
+        return _TEMPLATE_PAIR
+    if not conflict and _notes_linked(a, b):
+        # Linked notes (summary <-> detail) need no "link them" advice; a status contradiction still shows.
+        return _LINKED_PAIR
+
     novel_sample = sorted(newer['tokens'] - older['tokens'])[:6]
     pct = int(round(overlap * 100))
-    context_bloat = older['words_count'] >= 500 and newer['words_count'] >= 500 and overlap >= 0.70
 
     if conflict:
         finding_type = 'status_contradiction'
@@ -526,7 +481,7 @@ def _evaluate_pair(a: dict, b: dict, threshold: float, min_shared: int) -> dict 
             f"Iki kayit buyuk olcude ortusuyor (%{pct}). Ayri not acmak yerine '{older['path']}' "
             f"kaydini guncellemek veya yeni bulgulari mevcut nota eklemek baglam yukunu azaltabilir."
         )
-    elif jaccard >= 0.20 and vocab_ratio <= 4.0:
+    else:
         finding_type = 'substantial_overlap'
         severity = 'info'
         novel_str = ', '.join(f"'{w}'" for w in novel_sample[:4]) if novel_sample else 'ek kavramlar'
@@ -535,16 +490,6 @@ def _evaluate_pair(a: dict, b: dict, threshold: float, min_shared: int) -> dict 
             f"iceriyor; bagimsiz bir dogrulama veya ayri bir deneme amaci tasimiyorsa iki notu birbirine "
             f"baglamayi ([[link]]) veya tek kaynakta birlestirmeyi degerlendir."
         )
-    else:
-        return None
-    if a.get('capture_url') and b.get('capture_url') and a['capture_url'] != b['capture_url']:
-        # Two Yakala cards record two sources; what they share is the card's own form.
-        return _TEMPLATE_PAIR
-    if _template_only_overlap(a, b, threshold):
-        return _TEMPLATE_PAIR
-    if not conflict and _notes_linked(a, b):
-        # Linked notes (summary <-> detail) need no "link them" advice; a status contradiction still shows.
-        return _LINKED_PAIR
 
     finding = {
         'type': finding_type,
@@ -562,7 +507,7 @@ def _evaluate_pair(a: dict, b: dict, threshold: float, min_shared: int) -> dict 
     }
     if conflict:
         finding['conflict'] = conflict
-    if context_bloat:
+    if min(older['words_count'], newer['words_count']) >= 500 and overlap >= 0.70:
         finding['context_bloat'] = True
 
     return finding
@@ -572,14 +517,13 @@ def _at_least(planes: list[int], least: int, everyone: int) -> int:
     """Bits of the notes whose count, spread over planes (ones, twos, fours), reaches least."""
     if least >> len(planes):
         return 0
-    more, equal = 0, everyone
-    for k in reversed(range(len(planes))):
-        if least >> k & 1:
-            equal &= planes[k]
+    enough = everyone  # from the lowest bit up: a higher bit that differs decides anew
+    for bit, plane in enumerate(planes):
+        if least & (1 << bit):
+            enough &= plane
         else:
-            more |= equal & planes[k]
-            equal &= ~planes[k]
-    return more | equal
+            enough |= plane
+    return enough
 
 
 def _overlapping(candidates: list[dict], threshold: float, min_shared: int):

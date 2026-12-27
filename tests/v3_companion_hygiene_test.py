@@ -827,24 +827,24 @@ class HygieneCliTest(unittest.TestCase):
     def test_instructions_ask_for_a_rewrite_not_an_append(self):
         skill = (ROOT / 'template/.claude/scripts/beyin_v3_rehber.py').read_text(encoding='utf-8')  # its card steps
         installer = (ROOT / 'scripts/install_v3.py').read_text(encoding='utf-8')
-        for text in (skill, installer):
-            text = ' '.join(text.split())
-            self.assertIn('companion-compact', text)
-            self.assertIn('baştan yeniden', text)
-            self.assertIn('her cevapta', text)
-            self.assertIn('kendi kartını', text)
+        self.assertIn('companion-compact', skill)
+        self.assertIn('baştan yeniden', skill)
+        self.assertIn('her cevapta', skill)
+        # The block sends the agent to those steps and keeps the one rule that protects other sessions.
+        self.assertIn('(not every reply, ', installer)
+        self.assertIn("follow `python3 beyin.py rehber kapanis`: your own card on top of Last-Session.md, never another session's", installer)
         # #112: every place that tells an agent how to write Last-Session.md names the same
         # per-session card heading, so no client falls back to rewriting the whole file.
         router = (ROOT / 'template/CLAUDE.md').read_text(encoding='utf-8')
         starter = companion_module.STARTERS['Last-Session.md']
         heading = '## YYYY-MM-DD HH:MM · <etiket> · <session_id[:8]>'
-        for text in (skill, installer, router, starter):
+        for text in (skill, router, starter):
             text = ' '.join(text.split())
             self.assertIn(heading, text)
             self.assertIn('kartı yazdığın turdaki hook bağlamının `now=`', text)
             self.assertIn('yerel sistem saatini oku, tahmin etme', text)
             self.assertIn('kendi kartını', text)
-        for text in (skill, installer, router):
+        for text in (skill, router):
             text = ' '.join(text.split())
             self.assertIn('en üste', text)
             self.assertIn('dosyanın tamamını yeniden yazma', text)
@@ -1484,6 +1484,18 @@ class CompactionRaceTest(unittest.TestCase):
         with mock.patch.object(Path, 'stat', stat):
             with self.assertRaisesRegex(RuntimeError, 'cannot inspect companion directory candidates'):
                 compact_module.compact(self.vault, self.state, now=NOW)
+
+    def test_unreadable_unrelated_folder_does_not_break_valid_named_companion(self):
+        (self.vault / 'Kilitli').mkdir()
+        real = Path.stat
+
+        def stat(path, *args, **kwargs):  # chmod locks nobody out on Windows or as root
+            if path.parent.name == 'Kilitli':
+                raise PermissionError('locked')
+            return real(path, *args, **kwargs)
+        with mock.patch.object(Path, 'stat', stat), mock.patch.object(Path, 'is_file', lambda path: bool(path.stat())):
+            for strict in (True, False):
+                self.assertEqual(companion_module.directory(self.vault, strict=strict), self.directory.resolve())
 
     def test_hygiene_notice_reports_clipped_rules_and_handoff_files(self):
         report = companion_module.hygiene(self.vault, self.state)
