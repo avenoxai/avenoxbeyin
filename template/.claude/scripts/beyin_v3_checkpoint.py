@@ -233,7 +233,7 @@ _CARD_MARKER = re.compile(r"^(?:## (?:[^\r\n]+ <!-- beyin-checkpoint:([a-f0-9]{6
 
 
 def _card_span(content, owner, session):
-    """(start, end, revision) of the live card this session wrote whole, or None."""
+    """(start, end, revision, text if nobody edited it) of the live card this session wrote whole, or None."""
     # Only match at verified line starts, including the first heading after a BOM.
     pattern = re.compile(rf"## [^\r\n]+ <!-- beyin-checkpoint:{owner}:([a-f0-9]{{64}}) -->\r?$",
                          re.MULTILINE)
@@ -248,11 +248,12 @@ def _card_span(content, owner, session):
     inside = content[opening.end():opening.end() + ending.start()]
     # A card that still reads as it was saved is whole, whatever headings or markers its text holds.
     label = re.match(r"## \S+ \S+ · (.*) · \S+ <!--", opening.group())
-    if label and opening.group(1) == _step_key(session, "card", label[1], inside.replace("\r\n", "\n").strip("\n")):
-        return opening.start(), opening.end() + ending.end(), opening.group(1)
+    text = inside.replace("\r\n", "\n").strip("\n")
+    if label and opening.group(1) == _step_key(session, "card", label[1], text):
+        return opening.start(), opening.end() + ending.end(), opening.group(1), text
     if _CARD_MARKER.search(inside):
         return None
-    return opening.start(), opening.end() + ending.end(), opening.group(1)
+    return opening.start(), opening.end() + ending.end(), opening.group(1), ""
 
 
 def _prepare_card(content, card, session, now):
@@ -263,6 +264,10 @@ def _prepare_card(content, card, session, now):
     revision = _step_key(session, "card", label, body)
     # An anonymous handoff can replay its own text but has no session whose card it can replace.
     owner = _step_key(session, "card-owner") if session else revision
+    span = _card_span(content, owner, session)
+    if span and not body and card.get("body", "") is not None:
+        body = span[3]  # a new label alone keeps the text
+        revision = _step_key(session, "card", label, body)
     newline = "\r\n" if "\r\n" in content else "\n"
     # A receipt key is already normalized. Raw inputs use the same display key as
     # active-session markers without changing the card owner or its replay identity.
@@ -278,7 +283,7 @@ def _prepare_card(content, card, session, now):
     local_now = now if now.tzinfo is None else now.astimezone()
     card_text = (f"## {local_now:%Y-%m-%d %H:%M}{suffix}" + newline
                  + (body.replace("\n", newline) + newline if body else "") + end + newline)
-    if span := _card_span(content, owner, session):
+    if span:
         if span[2] == revision:
             return None, owner, marker, end, "replayed"
         live = content[span[0]:span[1]]

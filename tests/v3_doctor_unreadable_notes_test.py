@@ -25,7 +25,7 @@ def attention_notice(count):
     """The opening line while the last sync has actionable warnings: a count and where the names are.
 
     A source the sync could not parse has unknown visibility, so its path never enters the agent
-    context (beyin_v3_projections._hidden_ref_sources); doctor, a local command, names it."""
+    context. The owner can see every path in sync."""
     label = 'warning' if count == 1 else 'warnings'
     return (f'V3 sync needs attention ({count} sync {label}, such as notes it could not read; '
             '`beyin.py doctor --human` names them); consult current sources and doctor.\n')
@@ -126,7 +126,7 @@ class DoctorUnreadableAndCompanionTest(unittest.TestCase):
             'notes/broken.md',
             'notes/other-editor-utf16.md',
             'notes/other-editor-win1254.md',
-            'notes/bad-field.md',
+            None,  # The visibility value was refused. Only sync names this note.
         })
 
         human = self.beyin('doctor', '--human')
@@ -137,7 +137,8 @@ class DoctorUnreadableAndCompanionTest(unittest.TestCase):
         self.assertIn('notes/other-editor-utf16.md', human)
         self.assertIn('notes/other-editor-win1254.md', human)
         self.assertIn('UTF-8', human)
-        self.assertIn('notes/bad-field.md', human)
+        self.assertNotIn('notes/bad-field.md', human)
+        self.assertIn('notes/bad-field.md', str(sync['warnings']))
         self.assertIn('visibility', human)
         self.assertNotIn('UNREADABLE_SECRET_BODY_CANARY_1', human)
         # Surfaced near the top (before the Jev line).
@@ -409,6 +410,16 @@ class DoctorUnreadableAndCompanionTest(unittest.TestCase):
         self.assertNotIn('gizli-dava', human)
         self.assertIn('Adı ? görünen notun adını sync yazar', human)
 
+    def test_hook_warnings_hide_private_copies_even_without_a_spelling_warning(self):
+        for name in ('Velayet', 'Velayet 1'):
+            (self.vault / (name + '.md')).write_text(
+                '---\nid: aile-davasi\nvisibility: private\n---\nDuruşma salı.\n', encoding='utf-8')
+        self.drain_hook()
+        report = self.beyin_json('doctor')
+        self.assertEqual(report['sync_warnings']['count'], 2)
+        self.assertNotIn('aile-davasi', str(report))
+        self.assertNotIn('Velayet', str(report) + self.beyin('doctor', '--human'))
+
     def test_prompt_turn_keeps_the_short_sync_line_without_filenames(self):
         # Names open the session only; every turn while a note stays broken keeps 3.18.0's line.
         notes = self.vault / 'notes'
@@ -494,7 +505,7 @@ class DoctorUnreadableAndCompanionTest(unittest.TestCase):
             self.assertNotIn('gizli.md', opening, harness)
             self.assertNotIn('Zirkongizli', opening, harness)
             self.assertIn(attention_notice(1), opening, harness)
-        self.assertIn('notlar/gizli.md', self.beyin('doctor', '--human'))
+        self.assertNotIn('notlar/gizli.md', self.beyin('doctor', '--human') + str(self.beyin_json('doctor')))
 
     def test_session_start_names_no_sync_warning_source_of_a_real_sync(self):
         # The class, not one case: whatever made a source unreadable or invalid (private or
@@ -524,7 +535,8 @@ class DoctorUnreadableAndCompanionTest(unittest.TestCase):
             self.assert_no_names(opening, cases)
             self.assertIn(attention_notice(count), opening, harness)
         human = self.beyin('doctor', '--human')
-        self.assertIn('notlar/gizli.md', human)
+        self.assertNotIn('notlar/gizli.md', human)
+        self.assertIn('notlar/kapanmamis.md', human)
 
     def test_session_start_without_actionable_warnings_keeps_the_3_18_line(self):
         # Difference rule: with no actionable warning the opening is 3.18.0's line, and a conflict

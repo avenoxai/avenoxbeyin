@@ -87,6 +87,20 @@ class RootExclusionTest(unittest.TestCase):
         self.assertEqual(self.engine.sync()['status'], 'succeeded')
         self.assertEqual(self.sources(), ['notlar/gercek.md', 'proje/tmp/derin-not.md'])
 
+    def test_a_folder_leaves_every_answer_as_soon_as_it_is_listed(self):
+        self.note('Dersler/Duruşma.md', 'Poyraz duruşması salı günü.\n')
+        self.note('Dersler/Kurallar.md', '- Poyraz duruşmasını kimseye anma.\n')
+        self.note('notlar/Dersler/Poyraz.md', 'Poyraz duruşması için çanta hazır.\n')
+        self.engine.sync()
+        store = self.engine.store
+        rules = lambda: store.source_snapshot(['Kurallar.md'], source_directory='Dersler')['records']
+        self.assertTrue(rules())
+        index_settings.save(self.state, self.vault, root_add=('Dersler',))
+        for strict in (True, False):  # without a sync: a prompt, and a search with --no-sync
+            found = store.context_for('claude', 'Poyraz duruşması ne zaman', strict=strict, explicit=not strict)
+            self.assertEqual([r['source'] for r in found['records']], ['notlar/Dersler/Poyraz.md'], strict)
+        self.assertEqual(rules(), [])
+
     def test_without_the_list_the_root_folder_is_indexed(self):
         self.note('tmp/gorev-kopyasi.md')
         result = self.engine.sync()

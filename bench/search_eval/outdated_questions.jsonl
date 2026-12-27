@@ -1,0 +1,120 @@
+{"id":"oq001","prompt":"masa tenisi ligi başladı gruba kuralları yazayım, grup maçını kaç set alan kazanıyor","kind":"amended","gold":["o150"],"outdated":["o067"],"answer":["İki seti alan"]}
+{"id":"oq002","prompt":"tezgahtaki kilimin saçaklarını nasıl bitirecektim, teyzeme de sormuştum","kind":"changed","gold":["o206"],"outdated":["o123"],"answer":["üçlü örüp düğümle"]}
+{"id":"oq003","prompt":"kapadokya için balon işi duruyor mu ona göre gün doğumuna başka plan yapalım","kind":"changed","gold":["o015"],"outdated":["o042"],"answer":["balonu iptal ettik"]}
+{"id":"oq004","prompt":"Bursa'da kuzenlerle kalacağımız otelin adı neydi konumuna bakacağım","kind":"changed","gold":["o134"],"outdated":["o161"],"answer":["Havlucu Han"]}
+{"id":"oq005","prompt":"Kumru için başvururken kaç dakika sürer diye öngörmüşüz, bitmiş hali aklımda","kind":"plan_result","gold":["o013"],"also":["o237"],"answer":["tahmini süre 26 dakika"]}
+{"id":"oq006","prompt":"Beril'i piyanodan almaya kaçta gideyim dersin bittiği saati yazmış mıydım","kind":"parallel","gold":["o222"],"answer":["18.20'de biter"]}
+{"id":"oq007","prompt":"sabah Kıyı Spor kürek antrenmanına ilk kez gelene buluşma yerini tarif et","kind":"changed","gold":["o191"],"outdated":["o186"],"answer":["balıkçı barınağı"]}
+{"id":"oq008","prompt":"kumsal su damacana için belli gün mü geliyor ben mi arıyorum","kind":"partial","gold":["o083"],"outdated":["o214"],"answer":["ben aradıkça"]}
+{"id":"oq009","prompt":"Kozalak takvimi kaç tane bastıracağız netleşti mi","kind":"amended","gold":["o045"],"outdated":["o216","o208"],"answer":["850 adet"]}
+{"id":"oq010","prompt":"zil bildirim test sunucusu neredeydi bi gecikmeye bakacağım","kind":"partial","gold":["o116"],"outdated":["o054"],"answer":["Varşova"]}
+{"id":"oq011","prompt":"Gümüşlük Caz'da otelden sahneye gündüz bizi hangi firma taşıyacak","kind":"parallel","gold":["o190"],"answer":["Akça Tur"]}
+{"id":"oq012","prompt":"odunpazarındaki eskiz gezisine ankaradan neyle gidiyoruz, bilet alayım mı diye soruyor Deniz","kind":"changed","gold":["o162"],"outdated":["o133"],"answer":["Barış'ın minibüsüyle"]}
+{"id":"oq013","prompt":"gökdere çuvalda patates denemesi sonunda kaç kilo verdi","kind":"plan_result","gold":["o043"],"answer":["13 buçuk kilo"]}
+{"id":"oq014","prompt":"okula dönüş için defter topluyorduk ya bırakılacak yeri yazar mısın sınıf grubuna atıcam","kind":"changed","gold":["o225"],"outdated":["o100"],"answer":["Muştu Kitabevi"]}
+{"id":"oq015","prompt":"ekinin okul servisinin sabah aldığı yer tam neresi, dedesi bekleyecek yarın","kind":"changed","gold":["o168"],"outdated":["o084"],"answer":["sarı büfenin önü"]}
+{"id":"oq016","prompt":"palamut kısa filmi için fon başvurusunda kurguda kimin adını yazayım","kind":"partial","gold":["o192"],"outdated":["o151"],"answer":["Kurguya Arda Kuru"]}
+{"id":"oq017","prompt":"Aşhane için çarşamba yemek kaplarını nereden teslim alacağım","kind":"retained","gold":["o031"],"also":["o089"],"answer":["Çınar İlkokulu'nun yan kapısı"]}
+{"id":"oq018","prompt":"Zil için bir müşteri kartı örneği yap, cep numarası girmesem kayıt açabiliyor muyum?","kind":"amended","gold":["o074"],"outdated":["o058"],"answer":["telefon isteğe bağlı"]}
+{"id":"oq019","prompt":"annemle yaptığımız eskişehir kaçamağına yola çıkmadan ne kadar bütçe ayırmıştık","kind":"plan_result","gold":["o016"],"answer":["8 bin lira ayırdım"]}
+{"id":"oq020","prompt":"anneannemin sandığından çıkan fotoğrafları taratırken albüm için kaç dpi seçmiştik","kind":"parallel","gold":["o201"],"answer":["albüm baskıları 600 dpi"]}
+{"id":"oq021","prompt":"orkestranın açılış konserinin yeri ne oldu, biletin üstüne ne yazılacak","kind":"changed","gold":["o106"],"outdated":["o004"],"answer":["İskele Hangarı"]}
+{"id":"oq022","prompt":"esnaf menüsünde hangi çorba var diye sorana ne diyeyim Mercan için","kind":"amended","gold":["o017"],"outdated":["o228"],"answer":["sadece mercimek"]}
+{"id":"oq023","prompt":"ya bizim çamaşır makinesi sıkarken yine aynı sesi yapıyor o parçayı takan servisi arayayım da başkasını çağırmayayım adını bi bulsana","kind":"parallel","gold":["o139"],"answer":["Alev Teknik"]}
+{"id":"oq024","prompt":"karanlık oda için ortak aldığımız filmi nerede yıkatıyoruz son durumda","kind":"changed","gold":["o102"],"outdated":["o094"],"answer":["Kırmızı Banyo"]}
+{"id":"oq025","prompt":"Likya yürüyüşünde ilk gün kaç km yol yapmışız saat kaydına göre","kind":"plan_result","gold":["o142"],"answer":["saat 13,8 km gösterdi"]}
+{"id":"oq026","prompt":"dernekte 2026 kış kermesinden elde kalan net para ne kadardı","kind":"period","gold":["o086"],"answer":["24.600 lira"]}
+{"id":"oq027","prompt":"mahalle sineması geçen yaz 2025te açılışta hangi filmi oynatmıştık gene onu önermeyeyim","kind":"period","gold":["o051"],"answer":["Yokuştaki Ev"]}
+{"id":"oq028","prompt":"Kıyı Kitap 2026 fuar standı kaç numara","kind":"period","gold":["o179"],"answer":["C salonu 214"]}
+{"id":"oq029","prompt":"Kozalak'ın kutularını aldığımız Kıvrım mıydı onlar en az kaç tane yapıyordu","kind":"parallel","gold":["o091"],"answer":["minimum 600 kutu"]}
+{"id":"oq030","prompt":"çarşıdaki dükkana gidip alsam Ketenim düz masa örtüsü 140 a 180 ne kadar, sitedekini biliyorum","kind":"retained","gold":["o070"],"also":["o079"],"answer":["920 lira"]}
+{"id":"oq031","prompt":"saz kursunun yıl sonu kaydı için mikrofonları kimden ödünç alıyoruz","kind":"amended","gold":["o185"],"outdated":["o143"],"answer":["Suna'nın çiftini"]}
+{"id":"oq032","prompt":"İlyas ustaya mesaj atacağım bizim mutfak dolaplarına hangi kulbu seçmiştik en son","kind":"amended","gold":["o003"],"outdated":["o057"],"answer":["eskitme pirinç"]}
+{"id":"oq033","prompt":"badem korosunun 2024 bahar konserinde nerede sahneye çıkmıştık","kind":"period","gold":["o117"],"answer":["Çınar Amfi"]}
+{"id":"oq034","prompt":"Gölge için Kule Dağıtım'ın bıraktığı pay yüzde kaçtı","kind":"parallel","gold":["o198"],"answer":["bize kalan yüzde 58"]}
+{"id":"oq035","prompt":"rıhtım kısa parkur ücreti?","kind":"partial","gold":["o232"],"outdated":["o069"],"answer":["katılım ücretsiz"]}
+{"id":"oq036","prompt":"kovan en dusuk hangi androidi destekliyo","kind":"changed","gold":["o025"],"outdated":["o128"],"answer":["android 8.1"]}
+{"id":"oq037","prompt":"8 mart iftarı Mercanda pilavı kaç kişiye göre planlamıştık da o kadar arttı","kind":"plan_result","gold":["o044"],"also":["o147"],"answer":["120 kişi"]}
+{"id":"oq038","prompt":"Kıyı Spor küçüklerin masa tenisi lisans evraklarını kime veriyorduk","kind":"parallel","gold":["o221"],"answer":["Ekin topluyor"]}
+{"id":"oq039","prompt":"sarnıçta web paneli için değişiklikler hangi gün yayına çıkıyor diye yazmıştım","kind":"parallel","gold":["o107"],"answer":["yayın günü pazartesi"]}
+{"id":"oq040","prompt":"Sarnıç ürün aktarımında bir satırın mükerrer olduğunu neye bakıp anlıyoruz?","kind":"amended","gold":["o167"],"outdated":["o078"],"answer":["artık barkod"]}
+{"id":"oq041","prompt":"İlmek atölyesinin yetişkin dokuma grubuna giderken ipi biz mi alıyorduk","kind":"retained","gold":["o110"],"also":["o104"],"answer":["yetişkin grubuna ipi atölye veriyor"]}
+{"id":"oq042","prompt":"Mercan için alışveriş listesi çıkarıcam mezeler kaldı, o havuçlu tarator var ya onu porsiyon başı kaç gramdan hesaplayayım","kind":"changed","gold":["o092"],"outdated":["o085"],"answer":["150 gram"]}
+{"id":"oq043","prompt":"2025 Sarnıç kullanıcı gününe kaç kişi gelmişti","kind":"period","gold":["o020"],"answer":["42 kişi"]}
+{"id":"oq044","prompt":"Ada Müzik'te keman dersi için normal haftalarda hangi kata çıkıyoruz","kind":"retained","gold":["o011"],"also":["o027"],"answer":["keman sınıfı ikinci katta"]}
+{"id":"oq045","prompt":"evde kimse yok Çamlığa gelen kuryeye nereye bırak desek","kind":"changed","gold":["o075"],"outdated":["o006"],"answer":["görevli odasına"]}
+{"id":"oq046","prompt":"babam tek başına adaya giderken yaya biletini nereden alsın Bozcaada için","kind":"retained","gold":["o220"],"also":["o072"],"answer":["yayalara iskele gişesi"]}
+{"id":"oq047","prompt":"sedef pansiyonda gerçekten kaç odayı fotoğrafladık Aylin sayıyı sormuş","kind":"plan_result","gold":["o055"],"answer":["toplam 7 oda çektik"]}
+{"id":"oq048","prompt":"Çamlık 2025 aidatını aylık kaçtan ödüyorduk","kind":"period","gold":["o098"],"answer":["780 lira"]}
+{"id":"oq049","prompt":"zil haziran sonunda kaç aktif esnaf hedeflemiştik sunuma hedefle gerçekleşeni yan yana koyucam, gerçekleşen rakam bende var","kind":"plan_result","gold":["o049"],"also":["o174"],"answer":["80 esnafa"]}
+{"id":"oq050","prompt":"Geçen seneki yani 2025 Gümüşlük Caz kaç bilet kesti elimizde sayı var mı","kind":"period","gold":["o231"],"answer":["1.742 ücretli bilet"]}
+{"id":"oq051","prompt":"sesli masal işini hangi isimle yayınlamaya karar vermiştik kapağa yazayım","kind":"changed","gold":["o096"],"outdated":["o062"],"answer":["Yastık Altı Radyosu"]}
+{"id":"oq052","prompt":"Filiz Gıdanın 18 litrelik kızartma yağı fiyatını not etmiş miyim","kind":"parallel","gold":["o212"],"answer":["1.520 TL"]}
+{"id":"oq053","prompt":"ilmek atölyesinin tanıtımında kapanışta hangi cümleyi kullanıyoruz","kind":"changed","gold":["o183"],"outdated":["o111"],"answer":["Bir ilmek de sen at"]}
+{"id":"oq054","prompt":"bu yılla kıyaslayacağım ketenim 2025 kasım indiriminde kaç iade almışız","kind":"period","gold":["o115"],"answer":["19 iade"]}
+{"id":"oq055","prompt":"Yankı'nın videolarında İngilizce altyazıyı nereye koyuyoruz, çevirmen bitirmiş","kind":"partial","gold":["o234"],"outdated":["o189"],"answer":["İngilizce ayrı bir srt"]}
+{"id":"oq056","prompt":"kovan android tek seferde kaç koli","kind":"parallel","gold":["o197"],"answer":["50 koli"]}
+{"id":"oq057","prompt":"birisi selam verdi geçen gün çizim malzemesi satan yerde ben de selam verdim ama adı gelmedi aklıma, çizerler şenliğinde 2025te bizim masanın yanında oturan vardı ya kimdi o","kind":"period","gold":["o113"],"answer":["Nihan Gökçe"]}
+{"id":"oq058","prompt":"sarnicta disa aktardigim csv kac gun duruyo silinmeden","kind":"changed","gold":["o097"],"outdated":["o066","o204"],"answer":["120 gün"]}
+{"id":"oq059","prompt":"mahalle sinemasi yazin kisalar hangi aksamdi","kind":"partial","gold":["o195"],"outdated":["o177"],"answer":["kısalar perşembeye"]}
+{"id":"oq060","prompt":"şehir çizerleri pazar buluşması yağmura denk gelirse artık nereye kaçıyoruz","kind":"partial","gold":["o172"],"outdated":["o073"],"answer":["Pasaj Kitaplığı"]}
+{"id":"oq061","prompt":"gölgenin eylül sayısını baskıdan fiilen hangi gün teslim almışız","kind":"plan_result","gold":["o159"],"answer":["8 Eylül'de depoya girdi"]}
+{"id":"oq062","prompt":"ketenim bez torba logosu kaç cm olacak enine","kind":"changed","gold":["o029"],"outdated":["o032"],"answer":["5 santim"]}
+{"id":"oq063","prompt":"babamın emeklilik yemeği ayın kaçıydı","kind":"changed","gold":["o156"],"outdated":["o060","o124"],"answer":["23 Ocak akşamı"]}
+{"id":"oq064","prompt":"dün dükkana gelmiş bir kadın cumartesi kepenk kapalıydı haritaya baktım açıktınız diyor, ketenimin cumartesi kapanışı netleşti mi saati yaz da düzelteyim","kind":"amended","gold":["o163"],"outdated":["o048"],"answer":["19.00'da kepenk"]}
+{"id":"oq065","prompt":"Mercan çevre yolunun öbür tarafına en az kaç liralık yemek gönderiyor","kind":"partial","gold":["o114"],"outdated":["o090"],"answer":["450 TL"]}
+{"id":"oq066","prompt":"Badem korosu için beyaz gömleğin altına ne giyecektik çocuklar değil bizim büyükler","kind":"parallel","gold":["o240"],"answer":["büyükler siyah pantolon"]}
+{"id":"oq067","prompt":"rıhtımda uzun parkuru koşucam, kayıt ücreti ne kadardı","kind":"retained","gold":["o069"],"also":["o232"],"answer":["650 TL"]}
+{"id":"oq068","prompt":"Kıyı Kitap imza gününde yazarlara kaç tane kitap ayırıyoruz çevirmenlerinki ayrıydı","kind":"retained","gold":["o153"],"also":["o200"],"answer":["yazar başına 12 kitap"]}
+{"id":"oq069","prompt":"kumru belgeselinde anlatıcıyı kime okutuyorduk ya","kind":"changed","gold":["o122"],"outdated":["o127"],"answer":["Selçuk Uralp"]}
+{"id":"oq070","prompt":"Bursa gezisinde dönüş molasını nerede verelim demişiz gidişi biliyorum","kind":"parallel","gold":["o215"],"answer":["dönüşte Susurluk"]}
+{"id":"oq071","prompt":"balkon sinekliğine cebimizden kaç çıktı sonunda","kind":"plan_result","gold":["o135"],"answer":["4.250 tuttu"]}
+{"id":"oq072","prompt":"yankı röportajları ham ses arşivi hangi format","kind":"parallel","gold":["o209"],"answer":["ham sesler WAV"]}
+{"id":"oq073","prompt":"kaş dalışında buluşma noktasını gruba tekrar atıcam neresi yazıyor","kind":"amended","gold":["o119"],"outdated":["o213"],"answer":["eski gümrük binasının merdivenleri"]}
+{"id":"oq074","prompt":"bizim denizyıldızında yetişkin yüzme hangi akşam şimdi?","kind":"changed","gold":["o021"],"outdated":["o194"],"answer":["perşembe 20.00"]}
+{"id":"oq075","prompt":"annemi seramik kursunda hangi şubeye yazdık sonunda","kind":"amended","gold":["o059"],"outdated":["o164"],"answer":["Çamlık şubesi"]}
+{"id":"oq076","prompt":"Kıyı Kitap'ın fuar ayraçları için Ardıç kaç günde teslim ederim demişti","kind":"parallel","gold":["o022"],"answer":["en geç 6 iş günü"]}
+{"id":"oq077","prompt":"gümüşlük cazda bizim ekip için kulis kartlarını kim dağıtacak","kind":"changed","gold":["o217"],"outdated":["o108"],"answer":["Eda Çınar"]}
+{"id":"oq078","prompt":"kovan etiket rulolarını sipariş ediyorum depoya, şimdi bastığımızın en boy neydi","kind":"retained","gold":["o239"],"also":["o210"],"answer":["60 x 40 mm"]}
+{"id":"oq079","prompt":"ketenim çift kişilik nevresimlerde tarçının yerini hangi renk aldı","kind":"partial","gold":["o012"],"outdated":["o076"],"answer":["adaçayı"]}
+{"id":"oq080","prompt":"şimdi alt kattakiler yine yazmış gruba herkes kafasına göre bir rakam söylüyor ben karışmayayım dedim ama bu ay sıra bizde, şu Çamlık kalorifer parasını dairelere nasıl bölüyorduk bir bakıp iki satır cevap yazar mısın","kind":"changed","gold":["o144"],"outdated":["o236"],"answer":["metrekaresine göre"]}
+{"id":"oq081","prompt":"esnaf zil haftalık satış raporuna nerden bakacak kısaca anlat","kind":"changed","gold":["o181"],"outdated":["o166"],"answer":["uygulama içindeki gelen kutusu"]}
+{"id":"oq082","prompt":"Sarnıç arama tarafında hangi gün sürüm çıkıyorduk, ajandama yazacağım","kind":"partial","gold":["o165"],"outdated":["o010"],"answer":["günü çarşamba"]}
+{"id":"oq083","prompt":"Çam Ambalaj kurdelesiz hediye kutusu için ilk teklifi kaçtan vermişti bize","kind":"plan_result","gold":["o188"],"answer":["16,50 TL"]}
+{"id":"oq084","prompt":"kıyı kitapta öykü dizisinin sırtına hangi renk geliyordu, kapağı açtım şimdi","kind":"changed","gold":["o137"],"outdated":["o196"],"answer":["kiremit kırmızısı"]}
+{"id":"oq085","prompt":"bostanda salatalığa damlamayı ne sıklıkta kaç dakika açıyoruz şimdi","kind":"partial","gold":["o005"],"outdated":["o180"],"answer":["her gün 20 dakika"]}
+{"id":"oq086","prompt":"gökdere bostanında bizim parsel numarası neydi","kind":"changed","gold":["o141"],"outdated":["o095"],"answer":["B7"]}
+{"id":"oq087","prompt":"eve kumsal sudan her ay kaç koli maden suyu alıyorduk, komşu da istiyor","kind":"retained","gold":["o214"],"also":["o083"],"answer":["2 koli"]}
+{"id":"oq088","prompt":"aşhane pazar dağıtımı için minibüsü kim alıyor depodan","kind":"changed","gold":["o233"],"outdated":["o132"],"answer":["Berrin üstlendi"]}
+{"id":"oq089","prompt":"400 serbestte ocak sonunda kendime koyduğum hedef kaçtı yüzmeden önce","kind":"plan_result","gold":["o063"],"answer":["9 dakika 30 saniye"]}
+{"id":"oq090","prompt":"Zil veresiye ekranını açınca otomatik ne kadarlık geçmiş geliyor","kind":"parallel","gold":["o125"],"answer":["90 günü"]}
+{"id":"oq091","prompt":"berilin sınıf pikniğine bize ne düştü börek yapayım mı","kind":"partial","gold":["o182"],"outdated":["o170"],"answer":["biz kısır götürüyoruz"]}
+{"id":"oq092","prompt":"Ada Çeyiz havlular için sevkten sonra kaç gün vade almıştı bizden","kind":"changed","gold":["o082"],"outdated":["o176"],"answer":["30 gün sayıyoruz"]}
+{"id":"oq093","prompt":"gölge dergi arka kapak tek sayı fiyatı?","kind":"changed","gold":["o229"],"outdated":["o028"],"answer":["18.500 TL"]}
+{"id":"oq094","prompt":"Duru Dokuma bir renkten en az kaç tane el havlusu kabul ediyordu","kind":"parallel","gold":["o223"],"answer":["36 adet"]}
+{"id":"oq095","prompt":"şimdi anneannesi de gelmek istiyor dedesi de ben zaten götürücem çocuğu, ada müzik okulundaki dönem sonu dinletisine aileden kaç kişiye izin veriyorlar bi baksana","kind":"changed","gold":["o160"],"outdated":["o154"],"answer":["öğrenci başı 3 konuk"]}
+{"id":"oq096","prompt":"ayvalik donusu arabayi hangi vapura bindiriyoruz saatini unuttum","kind":"changed","gold":["o140"],"outdated":["o050"],"answer":["19.40 seferine"]}
+{"id":"oq097","prompt":"Ada Gelinlik havlularını ne zaman yolluyorduk ayın başı mı sonu mu","kind":"parallel","gold":["o129"],"answer":["ayın son cuması"]}
+{"id":"oq098","prompt":"Mercan bahçede okey oynayana çayı kaçtan yazıyoruz yemek söylemezse","kind":"parallel","gold":["o118"],"answer":["25 lira"]}
+{"id":"oq099","prompt":"Askıda Montta büyüklerin montları temizlenmeye nereye gidiyordu","kind":"partial","gold":["o038"],"outdated":["o039"],"answer":["Sedef Yıkama"]}
+{"id":"oq100","prompt":"gösterim için Palamut'un afişini kaç santim yaptık sinemacı çerçeveye sokacak","kind":"parallel","gold":["o126"],"answer":["50 × 70 cm"]}
+{"id":"oq101","prompt":"Badem korosunda çocuk grubunun haftalık provası hangi güne geldi","kind":"partial","gold":["o019"],"outdated":["o087"],"answer":["çocuklar çarşamba"]}
+{"id":"oq102","prompt":"Zil bildirimlerinde canlı hangi bölgedeydi, testi karıştırmayayım","kind":"retained","gold":["o054"],"also":["o116"],"answer":["Frankfurt"]}
+{"id":"oq103","prompt":"dere patikası 2026 bitiriş sürem?","kind":"period","gold":["o103"],"answer":["1 saat 17 dakika"]}
+{"id":"oq104","prompt":"2025 gökdere şenliğinde takastan aldığım domates tohumunun adı neydi","kind":"period","gold":["o052"],"answer":["Karaçalı"]}
+{"id":"oq105","prompt":"2024 ada müzik kış dinletisinde ekin ne çalmıştı eski videoyu arıyorum","kind":"period","gold":["o175"],"answer":["Oyuncak Askerlerin Marşı"]}
+{"id":"oq106","prompt":"atölye için hedeflediğimiz katılım kaç kişiydi şu çocuklarla gölge oyunu yaptığımız","kind":"plan_result","gold":["o024"],"answer":["hedef 24 çocuk"]}
+{"id":"oq107","prompt":"ketenim iade hangi kargo","kind":"changed","gold":["o036"],"outdated":["o187"],"answer":["Pusula Kargo"]}
+{"id":"oq108","prompt":"sarnıç hazirandaki bakımda gerçekte kaç dakika kapalı kalmış, rapora ekle","kind":"plan_result","gold":["o218"],"also":["o130"],"answer":["37 dakika kapalı"]}
+{"id":"oq109","prompt":"gölgeye avrupadan arkadaşım abone olacak yurt dışına yollamak dahil yıllık kaça geliyor","kind":"parallel","gold":["o230"],"answer":["yurt dışı 76 avro"]}
+{"id":"oq110","prompt":"mercan lokantası hangi gün kapalıydı","kind":"changed","gold":["o152"],"outdated":["o158"],"answer":["Salı kapalı"]}
+{"id":"oq111","prompt":"Tahta At stop motion işi için Mert'e ses dosyasını kim atacakmış, birine hatırlatayım","kind":"partial","gold":["o026"],"outdated":["o136"],"answer":["sesi İpek yollayacak"]}
+{"id":"oq112","prompt":"mahalledeki petshop susamin iki kiloluk mamasina kac demisti","kind":"parallel","gold":["o068"],"answer":["980 TL"]}
+{"id":"oq113","prompt":"yola çıkmadan Susamın maması için kimi arayacaktım ya","kind":"changed","gold":["o030"],"outdated":["o047"],"answer":["Ümit"]}
+{"id":"oq114","prompt":"karanlik oda emekli aidati ne kadar babam soruyor","kind":"parallel","gold":["o169"],"answer":["emekliler ayda 180 lira"]}
+{"id":"oq115","prompt":"aksu mercana yufkayi kactan veriyo kilosunu","kind":"parallel","gold":["o112"],"answer":["94 lira"]}
+{"id":"oq116","prompt":"tahta at setine ışığı kiraladığımız yer depozitoyu ne kadar alıyordu","kind":"parallel","gold":["o064"],"answer":["ışık için 4.000 lira teminat"]}
+{"id":"oq117","prompt":"sedef pansiyonun oda çekimi için o gün kaçta buluşmaya karar vermiştik ışığı yakalamak için","kind":"amended","gold":["o235"],"outdated":["o040"],"answer":["sabah 07.15"]}
+{"id":"oq118","prompt":"bozcaadada hangi gece çadır kuracağız pansiyona boşuna para vermeyelim","kind":"partial","gold":["o227"],"outdated":["o014"],"answer":["yalnız pazar gecesi kamptayız"]}
+{"id":"oq119","prompt":"bu sene 2026 Datça'ya giderken kaç gün izin kullanmışım","kind":"period","gold":["o035"],"answer":["4 gün izin"]}
+{"id":"oq120","prompt":"Ekin'i Defne hocaya ayda kaç kere götüreceğim piyano için","kind":"amended","gold":["o203"],"outdated":["o099"],"answer":["ayda üç ders"]}

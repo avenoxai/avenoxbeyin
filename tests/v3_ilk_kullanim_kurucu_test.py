@@ -122,6 +122,41 @@ def plain(text):
 class FirstAnswerTest(Case):
     """The first answer comes from a saved note, in the chat that installed Beyin."""
 
+    def hook(self, session, prompt=None):
+        event = {'session_id': session, 'cwd': str(self.old), 'hook_event_name': 'SessionStart'}
+        if prompt is not None:
+            event.update(hook_event_name='UserPromptSubmit', prompt=prompt)
+        done = run_python(self.old / '.claude/scripts/beyin_v3_hook.py',
+                          ['--vault', self.old, '--state', self.state, '--harness', 'codex'],
+                          self.old, dict(self.env, BEYIN_V3_NO_SPAWN='1'), event)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout).get('hookSpecificOutput', {}).get('additionalContext', '')
+
+    def test_the_opening_shows_what_was_written_not_how_to_fill_in_the_files(self):
+        last = self.old / self.install()['companion']['directory'] / 'Last-Session.md'
+        self.ok(self.old / 'beyin.py', 'sync', cwd=self.old)
+        opening = self.hook('ilk')
+        self.assertIn('Henüz kişiselleştirilmedi', opening)
+        self.assertIn('Boş şablon.', opening)
+        with last.open('a', encoding='utf-8') as note:
+            note.write('\nKalan iki kutuyu Sevim alacak.\n')
+        with last.with_name('Threads.md').open('a', encoding='utf-8') as note:
+            note.write('- Eski vitrin\n')  # below "Closed Threads"
+        self.ok(self.old / 'beyin.py', 'sync', cwd=self.old)
+        for text in (opening, self.hook('ikinci')):
+            self.assertNotIn('Henüz bir çalışma sonucu kaydedilmedi', text)
+        self.assertIn('Kalan iki kutuyu Sevim alacak.', text)
+        self.assertNotIn('Eski vitrin', text)
+
+    def test_the_first_lesson_of_the_page_brings_the_note_in_a_new_chat(self):
+        page = (ROOT / 'README.md').read_text(encoding='utf-8').split('## İlk 5 dakika', 1)[1]
+        save, ask = (re.search('“([^”]+)”', line)[1] for line in page.splitlines()
+                     if line.startswith(('| **Kaydet**', '| **Geri bul**')))
+        self.install()
+        (self.old / 'notlar/karar.md').write_text(save.partition('. ')[0], encoding='utf-8')
+        self.ok(self.old / 'beyin.py', 'sync', cwd=self.old)
+        self.assertIn('notlar/karar.md', self.hook('yeni', ask))
+
     def test_the_page_and_the_recipe_ask_for_the_same_thing(self):
         readme = (ROOT / 'README.md').read_text(encoding='utf-8')
         message = plain(readme.split('```text\n', 1)[1].split('```', 1)[0])

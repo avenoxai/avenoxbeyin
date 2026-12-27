@@ -39,7 +39,7 @@ def scan_skips_file(name):
 # The stamp may hold one level of parentheses: a Mac renamed "MacBook Pro (2)" names the copy, and
 # Dropbox numbers a repeated clash "(… conflicted copy 2026-10-06 (1))".
 _DEVICE_NAME = r'(?:[^()]|\([^()]*\))+'
-_STAMP_WORDS = (r'\b(?:conflicted copy|case conflict|çakışan kopya|cakisan kopya'
+_STAMP_WORDS = (r'\b(?:conflicted copy|case conflict|çakışan kopya(?:sı)?|cakisan kopya(?:si)?'
                 r'|tekrarlanan kopya|çakışma kopyası|cakisma kopyasi)\b')
 # Keep flat stamps as before. Check their ending before trying each possible stamp word.
 _FLAT_STAMP = r'(?=[^()]*\)\.md\Z)[^()]*' + _STAMP_WORDS + r'[^()]*'

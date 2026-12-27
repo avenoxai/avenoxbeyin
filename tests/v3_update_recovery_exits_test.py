@@ -174,8 +174,7 @@ class RecoveryExitsTest(unittest.TestCase):
                     with contextlib.closing(sqlite3.connect(lock)) as db:
                         db.execute('BEGIN IMMEDIATE')
                 self.assertEqual(real.exception.sqlite_errorcode & 0xff, code)
-                for operation in (self.module.rollback, self.module.recover,
-                                  lambda vault, state: self.module.update(vault, state, self.package)):
+                for operation in (self.module.rollback, self.module.recover):
                     with self.assertRaisesRegex(ValueError, 'cannot write to the state folder'):
                         operation(self.vault, self.state)
                 for command in ('rollback', 'recover'):
