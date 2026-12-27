@@ -1,20 +1,13 @@
 """Vault Markdown edits made through the Claude Code or Antigravity shell tool, seen at Stop (#212).
 
-PostToolUse hooks match only file-editing tools, so `sed -i`, a heredoc or an inline Python
-write left the receipt reminder silent. Matching Bash itself would start a hook process for
-every shell command, and the command text alone cannot prove a write. Stop instead reads the
-bounded tail of the session's own transcript and stops at the turn's prompt, so a command is
-attributed to the session that ran it. A command counts only when a vault Markdown file it
-names (a plain or quoted path, or a glob in the last path component) was last modified while
-that command ran: between its call and its result record. Nothing is counted from the command
-text alone, and a later write by someone else to a file the command only read falls outside
-that window. A variable path, a script that computes its paths, a background write, a rename
-or a deletion stays unseen, as before.
+PostToolUse hooks match only file-editing tools. Stop therefore reads the bounded tail of the
+session's own transcript, back to the turn's prompt. A command counts only when a vault Markdown
+file it names (a plain or quoted path, or a glob in the last path component) was last modified
+between the command's call and its result record; the command text alone proves no write. A
+variable or computed path, a background write, a rename or a deletion stays unseen.
 
-Bounded: at most TAIL_BYTES of the transcript, MAX_COMMANDS commands, MAX_STATS file stats,
-MAX_LISTED directory entries per glob, PROBE_SECONDS of scanning; no vault walk, and each command
-is read in time linear in its length. Nothing from the transcript is kept or logged; the caller
-stores only a timestamp. Any unexpected input answers None (fail open).
+No vault walk, and each command is read in time linear in its length. Nothing from the transcript
+is kept or logged; the caller stores only a timestamp. Unexpected input answers None (fail open).
 """
 import json
 import os
@@ -44,7 +37,6 @@ SHELL_TOOLS = ('Bash', 'PowerShell')
 _USER = _pattern(rb'"type"\s*:\s*"user"')
 _SHELL = _pattern(rb'"name"\s*:\s*"(?:Bash|PowerShell)"')
 _RESULT_ID = _pattern(rb'"tool_use_id"\s*:\s*"([^"\\]{1,200})"')
-# A quoted word. Only the scan in _quoted() runs these, so a long unclosed run is read once.
 _QUOTE = _pattern(r'["\']')
 _DOUBLE_BODY = _pattern(r'(?:[^"\\\n]|\\.)*+')
 _SINGLE = _pattern(r"'([^'\n]*)'")
@@ -58,12 +50,10 @@ _POWERSHELL_CALL = _pattern(r'\b(?:powershell|pwsh)\b', re.I)
 _POSIX_QUOTED_ESCAPE = _pattern(r'\\(["\\$`])')
 _FLAT_DAILY = _pattern(r'daily/[0-9]{4}-[0-9]{2}-[0-9]{2}\.md')
 # A directory change inside the same command: its relative names are tried from there as well.
-# Blanks after the separator stop at a newline, which starts its own candidate: a run of blank
-# lines is read once rather than once per line.
+# Blanks after the separator stop at a newline, so a run of blank lines is read once.
 _CHANGE = r'(?:^|[;&|(\n])[^\S\n]*(?:cd|pushd|Set-Location|sl)\s+("[^"\n]+"|\'[^\'\n]+\'|'
 _CHANGE_DIR = _pattern(_CHANGE + r'[^\s;&|()<>]+)', re.I)
-# A backslash separates folders in PowerShell and escapes the next character in a POSIX word
-# (`cd Kasa\ Adim`, group 2). Only the first branch takes a backslash, so a line continuation ends the word.
+# Group 2: in a POSIX word a backslash escapes the next character (`cd Kasa\ Adim`).
 _POSIX_CHANGE_DIR = _pattern(_CHANGE + r'((?:\\.|[^\s;&|()<>\\])+))', re.I)
 MAX_DIRS = 4
 # `Set-Location -Path x` / `-LiteralPath x`: the folder follows the parameter name.
@@ -88,9 +78,7 @@ def msys_drive(text):
 def other_share(path, root):
     """True for a network or device path (\\\\server\\share, \\\\?\\, \\\\.\\) off the vault's own share.
 
-    A command, run or refused, names it in the transcript; looking it up can open a connection to
-    that host. A vault file lives only on the vault's own share, so nothing else is ever touched,
-    while a vault on a share keeps its own folders (a session working in one of them) as before.
+    Looking it up can open a connection to that host, even for a command that was refused.
     """
     drive = path.drive
     if not drive.startswith(('\\', '//')):
@@ -151,10 +139,8 @@ def _is_prompt(record):
 def turn_commands(lines):
     """[(issued, finished, command, cwd, powershell)] of the current turn, oldest first.
 
-    Read backward from the end to the turn's prompt; without a prompt in the tail every
-    record in it belongs to the current turn. Only lines that can be a prompt or a shell
-    call are decoded, then the tool_result lines that answer one of those calls. A call
-    without its result in the tail (still running, cut off) is left out.
+    Without a prompt in the tail every record in it belongs to the current turn. A call without
+    its result in the tail (still running, cut off) is left out.
     """
     calls, start = [], 0
     for index in range(len(lines) - 1, -1, -1):
@@ -222,10 +208,9 @@ def turn_commands(lines):
 def antigravity_arg(value, *, prefix=False):
     """A run_command string argument as the command received it, or None.
 
-    Antigravity writes every string argument JSON-quoted (`"\\"echo x >> a.md\\""`) and cuts a
-    long one to its quoted prefix followed by `<truncated N bytes>`. With `prefix`, such a cut
-    value keeps the whole words of that prefix (its last word may be cut). A value that does not
-    start with a quote is taken as written; any other quoted value is unreadable.
+    Antigravity writes every string argument JSON-quoted and cuts a long one to its quoted prefix
+    followed by `<truncated N bytes>`. With `prefix`, such a value keeps the whole words of that
+    prefix. A value that does not start with a quote is taken as written.
     """
     if not isinstance(value, str):
         return None
@@ -256,11 +241,8 @@ def antigravity_arg(value, *, prefix=False):
 def antigravity_turn_commands(lines, *, powershell=None):
     """[(issued, finished, command, cwd, powershell)] of the current Antigravity turn, oldest first.
 
-    Read backward from the end to the current turn's USER_INPUT or CHECKPOINT compaction boundary.
-    Reads only step-level metadata (type, created_at, tool_calls[].name and the CommandLine and
-    Cwd arguments of run_command), never untrusted GENERIC content. `cwd` is the command's own
-    working directory, the counterpart of a Claude record's cwd, or None. A run_command without a
-    valid subsequent timestamp (finished >= issued) in the tail is omitted.
+    The turn begins at its USER_INPUT or CHECKPOINT compaction boundary. Only step metadata is read,
+    never untrusted GENERIC content. A run_command without a later timestamp in the tail is omitted.
     """
     is_powershell = (os.name == 'nt') if powershell is None else bool(powershell)
     calls = []
@@ -309,10 +291,8 @@ def antigravity_turn_commands(lines, *, powershell=None):
 def _quoted(command):
     """(start, end, inner text, double) of each quoted word, left to right, in linear time.
 
-    A double-quoted word runs to the next unescaped double quote on its line; a single-quoted
-    word to the next single quote on its line. An unclosed double quote is read once: every
-    double quote inside the stretch it covered was escaped there, so it cannot close a word
-    either, and the scan goes on after that stretch.
+    A word ends at the next unescaped quote of its kind on its line. An unclosed double quote is read
+    once: every double quote in the stretch it covered was escaped, so none of them opens a word either.
     """
     position, dead = 0, 0
     while True:
@@ -342,9 +322,8 @@ def _quoted(command):
 def markdown_tokens(command, powershell=False, *, scripts=None):
     """Path-like `.md` words of a command: quoted strings first, then the unquoted words.
 
-    Variables, command substitutions and URLs are skipped; their path is not in the text. The
-    scripts given after `-c` / `-Command` are added to `scripts` as (text, powershell): their
-    names are read apart, so that they never take the place of the command's own names.
+    Variables, command substitutions and URLs are skipped. The scripts given after `-c` / `-Command`
+    go to `scripts` as (text, powershell), so their names never take the place of the command's own.
     """
     found = []
 
@@ -423,9 +402,7 @@ class _Probe:
     def generated(self, relative):
         """Receipt views the sync rewrites for any session's receipt are not this session's edit.
 
-        Compared case-insensitively too: on a case-insensitive volume resolve() keeps the typed
-        case, so `Daily/V3/...` is the same view file. On a case-sensitive one this only skips.
-        """
+        Also compared folded: resolve() keeps the typed case, so `Daily/V3/...` can be the same file."""
         from beyin_v3_projections import is_receipt_view_source
         folded = relative.casefold()
         if is_receipt_view_source(relative) or is_receipt_view_source(folded):
@@ -496,10 +473,8 @@ class _Probe:
     def listed(self, path):
         """The vault-relative spelling the directory listing gives a changed file, or None.
 
-        The editor rows and the write log key a note by this spelling, so the Stop counter sees
-        one file once whichever NFC/NFD or case spelling the command used (#1295). Called only
-        for changed files; each folder is listed at most once per Stop.
-        """
+        The write log keys a note by this spelling, so the Stop counter sees one file once
+        whichever NFC/NFD or case spelling the command used (#1295)."""
         try:
             parts = path.resolve().parts[len(self.root.parts):]
         except (OSError, RuntimeError, ValueError):
@@ -565,7 +540,6 @@ def shell_edit(payload, vault, state=None, *, harness='claude', observed_paths=N
                 if not isinstance(base, str) or not base.strip() or '\0' in base:
                     continue
                 candidate = Path(base)
-                # The same share rule as every lookup: a folder on the vault's own share stays a base.
                 if candidate.is_absolute() and not other_share(candidate, probe.root) and candidate not in bases:
                     bases.append(candidate)
             limit = len(bases) + MAX_DIRS

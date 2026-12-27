@@ -69,10 +69,7 @@ def _read_hook_health(path):
 def _sync_attention_notice(sync):
     """The SessionStart line for a degraded sync (#964): how many actionable warnings, never which files.
 
-    A source the sync could not read or parse has unknown visibility, so its path is withheld like a
-    private one (beyin_v3_projections._hidden_ref_sources). This line reaches every harness and every
-    project unasked, so it names no source at all; doctor, a local command, names them. The count is
-    doctor's: actionable warnings of the sync this hook recorded."""
+    A source the sync could not read may be private, and this line reaches every project unasked."""
     from beyin_v3_projections import is_actionable_sync_warning
     warnings = sync.get('warnings') if isinstance(sync.get('warnings'), list) else []
     count = sum(1 for item in warnings if is_actionable_sync_warning(item))
@@ -86,8 +83,7 @@ def _sync_attention_notice(sync):
 def _other_vault_notice(vault, payload, harness):
     """One line when the session's folder is a vault of its own but this hook serves another one.
 
-    A Finder copy of a vault keeps the hook commands of the original, so the answers come from the
-    original while the person looks at the copy."""
+    A Finder copy of a vault keeps the hook commands of the original."""
     cwd = None if harness == 'antigravity' else payload.get('cwd')
     if isinstance(cwd, str) and os.path.isabs(cwd):
         folder = Path(cwd)  # the ordinary turn: no import, and no file access in the vault's own folder
@@ -105,8 +101,7 @@ def _other_vault_notice(vault, payload, harness):
 
 def abstain_coverage():
     """Opt-in per-turn abstention (#909): the share of prompt terms the matched records must
-    contain, from BEYIN_V3_ABSTAIN_COVERAGE in (0, 1]; anything else (unset, 0, junk) is off.
-    An environment value, never a vault preference: an older release ignores it on rollback."""
+    contain, in (0, 1]; anything else is off. Never a vault preference: rollback must ignore it."""
     try:
         value = float(os.environ.get("BEYIN_V3_ABSTAIN_COVERAGE", "").strip())
     except ValueError:
@@ -114,10 +109,8 @@ def abstain_coverage():
     return value if 0 < value <= 1 else None
 
 
-# A client that sandboxes its hook commands (a workspace-write profile, a read-only home) can read
-# the vault and the index the previous sync committed, but not the runtime state. Both refusals
-# below therefore keep the turn's context: it comes from that index with one line saying why it will
-# not be refreshed. A state that never had an index keeps the #417 failure notice instead.
+# A sandboxed client can read the vault and the last index but not write the state: its turn keeps the
+# context of that index. A state that never had an index keeps the #417 failure notice instead.
 STATE_WRITE_REFUSED_NOTE = (
     "V3 state folder is not writable in this client (sandbox or permissions); automatic sync cannot run "
     "here, so this context comes from the previous index. Refresh it by running `beyin.py sync` from a "
@@ -126,17 +119,12 @@ WORKER_SPAWN_REFUSED_NOTE = (
     "V3 could not start its sync worker in this client (sandbox or permissions); automatic sync cannot "
     "run here, so this context comes from the previous index. Refresh it by running `beyin.py sync` from "
     "a client that can write state.\n")
-# Refusals that mean "this client may not write here", not "the sync failed": the existing index is
-# still readable afterwards. A full disk or an I/O error has its own failure path (#417).
+# "This client may not write here"; a full disk or an I/O error is a failure of its own (#417).
 PERMISSION_REFUSALS = frozenset({errno.EPERM, errno.EACCES, errno.EROFS})
 
 
 def _local_cli(text, platform=os.name, which=None):
-    """Name the vault CLI in an agent-facing message by a command this machine can run.
-
-    Windows ships no real ``python3``: the name opens the Microsoft Store alias unless some
-    other install shadows it. Use the ``py`` launcher there when it is on PATH, else ``python``.
-    """
+    """Name the vault CLI by a command this machine can run: on Windows ``python3`` opens the Microsoft Store."""
     if platform == 'nt' and which is None:
         from shutil import which
     if platform == 'nt':
@@ -170,9 +158,8 @@ NO_LEARNING_CHALLENGE_REMINDER = (
     "file the lesson comes from; a later receipt of this session that lists it in refs closes the candidate. "
     "If this edit was purely mechanical/routine without new lessons, nothing more is needed."
 )
-# Global bridge sessions run in another project, where a relative `beyin.py` does not exist and
-# no vault note may exist yet to cite, so the note comes first (#500). The command line is named
-# once; BRIDGE_CLI_LIMIT keeps the Stop reason far below Claude Code's 10,000-character limit.
+# Global bridge sessions run in another project: no relative `beyin.py`, perhaps no note yet to cite (#500).
+# BRIDGE_CLI_LIMIT keeps the Stop reason far below Claude Code's 10,000-character limit.
 BRIDGE_CLI_LIMIT = 1000
 BRIDGE_RECEIPT_REMINDER = (
     "Beyin bridge: files were edited in this external project session but no receipt was written after "
@@ -199,18 +186,14 @@ HARNESS_SYNTHETIC_PROMPT_PREFIXES = (
     "<local-command-caveat>",
     "<command-name>",
     "<local-command-stdout>",
-    # Codex Desktop drafts the composer's suggestion in a thread/fork with this prompt (#373). Its
-    # UserPromptSubmit payload carries no field that tells the fork apart, so the text decides.
+    # Codex Desktop drafts the composer's suggestion with this prompt; its payload has no field for it (#373).
     "This is an app-generated request for a suggested next user message.",
 )
-# Claude Code turn origins that no human typed. Its hook payload carries no origin field today (2.1.285), so
-# the prefixes above do the work; if one appears, other kinds (channel, bridge, remote, ...) can be a person
-# typing elsewhere, so only these known kinds skip retrieval and anything else falls back to the prefix check.
+# Claude Code turn origins that no human typed. Its hook payload has no origin field yet (2.1.285). Other
+# kinds (channel, bridge, remote, ...) can be a person typing elsewhere: the prefix check decides those.
 SYNTHETIC_ORIGIN_KINDS = frozenset({"task-notification", "peer", "coordinator"})
-# A message from another Claude Code session reaches the hook as its bare envelope: no origin field, and the
-# "Another Claude session..." line is added only in the transcript, which does not hold the turn yet (captured
-# on 2.1.347, 2.1.357 and 2.1.358, #1795). The idle notice of a watched session arrives the same way. Matched
-# whole, never as a prefix: a person who pastes one and adds a word of their own typed that turn.
+# A message from another Claude Code session, or its idle notice, reaches the hook as its bare envelope (#1795).
+# Matched whole, never as a prefix: a person who pastes one and adds a word of their own typed that turn.
 _PEER_TURN = _pattern(
     r"(?:<cross-session-message(?:[ \t][^>\r\n]*)?>\r?\n.*?\r?\n</cross-session-message>"
     r"|\[Cross-session idle notice\] .*?your user's earlier request calls for it\.)\s*",
@@ -230,12 +213,7 @@ def is_harness_text(text):
 
 
 def is_synthetic_prompt(payload):
-    """Detect automated, subagent, or notification turns in UserPromptSubmit.
-
-    Prevents expensive search retrieval and irrelevant context injection on
-    non-human turns (Claude Code subagent completions, peer agent messages,
-    background task notifications).
-    """
+    """True for a subagent, peer agent or notification turn, which gets no search and no context."""
     if not isinstance(payload, dict):
         return False
     if os.environ.get("BEYIN_V3_FILTER_HARNESS_TURNS") == "0":
@@ -255,11 +233,7 @@ def atomic(path, data):
 
 
 def permission_refused(exc):
-    """True when a state write or a worker spawn was refused for lack of permission.
-
-    On POSIX these are EPERM, EACCES and EROFS; Windows reports a protected volume as
-    ERROR_WRITE_PROTECT, which a win32 wrapper can raise with errno unset.
-    """
+    """True when a state write or a worker spawn was refused for lack of permission; Windows can leave errno unset."""
     if not isinstance(exc, OSError):
         return False
     if getattr(exc, "winerror", None) in (5, 19):  # ERROR_ACCESS_DENIED, ERROR_WRITE_PROTECT
@@ -268,8 +242,7 @@ def permission_refused(exc):
 
 
 def record_error(state, exc):
-    """hook-error.json is a diagnostic only. A state folder that refuses the write (read-only,
-    full disk) must not turn the fail-open handler itself into a traceback (#417)."""
+    """hook-error.json is a diagnostic only: a refused write must not break the fail-open handler (#417)."""
     try:
         diagnostic = {"at": time.time(), "error": type(exc).__name__}
         if isinstance(getattr(exc, "beyin_settings_file", None), str):
@@ -298,8 +271,7 @@ def recent_timeouts(state, now=None):
 
 
 def record_timeout(state):
-    """Outlive hook-error.json (#1534). The notice sends the user to doctor, but that file holds one
-    error and the next good sync removes it, so doctor had nothing left to show."""
+    """Outlive hook-error.json for doctor: the next good sync removes that file (#1534)."""
     try:
         now = time.time()
         atomic(Path(state) / TIMEOUT_LOG, {"at": (recent_timeouts(state, now) + [now])[-TIMEOUT_LOG_LIMIT:]})
@@ -338,10 +310,9 @@ def _note_warm(state, wait, indexed, saved=False):
 
 
 def passage_warm_due(state):
-    """Whether prompts lack a usable passage cache: none in this version's format (first install, new
-    computer, update), a prompt ran out of time since the last warm-up, that one did not finish, many notes
-    came since, or it was a day ago. Reads a few small files, and notes the time when it first meets an index
-    that prompts built themselves."""
+    """Whether prompts lack a usable passage cache: none in this version's format, a prompt ran out of time
+    since the last warm-up, that one did not finish, many notes came since, or it was a day ago. Notes the
+    time when it first meets an index that prompts built themselves."""
     from beyin_v3_passage import _FORMAT, cache_current
     try:
         last = json.loads((Path(state) / WARM_LOG).read_bytes().decode("utf-8"))
@@ -359,16 +330,15 @@ def passage_warm_due(state):
     grown = _indexed_notes(state) - indexed > WARM_GROWTH
     if current and not late:
         if not ended:
-            # No run yet and nothing missing: the day until the first cleaning begins now. Without this every
-            # new vault started a process with nothing to do.
+            # No run yet and nothing missing: the day until the first cleaning begins now.
             _note_warm(state, 0, _indexed_notes(state), saved=True)
             return False
         if saved is True and not grown and 0 <= now - ended < WARM_CLEAN_SECONDS:
             return False
     if not 0 <= now - ended < min(wait, WARM_RETRY_SECONDS):
         return True
-    # Still waiting. A large import cannot wait. A cache that was saved and is gone waits as long as
-    # an interrupted run: something that takes it away after every save must not start one per turn.
+    # A large import cannot wait. A saved cache that is gone waits as long as an interrupted run:
+    # something that takes it away after every save must not start one per turn.
     return (saved is True and not current and now - ended >= WARM_CUT_SECONDS
             or grown)
 
@@ -382,8 +352,7 @@ def warm_passages(vault, state, delay=0):
     with _ledger_lock(state, timeout=0, lock_name="passage-warm.lock"):
         if not passage_warm_due(state):
             return  # another session finished it first
-        # On a busy computer the warm-up would take the processor from a session start that still
-        # has to answer within the client's five seconds.
+        # Leave the processor to a session start that has to answer within the client's five seconds.
         time.sleep(delay)
         store = MemoryStore(state, vault, read_only=True)
         indexed = _indexed_notes(state)
@@ -417,8 +386,7 @@ def failure_notice(exc):
     return "V3 source sync failed or conflicted. Run the local CLI doctor and verify current Markdown sources."
 
 
-# A single ASCII replacement preserves byte, character and UTF-16 budgets. Markdown,
-# JSON quoting and ordinary HTML remain readable on both output transports.
+# Replaced by a single ASCII character, which preserves byte, character and UTF-16 budgets.
 _CLIENT_TAG = _pattern(r"<(?=/?(?:system-reminder|task-notification|agent-message|command-name|local-command-[a-z0-9-]+)(?=[\s/>]|$))", re.I)
 
 
@@ -443,18 +411,15 @@ def has_opt_out(text):
     return any(tag in folded for tag in OPT_OUT_TAGS)
 
 
-# Claude Desktop "Talk to Claude" prefixes the spoken sentence with this system-reminder (#1202). The real
-# envelope keeps talking past the first sentence — speech recognition, mishearing and agent-naming notes —
-# before the closing tag (#1263), so only the opening anchors the match and the note body may continue.
+# Claude Desktop "Talk to Claude" prefixes the spoken sentence with this system-reminder (#1202). Its text
+# goes on past the first sentence (#1263), so only the opening anchors the match.
 _VOICE_NOTE = _pattern(
     r"\A\s*<system-reminder>\s*The first line of text after this note that is not a system reminder"
     r"\s+came from a voice call that the user started from this session\.[^<]*</system-reminder>\s*",
     re.I,
 )
-# A matched voice note certifies the user spoke; linked-session chats may interleave further status notes
-# between the voice note and the spoken line (#1263). Without a voice note every leading reminder stays a
-# notification.
-# A reminder-like tag inside the note makes the status boundary ambiguous.
+# Status notes can stand between a voice note and the spoken line (#1263). Without a voice note every leading
+# reminder stays a notification. A reminder-like tag inside the note makes its end ambiguous.
 _LEADING_NOTE = _pattern(
     r"<system-reminder>[^<]*(?:<(?!/?(?i:system-reminder)[\s/>])[^<]*)*</system-reminder>\s*"
 )
@@ -476,9 +441,8 @@ def _strip_voice_note(text):
 
 
 def prompt_text(payload):
-    """The user's prompt as text; retrieval and the opt-out check need a string. Claude Code (checked on 2.1.285,
-    where task notifications arrive as <task-notification> text), Codex and the bundled OpenCode, Hermes and OMP
-    adapters send a string; null or a list of content blocks from any other caller must not crash the turn."""
+    """The user's prompt as text. The bundled clients send a string; null or a list of content blocks from any
+    other caller must not crash the turn."""
     prompt = payload.get("prompt") if isinstance(payload, dict) else None
     if isinstance(prompt, str):
         return _strip_voice_note(prompt)
@@ -588,9 +552,8 @@ def receipt_context(vault, state, *, learning_review=None, own=None):
     from beyin_v3_companion import inert_labels, one_line
     path = Path(vault) / source
     budget, marker = 1200, "\n[truncated: read source]\n"
-    # current_receipt checked the refs and indexed summary, not today's file. Show the file only
-    # where it reads as the indexed event would be written; else the indexed summary alone.
-    # An agent writes the summary: none of its lines may read as an opening section label.
+    # current_receipt checked the refs and the indexed summary, not today's file. An agent writes the
+    # summary: none of its lines may read as an opening section label.
     try:
         with path.open(encoding="utf-8", buffering=8192) as reader:
             content = reader.read(budget + 1)
@@ -614,7 +577,7 @@ def receipt_context(vault, state, *, learning_review=None, own=None):
                         learning_review['session'] = indexed.get('session')
                 except Exception:
                     pass  # Optional, like the opening's other review hints.
-            # The file's header alone could fill this room: a claim with many refs came without its text.
+            # Not the file's own header: with many refs it could fill this room alone.
             refs = indexed['refs'] if isinstance(indexed['refs'], list) else []
             refs = [json.dumps(ref, ensure_ascii=False)[1:-1] for ref in refs if isinstance(ref, str)]
             head = f"{indexed.get('created_at') or ''} · refs: {', '.join(refs[:5])}"
@@ -634,8 +597,7 @@ def receipt_context(vault, state, *, learning_review=None, own=None):
         content = 'Referenced writes at submission: ' + status + '\n' + content
     if len(content) > budget:
         content = content[:budget - len(marker)] + marker
-    # Name the source in the header: callers clip this block from the end, which would
-    # replace a path carried in the tail marker with a generic one (#147).
+    # The source stands in the header because callers clip this block from the end (#147).
     return f"\nLatest receipt ({one_line(source)}; historical agent claim, not independently verified):\n" + content
 
 
@@ -646,11 +608,8 @@ _RECEIPT_TICK = 1e-6
 def _get_session_receipts(database, harness, session, since, own_id=None):
     """Pairs of (timestamp, receipt) in the edit window, oldest first.
 
-    Same (harness, session, created_at) match as beyin_v3_projections.refresh_gaps: `session` is the
-    key this hook prints, `own_id` the client's own ID, which a receipt stores as given (#1415). The
-    learning check reads all of them: a later receipt can cite the note an earlier one
-    lacked, or declare a learning after an earlier 'Öğrenilen: yok' (#1517).
-    """
+    Same match as beyin_v3_projections.refresh_gaps: `session` is the key this hook prints, `own_id`
+    the client's own ID, which a receipt stores as given (#1415)."""
     from datetime import datetime
     import sqlite3
     if database.is_symlink():
@@ -725,8 +684,7 @@ def _has_knowledge_update(vault, receipt, since):
 
 def _vault_anchor(resolved, root):
     """The vault folder as this resolved path spells it, or None outside the vault. resolve() keeps the
-    letter case and Unicode form it was given, and a client may report another one than the hook is
-    pinned to: the folder itself decides, as in beyin_v3_shell_edits."""
+    letter case and Unicode form it was given, so the folder itself decides, not its spelling."""
     anchor = Path(*resolved.parts[:len(root.parts)])
     try:
         return anchor if anchor == root or os.path.samefile(anchor, root) else None
@@ -737,9 +695,7 @@ def _vault_anchor(resolved, root):
 def _edits_knowledge(vault, payload):
     """True when this PostToolUse wrote a distilled note through an editor tool.
 
-    The note's own mtime precedes the hook that opens the edit window, so a window whose
-    first edit is the knowledge note keeps that evidence here instead of in the mtime scan.
-    """
+    The mtime scan misses a note that is the window's first edit: its mtime precedes the window."""
     from beyin_v3_hygiene import edited_paths
     from beyin_v3_projections import is_distillation
     root = Path(vault).resolve()
@@ -758,10 +714,7 @@ def _edits_knowledge(vault, payload):
 
 def _edits_only_session_notes(vault, payload):
     """True when every path is the agent's own closing note: its companion folder, distilled knowledge
-    or Claude's memory folder (the global bridge counts edits outside the vault too).
-
-    Written after the receipt, the session card or the lesson of that same receipt is no new work to record.
-    """
+    or Claude's memory folder. Written after the receipt, it is no new work to record."""
     from beyin_v3_companion import directory
     from beyin_v3_hygiene import edited_paths
     from beyin_v3_projections import DISTILLATION_ROOTS
@@ -779,9 +732,8 @@ def _edits_only_session_notes(vault, payload):
 def _edits_only_outside_vault(vault, payload):
     """Only suppress when every identified editor path is known to be outside.
 
-    Keep the historical reminder for pathless/unsupported events, malformed paths,
-    and relative paths without an absolute payload cwd. No file contents are read.
-    """
+    Pathless or unsupported events, malformed paths and relative paths without an absolute
+    payload cwd keep the reminder."""
     from beyin_v3_hygiene import edited_paths
     tool_input = payload.get("tool_input")
     if vault is None or not isinstance(tool_input, dict):
@@ -820,11 +772,7 @@ def _bridge_cli(command):
 
 
 def _shell_edit(payload, vault, state, harness):
-    """A shell edit of this turn as {'at', 'knowledge'}, or None; Claude Code and Antigravity transcripts.
-
-    Codex PostToolUse and Stop inputs carry no comparable verified record of shell calls, so
-    Codex keeps the editor-only window.
-    """
+    """A shell edit of this turn as {'at', 'knowledge'}, or None; Codex sends no verified record of shell calls."""
     if harness not in ("claude", "antigravity") or vault is None:
         return None
     from beyin_v3_shell_edits import shell_edit
@@ -845,8 +793,7 @@ def _queue_observed_edit(vault, state, payload, harness, observed, at=None, gran
 
 def _queue_cli_edit(flag, vault, state, payload, harness="claude", grant_origin=None):
     """Consume the flag `beyin.py` left for a note or task written through a client shell tool
-    (mark_session_edit): shell commands queue no PostToolUse, so this Stop queues one at the write's
-    time. Runs before the one-shot reminder checks, as an editor PostToolUse is queued regardless of them."""
+    (mark_session_edit): shell commands queue no PostToolUse, so this Stop queues one at the write's time."""
     try:
         try:
             at = json.loads(flag.read_text(encoding="utf-8")).get("at")
@@ -931,20 +878,12 @@ def _receipt_reminder_result(marker, pending, event, deferred, reason, harness=N
 def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None, *, grant_origin=None, gate=None):
     """Track edits and return a one-time Stop block or deferred user-prompt notice.
 
-    Installed PostToolUse hooks match Edit|Write|apply_patch|MultiEdit|NotebookEdit for Claude and
-    Codex. Known vault-external edits do not mark the session; unknown/pathless
-    events retain the legacy reminder behavior without reading transcripts.
-    Without such an edit, a Claude or Antigravity Stop reads the bounded tail of its own transcript once:
-    a vault Markdown file named by a shell command of this turn and modified while that
-    command ran opens the same window (#212, beyin_v3_shell_edits). A note or task written
-    with beyin.py through the Bash tool opens the window itself; its flag reaches coverage here.
-    Stop then looks for a receipt of this harness and session in the runtime store.
-    If a receipt declared learnings but no note under knowledge/ was touched,
-    Stop reminds once to distill into knowledge/concepts/.
+    A PostToolUse opens the session's edit window, unless every path is outside the vault. Without one, Stop
+    looks for a shell edit (beyin_v3_shell_edits). It then asks once for a receipt of this window, and
+    once for a knowledge note when a receipt declared a learning that no note holds.
 
-    `bridge_cli` is the global bridge's Beyin command line (#500): there every edit belongs to
-    the external project, so vault-external edits open the window, and the Stop reasons name
-    that command line and note-create instead of a relative `beyin.py`.
+    `bridge_cli` is the global bridge's Beyin command line (#500): there vault-external edits open the
+    window too, and the Stop reasons name that command line instead of a relative `beyin.py`.
     """
     if harness == "hermes":  # its plugin reminds by itself; only [kaydetme] is kept here, also from the first message
         event, gate = "UserPromptSubmit" if event == "SessionStart" else event, False
@@ -969,11 +908,10 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         optout = folder / (digest + ".optout")
         pending_receipt = folder / (digest + ".pending-receipt")
         pending_knowledge = folder / (digest + ".pending-knowledge")
-        # In the global bridge, installing the event is the choice; the variable is the vault's own switch.
         context_mode = gate and harness == "claude" and (bridge_cli is not None
                                                          or os.environ.get("BEYIN_V3_RECEIPT_REMINDER") == "context")
         # The global bridge defers only for a session whose UserPromptSubmit reached it (#1581): an
-        # older install without that hook keeps the blocking Stop instead of a notice nobody delivers.
+        # older install has no such hook to deliver the notice.
         prompt_seen = folder / (digest + ".prompt")
         if context_mode and next_prompt and bridge_cli is not None:
             folder.mkdir(parents=True, exist_ok=True)
@@ -1038,9 +976,8 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         session = digest[:24]  # the queued checkpoint's session value
         db_path = Path(state) / "memory.sqlite3"
         receipts = _get_session_receipts(db_path, harness, session, since, session_id)
-        # An edit after the last receipt is work no receipt names. A continued Stop, the note a learning
-        # reminder asked for or a window already reminded closes as before: one left open would keep
-        # the next window's reminder from coming.
+        # An edit after the last receipt is work no receipt names. A continued Stop or a window already
+        # reminded still closes: one left open would keep the next window's reminder from coming.
         if (receipts and not continued and not _reminded(done, since) and not _reminded(kdone, since) and
                 receipts[-1][0] < edited.stat().st_mtime - _RECEIPT_TICK):
             receipts = []
@@ -1069,9 +1006,7 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         if next_prompt and not pending_knowledge.is_file():
             return None
 
-        # Receipt exists! Check if any receipt of the window declared learning or explicitly
-        # claimed no learning; a declared learning outranks a bare 'yok' (#1517).
-        # The knowledge tree walk and the ledger read run only when a reminder is still due.
+        # A declared learning in any receipt of the window outranks a bare 'yok' (#1517).
         if not _reminded(kdone, since):
             from beyin_v3_learning import receipt_learning
             kinds = [receipt_learning(receipt.get("summary", ""))[0] for _, receipt in receipts]
@@ -1170,12 +1105,8 @@ def _stored_editor_path(anchor, parts):
 def _editor_writes(vault, state, payload):
     """[{source, sha256}] for vault notes an editor tool wrote (#771 item 4): facts only.
 
-    `source` is the sha256 of the vault-relative path cut to 24 hex, `sha256` the bytes the tool
-    left. The hook cannot know which index event will hold them, so it links nothing; a reader
-    compares these facts with `events`. A path the sync scan never reads is never read here
-    (the scan's own name rules, its file-sync clash copies and `excluded_dirs`). No path and no
-    text enter the queue.
-    """
+    `source` is the sha256 of the vault-relative path cut to 24 hex, `sha256` the bytes the tool left:
+    no path and no text enter the queue. A path the sync scan never reads is never read here."""
     try:
         from beyin_v3 import _path_redirected
         from beyin_v3_hygiene import edited_paths, sensitive_excluded
@@ -1259,8 +1190,7 @@ def _read_queue_event(path):
     if not isinstance(event, dict):
         raise ValueError("invalid hook event")
     at = event.get('at')
-    # REAL affinity accepts an integer epoch too, but SQLite bindings cannot
-    # represent arbitrary Python ints. The upper bound is the last UTC year.
+    # SQLite cannot bind an arbitrary Python int. The upper bound is the last UTC year.
     if type(at) not in (int, float) or not 0 < at < 253402300800:
         raise ValueError("invalid hook event timestamp")
     for key in ('event', 'harness', 'session', 'project', 'project_id'):
@@ -1286,10 +1216,9 @@ def drain_queue(vault, state, maintenance=False):
 
     pending = waiting()
     try:
-        # Read in the worker, once per run. A part held by a file that cannot be read does not run,
-        # as an off one: it never writes into a vault whose user may have switched it off. A release
-        # caught half way (this module missing or broken) must still sync; the parts then run
-        # only when there is no .beyin-parts.json for the reader to have honoured.
+        # A part held by an unreadable file does not run: its user may have switched it off. A release
+        # caught half way (this module missing or broken) must still sync; its parts then run only
+        # when there is no .beyin-parts.json.
         try:
             from beyin_v3_parts import read_switches, stopped
             switches = read_switches(vault)
@@ -1311,8 +1240,7 @@ def drain_queue(vault, state, maintenance=False):
             except FileNotFoundError:
                 continue  # Another worker already moved the item.
             except (ValueError, RecursionError):
-                # Keep the original bytes outside the pending glob. A read I/O
-                # failure, unlike malformed data, remains eligible for retry.
+                # Keep the original bytes. A read I/O failure, unlike malformed data, is tried again.
                 try:
                     rename_file(path, path.with_suffix('.' + uuid.uuid4().hex + '.invalid'))
                 except FileNotFoundError:
@@ -1337,10 +1265,7 @@ def drain_queue(vault, state, maintenance=False):
             recent = (gaps.get('receipt_coverage') or {}).get('last_7d') or {}
             result['recent_missing_receipts'] = recent.get('missing', 0)
             result['recent_no_observed_edit'] = recent.get('missing_no_observed_edit', recent.get('no_observed_edit', 0))
-        # Skill mirroring owns no queued event, so its outcome is reported for
-        # attention but never withholds acknowledgement of drained source events.
-        # A failure (a looping or broken skills root link in vault content, for
-        # one) is reported the same way instead of failing the whole drain.
+        # Skill mirroring owns no queued event: a conflict or failure is reported, never fails the drain.
         try:
             skills = {}
             # Switched off or held: no copy, link or backup folder; copies made earlier stay as they are.
@@ -1358,17 +1283,14 @@ def drain_queue(vault, state, maintenance=False):
         record_error(state, exc)
         return undrained()
     atomic(state / "hook-health.json", {"at": time.time(), "worker_pid": os.getpid(), "sync": result})
-    # A degraded scan is complete but excluded one or more invalid sources. The
-    # fresh healthy subset may be injected with an explicit warning. Source
-    # conflicts still block acknowledgement because ownership is ambiguous.
-    # Receipt view conflicts (outcomes.md, daily/v3) own no queued event (#323).
+    # Source conflicts block acknowledgement because ownership is ambiguous. Receipt view conflicts
+    # (outcomes.md, daily/v3) own no queued event (#323), and a degraded scan is complete.
     if (result.get("status") in ("ok", "succeeded", "synced", "degraded", "conflict")
             and not SyncEngine._write_blockers(result)):
         remove_file(state / "hook-error.json")
         processed = 0
-        # Acknowledge under the index's writer lock. On Windows two workers that both open a
-        # queued file before either moves it can both "succeed" (the second rename follows the
-        # moved file), so one event was counted twice once syncs got fast enough to overlap.
+        # Under the index's writer lock: on Windows two workers that both open a queued file
+        # can both move it, and one event would count twice.
         with engine.store._connect() as db:
             db.execute('BEGIN IMMEDIATE')
             for path in events:
@@ -1378,16 +1300,14 @@ def drain_queue(vault, state, maintenance=False):
                 except FileNotFoundError:
                     continue  # Another worker already atomically acknowledged this event.
                 processed += 1
-        # Compaction is best effort and runs only after durable acknowledgement.
-        # A failure leaves old JSONs in place and cannot turn a successful sync into a retry.
+        # Best effort: a failure leaves old JSONs in place and cannot turn a good sync into a retry.
         try:
             from beyin_v3_hook_done import prune
             prune(engine.store)
         except Exception:
             pass
         if maintenance:
-            # Bounded event retention and stale temp files (#585), never in a worker that a
-            # prompt or session-start hook waits for: the hook's own budget is not spent here.
+            # Never in a worker that a prompt or session-start hook waits for (#585).
             try:
                 from beyin_v3_retention import maintain
                 maintain(engine.store)
@@ -1449,11 +1369,8 @@ def _open_antigravity_transcript(value):
 def _antigravity_transcript_steps(value):
     """Read only step metadata from a bounded Antigravity transcript.
 
-    Files up to ANTIGRAVITY_TRANSCRIPT_LIMIT are parsed in full into one mapping
-    (returned as (steps, steps)). Larger files read a bounded head and tail from
-    the same already-opened descriptor so long sessions still filter subagent and
-    wakeup turns without unbounded memory or I/O.
-    """
+    A file up to ANTIGRAVITY_TRANSCRIPT_LIMIT gives one mapping twice, a larger one those of its
+    bounded head and tail."""
     try:
         with _open_antigravity_transcript(value) as handle:
             size = os.fstat(handle.fileno()).st_size
@@ -1541,22 +1458,17 @@ def _antigravity_nonhuman_turn(payload, event):
         if step_type is None:
             step_type = head.get(initial - 1)
         return step_type == 'PLANNER_RESPONSE'
-    # Stop asks about the whole conversation: one USER_INPUT anywhere makes it human. A bounded
-    # read of a long transcript decides only when its head and tail leave no unread step between
-    # them (step 0 included); otherwise it fails open, as every read over the limit did before.
+    # Stop asks about the whole conversation: one USER_INPUT anywhere makes it human, so steps
+    # left unread between head and tail fail open.
     if 0 not in head or (head is not tail and min(tail) > max(head) + 1):
         return False
     kinds = set(head.values()) | set(tail.values())
     return 'USER_INPUT' not in kinds and 'PLANNER_RESPONSE' in kinds
 
 
-# Antigravity file writes for the receipt edit window (#903). write_file and edit_file with their Path
-# argument were observed in Antigravity CLI 1.5.18 PostToolUse payloads; code_action (TargetFile or
-# AbsolutePath) is the step-type name the IDE reported in #905. write_to_file, replace_file_content
-# and multi_replace_file_content are the IDE agent's file tools named in the 1.5.18 binary (its
-# write_to_file example and its policy check read TargetFile); no PostToolUse payload with them was
-# recorded. Reads (read_file, view_file, list_dir) and shell steps (run_command) are not writes.
-# The installed PostToolUse matcher names the same tools, so other steps do not start Python at all.
+# Antigravity file writes for the receipt edit window (#903). write_file and edit_file (Path) were observed in
+# CLI 1.5.18 payloads, code_action (TargetFile or AbsolutePath) was reported by the IDE (#905); the other
+# three are named in the 1.5.18 binary only. The installed PostToolUse matcher names the same tools.
 ANTIGRAVITY_WRITE_TOOLS = ('write_file', 'edit_file', 'code_action',
                            'write_to_file', 'replace_file_content', 'multi_replace_file_content')
 ANTIGRAVITY_EDIT_MATCHER = '^(?:' + '|'.join(ANTIGRAVITY_WRITE_TOOLS) + ')$'
@@ -1566,9 +1478,7 @@ ANTIGRAVITY_PATH_ARGS = ('Path', 'TargetFile', 'AbsolutePath')
 def antigravity_tool_input(payload):
     """A Claude-shaped tool_input for one successful Antigravity file write, or None.
 
-    Antigravity sends toolCall.name/args, not tool_input. A failed step (non-empty error) or
-    any other tool changes no file, so it opens no edit window. A write without a known path
-    argument keeps the pathless behaviour: it counts as an edit."""
+    A write without a known path argument gives {}: it counts as an edit."""
     call = payload.get('toolCall')
     if not isinstance(call, dict) or call.get('name') not in ANTIGRAVITY_WRITE_TOOLS:
         return None
@@ -1607,7 +1517,7 @@ def _antigravity_notice_path(state, conversation):
 
 
 def _antigravity_notice_waiting(state, conversation):
-    """True when a post-edit notice file exists for this conversation (stdlib only: the fast exit uses it)."""
+    """True when a post-edit notice waits for this conversation. No Beyin import here: the fast exit uses it."""
     if not isinstance(conversation, str) or not conversation:
         return False
     try:
@@ -1704,9 +1614,8 @@ def _consume_antigravity_notice(state, conversation):
 def _antigravity_marker_key(folder):
     """This state's random key for prompt digests, created on first use; None when unavailable.
 
-    The key lives beside the markers (`key.json`, never pruned, 0600 under the hook's umask).
-    Two first-ever hooks racing may each write one; the later file wins, and a digest made
-    with the other key only fails to match, which costs one extra retrieval, never a skip."""
+    Two first hooks racing may each write one; a digest made with the lost key only fails to
+    match, which costs one extra retrieval, never a skip."""
     path = Path(folder) / 'key.json'
     for attempt in range(2):
         try:
@@ -1730,8 +1639,7 @@ def _antigravity_marker_key(folder):
 def _antigravity_prompt_digest(folder, text):
     """A keyed HMAC of the prompt the native SessionStart answered, or None without a key.
 
-    The marker only has to recognise the same prompt again; a plain hash of a short prompt
-    could be reversed by guessing, so the digest is keyed with this state's random key."""
+    A plain hash of a short prompt could be reversed by guessing."""
     key = _antigravity_marker_key(folder)
     if key is None:
         return None
@@ -1742,10 +1650,8 @@ def _antigravity_prompt_digest(folder, text):
 def antigravity_continued_stop(payload):
     """True for a Stop that ends work a Stop hook asked to continue (Claude's stop_hook_active).
 
-    Antigravity documents continuationActive for this, but CLI 1.5.18 sent the Stop after a
-    {"decision":"continue"} with continuationActive false and executionNum 1, while the first
-    Stop of every user message had executionNum 0. Either signal counts; the one-shot reminder
-    markers (.done, .kdone) stay the real loop guard."""
+    Antigravity documents continuationActive for this, but CLI 1.5.18 sent it false with
+    executionNum 1; the first Stop of a user message had executionNum 0. Either signal counts."""
     count = payload.get('executionNum')
     return payload.get('continuationActive') is True or (type(count) is int and count > 0)
 
@@ -1758,13 +1664,9 @@ ANTIGRAVITY_NORMAL_TERMINATIONS = ('NO_TOOL_CALL', 'UNSPECIFIED')
 def antigravity_abnormal_stop(payload):
     """True when an Antigravity Stop ended with an error or non-normal terminationReason.
 
-    Antigravity sends terminationReason='NO_TOOL_CALL' with an empty error on a normal turn;
-    USER_CANCELED, ERROR, MAX_INVOCATIONS, MAX_FORCED_INVOCATIONS, MAX_TOKEN_BUDGET_EXCEEDED,
-    TERMINAL_STEP_TYPE, TERMINAL_CUSTOM_HOOK and INJECTED_RESPONSE must not be asked to
-    continue. Absent or empty fields stay False so older clients keep normal Stop behaviour;
-    UNSPECIFIED, the enum's zero value (no reason recorded), counts as absent. Other names the
-    1.5.18 binary defines but its hook document does not list (CHAINED, EARLY_CONTINUE,
-    HALTED_STEP) are not a normal end: the reminder waits for the next NO_TOOL_CALL Stop."""
+    Such a turn must not be asked to continue. Older clients send neither field; UNSPECIFIED, the
+    enum's zero value, counts as absent. An unknown reason is not a normal end: the reminder waits
+    for the next NO_TOOL_CALL Stop."""
     error, reason = payload.get('error'), payload.get('terminationReason')
     return (isinstance(error, str) and error.strip() != ''
             or isinstance(reason, str) and reason.strip() not in ('', *ANTIGRAVITY_NORMAL_TERMINATIONS))
@@ -1789,14 +1691,9 @@ def _save_antigravity_marker(marker, at, checkpoint):
 def _antigravity_turn_event(marker, last_input, latest_checkpoint=None):
     """The (event, compacted) for the first PreInvocation of a human turn (#903).
 
-    Antigravity counts invocationNum per turn, so it is 0 again for every user message, while
-    its SessionStart hook runs once per conversation. A conversation without a start marker
-    (a client without SessionStart, or one begun before this hook) gets the opening here once;
-    every later message gets per-message retrieval, as UserPromptSubmit does elsewhere. The
-    prompt the native SessionStart already answered is not searched a second time. None means
-    the turn needs nothing. A newer CHECKPOINT step in the transcript marks compacted once per
-    checkpoint and persists checkpoint_step in the marker. A marker that cannot be written
-    keeps the opening (fail open)."""
+    invocationNum is 0 again for every user message. A conversation without a start marker gets the
+    opening here once, every later message its own retrieval. None means the turn needs nothing: the
+    native SessionStart already answered this prompt. A newer CHECKPOINT step marks compacted once."""
     cp = latest_checkpoint if type(latest_checkpoint) is int and latest_checkpoint >= 0 else None
     try:
         data = json.loads(marker.read_text(encoding='utf-8'))
@@ -1819,10 +1716,8 @@ def _antigravity_turn_event(marker, last_input, latest_checkpoint=None):
     if digest is not None and hmac.compare_digest(pending.encode('utf-8', 'replace'), digest.encode('ascii')):
         _save_antigravity_marker(marker, data.get('at', time.time()), saved_cp)
         return None, False
-    # Retention sweeps a marker by its file time, as an idle conversation's (RUNTIME.md). A message
-    # keeps it in use: refresh the time at most once an hour, so a long conversation keeps its marker.
-    # A marker already past the retention age belongs to a conversation that was idle for a day; it
-    # stays expired, so the daily sweep still gives that conversation its opening once more.
+    # Retention sweeps an idle conversation's marker by its file time (RUNTIME.md); a message refreshes it.
+    # One already past the retention age stays expired, so that conversation gets its opening once more.
     try:
         age = time.time() - marker.stat().st_mtime
         if age > ANTIGRAVITY_MARKER_REFRESH_SECONDS:
@@ -1923,8 +1818,7 @@ def _prompt_lookup(store, harness, payload, query, project, limit, notice, *, ca
         except ImportError:
             pass  # An older continuity module still supports ordinary lookup.
     if search_turn:
-        # An empty turn emits no search metadata. The CLI still computes stale_count,
-        # and an enabled advisor still gets its usual passage index and loose pool.
+        # An enabled advisor still gets its usual passage index and loose pool.
         skip_search = False
         if store.STRICT_PASSAGES and len(query) <= 256 and not (state / 'jev.json').exists():
             try:
@@ -1982,11 +1876,8 @@ PromptContext = namedtuple('PromptContext', 'notice text limit delivered duplica
 
 def prompt_context(store, harness, payload, limit, *, lookup=None, warning='', session=None,
                    receipt='', dedupe_enabled=False, deadline=None):
-    """Local prompt projection. Standalone callers supply a read-only store.
-
-    The lifecycle hook supplies its own lookup after cache maintenance and optional
-    advice. Delivery, continuity writes and usage accounting belong to that caller.
-    """
+    """The context of one prompt. The lifecycle hook supplies its own lookup; delivery, continuity
+    writes and usage accounting stay with it. A standalone caller supplies a read-only store."""
     from beyin_v3_companion import client_header, client_rebudget
     state = store.state_dir
     query = _retrieval_query(harness, payload)
@@ -1998,10 +1889,8 @@ def prompt_context(store, harness, payload, limit, *, lookup=None, warning='', s
         project = project if isinstance(project, str) and project.strip() else None
         lookup = _prompt_lookup(store, harness, payload, query, project, limit, '', cache=False, deadline=deadline)
     notice, context, inherited, _ = lookup
-    # Opt-in abstention (#909): matches that hold too few of the prompt's terms are
-    # withheld behind one short note instead of reading as an answer. Off by default.
     # The denominator is capped like passage admission's, so a question inside a long,
-    # chatty prompt is not withheld merely for the prompt's length.
+    # chatty prompt is not withheld merely for the prompt's length (#909).
     threshold = abstain_coverage()
     abstained = False
     if threshold is not None and query and not inherited and context.get("records"):
@@ -2057,12 +1946,9 @@ def prompt_context(store, harness, payload, limit, *, lookup=None, warning='', s
         if not again:
             break
         duplicates += again  # each round holds back at least one record, so this ends
-    # unmatched_terms (#909, the context command's #768 field): prompt words that no
-    # delivered record contains, nor one held back as already delivered. It goes only
-    # into the room the rendered turn left: the records, their clipping, the receipt
-    # suffix and the client fit stay byte for byte as without it, and a field that does
-    # not fit is left out, never a record. A continuation is judged by its earlier
-    # topic, not by its own vague words; a withheld turn already carries the field.
+    # unmatched_terms (#909): prompt words that no delivered or held-back record contains. It goes
+    # only into the room the rendered turn left; one that does not fit is left out, never a record.
+    # A continuation is judged by its earlier topic; a withheld turn already carries the field.
     if not abstained and not inherited and delivered.get("records") and text.startswith(prefix):
         missing = query_term_coverage(query, delivered["records"] + duplicates)[1][:UNMATCHED_SHOWN]
         try:
@@ -2143,9 +2029,7 @@ def run_prompt_context(vault, state, harness, budget_ms, started):
 
 
 def _load_context_modules():
-    """Import what the context below needs while the worker is still syncing, instead of after it.
-
-    A failure is left for the import that needs the module: it has its own handling."""
+    """Import what the context needs while the worker still syncs. The import that needs a module handles its failure."""
     try:
         import beyin_v3_companion, beyin_v3_continuity, beyin_v3_passage, beyin_v3_projections  # noqa: E401, F401
         import beyin_v3_usage  # noqa: F401
@@ -2156,8 +2040,7 @@ def _load_context_modules():
 def _wait_worker(process, timeout):
     """process.wait(timeout), but back as soon as the worker ends.
 
-    Popen.wait with a timeout sleeps between looks on POSIX, up to 50 ms at a time: half of that was
-    added to every prompt. A pidfd (Linux) reports the exit itself; elsewhere the steps are 5 ms."""
+    Popen.wait sleeps up to 50 ms between looks on POSIX. A pidfd (Linux) reports the exit itself."""
     until = time.monotonic() + timeout
     if os.name == "posix" and timeout > 0 and getattr(process, "pid", None):
         try:
@@ -2183,8 +2066,7 @@ HARNESSES = ("codex", "claude", "antigravity", "hermes", "opencode", "omp", "kir
 def _plain_arguments(argv):
     """The arguments of an installed hook or worker command, or None for any other spelling.
 
-    argparse costs a hook some 4 ms of its 60. A full option name with its value beside it needs none of
-    it; an abbreviation, `--name=value`, a missing or odd value and --help all go to the parser below."""
+    It saves the hook the import of argparse; every other spelling goes to the parser below."""
     values = {"vault": None, "state": None, "harness": None, "event": None}
     flags = dict.fromkeys(("worker", "drain_queue", "maintenance", "warm_passages", "metadata_only"), False)
     rest = iter(argv)
@@ -2235,8 +2117,7 @@ def main(*, grant_origin=None, gate=None):
 
     if not args.worker and not args.drain_queue and not args.metadata_only and args.harness == "antigravity":
         # Antigravity invokes PreInvocation before every model call in a turn (invocationNum=1, 2, ...)
-        # and Stop on non-idle pauses. Exit before importing beyin_v3/preferences for those no-ops,
-        # while preserving in-vault state refusal and malformed-JSON error diagnostics.
+        # and Stop on non-idle pauses. Those no-ops leave before the first Beyin import (#941).
         raw_state = str(args.state)
         expanded_state = args.state.expanduser()
         candidate_state = None
@@ -2259,8 +2140,7 @@ def main(*, grant_origin=None, gate=None):
                 early_event = payload.get("hook_event_name", args.event)
                 if (early_event == "PreInvocation" and payload.get("invocationNum") != 0
                         and not _antigravity_notice_waiting(candidate_state, payload.get("conversationId"))):
-                    # A post-edit notice (#945) is the only thing a later model call of a turn can
-                    # deliver; one lstat for it, no vault module (#941).
+                    # A post-edit notice (#945) is all that a later model call of a turn can deliver.
                     print("{}")
                     return
                 if early_event == "Stop" and payload.get("fullyIdle") is not True:
@@ -2344,17 +2224,14 @@ def main(*, grant_origin=None, gate=None):
                 # A Claude block auto-submits a follow-up in Cursor. Never restart a canceled or failed turn.
                 payload["stop_hook_active"] = payload.get("status") != "completed" or bool(payload.get("loop_count"))
         if args.harness == "hermes":
-            # Hermes plugin hooks: pre_llm_call (first turn -> SessionStart, later ->
-            # UserPromptSubmit), on_session_finalize -> SessionEnd. The plugin sends
-            # the Claude-shaped payload, so only the session field needs mapping.
+            # The plugin sends the Claude-shaped payload; only the session field needs mapping.
             payload["session_id"] = payload.get("session_id") or payload.get("conversationId", "unknown")
         antigravity_compacted = False
         native_start = False
         if args.harness == "antigravity":
             conversation = payload.get("conversationId")
-            # The per-conversation marker is kept only for a conversation this hook serves: never
-            # for the global bridge's forward (--metadata-only, the bridge keeps its own), a skipped
-            # or internal run, or a no-memory payload, which all end below without a word.
+            # Marker and notices exist only for a conversation this hook serves: the global bridge
+            # (--metadata-only) keeps its own, and the other cases end below without a word.
             serves = (not args.metadata_only and not os.environ.get("BEYIN_V3_INTERNAL")
                       and os.environ.get("BEYIN_V3_SKIP") != "1" and payload.get("no_memory") is not True)
             marker = (antigravity_session_marker(state, conversation)
@@ -2386,8 +2263,7 @@ def main(*, grant_origin=None, gate=None):
                 else:
                     event = "SessionStart"
                 if serves and event != "UserPromptSubmit":
-                    # An opening, or a prompt the opening already answered, is not a UserPromptSubmit
-                    # below; its [kaydetme] opt-out still applies. A skipped run records nothing.
+                    # Not a UserPromptSubmit below, but its [kaydetme] opt-out still applies.
                     receipt_reminder(dict(payload, session_id=conversation, hook_event_name="UserPromptSubmit",
                                           prompt=payload.get("lastUserInput") or ""),
                                      state, args.harness, "UserPromptSubmit", vault=vault)
@@ -2455,16 +2331,14 @@ def main(*, grant_origin=None, gate=None):
             except Exception:
                 pass
         if not args.metadata_only and event == 'PostToolUse':
-            # Companion handoff limit at write time (#707): the same line SessionStart shows, so the
-            # writing agent sees it now. Harness-gated inside; a size check never costs the turn.
+            # Companion handoff limit at write time (#707): the same line SessionStart shows.
             try:
                 from beyin_v3_companion import hook_limit_notice
                 notice += hook_limit_notice(vault, state, payload, harness=args.harness)
             except Exception:
                 pass
         if not args.metadata_only and event in ('SessionStart', 'PostToolUse') and (state / 'hygiene.json').is_file():
-            # Opt-in hygiene signals (#130), machine-local in state/hygiene.json. Independent of the
-            # performance profile, and never able to cost the session or the turn itself.
+            # Opt-in hygiene signals (#130), independent of the performance profile.
             try:
                 from beyin_v3_hygiene import read_settings, folder_questions, touch_log, hook_cap_warning
                 hygiene = read_settings(state)[0]
@@ -2488,8 +2362,7 @@ def main(*, grant_origin=None, gate=None):
                 _queue_antigravity_notice(state, conversation, notice)
             notice = ''
         if not args.metadata_only:
-            # Opt-in parallel-session notice (#170), machine-local in state/parallel-sessions.json.
-            # Without that file a prompt costs one stat; SessionEnd still removes its own marker.
+            # Opt-in parallel-session notice (#170); SessionEnd removes its own marker in any case.
             try:
                 if event == 'SessionEnd':
                     if (state / 'session-markers').is_dir() or (vault / '.presence').is_dir():
@@ -2539,8 +2412,6 @@ def main(*, grant_origin=None, gate=None):
         except OSError as exc:
             if not permission_refused(exc):
                 raise
-            # The queued checkpoint is metadata; the turn's context is not. The vault stays readable
-            # under the same sandbox, so only the write is lost here.
             sync_note = STATE_WRITE_REFUSED_NOTE
         command = [sys.executable, *no_bytecode, str(Path(__file__).resolve()), "--vault", str(vault),
                    "--state", str(state), "--harness", args.harness, "--worker"]
@@ -2566,11 +2437,8 @@ def main(*, grant_origin=None, gate=None):
                     raise
                 sync_note, due = WORKER_SPAWN_REFUSED_NOTE, False
         # After enqueue, so reminder bookkeeping can never cost the queued checkpoint.
-        # The global bridge (--metadata-only) discards stdout; it asks receipt_reminder itself with
-        # its own command line and external-project edit window (#500).
-        # A refused state write stops the main body before this bookkeeping, so its Stop answers {}
-        # (#417); an earlier edit marker must not reopen that path as a block in a state this client
-        # cannot write. The writable path keeps its reminder untouched.
+        # The global bridge (--metadata-only) discards stdout and asks receipt_reminder itself (#500).
+        # A client that cannot write the state gets no block from an earlier edit marker (#417).
         # An opening mapped from Antigravity's PreInvocation is the user's message as well: its [kaydetme] counts.
         opening_message = args.harness == 'antigravity' and event == 'SessionStart' and not native_start
         reminder = None if args.metadata_only or sync_note else receipt_reminder(
@@ -2638,8 +2506,7 @@ def main(*, grant_origin=None, gate=None):
         deferred = not due and not disabled and not sync_note
         try:
             if process is not None:
-                # The wait and the search share one budget. A sync still running after the wait
-                # leaves only the previous index to read, so the wait never takes the search's share.
+                # The wait and the search share one budget; the wait never takes the search's share.
                 until = time.monotonic() + min(SYNC_WAIT, max(0.0, HOOK_BUDGET - SEARCH_RESERVE
                                                               - (time.monotonic() - started)))
                 _load_context_modules()
@@ -2648,17 +2515,11 @@ def main(*, grant_origin=None, gate=None):
             pending = True
         if process is not None and not pending and process.returncode:
             raise RuntimeError("Source sync worker failed")
-        # Context only reads the store. SyncEngine adds the Markdown journal and the
-        # markdown_sources table, which the sync worker creates and every reader tolerates
-        # missing, so the foreground skips importing the sync engine.
         from beyin_v3 import MemoryStore
         if pending or deferred or sync_note:
-            # A sync slower than SYNC_WAIT keeps running in the background, an interval preference
-            # defers source synchronization, or a sandboxed client cannot write the state at all.
-            # Retrieval reads only the index the previous sync committed, read-only so it never
-            # contends for the worker's write lock; only a store that does not exist yet injects
-            # nothing. A sync that outgrows SQLite's page cache holds the exclusive lock until it
-            # commits; waiting the store's default 10 s would outlive the client's 5 s hook limit.
+            # Read the index of the previous sync, read-only so it never contends for the worker's
+            # write lock. That lock can last until the worker commits; waiting the store's default
+            # 10 s would outlive the client's 5 s hook limit.
             try:
                 store = MemoryStore(state, vault, read_only=True,
                                     busy_timeout=max(0.1, HOOK_BUDGET - 1.0 - (time.monotonic() - started)))
@@ -2738,8 +2599,7 @@ def main(*, grant_origin=None, gate=None):
             warning += "V3 sync needs attention; consult current sources and doctor.\n"
         elif health_present:
             if sync.get("status") not in ("ok", "succeeded", "synced"):
-                # The count opens the session only (#964), never a file name: a turn keeps the
-                # short line, so its records keep their room while a note stays unreadable.
+                # The count opens the session only (#964): a turn's records keep their room.
                 attention = "V3 sync needs attention; consult current sources and doctor.\n"
                 if event == 'SessionStart':
                     try:
@@ -2752,8 +2612,8 @@ def main(*, grant_origin=None, gate=None):
                 warning += "V3 receipt view preserved; consult doctor or run beyin.py sync --recover-views to archive and regenerate.\n"
             if sync.get('skill_conflicts'):
                 warning += 'Shared skills differ between harnesses; both versions are preserved. Run doctor before trusting skill text.\n'
-            # Only recent gaps reach the prompt; the all-time count never clears and stays in doctor (#373).
-            # Gaps without observed edits come second (#462) and never open the warning alone (#1749).
+            # Only recent gaps reach the prompt; the all-time count never clears (#373). Gaps
+            # without observed edits never open the warning alone (#1749).
             recent = sync.get('recent_missing_receipts') if gate else None
             no_edits = sync.get('recent_no_observed_edit', 0)
             if not isinstance(no_edits, int) or isinstance(no_edits, bool):
@@ -2771,9 +2631,7 @@ def main(*, grant_origin=None, gate=None):
                                    f'check {sources} for unfinished work.\n')
         topic_session = payload.get('session_id', 'unknown')
         dedupe_enabled = (state / 'context-dedupe.json').is_file() or os.environ.get('BEYIN_V3_CONTEXT_DEDUPE') == '1'
-        # The coverage notice is once per session regardless of context-dedupe (#960):
-        # keyed by category so parallel-session churn in N does not repeat it every turn,
-        # and cleared on compaction or session end with the session ledger.
+        # Once per session regardless of context-dedupe (#960), whatever N becomes.
         if coverage_notice:
             try:
                 from beyin_v3_dedupe import notice_delivered
@@ -2798,10 +2656,8 @@ def main(*, grant_origin=None, gate=None):
         from beyin_v3_companion import (context as companion_context, relevant, opening_budget, client_budget,
                                         client_rebudget, client_size, fit_client, fit_opening_overflow)
         # Both budgets stop below a client's own cut-off; past it the client files the text away (#175).
-        # A text over the client's own measure is rendered once more with a scaled budget.
         limit = client_budget(args.harness, settings['context_chars'])
-        # No weekly scan or claim text at startup. Reuse the single visible receipt
-        # selected for the opening, and only mark a hint once it actually fits.
+        # The hint reuses the receipt selected for the opening and is marked only once it fits.
         learning_notice, review = '', None
         if (gate and event == 'SessionStart' and payload.get('source') != 'compact'
                 and isinstance(topic_session, str) and topic_session not in ('', 'unknown')
@@ -2844,9 +2700,8 @@ def main(*, grant_origin=None, gate=None):
 
         own_notice, own_card, lifted = '', '', {}
         if compacted:
-            # The summary can drop the open step; this session's own card holds it (the
-            # opening shows only the top card, often a parallel session's). It is read
-            # through the opening's own gated snapshot and never costs the opening.
+            # The summary can drop the open step; this session's own card holds it. The
+            # opening shows only the top card, often a parallel session's.
             try:
                 from beyin_v3_companion import compact_card_notice
                 own_notice, own_card = compact_card_notice(store, payload.get('session_id'))
@@ -2871,8 +2726,6 @@ def main(*, grant_origin=None, gate=None):
                         rules_project = resolve_project_from_query(vault, query, store=store)
                     except Exception:
                         rules_project = None
-            # Local import syntax cannot prove client delivery. Keep the normal
-            # companion text, including after resume/compact and continuity questions.
             # The opening may carry its own machine-local budget (#140); never a vault preference.
             opening_limit = client_budget(args.harness, opening_budget(state, settings['context_chars'], vault, args.harness))
             limit = opening_limit
@@ -2896,10 +2749,8 @@ def main(*, grant_origin=None, gate=None):
             text, usage_records, identity_block = render_opening(limit)
             if own_notice and own_card in text:
                 # The opening already shows the whole card: draw it again without the copy's
-                # reserved room, so the copy never costs the opening (#1409). Keep the first
-                # render if the roomier one no longer shows the card, or if it is over the
-                # client's own measure: the smaller re-render below could cut the card,
-                # and without the copy the session would lose its open step.
+                # reserved room (#1409). Keep the first render if the roomier one lost the card or is
+                # over the client's own measure, where the re-render below could cut it.
                 kept = notice
                 notice = notice.replace(own_notice, '', 1)
                 roomy, roomy_records, roomy_block = render_opening(limit)
@@ -2920,8 +2771,6 @@ def main(*, grant_origin=None, gate=None):
             notice, context, inherited, search_turn = _prompt_lookup(
                 store, args.harness, payload, query, project, limit, notice, cache=True,
                 deadline=started + HOOK_BUDGET, warnings=warnings)
-            # Vague continuations use current local references, not remote transcripts.
-            # Without a jev.json the provider module is never even imported.
             if search_turn and (state / 'jev.json').exists():
                 remaining = HOOK_BUDGET - (time.monotonic() - started)
                 if remaining >= 0.8:
@@ -2981,8 +2830,7 @@ def main(*, grant_origin=None, gate=None):
         print(json.dumps(response(shown + identity_block)))
     except Exception as exc:
         if (pending or deferred) and type(exc).__module__ == "sqlite3":
-            # The previous index stayed locked past the hook budget: the
-            # worker is not failing, so keep the pending/deferred notice and record no hook error.
+            # The previous index stayed locked past the hook budget: no hook error, the worker is not failing.
             answer(notice + unsynced())
             return
         record_error(state, exc)
@@ -3005,13 +2853,11 @@ def _option(argv, name):
 def run_installed():
     """main() for a client; an import failure during an unfinished update or rollback is a quiet no-op.
 
-    An update or rollback replaces the runtime one file at a time. Until `beyin.py recover` finishes
-    an interrupted one, a module of one release can import a name the other release's module lacks.
-    The session then gets the answer that changes nothing, not a traceback; hook-error.json records
-    it, and the CLI and doctor name the recovery step. Without a pending journal nothing changes."""
+    Until `beyin.py recover` finishes an interrupted one, a module of one release can import a name the
+    other release's module lacks. hook-error.json records it, and the CLI and doctor name the recovery step.
+    Without a pending journal the error is raised."""
     try:
-        # Only a configured Hermes reminder turn asks for the switch alongside its usual
-        # context. Keep the reminder outside the context budget, even for a quiet hook.
+        # Only a configured Hermes reminder turn asks for the switch alongside its usual context.
         if sys.argv[-1:] == ['--hermes-receipt-gate'] and _option(sys.argv, '--harness') == 'hermes':
             import contextlib
             import io
