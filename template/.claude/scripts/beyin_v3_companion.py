@@ -2101,7 +2101,8 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                 if body:
                     with suppress(Exception):
                         from beyin_v3_sync import parse
-                        facts = parse(p_file.read_text(encoding='utf-8', errors='replace'))[0].get('facts')
+                        # In the note's own order, from the bytes the gate checked: the file may be private by now.
+                        facts = parse(p_snapshot.sources[record['source']].decode('utf-8', 'replace'))[0].get('facts')
                         if isinstance(facts, dict):
                             fact_items = [one_line(f'{k}: {v}') for k, v in facts.items() if v and isinstance(v, (str, int))]
                             if fact_items:
