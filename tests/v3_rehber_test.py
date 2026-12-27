@@ -3,15 +3,16 @@ import importlib.util
 import json
 from pathlib import Path
 import re
+import re
 import shlex
-import subprocess
 import sys
-import tempfile
 import unittest
 
-from v3_package_helpers import ROOT, inherited_env, snapshot
+from v3_in_process import beyin_here, install_here, run_here
+from v3_package_helpers import ROOT, ScratchDirectory, inherited_env, run_python, snapshot
 
 SCRIPTS = ROOT / 'template/.claude/scripts'
+sys.path.insert(0, str(SCRIPTS))  # the guide loads its neighbours when it is called
 SKILL = ROOT / 'template/.agents/skills/beyin/SKILL.md'
 SENTENCE = re.compile(r'(?:(?<=[.!?])|(?<=\*\*))(?<!\(ör\.) (?=[A-ZÇĞİÖŞÜ`*"“])')
 # A sentence with one of these words is about privacy, consent or losing data until someone has read it.
@@ -52,19 +53,29 @@ class RehberTest(unittest.TestCase):
         cls.skill = SKILL.read_text(encoding='utf-8')
         cls.installer = load(ROOT / 'scripts/install_v3.py', 'beyin_rehber_installer')
 
+
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='beyin-rehber-')
+        tmp = ScratchDirectory(prefix='beyin-rehber-')
         self.addCleanup(tmp.cleanup)
         self.base = Path(tmp.name).resolve()
         self.vault, self.state = self.base / 'Örnek Kasa', self.base / 'state'
         self.vault.mkdir()
+        self.env = inherited_env(HOME=str(self.base), BEYIN_V3_NO_SPAWN='1')
+
+    def install(self):
+        result = install_here(self.vault, self.state, self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def switch_identity_off(self):
         (self.vault / '.beyin-parts.json').write_text('{"version": 1, "parts": {"seed/companion": "off"}}', encoding='utf-8')
 
-    def run_guide(self, *names, **env):
-        return subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'rehber', *names], cwd=self.base,
-                              env=inherited_env(HOME=str(self.base), **env), capture_output=True, timeout=60)
+    def guide_text(self, *names):
+        return beyin_here(self.vault, self.env, 'rehber', *names)
+
+    def guide_process(self, encoding, *names):
+        """As an agent on a system with another console encoding starts it."""
+        return run_python(self.vault / 'beyin.py', ['rehber', *names], self.base,
+                          dict(self.env, PYTHONIOENCODING=encoding))
 
     def test_privacy_consent_and_data_loss_rules_stay_in_the_skill(self):
         # An agent that never asks for a section must not miss a rule that protects the user.
@@ -109,63 +120,58 @@ class RehberTest(unittest.TestCase):
         # The note never says "takvim" or "randevu" in its title or body: only the words the guide asks for can match (#1835).
         sample = re.search(r'`("aliases":\[[^`]*\])`\. Fikir', self.guide.SECTIONS['bilgi'][2])
         self.assertIsNotNone(sample, 'the guide does not say how an idea note is found again')
-        self.installer.install(self.vault, self.state)
+        self.install()
         found = {}
         for name, metadata in (('plain', {}), ('named', json.loads('{' + sample[1] + '}'))):
             note = {'source': f'notes/fikirler/{name}.md', 'text': f'# Panel {name}\n\n- Boş durumda ilk adımı gösteren tek düğme',
                     'metadata': {'kind': 'note', 'title': f'Panel {name}', **metadata}}
             (self.base / 'not.json').write_text(json.dumps(note), encoding='utf-8')
             for args in (('note-create', '--file', str(self.base / 'not.json')), ('context', 'müşteriler için bir takvim ekranı çiz')):
-                done = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), *args, '--json'], cwd=self.vault,
-                                      env=inherited_env(HOME=str(self.base), BEYIN_V3_NO_SPAWN='1'), stdin=subprocess.DEVNULL,
-                                      capture_output=True, timeout=60)
+                done = beyin_here(self.vault, self.env, *args, '--json')
                 self.assertEqual(done.returncode, 0, done.stderr)
             found[name] = [record['source'] for record in json.loads(done.stdout)['records']]
         self.assertEqual(found, {'plain': [], 'named': ['notes/fikirler/named.md']})
 
     def test_command_prints_utf8_text_and_touches_nothing(self):
-        self.installer.install(self.vault, self.state)
+        self.install()
         before = snapshot(self.base)
-        listed = self.run_guide()
+        listed = self.guide_text()
         self.assertEqual((listed.returncode, listed.stderr), (0, b''))
         self.assertEqual(routes(re.sub(r'(?m)^- ([a-z-]+):', r'- `\1`:', listed.stdout.decode('utf-8').replace('\r\n', '\n'))),
                          {name: when for name, (when, *_) in self.guide.SECTIONS.items()})
+        given = self.guide.sections(self.vault)
         for encoding in ('cp1254', 'ascii'):
-            two = self.run_guide('gorev', 'kapanis', PYTHONIOENCODING=encoding)
+            two = self.guide_process(encoding, 'gorev', 'kapanis')
             self.assertEqual((two.returncode, two.stderr), (0, b''))
-            given = self.guide.sections(self.vault)
             self.assertEqual(two.stdout.decode('utf-8').replace('\r\n', '\n'),
                              ''.join(f'# beyin: {name}\n\n{given[name][1]}' + end for name, end in (('gorev', '\n'), ('kapanis', ''))))
-        self.assertEqual(json.loads(self.run_guide('kural', '--json').stdout), {'kural': given['kural'][1]})
+        self.assertEqual(json.loads(self.guide_text('kural', '--json').stdout), {'kural': given['kural'][1]})
         # One wrong name: nothing is handed out, and --json keeps the CLI's usage error object.
         for flags in ((), ('--json',)):
-            wrong = self.run_guide('gorev', 'yok', *flags, PYTHONIOENCODING='cp1254')
+            wrong = self.guide_process('cp1254', 'gorev', 'yok', *flags)
             self.assertEqual((wrong.returncode, wrong.stdout), (2, b''))
             self.assertIn('Bu kasada olmayan bölüm: yok', wrong.stderr.decode('utf-8'))
         error = json.loads(wrong.stderr)
         self.assertEqual((set(error), error['error']), ({'error', 'message'}, 'SystemExit'))
+        # A leading --vault option works, and --help names the command.
+        self.assertEqual(beyin_here(self.vault, self.env, '--vault', '.', 'rehber', 'gorev').stdout,
+                         self.guide_text('gorev').stdout)
+        self.assertRegex(beyin_here(self.vault, self.env, '--help', '--tum').stdout.decode('utf-8'),
+                         r'(?m)^    rehber ')
         self.assertEqual(snapshot(self.base), before)
-
-    def test_help_lists_the_command_and_a_leading_vault_option_works(self):
-        self.installer.install(self.vault, self.state)
-        entry = [sys.executable, str(self.vault / 'beyin.py')]
-        run = lambda *args: subprocess.run([*entry, *args], cwd=self.vault, env=inherited_env(HOME=str(self.base)),
-                                           stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
-        self.assertRegex(run('--help', '--tum').stdout.decode('utf-8'), r'(?m)^    rehber ')
-        self.assertEqual(run('--vault', '.', 'rehber', 'gorev').stdout, self.run_guide('gorev').stdout)
         # The CLI module lists the name for --help only; it must not fall through to another command.
-        direct = subprocess.run([sys.executable, str(self.vault / '.claude/scripts/beyin_v3_cli.py'), '--vault', str(self.vault),
-                                 '--state', str(self.state), 'rehber'], stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+        direct = run_here(self.vault / '.claude/scripts/beyin_v3_cli.py',
+                          ['--vault', self.vault, '--state', self.state, 'rehber'],
+                          self.vault, self.env)
         self.assertEqual(direct.returncode, 1)
         self.assertIn('beyin.py rehber', json.loads(direct.stderr)['message'])
 
     def test_the_receipt_sample_in_the_skill_runs_as_written(self):
-        self.installer.install(self.vault, self.state)
+        self.install()
         (self.vault / 'notes').mkdir(exist_ok=True)
         (self.vault / 'notes/kaynak.md').write_text('# Kaynak\n', encoding='utf-8')
         sample = re.search(r'```sh\n(python3 beyin\.py receipt .*?)\n```', self.skill, re.S)[1]
-        done = subprocess.run([sys.executable, *shlex.split(sample)[1:], '--json'], cwd=self.vault,
-                              env=inherited_env(HOME=str(self.base)), capture_output=True, timeout=60)
+        done = beyin_here(self.vault, self.env, *shlex.split(sample)[2:], '--json')
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertNotIn('hint', json.loads(done.stdout).get('learning') or {})  # its learning line is recognised
         written = ''.join(path.read_text(encoding='utf-8') for path in (self.vault / 'daily').rglob('*.md'))
@@ -173,21 +179,21 @@ class RehberTest(unittest.TestCase):
 
     def test_switched_off_identity_protocol_is_not_handed_out(self):
         self.switch_identity_off()
-        self.installer.install(self.vault, self.state)
-        self.assertEqual(self.run_guide('kural').returncode, 2)
-        self.assertNotIn('Oturum kartını'.encode(), self.run_guide('kapanis').stdout)
+        self.install()
+        self.assertEqual(self.guide_text('kural').returncode, 2)
+        self.assertNotIn('Oturum kartını'.encode(), self.guide_text('kapanis').stdout)
 
     def test_works_without_state_and_names_recovery_when_the_module_is_missing(self):
-        self.installer.install(self.vault, self.state)
+        self.install()
         (self.state / 'update-journal.json').write_text('{}', encoding='utf-8')
         (self.vault / '.claude/scripts/beyin_v3_rehber.py').rename(self.base / 'saklanan.py')
-        broken = self.run_guide('gorev')
+        broken = self.guide_text('gorev')
         self.assertEqual((broken.returncode, broken.stdout), (1, b''))
         self.assertEqual(json.loads(broken.stderr)['command'], 'beyin.py recover')
         (self.base / 'saklanan.py').rename(self.vault / '.claude/scripts/beyin_v3_rehber.py')
         (self.vault / '.beyin-runtime.json').unlink()
         self.state.rename(self.base / 'baska')
-        self.assertEqual(self.run_guide('gorev').returncode, 0)
+        self.assertEqual(self.guide_text('gorev').returncode, 0)
 
 
 if __name__ == '__main__':
