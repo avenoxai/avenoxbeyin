@@ -1,10 +1,6 @@
-"""Cooperative, byte-preserving writes of human Markdown sources (stdlib only).
-
-The persistent OS lock is vault-local: an MSIX AppData redirect can split even a
-pinned state path between clients. Uncooperative editors do not take this lock.
-"""
+"""Byte-preserving Markdown writes. Keep the lock in the vault across AppData redirects."""
 from collections import Counter
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, suppress
 import hashlib
 import base64
 import errno
@@ -33,8 +29,7 @@ except ImportError:  # this file alone, or an update that is not finished
 
 LOCAL_DIRECTORY = '.beyin-note-write'
 _HELD_LOCKS = threading.local()
-# The retry journal is local and bounded. Pruning only forgets a replay answer: a late
-# retry then meets the ordinary expected-hash or source-exists check and cannot write twice.
+# After pruning, the expected hash or source-exists check still guards a late retry.
 IDEMPOTENCY_MAX_RECORDS = 256
 IDEMPOTENCY_MAX_AGE = 7 * 24 * 3600
 _IDEMPOTENCY_KEY = _pattern(r'[A-Za-z0-9_-]{1,128}')
@@ -56,14 +51,14 @@ class NotePartialWrite(NoteConflict):
 
 
 class Utf8InputError(UnicodeError):
-    """Text that is not standard UTF-8 (lone surrogates and CESU-8 included), refused before any write."""
+    """Rejected before writing, including lone surrogates and CESU-8."""
 
 
-_SURROGATE = _pattern('[\ud800-\udfff]')
+# A CESU-8 pair takes six escaped bytes. No diagnostic needs the rest of a bad stream.
+_SURROGATE = _pattern('[\udc80-\udcff]{1,6}|[\ud800-\udfff]')
 
 
 def _encoded_surrogate(raw, at, first, last):
-    """The surrogate a 3-byte ED sequence encodes, as CESU-8/WTF-8 do; 0 otherwise."""
     if (len(raw) >= at + 3 and raw[at] == 0xED and first <= raw[at + 1] <= last
             and 0x80 <= raw[at + 2] <= 0xBF):
         return 0xD000 | ((raw[at + 1] & 0x3F) << 6) | (raw[at + 2] & 0x3F)
@@ -75,24 +70,21 @@ def _pair(high, low):
 
 
 def _byte_problem(raw, start, where):
-    high = _encoded_surrogate(raw, start, 0xA0, 0xAF)
-    low = _encoded_surrogate(raw, start + 3, 0xB0, 0xBF) if high else 0
-    if low:
-        return 'CESU-8 encoded U+%X (surrogate pair U+%04X U+%04X) at %s' % (
-            _pair(high, low), high, low, where)
-    single = _encoded_surrogate(raw, start, 0xA0, 0xBF)
-    if single:
-        return 'encoded lone surrogate U+%04X at %s' % (single, where)
+    first = _encoded_surrogate(raw, start, 0xA0, 0xBF)
+    if first:
+        low = _encoded_surrogate(raw, start + 3, 0xB0, 0xBF) if first < 0xDC00 else 0
+        if low:
+            return 'CESU-8 encoded U+%X (surrogate pair U+%04X U+%04X) at %s' % (
+                _pair(first, low), first, low, where)
+        return 'encoded lone surrogate U+%04X at %s' % (first, where)
     return 'invalid UTF-8 sequence starting with byte 0x%02X at %s' % (raw[start], where)
 
 
 def utf8_problem(raw, start):
-    """Describe the invalid UTF-8 at raw[start], e.g. from UnicodeDecodeError.start."""
     return _byte_problem(raw, start, 'byte %d' % start)
 
 
 def decode_utf8(raw, what='source'):
-    """Strict UTF-8 decode whose error names CESU-8 and lone surrogates."""
     try:
         return raw.decode('utf-8')
     except UnicodeDecodeError as exc:
@@ -102,22 +94,14 @@ def decode_utf8(raw, what='source'):
 
 
 def require_utf8_text(value, what, *, allow_nul=False):
-    """Reject surrogates and (by default) NUL bytes; other types are left to the caller.
-
-    A str only keeps surrogates that could not form a character: JSON decodes a valid
-    \\ud83d\\ude00 escape pair to one character. Adjacent high/low code points came from
-    CESU-8 or UTF-16 units decoded one by one; POSIX argv and streams carry
-    undecodable bytes as U+DC80..U+DCFF (surrogateescape).
-    """
+    """Reject NUL and surrogates, including undecodable bytes from POSIX argv and streams."""
     if not isinstance(value, str):
         return value
     match = _SURROGATE.search(value)
     if match is None:
-        if not allow_nul:
-            nul = value.find('\x00')
-            if nul != -1:
-                raise ValueError(what + ' cannot contain NUL byte (U+0000 at character %d); '
-                                 'nothing was written' % nul)
+        if not allow_nul and '\x00' in value:
+            raise ValueError(what + ' cannot contain NUL byte (U+0000 at character %d); '
+                             'nothing was written' % value.index('\x00'))
         return value
     at = match.start()
     where = 'character %d' % at
@@ -129,10 +113,7 @@ def require_utf8_text(value, what, *, allow_nul=False):
     else:
         problem = 'unpaired surrogate U+%04X at %s' % (first, where)
         if 0xDC80 <= first <= 0xDCFF:
-            end = at
-            while end < len(value) and 0xDC80 <= ord(value[end]) <= 0xDCFF:
-                end += 1
-            escaped = bytes(ord(char) - 0xDC00 for char in value[at:end])
+            escaped = match[0].encode('utf-8', 'surrogateescape')
             if _encoded_surrogate(escaped, 0, 0xA0, 0xBF):
                 problem = _byte_problem(escaped, 0, where) + ' (undecodable input bytes)'
             else:
@@ -143,7 +124,6 @@ def require_utf8_text(value, what, *, allow_nul=False):
 
 
 def require_utf8_values(value, what):
-    """require_utf8_text over JSON-like nested dict keys, values and list items."""
     if isinstance(value, dict):
         for key, item in value.items():
             require_utf8_text(key, what + ' key')
@@ -159,7 +139,6 @@ def require_utf8_values(value, what):
 def _require_request_text(request):
     require_utf8_text(request.get('content'), 'content')
     require_utf8_text(request.get('text'), 'text')
-    # Evidence paths are hashed into the retry identity and checked as vault paths.
     require_utf8_values(request.get('evidence_refs'), 'evidence_refs')
     edits = request.get('edits')
     if isinstance(edits, list):
@@ -177,6 +156,7 @@ def _unlinked(path):
         return
     if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_reparse_tag', 0):
         raise ValueError('symlink or junction path rejected')
+    return info
 
 
 def read_json(path):
@@ -190,26 +170,19 @@ def read_json(path):
 # macOS' 1024-byte path limit, leaving room for the vault folder.
 MAX_NAME_BYTES = 255
 MAX_SOURCE_BYTES = 512
-_RESERVED_CHARACTERS = '<>:"|?*'
+_RESERVED = _pattern(r'[\x00-\x1f\x7f<>:"|?*]')
+# Windows ignores spaces before an extension and accepts superscript device digits.
+_DEVICE = _pattern(r'(?i)con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9¹²³⁰⁴-⁹]')
 
 
 def validate_source_name(source):
-    """Reject nonportable names before a new note or task is written.
-
-    Not for a file that exists: knowledge/Neden?.md, legal on macOS and Linux, stays readable.
-    """
     _source_name(source, creating=True)
 
 
 def _source_name(source, *, creating, root=None):
-    """creating adds the portability checks.
-
-    A dot or space at the end of a name (`Örnek A.Ş./plan.md`) is refused unless that path is on
-    disk under root. Windows drops both, so there it could open another file and stays refused.
-    """
+    # Windows drops trailing dots and spaces. Elsewhere allow them only on existing paths.
     if not isinstance(source, str) or not source or '\\' in source or (':' in source and not creating):
         raise ValueError('use a vault-relative Markdown path with / separators')
-    # A surrogate would reach the filesystem as a CESU-8/raw-byte or UTF-16 name.
     require_utf8_text(source, 'source')
     parts = source.split('/')
     if creating:
@@ -228,15 +201,14 @@ def _portable_name(source, parts):
     for part in parts:
         if not part or part in ('.', '..'):
             continue  # reported by the shared visible-path check
-        reserved = sorted({character for character in part
-                           if ord(character) < 32 or ord(character) == 127 or character in _RESERVED_CHARACTERS})
+        reserved = sorted(set(_RESERVED.findall(part)))
         if reserved:
             raise ValueError('source name %r has characters Windows cannot store (%s); choose another name'
                              % (part, ' '.join(repr(character)[1:-1] for character in reserved)))
         if part.endswith((' ', '.')):
             raise ValueError('source name %r ends with a dot or space, which Windows drops; choose another name'
                              % part)
-        if _windows_device(part):
+        if _DEVICE.fullmatch(part.partition('.')[0].rstrip(' ')):
             raise ValueError('source name %r is a reserved Windows device name (CON, PRN, AUX, NUL, COM0-9, '
                              'LPT0-9); device paths are not sources' % part)
         if len(part.encode('utf-8')) > MAX_NAME_BYTES:
@@ -246,29 +218,12 @@ def _portable_name(source, parts):
         raise ValueError('source path is %d UTF-8 bytes; a new source may be at most %d' % (size, MAX_SOURCE_BYTES))
 
 
-def _windows_device(part):
-    # Windows trims trailing dots/spaces before the extension and treats these names, including
-    # CONIN$/CONOUT$ and superscript digits (COM¹), as device paths whatever the extension.
-    stem, dot, rest = part.partition('.')
-    candidate = stem.rstrip(' .') + (dot + rest if dot else '')
-    return re.fullmatch(
-        r'(?i)(?:con|prn|aux|nul|conin\$|conout\$|com[0-9\u00b9\u00b2\u00b3\u2070\u2074-\u2079]|'
-        r'lpt[0-9\u00b9\u00b2\u00b3\u2070\u2074-\u2079])(?:\..*)?',
-        candidate) is not None
-
-
 def refuse_unicode_alias(root, source):
-    """Refuse a new source when a folder or file on its path already exists in another Unicode form.
-
-    macOS treats NFC and NFD spellings as one name, Linux and Windows as two. A second
-    spelling beside the first cannot move between them, and on macOS the write lands under
-    a spelling the index readback does not know. Checked before anything is written.
-    """
+    """Prevent two spellings that collide on a normalization-insensitive volume."""
     cursor, parts = Path(root), source.split('/')
     for index, part in enumerate(parts):
         try:
-            with os.scandir(cursor) as entries:
-                names = [entry.name for entry in entries]
+            names = os.listdir(cursor)
         except OSError:
             return  # nothing below exists yet; the writer reports any other failure itself
         if part in names:
@@ -296,19 +251,16 @@ def _managed_source(kind):
 
 
 def _checked_source(engine, source):
-    from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES
+    from beyin_v3_sync import _refuse_configuration_source
     _source_name(source, creating=False, root=engine.root)
-    parts = source.split('/')
-    folded = [part.casefold() for part in parts]
+    folded = source.casefold().split('/')
     if Path(source).suffix.lower() != '.md':
         raise ValueError('only Markdown sources are supported')
     if folded[0] in ('tasks', 'receipts'):
         raise _managed_source(folded[0][:-1])
     if folded[:2] in (['daily', 'v3'], ['knowledge', 'v3']):
         raise _managed_source('view')
-    if (folded[-1] in EXCLUDED_FILES or folded[-1].startswith('setup-') or
-            any(part in EXCLUDED_DIRS for part in folded[:-1])):
-        raise ValueError('configuration or excluded source rejected')
+    _refuse_configuration_source(source)
     from beyin_v3 import sensitive_source
     if sensitive_source(source):
         raise ValueError('source is under a sensitive directory excluded from the memory index')
@@ -323,35 +275,22 @@ def _checked_source(engine, source):
 
 
 def source_path(engine, source):
-    """The path under its stored spelling, whatever letter case or Windows short name was given.
-
-    Matched by file identity, not by folded names: a case-sensitive volume can hold both. The stored
-    path is checked again, so an 8.3 alias cannot bypass the source exclusions.
-    """
+    """Resolve aliases by file identity. Recheck the stored spelling against all exclusions."""
     path = _checked_source(engine, source)
     cursor = engine.root
     info = None
     for part in path.relative_to(engine.root).parts:
-        candidate = cursor / part
-        _unlinked(candidate)
-        try:
-            info = candidate.lstat()
-        except FileNotFoundError:
-            info = None
-            cursor = candidate
+        parent, cursor = cursor, cursor / part
+        info = _unlinked(cursor)
+        if info is None:
             continue
-        with os.scandir(cursor) as entries:
-            children = list(entries)
-        exact = next((entry for entry in children if entry.name == part), None)
-        if exact is not None:
-            cursor = cursor / exact.name
+        names = os.listdir(parent)
+        if part in names:
             continue
-        # Not DirEntry.stat: it reports zero st_ino/st_dev on Windows.
-        matches = [entry.name for entry in children
-                   if os.path.samestat(info, (cursor / entry.name).lstat())]
+        matches = [name for name in names if os.path.samestat(info, (parent / name).lstat())]
         if len(matches) != 1:
             raise ValueError('ambiguous source alias; use the stored path spelling')
-        cursor = cursor / matches[0]
+        cursor = parent / matches[0]
     # A note is a regular file: never read, stage or replace a pipe, socket, device or folder.
     if info is not None and not stat.S_ISREG(info.st_mode):
         raise ValueError('source is not a regular file')
@@ -378,29 +317,20 @@ def _human(text):
 
 
 def _refuse_tracked_view(engine, source):
-    # An external edit can take the frontmatter off a generated daily; its ownership row still makes it
-    # a managed view. Before the first projection the tables are missing.
+    # The projection tables still identify a generated view if its header was removed.
     with engine.store._connect() as db:
         for table in ('receipt_views', 'receipt_flat_views'):
             exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
             if not exists:
                 continue
-            # The view keeps its own spelling: on a case-insensitive volume the folder can be Daily.
             for view, in db.execute(f'SELECT path FROM {table} WHERE path=? COLLATE NOCASE', (source,)):
-                if view == source or _same_file(engine.root / view, engine.root / source):
-                    raise _managed_source('view')
-
-
-def _same_file(first, second):
-    try:
-        return os.path.samefile(first, second)
-    except OSError:
-        return False  # one of the names does not exist, so they are not one file
+                with suppress(OSError):  # One of the two names may be missing.
+                    if view == source or os.path.samefile(engine.root / view, engine.root / source):
+                        raise _managed_source('view')
 
 
 def _bytes(path):
-    """A note's bytes, or None when it is missing. Only a regular file is read: a pipe or device named
-    like a note would block or never end while the caller holds the vault-wide writer lock."""
+    """Read a regular note or return None for a missing path. Never block on a pipe."""
     try:
         info = os.lstat(path)
     except FileNotFoundError:
@@ -418,47 +348,38 @@ def _bytes(path):
             raise ValueError('symlink or junction path rejected') from None
         raise
     with os.fdopen(fd, 'rb') as handle:
-        # Recheck the opened file: the entry can be swapped after lstat.
         if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
             raise ValueError('source is not a regular file')
         return handle.read()
 
 
 def locked(engine, timeout=15):
-    """Engine entry point; all human-note writers share the vault protocol."""
     return vault_locked(engine.root, timeout=timeout)
 
 
-def _unlock(handle):
+def _file_lock(handle, *, shared=False, release=False):
+    # Windows can lock byte zero beyond EOF. A sentinel write races the holder.
     handle.seek(0)
     if os.name == 'nt':
         import msvcrt
-        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK if release else msvcrt.LK_NBLCK, 1)
     else:
         import fcntl
-        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN if release else mode | fcntl.LOCK_NB)
 
 
 @contextmanager
 def vault_locked(vault, timeout=15, *, shared=False):
-    """Persistent vault-wide OS lock, also usable without a database/SyncEngine.
-
-    Order: note lock -> optional companion lock -> database transaction.
-    Recovery already holding the DB may only try this lock with timeout=0.
-    shared is for a reader that may not write here: it waits for a running writer through a
-    read-only handle and creates nothing, so a missing or unreadable lock file is an OSError.
-    """
+    """Lock before companion and DB. Recovery holding the DB must use timeout=0."""
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
         raise ValueError('timeout must be a number')
     timeout = float(timeout)
     if not math.isfinite(timeout) or timeout < 0:
         raise ValueError('timeout must be finite and non-negative')
     vault = Path(vault).resolve()
-    # Recovery can run inside note-create/note-edit's sync, so this thread's own lock is reused;
-    # a forked child and other threads still need theirs.
-    held = getattr(_HELD_LOCKS, 'held', None)
-    if held is None:
-        held = _HELD_LOCKS.held = {}
+    # Reuse only this thread's writer lock. A forked child must take its own.
+    held = _HELD_LOCKS.__dict__.setdefault('held', {})
     key = (os.getpid(), os.path.normcase(str(vault)))
     if key in held:
         yield held[key]
@@ -467,29 +388,19 @@ def vault_locked(vault, timeout=15, *, shared=False):
     _unlinked(folder)
     if not shared:
         folder.mkdir(exist_ok=True, mode=0o700)
-        # Also protects existing installs whose top-level .gitignore is user-owned.
         ignore = folder / '.gitignore'
-        _unlinked(ignore)
+        info = _unlinked(ignore)
         # An empty one is left by a writer killed before its line reached the disk.
-        if not os.path.lexists(ignore) or (ignore.is_file() and not ignore.stat().st_size):
+        if info is None or (stat.S_ISREG(info.st_mode) and not info.st_size):
             write_file(ignore, b'*\n')
     lock = folder / 'writer.lock'
     deadline = time.monotonic() + timeout
     while True:
         _unlinked(lock)
         with lock.open('rb' if shared else 'a+b') as handle:
-            # Windows can lock byte zero beyond EOF. Do not write a sentinel before
-            # acquisition: another handle may already own that byte of an empty file.
             while True:
                 try:
-                    handle.seek(0)
-                    if os.name == 'nt':
-                        import msvcrt
-                        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-                    else:
-                        import fcntl
-                        # NFS grants an exclusive lock only to a handle opened for writing.
-                        fcntl.flock(handle.fileno(), (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+                    _file_lock(handle, shared=shared)
                     break
                 except OSError as exc:
                     if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
@@ -498,15 +409,14 @@ def vault_locked(vault, timeout=15, *, shared=False):
                         raise NoteConflict('writer busy; reread the source and retry') from exc
                     time.sleep(0.05)
 
-            try:
+            stale = True
+            with suppress(OSError):
                 opened = os.fstat(handle.fileno())
-                _unlinked(lock)
-                stale = not os.path.samestat(opened, os.stat(lock))
-            except OSError:
-                stale = True
+                current = _unlinked(lock)
+                stale = current is None or not os.path.samestat(opened, current)
 
             if stale:
-                _unlock(handle)
+                _file_lock(handle, release=True)
                 if time.monotonic() >= deadline:
                     raise NoteConflict('writer busy; reread the source and retry')
                 time.sleep(0.05)
@@ -519,15 +429,11 @@ def vault_locked(vault, timeout=15, *, shared=False):
                 return
             finally:
                 held.pop(key, None)
-                _unlock(handle)
+                _file_lock(handle, release=True)
 
 
 def _enter_read_lock(stack, engine):
-    """Reading waits for a running writer but needs no right to write.
-
-    A read-only sandbox holds the existing lock shared. Where it cannot be opened at all, False: the
-    note is read without it, as a writer publishes whole files only and note-edit compares the SHA-256.
-    """
+    """In a read-only sandbox try the existing shared lock, then rely on atomic publication."""
     try:
         stack.enter_context(locked(engine))
     except OSError as exc:
@@ -555,7 +461,6 @@ def read(engine, source):
         text = decode_utf8(raw) if raw is not None else None
         if text is not None:
             _human(text)
-    # A missing note reads as nulls so the caller can create it.
     return {'source': source, 'exists': raw is not None,
             'sha256': _hash(raw) if raw is not None else None, 'content': text}
 
@@ -580,11 +485,7 @@ def check_idempotency_key(key):
 
 
 def evidence_refs(engine, refs, own_source=None, existing=True):
-    """Note evidence follows the task contract: existing vault sources, stored as POSIX paths.
-
-    Metadata is delivered with the note, so a source under a sensitive folder is rejected rather than
-    named. existing=False only canonicalizes: a retry is matched before its evidence is checked again.
-    """
+    """Reject sensitive evidence even when only canonicalizing paths for a retry."""
     if refs is None:
         return []
     if not isinstance(refs, list) or not all(isinstance(ref, str) and ref.strip() for ref in refs):
@@ -645,7 +546,7 @@ def _save_idempotency(path, details, fingerprint):
 
 
 def _prune_idempotency(directory, keep):
-    """Keep at most IDEMPOTENCY_MAX_RECORDS recent records; the caller holds the writer lock."""
+    """Best effort. Pruning must never fail the write it follows."""
     now = time.time()
     records = []
     try:
@@ -656,39 +557,28 @@ def _prune_idempotency(directory, keep):
         record = _IDEMPOTENCY_RECORD.fullmatch(name)
         if not record and not _IDEMPOTENCY_TEMPORARY.fullmatch(name):
             continue
-        try:
+        with suppress(OSError):
             info = os.lstat(directory / name)
-        except OSError:
-            continue
-        if not stat.S_ISREG(info.st_mode) or getattr(info, 'st_reparse_tag', 0):
-            continue
-        if not record:
-            # Only lock holders write here, so a temporary left now is from a crash.
-            _discard(directory / name)
-        elif name != keep.name:
-            records.append((info.st_mtime, name))
+            if not stat.S_ISREG(info.st_mode) or getattr(info, 'st_reparse_tag', 0):
+                continue
+            if not record:
+                os.unlink(directory / name)
+            elif name != keep.name:
+                records.append((info.st_mtime, name))
     records.sort(reverse=True)
     for position, (modified, name) in enumerate(records):
         if position >= IDEMPOTENCY_MAX_RECORDS - 1 or now - modified > IDEMPOTENCY_MAX_AGE:
-            _discard(directory / name)
-
-
-def _discard(path):
-    try:
-        os.unlink(path)
-    except OSError:
-        pass  # Pruning is best effort; it never fails the write it follows.
+            with suppress(OSError):
+                os.unlink(directory / name)
 
 
 def _journal_idempotency(path, details, fingerprint, state):
-    """'pending' is written before the source changes; 'committed' after it is verified."""
     _save_idempotency(path, dict(details, state=state), fingerprint)
     _prune_idempotency(path.parent, path)
 
 
 def _seal_idempotency(path, details, fingerprint, output):
-    # The write is verified: a journal failure must not turn it into a conflict. A record that stays
-    # pending still replays matching bytes.
+    # A pending journal can still replay matching bytes after a verified write.
     try:
         _save_idempotency(path, dict(details, state='committed'), fingerprint)
     except (OSError, ValueError):
@@ -710,7 +600,6 @@ def _finalize_write(finalize, details, path, fingerprint):
 
 
 def _replay_idempotency(engine, path, source, fingerprint, source_path, refs=(), finalize=None):
-    """Answer a retry from the journal, or None when the keyed request never replaced the source."""
     from beyin_v3_sync import _hash
     raw = _bytes(path)
     if raw is None:
@@ -736,18 +625,15 @@ def _replay_idempotency(engine, path, source, fingerprint, source_path, refs=(),
     answer = {k: v for k, v in saved.items() if k not in ('request_sha256', 'state')}
     if saved.get('status') == 'unchanged':
         return dict(answer, **({'evidence_refs': list(refs)} if refs else {}), idempotent=True)
-    # Recover a write interrupted after source replacement but before final publication.
     result = engine.sync()
     if _index_excluded(engine, source):
-        if _bytes(source_path) != current:
-            raise NoteConflict('idempotent source requires projection review')
+        verified = _bytes(source_path) == current
     else:
-        with engine.store._connect() as db:
-            row = db.execute('SELECT r.payload FROM records r JOIN markdown_sources m ON r.id=m.id '
-                             'WHERE m.source=?', (source,)).fetchone()
-        if (engine._source_issues(result, source) or _bytes(source_path) != current or not row or
-                json.loads(row[0]).get('source_sha256') != saved['sha256']):
-            raise NoteConflict('idempotent source requires projection review')
+        row = _source_record(engine, source)
+        verified = (not engine._source_issues(result, source) and _bytes(source_path) == current
+                    and row and json.loads(row[0]).get('source_sha256') == saved['sha256'])
+    if not verified:
+        raise NoteConflict('idempotent source requires projection review')
     _finalize_write(finalize, answer, path, fingerprint)
     if saved['state'] != 'committed' or answer['sha256'] != saved['sha256']:
         _seal_idempotency(path, answer, fingerprint, answer)
@@ -757,20 +643,20 @@ def _replay_idempotency(engine, path, source, fingerprint, source_path, refs=(),
     return answer
 
 
-# A line break in an edit anchor: a whole CRLF pair or a bare LF, never the LF half of a pair.
+def _source_record(engine, source):
+    with engine.store._connect() as db:
+        return db.execute('SELECT r.payload FROM records r JOIN markdown_sources m ON r.id=m.id '
+                          'WHERE m.source=?', (source,)).fetchone()
+
+
 _ANCHOR_LINE_BREAK = r'(?:\r\n|(?<!\r)\n)'
 _RULE_CHANGE_CONTEXT_BUDGET = 2 * 1024 * 1024
 
 
 def _anchor_matches(text, old, crlf):
-    """(start, end) of every occurrence of old in text, overlapping ones included.
-
-    crlf: the note had CRLF endings before the request. A line break in old then matches either ending,
-    so an agent's LF anchor finds CRLF and mixed lines, and every spelling counts towards 'exactly once'.
-    """
+    """All spans including overlaps. In CRLF notes either line ending matches a whole break."""
     if old == text:
-        # The whole note, the shape internal writers send, occurs once at 0 in either mode;
-        # the lookahead scan below would grow with the square of a long repetitive note.
+        # Avoid a quadratic lookahead for a repetitive whole-note replacement.
         return [(0, len(text))]
     if not crlf or '\n' not in old:
         found, start = [], text.find(old)
@@ -779,8 +665,7 @@ def _anchor_matches(text, old, crlf):
             start = text.find(old, start + 1)
         return found
     pattern = _ANCHOR_LINE_BREAK.join(re.escape(piece) for piece in re.split(r'\r?\n', old))
-    return [(match.start(), match.start() + len(match.group(1)))
-            for match in re.finditer('(?=(%s))' % pattern, text)]
+    return [match.span(1) for match in re.finditer('(?=(%s))' % pattern, text)]
 
 
 def _replace_anchor(text, start, end, new, crlf):
@@ -791,37 +676,24 @@ def _replace_anchor(text, start, end, new, crlf):
 
 
 def _rule_lines(text, *, body_only=False):
-    from beyin_v3_companion import FENCE, RULE, item_line_fence
+    from beyin_v3_companion import RULE, code_lines
     from beyin_v3_sync import parse
     if not body_only:
         _, text = parse(text.removeprefix('\ufeff'))
-    fence, lines = None, text.splitlines()
-    in_item = item_line_fence(lines)
-    for index, line in enumerate(lines):
-        marker = None if fence is None and in_item(index) else FENCE.match(line)
-        if marker:
-            delimiter = marker.group(1)
-            if fence is None:
-                fence = delimiter
-            elif delimiter.startswith(fence) and not line[marker.end():].strip():
-                fence = None
-        elif fence is None and len(line) <= 1000 and RULE.match(line):
+    for line, code in code_lines(text.splitlines()):
+        if code in ('', 'item') and len(line) <= 1000 and RULE.match(line):
             yield line.strip()
 
 
 def _replaced_rules(original, edits, removed, added, *, in_context=False):
-    """(old line, new line) pairs that one targeted edit replaced: the old line is in that edit's
-    matched lines and leaves the file, the new line is in what the same edit wrote.
-
-    in_context: only unambiguous pairs that are rules in the Markdown around the edit.
-    """
+    """Match repeats against the original. For change reports replay edits in Markdown context."""
     crlf = '\r\n' in original
     text = original
     context_budget = _RULE_CHANGE_CONTEXT_BUDGET
     pairs = set()
-    for edit in edits or ():
-        old, new = (edit.get('old'), edit.get('new')) if isinstance(edit, dict) else (None, None)
-        if not isinstance(old, str) or not old or not isinstance(new, str):
+    for edit in edits:
+        old, new = edit['old'], edit['new']
+        if not old or old == new:
             continue
         matches = _anchor_matches(text, old, crlf)
         if len(matches) != 1:
@@ -829,18 +701,12 @@ def _replaced_rules(original, edits, removed, added, *, in_context=False):
         start, end = matches[0]
         first = text.rfind('\n', 0, start) + 1
         last = text.find('\n', end)
-        last = len(text) if last < 0 else last
-        before_text = text[first:last]
-        after_text = text[first:start] + new + text[end:last]
-        if first == 0:
-            before_text = before_text.removeprefix('\ufeff')
-            after_text = after_text.removeprefix('\ufeff')
-        before = {line.strip() for line in before_text.splitlines()}
-        after = {line.strip() for line in after_text.splitlines()}
+        if last < 0:
+            last = len(text)
+        before = _edited_lines(text[first:last], first)
+        after = _edited_lines(text[first:start] + new + text[end:last], first)
         gone, written = (before - after) & removed, (after - before) & added
         if in_context:
-            if new == old:
-                continue
             previous, text = text, _replace_anchor(text, start, end, new, crlf)
             if not gone or not written:
                 continue
@@ -868,39 +734,44 @@ def _replaced_rules(original, edits, removed, added, *, in_context=False):
     return pairs
 
 
-def _rule_change(original, updated, edits):
-    """Unambiguous rule replacements in Kurallar.md, as {'old', 'new'}, in file order. Only informs."""
+def _edited_lines(text, offset):
+    if not offset:
+        text = text.removeprefix('\ufeff')
+    return set(map(str.strip, text.splitlines()))
+
+
+def _rule_diagnostics(engine, source, original, updated, edits):
     old = Counter(_rule_lines(original))
     new = Counter(_rule_lines(updated))
     added = new - old
-    if len(old) > 1000 or sum(added.values()) > 20:
-        return None  # the same bound as the repeat diagnostics
-    removed = {line for line in old if not new[line]}
-    if not removed or not added:
-        return None
-    pairs = _replaced_rules(original, edits, removed, set(added), in_context=True)
-    old_order = {line: index for index, line in enumerate(old)}
-    new_order = {line: index for index, line in enumerate(new)}
-    ordered = sorted(pairs, key=lambda pair: (old_order[pair[0]], new_order[pair[1]]))
-    return [{'old': gone, 'new': line} for gone, line in ordered] or None
+    if not added or len(old) > 1000 or sum(added.values()) > 20:
+        return None, None
+    removed = old.keys() - new.keys()
+    try:
+        pairs = _replaced_rules(original, edits, removed, added.keys()) if removed else ()
+        similar = _similar_rule(engine, source, old, new, added, pairs)
+    except Exception:
+        similar = None  # A failed count update must not suppress the change report.
+    change = None
+    if removed:
+        try:
+            pairs = _replaced_rules(original, edits, removed, added.keys(), in_context=True)
+            old_order = {line: i for i, line in enumerate(old)}
+            new_order = {line: i for i, line in enumerate(new)}
+            ordered = sorted(pairs, key=lambda pair: (old_order[pair[0]], new_order[pair[1]]))
+            change = [{'old': gone, 'new': line} for gone, line in ordered]
+        except Exception:
+            pass
+    if (similar or change) and engine._protect(original)[1]:
+        return None, None  # Never echo a secret that the edit removed.
+    return similar, change
 
 
-def _similar_rule(engine, source, original, updated, edits=None):
-    """Repeat counts for Kurallar.md and a hint about one newly added rule.
-
-    Word overlap cannot tell a repeat, a reversal and an independent rule apart, so similarity
-    is only a hint and changes no count. A count grows only for an exact repeat of a rule line,
-    and moves to a new wording only when one edit replaced the old line with it.
-    """
+def _similar_rule(engine, source, old, new, added, pairs):
+    """Only exact repeats increase a count. A replacement may transfer it to the new wording."""
     from beyin_v3 import _tokens
     from beyin_v3_companion import rule_scopes, SCOPE_TAG
     from beyin_v3_writelog import connect_log, source_key
-    old = Counter(_rule_lines(original))
-    new = Counter(_rule_lines(updated))
-    added = new - old
-    # Bound diagnostics for huge rewrites without delaying the actual edit.
-    if len(old) > 1000 or sum(added.values()) > 20:
-        return
 
     def similarity(line, existing):
         if line == existing:
@@ -913,13 +784,10 @@ def _similar_rule(engine, source, original, updated, edits=None):
         return score if score >= 1 / 3 else None
 
     repeats = [line for line in added if old[line]]
-    removed = {line for line in old if not new[line]}
+    scores = [(score, gone, line) for gone, line in pairs if (score := similarity(line, gone))]
     moves = {}
-    for score, gone, line in sorted(((similarity(line, gone), gone, line) for gone, line
-                                     in _replaced_rules(original, edits, removed, set(added))
-                                     if similarity(line, gone)), reverse=True):
-        if gone not in moves and line not in moves.values():
-            moves[gone] = (line, score)
+    for score, gone, line in sorted(scores, reverse=True):
+        moves.setdefault(gone, (line, score))
     best = None
     for line in added:
         for existing in old:
@@ -997,8 +865,8 @@ def repeated_rules(store, vault, state, *, with_evidence=False):
 
 
 def _header_secret(engine, before, fields):
-    """True when this request writes a secret the text scan cannot see: a list under `parola`, or a
-    recovery phrase with one word per key. A secret the header held before is no reason to refuse."""
+    """True when this request writes a secret the text scan cannot see: a list under `parola`, or a recovery
+    phrase with one word per key. A secret the header held before is no reason to refuse."""
     if fields == before:
         return False
 
@@ -1009,7 +877,6 @@ def _header_secret(engine, before, fields):
         return [field] if items is None else [value for item in items for value in values(item)]
 
     def hidden(fields):
-        """The words the filter takes out of these fields, not the text that shares a line with them."""
         masked = engine._protect_metadata(fields)[0]
         return {word for value, shown in zip(values(fields), values(masked)) if value != shown
                 for word in set(str(value).split()) - set(str(shown).split()) or {value}}
@@ -1024,13 +891,12 @@ def _header_secret(engine, before, fields):
 
 
 def _apply(engine, request, committed, finalize=None):
-    from beyin_v3_sync import _hash
+    from beyin_v3_sync import _check_source_size, _hash
     from beyin_v3_note_metadata import staged_note
     if not isinstance(request, dict):
         raise ValueError('note-edit request must be an object')
     source = request.get('source')
     source_path(engine, source)
-    # expected_source_hash is an alias; both may be sent only if equal.
     if 'expected_sha256' not in request and 'expected_source_hash' not in request:
         raise ValueError('expected_sha256 is required; use note-read first')
     if 'expected_sha256' in request and 'expected_source_hash' in request:
@@ -1041,14 +907,11 @@ def _apply(engine, request, committed, finalize=None):
                                  not re.fullmatch('[0-9a-f]{64}', expected)):
         raise ValueError('expected_sha256 must be a SHA-256 hex digest or null')
     _require_request_text(request)  # Before the lock: invalid text writes nothing at all.
-    # 'text' is an alias for 'content' in a new note; both may be sent only if equal, null counts as absent.
-    has_content = 'content' in request
-    has_text = request.get('text') is not None
-    if has_content and has_text:
-        if type(request['content']) is not type(request['text']) or request['content'] != request['text']:
-            raise ValueError("provide either 'content' or 'text', not both with different values")
-    has_body = has_content or has_text
-    body_value = request['content'] if has_content else request.get('text')
+    alias = request.get('text')
+    body_value = request.get('content', alias)
+    if 'content' in request and alias is not None and (type(body_value) is not type(alias) or body_value != alias):
+        raise ValueError("provide either 'content' or 'text', not both with different values")
+    has_body = 'content' in request or alias is not None
     idempotency_key = check_idempotency_key(request.get('idempotency_key'))
     refs = evidence_refs(engine, request.get('evidence_refs'), existing=False)
     with locked(engine) as folder:
@@ -1057,14 +920,12 @@ def _apply(engine, request, committed, finalize=None):
         _refuse_tracked_view(engine, source)
         idempotency_file = None
         # Bind the key to the canonical request, so alias spellings cannot split a retry.
-        canonical_fields = {}
+        canonical = dict(operation='note-edit', source=source, expected_sha256=expected, evidence_refs=refs)
         if has_body:
-            canonical_fields['content'] = body_value
+            canonical['content'] = body_value
         if 'edits' in request:
-            canonical_fields['edits'] = request['edits']
-        fingerprint = _request_digest(dict(canonical_fields,
-                                           operation='note-edit', source=source,
-                                           expected_sha256=expected, evidence_refs=refs))
+            canonical['edits'] = request['edits']
+        fingerprint = _request_digest(canonical)
         if idempotency_key is not None:
             idempotency_file = _idempotency_path(folder, idempotency_key)
             replay = _replay_idempotency(engine, idempotency_file, source, fingerprint, path, refs, finalize)
@@ -1076,7 +937,6 @@ def _apply(engine, request, committed, finalize=None):
         if actual != expected:
             raise NoteConflict('source changed; note-read again and rebuild the targeted edits')
         if raw is None:
-            # A missing note is a create. Same name gates as note-create, before any write.
             validate_source_name(source)
             refuse_unicode_alias(engine.root, source)
             if 'edits' in request or not has_body or not isinstance(body_value, str):
@@ -1085,7 +945,7 @@ def _apply(engine, request, committed, finalize=None):
         else:
             if has_body:
                 raise ValueError('existing source requires nonempty targeted edits, not '
-                                 + ('content' if has_content else 'text'))
+                                 + ('content' if 'content' in request else 'text'))
             if 'edits' in request and not isinstance(request['edits'], list):
                 raise ValueError('edits must be a list of {old, new} objects')
             if not request.get('edits'):
@@ -1099,7 +959,6 @@ def _apply(engine, request, committed, finalize=None):
                 if not isinstance(edit, dict):
                     raise ValueError('each edit must be an object')
                 old, new = edit.get('old'), edit.get('new')
-                # The empty source has one unambiguous insertion point.
                 empty_source_edit = raw == b'' and len(request['edits']) == 1 and old == ''
                 if not isinstance(old, str) or (not old and not empty_source_edit) or not isinstance(new, str):
                     raise ValueError('each edit requires nonempty old and string new')
@@ -1121,15 +980,11 @@ def _apply(engine, request, committed, finalize=None):
             if refs:
                 res['evidence_refs'] = refs
             return res
-        # hasattr: during a mixed-version update an older scanner has no size limit.
-        import beyin_v3_sync
-        if hasattr(beyin_v3_sync, '_check_source_size'):
-            beyin_v3_sync._check_source_size(len(updated))
+        _check_source_size(len(updated))
         # A result that holds a secret is refused, not masked: only the exact requested bytes are written.
         if engine._protect(text)[1] or _header_secret(engine, before, fields):
             engine._refuse_or(text, text, 1)  # outside the vault: with that refusal's own words
             raise ValueError('secret_filter rejected note-edit content; remove secrets before retrying')
-        # hasattr: during a mixed-version update an older engine has no id check.
         if fields.get('id') != before.get('id') and hasattr(engine, '_refuse_id_in_use') and not _index_excluded(engine, source):
             record_id = fields.get('id')
             if isinstance(record_id, str):
@@ -1153,51 +1008,35 @@ def _apply(engine, request, committed, finalize=None):
             _refuse_tracked_view(engine, path.relative_to(engine.root).as_posix())
             if _bytes(path) != raw:
                 raise NoteConflict('external edit detected before replace; source preserved')
-            details = {'source': source, 'written_sha256': _hash(updated),
-                       'backup': backup.relative_to(engine.root).as_posix() if backup else None}
-            journal = {'status': 'written', 'source': source, 'sha256': _hash(updated),
-                       'backup': details['backup']}
+            digest = _hash(updated)
+            backup_name = backup.relative_to(engine.root).as_posix() if backup else None
+            written_details = {'status': 'written', 'source': source, 'sha256': digest, 'backup': backup_name}
             if idempotency_file:
                 # Journal before replacement: a failure here leaves the source untouched.
-                _journal_idempotency(idempotency_file, journal, fingerprint, 'pending')
+                _journal_idempotency(idempotency_file, written_details, fingerprint, 'pending')
             publish()
             if engine.writes is not None:
-                engine.writes.append((source, actual, _hash(updated), bool(getattr(engine, '_refreshing', False))))
-            committed.update(details)
+                engine.writes.append((source, actual, digest, bool(getattr(engine, '_refreshing', False))))
+            committed.update(source=source, written_sha256=digest, backup=backup_name)
         _fsync_parent(path)
         if _bytes(source_path(engine, source)) != updated:
             raise NoteConflict('external edit detected after replace; reread source')
-        # Still under the lock: no other writer may change the source before the index readback.
         result = engine.sync()
         if not _index_excluded(engine, source):
-            with engine.store._connect() as db:
-                row = db.execute('SELECT r.payload FROM records r JOIN markdown_sources m ON r.id=m.id '
-                                 'WHERE m.source=?', (source,)).fetchone()
+            row = _source_record(engine, source)
             if (engine._source_issues(result, source) or not row or
-                    json.loads(row[0]).get('source_sha256') != _hash(updated) or
+                    json.loads(row[0]).get('source_sha256') != digest or
                     _bytes(source_path(engine, source)) != updated):
                 raise NoteConflict('source written but index readback failed; reread and run sync')
-        else:
-            if _bytes(source_path(engine, source)) != updated:
-                raise NoteConflict('external edit detected after replace; reread source')
-        written_details = dict(journal)
-        # The homepage refresh may write this source again: finish it before the final hash is journaled.
+        elif _bytes(source_path(engine, source)) != updated:
+            raise NoteConflict('external edit detected after replace; reread source')
         _finalize_write(finalize, written_details, idempotency_file, fingerprint)
         change = None
         if raw is not None and Path(source).name == 'Kurallar.md':
             try:
-                similar = _similar_rule(engine, source, original, text, request.get('edits'))
+                similar, change = _rule_diagnostics(engine, source, original, text, request['edits'])
             except Exception:
-                similar = None  # Optional local diagnostics cannot invalidate a committed write.
-            try:
-                change = _rule_change(original, text, request.get('edits'))
-            except Exception:
-                change = None
-            try:
-                if (similar or change) and engine._protect(original)[1]:
-                    similar = change = None  # Do not echo a secret the edit removed.
-            except Exception:
-                similar = change = None
+                similar = change = None  # Optional hints cannot invalidate a committed write.
             if similar:
                 written_details['similar_rule'] = similar
         if idempotency_file:
