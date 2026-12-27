@@ -37,7 +37,7 @@ python3 beyin.py update --package "/indirilen/beyin-v3-X.Y.Z.zip"
 
 - Sonuçta "Güncelleme sonrası adımlar" varsa onları uygula.
 - 3.39.0 ya da daha eski bir sürümden geldiysen ve kasan büyükse bir kez `python3 beyin.py sync --passages` çalıştır. Çalıştırmazsan arama dizini arkada kurulurken ilk birkaç mesaj notsuz kalabilir.
-- Kullandığın eklentileri (`extras`) depodan yeniden al, `update` onları yenilemez. Beceri olarak içe aktardığını önce kaldır, sonra yenisini içe aktar: `skill-import` var olan adın üstüne yazmaz ([nasıl yapılır](DIS-PARCALAR.md#karar-vermeden-önce)).
+- Kullandığın eklentileri (`extras`) depodan yeniden al, `update` onları yenilemez. Beceri olarak içe aktardığını önce [elle kaldır](DIS-PARCALAR.md#skilli-elle-kaldırma), sonra yenisini içe aktar.
 - `trust_review_required: true` ise kanca tanımları değişmiştir. `trust_review_files` hangileri olduğunu söyler: `.codex/hooks.json` için Codex'te `/hooks`, `.kiro/hooks/beyin-v3.json` için Kiro Agent Hooks paneli veya CLI `/hooks`, `.agents/hooks.json` için Antigravity klasör güveni, `.claude/settings.local.json` için Claude Code'da yeni oturum. Beyin güven kaydını senin yerine yazmaz.
 - Hermes kullanıyorsan gateway'i veya Desktop arka ucunu yeniden başlat ([Hermes adımları](HERMES.md#güncellemeden-sonra-yerel-oturumlar-ve-kanallar)).
 
@@ -190,7 +190,6 @@ python3 beyin.py kaldir
 4. **State klasörü ayrı bir karardır.** Komut yolunu yazar. İçinde yerel indeks, geçmiş ve notlarının bir kopyası vardır; istemiyorsan sil, geri gelmez. İçinde `changed-files/` varsa önce onu al: elle değiştirdiğin Beyin dosyalarının tek kopyası odur. Varsayılan konumda yanındaki `beyin-v3-modules/` yalnız derlenmiş modül taşır, silinebilir.
 
 Geride kalanlar: notların, companion dosyaları, `receipts/`, receipt özetlerini taşıyan `daily/v3/` ve `knowledge/v3/`, hariç tuttuğun ama değiştirdiğin dosyalar, `📋 Templates/`, `.agents/skills-local/`, kendi becerilerin, `.beyin-exclusions.json`, not yedeği varsa `.beyin-note-write/`, istemci ayarlarının `.bak` kopyaları ve `AGENTS.md` gibi ortak dosyalara eklediğin metin (`kept_user_text`).
-Kurucunun `.codex/config.toml` içinde `[features]` altına yazdığı `hooks = true` satırının sonuna eklediğin yorum da ayrı bir satırda kalır.
 
 ## Git kullanmadan ilk kurulum
 
