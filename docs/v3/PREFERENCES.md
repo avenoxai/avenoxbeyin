@@ -65,6 +65,8 @@ Oturum başında ve (`--context-mode turn` iken) "nerede kaldık" gibi sorularda
 
 **Codex'te kimlik için ek alan (isteğe bağlı).** `.codex/hooks.json` içinde Beyin'in `SessionStart` komutuna, `command` ile aynı düzeye `"additionalContextLimit": 4500` ekle. Sonra Codex CLI'da `/hooks` ile yeniden onayla; onaylanana kadar Codex komutu atlayabilir. `Core.md` (yoksa tek kimlik `Soul.md`) ek alana sığarsa normal bütçeden çıkar ve bütün gelir. 2501-4500 arası değer geçerlidir; ek alan en çok `min(6000, 4 × (limit − 2500))` bayttır ve açılış token'ını artırabilir. Yeniden kurulum ayarı korur, kaldırmak için alanı silip yeniden onayla. Ayrılan boyut `doctor` çıktısında `companion_opening.codex_identity.separate_block_bytes` alanındadır; `0` ek blok yok demektir.
 
+**Claude Code'da çok skill kuruluysa.** Skill açıklamaları da açılışta yer tutar, Beyin'in bütçe ayarları onları küçültmez. Az kullandığın skill'i silmeden yalnız adıyla listeletmek için Claude Code'un [`skillOverrides`](https://code.claude.com/docs/en/skills#override-skill-visibility-from-settings) ayarındaki `name-only` seçeneğine bak. Açıklaması gizlenen skill'i model kendiliğinden daha az seçebilir.
+
 ## Hafıza dosyası sınırları
 
 ```bash
