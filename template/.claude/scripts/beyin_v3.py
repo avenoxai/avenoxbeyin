@@ -1079,8 +1079,8 @@ def _attaches(stem, gate):
         return previous in _VOWELS
     if gate == "consonant":
         return previous not in _VOWELS
-    if gate == "voiceless":
-        return previous in _VOICELESS
+    if gate == "voiceless":  # linuxta, nginxten; contexte is context+e, so -tex stays as it was
+        return previous in _VOICELESS or (previous == "x" and stem[-3:] != "tex")
     if gate == "voiced":
         return previous not in _VOICELESS
     if gate == "ln":
