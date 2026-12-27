@@ -381,7 +381,8 @@ class PolicyStatusTest(unittest.TestCase):
                     'files_naming_folders': ['Kartal']}
         self.assertEqual(status['remote_policy'], expected)
         self.assertEqual(self.cli('doctor', runner=run_python)['jev']['remote_policy'], expected)
-        self.assertIn('bulunamayan: 3', self.human(status))
+        self.assertIn('Yalnız yerelde kalan (.beyin-remote.json): 1 klasör, 4 dosya; bulunamayan: 3',
+                      self.human(status))
         self.policy({'local_only_folders': 'Yerel'})
         status = self.cli('jev', 'status')
         self.assertEqual((status['remote_policy']['status'], status['remote_policy']['remote_requests']),
@@ -406,8 +407,9 @@ class PolicyStatusTest(unittest.TestCase):
                 self.assertEqual((status['missing_files'], status['files_naming_folders'], status['missing_folders']),
                                  (missing, folders, []))
         self.policy({'local_only_files': ['Kök.md']})
-        self.assertIn('0 klasör, 1 dosya',
-                      self.human(dict(remote_policy=self.status())))
+        self.assertIn('0 klasör, 1 dosya.', self.human(dict(remote_policy=self.status())))
+        self.policy({'local_only_files': ['Yok.md']})
+        self.assertIn('bulunamayan: 1', self.human(dict(remote_policy=self.status())))
 
     def test_an_entry_written_through_a_link_is_missing(self):
         # Sync never indexes a note under a link spelling and the gate does not resolve entries,

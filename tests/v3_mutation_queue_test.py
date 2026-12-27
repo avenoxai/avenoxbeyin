@@ -931,7 +931,7 @@ class CrashTest(Base):
         # The same text with Windows line ends is the queued result; another text stays a conflict.
         text, metadata = 'Line 1\nLine 2', {'id': 't-crlf', 'title': 'CRLF Task', **TASK}
         for action, source, create, fields in (
-                ('note_create', 'notes/crlf.md', self.sync.note_create, {'kind': 'note'}),
+                ('note_create', 'notes/crlf.md', self.sync.note_create, {'kind': 'note', 'idempotency_key': 'retry-crlf'}),
                 ('task_create', 'tasks/crlf.md', self.sync.task_create, metadata),
                 ('note_create', 'notes/differs.md', self.sync.note_create, {'kind': 'note'}),
                 ('task_create', 'tasks/differs.md', self.sync.task_create, {**metadata, 'id': 't-differs'})):

@@ -222,7 +222,9 @@ class SkillInstallTest(unittest.TestCase):
             self.assertEqual(actual.returncode, 0, actual.stderr)
             self.assertIn("violet compass", actual.stdout)
         self.assertEqual(run("Stop", session_id="kiro-test-session", cwd=str(self.vault)), "")
-        self.assertEqual(self.beyin('doctor')["hook_paths"]["status"], "ok")
+        doctor = self.beyin('doctor')
+        self.assertEqual(doctor["hook_paths"]["status"], "ok")
+        self.assertGreaterEqual(doctor["acknowledged_events"], 0)
 
     def test_kiro_skill_edit_syncs_and_divergence_is_preserved(self):
         self.install()

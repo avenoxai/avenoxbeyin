@@ -24,6 +24,10 @@ class KapakAtomicWriteTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
+    def test_api_accepts_auto_size_and_empty_usage(self):
+        uret.check_size('auto')
+        self.assertEqual(uret.cost({}), 0)
+
     def test_paid_image_and_gallery_are_replaced_and_a_retry_is_free(self):
         prompt = self.root / ('istanbul-' * 26 + 'ışık.txt')
         prompt.write_text('Boğazda gün doğumu', encoding='utf-8')
