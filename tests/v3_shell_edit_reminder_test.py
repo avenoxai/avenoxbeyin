@@ -238,6 +238,26 @@ class ShellEditReminderTest(unittest.TestCase):
             self.shell('many', 'echo x >> notes/a.md', lambda: self.write('notes/a.md', 'x\n', append=True))
             self.assertEqual(self.stop('many').get('decision'), 'block')
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows resolves missing paths by retrying their parents')
+    def test_missing_script_paths_do_not_use_up_the_windows_scan_time(self):
+        import beyin_v3_shell_edits as edits
+        at = int(time.time())
+        self.shell('slow', 'bash -lc "cat notes/missing.md | head"', at=at - 10)
+        self.count += 1  # Give the write its own tool result.
+        self.shell('slow', 'echo x >> notes/a.md', lambda: self.write('notes/a.md', 'x\n', append=True), at=at)
+        payload = {'transcript_path': str(self.logs / 'slow.jsonl'), 'cwd': str(self.vault)}
+        resolve = Path.resolve
+        elapsed = 0
+
+        def slow_resolve(path, *args, **kwargs):
+            nonlocal elapsed
+            if path.name == 'missing.md':
+                elapsed += edits.PROBE_SECONDS + 1
+            return resolve(path, *args, **kwargs)
+
+        with patch.object(Path, 'resolve', slow_resolve), patch.object(time, 'monotonic', lambda: elapsed):
+            self.assertEqual(edits.shell_edit(payload, self.vault, self.state), {'at': at, 'knowledge': False})
+
     def test_two_apostrophes_in_a_double_quoted_powershell_word_stay_two(self):
         import beyin_v3_shell_edits
         self.assertEqual(beyin_v3_shell_edits.markdown_tokens('Set-Content "notes/Ali\'\'nin.md" x', powershell=True),
