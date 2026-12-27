@@ -40,10 +40,9 @@ def pinned_state(vault):
     return None
 
 class InstallRecipeVerifiedPackageTest(unittest.TestCase):
-    sent = received = None
-
     @classmethod
     def setUpClass(cls):
+        cls.sent = cls.received = None
         cls.base = Path(cls.enterClassContext(tempfile.TemporaryDirectory())).resolve()
         cls.version = (ROOT / 'VERSION').read_text(encoding='utf-8').strip()
         cls.package_zip = build_package(cls.base / 'dl' / f'beyin-v3-{cls.version}.zip', cls.version,
@@ -94,17 +93,17 @@ class InstallRecipeVerifiedPackageTest(unittest.TestCase):
         return json.loads(result.stderr)['message']
 
     def author_vault(self, name, installer=None, install_args=()):
-        vault = self.base / name
-        (vault / 'notes').mkdir(parents=True)
+        vault = Path(tempfile.mkdtemp(prefix=name, dir=self.base))
+        (vault / 'notes').mkdir()
         (vault / 'notes' / 'merhaba.md').write_text('# merhaba\n', encoding='utf-8')
-        state = self.base / (name + '-state')
+        state = self.base / (vault.name + '-state')
         result = run_python(installer or self.package / 'scripts/install_v3.py',
-                            ['--vault', vault, '--state', state, *install_args], vault, self.env(name))
+                            ['--vault', vault, '--state', state, *install_args], vault, self.env(vault.name))
         self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', 'replace'))
         return vault, state
 
     def test_received_v3_vault_code_never_runs(self):
-        victim = self.base / 'alinan'
+        victim = Path(tempfile.mkdtemp(dir=self.base)) / 'alinan'
         shutil.copytree(self.sent_vault(), victim, symlinks=True)
         marker = self.base / 'ISARET'
         line = f"open({str(marker)!r}, 'a', encoding='utf-8').write(__file__ + '\\n')\n"
@@ -122,7 +121,7 @@ class InstallRecipeVerifiedPackageTest(unittest.TestCase):
     def test_own_older_v3_vault_is_updated_and_rolls_back(self):
         # A synthetic older release, as the update tests use: the source installer stamps 3.0.0.
         vault, _ = self.author_vault('kendi', ROOT / 'scripts/install_v3.py', ['--version', '3.0.0'])
-        env = self.env('kendi')
+        env = self.env(vault.name)
         self.assertEqual((vault / '.beyin-version').read_text(encoding='utf-8').strip(), '3.0.0')
         note = (vault / 'notes/merhaba.md').read_bytes()
 
@@ -140,7 +139,7 @@ class InstallRecipeVerifiedPackageTest(unittest.TestCase):
         before = (vault / 'notes/merhaba.md').read_bytes()
         engine = (vault / '.claude/scripts/beyin_v3.py').read_bytes()
 
-        self.installed(vault, self.env('guncel'))
+        self.installed(vault, self.env(vault.name))
         self.assertEqual((vault / '.beyin-version').read_text(encoding='utf-8').strip(), self.version)
         self.assertEqual((vault / 'notes/merhaba.md').read_bytes(), before)
         self.assertEqual((vault / '.claude/scripts/beyin_v3.py').read_bytes(), engine)

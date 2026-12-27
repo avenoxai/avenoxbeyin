@@ -609,6 +609,7 @@ class WebWriteTest(WebFixture):
         order = [g['id'] for g in data['gorevler']]
         self.assertLess(order.index('el-bilinmeyen'), order.index('el-kapali'))
         self.assertLess(order.index('el-bilinmeyen'), order.index('el-arsiv'))
+        self.assertEqual(data['acik_sayilari']['engellenmis'], 1)
         changed = self.api('gorev/durum', dict(id='el-turkce', revizyon=1, durum='active'))
         self.assertEqual(changed['gorev']['durum'], 'active')
         with patch.object(web, 'MAX_TASKS', 1):
@@ -1033,7 +1034,7 @@ class WebReviewTest(WebFixture):
 
 class WebTaskSummaryTest(WebCase):
     def test_task_titles_distinguish_tags_and_user_text(self):
-        cases = [('#gorev #acil\n\n# Faturayı öde', 'Faturayı öde'), ('#etiket\nDüz metin', 'Düz metin'),
+        cases = [('#etiket', 't0'), ('#gorev #acil\n\n# Faturayı öde', 'Faturayı öde'), ('#etiket\nDüz metin', 'Düz metin'),
                  ('C# notları', 'C# notları'), ('Süt al # not', 'Süt al # not'), ('# C# ve F#', 'C# ve F#'),
                  ('## Kural ##', 'Kural'), ('#1 öncelik: fatura', '#1 öncelik: fatura')]
         for i, (text, _) in enumerate(cases):
@@ -1047,7 +1048,7 @@ class WebTaskSummaryTest(WebCase):
         for number, title in enumerate(reversed(words)):
             date = 'due' if title == 'Ada' else 'due_at'
             self.write(f'tasks/g{number}.md', f'---\nid: g{number}\nkind: task\ntitle: {title}\n'
-                       f'status: active\n{date}: 2026-12-25\n---\nGövde\n')
+                       f'status: waiting\n{date}: 2026-12-25\n---\nGövde\n')
         self.write('tasks/a.md', '---\nid: a\nkind: task\nstatus: active\n---\n# A\n')
         self.write('tasks/b.md', '---\nid: b\nkind: task\nstatus: active\ndue_at: 2026-12-28\n---\n# B\n')
         core = web.Core(self.vault, self.state, CLI)

@@ -16,7 +16,7 @@ LATE_UTC = '2026-09-28T21:30:00+00:00'  # 00:30 on 2026-09-29 at UTC+3
 
 class ReceiptDayTest(unittest.TestCase):
     def test_local_day_follows_zone_and_stamp_is_not_sliced(self):
-        self.assertEqual(projections.receipt_day('2026-09-28T21:30:00Z', PLUS3), '2026-09-29')
+        self.assertEqual(projections.receipt_day('2024-02-29T21:30:00Z', PLUS3), '2024-03-01')
         self.assertEqual(projections.receipt_day('2026-09-28T21:30:00', PLUS3), '2026-09-29')  # naive is UTC
         self.assertEqual(projections.receipt_day('2026-09-29T00:30:00+03:00', timezone.utc), '2026-09-28')
     def test_unreadable_stamp_has_no_day(self):

@@ -62,14 +62,19 @@ class DailyLayoutTest(unittest.TestCase):
 
     def test_default_v3_links_and_explicit_layout_match(self):
         source = self.receipt()
+        long_id = self.receipt('fix]]|' + 'x' * 100)
+        empty = self.receipt('[]|')
         self.sync()
         for view in (self.daily('v3'), self.vault / 'knowledge/v3/outcomes.md'):
             contents = view.read_bytes()
             self.assertIn(b'Recorded result.', contents)
             self.assertIn(f'[[{source}|seed]]'.encode(), contents)
+            self.assertIn(f'[[{long_id}|fix {"x" * 76}]]'.encode(), contents)
+            self.assertIn(f'[[{empty}]]'.encode(), contents)
             self.assertNotIn(b'\r', contents)
         self.assertFalse(self.daily('flat').exists())
         before = self.daily('v3').read_bytes()
+        self.assertIn(b'not independently verified', before)
         self.sync(layout='v3')
         self.assertEqual(self.daily('v3').read_bytes(), before)
 

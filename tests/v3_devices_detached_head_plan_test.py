@@ -28,3 +28,4 @@ class DevicesDetachedHeadPlanTest(Base):
         needs = devices.detect(vault, state)['levels']['computers']['needs']
         self.assertEqual(len(needs), 1)
         self.assertIn('rebase', needs[0])
+        self.assertIn('devices --sync-once', needs[0])

@@ -44,4 +44,6 @@ class EvaluateV3StdoutUtf8Test(unittest.TestCase):
         self.assertFalse(result['passed'])
         decisions = evaluate_v3_decisions.summarize([])
         self.assertEqual(decisions['samples'], 0)
+        self.assertIsNone(decisions['candidate_exposure_recall'])
+        self.assertIsNone(decisions['p50_e2e_ms'])
         self.assertIsNone(decisions['p95_e2e_ms'])

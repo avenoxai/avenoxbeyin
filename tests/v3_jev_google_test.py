@@ -193,6 +193,8 @@ class GoogleTest(ProviderRules, openrouter.Case):
                 self.assertEqual((result['scores'], result.get('answer_issue')), ({}, issue))
 
     def test_only_measured_models_apply_even_from_cache(self):
+        self.assertEqual(client.thresholds('google', V1)['rescue'], 0.6)
+        self.assertEqual(client.thresholds('google', V2)['gate'], 0.3)
         for model in (V1, V2, UNMEASURED):
             with self.subTest(model=model):
                 measured = model in self.MEASURED

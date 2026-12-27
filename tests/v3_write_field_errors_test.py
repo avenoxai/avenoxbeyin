@@ -94,7 +94,7 @@ class WriteFieldErrorsTest(unittest.TestCase):
             for fields in ({}, dict(source=''), dict(source=123)):
                 self.refused(command, dict(fields, text='body', metadata=self.task_meta), 'source')
             for fields in ({}, dict(text=''), dict(content='   '), dict(content=42), dict(text=None, content=None)):
-                self.refused(command, dict(request, **fields), 'text')
+                self.refused(command, dict(request, **fields), "'text' (or 'content')")
             for text, content in (('one', 'two'), (1, True)):
                 self.refused(command, dict(request, text=text, content=content), 'different values')
             self.refused(command, dict(request, text='body', metadata=['bad']), 'metadata')
@@ -110,11 +110,11 @@ class WriteFieldErrorsTest(unittest.TestCase):
         for content, text in (('a', 'b'), (None, 'b'), (1, True)):
             with self.assertRaisesRegex(ValueError, 'different values'):
                 self.engine.note_edit(dict(base, content=content, text=text))
-        with self.assertRaisesRegex(Utf8InputError, r'text .*UTF-8.*U\+D800'):
+        with self.assertRaisesRegex(Utf8InputError, r'text .*UTF-8.*unpaired surrogate U\+D800'):
             self.engine.note_edit(dict(base, text='bad \ud800'))
         self.assertEqual(list(self.vault.iterdir()), [])
         for fields in ({}, dict(text=None), dict(text=123), dict(text='hi', edits=[])):
-            with self.assertRaisesRegex(ValueError, r'content \(or text\)'):
+            with self.assertRaisesRegex(ValueError, r'content \(or text\) and expected_sha256:null'):
                 self.engine.note_edit(dict(base, **fields))
         self.assertFalse((self.vault / 'new.md').exists())
         for path, fields, body in (('new.md', dict(text=''), b''),
@@ -135,7 +135,7 @@ class WriteFieldErrorsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'nonempty targeted edits') as caught:
             self.engine.note_edit(base)
         self.assertNotIn('not content', str(caught.exception))
-        with self.assertRaisesRegex(ValueError, 'old.*new'):
+        with self.assertRaisesRegex(ValueError, 'nonempty old and string new'):
             self.engine.note_edit(dict(base, edits=[dict(old_text='alpha', new_text='ALPHA')]))
         for field in ('text', 'content'):
             for extra in ({}, dict(edits=edits)):

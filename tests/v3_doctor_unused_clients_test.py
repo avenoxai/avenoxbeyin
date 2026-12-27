@@ -14,6 +14,8 @@ class DoctorUnusedClientsUnitTest(unittest.TestCase):
     def render(self, result):
         return self.entry.human_result(result, 'doctor', '3.18.0')
 
+    def test_damaged_entry_does_not_imply_a_session(self):
+        self.assertIn(SUMMARY + ': codex (1)', self.render({'status': 'never_seen', 'lifecycle': {'codex': None}}))
     def test_never_seen_client_with_stale_hook_path_is_kept_visible(self):
         text = self.render({'status': 'needs_attention', 'pending_events': 0,
             'lifecycle': make_lifecycle(observed=('claude',)), 'hook_paths': {'status': 'stale', 'checked': 12,

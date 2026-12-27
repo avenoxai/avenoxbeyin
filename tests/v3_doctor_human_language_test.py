@@ -28,6 +28,27 @@ ATTENTION_GRID = (('hook error', {'hook-error.json': {'error': 'OSError'}}, 1),
     ('instruction conflict', {'instruction_conflicts': [{'file': 'AGENTS.md', 'snippet': 'derle'}]}, 1),
     ('receipt view conflict', {'receipt_view_conflicts': [{'source': 'daily/v3/2026-11-01.md'}]}, 1),
     ('recovery required', {'updates': {'status': 'recovery_required'}}, 1),
+    ('receipt line endings', {'receipt_line_endings': {'status': 'warning'}}, 1),
+    ('scope unavailable', {'index_exclusions': {'status': 'unavailable', 'error': 'OSError'}}, 1),
+    ('task check failed', {'task_completion': {'error': 'OperationalError'}}, 1),
+    ('invalid Jev', {'jev': dict(mode='off', configured=True, config_valid=False)}, 1),
+    ('Jev needs turn mode', {'jev': dict(mode='on', context_mode='session', context_mode_notice=True)}, 1),
+    ('invalid reminder', {'context_fill': {'status': 'invalid', 'error': 'bad value'}}, 1),
+    ('update blocked', {'exclusions_error': 'not valid JSON'}, 1),
+    ('hygiene unavailable', {'companion_hygiene': {'status': 'unavailable', 'error': 'OSError'}}, 1),
+    ('rules stale', {'companion_rules_opening': {'status': 'stale'}}, 1),
+    ('project rules stale', {'companion_rules_opening': dict(status='ok', project_rules=[dict(status='stale')])}, 1),
+    ('project rules clipped', {'companion_rules_opening': dict(status='ok', budget=5000, project_rules=[
+        dict(status='clipped', source='a/Kurallar.md', chars=4000, share=2000)])}, 1),
+    ('reference scan failed', {'instruction_references': dict(status='unavailable', error='PermissionError')}, 1),
+    ('dead link', {'instruction_references': dict(dead_count=1, dead=[dict(file='AGENTS.md', line=1, target='Yok')])}, 1),
+    ('invalid parallel', {'parallel_sessions': {'valid': False}}, 1),
+    ('invalid dedupe', {'context_dedupe': {'valid': False}}, 1),
+    ('invalid devices', {'devices': {'valid': False}}, 1),
+    ('missing attributes', {'devices': dict(enabled=True, level='computers', gitattributes={'exists': False})}, 1),
+    ('missing Python', {'global_bridge_paths': dict(status='stale', stale=[dict(harness='codex', reason='python_missing')])}, 1),
+    ('invalid projects', {'project_scopes': dict(status='error', error='invalid JSON')}, 1),
+    ('missing project', {'project_scopes': dict(status='warning', missing_folders=['Gone'])}, 1),
     ('device stash', {'devices': dict(enabled=True, valid=True, level='computers', stash_count=2)}, 1),
     ('rules clipped', {'companion_rules_opening': dict(status='clipped', chars=9000, budget=5000, share=2400)}, 1),
     ('invalid scope', {'index_exclusions': dict(status='ok', excluded_dirs=[], error='not valid JSON')}, 1),
@@ -113,17 +134,23 @@ class DoctorHumanLanguageUnitTest(unittest.TestCase):
             text = self.entry.human_result(report, 'doctor')
             self.assertEqual(self.entry.doctor_attention_count(report), int(not skipped))
             self.assertNotIn(reason, text)
+            if reason == 'git_timeout':
+                self.assertIn('daha sonra tekrar deneyin', text)
             self.assertNotIn('.obsidian', text)
     def test_advice_and_figures_in_plain_turkish(self):
+        self.assertIn('Akıllı bağlam desteği (Jev): kapalı', self.entry.human_result(healthy_report(), 'doctor'))
+        self.assertIn('gölge (yalnız)', self.entry.human_result(dict(mode='shadow', provider='laya'), 'jev'))
         report = dict(healthy_report(), skill_conflicts=['fatura'],
                       note_usage=dict(tracked=12, dead_weight_count=3, feedback_totals=dict(ok=5, wrong=1, stale=2)),
                       jev=dict(mode='on', provider='typesafe', automatic_model_calls=True, last_24h=dict(calls=4)),
-                      receipt_coverage=dict(total=4, covered=3, ratio=.75, hermes_without_terminal=2),
+                      receipt_coverage=dict(total=4, covered=3, ratio=.75, hermes_without_terminal=2,
+                                            missing_no_observed_edit=1, last_7d={'ratio': .5}),
                       knowledge_freshness=dict(last_distilled_at='2026-10-01T00:00:00Z', days_ago=3, receipts_since=7))
         text = self.entry.human_result(report, 'doctor')
         for word in ('fatura', 'sembolik bağlantı', '.agents/skills', '.claude/skills', '.kiro/skills', 'skill-sync',
                      '3 hiç kullanılmayan', 'faydalı: 5', 'yanlış: 1', 'eskimiş: 2', '4 çağrı', 'otomatik bağlam: açık',
-                     '%75', 'Hermes: 2', '3 gün önce', '7 oturum kaydı'):
+                     '%75', 'son 7 gün: %50', '1 eksik oturumda düzenleme gözlenmedi',
+                     'Hermes: 2', '3 gün önce', '7 oturum kaydı'):
             self.assertIn(word, text)
         for word in FORBIDDEN_JARGON:
             self.assertNotIn(word, text)
@@ -190,6 +217,7 @@ class DoctorHumanLanguageUnitTest(unittest.TestCase):
                  for label, overrides, _ in ATTENTION_GRID if label.startswith('queue')}
         self.assertIn('--list --status conflict', lines['queue conflict'])
         self.assertIn('--list --status failed', lines['queue failed'])
+        self.assertIn('2 bekleyen', lines['queue pending'])
         self.assertIn('--replay', lines['queue pending'])
         both = dict(healthy_report(), mutation_queue=dict(QUEUE_ON, status='needs_attention', pending_count=1,
                                                           conflict_count=1, failed_count=1))
@@ -224,6 +252,7 @@ class DoctorHumanLanguageUnitTest(unittest.TestCase):
         import unicodedata
         turkish = 'Arşiv İstanbul Kâğıt ığüşöç'
         nfd = unicodedata.normalize('NFD', turkish)
+        self.assertEqual(self.entry.safe_stream_text(turkish, io.StringIO()), turkish)
         for encoding in ('ascii', 'cp1252', 'cp437', 'cp1254', 'utf-8'):
             stream = io.TextIOWrapper(io.BytesIO(), encoding=encoding)
             expected = {'utf-8': nfd, 'cp1254': turkish}.get(encoding, 'Arsiv Istanbul Kagit igusoc')
@@ -257,6 +286,14 @@ class DoctorHumanLanguageUnitTest(unittest.TestCase):
         self.assertTrue(unknown_out.isascii())
 
 class InstalledReportTest(InstalledCase):
+    def test_scheduled_record_in_doctor(self):
+        finished = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - 9000))
+        for status, expected in (('ok', 'sağlıklı'), ('error', 'denetim tamamlanamadı'),
+                                 ('needs_attention', 'dikkat gerekiyor (eşitleme çakışması (1), eşitleme uyarısı (2))')):
+            issues = {'sync_conflict': 1, 'sync_degraded': 2} if status == 'needs_attention' else {}
+            record = dict(schema=1, status=status, finished_at=finished, issues=issues)
+            (self.state / 'scheduled-check.json').write_text(json.dumps(record), encoding='utf-8')
+            self.assertIn('son kontrol 2 saat önce, ' + expected, self.beyin('doctor', '--human'))
     def test_a_healthy_vault_answers_a_terminal_in_one_line(self):
         vault, env = self.vault, self.env
         def terminal(*args):

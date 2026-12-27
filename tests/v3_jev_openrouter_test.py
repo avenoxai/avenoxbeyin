@@ -194,6 +194,13 @@ class TranslationTest(Case):
         result = self.evaluate(candidates=self.cards(1), transport=rounded)
         self.assertFalse(result['degraded'], result['diagnostics'])
         self.assertEqual((result['scores'], result['quantized_probability_count']), (dict(c0=0.63), 1))
+        choice = answering(dict(type='choice', choice='supports', confidence=0.9,
+                                probabilities=dict(supports=0.8, contradicts=0.13, says_nothing=0.06)))
+        for hit in (False, True):
+            result = self.evaluate('answer_check', '', self.items(), transport=choice)
+            self.assertFalse(result['degraded'], result['diagnostics'])
+            self.assertEqual(result['cache_hit'], hit)
+        self.assertEqual(len(choice.calls), 1)
         infeasible = answering(dict(type='score', score=1.0, probabilities={'0': 0.3, '1': 0.3, '2': 0.3}))
         result = self.evaluate(candidates=self.cards(1), facets=['other'], transport=infeasible)
         self.assertEqual(result['answer_issue'], 'probability_sum')
@@ -241,7 +248,9 @@ class ValidationTest(Case):
                          'noul_range_or_type')
 
     def test_a_pinned_version_must_answer_from_that_version_and_is_not_applied_unmeasured(self):
-        client.set_mode(self.state, 'on', provider='openrouter', laya=dict(model='typesafe/jev-1.13'))
+        status = client.set_mode(self.state, 'on', provider='openrouter', laya=dict(model='typesafe/jev-1.13'))
+        self.assertFalse(status['auto_context_applied'])
+        self.assertEqual(status['openrouter']['measured_model'], MEASURED)
         self.assertEqual(self.saved()['openrouter'], dict(model='typesafe/jev-1.13'))
         self.assertEqual(self.evaluate(transport=Fake())['answer_issue'], 'model_mismatch')
         pinned = Fake(model='typesafe/jev-1.13-20260917')
@@ -314,6 +323,7 @@ class ExplicitChoiceTest(Case):
 
 class CalibrationTest(Case):
     def test_an_answer_from_another_model_is_read_as_shadow_in_every_purpose(self):
+        self.assertEqual(client.thresholds('openrouter', MEASURED)['confidence'], 0.8)
         client.set_mode(self.state, 'on', provider='openrouter', enable=['auto_context'], laya=dict(model='~typesafe/jev-latest'))
         for purpose, query, candidates, facets in self.requests():
             with self.subTest(purpose=purpose):

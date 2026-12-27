@@ -139,6 +139,7 @@ class WorkspaceBuilderTest(WorkspaceCase):
         self.assertEqual(report['rollback'], 'incomplete')
         self.assertEqual(report['registry'], 'kept_failed')
         self.assertIn('beyin.py workspace provision alpha', report['recovery'])
+        self.assertIn('beyin.py workspace provision alpha', str(caught.exception))
         self.assertEqual(self.scopes.read_bytes(), b'{')
         self.assertEqual(json.loads(self.registry.read_bytes())['workspaces']['alpha']['provision']['status'], 'failed')
         self.scopes.write_bytes(saved)
@@ -214,7 +215,7 @@ class WorkspaceBuilderTest(WorkspaceCase):
                 self.skipTest('symlink creation unavailable')
             registry = workspaces.WORKSPACES_FILE
             before = snapshot(self.vault).get(registry)
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(ValueError, 'remain inside the vault'):
                 self.provision()
             self.assertEqual(snapshot(self.vault).get(registry), before)
             self.assertEqual(list(outside.iterdir()), [])

@@ -132,12 +132,14 @@ class WorkspacesTest(WorkspaceCase):
                 file.unlink()
 
     def test_reject_bad_parameters_and_duplicates(self):
-        workspaces.create_workspace(self.vault, 'taken')
+        for kind in ('career', 'personal'):
+            workspaces.create_workspace(self.vault, kind, kind=kind)
         for create in (workspaces.create_workspace, workspaces.plan_workspace):
-            for name, kind in (('', 'general'), ('bad name!', 'general'), ('valid', 'invalid'), ('taken', 'software')):
-                with self.subTest(command=create.__name__, name=name, kind=kind), self.assertRaises(ValueError):
+            for name, kind, error in (('', 'general', 'non-empty'), ('bad name!', 'general', '1-64 characters'),
+                                      ('valid', 'invalid', 'kind'), ('career', 'software', 'already exists')):
+                with self.subTest(command=create.__name__, name=name, kind=kind), self.assertRaisesRegex(ValueError, error):
                     create(self.vault, name, kind=kind)
-        with self.assertRaisesRegex(ValueError, 'source folder'):
+        with self.assertRaisesRegex(ValueError, 'source folder not found in vault'):
             workspaces.create_workspace(self.vault, 'missing', sources=['nowhere'])
 
     def test_lifecycle_keeps_user_files_and_rollback_compatible_scopes(self):

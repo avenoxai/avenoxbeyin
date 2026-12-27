@@ -113,11 +113,18 @@ class IndexLockedTest(unittest.TestCase):
 
     def test_no_wait_reaches_sqlite(self):
         self.index()
-        connect = sqlite3.connect
-        for flags, timeout in ((('--no-wait',), 0), ((), 50)):
-            with patch.object(sqlite3, 'connect', wraps=connect) as opened:
-                self.assertEqual(self.run_cli('history', 'pompa', *flags)[1], 0)
-            self.assertIn(timeout / 1000, [call.kwargs.get('timeout') for call in opened.call_args_list])
+        original, timeouts = SyncEngine.sync, []
+
+        def sync(engine, *args, **kwargs):
+            with engine.store._connect() as db:
+                timeouts.append(db.execute('PRAGMA busy_timeout').fetchone()[0])
+            return original(engine, *args, **kwargs)
+
+        with patch.object(SyncEngine, 'sync', sync):
+            for args in (['recap'], ['history', 'pompa'], ['journey']):
+                self.assertEqual(self.run_cli(*args, '--no-wait')[1], 0)
+                self.assertEqual(self.run_cli(*args)[1], 0)
+        self.assertEqual(timeouts, [0, 50] * 3)
 
     def test_a_lock_taken_after_the_index_was_opened(self):
         self.index()

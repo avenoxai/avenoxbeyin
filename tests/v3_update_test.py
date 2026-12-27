@@ -166,6 +166,7 @@ class InstalledUpdate(unittest.TestCase):
 
     def setUp(self):
         self.prepared.restore()
+        self.enterContext(patch.object(sys, 'path', [str(MODULE.parent), *sys.path]))
         self.module = load_updater()
         prove_releases_once(self.module)
         self.vault = self.base / 'Synthetic Vault Ölçüm'
@@ -229,7 +230,7 @@ class OfflineUpdateTest(InstalledUpdate):
             stamp.write_bytes(('3.34.0' + ending).encode('utf-8-sig'))
             self.assertEqual(self.module.current_version(self.vault), '3.34.0')
         stamp.write_bytes('invalid'.encode('utf-8-sig'))
-        with self.assertRaisesRegex(ValueError, r'\.beyin-version'):
+        with self.assertRaisesRegex(ValueError, r'\.beyin-version is damaged'):
             self.module.current_version(self.vault)
 
     def test_extracted_reinstall_keeps_previous_release_rollback(self):
@@ -530,7 +531,7 @@ class OfflineUpdateTest(InstalledUpdate):
             self.assertNotIn('Arama dizini', quiet)
             told = entry.human_result({'status': status, 'version': '3.33.0', 'search_index_left': ['/durum/search.sqlite3']},
                                       'rollback', '3.34.0')
-            self.assertIn('Arama dizini', told)
+            self.assertIn('Arama dizini silinemedi', told)
             self.assertIn('/durum/search.sqlite3', told)
 
     def orphaned_flush(self, name, age=7200):
@@ -549,6 +550,7 @@ class OfflineUpdateTest(InstalledUpdate):
             with self.subTest(path=path), self.assertRaises(RuntimeError) as caught:
                 self.update()
             self.assertIn(path.name, str(caught.exception))
+            self.assertIn('remove that empty directory' if path.is_dir() else '60 minutes old', str(caught.exception))
             self.assertTrue(path.exists())
             self.assertEqual(snapshot(self.vault), before)
             self.assertFalse(self.journal_path.exists())
@@ -568,21 +570,24 @@ class OfflineUpdateTest(InstalledUpdate):
         self.assertEqual(json.loads(receipt)['orphaned_legacy_state'], recorded)
         self.assertEqual(json.loads(installed.stdout)['stale_legacy_locks'], [before.relative_to(self.vault).as_posix()])
         orphan = self.orphaned_flush('flush-later')
+        other = self.orphaned_flush('flush-next')
         left = orphan.read_bytes()
         later = self.lock_directory('b', days=9)
         report = self.update()
         self.assertEqual(report['status'], 'updated')
         entry = load(ROOT / 'scripts/beyin_entry.py', 'update_entry')
         message = entry.human_result(report, 'update')
-        self.assertIn('1 V2 flush', message)
+        self.assertIn('2 V2 flush', message)
+        self.assertIn('daily/ altına yazılmamış olabilir', message)
         self.assertIn('1 V2 kilit klasörü', message)
-        self.assertEqual(report['orphaned_legacy_state'], ['.claude/scripts/.state/flush-later.json'])
+        self.assertEqual(report['orphaned_legacy_state'], [p.relative_to(self.vault).as_posix() for p in (orphan, other)])
         self.assertEqual(report['stale_legacy_locks'], [later.relative_to(self.vault).as_posix()])
         self.assertTrue(before.is_dir() and later.is_dir())
         self.assertEqual(orphan.read_bytes(), left)
         self.assertEqual((self.state / 'v2-migration.json').read_bytes(), receipt)
         self.assertEqual(self.rollback()['status'], 'rolled_back')
         orphan.unlink()
+        other.unlink()
         again = self.update()
         self.assertEqual(again['status'], 'updated')
         self.assertNotIn('orphaned_legacy_state', again)
@@ -1021,8 +1026,7 @@ class OfflineUpdateTest(InstalledUpdate):
         locked = [self.vault / name for name in ('.beyin-version', '.claude/scripts/beyin_v3.py', 'beyin.py')]
         for path in locked:
             os.chmod(path, stat.S_IREAD)
-        with self.windows_replace(), patch.object(self.module.os, 'access', return_value=True), \
-                patch.object(sys, 'path', [str(MODULE.parent), *sys.path]):  # root's answer for every file
+        with self.windows_replace(), patch.object(self.module.os, 'access', return_value=True):
             plan = self.update(preview=True)
             self.assertEqual(plan['files']['beyin.py'], 'unchanged')  # the lock is no pending change
             self.assertEqual(self.update()['status'], 'updated')

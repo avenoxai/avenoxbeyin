@@ -141,6 +141,9 @@ class WorkspaceResumeTest(WorkspaceCase):
 
         both, query = ['garden', 'kitchen'], 'garden and kitchen plan'
         check('garden', None, 'garden plan')
+        self.assertEqual(runtime.context_project(self.vault, 'garden plan'), 'garden')
+        conflict = self.command('context', 'garden plan', '--also', 'kitchen plan', code=1)
+        self.assertIn('multiple workspaces', conflict['message'])
         check('garden', None, query, '--project', 'garden')
         check(None, None, 'tomatoes spices')
         for text in (query, 'Kitchen and Garden plan'):

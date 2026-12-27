@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from v3_in_process import as_text, run_here
 from v3_package_helpers import ROOT, inherited_env, run_python
@@ -70,7 +71,9 @@ class CopiedNoteTest(NotesCase):
 
     def test_the_rest_of_the_vault_still_answers(self):
         both = ['tasks/siparis 1.md', 'tasks/siparis.md']
-        result = self.engine.sync()
+        # Let the next search reuse the unchanged note without waiting for the timestamp window.
+        with patch.object(beyin_v3_sync, 'RACY_WINDOW_NS', 0):
+            result = self.engine.sync()
         self.assertEqual((result['status'], result['conflicts'], result['indexed']), ('degraded', [], 1))
         self.assertEqual([(w['source'], w['id'], w['sources']) for w in self.warnings(result, 'duplicate_id')],
                          [(source, 'siparis', both) for source in both])
@@ -473,7 +476,7 @@ class TurkishDueDateTest(NotesCase):
                 self.assertTrue(beyin_v3.is_due_task(record))
                 self.assertEqual(note.read_bytes(), before)
         self.assertIn('Zirkon faturası', json.dumps(self.engine.store.due_tasks_context(), ensure_ascii=False))
-        self.assertRegex(self.cli('recap', '--human').stdout, r'Zirkon faturası.*2020-12-20')
+        self.assertRegex(self.cli('recap', '--human').stdout, r'Zirkon faturası.*görevinin son tarihi 2020-12-20 idi')
 
     def test_a_day_first_review_or_creation_date_is_read_too(self):
         from datetime import date
@@ -522,7 +525,7 @@ class WaitingCardsTest(NotesCase):
             self.write(inbox + name + '.md', self.CARD.format(status, name))
         self.write('📥 000-Inbox/fikir.md', 'Zirkon fikri.\n')
         human = self.cli('recap', '--human').stdout
-        self.assertIn('2 kaynak işlenmeyi bekliyor', human)
+        self.assertRegex(human, '2 kaynak işlenmeyi bekliyor.*"yakalananları işle"')
         self.assertIn('işlenmeyi bekleyen 1 not var', human)
         for title in ('Terapi', 'Kira', 'Eski video'):
             self.assertNotIn(title, human)

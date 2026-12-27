@@ -1,5 +1,6 @@
 """A review runs nothing, reveals no package text and predicts what skill-import will accept."""
 import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -256,10 +257,19 @@ class HostileTreeTest(Base):
         deep = write(self.base / 'derin', {'SKILL.md': skill_md(), '/'.join('d' * 6) + '/x.txt': 'x'})
         heavy = write(self.base / 'agir', {'SKILL.md': skill_md(), 'a.bin': b'0' * 800, 'b.bin': b'0' * 800})
         for source, bounds in ((many, {'MAX_ENTRIES': 20}), (deep, {'MAX_DEPTH': 3}), (heavy, {'MAX_TOTAL_BYTES': 1000})):
-            result, codes = self.review(source, **bounds)
+            with mock.patch.object(imports, '_open', wraps=imports._open) as opened:
+                result, codes = self.review(source, **bounds)
+            if source == heavy:
+                self.assertNotIn('b.bin', [call.args[0].name for call in opened.call_args_list])
             self.assertIn('large_tree', codes)
             self.assertEqual((result['importable'], result['tree_sha256'], result['totals']['complete']),
                              (None, None, False))
+
+    def test_a_file_that_grows_after_listing_is_not_read_whole(self):
+        data = io.BytesIO(b'x' * (2 * imports.CHUNK))
+        with mock.patch.object(imports, '_open', return_value=contextlib.nullcontext(data)), self.assertRaises(imports._Cut):
+            imports._read(self.base / 'growing.bin', (), 1)
+        self.assertLess(data.tell(), len(data.getvalue()))
 
     def test_big_file_odd_skill_md_and_frontmatter(self):
         big = write(self.base / 'buyuk', {'SKILL.md': skill_md(), 'veri.bin': b'\0' * (imports.LARGE_FILE + 1)})
@@ -330,6 +340,9 @@ class HostileTreeTest(Base):
             self.assertEqual((plan['importable'], plan['writes'], plan['part'], plan['state_writes']),
                              (True, [], None, ['skills.sqlite3']), name)
             self.assertNotEqual(plan['id']['name'], name)
+        name = 'Şule' + 'a' * 74
+        plan = imports.review(source, name=unicodedata.normalize('NFD', name) + '\u200b', vault=self.base)
+        self.assertEqual(plan['id']['name'], name + '...')
 
 class NeverRaisesTest(Base):
     def test_vault_and_source_failures_are_reports(self):

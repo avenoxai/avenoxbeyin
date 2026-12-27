@@ -125,6 +125,10 @@ class TurkishStemTest(unittest.TestCase):
         self.assertLessEqual(_tokens('claudemem'), _tokens("Claude-Mem'i"))
         self.assertLessEqual(_tokens('eposta'), _tokens('E\u2011POSTA'))
         self.assertEqual(_tokens('2026-10-19'), {'2026', '10', '19'})
+        query = 'claudemem claude-mem utf-8'
+        terms, alternatives = runtime._query_compounds(query, runtime._strict_terms(_tokens(query)))
+        self.assertIn('claudemem', terms)
+        self.assertEqual(alternatives, {'utf': 'utf8'})
         for text in ('kurulum - claude', 'kurulum\n-claude', 'kurulum-\nclaude'):
             self.assertEqual(_tokens(text), {'kurul', 'claude'})
 
@@ -309,6 +313,7 @@ class TurkishRetrievalTest(VaultTestCase):
         self.answers(None, '2000 model araba', 'site 2000 yılında mı yapıldı')
         self.answers('aidat', 'aidat 2000 miydi')
         self.answers('kart', 'kartta 15000 yıldız var mı')
+        self.assertEqual(runtime._grouped_numbers('D-1234'), {})
 
     def test_coverage_needs_the_whole_number(self):
         for text, missing in (('Kombi teklifi 18.500 TL', []), ('Kombi teklifi 18.500,00 TL', []),
@@ -370,6 +375,7 @@ class TurkishRetrievalTest(VaultTestCase):
         self.assertEqual(self.ids('benim boyum kaç cm?')[0], 'saglik')
         self.answers('saglik', 'benim boyum kaç cm?', 'BOYUM KAÇ CM')
         self.answers(None, 'boyum boyun')
+        self.assertEqual(runtime._query_roots({'bunu', 'sunu'}, {'bun', 'sun'}.__contains__), {})
         self.ingest('zirkon', 'Boy projesi: zirkon seçildi.', 'notes/zirkon.md', project='boy')
         self.assertEqual(self.store.context_for('claude', 'boyum zirkon', project='boy', strict=True)['records'], [])
 

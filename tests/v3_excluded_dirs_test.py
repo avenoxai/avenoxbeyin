@@ -384,6 +384,8 @@ class ArchiveHintTest(unittest.TestCase):
                     self.assertEqual(report[kind]['notes'], len(names))
                 else:
                     self.assertNotIn(kind, report)
+        (state / 'index.json').write_bytes(b'[]')
+        self.assertEqual(index_settings.doctor(state, None, sources)['status'], 'invalid')
 
 class WordCapTest(unittest.TestCase):
     def test_word_cap_leaves_an_excluded_tree_alone(self):
@@ -442,13 +444,18 @@ class InstalledCliTest(InstalledCase):
         synced = self.beyin('sync')[1]
         self.assertEqual((synced['deleted'], synced['index_exclusions']['pruned_dirs']), (3, ['proje/3rdparty']))
         self.assertEqual(self.indexed(), before - vendored)
+        human = self.beyin('sync', human=True)[1]
+        self.assertIn('Eşitleme bitti: ', human)
+        self.assertIn('3rdparty (bu taramada 1 klasör atlandı)', human)
         self.assertNotIn('vendored_hint', self.beyin('doctor')[1]['index_exclusions'])
         path.write_bytes(b'{not json')
         for cmd in ('sync', 'doctor', 'preferences'):
             self.assertEqual(self.beyin(cmd)[1]['index_exclusions']['kept'], ['3rdparty'])
             self.assertIn('index.json', self.beyin(cmd, human=True)[1])
         self.assertEqual(self.indexed(), before - vendored)
-        self.assertEqual((self.beyin('preferences', flag, 'target')[0], path.read_bytes()), (1, b'{not json'))
+        code, error = self.beyin('preferences', flag, 'target')
+        self.assertEqual((code, path.read_bytes()), (1, b'{not json'))
+        self.assertIn('fix or remove it first', error['message'])
         path.unlink()
         self.assertEqual(self.beyin('preferences', flag, '3rdparty', flag, 'target')[0], 0)
         saved = self.beyin('preferences', '--index-include-dir', '3RDPARTY')[1]

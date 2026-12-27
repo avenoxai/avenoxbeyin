@@ -84,7 +84,8 @@ class BlockTextTest(InstalledCase):
     def test_generated_block_gives_each_rule_once(self):
         for name, block in self.blocks.items():
             with self.subTest(file=name):
-                for rule in (*CLAUSES, 'existing notes change only through `note-read` and `note-edit`'):  # #465
+                for rule in (*CLAUSES, 'existing notes change only through `note-read` and `note-edit`',
+                             'Only when the user asks: `beyin-kontrol`'):  # #465
                     self.assertIn(rule, block)
                 self.assertEqual(block.count('`note-edit`'), 1)
                 self.assertNotIn('istenmesini beklemeden', block)  # the same rule a second time, in Turkish

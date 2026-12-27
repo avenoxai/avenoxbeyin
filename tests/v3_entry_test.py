@@ -437,6 +437,7 @@ class LeadingGlobalOptionsTest(unittest.TestCase):
         for args in [('--vault', vault, '--state', state), (f'--vault={vault}', f'--state={state}')]:
             self.assertEqual(self.output(*args, 'triage', '--human'), triage)
     def test_vault_before_note_commands_preserves_json_contract(self):
+        self.assertEqual(load_entry()._scan_leading_argv(['--', 'note-read', 'notes/a.md'])[0], 'note-read')
         source = 'notes/LeadingOpt.md'
         create_req = {'source': source, 'expected_sha256': None, 'content': '# Leading Option Test\n'}
         edited = self.run_entry('--vault', str(self.vault), 'note-edit', '--human', '--file', '-', payload=create_req)

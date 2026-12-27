@@ -138,8 +138,11 @@ class DetectTest(Base):
             before, found = self.tree(vault), devices.detect(vault, state)
             self.assertEqual(found["obsidian"]["sync_plugin"], expected, content)
             self.assertEqual(self.tree(vault), before)
-            needs = found['levels']['phone']['needs_per_option']['obsidian-sync']
-            self.assertIn('subscription' if expected else 'core plugin', ' '.join(needs))
+            options = found['levels']['phone']['needs_per_option']
+            self.assertEqual(options['other'], [])
+            needs = ' '.join(options['obsidian-sync'])
+            self.assertIn('subscription', needs)
+            self.assertIn('cannot see' if expected else 'core plugin', needs)
             self.assertEqual(found['current_fit']['level'], 'solo')
         self.assertEqual(list(state.iterdir()), [])
         self.assertFalse(found["git"]["repository"])
@@ -259,7 +262,7 @@ class CliTest(Base):
     def test_invalid_cli_options(self):
         vault, state = self.machine()
         for args, flag in [(('--level', 'phone'), '--plan'), (('--plan', '--level', 'hub'), 'invalid choice'),
-                           (('--push',), '--sync-once'), (('--sync-once',), 'computers')]:
+                           (('--push',), '--push is only valid with --sync-once'), (('--sync-once',), 'computers')]:
             code, _, err = self.run_cli(vault, state, 'devices', *args)
             self.assertNotEqual(code, 0)
             self.assertIn(flag, err)

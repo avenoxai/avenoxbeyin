@@ -61,10 +61,19 @@ class DecisionQualityTest(unittest.TestCase):
             found = self.store.retrieve(query)['records']
             self.assertEqual([record['source'] for record in found], [expected + '.md'])
     def test_aliases_are_retrieved_and_private_aliases_stay_private(self):
-        self.note('target', 'Klipler aynı karede kesilir.', aliases=['audio offset', 'ses ofseti'])
+        aliases = ['audio offset', 'ses ofseti'] + [f'alias{i}' for i in range(30)] + ['fazlalık']
+        self.note('target', 'Klipler aynı karede kesilir.', aliases=aliases)
         self.note('hidden', 'Private.', aliases=['audio offset'], visibility='private')
         self.assertEqual([r['id'] for r in self.store.retrieve('audio offset')['records']], ['target'])
+        self.assertTrue(self.store.retrieve('fazlalık')['abstained'])
         self.assertEqual([r['id'] for r in self.store.retrieve('ses ofseti', strict=True)['records']], ['target'])
+    def test_candidate_pool_includes_long_notes_and_bounds_the_limit(self):
+        self.note('long', 'Quartz deployment ' * 500)
+        self.note('target')
+        pool = self.store.candidates('Quartz deployment', limit=2)
+        self.assertCountEqual([r['id'] for r in pool], ['long', 'target'])
+        with self.assertRaises(ValueError):
+            self.store.candidates('Quartz deployment', limit=129)
     def test_oversized_metadata_does_not_consume_source_slot(self):
         self.note('z', 'Quartz deployment rollback procedure.', facts={'huge': 'x' * 10000})
         self.note('target')
@@ -97,7 +106,12 @@ class DecisionQualityTest(unittest.TestCase):
         self.assertTrue(context['records'][0]['text_truncated'])
         self.assertEqual(context['omitted_count'], 1)
         text, delivered = runtime.render_context(context, 2000)
-        self.assertEqual((json.loads(text)['omitted_count'], delivered['truncated']), (1, True))
+        shown = json.loads(text)
+        self.assertEqual((shown['omitted_count'], delivered['truncated']), (1, True))
+        self.assertFalse(shown['abstained'])
+        self.assertTrue(shown['truncated'])
+        self.assertTrue(shown['records'][0]['text_truncated'])
+        self.assertNotIn('stale_count', shown)
         _, empty = runtime.render_context(context, 300)
         self.assertEqual(empty['omitted_count'], 2)
     def test_high_confidence_prior_conflict_requires_source_inspection(self):
