@@ -14,6 +14,11 @@ from v3_yakala_window_helpers import fake_tkinter, seen, y
 
 PAGE = 'https://example.org/page'
 
+class PreviewFitTest(unittest.TestCase):
+    def test_fits_both_axes_and_enlarges_small_pictures(self):
+        self.assertEqual(y._preview_fit(800, 400, 800, 100), 0.25)
+        self.assertEqual(y._preview_fit(80, 40, 800, 100), 2)
+
 class EscapeScopeTest(unittest.TestCase):
     def test_esc_in_a_preview_window_is_left_to_the_preview(self):
         self.assertIsNone(y._escape_scope(77, 42, 99, own={77}))

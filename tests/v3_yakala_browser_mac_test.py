@@ -314,3 +314,46 @@ class MacReaderPacketTest(unittest.TestCase):
                 result, read = self.invoke(request, platform, kind)
                 self.assertEqual(result, {'error': 'request-invalid'})
                 read.assert_not_called()
+
+class NativeAXTest(unittest.TestCase):
+    def test_typed_document_and_ownership(self):
+        import ctypes as C
+        native, cf = Mock(), Mock()
+        native.AXUIElementCreateApplication.return_value = 41
+        native.AXUIElementCreateSystemWide.return_value = 42
+        with patch.object(C, 'CDLL', side_effect=[native, cf]):
+            ax = y._MacAX(41)
+
+        # A page URL owns its string, and the copied array owns its child.
+        def output(value):
+            def copy(*args):
+                args[-1]._obj.value = value
+                return 0
+            return copy
+
+        cf.CFGetTypeID.side_effect = {1: 11, 2: 12, 3: 13, 4: 14, 5: 15}.__getitem__
+        cf.CFURLGetTypeID.return_value, cf.CFStringGetTypeID.return_value = 11, 12
+        cf.CFURLGetString.return_value, cf.CFStringGetLength.return_value = 2, len(PAGE)
+        cf.CFStringGetCString.side_effect = lambda _, buf, *_args: setattr(buf, 'value', PAGE.encode()) or True
+        native.AXUIElementCopyAttributeValue.side_effect = output(1)
+        self.assertEqual(ax.text(41, 'AXURL'), PAGE)
+        self.assertIsNone(ax.element(41, 'AXURL'))
+        self.assertIsNone(ax.flag(41, 'AXURL'))
+        cf.CFNumberGetTypeID.return_value = 13
+        native.AXUIElementCopyAttributeValue.side_effect = output(3)
+        cf.CFNumberGetValue.side_effect = lambda _, kind, out: setattr(out._obj, 'value', 0.5) or True
+        self.assertEqual(ax.number(41, 'AXLoadingProgress'), 0.5)
+        self.assertEqual(cf.CFNumberGetValue.call_args.args[1], 13)  # kCFNumberDoubleType
+        cf.CFArrayGetTypeID.return_value, native.AXUIElementGetTypeID.return_value = 14, 15
+        native.AXUIElementGetAttributeValueCount.side_effect = output(1)
+        native.AXUIElementCopyAttributeValues.side_effect = output(4)
+        cf.CFArrayGetCount.return_value, cf.CFArrayGetValueAtIndex.return_value = 1, 5
+        self.assertEqual(ax.children(41), [5])
+        native.AXUIElementCopyAttributeValue.side_effect = output(1)
+        self.assertIsNone(ax.bounds(41))
+        ax.close()
+        released = [call.args[0] for call in cf.CFRelease.call_args_list]
+        self.assertIn(1, released)
+        self.assertIn(4, released)
+        self.assertNotIn(2, released)
+        self.assertNotIn(5, released)

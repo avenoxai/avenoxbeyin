@@ -35,6 +35,8 @@ class AgentNoteGatesTest(fixtures.AgentFiles):
 
     def test_alias_cannot_open_a_sensitive_entry(self):
         job = self.running()
+        self.note('Paßwords.md', 'GIZLI')
+        self.assertRaises(ValueError, self.read, job, 'Paßwords.md')
         for alias, actual in (('ſecrets/bank.md', 'secrets/bank.md'), ('Paßwords/mail.md', 'Passwords/mail.md'),
                               ('notes/credentialſ.md', 'notes/credentials.md'), ('ſ̧ifreler/wifi.md', 'Şifreler/wifi.md')):
             path = self.note(actual, 'GIZLI-' + actual)
@@ -62,7 +64,7 @@ class AgentNoteGatesTest(fixtures.AgentFiles):
         job = self.running()
         for title, word in (('Fatura özeti', 'fatura'), ('ÖZEL gün listesi', 'ozel'), ('Müşteriler', 'musteriler'),
                             ('Şifre değişimi', 'sifre'), ('API token notu', 'token'), ('My Passwords', 'passwords')):
-            self.assertRaisesRegex(ValueError, word, self.write, job, title, 'İçerik.')
+            self.assertRaisesRegex(ValueError, word + '.*retry write_note', self.write, job, title, 'İçerik.')
         self.assertRaisesRegex(ValueError, 'Windows', self.write, job, 'CON', 'İçerik.')
         self.assertEqual(list(yakala._agent_job_notes(self.vault, self.state, job).iterdir()), [])
 

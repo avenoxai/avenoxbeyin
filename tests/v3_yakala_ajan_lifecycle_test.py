@@ -38,6 +38,28 @@ class AgentProcessIdentityTest(unittest.TestCase):
                         patch.object(Path, 'read_text', read):
                     self.assertEqual(yakala._agent_process_identity(123), expected)
 
+    def test_native_birth_distinguishes_reused_pids(self):
+        def times(handle, created, *_):
+            created._obj.value = 987654321
+            return 1
+
+        with simulated('nt', 'win32'), patch('ctypes.WinDLL', create=True) as dll:
+            kernel = dll.return_value
+            kernel.OpenProcess.return_value = 321
+            kernel.WaitForSingleObject.return_value = 258
+            kernel.GetProcessTimes.side_effect = times
+            self.assertEqual(yakala._agent_process_identity(123)['birth'], '987654321')
+            kernel.CloseHandle.assert_called_once_with(321)
+
+        def info(pid, flavor, arg, address, size):
+            data = address._obj
+            data.pid, data.start_sec, data.start_usec = pid, 1700000000, 998877
+            return size
+
+        with simulated('posix', 'darwin'), patch('ctypes.CDLL') as lib:
+            lib.return_value.proc_pidinfo.side_effect = info
+            self.assertEqual(yakala._agent_process_identity(123)['birth'], '1700000000:998877')
+
     def test_ambiguous_process_ownership_is_distinct_from_exit(self):
         with simulated('posix', 'linux'), patch.object(Path, 'read_text') as stat:
             stat.side_effect = [ProcessLookupError(), PermissionError(), '321 (foreign) R ' + '0 ' * 25]

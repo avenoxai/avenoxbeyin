@@ -28,7 +28,8 @@ class WindowsPolicyTest(YakalaCase):
             return y._collect_windows(context, '/unused', '/unused')
 
     def test_fragments_and_ports_that_name_different_sources(self):
-        for page in ('https://web.telegram.org/a/#-',
+        for page in ('https://mail.google.com/mail/u/0/#inbox/FMfcgzQXKWdJbXqL',
+                     'https://web.telegram.org/a/#-',
                      'https://web.telegram.org/k/#@'):
             self.assertNotEqual(y.canonical(page + '1001'), y.canonical(page + '1002'))
         video = 'https://youtube.com/watch?v=abcdefghijk'
@@ -49,6 +50,7 @@ class WindowsPolicyTest(YakalaCase):
         self.assertEqual([fresh(10), fresh(11)], [False, True])
         y._clipboard_saved(self.vault, 11, self.state, 'first')
         self.assertEqual([fresh(11), fresh(12), fresh(0)], [False, True, False])
+        self.assertFalse(y.clipboard_fresh(self.vault, 5, self.state, 5, 'after-restart'))
 
     def test_source_change_after_hotkey_never_selects_new_clipboard(self):
         got = self.collect({'pano_sira': 11}, {'text': 'later', 'sequence': 12}, fresh=True)
@@ -63,6 +65,24 @@ class WindowsPolicyTest(YakalaCase):
             self.assertIs(result['shot'], shot)
             self.assertFalse(next(s for s in result['sources'] if s['key'] == 'w')['on'])
             self.assertEqual(y._source_arguments(result['sources'])['url'], url)
+
+    def test_page_can_be_selected_instead_of_hovered_link(self):
+        page = 'https://example.org/page'
+        sources = y.windows_sources(dict(url=page, url_imlec=page + '/link'), page, True)
+        _, tab = sources
+        self.assertEqual(y._source_arguments(sources)['url'], page + '/link')
+        self.assertTrue(tab['clipboard'])
+        for source in sources:
+            y._source_toggle(sources, source)
+        self.assertEqual(y._source_arguments(sources)['url'], page)
+
+    def test_switch_after_reading_chrome_drops_the_hovered_link(self):
+        with patch.object(y, '_win_foreground', side_effect=[42, 0]), \
+                patch.object(y, 'windows_browser_url', return_value=None), \
+                patch.object(y, 'windows_hovered_link', return_value=('https://example.org/link', 'Link')) as hover:
+            result = y.windows_enrich(dict(hwnd=42, uygulama='chrome', imlec=[10, 20]))
+        self.assertEqual(hover.call_args.args[2], [10, 20])
+        self.assertFalse(result.get('url_imlec') or result.get('baslik_imlec'))
 
     def test_failed_source_acquisition_removes_owned_image(self):
         image = {'folder': 'private'}
@@ -131,6 +151,13 @@ class CommitAndFilesTest(YakalaCase):
         self.assertEqual(list(self.vault.iterdir()), [target])
         self.assertEqual(list((self.state / 'yakala').iterdir()), [])
 
+    def test_failed_stream_open_closes_the_staging_descriptor(self):
+        with patch.object(y.os, 'fdopen', side_effect=OSError) as opened, \
+                patch.object(y.os, 'close', wraps=os.close) as close:
+            self.assertRaises(OSError, y.write_card, self.vault / 'card.md', {}, 'Taslak')
+        close.assert_any_call(opened.call_args.args[0])
+        self.assertEqual(list(self.vault.iterdir()), [])
+
     def test_failure_during_copy_or_card_commit_keeps_only_the_original(self):
         source = self.file('a.txt', 'private')
         for files, error in (([source, self.root / 'missing'], ValueError), ([source], PermissionError)):
@@ -140,6 +167,12 @@ class CommitAndFilesTest(YakalaCase):
                 self.assertEqual(list(y.inbox(self.vault, self.state).rglob('a.txt')), [])
 
 class ReaderProcessTest(unittest.TestCase):
+    def test_private_readers_answer_without_a_vault(self):
+        for flag, kind, error in (('_win-read', 'wgc', 'ValueError'), ('_mac-read', 'browser', 'request-invalid')):
+            with self.subTest(flag=flag):
+                result = y._process_packet([sys.executable, y.__file__, flag, kind], {}, 10)
+                self.assertEqual(result, {'error': error})
+
     def test_reader_failures_and_next_read(self):
         def read(script, timeout=5, cancel=None):
             return y._process_packet([sys.executable, '-c', script], {}, timeout, cancel)
@@ -174,6 +207,11 @@ class ImageBackendTest(YakalaCase):
         super().setUp()
         self.context = {'schema': 2, 'hwnd': 42}
         self.valid = dict(png=png(2, 2), width=2, height=2)
+
+    def test_row_padding_stays_out_of_the_picture(self):
+        import ctypes as C
+        pixels = C.create_string_buffer(b'abcdPAD!efghPAD!')
+        self.assertEqual(y._mapped_rows(C.addressof(pixels), 8, 1, 2, 1, 2), b'abcdefgh')
 
     def test_window_image_never_falls_back_to_the_desktop(self):
         broken = dict(self.valid, png=b'broken')
@@ -217,6 +255,14 @@ class ImageBackendTest(YakalaCase):
             fake.PhotoImage.assert_not_called()
 
 class ProtocolClientTest(unittest.TestCase):
+    def test_popup_announces_its_window_and_process(self):
+        pipe = Mock()
+        with patch.object(y, '_win_hwnd', return_value=123):
+            y._WindowSession(Mock(), 'a' * 32, pipe).ready()
+        message = pipe.send.call_args.args[0]
+        self.assertTrue(y._protocol_valid(message, 'a' * 32, ('READY',)))
+        self.assertEqual((message['hwnd'], message['pid']), (123, os.getpid()))
+
     def test_only_matching_focus_preserves_the_initial_context(self):
         def packet(kind, capture='b', **data):
             return y._protocol_message(kind, 'a' * 32, capture_id=capture * 32, source_hwnd=77, **data)

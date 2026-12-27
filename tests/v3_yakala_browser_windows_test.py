@@ -398,3 +398,75 @@ class ChromiumCommittedURLTest(unittest.TestCase):
             self.assertIsNone(self.committed(shown, second, document=DOCUMENT)[0], second)
         for value in (PAGE, shown):
             self.assertIsNone(self.committed(value, value, document=DOCUMENT, foreground=(42, 0))[0], value)
+
+class NativeDocumentTest(unittest.TestCase):
+    def test_reader_preserves_point_and_rechecks_yandex_identity(self):
+        point = [-10, 20]
+        with patch.object(y, '_process_packet', return_value=DOCUMENT) as run:
+            self.assertEqual(y._windows_document_snapshot(42, 'browser', point), DOCUMENT)
+            argv, request, timeout, _ = run.call_args.args
+            self.assertEqual((argv[-2:], request, timeout),
+                             (['_win-read', 'browser_document'], dict(hwnd=42, app='browser', at=point), y.OPERA_TIMEOUT))
+        with patch.object(y, '_win_document_identity', side_effect=[1, 1, 1, 2]), \
+                patch.object(y, '_opera_snapshot', return_value=DOCUMENT):
+            self.assertEqual(y._document_browser_snapshot(42, 'browser', point), DOCUMENT)
+            self.assertEqual(y._document_browser_snapshot(42, 'browser', point), {})
+
+    def test_msaa_negative_child_and_owned_results(self):
+        ole, auto, access = Mock(), Mock(), Mock()
+        ole.CoInitializeEx.return_value = 0
+        text = C.create_unicode_buffer(PAGE)
+        auto.SysStringLen.return_value = len(PAGE)
+
+        def root(window, kind, iid, out):
+            out._obj.value = 1
+            return 0
+
+        def hit(point, obj, child):
+            obj._obj.value = 2
+            child._obj.vt, child._obj.v1 = 3, 0xfffffff9
+            return 0
+
+        def children(obj, start, count, values, obtained):
+            obtained._obj.value = obtained_count
+            values[0].vt, values[0].v1 = 9, 1002
+            return 0
+
+        obtained_count = 1
+        released = []
+        def call(obj, slot, *args, **options):
+            if slot == 2:
+                released.append(obj.value)
+            elif slot == 7:
+                args[-1]._obj.value = 1001  # parent IDispatch, not an IAccessible
+            elif slot == 13:
+                args[-1]._obj.vt, args[-1]._obj.v1 = 3, 15
+            elif slot == 22:
+                self.assertEqual((args[-1].vt, args[-1].v1), (3, 0xfffffff9))
+                for out, value in zip(args, (-40, 0, 100, 80)):
+                    out._obj.value = value
+            else:
+                args[-1]._obj.value = {0: obj.value % 1000, 8: 1, 11: C.addressof(text)}[slot]
+            return 0
+
+        access.AccessibleObjectFromWindow.side_effect = root
+        access.AccessibleObjectFromPoint.side_effect = hit
+        access.AccessibleChildren.side_effect = children
+        with patch.object(C, 'WinDLL', side_effect=[ole, auto, access], create=True), \
+                patch.object(y, '_com_call', side_effect=call):
+            api = y._WindowsMSAA()
+            window = api.root(42)
+            doc, = api.children(window, 1)
+            obtained_count = 0
+            self.assertRaises(OSError, api.children, window, 1)
+            link = api.at_point((-10, 20))
+            self.assertEqual(link[1], -7)
+            self.assertEqual(api.identity(api.parent(link)), api.identity(doc))
+            self.assertEqual(api.parent(doc)[0].value, window[0].value)
+            self.assertEqual(api.integer(doc, 13), 15)
+            self.assertEqual(api.text(doc, 11), PAGE)
+            self.assertEqual(api.rectangle(link), (-40, 0, 100, 80))
+            api.close()
+        self.assertCountEqual(released, [1, 2, 2, 2, 1001, 1])
+        auto.SysFreeString.assert_called_once()
+        ole.CoUninitialize.assert_called_once()

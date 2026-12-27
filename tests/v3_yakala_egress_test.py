@@ -280,7 +280,7 @@ class UserProxyChainTest(unittest.TestCase):
                 proxy, guard = self.guard({'all': f'{prefix}127.0.0.1:{self.upstream.port}'} if prefix else {})
                 tunnel = ask(proxy, b'CONNECT ornek.example:443 HTTP/1.1\r\n\r\n',
                              b'GET /tunel HTTP/1.1\r\nHost: ornek.example\r\nConnection: close\r\n\r\n')
-                plain = ask(proxy, b'GET http://ornek.example/duz?a=1 HTTP/1.1\r\nHost: ornek.example\r\n\r\n')
+                plain = ask(proxy, b'GET http://ornek.example/duz;sid=1?a=1 HTTP/1.1\r\nHost: ornek.example\r\n\r\n')
                 for reply in (plain, tunnel):
                     self.assertIn(b'Acik makale metni.', reply)
                 for request in (b'CONNECT 127.0.0.1:%d' % self.pages.secret, b'GET http://localhost/',
@@ -293,7 +293,7 @@ class UserProxyChainTest(unittest.TestCase):
                 self.assertEqual(self.upstream.asked, [address(443), address(80)] if prefix else [])
                 self.assertEqual([h['Host'] for h in self.pages.headers], ['ornek.example'] * 2)
                 self.assertFalse(any('Proxy-Authorization' in h for h in self.pages.headers))
-                self.assertEqual(self.pages.hits, {'public': ['/tunel', '/duz?a=1'], 'secret': []})
+                self.assertEqual(self.pages.hits, {'public': ['/tunel', '/duz;sid=1?a=1'], 'secret': []})
                 self.assertIn('https://ic-ag.example:443/', guard.blocked)
                 self.assertIn(f'http://127.0.0.1:{self.pages.secret}/gizli', guard.blocked)
 

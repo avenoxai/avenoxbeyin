@@ -187,6 +187,14 @@ class LinuxBrowserBoundaryTest(unittest.TestCase):
             with patch.dict(os.environ, {k: v for k, v in env.items() if v}, clear=True), patch.object(y.sys, 'platform', 'linux'):
                 self.assertEqual(y._linux_x11_session(), ok, env)
 
+    def test_browser_identity_includes_start_time(self):
+        from unittest.mock import mock_open
+        record = '210 (fire fox) S ' + '0 ' * 18 + '12345 0'
+        with patch.object(os, 'readlink', return_value=IDENTITY[1]), \
+                patch.object(os, 'stat', return_value=Mock(st_dev=1, st_ino=90)), \
+                patch('builtins.open', mock_open(read_data=record)):
+            self.assertEqual(y._linux_process_identity(210), IDENTITY)
+
     def test_spoofed_name_and_invalid_pid_cannot_select_browser(self):
         with patch.object(y.os, 'readlink', return_value='/usr/bin/terminal'), patch('builtins.open') as opened:
             self.assertIsNone(y._linux_process_identity(210))
@@ -311,4 +319,40 @@ class LinuxNativeAbiTest(unittest.TestCase):
         self.assertIsNone(api.pointer(99))
         chain[52] = 100
         self.assertIsNone(api.pointer(52))
+        api.close()
+
+    def test_x11_property_checks_type_and_frees_the_buffer(self):
+        api, lib = self.x11()
+        data = C.c_ulong(0xfedcba98)
+        def read(*args):
+            for out, value in zip(args[7:], (33, 32, 1, 0, C.addressof(data))):
+                out._obj.value = value
+            return 0
+        lib.XGetWindowProperty.side_effect = read
+        self.assertEqual(api.property(1, b'_NET_ACTIVE_WINDOW', 33), data.value)
+        self.assertIsNone(api.property(1, b'_NET_WM_PID', 6))
+        self.assertEqual([c.args[0].value for c in lib.XFree.call_args_list], [C.addressof(data)] * 2)
+        api.close()
+
+    def test_atspi_releases_names_and_rejects_partial_outputs(self):
+        lib, glib, objects = Mock(), Mock(), Mock()
+        lib.atspi_init.return_value, lib.atspi_get_desktop_count.return_value = 0, 1
+        with patch.object(C, 'CDLL', side_effect=[lib, glib, objects]):
+            api = y._LinuxAtspi()
+        name = C.create_string_buffer('İzmir'.encode())
+        lib.atspi_accessible_get_name.return_value = C.addressof(name)
+        self.assertEqual(api.name(1), 'İzmir')
+        glib.g_free.assert_called_once_with(C.addressof(name))
+
+        def fail(*args):
+            args[-1]._obj.value = 12
+            return 13
+        for read, function in ((api.pid, lib.atspi_accessible_get_process_id),
+                               (api.rect, lib.atspi_component_get_extents),
+                               (api.parent, lib.atspi_accessible_get_parent)):
+            function.side_effect = fail
+            self.assertRaisesRegex(ValueError, 'atspi-call', read, 1)
+        self.assertEqual(glib.g_error_free.call_count, 3)
+        glib.g_free.assert_called_with(13)
+        objects.g_object_unref.assert_called_with(13)
         api.close()

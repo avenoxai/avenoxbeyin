@@ -105,6 +105,21 @@ class PublicationFallbackTest(StorageFiles):
         self.assertFalse(target.exists())
         self.assertEqual(replaced[0].read_bytes(), b'REPLACEMENT OWNED BY ANOTHER WRITER')
 
+    def test_windows_publication_never_replaces(self):
+        source, target = self.vault / 'stage', self.vault / 'user'
+        with patch.object(sys, 'platform', 'win32'), patch.object(yakala, 'os') as win:
+            win.name = 'nt'
+            yakala._agent_rename_noreplace(source, target)
+            win.rename.assert_called_once_with(source, target)
+
+    def test_mac_publication_requires_exclusive_rename(self):
+        source, target = self.vault / 'stage', self.vault / 'user'
+        with patch.object(sys, 'platform', 'darwin'), patch.object(ctypes, 'CDLL') as lib:
+            rename = lib.return_value.renamex_np
+            rename.return_value = 0
+            yakala._agent_rename_noreplace(source, target)
+            rename.assert_called_once_with(os.fsencode(source), os.fsencode(target), 4)
+
     def test_missing_native_symbol_does_not_fall_back_to_overwriting_rename(self):
         with patch.object(sys, 'platform', 'linux'), patch.object(ctypes, 'CDLL', return_value=object()), \
                 patch.object(yakala.os, 'replace') as replace, patch.object(yakala.os, 'rename') as rename:

@@ -1,4 +1,5 @@
 import io
+import os
 import queue
 import subprocess
 import threading
@@ -285,3 +286,12 @@ class JsonPipeDirectTest(unittest.TestCase):
         self.addCleanup(pipe.finish)
         self.assertTrue(pipe.failed.wait(1))
         self.assertIsNone(pipe.receive())
+
+    def test_activation_reaches_the_reader_over_a_real_pipe(self):
+        read, write = os.pipe()
+        pipe = y._JsonPipe(os.fdopen(read, 'rb'), os.fdopen(write, 'wb'))
+        self.addCleanup(pipe.finish)
+        self.addCleanup(pipe.writer.close)
+        message = released_message('ACTIVATE', 'a' * 32, context={'pencere': 'Şehir'})
+        self.assertTrue(pipe.send(message))
+        self.assertTrue(wait_until(lambda: pipe.receive() == message, 5))

@@ -250,7 +250,7 @@ class AgentAutomaticClientTest(AgentFiles):
         before = self.config_path.read_bytes()
         for command in (['kur', '--ajan'], ['ajan']):
             for terminal in (True, False):
-                with self.assertRaisesRegex(ValueError, 'Iki istemci'):
+                with self.assertRaisesRegex(ValueError, 'Iki istemci.*--ajan claude.*--ajan codex'):
                     self.cli(*command, 'otomatik', '--json', terminal=terminal)
                 self.ask.assert_not_called()
                 self.install.assert_not_called()
@@ -262,6 +262,8 @@ class AgentAutomaticClientTest(AgentFiles):
         self.cli('kur', terminal=True)
         self.ask.assert_not_called()
         self.assertFalse(self.config_path.exists())
+        self.cli('kur', '--ajan', 'codex', '--json', terminal=True)
+        self.ask.assert_not_called()
         self.cli('ajan', 'codex')
         self.executable.assert_not_called()
         for answer, client in (('1', 'claude'), ('codex', 'codex')):
@@ -622,6 +624,11 @@ class AgentWindowViewTest(AgentFiles):
                 self.assert_claude_boundary(argv, result['session_id'])
                 self.assertEqual(argv[argv.index('--permission-mode') + 1], 'dontAsk')
 
+    def test_windows_limit_counts_utf16_and_the_terminator(self):
+        command = ['cli', '🚀' * 16381]  # 4 units for "cli ", plus 32762 and the final NUL
+        self.assertEqual(yakala._agent_windows_argv(command), command)
+        self.assertRaises(ValueError, yakala._agent_windows_argv, ['cli', command[1] + 'x'])
+
     def test_valid_request_can_exceed_createprocess_limit_after_json_and_quoting(self):
         result, saved_job, card = self.windowed(request='"' * yakala.AGENT_MAX_REQUEST)
         for character in ('"', '\\', '\U0001F680', '\x01'):
@@ -694,6 +701,12 @@ class AgentCodexWindowSessionTest(AgentFiles):
                          b'\n' + b'\xff' * 100000)  # The transcript must never be decoded.
         os.utime(path, ns=(self.started_ns + 2000000000, self.started_ns + 2000000000))
         return session, path
+
+    def test_first_millisecond_belongs_only_to_the_matching_vault(self):
+        session, _ = self.rollout()
+        start = self.started_ns + 1_000_999_999
+        self.assertEqual(yakala._agent_codex_window_session(self.vault, start), session)
+        self.assertIsNone(yakala._agent_codex_window_session(self.vault.parent, start))
 
     def test_two_new_sessions_in_the_vault_are_ambiguous(self):
         self.rollout()
@@ -1103,6 +1116,8 @@ class AgentPopupTest(AgentFiles):
 
 class AgentWorkerLaunchTest(AgentFiles):
     def test_detaches_from_popup_without_a_shell_or_inherited_pipes(self):
+        parent = dict(CLAUDECODE='1', CLAUDE_CODE_CHILD_SESSION='1', CLAUDE_CODE_ENTRYPOINT='cli')
+        self.enterContext(patch.dict(os.environ, parent))
         self.spawn.stop()
         self.enterContext(patch.multiple(yakala, NO_WINDOW=0x08000000, _windows_python=lambda *a: sys.executable,
                                          _windows_safe_command=lambda argv: argv))
@@ -1110,6 +1125,7 @@ class AgentWorkerLaunchTest(AgentFiles):
             with simulated(name, platform), patch.object(subprocess, 'Popen') as launch:
                 yakala._agent_spawn_worker(self.vault, self.state)
                 options = launch.call_args.kwargs
+                self.assertFalse(parent.keys() & options['env'].keys())
                 self.assertTrue(options['close_fds'])
                 self.assertFalse(options.get('shell'))
                 self.assertEqual(options['stdin'], subprocess.DEVNULL)
@@ -1142,6 +1158,11 @@ class AgentPlatformTest(unittest.TestCase):
         with mock.patch.object(yakala.sys, 'platform', platform), mock.patch.object(yakala.subprocess, 'run') as run, \
                 mock.patch.object(yakala, '_agent_log', create=True) as log:
             yield run, log
+
+    def test_non_executable_client_is_refused_on_posix(self):
+        client = self.file('claude')
+        with patch.object(sys, 'platform', 'linux'), patch.object(os, 'access', return_value=False):
+            self.assertRaises(PermissionError, yakala._agent_executable, 'claude', client)
 
     def test_npm_shims_run_only_the_package_with_a_trusted_executable(self):
         shim = self.file('npm/claude.cmd', 'THIS MUST NEVER EXECUTE')
@@ -1208,6 +1229,38 @@ class AgentPlatformTest(unittest.TestCase):
         self.assertNotIn(b'card-123', options['input'])
         self.assertEqual((options['creationflags'], options['timeout']), (0x08000000, 5))
         return command, json.loads(options['input'])
+
+    def test_windows_shortcut_sets_app_id_and_releases_interfaces(self):
+        ole = Mock()
+        ole.CoInitializeEx.return_value = 0
+        def create(*args):
+            args[-1]._obj.value = 1
+            return 0
+
+        ole.CoCreateInstance.side_effect = create
+        handles = iter((2, 3))
+        released, saved, names = [], [], []
+        def call(obj, slot, types=(), args=(), **options):
+            if slot == 0:
+                args[-1]._obj.value = next(handles)
+            elif slot == 2:
+                released.append(obj.value)
+            elif slot == 6 and obj.value == 2:
+                names.append(C.wstring_at(args[1]._obj.text))
+            elif slot == 6 and obj.value == 3:
+                saved.append(args[0])
+
+        with patch.object(C, 'WinDLL', return_value=ole, create=True), patch.object(yakala, '_abi_call', call):
+            yakala._agent_write_toast_shortcut('test.lnk', 'python.exe', 'args', '.')
+        self.assertEqual((names, saved, released), ([yakala.AGENT_TOAST_AUMID], ['test.lnk'], [3, 2, 1]))
+        ole.CoUninitialize.assert_called_once()
+
+    def test_com_failure_is_a_signed_hresult(self):
+        fail = C.CFUNCTYPE(C.c_int32, C.c_void_p)(lambda obj: -2147467259)
+        table = (C.c_void_p * 1)(C.cast(fail, C.c_void_p))
+        instance = (C.c_void_p * 1)(C.cast(table, C.c_void_p))
+        with patch.object(C, 'WINFUNCTYPE', C.CFUNCTYPE, create=True):
+            self.assertRaisesRegex(OSError, '80004005', yakala._abi_call, instance, 0)
 
     def test_registered_toast_uses_a_static_script_and_private_stdin(self):
         target = 'Notlar/sonuç & #100% +.md'
@@ -1480,6 +1533,12 @@ class AgentBridgeFilesTest(AgentBridgeCase):
         self.assertIn('Bu isin pano metni', self.call('read_note', path=own['path'])['text'])
         result = self.call('write_note', title='Ozet', content='Sonuc metni')
         self.assertIn('Sonuc metni', self.call('read_note', path=result['path'])['text'])
+
+    def test_more_than_thirty_matches_signals_truncation(self):
+        for i in range(31):
+            self.note(f'knowledge/{i}.md', 'Ortak sözcük')
+        result = self.call('search_notes', query='sözcük')
+        self.assertEqual((len(result['matches']), result['truncated']), (30, True))
 
     def test_search_excludes_hidden_sensitive_and_attachment_folders(self):
         self.note('.cache/needle.md', 'needle')
