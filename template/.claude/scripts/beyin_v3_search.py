@@ -549,8 +549,10 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
     """([[score, record, passage number, second one, its wording]], [{word: spellings} of each wording], notes changed
     since the sync), best first: fresh, visible and of the statuses asked for; `limit` of them, or None for all."""
     query, about, spelled, best, names, doubts = wordings[0], automatic and asks_about_topic(wordings[0]), [], {}, [], []
+    asks = set()  # the words of all wordings
     for wording in wordings:
         words, own, linked, second = _question(wording, project, automatic)
+        asks |= words.keys()
         meant = {} if automatic else _users_words(store, db, words, audience, project)
         # The site of a link that only goes along with a question is not what it asks for.
         beside = " ".join(word for word in wording.split() if "://" not in word)
@@ -565,14 +567,15 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         doubts += [(word, stem, test, weights[stem]) for word, (stem, test) in second.items() if stem in weights]
         for row in rows:  # a note is as good as the better wording says, and better when both bring it
             better, worse = sorted((best.get(row[1], [0]), [*row, wording]), key=lambda row: -row[0])
-            best[row[1]] = [better[0] + 0.3 * worse[0], *better[1:]]
+            # The number of a file stays certain, whichever wording holds it.
+            best[row[1]] = [better[0] + 0.3 * worse[0], *better[1:5], max(better[5:6] + worse[5:6]), better[6]]
     found = sorted(best.values(), key=lambda row: -row[0]) if len(wordings) > 1 else list(best.values())
-    if not words and not automatic and project and own & _tokens(query):
+    if not asks and not automatic and project and own & _tokens(query):
         # Nothing but the name of the project: its notes, the latest ones first.
         found = [[0, id, digest, 0, None, 0, query] for id, digest in db.execute(
             "SELECT id, digest FROM notes WHERE level <= ? AND NOT retired ORDER BY updated DESC, id", (LEVELS[audience],))]
     coded = [row for row in found if row[5] == 9]  # a code is certain, and then nothing else is
-    numbered = any("/" in word and word[0].isdigit() for word in words) and re.search(r"\d ?/ ?\d", query)
+    numbered = any("/" in word and word[0].isdigit() for word in asks) and re.search(r"\d ?/ ?\d", " ".join(wordings))
     if automatic and (coded or numbered) or coded and numbered:
         found = coded  # of 2026/481 another file can match all the rest
     elif numbered:  # no note has that number: the rest of the question, but never the note of another case

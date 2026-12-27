@@ -442,6 +442,16 @@ class SearchTest(unittest.TestCase):
 
     def test_two_wordings_bring_the_notes_of_both(self):
         self.assertEqual(set(self.ids("bisiklet zinciri", False, also="kombi ustası")), {"a", "b"})
+        self.write("dava.md", "Dosya 2026/481: zirkon kristal platin duruşma.")
+        self.write("dava2.md", "Dosya 2026/512: duruşma 9 Mart.")
+        self.write("vergi.md", "Vergi beyannamesi martta.", project="atlas")
+        self.write("diger.md", "Başka not.", project="atlas")
+        for query, also, project, wanted in (
+                ("2026/999 duruşma", "hearing date", None, []), ("duruşma", "2026/999 duruşma", None, []),
+                ("2026/481 duruşma", "hearing date", None, ["dava"]), ("2026/481", "zirkon kristal platin", None, ["dava"]),
+                ("atlas vergi", "atlas", "atlas", ["vergi"])):
+            with self.subTest(query=query, also=also):
+                self.assertEqual(self.ids(query, False, also=also, project=project), wanted)
 
     def test_nobody_gets_an_untrusted_or_rejected_note_and_a_retired_one_only_by_its_status(self):
         self.write("u.md", "Teleferik ihalesi kazanıldı.", trust="untrusted")
