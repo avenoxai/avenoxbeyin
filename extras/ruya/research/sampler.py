@@ -6,10 +6,11 @@ Bağımsız, dış servis gerektirmeyen, tekrarlanabilir ve O(N log N) ölçekle
 
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
 from datetime import date
 import hashlib
+from itertools import combinations, groupby
 import math
 import random
 import re
@@ -41,10 +42,9 @@ _DERIVATIVE_KINDS: frozenset[str] = frozenset(
     }
 )
 
+# İçinde "karar" ya da "kural" geçen türlere _is_decision_row bakar.
 _DECISION_KINDS: frozenset[str] = frozenset(
     {
-        "karar",
-        "kural",
         "plan",
         "protokol",
         "politika",
@@ -84,9 +84,9 @@ _KIND_PRIORITY: dict[str, int] = {
     "kopya": 10,
 }
 
+# Üç harften kısa kelimeler zaten atlanır, burada yazmaz.
 _STOP_WORDS: frozenset[str] = frozenset(
     {
-        "ve",
         "veya",
         "ile",
         "ama",
@@ -99,20 +99,7 @@ _STOP_WORDS: frozenset[str] = frozenset(
         "daha",
         "çok",
         "cok",
-        "az",
         "bir",
-        "bu",
-        "şu",
-        "su",
-        "o",
-        "de",
-        "da",
-        "ki",
-        "mi",
-        "mı",
-        "mu",
-        "mü",
-        "ne",
         "nasıl",
         "nasil",
         "her",
@@ -137,7 +124,6 @@ _STOP_WORDS: frozenset[str] = frozenset(
         "gün",
         "gun",
         "hafta",
-        "ay",
         "yıl",
         "yil",
         "saat",
@@ -175,9 +161,7 @@ _STOP_WORDS: frozenset[str] = frozenset(
         "bütün",
         "butun",
         "hem",
-        "ya",
         "ise",
-        "en",
         "ilk",
         "son",
         "yeni",
@@ -192,9 +176,7 @@ _DECISION_TEXT_MARKERS: tuple[str, ...] = (
     "kural:",
     "protokol:",
     "uygulanacak",
-    "uygulanacaktır",
     "yapılacak",
-    "yapılacaktır",
     "zorunlu",
     "bundan sonra",
     "standart olarak",
@@ -209,8 +191,6 @@ _REVERSAL_MARKERS: tuple[str, ...] = (
     "revize",
     "değişti",
     "degisti",
-    "değiştirildi",
-    "degistirildi",
     "bozuldu",
     "arıza",
     "ariza",
@@ -369,8 +349,6 @@ def _hash_hex(data: str, digest_size: int = 8) -> str:
 def _stable_u64(data: str) -> int:
     return int.from_bytes(
         hashlib.blake2b(data.encode("utf-8"), digest_size=8).digest(),
-        byteorder="big",
-        signed=False,
     )
 
 
@@ -400,13 +378,9 @@ def _stem_token(token: str, cache: dict[str, str]) -> str:
 
 def _split_paragraphs(text: str) -> list[str]:
     cleaned = text.replace("\r\n", "\n").replace("\r", "\n").strip()
-    if not cleaned:
-        return []
     blocks = [p.strip() for p in _RE_BLANK_LINES.split(cleaned) if p.strip()]
     if len(blocks) == 1 and "\n" in blocks[0]:
-        lines = [ln.strip() for ln in blocks[0].split("\n") if ln.strip()]
-        if len(lines) > 1:
-            return lines
+        return [ln.strip() for ln in blocks[0].split("\n") if ln.strip()]
     return blocks
 
 
@@ -415,19 +389,13 @@ def _normalize_paragraph(para: str) -> tuple[str, list[str]]:
     no_labels = _RE_TIME_LABEL.sub(" ", lowered)
     no_times = _RE_DATE_TIME.sub(" ", no_labels)
     words = _RE_WORD.findall(no_times)
-    if not words:
-        return "", []
     return " ".join(words), words
-
-
-def _is_derivative_kind(kind_norm: str) -> bool:
-    return kind_norm in _DERIVATIVE_KINDS
 
 
 def _is_decision_row(kind_norm: str, lowered_text: str) -> bool:
     if kind_norm in _DECISION_KINDS or "karar" in kind_norm or "kural" in kind_norm:
         return True
-    if _is_derivative_kind(kind_norm):
+    if kind_norm in _DERIVATIVE_KINDS:
         return False
     return any(marker in lowered_text for marker in _DECISION_TEXT_MARKERS)
 
@@ -476,12 +444,10 @@ class _RowInfo:
     doc_key: str
     area: str
     area_norm: str
-    text: str
     date_str: str
     parsed_date: date | None
     kind: str
     kind_norm: str
-    event_id: str
     event_id_norm: str
     chars: int
     para_hashes: tuple[str, ...]
@@ -552,16 +518,7 @@ def _sanitize_scores(scores: Mapping[str, Any] | None) -> dict[str, float]:
 
 def _normalize_history(history: Mapping[str, Any] | None) -> dict[str, Any]:
     if not isinstance(history, Mapping):
-        return {
-            "version": 1,
-            "last_day": "",
-            "docs": {},
-            "area_stats": {},
-            "blind_area_last_day": {},
-            "blind_area_counts": {},
-            "recent_selected": {},
-            "pattern_history": {},
-        }
+        history = {}
     docs_in = history.get("docs")
     docs_out: dict[str, dict[str, Any]] = {}
     if isinstance(docs_in, Mapping):
@@ -587,13 +544,13 @@ def _normalize_history(history: Mapping[str, Any] | None) -> dict[str, Any]:
                     "first_seen_day": _safe_str(av.get("first_seen_day")),
                 }
 
-    blind_last_in = history.get("blind_area_last_day")
-    blind_last_out: dict[str, str] = {}
-    if isinstance(blind_last_in, Mapping):
-        for k, v in blind_last_in.items():
-            if isinstance(k, str) and isinstance(v, str):
-                blind_last_out[k] = v
+    def string_map(key: str) -> dict[str, str]:
+        entries = history.get(key)
+        if not isinstance(entries, Mapping):
+            return {}
+        return {k: v for k, v in entries.items() if isinstance(k, str) and isinstance(v, str)}
 
+    blind_last_out = string_map("blind_area_last_day")
     blind_cnt_in = history.get("blind_area_counts")
     blind_cnt_out: dict[str, int] = {}
     if isinstance(blind_cnt_in, Mapping):
@@ -601,13 +558,7 @@ def _normalize_history(history: Mapping[str, Any] | None) -> dict[str, Any]:
             if isinstance(k, str) and isinstance(v, (int, float)) and not isinstance(v, bool):
                 blind_cnt_out[k] = max(0, int(v))
 
-    recent_in = history.get("recent_selected")
-    recent_out: dict[str, str] = {}
-    if isinstance(recent_in, Mapping):
-        for k, v in recent_in.items():
-            if isinstance(k, str) and isinstance(v, str):
-                recent_out[k] = v
-
+    recent_out = string_map("recent_selected")
     pat_in = history.get("pattern_history")
     pat_out: dict[str, dict[str, Any]] = {}
     if isinstance(pat_in, Mapping):
@@ -654,24 +605,31 @@ def _apportion_budget(weights: Mapping[str, float], total: int) -> dict[str, int
 def _percentile_ranks(items: Sequence[tuple[int, float]]) -> dict[int, float]:
     """Deterministik ortalama sıralama yüzdeliği [0.0, 1.0]."""
     n = len(items)
-    if n == 0:
-        return {}
     if n == 1:
         return {items[0][0]: 0.5}
     ordered = sorted(items, key=lambda pair: (pair[1], pair[0]))
     out: dict[int, float] = {}
-    i = 0
-    while i < n:
-        j = i
-        val = ordered[i][1]
-        while j + 1 < n and ordered[j + 1][1] == val:
-            j += 1
-        avg_rank = 0.5 * (i + j)
-        pct = avg_rank / (n - 1)
-        for k in range(i, j + 1):
-            out[ordered[k][0]] = pct
-        i = j + 1
+    start = 0
+    for _, tied in groupby(ordered, key=lambda pair: pair[1]):
+        ids = [cid for cid, _ in tied]
+        end = start + len(ids)
+        pct = 0.5 * (start + end - 1) / (n - 1)
+        for cid in ids:
+            out[cid] = pct
+        start = end
     return out
+
+
+def _round_robin(groups):
+    active = deque(iter(group) for group in groups)
+    while active:
+        group = active.popleft()
+        try:
+            item = next(group)
+        except StopIteration:
+            continue
+        yield item
+        active.append(group)
 
 
 def _empty_result(
@@ -721,9 +679,8 @@ def _empty_result(
         "selections": [],
         "areas_covered": [],
     }
-    next_history = dict(prev_history)
-    next_history["last_day"] = day
-    return [], report, next_history
+    prev_history["last_day"] = day
+    return [], report, prev_history
 
 
 def select(
@@ -754,6 +711,7 @@ def select(
     draw_key = day.strip()
 
     safe_budget = max(0, int(budget))
+    # Her iç sözlük ve liste yeni. Bu kopya sonraki günün geçmişi olacak.
     prev_history = _normalize_history(history)
     has_prior_history = bool(
         prev_history["last_day"]
@@ -789,12 +747,7 @@ def select(
     raw_items.sort(key=lambda t: (t[0], t[4], t[1], t[2], t[5], t[6], t[3]))
 
     # Aynı id tekrarını deterministik biçimde tekilleştir.
-    dedup_raw: list[tuple[str, str, str, str, str, str, str]] = []
-    seen_ids: set[str] = set()
-    for tup in raw_items:
-        if tup[0] not in seen_ids:
-            seen_ids.add(tup[0])
-            dedup_raw.append(tup)
+    dedup_raw = (next(group) for _, group in groupby(raw_items, key=lambda row: row[0]))
 
     # 2. Satırları tek geçişte (O(N)) analiz et: paragraf özetleri, kökler, işaretçiler.
     stem_cache: dict[str, str] = {}
@@ -806,7 +759,7 @@ def select(
         area_norm = _tr_lower(area_clean)
         kind_norm = _tr_lower(kind.strip())
         event_id_norm = _tr_lower(event_id.strip())
-        doc_key = doc_id.strip() if doc_id.strip() else f"__row__:{rid}"
+        doc_key = doc_id.strip() or f"__row__:{rid}"
         parsed_dt = _parse_iso_date(date_str)
 
         lowered_full = _tr_lower(text)
@@ -814,8 +767,7 @@ def select(
 
         para_hash_set: set[str] = set()
         substantive_set: set[str] = set()
-        row_stems: list[str] = []
-        row_stems_seen: set[str] = set()
+        row_stems: set[str] = set()
         area_words = set(_RE_WORD.findall(area_norm))
         norm_len_acc = 0
 
@@ -833,19 +785,17 @@ def select(
                     if len(w) < 3 or w.isdigit() or w in _STOP_WORDS or w in area_words:
                         continue
                     st = _stem_token(w, stem_cache)
-                    if len(st) >= 3 and st not in _STOP_WORDS and st not in row_stems_seen:
-                        row_stems_seen.add(st)
-                        row_stems.append(st)
+                    if st not in _STOP_WORDS:
+                        row_stems.add(st)
                         if len(row_stems) >= _MAX_TOKENS_PER_ROW:
                             break
 
         sorted_para_hashes = tuple(sorted(para_hash_set))
         sorted_sub_hashes = tuple(sorted(substantive_set))
-        for ph in sorted_sub_hashes:
-            para_freq[ph] += 1
+        para_freq.update(sorted_sub_hashes)
 
         full_text_hash = _hash_hex("|".join(sorted_para_hashes), digest_size=8) if sorted_para_hashes else ""
-        is_deriv = _is_derivative_kind(kind_norm)
+        is_deriv = kind_norm in _DERIVATIVE_KINDS
         is_dec = _is_decision_row(kind_norm, lowered_full)
         has_rev = any(m in lowered_full for m in _REVERSAL_MARKERS)
         has_out = any(m in lowered_full for m in _OUTCOME_EVENT_MARKERS)
@@ -858,12 +808,10 @@ def select(
                 doc_key=doc_key,
                 area=area_clean,
                 area_norm=area_norm,
-                text=text,
                 date_str=date_str,
                 parsed_date=parsed_dt,
                 kind=kind,
                 kind_norm=kind_norm,
-                event_id=event_id,
                 event_id_norm=event_id_norm,
                 chars=len(text),
                 para_hashes=sorted_para_hashes,
@@ -940,22 +888,17 @@ def select(
         if not r.doc_id.strip() or not r.date_str.strip() or r.is_decision:
             continue
         key = (r.doc_id.strip(), r.date_str.strip())
-        if not r.is_derivative and key not in doc_date_primary:
-            doc_date_primary[key] = r.idx
-        if key not in doc_date_any:
-            doc_date_any[key] = r.idx
+        if not r.is_derivative:
+            doc_date_primary.setdefault(key, r.idx)
+        doc_date_any.setdefault(key, r.idx)
 
     for r in parsed_rows:
-        if not r.doc_id.strip() or not r.date_str.strip() or r.is_decision:
+        if not r.is_derivative or not r.doc_id.strip() or not r.date_str.strip() or r.is_decision:
             continue
         key = (r.doc_id.strip(), r.date_str.strip())
-        target = doc_date_primary.get(key)
-        if target is None:
-            target = doc_date_any.get(key)
-        if target is not None and target != r.idx:
-            # En az birisi türev tür ise aynı belgenin aynı günlük paketidir.
-            if r.is_derivative or parsed_rows[target].is_derivative:
-                uf.union(target, r.idx)
+        target = doc_date_primary.get(key, doc_date_any[key])
+        if target != r.idx:
+            uf.union(target, r.idx)
 
     # 3e. Farklı doc_id ve boş event_id ile aynı (alan, gün) içinde yeniden yazılmış özet/fiş.
     area_date_token_index: dict[tuple[str, str, str], list[int]] = defaultdict(list)
@@ -974,8 +917,7 @@ def select(
         for st in sorted(r.stems)[:20]:
             bucket = area_date_token_index.get((r.area_norm, r.date_str.strip(), st))
             if bucket and len(bucket) < _MAX_SHINGLE_BUCKET:
-                for cand_idx in bucket:
-                    votes[cand_idx] += 1
+                votes.update(bucket)
         if votes:
             best_idx, shared = votes.most_common(1)[0]
             min_len = min(len(r.stems), len(parsed_rows[best_idx].stems))
@@ -1001,15 +943,14 @@ def select(
 
     for cid, root in enumerate(sorted(groups.keys())):
         members = groups[root]
-        members.sort(key=lambda i: parsed_rows[i].id)
         for mi in members:
             row_to_cid[mi] = cid
 
         primary_rep = min(members, key=_rep_sort_key)
         decision_members = [m for m in members if parsed_rows[m].is_decision]
-        decision_rep = min(decision_members, key=_rep_sort_key) if decision_members else None
+        decision_rep = min(decision_members, key=_rep_sort_key, default=None)
         unscored_members = [m for m in members if parsed_rows[m].score is None]
-        unscored_rep = min(unscored_members, key=_rep_sort_key) if unscored_members else None
+        unscored_rep = min(unscored_members, key=_rep_sort_key, default=None)
 
         rep_row = parsed_rows[primary_rep]
         all_stems: set[str] = set()
@@ -1037,7 +978,7 @@ def select(
 
         eid = uf.cluster_eid[root]
         event_key = f"event:{eid}" if eid else f"cluster:{_hash_hex(rep_row.id + '|' + rep_row.full_text_hash, 6)}"
-        cluster_score = max(scored_vals) if scored_vals else None
+        cluster_score = max(scored_vals, default=None)
 
         clusters.append(
             _Cluster(
@@ -1072,101 +1013,71 @@ def select(
         if not r.is_derivative:
             doc_primary_rows[r.doc_key].append(r.idx)
 
-    changed_docs: dict[str, tuple[int, int]] = {}  # doc_key -> (added_cnt, removed_cnt)
+    changed_docs: set[str] = set()
     unchanged_existing_docs: set[str] = set()
-    doc_current_hashes: dict[str, tuple[list[str], str]] = {}
+
+    def _mark_changed(idx: int, score: float) -> None:
+        changed_docs.add(parsed_rows[idx].doc_key)
+        cluster = clusters[row_to_cid[idx]]
+        cluster.is_meaningful_change = True
+        cluster.change_score = max(cluster.change_score, score)
 
     for doc_key, all_idxs in doc_all_rows.items():
         use_idxs = doc_primary_rows.get(doc_key) or all_idxs
-        cur_set: set[str] = set()
-        area_for_doc = parsed_rows[use_idxs[0]].area
-        for idx in use_idxs:
-            cur_set.update(parsed_rows[idx].para_hashes)
-        cur_sorted = sorted(cur_set)
-        doc_current_hashes[doc_key] = (cur_sorted, area_for_doc)
-
+        cur_set = {h for i in use_idxs for h in parsed_rows[i].para_hashes}
         prev_entry = prev_docs.get(doc_key)
+        prev_docs[doc_key] = {
+            "hashes": sorted(cur_set),
+            "last_day": day_iso,
+            "area": parsed_rows[use_idxs[0]].area,
+        }
         if prev_entry is not None:
             prev_set = set(prev_entry["hashes"])
-            added = cur_set - prev_set
-            removed = prev_set - cur_set
-            if added or removed:
-                changed_docs[doc_key] = (len(added), len(removed))
-                marked = False
-                if added:
-                    for idx in use_idxs:
-                        if any(h in added for h in parsed_rows[idx].para_hashes):
-                            cid = row_to_cid[idx]
-                            clusters[cid].is_meaningful_change = True
-                            clusters[cid].change_score = max(
-                                clusters[cid].change_score,
-                                min(1.0, 0.55 + 0.15 * (len(added) + len(removed))),
-                            )
-                            marked = True
-                if not marked:
-                    latest_idx = max(
-                        use_idxs,
-                        key=lambda i: (parsed_rows[i].date_str, parsed_rows[i].id),
-                    )
-                    cid = row_to_cid[latest_idx]
-                    clusters[cid].is_meaningful_change = True
-                    clusters[cid].change_score = max(
-                        clusters[cid].change_score,
-                        min(1.0, 0.55 + 0.15 * len(removed)),
-                    )
-            else:
+            if prev_set == cur_set:
                 unchanged_existing_docs.add(doc_key)
-        else:
-            if has_prior_history:
-                # Önceki geçmişte olmayan yeni belge.
-                latest_dt_doc = max(
-                    (parsed_rows[i].parsed_date for i in use_idxs if parsed_rows[i].parsed_date is not None),
-                    default=None,
-                )
-                age_days = max(0, (day_date - latest_dt_doc).days) if latest_dt_doc else 0
-                if cur_set and age_days <= 7:
-                    changed_docs[doc_key] = (len(cur_set), 0)
-                    for idx in use_idxs:
-                        if parsed_rows[idx].para_hashes:
-                            cid = row_to_cid[idx]
-                            clusters[cid].is_meaningful_change = True
-                            clusters[cid].change_score = max(
-                                clusters[cid].change_score,
-                                0.70 if age_days <= 1 else 0.55,
-                            )
+                continue
+            added = cur_set - prev_set
+            score = min(1.0, 0.55 + 0.15 * (len(added) + len(prev_set - cur_set)))
+            if added:
+                for idx in use_idxs:
+                    if not added.isdisjoint(parsed_rows[idx].para_hashes):
+                        _mark_changed(idx, score)
             else:
-                # Soğuk başlangıç (history=None): belge içi tarih farkı veya bugünkü taze kayıt.
-                dated_rows = [i for i in use_idxs if parsed_rows[i].parsed_date is not None]
-                if dated_rows:
-                    max_dt = max(parsed_rows[i].parsed_date for i in dated_rows if parsed_rows[i].parsed_date is not None)
-                    age_days = max(0, (day_date - max_dt).days)
-                    earlier_hashes = {
-                        h
-                        for i in dated_rows
-                        if parsed_rows[i].parsed_date is not None and parsed_rows[i].parsed_date < max_dt
-                        for h in parsed_rows[i].para_hashes
-                    }
-                    latest_idxs = [i for i in dated_rows if parsed_rows[i].parsed_date == max_dt]
-                    latest_hashes = {h for i in latest_idxs for h in parsed_rows[i].para_hashes}
-                    if earlier_hashes and latest_hashes != earlier_hashes and age_days <= 3:
-                        diff_cnt = len(latest_hashes ^ earlier_hashes)
-                        changed_docs[doc_key] = (len(latest_hashes - earlier_hashes), len(earlier_hashes - latest_hashes))
-                        for i in latest_idxs:
-                            cid = row_to_cid[i]
-                            clusters[cid].is_meaningful_change = True
-                            clusters[cid].change_score = max(
-                                clusters[cid].change_score,
-                                min(1.0, 0.60 + 0.12 * diff_cnt),
-                            )
-                    elif age_days <= 1 and cur_set:
-                        # Soğuk başlangıçta bugüne ait karar dışı taze kayıt değişiklik sinyali üretir.
-                        non_dec_latest = [i for i in latest_idxs if not parsed_rows[i].is_decision]
-                        if non_dec_latest:
-                            changed_docs[doc_key] = (len(cur_set), 0)
-                            for i in non_dec_latest:
-                                cid = row_to_cid[i]
-                                clusters[cid].is_meaningful_change = True
-                                clusters[cid].change_score = max(clusters[cid].change_score, 0.60)
+                latest_idx = max(
+                    use_idxs,
+                    key=lambda i: (parsed_rows[i].date_str, parsed_rows[i].id),
+                )
+                _mark_changed(latest_idx, score)
+            continue
+
+        dated_rows = [i for i in use_idxs if parsed_rows[i].parsed_date is not None]
+        max_dt = max((parsed_rows[i].parsed_date for i in dated_rows), default=None)
+        age_days = max(0, (day_date - max_dt).days) if max_dt else 0
+        if has_prior_history:
+            # Önceki geçmişte olmayan yeni belge.
+            if age_days <= 7:
+                for idx in use_idxs:
+                    if parsed_rows[idx].para_hashes:
+                        _mark_changed(idx, 0.70 if age_days <= 1 else 0.55)
+            continue
+
+        # Soğuk başlangıç: belge içi tarih farkı veya bugünkü taze kayıt.
+        if not dated_rows or age_days > 3:
+            continue
+        earlier_hashes = {
+            h for i in dated_rows if parsed_rows[i].parsed_date < max_dt
+            for h in parsed_rows[i].para_hashes
+        }
+        latest_idxs = [i for i in dated_rows if parsed_rows[i].parsed_date == max_dt]
+        latest_hashes = {h for i in latest_idxs for h in parsed_rows[i].para_hashes}
+        if earlier_hashes and latest_hashes != earlier_hashes:
+            diff_cnt = len(latest_hashes ^ earlier_hashes)
+            for i in latest_idxs:
+                _mark_changed(i, min(1.0, 0.60 + 0.12 * diff_cnt))
+        elif age_days <= 1 and cur_set:
+            for i in latest_idxs:
+                if not parsed_rows[i].is_decision:
+                    _mark_changed(i, 0.60)
 
     # Bugüne özgü gerçekten taze kümeleri işaretle (değişmemiş eski belgeleri hariç tut).
     for c in clusters:
@@ -1245,7 +1156,7 @@ def select(
         for st in c.stems:
             stem_df[(c.area_norm, st)] += 1
 
-    pattern_clusters: dict[str, list[int]] = defaultdict(list)
+    pattern_counts: Counter[str] = Counter()
     pattern_dates: dict[str, set[str]] = defaultdict(set)
     pattern_eids: dict[str, set[str]] = defaultdict(set)
     cluster_patterns: list[list[str]] = [[] for _ in range(n_clusters)]
@@ -1260,18 +1171,16 @@ def select(
         ]
         # En ayırt edici (orta-nadir) kökleri seç.
         informative.sort(key=lambda st: (stem_df[(c.area_norm, st)], st))
-        top_stems = informative[:4]
+        top_stems = informative[:3]
         pats: list[str] = []
-        if len(top_stems) >= 2:
-            for i in range(min(3, len(top_stems))):
-                for j in range(i + 1, min(3, len(top_stems))):
-                    a_st, b_st = sorted((top_stems[i], top_stems[j]))
-                    pats.append(f"{c.area_norm}|{a_st}+{b_st}")
+        for pair in combinations(top_stems, 2):
+            a_st, b_st = sorted(pair)
+            pats.append(f"{c.area_norm}|{a_st}+{b_st}")
         if top_stems:
             pats.append(f"{c.area_norm}|{top_stems[0]}")
         cluster_patterns[c.cid] = pats
         for p in pats:
-            pattern_clusters[p].append(c.cid)
+            pattern_counts[p] += 1
             if c.latest_date_str:
                 pattern_dates[p].add(c.latest_date_str)
             eid_val = parsed_rows[c.primary_rep].event_id_norm
@@ -1286,16 +1195,12 @@ def select(
         best_count = 1
         best_pat = ""
         for p in cluster_patterns[c.cid]:
-            cnt = len(pattern_clusters[p])
+            cnt = pattern_counts[p]
             distinct_dates = len(pattern_dates[p])
             distinct_eids = len(pattern_eids[p])
-            hist_cnt = int(prev_patterns.get(p, {}).get("count", 0))
-            is_genuine = (
-                (cnt >= 2 and (distinct_dates >= 2 or distinct_eids >= 2 or cnt >= 3))
-                or (cnt >= 1 and hist_cnt >= 1 and c.is_fresh_today)
-            )
-            if is_genuine:
-                eff_cnt = max(cnt, cnt + (1 if hist_cnt >= 1 and c.is_fresh_today else 0))
+            repeated_today = c.is_fresh_today and prev_patterns.get(p, {}).get("count", 0) >= 1
+            if cnt >= 3 or distinct_dates >= 2 or distinct_eids >= 2 or repeated_today:
+                eff_cnt = cnt + int(repeated_today)
                 if eff_cnt > best_count or (eff_cnt == best_count and "+" in p and "+" not in best_pat):
                     best_count = eff_cnt
                     best_pat = p
@@ -1322,8 +1227,7 @@ def select(
     all_areas: dict[str, str] = {}  # area_norm -> display area
     area_kind_counts: Counter[tuple[str, str]] = Counter()
     for c in clusters:
-        if c.area_norm not in all_areas:
-            all_areas[c.area_norm] = c.area
+        all_areas.setdefault(c.area_norm, c.area)
         area_kind_counts[(c.area_norm, c.primary_kind_norm)] += 1
 
     new_areas: set[str] = set()
@@ -1455,7 +1359,6 @@ def select(
     rng = random.Random(day_seed)
 
     # 11a. Invalidation adayları: önce geçersizleşme riski altındaki kararlar, sonra anlamlı değişiklikler.
-    invalidation_cands: list[tuple[int, int]] = []  # (cid, preferred_row_idx)
     inv_scored: list[tuple[float, str, int, int]] = []
     for c in clusters:
         if c.invalidation_risk > 0.0:
@@ -1465,63 +1368,35 @@ def select(
             rep = c.primary_rep
             inv_scored.append((c.change_score, parsed_rows[rep].id, c.cid, rep))
     inv_scored.sort(key=lambda t: (-t[0], t[1]))
-    invalidation_cands = [(cid, rep) for _, _, cid, rep in inv_scored]
+    invalidation_cands = deque((cid, rep) for _, _, cid, rep in inv_scored)
 
-    # 11b. Recurrence adayları: farklı örüntüleri yayarak tekrarlanan başarı/olaylar.
-    rec_raw = [
-        (c.recurrence_score, parsed_rows[c.primary_rep].id, c.cid, c.recurrence_pattern)
-        for c in clusters
-        if c.recurrence_count >= 2
-    ]
-    rec_raw.sort(key=lambda t: (-t[0], t[1]))
-    # Aynı örüntüden art arda yığılmayı önlemek için örüntü başına katmanlı sıralama.
-    pat_rank_counter: Counter[str] = Counter()
-    rec_layered: list[tuple[int, float, str, int]] = []
-    for sc, rid, cid, pat in rec_raw:
-        layer = pat_rank_counter[pat]
-        pat_rank_counter[pat] += 1
-        rec_layered.append((layer, -sc, rid, cid))
-    rec_layered.sort()
-    recurrence_cands = [(cid, clusters[cid].primary_rep) for _, _, _, cid in rec_layered]
+    def _ranked(pairs):
+        return sorted((-score, parsed_rows[c.primary_rep].id, c.cid) for c, score in pairs)
+
+    def _layered(ranked, group, per_layer):
+        counts = Counter()
+        layers = []
+        for score, rid, cid in ranked:
+            key = group(clusters[cid])
+            layers.append((counts[key] // per_layer, score, rid, cid))
+            counts[key] += 1
+        layers.sort()
+        return deque((cid, clusters[cid].primary_rep) for _, _, _, cid in layers)
+
+    # 11b. Her turda aynı örüntüden bir olay.
+    rec_raw = _ranked((c, c.recurrence_score) for c in clusters if c.recurrence_count >= 2)
+    recurrence_cands = _layered(rec_raw, lambda c: c.recurrence_pattern, 1)
 
     # 11c. Disagreement & Exception adayları: üç alt türü dönüşümlü dengele.
-    dis_a = sorted(
-        [(c.disagree_low_score, parsed_rows[c.primary_rep].id, c.cid) for c in clusters if c.disagree_low_score > 0.0],
-        key=lambda t: (-t[0], t[1]),
-    )
-    dis_b = sorted(
-        [(c.disagree_high_score, parsed_rows[c.primary_rep].id, c.cid) for c in clusters if c.disagree_high_score > 0.0],
-        key=lambda t: (-t[0], t[1]),
-    )
-    dis_c = sorted(
-        [(c.exception_score, parsed_rows[c.primary_rep].id, c.cid) for c in clusters if c.exception_score >= 0.30],
-        key=lambda t: (-t[0], t[1]),
-    )
-    disagreement_cands: list[tuple[int, int]] = []
-    dis_seen: set[int] = set()
-    max_dis_len = max(len(dis_a), len(dis_b), len(dis_c), 0)
-    for i in range(max_dis_len):
-        for bucket in (dis_a, dis_b, dis_c):
-            if i < len(bucket):
-                cid = bucket[i][2]
-                if cid not in dis_seen:
-                    dis_seen.add(cid)
-                    disagreement_cands.append((cid, clusters[cid].primary_rep))
+    dis_a = _ranked((c, c.disagree_low_score) for c in clusters if c.disagree_low_score > 0.0)
+    dis_b = _ranked((c, c.disagree_high_score) for c in clusters if c.disagree_high_score > 0.0)
+    dis_c = _ranked((c, c.exception_score) for c in clusters if c.exception_score >= 0.30)
+    dis_ids = dict.fromkeys(cid for _, _, cid in _round_robin((dis_a, dis_b, dis_c)))
+    disagreement_cands = deque((cid, clusters[cid].primary_rep) for cid in dis_ids)
 
-    # 11d. Scored adayları: alan çeşitliliği için alan başına katmanlı yüksek puan sıralaması.
-    scored_raw = sorted(
-        [(c.score_val, parsed_rows[c.primary_rep].id, c.cid) for c in clusters if c.score_val is not None],
-        key=lambda t: (-t[0], t[1]),
-    )
-    scored_area_layer: Counter[str] = Counter()
-    scored_layered: list[tuple[int, float, str, int]] = []
-    for sc, rid, cid in scored_raw:
-        area_n = clusters[cid].area_norm
-        layer = scored_area_layer[area_n] // 2  # Bir alandan en fazla 2 kayıt sonra diğer alanlara geç.
-        scored_area_layer[area_n] += 1
-        scored_layered.append((layer, -sc, rid, cid))
-    scored_layered.sort()
-    scored_cands = [(cid, clusters[cid].primary_rep) for _, _, _, cid in scored_layered]
+    # 11d. Her turda aynı alandan en fazla iki puanlı kayıt.
+    scored_raw = _ranked((c, c.score_val) for c in clusters if c.score_val is not None)
+    scored_cands = _layered(scored_raw, lambda c: c.area_norm, 2)
 
     # 11e. Exploration adayları: yeni alanlar ve az ziyaret edilmiş alanlarda puan-bağımsız tur.
     exp_by_area: dict[str, list[int]] = defaultdict(list)
@@ -1546,21 +1421,10 @@ def select(
             _stable_u64(f"exp-area:{draw_key}:{an}"),
         ),
     )
-    exploration_cands: list[tuple[int, int]] = []
-    exp_cursors = {an: 0 for an in exp_area_order}
-    active_exp_areas = list(exp_area_order)
-    while active_exp_areas:
-        next_active: list[str] = []
-        for an in active_exp_areas:
-            cur = exp_cursors[an]
-            lst = exp_by_area[an]
-            if cur < len(lst):
-                cid = lst[cur]
-                exploration_cands.append((cid, clusters[cid].primary_rep))
-                exp_cursors[an] = cur + 1
-                if cur + 1 < len(lst):
-                    next_active.append(an)
-        active_exp_areas = next_active
+    exploration_cands = deque(
+        (cid, clusters[cid].primary_rep)
+        for cid in _round_robin(exp_by_area[an] for an in exp_area_order)
+    )
 
     # 11f. Blind adayları: skora girmemiş kayıtları öncelikleyen, her gün farklı alanlara dönen kör örnek.
     blind_tier0_by_area: dict[str, list[tuple[int, int]]] = defaultdict(list)
@@ -1571,26 +1435,18 @@ def select(
         else:
             blind_tier1_by_area[c.area_norm].append((c.cid, c.primary_rep))
 
-    for area_n in sorted(all_areas.keys()):
-        if blind_tier0_by_area[area_n]:
-            rng.shuffle(blind_tier0_by_area[area_n])
-            blind_tier0_by_area[area_n].sort(
-                key=lambda pair: (
-                    1 if (clusters[pair[0]].event_key in recent_selected or parsed_rows[pair[1]].id in recent_selected) else 0,
-                )
-            )
-        if blind_tier1_by_area[area_n]:
-            rng.shuffle(blind_tier1_by_area[area_n])
-            blind_tier1_by_area[area_n].sort(
-                key=lambda pair: (
-                    1 if (clusters[pair[0]].event_key in recent_selected or parsed_rows[pair[1]].id in recent_selected) else 0,
-                )
-            )
+    tiers = (blind_tier0_by_area, blind_tier1_by_area)
+    for area_n in sorted(all_areas):
+        for tier in tiers:
+            bucket = tier[area_n]
+            rng.shuffle(bucket)
+            bucket.sort(key=lambda pair: clusters[pair[0]].event_key in recent_selected
+                        or parsed_rows[pair[1]].id in recent_selected)
 
     prev_blind_last: dict[str, str] = prev_history["blind_area_last_day"]
     prev_blind_cnts: dict[str, int] = prev_history["blind_area_counts"]
 
-    def _build_blind_candidates(covered_areas_today: set[str]) -> list[tuple[int, int]]:
+    def _build_blind_candidates(covered_areas_today: set[str]) -> deque[tuple[int, int]]:
         ordered_areas = sorted(
             all_areas.keys(),
             key=lambda an: (
@@ -1601,23 +1457,7 @@ def select(
                 _stable_u64(f"blind-area:{draw_key}:{an}"),
             ),
         )
-        out: list[tuple[int, int]] = []
-        # Önce tüm alanlardan 1. katman (skora girmemiş) round-robin, sonra 2. katman (puan-kör) round-robin.
-        for tier_map in (blind_tier0_by_area, blind_tier1_by_area):
-            cursors = {an: 0 for an in ordered_areas}
-            active = [an for an in ordered_areas if tier_map[an]]
-            while active:
-                nxt: list[str] = []
-                for an in active:
-                    pos = cursors[an]
-                    lst = tier_map[an]
-                    if pos < len(lst):
-                        out.append(lst[pos])
-                        cursors[an] = pos + 1
-                        if pos + 1 < len(lst):
-                            nxt.append(an)
-                active = nxt
-        return out
+        return deque(pair for tier in tiers for pair in _round_robin(tier[an] for an in ordered_areas))
 
     # 12. Seçim Motoru: 1. Geçiş (planlı bütçe) + 2. Geçiş (boş bütçeyi yeniden pay et).
     selected_cids: set[int] = set()
@@ -1627,56 +1467,36 @@ def select(
     areas_covered_norm: set[str] = set()
     used_chars = 0
 
-    candidates_map: dict[str, list[tuple[int, int]]] = {
+    candidates_map: dict[str, deque[tuple[int, int]]] = {
         "invalidation": invalidation_cands,
         "recurrence": recurrence_cands,
         "disagreement": disagreement_cands,
         "scored": scored_cands,
-        "blind": [],  # Diğer kanallar sonrası henüz dokunulmamış alanları önceliklemek için doldurulur.
         "exploration": exploration_cands,
     }
-    cursors: dict[str, int] = {ch: 0 for ch in CHANNEL_ORDER}
-    deferred: dict[str, list[tuple[int, int]]] = {ch: [] for ch in CHANNEL_ORDER}
+    deferred = {ch: deque() for ch in CHANNEL_ORDER}
 
     def _pick_for_channel(ch: str, channel_limit: int, max_items: int | None = None) -> int:
         nonlocal used_chars
         picked = 0
-        cands = candidates_map[ch]
-
-        # Önce önceki dilime sığmadığı için bekletilen adayları dene.
-        if deferred[ch]:
-            still_deferred: list[tuple[int, int]] = []
-            for cid, rep_idx in deferred[ch]:
-                if cid in selected_cids:
-                    continue
+        # Bekleyenleri önce dene. Sığmayanı kuyruğa geri koy, bu turda tekrar deneme.
+        for queue in (deferred[ch], candidates_map[ch]):
+            retry = queue is deferred[ch]
+            for _ in range(len(queue)):
+                if not retry and picked == max_items:
+                    break
+                cid, rep_idx = queue.popleft()
                 cost = parsed_rows[rep_idx].chars
-                if (
-                    (max_items is None or picked < max_items)
-                    and actual_chars[ch] + cost <= channel_limit
-                    and used_chars + cost <= safe_budget
-                ):
-                    selected_cids.add(cid)
-                    selected_records.append((ch, cid, rep_idx))
-                    actual_chars[ch] += cost
-                    used_chars += cost
-                    channel_selected_ids[ch].append(parsed_rows[rep_idx].id)
-                    areas_covered_norm.add(clusters[cid].area_norm)
-                    picked += 1
-                elif cost <= safe_budget - used_chars and len(still_deferred) < 64:
-                    still_deferred.append((cid, rep_idx))
-            deferred[ch] = still_deferred
+                if cid in selected_cids or used_chars + cost > safe_budget:
+                    continue
+                room = channel_limit - actual_chars[ch]
+                if picked == max_items or cost > room:
+                    if len(deferred[ch]) < 64:
+                        deferred[ch].append((cid, rep_idx))
+                    if not retry and room < 24:
+                        break
+                    continue
 
-        pos = cursors[ch]
-        n_cands = len(cands)
-        while pos < n_cands and (max_items is None or picked < max_items):
-            cid, rep_idx = cands[pos]
-            pos += 1
-            if cid in selected_cids:
-                continue
-            cost = parsed_rows[rep_idx].chars
-            if cost > safe_budget - used_chars:
-                continue
-            if actual_chars[ch] + cost <= channel_limit:
                 selected_cids.add(cid)
                 selected_records.append((ch, cid, rep_idx))
                 actual_chars[ch] += cost
@@ -1684,43 +1504,24 @@ def select(
                 channel_selected_ids[ch].append(parsed_rows[rep_idx].id)
                 areas_covered_norm.add(clusters[cid].area_norm)
                 picked += 1
-            else:
-                if len(deferred[ch]) < 64:
-                    deferred[ch].append((cid, rep_idx))
-                # Bu dilim neredeyse dolduysa daha küçük uygun kayıt aramaya kısa süre devam et.
-                if channel_limit - actual_chars[ch] < 24:
-                    break
-        cursors[ch] = pos
         return picked
 
     def _has_fitting_candidate(ch: str, max_cost: int) -> bool:
-        if max_cost < 0:
-            return False
         for cid, rep_idx in deferred[ch]:
             if cid not in selected_cids and parsed_rows[rep_idx].chars <= max_cost:
                 return True
         cands = candidates_map[ch]
-        pos = cursors[ch]
-        n_cands = len(cands)
-        while pos < n_cands:
-            cid, rep_idx = cands[pos]
-            if cid in selected_cids:
-                pos += 1
-                continue
-            if parsed_rows[rep_idx].chars <= max_cost:
-                cursors[ch] = pos
+        while cands:
+            cid, rep_idx = cands[0]
+            if cid not in selected_cids and parsed_rows[rep_idx].chars <= max_cost:
                 return True
-            pos += 1
-        cursors[ch] = pos
+            cands.popleft()
         return False
 
-    # 1. Geçiş: Her kanal kendi planlı payı kadar seçer.
-    for ch in ("invalidation", "recurrence", "disagreement", "scored"):
-        if planned_chars[ch] > 0:
-            _pick_for_channel(ch, planned_chars[ch])
-
-    candidates_map["blind"] = _build_blind_candidates(areas_covered_norm)
-    for ch in ("blind", "exploration"):
+    # 1. Geçiş: Kör örneğe gelince henüz seçilmemiş alanlara öncelik ver.
+    for ch in CHANNEL_ORDER:
+        if ch == "blind":
+            candidates_map[ch] = _build_blind_candidates(areas_covered_norm)
         if planned_chars[ch] > 0:
             _pick_for_channel(ch, planned_chars[ch])
 
@@ -1735,7 +1536,7 @@ def select(
 
         active_channels = [
             ch for ch in CHANNEL_ORDER
-            if (ch != "scored" or has_scores) and _has_fitting_candidate(ch, remaining)
+            if _has_fitting_candidate(ch, remaining)
         ]
         if not active_channels:
             break
@@ -1749,8 +1550,7 @@ def select(
                 freed_sources[ch] = freed
 
         pool_to_distribute = safe_budget - sum(effective_budget.values())
-        # Aktif kanalların kendi içlerindeki harcanmamış küçük kırıntıları da havuza ekle.
-        unspent_active = {ch: max(0, effective_budget[ch] - actual_chars[ch]) for ch in active_channels}
+        unspent_active = any(effective_budget[ch] > actual_chars[ch] for ch in active_channels)
         extra_weights = {ch: max(0.05, planned_shares[ch]) for ch in active_channels}
         granted = _apportion_budget(extra_weights, pool_to_distribute)
 
@@ -1772,7 +1572,6 @@ def select(
 
         # Oransal pay tek bir kaydı karşılamaya yetmediyse en az dolmuş aktif kanala öncelik ver.
         if progress == 0:
-            remaining = safe_budget - used_chars
             # Tüm kalan bütçeyi en düşük doluluk oranlı uygun kanallara sırayla aç.
             active_sorted = sorted(
                 active_channels,
@@ -1803,7 +1602,7 @@ def select(
                     greedy_progress += got
             if greedy_progress == 0:
                 break
-        elif sum(unspent_active.values()) == 0 and pool_to_distribute == 0:
+        elif not unspent_active and pool_to_distribute == 0:
             break
 
     # Tüketilmeyen hedefleri gerçekleşen sınıra hizala (rapor tutarlılığı için).
@@ -1956,85 +1755,50 @@ def select(
         "areas_covered": sorted({all_areas[an] for an in areas_covered_norm}),
     }
 
-    # 14. Sonraki gün için JSON uyumlu geçmişi (next_history) üret.
-    next_docs: dict[str, dict[str, Any]] = {
-        dk: {
-            "hashes": list(dv["hashes"]),
-            "last_day": dv["last_day"],
-            "area": dv["area"],
-        }
-        for dk, dv in prev_docs.items()
-    }
-    for dk, (hashes_list, area_disp) in doc_current_hashes.items():
-        next_docs[dk] = {
-            "hashes": hashes_list,
-            "last_day": day_iso,
-            "area": area_disp,
-        }
-
-    next_area_stats: dict[str, dict[str, Any]] = {
-        ak: dict(av) for ak, av in prev_area_stats.items()
-    }
+    # 14. Sonraki günün geçmişini güncelle.
+    prev_history["last_day"] = day_iso
     for area_n in all_areas:
-        st = next_area_stats.get(area_n)
+        st = prev_area_stats.get(area_n)
         if st is None:
-            next_area_stats[area_n] = {
+            prev_area_stats[area_n] = {
                 "seen_days": 1,
                 "selected_count": 0,
                 "last_selected_day": "",
                 "first_seen_day": day_iso,
             }
         else:
-            st["seen_days"] = int(st.get("seen_days", 0)) + 1
-
-    next_blind_last = dict(prev_blind_last)
-    next_blind_cnts = dict(prev_blind_cnts)
-    next_recent = dict(recent_selected)
+            st["seen_days"] += 1
 
     for ch, cid, rep_idx in selected_records:
         c = clusters[cid]
         r = parsed_rows[rep_idx]
-        st = next_area_stats[c.area_norm]
-        st["selected_count"] = int(st.get("selected_count", 0)) + 1
+        st = prev_area_stats[c.area_norm]
+        st["selected_count"] += 1
         st["last_selected_day"] = day_iso
         if ch == "blind":
-            next_blind_last[c.area_norm] = day_iso
-            next_blind_cnts[c.area_norm] = int(next_blind_cnts.get(c.area_norm, 0)) + 1
-        next_recent[c.event_key] = day_iso
-        next_recent[r.id] = day_iso
+            prev_blind_last[c.area_norm] = day_iso
+            prev_blind_cnts[c.area_norm] = int(prev_blind_cnts.get(c.area_norm, 0)) + 1
+        recent_selected[c.event_key] = day_iso
+        recent_selected[r.id] = day_iso
 
-    if len(next_recent) > _MAX_HISTORY_RECENT:
-        newest_keys = sorted(next_recent.items(), key=lambda kv: (kv[1], kv[0]), reverse=True)[:_MAX_HISTORY_RECENT]
-        next_recent = dict(newest_keys)
+    if len(recent_selected) > _MAX_HISTORY_RECENT:
+        newest_keys = sorted(recent_selected.items(), key=lambda kv: (kv[1], kv[0]), reverse=True)[:_MAX_HISTORY_RECENT]
+        prev_history["recent_selected"] = dict(newest_keys)
 
-    next_patterns: dict[str, dict[str, Any]] = {
-        pk: dict(pv) for pk, pv in prev_patterns.items()
-    }
-    for pat, cids in pattern_clusters.items():
-        if len(cids) >= 2:
-            prev_p = next_patterns.get(pat)
+    for pat, count in pattern_counts.items():
+        if count >= 2:
+            prev_p = prev_patterns.get(pat)
             prev_cnt = int(prev_p["count"]) if prev_p else 0
-            next_patterns[pat] = {
-                "count": max(prev_cnt, len(cids)),
+            prev_patterns[pat] = {
+                "count": max(prev_cnt, count),
                 "last_day": day_iso,
             }
-    if len(next_patterns) > _MAX_HISTORY_PATTERNS:
+    if len(prev_patterns) > _MAX_HISTORY_PATTERNS:
         top_pats = sorted(
-            next_patterns.items(),
+            prev_patterns.items(),
             key=lambda kv: (kv[1]["last_day"], kv[1]["count"], kv[0]),
             reverse=True,
         )[:_MAX_HISTORY_PATTERNS]
-        next_patterns = dict(top_pats)
+        prev_history["pattern_history"] = dict(top_pats)
 
-    next_history: dict[str, Any] = {
-        "version": 1,
-        "last_day": day_iso,
-        "docs": next_docs,
-        "area_stats": next_area_stats,
-        "blind_area_last_day": next_blind_last,
-        "blind_area_counts": next_blind_cnts,
-        "recent_selected": next_recent,
-        "pattern_history": next_patterns,
-    }
-
-    return ids, report, next_history
+    return ids, report, prev_history
