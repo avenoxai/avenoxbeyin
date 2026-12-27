@@ -288,15 +288,17 @@ class TraceTest(TraceFixture):
     def test_write_retries_only_after_the_other_session_releases_its_lock(self):
         held = self.trace._lock(self.state)
         with self.trace._lock(self.state), patch.object(self.trace, 'WRITER_WAIT', 0):
-            with self.assertRaisesRegex(TimeoutError, 'another session'):
+            with self.assertRaisesRegex(TimeoutError, 'another session is still writing'):
                 self.write()
         self.assertFalse((self.vault / 'knowledge').exists())
         # Release the real lock at the first retry instead of relying on a timer.
         with contextlib.ExitStack() as stack:
             stack.enter_context(held)
-            with patch.object(self.trace.time, 'sleep', side_effect=lambda _: stack.close()) as wait:
+            with patch.object(self.trace, 'time', wraps=self.trace.time) as clock:
+                clock.monotonic.side_effect = (0, 0.5)  # still busy half a second into the write
+                clock.sleep.side_effect = lambda _: stack.close()
                 self.assertEqual(self.write()['status'], 'written')
-                wait.assert_called()
+                clock.sleep.assert_called()
 
     @unittest.skipIf(os.name == 'nt', 'fcntl is the POSIX lock')
     def test_a_folder_without_locks_fails_at_once_with_its_own_reason(self):
@@ -338,7 +340,8 @@ class TraceTest(TraceFixture):
             source.write_text(replacement, encoding='utf-8')
             changed.append(source)
             return result
-        with patch.object(SyncEngine, 'note_edit', external_editor), self.assertRaises(NoteConflict):
+        with (patch.object(SyncEngine, 'note_edit', external_editor),
+              self.assertRaisesRegex(NoteConflict, 'changed before acknowledgement')):
             self.write()
         self.assertEqual(marker.read_bytes(), before)
         self.assertEqual(changed[0].read_text(encoding='utf-8'), replacement)

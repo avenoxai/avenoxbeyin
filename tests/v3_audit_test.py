@@ -123,10 +123,11 @@ class MemoryAuditorTest(unittest.TestCase):
                 if f['type'] in ('near_duplicate', 'substantial_overlap')]
 
     def test_linked_summary_and_detail_pairs_are_counted_even_in_target_mode(self):
-        detail = unicodedata.normalize('NFD', 'knowledge/Şube Özeti (v2).md')
+        detail = unicodedata.normalize('NFD', 'knowledge/plan/Şube Özeti (v2).md')
         self._note(detail, 'Plan Detay', 'Komut ornekleri eklendi.')
-        for link in ('[x](<../Şube Özeti (v2).md>)', '[[Şube Özeti (v2)]]', '[detay](../Şube%20Özeti%20(v2).md)', '[[knowledge/Şube Özeti (v2)|özet]]',
-                     '[detay](../Şube%20Özeti%20(v2).md#bolum "Baslik")'):
+        for link in ('[x](<../plan/Şube Özeti (v2).md>)', '[[Şube Özeti (v2)]]', '[[plan/Şube Özeti (v2)]]',
+                     '[detay](../plan/Şube%20Özeti%20(v2).md)', '[[knowledge/plan/Şube Özeti (v2)|özet]]',
+                     '[detay](../plan/Şube%20Özeti%20(v2).md#bolum "Baslik")'):
             self._note('knowledge/concepts/summary.md', 'Plan Özeti', link)
             for target in (None, detail):
                 with self.subTest(target=target, link=link):

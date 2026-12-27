@@ -42,7 +42,7 @@ class CliJsonModeTest(unittest.TestCase):
         self.check_usage(CLI, ['--vault', self.vault, '--json'], self.common + [
             ((), 'command'), (('recap', '--days', 'abc'), None),
             (('sync', '--nonexistent-flag'), 'unrecognized arguments'),
-            (('receipt', '--file', 'test.json', '--event-id', 'ev-1'), '--file cannot be combined'),
+            (('receipt', '--file', 'test.json', '--event-id', 'ev-1'), '--file cannot be combined with receipt flags'),
             (('bridge', '--harness', 'claude', '--install'), '--project-root is required')])
 
     def test_installed_usage_including_update_rollback_recover(self):

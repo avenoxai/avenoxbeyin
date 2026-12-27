@@ -138,6 +138,9 @@ class BackfillTest(BackfillFixture):
         self.trace.configure(self.state, True)
         self.assert_refused(self.s5, 'kaydetme')
 
+    def test_vault_spelling_in_a_transcript_can_differ_from_the_disk(self):
+        self.assertEqual(self.backfill._key(r'C:\Ev\Kasa Ş'), self.backfill._key('c:/ev/kasa S\u0327/'))
+
     def test_dry_run_lists_oldest_first_and_writes_nothing(self):
         before = snapshot(self.root)
         result = self.plan()

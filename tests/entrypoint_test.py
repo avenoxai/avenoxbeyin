@@ -30,7 +30,7 @@ class EntrypointRoutingTest(unittest.TestCase):
                     self.assertIn(marker, route)
 
     def test_clone_into_fresh_directory(self):
-        self.assertIn('git clone https://github.com/avenoxai/avenoxbeyin.git "$BEYIN_REPO" && cd "$BEYIN_REPO"',
+        self.assertIn('&& git clone https://github.com/avenoxai/avenoxbeyin.git "$BEYIN_REPO" && cd "$BEYIN_REPO"',
                       ENTRYPOINT)
         self.assertNotIn("/tmp/avenoxbeyin && cd", ENTRYPOINT)
 

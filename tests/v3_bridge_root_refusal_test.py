@@ -35,7 +35,8 @@ class BridgeRootRefusalTest(BridgeFixture):
         for roots in ([self.home], [self.home_parent], [self.vault_parent], [self.vault],
                       [self.project, self.home], [Path(self.root.anchor)]):
             with self.subTest(roots=roots):
-                with self.assertRaisesRegex(ValueError, 'too broad'):
+                reason = 'too broad.*contains the vault' if self.vault in roots else 'too broad'
+                with self.assertRaisesRegex(ValueError, reason):
                     bridge.install_bridge(self.vault, self.state, 'claude', roots, home=self.home)
                 self.assertFalse(self.settings.exists())
 

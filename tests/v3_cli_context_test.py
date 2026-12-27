@@ -12,7 +12,7 @@ import tempfile
 import unittest
 import unicodedata
 
-from v3_in_process import as_text, run_here
+from v3_in_process import as_text, fresh_runtime, run_here
 from v3_package_helpers import ROOT, inherited_env, snapshot
 
 
@@ -393,6 +393,11 @@ class ContextRefreshTest(unittest.TestCase):
         self.assertGreater(review['due'][0]['days_overdue'], review['due'][1]['days_overdue'])
         self.assertCountEqual([row['id'] for row in review['invalid']], ['junk', 'number', 'typo'])
         self.assertNotEqual(report['status'], 'needs_attention')
+        with fresh_runtime(ROOT, inherited_env(), ROOT / 'scripts'):
+            from beyin_entry import human_result
+            human = human_result(report, 'doctor')
+        self.assertIn('notes/old.md (', human)
+        self.assertIn('notes/typo.md', human)
 
     def test_history_syncs_edits_and_keeps_deleted_audit_trail(self):
         def write(name, **metadata):

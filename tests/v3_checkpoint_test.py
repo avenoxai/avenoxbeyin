@@ -434,7 +434,7 @@ class CheckpointTest(CheckpointFixture):
                     self.assertIn("## Açık\nTeklif", live)
 
     def test_level_two_headings_in_a_card_body_do_not_end_it_in_the_opening(self):
-        from beyin_v3_companion import context, handoff_card
+        from beyin_v3_companion import context, handoff_card, own_card_span
         session = "123456789012345678901234"
         original = self.last.read_bytes()
         done = "".join(f"- Yapılan iş {i}: kaynak notu güncellendi ve doğrulandı.\n" for i in range(18))
@@ -461,6 +461,9 @@ class CheckpointTest(CheckpointFixture):
                     self.assertIn("AYSE aranacak.", opening, rules)
                 older = written.index("## 2026-11-01")
                 self.assertEqual(handoff_card(written), written[:older].rstrip() + "\n")
+                parallel = self.write_card("parallel", "Paralel not.", "2026-11-22T10:30:00")
+                own = written[written.index("## 2026-11-22"):older].rstrip()
+                self.assertEqual(own_card_span(parallel, session[:8]), own)
 
     def test_a_card_without_its_own_end_mark_ends_at_the_next_heading(self):
         from beyin_v3_companion import handoff_card
@@ -763,12 +766,15 @@ class CheckpointTest(CheckpointFixture):
         self.assertEqual(json.loads(payload)["source_sha256"], hashlib.sha256(committed).hexdigest())
 
     def test_threads_matches_exact_headings_and_applies_a_batch(self):
-        initial = "# Threads\r\n\r\n### Müşteri Arşivi Eski\r\n- Eski\r\n"
+        initial = "---\r\ntitle: İşler\r\n---\r\n# Threads\r\n\r\n### Müşteri Arşivi Eski\r\n- Eski\r\n"
         self.threads.write_bytes(initial.encode())
         request = {"threads": [
+            # Only the final front matter has to parse.
+            {"old": "title: İşler", "new": "İşler"},
             {"heading": "Müşteri Arşivi", "next_step": "İlk iş"},
             {"heading": "Müşteri Arşivi", "next_step": "Ilık"},
             {"old": "- Ilık", "new": "- ılık"},
+            {"old": "İşler", "new": "title: İşler"},
         ]}
         first = self.save(request, session="threads")
         self.assertEqual(first["steps"]["threads"], "written")

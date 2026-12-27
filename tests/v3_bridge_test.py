@@ -1409,8 +1409,12 @@ class BridgeTest(BridgeFixture):
         notes = self.vault / 'notes'
         notes.mkdir(exist_ok=True)
         note.rename(notes / note.name)
-        SyncEngine(self.vault, self.state).sync()
-        text = bridge.project_context(self.vault, self.state, 'local-project', self.project.name, today_iso='2026-09-02')
+        engine = SyncEngine(self.vault, self.state)
+        engine.sync()
+        today = '2026-09-02'
+        due = engine.store.due_tasks_context(project=self.project.name, today=today)
+        self.assertEqual([r['title'] for r in due['records']], ['Legacy task'])
+        text = bridge.project_context(self.vault, self.state, 'local-project', self.project.name, today_iso=today)
         self.assertIn('Legacy task', text)
         self.assertNotIn('Ordinary note', text)
 
@@ -1974,7 +1978,16 @@ class WindowsOwnerMetadataTest(unittest.TestCase):
                 # Self-relative: a 20 byte header whose SACL offset leads to an 8 byte ACL header.
                 acl = b'\x02\0' + (8 + len(entries)).to_bytes(2, 'little') + b'\x01\0\0\0' + entries
                 return b'\x01\0' + b'\x10\x80' + bytes(8) + (20).to_bytes(4, 'little') + bytes(4) + acl
-            return b'|'.join(state[str(path)][part] for part in components if parts & part)
+            # Leave the descriptor's control bits clear before the synthetic fields.
+            return bytes(4) + b'|'.join(state[str(path)][part] for part in components if parts & part)
+
+        def get_file_security(path, parts, buffer, length, needed):
+            raw = descriptor(path.value, parts)
+            needed._obj.value = len(raw)
+            if buffer is None:
+                return 0
+            buffer.raw = raw
+            return 1
 
         def set_file_security(path, parts, value):
             if parts & 0x01 and not owner_assignable:
@@ -1983,13 +1996,13 @@ class WindowsOwnerMetadataTest(unittest.TestCase):
             state[path].update({part: state['source'][part] for part in components if parts & part})
             return 1
 
-        no_streams = ctypes.c_void_p(-1).value
-        fake = type('Win32', (), {'SetFileSecurityW': staticmethod(set_file_security),
-                                  'FindFirstStreamW': staticmethod(lambda *args: no_streams)})
-        with (patch.object(bridge, '_windows_security_descriptor', side_effect=descriptor),
-              patch.object(bridge, '_windows_owner_name', return_value=None),
-              patch.object(ctypes, 'WinDLL', create=True, return_value=fake),
+        with (patch.object(ctypes, 'WinDLL', create=True) as dll,
               patch.object(ctypes, 'get_last_error', create=True, return_value=38)):  # ERROR_HANDLE_EOF
+            api = dll.return_value
+            api.GetFileSecurityW.side_effect = get_file_security
+            api.SetFileSecurityW.side_effect = set_file_security
+            api.GetSecurityDescriptorOwner.side_effect = OSError
+            api.FindFirstStreamW.return_value = ctypes.c_void_p(-1).value
             bridge._copy_windows_security_metadata('source', 'staged')
             bridge._check_windows_replacement_metadata('source', 'staged')
         return state
@@ -1997,7 +2010,7 @@ class WindowsOwnerMetadataTest(unittest.TestCase):
     def test_a_refused_owner_copy_still_fails_closed(self):
         # Another account or a deny-only group: Windows refuses the owner, the group and DACL are
         # still copied, and the gate refuses the replacement because only the owner differs.
-        with self.assertRaisesRegex(OSError, 'different owner'):
+        with self.assertRaisesRegex(OSError, 'different owner.*icacls.*<user>'):
             self.copy_then_check(owner_assignable=False)
 
     def test_an_assignable_owner_is_copied_and_passes_the_gate(self):
