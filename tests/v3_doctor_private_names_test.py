@@ -1,24 +1,11 @@
-"""doctor counts private notes and tasks in its reports, never names them.
-
-`beyin.py doctor` runs through the agent (the beyin-doktor and beyin-kontrol skills), so what it
-prints reaches the model provider. In Obsidian a path is the note's title: `tasks/psikiyatri.md`
-says what the private task is about. Synthetic data only.
-"""
-import json
-import os
+"""doctor counts private notes and tasks in its reports, never names them."""
+import json, os
 from pathlib import Path
-import subprocess
-import sys
-import tempfile
-import time
-import unittest
-
+import subprocess, sys, tempfile, time, unittest
 from v3_package_helpers import inherited_env
-
 ROOT = Path(os.environ.get('BEYIN_TEST_REPO', Path(__file__).resolve().parents[1]))
 SECRET = 'gizlikonu'  # in every private path and id, in no public one
 REJECTED = 'validity: rejected\nrejected_reason: Yanlış.\nrejected_at: 2026-09-24\n'
-
 
 class DoctorPrivateNamesTest(unittest.TestCase):
     def setUp(self):
@@ -29,25 +16,20 @@ class DoctorPrivateNamesTest(unittest.TestCase):
         self.vault.mkdir()
         self.env = inherited_env(BEYIN_V3_NO_SPAWN='1', PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8',
                                  HOME=str(base / 'home'), USERPROFILE=str(base / 'home'))
-
     def note(self, source, front, body='Metin.'):
         path = self.vault / source
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text('---\n' + front + '---\n' + body + '\n', encoding='utf-8')
         return path
-
     def pair(self, folder, name, front, body='Metin.', private='visibility: private\n'):
-        """The same note twice: a private one doctor may only count and a shared one it names."""
         return (self.note(f'{folder}/{SECRET}-{name}.md', front + private, body),
                 self.note(f'{folder}/{name}.md', front, body))
-
     def cli(self, *args):
         result = subprocess.run([sys.executable, '-B', str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
                                  '--state', str(self.state), *args], capture_output=True, text=True,
                                 encoding='utf-8', env=self.env, cwd=self.vault, timeout=300)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
-
     def human(self, report):
         sys.path.insert(0, str(ROOT / 'scripts'))
         self.addCleanup(sys.path.remove, str(ROOT / 'scripts'))
@@ -132,8 +114,7 @@ class DoctorPrivateNamesTest(unittest.TestCase):
         self.assertEqual(([row['source'] for row in sync['sync_copy_candidates']], sync['sync_copy_candidates_private_count']),
                          (['notes/kopya 2.md'], 1))
         self.assertEqual(sorted(row.get('source', '') for row in sync['warnings']), ['', 'notes/kopya 2.md'])
-        self.assertEqual(sync['workspace_homepages'], {
-            'updated': 0, 'warnings': [{'reason': 'x', 'private': True}],
+        self.assertEqual(sync['workspace_homepages'], {'updated': 0, 'warnings': [{'reason': 'x', 'private': True}],
             'conflicts': [{'reason': 'choose_value', 'private': True}, dict(conflict, homepage='notes/kopya.md', source='notes/yerine.md')]})
         self.assertEqual((report['knowledge_freshness']['days_ago'], report['knowledge_freshness']['latest_source']), (3, None))
 
@@ -147,7 +128,3 @@ class DoctorPrivateNamesTest(unittest.TestCase):
             'legacy_done': [{'id': 'g1', 'source': 'tasks/biten.md'}], 'truncated': False})
         self.assertEqual(sorted(report['review']), ['due', 'due_count', 'invalid', 'invalid_count', 'truncated'])
         self.assertNotIn('özel not', self.human(report))
-
-
-if __name__ == '__main__':
-    unittest.main()
