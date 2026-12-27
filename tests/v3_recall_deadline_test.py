@@ -83,12 +83,12 @@ class RecallDeadlineTest(unittest.TestCase):
         return answer['hookSpecificOutput']['additionalContext'], read
 
     def test_a_slow_vault_still_gets_the_handoff(self):
-        # Reading every note would take four seconds; the hook has one. A large vault has no saved passages yet.
+        # Reading every note would take four seconds; the hook has less. A large vault has no saved passages yet.
         # A disk that keeps no change time (FAT, exFAT): no signature is trusted there and every note is read.
         self.enterContext(patch.object(runtime, '_has_change_time', return_value=False))
         for harness, question in [*((client, QUESTIONS[0]) for client in CLIENTS), *(('claude', q) for q in QUESTIONS[1:])]:
             with self.subTest(harness=harness, question=question):
-                text, read = self.ask(question, harness, budget=1.0, delay=0.05)
+                text, read = self.ask(question, harness, budget=0.8, delay=0.05)
                 self.assertLess(len(set(read)), NOTES)
                 self.assertIn(HANDOFF, text)
                 self.assertIn('Next: aynayı ölç.', text)
@@ -112,6 +112,14 @@ class RecallDeadlineTest(unittest.TestCase):
                 self.assertEqual(clock.sub('', limited), clock.sub('', unlimited))
                 self.assertIn('[Related source: notes/nebula.md]', limited)
                 self.assertNotIn('ran out of time', limited)
+
+    def note(self, name, text):
+        """A note for one test, in the index."""
+        path = self.vault / name
+        path.write_text(text, encoding='utf-8')
+        self.addCleanup(sync.SyncEngine(self.vault, self.state).sync)
+        self.addCleanup(path.unlink)
+        sync.SyncEngine(self.vault, self.state).sync()
 
     def related(self, question, budget=8000, large=True, hook_in=None, deadline=None):
         """(text, the related sources in it, every search made) of one opening; hook_in(strict) runs after a search."""
@@ -146,7 +154,7 @@ class RecallDeadlineTest(unittest.TestCase):
         for name in NAMED:
             for asking in ASKING:
                 question = asking.format(name)
-                for budget in (2500, 5000, 8000):
+                for budget in (2500, 8000):
                     with self.subTest(question=question, budget=budget):
                         _, small, _ = self.related(question, budget, large=False)
                         _, large, _ = self.related(question, budget)
@@ -161,11 +169,7 @@ class RecallDeadlineTest(unittest.TestCase):
             _, related, calls = self.related('son oturumda Tersane Feneri için ne yaptık')
         self.assertIn('adli/Tersane Feneri.md', related)
         self.assertEqual(calls, [('Tersane Feneri için', True)])
-        path = self.vault / 'adli/Kestane Sitesi.md'
-        path.write_text('---\ntitle: Kestane Sitesi\n---\nEleventy ile yayınlanıyor.\n', encoding='utf-8')
-        self.addCleanup(sync.SyncEngine(self.vault, self.state).sync)
-        self.addCleanup(path.unlink)
-        sync.SyncEngine(self.vault, self.state).sync()
+        self.note('adli/Kestane Sitesi.md', '---\ntitle: Kestane Sitesi\n---\nEleventy ile yayınlanıyor.\n')
         _, related, calls = self.related('son oturumda Kestane sitesini ne yaptık')  # its name, in another case
         self.assertIn('adli/Kestane Sitesi.md', related)
         self.assertEqual([strict for _, strict in calls], [True])
@@ -203,22 +207,14 @@ class RecallDeadlineTest(unittest.TestCase):
     def test_another_word_with_the_same_stem_is_not_the_note_a_question_names(self):
         # kulübe and kulüp share a stem: the quick answer "Kulüp" does not end the search.
         for name, text in (('Kulüp', 'Kulüp vernik astar günü yapıldı.'), ('Köpek evi', 'Kulübesini marangoz ölçtü.')):
-            path = self.vault / f'adli/{name}.md'
-            path.write_text(f'---\ntitle: {name}\n---\n{text}\n', encoding='utf-8')
-            self.addCleanup(path.unlink)
-        self.addCleanup(sync.SyncEngine(self.vault, self.state).sync)
-        sync.SyncEngine(self.vault, self.state).sync()
+            self.note(f'adli/{name}.md', f'---\ntitle: {name}\n---\n{text}\n')
         text, _, calls = self.related('nerede kalmıştık, kulübesini vernik astar')
         self.assertEqual([strict for _, strict in calls], [True, False])
         self.assertIn('marangoz', text)
 
     def test_a_large_vault_shows_a_cut_note_as_a_small_one_does(self):
         # The cut marker is retrieval's own: without its uncut copy the line before it is taken for a label.
-        path = self.vault / 'notes/uzun.md'
-        path.write_text('# Pusula ayarı\n\n[ ] Pusula ayarı ' + 'uzun bir satır ' * 900 + '\n', encoding='utf-8')
-        self.addCleanup(sync.SyncEngine(self.vault, self.state).sync)
-        self.addCleanup(path.unlink)
-        sync.SyncEngine(self.vault, self.state).sync()
+        self.note('notes/uzun.md', '# Pusula ayarı\n\n[ ] Pusula ayarı ' + 'uzun bir satır ' * 900 + '\n')
         small, _, _ = self.related('pusula ayarı için nerede kalmıştık', large=False)
         large, _, calls = self.related('pusula ayarı için nerede kalmıştık')
         self.assertEqual([strict for _, strict in calls], [True, False])

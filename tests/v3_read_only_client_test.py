@@ -1,9 +1,7 @@
 """A client that may read the vault and the state but not write them (#1679, #1680).
 
-Codex's read-only sandbox refuses every create, chmod and open for writing, and a sandboxed
-client can also be refused the contents of Beyin's private folders. note-read must still answer
-with all its path and privacy checks, and doctor must name the refusal instead of reporting a
-healthy state as missing.
+Codex's read-only sandbox refuses every write and can hide Beyin's private folders. note-read still answers with
+all its checks, and doctor names the refusal instead of reporting a healthy state as missing.
 """
 import contextlib
 import errno
@@ -11,7 +9,6 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import unittest
@@ -24,9 +21,15 @@ sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3_notes as notes
 from beyin_v3_sync import SyncEngine
 
-SPEC = importlib.util.spec_from_file_location('read_only_client_cli', ROOT / 'scripts/beyin_v3.py')
-cli = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(cli)
+
+def load(name):
+    spec = importlib.util.spec_from_file_location('read_only_client_' + name, ROOT / f'scripts/{name}.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+cli, entry = load('beyin_v3'), load('beyin_entry')
 ROOTED = os.name == 'nt' or (hasattr(os, 'geteuid') and os.geteuid() == 0)
 HOLDER = '''import sys
 from types import SimpleNamespace
@@ -72,9 +75,12 @@ class _Case(unittest.TestCase):
         self.addCleanup(self.engine.store.close)
         self.assertEqual(self.engine.sync()['status'], 'succeeded')
 
-    def read(self, source='notes/ornek.md', state=None):
-        return cli.main(['--vault', str(self.vault), '--state', str(state or self.state), 'note-read', source],
+    def cli(self, *command, vault=None, state=None):
+        return cli.main(['--vault', str(vault or self.vault), '--state', str(state or self.state), *command],
                         return_result=True)
+
+    def read(self, source='notes/ornek.md', **options):
+        return self.cli('note-read', source, **options)
 
     def tree(self):
         found = {}
@@ -165,8 +171,7 @@ class NoteReadWithoutWritingTest(_Case):
         other = self.root / 'baska'
         (other / 'notes').mkdir(parents=True)
         (other / 'notes/ornek.md').write_text('Başka kasa.\n', encoding='utf-8')
-        result, status = cli.main(['--vault', str(other), '--state', str(self.state), 'note-read', 'notes/ornek.md'],
-                                  return_result=True)
+        result, status = self.read(vault=other)
         self.assertEqual((status, result['message']), (1, 'runtime belongs to another vault'))
 
     def test_the_first_read_still_initializes_the_index(self):
@@ -256,9 +261,6 @@ class DoctorRefusalTest(_Case):
         self.index()
         self.engine.note_read('notes/ornek.md')
 
-    def doctor(self):
-        return cli.main(['--vault', str(self.vault), '--state', str(self.state), 'doctor'], return_result=True)
-
     def refuse_listing(self, folder):
         original = os.scandir
 
@@ -271,7 +273,7 @@ class DoctorRefusalTest(_Case):
 
     def test_a_state_that_cannot_be_listed_is_not_reported_as_missing(self):
         with self.refuse_listing(self.state):
-            result, status = self.doctor()
+            result, status = self.cli('doctor')
         self.assertEqual((status, result['error']), (1, 'PermissionError'))
         # An OSError quotes its path as a literal: Windows separators are doubled in the text.
         self.assertIn(str(self.state), result['message'].replace('\\\\', '\\'))
@@ -281,56 +283,36 @@ class DoctorRefusalTest(_Case):
     @unittest.skipIf(ROOTED, 'POSIX permissions and a non-root user')
     def test_the_same_refusal_from_the_file_system(self):
         self.forbid(self.state)
-        result, status = self.doctor()
+        result, status = self.cli('doctor')
         self.assertEqual((status, result['error']), (1, 'PermissionError'))
         self.assertIn('listeleyemiyor', result.get('hint', ''))
 
     def test_a_missing_state_is_not_called_a_refusal(self):
-        shutil.rmtree(self.root / 'yok', ignore_errors=True)
-        result, status = cli.main(['--vault', str(self.vault), '--state', str(self.root / 'yok'), 'doctor'],
-                                  return_result=True)
+        result, status = self.cli('doctor', state=self.root / 'yok')
         self.assertEqual(status, 0, result)
         self.assertFalse((self.root / 'yok').exists())
 
-    def test_an_unlistable_note_folder_is_named(self):
-        entry_spec = importlib.util.spec_from_file_location('read_only_client_entry', ROOT / 'scripts/beyin_entry.py')
-        entry = importlib.util.module_from_spec(entry_spec)
-        entry_spec.loader.exec_module(entry)
-        self.assertEqual(entry.state_location_lines(cli.state_location(self.vault, self.state)), [])
-        before = self.tree()
-        with self.refuse_listing(self.lock.parent):
-            result, status = self.doctor()
-        self.assertEqual(status, 0, result)
-        warnings = result['state_location']['warnings']
-        self.assertEqual([warning.split(':', 1)[0] for warning in warnings], ['note_folder_refused'])
-        self.assertIn(str(self.lock.parent), warnings[0])
-        line, = entry.state_location_lines(result['state_location'])
-        self.assertTrue(line.startswith('State konumu (bilgi): '))
-        self.assertIn('.beyin-note-write', line)
-        self.assertTrue(entry.turkish_to_ascii(line).isascii(), line)
-        self.assertEqual(self.tree(), before)
-
-    def test_an_unlistable_journal_folder_is_named(self):
+    def test_an_unlistable_note_or_journal_folder_is_named(self):
         # Simulated: folder modes stop neither Windows nor root, and Codex's own sandbox cannot be started here.
-        entry_spec = importlib.util.spec_from_file_location('journal_folder_entry', ROOT / 'scripts/beyin_entry.py')
-        entry = importlib.util.module_from_spec(entry_spec)
-        entry_spec.loader.exec_module(entry)
-        journal = self.state / 'markdown-journal'
-        healthy, status = self.doctor()
+        healthy, status = self.cli('doctor')
         self.assertEqual((status, healthy['state_location']['warnings']), (0, []), healthy)
+        self.assertEqual(entry.state_location_lines(healthy['state_location']), [])
         before = self.tree()
-        with self.refuse_listing(journal):
-            result, status = self.doctor()
-        self.assertEqual((status, result['status']), (0, healthy['status']))
-        warning, = result['state_location']['warnings']
-        self.assertTrue(warning.startswith('journal_folder_refused: '), warning)
-        self.assertIn(str(journal), warning)
-        line, = entry.state_location_lines(result['state_location'])
-        self.assertTrue(line.startswith('State konumu (bilgi): '), line)
-        self.assertIn('markdown-journal', line)
-        self.assertTrue(entry.turkish_to_ascii(line).isascii(), line)
-        self.assertIn(line, entry.human_result(result, 'doctor'))
-        self.assertEqual(entry.doctor_attention_count(result), entry.doctor_attention_count(healthy) + 1)
+        for folder, warning in ((self.lock.parent, 'note_folder_refused'),
+                                (self.state / 'markdown-journal', 'journal_folder_refused')):
+            with self.subTest(warning=warning):
+                with self.refuse_listing(folder):
+                    result, status = self.cli('doctor')
+                self.assertEqual((status, result['status']), (0, healthy['status']), result)
+                found, = result['state_location']['warnings']
+                self.assertTrue(found.startswith(warning + ': '), found)
+                self.assertIn(str(folder), found)
+                line, = entry.state_location_lines(result['state_location'])
+                self.assertTrue(line.startswith('State konumu (bilgi): '), line)
+                self.assertIn(folder.name, line)
+                self.assertTrue(entry.turkish_to_ascii(line).isascii(), line)
+                self.assertIn(line, entry.human_result(result, 'doctor'))
+                self.assertEqual(entry.doctor_attention_count(result), entry.doctor_attention_count(healthy) + 1)
         self.assertEqual(self.tree(), before)
 
     @unittest.skipIf(ROOTED, 'POSIX permissions and a non-root user')
@@ -345,7 +327,7 @@ class DoctorRefusalTest(_Case):
 
     def test_a_missing_journal_folder_is_neither_a_refusal_nor_created(self):
         (self.state / 'markdown-journal').rmdir()  # before the first sync
-        result, status = self.doctor()
+        result, status = self.cli('doctor')
         self.assertEqual((status, result['state_location']['warnings']), (0, []), result)
         self.assertFalse((self.state / 'markdown-journal').exists())
 

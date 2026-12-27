@@ -1,12 +1,10 @@
 """Rejected-claim lookup: one local read path for jev-memory and candidate generators."""
 import json
-import os
 from pathlib import Path
 import sys
 import tempfile
 import unicodedata
 import unittest
-from unittest.mock import patch
 from v3_package_helpers import clean_environ
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -97,15 +95,12 @@ class RejectedMatchesTest(unittest.TestCase):
         self.assertEqual(self.ids(REJECTED, audience='private'), ['legacy', 'pref', 'private'])
         self.assertEqual(self.ids(REJECTED, audience='public'), [])
 
-    def test_stale_source_is_not_trusted_as_rejected(self):
-        self.rejected()
-        (self.vault / 'old.md').write_text('Edited after sync.', encoding='utf-8')
-        self.assertEqual(self.ids(REJECTED), [])
-
-    def test_result_carries_identity_not_rejected_text(self):
+    def test_result_carries_identity_not_rejected_text_and_a_stale_source_is_not_trusted(self):
         self.rejected()
         match = runtime.rejected_matches(self.store, REJECTED, 'demo')
         self.assertEqual(match, [dict(record_id='old', source='old.md', rejected_at='2026-09-24', coverage=1.0)])
+        (self.vault / 'old.md').write_text('Edited after sync.', encoding='utf-8')
+        self.assertEqual(self.ids(REJECTED), [])
 
     def test_order_limit_and_invalid_input(self):
         self.rejected('a-full')
@@ -161,9 +156,7 @@ class RejectedMatchesTest(unittest.TestCase):
         self.assertEqual(result['diagnostics'], ['semantic_off', 'previously_rejected'])
         self.assertEqual(result['route'], 'local_source_review')
         self.assertEqual(self.calls, [])
-
-    def test_memory_assessment_unchanged_without_rejection(self):
-        self.rejected()
+        # A claim nobody rejected.
         result = assess_memory(self.store, self.proposal('Kullanıcı mavi tabloları seviyor.'), project='demo')
         self.assertNotIn('previously_rejected', result)
         self.assertEqual(result['diagnostics'], ['semantic_off'])
