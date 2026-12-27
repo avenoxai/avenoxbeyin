@@ -487,6 +487,7 @@ class PopupWiringTest(ScreenshotFiles):
                 self.assertIsNone(yakala.clipboard_image(text, {}))
             probe.assert_not_called()
         with patch.object(sys, 'platform', 'darwin'):
+            self.assertIsNone(yakala._clipboard_payload())
             self.assertIsNone(yakala.clipboard_image('', {}))
 
     def test_failed_write_cleans_up(self):
@@ -706,8 +707,13 @@ class PopupWiringTest(ScreenshotFiles):
                 self.assertEqual(card['meta']['visibility'], 'private')
             self.assertFalse(Path(shot['folder']).exists())
 
+    def test_label_includes_the_ellipsis_in_its_width(self):
+        with fake_tkinter():  # six pixels per character
+            self.assertEqual(yakala._fit(Canvas(Root([])), 'abcdefgh', ('test', 12), 36), 'abcde…')
+
     def test_many_sources_fit_a_small_monitor_and_keep_controls_visible(self):
-        with patch.object(yakala, '_popup_bounds', return_value=(448, 288)):
+        work = (-480, 0, 0, 320)
+        with patch.object(yakala, '_popup_bounds', return_value=yakala._popup_bounds(work)):
             result, root, _ = self.popup('', None,
                 [('look', None), ('key', '<Next>'), ('key', '<Alt-1>'), ('key', '<Escape>')],
                 {'dosyalar': [f'document-{i}.txt' for i in range(40)]}, windows=True)
@@ -715,6 +721,9 @@ class PopupWiringTest(ScreenshotFiles):
         width, height = map(int, root.size.split('x'))
         self.assertLessEqual(width, 448)
         self.assertLessEqual(height, 288)
+        self.assertLessEqual(yakala._popup_position(work, width, height)[0] + width, work[2])
+        viewport, scroll = yakala._source_list_heights(100, 100)
+        self.assertGreater(min(viewport, scroll), 101)  # bottom outline at y=101
         rows, = root.canvas.children()
         self.assertGreater(rows.options['scrollregion'][3], rows.options['height'])
         self.assertEqual(rows.options['last_scroll'], (1, 'pages'))

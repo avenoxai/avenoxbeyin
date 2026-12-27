@@ -9,7 +9,7 @@ from unittest.mock import patch
 from v3_package_helpers import inherited_env
 from v3_yakala_helpers import YakalaCase
 from v3_yakala_window_helpers import listen, seen
-from v3_yakala_windows_test import FakeSession, MODULE, SCRIPTS, WINDOWS, wait_until, yakala as y
+from v3_yakala_windows_test import FakeSession, MODULE, SCRIPTS, WINDOWS, yakala as y
 
 class WindowsVenvCommandTest(YakalaCase):
     def setUp(self):
@@ -40,9 +40,10 @@ class WindowsVenvCommandTest(YakalaCase):
     def test_listener_starts_the_base_interpreter_with_the_venv_named(self):
         FakeSession().install(self)
         with patch.object(y, '_clipboard_sequence', return_value=10):
-            thread, _ = listen(self.vault, MODULE, 'ctrl+alt+b', self.state)
+            thread, result = listen(self.vault, MODULE, 'ctrl+alt+b', self.state)
             try:
-                self.assertTrue(wait_until(lambda: self.launch.called, 10))
+                thread.join(10)  # A failed popup must wake the listener without another key press.
+                self.assertEqual(result, {'code': 'OSError'})
             finally:
                 if thread.is_alive():
                     y._windows_stop_listener(self.vault, timeout=5)

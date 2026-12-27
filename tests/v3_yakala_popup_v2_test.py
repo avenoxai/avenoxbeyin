@@ -40,7 +40,9 @@ class SourcePolicyTest(unittest.TestCase):
         self.assertEqual(y._source_arguments(sources)['files'], files)
         self.assertEqual([s['key'] for s in sources if (s['key'] or '').isdigit()], list('123456789'))
 
-    def test_altgr_is_not_a_shortcut(self):
+    def test_turkish_i_and_altgr(self):
+        for key in ('ı', 'İ', 'Iabovedot', 'idotless'):
+            self.assertEqual(y._source_shortcut(types.SimpleNamespace(keysym=key, keycode=0)), 'i')
         with patch.object(y, 'os', seen(os, name='nt')):
             event = types.SimpleNamespace(keysym='a', keycode=65, state=0x20004)
             self.assertEqual(y._source_shortcut(event), '')
@@ -48,6 +50,7 @@ class SourcePolicyTest(unittest.TestCase):
     def test_tiles_bind_the_note_field_and_the_whole_surface(self):
         sources = y.windows_sources({'url': PAGE, 'url_alinti': QUOTE}, '', False)
         with patch.object(y, 'os', seen(os, name='nt')):
+            self.assertEqual(y._check_glyph_font({'Segoe MDL2 Assets'}), 'Segoe MDL2 Assets')
             _, canvas, entry = pano.draw_cards(sources, ('Segoe Fluent Icons',))
         event = types.SimpleNamespace(keysym='a', keycode=0, state=0)
         self.assertEqual(entry.handlers['<Alt-KeyPress>'](event), 'break')
@@ -66,6 +69,13 @@ class SourcePolicyTest(unittest.TestCase):
         self.assertEqual(y._source_arguments(choices), dict(url=HOVER, title='Link', text=None, files=[], extra_urls=[]))
         y._source_toggle(choices, choices[0])
         self.assertEqual(y._source_arguments(choices), dict(url=None, title=None, text=None, files=[], extra_urls=[]))
+        for key in ('m', 'g'):
+            y._source_toggle(choices, next(c for c in choices if c['key'] == key))
+        self.assertEqual(y._source_arguments(choices), dict(url=None, title=None, text='copied text',
+                                                           files=[picture['path']], extra_urls=[]))
+        choices = y._browser_source_choices(dict(context, url_alinti=QUOTE), CLIP)
+        self.assertEqual([c['value'] for c in choices if not c['on']], [PAGE, QUOTE, CLIP])
+        self.assertIsNone(y._browser_source_choices(dict(context, url_imlec=PAGE)))
         choices = y._browser_source_choices(context, 'old text')
         self.assertFalse(any(c['kind'] == 'text' for c in choices))
         self.assertIsNone(y._browser_source_choices(dict(context, dosyalar=['/tmp/file.txt']), CLIP))
@@ -100,6 +110,9 @@ class CardCompatibilityTest(YakalaCase):
             self.assertEqual(card['meta']['visibility'], 'private')
             self.assertEqual(card['body'].count('[['), 2)
             self.assertEqual((card['path'].parent / 'dosyalar/private.txt').read_bytes(), source.read_bytes())
+        saved = y.capture(self.vault, url=PAGE)
+        y.capture(self.vault, url=PAGE, files=[source])
+        self.assertEqual(y.find_card(self.vault, saved['id'])['meta']['visibility'], 'private')
 
     def test_extra_links_survive_recapture_processing_and_finish(self):
         import beyin_v3_triage as triage
@@ -139,6 +152,8 @@ class CardCompatibilityTest(YakalaCase):
         self.assertEqual(card['meta']['kaynak_turu'], 'makale')
         self.assertEqual(card['meta']['ek_urller'], [mailbox])
         self.assertEqual(card['meta']['visibility'], 'private')
+        front = triage._front_values(card['path'].read_text(encoding='utf-8'), ('visibility',))
+        self.assertEqual(front['visibility'], 'private')
         self.assertFalse(triage._scan_allowed(card['path'], self.vault, frozenset()))
         ordinary, private = self.recall('secondary mail privacy canary')
         self.assertEqual((ordinary, len(private)), ([], 1))

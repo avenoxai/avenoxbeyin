@@ -178,7 +178,7 @@ class YakalaUnitTest(YakalaCase):
             self.assertEqual(yakala.kind_of(page), 'makale', page)
         self.assertEqual(yakala.kind_of(None, app='Mail'), 'mail')
         for address, name in (('https://tr.wikipedia.org/wiki/%C4%B0stanbul', 'tr-istanbul'),
-                              ('https://site.com/%C3%A7ay-saati.html', 'site-cay-saati'),
+                              ('https://site.com/%C3%A7ay-fiyat%C4%B1.html', 'site-cay-fiyati'),
                               ('https://site.com/a%20b%2Fc', 'site-a-b-c'), ('https://site.com/%2E%2E%2Fx', 'site-x'),
                               ('https://site.com/%FF%00', 'site'), ('https://site.com/yazi.html', 'site-yazi')):
             with self.subTest(address=address):
@@ -327,6 +327,7 @@ class YakalaUnitTest(YakalaCase):
         entry, raw = self.isle(path.stem)
         self.assertEqual((entry['durum'], entry['yontem']), ('cikarildi', 'web-clipper'))
         self.assertEqual(source_text(raw), intro.strip() + '\n\n' + rest.strip())
+        self.assertIn('ham dosyadaki', entry['not'])
         card = path.read_text(encoding='utf-8')
         self.assertNotIn('Gövde metni.', card)
         # Raw file of another card, of another method or missing: nothing is joined or overwritten.
@@ -476,11 +477,14 @@ class YakalaUnitTest(YakalaCase):
         runner.parent.mkdir(parents=True)
         runner.write_bytes(b'# old copy')
         with patch.dict(os.environ, WAYLAND_DISPLAY='wayland-0'):
-            done = yakala.install(self.vault, self.state)
+            done = self.cli('kur')
             self.assertEqual((done['kisayol'], done['kisayol_calisiyor']), ('Ctrl+Alt+B', True))
             for result in (done, yakala.status(self.vault, self.state)):
                 self.assertIn('wl-paste', result['pano_uyarisi'])
             self.assertIn('wl-paste', yakala.human(done, 'kur'))
+            self.assertIn('wl-paste', yakala._empty_capture_hint(self.vault, self.state))
+            del os.environ['WAYLAND_DISPLAY']
+            self.assertIsNone(yakala._clipboard_warning())
         self.assertEqual(runner.read_bytes(), Path(yakala.__file__).read_bytes())
         self.assertEqual(desktop_exec_argv(entry.read_text(encoding='utf-8')), self._linux_argv())
         write = next(c for c in calls if 'kwriteconfig' in c[0])
@@ -800,7 +804,11 @@ class YakalaInboxTest(YakalaCase):
         return sorted(path.name for path in self.vault.iterdir() if not path.name.startswith('.'))
 
     def test_inbox_choice(self):
+        import beyin_v3_hygiene as hygiene
+        for name in ('Gelen Kutusu', 'İNBOX'):
+            self.assertTrue(hygiene._inbox_folder(name, None), name)
         for index, (folders, expected) in enumerate([
+                (['Yazar Kasa Inbox'], 'Yazar Kasa Inbox/Yakala'), (['Yazar Kasa Şifre Inbox'], INBOX),
                 (['00_INBOX', 'Notlar'], '00_INBOX/Yakala'), (['GELEN KUTUSU'], 'GELEN KUTUSU/Yakala'),
                 (['İNBOX'], 'İNBOX/Yakala'), (['Gelen Belgeler', 'Inbox Arşivi', '🔐 Kasa Inbox', '.inbox', 'Inboxing'], INBOX),
                 (['00_INBOX', 'Gelen Kutusu'], INBOX), (['00_INBOX', 'Gelen Kutusu/Yakala'], 'Gelen Kutusu/Yakala'),
@@ -853,6 +861,10 @@ class YakalaInboxTest(YakalaCase):
         template = json.loads((self.vault / again['web_clipper_sablonu']).read_text(encoding='utf-8'))
         skill = (self.vault / '.agents/skills/beyin-yakala/SKILL.md').read_text(encoding='utf-8')
         self.assertEqual(template['path'], 'Notlar/Yakala')
+        self.assertIn('YYYY-MM-DD-HHmm', template['noteNameFormat'])
+        self.assertIn('|safe_name|', template['noteNameFormat'])
+        status = next(p for p in template['properties'] if p['name'] == 'durum')
+        self.assertEqual((status['value'], status['type']), ('bekliyor', 'text'))
         self.assertIn('`Notlar/Yakala/`', skill)
         self.assertNotIn('000-Inbox', skill)
 
@@ -998,7 +1010,7 @@ class YakalaVideoLanguageTest(YakalaCase):
         del answers['en-US']
         track = [('en-orig', True)]
         self.transcript(dict(scenario, fail_first=9), 'defuddle', 'ar', ARABIC, track,
-                        'konusma dilinde olmayabilir', whisper='whisper')
+                        'konusma dilinde olmayabilir: video en-US, transkript ar', whisper='whisper')
         self.assertFalse(any('-f' in call for call in self.calls('yt-dlp')))
         for installed in (True, False):
             raw = self.transcript(scenario, 'yt-dlp-altyazi', 'en', ENGLISH, track, npx=installed)
@@ -1037,7 +1049,8 @@ class YakalaVideoLanguageTest(YakalaCase):
         self.transcript(dict(scenario, video=two), 'defuddle', 'en', ENGLISH, warning='dublajli')
         self.assertNotIn('--lang', self.calls('npx')[0])
         scenario = dict(video=video(None, recognised=['en-orig', 'tr-orig']), speech={'auto:tr-orig': TURKISH})
-        self.transcript(scenario, 'yt-dlp-altyazi', 'tr', TURKISH, [('tr-orig', True)], 'dublajli', npx=False)
+        self.transcript(scenario, 'yt-dlp-altyazi', 'tr', TURKISH, [('tr-orig', True)],
+                        'dublajli gorunuyor ve konusulan dil belirlenemedi; kullanilan altyazi izi: tr-orig (otomatik)', npx=False)
         entry, meta, raw = self.isle({'defuddle': {'': defuddle('en')}}, yt_dlp=False)
         self.assertIn('Altyazi bulunamadi', entry['not'])
         self.assertFalse({'dil', 'altyazi', 'uyari'} & set(meta))
@@ -1115,6 +1128,9 @@ class YakalaBrokenSubtitleTest(unittest.TestCase):
 
 class YakalaInstalledTest(InstalledCase):
     def test_reprocess_hint_runs_only_the_named_card(self):
+        with patch.object(yakala, 'os') as windows:
+            windows.name = 'nt'
+            self.assertEqual(yakala._shell_arg("O'Brien"), "'O''Brien'")
         other = yakala.capture(self.vault, text='Bekleyen baska kart')
         for i, name in enumerate(('--json', '--human', '--tekrar', "O'Brien Notlari")):
             with self.subTest(name=name):

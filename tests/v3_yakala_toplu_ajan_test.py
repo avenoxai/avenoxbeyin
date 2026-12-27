@@ -370,6 +370,7 @@ class BatchQueueTest(BatchFiles):
         self.assertEqual((result['status'], result['sayilar']['kayit_yok']), ('toplu_kismi', 1))
         self.assertEqual(len(yakala._agent_jobs(self.vault, self.state)), 1)
         self.assertEqual(second['path'].read_bytes(), edited)
+        self.assertIn('Kart gonderim sirasinda degisti', result['submission_error'])
         self.spawned.assert_not_called()
 
     def test_hard_crash_keeps_initial_manifest_with_all_intended_identities(self):
@@ -529,15 +530,18 @@ class BatchStatusAndCliTest(BatchFiles):
         self.configure()
         self.card(why='Do not print controls: \x1b[31m')
         args = ['ajan-toplu', '--neden', '--limit', '1', '--json']
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, 'once onizleme'):
             self.cli(args + ['--gonder'])
         self.no_submissions()
         preview = self.cli(args)
         text = yakala.human(preview, 'ajan-toplu')
-        self.assertIn('--plan ' + preview['plan'], text)
+        self.assertIn('--gonder --plan ' + preview['plan'], text)
         self.assertNotIn('\x1b', text)
         submitted = self.cli(args + ['--gonder', '--plan', preview['plan']])
-        self.assertIn('[sirada]', yakala.human(submitted, 'ajan-toplu'))
+        self.assertEqual(submitted['status'], 'toplu_gonderildi')
+        report = yakala.human(submitted, 'ajan-toplu')
+        self.assertIn('[sirada]', report)
+        self.assertIn('tum isler bitti: hayir', report)
         shown = self.cli(['ajan-toplu-durum', submitted['batch_id'], '--json'])
         self.assertEqual((shown['sayilar']['queued'], shown['bitti']), (1, False))
         cancelled = self.cli(['ajan-toplu-iptal', submitted['batch_id'], '--json'])

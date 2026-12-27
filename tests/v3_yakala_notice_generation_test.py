@@ -51,8 +51,9 @@ class YakalaNoticeGenerationTest(YakalaCase):
         self.assertEqual(yakala.session_notice(self.vault, self.state), notice)
         active = 1 + int((folder / 'five.MD') in expected_files)
         self.assertIn(f'1 kaynak bekliyor ({reader.DEFAULT_INBOX})', notice)
-        self.assertIn(f'{active} Yakala karti', notice)
-        self.assertIn('1 Yakala isi onay', notice)
+        self.assertIn('kendiliginden baslama', notice)
+        self.assertIn(f'{active} Yakala karti ajana ayrildi; ikinci kez isleme', notice)
+        self.assertIn('1 Yakala isi onay/inceleme bekliyor; karttaki ajan_notu alanini kullaniciya bildir', notice)
 
     def test_notice_uses_the_pinned_inbox_with_a_bom_runtime_file(self):
         folder = self.vault / 'custom-cards'

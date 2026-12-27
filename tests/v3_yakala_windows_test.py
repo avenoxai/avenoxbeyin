@@ -175,6 +175,7 @@ class BrowserUrlTest(unittest.TestCase):
 
 class WindowsCaptureModelTest(unittest.TestCase):
     def test_legacy_context_must_match_foreground_title(self):
+        self.assertEqual(yakala._win_page_title('Video - YouTube - Opera Air', 'opera'), 'Video - YouTube')
         user = Mock()
         user.GetForegroundWindow.return_value = 42
         user.GetWindowTextW.side_effect = lambda _h, buffer, _n: setattr(buffer, 'value', 'Current') or 7
@@ -565,7 +566,7 @@ class InstallFlowTest(unittest.TestCase):
                         patch.object(yakala.subprocess, 'Popen', FakeListenerProcess),
                         patch.object(yakala, '_WindowsPopupBroker', return_value=Mock(error=None)),
                         patch.object(yakala, '_windows_listener_ready', return_value=True),
-                        patch.dict(os.environ, {'APPDATA': str(self.root / 'appdata'),
+                        patch.dict(os.environ, {'XDG_CURRENT_DESKTOP': '', 'APPDATA': str(self.root / 'appdata'),
                                                 'LOCALAPPDATA': str(self.root / 'localappdata')})):
             self.enterContext(patcher)
         self.addCleanup(self.stop_all)

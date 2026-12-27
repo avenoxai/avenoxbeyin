@@ -16,7 +16,7 @@ class YakalaWriteConfinementTest(YakalaCase):
         self.outside.mkdir()
         self.victim = self.outside / 'victim.rc'
         self.source = self.file('sozlesme.pdf', b'%PDF-1.4 PRIVATE\n')
-        self.victim.write_text('ORIGINAL USER CONTENT\n', encoding='utf-8')
+        self.victim.write_bytes(b'ORIGINAL USER CONTENT\n')
 
     def card(self, card_id='2026-12-10-0900-not', folder=None):
         path = (folder or self.inbox) / (card_id + '.md')

@@ -316,6 +316,7 @@ class InstalledSecurityTest(YakalaCase):
         self.edit(self.vault / new['path'], '## Dosyalar\n\n- [[' + str(outside) + ']]\n')
         failed, raw = self.isle(new['id'], state=self.state)
         self.assertEqual((failed['durum'], raw), ('hata', ''))
+        self.assertIn('vault disinda', failed['not'])
         self.assertFalse(list(self.vault.rglob('.ham/*.md')))
 
 if __name__ == '__main__':

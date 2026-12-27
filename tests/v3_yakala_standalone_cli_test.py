@@ -3,7 +3,7 @@ import json
 import unittest
 
 from v3_package_helpers import snapshot
-from v3_yakala_helpers import CopiedCliCase, YakalaCase, yakala
+from v3_yakala_helpers import CopiedCliCase, yakala
 
 class StandaloneCliTest(CopiedCliCase):
     def test_copied_cli_offline_text_capture_list_process_finish(self):
@@ -46,18 +46,21 @@ class StandaloneCliTest(CopiedCliCase):
         missing = self.root / 'not-mounted'
         before = snapshot(self.root)
         self.assertIn('--metin', self.run_cli('ekle', '--help'))
+        self.assertNotRegex(self.run_cli('--help'), r'(?m)^    (dinle|_ajan-worker|_ajan-mcp)\b')
         result = json.loads(self.run_cli('--vault', str(missing), '--json', 'liste'))
         self.assertEqual(result, {'status': 'tamam', 'kartlar': [], 'bekleyen': 0})
         self.assertFalse(missing.exists())
         self.assertEqual(snapshot(self.root), before)
 
-class AttachmentEncodingTest(YakalaCase):
+class AttachmentEncodingTest(CopiedCliCase):
     def test_mixed_then_all_invalid_then_repaired(self):
         files = [self.file('bozuk.txt', b'BOZUK-\xff-ICERIK'), self.file('duz.txt', 'Düz içerik'),
                  self.file('bom.txt', '\ufeffBOM içerik')]
-        saved = yakala.capture(self.vault, files=list(map(str, files)))
+        saved = self.command('ekle', *files)
         card = self.vault / saved['path']
         first, raw = self.isle(saved['id'])
+        for folder in (yakala.RAW, yakala.FILES):
+            self.assertEqual((card.parent / folder / '.gitignore').read_bytes(), b'*\n')
         self.assertIn('Düz içerik', raw)
         self.assertIn('BOM içerik', raw)
         for unwanted in ('\ufeff', 'BOZUK', '\ufffd'):

@@ -42,6 +42,8 @@ class WebApprovalTest(YakalaCase):
                 self.assertEqual('?' in err.getvalue(), prompt)
                 self.assertEqual(entry['yontem'], 'http')
                 self.assertIn(FALLBACK.strip(), raw)
+                if state is None:
+                    self.assertIn('state', entry['not'])
                 if name == 'version':
                     self.assertEqual(path.read_bytes(), before)
                 else:
@@ -91,12 +93,12 @@ class WebApprovalTest(YakalaCase):
         env['PYTHONPATH'] = os.pathsep.join((str(fixtures), str(self.vault / '.claude/scripts')))
         cli = self.vault / 'beyin.py'
         path = yakala._defuddle_approval_path(self.state)
-        for name, reply, terminal, expected in [('piped', 'yes\n', False, 'http'), ('approved', 'yes\n', True, 'defuddle'),
+        for name, reply, terminal, expected in [('piped', 'yes\n', False, 'http'), ('approved', 'e\n', True, 'defuddle'),
                                                  ('reused', '', False, 'defuddle')]:
             card = yakala.capture(self.vault, url='https://example.com/' + name, state=self.state)
             result, err = run(cli, 'yakala', 'isle', card['id'], '--ses-yok', reply=reply, terminal=terminal)
             self.assertEqual(result['kartlar'][0]['yontem'], expected)
-            self.assertEqual('?' in err, terminal)
+            self.assertEqual('Onay veriyor musunuz?' in err, terminal)
             if name == 'piped':
                 self.assertFalse(calls.exists() or path.exists())
             elif terminal:
