@@ -218,11 +218,10 @@ def remember(store, harness, session, query, delivered, *, inherited=False, now=
     if path is None or inherited:
         return  # an inherited turn never refreshes the deadline of the concrete topic
     terms = _tokens(query) - STOPWORDS
-    records = delivered.get('records', [])
     from beyin_v3_passage import pool, settings
     config = settings(store.state_dir)
-    if records and all(isinstance(r, dict) and isinstance(r.get('id'), str) for r in records):
-        records = pool(store, records, None, config['exclude'], (), config.get('strict_keep', ()))
+    # A diary note shown behind the answer is not its topic: _current would refuse it, and the topic with it.
+    records = pool(store, delivered.get('records', []), None, config['exclude'], (), config.get('strict_keep', ()))
     projects = {r.get('project') for r in records}
     project = next(iter(projects), None)
     if (not terms or terms & (FAREWELL | SHIFT) or not records or len(projects) != 1
