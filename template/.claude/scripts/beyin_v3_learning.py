@@ -387,11 +387,13 @@ def remember_verified_map(db, records, indexed, *, independent):
 
 def topic_records(store, ids):
     """Read one snapshot or return None to require global supersession resolution."""
+    import beyin_v3
+    read = getattr(beyin_v3, 'stored_record', json.loads)  # an older core reads rows as they are
     with store._connect() as db:
         db.execute('BEGIN')
         if _verified_map(db) != 'independent':
             return None
-        return [json.loads(payload) for key in sorted(ids)
+        return [read(payload) for key in sorted(ids)
                 for payload, in db.execute('SELECT payload FROM records WHERE id=?', (key,))]
 
 

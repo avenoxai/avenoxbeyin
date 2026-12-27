@@ -160,7 +160,8 @@ def _counts(text):
     return counts
 
 
-VERSION = "11:" + hashlib.sha256(" ".join(sorted(_counts(_PROBE))).encode()).hexdigest()[:16]
+# With an older core the passages are those of 11, and the next complete update builds the index of 12.
+VERSION = ("11:" if stored_record is json.loads else "12:") + hashlib.sha256(" ".join(sorted(_counts(_PROBE))).encode()).hexdigest()[:16]
 
 
 @contextmanager

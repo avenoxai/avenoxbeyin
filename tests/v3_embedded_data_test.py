@@ -10,6 +10,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3 as core
+import beyin_v3_continuity as continuity
 import beyin_v3_search as search
 import beyin_v3_sync as sync
 
@@ -49,7 +50,15 @@ class EmbeddedDataTest(unittest.TestCase):
             with self.subTest(source=source, way='context'):
                 self.check(self.store.retrieve(query, explicit=True)['records'], source, answer)
             with self.subTest(source=source, way='hook'):
-                self.check(search.context_for(self.store, 'claude', query)['records'], source, answer)
+                self.check(search.context_for(self.store, 'claude', query, strict=True)['records'], source, answer)
+
+    def test_a_follow_up_gets_the_same_lines_again(self):
+        query = 'sera vana'
+        shown = search.context_for(self.store, 'claude', query, strict=True)
+        continuity.remember(self.store, 'claude', 's', query, shown, now=100)
+        again, inherited = continuity.resolve(self.store, 'claude', 's', 'bunu detaylandır', core.pack_context([]), budget_chars=3000, now=101)
+        self.assertTrue(inherited)
+        self.check(again['records'], 'sera.md', '06:30')
 
     def test_the_note_and_its_stored_row_keep_the_picture(self):
         with sqlite3.connect(self.state / 'memory.sqlite3') as db:
