@@ -38,6 +38,7 @@ class SearchTest(unittest.TestCase):
             self.write(source, text, visibility="private" if source == "gizli.md" else "internal")
 
     def write(self, source, text, **fields):
+        (self.vault / source).parent.mkdir(parents=True, exist_ok=True)
         (self.vault / source).write_text(text, encoding="utf-8")
         self.store.ingest({"id": source[:-3], "source": source, "text": text, "facts": {}, "kind": "note",
                            "status": "active", "updated_at": "2026-10-11T10:00:00Z", "visibility": "internal", **fields})
@@ -280,6 +281,51 @@ class SearchTest(unittest.TestCase):
                 self.assertEqual(self.ids(query), [wanted])
         self.assertEqual(self.ids("C++", False)[:1], ["cpp"])
         self.assertEqual(self.ids("2026/999 duruşma ne zaman"), [])
+
+    def test_how_a_turkish_person_names_a_thing(self):
+        """note: text of the note, then what brings it first. "?" before a question: the command, not the prompt hook."""
+        for note, text, *asked in (
+            ("site yönetimi", "Yönetici Türkan Hanım, aidat 850 TL.", "Türkan Hanım kim", "turkan hanim kimdi", "Türkan Hanım'ın numarası",
+             "bu Türkan Hanım kimdi ya", "Türkan Hanım ile ne konuştuk"),
+            ("servis", "Kazana bakan Necdet Bey 0532 111 22 33.", "Necdet Bey", "Necdet Bey nerede oturuyor", "necdetin telefonu"),
+            ("köy", "Fındıkları Rasim topluyor, Makbule kurutuyor.", "Rasim dayı kim", "Makbule teyze", "Rasim Usta kim"),
+            ("okul", "Tolunay Hoca, veli toplantısı perşembe.", "Tolunay Hoca kim", "tolunay hocanın numarası"),
+            ("ustalar", "Muhasebeci:Sevgül 0532\nhocası=Nilgün\nDr.Aytekinhan salı\nAv.Perihan", "Sevgül kim", "sevgul kim", "Nilgün kim",
+             "Aytekinhan kim", "doktor Aytekinhan", "avukat Perihan kim"),
+            ("yazlık", "Bodrum'daki evin anahtarı Saniye'de.", "Bodrum", "Bodrum hakkında ne var", "Saniye kim"),
+            ("rota", "Vapur İzmir–Datça arası. 📍Kartepe'deki kulübe.", "Datça", "Kartepe", "kartepedeki kulübe"),
+            ("düğün", "Gülbahar+Feridun, 14 Haziran. Tunçay&Oylum gelecek.", "Feridun kim", "Oylum kim"),
+            ("Kira sözleşmesi", "Ev sahibi Nurettin Aksoy. Kira 24.500 TL.", "kira ne kadar", "kiram ne kadar", "?kiram kaç lira", "?kiramız"),
+            ("pasaport", "Vize için fotoğraf ve davetiye.", "?vizem için ne lazım"),
+            ("aile", "Anne tarafı: hırka bedeni 44.", "?annem", "?annemin bedeni"),
+            ("hukuk", "Dava dilekçesi 12 Ocakta verildi.", "?davam ne oldu"),
+            ("nişan", "Nişan 21 Eylül, salon 300 kişilik.", "nişan ne zaman", "nişana kaç kişi geliyor", "nişanım"),
+            ("Web sitesi", "Alan adı mart ayında yenilenecek.", "Web sitesi notunu göster", "web sitesi notumu aç", "?Web sitesi notumu aç"),
+            ("Test planı", "Önce giriş, sonra ödeme.", "Test planı notumu aç", "Test planı dosyasını aç"),
+            ("Ekran kartı", "RTX olanı 32 bin liraydı.", "Ekran kartı notunu göster"),
+            ("Genel notlar", "Ufak tefek şeyler.", "Genel notlar notunu göster"),
+            ("Toplantı notları", "Notlar ve fikirler, notlar ve fikirler burada."),
+            ("Fikirler", "Balkona limon ağacı.", "Fikirler notumu aç", "?Fikirler notumu aç"),
+            ("2025-733 Esas", "Kiracı tahliye, Rıza Bey.", "2025/733", "2025-733", "?2025/733 dosyası ne durumda"),
+            ("2025_812 icra", "Alacaklı banka.", "2025/812 kimin"),
+            ("Müvekkil/2024-518 Demir/duruşma", "Tanık listesi eksik.", "2024/518", "?2024/518 duruşma ne zaman"),
+            ("istinaf", "Dosya no 2024 / 655, dilekçe verilecek.", "2024/655 ne zaman", "?2024/655 ne zaman"),
+            ("merhaba", "Selam, günaydın, iyi akşamlar, kolay gelsin.", "merhaba notunu göster"),
+            ("kural", "Kaydet, sonra aynen kopyala, pencereyi kapat. Anlaştık.")):
+            self.write(note + ".md", text, title=note.split("/")[-1])
+            self.asked = getattr(self, "asked", []) + [(question, note) for question in asked]
+        self.write("mail.md", "tuncel@ornek.com, https://ornek.com/melisa/yazi, C:\\kayit\\orkun")
+        for question, note in self.asked:
+            with self.subTest(question):
+                self.assertEqual(self.ids(question.lstrip("?"), question[0] != "?")[:1], [note])
+        for prompt in ("merhaba", "selam", "günaydın", "iyi akşamlar", "kolay gelsin", "anlaştık", "aynen", "kaydet", "kopyala", "kapat",
+                       "tuncel kim", "melisa kim", "orkun kim", "dilekçe ne zaman", "abi bana anahtar şablonu yaz",
+                       "selam abi", "yenilenecek abi", "anahtarı hocam"):
+            with self.subTest(prompt):
+                self.assertEqual(self.ids(prompt), [])
+        # No note of that number: the rest of the question still counts, but never the note of another case.
+        found = self.ids("2025/734 dilekçesi, limon ağacı", False)
+        self.assertEqual((found[0], "hukuk" in found, "istinaf" in found), ("Fikirler", True, False))
 
     def test_a_very_long_prompt_is_read_once(self):
         # One word of 300,000 letters and a log full of numbers each took minutes, and the opening of the session with them.
