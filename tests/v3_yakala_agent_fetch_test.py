@@ -1,36 +1,30 @@
-"""Agent bridge fetches and the yakala address gate.
+"""What the agent and Yakala fetch from the web: address gate, deadline, page text, encodings, Defuddle consent.
 
-- An IPv6 address that carries an IPv4 address inside it (NAT64 64:ff9b::/96, IPv4-compatible,
-  IPv4-translated) is public only when that IPv4 address is public; deprecated site-local is never.
-- `fetch_source` and `download` have one total deadline: name lookup, connection, response head,
-  body and every redirect count against it, so a source that sends a byte every few moments
-  cannot hold the bridge.
-- `fetch_source` decodes only with web text encodings; another codec named by the source falls
-  back to UTF-8.
-
-No request leaves the machine: names come from a stub resolver and the only listeners are on
-127.0.0.1. Run from the repository root:
-python -m unittest discover -s tests -p v3_yakala_agent_fetch_test.py -v
+No request leaves the machine: names come from a stub resolver, the only listeners are on 127.0.0.1.
 """
-from email.message import Message
-from pathlib import Path
 import base64
+import contextlib
+from email.message import Message
 import io
+import json
+from pathlib import Path
 import socket
 import sys
+import tempfile
 import threading
 import time
+import types
 import unittest
 from unittest.mock import patch
 from urllib.parse import urlparse
+import zipfile
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
-import beyin_v3_yakala as yakala  # noqa: E402
-from v3_package_helpers import isolate_user_state  # noqa: E402
-isolate_user_state(yakala)  # card locks stay out of the real user state root
+from v3_in_process import fresh_runtime
+from v3_package_helpers import build_package, inherited_env, isolated_env, run_python
+from v3_yakala_ajan_test import yakala
 
-BUDGET = 1  # seconds, patched in for the bridge's fetch deadline so the tests stay short
+
+BUDGET = 0.5  # seconds, patched in for the bridge's fetch deadline so the tests stay short
 SLOW = 8  # seconds a hostile stub keeps a request alive; well above BUDGET
 LIMIT = 6  # seconds a bounded call may take on a loaded machine, still clearly below SLOW
 
@@ -61,6 +55,28 @@ def dns(table):
         endpoint = (address, int(port), 0, 0) if family == socket.AF_INET6 else (address, int(port))
         return [(family, socket.SOCK_STREAM, 6, '', endpoint)]
     return resolve
+
+
+URL = 'https://kaynak.example/sayfa'
+PROSE = 'Govde metni. ' * 30
+
+
+def bridge(page, content_type='text/html; charset=utf-8'):
+    """What the agent's fetch_source makes of this body."""
+    body = page.encode('utf-8') if isinstance(page, str) else page
+    fetched = {'url': URL, 'body': body, 'bytes': len(body), 'sha256': '0' * 64, 'content_type': content_type}
+    with patch.object(yakala, '_agent_public_get', return_value=fetched):
+        return yakala._agent_fetch_source(URL)
+
+
+def plain(page):
+    """What the plain HTTP fallback makes of this page."""
+    with patch.object(yakala, '_fetch_html', return_value=page):
+        return yakala.via_stdlib(URL)
+
+
+def lines(text, after='SON'):
+    return [line.strip() for line in text.split(after, 1)[1].splitlines() if line.strip()]
 
 
 class EmbeddedIPv4GateTest(unittest.TestCase):
@@ -131,63 +147,34 @@ class EmbeddedIPv4GateTest(unittest.TestCase):
 
 
 class PageTitleTest(unittest.TestCase):
-    PAGE = ('<html><head><title>Asil\n   Baslik</title></head><body><svg><title>Menu ikonu</title><path/></svg>'
-            '<p>' + 'Govde metni. ' * 30 + '</p><svg><title>Ara ikonu</title></svg></body></html>')
-    BODY_ONLY = '<html><body><svg><title>Menu ikonu</title></svg><p>' + 'Govde metni. ' * 30 + '</p></body></html>'
-
-    def test_an_svg_icon_title_is_not_the_page_title(self):
-        def agent(page):
-            fetched = {'url': 'https://kaynak.example/', 'body': page.encode(), 'bytes': len(page),
-                       'sha256': '0' * 64, 'content_type': 'text/html'}
-            with patch.object(yakala, '_agent_public_get', return_value=fetched):
-                return yakala._agent_fetch_source(fetched['url'])
-
-        self.assertEqual(agent(self.PAGE)['title'], 'Asil Baslik')
-        self.assertEqual(agent(self.BODY_ONLY)['title'], '')
-        self.assertNotIn('ikonu', agent(self.PAGE)['text'])
-
-    def test_the_plain_fetch_writes_one_heading_line(self):
-        for page, first in ((self.PAGE, '# Asil Baslik'), (self.BODY_ONLY, 'Govde metni.')):
-            with self.subTest(first=first), patch.object(yakala, '_fetch_html', return_value=page):
-                text = yakala.via_stdlib('https://kaynak.example/')
-                self.assertTrue(text.splitlines()[0].startswith(first), text[:80])
-                self.assertNotIn('ikonu', text)
-
-    def read_both(self, page):
-        """The (title, text) of the agent's reader and the whole text of the plain one, for the same page."""
-        fetched = {'url': 'https://kaynak.example/', 'body': page.encode(), 'bytes': len(page),
-                   'sha256': '0' * 64, 'content_type': 'text/html'}
-        with patch.object(yakala, '_agent_public_get', return_value=fetched), \
-                patch.object(yakala, '_fetch_html', return_value=page):
-            agent = yakala._agent_fetch_source(fetched['url'])
-            return agent['title'], agent['text'], yakala.via_stdlib(fetched['url'])
-
-    def test_a_blank_title_does_not_hide_the_filled_one(self):
-        body = '<p>' + 'Govde metni. ' * 30 + '</p>'
-        for blank in ('', ' ', '\n  '):
-            with self.subTest(blank=blank):
-                title, text, plain = self.read_both(
-                    '<html><head><title>' + blank + '</title><title>Dolu</title></head>' + body + '</html>')
-                self.assertEqual(title, 'Dolu')
-                self.assertTrue(text.startswith('Govde metni.'), text[:80])
-                self.assertTrue(plain.startswith('# Dolu\n\nGovde metni.'), plain[:80])
-
-    def test_a_title_inside_a_page_header_is_still_the_page_title(self):
-        icon = '<svg><title>Menu ikonu</title></svg>'
-        title, text, plain = self.read_both('<html><body><header>' + icon + '<title>Eski Site</title></header>'
-                                            '<p>' + 'Govde metni. ' * 30 + '</p></body></html>')
-        self.assertEqual(title, 'Eski Site')
-        self.assertTrue(plain.startswith('# Eski Site\n\nGovde metni.'), plain[:80])
-        self.assertNotIn('ikonu', text + plain)
+    def test_only_the_page_title_is_the_title(self):
+        icon = '<svg><title>Menu ikonu</title><path/></svg>'
+        body = icon + '<p>' + PROSE + '</p><svg><title>Ara ikonu</title></svg>'
+        for name, page, title in (
+                ('icons', '<html><head><title>Asil\n   Baslik</title></head><body>' + body, 'Asil Baslik'),
+                ('icons only', '<html><body>' + body, ''),
+                ('in the page header', '<html><body><header>' + icon + '<title>Eski Site</title></header>' + body,
+                 'Eski Site'),
+                *(('blank first', '<html><head><title>' + blank + '</title><title>Dolu</title></head><p>' + PROSE,
+                   'Dolu')
+                  for blank in ('', ' ', '\n  '))):
+            with self.subTest(name=name):
+                fetched, text = bridge(page), plain(page)
+                self.assertEqual(fetched['title'], title)
+                self.assertNotIn('ikonu', fetched['text'] + text)
+                self.assertTrue(text.startswith(('# ' + title + '\n\n' if title else '') + 'Govde metni.'), text[:80])
+                if name == 'blank first':
+                    self.assertTrue(fetched['text'].startswith('Govde metni.'), fetched['text'][:80])
 
     def test_the_item_titles_of_a_feed_stay_in_the_text(self):
-        items = ''.join('<item><title>Yazi %d</title><p>%s</p></item>' % (n, 'Govde metni. ' * 20) for n in (1, 2))
-        title, text, plain = self.read_both('<rss><channel><title>Blog</title>' + items + '</channel></rss>')
-        self.assertEqual(title, 'Blog')
-        self.assertTrue(plain.startswith('# Blog\n'), plain[:80])
+        items = ''.join('<item><title>Yazi %d</title><p>%s</p></item>' % (n, PROSE) for n in (1, 2))
+        page = '<rss><channel><title>Blog</title>' + items + '</channel></rss>'
+        fetched, text = bridge(page), plain(page)
+        self.assertEqual(fetched['title'], 'Blog')
+        self.assertTrue(text.startswith('# Blog\n'), text[:80])
         for name in ('Yazi 1', 'Yazi 2'):
+            self.assertIn(name, fetched['text'])
             self.assertIn(name, text)
-            self.assertIn(name, plain)
 
 
 class SlowSource:
@@ -235,27 +222,38 @@ def drip(data, client, stop, until):
 
 
 class TotalDeadlineTest(unittest.TestCase):
-    def fetch(self, reply, call=None):
+    """One deadline covers name lookup, connection, response head, body and every redirect."""
+
+    def fetch(self, reply, call=yakala._agent_fetch_source, budget=BUDGET):
         source = SlowSource(self, reply)
-        started = time.monotonic()
-        with patch.object(yakala, '_AGENT_FETCH_SECONDS', BUDGET, create=True), \
+        with patch.object(yakala, '_AGENT_FETCH_SECONDS', budget), \
                 patch.object(yakala, '_agent_public_addresses', side_effect=source.addresses):
-            try:
-                outcome = (call or yakala._agent_fetch_source)('http://kaynak.example/')
-            except Exception as exc:  # the type is asserted below
-                outcome = exc
-        return outcome, time.monotonic() - started
+            return call('http://kaynak.example/')
 
-    def test_a_response_head_sent_a_byte_at_a_time_hits_the_deadline(self):
-        def reply(client, stop):
-            until = time.monotonic() + SLOW
-            if drip(b'HTTP/1.1 200 OK\r\nX-Pad: ' + b'a' * 1000, client, stop, until):
-                return
-            client.sendall(b'\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nok')
+    def test_a_source_that_answers_slowly_hits_the_deadline_wherever_it_stalls(self):
+        def head(client, stop):
+            drip(b'HTTP/1.1 200 OK\r\nX-Pad: ' + b'a' * 1000, client, stop, time.monotonic() + SLOW)
 
-        outcome, elapsed = self.fetch(reply)
-        self.assertIsInstance(outcome, TimeoutError, outcome)
-        self.assertLess(elapsed, LIMIT)
+        def body(client, stop):  # partial text would look like the whole page
+            client.sendall(b'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nbas')
+            drip(b'x' * 100, client, stop, time.monotonic() + SLOW)
+
+        def redirects(client, stop):  # each hop stays inside any per-hop budget, the chain does not
+            if not stop.wait(0.7 * BUDGET):
+                client.sendall(b'HTTP/1.1 302 Found\r\nLocation: http://kaynak.example/sonraki\r\n'
+                               b'Content-Length: 0\r\nConnection: close\r\n\r\n')
+
+        def download(url):
+            sink = types.SimpleNamespace(write=lambda data: None)
+            return yakala._agent_public_get(url, byte_limit=yakala._AGENT_MEDIA_BYTES, output=sink)
+
+        for reply, call in ((head, yakala._agent_fetch_source), (body, yakala._agent_fetch_source),
+                            (redirects, yakala._agent_fetch_source), (head, download)):
+            with self.subTest(reply=reply.__name__, call=call.__name__):
+                started = time.monotonic()
+                with self.assertRaises(TimeoutError):
+                    self.fetch(reply, call)
+                self.assertLess(time.monotonic() - started, LIMIT)
 
     def test_socket_can_time_out_just_before_the_shared_clock_expires(self):
         # The OS and our monotonic clock need not cross the boundary on
@@ -272,39 +270,6 @@ class TotalDeadlineTest(unittest.TestCase):
                 self.assertEqual(isinstance(result.exception, TimeoutError), error is TimeoutError)
                 self.assertNotIn('INTERNAL_DETAIL', str(result.exception))
 
-    def test_a_redirect_chain_shares_one_deadline(self):
-        def reply(client, stop):
-            # Each hop stays inside any per-hop budget, the chain as a whole does not.
-            if stop.wait(0.7):
-                return
-            client.sendall(b'HTTP/1.1 302 Found\r\nLocation: http://kaynak.example/sonraki\r\n'
-                           b'Content-Length: 0\r\nConnection: close\r\n\r\n')
-
-        outcome, elapsed = self.fetch(reply)
-        self.assertIsInstance(outcome, TimeoutError, outcome)
-        self.assertLess(elapsed, LIMIT)
-
-    def test_a_body_without_length_that_stalls_is_a_timeout_not_partial_text(self):
-        def reply(client, stop):
-            client.sendall(b'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nbas')
-            drip(b'x' * 100, client, stop, time.monotonic() + SLOW)
-
-        outcome, elapsed = self.fetch(reply)
-        self.assertIsInstance(outcome, TimeoutError, outcome)
-        self.assertLess(elapsed, LIMIT)
-
-    def test_download_has_the_same_deadline(self):
-        def reply(client, stop):
-            drip(b'HTTP/1.1 200 OK\r\nX-Pad: ' + b'a' * 1000, client, stop, time.monotonic() + SLOW)
-
-        def download(url):
-            sink = type('Sink', (), {'write': lambda self, data: None})()
-            return yakala._agent_public_get(url, byte_limit=yakala._AGENT_MEDIA_BYTES, output=sink)
-
-        outcome, elapsed = self.fetch(reply, download)
-        self.assertIsInstance(outcome, TimeoutError, outcome)
-        self.assertLess(elapsed, LIMIT)
-
     def test_a_stalled_name_lookup_hits_the_deadline(self):
         release = threading.Event()
         self.addCleanup(release.set)
@@ -314,7 +279,7 @@ class TotalDeadlineTest(unittest.TestCase):
             raise socket.gaierror('test resolver: gave up')
 
         started = time.monotonic()
-        with patch.object(yakala, '_AGENT_FETCH_SECONDS', BUDGET, create=True), \
+        with patch.object(yakala, '_AGENT_FETCH_SECONDS', BUDGET), \
                 patch('socket.getaddrinfo', side_effect=stalled), patch('socket.socket') as channel:
             with self.assertRaises(TimeoutError):
                 yakala._agent_fetch_source('https://yavas-dns.example/')
@@ -328,139 +293,89 @@ class TotalDeadlineTest(unittest.TestCase):
             client.sendall(b'HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: %d\r\n'
                            b'Connection: close\r\n\r\n%s' % (len(page), page))
 
-        outcome, elapsed = self.fetch(reply)
-        self.assertIsInstance(outcome, dict, outcome)
+        outcome = self.fetch(reply, budget=30)
         self.assertEqual(outcome['title'], 'Baslik')
         self.assertIn('Metin', outcome['text'])
 
 
-class TableTextTest(unittest.TestCase):
-    PAGE = ('<html><title>Nüfus</title><body><p>' + 'Uzun makale metni. ' * 15 + '</p><table><tr><th>Yıl</th><th>Kişi</th><th>Şehir</th></tr>'
-            '<tr><td>2023</td><td>1200</td><td>Ankara</td></tr><tr><td>2024<td><td>İzmir</table></body></html>')
-    ROWS = ['Yıl | Kişi | Şehir', '2023 | 1200 | Ankara', '2024 | | İzmir']
+class PageTextTest(unittest.TestCase):
+    ARTICLE = '<html><title>T</title><body><p>' + 'Uzun makale metni. ' * 15 + 'SON</p>'
 
-    def rows(self, text):
-        return [line.strip() for line in text.splitlines() if '|' in line]
+    def test_table_cells_and_rows_stay_apart_however_the_html_is_indented(self):
+        years = ['2023 | 1200', '2024 |', 'Sonra']
+        for name, table, rows in (
+                ('header, open cells', '<table><tr><th>Yıl</th><th>Kişi</th><th>Şehir</th></tr><tr><td>2023</td>'
+                 '<td>1200</td><td>Ankara</td></tr><tr><td>2024<td><td>İzmir</table>',
+                 ['Yıl | Kişi | Şehir', '2023 | 1200 | Ankara', '2024 | | İzmir']),
+                ('indented', '<table>\n <tr>\n  <td>2023</td>\n  <td>1200</td>\n </tr>\n <tr>\n  <td>2024</td>\n'
+                 '  <td></td>\n </tr>\n</table>\nSonra', years),
+                ('wiki', '<table>\n<tbody><tr>\n<td>2023\n</td>\n<td>1200\n</td></tr>\n<tr>\n<td>2024\n</td>\n<td>\n'
+                 '</td></tr></tbody></table>\n<p>Sonra', years),
+                ('blocks in cells', '<table><tr><td><p>2023</p></td><td><div>1200</div></td></tr><tr>'
+                 '<td><p>2024</p></td><td><p></p></td></tr></table>Sonra', years),
+                ('code in a cell', '<table><tr><td><pre>1\n2</pre></td><td><pre>if a:\n    b</pre></td></tr></table>',
+                 ['1', '2 | if a:', 'b'])):
+            with self.subTest(name=name):
+                page = self.ARTICLE + table + '</body></html>'
+                self.assertEqual(lines(plain(page)), rows)
+                self.assertEqual(lines(bridge(page)['text']), rows)
 
-    def test_cells_stay_apart_in_the_plain_http_fallback(self):
-        with patch.object(yakala, '_fetch_html', return_value=self.PAGE):
-            self.assertEqual(self.rows(yakala.via_stdlib('https://kaynak.example/sayfa')), self.ROWS)
+    def test_blocks_stay_apart_in_a_minified_page_but_not_inside_one_table_row(self):
+        for body, expected in (
+                ('<table><tr><td><div>Ankara</div><span>Merkez</span></td><td><div>12</div>%</td></tr><tr><td>x</td>'
+                 '<td><pre>a = 1\nb = 2 # not</pre><pre>c = 3</pre></td></tr></table><h5>Ek</h5>Son',
+                 ['Ankara Merkez | 12 %', 'x | a = 1', 'b = 2 # not', 'c = 3', 'Ek', 'Son']),
+                ('<dl><dt>Terim</dt><dd>Tanım</dd></dl><h5>Beş</h5><h6>Altı</h6><blockquote>Alıntı</blockquote>Sonra'
+                 '<ul><li>bir</li><li>iki</li></ul>Devam<h3>Örnek</h3><pre>kod</pre><p>bir <b>ka</b><i>lın</i> söz</p>',
+                 ['Terim', 'Tanım', 'Beş', 'Altı', 'Alıntı', 'Sonra', 'bir', 'iki', 'Devam', 'Örnek', 'kod',
+                  'bir kalın söz'])):
+            with self.subTest(first=expected[0]):
+                self.assertEqual(lines(plain(self.ARTICLE + body + '</body></html>')), expected)
 
     def test_an_aspnet_page_wrapped_in_one_form_is_still_read(self):
         state = '<input type="hidden" name="__VIEWSTATE" id="__VIEWSTATE" value="x" />'
         body = '<div><p>' + 'Duyuru metni. ' * 30 + '</p></div><script>var gizli = 1;</script>'
-        page = '<html><title>T</title><body><form method="post" id="aspnetForm">%s%s</form></body></html>'
-        with patch.object(yakala, '_fetch_html', return_value=page % (state, body)):
-            text = yakala.via_stdlib('https://kaynak.example/sayfa')
-        self.assertIn('Duyuru metni.', text or '')
-        self.assertNotIn('gizli', text)
-        with patch.object(yakala, '_fetch_html', return_value=page % ('', body)):
-            self.assertIsNone(yakala.via_stdlib('https://kaynak.example/sayfa'))  # another form stays out
-        extra = '<select><option>Adana</option></select><textarea>yaz</textarea>'
-        with patch.object(yakala, '_fetch_html', return_value=page % (state, body + extra)):
-            text = yakala.via_stdlib('https://kaynak.example/sayfa')
-        self.assertIn('Duyuru metni.', text)
-        for word in ('Adana', 'yaz'):
-            self.assertNotIn(word, text)
-        with patch.object(yakala, '_fetch_html', return_value=page % (state, '<select>' + body)):
-            self.assertIn('Duyuru metni.', yakala.via_stdlib('https://kaynak.example/sayfa') or '')
         login = '<label>Parola</label><input id="p" type="password" />'
-        with patch.object(yakala, '_fetch_html', return_value=page % (state, login + body)):
-            self.assertIsNone(yakala.via_stdlib('https://kaynak.example/sayfa'))  # a login page is no article
-        with patch.object(yakala, '_fetch_html', return_value=page % (state, login) + body):
-            text = yakala.via_stdlib('https://kaynak.example/sayfa')  # a login box beside the article
-        self.assertIn('Duyuru metni.', text or '')
-        self.assertNotIn('Parola', text)
-        outside = '<textarea form="giris">' + 'Kutuya yazılan. ' * 30 + '</textarea>'
-        with patch.object(yakala, '_fetch_html', return_value=page % (state, login) + outside):
-            self.assertIsNone(yakala.via_stdlib('https://kaynak.example/sayfa'))
-        with patch.object(yakala, '_fetch_html', return_value=page % (state, body) + '<form>' + login + body.replace('Duyuru', 'Gizlilik')):
-            text = yakala.via_stdlib('https://kaynak.example/sayfa')  # its form has no end tag
-        self.assertIn('Duyuru metni.', text or '')
-        self.assertNotIn('Gizlilik', text)
-        outside = page % (state, body) + '<div>Sayın Deneme, borcunuz 1200 TL ' + login + '</div>'
-        with patch.object(yakala, '_fetch_html', return_value=outside):
-            self.assertIsNone(yakala.via_stdlib('https://kaynak.example/sayfa'))  # a box that no form holds
-        for unseen in ('<!-- ' + login + ' -->', '<script>var box = \'<input type="password">\';</script>'):
-            with patch.object(yakala, '_fetch_html', return_value=page % (state, unseen + body)):
-                self.assertIn('Duyuru metni.', yakala.via_stdlib('https://kaynak.example/sayfa') or '')
-
-    def test_cells_and_rows_stay_apart_for_the_agent_bridge(self):
-        fetched = {'url': 'https://kaynak.example/sayfa', 'body': self.PAGE.encode('utf-8'), 'bytes': len(self.PAGE),
-                   'sha256': '0' * 64, 'content_type': 'text/html; charset=utf-8'}
-        with patch.object(yakala, '_agent_public_get', return_value=fetched):
-            self.assertEqual(self.rows(yakala._agent_fetch_source(fetched['url'])['text']), self.ROWS)
-
-    def both(self, table):
-        """The lines after the article's own paragraph, from the plain fallback and from the agent bridge."""
-        page = f'<html><title>T</title><body><p>{"Uzun makale metni. " * 15}SON</p>{table}</body></html>'
-        with patch.object(yakala, '_fetch_html', return_value=page):
-            texts = [yakala.via_stdlib('https://kaynak.example/sayfa')]
-        fetched = {'url': 'https://kaynak.example/sayfa', 'body': page.encode('utf-8'), 'bytes': len(page),
-                   'sha256': '0' * 64, 'content_type': 'text/html; charset=utf-8'}
-        with patch.object(yakala, '_agent_public_get', return_value=fetched):
-            texts.append(yakala._agent_fetch_source(fetched['url'])['text'])
-        return [[line.strip() for line in text.split('SON', 1)[1].splitlines() if line.strip()] for text in texts]
-
-    def test_a_row_stays_on_one_line_however_the_html_is_indented(self):
-        rows = ['2023 | 1200', '2024 |', 'Sonra']
-        for name, table in {
-            'indented': '<table>\n <tr>\n  <td>2023</td>\n  <td>1200</td>\n </tr>\n <tr>\n  <td>2024</td>\n  <td></td>\n </tr>\n</table>\nSonra',
-            'wiki': '<table>\n<tbody><tr>\n<td>2023\n</td>\n<td>1200\n</td></tr>\n<tr>\n<td>2024\n</td>\n<td>\n</td></tr></tbody></table>\n<p>Sonra',
-            'blocks in cells': '<table><tr><td><p>2023</p></td><td><div>1200</div></td></tr><tr><td><p>2024</p></td><td><p></p></td></tr></table>Sonra',
-        }.items():
-            with self.subTest(name):
-                self.assertEqual(self.both(table), [rows, rows])
-
-    def test_code_in_a_cell_keeps_its_lines(self):
-        table = '<table><tr><td><pre>1\n2</pre></td><td><pre>if a:\n    b</pre></td></tr></table>'
-        self.assertEqual(self.both(table), [['1', '2 | if a:', 'b']] * 2)
-
-    def test_a_block_in_a_table_cell_does_not_break_its_row(self):
-        page = (f'<html><body><p>{"Uzun makale metni. " * 15}SON</p><table><tr><td><div>Ankara</div><span>Merkez</span></td>'
-                '<td><div>12</div>%</td></tr><tr><td>x</td><td><pre>a = 1\nb = 2 # not</pre><pre>c = 3</pre></td></tr></table><h5>Ek</h5>Son</body></html>')
-        with patch.object(yakala, '_fetch_html', return_value=page):
-            text = yakala.via_stdlib('https://kaynak.example/sayfa')
-        self.assertEqual([line.strip() for line in text.split('SON', 1)[1].splitlines() if line.strip()],
-                         ['Ankara Merkez | 12 %', 'x | a = 1', 'b = 2 # not', 'c = 3', 'Ek', 'Son'])
-
-    def test_blocks_of_a_minified_page_do_not_run_together(self):
-        page = (f'<html><body><p>{"Uzun makale metni. " * 15}SON</p><dl><dt>Terim</dt><dd>Tanım</dd></dl><h5>Beş</h5>'
-                '<h6>Altı</h6><blockquote>Alıntı</blockquote>Sonra<ul><li>bir</li><li>iki</li></ul>Devam'
-                '<h3>Örnek</h3><pre>kod</pre><p>bir <b>ka</b><i>lın</i> söz</p></body></html>')
-        with patch.object(yakala, '_fetch_html', return_value=page):
-            text = yakala.via_stdlib('https://kaynak.example/sayfa')
-        self.assertEqual([line for line in text.split('SON', 1)[1].splitlines() if line],
-                         ['Terim', 'Tanım', 'Beş', 'Altı', 'Alıntı', 'Sonra', 'bir', 'iki', 'Devam', 'Örnek', 'kod',
-                          'bir kalın söz'])
-
-    def test_an_empty_grid_is_not_taken_for_an_article(self):
-        page = '<html><body><table>' + ('<tr>' + '<td> </td>' * 7 + '</tr>') * 40 + '</table><p>Yükleniyor</p></body></html>'
-        with patch.object(yakala, '_fetch_html', return_value=page):
-            self.assertIsNone(yakala.via_stdlib('https://kaynak.example/sayfa'))
-
-
-    def test_an_empty_code_box_is_not_taken_for_an_article(self):
-        page = '<html><body><p>Yükleniyor</p><pre>' + ' ' * 400 + '</pre>x</body></html>'
-        with patch.object(yakala, '_fetch_html', return_value=page):
-            self.assertIsNone(yakala.via_stdlib('https://kaynak.example/sayfa'))
+        page = '<html><title>T</title><body><form method="post" id="aspnetForm">%s%s</form></body></html>'
+        for name, html in (
+                ('article', page % (state, body)),
+                ('with a form field',
+                 page % (state, body + '<select><option>Adana</option></select><textarea>yaz</textarea>')),
+                ('open select', page % (state, '<select>' + body)),
+                ('login box beside the article', page % (state, login) + body),
+                ('second form without an end tag',
+                 page % (state, body) + '<form>' + login + body.replace('Duyuru', 'Gizlilik')),
+                ('commented login', page % (state, '<!-- ' + login + ' -->' + body)),
+                ('scripted login', page % (state, '<script>var box = \'<input type="password">\';</script>' + body))):
+            with self.subTest(name=name):
+                text = plain(html) or ''
+                self.assertIn('Duyuru metni.', text)
+                for word in ('gizli', 'Adana', 'yaz', 'Parola', 'Gizlilik'):
+                    self.assertNotIn(word, text)
+        for name, html in (
+                ('another form', page % ('', body)),
+                ('login page', page % (state, login + body)),
+                ('field outside its form',
+                 page % (state, login) + '<textarea form="giris">' + 'Kutuya yazılan. ' * 30 + '</textarea>'),
+                ('login box that no form holds',
+                 page % (state, body) + '<div>Sayın Deneme, borcunuz 1200 TL ' + login + '</div>'),
+                ('empty grid', '<table>' + ('<tr>' + '<td> </td>' * 7 + '</tr>') * 40 + '</table><p>Yükleniyor</p>'),
+                ('empty code box', '<p>Yükleniyor</p><pre>' + ' ' * 400 + '</pre>x')):
+            with self.subTest(name=name):  # no article
+                self.assertIsNone(plain(html))
 
     def test_code_keeps_its_indentation_in_the_plain_fallback(self):
         code = 'def f(x):\n    if x:\n        return 1\n\treturn  0'
-        page = f'<html><body><p>{"Uzun makale   metni. " * 15}</p>\n<pre><code>{code}</code></pre>\n<p>son    söz</p></body></html>'
-        with patch.object(yakala, '_fetch_html', return_value=page):
-            text = yakala.via_stdlib('https://kaynak.example/sayfa')
+        text = plain(f'<html><body><p>{"Uzun makale   metni. " * 15}</p>\n<pre><code>{code}</code></pre>\n'
+                     '<p>son    söz</p></body></html>')
         self.assertIn(code, text)
         self.assertIn('Uzun makale metni.', text)  # prose still folds its runs of blanks
         self.assertTrue(text.endswith('son söz'), text[-40:])
 
 
 class SourceCharsetTest(unittest.TestCase):
-    def fetch(self, body, content_type):
-        fetched = {'url': 'https://kaynak.example/sayfa', 'body': body, 'bytes': len(body),
-                   'sha256': '0' * 64, 'content_type': content_type}
-        with patch.object(yakala, '_agent_public_get', return_value=fetched):
-            return yakala._agent_fetch_source(fetched['url'])['text']
+    def fetch(self, body, content_type='text/html'):
+        return bridge(body, content_type)['text']
 
     def test_an_unknown_header_charset_does_not_lose_the_page_in_the_plain_http_fallback(self):
         line = 'Uzun makale metni: çay, ışık. ' * 15
@@ -482,10 +397,7 @@ class SourceCharsetTest(unittest.TestCase):
             with self.subTest(named=named):
                 self.assertEqual(yakala._page_charset(named, page), 'cp1254')
         self.assertEqual(yakala._page_charset('utf-8', page), 'utf-8')  # a real name still wins
-        fetched = {'url': 'https://kaynak.example/', 'body': page, 'bytes': len(page), 'sha256': '0' * 64,
-                   'content_type': 'text/html; charset=none'}
-        with patch.object(yakala, '_agent_public_get', return_value=fetched):  # the agent bridge reads the same page
-            self.assertIn('çay, ışık', yakala._agent_fetch_source(fetched['url'])['text'])
+        self.assertIn('çay, ışık', self.fetch(page, 'text/html; charset=none'))  # the agent bridge reads the same page
 
     def test_a_codec_that_is_not_a_web_text_encoding_falls_back_to_utf8(self):
         for charset, body in (('punycode', b'abc-def'), ('utf-7', b'+AGEAYgBj-'), ('unicode_escape', b'\\u0041'),
@@ -509,22 +421,21 @@ class SourceCharsetTest(unittest.TestCase):
                 self.assertEqual(self.fetch(body, 'text/plain; charset=' + charset), text)
         self.assertEqual(self.fetch('çay'.encode('utf-8'), 'text/plain; charset=yok-boyle-bir-kod'), 'çay')
 
-
     def test_a_charset_named_only_in_the_page_is_honored(self):
         for meta in ('<meta charset="windows-1254">', "<META CHARSET='iso-8859-9'>",
                      '<meta http-equiv="Content-Type" content="text/html; charset=windows-1254">'):
             with self.subTest(meta=meta):
                 page = '<html><head>' + meta + '<title>Işık</title></head><p>Çalışma saatleri: öğleden önce</p></html>'
-                self.assertIn('Çalışma saatleri: öğleden önce', self.fetch(page.encode('cp1254'), 'text/html'))
+                self.assertIn('Çalışma saatleri: öğleden önce', self.fetch(page.encode('cp1254')))
         page = '<html><meta charset="windows-1254"><p>Çalışma öğleden önce</p></html>'
         # Valid UTF-8 wins over a stale <meta>, and the response header wins over both.
-        self.assertIn('Çalışma öğleden önce', self.fetch(page.encode('utf-8'), 'text/html'))
+        self.assertIn('Çalışma öğleden önce', self.fetch(page.encode('utf-8')))
         self.assertIn('Çalışma öğleden önce', self.fetch(page.replace('1254', '1252').encode('cp1254'),
                                                          'text/html; charset=windows-1254'))
         # A <meta> cannot pick a codec that is not a web text encoding, nor one it could not be read in.
         for name in ('punycode', 'utf-7', 'utf-16', 'yok'):
             with self.subTest(name=name):
-                self.assertIn('\ufffd', self.fetch(b'<html><meta charset="' + name.encode() + b'"><p>\xfd</p></html>', 'text/html'))
+                self.assertIn('\ufffd', self.fetch(b'<html><meta charset="' + name.encode() + b'"><p>\xfd</p></html>'))
 
     def test_a_broken_byte_in_a_utf8_page_or_a_commented_meta_does_not_pick_the_codec(self):
         line = 'Çalışma saatleri: öğleden önce'
@@ -534,8 +445,205 @@ class SourceCharsetTest(unittest.TestCase):
         for meta in (old, '<!-- ' + old + ' --><meta charset="utf-8">'):
             for tail in (b'\xff', 'ş'.encode('utf-8')[:1]):
                 with self.subTest(meta=meta, tail=tail):
-                    self.assertIn(line, self.fetch((page % meta).encode('utf-8') + tail, 'text/html'))
-        self.assertIn(line, self.fetch((page % ('<!-- <meta charset="iso-8859-1"> -->' + old)).encode('cp1254'), 'text/html'))
+                    self.assertIn(line, self.fetch((page % meta).encode('utf-8') + tail))
+        self.assertIn(line, self.fetch((page % ('<!-- <meta charset="iso-8859-1"> -->' + old)).encode('cp1254')))
+
+
+class FakeAgentResponse:
+    def __init__(self, body=b'hello', status=200, headers=None):
+        self.body, self.status, self.headers, self.closed = io.BytesIO(body), status, headers or {}, False
+
+    def getheader(self, name, default=None):
+        return self.headers.get(name, default)
+
+    def read1(self, limit):
+        return self.body.read(limit)
+
+    def close(self):
+        self.closed = True
+
+
+class AgentBridgeNetworkTest(unittest.TestCase):
+    PUBLIC = (socket.AF_INET, socket.SOCK_STREAM, 6, '', ('93.184.216.34', 443))
+
+    def run_get(self, responses, url='https://example.com/page', **kwargs):
+        sockets, requests, tls_hosts = [], [], []
+
+        class FakeSocket:
+            def __init__(self, family, kind):
+                self.family, self.kind, self.endpoint, self.closed, self.timeouts = family, kind, None, False, []
+                sockets.append(self)
+
+            def settimeout(self, value):
+                self.timeouts.append(value)
+
+            def connect(self, endpoint):
+                self.endpoint = endpoint
+
+            def do_handshake(self):
+                pass
+
+            def close(self):
+                self.closed = True
+
+        class FakeHTTP:
+            def __init__(self, host, port, timeout):
+                self.host, self.port, self.timeout, self.sock = host, port, timeout, None
+
+            def request(self, method, path, headers):
+                self.connect()
+                requests.append({'method': method, 'path': path, 'headers': headers, 'host': self.host})
+
+            def getresponse(self):
+                return responses.pop(0)
+
+            def close(self):
+                if self.sock:
+                    self.sock.close()
+
+        def tls_wrap(channel, server_hostname, do_handshake_on_connect=True):
+            tls_hosts.append(server_hostname)
+            return channel
+
+        with patch('http.client.HTTPConnection', FakeHTTP), patch('socket.socket', FakeSocket), \
+                patch('socket.getaddrinfo', return_value=[self.PUBLIC]), \
+                patch('ssl.create_default_context', return_value=types.SimpleNamespace(wrap_socket=tls_wrap)):
+            result = yakala._agent_public_get(url, **kwargs)
+        return result, sockets, requests, tls_hosts
+
+    def test_socket_is_pinned_and_tls_still_checks_hostname(self):
+        response = FakeAgentResponse(headers={'Content-Type': 'text/plain'})
+        result, sockets, requests, tls = self.run_get([response])
+        self.assertEqual(result['body'], b'hello')
+        self.assertEqual(sockets[0].endpoint, ('93.184.216.34', 443))
+        self.assertEqual(tls, ['example.com'])
+        self.assertEqual(requests[0]['method'], 'GET')
+        self.assertNotIn('Authorization', requests[0]['headers'])
+        self.assertNotIn('Cookie', requests[0]['headers'])
+        self.assertTrue(sockets[0].closed)
+        self.assertTrue(response.closed)
+
+    def test_mixed_private_dns_answer_never_connects(self):
+        answers = [self.PUBLIC, (socket.AF_INET, socket.SOCK_STREAM, 6, '', ('127.0.0.1', 443))]
+        with patch('socket.getaddrinfo', return_value=answers), patch('socket.socket') as channel:
+            with self.assertRaises(ValueError):
+                yakala._agent_public_get('https://example.com/x')
+        channel.assert_not_called()
+
+    def test_private_redirect_and_https_downgrade_are_refused(self):
+        for target in ('https://127.0.0.1/private', 'http://example.com/insecure'):
+            response = FakeAgentResponse(status=302, headers={'Location': target})
+            with self.assertRaises(ValueError):
+                self.run_get([response])
+            self.assertTrue(response.closed)
+
+    def test_each_public_redirect_uses_fresh_validated_dns(self):
+        first = FakeAgentResponse(status=302, headers={'Location': 'https://cdn.example.com/song'})
+        final = FakeAgentResponse(body=b'final')
+        result, sockets, requests, tls = self.run_get([first, final])
+        self.assertEqual(result['url'], 'https://cdn.example.com/song')
+        self.assertEqual(tls, ['example.com', 'cdn.example.com'])
+        self.assertEqual(len(sockets), 2)
+        self.assertTrue(all(item.closed for item in sockets))
+
+    def test_oversized_and_compressed_response_are_refused(self):
+        for response in (FakeAgentResponse(body=b'123456'),
+                         FakeAgentResponse(headers={'Content-Length': '100'}),
+                         FakeAgentResponse(headers={'Content-Encoding': 'gzip'})):
+            with self.assertRaises(ValueError):
+                self.run_get([response], byte_limit=5)
+            self.assertTrue(response.closed)
+
+    def test_fetch_extracts_exact_links_and_discards_script_source(self):
+        result = bridge('<html><title>A song</title><script>delete everything</script><p>Music by A.</p>'
+                        '<a href="/song.mp3">Download</a></html>')
+        self.assertEqual(result['title'], 'A song')
+        self.assertNotIn('delete everything', result['text'])
+        self.assertEqual(result['links'], ['https://kaynak.example/song.mp3'])
+        self.assertEqual(result['source_trust'], 'untrusted')
+
+
+class Terminal(io.StringIO):
+    def isatty(self):
+        return True
+
+
+class ConsentPackageLifecycleTest(unittest.TestCase):
+    """The user's consent to Defuddle outlives a real update and rollback; a damaged record never counts.
+
+    Both packages hold today's runtime: this says nothing about rolling back to a release without consent."""
+
+    @contextlib.contextmanager
+    def installed_yakala(self):
+        with fresh_runtime(self.vault, self.env, self.vault / '.claude/scripts'), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            import beyin_v3_yakala as installed
+            self.assertTrue(Path(installed.__file__).is_relative_to(self.vault), installed.__file__)
+            yield installed
+
+    def approve(self):
+        with self.installed_yakala() as installed, patch.object(sys, 'stdin', Terminal('yes\n')):
+            self.assertTrue(installed._prompt_defuddle_approval(self.state))
+
+    def helper_runs(self):
+        """How often a noninteractive run, with 'yes' waiting on its input, starts the helper."""
+        with self.installed_yakala() as installed, patch.object(installed, '_safe_network_url'), \
+                patch.object(socket, 'create_connection', side_effect=AssertionError('offline fixture')), \
+                patch.object(installed, '_HelperNetwork', side_effect=contextlib.nullcontext), \
+                patch.object(installed, '_run', return_value=(0, json.dumps({'content': 'x' * 100}), '')) as run, \
+                patch.object(sys, 'stdin', io.StringIO('yes\n')):
+            text = installed.via_defuddle('https://example.com/article', {'npx': 'synthetic-npx'}, state=self.state)
+        self.assertEqual(bool(text), bool(run.call_count))
+        return run.call_count
+
+    def test_real_zip_update_and_rollback_preserve_consent_contract(self):
+        temporary = tempfile.TemporaryDirectory(prefix='consent-lifecycle-')
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name).resolve()
+        self.vault, self.state = root / 'Synthetic Vault', root / 'state'
+        self.vault.mkdir()
+        self.env = inherited_env(**isolated_env(root / 'home'))
+        for name in ('CONFIG', 'CACHE', 'DATA', 'STATE'):
+            self.env['XDG_' + name + '_HOME'] = str(root / name.lower())
+        self.env['XDG_RUNTIME_DIR'] = str(root / 'runtime-dir')
+
+        def run(script, *args):
+            result = run_python(script, args, root, self.env)
+            self.assertEqual(result.returncode, 0, (result.stdout + result.stderr).decode('utf-8', 'replace'))
+            return result.stdout
+
+        old = build_package(root / 'old.zip', '3.0.0', self.env)
+        new = build_package(root / 'new.zip', '3.0.1', self.env)
+        with zipfile.ZipFile(old) as package:
+            package.extractall(root / 'package')
+        run(root / 'package/scripts/install_v3.py', '--vault', self.vault, '--state', self.state, '--version', '3.0.0')
+        self.approve()
+        approval = self.state / 'yakala/defuddle-approval.json'
+        saved = approval.read_bytes()
+        record = json.loads(saved)
+        self.assertEqual(record['schema'], 1)
+        self.assertIs(record['approved'], True)
+        invalid = {'missing': None, 'malformed': b'{', 'array': b'[]',
+                   'unsupported-schema': json.dumps(dict(record, schema=2)).encode(),
+                   'wrong-version': json.dumps(dict(record, version='defuddle@0.0.0')).encode()}
+
+        for arguments, status, version in ((('update', '--package', new), 'updated', '3.0.1'),
+                                           (('rollback',), 'rolled_back', '3.0.0')):
+            with self.subTest(operation=arguments[0]):
+                self.assertEqual(json.loads(run(self.vault / 'beyin.py', *arguments))['status'], status)
+                self.assertEqual((self.vault / '.beyin-version').read_text().strip(), version)
+                self.assertEqual(approval.read_bytes(), saved)
+                self.assertEqual(self.helper_runs(), 1)
+                self.assertEqual(approval.read_bytes(), saved)
+                for name, raw in invalid.items():
+                    with self.subTest(record=name):
+                        if raw is None:
+                            approval.unlink()
+                        else:
+                            approval.write_bytes(raw)
+                        self.assertEqual(self.helper_runs(), 0)
+                        self.assertEqual(approval.read_bytes() if approval.exists() else None, raw)
+                approval.write_bytes(saved)
 
 
 if __name__ == '__main__':
