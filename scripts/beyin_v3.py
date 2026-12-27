@@ -1138,12 +1138,13 @@ def fresh_sync(sync, blocked, **options):
 
 
 def compact_answer(engine, result):
-    """The fields a prompt gets, the day a note was made and the revision that task-update asks for."""
+    """Of each note the fields a prompt gets, the day it was made and the revision that task-update asks for. The rest is
+    index data, and `citations` repeats the ids and sources of the records."""
     def view(record):
         kept = ("created", "revision") if engine._is_task(record) else ("created",)
         return dict(engine._delivery_view(record), **{k: record[k] for k in kept if k in record})
-    said = {k: v for k, v in result.items() if v and k not in ("citations", "used_chars", "budget_chars")}
-    return dict(said, records=[view(r) for r in result["records"]], abstained=result["abstained"])
+    said = {k: v for k, v in result.items() if k not in ("citations", "used_chars", "budget_chars")}
+    return dict(said, records=[view(r) for r in result["records"]])
 
 
 def degraded_sync(engine, refreshed, allowed=None):

@@ -111,9 +111,10 @@ class ContextRefreshTest(unittest.TestCase):
             left = {'source_sha256', 'visibility', 'supersedes', 'local_feedback', 'facts', 'revision'}
             left -= {'revision'} if whole['id'] == 'toner-task' else {'facts'}  # task-update asks for the revision
             self.assertEqual(whole.keys() - shown.keys(), left & whole.keys())
-        self.assertEqual(compact.keys(), {'records', 'abstained', 'also_unmatched_terms'})
+        self.assertEqual({k: v for k, v in full.items() if k not in ('records', 'citations', 'used_chars', 'budget_chars')},
+                         {k: v for k, v in compact.items() if k != 'records'})  # counts of nothing stay, they are documented
         nothing = self.ok('context', 'zeppelin', '--compact-json')
-        self.assertEqual((nothing['records'], nothing['abstained']), ([], True))
+        self.assertEqual((nothing['records'], nothing['abstained'], nothing['omitted_count']), ([], True, 0))
 
     def test_context_task_field_search_respects_visibility_and_secret_screening(self):
         self.ok('preferences', '--secret-filter', 'on')
