@@ -1,26 +1,4 @@
-"""One way to write a file that another program may be using, and one way to say which file is damaged.
-
-Writing. An antivirus scan, OneDrive, the search indexer or an editor can hold a file for a moment.
-Windows then refuses to replace, rename or remove it (WinError 5, 32 or 33), although the same call works
-a moment later. A write also must never leave half a file behind when the disk is full or it is killed.
-
-    write_file(path, data)            the old file stays until the whole new one takes its place
-    replace_file(source, destination) os.replace
-    rename_file(source, destination)  os.rename; on Windows it refuses an existing destination
-    remove_file(path)                 a file that is already gone is fine
-
-Reading. A reader that refuses a settings, state or input file keeps its own message and type; the place
-where the command ends (beyin.py, the CLI, the installer) adds the file, what is wrong with it and one step.
-
-    about(path), names_file(name)     mark an error with the file it is about
-    explain(error)                    {'file', 'hint'} for that error; never any content of the file
-
-An update can stop half way and leave a new module without this file, so import these names with a
-fallback, as the modules beside this one do. beyin_v3_update.py (it must run alone in that state),
-beyin_v3_yakala.py and some extras (each can be copied and run alone) carry the same _read_only and
-_patiently; tests/v3_file_writes_test.py fails when a copy differs or code replaces a file another way.
-Standard library only and no Beyin import: the installer loads this module by its path.
-"""
+"""Atomic writes and file diagnostics. Also loaded by path by the standalone installer."""
 from contextlib import contextmanager
 import errno
 from functools import wraps
@@ -177,14 +155,13 @@ def write_file(path, data, *, mode=None, durable=True, waits=WAITS, before_repla
             pass
 
 
-# Which file is damaged. explain() looks at the file again, so no reader has to tell an empty file from
-# a cut-off or a wrongly encoded one.
 SUFFIXES = ('.json', '.jsonl', '.enabled', '.sqlite3', '.toml', '.yaml', '.md', '.txt', '.zip')  # an OSError's file
 LIMIT = 4 << 20  # bytes a settings file may have; the RECORDS below hold copies of whole files
 RECORDS = ('v3-install.json', 'last-update.json', 'update-journal.json')
 
 CONTENT = ('boş', 'UTF-8', 'beklenenden', 'geçerli JSON', 'git ')  # what _inspect finds in a file it could read
 NO_ACCESS = 'okunamadı: okuma izni yok'
+SPECIAL = 'normal bir dosya değil'
 INPUT = 'Girdiyi düzeltip komutu yeniden çalıştırın.'
 RETRY = 'Dosyayı düzeltin ya da yedeğinden geri yükleyin, sonra komutu yeniden çalıştırın.'
 DEFAULTS = 'Dosyayı düzeltin ya da başka bir yere taşıyın; dosya yokken varsayılan ayar geçerlidir.'
@@ -192,31 +169,20 @@ REBUILT = 'Dosyayı başka bir yere taşıyıp komutu yeniden çalıştırın; B
 UPDATE = "Beyin'i güncelleyin: beyin.py update"
 REINSTALL = ('Dosyayı başka bir yere taşıyın, sonra resmi paketin kurucusunu (scripts/install_v3.py) aynı --vault ve '
              '--state ile çalıştırın; notlarınıza dokunmaz.')
+# Only suggest moving files whose absence cannot silently disable a policy.
 # Only files whose absence is safe get a step that moves them away. A policy file (projects, remote,
 # parts, exclusions, workspaces) stays with RETRY: without it, what it held back would be let go.
 STEPS = {
-    '.beyin-note-language.json': DEFAULTS,
-    '.beyin-daily-layout.json': DEFAULTS,
-    '.beyin-person-template.json': DEFAULTS,
-    'query-aliases.json': DEFAULTS,
+    **dict.fromkeys((
+        '.beyin-note-language.json', '.beyin-daily-layout.json', '.beyin-person-template.json',
+        'query-aliases.json', 'parallel-sessions.json', 'context-dedupe.json', 'project-context.json',
+        'companion-context.json', 'companion-limits.json', 'context-fill.json', 'context-share.json',
+        'hygiene.json', 'inbox-report.json', 'jev.json', 'mutation-queue-settings.json',
+    ), DEFAULTS),
+    **dict.fromkeys(('chat-trace-sessions', 'receipt-gaps.json', 'update-lock.sqlite3',
+                     'hook-health.json', 'hook-error.json'), REBUILT),
     'chat-trace.json': 'Dosyayı başka bir yere taşıyın; dosya yokken kayıt kapalıdır, açmak için: beyin.py chat-trace on',
-    'chat-trace-sessions': REBUILT,
-    'receipt-gaps.json': REBUILT,
-    'update-lock.sqlite3': REBUILT,
     'note-usage.sqlite3': 'Dosyayı başka bir yere taşıyın; sayaçlar yeni oturumlarla baştan başlar, notlarınız etkilenmez.',
-    'parallel-sessions.json': DEFAULTS,
-    'context-dedupe.json': DEFAULTS,
-    'project-context.json': DEFAULTS,
-    'hook-health.json': REBUILT,
-    'hook-error.json': REBUILT,
-    'companion-context.json': DEFAULTS,
-    'companion-limits.json': DEFAULTS,
-    'context-fill.json': DEFAULTS,
-    'context-share.json': DEFAULTS,
-    'hygiene.json': DEFAULTS,
-    'inbox-report.json': DEFAULTS,
-    'jev.json': DEFAULTS,
-    'mutation-queue-settings.json': DEFAULTS,
     'release-preferences.json': ('Dosyayı düzeltin ya da başka bir yere taşıyıp bildirimi yeniden seçin: '
                                  'beyin.py preferences --update-notifications off (ya da on).'),
     '.beyin-preferences.json': ('Dosyayı başka bir yere taşıyın, sonra varsayılan ayarları yazın: '
@@ -234,7 +200,6 @@ STEPS = {
 
 @contextmanager
 def about(path):
-    """Errors raised in this block are about the file at path ('-' for standard input)."""
     try:
         yield
     except Exception as exc:
@@ -255,44 +220,30 @@ def names_file(name):
 
 
 def _inspect(path):
-    """(problem, parsed): the first thing wrong with the file at path, or None and its JSON value.
-
-    A file that is not JSON by name is checked for everything but its syntax; parsed is then None."""
-    path = str(path)
-    try:
-        info = os.lstat(path)
-    except FileNotFoundError:
-        return 'bulunamadı', None
-    except OSError:
-        return 'okunamadı', None
-    if stat.S_ISLNK(info.st_mode) and not os.path.exists(path):
-        return 'olmayan bir dosyayı gösteren bir bağlantı', None
+    whole = path.endswith((*RECORDS, '.jsonl'))
     try:
         mode = os.stat(path).st_mode
         if stat.S_ISDIR(mode):
             return 'bir dosya değil, klasör', None
         if not stat.S_ISREG(mode):
-            return 'normal bir dosya değil', None
+            return SPECIAL, None
         with open(path, 'rb') as stream:
-            raw = stream.read(-1 if path.endswith((*RECORDS, '.jsonl')) else LIMIT + 1)
+            raw = stream.read(-1 if whole else LIMIT + 1)
     except PermissionError:
         return NO_ACCESS, None
     except OSError:
         return 'okunamadı', None
-    if not raw.strip() and not str(path).endswith('.enabled'):
+    if not raw.strip() and not path.endswith('.enabled'):
         return 'boş', None
-    if not str(path).lower().endswith(('.json', '.jsonl', '.txt', '.md', '.toml', '.beyin-version')):
+    if not path.lower().endswith(('.json', '.jsonl', '.txt', '.md', '.toml', '.beyin-version')):
         return None, None
-    if len(raw) > LIMIT and not path.endswith((*RECORDS, '.jsonl')):
+    if len(raw) > LIMIT and not whole:
         return 'beklenenden çok büyük', None
     try:
         text = raw.decode('utf-8-sig')
+        return None, json.loads(text) if path.lower().endswith('.json') else None
     except UnicodeDecodeError:
         return 'UTF-8 kodlamasında değil', None
-    if not str(path).lower().endswith('.json'):
-        return None, None
-    try:
-        return None, json.loads(text)
     except json.JSONDecodeError as exc:
         if re.search(r'^(<{7}|>{7})(?: |\r?$)', text, re.M):
             return 'git çakışma işaretleri içeriyor (<<<<<<<, >>>>>>>)', None
@@ -302,12 +253,14 @@ def _inspect(path):
 
 
 def _position(exc):
-    return 'geçerli JSON değil (satır ' + str(exc.lineno) + ', sütun ' + str(exc.colno) + ')'
+    return f'geçerli JSON değil (satır {exc.lineno}, sütun {exc.colno})'
 
 
-def _named(exc, state):
-    """The path an exception is about: set by the reader, or named by a refusal of a state file."""
+def explain(exc, state=None):
+    """Return a file and repair hint when the exception identifies a file."""
     path = getattr(exc, 'beyin_file', None)
+    if isinstance(getattr(exc, 'beyin_hint', None), str):
+        return {**({'file': str(path)} if path else {}), 'hint': exc.beyin_hint}
     if path is None and isinstance(exc, ValueError) and state is not None:
         found = re.search(r'([\w-]+\.json) in the runtime state\b', str(exc))
         path = found and os.path.join(state, found[1])
@@ -315,56 +268,51 @@ def _named(exc, state):
         path = exc.filename2 or exc.filename  # a replace fails on its target
         if not isinstance(path, (str, os.PathLike)) or not (
                 os.fspath(path).endswith(SUFFIXES) or os.path.basename(path).startswith('.beyin-')):
-            return None
-    return path
-
-
-def explain(exc, state=None):
-    """{'file', 'hint'} for an exception that is about one file, or {} for every other error.
-
-    The hint stands under the reader's own message, so it does not repeat it."""
-    if isinstance(getattr(exc, 'beyin_hint', None), str):  # the refusal brings its own next step
-        path = getattr(exc, 'beyin_file', None)
-        return {**({'file': str(path)} if path else {}), 'hint': exc.beyin_hint}
-    path, step = _named(exc, state), None
+            return {}
     if not path:
         return {}
-    if isinstance(exc, json.JSONDecodeError) and path != '-' and not os.path.isfile(path) and os.path.exists(path) \
-            and not os.path.isdir(path):
-        path = '-'  # a pipe (`--file /dev/stdin`): what it held is gone, only the position is known
-    if path == '-':
-        name, parsed = 'Standart girdiden gelen metin', None
+    parsed = link = None  # link stays None if lstat fails
+    if path != '-':
+        try:
+            link = stat.S_ISLNK(os.lstat(path).st_mode)
+        except OSError as error:
+            problem = 'bulunamadı' if isinstance(error, FileNotFoundError) else 'okunamadı'
+        else:
+            if link and not os.path.exists(path):
+                problem = 'olmayan bir dosyayı gösteren bir bağlantı'
+                link = False
+            else:
+                problem, parsed = _inspect(str(path))
+    if path == '-' or problem == SPECIAL and isinstance(exc, json.JSONDecodeError):  # stdin or a pipe
+        path, name = 'standart girdi', 'Standart girdiden gelen metin'
         problem = (_position(exc) if isinstance(exc, json.JSONDecodeError) else
                    'UTF-8 değil' if isinstance(exc, UnicodeError) else None)
         step = INPUT
     else:
         name = os.path.basename(path)
-        problem, parsed = _inspect(path)
-        given = getattr(exc, 'beyin_input', False)
-        if not os.path.lexists(path) and isinstance(exc, OSError) and not isinstance(exc, FileNotFoundError):
+        if link is None and isinstance(exc, OSError) and not isinstance(exc, FileNotFoundError):
             return {}  # a new file in a folder that Beyin may not write to
         if isinstance(exc, OSError) and exc.errno is not None and (
                 problem is None or problem.startswith(CONTENT) or
                 problem.startswith('okunamadı') and getattr(exc, 'winerror', None) in (5, 32, 33)):
             return {}  # a full disk, a read-only place or another program: not what the file holds
-        if os.path.islink(path) and os.path.exists(path) and re.search('symlink|regular|config_invalid', str(exc)):
+        if link and re.search('symlink|regular|config_invalid', str(exc)):
             problem = 'bir bağlantı; burada dosyanın kendisi olmalı'  # a live link that the reader refuses
-        step = INPUT if given else STEPS.get(
+        step = INPUT if getattr(exc, 'beyin_input', False) else STEPS.get(
             'chat-trace-sessions' if 'chat-trace-sessions' in os.path.dirname(path) else name, RETRY)
         if name.endswith('.enabled'):
             step = REBUILT
         if name.endswith('.zip'):
             step = 'Paketi yeniden indirip komutu yeniden çalıştırın.'
-        if not os.path.lexists(path) and step.startswith('Dosyayı başka'):
+        if link is None and step.startswith('Dosyayı başka'):
             step = 'Dosyayı yedeğinden geri yükleyip komutu yeniden çalıştırın.'
         if problem == NO_ACCESS:
             step = 'Dosyanın okuma iznini geri verin, sonra komutu yeniden çalıştırın.'
     if problem is None and isinstance(exc, KeyError) and exc.args and isinstance(exc.args[0], str):
         problem = 'eksik: "' + exc.args[0][:60] + '" alanı yok'
-    if problem is None and isinstance(parsed, dict):
+    elif problem is None and isinstance(parsed, dict):
         schema = parsed.get('schema', parsed.get('schema_version'))
         if type(schema) is int and schema > 1:
             problem, step = "daha yeni bir Beyin sürümünden (şema " + str(schema)[:12] + ')', UPDATE
-    if problem is None:
-        problem = 'geçersiz ya da eksik bir değer içeriyor'
-    return {'file': 'standart girdi' if path == '-' else str(path), 'hint': name + ' ' + problem + '. ' + step}
+    problem = problem or 'geçersiz ya da eksik bir değer içeriyor'
+    return {'file': str(path), 'hint': f'{name} {problem}. {step}'}
