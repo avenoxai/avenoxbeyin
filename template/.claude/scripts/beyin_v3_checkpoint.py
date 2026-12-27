@@ -679,15 +679,15 @@ def _ref_paths(vault, ref):
     return [vault / ref, *found]
 
 
-def _withheld_refs(vault, state, refs):
+def _withheld_refs(vault, state, refs, seen=()):
     """The sources whose receipt stays withheld for privacy: a note the header keeps private or may
-    want to, and anything in a sensitive folder or one the user keeps out of the index."""
+    want to, anything in a sensitive folder or one the user keeps out of the index, and a receipt about one."""
     if not refs:
         return []
     from beyin_v3_hygiene import sensitive_source
     from beyin_v3_index import applied_keys, exclusions, path_excluded, root_applied_keys, root_keys
     from beyin_v3_source_paths import EXCLUDED_DIRS
-    from beyin_v3_sync import raw_header_hides
+    from beyin_v3_sync import parse, raw_header_hides
     names, report = exclusions(state, vault)
     names, root_names = applied_keys(names, EXCLUDED_DIRS), root_applied_keys(root_keys(report), EXCLUDED_DIRS)
     withheld = []
@@ -701,9 +701,15 @@ def _withheld_refs(vault, state, refs):
                 path = path.resolve()
                 source = path.relative_to(vault).as_posix()
                 hidden = sensitive_source(source) or path_excluded(source, names, root_names)
-                if not hidden and path.suffix.casefold() == ".md" and path.stat().st_size <= _MAX_PREVIEW_BYTES:
-                    hidden = raw_header_hides(path.read_bytes())
-            except (OSError, ValueError):  # missing, or outside the vault: its own step says so
+                if not hidden and path.suffix.casefold() == ".md":
+                    with path.open("rb") as note:
+                        raw = note.read(_MAX_PREVIEW_BYTES)
+                    hidden = raw_header_hides(raw)
+                    if not hidden and source.casefold().startswith("receipts/") and source not in seen:
+                        # sync leaves a .private- marker beside it; the note may have moved since.
+                        hidden = any(path.parent.glob(path.name + ".private-*")) or bool(_withheld_refs(
+                            vault, state, _cited_sources({"receipt": parse(raw.decode("utf-8"))[0]}), (*seen, source)))
+            except (OSError, ValueError, RecursionError):  # missing, or outside the vault: its own step says so
                 continue
             if hidden:
                 withheld.append(ref)
