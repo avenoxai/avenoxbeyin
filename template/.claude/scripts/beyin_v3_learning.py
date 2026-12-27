@@ -55,7 +55,7 @@ _OPENING_SOURCE_LIMIT = 8
 _OPENING_SOURCE_BYTES = 64 * 1024
 
 
-def receipt_learning(summary, *, inline=False):
+def receipt_learning(summary):
     """Return (classification, declared lines). Empty headings never borrow the next line.
 
     The lines keep their case and punctuation: two case-sensitive paths in a lesson can differ.
@@ -93,7 +93,7 @@ def receipt_learning(summary, *, inline=False):
     if lessons:
         return 'declared', tuple(lessons)
     if not kinds and (split := _INLINE_LABEL.sub('\n', summary)) != summary:
-        return receipt_learning(split, inline=True)  # A split label starts a line, so this happens once.
+        return receipt_learning(split)  # A split label starts a line, so this happens once.
     kind = next((name for name in ('bare_none', 'none', 'empty_label') if name in kinds), 'missing_label')
     return kind, ()
 
@@ -640,8 +640,7 @@ def _ledger_lines(ledger, max_bytes):
         data = handle.read(max_bytes + 1)
     if len(data) > max_bytes:
         raise _StartupBudgetExceeded
-    with io.StringIO(data.decode("utf-8-sig"), newline=None) as handle:
-        yield handle
+    yield io.StringIO(data.decode("utf-8-sig"), newline=None)
 
 
 def _has_ledger(ledger, strict, failure):
@@ -818,10 +817,7 @@ def resolve_candidates(state: Path, session: str | None = None, target_status: s
                     continue
                 item["status"] = target_status
                 item["resolved_at"] = datetime.now(timezone.utc).isoformat()
-                try:
-                    records[position] = json.dumps(item, ensure_ascii=False) + "\n"
-                except (ValueError, TypeError):
-                    continue  # Preserve a malformed entry verbatim.
+                records[position] = json.dumps(item, ensure_ascii=False) + "\n"
                 count += 1
             write_file(ledger, "".join(records).encode("utf-8"), mode=0o600)
     except (OSError, UnicodeDecodeError) as exc:

@@ -18,6 +18,7 @@ import difflib
 import errno
 import os
 import hashlib
+from itertools import accumulate, groupby
 import json
 from pathlib import Path, PurePosixPath
 import posixpath
@@ -29,7 +30,7 @@ from urllib.parse import unquote
 from beyin_v3_companion import (LIMITS, PARKED_THREADS, STARTERS, THREAD_CHECKPOINT_MARKER, THREAD_FIELD, _columns, companion_chars,
                                  directory, headings, item_line_fence, parked_sections, read_limits, thread_section,
                                  without_parked)
-from beyin_v3_note_metadata import NoteReplacementRefused
+from beyin_v3_note_metadata import NoteReplacementRefused, atomic_note, staged_note
 from beyin_v3_notes import NoteConflict, vault_locked
 try:
     from beyin_v3_files import remove_file
@@ -389,9 +390,7 @@ def _archive_history(target, name, vault, now=None, backup=None, locations=None,
 def _delta_parts(base, backup):
     """Line-level [start, end] slices of `base` and literal strings that rebuild `backup`, or None."""
     old, new = base.splitlines(keepends=True), backup.splitlines(keepends=True)
-    offsets = [0]
-    for line in old:
-        offsets.append(offsets[-1] + len(line))
+    offsets = [0, *accumulate(map(len, old))]
     head, shortest = 0, min(len(old), len(new))
     while head < shortest and old[head] == new[head]:
         head += 1
@@ -540,9 +539,7 @@ def _relink_safe(source):
     lines = LINE.findall(source)
     if re.search(r'\r(?!\n)', source):
         return set()  # A bare CR is a line ending this scan does not see.
-    starts = [0]
-    for line in lines:
-        starts.append(starts[-1] + len(line))
+    starts = [0, *accumulate(map(len, lines))]
     front, opaque = _frontmatter_end(lines), set()
     for span in (span for kind in _RELINK_OPAQUE for span in kind.finditer(source)):
         opaque.update(range(bisect.bisect_right(starts, span.start()) - 1,
@@ -574,11 +571,8 @@ def _relink_safe(source):
             quoted = quoted or bool(_RELINK_QUOTE.match(bare))
             if quoted or not _RELINK_PLAIN.match(bare):
                 unsafe.add(index)
-    found = {}
-    for index, line in enumerate(lines):
-        key = line.rstrip('\r\n')
-        found[key] = found.get(key, True) and index not in unsafe
-    return {key for key, safe in found.items() if safe}
+    texts = [line.rstrip('\r\n') for line in lines]
+    return set(texts) - {texts[index] for index in unsafe}
 
 
 def relink_for_archive(text, source, folder):
@@ -725,9 +719,10 @@ def blocks(lines, name):
     return [block for block in found if block['end'] > block['start']]
 
 
-def _card_session_protected(block, lines, active_keys, owner_keys):
-    if owner_keys and block.get('checkpoint_owner') in owner_keys:
+def _card_session_protected(block, lines, active_sessions, protected_owners):
+    if block.get('checkpoint_owner') in {owner.lower() for owner in protected_owners or ()}:
         return True
+    active_keys = {key.lower() for key in active_sessions or ()}
     below = block['start'] + 1
     if not active_keys or below < block['end'] and lines[below].strip() == REPLACED_CARD:
         return False  # a session in progress uses its live card, not the ones that card replaced
@@ -751,9 +746,7 @@ def _deferred_active_cards(text, name, limit, active_sessions=None, protected_ow
     # Deferral cannot resolve overflow caused by the non-card content alone.
     if len(text) - sum(len(lines[i]) for block in entries for i in range(block['start'], block['end'])) > limit:
         return 0
-    active_keys = {k.lower() for k in active_sessions or ()}
-    owner_keys = {k.lower() for k in protected_owners or ()}
-    return len(entries) if all(_card_session_protected(block, lines, active_keys, owner_keys) for block in entries) else 0
+    return len(entries) if all(_card_session_protected(block, lines, active_sessions, protected_owners) for block in entries) else 0
 
 
 def plan(text, name, limit, pointer, active_sessions=None, protected_owners=None, now=None):
@@ -776,8 +769,6 @@ def plan(text, name, limit, pointer, active_sessions=None, protected_owners=None
         if block['kind'] == 'entry' and (name != 'Threads.md' or (owner is not None and not ACTIVE.match(lines[owner]))):
             groups.setdefault(owner, []).append(position)
     order, protected = {}, set()
-    active_keys = {k.lower() for k in active_sessions} if active_sessions else set()
-    owner_keys = {k.lower() for k in protected_owners} if protected_owners else set()
     today = (now if now.tzinfo is None else now.astimezone()).date().isoformat() if now else None
     for positions in groups.values():
         keys = [parsed[p]['key'] for p in positions]
@@ -788,7 +779,7 @@ def plan(text, name, limit, pointer, active_sessions=None, protected_owners=None
         newest_first = falling if rising != falling else name == 'Last-Session.md'
         for rank, p in enumerate(positions):
             order[p] = (parsed[p]['key'], -rank if newest_first else rank, p)
-            if name == 'Last-Session.md' and _card_session_protected(parsed[p], lines, active_keys, owner_keys):
+            if name == 'Last-Session.md' and _card_session_protected(parsed[p], lines, active_sessions, protected_owners):
                 protected.add(p)
         # A topic's field stays anyway, so it takes the place of the newest update only when it is of a later day.
         protected.add(max(positions, key=lambda p: (parsed[p]['key'][0], not parsed[p].get('field'), order[p])))
@@ -981,8 +972,6 @@ def _following_open_list(lines, start, moved):
         indent, nested = column, False
         items.append(item)
     return items
-
-
 
 
 def _open_box_below(parent, body):
@@ -1260,8 +1249,6 @@ def _archive_in_conflict(text):
     return False
 
 
-
-
 def _archive_text(vault, relative):
     path = vault / relative
     if not _present(path, vault, 'companion archive'):
@@ -1335,15 +1322,12 @@ def _record_decisions(target, vault, found, archive_relative, newline, source_re
         newline = '\r\n' if '\r\n' in existing else '\n'
         if not existing.endswith('\n'):
             existing += newline
-    added, groups = [], []
-    for heading, line, key in fresh:
-        if not groups or groups[-1][0] != heading:
-            groups.append((heading, []))
-        groups[-1][1].append((line, key))
-    for heading, group in groups:
-        added.append(newline + ''.join('<!-- beyin-decision: ' + key + ' -->' + newline for _, key in group))
+    added = []
+    for heading, group in groupby(fresh, key=lambda row: row[0]):
+        group = list(group)
+        added.append(newline + ''.join('<!-- beyin-decision: ' + key + ' -->' + newline for _, _, key in group))
         added.append((heading if heading else '## (başlıksız)') + newline + 'Arşiv: `' + archive_relative + '`' + newline)
-        added.extend(line.replace('\n', newline) + newline for line, _ in group)
+        added.extend(line.replace('\n', newline) + newline for _, line, _ in group)
     text = existing + ''.join(added)
     _write(path, text)
     if written is not None:
@@ -1352,7 +1336,6 @@ def _record_decisions(target, vault, found, archive_relative, newline, source_re
 
 
 def _write(path, text):
-    from beyin_v3_note_metadata import atomic_note
     atomic_note(path, text)
 
 
@@ -1366,11 +1349,8 @@ def _inside(path, vault):
         raise ValueError('companion archive escapes vault')
 
 
-def _previous_backup(target, vault, name, now, backup, locations=None):
+def _previous_backup(backup, locations):
     """The archive that already holds `backup`, or None: then a new copy is written."""
-    if locations is None:
-        locations = {}
-        _archive_history(target, name, vault, now, backup, locations)
     return locations.get(_hash(backup))
 
 
@@ -1470,12 +1450,11 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
     relative = target.relative_to(vault).as_posix()
     archive_folder = archive_directory(target)
     active_keys, sessions_unknown = None, False
-    if state is not None:
-        try:
-            from beyin_v3_parallel import active_session_keys
-            active_keys = active_session_keys(state, vault=vault, now=now.timestamp())
-        except Exception:
-            sessions_unknown = True
+    try:
+        from beyin_v3_parallel import active_session_keys
+        active_keys = active_session_keys(state, vault=vault, now=now.timestamp())
+    except Exception:
+        sessions_unknown = True
 
     def compact_file(name):
         """The report of one companion file, or None when there is no real file."""
@@ -1615,13 +1594,13 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
                 backup = None if report['within_limit_after'] or report.get('protected_cards') else result['live']
                 if backup is not None and _hash(backup) not in locations:
                     # The scan above rebuilt only the pre-retry backup's delta; look up this one.
-                    locations = None
+                    _archive_history(target, name, vault, now, backup, locations)
             else:
                 added.append(newline + heading + str(result['moved_chars']) + ' karakter taşındı' + newline + newline
                              + _record('move', source, identity, relink_for_archive(result['archive'], text, relative),
                                        newline))
         if backup is not None:
-            previous_backup = _previous_backup(target, vault, name, now, backup, locations)
+            previous_backup = _previous_backup(backup, locations)
             if previous_backup is not None:
                 report.update(backup='exists', backup_archive=previous_backup)
                 if result is None:
@@ -1647,7 +1626,6 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
                            'Mark it private or move it out of the archive folder, then retry.')
         if result is not None and (added or found or carried):
             # Check the later destinations now, while no part of this move has been written.
-            from beyin_v3_note_metadata import staged_note
             try:
                 with staged_note(path, b'', expected_exists=True):
                     pass

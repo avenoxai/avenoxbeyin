@@ -325,15 +325,11 @@ def adopt_existing(engine):
         return None
     warning = None
     try:
-        pages = _held_pages(engine)
-    except (OSError, ValueError, TypeError, RecursionError, sqlite3.Error) as exc:
-        # Fail closed: the existing pages become read-only until homepage-create is replayed.
-        pages, warning = {}, 'existing homepages not adopted: ' + str(exc)
-    try:
-        text = _selections_text(pages)
+        text = _selections_text(_held_pages(engine))
         text.encode('utf-8')
-    except (ValueError, TypeError, RecursionError) as exc:
-        # A value the index held cannot be stored; never let it stop the scan. Fail closed.
+    except (OSError, ValueError, TypeError, RecursionError, sqlite3.Error) as exc:
+        # Never let the index stop the scan. Fail closed: the existing pages become read-only until
+        # homepage-create is replayed.
         text, warning = _selections_text({}), 'existing homepages not adopted: ' + str(exc)
     temporary = path.with_name('.beyin-' + os.urandom(4).hex())  # a name the retention sweep knows
     try:
@@ -469,6 +465,7 @@ def _selected_note(engine, home, page, source, record_id, superseded, scopes, er
 def _create_locked(engine, request):
     scopes = read_project_scopes(engine.root)
     superseded = engine.store._superseded_ids()
+    indexed = _indexed_ids(engine)
     page = request['source']
     expected = request['expected_sha256']
     selections = request['selections']
@@ -497,7 +494,6 @@ def _create_locked(engine, request):
         if (target['content'].count('<!-- beyin-field:') != len(actual_cells) or
                 len(actual_cells) != len(expected_cells) or set(cells) != expected_cells):
             raise NoteConflict('homepage selections changed')
-        indexed = _indexed_ids(engine)
         for source, field, editable in expected_cells:
             if source == page or source not in indexed:
                 raise NoteConflict('selected source is no longer indexed')
@@ -540,7 +536,6 @@ def _create_locked(engine, request):
         if request.get(key) is not None:
             home[key] = request[key]
     home['workspace_homepage'] = True
-    indexed = _indexed_ids(engine)
     groups = {}
     cells = {}
     for selection in selections:
@@ -647,8 +642,6 @@ def reconcile(engine, *, on_write=None):
                               OR instr(payload, '"workspace_homepage"') OR instr(payload, '\u00')""")
         records = [json.loads(payload) for _, payload in sorted(rows, key=lambda row: row[0])]
         pages = [record['source'] for record in records if record.get('workspace_homepage') is True]
-        if pages:
-            indexed = {row[0] for row in db.execute('SELECT source FROM markdown_sources')}
     result = dict(updated=0, conflicts=[], warnings=[])
     # Also when the last homepage is gone, so nothing is left at its path to inherit.
     try:
@@ -658,6 +651,7 @@ def reconcile(engine, *, on_write=None):
         result['warnings'].append(dict(reason='homepage selections not pruned: ' + str(exc)))
     if not pages:
         return result
+    indexed = _indexed_ids(engine)
     superseded = engine.store._superseded_ids()
     selections = _selections(engine)
     for page in pages:

@@ -398,12 +398,8 @@ def edited_paths(payload, limit=5, include_deleted=False):
             found += re.findall(r'(?m)^\*\*\* Delete File: (.+?)\s*$', command)
     cwd = payload.get('cwd')
     base = Path(cwd) if isinstance(cwd, str) and Path(cwd).is_absolute() else Path()
-    paths = []
-    for value in found:
-        path = base / value.strip()  # an absolute value stays as it is
-        if path.is_absolute() and path not in paths:
-            paths.append(path)
-    return paths[:limit]
+    paths = [base / value.strip() for value in found]  # an absolute value stays as it is
+    return list(dict.fromkeys(path for path in paths if path.is_absolute()))[:limit]
 
 
 def _vault_relative(vault, path):
@@ -552,13 +548,11 @@ def folder_questions(vault, state, cooldown_days=14, limit=3):
                 except OSError:
                     pass
             continue
-        if stamp.exists():
-            continue  # already asked in this quiet period; silence until the folder warms
         try:
             stamp.parent.mkdir(parents=True, exist_ok=True)
-            stamp.touch()
+            stamp.touch(exist_ok=False)
         except OSError:
-            continue
+            continue  # already asked in this quiet period: silence until the folder warms
         try:
             with os.scandir(folder) as entries:
                 empty = next(entries, None) is None
