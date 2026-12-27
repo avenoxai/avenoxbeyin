@@ -1,9 +1,10 @@
-"""One explicit spelling clue should not masquerade as several independent hits."""
+"""Which words of a query count: one spelling clue is one hit, and a query without a term reads no note text."""
 import unicodedata
+from unittest.mock import patch
 
 from tests import v3_passage_test
 
-core = v3_passage_test.runtime
+core, advisor = v3_passage_test.runtime, v3_passage_test.advisor
 
 
 class ExplicitQueryCluesTest(v3_passage_test.Vault):
@@ -111,3 +112,78 @@ class ExplicitQueryCluesTest(v3_passage_test.Vault):
                 self.assertFalse(core._named_day_hits(query, [(0, row)]))
                 row[field] = text + '.'
                 self.assertEqual(core._named_day_hits(query, [(0, row)]), {'check'})
+
+
+class EmptyQueryTokensTest(v3_passage_test.Vault):
+    """A query without a term scores every record 0, so counting words cannot change the result.
+
+    The oracle is the same call with one word that no record contains: it scores and orders like an
+    empty query but still tokenises every note.
+    """
+    ABSENT = 'zzqxvterm'
+
+    def setUp(self):
+        super().setUp()
+        self.texts = []
+        self.add('current', 'Quartz observatory calibration awaits review.')
+        self.add('waiting', 'Telescope mirror order is waiting on the supplier.', status='waiting')
+        self.add('old', 'The deploy runbook lives in the wiki.')
+        self.add('new', 'The deploy runbook moved into the repository.', supersedes=['old'])
+        self.add('retired', 'Legacy backup schedule, nightly at two.', status='archived')
+        self.add('untrusted', 'Imported claim from a pasted page.', trust='untrusted')
+        self.add('private', 'Personal reminder kept out of shared context.', visibility='private')
+        self.add('public', 'Public release notes for the quartz site.', visibility='public')
+        self.add('beta', 'Another project tracks its own milestones.', project='beta')
+        self.add('long', 'Calibration log entry with repeated detail. ' * 400)
+        self.add('stale', 'This source changes after it was indexed.')
+        (self.vault / 'notes/stale.md').write_text('Edited outside the index.', encoding='utf-8')
+
+    def add(self, ident, text, **extra):
+        self.texts.append(text)
+        self.ingest(ident, text, 'notes/%s.md' % ident, title=ident, project=extra.pop('project', 'alpha'),
+                    updated_at='2026-09-%02dT10:00:00Z' % len(self.texts), **extra)
+
+    def tokenised(self, call):
+        """call()'s result and how many note texts it passed to the tokeniser."""
+        with patch.object(core, '_token_counts', wraps=core._token_counts) as spy:
+            result = call()
+        return result, sum(any(note in seen.args[0] for note in self.texts) for seen in spy.call_args_list)
+
+    def test_no_query_term_tokenises_no_note(self):
+        calls = {
+            'snapshot': lambda: self.store.snapshot_context(project='alpha'),
+            'eligibility': lambda: advisor._eligible(self.store, 'alpha'),
+            'unscoped eligibility': lambda: advisor._eligible(self.store, None),
+            'scoped listing': lambda: self.store.retrieve('alpha', project='alpha'),
+            'stopwords only': lambda: self.store.candidates('what is the status'),
+        }
+        for name, call in calls.items():
+            with self.subTest(name):
+                _, notes = self.tokenised(call)
+                self.assertEqual(notes, 0)
+        self.assertTrue(self.store.retrieve('alpha', project='alpha')['records'])
+
+    def test_result_is_what_the_tokenising_path_returns(self):
+        for project in (None, 'alpha'):
+            for audience in ('public', 'internal', 'private'):
+                for statuses in (None, ('active', 'waiting')):
+                    for limit, budget in ((100000, 10000000), (3, 1200)):
+                        params = dict(project=project, audience=audience, statuses=statuses,
+                                      limit=limit, budget_chars=budget, snapshot=True)
+                        with self.subTest(**params):
+                            fast, notes = self.tokenised(lambda: self.store._retrieve('', **params))
+                            # The oracle tokenises on every call, whatever the persistent count cache holds.
+                            with patch.object(core._CountCache, 'counts', lambda _, text: core._token_counts(text)):
+                                oracle, oracle_notes = self.tokenised(
+                                    lambda: self.store._retrieve(self.ABSENT, **params))
+                            self.assertEqual(notes, 0)
+                            self.assertGreater(oracle_notes, 0)
+                            self.assertEqual(fast, oracle)
+                            self.assertEqual(fast.sources, oracle.sources)
+
+    def test_advisor_eligibility_keeps_every_gate(self):
+        oracle = self.store._retrieve(self.ABSENT, project='alpha', audience='internal', limit=100000,
+                                      budget_chars=10000000, snapshot=True)['records']
+        eligible = advisor._eligible(self.store, 'alpha')
+        self.assertEqual(eligible, {r['id']: r for r in oracle if not r.get('text_truncated')})
+        self.assertEqual(sorted(eligible), ['current', 'long', 'new', 'public', 'waiting'])
