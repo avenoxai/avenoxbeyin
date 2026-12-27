@@ -30,7 +30,7 @@ def _find_siblings():
 _find_siblings()
 
 from beyin_v3 import (MAX_RECORD_DEPTH, _check_record_depth,  # the bound MemoryStore._validate applies
-                      _has_change_time, _stat_signature, signature_epoch, source_stat, receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _privacy_name, _trust_denied, _unread_privacy_wish, _json, effective_visibility,
+                      _has_change_time, _stat_signature, signature_epoch, source_stat, receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _privacy_name, _privacy_tag_match, _trust_denied, _unread_privacy_wish, _json, effective_visibility,
                       _near_visibility, _status_word, _untrusted, unread_due_date, PRIVACY_TAG_KEYS,
                       _receipt_lf, _receipt_same_summary, inside_nested_checkout, sensitive_fold,
                       _marker, _path_redirected, _plain_link, _rejection_kind, agent_sync_warnings, normalize_privacy_metadata, normalize_trust_metadata, rejected_dependents, resolve_supersedes)
@@ -674,10 +674,13 @@ def _yaml_header(header_lines, offset):
                     else:
                         items.append(_yaml_scalar(found[2]))
                     index += 1
-                fresh = fresh or any(line.startswith((' ', '\t')) for line in header_lines[index:after])
+                # At the margin, only a line of tags that hides the note counts: `#title: x` there is a comment.
+                hidden = any(re.fullmatch(r'(?:#[^\s#]+[ \t]*)+', line) and _privacy_tag_match({key: line})
+                             for line in header_lines[index:after])
+                fresh = fresh or hidden or any(line.startswith((' ', '\t')) for line in header_lines[index:after])
                 # `#gizli` without a dash is a comment to YAML and a tag to the person who wrote it.
                 block = [part for i, line in enumerate(header_lines[top:after], top)
-                         if re.match(r'[ \t]*#[^\s#]', line) and (i < index or line[0] in ' \t')
+                         if re.match(r'[ \t]*#[^\s#]', line) and (i < index or hidden or line[0] in ' \t')
                          for part in (line.strip(' \t#'), *(re.findall(r'#\S+', line) if line.count('#') > 1 else ()))
                          if _plain(part).strip(' #') not in _CATEGORY]
                 metadata[key] = items or mapping or None

@@ -156,7 +156,7 @@ def _counts(text):
     return counts
 
 
-VERSION = "10:" + hashlib.sha256(" ".join(sorted(_counts(_PROBE))).encode()).hexdigest()[:16]
+VERSION = "11:" + hashlib.sha256(" ".join(sorted(_counts(_PROBE))).encode()).hexdigest()[:16]
 
 
 @contextmanager
@@ -251,10 +251,15 @@ def _step(db, seconds, rebuild=False):
     return len(waiting) - done
 
 
+def _whole(name):
+    """The full name of a note as one word of the index: İş and Su stand in too many texts to be found by their words."""
+    return "=" + "_".join(_fold(name).split())
+
+
 def _add(db, id, record, digest, rows):
     hidden = _untrusted(record) or _rejected_inference(record) or sensitive_source(record.get("source"))
     level = NOBODY if hidden else LEVELS.get(effective_visibility(record), NOBODY)
-    spans, counts, beside, name, fields = passages(record), [], set(), set(), {}
+    spans, counts, beside, name, fields, whole = passages(record), [], set(), set(), {}, set()
     if level != NOBODY:
         source = PurePosixPath(str(record.get("source", "")))
         # 2026-12-01-GÖREV-42 is named in the raw stem only
@@ -265,6 +270,7 @@ def _add(db, id, record, digest, rows):
         if name <= _STOCK:
             place, name = place | name - {_stem("kural")}, set()
         beside, blank = name | place, blank_person_form(record)
+        whole = {_whole(candidate) for candidate in _name_candidates(record)}
         counts = [_counts(_STOCK_HEADING.sub("", record["text"][start:end])) for start, end in spans]
         for word, often in _counts(json.dumps(record["facts"], ensure_ascii=False)[:META_CHARS]).items() if record.get("facts") and not blank else ():
             counts[0][word] = counts[0].get(word, 0) + often
@@ -273,8 +279,8 @@ def _add(db, id, record, digest, rows):
             fields = fields.keys() - beside.union(*counts)
     note = db.execute("INSERT INTO notes(id, digest, level, replaces, updated, words) VALUES (?,?,?,?,?,?)", (
         id, digest, level, bool(record.get("supersedes")), str(record.get("updated_at") or ""),
-        " ".join([str(len(spans)), *sorted(beside.union(fields, *counts))]))).lastrowid
-    rows += [(word, note << BITS, 600) for word in fields]  # what a task is about says its text
+        " ".join([str(len(spans)), *sorted(beside.union(fields, whole, *counts))]))).lastrowid
+    rows += [(word, note << BITS, 600) for word in {*fields, *whole}]  # what a task is about says its text
     for number, found in enumerate(counts):
         length = 1.2 * (0.25 + 0.75 * sum(found.values()) / 100)
         for word in beside.union(found):
@@ -575,7 +581,7 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         found = [[0, id, digest, 0, None, 0, query] for id, digest in db.execute(
             "SELECT id, digest FROM notes WHERE level <= ? AND NOT retired ORDER BY updated DESC, id", (LEVELS[audience],))]
     coded = [row for row in found if row[5] == 9]  # a code is certain, and then nothing else is
-    numbered = any("/" in word and word[0].isdigit() for word in asks) and re.search(r"\d ?/ ?\d", " ".join(wordings))
+    numbered = any("/" in word and word[0].isdigit() for word in asks)
     if automatic and (coded or numbered) or coded and numbered:
         found = coded  # of 2026/481 another file can match all the rest
     elif numbered:  # no note has that number: the rest of the question, but never the note of another case
@@ -606,9 +612,7 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
     if not name and not automatic and not words and not found and _tokens(query) <= STOPWORDS:
         name = query.strip()
     if name and len(wordings) == 1 and config["floor"] < 1:
-        # A note named İş ("is") or Su: its words are in the index too, and only the exact name below counts.
-        terms = _question(name, None, False)[0] or {word: [{word}] for word in _tokens(name) & STOPWORDS}
-        rows = sorted(rank(db, terms, LEVELS[audience])[0], key=lambda row: -row[0])[:64]
+        rows = sorted(rank(db, {_whole(name): [{_whole(name)}]}, LEVELS[audience])[0], key=lambda row: -row[0])[:64]
         fresh = read(rows)
         rows = [[*row, query] for row in rows
                 if row[1] in fresh and _fold(name) in map(_fold, _name_candidates(fresh[row[1]]))]
@@ -628,7 +632,7 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
     alone = _only_name(query, words.keys() - light - aside) if automatic and words else None
     wanted = set().union(*(forms for word in _tokens(alone or "") & words.keys()
                            for forms in (*words[word], fixes.get(word, ()))))
-    size, at, named, held = 24 if dotted or doubts or asked else 8, 0, set(), 0
+    size, at, named, held, later = 24 if dotted or doubts or asked else 8, 0, set(), 0, []
     while at < len(found) and (limit is None or len(chosen) < limit):
         _check_deadline()
         part, at = found[at:at + size], at + size
@@ -642,20 +646,28 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
                 continue
             # The best note a reader may get decides, not the best one there is.
             weaker = automatic and bool(chosen) and share < 9 and score < WEAKER * chosen[0][0]
-            if weaker or share < 9 and score < line and (share < enough or score < NAMED * ratio or called and id not in named):
+            if weaker:
+                # It may hold the newer decision. That the person asks for notes is settled by now. One with the name
+                # in it stands before stronger ones, so those still get their turn.
+                if (not later and score >= CERTAIN * ratio and share >= held / 2
+                        and _later(store, fresh[id], chosen[0][1]) and (not alone or _stands(alone, wanted, fresh[id]))):
+                    later = [[score, fresh[id], number, second, wording]]
+                if id in named:
+                    continue
+                at = len(found)
+                break
+            if share < 9 and score < line and (share < enough or score < NAMED * ratio or called and id not in named):
                 if id in named or not chosen and score >= NAMED * ratio:  # a weaker one may hold more of what was asked
                     continue
                 at = len(found)
-                # The next one may hold the newer decision. That the person asks for notes is settled by now.
-                if not weaker or score < CERTAIN * ratio or share < held / 2 or not _later(store, fresh[id], chosen[0][1]):
-                    break
+                break
             if alone and not _stands(alone, wanted, fresh[id]):
                 continue
             line = 0 if score >= line or not called else line
             held = held if chosen else share
             chosen.append([score, fresh[id], number, second, wording])
-            if weaker:
-                break
+    if limit is None or len(chosen) < limit:
+        chosen += later
     if certain and not chosen and config["floor"] < 1 and (own or _requested_name(query)):
         fresh = read(found[:64])
         only = _named(query, [r for r in fresh.values() if statuses or not _is_closed_task(r)], project, own)
@@ -817,8 +829,13 @@ def _strict_pack(chosen, limit, budget_chars, stale, project=None):
         blocks = split_blocks(text) if len(text) < 100_000 else []
         if second == first:  # of a day only the lines that match, the rest is about other things
             (start, end), asked = spans[first], _counts(wording).keys()
-            parts = [(start + at, start + stop) for _, at, stop in split_blocks(text[start:end], DAY, 0)] or [(start, end)]
-            part = max(parts, key=lambda part: len(asked & _counts(text[slice(*part)]).keys()))
+            topic = asked - STOPWORDS - EVERYDAY
+
+            def told(part):
+                words = _counts(part[0] + " " + text[start + part[1]:start + part[2]]).keys()
+                return len(topic & words), len(asked & words)
+            _, at, stop = max(split_blocks(text[start:end], DAY, 0) or [("", 0, end - start)], key=told)
+            part = start + at, start + stop
             spans, first, second = [part, *spans][:1 + (text[slice(*part)] != text.strip())], 0, 0
 
         def cut(numbers):

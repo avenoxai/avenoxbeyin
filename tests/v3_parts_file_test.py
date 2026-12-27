@@ -19,6 +19,7 @@ from v3_package_helpers import (INSTALLER, ROOT, ScratchDirectory, build_package
 
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3_parts as parts  # noqa: E402
+from parts_area import owners  # noqa: E402
 
 COMPANION = parts.COMPANION_DIRECTORY
 OFF = {'version': 1, 'parts': {'seed/companion': 'off', 'jobs/skill-mirror': 'off'}}
@@ -475,9 +476,9 @@ class InstalledVaultTest(unittest.TestCase):
         for key in ('preferences', 'daily-layout', 'person-template', 'note-language', 'parts', 'projects',
                     'workspaces', 'remote'):
             with self.subTest(key):
-                self.assertEqual(parts.owners('.beyin-' + key + '.json'), ['core/runtime'])
-        self.assertEqual(parts.owners('.beyin-note-write/lock'), ['core/note-lock'])
-        self.assertEqual(parts.owners('.beyin-unrelated.json'), [])
+                self.assertEqual(owners('.beyin-' + key + '.json'), ['core/runtime'])
+        self.assertEqual(owners('.beyin-note-write/lock'), ['core/note-lock'])
+        self.assertEqual(owners('.beyin-unrelated.json'), [])
 
     def test_explicit_on_matches_unconfigured_install_bytes(self):
         self.install()

@@ -325,6 +325,17 @@ class UninstallKeepsUserTextTest(InstallerCase):
                 with self.subTest(file=name, hooks=empty):
                     self.assertEqual(self.read_json(name), {'model': 'm1', 'hooks': {'Stop': [mine]}})
 
+    def test_a_hook_from_before_whose_command_is_no_text_does_not_stop_the_uninstall(self):
+        for odd in ({'command': ['echo', 'x']}, {'command': None}, {'command': 'echo x', 'args': None}):
+            with self.subTest(odd=odd):
+                before = json.dumps({'hooks': {'Stop': [{'hooks': [{'type': 'command', **odd}]}]}}).encode()
+                self.path(AGENTS).parent.mkdir(exist_ok=True)
+                self.path(AGENTS).write_bytes(before)
+                self.install()
+                self.uninstall()
+                self.assertEqual(self.path(AGENTS).read_bytes(), before)
+                self.reset_vault()
+
     @unittest.skipIf(os.name == 'nt', 'POSIX file modes')
     def test_restored_files_keep_their_permissions(self):
         files = {'.claude/settings.json': (0o644, '{"model": "m1"}'), 'AGENTS.md': (0o644, RULES),
@@ -514,6 +525,22 @@ class UninstallKeepsUserTextTest(InstallerCase):
                 self.assertFalse(self.path('AGENTS.md').exists())
                 self.assertFalse(self.path('beyin.py').exists())
                 self.assertFalse((self.state / 'update-journal.json').exists())
+
+    def test_a_stopped_uninstall_refuses_an_edited_file_its_record_does_not_know(self):
+        self.seed('CLAUDE.md', CLAUDE)
+        self.install()
+        self.stop_uninstall(None)
+        record = self.state / 'v3-install.json'
+        manifest = json.loads(record.read_bytes())
+        manifest['files'].pop('CLAUDE.md')
+        record.write_text(json.dumps(manifest), encoding='utf-8')
+        self.append('CLAUDE.md', NOTE)
+        edited = self.path('CLAUDE.md').read_bytes()
+        refused = self.run_cli(INSTALLER, '--vault', self.vault, '--uninstall')
+        self.assertEqual(refused.returncode, 1, refused.stdout)
+        self.assertIn('managed target changed CLAUDE.md', json.loads(refused.stderr)['message'])
+        self.assertEqual(self.path('CLAUDE.md').read_bytes(), edited)
+        self.assertTrue((self.state / 'update-journal.json').exists())
 
     def test_a_codex_config_edited_after_a_stopped_uninstall_does_not_block_it(self):
         self.seed(CONFIG, '[features]\nhooks = false\n')

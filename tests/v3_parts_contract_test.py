@@ -24,6 +24,7 @@ import beyin_v3_exclusions as exclusions  # noqa: E402
 import beyin_v3_launchers as launchers  # noqa: E402
 import beyin_v3_managed as managed  # noqa: E402
 import beyin_v3_parts as parts  # noqa: E402
+from parts_area import owners, part_for  # noqa: E402
 import beyin_v3_preferences as preferences  # noqa: E402
 import beyin_v3_skills as skills  # noqa: E402
 import beyin_v3_update as updater  # noqa: E402
@@ -60,8 +61,8 @@ class RegistryTest(unittest.TestCase):
         self.assertEqual(len(BY_ID), len(parts.PARTS))
         for part in parts.PARTS:
             with self.subTest(part=part['id']):
-                self.assertIn(part['kind'], parts.KINDS)
-                self.assertIn(part['switch'], parts.SWITCHES)
+                self.assertIn(part['kind'], ('core', 'files', 'region', 'seed', 'job'))
+                self.assertIn(part['switch'], ('exclusion', 'parts_file', 'none'))
                 self.assertTrue(part['paths'])
                 self.assertIn(part['group'], (None, *parts.GROUPS))
                 self.assertEqual(part['switch'] == 'none', part['kind'] == 'core' or part['id'] == 'legacy/v2-runners')
@@ -90,7 +91,7 @@ class RegistryTest(unittest.TestCase):
                 for entry in paths:
                     if not entry.endswith('/'):
                         self.assertTrue(managed.is_component_excluded(entry + '.bak', {name}))
-                        self.assertEqual(parts.owners(entry + '.bak'), [], entry)
+                        self.assertEqual(owners(entry + '.bak'), [], entry)
             else:
                 self.assertIn(name, groups, 'an excludable path without a part: ' + name)
         planned = launchers.plan_launchers(Path(tempfile.gettempdir()), Path(tempfile.gettempdir()))
@@ -103,7 +104,7 @@ class RegistryTest(unittest.TestCase):
             for part in parts.PARTS:
                 for entry in part['paths']:
                     sample = entry + 'SKILL.md' if entry.endswith('/') else entry
-                    if part['id'] in regions or parts.owners(sample) != [part['id']]:
+                    if part['id'] in regions or owners(sample) != [part['id']]:
                         continue
                     with self.subTest(name=name, path=sample):
                         self.assertEqual(managed.is_component_excluded(sample, {name}),
@@ -130,7 +131,7 @@ class RegistryTest(unittest.TestCase):
         cases.update({'daily/v3/2026-12-13.md': 'jobs/receipt-gate', 'knowledge/v3/outcomes.md': 'jobs/receipt-gate',
                       'daily/2026-12-13.md': None, 'receipts/manual.md': None})
         for path, expected in cases.items():
-            self.assertEqual(parts.part_for(path), expected, path)
+            self.assertEqual(part_for(path), expected, path)
 
     def test_documented_table_lists_the_registry(self):
         text = (ROOT / 'docs/v3/PARTS.md').read_text(encoding='utf-8')
@@ -216,8 +217,8 @@ class InstalledVaultTest(unittest.TestCase):
         self.assertEqual(set(before) - set(after), set())
         written = {path for path, digest in after.items() if before.get(path) != digest}
         for path in sorted(written):
-            self.assertEqual(len(parts.owners(path)), 1, path + ' -> ' + repr(parts.owners(path)))
-        found = {path for path in written if parts.part_for(path) == 'launchers'}
+            self.assertEqual(len(owners(path)), 1, path + ' -> ' + repr(owners(path)))
+        found = {path for path in written if part_for(path) == 'launchers'}
         expected = ({'Beyni Guncelle.cmd'} if os.name == 'nt' else {'Beyni Güncelle.command'}
                     if sys.platform == 'darwin' else {'Beyni Güncelle.sh', 'Beyni Güncelle.desktop'})
         self.assertEqual(found, expected if launchers else set())
@@ -239,13 +240,13 @@ class InstalledVaultTest(unittest.TestCase):
         after = self.assert_written_paths_have_one_part(before)
         for name in own:
             self.assertEqual(after[name], before[name], name)
-            self.assertEqual(parts.owners(name), [], name)
+            self.assertEqual(owners(name), [], name)
         # The user's own skill is unchanged; it sits in the roots the skill mirror manages.
         self.assertEqual(after['.claude/skills/kendi-skill/SKILL.md'], before['.claude/skills/kendi-skill/SKILL.md'])
-        self.assertEqual(parts.part_for('.claude/skills/kendi-skill/SKILL.md'), 'jobs/skill-mirror')
+        self.assertEqual(part_for('.claude/skills/kendi-skill/SKILL.md'), 'jobs/skill-mirror')
         self.assertIn('.agents/skills/kendi-skill/SKILL.md', after)
         self.assertIn('# Kurallarım', (self.vault / 'AGENTS.md').read_text(encoding='utf-8'))
-        owned = {part for path in after for part in parts.owners(path)}
+        owned = {part for path in after for part in owners(path)}
         self.assertEqual(owned, set(BY_ID) - {'legacy/v2-runners', 'jobs/receipt-gate'})
 
     def test_copy_mode_mirror_writes_only_its_own_area(self):
@@ -262,7 +263,7 @@ class InstalledVaultTest(unittest.TestCase):
         self.assertIn('.kiro/.skill-backups/.gitignore', written)
         self.assertIn('.agents/skills/kendi-skill/SKILL.md', written)
         for path in sorted(written):
-            self.assertEqual(parts.owners(path), ['jobs/skill-mirror'], path)
+            self.assertEqual(owners(path), ['jobs/skill-mirror'], path)
 
     def test_v2_runners_retired_by_a_migration_belong_to_the_legacy_part(self):
         for name in parts.LEGACY_RUNNERS:
@@ -272,7 +273,7 @@ class InstalledVaultTest(unittest.TestCase):
         after = self.assert_written_paths_have_one_part(before)
         for name in parts.LEGACY_RUNNERS:
             self.assertNotEqual(after[name], before[name], name)
-            self.assertEqual(parts.owners(name), ['legacy/v2-runners'])
+            self.assertEqual(owners(name), ['legacy/v2-runners'])
 
     def test_status_follows_exclusions_and_the_person_template(self):
         names = ['adapters', 'launchers', 'skills/beyin-doktor', 'agents_block', 'harnesses/antigravity']
@@ -287,7 +288,7 @@ class InstalledVaultTest(unittest.TestCase):
         off = switched_off(names) | {'seed/person-template'}
         self.assertEqual({part['id'] for part in result['parts'] if part['state'] == 'off'}, off)
         self.assertEqual({part['state'] for part in result['parts']} - {'on', 'off'}, set())
-        present = {part for path in after for part in parts.owners(path)}
+        present = {part for path in after for part in owners(path)}
         self.assertEqual(present & off, set())
         # With no skill of the user's, the mirror has nothing of its own to write.
         self.assertEqual(set(BY_ID) - off - present, {'jobs/skill-mirror', 'legacy/v2-runners', 'jobs/receipt-gate'})
