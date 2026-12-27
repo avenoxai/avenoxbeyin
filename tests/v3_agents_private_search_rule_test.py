@@ -39,10 +39,10 @@ class AgentsPrivateSearchRuleTest(unittest.TestCase):
         # Only the question decides: the person can still ask what their own private note holds.
         self.assertIn('If the question is about what a private note holds, find it by file name and open it; '
                       'otherwise leave it alone.', block)
-        command = re.search(r'Search notes with `python3 (beyin\.py) (context) "subject"` \(`(--list)`', block)
+        command = re.search(r'search with `python3 (beyin\.py) (context) "subject" (--compact-json)` \(`(--list)`', block)
         self.assertTrue(command, 'the block does not name the vault search')
-        for extra in ([], [command[3]]):
-            found = run_python(self.vault / command[1], [command[2], 'zirkon faturası', *extra], self.vault, self.env)
+        for extra in ([], [command[4]]):
+            found = run_python(self.vault / command[1], [command[2], 'zirkon faturası', command[3], *extra], self.vault, self.env)
             self.assertEqual(found.returncode, 0, found.stderr)
             shown = found.stdout.decode('utf-8')
             self.assertIn('notes/fatura.md', shown)
