@@ -375,6 +375,28 @@ class ReceiptForgetResidueTest(InstalledReceipts):
         self.assertTrue(again.get('duplicate'), again)
         self.assertEqual(_state_hits(self.state, 'CANARYQ'), [])
 
+    def test_apply_forgets_and_scrubs_receipt_only_in_mutation_queue(self):
+        self.command('mutation-queue', '--enable')
+        event_id = 'q-only-CANARYQ2'
+        digest = hashlib.sha256(event_id.encode()).hexdigest()
+        self.queue('client-q-only', event_id=event_id, summary='Queued only CANARYQ2200 outcome')
+        plan = self.command('receipt-forget', '--event-id', event_id)
+        self.assertEqual((plan['source_file_count'], plan['indexed_rows'], plan['marker_present'],
+                          plan['mutation_queue_records']), (0, 0, False, 1))
+        result = self.forget('--event-id', event_id)
+        self.assertEqual((result['status'], result['marker_present'], result['source_removed'],
+                          result['indexed_row_removed'], result['queue_records_scrubbed']),
+                         ('forgotten', True, False, False, 1))
+        self.assertNotIn('mutation_queue', result['uninspected'])
+        self.assertEqual(_state_hits(self.state, 'CANARYQ2'), [])
+        self.assertTrue((self.vault / 'receipts' / (digest + '.forgotten')).exists())
+        self.assertEqual(self.command('mutation-queue', '--replay')['applied'], 0)
+        self.assertFalse((self.vault / 'receipts' / (digest + '.md')).exists())
+        missing = self.forget('--event-id', 'never-seen-anywhere', failure=True)
+        self.assertIn('No matching local receipt; no marker created', json.dumps(missing))
+        self.assertFalse((self.vault / 'receipts' / (
+            hashlib.sha256(b'never-seen-anywhere').hexdigest() + '.forgotten')).exists())
+
     def test_busy_queue_lock_never_aborts_a_committed_forget(self):
         """The queue is scrubbed after the forget is committed: a long replay that holds the queue lock
         must not turn it into an error with the generated views left as they were."""
