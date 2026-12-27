@@ -341,6 +341,23 @@ class SearchTest(unittest.TestCase):
     def test_two_wordings_bring_the_notes_of_both(self):
         self.assertEqual(set(self.ids("bisiklet zinciri", False, also="kombi ustası")), {"a", "b"})
 
+    def test_two_wordings_keep_case_number_and_project_search(self):
+        self.write("dava.md", "Dosya 2026/481: zirkon kristal platin duruşma.")
+        self.write("dava2.md", "Dosya 2026/512: duruşma 9 Mart.")
+        self.write("fikir.md", "Duruşma öncesi limon ağacı notu.")
+        missing_first = self.ids("2026/999 duruşma", False, also="hearing date")
+        self.assertIn("fikir", missing_first)
+        self.assertNotIn("dava", missing_first)
+        self.assertNotIn("dava2", missing_first)
+        missing_second = self.ids("duruşma", False, also="2026/999 duruşma")
+        self.assertNotIn("dava", missing_second)
+        self.assertNotIn("dava2", missing_second)
+        self.assertEqual(self.ids("2026/481 duruşma", False, also="hearing date"), ["dava"])
+        self.assertEqual(self.ids("2026/481", False, also="zirkon kristal platin"), ["dava"])
+        self.write("vergi.md", "Vergi beyannamesi martta.", project="atlas")
+        self.write("diger.md", "Başka not.", project="atlas")
+        self.assertEqual(self.ids("atlas vergi", False, project="atlas", also="atlas"), ["vergi"])
+
     def test_nobody_gets_an_untrusted_or_rejected_note_and_a_retired_one_only_by_its_status(self):
         self.write("u.md", "Teleferik ihalesi kazanıldı.", trust="untrusted")
         self.write("r.md", "Teleferik ihalesi kaybedildi.", kind="inference", status="rejected", rejected_at="2026-10-12")
