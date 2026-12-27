@@ -800,8 +800,8 @@ def _yaml_header(header_lines, offset):
                 # `#gizli` without a dash is a comment to YAML and a tag to the person who wrote it.
                 block = [part for i, line in enumerate(header_lines[top:after], top)
                          if re.match(r'[ \t]*#[^\s#]', line) and (i < index or line[0] in ' \t')
-                         for part in (line.strip(' \t#'), *(tag for tag in re.findall(r'#\S+', line)
-                                       if line.count('#') > 1 and _plain(tag).strip(' #') not in _CATEGORY))]
+                         for part in (line.strip(' \t#'), *(re.findall(r'#\S+', line) if line.count('#') > 1 else ()))
+                         if _plain(part).strip(' #') not in _CATEGORY]
                 metadata[key] = {'list': items, 'mapping': mapping, None: None}[mode]
             elif _BLOCK_START.fullmatch(value.strip()):
                 metadata[key], block, index = _block_text(header_lines, index, value[0] == '>')
