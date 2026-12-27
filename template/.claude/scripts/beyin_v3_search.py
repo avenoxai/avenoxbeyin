@@ -666,7 +666,7 @@ def _corrections(query, fixes, records):
 def _strict_pack(chosen, limit, budget_chars, stale):
     """The passages that match, each note as whole as the room allows."""
     from beyin_v3_evidence import reference
-    excerpts, evidence, seconds, wider = [], {}, {}, {}
+    excerpts, evidence, matching, beside, wider = [], {}, {}, {}, {}
     for _, record, first, second, _wording in chosen:
         text, spans = record["text"], passages(record)
         blocks = split_blocks(text) if len(text) < 100_000 else []
@@ -679,18 +679,20 @@ def _strict_pack(chosen, limit, budget_chars, stale):
                 shown = heading.split(" > ")[-1] in text[start:end]
                 places.append(("" if shown else heading, start, end))
             proof = reference(record, places, "strict")
+            # The passages that match stay last: they are the advisor's card, not what stands around them.
             evidence.setdefault(record["id"], dict(proof, variants=[]))["variants"] += proof["variants"]
             return dict(record, text=proof["variants"][0]["text"], text_truncated=len(spans) > len(places))
-        excerpts.append(cut([first]))
-        second = [] if second is None else [second]
-        if second:
-            seconds[record["id"]] = cut(second)  # for a conversation that was given the first one already
-        choices = [[first, *second]] if second else []
+        found, around, choices = [first] if second is None else [first, second], [], []
         if not record.get("chat_trace"):
-            around = [number for number in (first - 1, first, first + 1) if 0 <= number < len(spans)]
-            choices[:0] = [range(len(spans))] * (len(text) <= ROOMY) + [[*around, *second]]
-        wider[record["id"]] = [cut(numbers) for numbers in choices if set(numbers) != {first}]
+            around = [number for number in (first - 1, first + 1) if 0 <= number < len(spans) and number != second]
+            choices = [range(len(spans))] * (len(text) <= ROOMY) + [[*around, *found]] * bool(around)
+        wider[record["id"]] = [cut(numbers) for numbers in choices]
+        beside[record["id"]] = [cut([number]) for number in around]
+        matching[record["id"]] = [cut([number]) for number in found]
+        excerpts.append(matching[record["id"]][0])
+        if len(found) > 1:
+            wider[record["id"]].append(cut(found))
     packed = pack_widened(excerpts, wider, limit, budget_chars, stale)
     packed.evidence = {r["id"]: evidence[r["id"]] for r in packed["records"]}
-    packed.seconds = seconds
+    packed.matching, packed.beside = matching, beside
     return packed

@@ -48,7 +48,7 @@ class DedupePackAttrsTest(unittest.TestCase):
             query="quartz migration",
             project="proj-a",
             share="balanced",
-            scores=(9.0, 5.0, 4.0),
+            scores=(7.0, 5.0, 4.0),
         )
         dedupe.record_delivered(self.state, "claude", "sess-1", [seen], now=100)
 

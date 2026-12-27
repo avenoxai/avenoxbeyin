@@ -2965,12 +2965,14 @@ class PackedContext(dict):
     re-pack for the hook envelope from the originals instead of clipping a clip, and a
     source dropped there returns its share to the better sources. `wider` holds the wider
     version of a record (see pack_widened) that a later pack may use if its budget has room.
-    `seconds` holds that second passage on its own, for a session that was already given the
-    other one (beyin_v3_dedupe.drop_delivered).
+    `matching` holds the passages of each note that answer, best first, and `beside` those that
+    stand around them, each on its own: a session that was given some gets the others
+    (beyin_v3_dedupe.drop_delivered).
     """
     sources = ()
     wider = {}
-    seconds = {}
+    matching = {}
+    beside = {}
     evidence = {}
     query = None
     project = None
