@@ -407,6 +407,21 @@ class HookInstallerTest(unittest.TestCase):
                 self.assertIn(' · refs: notes/task.md\n' + summary + '\n', context)
                 self.assertNotIn('Receipt source', context)
 
+    def test_crlf_receipt_indexed_by_sync_opens_without_false_warning(self):
+        from beyin_v3_sync import SyncEngine
+        engine = self.seed()
+        summary = 'Single line Windows checkout summary.'
+        engine.receipt('crlf-sync', summary, ['notes/task.md'], 'codex')
+        path = self.vault / 'receipts' / (hashlib.sha256(b'crlf-sync').hexdigest() + '.md')
+        path.write_bytes(path.read_bytes().replace(b'\n', b'\r\n'))
+        fresh_state = self.state.parent / 'fresh-state'
+        fresh = SyncEngine(self.vault, fresh_state)
+        self.assertEqual(fresh.sync()['status'], 'succeeded')
+        context = self.hook.receipt_context(str(self.vault), str(fresh_state))
+        self.assertNotIn('Receipt source differs from index.', context)
+        self.assertNotIn('\r', context)
+        self.assertIn(' · refs: notes/task.md\n' + summary + '\n', context)
+
     def test_receipt_with_odd_refs_still_shows_its_text(self):
         # An index edited by hand: one odd field must not cost the whole opening.
         import beyin_v3_projections as projections
