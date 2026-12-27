@@ -270,13 +270,13 @@ class HookAbstainThresholdTest(HookVault):
 
     def test_low_coverage_match_is_withheld_behind_a_note(self):
         self.assertFalse(envelope(self.invoke(self.PARTIAL, BEYIN_V3_ABSTAIN_COVERAGE='0.5'))['abstained'])
-        context = self.invoke(self.PARTIAL, BEYIN_V3_ABSTAIN_COVERAGE='0.7')
+        context = self.invoke(self.PARTIAL, BEYIN_V3_ABSTAIN_COVERAGE='0.8')
         body = envelope(context)
         self.assertEqual(body['records'], [])
         self.assertTrue(body['abstained'])
         self.assertEqual(body['unmatched_terms'], ['graphql', 'schema', 'version'])
         self.assertIn('No reliable related record', body['note'])
-        self.assertIn('3 of 6 prompt terms (coverage 0.60, threshold 0.7)', body['note'])
+        self.assertIn('3 of 6 prompt terms (coverage 0.75, threshold 0.8)', body['note'])
         self.assertNotIn('Orbit API decisions', context)
 
     def test_covered_match_is_delivered_with_the_threshold_on(self):

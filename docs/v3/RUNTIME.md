@@ -90,8 +90,8 @@ Arama kelime tabanlıdır; embedding veya model kullanmaz. En çok 5 kayıt ve 8
 
 **Terim sözlüğü.** Notta "kimlik doğrulama" geçerken "auth" diye arayabilmek için `knowledge/Sozluk.md` notuna satırlar ekle: `- auth = kimlik doğrulama = login`. Çok sözcüklü terimin bütün sözcükleri soruda geçmelidir.
 
-- Eş anlamlıları yalnız elle çalıştırılan `beyin.py context` kullanır; otomatik bağlam ve `--jev` kullanmaz. Sözlük yine sıradan bir nottur: soruyla eşleşirse otomatik bağlama girebilir, Jev açıksa ona da gönderilebilir. İstemiyorsan ön bilgisine `remote_allowed: false` ekle; bu, Jev'e gönderimi kapatır, otomatik bağlamı kapatmaz.
-- Eş anlamlı, yerine geçtiği kelime kadar sayılır.
+- Eş anlamlıları istenerek yapılan aramalar kullanır (`beyin.py context`, panel, Hatırla); otomatik bağlam kullanmaz. Sözlük yine sıradan bir nottur: soruyla eşleşirse otomatik bağlama girebilir, Jev açıksa ona da gönderilebilir. İstemiyorsan ön bilgisine `remote_allowed: false` ekle; bu, Jev'e gönderimi kapatır, otomatik bağlamı kapatmaz.
+- Eş anlamlıdan bulunan not, aranan kelimeyi yazan nottan az sayılır.
 - İlk 64 KiB ve 512 satır okunur. Terim başına en çok 8, sorgu başına en çok 16 kelime eklenir.
 - Gizli, arşivlenmiş veya `supersedes` ile yerine geçilmiş sözlük kullanılmaz.
 
@@ -234,7 +234,7 @@ Açılış, haftalık denetim ve günlük özet bunu "kasa dışı iş" olarak a
 
 <a id="pasaj-önbelleği-ve-süre-sınırı"></a>
 
-Bütün aramalar (otomatik bağlam, `context`, panel, Hatırla) durum klasöründeki tek dizinden okur: `search.sqlite3`. Notların yaklaşık 900 karakterlik bölümlerini ve onların kelimelerini tutar, bilgisayarından çıkmaz ve notlardan yeniden kurulabilir.
+Bütün aramalar (otomatik bağlam, `context`, panel, Hatırla) durum klasöründeki tek dizinden okur: `search.sqlite3`. Notların yaklaşık 900 karakterlik bölümlerini ve onların kelimelerini tutar, bilgisayarından çıkmaz ve notlardan yeniden kurulabilir. Özel notların kelimeleri de içindedir, çünkü onları Hatırla'da yalnız sen ararsın; güvenilmeyen, reddedilen ve hassas klasördeki notlarınki değildir.
 
 - **Güncelleme.** Her eşitleme değişen notları dizine işler; yarım kalan birkaç notu ilk arama tamamlar. Elle beklemek istersen: `python3 beyin.py sync --passages`.
 - **İlk kurulum.** Eşitleme en çok üç saniye ayırır, kalanını ayrı bir süreç kısa adımlarla bitirir. O sırada otomatik bağlam susar; `context` kurulmuş bölümden yanıt verir ve `incomplete` satırıyla söyler.

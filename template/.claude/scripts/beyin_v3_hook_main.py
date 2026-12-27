@@ -2556,7 +2556,7 @@ def main(*, grant_origin=None, gate=None):
         if event not in ("SessionStart", "UserPromptSubmit"):
             command.append("--maintenance")  # no hook waits for this worker
         if args.metadata_only:
-            command.append("--metadata-only")  # the bridge injects nothing: no passage cache needed
+            command.append("--metadata-only")  # the bridge injects nothing: no search index needed
         options = _background_options()
         disabled = os.environ.get("BEYIN_V3_NO_SPAWN") == "1"
         cadence_skip = []

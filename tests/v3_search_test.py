@@ -106,7 +106,9 @@ class SearchTest(unittest.TestCase):
     def test_a_damaged_file_never_reaches_the_notes(self):
         wanted, index = self.ids("kombi bakımı ne zamandı"), self.store.state_dir / core.INDEX
         size = index.stat().st_size
-        for turn, damage in enumerate((b"", b"no database", b"\xa5" * size, index.read_bytes()[:4096] + b"\xa5" * (size - 4096))):
+        broken = index.read_bytes().replace(b"PRIMARY KEY(word", b"PRIMARY KEY(wor\xb1")
+        for turn, damage in enumerate((b"", b"no database", b"\xa5" * size, index.read_bytes()[:4096] + b"\xa5" * (size - 4096),
+                                       broken)):  # SQLite quotes the last one in its message, which is no text any more
             with self.subTest(turn):
                 index.write_bytes(damage)
                 self.write(f"d{turn}.md", f"Karavan{turn} aküsü değişti.")

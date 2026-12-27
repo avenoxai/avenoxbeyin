@@ -781,8 +781,8 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
             return records, keys, None, withheld
 
         def excerpt(record):
-            # Selected ranges give each passage its share of the card. A strict record without them
-            # (the note-level fallback while the passage index builds) gets the heading-aware best block.
+            # Selected ranges give each passage its share of the card. A record without them gets the
+            # heading-aware best block.
             due()
             ref = evidence.get(record['id'])
             if ref is None:

@@ -484,7 +484,7 @@ class OfflineUpdateTest(unittest.TestCase):
 
     def test_a_rollback_that_stops_anywhere_leaves_no_index_behind(self):
         """The updater that comes back knows nothing of the index, and it is the one that finishes the rollback."""
-        store, updater = (self.vault / f'.claude/scripts/beyin_v3_{name}.py' for name in ('passage_store', 'update'))
+        store, updater = (self.vault / f'.claude/scripts/beyin_v3_{name}.py' for name in ('search', 'update'))
 
         class Stopped(BaseException):
             pass

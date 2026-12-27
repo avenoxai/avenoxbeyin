@@ -1165,7 +1165,7 @@ def workspace_read_grant(record, project, scopes):
 # Turkish is agglutinative, so exact token intersection loses "fark" against "farki" and
 # "not" against "notlar". Every token is replaced by ONE canonical stem, with the same
 # function on the query and the document side. Replacement, not expansion: the score stays
-# "how many query words matched", which STRICT_MIN_SHARED and the idf weight depend on.
+# "how many query words matched", which the share of a question that a note holds depends on.
 # A hyphenated name is the one exception (_COMPOUND): a note also counts its joined
 # spelling, and a query uses that spelling only in place of a missing part (_query_compounds).
 # Input reaches the stemmer already ASCII folded, so the table is written folded too.
@@ -1445,7 +1445,7 @@ def _grouped_numbers(query):
 
 
 def second_stem_tests(query, terms):
-    """second_stems for the command. A genitive (kiranın) stays out: it needs the counts of the passage index."""
+    """second_stems for the command. A genitive (kiranın) stays out: it needs to know which of the two words the vault writes."""
     try:
         from beyin_v3_passage import second_stems
     except ImportError:
@@ -2299,7 +2299,7 @@ class MemoryStore:
         """Connections are scoped to each operation; provided for callers."""
 
     def context_for(self, harness, query, *, deadline=None, write_passages=True, **kwargs):
-        # write_passages=False: a standalone job (beyin.py hook run) leaves the passage index as it is.
+        # write_passages=False: a standalone job (beyin.py hook run) leaves the search index as it is.
         if deadline is None:
             return self._context_for(harness, query, write_passages=write_passages, **kwargs)
         with _context_budget(deadline):

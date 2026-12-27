@@ -28,11 +28,13 @@ import sqlite3
 import time
 import unicodedata
 
-from beyin_v3 import (CONTEXT_MARKER, CONTEXT_SHARE_MODES, HARNESSES, STOPWORDS, TERM_DICTIONARY_SOURCE, TASK_SEARCH_FIELDS, _allowed_statuses, _check_deadline,
-                      _context_deadline, _delivered_text, _dictation_aliases, _dictionary_expansion, _fold, _folded_counts, _grouped_numbers, _is_closed_task,
-                      _is_task, _link_topic, _name_candidates, _rejected_inference, _short_root, _status_allowed, _stem, _term_dictionary,
-                      _tokens, _untrusted, asks_about_topic, blank_person_form, effective_visibility, is_due_task, pack_context,
-                      pack_list_context, pack_widened, resolve_supersedes, sensitive_source)
+from beyin_v3 import (CONTEXT_MARKER, CONTEXT_SHARE_MODES, HARNESSES, STOPWORDS, TASK_SEARCH_FIELDS,
+                      TERM_DICTIONARY_SOURCE, asks_about_topic, blank_person_form, effective_visibility, is_due_task,
+                      pack_context, pack_list_context, pack_widened, resolve_supersedes, sensitive_source,
+                      _allowed_statuses, _check_deadline, _context_deadline, _delivered_text, _dictation_aliases,
+                      _dictionary_expansion, _fold, _folded_counts, _grouped_numbers, _is_closed_task, _is_task,
+                      _link_topic, _name_candidates, _rejected_inference, _short_root, _status_allowed, _stem,
+                      _term_dictionary, _tokens, _untrusted)
 try:
     from beyin_v3_files import remove_file, sqlite_uri
 except ImportError:  # an older one or none beside this file (interrupted update, rollback)
@@ -324,7 +326,7 @@ def missing(store):
     try:
         with _open(store, "ro") as db:
             return not _sound(db) or bool(_waiting(db))
-    except (sqlite3.DatabaseError, OSError):
+    except (sqlite3.DatabaseError, OSError, UnicodeDecodeError):
         return True
 
 
@@ -346,9 +348,9 @@ def rank(db, words, level, long=False, light=frozenset(), meant={}):
     """([[score, note id, digest, passage number, the note's second passage or None, share]], {word: spellings one letter
     away}, {spelling: its weight}), best first.
 
-    words: {word: [spellings, those of a vault without the first ones]}. meant: {word: the user's own words for it}. A score is counted in words that only one note
-    holds: 1.0 is one such word, met once. share: how much of what was asked, the light words aside, the passage holds;
-    9 when it holds a code like D-68.
+    words: {word: [spellings, those of a vault without the first ones]}. meant: {word: the user's own words for it}.
+    A score is counted in words that only one note holds: 1.0 is one such word, met once. share: how much of what was
+    asked, the light words aside, the passage holds; 9 when it holds a code like D-68.
     """
     # Three notes say nothing about which words are rare, so a small vault counts as one of a hundred.
     # Only the notes this reader may see count: private ones must not change what the others bring.
@@ -359,8 +361,9 @@ def rank(db, words, level, long=False, light=frozenset(), meant={}):
     def ask(word, spellings, share=1.0):
         spellings = [spelled for spelled in spellings if spelled not in seen]  # boyum boyun: one "boy" answers one word
         seen.update(spellings)
-        rows = [(spelled, db.execute("SELECT COUNT(DISTINCT note) FROM postings CROSS JOIN notes ON note = passage >> ? "
-                                     "WHERE word=? AND level <= ? AND NOT retired", (BITS, spelled, level)).fetchone()[0]) for spelled in spellings]
+        rows = [(spelled, db.execute(
+            "SELECT COUNT(DISTINCT note) FROM postings CROSS JOIN notes ON note = passage >> ? WHERE word=? AND level <= ? "
+            "AND NOT retired", (BITS, spelled, level)).fetchone()[0]) for spelled in spellings]
         for spelled, found in rows:
             if 0 < found <= common:
                 weight = share * math.log(1 + (total - found + 0.5) / (found + 0.5)) / math.log(2 * total + 2)
@@ -369,7 +372,8 @@ def rank(db, words, level, long=False, light=frozenset(), meant={}):
         return any(found for _, found in rows)
     subject = words.keys() - light
     for word in sorted(words, key=lambda word: (-len(word), word)):
-        if not any(ask(word, sorted(spellings)) for spellings in words[word]) and len(fixes) < 12 and 5 <= len(word) <= 24 and word.isalpha():
+        if (not any(ask(word, sorted(spellings)) for spellings in words[word])
+                and len(fixes) < 12 and 5 <= len(word) <= 24 and word.isalpha()):
             fixes[word] = [near for near in _spelled(db, word, level) if near not in words]
             ask(word, fixes[word], SPELLED_WEIGHT)
         ask(word, sorted(meant.get(word, ())), SPELLED_WEIGHT)
@@ -462,8 +466,8 @@ def _look(db, row, record, asked, dotted, doubts):
     text = "\n".join((*_name_candidates(record), record["text"][start:end])) if doubts else ""
     for word, stem, test, weight in doubts:
         if not test(text) and word not in _tokens(text):
-            for value, in db.execute("SELECT value FROM postings JOIN notes ON note = passage >> ? WHERE word=? AND id=? AND passage & ? = ?",
-                                     (BITS, stem, row[1], (1 << BITS) - 1, row[3])):
+            for value, in db.execute("SELECT value FROM postings WHERE word=? AND passage = (SELECT note FROM notes WHERE id=?) << ? | ?",
+                                     (stem, row[1], BITS, row[3])):
                 row[0], row[5] = row[0] - weight * value / 1000, 0
     return bool(asked) and asked <= _counts(" ".join(_name_candidates(record))).keys()
 
@@ -482,7 +486,7 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         # Beside the name of a project an everyday word is the topic: "Lale Bahçe kontrol listesi".
         common = frozenset() if own else EVERYDAY if about else _LIGHT
         light = linked | {word for word in words if common & (words[word][0] | {word})}
-        rows, fixes, weights = rank(db, words, LEVELS[audience], long=length > LONG_CHARS or len(words) > LONG_TERMS, light=light, meant=meant)
+        rows, fixes, weights = rank(db, words, LEVELS[audience], length > LONG_CHARS or len(words) > LONG_TERMS, light, meant)
         spelled.append({**meant, **{word: near for word, near in fixes.items() if near}})
         doubts += [(word, stem, test, weights[stem]) for word, (stem, test) in second.items() if stem in weights]
         for row in rows:  # a note is as good as the better wording says, and better when both bring it
@@ -514,18 +518,15 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
     ratio = config["floor"] / FLOOR  # strict_floor of the user's settings moves the lines in the same proportion
     line = certain = _needed(query, words) * ratio if automatic and words else 0
     enough = WHOLE if about else 1 if words.keys().isdisjoint(light) else 9
-    asked = words.keys() - light if words else set()
+    asked = words.keys() - light if words and len(wordings) == 1 else set()
     asked = asked if len(asked) <= 3 else set()
     size, at, named = 24 if dotted or doubts or asked else 8, 0, set()
     while at < len(found) and (limit is None or len(chosen) < limit):
         _check_deadline()
         part, at = found[at:at + size], at + size
         fresh = read(part)
-        if dotted or doubts or asked:
-            for row in part:
-                if row[1] in fresh:
-                    if _look(db, row, fresh[row[1]], asked, dotted, doubts):
-                        named.add(row[1])
+        if (dotted or doubts or asked) and at <= 2 * size:  # farther down nothing is delivered, only counted
+            named |= {row[1] for row in part if row[1] in fresh and _look(db, row, fresh[row[1]], asked, dotted, doubts)}
             part.sort(key=lambda row: -row[0] - BY_NAME * (row[1] in named))
         for score, id, _, number, second, share, wording in part:
             if id not in fresh:
@@ -563,7 +564,7 @@ def _ask(store, seconds, write, ask):
                 waiting = _waiting(db) if _sound(db) else None
                 if waiting == [] or tried and waiting is not None:
                     return ask(db, len(waiting))
-        except (sqlite3.DatabaseError, OSError) as error:
+        except (sqlite3.DatabaseError, OSError, UnicodeDecodeError) as error:  # the last: SQLite quotes a damaged schema
             _check_deadline()
             damaged = not _refused(error)
         if tried:
