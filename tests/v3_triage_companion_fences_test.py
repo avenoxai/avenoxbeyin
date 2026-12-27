@@ -109,7 +109,7 @@ class CompanionFenceSummaryTest(unittest.TestCase):
 
     def test_rules_count_skips_frontmatter_lists_and_fenced_examples(self):
         rules = self.folder / 'Kurallar.md'
-        body = ('# Kurallar\n\n- bir\n  - alt madde\n\n```md\n- ornek\n1. ornek\n```\n1. iki\n')
+        body = ('# Kurallar\n\n- bir\n  - alt madde\n- %% eski %%\n- <!-- eski -->\n\n```md\n- ornek\n1. ornek\n```\n1. iki\n')
         front = '---\ntags:\n- companion\n- kurallar\naliases:\n- kural\n---\n'
         for prefix, newline in (('', '\n'), (front, '\n'), ('\ufeff' + front, '\r\n')):
             with self.subTest(prefix=prefix, newline=newline):

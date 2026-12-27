@@ -377,7 +377,7 @@ def _threads_source(vault, state):
         return None, 'unavailable_source'
 
 
-_RULE_ITEM = re.compile(r'([ \t]*)(?:[-*+]|\d+[.)])[ \t](?=[ \t]*\S)')
+_RULE_ITEM = re.compile(r'([ \t]*)(?:[-*+]|\d+[.)])[ \t](?=[ \t\0]*[^\s\0])')  # \0: a comment
 _RULE_FENCE = re.compile(r'[ \t]*(`{3,}(?=[^`]*$)|~{3,})')
 
 
