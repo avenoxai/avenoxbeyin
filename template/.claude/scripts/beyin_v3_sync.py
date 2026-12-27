@@ -48,7 +48,7 @@ from beyin_v3_projections import (EXTERNAL_REASON_PREFIX, external_work_reason, 
                                   LAST_SYNC_WARNINGS_ROW, RECEIPT_VIEW_SOURCES_ROW, UNREADABLE_SOURCES_ROW)
 from beyin_v3_preferences import read as read_preferences
 from beyin_v3_secret_health import OutsideSecretRefused, record as record_redactions, refusal
-from beyin_v3_note_metadata import NoteReplacementRefused, atomic_note, staged_note
+from beyin_v3_note_metadata import NoteReplacementRefused, staged_note
 from beyin_v3_notes import (NoteConflict, locked as note_locked, _unlinked, _fsync_parent,
                             validate_source_name, refuse_unicode_alias,
                             read as note_read_source, apply as note_apply_edits,
@@ -2105,7 +2105,12 @@ class SyncEngine:
                     actual = _hash(path.read_bytes()) if path.exists() else None
                     desired = _hash(intent['content'])
                     if actual == intent['old_hash'] and intent.get('published') is not True:
-                        atomic_note(path, intent['content'], expected_exists=actual is not None)
+                        with staged_note(path, intent['content'].encode('utf-8'),
+                                         expected_exists=actual is not None) as publish:
+                            if actual is not None and _hash(path.read_bytes()) != actual:
+                                raise RevisionConflict('source changed before replace')  # the entry stays
+                            publish()
+                        _fsync_parent(path)
                         # The replay is a publication too: an undo before this sync commits stays.
                         # replaced_hash is diagnostic only; nothing reads it.
                         intent.update(old_hash=desired, replaced_hash=actual, published=True)

@@ -1204,7 +1204,7 @@ def _carry_open_items(target, vault, found, archive_relative):
             content = content[:closed].rstrip('\r\n') + newline * 2 + block + newline + content[closed:]
         else:
             content = content.rstrip('\r\n') + newline * 2 + block
-    _write(target / 'Threads.md', content)
+    _write_over(target / 'Threads.md', None if existing is None else existing.encode('utf-8'), content)
     return len(fresh)
 
 
@@ -1347,7 +1347,7 @@ def _record_decisions(target, vault, found, archive_relative, newline, source_re
         added.append((heading if heading else '## (başlıksız)') + newline + 'Arşiv: `' + archive_relative + '`' + newline)
         added.extend(line.replace('\n', newline) + newline for _, line, _ in group)
     text = existing + ''.join(added)
-    _write(path, text)
+    _write_over(path, previous, text)
     if written is not None:
         written.append((path, previous, text))
     return len(fresh)
@@ -1355,6 +1355,12 @@ def _record_decisions(target, vault, found, archive_relative, newline, source_re
 
 def _write(path, text):
     atomic_note(path, text)
+
+
+def _write_over(path, previous, text):
+    if _current_bytes(path) != previous:
+        raise NoteReplacementRefused(path.name + ' changed during compaction')
+    _write(path, text)
 
 
 def _inside(path, vault):
@@ -1694,7 +1700,7 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
                 report.update(decisions_added=_record_decisions(target, vault, found, archive_relative,
                                                                result['newline'], source_relative=f'{relative}/{name}',
                                                                written=ledger_written))
-            except PermissionError as exc:
+            except (PermissionError, NoteReplacementRefused) as exc:
                 return refused(_os_reason(exc) + '; card kept live, retry')
         if carried:
             # Before the card leaves: if this fails the card stays live and the next run reuses the archive copy.

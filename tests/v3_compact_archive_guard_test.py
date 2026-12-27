@@ -558,6 +558,30 @@ class LateSaveTest(Base):
         self.assertEqual(self.ledger.read_text(encoding='utf-8'), ledger)
         self.assertEqual(self.archive.read_text(encoding='utf-8'), archive)
 
+    def test_a_save_in_the_ledger_or_threads_while_its_append_is_built_is_kept(self):
+        for name, builder in (('ledger', '_new_decisions'), ('threads', '_new_open_items')):
+            with self.subTest(name):
+                path, real = getattr(self, name), getattr(compact_module, builder)
+                self.archive.unlink(missing_ok=True)
+                self.write(self.last, cards())
+                self.write(self.threads, THREADS)
+                self.write(self.ledger, '---\n{"kind": "note", "visibility": "private"}\n---\n# Kararlar\n')
+                saved = path.read_text(encoding='utf-8') + 'SAVED_MEANWHILE\n'
+                before, built = self.last.read_bytes(), []
+
+                def build_then_save(*args):
+                    built.append(real(*args))
+                    if len(built) == 2:  # the first call only plans
+                        self.write(path, saved)
+                    return built[-1]
+
+                with mock.patch.object(compact_module, builder, build_then_save):
+                    report = self.compact()['files']['Last-Session.md']
+                self.assertEqual(path.read_text(encoding='utf-8'), saved)
+                self.assertEqual((report['status'], self.last.read_bytes()), ('needs_attention', before), report)
+                self.assertEqual(self.compact()['status'], 'compacted')
+                self.assertIn('SAVED_MEANWHILE', path.read_text(encoding='utf-8'))
+
     def test_save_during_open_item_carry_is_not_overwritten(self):
         text = cards()
         self.write(self.last, text)

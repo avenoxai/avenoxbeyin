@@ -218,6 +218,23 @@ class PublishedIntentTest(unittest.TestCase):
         path.write_bytes(before)
         self.assert_undo_kept(path, before, entry)
 
+    def test_a_save_between_the_replays_read_and_its_rename_is_kept(self):
+        # The editor saves right after the replay compared the note with the journal.
+        path, before, entry = self.refused_update()
+        saved, snapshot = before + b'\nA sentence the person just wrote.\n', note_metadata._snapshot
+
+        def save_first(target):
+            if path.read_bytes() == before:
+                path.write_bytes(saved)
+            return snapshot(target)
+
+        with patch.object(note_metadata, '_snapshot', save_first):
+            result = self.engine.sync()
+        self.assertEqual(path.read_bytes(), saved)
+        self.assertEqual(result['status'], 'conflict', result)
+        self.assertTrue(entry.exists(), 'the unfinished change is kept for review')
+        self.assert_undo_kept(path, saved, entry)
+
     def test_killed_recovery_replay_without_undo_completes_quietly(self):
         path, _, entry = self.refused_update()
         self.killed_recovery()
