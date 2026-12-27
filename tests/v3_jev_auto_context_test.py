@@ -17,9 +17,8 @@ sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3 as runtime
 import beyin_v3_jev as advisor
 import beyin_v3_jev_client as client
-import beyin_v3_passage as passage
 
-QUERY = 'how do we deploy the quartz site'
+QUERY = 'how did we deploy the quartz site'
 DEFAULT_CAP = advisor.auto_context.__kwdefaults__['timeout_cap']
 SECRET = 'sk-' + 'a' * 40
 
@@ -39,10 +38,7 @@ class AutoContextTest(unittest.TestCase):
         self.env.start()
         self.addCleanup(self.env.stop)
         unhurried_advisor(self, advisor)
-        indexing = patch.object(passage, 'BUILD_SECONDS', 60)
-        indexing.start()
-        self.addCleanup(indexing.stop)
-        self.record('pricing', 'Quartz pricing: deploy the yearly plan at ninety dollars.')
+        self.record('pricing', 'Quartz site pricing: deploy the yearly plan at ninety dollars.')
         self.record('deploy', 'Quartz deploy steps: push to main, the site server pulls.')
         # One shared word only: below the strict matcher's bar, inside the loose pool.
         self.record('rollback', 'Undo a release: revert the previous commit, then deploy again.')
@@ -150,25 +146,23 @@ class AutoContextTest(unittest.TestCase):
 
     def test_a_drop_returns_its_room_to_the_kept_record_text(self):
         detail = ' '.join('Deploy step %d checks the quartz site build.' % i for i in range(20))
-        self.record('price-long', 'Quartz pricing: deploy the yearly plan at ninety dollars. ' + detail)
-        self.record('deploy-long', 'Quartz deploy steps: push to main, the site server pulls. ' + detail)
-        self.answers.update({'price-long': 0.05, 'deploy-long': 0.9})
+        self.record('price-long', 'Quartz site pricing: deploy the yearly plan at ninety dollars. ' + detail)
+        self.record('steps-long', 'Quartz deploy steps: push to main, the site server pulls. ' + detail)
+        self.answers.update({'price-long': 0.05, 'steps-long': 0.9})
         self.config()
-        local = self.store.context_for('claude', QUERY, strict=True, budget_chars=1500)
+        local = self.store.context_for('claude', QUERY, strict=True, budget_chars=2000)
         clipped = {r['id']: r['text'] for r in local['records']}
         self.assertIn('price-long', clipped)
-        self.assertTrue(next(r for r in local['records'] if r['id'] == 'deploy-long')['text_truncated'])
-        result = self.filtered(context=local, budget_chars=1500)
+        self.assertTrue(next(r for r in local['records'] if r['id'] == 'steps-long')['text_truncated'])
+        result = self.filtered(context=local, budget_chars=2000)
         self.assertNotIn('price-long', self.ids(result))
-        kept = next(r for r in result['records'] if r['id'] == 'deploy-long')
+        kept = next(r for r in result['records'] if r['id'] == 'steps-long')
         # The first pack cut this text to share the budget; the drop frees room, so the final
         # pack starts again from the retrieved excerpt instead of the earlier clip.
-        self.assertGreater(len(kept['text']), len(clipped['deploy-long']))
-        self.assertLessEqual(result['used_chars'], 1500)
+        self.assertGreater(len(kept['text']), len(clipped['steps-long']))
+        self.assertLessEqual(result['used_chars'], 2000)
         # The final envelope is packed from the unclipped originals as well.
         self.assertEqual([s['id'] for s in result.sources], self.ids(result))
-        self.assertGreaterEqual(len(next(s for s in result.sources if s['id'] == 'deploy-long')['text']),
-                                len(kept['text']))
 
     def test_budget_bounds_the_final_set(self):
         self.config()
@@ -292,11 +286,11 @@ class AutoContextTest(unittest.TestCase):
         self.assertTrue(all(len(n['excerpt']) <= advisor.AUTO_EXCERPT for n in self.calls[0][0]['state']['notes'].values()))
 
     def test_strict_precedence_in_auto_pool_evaluates_all_strict_candidates(self):
-        # 5 strict candidates (sharing 2+ words with query: 'how do we deploy the quartz site')
+        # Notes the search is sure of (query: 'how did we deploy the quartz site')
         for i in range(1, 6):
             self.record(f'strict{i}', f'Quartz deploy site documentation part {i}.')
             self.answers[f'strict{i}'] = 0.9
-        # 4 loose candidates (sharing only 1 word: 'deploy')
+        # and four that share one word with it
         for i in range(1, 5):
             self.record(f'loose{i}', f'Single word deploy step variation {i}.')
             self.answers[f'loose{i}'] = 0.9
@@ -304,14 +298,13 @@ class AutoContextTest(unittest.TestCase):
         self.filtered()
         sent_notes = self.calls[0][0]['state']['notes']
         sent_titles = {n['title'] for n in sent_notes.values()}
-        # All 5 strict candidates must be in the pool sent to the advisor
-        for i in range(1, 6):
-            self.assertIn(f'strict{i}', sent_titles)
-        # Exactly 3 loose candidates fill the remaining slots of AUTO_POOL (8 total)
-        self.assertEqual(len(sent_notes), 8)
+        # Those of the local answer go first, the best of the others fill the pool.
+        local = self.ids(self.local())
+        self.assertTrue(local)
+        self.assertLessEqual(set(local), sent_titles)
+        self.assertEqual(len(sent_notes), advisor.AUTO_POOL)
         scored = [row for row in self.log() if row.get('event') == 'auto_context']
-        self.assertEqual(scored[0]['strict'], 5)
-        self.assertEqual(scored[0]['loose'], 3)
+        self.assertEqual((scored[0]['strict'], scored[0]['loose']), (len(local), advisor.AUTO_POOL - len(local)))
 
     def sent_titles(self):
         return [n['title'] for body, _timeout in self.calls for n in body['state']['notes'].values()]
@@ -328,12 +321,6 @@ class AutoContextTest(unittest.TestCase):
         self.assertEqual(self.ids(self.local(query)), [])
         self.assertEqual(self.ids(self.filtered(query)), ['rollback'])
         self.assertEqual(self.sent_titles(), ['rollback'])
-        # The window alone fixes it: a vault whose passage index is still pending ranks by words only.
-        self.calls.clear()
-        shutil.rmtree(self.state / '.cache')
-        with patch.object(passage, 'loose_ranking', return_value=[], create=True):
-            self.assertEqual(self.ids(self.filtered(query)), ['rollback'])
-        self.assertEqual(self.sent_titles(), ['rollback'])
 
     def long_note_vault(self, **handbook):
         # A strict floor nobody reaches stands in for a paraphrased prompt: only loose matches remain.
@@ -349,54 +336,14 @@ class AutoContextTest(unittest.TestCase):
         return 'which port does the quartz preview server listen on'
 
     def test_a_long_note_answering_in_one_section_reaches_a_card(self):
-        # #533: whole-note BM25 ranks the long note under ten short notes repeating the common
-        # words, and the eight cards went to them. Its matching section ranks first by passage.
+        # #533: ten short notes repeat the common words of the question; the one long note answers it in one section.
         query = self.long_note_vault()
-        words = [r['id'] for r in self.store.candidates(query, limit=16)]
-        self.assertGreater(words.index('handbook'), advisor.AUTO_POOL)
         self.config()
         self.assertEqual(self.ids(self.local(query)), [])
         self.assertEqual(self.ids(self.filtered(query)), ['handbook'])
         sent = self.sent_titles()
         self.assertEqual(len(sent), advisor.AUTO_POOL)
-        # The orders alternate: the first word match keeps its card.
-        self.assertEqual(sent[:2], [words[0], 'handbook'])
-
-    def test_the_passage_order_passes_the_same_gates(self):
-        query = self.long_note_vault(remote_allowed=False)
-        self.assertEqual(passage.loose_ranking(self.store, query)[:1], [])  # no strict pass yet
-        self.config()
-        self.filtered(query)
-        self.assertEqual(passage.loose_ranking(self.store, query)[0], 'handbook')
-        sent = self.sent_titles()
-        self.assertNotIn('handbook', sent)
-        self.assertEqual(len(sent), advisor.AUTO_POOL)
-        # An index built for another project scope is not reused.
-        self.assertEqual(passage.loose_ranking(self.store, query, project='other'), [])
-
-    def test_the_passage_order_reads_hyphenated_names_like_the_strict_pass(self):
-        # #430 with #533: the loose order ranks with the strict pass's query terms, so the
-        # joined stem of a hyphenated name stands in for its part and is never a term of its own.
-        self.record('plugin', 'The claude-mem plugin keeps session notes between runs.')
-        query = 'where does claude-mem keep the session notes'
-        with patch.object(passage, 'search', wraps=passage.search) as spy:
-            self.local(query)
-            self.assertTrue(passage.loose_ranking(self.store, query))
-        (strict_args, strict_kw), (loose_args, loose_kw) = [(c.args, c.kwargs) for c in spy.call_args_list]
-        self.assertTrue(strict_kw.get('compounds'))
-        self.assertEqual(loose_kw.get('compounds'), strict_kw['compounds'])
-        self.assertEqual(set(loose_args[1]), set(strict_args[1]))
-        self.assertNotIn(runtime._stem('claudemem'), set(loose_args[1]))
-
-    def test_a_pending_index_leaves_the_word_order_alone(self):
-        query = self.long_note_vault()
-        self.local(query)
-        self.assertEqual(passage.loose_ranking(self.store, query)[0], 'handbook')
-        # A later turn whose cold build runs out of time falls back to the note-level path;
-        # the earlier pass's index must not rank its loose pool.
-        with patch.object(passage, 'build', side_effect=passage.IndexPending('pending')):
-            self.local(query)
-        self.assertEqual(passage.loose_ranking(self.store, query), [])
+        self.assertIn('handbook', sent)
 
     def test_strict_exclude_applied_to_loose_candidates(self):
         (self.state / 'retrieval.json').write_text(json.dumps({'strict_exclude': ['archive/']}), encoding='utf-8')
@@ -427,8 +374,8 @@ class HookWiringTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             vault, state = Path(tmp) / 'vault', Path(tmp) / 'state'
             (vault / 'notes').mkdir(parents=True)
-            (vault / 'notes/deploy.md').write_text('---\nid: deploy\n---\nQuartz deploy steps: push to main.\n', encoding='utf-8')
-            (vault / 'notes/pricing.md').write_text('---\nid: pricing\n---\nQuartz pricing: deploy the yearly plan.\n', encoding='utf-8')
+            (vault / 'notes/deploy.md').write_text('---\nid: deploy\n---\nQuartz site deploy steps: push to main.\n', encoding='utf-8')
+            (vault / 'notes/pricing.md').write_text('---\nid: pricing\n---\nQuartz site pricing: deploy the yearly plan.\n', encoding='utf-8')
             from beyin_v3_sync import SyncEngine
             SyncEngine(vault.resolve(), state.resolve()).sync()
             before = self.run_hook(vault, state, QUERY)

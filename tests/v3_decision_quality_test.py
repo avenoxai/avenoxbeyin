@@ -35,8 +35,8 @@ class DecisionQualityTest(unittest.TestCase):
         unhurried_advisor(self, advisor)
 
     def note(self, ident, text='Quartz deployment rollback procedure.', **kw):
-        record = dict(id=ident, source=ident + '.md', title=ident, text=text, project='demo',
-                      updated_at='2026-09-21T00:00:00Z', **kw)
+        record = dict(dict(id=ident, source=ident + '.md', title=ident, text=text, project='demo',
+                           updated_at='2026-09-21T00:00:00Z'), **kw)
         path = self.vault / record['source']
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding='utf-8')
@@ -135,7 +135,7 @@ class DecisionQualityTest(unittest.TestCase):
         self.assertEqual(runtime.render_context(context, 2)[0], '')
 
     def test_manual_on_can_rescue_a_record_beyond_final_limit(self):
-        self.note('z')
+        self.note('z', updated_at='2026-09-22T00:00:00Z')
         self.note('target')
         local = self.store.retrieve('Quartz deployment', project='demo', limit=1)
         self.assertEqual(local['records'][0]['id'], 'z')
@@ -208,7 +208,7 @@ class DecisionQualityTest(unittest.TestCase):
         self.assertTrue(result['abstained'])
 
     def test_auto_local_only_records_do_not_consume_remote_candidate_quota(self):
-        for i in range(9): self.note('z' + str(i), remote_allowed=False)
+        for i in range(9): self.note('z' + str(i), remote_allowed=False, updated_at='2026-09-22T00:00:00Z')
         self.note('target'); self.config(features=['auto_context'])
         local = self.store.retrieve('Quartz deployment', project='demo', strict=True)
         result = advisor.auto_context(self.store, 'claude', 'Quartz deployment', local, project='demo',
@@ -312,7 +312,7 @@ class DecisionQualityTest(unittest.TestCase):
         self.assertFalse(any(result[k] for k in ('approved', 'memory_written', 'task_created', 'task_completed')))
         self.assertEqual(self.store.history('target'), history)
         self.assertEqual(self.store.database.read_bytes(), before)
-        self.assertEqual(len(self.store._retrieve('', snapshot=True)['records']), 2)
+        self.assertEqual(len(self.store._records()), 2)
 
     def test_tentative_statement_remains_tentative_at_high_confidence(self):
         row = self.note('target', 'Belki yarın yayınlayabiliriz. Henüz karar vermedim.')

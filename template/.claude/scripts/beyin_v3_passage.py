@@ -68,10 +68,11 @@ _FILE_NUMBER = re.compile(r"(?<![a-z0-9/])(?:((?:19|20)[0-9]{2})/([1-9][0-9]{1,9
 
 _CODE = re.compile(r"[a-z]{1,12}[0-9]{2,10}")  # the same without the hyphen: D68, kedi26
 _SYMBOL = re.compile(r"(?<![a-z0-9])[a-z](?:\+\+|#)(?![a-z0-9])")  # C++, C#
+_DAY = re.compile(r"(?<![0-9.,:/])0?([1-9]|[12][0-9]|3[01]) (ocak|subat|mart|nisan|mayis|haziran|temmuz|agustos|eylul|ekim|kasim|aralik)\b")
 
 
 def _folded_identifiers(text):
-    out = set(_SYMBOL.findall(text))
+    out = set(_SYMBOL.findall(text)) | {".".join(day) for day in _DAY.findall(text)}  # 7 Ağustos is not 17 Ağustos
     if "/" in text:
         for match in _FILE_NUMBER.finditer(text):
             # Keep months (2026/12) and school years (2026/2027) as ordinary date words.
@@ -213,6 +214,7 @@ def _query_terms(query, ignored, loose=False):
             continue
         if identifier[-1] in "+#":
             terms.discard(identifier[0])  # C++ is not the letter
+        if identifier[-1] in "+#" or "." in identifier:
             terms.add(identifier)
         if "-" not in identifier:
             continue

@@ -647,7 +647,7 @@ class EngineTest(Case):
         self.vault.mkdir()
         self.store = runtime.MemoryStore(self.state, self.vault)
         self.state = self.store.state_dir
-        self.record('pricing', 'Quartz pricing: deploy the yearly plan at ninety dollars.', project='quartz')
+        self.record('pricing', 'Quartz site pricing: deploy the yearly plan at ninety dollars.', project='quartz')
         self.deploy = self.record('deploy', 'Quartz deploy steps: push to main, the site server pulls.', project='quartz')
         self.record('rollback', 'Undo a release: revert the previous commit, then deploy again.', project='quartz')
 

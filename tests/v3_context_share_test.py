@@ -162,7 +162,7 @@ class BalancedPackContextUnitTest(unittest.TestCase):
 
         for scores in (
             [4.0, 2.0, 1.9, 1.8, 1.7],     # exact 2.0x boundary
-            [10.0, 2.5, 2.0, 1.5, 1.0],    # strictly > 2.0x
+            [10.0, 2.5, 2.0, 1.5, 1.0],
             [2.0, 0.0, -10.0, -20.0, -30.0],  # score_0 > 0 and score_1 <= 0
             [1.0, -50.0, -50.0, -50.0, -50.0],
         ):
@@ -171,9 +171,9 @@ class BalancedPackContextUnitTest(unittest.TestCase):
                 self.assertEqual(got["records"], top["records"])
                 self.assertEqual(got["used_chars"], top["used_chars"])
 
-        # Just below 2.0x stays balanced; equal zero/negative scores also stay balanced.
+        # Just below 1.5 times stays balanced; equal zero/negative scores also stay balanced.
         for scores in (
-            [3.98, 2.0, 1.9, 1.8, 1.7],
+            [2.98, 2.0, 1.9, 1.8, 1.7],
             [0.0, 0.0, 0.0, 0.0, 0.0],
             [-10.0, -40.0, -45.0, -50.0, -55.0],
         ):
@@ -342,16 +342,16 @@ class ContextShareEndToEndTest(unittest.TestCase):
         for rec in top["records"][1:]:
             self.assertLess(len(rec["text"]), 250)
 
-        # Direct Python API (MemoryStore.retrieve & shared_context) matches CLI balanced behavior.
+        # The Python API gives what the command gives.
         store = runtime.MemoryStore(self.state, self.vault, read_only=True)
-        api_bal = runtime.shared_context(store, 'codex', topic, limit=5, budget_chars=8000, share='balanced')
+        api_bal = store.context_for('codex', topic, explicit=True, limit=5, budget_chars=8000, share='balanced')
         self.assertEqual(len(api_bal["records"]), 5)
         self.assertTrue(all(len(r["text"]) >= 1000 for r in api_bal["records"]))
         with self.assertRaises(ValueError):
             store.retrieve(topic, share='unknown')
 
     def test_end_to_end_dominant_rank1_falls_back_to_top(self):
-        # Rank 1 matches exact note title (+20 name salience); ranks 2-5 mention words only once.
+        # The question is the title of the first note; the others mention the words once.
         (self.vault / 'notes/cobalt-turbine.md').write_text(
             '---\n{"id":"dominant","title":"Cobalt Turbine","kind":"note","visibility":"internal"}\n---\n'
             + _structured_long_note(0, "cobalt turbine calibration", "DOMINANT_CANARY", pad_sections=18),

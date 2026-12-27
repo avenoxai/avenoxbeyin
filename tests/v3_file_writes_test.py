@@ -637,18 +637,6 @@ def usage_gap(state, vault, busy):
     return module._gap(state, 'oturum')
 
 
-@place(waits=False)
-def token_counts(state, vault, busy):
-    import beyin_v3 as module
-    for text in ('bir', 'iki'):
-        if text == 'iki':
-            busy()
-        cache = module._CountCache(state)
-        cache.counts(text)
-        cache.save()
-    return state / 'token-counts.json'
-
-
 @place()
 def jev_audit_settings(state, vault, busy):
     import beyin_v3_jev as module

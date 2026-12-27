@@ -33,7 +33,10 @@ from beyin_v3 import (CONTEXT_MARKER, CONTEXT_SHARE_MODES, HARNESSES, STOPWORDS,
                       _is_task, _link_topic, _name_candidates, _rejected_inference, _short_root, _status_allowed, _stem, _term_dictionary,
                       _tokens, _untrusted, asks_about_topic, blank_person_form, effective_visibility, is_due_task, pack_context,
                       pack_list_context, pack_widened, resolve_supersedes, sensitive_source)
-from beyin_v3_files import remove_file, sqlite_uri
+try:
+    from beyin_v3_files import remove_file, sqlite_uri
+except ImportError:  # an older one or none beside this file (interrupted update, rollback)
+    remove_file, sqlite_uri = os.unlink, lambda file, mode="ro": file.as_uri() + "?mode=" + mode
 from beyin_v3_passage import (ACK_WORDS, FLOOR, LONG_CHARS, LONG_TERMS, META_CHARS, _CODE, _IDENTIFIER, _compile_dotted_patterns,
                               _dotted_match_score, _folded_identifiers, _query_dotted_names, _query_terms, _requested_name, pool,
                               second_stems, settings, split_blocks)
@@ -335,12 +338,12 @@ def _spelled(db, word, level):
         "SELECT 1 FROM notes WHERE note = p.passage >> ? AND level <= ? AND NOT retired)", [*near[at:at + 900], BITS, level])]
 
 
-def rank(db, words, level, long=False, beside=frozenset(), light=_LIGHT):
+def rank(db, words, level, long=False, light=_LIGHT):
     """([[score, note id, digest, passage number, the note's second passage or None, share]], {word: spellings}), best first.
 
     words: {word: its other spellings}; the best spelling counts. A score is counted in words that only one note
     holds: 1.0 is one such word, met once. share: how much of what was asked, the light words aside, the passage holds;
-    9 when it holds a code like D-68. beside: words that rank and are no part of what was asked.
+    9 when it holds a code like D-68.
     """
     # Three notes say nothing about which words are rare, so a small vault counts as one of a hundred.
     # Only the notes this reader may see count: private ones must not change what the others bring.
@@ -357,9 +360,7 @@ def rank(db, words, level, long=False, beside=frozenset(), light=_LIGHT):
                 asked.append((weight * (EVERYDAY_WEIGHT if word in light else 1), spelled, word,
                               99 if _IDENTIFIER.fullmatch(word) or _CODE.fullmatch(word) or "/" in word else word in subject))
         return any(found for _, found in rows)
-    subject = words.keys() - light - beside
-    if beside and not subject:  # "Lale Bahçe kararlar": beside the name of the project an everyday word is a subject
-        subject = words.keys()
+    subject = words.keys() - light
     for word in sorted(words, key=lambda word: (-len(word), word)):
         if not ask(word, sorted({word, *words[word]})) and len(fixes) < 12 and 5 <= len(word) <= 24 and word.isalpha():
             fixes[word] = [near for near in _spelled(db, word, level) if near not in words]
@@ -387,16 +388,18 @@ def rank(db, words, level, long=False, beside=frozenset(), light=_LIGHT):
 
 
 def _question(query, project, automatic):
-    """({word: its other spellings}, the words that only name the project, those only a pasted link holds).
+    """({word: its other spellings}, the words that name the project, those only a pasted link holds).
     Empty: nothing was asked."""
     own = _tokens(project or "")
     terms, joined = _query_terms(query, STOPWORDS, loose=not automatic)
     if automatic and terms - own <= ACK_WORDS or terms <= own:
         return {}, own, set()
     second = second_stems(query, terms, STOPWORDS)
-    words = {term: {other for other in (_short_root(term), second.get(term, (None,))[0]) if other} for term in terms}
+    words = {term: {other for other in (_short_root(term), second.get(term, (None,))[0]) if other} if term.isalpha() else set()
+             for term in terms}  # the index holds 18.500 as 18500: no second spelling of a number
     words.update((name, set()) for name in joined.values())  # claude-mem is three words: its parts and the name itself
-    return words, own & terms, set(_link_topic(query, terms)[1])
+    # The project was chosen by its name: all its notes hold that, so it says nothing about any of them.
+    return {word: words[word] for word in words if word not in own}, own & terms, set(_link_topic(query, terms)[1])
 
 
 def _needed(query, words):
@@ -426,7 +429,7 @@ def _named(query, records, project, own):
     """Those of `records` that the prompt asks for by name: "KVKK notunu göster" and "MQTT'yi aç" the only note of
     that name, "Lale Bahçe kararlar" the notes of that project whose names hold the rest."""
     if own and len(query) <= 160:
-        rest = _question(query, project, True)[0].keys() - own
+        rest = _question(query, project, True)[0].keys()
         found = {r["id"] for r in records if rest and rest <= _counts(" ".join(_name_candidates(r))).keys()}
         return found if len(found) <= 5 else set()  # a word many names hold asks for none of them
     name = _requested_name(query)
@@ -440,14 +443,14 @@ def _named(query, records, project, own):
     return found if len(found) == 1 else set()
 
 
-def _find(store, db, wordings, project, audience, statuses, automatic, wanted, gone, today=None):
+def _find(store, db, wordings, project, audience, statuses, automatic, limit, gone, today=None):
     """([[score, record, passage number, second one, its wording]], [{word: spellings} of each wording], notes changed
-    since the sync), best first: fresh, visible, of the statuses asked for, and `wanted` of them at most."""
+    since the sync), best first: fresh, visible and of the statuses asked for; `limit` of them, or None for all."""
     query, about, spelled, best = wordings[0], automatic and asks_about_topic(wordings[0]), [], {}
     for wording in wordings:
         words, own, linked = _question(wording, project, automatic)
         meant = {} if automatic else _users_words(store, db, words, audience)
-        rows, fixes = rank(db, words, LEVELS[audience], long=len(wording) > LONG_CHARS or len(words) > LONG_TERMS, beside=own,
+        rows, fixes = rank(db, words, LEVELS[audience], long=len(wording) > LONG_CHARS or len(words) > LONG_TERMS,
                            light=(EVERYDAY if about else _LIGHT) | linked)
         spelled.append({**meant, **{word: near for word, near in fixes.items() if near}})
         for row in rows:  # a note is as good as the better wording says, and better when both bring it
@@ -478,7 +481,7 @@ def _find(store, db, wordings, project, audience, statuses, automatic, wanted, g
     line = certain = _needed(query, words) * ratio if automatic and words else 0
     enough = WHOLE if about else 1 if words.keys().isdisjoint(_LIGHT | linked) else 9
     size, at = 24 if dotted else 8, 0
-    while at < len(found) and len(chosen) < wanted:
+    while at < len(found) and (limit is None or len(chosen) < limit):
         _check_deadline()
         part, at = found[at:at + size], at + size
         fresh = read(part)
@@ -504,7 +507,7 @@ def _find(store, db, wordings, project, audience, statuses, automatic, wanted, g
         chosen = [[row[0], fresh[row[1]], row[3], row[4], query] for row in found[:64] if row[1] in named]
     # Closed tasks last; of two that match alike, the one that is due first.
     chosen.sort(key=lambda row: (statuses is None and _is_closed_task(row[1]), -row[0], not is_due_task(row[1], today)))
-    return chosen[:wanted], spelled, stale
+    return chosen[:limit], spelled, stale
 
 
 def _ask(store, seconds, write, ask):
@@ -533,9 +536,10 @@ def _ask(store, seconds, write, ask):
 
 
 def search(store, query, project=None, audience="internal", statuses=None, limit=5, strict=False, today=None, also=None,
-           write=True):
+           write=True, every=False):
     """([[score, record, passage number, second one, its wording]], [{word: spellings} of each wording], notes changed
-    since the sync, whether notes are missing in the index), best first. strict: an automatic turn, which may stay silent."""
+    since the sync, whether notes are missing in the index), best first. strict: an automatic turn, which may stay silent.
+    every: all that match, for a caller that counts what it leaves out; 2 * limit of them are ready to be delivered."""
     if audience not in LEVELS or not isinstance(query, str) or type(limit) is not int or limit < 0:
         raise ValueError("invalid query, audience or limit")
     statuses = [statuses] if isinstance(statuses, str) else statuses
@@ -546,24 +550,25 @@ def search(store, query, project=None, audience="internal", statuses=None, limit
         if strict and partial:
             return [], [], 0, partial
         gone = store._superseded_ids() if waiting else ()  # a waiting note may replace one that would still be delivered
-        return *_find(store, db, wordings, project, audience, statuses, strict, limit if strict else 2 * limit, gone, today), partial
+        return *_find(store, db, wordings, project, audience, statuses, strict, None if every else limit, gone, today), partial
     # A read-only store protects the notes, not this file: a prompt during a sync still keeps its progress. A search that
     # promised to write nothing (--no-sync, the panel) takes the index as it is.
     chosen, spelled, stale, partial = _ask(store, 1.0 if strict else 20.0, write and (strict or not store.read_only), ask)
     # A note can move or turn private while others were read: look once more before it leaves.
-    still = {r["id"] for r in store._eligible(audience, project, records=[row[1] for row in chosen[:limit]])[0]}
-    chosen = [row for row in chosen[:limit] if row[1]["id"] in still]
-    if any(_is_task(row[1]) and not row[1].keys().isdisjoint(TASK_SEARCH_FIELDS) for row in chosen):
+    ready, more = chosen[:2 * limit], chosen[2 * limit:]
+    still = {r["id"] for r in store._eligible(audience, project, records=[row[1] for row in ready])[0]}
+    ready = [row for row in ready if row[1]["id"] in still]
+    if any(_is_task(row[1]) and not row[1].keys().isdisjoint(TASK_SEARCH_FIELDS) for row in ready):
         # Secrets in the fields of a task stay here, and a note that only they brought.
         screen = store.task_screen()
-        for row in chosen[:]:
+        for row in ready[:]:
             shown = screen(row[1])
             if shown != row[1]:
                 asked = _question(row[4], project, strict)[0]
                 if asked and asked.keys().isdisjoint(_counts(_delivered_text([shown.get(key) for key in shown if key != "source_sha256"]))):
-                    chosen.remove(row)
+                    ready.remove(row)
                 row[1] = shown
-    return chosen, spelled, stale, partial
+    return ready + more, spelled, stale, partial
 
 
 def context_for(store, harness, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000,
@@ -577,9 +582,10 @@ def context_for(store, harness, query, project=None, audience="internal", status
     if also is not None and (not explicit or strict or not isinstance(also, str) or not also.strip()):
         raise ValueError("also requires a nonempty alternate for explicit local context")
     chosen, fixes, stale, partial = search(store, query, project, audience, statuses, min(limit, MOST) if strict else limit,
-                                           strict, today, also, write)
+                                           strict, today, also, write, every=not strict)
     if strict:
         return _strict_pack(chosen, limit, budget_chars, stale)
+    chosen, more = chosen[:2 * limit], len(chosen[2 * limit:])
     wording, records = {row[1]["id"]: row[4] for row in chosen}, [row[1] for row in chosen]
     if list_mode:
         result = pack_list_context([dict(row[1], score=round(row[0], 3)) for row in chosen], limit, budget_chars, stale, wording, project)
@@ -589,6 +595,8 @@ def context_for(store, harness, query, project=None, audience="internal", status
     for key, words, found in zip(("corrected_terms", "also_corrected_terms"), (query, also), fixes) if explicit else ():
         if spelled := _corrections(words, found, [r for r in result["records"] if wording[r["id"]] == words]):
             result[key] = spelled
+    result["omitted_count"] += more
+    result["truncated"] = bool(more) or result["truncated"]
     if partial:
         result["incomplete"] = INCOMPLETE
     return result

@@ -3083,7 +3083,7 @@ def _dominant_top_score(s0, s1):
         return False
     if not (math.isfinite(s0) and math.isfinite(s1)):
         return False
-    return (s1 > 0 and s0 >= 2.0 * s1) or (s0 > 0 and s1 <= 0)
+    return (s1 > 0 and s0 >= 1.5 * s1) or (s0 > 0 and s1 <= 0)
 
 
 # A line of Obsidian tags (#gorev #acil) is not a heading, which has a space after its #s.
@@ -3115,17 +3115,14 @@ def _list_title(record):
     return ""
 
 
-def _list_snippet(text, query=None, max_chars=LIST_SNIPPET_CHARS, project=None, terms=None):
+def _list_snippet(text, query=None, max_chars=LIST_SNIPPET_CHARS, project=None):
     """Return (snippet, truncated) centered on the densest matched query span, bounded to max_chars."""
     if not isinstance(text, str):
         text = "" if text is None else str(text)
     if len(text) <= max_chars:
         return text, False
     ignored = STOPWORDS | _tokens(project or "")
-    if terms is None:
-        match_terms = _tokens(query) - ignored if isinstance(query, str) and query else set()
-    else:
-        match_terms = set(terms) - ignored
+    match_terms = _tokens(query) - ignored if isinstance(query, str) and query else set()
     best_span = None
     inner = max(1, max_chars - 6)
     if match_terms:
@@ -3208,7 +3205,7 @@ def _list_snippet(text, query=None, max_chars=LIST_SNIPPET_CHARS, project=None, 
 
 
 def pack_list_context(records, limit=20, budget_chars=8000, stale_count=0, query=None, project=None,
-                      *, snippet_chars=LIST_SNIPPET_CHARS, terms=None):
+                      *, snippet_chars=LIST_SNIPPET_CHARS):
     """Pack compact candidate records up to `limit` independently of full-text `budget_chars` (#974).
 
     Heavy index bookkeeping and redundant top-level citations are omitted because every record
@@ -3223,9 +3220,8 @@ def pack_list_context(records, limit=20, budget_chars=8000, stale_count=0, query
     used, clipped_any = 0, False
     for record in records[:limit]:
         raw_text = record.get("text", "")
-        match_terms = terms[record["id"]] if isinstance(terms, dict) else terms
-        snippet, snippet_clipped = _list_snippet(raw_text, query=query, max_chars=snippet_chars,
-                                                 project=project, terms=match_terms)
+        wording = query[record["id"]] if isinstance(query, dict) else query
+        snippet, snippet_clipped = _list_snippet(raw_text, query=wording, max_chars=snippet_chars, project=project)
         is_truncated = bool(snippet_clipped or record.get("text_truncated"))
         score_raw = record.get("score")
         score = round(float(score_raw), 3) if isinstance(score_raw, (int, float)) and type(score_raw) is not bool else 0.0

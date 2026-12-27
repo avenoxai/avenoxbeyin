@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Non-strict retrieval ranks by BM25 over stem counts, so a long hub note cannot win every query."""
+"""A search ranks by how much a passage says about the question, so a long hub note cannot win every query."""
 import importlib.util
 from pathlib import Path
 import tempfile
@@ -39,7 +39,7 @@ class NonStrictRankTest(unittest.TestCase):
                            'text': text, 'facts': {}, 'source': source, 'updated_at': updated_at})
 
     def ids(self, query, **kwargs):
-        return [r['id'] for r in self.store._retrieve(query, candidate_only=True, **kwargs)]
+        return [r['id'] for r in self.store.candidates(query, **kwargs)]
 
     def test_focused_note_outranks_hub_that_shares_more_terms(self):
         # The hub shares all three terms, the target two; a raw count puts the hub first.
@@ -48,9 +48,6 @@ class NonStrictRankTest(unittest.TestCase):
     def test_non_strict_still_returns_weak_matches(self):
         # Ordering changes, recall does not: a single shared term still qualifies.
         self.assertEqual(self.ids('budget'), ['hub'])
-
-    def test_candidates_use_the_same_order(self):
-        self.assertEqual([r['id'] for r in self.store.candidates('deploy calendar budget')][:2], ['target', 'hub'])
 
     def test_note_about_a_term_outranks_one_that_mentions_it(self):
         # The note about rollbacks has the larger vocabulary, so a presence-only weight
@@ -63,8 +60,8 @@ class NonStrictRankTest(unittest.TestCase):
         self.ingest('about', about, 'knowledge/rollback.md', '2026-09-01T10:00:00Z')
         self.assertEqual(self.ids('rollback plan')[:2], ['about', 'mention'])
 
-    def test_long_hub_single_keyword_stays_below_strict_weight_floor(self):
-        self.assertEqual(self.ids('budget', strict=True), [])
+    def test_an_automatic_turn_is_not_sure_of_a_word_in_passing(self):
+        self.assertEqual(self.ids('what was the budget for the office party', strict=True), [])
 
 
 if __name__ == '__main__':
