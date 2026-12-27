@@ -178,7 +178,7 @@ class VaultStagingSweepTest(unittest.TestCase):
 
         # A fresh copy may still belong to a live writer: never touched.
         fresh = self.vault / 'knowledge/v3/.beyin-c4nl1ve_'
-        fresh.write_text('yazilmakta\n', encoding='utf-8')
+        fresh.write_bytes(b'yazilmakta\n')
 
         for path in dead | foreign | {folder}:
             self.age_tree(path, 2 * HOUR)

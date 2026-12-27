@@ -3,7 +3,7 @@
 Never reads transcript message bodies or infers what a conversation meant. The switch and counters
 stay in state; only an explicit write creates a searchable source. Unknown turn origins stay silent.
 """
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, ExitStack, nullcontext
 from datetime import date, datetime
 import errno
 import hashlib
@@ -102,48 +102,21 @@ def _scan_antigravity_lines(raw):
 
 def _antigravity_human_transcript(value):
     """Verify bounded metadata of an Antigravity transcript; never retain message bodies."""
-    if not isinstance(value, str) or '\0' in value or value.startswith(('\\\\', '//')):
-        return False
-    path = Path(value)
-    if not path.is_absolute() or path.suffix.lower() != '.jsonl' or path.drive.startswith(('\\', '//')):
-        return False
+    from beyin_v3_hook import _open_antigravity_transcript
+    limit = ANTIGRAVITY_META_LIMIT
     try:
-        info = path.lstat()
-        if (not stat.S_ISREG(info.st_mode)
-                or getattr(info, 'st_reparse_tag', 0)
-                or path.resolve(strict=True) != path):
-            return False
-        flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
-        flags |= getattr(os, 'O_NONBLOCK', 0)
-        with os.fdopen(os.open(path, flags), 'rb') as handle:
-            opened = os.fstat(handle.fileno())
-            if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(info, opened):
-                return False
-            head = handle.read(ANTIGRAVITY_META_LIMIT + 1)
-            more = len(head) > ANTIGRAVITY_META_LIMIT
-            if more:
-                head = head[:ANTIGRAVITY_META_LIMIT]
-                if not head.endswith(b'\n'):
-                    head = head.rsplit(b'\n', 1)[0] if b'\n' in head else b''
-            found = _scan_antigravity_lines(head)
-            if found is True:
-                return True
-            if found is None or not more:
-                return False
-            tail_offset = opened.st_size - ANTIGRAVITY_META_LIMIT
-            if tail_offset <= 0:
-                return False
-            handle.seek(tail_offset - 1)
-            chunk = handle.read(ANTIGRAVITY_META_LIMIT + 2)
-        tail_more = len(chunk) > ANTIGRAVITY_META_LIMIT + 1
-        if tail_more:
-            chunk = chunk[:ANTIGRAVITY_META_LIMIT + 1]
-        _, sep, tail = chunk.partition(b'\n')
-        if not sep:
-            return False
-        if tail_more and not tail.endswith(b'\n'):
-            tail = tail.rsplit(b'\n', 1)[0] if b'\n' in tail else b''
-        return _scan_antigravity_lines(tail) is True
+        with _open_antigravity_transcript(value) as handle:
+            head = handle.read(limit + 1)
+            if len(head) <= limit:
+                return _scan_antigravity_lines(head) is True
+            found = _scan_antigravity_lines(head[:head.rfind(b'\n', 0, limit) + 1])
+            if found is not False:
+                return found is True
+            handle.seek(os.fstat(handle.fileno()).st_size - limit - 1)
+            tail = handle.read(limit + 2)
+        if len(tail) > limit + 1:  # it grew meanwhile: the last row may be half written
+            tail = tail[:tail.rfind(b'\n') + 1]
+        return _scan_antigravity_lines(tail.partition(b'\n')[2]) is True
     except (OSError, RuntimeError, ValueError):
         return False
 
@@ -201,39 +174,23 @@ def human_turn(harness, payload):
 def _lock(state, wait=None):
     """Process lock. An explicit writer waits for its turn; the prompt hook passes wait=0, so a
     busy writer can never hold it up."""
+    from beyin_v3_learning import _ledger_lock
     from beyin_v3_notes import _unlinked
     folder = Path(state) / SESSIONS
     _unlinked(folder)
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     lock = folder / 'writer.lock'
     _unlinked(lock)
-    with lock.open('a+b') as handle:
-        deadline = time.monotonic() + (WRITER_WAIT if wait is None else wait)
-        while True:
-            try:
-                handle.seek(0)
-                if os.name == 'nt':
-                    import msvcrt
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except OSError as exc:
-                if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
-                    raise  # no locks here at all (a network share): waiting does not help
-                if time.monotonic() >= deadline:
-                    raise TimeoutError('another session is still writing a chat trace; '
-                                       'this trace was not written, run the command again') from None
-                time.sleep(0.05)
+    lock.open('a+b').close()  # a folder that refuses writes says so itself, not as a busy lock
+    with ExitStack() as held:
         try:
-            yield folder
-        finally:
-            handle.seek(0)
-            if os.name == 'nt':
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            held.enter_context(_ledger_lock(folder, WRITER_WAIT if wait is None else wait, lock_name=lock.name))
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                raise  # no locks here at all (a network share): waiting does not help
+            raise TimeoutError('another session is still writing a chat trace; '
+                               'this trace was not written, run the command again') from None
+        yield folder
 
 
 def _marker(folder, harness, session, now):
@@ -290,8 +247,7 @@ def hint(state, harness, payload):
     """Only called on UserPromptSubmit. Fail open; never return a Stop decision."""
     if not settings(state)['enabled']:
         return ''
-    from beyin_v3_hook import _get_session_receipt, _local_cli, has_opt_out, prompt_text
-    from beyin_v3_sync import atomic
+    from beyin_v3_hook import _get_session_receipt, _local_cli, atomic, has_opt_out, prompt_text, reminder_opt_out
     suppress = has_opt_out(prompt_text(payload))
     # Human refusal survives silent clients, but agent quotations cannot opt out.
     if not _human_content(payload) or (not suppress and not human_turn(harness, payload)):
@@ -302,7 +258,6 @@ def hint(state, harness, payload):
     digest = hashlib.sha256(raw_session.encode()).hexdigest()
     session = digest[:24]
     try:
-        from beyin_v3_hook import reminder_opt_out
         # [kaydetme] said while chat trace was off: the receipt reminder hook marked it.
         suppress = suppress or reminder_opt_out(Path(state) / 'receipt-reminders', digest, strict=True)
         with _lock(state, wait=0) as folder:
@@ -312,7 +267,7 @@ def hint(state, harness, payload):
                 return ''
             if suppress:
                 value['suppressed'] = True
-                atomic(path, json.dumps(value))
+                atomic(path, value)
                 return ''
             event_id = payload.get('event_id') or payload.get('turn_id')
             if (not isinstance(event_id, str) or not event_id) and harness == 'antigravity':
@@ -331,7 +286,7 @@ def hint(state, harness, payload):
             if due:
                 value['notices'] += 1
                 value['next_due'] = value['turns'] + 8
-            atomic(path, json.dumps(value))
+            atomic(path, value)
             if due:
                 return ('[Sohbet izi] Anlamli bir sonuc varsa tek kisa paragrafla kaydet: '
                         + _local_cli('python3 beyin.py chat-trace write') + ' --harness ' + harness + ' --session ' + session +

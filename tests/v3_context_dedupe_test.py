@@ -422,7 +422,7 @@ class DedupeLedgerTest(unittest.TestCase):
         dedupe.record_delivered(self.state, harness, session, records, **options)
 
     def novel(self, *records, session='s', harness='claude'):
-        return dedupe.filter_novel(self.state, harness, session, list(records))[0]
+        return dedupe.drop_delivered(self.state, harness, session, {'records': list(records)})[0]['records']
 
     def file(self, session='s', create=False):
         return dedupe._session_file(self.state, 'claude', session, create=create)
@@ -455,7 +455,7 @@ class DedupeLedgerTest(unittest.TestCase):
         self.deliver([self.record('a', 'first section\n\nsecond section', text_truncated=False),
                       self.record('b', 'first section', text_truncated=True)])
         a, b = (self.record(rid, 'second section', text_truncated=True) for rid in 'ab')
-        self.assertEqual(dedupe.filter_novel(self.state, 'claude', 's', [a, b]), ([b], [a]))
+        self.assertEqual(dedupe.drop_delivered(self.state, 'claude', 's', {'records': [a, b]}), ({'records': [b]}, [a]))
         edited = dict(a, source_sha256='b' * 64)
         self.assertEqual(self.novel(edited), [edited])
 

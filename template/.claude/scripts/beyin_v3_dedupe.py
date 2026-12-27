@@ -70,18 +70,15 @@ def read_settings(state):
 
 def read_file(state):
     path = Path(state) / SETTINGS_FILE
-    if not path.exists() and not path.is_symlink():
-        return False, True
     try:
-        if path.is_symlink():
-            return False, False
-        data = json.loads(path.read_text(encoding='utf-8-sig'))
-        if not isinstance(data, dict) or set(data) - {'schema', 'enabled'} or data.get('schema', 1) != 1 \
-                or type(data.get('enabled')) is not bool:
-            return False, False
-        return data['enabled'], True
+        data = None if path.is_symlink() else json.loads(path.read_text(encoding='utf-8-sig'))
+    except FileNotFoundError:
+        return False, True
     except (ValueError, OSError):
         return False, False
+    valid = (isinstance(data, dict) and not set(data) - {'schema', 'enabled'} and data.get('schema', 1) == 1
+             and type(data.get('enabled')) is bool)
+    return valid and data['enabled'], valid
 
 
 def save_settings(state, enabled):
@@ -161,25 +158,6 @@ def _read_ledger(path, now=None):
         return empty
 
 
-def _seen(record, windows):
-    return WHOLE in windows or _window(record) in windows
-
-
-def filter_novel(state, harness, session, records, now=None):
-    if not records:
-        return [], []
-    delivered = _read_ledger(_session_file(state, harness, session), now)[0] if is_enabled(state) else {}
-    novel, duplicates = [], []
-    for record in records:
-        rid = record.get('id') if isinstance(record, dict) else None
-        entry = delivered.get(rid) if delivered and rid and record.get('source_sha256') else None
-        if entry and entry['sha'] == record['source_sha256'] and _seen(record, entry['windows']):
-            duplicates.append(record)
-        else:
-            novel.append(record)
-    return novel, duplicates
-
-
 def drop_delivered(state, harness, session, context, now=None):
     """Use one ledger snapshot for both notes and passages. Prefer a missing match to dropping a note."""
     records = list(context.get('records') or [])
@@ -203,7 +181,7 @@ def drop_delivered(state, harness, session, context, now=None):
                 unseen[rid] = missing[0]
                 wider[rid] = [w for w in wider.get(rid, ()) if not any(_holds(w, p) for p in given)]
                 continue
-        if given or rid and entry['sha'] and _seen(r, windows):
+        if given or rid and entry['sha'] and (WHOLE in windows or _window(r) in windows):
             duplicates.append(r)
     if unseen:
         context = copy(context)
@@ -230,40 +208,28 @@ def _without(context, duplicates):
         return context, []
     records = list(context.get('records') or [])
     held = {id(r) for r in duplicates}
-    novel = [r for r in records if id(r) not in held]
-    kept = type(context)(context)
-    kept['records'] = novel
-    kept_ids = {r.get('id') for r in novel if isinstance(r, dict)}
+    kept = copy(context)
+    kept['records'] = [r for r in records if id(r) not in held]
+    ids = {r.get('id') for r in kept['records']}
     # Every per-record attribute travels with its kept record (#530, #574): the final envelope repacks from these.
-    for name in ('sources', 'wider', 'matching', 'beside', 'evidence', 'local_feedback',
-                 'query', 'project', 'share', 'scores'):
-        if not hasattr(context, name):
-            continue
-        value = getattr(context, name)
-        if name in ('sources', 'scores'):
-            if value is not None and len(value) == len(records):
-                setattr(kept, name, tuple(item for item, r in zip(value, records) if id(r) not in held))
-        elif name in ('project', 'share'):
-            setattr(kept, name, value)
-        elif isinstance(value, dict):
-            setattr(kept, name, {key: item for key, item in value.items() if key in kept_ids})
-        elif name == 'query' and value is not None:
-            kept.query = value
+    for name, value in getattr(context, '__dict__', {}).items():
+        if isinstance(value, dict):
+            setattr(kept, name, {key: item for key, item in value.items() if key in ids})
+        elif name in ('sources', 'scores') and value is not None:
+            fits = len(value) == len(records)
+            setattr(kept, name, tuple(item for item, r in zip(value, records) if id(r) not in held) if fits
+                    else getattr(type(context), name))
     return kept, duplicates
 
 
 def receipt_delivered(state, harness, session, receipt, now=None):
-    if not isinstance(receipt, str) or not receipt or not receipt_once(state, harness):
-        return False
-    path = _session_file(state, harness, session)
-    return path is not None and _read_ledger(path, now)[1].get('receipt') == receipt_key(receipt)
+    return (isinstance(receipt, str) and bool(receipt) and receipt_once(state, harness)
+            and _read_ledger(_session_file(state, harness, session), now)[1].get('receipt') == receipt_key(receipt))
 
 
 def notice_delivered(state, harness, session, notice, now=None):
-    if not isinstance(notice, str) or not notice:
-        return False
-    path = _session_file(state, harness, session)
-    return path is not None and _read_ledger(path, now)[1].get('notice') == receipt_key(notice)
+    return (isinstance(notice, str) and bool(notice)
+            and _read_ledger(_session_file(state, harness, session), now)[1].get('notice') == receipt_key(notice))
 
 
 def learning_delivered(state, harness, session, now=None):

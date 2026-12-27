@@ -3647,7 +3647,7 @@ def _win_process_path(pid):
 
 # Match the browser-specific UIA class to avoid reading a text field inside the page.
 WIN_CHROMIUM = {'chrome': 'OmniboxViewViews', 'msedge': 'OmniboxViewViews', 'chromium': 'OmniboxViewViews',
-                'brave': 'BraveOmniboxViewViews', 'vivaldi': 'OmniboxViewViews'}
+                'brave': 'BraveOmniboxViewViews', 'vivaldi': 'OmniboxViewViews', 'aside': 'OmniboxViewViews'}
 WIN_GECKO = frozenset(('firefox', 'zen'))
 WIN_DOCUMENT_CHROMIUM = frozenset(('browser',))  # Yandex; its generic basename also needs a product path check.
 WIN_DOCUMENT_BROWSERS = WIN_GECKO | WIN_DOCUMENT_CHROMIUM | {'opera'}
@@ -4466,7 +4466,7 @@ def windows_hovered_link(window, app, at=None, cancel=None, extra=None, posts=Fa
 
 WIN_BROWSERS = {'opera': 'Opera', 'chrome': 'Google Chrome', 'msedge': 'Microsoft Edge', 'brave': 'Brave',
                 'vivaldi': 'Vivaldi', 'firefox': 'Mozilla Firefox', 'chromium': 'Chromium', 'browser': 'Yandex',
-                'arc': 'Arc', 'zen': 'Zen'}
+                'arc': 'Arc', 'zen': 'Zen', 'aside': 'Aside'}
 
 
 def _win_browser(app):

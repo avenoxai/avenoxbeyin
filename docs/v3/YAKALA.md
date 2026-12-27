@@ -352,6 +352,7 @@ Python Tk paketini kur; pencere uygunsa `/usr/bin/python3` ile açılır.
 | Firefox, Zen | Okunur, özel pencere hariç | Okunur | Okunur |
 | Yandex | Yalnız normal kurulum yolunda okunur | Okunur | Okunur |
 | Safari | Ürün yok | Okunur | Ürün yok |
+| Aside | Okunur | Okunmaz | Okunmaz |
 | Arc | Okunmaz | Okunur | Ürün yok |
 | Samsung Browser | Okunmaz | Ürün yok | Ürün yok |
 

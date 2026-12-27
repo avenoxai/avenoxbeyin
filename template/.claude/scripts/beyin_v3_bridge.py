@@ -43,7 +43,7 @@ except ImportError:  # this file alone, or an update that is not finished
     _pattern = re.compile
 
 try:
-    from beyin_v3_files import about, explain, remove_file, write_file
+    from beyin_v3_files import about, explain, remove_file
 except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
     from contextlib import nullcontext as about
 
@@ -53,14 +53,9 @@ except ImportError:  # no beyin_v3_files.py beside this file (interrupted update
     def remove_file(path, **_):
         Path(path).unlink(missing_ok=True)
 
-    def write_file(path, data, **_):
-        from beyin_v3_update import atomic
-        atomic(path, data)
-
 sys.dont_write_bytecode = True
 
 EVENTS = ('SessionStart', 'Stop', 'PreCompact', 'SessionEnd')
-# Observe edits for Stop. Never put PostToolUse or UserPromptSubmit in --event on disk.
 # Edit observation for the Stop receipt reminder. No --event choice: an older bridge would refuse it.
 EDIT_EVENT = 'PostToolUse'
 EDIT_MATCHER = 'Edit|Write|apply_patch|MultiEdit|NotebookEdit'
@@ -72,11 +67,6 @@ ANTIGRAVITY = {'PreInvocation': 'SessionStart', 'Stop': 'Stop'}
 ANTIGRAVITY_NATIVE = dict(ANTIGRAVITY, SessionStart='SessionStart', PostToolUse=EDIT_EVENT)
 # Mirrors beyin_v3_hook.ANTIGRAVITY_EDIT_MATCHER: the tools whose PostToolUse opens the edit window.
 ANTIGRAVITY_EDIT_MATCHER = '^(?:write_file|edit_file|code_action|write_to_file|replace_file_content|multi_replace_file_content)$'
-
-
-def _prompt_marker(state, payload, suffix):
-    digest = hashlib.sha256(payload['session_id'].encode('utf-8')).hexdigest()
-    return Path(state) / 'receipt-reminders' / (digest + suffix)
 
 
 def selected_events(harness, chosen=None):
@@ -204,18 +194,11 @@ def bridge_roots(harness, state, vault, home=None):
         want = (Path(state).resolve(), Path(vault).resolve())
         roots = []
         for _, handler in _handlers(settings.get('hooks')):
-            for command in _bridge_commands(handler):
-                if not command:
-                    continue
+            for command in filter(None, _bridge_commands(handler)):
                 arguments = hook_arguments(command)
-                if _owner_binding(arguments) != want:
-                    continue
-                for flag, value in zip(arguments, arguments[1:]):
-                    if flag == '--project-root':
-                        path = Path(value)
-                        if path.is_absolute() and path.is_dir():
-                            roots.append(path.resolve())
-        return list(dict.fromkeys(roots))
+                if _owner_binding(arguments) == want:
+                    roots += [Path(value) for flag, value in zip(arguments, arguments[1:]) if flag == '--project-root']
+        return list(dict.fromkeys(root.resolve() for root in roots if root.is_absolute() and root.is_dir()))
     except (OSError, ValueError, RuntimeError):
         return []
 
@@ -504,48 +487,32 @@ def _read_gemini_md(path):
     return '', None, path.exists()
 
 
-def _rewrite_in_place(target, text, what, undo, check=None):
+def _rewrite_in_place(target, text, check):
     """Keep hard links together, restoring the original bytes on a failed write."""
     payload = text.encode('utf-8')
     with target.open('r+b', buffering=0) as handle:
         original = handle.read()
-        if check is not None:
-            check(handle)
+        check(handle)
         handle.seek(0)
         handle.truncate(0)
         try:
             if handle.write(payload) != len(payload):
-                raise OSError(f'Incomplete {what} write')
+                raise OSError('Incomplete global settings write')
             os.fsync(handle.fileno())
         except OSError:
             handle.seek(0)
             if handle.write(original) != len(original):
-                raise OSError(f'Incomplete {what} {undo}')
+                raise OSError('Incomplete global settings rollback')
             handle.truncate()
             os.fsync(handle.fileno())
             raise
 
 
 def _write_gemini_md(path, text):
-    from beyin_v3_sync import atomic
-    target = Path(path).resolve()
-    if not target.parent.is_dir():
-        raise FileNotFoundError(f'GEMINI.md folder is missing: {target.parent}')
-    current = _global_json_stat(target)
-    if current is not None and current.st_nlink > 1:
-        return _rewrite_in_place(target, text, 'GEMINI.md', 'restore')
-
-    original = None if current is None else target.read_bytes()
-
-    def prepare_replace(staged):
-        if current is not None:
-            _copy_global_json_metadata(target, staged, current)
-
-    def unchanged():
-        if (target.read_bytes() if target.exists() else None) != original:
-            raise OSError('GEMINI.md changed before write')
-
-    atomic(target, text, prepare_replace=prepare_replace, before_replace=unchanged)
+    folder = Path(path).resolve().parent
+    if not folder.is_dir():
+        raise FileNotFoundError(f'GEMINI.md folder is missing: {folder}')
+    _write_global_json(path, None, text=text, what='GEMINI.md')
 
 
 def _gemini_eol(text):
@@ -572,10 +539,6 @@ def gemini_md_content():
 
 def _legacy_paths(text):
     return bool(text) and any(_GEMINI_LEGACY_LINE.search(m.group()) for m in GEMINI_BLOCK.finditer(text))
-
-
-def gemini_md_has_paths(home=None):
-    return _legacy_paths(_read_gemini_md(global_gemini_md_path(home))[1])
 
 
 def gemini_md_unclear(home=None):
@@ -845,7 +808,7 @@ def _global_json_snapshot(path):
     return resolved, _global_json_stamp(_global_json_stat(resolved))
 
 
-def _write_global_json(path, data, *, expected=None, text=None):
+def _write_global_json(path, data, *, expected=None, text=None, what='Global settings'):
     from beyin_v3_sync import atomic
     path = Path(path)
     target = path.resolve()
@@ -855,7 +818,7 @@ def _write_global_json(path, data, *, expected=None, text=None):
     stamp = _global_json_stamp(current)
 
     def check_target():
-        _check_snapshot(path, (target, stamp))
+        _check_snapshot(path, (target, stamp), what)
 
     if expected is not None:
         if expected != (target, stamp):
@@ -866,9 +829,9 @@ def _write_global_json(path, data, *, expected=None, text=None):
     if current is not None and current.st_nlink > 1:
         def same_file(handle):
             if _global_json_stamp(os.fstat(handle.fileno())) != stamp:
-                raise OSError('Global settings changed before write')
+                raise OSError(what + ' changed before write')
             check_target()
-        return _rewrite_in_place(target, text, 'global settings', 'rollback', same_file)
+        return _rewrite_in_place(target, text, same_file)
 
     def prepare_replace(staged):
         check_target()
@@ -1073,9 +1036,9 @@ def _read_global_settings(path):
     return data
 
 
-def _check_snapshot(path, snapshot):
+def _check_snapshot(path, snapshot, what='Global settings'):
     if _global_json_snapshot(path) != snapshot:
-        raise OSError('Global settings changed before write')
+        raise OSError(what + ' changed before write')
 
 
 def _settings_snapshot(path):
@@ -1180,7 +1143,9 @@ def remove_gemini_md(home=None):
 OPENCODE_MARKER = '// beyin-v3-bridge: installer-owned, removed by --uninstall'
 OPENCODE_MANAGED = 'beyin-v3-bridge'
 
-OPENCODE_PLUGIN = r'''// beyin-v3-bridge: installer-owned, removed by --uninstall.
+# The global plugin follows sessions with the vault plugin's own code. Only its start differs: where it reads its
+# settings, and the four events it forwards.
+_OPENCODE_START = r'''// beyin-v3-bridge: installer-owned, removed by --uninstall.
 // OpenCode loads this global plugin in every directory; the bridge itself stays
 // silent inside a vault and outside the project roots it was installed for.
 import { execFile } from "node:child_process"
@@ -1192,6 +1157,9 @@ import { fileURLToPath } from "node:url"
 // a managed file read on every event: other roots or an uninstall apply to the next event.
 const SETTINGS = fileURLToPath(new URL("../beyin-v3-bridge.json", import.meta.url))
 const TIMEOUT = process.platform === "win32" ? 20000 : 6000
+const EVENTS = new Set(["SessionStart", "Stop", "PreCompact", "SessionEnd"])
+const WRITE_TOOLS = new Set()
+const runtimeState = () => true
 
 function settings() {
   try {
@@ -1204,9 +1172,10 @@ function settings() {
   }
 }
 
-function runBridge(payload) {
+function runHook(_state, { hook_event_name, session_id, cwd }) {
+  // Never a prompt or a tool. Without a session folder the bridge would see the service's own directory: send nothing.
   // Fail open: missing settings or interpreter, timeout or invalid output means no context.
-  const bridge = settings()
+  const bridge = EVENTS.has(hook_event_name) && cwd ? settings() : null
   if (!bridge) return Promise.resolve("")
   return new Promise((resolve) => {
     try {
@@ -1222,157 +1191,20 @@ function runBridge(payload) {
         })
       child.on("error", () => resolve(""))
       child.stdin.on("error", () => {})
-      child.stdin.end(JSON.stringify(payload))
+      child.stdin.end(JSON.stringify({ hook_event_name, session_id, cwd }))
     } catch {
       resolve("")
     }
   })
 }
 
-// The session's own folder: 2.x keeps it under location (checked on 2.0.18 and 2.2.6),
-// 1.x on the session itself.
-function directoryOf(value) {
-  const directory = value?.location?.directory ?? value?.directory
-  return typeof directory === "string" && directory ? directory : undefined
-}
-
-// Only the four lifecycle boundaries the bridge forwards; the project comes from the
-// session directory, never from the directory the OpenCode service was started in.
-function lifecycle(infoOf) {
-  const sessions = new Map()
-  const send = (event, id) => {
-    const info = sessions.get(id)
-    // Without a session folder the bridge would see the service's own directory: send nothing.
-    return info?.cwd ? runBridge({ hook_event_name: event, session_id: id, cwd: info.cwd }) : Promise.resolve("")
-  }
-  const tracked = (id) => {
-    const info = typeof id === "string" && id ? sessions.get(id) : undefined
-    return info && !info.child ? info : undefined
-  }
-  async function open(id) {
-    if (!sessions.has(id)) {
-      let info = {}
-      try {
-        info = (await infoOf(id)) || {}
-      } catch {}
-      // Sub-agent sessions never submit receipts; tracking them would report false gaps.
-      sessions.set(id, { child: Boolean(info.child), cwd: info.cwd, start: null, ended: false })
-    }
-    return sessions.get(id)
-  }
-  return {
-    sessions,
-    tracked,
-    async message(id) {
-      if (typeof id !== "string" || !id) return
-      const info = await open(id)
-      if (info.child || info.start !== null) return
-      info.start = await send("SessionStart", id)
-    },
-    // SessionStart context stays for the whole session.
-    context(id) {
-      const info = tracked(id)
-      return info && info.start ? [info.start] : []
-    },
-    async compact(id) {
-      if (tracked(id)) await send("PreCompact", id)
-    },
-    async stop(id) {
-      if (tracked(id)) await send("Stop", id)
-    },
-    async end(id) {
-      const info = tracked(id)
-      if (info && !info.ended) {
-        info.ended = true
-        await send("SessionEnd", id)
-      }
-      sessions.delete(id)
-    },
-  }
-}
-
-// OpenCode 1.x: a factory returning named hooks.
-export const BeyinV3 = async ({ client, directory } = {}) => {
-  const core = lifecycle(async (id) => {
-    let session
-    try {
-      session = (await client?.session?.get?.({ path: { id } }))?.data
-    } catch {}
-    return { child: session?.parentID, cwd: directoryOf(session) ?? directoryOf({ directory }) }
-  })
-  return {
-    "chat.message": async (input) => {
-      await core.message(input?.sessionID)
-    },
-    "experimental.chat.system.transform": async (input, output) => {
-      if (Array.isArray(output?.system)) output.system.push(...core.context(input?.sessionID))
-    },
-    "experimental.session.compacting": async (input) => {
-      await core.compact(input?.sessionID)
-    },
-    event: async ({ event } = {}) => {
-      if (event?.type === "session.idle") await core.stop(event.properties?.sessionID)
-      else if (event?.type === "session.deleted") await core.end(event.properties?.info?.id)
-    },
-  }
-}
-
-// OpenCode 2.x ends a turn with an execution event and no longer emits session.idle;
-// idle stays accepted so a release that brings it back cannot double Stop.
-const TURN_END = new Set(["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted", "session.idle"])
-
-// OpenCode 2.x: setup(ctx) registers hooks on the context and returns a cleanup.
-async function setup(ctx) {
-  const core = lifecycle(async (id) => {
-    let session
-    try {
-      session = await ctx?.session?.get?.({ sessionID: id })
-    } catch {}
-    return { child: session?.parentID, cwd: directoryOf(session) ?? directoryOf(ctx) }
-  })
-  const hook = async (register) => {
-    try {
-      await register()
-    } catch {}
-  }
-
-  await hook(() => ctx.session.hook("prompt", async (event) => {
-    await core.message(event?.sessionID)
-    const info = core.tracked(event?.sessionID)
-    if (info) info.awaitingStop = true
-  }))
-  await hook(() => ctx.session.hook("context", async (event) => {
-    if (Array.isArray(event?.system))
-      for (const text of core.context(event?.sessionID)) event.system.push({ type: "text", text })
-  }))
-  await hook(() => ctx.session.hook("compaction", async (event) => {
-    await core.compact(event?.sessionID)
-  }))
-
-  const controller = new AbortController()
-  ;(async () => {
-    try {
-      for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
-        const id = event?.data?.sessionID
-        const info = core.tracked(id)
-        if (TURN_END.has(event?.type) && info?.awaitingStop) {
-          info.awaitingStop = false
-          await core.stop(id)
-        } else if (event?.type === "session.deleted") await core.end(id)
-      }
-    } catch {}
-  })()
-
-  // The background service outlives any client, so SessionEnd also comes from cleanup.
-  return async () => {
-    controller.abort()
-    await Promise.all([...core.sessions.keys()].map((id) => core.end(id)))
-  }
-}
-
-// 2.x reads { id, setup }; 1.x (1.3.4+) reads { id, server } and ignores setup.
-export default { id: "beyin-v3-bridge", server: BeyinV3, setup }
 '''
+
+
+def opencode_plugin():
+    from beyin_v3_opencode import PLUGIN
+    sessions = PLUGIN[PLUGIN.index('// The hook reads at most'):]
+    return _OPENCODE_START + sessions.replace('id: "beyin-v3"', 'id: "beyin-v3-bridge"')
 
 
 def opencode_settings_content(vault, state, roots, events, context_chars):
@@ -1492,7 +1324,7 @@ def install_bridge(vault, state, harness, roots, events=None, context_chars=1500
         files = ((settings_path, snapshot, data.get('managed_by') == OPENCODE_MANAGED,
                   opencode_settings_content(vault, state, roots, events, context_chars)),
                  (target, plugin_snapshot, _managed_opencode_file(plugin_snapshot[0]),
-                  OPENCODE_PLUGIN))
+                  opencode_plugin()))
         for path, previous, managed, _ in files:
             if path.is_symlink() or (previous[1] is not None and not managed):
                 raise ValueError(f'{path.name} exists and is not managed; preserved')
@@ -1605,13 +1437,22 @@ def _runtime_pin_bytes(vault):
     return data
 
 
-def _resolve_runtime_state(vault, raw_state):
+def _pinned_state(vault):
+    """The state folder that the vault's runtime locator names, as this machine reads it."""
     from beyin_v3 import default_state, resolve_state
-
-    pinned = Path(raw_state)
-    if not pinned.expanduser().is_absolute():
-        return default_state(vault).resolve()
-    return resolve_state(vault, pinned)
+    name = '.beyin-runtime.json'
+    with about(vault / name):
+        try:
+            pinned = json.loads(_runtime_pin_bytes(vault).decode('utf-8-sig'))['state']
+        except RecursionError:  # as beyin_v3.load_json: nesting past the decoder's limit is malformed JSON
+            raise json.JSONDecodeError(name + ' is not valid JSON: nested too deeply', '', 0) from None
+        except json.JSONDecodeError as exc:
+            raise json.JSONDecodeError(name + ' is not valid JSON: ' + exc.msg, exc.doc, exc.pos) from None
+        except UnicodeDecodeError as exc:
+            raise UnicodeDecodeError(exc.encoding, exc.object, exc.start, exc.end,
+                                     f'{exc.reason} ({name} is not UTF-8)') from None
+    pinned = Path(pinned)
+    return resolve_state(vault, pinned) if pinned.expanduser().is_absolute() else default_state(vault).resolve()
 
 
 def utf8_result():
@@ -1699,12 +1540,8 @@ def main(argv=None):
             target_state = args.state.expanduser() if args.state else None
             vault_dir = args.vault.expanduser().resolve() if args.vault else None
             if not target_state and vault_dir:
-                try:
-                    pinned_state = json.loads(_runtime_pin_bytes(vault_dir).decode('utf-8-sig'))['state']
-                except (OSError, ValueError, RecursionError, KeyError, TypeError):
-                    pinned_state = None
-                if isinstance(pinned_state, str):
-                    target_state = _resolve_runtime_state(vault_dir, pinned_state)
+                with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+                    target_state = _pinned_state(vault_dir)
             if target_state is None:
                 raise ValueError('Uninstall requires --state or a vault with installed runtime settings')
             return answer(uninstall_bridge(harness, state=target_state, vault=vault_dir))
@@ -1727,21 +1564,7 @@ def main(argv=None):
         vault = args.vault.expanduser().resolve()
         if not vault.is_dir() or not 0 <= args.context_chars <= 4000:
             raise ValueError('Invalid vault or context budget')
-        if args.state:
-            state = args.state.expanduser()
-        else:
-            with about(vault / '.beyin-runtime.json'):
-                try:
-                    runtime = json.loads(_runtime_pin_bytes(vault).decode('utf-8-sig'))
-                except RecursionError:  # as beyin_v3.load_json: nesting past the decoder's limit is malformed JSON
-                    raise json.JSONDecodeError('.beyin-runtime.json is not valid JSON: nested too deeply', '', 0) from None
-                except json.JSONDecodeError as exc:
-                    raise json.JSONDecodeError('.beyin-runtime.json is not valid JSON: ' + exc.msg, exc.doc, exc.pos) from None
-                except UnicodeDecodeError as exc:
-                    raise UnicodeDecodeError(exc.encoding, exc.object, exc.start, exc.end,
-                                             exc.reason + ' (.beyin-runtime.json is not UTF-8)') from None
-                pinned = runtime['state']
-            state = _resolve_runtime_state(vault, pinned)
+        state = args.state.expanduser() if args.state else _pinned_state(vault)
         if not state.is_absolute():
             raise ValueError('Runtime state must be absolute')
         state = state.resolve()
@@ -1759,7 +1582,7 @@ def main(argv=None):
             roots = _checked_roots(args.project_root, vault)
             events = selected_events(harness, args.event)
             if harness == 'opencode':
-                result = {'plugin': str(global_opencode_plugin_path()), 'content': OPENCODE_PLUGIN,
+                result = {'plugin': str(global_opencode_plugin_path()), 'content': opencode_plugin(),
                           'settings': str(global_opencode_settings_path()),
                           'settings_content': opencode_settings_content(vault, state, roots, events, args.context_chars)}
                 return answer(result)
@@ -1847,7 +1670,6 @@ def main(argv=None):
             with contextlib.suppress(OSError):
                 from beyin_v3_hook import atomic
                 atomic(marker, {'at': time.time()})
-        # Equal session ids in different projects or generations of a grant are unrelated.
         # Per project, so that equal session IDs in two projects do not satisfy each other's receipts. A
         # linked folder is named by its grant id: nothing recorded under an old grant reaches a new one.
         payload['cwd'] = str(cwd)
@@ -1873,10 +1695,7 @@ def main(argv=None):
             payload['event_id'] = json.dumps([harness, scope, event, payload['event_id']])
         # The hook reads Antigravity's session from conversationId; keep the namespaced one.
         payload['conversationId'] = payload['session_id']
-        # Markers use the full digest. Receipt commands use its first 24 characters.
-        receipt_marker = _prompt_marker(state, payload, '')
-        session = receipt_marker.name[:24]
-        pending = receipt_marker.with_suffix('.pending-context-fill')
+        session = hashlib.sha256(payload['session_id'].encode('utf-8')).hexdigest()[:24]
         cli = [sys.executable, str(vault / 'beyin.py')]
         if os.name == 'nt':
             command = '& ' + ' '.join(_powershell_literal(v) for v in cli)
@@ -1889,6 +1708,10 @@ def main(argv=None):
         def remind(payload, event):
             return receipt_reminder(payload, state, harness, event, vault=vault, bridge_cli=command,
                                     grant_origin=grant_origin, gate=gate)
+
+        def fill_reminder():
+            from beyin_v3_context_fill import context_fill_reminder
+            return context_fill_reminder(payload, state, harness, event, transcript_session=original_session)
         if opt_out:
             # Antigravity has no UserPromptSubmit: its PreInvocation carries the person's [kaydetme].
             remind(dict(payload, hook_event_name=NEXT_PROMPT_EVENT, prompt=payload['lastUserInput']), NEXT_PROMPT_EVENT)
@@ -1899,17 +1722,8 @@ def main(argv=None):
             reminder = remind(payload, event)
             if event == EDIT_EVENT:
                 return answer()
-            context = reminder.get('context') if isinstance(reminder, dict) else None
-            from beyin_v3_hook import is_synthetic_prompt
-            if pending.is_file() and not is_synthetic_prompt(payload):
-                try:
-                    reason = pending.read_text(encoding='utf-8').strip()
-                    remove_file(pending, waits=())
-                except (OSError, UnicodeError):
-                    reason = ''
-                if reason:
-                    note = 'Reminder from the previous turn: ' + reason
-                    context = context + '\n' + note if context else note
+            filled = fill_reminder() if (state / 'context-fill').is_dir() else None
+            context = '\n'.join(part['context'] for part in (reminder, filled) if part)
             return answer(output_context(harness, event, context) if context else None)
         previous_argv, previous_stdin = sys.argv, sys.stdin
         try:
@@ -1924,16 +1738,10 @@ def main(argv=None):
                 event in ('SessionEnd', 'PreCompact') or (event == 'SessionStart' and payload.get('source') == 'compact')):
             from beyin_v3_context_fill import reset_session_state
             reset_session_state(state, payload['session_id'])
-            remove_file(pending, waits=())  # the count is stale now
         if event == 'Stop':
             reminder = remind(payload, event)
             if gate and not reminder and harness in ('claude', 'antigravity') and (state / 'context-fill.json').is_file():
-                from beyin_v3_context_fill import context_fill_reminder
-                reminder = context_fill_reminder(payload, state, harness, event, transcript_session=original_session)
-                if reminder and harness == 'claude' and receipt_marker.with_suffix('.prompt').is_file():
-                    with contextlib.suppress(OSError, KeyError, TypeError):
-                        write_file(pending, reminder['reason'].encode('utf-8'), durable=False, waits=())
-                        reminder = None
+                reminder = fill_reminder()
             return answer(reminder or None)
         # Never inject Companion/history into an unrelated repository: the agent asks for scoped context.
         if event != 'SessionStart' or not args.context_chars or settings['context_mode'] == 'off':

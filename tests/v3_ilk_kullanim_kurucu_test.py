@@ -16,7 +16,7 @@ import unittest
 from unittest import mock
 
 from v3_in_process import beyin_here, install_here, run_here
-from v3_package_helpers import INSTALLER, ROOT, ScratchDirectory, build_package, isolated_env, run_python, snapshot
+from v3_package_helpers import INSTALLER, ROOT, ScratchDirectory, build_package, inherited_env, isolated_env, run_python, snapshot
 
 SCRIPTS = ROOT / 'template/.claude/scripts'
 CLI = ROOT / 'scripts/beyin_v3.py'
@@ -225,7 +225,8 @@ class HookAfterRenameTest(Case):
         for setup in ('function Test-Path { exit 91 }; ',
                       '$ExecutionContext.SessionState.LanguageMode = "ConstrainedLanguage"; '):
             code = base64.b64encode((setup + script).encode('utf-16le')).decode()
-            done = subprocess.run(launcher + ' -EncodedCommand ' + code, capture_output=True, env=self.env, timeout=120)
+            # Without PATHEXT, which cmd.exe would add, PowerShell opens python.exe as a document and does not wait.
+            done = subprocess.run(launcher + ' -EncodedCommand ' + code, capture_output=True, env=inherited_env(**self.env), timeout=120)
             self.assertEqual(done.returncode, 7, done.stderr)
             self.assertEqual(json.loads(done.stdout), argv[1:])
 

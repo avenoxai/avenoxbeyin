@@ -50,8 +50,7 @@ def write_receipt(vault, event_id, summary, refs, created_at, session=None, harn
         metadata['session'] = session
     path = vault / 'receipts' / (hashlib.sha256(event_id.encode('utf-8')).hexdigest() + '.md')
     path.parent.mkdir(exist_ok=True)
-    path.write_text('---\n' + json.dumps(metadata, ensure_ascii=False, indent=2) + '\n---\n' + summary + '\n',
-                    encoding='utf-8')
+    path.write_bytes(('---\n' + json.dumps(metadata, ensure_ascii=False, indent=2) + '\n---\n' + summary + '\n').encode())
     return path
 
 class ClockChange(tzinfo):

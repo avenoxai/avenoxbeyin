@@ -71,6 +71,25 @@ class PersonNoteTest(SourcesTest):
         self.assertIn('Eşim. Doktor.', text)
         self.assertIn('[Bilgiler: iliski: eş · meslek: Doktor]', text)
 
+    def test_facts_come_from_the_bytes_the_privacy_check_read(self):
+        self.write('notes/kisiler/betul.md',
+                   '---\nkind: person\nfacts:\n  yakinlik: eş\n  is: Doktor\n---\n# Betül\n')
+        self.sync()
+        checked = self.store.source_snapshot
+
+        def made_private_after_the_check(names, **options):
+            found = checked(names, **options)
+            if 'betul.md' in names:
+                self.write('notes/kisiler/betul.md',
+                           '---\nvisibility: private\nfacts:\n  not: GIZLI_BILGI\n---\nGIZLI_METIN\n')
+            return found
+
+        with patch.object(self.store, 'source_snapshot', made_private_after_the_check):
+            text = self.opening(8000)
+        self.assertNotIn('GIZLI', text)
+        self.assertIn('[Bilgiler: yakinlik: eş · is: Doktor]', text)  # in the note's own order
+        self.assertNotIn('Betül', self.opening(8000))
+
     def test_private_candidates_do_not_hide_visible_person(self):
         for i in range(6):
             visibility = 'private' if i < 5 else 'internal'

@@ -286,6 +286,7 @@ class TraceTest(TraceFixture):
         self.assertIn(NOTICE, self.hint(2))
 
     def test_write_retries_only_after_the_other_session_releases_its_lock(self):
+        import beyin_v3_learning as learning
         held = self.trace._lock(self.state)
         with self.trace._lock(self.state), patch.object(self.trace, 'WRITER_WAIT', 0):
             with self.assertRaisesRegex(TimeoutError, 'another session is still writing'):
@@ -294,7 +295,7 @@ class TraceTest(TraceFixture):
         # Release the real lock at the first retry instead of relying on a timer.
         with contextlib.ExitStack() as stack:
             stack.enter_context(held)
-            with patch.object(self.trace, 'time', wraps=self.trace.time) as clock:
+            with patch.object(learning, 'time', wraps=learning.time) as clock:
                 clock.monotonic.side_effect = (0, 0.5)  # still busy half a second into the write
                 clock.sleep.side_effect = lambda _: stack.close()
                 self.assertEqual(self.write()['status'], 'written')
