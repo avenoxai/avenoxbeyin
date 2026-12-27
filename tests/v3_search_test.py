@@ -375,6 +375,34 @@ class SearchTest(unittest.TestCase):
         self.assertEqual(self.ids("C++", False)[:1], ["cpp"])
         self.assertEqual(self.ids("2026/999 duruşma ne zaman"), [])
 
+    def test_a_name_made_of_stopwords(self):
+        self.write("notes/İş.md", "Vardiya pazartesi başlıyor.")
+        self.write("sayaç.md", "Fatura ay sonunda.", title="Su")
+        self.write("ahır.md", "Eyer yenilendi.", aliases=["At"])
+        self.write("Current Status.md", "Waiting for review.")
+        self.write("başka.md", "İş, su, at, current status. Ders notunu göster.")
+        for name, note in (("İş", "notes/İş"), ("Su", "sayaç"), ("At", "ahır"), ("Current Status", "Current Status")):
+            with self.subTest(name):
+                self.assertEqual(self.ids(name), [])
+                self.assertEqual(self.ids(name, False), [note])
+        for query, note, others in (("İş notunu göster", "notes/İş", ["başka"]), ("Su dosyasını aç", "sayaç", [])):
+            with self.subTest(query=query):
+                self.assertEqual(self.ids(query, False), [note, *others])
+                self.assertEqual(self.ids(query), [note])
+
+    def test_only_visible_names_count_when_the_name_is_a_stopword(self):
+        self.write("Su.md", "Sayaç değişti.")
+        self.write("özel/Su.md", "Abone numarası.", visibility="private")
+        self.write("eski/Su.md", "Eski fatura.", status="archived")
+        self.assertEqual(self.ids("Su notunu göster"), ["Su"])
+        self.assertEqual(self.ids("Şu", False), ["Su"])
+        self.write("ikinci/Su.md", "Depo doldu.")
+        self.assertEqual(self.ids("Su notunu göster"), [])
+        for query in ("Su", "Su notunu göster"):
+            self.assertEqual(sorted(self.ids(query, False)), ["Su", "ikinci/Su"])
+        self.write("daily/At.md", "Bugünkü antrenman.")
+        self.assertEqual(self.ids("At notunu göster"), [])
+
     def test_how_a_turkish_person_names_a_thing(self):
         """note: text of the note, then what brings it first. "?" before a question: the command, not the prompt hook."""
         for note, text, *asked in (
