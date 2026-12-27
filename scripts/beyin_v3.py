@@ -3633,8 +3633,10 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             # state/hygiene.json: a default install gets no new doctor lines and no whole-vault read.
             def hygiene_report(key):
                 import beyin_v3_hygiene as hygiene
-                if key in ('boundary', 'closed_tasks'):
-                    return getattr(hygiene, key)(vault)
+                if key == 'boundary':
+                    return hygiene.boundary(vault)
+                if key == 'closed_tasks':
+                    return hygiene.closed_tasks(vault, state=state)
                 opted = (hygiene.read_inbox_settings if key == 'inbox' else hygiene.read_settings)(state)[0]
                 if not opted[{'word_cap': 'word_cap_warning', 'inbox': 'enabled'}.get(key, key)]:
                     return {'enabled': False}
