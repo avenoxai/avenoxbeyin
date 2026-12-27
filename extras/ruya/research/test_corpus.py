@@ -124,6 +124,19 @@ class TestCorpus(VaultFixture):
         self.assertEqual({chunks[ident] for lane in lanes.values() for ident in lane["links"]},
                          {"Projeler/ev/Kararlar.md", "Gun/24.12.2026 Ekip.md"})
 
+    def test_ranking_resolves_note_links_like_the_reader(self):
+        import ranking
+        self.note("Gun/Odak.md", "# Odak\n\n[[izmir]]\n\n| [[Ölçüm\\|etiket]] |\n\n"
+                  "[plan](Yeni%20Plan.md#ilk)\n\n[[inceleme]]\n")
+        for path in ("İzmir", "Ölçüm", "Yeni Plan", "A/İnceleme", "B/inceleme"):
+            self.note("Notlar/" + path + ".md", "# Not\n\nKayıt burada.\n")
+        self.corpus.refresh()
+        chunks = {chunk.id: chunk.path for chunk in self.corpus.chunks()}
+        focus = [ident for ident, path in chunks.items() if path == "Gun/Odak.md"]
+        lanes = ranking._local(self.corpus, None, focus, ())[1]
+        self.assertEqual({chunks[i] for lane in lanes.values() for i in lane["links"]},
+                         {"Notlar/İzmir.md", "Notlar/Ölçüm.md", "Notlar/Yeni Plan.md"})
+
     def test_policy_rebuild_keeps_ids_and_rolls_back_on_error(self):
         c = self.corpus
         self.note("knowledge/Orchard.md","Kayısıormanı için sulama kararı onaylandı.")
