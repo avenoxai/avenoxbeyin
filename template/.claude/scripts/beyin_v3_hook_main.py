@@ -486,9 +486,10 @@ def receipt_context(vault, state, *, learning_review=None, own=None):
     except OSError:
         content = "[Receipt source could not be read.]\n"
     else:
+        from beyin_v3 import _receipt_lf
         from beyin_v3_projections import render_receipt
         try:
-            expected = render_receipt(indexed)[:budget + 1]
+            expected = _receipt_lf(render_receipt(indexed))[:budget + 1]  # Git on Windows checks out CRLF
         except (KeyError, TypeError, ValueError):
             expected = None
         if content != expected:

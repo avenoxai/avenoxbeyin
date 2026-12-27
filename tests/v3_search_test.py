@@ -194,6 +194,15 @@ class SearchTest(unittest.TestCase):
         self.assertEqual([r["id"] for r in found["records"]], ["s"])
         self.assertNotIn("Hunter2", str(found))
 
+    def test_task_screen_spillover_does_not_leak_unscreened_more_records(self):
+        (self.vault / ".beyin-preferences.json").write_text('{"secret_filter": true}', encoding="utf-8")
+        for index in range(3):
+            self.write(f"t{index}.md", "Deploy task.", kind="task", status="open",
+                       next_action="password: Hunter2SuperGizli99")
+        found = self.store.context_for("claude", "Hunter2SuperGizli99", explicit=True, limit=1)
+        self.assertEqual(found["records"], [])
+        self.assertNotIn("Hunter2", str(found))
+
     def test_two_pythons_share_one_index(self):
         self.assertEqual(core.fill(self.store), 0)
         found = subprocess.run([sys.executable, "-c", "import sys, unicodedata; unicodedata.unidata_version = '1.0'; "
@@ -433,6 +442,16 @@ class SearchTest(unittest.TestCase):
 
     def test_two_wordings_bring_the_notes_of_both(self):
         self.assertEqual(set(self.ids("bisiklet zinciri", False, also="kombi ustası")), {"a", "b"})
+        self.write("dava.md", "Dosya 2026/481: zirkon kristal platin duruşma.")
+        self.write("dava2.md", "Dosya 2026/512: duruşma 9 Mart.")
+        self.write("vergi.md", "Vergi beyannamesi martta.", project="atlas")
+        self.write("diger.md", "Başka not.", project="atlas")
+        for query, also, project, wanted in (
+                ("2026/999 duruşma", "hearing date", None, []), ("duruşma", "2026/999 duruşma", None, []),
+                ("2026/481 duruşma", "hearing date", None, ["dava"]), ("2026/481", "zirkon kristal platin", None, ["dava"]),
+                ("atlas vergi", "atlas", "atlas", ["vergi"])):
+            with self.subTest(query=query, also=also):
+                self.assertEqual(self.ids(query, False, also=also, project=project), wanted)
 
     def test_nobody_gets_an_untrusted_or_rejected_note_and_a_retired_one_only_by_its_status(self):
         self.write("u.md", "Teleferik ihalesi kazanıldı.", trust="untrusted")

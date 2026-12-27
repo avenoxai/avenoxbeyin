@@ -453,7 +453,7 @@ def unmanaged_toml(text, original):
     if found:
         section, stop = found
         body = text[section.end():stop]
-        line = re.search(r"(?m)^hooks\s*=\s*true[ \t]*(?:\r?\n|$)", body)
+        line = re.search(r"(?m)^hooks\s*=\s*true[ \t]*(#[^\r\n]*)?(?:\r?\n|$)", body)
     if line is None:
         # The dotted form, written where the table has no header: the original's own line comes back.
         dotted = DOTTED_HOOKS_ON.search(text)
@@ -470,7 +470,8 @@ def unmanaged_toml(text, original):
         if found:
             # The original's own value comes back; keep the line break the following text relies on.
             prior = found.group(0) if found.group(0).endswith("\n") else found.group(0) + line.group(0)[len(line.group(0).rstrip("\r\n")):]
-    body = body[:line.start()] + prior + body[line.end():]
+    comment = body[line.start(1):line.end()] if line[1] else ""  # the user's, on a line of its own
+    body = body[:line.start()] + prior + comment + body[line.end():]
     if before is None and not body.strip():
         return text[:section.start()] + text[stop:]
     return text[:section.end()] + body + text[stop:]

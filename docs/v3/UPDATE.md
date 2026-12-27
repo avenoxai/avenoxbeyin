@@ -34,7 +34,7 @@ python3 beyin.py update --package "/indirilen/beyin-v3-X.Y.Z.zip"
 
 - Sonuçta "Güncelleme sonrası adımlar" varsa onları uygula.
 - 3.39.0 ya da daha eski bir sürümden geldiysen ve kasan büyükse bir kez `python3 beyin.py sync --passages` çalıştır. Çalıştırmazsan arama dizini arkada kurulurken ilk birkaç mesaj notsuz kalabilir.
-- Kullandığın eklentileri (`extras`) depodan yeniden al, `update` onları yenilemez.
+- Kullandığın eklentileri (`extras`) depodan yeniden al, `update` onları yenilemez. Beceri olarak içe aktardığını önce [elle kaldır](DIS-PARCALAR.md#skilli-elle-kaldırma), sonra yenisini içe aktar.
 - [Yeni kancaların izinlerini incele](../../README.md#istemciler).
 - Hermes kullanıyorsan gateway'i veya Desktop arka ucunu yeniden başlat ([Hermes adımları](HERMES.md#güncellemeden-sonra-yerel-oturumlar-ve-kanallar)).
 
