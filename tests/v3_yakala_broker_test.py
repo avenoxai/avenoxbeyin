@@ -1,16 +1,28 @@
-"""Popup recovery through the real listener/broker, with no desktop or child processes."""
-import ctypes
+"""The Windows capture popup behind the hotkey: its process, its pipe, its protocol and its recovery.
+
+The broker runs under the real listener with a modelled popup: no desktop and no child process. The pipe
+tests use real OS pipes and children.
+"""
+import errno
+import io
+import json
+import os
 from pathlib import Path
 import queue
 import subprocess
+import sys
 import tempfile
+import textwrap
 import threading
 import time
 import types
 import unittest
 from unittest.mock import patch
 
-from v3_yakala_windows_test import FakeSession, MODULE, wait_until, yakala as y
+from v3_package_helpers import inherited_env
+from v3_yakala_windows_test import (FakeSession, SCRIPTS, WINDOWS, WindowsEyes, listen, start_patches,
+                                    wait_until, yakala as y)
+
 
 # The pipe format of the public 3.12.0 release, copied literally. After `beyin.py update` the
 # listener keeps running its 3.12.0 state copy until `yakala kur`, while every warm popup starts
@@ -127,7 +139,7 @@ class BrokerRecoveryTest(unittest.TestCase):
         self.modes = []
         self.fail_cleanup, self.reap_gate = False, None
         self.reaping = threading.Event()
-        self.listener, self.result = None, {}
+        self.listener = None
         broker_class = self.broker_class = y._WindowsPopupBroker
 
         def make_broker(*args, **kwargs):
@@ -135,20 +147,15 @@ class BrokerRecoveryTest(unittest.TestCase):
             self.brokers.append(broker)
             return broker
 
-        for patcher in (
-                patch.object(y, '_WIN32', (self.session, self.session)),
-                patch.object(ctypes, 'get_last_error', self.session.get_error, create=True),
-                patch.object(ctypes, 'set_last_error', self.session.set_error, create=True),
-                patch.object(y, '_clipboard_sequence', return_value=10),
-                patch.object(y, 'windows_context', return_value={'schema': 2, 'hwnd': 42}),
-                patch.object(y, '_OwnedProcess', side_effect=self.spawn),
-                patch.object(y, '_JsonPipe', side_effect=lambda reader, writer: reader),
-                patch.object(broker_class, 'WARM_TIMEOUT', 0.08),
-                patch.object(broker_class, 'ACTIVE_TIMEOUT', 0.08),
-                patch.object(broker_class, 'RETRY_DELAY', 0.02),
-                patch.object(y, '_WindowsPopupBroker', side_effect=make_broker)):
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        self.session.install(self)
+        start_patches(self, patch.object(y, '_clipboard_sequence', return_value=10),
+                      patch.object(y, 'windows_context', return_value={'schema': 2, 'hwnd': 42}),
+                      patch.object(y, '_OwnedProcess', side_effect=self.spawn),
+                      patch.object(y, '_JsonPipe', side_effect=lambda reader, writer: reader),
+                      patch.object(broker_class, 'WARM_TIMEOUT', 0.08),
+                      patch.object(broker_class, 'ACTIVE_TIMEOUT', 0.08),
+                      patch.object(broker_class, 'RETRY_DELAY', 0.02),
+                      patch.object(y, '_WindowsPopupBroker', side_effect=make_broker))
         self.addCleanup(self.stop)
 
     def spawn(self, command, **options):
@@ -165,14 +172,7 @@ class BrokerRecoveryTest(unittest.TestCase):
 
     def start(self, *modes):
         self.modes = list(modes)
-
-        def listen():
-            try:
-                self.result['code'] = y.listen_windows(self.vault, MODULE, spec='ctrl+alt+b', state=self.state)
-            except SystemExit as exc:
-                self.result['code'] = exc.code
-        self.listener = threading.Thread(target=listen, daemon=True)
-        self.listener.start()
+        self.listener, self.result = listen(self.vault, 'ctrl+alt+b', self.state)
         self.assertTrue(wait_until(lambda: bool(self.brokers), 5))
         return self.brokers[0]
 
@@ -218,6 +218,14 @@ class BrokerRecoveryTest(unittest.TestCase):
     def press(self):
         self.session.press(0x4003, ord('B'))
 
+    def assert_uncounted(self, owner):
+        """The capture ended with DONE: nothing is replayed, and no failure is counted or reported."""
+        self.assertTrue(owner.done_seen)
+        self.assertEqual(sum(m['type'] == 'ACTIVATE' for m in owner.sent), 1)
+        self.assertEqual(self.owners[-1].sent, [])
+        self.assertNotIn('gecici hata', self.log())
+        self.assertNotIn('sonucu bilinmiyor', self.log())
+
     def test_one_warm_timeout_keeps_listener_and_rewarms(self):
         self.start('warm_timeout', 'normal')
         self.assert_recovered()
@@ -260,24 +268,16 @@ class BrokerRecoveryTest(unittest.TestCase):
             self.assert_recovered(count=count)
             previous = self.owners[count - 2]
             self.assertTrue(previous.exit_seen.is_set())
-            self.assertTrue(previous.done_seen)
             self.assertFalse(previous.read_thread.is_alive())
-            self.assertEqual(sum(m['type'] == 'ACTIVATE' for m in previous.sent), 1)
-            self.assertEqual(self.owners[-1].sent, [])
-        self.assertNotIn('gecici hata', self.log())
-        self.assertNotIn('sonucu bilinmiyor', self.log())
+            self.assert_uncounted(previous)
 
     def test_final_packets_queued_during_eof_check_preserve_capture_phase(self):
         self.start('eof_delayed_done', 'eof_delayed_active_done', 'normal')
         for count in (2, 3):
             self.press()
             self.assert_recovered(count=count)
-            previous = self.owners[count - 2]
-            self.assertTrue(previous.done_seen)
-            self.assertTrue(previous.eof_queued)
-            self.assertEqual(self.owners[-1].sent, [])
-        self.assertNotIn('gecici hata', self.log())
-        self.assertNotIn('sonucu bilinmiyor', self.log())
+            self.assertTrue(self.owners[count - 2].eof_queued)
+            self.assert_uncounted(self.owners[count - 2])
 
     def test_final_packets_at_activation_deadline_are_drained_before_recovery(self):
         # Expire the handshake before the first receive after ACTIVATE, without
@@ -286,13 +286,8 @@ class BrokerRecoveryTest(unittest.TestCase):
             self.start('eof_delayed_active_done', 'normal')
             self.press()
             self.assert_recovered()
-        previous = self.owners[0]
-        self.assertTrue(previous.eof_queued)
-        self.assertTrue(previous.done_seen)
-        self.assertEqual(sum(m['type'] == 'ACTIVATE' for m in previous.sent), 1)
-        self.assertEqual(self.owners[-1].sent, [])
-        self.assertNotIn('gecici hata', self.log())
-        self.assertNotIn('sonucu bilinmiyor', self.log())
+        self.assertTrue(self.owners[0].eof_queued)
+        self.assert_uncounted(self.owners[0])
 
     def test_stuck_reader_after_exit_has_bounded_wait_and_does_not_replay_capture(self):
         self.start('exit_stuck_reader', 'normal')
@@ -401,10 +396,27 @@ class ProtocolCompatibilityTest(unittest.TestCase):
                 self.assertTrue(y._protocol_valid(released_message(kind, instance), instance, (kind,)))
 
 
+class LegacyListenerWindowTest(unittest.TestCase):
+    """After an update the running listener is still the old state copy until `yakala kur`, but it
+    starts the vault's new module with `--hazir` and no `--instance`, then writes one context line."""
+
+    def test_protocol_only_with_an_instance(self):
+        with patch.object(y.os, 'name', 'nt'), \
+                patch.object(y, '_windows_warm_popup', return_value={'status': 'protokol'}) as new, \
+                patch.object(y, '_context_line_popup', return_value={'status': 'satir'}) as old:
+            self.assertEqual(y.warm_popup('v', 's', 'a' * 32), {'status': 'protokol'})
+            self.assertEqual(y.warm_popup('v', 's'), {'status': 'satir'})
+        new.assert_called_once_with('v', 's', 'a' * 32)
+        old.assert_called_once_with('v', 's')
+
+    def test_a_legacy_context_line_is_not_a_protocol_message(self):
+        # What a 3.10 listener writes: without the line path, the new window aborts on it and no popup opens.
+        legacy = {'uygulama': 'chrome', 'pencere': 'Sayfa - Google Chrome', 'url': 'https://example.com/'}
+        self.assertFalse(y._protocol_valid(legacy, 'a' * 32, ('ACTIVATE', 'FOCUS', 'STOP')))
+
+
 class JsonPipeDirectTest(unittest.TestCase):
     def test_real_pipe_eof_is_terminal(self):
-        import io
-        import os
         fd, write = os.pipe()
         reader = os.fdopen(fd, 'rb')
         os.close(write)
@@ -415,8 +427,6 @@ class JsonPipeDirectTest(unittest.TestCase):
         self.assertFalse(pipe.read_thread.is_alive())
 
     def test_only_transient_errors_are_retried_with_a_bound(self):
-        import errno
-        import io
         for code, expected in ((errno.EAGAIN, 4), (errno.EINTR, 4), (errno.EIO, 1)):
             with self.subTest(code=code):
                 class Reader(io.BytesIO):
@@ -433,8 +443,6 @@ class JsonPipeDirectTest(unittest.TestCase):
                     pipe.finish()
 
     def test_transient_error_recovers_before_eof(self):
-        import errno
-        import io
         class Reader(io.BytesIO):
             calls = 0
             def readline(self, limit):
@@ -448,11 +456,248 @@ class JsonPipeDirectTest(unittest.TestCase):
         self.assertEqual(pipe.receive(), {'type': 'READY'})
 
     def test_malformed_message_is_terminal(self):
-        import io
         pipe = y._JsonPipe(io.BytesIO(b'invalid\n{"type":"READY"}\n'), io.BytesIO())
         self.addCleanup(pipe.finish)
         self.assertTrue(pipe.failed.wait(1))
         self.assertIsNone(pipe.receive())
+
+
+# A child on the far side of the Windows popup protocol: the real _JsonPipe on its own stdio.
+PIPE_CHILD = textwrap.dedent('''
+    import sys, time
+    sys.path.insert(0, sys.argv[1])
+    import beyin_v3_yakala as yakala
+    pipe = yakala._JsonPipe(sys.stdin.buffer, sys.stdout.buffer)
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline and not pipe.failed.is_set():
+        message = pipe.receive()
+        if message is not None:
+            pipe.send({'type': 'ECHO', 'got': message})
+        time.sleep(0.01)
+    pipe.finish()
+    sys.exit(0 if pipe.failed.is_set() else 5)
+''')
+
+SLOW_WRITER = textwrap.dedent('''
+    import sys, time
+    out = sys.stdout.buffer
+    time.sleep(0.1)  # a slow start, as a popup that is still building its window
+    out.write(b'{"type":"REA'); out.flush()
+    time.sleep(0.1)  # half a packet waits in the pipe
+    out.write(b'DY","n":1}\\n{"type":"ACTIVE","n":2}\\n'); out.flush()
+    line = sys.stdin.buffer.readline()
+    out.write(line); out.flush()
+''')
+
+
+class RealPipeTest(unittest.TestCase):
+    """Delays and split packets on a real OS pipe (anonymous pipes from the job-assigned spawn
+    on Windows) are waited for; only the end of the stream ends the channel."""
+
+    def spawn(self, code, *args):
+        owned = y._OwnedProcess([sys.executable, '-c', code, *args], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=inherited_env())
+        self.addCleanup(owned.close)
+        for stream in (owned.process.stdin, owned.process.stdout):
+            self.addCleanup(stream.close)
+        return owned.process
+
+    def test_slow_and_split_packets_do_not_drop_the_pipe(self):
+        child = self.spawn(SLOW_WRITER)
+        pipe = y._JsonPipe(child.stdout, child.stdin)
+        self.addCleanup(pipe.finish, 0)
+        received, deadline = [], time.monotonic() + 10
+        while len(received) < 2 and time.monotonic() < deadline:
+            message = pipe.receive()
+            if message is None:
+                self.assertFalse(pipe.failed.is_set(), received)  # waiting is not a disconnect
+                time.sleep(0.01)
+            else:
+                received.append(message)
+        self.assertEqual(received, [{'type': 'READY', 'n': 1}, {'type': 'ACTIVE', 'n': 2}])
+        self.assertFalse(pipe.failed.is_set())
+        self.assertTrue(pipe.send({'type': 'ACTIVATE', 'n': 3}))
+        deadline = time.monotonic() + 10
+        echoed = None
+        while echoed is None and time.monotonic() < deadline:
+            echoed = pipe.receive()
+            time.sleep(0.01)
+        self.assertEqual(echoed, {'type': 'ACTIVATE', 'n': 3})
+        child.wait(timeout=10)
+        self.assertTrue(pipe.failed.wait(5))  # the real end of the stream is terminal
+
+    def test_popup_side_pipe_waits_for_split_parent_packets(self):
+        child = self.spawn(PIPE_CHILD, str(SCRIPTS))
+        writer = child.stdin
+        for part in (b'{"type":"ACT', b'IVATE","capture_id":"', b'ab"}\n'):
+            writer.write(part)
+            writer.flush()
+            time.sleep(0.1)
+        lines = []
+        reader = threading.Thread(target=lambda: lines.append(child.stdout.readline()), daemon=True)
+        reader.start()
+        reader.join(10)
+        self.assertEqual([json.loads(line) for line in lines],
+                         [{'type': 'ECHO', 'got': {'type': 'ACTIVATE', 'capture_id': 'ab'}}])
+        self.assertIsNone(child.poll())  # still connected after the slow packet
+        writer.close()  # parent gone: the child's reader sees EOF and the popup ends
+        self.assertEqual(child.wait(timeout=10), 0)
+
+
+class WindowsVenvCommandTest(unittest.TestCase):
+    """A Windows venv's python.exe is a redirector that starts the base interpreter as its own child, but
+    the broker accepts READY only from the process it started: every helper starts the base interpreter
+    itself, with __PYVENV_LAUNCHER__ naming the venv, as multiprocessing does (bpo-35797)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='yakala-venv-test-')
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.vault, self.state = root / 'vault', root / 'state'
+        self.vault.mkdir()
+        self.venv, self.base = root / 'venv/Scripts', root / 'base'
+        self.venv.mkdir(parents=True)
+        self.base.mkdir()
+        (root / 'venv/pyvenv.cfg').write_text('home = %s\n' % self.base, encoding='utf-8')
+        for folder in (self.venv, self.base):
+            for name in ('python.exe', 'pythonw.exe'):
+                (folder / name).write_bytes(b'')
+        self.spawned = []
+
+    def capture(self, command, **options):
+        self.spawned.append((list(command), dict(options.get('env') or {})))
+        raise OSError('captured')
+
+    def use_sys(self, platform='win32', executable=None, base=None, in_venv=True):
+        start_patches(self, patch.object(y, 'sys', WindowsEyes(
+            sys, platform=platform, executable=str(executable or self.venv / 'pythonw.exe'),
+            _base_executable=str(base or self.base / 'pythonw.exe'),
+            prefix=str(self.venv.parent if in_venv else self.base), base_prefix=str(self.base))))
+
+    def listener_spawn(self):
+        """Run the real listener until its first warm popup is started; return (command, env)."""
+        FakeSession().install(self)
+        start_patches(self, patch.object(y, '_clipboard_sequence', return_value=10),
+                      patch.object(y, '_OwnedProcess', side_effect=self.capture))
+        thread, _result = listen(self.vault, 'ctrl+alt+b', self.state)
+        try:
+            self.assertTrue(wait_until(lambda: bool(self.spawned), 10))
+        finally:
+            if thread.is_alive():
+                y._windows_stop_listener(self.vault, timeout=5)
+            thread.join(10)
+        self.assertFalse(thread.is_alive())
+        command, env = self.spawned[0]
+        self.assertEqual(command[2:5], ['pencere', '--vault', str(self.vault.resolve())])
+        self.assertIn('--hazir', command)
+        return command, env
+
+    def test_listener_starts_the_base_interpreter_with_the_venv_named(self):
+        self.use_sys()
+        command, env = self.listener_spawn()
+        self.assertEqual(command[0], str(self.base / 'python.exe'))
+        self.assertEqual(env.get('__PYVENV_LAUNCHER__'), str(self.venv / 'python.exe'))
+        # The broker's own variables survive next to the venv marker.
+        self.assertEqual(env.get('PYTHONIOENCODING'), 'utf-8')
+        self.assertTrue(env.get('TMP'))
+
+    def test_reader_starts_the_base_interpreter_with_the_venv_named(self):
+        self.use_sys()
+        with patch.object(y, '_OwnedProcess', side_effect=self.capture):
+            self.assertEqual(y._windows_read('clipboard', {}, 1.0), {'error': 'reader-failed'})
+        command, env = self.spawned[0]
+        self.assertEqual(command[0], str(self.base / 'python.exe'))
+        self.assertEqual(command[2:], ['_win-read', 'clipboard'])
+        self.assertEqual(env.get('__PYVENV_LAUNCHER__'), str(self.venv / 'python.exe'))
+        self.assertEqual(env.get('PYTHONIOENCODING'), 'utf-8')
+
+    def test_plain_install_keeps_its_own_interpreter(self):
+        self.use_sys(executable=self.base / 'pythonw.exe', base=self.base / 'pythonw.exe', in_venv=False)
+        command, env = self.listener_spawn()
+        self.assertEqual(command[0], str(self.base / 'python.exe'))
+        self.assertEqual(env.get('__PYVENV_LAUNCHER__'), os.environ.get('__PYVENV_LAUNCHER__'))
+
+    def test_outside_a_venv_a_different_base_path_is_not_followed(self):
+        # A packaged install can report another _base_executable without being a venv.
+        self.use_sys(in_venv=False)
+        self.assertEqual(y._windows_python(), str(self.venv / 'python.exe'))
+
+    def test_missing_base_interpreter_falls_back_to_the_venv(self):
+        for name in ('python.exe', 'pythonw.exe'):
+            (self.base / name).unlink()
+        self.use_sys()
+        command, env = self.listener_spawn()
+        self.assertEqual(command[0], str(self.venv / 'python.exe'))
+        self.assertEqual(env.get('__PYVENV_LAUNCHER__'), os.environ.get('__PYVENV_LAUNCHER__'))
+
+    def test_other_platforms_are_unchanged(self):
+        # A POSIX venv interpreter is a link, not a redirector: nothing to bypass.
+        self.use_sys(platform='linux', executable=self.venv / 'python.exe', base=self.base / 'python.exe')
+        self.assertEqual(y._windows_python(), str(self.venv / 'python.exe'))
+        with patch.object(y, '_OwnedProcess', side_effect=self.capture):
+            y._windows_read('clipboard', {}, 1.0)
+        self.assertEqual(self.spawned[0][1].get('__PYVENV_LAUNCHER__'), os.environ.get('__PYVENV_LAUNCHER__'))
+
+
+POPUP = '''
+import json, os, sys
+instance = sys.argv[sys.argv.index('--instance') + 1]
+with open(os.environ['YAKALA_VENV_TEST_OUT'], 'w', encoding='utf-8') as out:
+    json.dump({'pid': os.getpid(), 'prefix': sys.prefix}, out)
+message = dict(type='READY', instance=instance, schema=%d, version=%r, hwnd=4242, pid=os.getpid())
+sys.stdout.buffer.write(json.dumps(message).encode() + b'\\n')
+sys.stdout.buffer.flush()
+sys.stdin.buffer.readline()
+'''
+
+DRIVER = '''
+import json, os, sys, time
+sys.path.insert(0, sys.argv[1])
+import beyin_v3_yakala as y
+popup = sys.argv[2]
+events, logs = {'ready': False, 'failure': False}, []
+broker = y._WindowsPopupBroker(lambda *extra: [y._windows_python(), popup, *extra], grant=lambda pid: True,
+                               log=logs.append, validate_window=lambda hwnd, pid: True,
+                               on_ready=lambda: events.__setitem__('ready', True),
+                               on_failure=lambda: events.__setitem__('failure', True))
+end = time.monotonic() + 60
+while time.monotonic() < end and not (events['ready'] or events['failure'] or broker.error):
+    time.sleep(0.05)
+started = broker.owned.process.pid if broker.owned else None
+error = broker.error
+broker.close()
+print(json.dumps({'events': events, 'error': error, 'logs': logs, 'started': started,
+                  'prefix': sys.prefix}))
+'''
+
+
+@unittest.skipUnless(WINDOWS, 'the venv redirector exists only on Windows')
+class RealWindowsVenvTest(unittest.TestCase):
+    """End to end on Windows: a real venv, its real redirector, the real broker."""
+
+    def test_popup_from_a_venv_is_accepted_and_keeps_the_venv(self):
+        import venv
+        with tempfile.TemporaryDirectory(prefix='yakala-venv-real-') as tmp:
+            root = Path(tmp)
+            venv.EnvBuilder(with_pip=False, symlinks=False).create(root / 'env')
+            python = root / 'env/Scripts/python.exe'
+            self.assertTrue(python.is_file())
+            popup, driver, out = root / 'popup.py', root / 'driver.py', root / 'popup.json'
+            popup.write_text(POPUP % (y.WIN_CAPTURE_SCHEMA, y.WIN_CAPTURE_VERSION), encoding='utf-8')
+            driver.write_text(DRIVER, encoding='utf-8')
+            env = inherited_env()
+            env.update(YAKALA_VENV_TEST_OUT=str(out), PYTHONDONTWRITEBYTECODE='1')
+            env.pop('__PYVENV_LAUNCHER__', None)
+            done = subprocess.run([str(python), str(driver), str(SCRIPTS), str(popup)], env=env,
+                                  capture_output=True, text=True, timeout=180)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            result = json.loads(done.stdout.strip().splitlines()[-1])
+            self.assertTrue(result['events']['ready'], result)
+            self.assertIsNone(result['error'], result)
+            child = json.loads(out.read_text(encoding='utf-8'))
+            # The popup runs inside the venv, and it is the process the broker started.
+            self.assertEqual(os.path.normcase(child['prefix']), os.path.normcase(result['prefix']))
+            self.assertEqual(child['pid'], result['started'])
 
 
 if __name__ == '__main__':

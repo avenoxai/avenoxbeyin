@@ -1,16 +1,15 @@
-"""Windows side of the capture tool (yakala): console output and the hotkey listener (#268).
+"""Windows side of the capture tool (yakala): the hotkey listener, its installation and its shortcuts.
 
-Three layers. The output tests set the console's encoding with PYTHONIOENCODING and run on
-every OS. The flow tests drive the listener against an in-memory model of the few Win32
-calls it makes, so its rules (one listener per logon session, stop by name, status only after
-the key is registered) hold everywhere. The Windows-only tests call the real API: RegisterHotKey,
-the named mutex and event, and shortcuts written through the shell's link object. They skip, with a line
-on stderr, when the session cannot register a hotkey at all (no interactive desktop).
+The flow tests drive the listener against an in-memory model of the few Win32 calls it makes, so its
+rules (one listener per logon session, stop by name, status only after the key is registered) hold on
+every OS. The Windows-only tests call the real API: RegisterHotKey, the named mutex and event, and
+shortcuts written through the shell's link object. They skip, with a line on stderr, when the session
+cannot register a hotkey at all (no interactive desktop).
 """
 import base64
+import contextlib
 import ctypes
 import errno
-import io
 import json
 import os
 from pathlib import Path
@@ -29,9 +28,7 @@ from v3_package_helpers import ScratchDirectory, inherited_env, install, snapsho
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
 MODULE = SCRIPTS / 'beyin_v3_yakala.py'
-INBOX = '📥 000-Inbox/Yakala'
 KEY = 'ctrl+alt+shift+f9'  # unlikely to be taken on a developer machine or a CI runner
-UTF8 = ('utf-8', 'utf8', 'UTF8', 'cp65001')  # one encoding under the names a stream may report
 WINDOWS = os.name == 'nt'
 sys.path.insert(0, str(SCRIPTS))
 import beyin_v3_yakala as yakala  # noqa: E402
@@ -42,555 +39,28 @@ def wait_until(check, seconds=30.0):
     while time.monotonic() < deadline:
         if check():
             return True
-        time.sleep(0.05)
+        time.sleep(0.01)
     return bool(check())
 
 
-class ConsoleOutputTest(unittest.TestCase):
-    """A piped Windows console is cp1254 or cp1252; neither can encode the inbox emoji. A UTF-8
-    stream (macOS, Linux, PYTHONUTF8) keeps the characters as 3.9.0 printed them."""
+def start_patches(test, *patchers):
+    for patcher in patchers:
+        patcher.start()
+        test.addCleanup(patcher.stop)
 
-    def setUp(self):
-        self.tmp = ScratchDirectory(prefix='v3-yakala-out-')
-        self.addCleanup(self.tmp.cleanup)
-        root = Path(self.tmp.name)
-        self.vault, self.state = root / 'Örnek Beyin', root / 'state'
-        self.vault.mkdir()
-        self.env = inherited_env(BEYIN_V3_NO_SPAWN='1', PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8',
-                                 HOME=str(root / 'home'), APPDATA=str(root / 'appdata'))
-        result = install(self.vault, self.state, self.env)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        (self.vault / INBOX).parent.mkdir(exist_ok=True)  # the starter inbox: an emoji in every path printed
 
-    def entry(self, encoding, *args):
-        result = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'yakala', *args], capture_output=True,
-                                env=dict(self.env, PYTHONIOENCODING=encoding), cwd=self.vault, timeout=120)
-        self.assertEqual(result.returncode, 0, (encoding, args, result.stderr))
-        self.raw = result.stdout
-        if encoding in UTF8:
-            # Literal characters: nobody reads a card title as a row of \u escapes.
-            self.assertIsNone(re.search(rb'(?<!\\)\\u[0-9a-fA-F]{4}', result.stdout), (encoding, args))
-        else:
-            # ASCII bytes mean the same under every decoder a caller may use for the pipe.
-            self.assertTrue(result.stdout.isascii(), (encoding, args, result.stdout[:200]))
-        return json.loads(result.stdout.decode('utf-8'))
+def listen(vault, spec, state=None):
+    """listen_windows() on a thread; its exit code or message lands in the returned dictionary."""
+    result = {}
 
-    def carries(self, encoding, text):
-        """`text` as the last output must hold it: itself on UTF-8, its JSON escapes on a code page."""
-        self.assertIn(text.encode('utf-8') if encoding in UTF8 else json.dumps(text)[1:-1].encode('ascii'), self.raw)
-
-    def test_json_is_readable_on_utf8_and_ascii_on_legacy_code_pages(self):
-        note, encodings = 'Şifre ve Müşteri Arşiv notu, Iğdır', ('utf-8', 'cp1254', 'cp1252')
-        for number, encoding in enumerate(encodings, 1):
-            with self.subTest(encoding=encoding):
-                text = note + ' ' + str(number)
-                installed = self.entry(encoding, 'kur', '--kisayol-yok')
-                self.carries(encoding, INBOX)
-                self.assertEqual(installed['klasor'], INBOX)
-                self.assertTrue((self.vault / installed['web_clipper_sablonu']).is_file())
-                added = self.entry(encoding, 'ekle', '--metin', text)
-                self.assertTrue(added['path'].startswith(INBOX + '/'), added['path'])
-                self.assertTrue((self.vault / added['path']).is_file())
-                listed = self.entry(encoding, 'liste')
-                self.carries(encoding, text)
-                # A command that failed after writing its card left a second card on the retry.
-                self.assertEqual(listed['bekleyen'], 1)
-                self.assertIn(text, [card['baslik'] for card in listed['kartlar']])
-                processed = self.entry(encoding, 'isle', '--ses-yok')  # a typed note: nothing is fetched
-                self.assertEqual([(card['id'], card['durum']) for card in processed['kartlar']], [(added['id'], 'cikarildi')])
-                self.assertTrue(processed['kartlar'][0]['ham'].startswith(INBOX + '/.ham/'), processed['kartlar'][0])
-                self.assertEqual(self.entry(encoding, 'durum')['klasor'], INBOX)
-                self.assertEqual(self.entry(encoding, 'sablon')['path'], INBOX)
-        # Whatever the stream, the same values: the read-only commands, once per encoding.
-        for command in (['liste'], ['liste', '--durum', 'cikarildi'], ['durum'], ['sablon']):
-            first, *others = [self.entry(encoding, *command) for encoding in encodings]
-            self.assertEqual(others, [first, first], command)
-        self.assertEqual(len(self.entry('cp1254', 'liste', '--durum', 'cikarildi')['kartlar']), 3)
-
-    def test_the_stream_decides_not_the_platform(self):
-        self.entry('utf-8', 'kur', '--kisayol-yok')
-        for encoding in UTF8 + ('cp857', 'ascii', 'latin-1'):
-            with self.subTest(encoding=encoding):
-                self.assertEqual(self.entry(encoding, 'durum')['klasor'], INBOX)
-                self.carries(encoding, INBOX)
-
-    def test_durum_writes_nothing(self):
-        self.entry('utf-8', 'kur', '--kisayol-yok')
-        before = (snapshot(self.vault), snapshot(self.state))
-        self.entry('cp1254', 'durum')
-        self.assertEqual((snapshot(self.vault), snapshot(self.state)), before)
-
-    @unittest.skipIf(WINDOWS, 'needs a POSIX pseudo terminal')
-    def test_human_text_survives_a_legacy_terminal(self):
-        """The module run on its own (the listener and Send To do that) prints text for a person."""
-        import pty
-        import select
-        master, slave = pty.openpty()
-        process = subprocess.Popen([sys.executable, str(self.vault / '.claude/scripts/beyin_v3_yakala.py'), '--vault',
-                                    str(self.vault), 'ekle', '--metin', 'Müşteri notu'], stdin=subprocess.DEVNULL,
-                                   stdout=slave, stderr=subprocess.PIPE, env=dict(self.env, PYTHONIOENCODING='cp1254'),
-                                   cwd=self.vault)
-        os.close(slave)
-        shown = b''
+    def run():
         try:
-            while select.select([master], [], [], 60)[0]:
-                try:
-                    chunk = os.read(master, 4096)
-                except OSError:  # Linux reports the closed terminal as EIO
-                    break
-                if not chunk:
-                    break
-                shown += chunk
-        finally:
-            os.close(master)
-            error = process.stderr.read()
-            process.stderr.close()
-            process.wait(60)
-        self.assertEqual(process.returncode, 0, error)
-        self.assertIn(b'Beyne atildi: ? 000-Inbox/Yakala/', shown)
-        self.assertEqual(len(list((self.vault / INBOX).glob('*.md'))), 1)
-
-
-class JsonTextTest(unittest.TestCase):
-    def test_encoding_names_and_fallbacks(self):
-        value = {'klasor': INBOX, 'baslik': 'Şifre ve Iğdır'}
-        readable = json.dumps(value, ensure_ascii=False, indent=2)
-        escaped = json.dumps(value, ensure_ascii=True, indent=2)
-        self.assertNotEqual(readable, escaped)
-        for name in UTF8 + ('UTF-8', 'utf_8'):
-            self.assertEqual(yakala._json_text(value, Mock(encoding=name, closed=False)), readable, name)
-        for name in ('cp1254', 'cp1252', 'cp857', 'ascii', 'latin-1', 'utf-16', 'utf-8-sig', 'no-such-codec', '', None):
-            self.assertEqual(yakala._json_text(value, Mock(encoding=name, closed=False)), escaped, name)
-        self.assertEqual(yakala._json_text(value, object()), escaped)  # a replaced stdout without the attributes
-        self.assertEqual(yakala._json_text(value, io.StringIO()), escaped)
-        stream = io.TextIOWrapper(io.BytesIO(), encoding='utf-8')
-        self.assertEqual(yakala._json_text(value, stream), readable)
-        stream.detach()  # still reports 'utf-8', but nothing can be written to it
-        self.assertEqual(yakala._json_text(value, stream), escaped)
-        self.assertEqual(yakala._json_text(value, Mock(encoding='utf-8', closed=True)), escaped)
-        # A lone surrogate (a file name the system could not decode) cannot be written as UTF-8.
-        self.assertEqual(yakala._json_text({'ad': 'x\udcff'}, Mock(encoding='utf-8', closed=False)),
-                         '{\n  "ad": "x\\udcff"\n}')
-
-
-@unittest.skipUnless(WINDOWS, 'the waiting window is a real Windows process')
-class WarmWindowTest(unittest.TestCase):
-    """`pencere --hazir` as the listener starts it: alive to Windows while it waits, gone when the pipe closes."""
-
-    def top_level_windows(self, pid):
-        user32 = ctypes.windll.user32
-        found = []
-        callback = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
-
-        def each(hwnd, _param):
-            owner = ctypes.c_ulong()
-            user32.GetWindowThreadProcessId(ctypes.c_void_p(hwnd), ctypes.byref(owner))
-            if owner.value == pid:
-                found.append(hwnd)
-            return True
-        user32.EnumWindows(callback(each), None)
-        return found
-
-    def assert_windows_answer(self, child, seconds=20.0):
-        """Every top-level window of `child` answers WM_NULL in one pass, retried until `seconds` pass.
-
-        A single 2 s probe failed on a loaded runner (#1399, shard 1/2); a window that never reads
-        messages, the regression this guards, still fails every pass and the last one is reported.
-        """
-        user32 = ctypes.WinDLL('user32', use_last_error=True)  # own instance: argtypes stay local
-        send = user32.SendMessageTimeoutW
-        send.argtypes = (ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t, ctypes.c_uint,
-                         ctypes.c_uint, ctypes.POINTER(ctypes.c_size_t))
-        send.restype = ctypes.c_ssize_t
-        user32.IsHungAppWindow.argtypes, user32.IsHungAppWindow.restype = (ctypes.c_void_p,), ctypes.c_int
-        started = time.monotonic()
-        passes, last = 0, None
-        while True:
-            passes += 1
-            self.assertIsNone(child.poll(), f'the waiting window exited early with {child.returncode}')
-            windows, failed = self.top_level_windows(child.pid), []
-            for hwnd in windows:
-                answer = ctypes.c_size_t()
-                ctypes.set_last_error(0)
-                # WM_NULL with SMTO_ABORTIFHUNG: a window that stopped reading messages times out here.
-                if not send(hwnd, 0, 0, 0, 0x0002, 2000, ctypes.byref(answer)):
-                    # GetLastError 1460: timed out, 1400: the handle is gone; hung: IsHungAppWindow.
-                    failed.append({'hwnd': hwnd, 'GetLastError': ctypes.get_last_error(),
-                                   'hung': bool(user32.IsHungAppWindow(hwnd))})
-            if windows and not failed:
-                return
-            last = {'windows': len(windows), 'failed': failed}
-            if time.monotonic() - started >= seconds:
-                break
-            time.sleep(0.25)
-        self.fail(f'no pass where every window answered in {time.monotonic() - started:.1f} s '
-                  f'({passes} passes); last pass: {last}')
-
-    def test_waiting_window_answers_messages_and_exits_when_the_pipe_closes(self):
-        vault = Path(tempfile.mkdtemp(prefix='v3-yakala-hazir-'))
-        self.addCleanup(shutil.rmtree, vault, True)
-        child = subprocess.Popen([sys.executable, str(MODULE), 'pencere', '--vault', str(vault), '--hazir'],
-                                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                 env=inherited_env())
-
-        def stop_child():
-            if child.stdin and not child.stdin.closed:
-                child.stdin.close()
-            if child.poll() is None:
-                child.kill()
-            child.wait(15)
-        self.addCleanup(stop_child)
-        self.assertTrue(wait_until(lambda: self.top_level_windows(child.pid), 30), 'Tk never created a window')
-        time.sleep(0.5)  # well past start-up: from here on it only waits for the key
-        self.assert_windows_answer(child)
-        child.stdin.close()
-        self.assertEqual(child.wait(15), 0)
-
-    def test_warm_window_with_instance_exits_cleanly_on_stop(self):
-        vault = Path(tempfile.mkdtemp(prefix='v3-yakala-hazir-inst-'))
-        self.addCleanup(shutil.rmtree, vault, True)
-        instance = 'b' * 32
-        child = subprocess.Popen([sys.executable, str(MODULE), 'pencere', '--vault', str(vault),
-                                  '--hazir', '--instance', instance],
-                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                 env=inherited_env())
-
-        def stop_child():
-            for stream in (child.stdin, child.stdout, child.stderr):
-                if stream and not stream.closed:
-                    try:
-                        stream.close()
-                    except Exception:
-                        pass
-            if child.poll() is None:
-                child.kill()
-            child.wait(15)
-        self.addCleanup(stop_child)
-        ready_line = child.stdout.readline()
-        self.assertIn(b'"type":"READY"', ready_line)
-        # Broker sends STOP when window is dismissed or replaced
-        child.stdin.write(json.dumps(yakala._protocol_message('STOP', instance)).encode('ascii') + b'\n')
-        child.stdin.flush()
-        self.assertEqual(child.wait(10), 0)
-        stderr_output = child.stderr.read()
-        self.assertNotIn(b'_enter_buffered_busy', stderr_output)
-
-
-class LegacyListenerWindowTest(unittest.TestCase):
-    """After an update the running listener is still the old state copy until `yakala kur`, but it
-    starts the vault's new module with `--hazir` and no `--instance`, then writes one context line."""
-
-    def test_protocol_only_with_an_instance(self):
-        with patch.object(yakala.os, 'name', 'nt'), \
-                patch.object(yakala, '_windows_warm_popup', return_value={'status': 'protokol'}) as new, \
-                patch.object(yakala, '_context_line_popup', return_value={'status': 'satir'}) as old:
-            self.assertEqual(yakala.warm_popup('v', 's', 'a' * 32), {'status': 'protokol'})
-            self.assertEqual(yakala.warm_popup('v', 's'), {'status': 'satir'})
-        new.assert_called_once_with('v', 's', 'a' * 32)
-        old.assert_called_once_with('v', 's')
-
-    def test_a_legacy_context_line_is_not_a_protocol_message(self):
-        # What a 3.10 listener writes: without the line path, the new window aborts on it and no popup opens.
-        legacy = {'uygulama': 'chrome', 'pencere': 'Sayfa - Google Chrome', 'url': 'https://example.com/'}
-        self.assertFalse(yakala._protocol_valid(legacy, 'a' * 32, ('ACTIVATE', 'FOCUS', 'STOP')))
-
-
-class BrowserUrlTest(unittest.TestCase):
-    """The active tab's link comes from the browser's own address bar; anything else is not a link."""
-
-    def test_address_bar_values(self):
-        self.assertIsNone(yakala.tab_url('youtube.com/watch?v=abc\r\n'))
-        self.assertIsNone(yakala.tab_url('http://127.0.0.1:8080/x'))
-        self.assertEqual(yakala.tab_url('https://github.com/avenoxai'), 'https://github.com/avenoxai')
-        for value in ('yarim kalmis arama', 'brave://settings', 'localhost', 'http://10.0.0.1/', 'https://user:pass@example.com/', 'https://[broken/', 'https://example.com:bad/', '', None):
-            self.assertIsNone(yakala.tab_url(value), value)
-
-    def test_a_private_browser_tab_does_not_override_clipboard_capture(self):
-        with patch.object(yakala, '_windows_read', return_value={'value': 'http://127.0.0.1:8080/panel'}):
-            self.assertIsNone(yakala.windows_browser_url(42, 'chrome'))
-
-    def test_each_browser_is_asked_for_its_own_address_bar_class(self):
-        with patch.object(yakala, '_windows_read', return_value={'value': 'https://github.com/avenoxai'}) as read:
-            self.assertEqual(yakala.windows_browser_url(42, 'Brave'), 'https://github.com/avenoxai')
-            self.assertEqual(yakala.windows_browser_url(42, 'msedge'), 'https://github.com/avenoxai')
-            self.assertIsNone(yakala.windows_browser_url(42, 'not-a-browser'))
-        self.assertEqual([c.args[1]['class'] for c in read.call_args_list], ['BraveOmniboxViewViews', 'OmniboxViewViews'])
-
-    def test_reader_failure_falls_back_to_the_clipboard(self):
-        for returned in ({'error': 'timeout'}, {'value': None}, {'value': 'chrome://settings'}):
-            with patch.object(yakala, '_windows_read', return_value=returned):
-                self.assertIsNone(yakala.windows_browser_url(42, 'chrome'))
-
-    def test_timeout_is_passed_to_an_independent_reader_each_time(self):
-        with patch.object(yakala, '_windows_read', side_effect=[{'error': 'timeout'}, {'value': 'https://example.com/'}]) as read:
-            self.assertIsNone(yakala.windows_browser_url(42, 'chrome', timeout=0.1))
-            self.assertEqual(yakala.windows_browser_url(42, 'chrome', timeout=0.1), 'https://example.com/')
-        self.assertEqual(read.call_count, 2)
-        self.assertEqual([c.args[2] for c in read.call_args_list], [0.1, 0.1])
-
-    @unittest.skipUnless(WINDOWS, 'IsHungAppWindow is Windows only')
-    def test_a_hung_window_is_not_asked_at_all(self):
-        with patch.object(ctypes.windll.user32, 'IsHungAppWindow', return_value=1), \
-                patch.object(yakala, '_windows_read') as read:
-            self.assertIsNone(yakala.windows_browser_url(42, 'chrome'))
-        read.assert_not_called()  # the isolated reader process is never started
-
-    @unittest.skipUnless(WINDOWS, 'UI Automation is Windows only')
-    def test_real_ui_automation_with_a_dead_window_gives_nothing_and_releases_com(self):
-        # The real COM path end to end: ElementFromHandle fails on a closed handle and nothing escapes.
-        self.assertIsNone(yakala.windows_browser_url(0, 'chrome'))
-        seen = {}
-
-        def run():
-            with self.assertRaises(OSError):
-                yakala._uia_address_bar(0, 'OmniboxViewViews')
-            # Balanced: COM is not left initialised on the thread, so this is a fresh S_OK, not S_FALSE.
-            seen['again'] = ctypes.windll.ole32.CoInitializeEx(None, 2)
-            ctypes.windll.ole32.CoUninitialize()
-        worker = threading.Thread(target=run)
-        worker.start()
-        worker.join(10)
-        self.assertEqual(seen.get('again'), 0)
-
-
-class WindowsCaptureModelTest(unittest.TestCase):
-    def test_title_suffixes_and_known_edge_profile(self):
-        for title, app, profile, expected in (
-                ('Video - YouTube - Opera Air', 'opera', None, 'Video - YouTube'),
-                ('Sayfa — Mozilla Firefox', 'firefox', None, 'Sayfa'),
-                ('Sayfa - İş - Microsoft Edge', 'msedge', 'İş', 'Sayfa'),
-                ('Sayfa – Microsoft Edge – İş', 'msedge', None, 'Sayfa')):
-            self.assertEqual(yakala._win_page_title(title, app, profile), expected)
-
-    def test_public_ip_and_punycode_follow_upstream_boundary(self):
-        for url in ('https://8.8.8.8/path', 'https://example.xn--p1ai/'):
-            self.assertEqual(yakala.tab_url(url), url)
-        for url in ('http://localhost:3000', 'http://192.168.1.20', 'https://örnek.com', 'file:///C:/secret'):
-            self.assertIsNone(yakala.tab_url(url))
-
-    def test_opera_uses_the_verified_document_reader_never_generic_edit_fields(self):
-        with patch.object(yakala, '_windows_read', return_value={'value': None}) as read:
-            self.assertIsNone(yakala.windows_browser_url(42, 'opera'))
-        self.assertEqual(read.call_args.args[0:2], ('opera', {'hwnd': 42}))
-
-    def test_legacy_context_must_match_foreground_title(self):
-        user = Mock()
-        user.GetForegroundWindow.return_value = 42
-        user.GetWindowTextW.side_effect = lambda _h, buffer, _n: setattr(buffer, 'value', 'Current') or 7
-        with patch.object(ctypes, 'WinDLL', return_value=user, create=True):
-            self.assertEqual(yakala._win_foreground({'pencere': 'Current'}), 42)
-            self.assertEqual(yakala._win_foreground({'pencere': 'Previous'}), 0)
-            self.assertEqual(yakala._win_foreground({'hwnd': 7, 'pencere': 'Current'}), 0)
-            self.assertEqual(yakala._win_foreground({}), 0)
-        with patch.object(yakala, '_win_foreground', return_value=0), \
-                patch.object(yakala, 'windows_browser_url') as uia:
-            context = yakala.windows_enrich({'url': 'https://example.com', 'uygulama': 'opera'})
-            self.assertNotIn('url', context)
-            uia.assert_not_called()
-
-    def test_printwindow_and_both_gdi_selections_are_checked(self):
-        for selection, copied, foreground, expected in (([4, 3], 1, [42, 42], True),
-                ([0], 1, [42], False), ([4, 0], 1, [42], False),
-                ([4, ctypes.c_void_p(-1).value], 1, [42], False),
-                ([4, 3], 0, [42], False), ([4, 3], 1, [42, 7], False)):
-            user, gdi = Mock(), Mock()
-            user.GetForegroundWindow.side_effect = foreground
-            user.IsIconic.return_value = 0
-            user.GetDC.return_value = 1
-
-            def rect(_hwnd, pointer):
-                pointer._obj.left, pointer._obj.top = -100, 0
-                pointer._obj.right, pointer._obj.bottom = -98, 2
-                return 1
-            user.GetWindowRect.side_effect = rect
-            user.PrintWindow.return_value = copied
-            gdi.CreateCompatibleDC.return_value, gdi.CreateCompatibleBitmap.return_value = 2, 3
-            gdi.SelectObject.side_effect = selection
-            gdi.GetDIBits.return_value = 2
-            cleanup = []
-            gdi.DeleteDC.side_effect = lambda _h: cleanup.append('dc')
-            gdi.DeleteObject.side_effect = lambda _h: cleanup.append('bitmap')
-            with self.subTest(selection=selection, copied=copied), \
-                    patch.object(ctypes, 'WinDLL', side_effect=lambda name: user if name == 'user32' else gdi, create=True), \
-                    patch.object(yakala, 'dib_to_png', return_value=(b'png', 2, 2)):
-                self.assertEqual(bool(yakala._win_window_png(42)), expected)
-            self.assertEqual(cleanup, ['dc', 'bitmap'])
-            gdi.BitBlt.assert_not_called()
-            if expected:
-                user.PrintWindow.assert_called_once_with(42, 2, 2)
-
-    def test_foreground_switch_prevents_window_capture(self):
-        with patch.object(yakala, '_win_foreground', return_value=0), patch.object(yakala, '_windows_read') as capture:
-            self.assertIsNone(yakala.window_image({'hwnd': 42}))
-        capture.assert_not_called()  # no capture process for a window that is no longer in front
-
-    def test_focus_does_not_attach_input_queues(self):
-        user = Mock()
-        user.GetForegroundWindow.return_value = 99
-        with patch.object(ctypes, 'WinDLL', return_value=user, create=True):
-            self.assertTrue(yakala._win_focus(99))
-        user.AttachThreadInput.assert_not_called()
-        user.SetForegroundWindow.assert_called_once_with(99)
-
-    def test_escape_scope_follows_the_foreground_while_the_popup_is_open(self):
-        self.assertEqual(yakala._escape_scope(42, 42, 99), 'consume')  # source page in front
-        self.assertEqual(yakala._escape_scope(50, 42, 99), 'pass')  # another window was clicked
-        self.assertIsNone(yakala._escape_scope(99, 42, 99))  # the popup's own Tk binding handles it
-        self.assertIsNone(yakala._escape_scope(None, 42, 99))
-        self.assertEqual(yakala._escape_scope(50, 0, 99), 'pass')
-
-    def test_popup_position_uses_negative_monitor_work_area(self):
-        self.assertEqual(yakala._popup_position((-1920, 0, 0, 1040), 640, 400), (-1280, 228))
-        self.assertEqual(yakala._popup_position((0, -1080, 1920, -40), 640, 400), (640, -852))
-
-    def test_monitor_uses_source_window_and_work_area(self):
-        user = Mock()
-        user.MonitorFromWindow.return_value = 55
-
-        def info(_handle, pointer):
-            work = pointer._obj.work
-            work.left, work.top, work.right, work.bottom = -1920, 0, 0, 1040
-            return 1
-        user.GetMonitorInfoW.side_effect = info
-        with patch.object(ctypes, 'WinDLL', return_value=user, create=True):
-            self.assertEqual(yakala._win_monitor(42), (-1920, 0, 0, 1040))
-        user.MonitorFromWindow.assert_called_once_with(42, 2)
-
-    def test_window_thread_lets_windows_scale_the_layout(self):
-        # The popup lays out in fixed pixels while Tk sizes fonts in points. On a per-monitor-aware
-        # thread at 200% the pixels stay raw and the fonts double, so text overflowed every card.
-        # GDI scaling keeps the layout at 96 DPI and has Windows draw text and lines at the real DPI.
-        for returned, expected in ((1, [-5]), (None, [-5, -1])):
-            user = Mock()
-            user.SetThreadDpiAwarenessContext.return_value = returned
-            with self.subTest(returned=returned), patch.object(ctypes, 'WinDLL', return_value=user, create=True):
-                yakala._win_dpi()
-                requested = [call.args[0].value for call in user.SetThreadDpiAwarenessContext.call_args_list]
-                # never -4: before Windows 10 1809 it stays unaware, not raw pixels
-                self.assertEqual(requested, [ctypes.c_void_p(value).value for value in expected])
-
-    @unittest.skipUnless(WINDOWS, 'Windows DPI contexts')
-    def test_window_thread_sees_the_dpi_its_layout_is_written_for(self):
-        try:
-            import tkinter as tk
-        except ImportError:
-            self.skipTest('tkinter yok')
-        seen = {}
-
-        def build():  # own thread: the context is per thread and must not leak into the test runner
-            yakala._win_dpi()
-            try:
-                root = tk.Tk()
-            except tk.TclError as exc:
-                seen['skip'] = str(exc)
-                return
-            try:
-                root.withdraw()
-                seen['scaling'] = float(root.tk.call('tk', 'scaling'))
-            finally:
-                root.destroy()
-        worker = threading.Thread(target=build, daemon=True)  # a stuck Tk must not hold the interpreter open
-        worker.start()
-        worker.join(30)
-        self.assertFalse(worker.is_alive(), 'Tk did not open within 30 seconds')
-        if 'skip' in seen:
-            self.skipTest('Tk acilamadi: ' + seen['skip'])
-        # 96 DPI in points: 12 pt is 16 px at every display scale, as the pixel layout assumes.
-        # Tk derives it from the screen width rounded to whole millimetres (1366 px: 1.3349), so allow
-        # that; the smallest real inflation, 125%, is 1.667.
-        self.assertAlmostEqual(seen['scaling'], 96 / 72, delta=0.01)
-
-    def test_clipboard_reads_never_share_a_stuck_worker_gate(self):
-        with patch.object(yakala, '_windows_read', side_effect=[{'error': 'timeout'}, {'text': 'new', 'sequence': 8}]) as read:
-            self.assertEqual(yakala._windows_clipboard(), {'error': 'timeout'})
-            self.assertEqual(yakala._windows_clipboard()['text'], 'new')
-        self.assertEqual(read.call_count, 2)
-
-    def test_stop_timeout_and_failed_signal_are_errors(self):
-        kernel = Mock()
-        kernel.OpenEventW.return_value = 42
-        kernel.SetEvent.return_value = 1
-        with patch.object(yakala, '_win32', return_value=(Mock(), kernel)):
-            with self.assertRaises(TimeoutError):
-                yakala._windows_stop_listener(timeout=0)
-            kernel.SetEvent.return_value = 0
-            with self.assertRaises(OSError):
-                yakala._windows_stop_listener(timeout=0)
-
-    def test_job_assignment_precedes_resume_and_timeout_closes_job(self):
-        kernel, process = Mock(), Mock()
-        process._handle, process.pid = 12, 123
-        process.wait.side_effect = [subprocess.TimeoutExpired('helper', 1), None]
-        process.poll.return_value = None
-        events = []
-        kernel.AssignProcessToJobObject.side_effect = lambda *_: events.append('assign') or True
-        kernel.CloseHandle.side_effect = lambda *_: events.append('close')
-        with patch.object(yakala, '_windows_job', return_value=(kernel, 42)), \
-                patch.object(yakala, '_windows_resume', side_effect=lambda _pid: events.append('resume')), \
-                patch.object(yakala.subprocess, 'Popen', return_value=process) as popen:
-            with self.assertRaises(subprocess.TimeoutExpired):
-                yakala._windows_run(['helper'], 1, None, {})
-        self.assertEqual(events, ['assign', 'resume', 'close'])
-        self.assertTrue(popen.call_args.kwargs['creationflags'] & 4)
-        process.kill.assert_called_once()
-
-    def test_clipboard_snapshot_uses_a_killable_reader(self):
-        with patch.object(yakala, '_windows_read', return_value={'text': 'copied'}) as read:
-            self.assertEqual(yakala._windows_clipboard(), {'text': 'copied'})
-        read.assert_called_once_with('clipboard', {'snapshot': True}, 1.0, None)
-
-    def test_job_creation_failure_does_not_start_a_helper(self):
-        with patch.object(yakala, '_windows_job', side_effect=OSError('job refused')), \
-                patch.object(yakala.subprocess, 'Popen') as popen:
-            with self.assertRaises(OSError):
-                yakala._windows_run(['helper'], 1, None, {})
-        popen.assert_not_called()
-
-    @unittest.skipUnless(WINDOWS, 'ctypes callback ABI; Win32 itself is mocked')
-    def test_escape_event_is_seen_once_and_hook_is_removed(self):
-        user, kernel, root, dismiss = Mock(), Mock(), Mock(), Mock()
-        user.GetForegroundWindow.return_value = 42
-        user.SetWindowsHookExW.return_value = 100
-        user.CallNextHookEx.return_value = 0
-        user.GetAsyncKeyState.return_value = 0
-        kernel.GetModuleHandleW.return_value = 1
-        with patch.object(ctypes, 'WinDLL', side_effect=lambda name, **_kw: user if name == 'user32' else kernel):
-            stop = yakala._win_escape_guard(root, 99, 42, dismiss)
-            callback = user.SetWindowsHookExW.call_args.args[1]
-            key = (ctypes.c_uint32 * 6)(0x1B, 0, 0, 0, 0, 0)  # KBDLLHOOKSTRUCT, including flags
-            callback(0, 0x100, ctypes.addressof(key))
-            root.after.call_args.args[1]()
-            stop()
-        dismiss.assert_called_once()
-        user.UnhookWindowsHookEx.assert_called_once_with(100)
-
-
-@unittest.skipUnless(WINDOWS, 'Windows Job Objects; no desktop or clipboard access')
-class WindowsJobTest(unittest.TestCase):
-    def test_timeout_terminates_helper_and_grandchild(self):
-        # The killed processes release their working folder a moment after they report exit.
-        with ScratchDirectory(ignore_cleanup_errors=True) as directory:
-            pid_file = Path(directory) / 'child.pid'
-            script = ('import subprocess, sys, time; from pathlib import Path; '
-                      'p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], '
-                      'creationflags=subprocess.CREATE_NO_WINDOW); '
-                      'Path(sys.argv[1]).write_text(str(p.pid)); time.sleep(60)')
-            with self.assertRaises(subprocess.TimeoutExpired):
-                yakala._windows_run([sys.executable, '-c', script, str(pid_file)], 3, directory, dict(os.environ))
-            self.assertTrue(pid_file.exists(), 'helper must start before the timeout')
-            kernel = ctypes.WinDLL('kernel32')
-            kernel.OpenProcess.argtypes, kernel.OpenProcess.restype = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32], ctypes.c_void_p
-            kernel.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
-            kernel.CloseHandle.argtypes = [ctypes.c_void_p]
-            handle = kernel.OpenProcess(0x1000, False, int(pid_file.read_text()))
-            if handle:
-                try:
-                    code = ctypes.c_uint32()
-                    def stopped():
-                        return kernel.GetExitCodeProcess(handle, ctypes.byref(code)) and code.value != 259
-                    self.assertTrue(wait_until(stopped, 3), 'grandchild survived the closed job')
-                finally:
-                    kernel.CloseHandle(handle)
+            result['code'] = yakala.listen_windows(vault, MODULE, spec, state)
+        except SystemExit as exc:
+            result['code'] = exc.code
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return thread, result
 
 
 class FakeSession:
@@ -607,6 +77,12 @@ class FakeSession:
         self.calls = []
         self.fail_wait = False
         self.last = 0x100
+
+    def install(self, test):
+        """The module talks to this session instead of user32 and kernel32 until the test ends."""
+        start_patches(test, patch.object(yakala, '_WIN32', (self, self)),
+                      patch.object(ctypes, 'get_last_error', self.get_error, create=True),
+                      patch.object(ctypes, 'set_last_error', self.set_error, create=True))
 
     def get_error(self):
         return self.errors.get(threading.get_ident(), 0)
@@ -737,11 +213,7 @@ class ListenerFlowTest(unittest.TestCase):
         self.vault.mkdir()
         self.other.mkdir()
         self.session = FakeSession()
-        for patcher in (patch.object(yakala, '_WIN32', (self.session, self.session)),
-                        patch.object(ctypes, 'get_last_error', self.session.get_error, create=True),
-                        patch.object(ctypes, 'set_last_error', self.session.set_error, create=True)):
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        self.session.install(self)
         self.broker = Mock(error=None)
         self.broker.press.return_value = True
         broker_patch = patch.object(yakala, '_WindowsPopupBroker', return_value=self.broker)
@@ -756,21 +228,17 @@ class ListenerFlowTest(unittest.TestCase):
             thread.join(10)
 
     def listen(self, vault, spec='ctrl+alt+b'):
-        result = {}
+        self.listeners.append(listen(vault, spec, self.state))
+        return self.listeners[-1]
 
-        def run():
-            try:
-                result['code'] = yakala.listen_windows(vault, MODULE, spec, self.state)
-            except SystemExit as exc:
-                result['code'] = exc.code
-        thread = threading.Thread(target=run, daemon=True)
-        thread.start()
-        self.listeners.append((thread, result))
+    def listening(self):
+        """This vault's listener, once it owns its key and has a broker."""
+        thread, result = self.listen(self.vault)
+        self.assertTrue(wait_until(lambda: self.broker_factory.called, 5))
         return thread, result
 
     def test_registers_reports_opens_the_window_and_stops_by_name(self):
-        thread, result = self.listen(self.vault)
-        self.assertTrue(wait_until(lambda: self.broker_factory.called, 5))
+        thread, result = self.listening()
         self.assertEqual(list(self.session.hotkeys), [(0x4003, ord('B'))])
         self.assertTrue(yakala._windows_listener_running(self.vault))
         self.assertFalse(yakala._windows_listener_running(self.other))
@@ -797,8 +265,7 @@ class ListenerFlowTest(unittest.TestCase):
     def test_protocol_failure_stops_listener_instead_of_using_legacy_context(self):
         self.broker.error = 'IPC version mismatch'
         self.broker.press.return_value = False
-        thread, result = self.listen(self.vault)
-        self.assertTrue(wait_until(lambda: self.broker_factory.called, 5))
+        thread, result = self.listening()
         with patch.object(yakala, 'windows_context', return_value={'schema': 2, 'hwnd': 42}):
             self.session.press(0x4003, ord('B'))
             thread.join(5)
@@ -807,8 +274,7 @@ class ListenerFlowTest(unittest.TestCase):
         self.assertEqual(self.broker_factory.call_count, 1)
 
     def test_quick_presses_reuse_one_broker(self):
-        self.listen(self.vault)
-        self.assertTrue(wait_until(lambda: self.broker_factory.called, 5))
+        self.listening()
         with patch.object(yakala, 'windows_context', return_value={'schema': 2, 'hwnd': 42}):
             for _ in range(3):
                 self.session.press(0x4003, ord('B'))
@@ -816,8 +282,7 @@ class ListenerFlowTest(unittest.TestCase):
         self.assertEqual(self.broker_factory.call_count, 1)
 
     def test_context_failure_keeps_the_broker_and_shutdown_closes_it(self):
-        thread, result = self.listen(self.vault)
-        self.assertTrue(wait_until(lambda: self.broker_factory.called, 5))
+        thread, result = self.listening()
         with patch.object(yakala, 'windows_context', side_effect=RuntimeError('provider failed')) as read:
             self.session.press(0x4003, ord('B'))
             self.assertTrue(wait_until(lambda: read.called, 5))
@@ -938,11 +403,11 @@ class ListenerReadyTest(unittest.TestCase):
             mutex = session.CreateMutexW(None, False, yakala._windows_mutex(vault))
             ready = session.CreateEventW(None, True, False, yakala._windows_ready_event(vault))
             alive = Mock(**{'poll.return_value': None})
-            self.assertFalse(yakala._windows_listener_ok(vault, alive, timeout=0.2))  # key held, window not ready
+            self.assertFalse(yakala._windows_listener_ok(vault, alive, timeout=0.1))  # key held, window not ready
             session.SetEvent(ready)
-            self.assertTrue(yakala._windows_listener_ok(vault, alive, timeout=0.2))
+            self.assertTrue(yakala._windows_listener_ok(vault, alive, timeout=0.1))
             gone = Mock(**{'poll.return_value': 1})
-            self.assertFalse(yakala._windows_listener_ok(vault, gone, timeout=0.2))
+            self.assertFalse(yakala._windows_listener_ok(vault, gone, timeout=0.1))
             session.CloseHandle(ready)
             session.CloseHandle(mutex)
 
@@ -969,21 +434,16 @@ class InstallFlowTest(unittest.TestCase):
             Path(path).parent.mkdir(parents=True, exist_ok=True)
             Path(path).write_text(json.dumps({'target': str(target), 'arguments': arguments, 'hotkey': hotkey}),
                                   encoding='utf-8')
-        for patcher in (patch.object(yakala, '_WIN32', (self.session, self.session)),
-                        patch.object(ctypes, 'get_last_error', self.session.get_error, create=True),
-                        patch.object(ctypes, 'set_last_error', self.session.set_error, create=True),
-                        patch.object(yakala, 'os', WindowsEyes(os, name='nt')),
-                        patch.object(yakala, 'sys', WindowsEyes(sys, platform='win32')),
-                        patch.object(yakala, '_windows_shortcut', shortcut),
-                        patch.object(yakala.subprocess, 'Popen', FakeListenerProcess),
-                        # The model's capture window is a Mock that cannot speak the window protocol: the
-                        # broker is a stand-in here, and readiness has its own test (ListenerReadyTest).
-                        patch.object(yakala, '_WindowsPopupBroker', return_value=Mock(error=None)),
-                        patch.object(yakala, '_windows_listener_ready', return_value=True),
-                        patch.dict(os.environ, {'APPDATA': str(self.root / 'appdata'),
-                                                'LOCALAPPDATA': str(self.root / 'localappdata')})):
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        self.session.install(self)
+        start_patches(self, patch.object(yakala, 'os', WindowsEyes(os, name='nt')),
+                      patch.object(yakala, 'sys', WindowsEyes(sys, platform='win32')),
+                      patch.object(yakala, '_windows_shortcut', shortcut),
+                      patch.object(yakala.subprocess, 'Popen', FakeListenerProcess),
+                      # The broker is a stand-in here; readiness has its own test (ListenerReadyTest).
+                      patch.object(yakala, '_WindowsPopupBroker', return_value=Mock(error=None)),
+                      patch.object(yakala, '_windows_listener_ready', return_value=True),
+                      patch.dict(os.environ, {'APPDATA': str(self.root / 'appdata'),
+                                              'LOCALAPPDATA': str(self.root / 'localappdata')}))
         self.addCleanup(self.stop_all)
         self.programs = self.root / 'appdata/Microsoft/Windows/Start Menu/Programs'
         self.shared = [self.programs / 'Beyne At.lnk', self.root / 'appdata/Microsoft/Windows/SendTo/Beyne At.lnk']
@@ -1107,18 +567,6 @@ class ShortcutWriterTest(unittest.TestCase):
         self.assertIsNotNone(match, text)
         (Path(match.group(1).replace("''", "'")) / match.group(2).replace("''", "'")).write_bytes(b'shell-link')
 
-    def test_uses_os_temp_directory_instead_of_destination_parent(self):
-        # Shell.Application.NameSpace().ParseName() returns null for new 0-byte files inside
-        # Windows' real Start Menu\Programs shell folder; staging must happen in OS temp.
-        with patch.object(yakala.subprocess, 'run', side_effect=self.shell_save) as run:
-            yakala._windows_shortcut(self.link, 'pythonw.exe', 'pencere')
-        text = self.script(run)
-        match = re.search(r"NameSpace\('([^']+)'\)", text)
-        self.assertIsNotNone(match, text)
-        self.assertEqual(Path(match.group(1).replace("''", "'")).resolve(), Path(tempfile.gettempdir()).resolve())
-        self.assertEqual(self.link.read_bytes(), b'shell-link')
-        self.assertEqual(list(self.link.parent.glob('.yakala-*.lnk')), [])
-
     def test_cross_device_replace_stages_before_atomic_publish(self):
         self.link.parent.mkdir()
         self.link.write_bytes(b'old-link')
@@ -1138,17 +586,7 @@ class ShortcutWriterTest(unittest.TestCase):
         self.assertEqual(self.link.read_bytes(), b'shell-link')
         self.assertEqual(list(self.link.parent.glob('.yakala-*')), [])
 
-    def test_access_denial_preserves_a_previous_shortcut(self):
-        self.link.parent.mkdir()
-        self.link.write_bytes(b'old-link')
-        with patch.object(yakala.subprocess, 'run', side_effect=self.shell_save), \
-                patch.object(yakala.os, 'replace', side_effect=PermissionError(errno.EACCES, 'denied')):
-            with self.assertRaises(PermissionError):
-                yakala._windows_shortcut(self.link, 'pythonw.exe', 'pencere')
-        self.assertEqual(self.link.read_bytes(), b'old-link')
-        self.assertEqual(list(self.link.parent.glob('.yakala-*')), [])
-
-    def test_the_link_object_that_keeps_unicode_writes_the_file(self):
+    def test_the_link_object_that_keeps_unicode_writes_the_file_in_the_os_temp_folder(self):
         with patch.object(yakala.subprocess, 'run', side_effect=self.shell_save) as run:
             yakala._windows_shortcut(self.link, 'pythonw.exe', 'dinle --vault "Şifre\'nin ’ 📥 kasası"')
         text = self.script(run)
@@ -1157,7 +595,11 @@ class ShortcutWriterTest(unittest.TestCase):
         self.assertIn("$ErrorActionPreference = 'Stop'", text)
         self.assertIn("'dinle --vault \"Şifre\'\'nin ’’ 📥 kasası\"'", text)
         self.assertNotIn('.Hotkey', text)
+        # ParseName() finds no new empty file inside the real Start menu folder, so the link is staged elsewhere.
+        folder = re.search(r"NameSpace\('([^']+)'\)", text).group(1).replace("''", "'")
+        self.assertEqual(Path(folder).resolve(), Path(tempfile.gettempdir()).resolve())
         self.assertEqual(self.link.read_bytes(), b'shell-link')
+        self.assertEqual(list(self.link.parent.glob('.yakala-*.lnk')), [])
 
     def test_an_old_key_is_written_as_the_number_a_link_stores(self):
         self.assertEqual(yakala._windows_link_hotkey('CTRL+ALT+B'), 0x0600 | ord('B'))
@@ -1171,21 +613,24 @@ class ShortcutWriterTest(unittest.TestCase):
             yakala._windows_shortcut(self.link, 'pythonw.exe', 'pencere', hotkey='CTRL+ALT+B')
         self.assertIn('$l.Hotkey = ' + str(0x0642), self.script(run))
 
-    def test_a_failed_write_leaves_no_empty_link_behind(self):
-        failure = subprocess.CalledProcessError(1, ['powershell.exe'])
-        with patch.object(yakala.subprocess, 'run', side_effect=failure):
-            with self.assertRaises(subprocess.CalledProcessError):
-                yakala._windows_shortcut(self.link, 'pythonw.exe', 'pencere')
-        self.assertFalse(self.link.exists())
-
-    def test_failed_or_empty_rewrite_preserves_the_previous_link(self):
-        self.link.parent.mkdir()
-        self.link.write_bytes(b'old-link')
-        for error in (subprocess.TimeoutExpired('powershell', 60), OSError('COM failed'), None):
-            with patch.object(yakala.subprocess, 'run', side_effect=error), self.assertRaises((OSError, subprocess.TimeoutExpired)):
-                yakala._windows_shortcut(self.link, 'pythonw.exe', 'pencere')
-            self.assertEqual(self.link.read_bytes(), b'old-link')
-            self.assertEqual(list(self.link.parent.glob('.yakala-*.lnk')), [])
+    def test_a_failed_write_keeps_the_previous_link_and_leaves_nothing_else(self):
+        denied = PermissionError(errno.EACCES, 'denied')
+        for error, save, replace in (
+                (subprocess.TimeoutExpired, subprocess.TimeoutExpired('powershell', 60), os.replace),
+                (subprocess.CalledProcessError, subprocess.CalledProcessError(1, ['powershell.exe']), os.replace),
+                (OSError, OSError('COM failed'), os.replace), (OSError, None, os.replace),  # None: an empty link
+                (PermissionError, self.shell_save, denied)):
+            for previous in (None, b'old-link'):
+                with self.subTest(error=error, previous=previous):
+                    self.link.parent.mkdir(exist_ok=True)
+                    if previous:
+                        self.link.write_bytes(previous)
+                    with patch.object(yakala.subprocess, 'run', side_effect=save), \
+                            patch.object(yakala.os, 'replace', side_effect=replace), self.assertRaises(error):
+                        yakala._windows_shortcut(self.link, 'pythonw.exe', 'pencere')
+                    self.assertEqual(self.link.read_bytes() if self.link.exists() else None, previous)
+                    self.assertEqual(list(self.link.parent.glob('.yakala-*')), [])
+            self.link = self.link.with_name(error.__name__ + '-' + self.link.name)
 
 
 def powershell(script):
@@ -1331,17 +776,10 @@ class WindowsListenerTest(unittest.TestCase):
 
     def test_key_press_opens_the_window(self):
         self.need_hotkeys()
-        result = {}
-        def run():
-            try:
-                result['code'] = yakala.listen_windows(self.vault, MODULE, KEY, self.state)
-            except SystemExit as exc:
-                result['code'] = exc.code
         broker = Mock(error=None)
         broker.press.return_value = True
         with patch.object(yakala, '_WindowsPopupBroker', return_value=broker) as factory:
-            thread = threading.Thread(target=run, daemon=True)
-            thread.start()
+            thread, result = listen(self.vault, KEY, self.state)
             try:
                 self.assertTrue(wait_until(lambda: factory.called, 10))
                 self.assertTrue(hotkey_user32().PostThreadMessageW(thread.native_id, 0x0312, 1, 0))
@@ -1451,6 +889,123 @@ class WindowsInstalledTest(unittest.TestCase):
             self.assertEqual(try_hotkey(KEY), (True, 0))
         self.assertIsNone(self.entry('durum')['dinleyici_calisiyor'])
         self.assertEqual(self.entry('kaldir')['kaldirilan'], [])  # twice is harmless
+
+
+@unittest.skipUnless(WINDOWS, 'Windows Job Objects; no desktop or clipboard access')
+class WindowsJobTest(unittest.TestCase):
+    def test_timeout_terminates_helper_and_grandchild(self):
+        # The killed processes release their working folder a moment after they report exit.
+        with ScratchDirectory(ignore_cleanup_errors=True) as directory:
+            pid_file = Path(directory) / 'child.pid'
+            script = ('import subprocess, sys, time; from pathlib import Path; '
+                      'p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], '
+                      'creationflags=subprocess.CREATE_NO_WINDOW); '
+                      'Path(sys.argv[1]).write_text(str(p.pid)); time.sleep(60)')
+            with self.assertRaises(subprocess.TimeoutExpired):
+                yakala._windows_run([sys.executable, '-c', script, str(pid_file)], 3, directory, dict(os.environ))
+            self.assertTrue(pid_file.exists(), 'helper must start before the timeout')
+            kernel = ctypes.WinDLL('kernel32')
+            kernel.OpenProcess.argtypes, kernel.OpenProcess.restype = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32], ctypes.c_void_p
+            kernel.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+            kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+            handle = kernel.OpenProcess(0x1000, False, int(pid_file.read_text()))
+            if handle:
+                try:
+                    code = ctypes.c_uint32()
+                    def stopped():
+                        return kernel.GetExitCodeProcess(handle, ctypes.byref(code)) and code.value != 259
+                    self.assertTrue(wait_until(stopped, 3), 'grandchild survived the closed job')
+                finally:
+                    kernel.CloseHandle(handle)
+
+
+@unittest.skipUnless(WINDOWS, 'the waiting window is a real Windows process')
+class WarmWindowTest(unittest.TestCase):
+    """`pencere --hazir` as the listener starts it: alive to Windows while it waits, gone when the pipe closes."""
+
+    def top_level_windows(self, pid):
+        user32 = ctypes.windll.user32
+        found = []
+        callback = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+        def each(hwnd, _param):
+            owner = ctypes.c_ulong()
+            user32.GetWindowThreadProcessId(ctypes.c_void_p(hwnd), ctypes.byref(owner))
+            if owner.value == pid:
+                found.append(hwnd)
+            return True
+        user32.EnumWindows(callback(each), None)
+        return found
+
+    def assert_windows_answer(self, child, seconds=20.0):
+        """Every top-level window of `child` answers WM_NULL in one pass, retried until `seconds` pass.
+
+        A single 2 s probe failed on a loaded runner (#1399, shard 1/2); a window that never reads
+        messages, the regression this guards, still fails every pass and the last one is reported.
+        """
+        user32 = ctypes.WinDLL('user32', use_last_error=True)  # own instance: argtypes stay local
+        send = user32.SendMessageTimeoutW
+        send.argtypes = (ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t, ctypes.c_uint,
+                         ctypes.c_uint, ctypes.POINTER(ctypes.c_size_t))
+        send.restype = ctypes.c_ssize_t
+        user32.IsHungAppWindow.argtypes, user32.IsHungAppWindow.restype = (ctypes.c_void_p,), ctypes.c_int
+        started = time.monotonic()
+        passes, last = 0, None
+        while True:
+            passes += 1
+            self.assertIsNone(child.poll(), f'the waiting window exited early with {child.returncode}')
+            windows, failed = self.top_level_windows(child.pid), []
+            for hwnd in windows:
+                answer = ctypes.c_size_t()
+                ctypes.set_last_error(0)
+                # WM_NULL with SMTO_ABORTIFHUNG: a window that stopped reading messages times out here.
+                if not send(hwnd, 0, 0, 0, 0x0002, 2000, ctypes.byref(answer)):
+                    # GetLastError 1460: timed out, 1400: the handle is gone; hung: IsHungAppWindow.
+                    failed.append({'hwnd': hwnd, 'GetLastError': ctypes.get_last_error(),
+                                   'hung': bool(user32.IsHungAppWindow(hwnd))})
+            if windows and not failed:
+                return
+            last = {'windows': len(windows), 'failed': failed}
+            if time.monotonic() - started >= seconds:
+                break
+            time.sleep(0.25)
+        self.fail(f'no pass where every window answered in {time.monotonic() - started:.1f} s '
+                  f'({passes} passes); last pass: {last}')
+
+    def waiting_window(self, *options, output=subprocess.DEVNULL):
+        vault = Path(tempfile.mkdtemp(prefix='v3-yakala-hazir-'))
+        self.addCleanup(shutil.rmtree, vault, True)
+        child = subprocess.Popen([sys.executable, str(MODULE), 'pencere', '--vault', str(vault), '--hazir', *options],
+                                 stdin=subprocess.PIPE, stdout=output, stderr=output, env=inherited_env())
+
+        def stop_child():
+            for stream in (child.stdin, child.stdout, child.stderr):
+                if stream and not stream.closed:
+                    with contextlib.suppress(Exception):
+                        stream.close()
+            if child.poll() is None:
+                child.kill()
+            child.wait(15)
+        self.addCleanup(stop_child)
+        return child
+
+    def test_waiting_window_answers_messages_and_exits_when_the_pipe_closes(self):
+        child = self.waiting_window()
+        self.assertTrue(wait_until(lambda: self.top_level_windows(child.pid), 30), 'Tk never created a window')
+        time.sleep(0.5)  # well past start-up: from here on it only waits for the key
+        self.assert_windows_answer(child)
+        child.stdin.close()
+        self.assertEqual(child.wait(15), 0)
+
+    def test_warm_window_with_instance_exits_cleanly_on_stop(self):
+        instance = 'b' * 32
+        child = self.waiting_window('--instance', instance, output=subprocess.PIPE)
+        self.assertIn(b'"type":"READY"', child.stdout.readline())
+        # Broker sends STOP when window is dismissed or replaced
+        child.stdin.write(json.dumps(yakala._protocol_message('STOP', instance)).encode('ascii') + b'\n')
+        child.stdin.flush()
+        self.assertEqual(child.wait(10), 0)
+        self.assertNotIn(b'_enter_buffered_busy', child.stderr.read())
 
 
 if __name__ == '__main__':
