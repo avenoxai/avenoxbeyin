@@ -105,7 +105,7 @@ class UnsearchedFolderTest(InstalledCase):
         self.assertEqual((result['status'], result['index_include_blocked']), ('current', ['Müşteriler']))
         self.assertFalse((self.state / 'index.json').exists())
         human = self.beyin('preferences', '--index-include-dir', 'Müşteriler', '--human')
-        self.assertRegex(human.splitlines()[0], 'gizlilik.*Müşteriler.*açamaz')
+        self.assertRegex(human.splitlines()[0], 'yerleşik gizlilik.*Müşteriler.*açamaz')
         self.assertNotIn('kaydedildi', human)
         self.beyin('preferences', '--index-exclude-dir', 'Finans', '--index-exclude-dir', 'taslak')
         result = self.data('preferences', '--index-include-dir', 'Finans')
@@ -159,6 +159,7 @@ class HookGuardTest(unittest.TestCase):
         import base64
         posix, windows = cli._hook_commands(self.ARGV, guard=True)
         if os.name != 'nt':
+            self.assertEqual(bridge.shell_command(self.ARGV), posix)
             self.assertEqual(bridge.hook_arguments(posix), self.ARGV)
         script = base64.b64decode(windows.rsplit(' ', 1)[1]).decode('utf-16le')
         quoted = "'/tmp/Ali''nin Kasası/.claude/scripts/beyin_v3_hook.py'"
@@ -231,6 +232,8 @@ class SyncMessageTest(InstalledCase):
         for name in ('Teklif', 'Teklif kopyası'):
             self.note(f'Görevler/{name}.md', '---\nid: teklif\n---\nBir.\n')
         text = self.beyin('sync', '--human')
+        self.assertIn('2 not okunamadı; aranmaz ve hatırlanmaz', text)
+        self.assertIn('birinin id satırını silin ya da değiştirin', text)
         for fragment in ('Teklif.md', 'Teklif kopyası.md', 'id: teklif'):
             self.assertEqual(text.count(fragment), 1, text)
 
@@ -248,7 +251,7 @@ class SyncMessageTest(InstalledCase):
         doctor = self.beyin('doctor', '--human')
         # The mark also closes the web bridge and dream research: someone told "only Jev" may delete it.
         for text in (line, doctor):
-            self.assertRegex(text, r'Jev.*web köprüsü.*saklar.*Claude.*Codex.*görür')
+            self.assertRegex(text, r'Jev.*web köprüsü.*saklar.*Claude.*Codex.*notu yine görür')
             self.assertNotIn('yalnız Jev', text)
         self.assertIn('Uzak gönderim (bilgi): 2 notta', doctor)
         self.assertNotIn('Notlar/e.md', doctor)
@@ -281,7 +284,7 @@ class DoctorMessageTest(InstalledCase):
 
     def test_before_the_first_sync_the_notes_are_not_called_fine(self):
         lines = self.beyin('doctor', '--human').splitlines()
-        self.assertIn('beyin.py sync', lines[0])
+        self.assertRegex(lines[0], r'henüz okunmadı.*beyin\.py sync')
         self.assertRegex(lines[1], r'/hooks.*Settings > Hooks')
         report = self.data('doctor')
         self.assertFalse(report['first_sync_done'])
@@ -298,6 +301,7 @@ class DoctorMessageTest(InstalledCase):
         (done / ('a' * 64 + '.json')).write_text(json.dumps(dict(harness='claude', event='SessionStart', at=1)), encoding='utf-8')
         human = self.beyin('doctor', '--human')
         self.assertIn('Her şey yolunda', human)
+        self.assertNotIn('ilk oturumu açmak', human)
         self.assertNotIn('İlk adım', human)
 
         (self.state / 'memory.sqlite3').write_bytes(b'not a database ' * 400)
@@ -347,7 +351,8 @@ class RenderMessageTest(unittest.TestCase):
     def test_bad_headers_keep_the_line_number_and_the_fix(self):
         for reason, expected in [('line 4; put the value in double quotes', '4. satır.*çift tırnak'),
                                  ('line 2; write one value as text', '2. satır.*tek bir metin'),
-                                 ('line 4 repeats the field of line 2', 'iki kez.*4. satır')]:
+                                 ('line 4 repeats the field of line 2', 'iki kez.*4. satır'),
+                                 ('line 4; unknown syntax', 'desteklenmeyen.*YAML')]:
             self.assertRegex(entry.unreadable_note_reason('unsupported YAML metadata: ' + reason), expected)
 
     def test_a_note_beyin_wrote_with_that_mark_is_not_reported(self):
@@ -361,6 +366,7 @@ class RenderMessageTest(unittest.TestCase):
             return entry.unreadable_notes_lines({'sync_warnings': {'count': 1, 'warnings': [{'source': source, 'reason': reason}]}})
         self.assertIn('Yeniden denemek için: ' + PY + ' beyin.py sync', lines('source changed while scanning')[-1])
         self.assertIn('Önce notu düzeltin', lines('record id required')[-1])
+        self.assertIn('tırnak içine alın', lines('record id required')[1])
         unnamed = lines('invalid visibility', source=None)
         self.assertRegex(' '.join(unnamed), r'\?.*beyin.py sync.*beyin.py doctor')
 
@@ -400,7 +406,7 @@ class UpdateMessageTest(unittest.TestCase):
                   'restored_changed': {'folder': '/s/changed-files/1', 'files': ['AGENTS.md'], 'put_back': ['beyin.py']}}
         text = entry.human_result(result, 'update')
         self.assertNotIn('3.34.0 -> 3.34.0', text)
-        for part in ('/a/Eski -> /a/Yeni', 'beyin komutu yenilenemedi', 'Kurulumdaki haline döndü: AGENTS.md',
+        for part in ('Kayıtlar bu klasöre bağlandı: /a/Eski -> /a/Yeni', 'beyin komutu yenilenemedi', 'Kurulumdaki haline döndü: AGENTS.md',
                      'Sizin değiştirdiğiniz hali duruyor: /s/changed-files/1', 'Silinmisti, geri kondu: beyin.py'):
             self.assertIn(part, text)
 
@@ -458,7 +464,7 @@ class HelpTest(InstalledCase):
             self.assertIn(f'{PY} beyin.py {command}', text)
         self.assertIn('homepage-create', self.beyin('--help', '--tum'))
         self.assertIn('--package', self.beyin('update', '--help'))
-        self.assertRegex(' '.join(self.beyin('bugün', '--help').split()), 'yerel.*JSON.*UTC')
+        self.assertRegex(' '.join(self.beyin('bugün', '--help').split()), 'yerel.*JSON.*son 7 UTC')
 
     def test_a_mistyped_command_gets_the_closest_one_and_exit_2(self):
         for typed, meant in (('serach', 'ara'), ('docter', 'doktor'), ('eşitlee', 'eşitle'), ('onar', 'doktor'), ('rolback', 'rollback'), ('receit', 'receipt')):
@@ -468,12 +474,15 @@ class HelpTest(InstalledCase):
                 self.assertEqual((done.returncode, done.stdout), (2, b''))
                 self.assertIn(f'{PY} beyin.py {meant}', text)
                 self.assertNotIn('homepage-create', text)
+        self.assertIn('beyin.py homepage-create', entry.unknown_command_lines('homepage-creat')[0])
         self.assertNotIn('demek istediniz', self.beyin('qqqqqq', code=2))
 
     def test_the_turkish_names_run_the_same_commands(self):
         for typed, command in (('ara', 'context'), ('eşitle', 'sync'), ('esitle', 'sync'), ('es\u0327itle', 'sync'),
                                ('DOKTOR', 'doctor'), ('ayarlar', 'preferences'), ('güncelle', 'update')):
             self.assertEqual(self.beyin(typed, '--help'), self.beyin(command, '--help'), typed)
+        for prefix in (['--state', 'ara'], ['--']):
+            self.assertEqual(entry._with_command_name([*prefix, 'ara', 'bugün'], 'ara', True), [*prefix, 'context', 'bugün'])
         self.assertIn('kahve', self.beyin('ara', 'kahve', process=True).lower())
 
     def test_bugun_is_the_local_day_also_through_a_pipe(self):
@@ -515,6 +524,7 @@ class RollbackMessageTest(InstalledCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         notice = done.stderr.decode('utf-8')
         self.assertIn("Beyin'i bu klasörden kaldırır", notice)
+        self.assertIn('Notlarınız silinmez', notice)
         self.assertIn(entry.INSTALL_URL, notice)
         result = json.loads(done.stdout)
         self.assertEqual((result['status'], result['reinstall'], result['state_folder']),
@@ -641,7 +651,9 @@ class InboxFileErrorsTest(unittest.TestCase):
     def test_only_the_pending_card_counts_and_a_bad_date_uses_mtime(self):
         (self.inbox / 'Inbox.md').write_bytes(b'# Inbox index')
         self.good.write_text('---\ncreated: not-a-date\n---\n# Readable capture\n', encoding='utf-8')
-        report = hygiene.inbox_report(self.vault, state=self.state, now=self.good.stat().st_mtime)
+        with patch.object(hygiene, 'read_head', wraps=hygiene.read_head) as read:
+            report = hygiene.inbox_report(self.vault, state=self.state, now=self.good.stat().st_mtime)
+        self.assertNotIn('Inbox.md', [call.args[0].name for call in read.call_args_list])
         self.assertEqual((report['folders'][0]['notes'], report['folders'][0]['oldest_days']), (1, 0))
         self.assertNotIn('error', report['folders'][0])
         self.assertFalse(report['attention'])

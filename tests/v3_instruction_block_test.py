@@ -84,7 +84,8 @@ class BlockTextTest(InstalledCase):
     def test_generated_block_gives_each_rule_once(self):
         for name, block in self.blocks.items():
             with self.subTest(file=name):
-                for rule in (*CLAUSES, '`note-read`', '`note-edit`'):  # #465
+                for rule in (*CLAUSES, 'Read and edit existing human notes with `note-read` and `note-edit`',
+                             'Only when the user asks for it, read `.agents/skills/beyin-kontrol/SKILL.md`'):  # #465
                     self.assertIn(rule, block)
                 self.assertNotIn("kural olarak Kurallar'a", block)  # the target of a correction is chosen first (#375)
                 for paragraph in block.strip().split('\n\n'):

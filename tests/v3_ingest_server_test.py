@@ -326,6 +326,14 @@ class RequestTest(IngestCase):
                 self.assertIn(text, (self.vault / answer['file']).read_text(encoding='utf-8'))
 
     #393
+    def test_only_disconnects_are_silent_when_replying(self):
+        handler = Mock()
+        handler.wfile.write.side_effect = [ConnectionAbortedError(), OSError('write failed')]
+        reply = ingest_server.IngestHandler._send_json
+        reply(handler, 201, {})
+        with self.assertRaisesRegex(OSError, 'write failed'):
+            reply(handler, 201, {})
+
     def test_dropped_clients_print_no_traceback_and_leave_the_server_healthy(self):
         server = self.serve()
         errors, accepted, closed = [], [], []
@@ -380,7 +388,7 @@ class RequestTest(IngestCase):
                      '{"mcpServers": {"örnek": {"command": "py"}}}'):
             status, answer = self.post_in_memory(body.encode(), 'text/plain; charset=utf-8')
             self.assertEqual(status, 201)
-            self.assertEqual(self.shown(self.vault / answer['file'])[-1], body)
+            self.assertTrue((self.vault / answer['file']).read_bytes().endswith(b'\n' + body.encode() + b'\n'))
 
     def test_a_json_request_without_a_saved_field_is_never_accepted_as_an_empty_note(self):
         for body in ('{"metin": "Randevu salı 14:30"}', '{}', '{"text": null, "content": "süt al"}', '{"text": " "}'):
@@ -410,6 +418,8 @@ class RequestTest(IngestCase):
 
     def test_a_port_in_use_is_refused(self):
         server = self.serve()
+        self.assertEqual(bool(server.socket.getsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR)),
+                         sys.platform not in ('win32', 'cygwin'))
         with self.assertRaises(OSError):
             ingest_server.create_server(self.vault, host='127.0.0.1', port=server.server_address[1]).server_close()
 
@@ -420,6 +430,12 @@ def token_args(vault, *args):
     return cli.parser(embedded=True).parse_args(['--vault', str(vault), 'ingest-server', *args])
 
 class CommandLineTokenTest(IngestCase):
+    def test_help_lists_the_connection_options(self):
+        with contextlib.redirect_stdout(io.StringIO()) as output, self.assertRaises(SystemExit):
+            token_args(self.vault, '--help')
+        for option in ('--host', '--port', '--token'):
+            self.assertIn(option, output.getvalue())
+
     def start_cli(self, *token_args):
         with socket.socket() as probe:
             probe.bind(('127.0.0.1', 0))
@@ -701,6 +717,8 @@ class IngestBatchTest(unittest.TestCase):
                     self.assertEqual(self.ingest(item('already'))['id'], 'already')
                 error = self.ingest([item('new'), second], fails=True)
                 self.assertEqual((error['error'], error['failed_index'], error['written_ids']), (reason, 1, []))
+                if reason == 'ValueError':
+                    self.assertEqual(error['message'], 'record text required')
                 self.assertEqual(self.stored_ids(), ['already'] if existing else [])
 
     def test_valid_batch_writes_every_item_in_order(self):
@@ -727,6 +745,7 @@ class IngestBatchTest(unittest.TestCase):
             with patch.object(cli, 'load_engine', return_value=engine), patch.object(engine.MemoryStore, 'ingest', ingest):
                 error, code = cli.main([*self.args, '--file', str(batch)], return_result=True)
         self.assertEqual((code, error['error'], error['failed_index'], error['written_ids']), (1, 'ValueError', 1, ['first']))
+        self.assertEqual(error['message'], 'source missing or outside vault')
         self.assertEqual(self.stored_ids(), ['first'])
         with contextlib.closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
             self.assertEqual(list(db.execute('SELECT event_type,record_id FROM events')), [('ingest', 'first')])

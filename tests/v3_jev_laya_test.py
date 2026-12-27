@@ -221,6 +221,11 @@ class IsolationTest(LayaCase):
         self.assertEqual((proxy.hits, proxy.gets), ([], []))
 
 class SplitTest(LayaCase):
+    def test_digits_and_dense_text_cost_more_than_turkish_letters(self):
+        self.assertEqual(laya.size_units('ışğ'), 3)
+        self.assertEqual(laya.size_units('2026'), 8)
+        self.assertEqual(laya.size_units('日'), 4)
+
     def test_a_long_prompt_is_clipped_but_each_note_is_whole_and_alone(self):
         notes = self.notes(3)
         prompt = ('MARKERPROMPT ' + 'uzun istem ' * 400)[:2000]
@@ -303,6 +308,8 @@ class FailClosedTest(LayaCase):
         self.assertEqual((self.laya.hits, advice['network_requests'], advice['http_requests']), ([], 0, 0))
 
     def test_too_many_requests_are_refused_before_any_request(self):
+        body, _ = client._score_body(dict(model='x'), 'q', self.cards(16), ['a', 'b', 'c'], 'retrieval')
+        self.assertEqual(len(laya.plan('retrieval', body, 'multilingual')), laya.MAX_REQUESTS)
         self.config()
         advice = client.evaluate(self.state, 'q', self.cards(17), facets=['a', 'b', 'c'])
         self.degraded(advice, 'budget_exceeded')
