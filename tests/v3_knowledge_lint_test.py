@@ -1366,6 +1366,21 @@ And another link on line 8: [[Components/Auth]].
         self.assertEqual(result['withheld_targets_count'], 1)
         self.assertNotIn('sub/hidden.md', json.dumps(result))
 
+    def test_markdown_link_to_an_existing_folder_is_not_broken(self):
+        self._write_notes(self.vault, {
+            'index.md': '[a](alt%20klasör/) [b](./alt%20klasör) [c](/sub/v1.2/) [d](yok/) [e](../) '
+                        '![f](sub/) [g](sub/#Başlık) [h](Şifreler/) [[sub]]',
+            'alt klasör/a.md': '[up](../) [side](../sub/) [near](sub/)', 'sub/v1.2/b.md': '# B',
+            'Şifreler/c.md': '# SecretCanary',
+        })
+        (self.vault.parent / 'sub').mkdir()  # beside the vault: never a target
+        result = self._lint_cli()
+        self.assertEqual({link['raw'].strip() for link in result['broken_links']},
+                         {'[near](sub/)', '[[sub]]', '[d](yok/)', '[e](../)', '![f](sub/)', '[g](sub/#Başlık)'})
+        self.assertEqual(result['withheld_targets_count'], 1)
+        self.assertNotIn('ifreler', json.dumps(result, ensure_ascii=False))
+        self.assertIn('index.md', result['orphans'])  # a folder is no note: no edge in the link graph
+
     def test_lint_withholds_targets_with_unparseable_frontmatter(self):
         self._write_notes(self.vault, {
             'a.md': '# A\n\nSee [[b]] and [b](b.md).\n',

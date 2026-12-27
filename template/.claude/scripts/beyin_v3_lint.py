@@ -366,8 +366,11 @@ def build_vault_index(vault_root):
     withheld_attachments = defaultdict(list)
     records = []
     withheld_paths = []
+    folders = {}
 
     for root, dirs, files in os.walk(vault_root):
+        folder = Path(root).relative_to(vault_root).as_posix()
+        folders[_norm_key(folder)] = folder
         # Prune excluded dirs
         dirs[:] = [
             d for d in dirs
@@ -429,6 +432,7 @@ def build_vault_index(vault_root):
         "withheld_by_rel": withheld_by_rel,
         "withheld_by_basename": dict(withheld_by_basename),
         "withheld_attachments": dict(withheld_attachments),
+        "folders": folders,
     }
 
 
@@ -617,6 +621,10 @@ def lint_vault(vault_root, folder=None, *, state=None):
                 res = {"exists": resolved is not None, "resolved_path": resolved}
                 if not resolved and key in withheld_index["by_rel"]:
                     withheld_count += int(rel_path in target_set)
+                    continue
+                # A folder opens as a link, but it has no headings and cannot be embedded.
+                if not resolved and key in vault_index["folders"] and not link["heading"] and not link["is_embed"]:
+                    withheld_count += int(rel_path in target_set and _withheld_path(vault_index["folders"][key] + "/_"))
                     continue
             else:
                 res = resolve_wikilink(vault_root, file_target, source_file=rel_path, vault_index=vault_index)
