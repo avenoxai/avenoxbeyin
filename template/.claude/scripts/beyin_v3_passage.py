@@ -345,8 +345,7 @@ def settings(state_dir):
     exclude = value.get("strict_exclude")
     if (isinstance(exclude, list) and len(exclude) <= MAX_EXCLUDES and
             all(isinstance(item, str) and 0 < len(item.strip()) and len(item) <= 256 for item in exclude)):
-        extra = tuple(item.replace("\\", "/") for item in exclude)
-        result["exclude"] = DEFAULT_EXCLUDE + tuple(item for item in extra if item not in DEFAULT_EXCLUDE)
+        result["exclude"] = DEFAULT_EXCLUDE + tuple(item.replace("\\", "/") for item in exclude)
     keep = value.get("strict_keep")
     if (isinstance(keep, list) and 0 < len(keep) <= MAX_EXCLUDES and
             all(isinstance(item, str) and 0 < len(item.strip()) and len(item) <= 256 for item in keep)):

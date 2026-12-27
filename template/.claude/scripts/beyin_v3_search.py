@@ -40,7 +40,7 @@ try:
 except ImportError:  # an older one or none beside this file (interrupted update, rollback)
     remove_file, sqlite_uri = os.unlink, lambda file, mode="ro": file.as_uri() + "?mode=" + mode
 from beyin_v3_passage import (ACK_WORDS, FLOOR, LONG_CHARS, LONG_TERMS, META_CHARS, _CASE_SUFFIX, _CODE,
-                              _compile_dotted_patterns, _dotted_match_score, _folded_identifiers, _query_dotted_names,
+                              _compile_dotted_patterns, _dotted_match_score, _folded_identifiers, _path_key, _query_dotted_names,
                               _query_terms, _requested_name, note_name, pool, second_stems, settings, split_blocks,
                               written_names)
 
@@ -121,6 +121,7 @@ EVERYDAY_WEIGHT = 0.3
 SPELLED_WEIGHT = 0.6  # of a word one letter away from the one that was written, or that the user's dictionary has for it
 WEAKER = 0.7  # an automatic turn leaves out notes below this share of the best one
 MOST = 3  # notes with one automatic turn
+DAY = 300  # and of a day in daily/ about this much
 ROOMY = 3 * PASSAGE  # a note up to this long is delivered whole where there is room, of a longer one the parts around
 FEW, PENDING = 5, 0.02  # so many notes and this share of the vault may wait for the index before an answer is a partial one
 INCOMPLETE = "Arama dizini ilk kez kuruluyor: notların hepsi aranmadı. Birkaç dakika sonra yeniden ara."
@@ -532,9 +533,9 @@ def _look(db, row, record, asked, dotted, doubts):
 
 
 def _later(store, record, other):
-    """Whether a note was last written on a later day than the other: by the dates in them, or by their files when one has
-    no date. A vault that was copied or cloned has one day for all its files, and then none is later."""
-    days = [re.match(r"\d{4}-\d\d-\d\d", str(r.get("updated_at"))) for r in (record, other)]
+    """Whether a note was last written on a later day than the other: by the dates in them or in front of their names, or by
+    their files when one has none. A vault that was copied or cloned has one day for all its files, and then none is later."""
+    days = [re.match(r"\d{4}-\d\d-\d\d", str(r.get("updated_at") or PurePosixPath(r["source"]).name)) for r in (record, other)]
     try:
         days = [day[0] for day in days] if all(days) else [
             time.localtime(os.stat(store.vault_root / r["source"]).st_mtime)[:3] for r in (record, other)]
@@ -543,7 +544,7 @@ def _later(store, record, other):
     return days[0] > days[1]
 
 
-def _find(store, db, wordings, project, audience, statuses, automatic, limit, gone, today=None):
+def _find(store, db, wordings, project, audience, statuses, automatic, limit, gone, today=None, diary=False):
     """([[score, record, passage number, second one, its wording]], [{word: spellings} of each wording], notes changed
     since the sync), best first: fresh, visible and of the statuses asked for; `limit` of them, or None for all."""
     query, about, spelled, best, names, doubts = wordings[0], automatic and asks_about_topic(wordings[0]), [], {}, [], []
@@ -578,7 +579,8 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
                                           "word > '19' AND word < '21' AND word LIKE '____/%'", (BITS,))}
         found = [row for row in found if row[1] not in cases]
     allowed, config = _allowed_statuses(statuses), settings(store.state_dir)
-    dotted, chosen, stale = _compile_dotted_patterns(tuple(names)), [], 0
+    dotted, chosen, stale, days = _compile_dotted_patterns(tuple(names)), [], 0, {}
+    left_out = tuple(map(_path_key, config["exclude"][2:]))  # by the user, behind the two defaults
 
     def read(rows):
         """{id: record} of those of these rows that may be delivered."""
@@ -591,7 +593,10 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         fresh, old = store._eligible(audience, project, records=records)
         stale += old
         if automatic:
-            fresh = pool(store, fresh, statuses, config["exclude"], superseded=(), strict_keep=config.get("strict_keep", ()))
+            seen, fresh = fresh, pool(store, fresh, statuses, config["exclude"], superseded=(), strict_keep=config.get("strict_keep", ()))
+            kept = {r["id"] for r in fresh}
+            days.update((r["id"], r) for r in seen if diary and r["id"] not in kept and (key := _path_key(r["source"])).startswith("daily/")
+                        and not key.startswith(left_out) and _status_allowed(r, allowed))
         return {r["id"]: r for r in fresh if _status_allowed(r, allowed)}
     name = note_name(query)
     if name and len(wordings) == 1 and config["floor"] < 1:
@@ -621,7 +626,8 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         part, at = found[at:at + size], at + size
         fresh = read(part)
         if (dotted or doubts or asked) and at <= 2 * size:  # farther down nothing is delivered, only counted
-            named |= {row[1] for row in part if row[1] in fresh and _look(db, row, fresh[row[1]], asked, dotted, doubts)}
+            named |= {row[1] for row in part if (record := fresh.get(row[1]) or days.get(row[1]))
+                      and _look(db, row, record, asked, dotted, doubts)}
             part.sort(key=lambda row: -row[0] - BY_NAME * (row[1] in named))
         for score, id, _, number, second, share, wording in part:
             if id not in fresh:
@@ -649,7 +655,16 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
     # Closed tasks last; of two that match alike, the one that is due first.
     chosen.sort(key=lambda row: (statuses is None and _is_closed_task(row[1]), -row[0] - BY_NAME * (row[1]["id"] in named),
                                  not is_due_task(row[1], today)))
-    return chosen[:limit], spelled, stale
+    chosen = chosen[:limit]
+    # The new decision often stands only in the diary of a day. A day never comes by itself, the long ones match everything
+    # (#43): one passage of one later day comes last, after the note that it may have changed.
+    for score, id, _, number, _, share, wording in sorted(found, key=lambda row: -row[0]) if days and chosen and limit > 1 else ():
+        if score < CERTAIN * ratio:
+            break
+        if id in days and share >= held / 2 and (not alone or _stands(alone, wanted, days[id])) and _later(store, days[id], chosen[0][1]):
+            chosen[limit - 1:] = [[score, days[id], number, number, wording]]
+            break
+    return chosen, spelled, stale
 
 
 def _ask(store, seconds, write, ask):
@@ -678,10 +693,11 @@ def _ask(store, seconds, write, ask):
 
 
 def search(store, query, project=None, audience="internal", statuses=None, limit=5, strict=False, today=None, also=None,
-           write=True, every=False):
+           write=True, every=False, diary=False):
     """([[score, record, passage number, second one, its wording]], [{word: spellings} of each wording], notes changed
     since the sync, whether notes are missing in the index), best first. strict: an automatic turn, which may stay silent.
-    every: all that match, for a caller that counts what it leaves out; 2 * limit of them are ready to be delivered."""
+    every: all that match, for a caller that counts what it leaves out; 2 * limit of them are ready to be delivered.
+    diary: a later day of daily/ may stand last, for a prompt; the second passage is then the first one again."""
     if audience not in LEVELS or not isinstance(query, str) or type(limit) is not int or limit < 0:
         raise ValueError("invalid query, audience or limit")
     statuses = [statuses] if isinstance(statuses, str) else statuses
@@ -692,7 +708,7 @@ def search(store, query, project=None, audience="internal", statuses=None, limit
         if strict and partial:
             return [], [], 0, partial
         gone = store._superseded_ids() if waiting else ()  # a waiting note may replace one that would still be delivered
-        return *_find(store, db, wordings, project, audience, statuses, strict, None if every else limit, gone, today), partial
+        return *_find(store, db, wordings, project, audience, statuses, strict, None if every else limit, gone, today, diary), partial
     # A read-only store protects the notes, not this file: a prompt during a sync still keeps its progress. A search that
     # promised to write nothing (--no-sync, the panel) takes the index as it is.
     chosen, spelled, stale, partial = _ask(store, 1.0 if strict else 20.0, write and (strict or not store.read_only), ask)
@@ -724,7 +740,7 @@ def context_for(store, harness, query, project=None, audience="internal", status
     if also is not None and (not explicit or strict or not isinstance(also, str) or not also.strip()):
         raise ValueError("also requires a nonempty alternate for explicit local context")
     chosen, fixes, stale, partial = search(store, query, project, audience, statuses, min(limit, MOST) if strict else limit,
-                                           strict, today, also, write, every=not strict)
+                                           strict, today, also, write, every=not strict, diary=strict)
     if strict:
         return _strict_pack(chosen, limit, budget_chars, stale, project)
     chosen, more = chosen[:2 * limit], len(chosen[2 * limit:])
@@ -768,9 +784,14 @@ def _strict_pack(chosen, limit, budget_chars, stale, project=None):
     """The passages that match, each note as whole as the room allows."""
     from beyin_v3_evidence import reference
     excerpts, evidence, matching, beside, wider = [], {}, {}, {}, {}
-    for _, record, first, second, _wording in chosen:
+    for _, record, first, second, wording in chosen:
         text, spans = record["text"], passages(record)
         blocks = split_blocks(text) if len(text) < 100_000 else []
+        if second == first:  # of a day only the lines that match, the rest is about other things
+            (start, end), asked = spans[first], _counts(wording).keys()
+            parts = [(start + at, start + stop) for _, at, stop in split_blocks(text[start:end], DAY, 0)] or [(start, end)]
+            part = max(parts, key=lambda part: len(asked & _counts(text[slice(*part)]).keys()))
+            spans, first, second = [part, *spans][:1 + (text[slice(*part)] != text.strip())], 0, 0
 
         def cut(numbers):
             """The record with these passages only, each under its heading, and where they stand in the note."""
@@ -783,8 +804,8 @@ def _strict_pack(chosen, limit, budget_chars, stale, project=None):
             # The passages that match stay last: they are the advisor's card, not what stands around them.
             evidence.setdefault(record["id"], dict(proof, variants=[]))["variants"] += proof["variants"]
             return dict(record, text=proof["variants"][0]["text"], text_truncated=len(spans) > len(places))
-        found, around, choices = [first] if second is None else [first, second], [], []
-        if not record.get("chat_trace"):
+        found, around, choices = [first] if second in (None, first) else [first, second], [], []
+        if second != first and not record.get("chat_trace"):
             around = [number for number in (first - 1, first + 1) if 0 <= number < len(spans) and number != second]
             choices = [range(len(spans))] * (len(text) <= ROOMY) + [[*around, *found]] * bool(around)
         wider[record["id"]] = [cut(numbers) for numbers in choices]

@@ -56,6 +56,6 @@ class SearchScoreTest(unittest.TestCase):
             rows = [search_eval.score(q, engine.store.context_for("claude", q["prompt"], strict=True, budget_chars=5000)["records"], set())
                     for q in search_eval.lines("outdated_questions.jsonl")]
             engine.store.close()
-        # 3.40.0 gave 27 and 52. Of the 60 later notes 12 stand in daily/, which an automatic turn never reads.
-        self.assertLessEqual(sum(r["stale"] for r in rows), 15)
+        # 3.40.0 gave 27 and 52, and 14 without the diary: 12 of the 60 later notes stand in daily/.
+        self.assertLessEqual(sum(r["stale"] for r in rows), 9)
         self.assertGreaterEqual(sum(r["gold_three"] for r in rows if not r["changed"]), 53)

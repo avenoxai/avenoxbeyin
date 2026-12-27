@@ -14,7 +14,7 @@ NAME=VALUE arguments go into the environment of the measured program.
 
 `outdated`: 60 decisions that a later note changed and 60 look-alikes where the older note is still right, over 240 notes
 of their own. Watch "only the outdated note": there the person hears the old decision and nothing says that it changed.
-It cannot reach 0 with the hook, which never reads daily/: the later note of 12 of the 60 stands there.
+The later note of 12 of the 60 stands in daily/, which a prompt reads only behind another note.
 
 `reworded` is the search an agent runs next when the hook brought nothing that fits: rewordings.jsonl holds, for the open
 questions, two wordings by a language model that saw only the question. It gave none where it would not look into the notes,
