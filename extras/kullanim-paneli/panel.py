@@ -19,6 +19,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import socket
 import socketserver
 import sqlite3
 import stat
@@ -357,7 +358,7 @@ class PanelHandler(BaseHTTPRequestHandler):
     def handle(self):
         try:
             super().handle()
-        except (ConnectionError, TimeoutError):
+        except (ConnectionError, TimeoutError, socket.timeout):
             pass
 
     def log_message(self, format, *args):  # noqa: A002

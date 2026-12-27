@@ -206,7 +206,7 @@ def summary(state, cli=None, days=DAYS, now=None, day=None, hour=None, price_pat
         'degraded': degraded,
         'degraded_oran': degraded / n if n else None,
         'hata_kodlari': [{'kod': k, 'adet': v} for k, v in codes.most_common()],
-        'hata_sayisi': codes.total(),
+        'hata_sayisi': sum(codes.values()),
         'cache_hit': hits,
         'cache_oran': hits / n if n else None,
         'input_token': inp,

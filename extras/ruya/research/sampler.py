@@ -347,9 +347,7 @@ def _hash_hex(data: str, digest_size: int = 8) -> str:
 
 
 def _stable_u64(data: str) -> int:
-    return int.from_bytes(
-        hashlib.blake2b(data.encode("utf-8"), digest_size=8).digest(),
-    )
+    return int.from_bytes(hashlib.blake2b(data.encode("utf-8"), digest_size=8).digest(), "big")
 
 
 def _parse_iso_date(value: str) -> date | None:
