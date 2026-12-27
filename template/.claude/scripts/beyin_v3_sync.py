@@ -37,7 +37,7 @@ from beyin_v3 import (MAX_RECORD_DEPTH, _check_record_depth,  # the bound Memory
 from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES, scan_skips_dir, scan_skips_file, stamped_copy
 from beyin_v3_index import (applied_keys, dir_key, exclusions as index_exclusions, path_excluded,
                             prune as prune_excluded, root_applied_keys, root_keys)
-from beyin_v3_hygiene import FRONT_LIMIT, _front_lines, _nfc, note_text, read_head, sensitive_excluded, sensitive_source, untitled
+from beyin_v3_hygiene import FRONT_LIMIT, _nfc, note_text, read_head, sensitive_excluded, sensitive_source, untitled
 from beyin_v3_projections import (EXTERNAL_REASON_PREFIX, external_work_reason, render, render_receipt, review_health,
                                   is_receipt_view_source, is_receipt_view_conflict, is_actionable_sync_warning,
                                   is_informational_sync_warning,
@@ -848,7 +848,8 @@ def _with_value(line, value):
 
 def _header_comments(text):
     """The # comments of a note's YAML header, in order. A # in a list, a quoted value or a text block is text."""
-    rows = _front_lines(text) or []
+    rows = text.splitlines()
+    rows = rows[1:next((i for i, row in enumerate(rows) if i and row.strip() == '---'), 1)]
     if ''.join(rows).lstrip().startswith('{'):
         return []
     found, block = [], None
