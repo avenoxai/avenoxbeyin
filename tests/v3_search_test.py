@@ -425,6 +425,17 @@ class SearchTest(unittest.TestCase):
         self.write("daily/At.md", "Bugünkü antrenman.")
         self.assertEqual(self.ids("At notunu göster"), [])
 
+    def test_exact_note_name_is_found_even_when_many_notes_mention_its_word(self):
+        for index in range(70):
+            self.write(f"n{index}.md", "Bu iş bitti, su içildi, diğer iş bekliyor, iş listesi tamam.")
+        self.write("notes/İş.md", "Haftalık toplantılar, proje teslim tarihleri ve ekip görevleri burada takip edilir.\n" * 3,
+                   title="İş")
+        self.write("takip.md", "Aylık sayaç ve abonelik notları burada durur.\n" * 3, aliases=["Su"])
+        self.assertEqual(self.ids("İş", False), ["notes/İş"])
+        self.assertEqual(self.ids("İş notunu göster"), ["notes/İş"])
+        self.assertEqual(self.ids("Su", False), ["takip"])
+        self.assertEqual(self.ids("Su notunu göster"), ["takip"])
+
     def test_how_a_turkish_person_names_a_thing(self):
         """note: text of the note, then what brings it first. "?" before a question: the command, not the prompt hook."""
         for note, text, *asked in (
