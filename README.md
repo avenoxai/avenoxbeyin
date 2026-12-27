@@ -102,9 +102,9 @@ Kurulumdan sonra ajanına şunları söyle. Bunlar örnek mesajlar; kendi bilgil
 | Adım | Ajanına söyle |
 | --- | --- |
 | **Tanış** | “Beni tanımak için birkaç kısa soru sor ve cevaplarımı Beyin'e kaydet.” |
-| **Kaydet** | “Örnek proje için Python seçtim, çünkü ekip Python biliyor. Bunu karar notu olarak kaydet.” |
-| **Geri bul** | Yeni bir sohbet aç: “Örnek projede hangi dili seçmiştik, neden? Kaynak notu göster.” |
-| **Görev oluştur** | “Örnek projenin ilk taslağını hazırlamam için bir görev oluştur.” |
+| **Kaydet** | “Çınar Fırını için mavi kutu seçtik, çünkü rafta kolay görünüyor. Bunu karar notu olarak kaydet.” |
+| **Geri bul** | Yeni bir sohbet aç: “Çınar Fırını için hangi kutuyu seçtik, neden? Kaynak notu göster.” |
+| **Görev oluştur** | “Çınar Fırını kutularının siparişi için bir görev oluştur.” |
 
 Üçüncü adımda cevabı ve notun dosya adını görürsen yeni sohbet notlarına ulaşıyor demektir.
 

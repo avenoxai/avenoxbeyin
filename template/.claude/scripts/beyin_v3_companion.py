@@ -2384,6 +2384,11 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         def opened(name, text):
             # Shown, never written back: a CRLF file is cut and summarized by the same LF paragraph rules.
             text = whole[name] = text.replace('\r\n', '\n')
+            starter = STARTERS.get(name, '')
+            if protocol and name not in IDENTITY and starter and text.startswith(starter):
+                # How to fill it in stands in AGENTS.md. What came after that is the user's, in Threads.md a closed topic.
+                rest = text[len(starter):].lstrip('\n')
+                text = text if rest and name == 'Threads.md' else rest or 'Boş şablon.\n'
             return excerpt(name, text, project=rules_project)
         snapshot = store.source_snapshot(NAMES, budget_chars=200000,
                                          source_directory=target.relative_to(store.vault_root).as_posix(),
