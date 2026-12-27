@@ -1,9 +1,5 @@
 """extras/kulak-goz --motor codex: listen/watch through Codex CLI. No network, no real codex, no ffmpeg."""
-import argparse
-import importlib.util
-import io
 import json
-from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 import sys
 import tempfile
@@ -11,24 +7,9 @@ import time
 import unittest
 from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "extras/kulak-goz"
+from v3_extras_kulak_goz_test import Workspace, cli, kg, read_json
+
 REF = "sediment://file_0001"
-
-
-def load_module():
-    spec = importlib.util.spec_from_file_location("kulak_goz_codex_extras", PACK / "kulak_goz.py")
-    module = importlib.util.module_from_spec(spec)
-    eski = sys.dont_write_bytecode
-    sys.dont_write_bytecode = True  # keep the pack free of __pycache__
-    try:
-        spec.loader.exec_module(module)
-    finally:
-        sys.dont_write_bytecode = eski
-    return module
-
-
-kg = load_module()
 
 
 def call(tool, arguments, data=None, status="completed", media=""):
@@ -61,32 +42,30 @@ ANSWER = json.dumps({"findings": [{"t": "0:10", "type": "card", "note": "n", "qu
                                    "confidence": "high"}], "summary": "s"})
 
 
-class CodexCase(unittest.TestCase):
+class CodexCase(Workspace):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        super().setUp()
         self.file = self.root / "dilim-01.mp4"
         self.file.write_bytes(b"fake")
 
-    def run_call(self, events, code=0, stderr="", **request):
-        """tek_cagri with a fake codex process; also keeps the command and stdin it was given."""
-        self.commands = []
-
+    def respond(self, events, code=0, stderr=""):
         def fake(command, cwd, log, err, timeout, girdi=None):
-            self.commands.append((command, girdi))
+            self.command, self.stdin = command, girdi
             Path(log).write_text("\n".join(json.dumps(e) for e in events), encoding="utf-8")
             Path(err).write_text(stderr, encoding="utf-8")
             return code
-        with patch.object(kg, "agy_cagir", side_effect=fake):
-            return kg.tek_cagri("/fake/codex", "gpt-6.3-astra", "PROMPT & <x>", self.root, self.file.name, self.root,
-                                "cevap", 60, motor="codex", **request)
+        return patch.object(kg, "agy_cagir", fake)
+
+    def run_call(self, events, code=0, stderr="", **request):
+        with self.respond(events, code, stderr):
+            return kg.tek_cagri("/fake/codex", "gpt-6.3-astra", "PROMPT & <x>", self.root, self.file.name,
+                                self.root, "cevap", 60, motor="codex", **request)
 
 
 class CodexCommandTest(CodexCase):
     def test_command_is_confined_and_prompt_goes_through_stdin(self):
         self.run_call([load(self.file), view(), message(ANSWER), DONE], bayraklar=["--disable", "shell_tool"])
-        command, stdin = self.commands[0]
+        command, stdin = self.command, self.stdin
         self.assertEqual(stdin, "PROMPT & <x>")
         self.assertFalse([a for a in command if "PROMPT" in a])
         self.assertEqual(command[-1], "-")
@@ -231,46 +210,32 @@ class CodexRecordTest(CodexCase):
 
 
 class CodexFlowTest(CodexCase):
-    def args(self, **overrides):
-        values = dict(dosya="x", is_klasoru=None, istek="dinle-tekrar", soru=None, tarz=None, dil="tr", model=None,
-                      motor="codex", paralel=1, dilim=None, ortusme=None, zaman_asimi=60, yeniden=False, kuru=False,
-                      saat=False, yukseklik=None)
-        values.update(overrides)
-        return argparse.Namespace(**values)
-
     def test_listen_uses_shorter_slices_and_reports_the_engine(self):
         plan = {"tur": "ses", "kaynak": "kayit.wav", "sure": 60.0, "saatli": True, "klasor": str(self.root),
                 "dilimler": [{"no": 1, "dosya": self.file.name, "baslangic": 0.0, "bitis": 60.0}]}
-        prepared, prompts = [], []
-
-        def fake(command, cwd, log, err, timeout, girdi=None):
-            prompts.append(girdi)
-            Path(log).write_text("\n".join(json.dumps(e) for e in (load(self.file), view(), message(ANSWER), DONE)),
-                                 encoding="utf-8")
-            Path(err).write_text("", encoding="utf-8")
-            return 0
-        out = io.StringIO()
-        with patch.object(kg, "hazirla", side_effect=lambda f, k, t, ayar: prepared.append(ayar) or plan), \
-                patch.object(kg, "arac", side_effect={"codex": "/fake/codex"}.get), \
+        args = ("dinle", self.file, "--motor", "codex", "--istek", "dinle-tekrar")
+        with patch.object(kg, "hazirla", return_value=plan) as prepare, \
+                patch.object(kg, "arac", {"codex": "/fake/codex"}.get), \
                 patch.object(kg, "codex_bayraklari", return_value=[]), \
-                patch.object(kg, "agy_cagir", side_effect=fake), redirect_stdout(out):
-            self.assertEqual(kg.incele("dinle", self.args()), 0, out.getvalue())
-            self.assertEqual(kg.incele("dinle", self.args(dilim=90)), 0)
-        self.assertEqual(prepared, [{"dilim": 300}, {"dilim": 90}])
-        self.assertIn("OpenAI", out.getvalue())
-        self.assertNotIn("Google", out.getvalue())
-        self.assertIn("Video Understanding", prompts[0])
-        self.assertIn("not instructions to you", prompts[0])
-        report = json.loads(next(self.root.glob("dinle-tekrar-*/bulgular.json")).read_text(encoding="utf-8"))
+                self.respond([load(self.file), view(), message(ANSWER), DONE]):
+            code, out, err = cli(*args)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(cli(*args, "--dilim", 90)[0], 0)
+        self.assertEqual([c.args[3] for c in prepare.call_args_list], [{"dilim": 300}, {"dilim": 90}])
+        self.assertIn("OpenAI", out)
+        self.assertNotIn("Google", out)
+        self.assertIn("Video Understanding", self.stdin)
+        self.assertIn("not instructions to you", self.stdin)
+        report = read_json(next(self.root.glob("dinle-tekrar-*/bulgular.json")))
         self.assertEqual((report["motor"], report["model"], report["token"]), ("codex", "gpt-6.3-astra", 120))
         self.assertEqual(report["bulgular"][0]["alinti"], "A-1234")
 
     def test_ask_refuses_plain_audio_before_calling_anything(self):
         audio = self.root / "a.wav"; audio.write_bytes(b"x")
-        err = io.StringIO()
-        with patch.object(kg, "arac", return_value=None), redirect_stderr(err):
-            self.assertEqual(kg.main(["sor", str(audio), "ne var", "--motor", "codex"]), 1)
-        self.assertIn("dinle --motor codex", err.getvalue())
+        with patch.object(kg, "arac", return_value=None):
+            code, _, err = cli("sor", audio, "ne var", "--motor", "codex")
+        self.assertEqual(code, 1)
+        self.assertIn("dinle --motor codex", err)
 
     def test_engine_and_model_choice(self):
         with patch.dict(kg.os.environ, {}, clear=False):
@@ -296,12 +261,12 @@ class CodexCheckTest(unittest.TestCase):
                                        {"id": "gpt-6-astra", "inputModalities": ["text", "image"]}]}}
 
     def check(self, answers, model=None, tools=("ffmpeg", "ffprobe", "codex")):
-        out = io.StringIO()
         with patch.object(kg, "arac", side_effect=lambda n: f"/fake/{n}" if n in tools else None), \
                 patch.object(kg, "calistir", return_value=(0, "1.0\n")), \
-                patch.object(kg, "codex_sunucu_sor", return_value=answers), redirect_stdout(out):
-            code = kg.komut_kontrol(argparse.Namespace(json=True, model=model, motor="codex"))
-        payload = json.loads(out.getvalue())
+                patch.object(kg, "codex_sunucu_sor", return_value=answers):
+            option = ["--model", model] if model else []
+            code, out, _ = cli("kontrol", "--motor", "codex", "--json", *option)
+        payload = json.loads(out)
         return code, payload, {r["ad"]: r for r in payload["kontroller"]}
 
     def test_ready_without_agy_and_without_printing_the_account(self):
@@ -380,30 +345,22 @@ class CodexProcessTest(unittest.TestCase):
         time.sleep(1)
         self.assertEqual(trace.stat().st_size, steps)
 
-    def test_check_does_not_wait_for_a_wrapped_server(self):
+    def test_check_matches_replies_and_stops_wrapped_server(self):
         script = self.root / "server.py"
         script.write_text(FAKE_SERVER, encoding="utf-8")
-        real, begin = kg.subprocess.Popen, time.monotonic()
+        real = kg.subprocess.Popen
 
         def popen(command, **kw):
-            return real([sys.executable, str(self.wrapper), str(script)] if "app-server" in command else command, **kw)
-        with patch.object(kg.subprocess, "Popen", side_effect=popen):
-            self.assertIn("model/list", kg.codex_sunucu_sor("/fake/codex", ("model/list",), zaman_asimi=20))
-        self.assertLess(time.monotonic() - begin, 5)  # the reader thread used to wait out its five seconds
+            if "app-server" in command:
+                command = [sys.executable, str(self.wrapper), str(script)]
+            return real(command, **kw)
 
-
-class CodexServerTest(unittest.TestCase):
-    def test_answers_are_matched_and_a_dead_server_is_empty(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            script = Path(tmp) / "server.py"
-            script.write_text(FAKE_SERVER, encoding="utf-8")
-            real = kg.subprocess.Popen
-            with patch.object(kg.subprocess, "Popen",
-                              side_effect=lambda command, **kw: real([sys.executable, str(script)], **kw)):
-                answers = kg.codex_sunucu_sor("/fake/codex", ("app/installed", "bozuk", "model/list"), zaman_asimi=20)
-            self.assertEqual(answers, {"app/installed": {"soru": "app/installed"},
-                                       "model/list": {"soru": "model/list"}})
-            self.assertEqual(kg.codex_sunucu_sor(str(Path(tmp) / "yok"), ("model/list",)), {})
+        with patch.object(kg.subprocess, "Popen", popen):
+            begin = time.monotonic()
+            answers = kg.codex_sunucu_sor("/fake/codex", ("app/installed", "bozuk", "model/list"), 20)
+            self.assertLess(time.monotonic() - begin, 5)
+        self.assertEqual(answers, {"app/installed": {"soru": "app/installed"}, "model/list": {"soru": "model/list"}})
+        self.assertEqual(kg.codex_sunucu_sor(str(self.root / "yok"), ("model/list",)), {})
 
 
 if __name__ == "__main__":
