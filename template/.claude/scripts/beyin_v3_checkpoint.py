@@ -710,7 +710,7 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
 
     # Handoff notes and searchable chat traces must not expose a withheld source.
     private_refs = []
-    if request.keys() & {"card", "threads", "chat_trace"}:
+    if request.keys() & {"card", "threads", "chat_trace", "learn"}:
         # Last-Session.md and Threads.md open every session in plain text. The receipt of private work is
         # withheld there; its card must not say the same thing in the open. A chat trace is a searchable note.
         private_refs = _withheld_refs(vault, state, _cited_sources(request))
@@ -810,6 +810,9 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
             continue
         if step == "chat_trace" and private_refs:
             steps[step] = _private_text("chat trace", private_refs, "every search can find")
+            continue
+        if step == "learn" and private_refs:
+            steps[step] = {"status": "error", "message": "Learning candidate was not confirmed; check its text and source visibility."}
             continue
         if dry_run:
             steps[step] = "planned"
