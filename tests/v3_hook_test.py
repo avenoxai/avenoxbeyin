@@ -950,6 +950,16 @@ class HookInstallerTest(unittest.TestCase):
             if not name.startswith('..'):
                 self.assertEqual(self.hook._edits_knowledge(self.vault, edit), name == 'wal.MD')
 
+    def test_knowledge_update_tolerates_coarse_fs_mtime_tick(self):
+        folder = self.vault / 'knowledge/concepts'
+        folder.mkdir(parents=True)
+        note = folder / 'wal.md'
+        note.write_text('# WAL\n', encoding='utf-8')
+        os.utime(note, (1000.0, 1000.0))
+        receipt = {'refs': ['knowledge/concepts/wal.md']}
+        self.assertTrue(self.hook._has_knowledge_update(self.vault, receipt, 1000.0156))
+        self.assertFalse(self.hook._has_knowledge_update(self.vault, receipt, 1001.0))
+
     def test_knowledge_update_rejects_symlink_and_nonknowledge_target(self):
         self.seed()
         folder = self.vault / 'knowledge/concepts'
