@@ -947,7 +947,7 @@ def fold(text):
 
 
 # 'nerede kal' only as a first-person continuity question: `kargo nerede kaldı` and `kaldıkları` are not.
-_RECALLING = _pattern(r'(?i)(son (oturum|konuş)|geçen (sefer|oturum|konuş)|ner(?:e)?de kal(?:dık|dıydık|mıştık|dığım|dım|dıydım|mıştım|mışız|mışım|dıysak|dıysam|dik|diydik|mistik|digim|dim|diydim|mistim|misiz|misim|diysak|diysam)(?!l[ae]r)|ne (yaptık|yapmıştık)|beni (tanı|hatırla)|kişili|tercihlerim|sen kimsin|kim olduğunu'
+_RECALLING = _pattern(r'(?i)(son (oturum|konuş)|geçen (sefer|oturum|konuş)|ner(?:e)?de kal(?:dık|dıydık|mıştık|dığım|dım|dıydım|mıştım|mışız|mışım|dıysak|dıysam|dik|diydik|mistik|digim|dim|diydim|mistim|misiz|misim|diysak|diysam)(?!l[ae]r)|ne (yaptık|yapmıştık)|beni (tanı|hatırla)|tercihlerim|sen kimsin|(?:senin |(?<![ıiuü]n ))kim olduğunu'
                       r'|\b(?:last (session|time)s?|previous sessions?|where (did we|we) leave|remember me|personality|my (preferences|name)|who (am i|are you))\b)')
 # These cues are also what the question is about: "tercihlerim neler" looks for the note on preferences.
 _SUBJECT_CUES = ('kisili', 'tercihlerim', 'personality', 'my ')

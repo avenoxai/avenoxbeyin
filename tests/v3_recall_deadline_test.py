@@ -120,6 +120,13 @@ class RecallDeadlineTest(unittest.TestCase):
             text = companion.context(store, budget, '0' * 24, 'claude', question, deadline=deadline)
         return text, companion.re.findall(r'\[Related source: ([^\]]+)\]', text), calls
 
+    def test_a_recipe_or_another_person_does_not_reopen_the_session(self):
+        for question, reopens in (('4 kişilik mercimek çorbası tarifi verir misin?', False), ('Kişiliğim hakkında ne biliyorsun?', True),
+                                  ("Tarkan'ın kim olduğunu açıkla", False), ('Senin kim olduğunu anlat', True),
+                                  ('Kim olduğunu hatırlıyor musun?', True)):
+            with self.subTest(question):
+                self.assertEqual(companion.relevant(question), reopens)
+
     def test_the_topic_of_a_question_is_what_is_left_of_it(self):
         for question, topic in (
                 ('son oturumda Sunucu Planı için ne yaptık', 'Sunucu Planı için'), ('NEREDE KALMIŞTIK Nebula', 'Nebula'),
