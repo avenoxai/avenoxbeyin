@@ -565,9 +565,11 @@ def uninstalled_content(name, item, current, previous, kept, vault=None, off=Fal
         rest = unmanaged_json(name, json.loads(current), previous, kept, vault, retired)
         if original is None:
             return jbytes(rest) if rest else None
-        ours = retired or any(managed_handler(h, previous, kept, vault, resolve=False)
-                              for h in _hook_handlers(original) if isinstance(h, dict))
-        if off and ours:
+
+        def ours():  # asked only where it decides: a command of the user's own that is no text raises here
+            return retired or any(managed_handler(h, previous, kept, vault, resolve=False)
+                                  for h in _hook_handlers(original) if isinstance(h, dict))
+        if off and ours():
             return jbytes(rest)
         before = unmanaged_json(name, json.loads(original), previous, kept, vault, retired)
         if rest == before:
@@ -577,7 +579,7 @@ def uninstalled_content(name, item, current, previous, kept, vault=None, off=Fal
         try:
             return updater._merge_json(jbytes(before), jbytes(rest), original)
         except ValueError:
-            if ours or not all(group.get("hooks") or group.keys() <= {"hooks", "matcher"}
+            if ours() or not all(group.get("hooks") or group.keys() <= {"hooks", "matcher"}
                                for groups in json.loads(original).get("hooks", {}).values() for group in groups):
                 raise
             return jbytes(rest)  # only an empty "hooks" or event of the original overlaps: nothing to put back

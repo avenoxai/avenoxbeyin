@@ -326,6 +326,17 @@ class UninstallKeepsUserTextTest(InstallerCase):
                     self.assertEqual(self.read_json(name), {'model': 'm1', 'hooks': {'Stop': [mine]}})
 
     @unittest.skipIf(os.name == 'nt', 'POSIX file modes')
+    def test_a_hook_from_before_whose_command_is_no_text_does_not_stop_the_uninstall(self):
+        for odd in ({'command': ['echo', 'x']}, {'command': None}, {'command': 'echo x', 'args': None}):
+            with self.subTest(odd=odd):
+                before = json.dumps({'hooks': {'Stop': [{'hooks': [{'type': 'command', **odd}]}]}}).encode()
+                self.path(AGENTS).parent.mkdir(exist_ok=True)
+                self.path(AGENTS).write_bytes(before)
+                self.install()
+                self.uninstall()
+                self.assertEqual(self.path(AGENTS).read_bytes(), before)
+                self.reset_vault()
+
     def test_restored_files_keep_their_permissions(self):
         files = {'.claude/settings.json': (0o644, '{"model": "m1"}'), 'AGENTS.md': (0o644, RULES),
                  'CLAUDE.md': (0o640, '# benim\n'), CONFIG: (0o600, 'model = "m1"\n')}
