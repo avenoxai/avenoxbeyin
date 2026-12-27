@@ -828,6 +828,17 @@ class WebLifecycleTest(WebCase):
         self.assertEqual((code, json.loads(output.getvalue())['durum']), (1, 'hata'))
         self.assertFalse((self.vault / 'state').exists())
 
+    def test_state_flag_expands_tilde(self):
+        fake_home = self.root / 'home'
+        expected_state = fake_home / 'web-state'
+        expected_state.mkdir(parents=True)
+        with patch.dict(os.environ, {'HOME': str(fake_home), 'USERPROFILE': str(fake_home)}), \
+                patch.object(web, 'status', return_value={'durum': 'kapali'}) as mock_status, \
+                contextlib.redirect_stdout(io.StringIO()):
+            code = web.main(['--json', '--vault', str(self.vault), '--state', '~/web-state', 'durum'], cli=CLI)
+        self.assertEqual(code, 0)
+        mock_status.assert_called_once_with(expected_state.resolve())
+
     def test_a_legacy_windows_code_page_never_fails_the_command(self):
         # A piped or redirected Windows stdout writes cp1252 (no ı or ş); agent shells always pipe.
         def legacy(*argv, newline=None):
