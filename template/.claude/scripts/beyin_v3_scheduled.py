@@ -1,30 +1,9 @@
-"""scheduled-check (#267): sync then doctor for an OS scheduler the user sets up themselves.
+"""Run sync and doctor for the OS scheduler. Keep all state local to this machine.
 
-No model call, no service installed, nothing repaired. Everything this writes lives in the
-machine-local runtime state, never in the vault: a record synced through git or iCloud would
-reach another machine whose health it does not describe. Files:
-
-- `scheduled-check.json`: the last run (status, issue kinds with counts, notification bookkeeping).
-- `scheduled-check.lock`: an OS advisory lock (flock / msvcrt, the `_portalock` primitive, inline
-  as in beyin_v3_compact because the installer ships only beyin_v3* modules), released by the OS
-  when the run ends or dies, so there is no stale lock to reclaim. The file stays; unlinking a
-  held advisory-lock file lets a later run lock a new inode while the first still owns the old one.
-- `scheduled-notice.json`: one line for the next session start. It is written whenever a run
-  turns to needs attention (and at each weekly reminder), with or without a notification:
-  whether an OS notification was really seen cannot be known (osascript returns 0 under Focus,
-  a Windows toast can drop silently), so the notification is an extra channel, never the only
-  one. The first session that claims the line says it once; a healthy run takes it back.
-  It also carries the open topics of Threads.md that got no new date for two weeks (#1401), as
-  counts and at most every REMIND_SECONDS. That is a reminder, never an issue: it changes neither
-  the status nor the exit code and sends no OS notification.
-
-The notification is opt-in (`scheduled-check --notify`) and uses only what the platform ships:
-Windows PowerShell 5.1 toast on Windows, osascript on macOS, notify-send on Linux. It fires on
-a state change (healthy -> needs attention, needs attention -> healthy), when a kind of issue
-nobody was told about joins an open problem and, while a problem lasts, once more every
-REMIND_SECONDS. Its text is built from fixed phrases and counts only,
-never a note title, path or project name: the corner of a shared screen is not a private place.
-The text reaches the notifier as an argument, never through a shell.
+Never unlink the advisory lock. Another run could lock a different inode.
+A notification can disappear silently, so queue a session notice even with --notify.
+Only fixed phrases and counts may appear on a shared screen. Stale threads get
+a weekly session reminder without a notification or change of exit status.
 """
 import base64
 import calendar
@@ -55,7 +34,6 @@ STEP_TIMEOUT = 900
 NOTIFY_TIMEOUT = 30
 MAX_FILE_BYTES = 16384
 TITLE = 'Avenox Beyin'
-# 0 ok, 1 the check itself failed, 3 another run holds the lock, 4 needs attention.
 # 2 stays argparse's usage error: a typo in the scheduler command must never read as "attention".
 EXIT_CODES = {'ok': 0, 'error': 1, 'already_running': 3, 'needs_attention': 4}
 STATUSES = ('ok', 'needs_attention', 'error')
@@ -78,8 +56,6 @@ def _seconds(text):
 
 
 def _read(path):
-    """A small JSON object from the state, or None when it is missing or unusable."""
-    path = Path(path)
     try:
         if path.is_symlink() or not path.is_file():
             return None
@@ -94,14 +70,12 @@ def _read(path):
 
 
 def _write(path, value):
-    path = Path(path)
     if path.is_symlink():
         raise OSError(path.name + ' must be a regular file')
     write_file(path, (json.dumps(value, ensure_ascii=True, indent=2) + '\n').encode('utf-8'))
 
 
 def _lock(handle):
-    """True when this process now holds the run lock; False when another run holds it."""
     try:
         if os.name == 'nt':
             import msvcrt
@@ -118,37 +92,28 @@ def _lock(handle):
 def issues(sync_result, doctor_result):
     """{kind: count} from the sync and doctor JSON; kinds and numbers only, never a path."""
     found = {}
-    sync_status = sync_result.get('status')
-    if sync_status == 'conflict':
-        found['sync_conflict'] = max(1, len(sync_result.get('conflicts') or []))
-    elif sync_status == 'degraded':
-        found['sync_degraded'] = max(1, len(sync_result.get('warnings') or []))
+    status = sync_result.get('status')
+    if status in ('conflict', 'degraded'):
+        key = 'conflicts' if status == 'conflict' else 'warnings'
+        found['sync_' + status] = max(1, len(sync_result.get(key) or []))
     if ((doctor_result.get('hook_paths') or {}).get('status') == 'stale' or doctor_result.get('hook-error.json')
             or doctor_result.get('hook_registrations_missing')):
         found['hook'] = 1
-    count = len(doctor_result.get('skill_conflicts') or []) + len(doctor_result.get('instruction_conflicts') or [])
-    if count:
-        found['skill_or_instruction'] = count
-    changes = (doctor_result.get('katman') or {}).get('degisen_yonetilen')
-    if changes:
-        found['managed_files'] = len(changes)
-    if sync_result.get('index_rebuilt'):
-        found['index_rebuilt'] = 1  # repaired, and still said once: a disk that damages files must not go unseen
-    damaged = doctor_result.get('damaged_files')
-    if damaged:
-        found['damaged_files'] = len(damaged)
+    found['skill_or_instruction'] = sum(len(doctor_result.get(key) or ())
+                                        for key in ('skill_conflicts', 'instruction_conflicts'))
+    found['managed_files'] = len((doctor_result.get('katman') or {}).get('degisen_yonetilen') or ())
+    # Repaired, and still said once: a disk that damages files must not go unseen.
+    found['index_rebuilt'] = int(bool(sync_result.get('index_rebuilt')))
+    found['damaged_files'] = len(doctor_result.get('damaged_files') or ())
     for kind, key, value in (('task', 'task_completion', 'strict_issue_count'),
                              ('validity', 'validity', 'ignored_rejection_count')):
         report = doctor_result.get(key) or {}
-        count = (report.get(value) or 0) + (1 if report.get('error') else 0)
-        if count:
-            found[kind] = count
-    return found
+        found[kind] = (report.get(value) or 0) + int(bool(report.get('error')))
+    return {kind: count for kind, count in found.items() if count}
 
 
 def thread_counts(vault, state, now):
-    """Counts from triage's own scan of Threads.md: never a title, a date or a path. A topic without a
-    readable date is counted apart, so "0 stale" does not pass for "all current"."""
+    """Topics without a readable date are counted apart, so "0 stale" does not pass for "all current"."""
     try:
         from beyin_v3_triage import scan_stale_threads
         report = scan_stale_threads(Path(vault), now, state=Path(state))
@@ -161,11 +126,11 @@ def thread_counts(vault, state, now):
 
 
 def known_thread_counts(value):
-    """The counts of a record, or None: only this module's own numbers pass on."""
-    if not isinstance(value, dict):
-        return None
-    counts = {key: value.get(key) for key in THREAD_COUNTS}
-    return counts if all(type(count) is int and 0 <= count < 10 ** 6 for count in counts.values()) else None
+    if isinstance(value, dict):
+        counts = {key: value.get(key) for key in THREAD_COUNTS}
+        if all(type(n) is int and 0 <= n < 10 ** 6 for n in counts.values()):
+            return counts
+    return None
 
 
 def thread_message(counts):
@@ -174,7 +139,6 @@ def thread_message(counts):
 
 
 def message(status, found, reminder=False):
-    """The notification text: issue kinds and counts, never a note title or a path."""
     if status == 'ok':
         return 'Beyin: sorunlar giderildi, kasa saglikli.'
     parts = [label + ' (' + str(found[kind]) + ')' for kind, label in ISSUE_LABELS if kind in found]
@@ -201,37 +165,28 @@ def _windows_powershell():
 
 
 def _encoded(script, *arguments):
-    """-EncodedCommand value running `script` (a param() block) with `arguments` as literals."""
-    for value in arguments:
-        if not value.isascii() or not value.isprintable():
-            # Outside printable ASCII PowerShell also reads typographic quotes as quote marks.
-            raise ValueError('notification text must be printable ASCII')
+    # PowerShell treats typographic quotes as quote marks too.
+    if any(not value.isascii() or not value.isprintable() for value in arguments):
+        raise ValueError('notification text must be printable ASCII')
     literals = ' '.join("'" + value.replace("'", "''") + "'" for value in arguments)
     command = '& {\n' + script + '} ' + literals + '\nexit $LASTEXITCODE'
     return base64.b64encode(command.encode('utf-16le')).decode('ascii')
 
 
 def notify_command(text, platform=None):
-    """(argv, extra environment) for the platform's own notifier, or None when there is none."""
     platform = sys.platform if platform is None else platform
     if platform == 'win32':
-        # Windows PowerShell 5.1 (absolute launcher, as in the hook commands): pwsh 7 has no WinRT
-        # toast types. PowerShell 5.1 takes no arguments after -EncodedCommand, so, as the hook
-        # commands do, the script block receives them as single-quoted literals inside the
-        # encoded command: a quoted literal is never parsed, and the text is ASCII by construction.
+        # WinRT needs Windows PowerShell 5.1. Encode arguments as literals.
         return [_windows_powershell(), '-NoProfile', '-NonInteractive', '-EncodedCommand',
                 _encoded(TOAST_SCRIPT, TITLE, text)], {}
     if platform == 'darwin':
         return (['/usr/bin/osascript', '-e', 'on run argv', '-e',
                  'display notification (item 2 of argv) with title (item 1 of argv)', '-e', 'end run', TITLE, text], {})
     executable = shutil.which('notify-send')
-    if executable is None:
-        return None
-    return [executable, '--app-name=' + TITLE, TITLE, text], {}
+    return ([executable, '--app-name=' + TITLE, TITLE, text], {}) if executable is not None else None
 
 
 def show(text, platform=None):
-    """'shown', 'failed' (the notifier ran and refused) or 'unavailable' (no notifier here)."""
     try:
         command = notify_command(text, platform)
     except ValueError:
@@ -252,16 +207,13 @@ def show(text, platform=None):
 
 
 def _due(last, now):
-    """True when something was never said, or last said REMIND_SECONDS ago or more (or in the future)."""
     try:
-        since = now - _seconds(last) if isinstance(last, str) else None
+        return not isinstance(last, str) or not 0 <= now - _seconds(last) < REMIND_SECONDS
     except ValueError:
-        since = None
-    return since is None or not 0 <= since < REMIND_SECONDS
+        return True
 
 
 def told_kinds(previous):
-    """The issue kinds the user was told about. An older release's record has no such list: its last run stands in."""
     told = previous.get('told_issues', previous.get('issues'))
     kinds = {kind for kind in ISSUE_KINDS if isinstance(told, (list, dict)) and kind in told}
     # A conflict or a damaged index also fails the sync of the hooks, which leaves hook-error.json: one fault, said once.
@@ -269,13 +221,8 @@ def told_kinds(previous):
 
 
 def decide(previous, status, now, found=()):
-    """(text or None, reminder): what to tell the user for this run, given the last record.
-
-    The last status the user was told about starts as healthy, so a first run that finds a
-    problem says so and a first healthy run stays quiet. A failed check changes nothing.
-    A kind that heals and comes back while another stays open is not new until the next reminder.
-    """
-    told = previous.get('told_status') if previous.get('told_status') in STATUSES else 'ok'
+    """Announce changes, new issue kinds and weekly reminders. Errors preserve the last notice."""
+    told = previous.get('told_status')
     if status == 'needs_attention':
         if told != 'needs_attention' or set(found) - told_kinds(previous):
             return 'attention', False
@@ -287,8 +234,7 @@ def decide(previous, status, now, found=()):
 
 
 def run(vault, state, cli, notify=False, now=None, display=None):
-    """(record, exit code). Runs `sync` then `doctor` as child processes of the same CLI, so the
-    report is exactly what `doctor` prints by hand; the record goes to the runtime state."""
+    """Return the run record and scheduler exit code."""
     state = Path(state)
     state.mkdir(parents=True, exist_ok=True)
     lock = state / LOCK_FILE
@@ -322,9 +268,8 @@ def run(vault, state, cli, notify=False, now=None, display=None):
             # The type only: a child's message can quote a note path.
             record['error'] = type(exc).__name__
         record['finished_at'] = _utc(time.time() if now is None else now)
-        for key in ('told_status', 'told_at', 'told_issues', 'threads_told_at'):
-            if key in previous:
-                record[key] = previous[key]
+        retained = ('told_status', 'told_at', 'told_issues', 'threads_told_at')
+        record.update((key, previous[key]) for key in retained if key in previous)
         record['notify'] = bool(notify)
         waiting = _read(state / NOTICE_FILE) or {}
         notice = dict(waiting)
@@ -357,17 +302,13 @@ def run(vault, state, cli, notify=False, now=None, display=None):
             else:
                 remove_file(state / NOTICE_FILE)
         _write(state / RECORD_FILE, record)
-        # A timestamp rounded to a second cannot tell whether this run queued a
-        # notice: repeated checks may finish in the same second, and a session
-        # may already have consumed the previous notice. Report the actual
-        # pending state without adding another persisted setting.
+        # A concurrent session may already have claimed this notice.
         result = dict(record, session_notice_pending='text' in (_read(state / NOTICE_FILE) or {}))
         return result, EXIT_CODES[record['status']]
 
 
 def doctor(state, now=None):
-    """The last run for doctor, with its age. Only known fields of known types pass: the file
-    is in the user's state folder and a hand edit must not inject text into doctor."""
+    """Expose only known fields of known types, even after hand edits."""
     path = Path(state) / RECORD_FILE
     if not path.exists() and not path.is_symlink():
         return {'status': 'never_run'}
@@ -405,10 +346,7 @@ def doctor(state, now=None):
 
 
 def session_notice(state):
-    """The line for a run that found a problem, and the one about quiet topics; said by one session, once.
-
-    The notice is claimed by renaming it first, so two sessions opening together cannot both
-    print it. Only a text this module wrote passes (ASCII, one line, bounded)."""
+    """Claim by rename so simultaneous sessions cannot say the same line twice."""
     path = Path(state) / NOTICE_FILE
     claimed = Path(state) / ('.scheduled-notice-' + str(os.getpid()) + '-' + str(time.monotonic_ns()))
     try:

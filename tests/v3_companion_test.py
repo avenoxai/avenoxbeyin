@@ -91,14 +91,13 @@ class CompanionTest(unittest.TestCase):
 
     def test_installed_hygiene_guidance_names_when_to_compact(self):
         self.install()
-        for relative, opening in (('AGENTS.md', '`Memory hygiene:`'), ('.agents/skills/beyin/SKILL.md', '- Arşiv:'),
-                                  ('.claude/scripts/beyin_v3_rehber.py', '`Memory hygiene:` uyarısı varsa')):
+        for relative, rule in (('AGENTS.md', 'run `companion-compact` only when it asks for that.'),
+                               ('.agents/skills/beyin/SKILL.md', '`companion-compact` komutunu yalnız uyarı açıkça önerirse çalıştır'),
+                               ('.claude/scripts/beyin_v3_rehber.py', 'yalnız ana companion dosyası için uyarı açıkça önerirse')):
             with self.subTest(file=relative):
                 text = (self.vault / relative).read_text(encoding='utf-8')
-                guidance = next(line for line in text.splitlines() if opening in line)
+                guidance = next(line for line in text.splitlines() if rule in line)
                 self.assertNotIn('oturumlar bitene kadar', guidance)
-                self.assertIn('yalnız ana companion', guidance)
-                self.assertIn('uyarı açıkça önerirse', guidance)
 
     def test_rich_identity_survives_all_three_client_contexts(self):
         self.seed()

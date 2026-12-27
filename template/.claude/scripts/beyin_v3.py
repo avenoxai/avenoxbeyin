@@ -1645,7 +1645,11 @@ _FORM_GUIDE = _pattern(r"<!--.*?-->|^##[^\n]*|^#[ \t\r]*$", re.DOTALL | re.MULTI
 
 
 def blank_person_form(record):
-    """Skip the seeded person form only while it is empty."""
+    """Whether nothing is written in the seeded person form, or a companion file is as it was installed."""
+    from beyin_v3_companion import STARTERS
+    starter = STARTERS.get(str(record.get("source")).rpartition("/")[2])
+    if starter and str(record.get("text")).replace("\r\n", "\n") == starter:
+        return True
     if record.get("source") != MemoryStore.PERSON_TEMPLATE or record.get("title") or record.get("aliases"):
         return False
     text, facts = str(record.get("text") or ""), record.get("facts")
@@ -2303,6 +2307,9 @@ class MemoryStore:
             path = Path(source)
             return path.name in wanted and (source_directory is None or path.parent.as_posix() == source_directory)
 
+        retired = self._superseded_ids() if records else ()
+        records = [record for record in records
+                   if record.get("id") not in retired and _status_allowed(record, None)]
         records, stale_count = self._eligible(audience, records=records, source_filter=requested)
         candidates = {name: [] for name in source_names}
         for record in records:
@@ -2400,7 +2407,8 @@ class MemoryStore:
         return project_records(self, records, self._records() if available is None else available)
 
     def _link_check(self):
-        """Reject links into excluded folders. Cache ancestors and exclusion lists for this pass only."""
+        """Reject notes in a folder listed since the last sync, and links into folders that are never indexed.
+        Cache ancestors and the lists for this pass only."""
         @functools.lru_cache(maxsize=None)
         def linked(folder):
             return folder != self.vault_root and (_path_redirected(folder) or linked(folder.parent))
@@ -2412,10 +2420,12 @@ class MemoryStore:
             return keys, root_keys(report)
 
         def check(source):
+            from beyin_v3_index import path_excluded
+            if path_excluded(source, *listed()):
+                raise ValueError("source is in a folder that the next sync takes out of the index")
             path = self.vault_root / source
             if not (_path_redirected(path) or linked(path.parent)):
                 return
-            from beyin_v3_index import path_excluded
             from beyin_v3_source_paths import scan_skips_dir
             target = path.resolve().relative_to(self.vault_root)
             if (any(scan_skips_dir(name, sensitive_excluded) for name in target.parts[:-1])
@@ -2480,8 +2490,10 @@ class MemoryStore:
         """Ids retired by any trusted record, not only by the ones this reader may see (#201)."""
         if records is None:
             with self._connect() as db:
-                if _certified_map(db) == "independent":
-                    return set()  # sync looked at every record, the private ones too
+                if _certified_map(db) == "independent" or not db.execute(  # sync looked at the private ones too
+                        "SELECT 1 FROM records WHERE instr(replace(payload, ?, ''), ?) LIMIT 1",
+                        ('"supersedes":[]', '"supersedes"')).fetchone():
+                    return set()
             records = self._records()
         # Even one hidden or stale replacement needs the complete graph.
         if isinstance(records, (list, tuple)) and not any(

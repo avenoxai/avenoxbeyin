@@ -109,7 +109,7 @@ git_id() {
 
 assert_no_secret_staged() {
   # Only ADDING or MODIFYING a secret path is a leak. A staged DELETION of one is the cure
-  # (untrack_ignored_secrets stages exactly that), so status D must not trip the alarm,
+  # (untrack_ignored stages exactly that), so status D must not trip the alarm,
   # otherwise the cure itself aborts the upgrade.
   BAD=$(git -C "$V" diff --cached --name-status 2>/dev/null \
         | awk '$1 !~ /^D/ { $1=""; sub(/^[ \t]+/, ""); print }' \
@@ -122,29 +122,7 @@ assert_no_secret_staged() {
   fi
 }
 
-untrack_ignored_pycache() {
-  # .gitignore now carries __pycache__/ and *.pyc, but an ignore rule never untracks a path that
-  # is already in the index. A vault upgraded before those rules existed keeps its compiled
-  # bytecode tracked: the finalize gate imports the scripts, python rewrites the .pyc files, and
-  # "git add" stages them into the upgrade commit on every single run. Untrack them here, before
-  # the snapshot, and leave every file on disk.
-  #
-  # Deliberately separate from untrack_ignored_secrets: bytecode is not a secret, so this must not
-  # print the "revoke your API key" warning that function ends with.
-  command -v git >/dev/null 2>&1 || return 0
-  [ -d "$V/.git" ] || return 0
-  TRACKED_PYC=$(git -C "$V" ls-files -- '*.pyc' '*/__pycache__/*' 2>/dev/null | sort -u || printf '')
-  [ -n "$TRACKED_PYC" ] || return 0
-  PYC_COUNT=$(printf '%s\n' "$TRACKED_PYC" | grep -c . || printf '0')
-  printf '%s\n' "$TRACKED_PYC" | while IFS= read -r PYC; do
-    [ -n "$PYC" ] || continue
-    git -C "$V" rm --cached -q -- "$PYC" >/dev/null 2>&1 \
-      || die "derlenmiş Python dosyası izlemeden çıkarılamadı: $PYC"
-  done
-  say "izlemeden çıkarıldı (derlenmiş Python, dosyalar diskte duruyor): $PYC_COUNT adet"
-}
-
-record() { printf '%s\n' "$1" >> "$MANIFEST"; }
+record() { printf '%s\n' "$@" >> "$MANIFEST"; }
 
 unsafe_paths_report() {
   # unsafe_paths_report <relpath>... : prints one line per path the upgrade must not write to.
@@ -204,54 +182,45 @@ assert_writes_stay_in_vault() {
 }
 
 copy_file() {
-  # copy_file <src-abs> <dst-abs> <manifest-relpath>
-  [ ! -L "$2" ] || die "hedef bir bağlantı, üzerine yazılmadı: $2"
-  cp "$1" "$2" || die "kopyalanamadı: $1 -> $2"
-  [ -s "$2" ] || die "kopya boş çıktı: $2"
-  record "$3"
+  # copy_file <relpath> : the template's file to the same place in the vault, and into the manifest
+  local src="$REPO/template/$1" dst="$V/$1"
+  [ ! -L "$dst" ] || die "hedef bir bağlantı, üzerine yazılmadı: $dst"
+  cp "$src" "$dst" || die "kopyalanamadı: $src -> $dst"
+  [ -s "$dst" ] || die "kopya boş çıktı: $dst"
+  record "$1"
 }
 
 ensure_gitignore() {
-  GI="$V/.gitignore"
-  [ -f "$GI" ] || : > "$GI"
-  # Guarantee the file ends with a newline before appending.
-  if [ -s "$GI" ] && [ "$(tail -c 1 "$GI" | wc -l | tr -d ' ')" = "0" ]; then
-    printf '\n' >> "$GI"
-  fi
-  GI_ADDED=0
-  while IFS= read -r LINE; do
-    [ -n "$LINE" ] || continue
-    if ! grep -qxF "$LINE" "$GI" 2>/dev/null; then
-      printf '%s\n' "$LINE" >> "$GI"
-      GI_ADDED=$((GI_ADDED + 1))
-    fi
-  done <<'IGN'
-.claude/settings.local.json
-.env
-*.yedek
-*.yedek-*
-*.bak
-*.orig
-.claude/hooks/.state/
-.claude/scripts/.state/*
-!.claude/scripts/.state/.gitkeep
-.DS_Store
-.obsidian/workspace*
-.obsidian/cache
-__pycache__/
-*.pyc
-IGN
-  say "gitignore: $GI_ADDED satır eklendi"
+  # Whole lines, compared as bytes; the user's own lines and line endings stay as they are.
+  python3 - "$V/.gitignore" <<'PY'
+import sys
+rules = [
+    b".claude/settings.local.json", b".env", b"*.yedek", b"*.yedek-*", b"*.bak", b"*.orig",
+    b".claude/hooks/.state/", b".claude/scripts/.state/*", b"!.claude/scripts/.state/.gitkeep",
+    b".DS_Store", b".obsidian/workspace*", b".obsidian/cache", b"__pycache__/", b"*.pyc",
+]
+missing = set(rules)
+last = b""
+try:
+    with open(sys.argv[1], "rb") as f:
+        for last in f:
+            missing.discard(last.rstrip(b"\n"))
+except FileNotFoundError:
+    pass
+if missing or not last.endswith(b"\n"):
+    with open(sys.argv[1], "ab") as f:
+        if last and not last.endswith(b"\n"):
+            f.write(b"\n")
+        f.writelines(rule + b"\n" for rule in rules if rule in missing)
+print("gitignore: %d satır eklendi" % len(missing))
+PY
 }
 
-untrack_ignored_secrets() {
-  # A v1 vault created on a machine without a global ignore rule has
-  # .claude/settings.local.json COMMITTED. Adding the path to .gitignore does not untrack an
-  # already-tracked file, so the later "git add -u" restages it, assert_no_secret_staged kills
-  # the run, and the upgrade dead-ends with every gate green. Untrack it here, before the
-  # snapshot, so the ignore rule can actually take effect.
-  command -v git >/dev/null 2>&1 || return 0
-  [ -d "$V/.git" ] || return 0
+untrack_ignored() {
+  # Adding a path to .gitignore does not untrack a file git already tracks, so the later "git add -u"
+  # would restage it: a v1 vault made without a global ignore rule has .claude/settings.local.json
+  # COMMITTED, and assert_no_secret_staged would then end every run. Untrack before the snapshot, so
+  # the ignore rule can take effect. Every file stays on disk.
   UNTRACKED_ANY=0
   for SECRET in ".claude/settings.local.json" ".env"; do
     if git -C "$V" ls-files --error-unmatch -- "$SECRET" >/dev/null 2>&1; then
@@ -277,39 +246,129 @@ untrack_ignored_secrets() {
     say "!! Geçmişi temizlemek istersen: git filter-repo ya da BFG, yükseltmeden ayrı bir iş."
     say ""
   fi
+  # The finalize gate imports the scripts, so python rewrites tracked .pyc files and "git add" would
+  # stage them into the upgrade commit on every run. Not a secret: no "revoke your API key" warning.
+  TRACKED_PYC=$(git -C "$V" ls-files -- '*.pyc' '*/__pycache__/*' 2>/dev/null | sort -u || printf '')
+  [ -n "$TRACKED_PYC" ] || return 0
+  PYC_COUNT=$(printf '%s\n' "$TRACKED_PYC" | grep -c . || printf '0')
+  printf '%s\n' "$TRACKED_PYC" | while IFS= read -r PYC; do
+    [ -n "$PYC" ] || continue
+    git -C "$V" rm --cached -q -- "$PYC" >/dev/null 2>&1 \
+      || die "derlenmiş Python dosyası izlemeden çıkarılamadı: $PYC"
+  done
+  say "izlemeden çıkarıldı (derlenmiş Python, dosyalar diskte duruyor): $PYC_COUNT adet"
 }
 
-local_hooks_report() {
-  # Prints: "<count-of-v1-beyin-entries> <count-of-unrelated-entries>"
-  python3 - "$V" <<'PY'
-import json, os, sys
-p = os.path.join(sys.argv[1], ".claude", "settings.local.json")
-V1 = ("session-start.sh", "prompt-counter.sh", "session-end.sh", "pre-compact.sh")
-EV = ("SessionStart", "UserPromptSubmit", "SessionEnd", "PreCompact")
-try:
-    with open(p, encoding="utf-8-sig") as f:
-        d = json.load(f)
-except FileNotFoundError:
-    print("0 0")
-    sys.exit(0)
-except ValueError:
-    # Present but not parseable. Not the same as absent: the user has a file we cannot
-    # reason about, so the caller must stop rather than silently assume "no hooks".
-    print("BOZUK gecersiz-json")
-    sys.exit(0)
-if not isinstance(d, dict):
-    print("BOZUK json-nesnesi-degil")
-    sys.exit(0)
-mine = other = 0
-for ev, matchers in (d.get("hooks") or {}).items():
-    for m in (matchers or []):
-        for h in (m.get("hooks") or []):
-            c = h.get("command", "") or ""
-            if ev in EV and any(b in c for b in V1):
-                mine += 1
-            else:
-                other += 1
-print(mine, other)
+claude_settings() {
+  # claude_settings report|merge|clean|verify : one definition of what a beyin hook is, for all four.
+  #   report  "<v1 beyin entries> <unrelated entries>" in settings.local.json. A file that is present but
+  #           not parseable is not "no hooks": it prints BOZUK and the caller must stop.
+  #   merge   adds the template's missing hooks to settings.json
+  #   clean   removes the v1 beyin hooks from settings.local.json
+  #   verify  "ok" when every event has exactly one beyin hook over both files
+  python3 - "$V" "$REPO" "$1" <<'PY'
+import json, os, sys, tempfile
+from pathlib import Path
+
+vault, repo, action = sys.argv[1:]
+settings = Path(vault) / ".claude/settings.json"
+local = settings.with_name("settings.local.json")
+events = ("SessionStart", "UserPromptSubmit", "SessionEnd", "PreCompact")
+scripts = ("session-start.sh", "prompt-counter.sh", "session-end.sh", "pre-compact.sh")
+
+def read(path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        if action == "clean":
+            raise
+        return {}
+    except ValueError:
+        if action == "merge":
+            sys.exit("MEVCUT settings.json bozuk JSON, birleştirme yapılamaz")
+        if action == "verify":
+            print("bozuk JSON: %s" % path.name)
+        elif action == "report":
+            print("BOZUK gecersiz-json")
+        else:
+            raise
+        sys.exit(0)
+
+def write(path, data):
+    fd, tmp = tempfile.mkstemp(dir=path.parent)
+    if path == local:
+        os.chmod(tmp, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    os.replace(tmp, path)
+
+def managed(event, hook):
+    command = hook.get("command") or ""
+    return event in events and any(name in command for name in scripts)
+
+def commands(matchers):
+    return [h.get("command") or "" for m in matchers or [] for h in m.get("hooks") or []]
+
+if action == "merge":
+    template = Path(repo) / "template/.claude/settings.json"
+    wanted = json.loads(template.read_text(encoding="utf-8")).get("hooks", {})
+    data = read(settings)
+    hooks = data.setdefault("hooks", {})
+    added = 0
+    for event, matchers in wanted.items():
+        current = hooks.setdefault(event, [])
+        have = commands(current)
+        for matcher in matchers:
+            names = [os.path.basename(c.strip('"')) for c in commands([matcher])]
+            if any(name and name in command for name in names for command in have):
+                continue
+            current.append(matcher)
+            have = commands(current)
+            added += 1
+    write(settings, data)
+    print("eklenen kanca girdisi:", added)
+elif action == "verify":
+    count = dict.fromkeys(events, 0)
+    for path in (settings, local):
+        for event, matchers in (read(path).get("hooks") or {}).items():
+            if event in count:
+                for matcher in matchers or []:
+                    count[event] += sum(managed(event, h) for h in matcher.get("hooks") or [])
+    bad = ["%s=%d" % (e, n) for e, n in count.items() if n != 1]
+    print("ok" if not bad else "olay başına tam 1 kanca olmalı: " + ", ".join(bad))
+else:
+    data = read(local)
+    if action == "report" and not isinstance(data, dict):
+        print("BOZUK json-nesnesi-degil")
+        sys.exit(0)
+    before_keys = sorted(data)
+    remaining = {}
+    mine = other = 0
+    for event, matchers in (data.get("hooks") or {}).items():
+        kept = []
+        for matcher in matchers or []:
+            entries = matcher.get("hooks") or []
+            keep = [h for h in entries if not managed(event, h)]
+            mine += len(entries) - len(keep)
+            other += len(keep)
+            if not entries:
+                kept.append(matcher)
+            elif keep:
+                kept.append(dict(matcher, hooks=keep))
+        if kept:
+            remaining[event] = kept
+    if action == "report":
+        print(mine, other)
+    elif action == "clean":
+        if remaining:
+            data["hooks"] = remaining
+        else:
+            data.pop("hooks", None)
+        write(local, data)
+        print("silinen v1 kanca girdisi:", mine, "| korunan ilgisiz kanca girdisi:", other)
+        print("önceki anahtarlar:", before_keys)
+        print("kalan anahtarlar :", sorted(data))
 PY
 }
 
@@ -330,24 +389,19 @@ assert_writes_stay_in_vault
 NEED_RENAME=0
 [ "$MEM_NAME" = "$BEYIN_MEMORY_DIR_NAME" ] || NEED_RENAME=1
 
-LOCAL_REPORT=$(local_hooks_report 2>/dev/null || printf '')
-set -- $LOCAL_REPORT
-LOCAL_MINE="${1:-}"
-LOCAL_OTHER="${2:-}"
-case "$LOCAL_MINE" in
-  BOZUK)
-    say ".claude/settings.local.json okunamıyor: ${LOCAL_OTHER:-bilinmeyen sebep}"
-    say "Bu dosya bir JSON nesnesi olmalı, örneğin: {\"hooks\": { ... }}"
-    say "Elle düzelt ya da geçici olarak vault dışına taşı, sonra yükseltmeyi tekrar çalıştır."
-    die "yükseltme durduruldu, hiçbir şey değiştirilmedi"
-    ;;
-esac
-case "$LOCAL_MINE" in
-  ''|*[!0-9]*) die "settings.local.json taraması beklenen sayıyı vermedi: '${LOCAL_REPORT}'" ;;
-esac
-case "$LOCAL_OTHER" in
-  ''|*[!0-9]*) die "settings.local.json taraması beklenen sayıyı vermedi: '${LOCAL_REPORT}'" ;;
-esac
+LOCAL_REPORT=$(claude_settings report 2>/dev/null || printf '')
+read -r LOCAL_MINE LOCAL_OTHER <<< "$LOCAL_REPORT"
+if [ "$LOCAL_MINE" = "BOZUK" ]; then
+  say ".claude/settings.local.json okunamıyor: ${LOCAL_OTHER:-bilinmeyen sebep}"
+  say "Bu dosya bir JSON nesnesi olmalı, örneğin: {\"hooks\": { ... }}"
+  say "Elle düzelt ya da geçici olarak vault dışına taşı, sonra yükseltmeyi tekrar çalıştır."
+  die "yükseltme durduruldu, hiçbir şey değiştirilmedi"
+fi
+for COUNT in "$LOCAL_MINE" "$LOCAL_OTHER"; do
+  case "$COUNT" in
+    ''|*[!0-9]*) die "settings.local.json taraması beklenen sayıyı vermedi: '${LOCAL_REPORT}'" ;;
+  esac
+done
 
 # ---------------------------------------------------------------- STAGE: check
 if [ "$STAGE" = "check" ]; then
@@ -359,9 +413,7 @@ if [ "$STAGE" = "check" ]; then
   say "git deposu      : $([ -d "$V/.git" ] && printf 'var' || printf 'yok, kurulacak')"
   say "settings.local  : $LOCAL_MINE adet v1 beyin kancası, $LOCAL_OTHER adet ilgisiz kanca girdisi"
   step "ONAY GEREKLİ"
-  NEEDED=0
   if [ "$NEED_RENAME" = "1" ]; then
-    NEEDED=1
     say "1) Hafıza klasörünün adı '$MEM_NAME'. v2 kancaları ve scriptleri sabit"
     say "   '$BEYIN_MEMORY_DIR_NAME' yolunu okur, bu yüzden yeniden adlandırma v2 için ZORUNLU."
     say "   İçerik hiç değişmez, sadece klasör adı değişir; ortağın ismi zaten dosyaların içinde."
@@ -369,14 +421,13 @@ if [ "$STAGE" = "check" ]; then
     say "   Kullanıcı hayır derse: yükseltme yapılmaz, sürüm damgası da yazılmaz."
   fi
   if [ "$LOCAL_MINE" != "0" ]; then
-    NEEDED=1
     say "2) settings.local.json içinde $LOCAL_MINE adet v1 beyin kancası var. Temizlenmezse her olay"
     say "   iki kez tetiklenir. Sadece bu girdiler silinir; $LOCAL_OTHER ilgisiz kanca ve env, izin"
     say "   gibi bütün diğer anahtarlar korunur. Yedek repo ve vault DIŞINA 0600 ile yazılır."
     say "   Kullanıcı evet derse: --confirm-local-hooks"
     say "   Kullanıcı hayır derse: yükseltme yapılmaz, sürüm damgası da yazılmaz."
   fi
-  [ "$NEEDED" = "1" ] || say "(ek onay gerekmiyor)"
+  [ "$NEED_RENAME" = "1" ] || [ "$LOCAL_MINE" != "0" ] || say "(ek onay gerekmiyor)"
   step "SONRAKİ ADIM"
   say "bash \"$REPO/scripts/upgrade.sh\" --vault \"$V\" --stage apply$([ "$NEED_RENAME" = "1" ] && printf ' --confirm-rename')$([ "$LOCAL_MINE" != "0" ] && printf ' --confirm-local-hooks')"
   exit 0
@@ -402,11 +453,11 @@ if [ "$STAGE" = "apply" ]; then
 
   step "1/9 .gitignore (anlık görüntüden ÖNCE, sır sahnelenmesin diye)"
   ensure_gitignore
-  untrack_ignored_secrets
-  untrack_ignored_pycache
+  if command -v git >/dev/null 2>&1 && [ -d "$V/.git" ]; then
+    untrack_ignored
+  fi
 
   step "2/9 anlık görüntü (doğrulanmış)"
-  SNAP_OK=0
   if command -v git >/dev/null 2>&1; then
     if [ ! -d "$V/.git" ]; then
       git -C "$V" init -q || die "git init başarısız: $V"
@@ -420,7 +471,6 @@ if [ "$STAGE" = "apply" ]; then
     if [ "$STAGED" = "0" ]; then
       [ "$HEAD_BEFORE" != "NONE" ] || die "commit edilecek değişiklik yok ve HEAD de yok: anlık görüntü alınamadı"
       say "çalışma ağacı zaten temiz, mevcut HEAD anlık görüntü sayılıyor: $HEAD_BEFORE"
-      SNAP_OK=1
     else
       git -C "$V" -c user.name="$GIT_N" -c user.email="$GIT_E" \
         commit -q -m "v2 yükseltmesi öncesi anlık görüntü" \
@@ -429,10 +479,8 @@ if [ "$STAGE" = "apply" ]; then
       [ "$HEAD_AFTER" != "NONE" ] || die "commit sonrası HEAD okunamadı"
       [ "$HEAD_AFTER" != "$HEAD_BEFORE" ] || die "commit sonrası HEAD değişmedi, anlık görüntü gerçekten alınmadı"
       say "anlık görüntü alındı: $HEAD_AFTER ($STAGED dosya)"
-      SNAP_OK=1
     fi
-  fi
-  if [ "$SNAP_OK" != "1" ]; then
+  else
     say "git yok, vault DIŞINA doğrulanmış kopya alınıyor"
     mkdir -p "$BEYIN_BACKUP_ROOT"; chmod 700 "$BEYIN_BACKUP_ROOT" 2>/dev/null || :
     COPY_DST="$BEYIN_BACKUP_ROOT/$(basename "$V")-v1-$(date +%Y%m%d-%H%M%S)"
@@ -457,8 +505,6 @@ if [ "$STAGE" = "apply" ]; then
     AFTER_N=$(find "$V/$BEYIN_MEMORY_DIR_NAME" -mindepth 1 | wc -l | tr -d ' ')
     [ "$BEFORE_N" = "$AFTER_N" ] || die "içerik sayısı değişti: önce $BEFORE_N, sonra $AFTER_N"
     say "'$MEM_NAME' -> '$BEYIN_MEMORY_DIR_NAME' ($AFTER_N öğe korundu)"
-    MEM_DIR="$V/$BEYIN_MEMORY_DIR_NAME"
-    MEM_NAME="$BEYIN_MEMORY_DIR_NAME"
   else
     say "zaten doğru: $MEM_NAME"
   fi
@@ -474,32 +520,28 @@ if [ "$STAGE" = "apply" ]; then
 
   step "5/9 scriptler ve skill'ler (kod, üzerine yazılır)"
   for F in $BEYIN_SCRIPT_FILES; do
-    copy_file "$REPO/template/.claude/scripts/$F" "$V/.claude/scripts/$F" ".claude/scripts/$F"
+    copy_file ".claude/scripts/$F"
     say "  .claude/scripts/$F"
   done
   for S in $BEYIN_SKILL_DIRS; do
     mkdir -p "$V/.claude/skills/$S"
-    copy_file "$REPO/template/.claude/skills/$S/SKILL.md" "$V/.claude/skills/$S/SKILL.md" ".claude/skills/$S/SKILL.md"
+    copy_file ".claude/skills/$S/SKILL.md"
     say "  .claude/skills/$S/SKILL.md"
   done
 
   step "6/9 tohum dosyaları (sadece yoksa)"
-  SEEDS_TMP=$(mktemp)
-  printf '%s\n' "knowledge/index.md" "knowledge/log.md" > "$SEEDS_TMP"
-  printf '%s\n' "$BEYIN_MEMORY_DIR_NAME/Kurallar.md" >> "$SEEDS_TMP"
-  while IFS= read -r S; do
+  for S in "knowledge/index.md" "knowledge/log.md" "$BEYIN_MEMORY_DIR_NAME/Kurallar.md"; do
     if [ -f "$V/$S" ]; then
       say "  atlandı (zaten var): $S"
     else
-      copy_file "$REPO/template/$S" "$V/$S" "$S"
+      copy_file "$S"
       say "  eklendi: $S"
     fi
-  done < "$SEEDS_TMP"
-  rm -f "$SEEDS_TMP"
+  done
 
   step "7/9 kancalar (kod, üzerine yazılır)"
   for H in $BEYIN_HOOK_FILES; do
-    copy_file "$REPO/template/.claude/hooks/$H" "$V/.claude/hooks/$H" ".claude/hooks/$H"
+    copy_file ".claude/hooks/$H"
     chmod +x "$V/.claude/hooks/$H" || die "chmod +x başarısız: $H"
     bash -n "$V/.claude/hooks/$H" || die "sözdizimi hatası: $H"
     say "  $H (çalıştırılabilir, sözdizimi ✓)"
@@ -508,42 +550,32 @@ if [ "$STAGE" = "apply" ]; then
   step "7b/9 ortak store, Codex ve Antigravity kanca kayıtları"
   mkdir -p "$V/.agents" "$V/.codex"
 
-  if [ ! -e "$V/AGENTS.md" ] && [ ! -L "$V/AGENTS.md" ]; then
-    ln -s "CLAUDE.md" "$V/AGENTS.md" || die "AGENTS.md symlink oluşturulamadı"
-  elif [ -L "$V/AGENTS.md" ] && [ "$(readlink "$V/AGENTS.md" 2>/dev/null || :)" = "CLAUDE.md" ]; then
-    :
-  elif [ -f "$V/AGENTS.md" ] && cmp -s "$V/AGENTS.md" "$V/CLAUDE.md"; then
-    rm -f "$V/AGENTS.md" || die "aynı AGENTS.md kaldırılamadı"
-    ln -s "CLAUDE.md" "$V/AGENTS.md" || die "AGENTS.md symlink oluşturulamadı"
-  else
-    die "AGENTS.md mevcut ve CLAUDE.md ile aynı değil; iki router'ı elle birleştirip yeniden çalıştır"
-  fi
-
-  if [ ! -e "$V/.agents/skills" ] && [ ! -L "$V/.agents/skills" ]; then
-    ln -s "../.claude/skills" "$V/.agents/skills" || die ".agents/skills symlink oluşturulamadı"
-  elif [ -L "$V/.agents/skills" ] && [ "$(readlink "$V/.agents/skills" 2>/dev/null || :)" = "../.claude/skills" ]; then
-    :
-  else
-    die ".agents/skills zaten bağımsız bir store; içerikleri .claude/skills ile elle birleştir"
-  fi
-
-  if [ ! -e "$V/.codex/hooks" ] && [ ! -L "$V/.codex/hooks" ]; then
-    ln -s "../.claude/hooks" "$V/.codex/hooks" || die ".codex/hooks symlink oluşturulamadı"
-  elif [ -L "$V/.codex/hooks" ] && [ "$(readlink "$V/.codex/hooks" 2>/dev/null || :)" = "../.claude/hooks" ]; then
-    :
-  else
-    die ".codex/hooks zaten bağımsız bir store; içerikleri .claude/hooks ile elle birleştir"
-  fi
+  ensure_link() {
+    local path="$V/$1" target="$2"
+    if [ -L "$path" ] && [ "$(readlink "$path" 2>/dev/null || :)" = "$target" ]; then
+      return
+    fi
+    if [ -e "$path" ] || [ -L "$path" ]; then
+      if [ "$1" = "AGENTS.md" ] && [ -f "$path" ] && cmp -s "$path" "$V/CLAUDE.md"; then
+        rm -f "$path" || die "aynı AGENTS.md kaldırılamadı"
+      else
+        die "$3"
+      fi
+    fi
+    ln -s "$target" "$path" || die "$1 symlink oluşturulamadı"
+  }
+  ensure_link "AGENTS.md" "CLAUDE.md" \
+    "AGENTS.md mevcut ve CLAUDE.md ile aynı değil; iki router'ı elle birleştirip yeniden çalıştır"
+  for LINK in .agents/skills .codex/hooks; do
+    TARGET=".claude/${LINK#*/}"
+    ensure_link "$LINK" "../$TARGET" "$LINK zaten bağımsız bir store; içerikleri $TARGET ile elle birleştir"
+  done
 
   python3 "$V/.claude/scripts/render_codex_hooks.py" --vault "$V" --platform posix \
     >/dev/null || die ".codex/hooks.json üretilemedi"
   python3 "$V/.claude/scripts/render_antigravity_hooks.py" --vault "$V" --platform posix \
     >/dev/null || die ".agents/hooks.json üretilemedi"
-  record "AGENTS.md"
-  record ".agents/skills"
-  record ".codex/hooks"
-  record ".codex/hooks.json"
-  record ".agents/hooks.json"
+  record "AGENTS.md" ".agents/skills" ".codex/hooks" ".codex/hooks.json" ".agents/hooks.json"
   say "  AGENTS.md -> CLAUDE.md"
   say "  .agents/skills -> .claude/skills"
   say "  .codex/hooks -> .claude/hooks"
@@ -551,48 +583,7 @@ if [ "$STAGE" = "apply" ]; then
   say "  .agents/hooks.json (Antigravity PreInvocation + Stop adaptörü)"
 
   step "8/9 settings.json kanca kaydı (birleştir, tekrar çalıştırılabilir)"
-  python3 - "$V" "$REPO" <<'PY' || die "settings.json birleştirme başarısız"
-import json, os, sys, tempfile
-vault, repo = sys.argv[1], sys.argv[2]
-dst = os.path.join(vault, ".claude", "settings.json")
-src = os.path.join(repo, "template", ".claude", "settings.json")
-with open(src, encoding="utf-8") as f:
-    wanted = json.load(f).get("hooks", {})
-try:
-    with open(dst, encoding="utf-8-sig") as f:
-        cur = json.load(f)
-except FileNotFoundError:
-    cur = {}
-except ValueError:
-    print("MEVCUT settings.json bozuk JSON, birleştirme yapılamaz", file=sys.stderr)
-    raise SystemExit(1)
-cur.setdefault("hooks", {})
-
-def commands(matchers):
-    out = []
-    for m in matchers or []:
-        for h in (m.get("hooks") or []):
-            out.append(h.get("command", "") or "")
-    return out
-
-added = 0
-for event, matchers in wanted.items():
-    have = commands(cur["hooks"].setdefault(event, []))
-    for m in matchers:
-        wants = [os.path.basename(c.strip('"')) for c in commands([m])]
-        if any(any(b and b in h for h in have) for b in wants):
-            continue
-        cur["hooks"][event].append(m)
-        have = commands(cur["hooks"][event])
-        added += 1
-
-fd, tmp = tempfile.mkstemp(dir=os.path.dirname(dst))
-with os.fdopen(fd, "w", encoding="utf-8") as f:
-    json.dump(cur, f, indent=2, ensure_ascii=False)
-    f.write("\n")
-os.replace(tmp, dst)
-print("eklenen kanca girdisi:", added)
-PY
+  claude_settings merge || die "settings.json birleştirme başarısız"
   record ".claude/settings.json"
 
   step "9/9 settings.local.json geçişi"
@@ -605,52 +596,7 @@ PY
     chmod 600 "$BK" || die "yedek izinleri ayarlanamadı: $BK"
     [ -s "$BK" ] || die "yedek boş: $BK"
     say "yedek (repo ve vault DIŞINDA, 0600): $BK"
-    python3 - "$V" <<'PY' || die "settings.local.json geçişi başarısız"
-import json, os, sys, tempfile
-p = os.path.join(sys.argv[1], ".claude", "settings.local.json")
-V1 = ("session-start.sh", "prompt-counter.sh", "session-end.sh", "pre-compact.sh")
-EV = ("SessionStart", "UserPromptSubmit", "SessionEnd", "PreCompact")
-with open(p, encoding="utf-8-sig") as f:
-    d = json.load(f)
-before_keys = sorted(d)
-hooks = d.get("hooks") or {}
-removed = kept = 0
-new_hooks = {}
-for ev, matchers in hooks.items():
-    new_matchers = []
-    for m in (matchers or []):
-        entries = m.get("hooks") or []
-        keep = []
-        for h in entries:
-            c = h.get("command", "") or ""
-            if ev in EV and any(b in c for b in V1):
-                removed += 1
-            else:
-                keep.append(h)
-                kept += 1
-        if not entries:
-            new_matchers.append(m)
-            continue
-        if keep:
-            m2 = dict(m)
-            m2["hooks"] = keep
-            new_matchers.append(m2)
-    if new_matchers:
-        new_hooks[ev] = new_matchers
-if new_hooks:
-    d["hooks"] = new_hooks
-else:
-    d.pop("hooks", None)
-fd, tmp = tempfile.mkstemp(dir=os.path.dirname(p))
-os.chmod(tmp, 0o600)
-with os.fdopen(fd, "w", encoding="utf-8") as f:
-    json.dump(d, f, indent=2, ensure_ascii=False)
-    f.write("\n")
-os.replace(tmp, p)
-print("silinen v1 kanca girdisi:", removed, "| korunan ilgisiz kanca girdisi:", kept)
-print("önceki anahtarlar:", before_keys)
-print("kalan anahtarlar :", sorted(d))
-PY
+    claude_settings clean || die "settings.local.json geçişi başarısız"
   fi
 
   printf 'apply %s\n' "$(date +%Y-%m-%dT%H:%M:%S)" > "$STAGE_MARK"
@@ -708,81 +654,57 @@ for S in $BEYIN_SKILL_DIRS; do
   gate "skill $S" "$R"
 done
 
-R="ok"
-[ -L "$V/AGENTS.md" ] && [ "$(readlink "$V/AGENTS.md" 2>/dev/null || :)" = "CLAUDE.md" ] || R="AGENTS.md -> CLAUDE.md symlink yok"
-gate "ortak router" "$R"
+check_link() {
+  local result=ok
+  [ -L "$V/$1" ] && [ "$(readlink "$V/$1" 2>/dev/null || :)" = "$2" ] || result="$4"
+  gate "$3" "$result"
+}
+check_link AGENTS.md CLAUDE.md "ortak router" "AGENTS.md -> CLAUDE.md symlink yok"
+check_link .agents/skills ../.claude/skills "ortak skill store" ".agents/skills ortak store değil"
+check_link .codex/hooks ../.claude/hooks "ortak kanca store" ".codex/hooks ortak store değil"
 
-R="ok"
-[ -L "$V/.agents/skills" ] && [ "$(readlink "$V/.agents/skills" 2>/dev/null || :)" = "../.claude/skills" ] || R=".agents/skills ortak store değil"
-gate "ortak skill store" "$R"
-
-R="ok"
-[ -L "$V/.codex/hooks" ] && [ "$(readlink "$V/.codex/hooks" 2>/dev/null || :)" = "../.claude/hooks" ] || R=".codex/hooks ortak store değil"
-gate "ortak kanca store" "$R"
-
-R=$(python3 - "$V" <<'PY'
+check_registration() {
+  python3 - "$V" "$1" <<'PY'
 import json, os, sys
-v = os.path.realpath(sys.argv[1])
-p = os.path.join(v, ".codex", "hooks.json")
+client = sys.argv[2]
+path = os.path.join(os.path.realpath(sys.argv[1]), client, "hooks.json")
 try:
-    with open(p, encoding="utf-8-sig") as f:
-        d = json.load(f)
+    with open(path, encoding="utf-8-sig") as f:
+        data = json.load(f)
 except (OSError, ValueError) as exc:
     print("hooks.json okunamadı: %s" % exc)
-    raise SystemExit(0)
-wanted = {
-    "SessionStart": ("session-start.sh", 15),
-    "UserPromptSubmit": ("prompt-counter.sh", 5),
-    "PreCompact": ("pre-compact.sh", 10),
-    "SessionEnd": ("session-end.sh", 3),
-}
+    sys.exit(0)
+
+codex = client == ".codex"
+if codex:
+    wanted = {"SessionStart": ("session-start.sh", 15), "UserPromptSubmit": ("prompt-counter.sh", 5),
+              "PreCompact": ("pre-compact.sh", 10), "SessionEnd": ("session-end.sh", 3)}
+    hooks = data.get("hooks", {})
+else:
+    wanted = {"PreInvocation": ("pre-invocation", 15), "Stop": ("stop", 5)}
+    hooks = (data.get("avenox-beyin") or {}) if isinstance(data, dict) else {}
+
 bad = []
 for event, (name, timeout) in wanted.items():
-    found = []
-    for matcher in (d.get("hooks", {}).get(event) or []):
-        for hook in (matcher.get("hooks") or []):
-            command = hook.get("command", "") or ""
-            if name in command:
-                found.append(hook)
-    if len(found) != 1:
-        bad.append("%s=%d" % (event, len(found)))
-    elif not os.path.isabs(found[0].get("command", "").strip("'\"")):
-        bad.append("%s göreli" % event)
-    elif found[0].get("timeout") != timeout:
-        bad.append("%s timeout" % event)
-print("ok" if not bad else ", ".join(bad))
-PY
-) || R="kontrol çalışmadı"
-gate "Codex mutlak kanca kaydı" "$R"
-
-R=$(python3 - "$V" <<'PY'
-import json, os, sys
-v = os.path.realpath(sys.argv[1])
-p = os.path.join(v, ".agents", "hooks.json")
-try:
-    with open(p, encoding="utf-8-sig") as f:
-        d = json.load(f)
-except (OSError, ValueError) as exc:
-    print("hooks.json okunamadı: %s" % exc)
-    raise SystemExit(0)
-managed = d.get("avenox-beyin") if isinstance(d, dict) else None
-bad = []
-for event, action, timeout in (
-    ("PreInvocation", "pre-invocation", 15),
-    ("Stop", "stop", 5),
-):
-    entries = (managed or {}).get(event) or []
+    entries = hooks.get(event) or []
+    if codex:
+        entries = [h for m in entries for h in m.get("hooks") or [] if name in (h.get("command") or "")]
     if len(entries) != 1:
         bad.append("%s=%d" % (event, len(entries)))
         continue
-    command = entries[0].get("command", "") or ""
-    if "antigravity_hooks.py" not in command or action not in command:
+    command = entries[0].get("command") or ""
+    if codex and not os.path.isabs(command.strip("'\"")):
+        bad.append("%s göreli" % event)
+    elif not codex and ("antigravity_hooks.py" not in command or name not in command):
         bad.append("%s komut" % event)
     elif entries[0].get("timeout") != timeout:
         bad.append("%s timeout" % event)
 print("ok" if not bad else ", ".join(bad))
 PY
-) || R="kontrol çalışmadı"
+}
+R=$(check_registration .codex) || R="kontrol çalışmadı"
+gate "Codex mutlak kanca kaydı" "$R"
+R=$(check_registration .agents) || R="kontrol çalışmadı"
 gate "Antigravity kanca kaydı" "$R"
 
 for D in "daily" "knowledge/concepts" "knowledge/connections" ".claude/scripts/.state"; do
@@ -807,34 +729,7 @@ if [ -f "$MANIFEST" ]; then
 fi
 gate "placeholder çözümü" "$R"
 
-R=$(python3 - "$V" <<'PY'
-import json, os, sys
-v = sys.argv[1]
-V1 = ("session-start.sh", "prompt-counter.sh", "session-end.sh", "pre-compact.sh")
-EV = ("SessionStart", "UserPromptSubmit", "SessionEnd", "PreCompact")
-count = {e: 0 for e in EV}
-for name in ("settings.json", "settings.local.json"):
-    p = os.path.join(v, ".claude", name)
-    try:
-        with open(p, encoding="utf-8-sig") as f:
-            d = json.load(f)
-    except FileNotFoundError:
-        continue
-    except ValueError:
-        print("bozuk JSON: %s" % name)
-        raise SystemExit(0)
-    for ev, matchers in (d.get("hooks") or {}).items():
-        if ev not in EV:
-            continue
-        for m in (matchers or []):
-            for h in (m.get("hooks") or []):
-                c = h.get("command", "") or ""
-                if any(b in c for b in V1):
-                    count[ev] += 1
-bad = ["%s=%d" % (e, n) for e, n in count.items() if n != 1]
-print("ok" if not bad else "olay başına tam 1 kanca olmalı: " + ", ".join(bad))
-PY
-) || R="kontrol çalışmadı"
+R=$(claude_settings verify) || R="kontrol çalışmadı"
 gate "etkin kanca sayısı (settings.json + settings.local.json)" "$R"
 
 R="ok"
@@ -854,16 +749,11 @@ step "commit (açık izin listesi)"
 if command -v git >/dev/null 2>&1 && [ -d "$V/.git" ]; then
   git_id
   git -C "$V" reset -q >/dev/null 2>&1 || :
-  ALLOW_TMP=$(mktemp)
-  printf '%s\n' ".gitignore" "daily" "knowledge" ".claude/hooks" ".claude/scripts" \
-                ".claude/skills" ".claude/settings.json" ".agents" ".codex" "AGENTS.md" \
-                "$BEYIN_MEMORY_DIR_NAME" > "$ALLOW_TMP"
-  while IFS= read -r P; do
-    [ -n "$P" ] || continue
+  for P in ".gitignore" "daily" "knowledge" ".claude/hooks" ".claude/scripts" ".claude/skills" \
+           ".claude/settings.json" ".agents" ".codex" "AGENTS.md" "$BEYIN_MEMORY_DIR_NAME"; do
     [ -e "$V/$P" ] || continue
     git -C "$V" add -- "$P" || die "git add başarısız: $P"
-  done < "$ALLOW_TMP"
-  rm -f "$ALLOW_TMP"
+  done
   # A rename leaves the old path staged as a deletion; pick that up without add -A.
   git -C "$V" add -u -- . >/dev/null 2>&1 || :
   assert_no_secret_staged

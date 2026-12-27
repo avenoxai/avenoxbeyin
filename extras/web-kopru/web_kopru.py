@@ -703,6 +703,7 @@ def _collect_open_tasks(
     included: list[str],
     skipped: list[dict[str, str]],
     budget: list[int],
+    retired: frozenset[str],
     limit: int = 20,
 ) -> list[str]:
     tasks_dir = vault / "tasks"
@@ -714,7 +715,6 @@ def _collect_open_tasks(
     for root, dirs, names in os.walk(tasks_dir):  # tasks/<alan>/gorev.md is a task too, as in the core
         dirs[:] = [d for d in dirs if not d.startswith(".") and not _is_link_or_junction(Path(root) / d)]
         children += [Path(root) / name for name in names if not (sync.scan_skips_file(name) or sync.stamped_copy(name))]
-    retired = _retired_sources(vault, core, state_dir)
     for p in children:
         rel = p.relative_to(vault).as_posix()
         if _has_link_in_chain(vault, p):
@@ -821,21 +821,31 @@ def cmd_ozet(args: argparse.Namespace) -> int:
         return _hata(comp_err)
 
     note_args = (policy, core, state_dir, included, skipped, budget)
+    retired = _retired_sources(vault, core, state_dir)
+
+    def read(path: Path) -> str | None:
+        """The text of a note that still holds: an archived or replaced rule stays here, as in the opening."""
+        text, record = _read_vault_note(vault, path, *note_args)
+        if record is not None and (included[-1] in retired or not core["beyin_v3"]._status_allowed(record, None)):
+            skipped.append({"source": included.pop(), "reason": "retired"})
+            return None
+        return text
+
     try:
         core_txt = kurallar_txt = threads_txt = last_txt = None
         if companion is not None:
-            core_txt, _ = _read_vault_note(vault, companion / "Core.md", *note_args)
-            kurallar_txt, _ = _read_vault_note(vault, companion / "Kurallar.md", *note_args)
-            threads_txt, _ = _read_vault_note(vault, companion / "Threads.md", *note_args)
+            core_txt = read(companion / "Core.md")
+            kurallar_txt = read(companion / "Kurallar.md")
+            threads_txt = read(companion / "Threads.md")
             if threads_txt:
                 active, end = core["beyin_v3_companion"].thread_section(threads_txt)
                 threads_txt = _trim_heading(threads_txt[active or 0 : end], CLOSED_THREADS_RE)
-            last_txt, _ = _read_vault_note(vault, companion / "Last-Session.md", *note_args)
+            last_txt = read(companion / "Last-Session.md")
             if last_txt:
                 last_txt = _trim_heading(last_txt, PREVIOUS_SESSIONS_RE)
 
-        index_txt, _ = _read_vault_note(vault, vault / "knowledge" / "index.md", *note_args)
-        open_tasks = _collect_open_tasks(vault, *note_args)
+        index_txt = read(vault / "knowledge" / "index.md")
+        open_tasks = _collect_open_tasks(vault, *note_args, retired)
 
         extra_blocks: list[str] = []
         for rel_str in config.get("ek_notlar", []):
@@ -847,7 +857,7 @@ def cmd_ozet(args: argparse.Namespace) -> int:
             if not os.path.lexists(safe_p):
                 skipped.append({"source": rel_str, "reason": "not_found"})
                 continue
-            txt, _ = _read_vault_note(vault, safe_p, *note_args)
+            txt = read(safe_p)
             if txt:
                 extra_blocks.append(txt)
     except (ValueError, OSError) as exc:

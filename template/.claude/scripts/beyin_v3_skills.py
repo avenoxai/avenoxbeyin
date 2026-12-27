@@ -1,4 +1,5 @@
 """Shared vault skills; no third-party packages or global skill imports."""
+from contextlib import suppress
 from pathlib import Path
 import hashlib
 import os
@@ -17,19 +18,14 @@ except ImportError:  # no beyin_v3_files.py beside this file (interrupted update
 def _real(path):
     """Where path really leads, or None when that cannot be proven.
 
-    Vault content decides the links here. Every existing component is looked up (strict),
-    so a lookup the OS refuses (a name past the path limit, a loop, a link chain too long
-    for Python 3.11's recursion) fails closed instead of being joined as a plain name,
-    which can read as inside the vault while the OS follows the link out of it. Only a
-    missing component, which nothing can be reached through, is judged by its name.
+    Vault content decides the links here. Every existing component is looked up (strict), so a
+    lookup the OS refuses (a name past the path limit, a loop) fails closed instead of being joined
+    as a plain name, which can read as inside the vault while the OS follows the link out of it.
+    Only a missing component, which nothing can be reached through, is judged by its name.
     """
     try:
-        return Path(os.path.realpath(path, strict=True))
-    except FileNotFoundError:
-        pass
-    except (OSError, RuntimeError):
-        return None
-    try:
+        with suppress(FileNotFoundError):
+            return Path(os.path.realpath(path, strict=True))
         return Path(os.path.realpath(path))
     except (OSError, RuntimeError):
         return None
@@ -40,9 +36,8 @@ def _inside(path, vault):
     return real is not None and real.is_relative_to(vault)
 
 
-# Mirroring compares skills by content on every hook event. Vault content decides what a
-# skill folder holds, so the walk and the read are bounded: a skill past these limits is
-# left as it is and reported, never read or copied.
+# Mirroring compares skills by content on every hook event, and vault content decides what a skill
+# folder holds. A skill past these limits is left as it is and reported, never read or copied.
 MAX_SKILL_BYTES = 512 * 1024 * 1024
 MAX_SKILL_FILES = 20000
 _CHUNK = 1 << 20
@@ -55,41 +50,36 @@ class SkillTooLarge(ValueError):
     """A skill over the mirroring bounds."""
 
 
-def _entries(path):
-    """Every entry below path, links not followed, yielded while each folder is still being
-    listed: a folder with a huge number of names stops at the bound instead of being listed whole."""
-    pending = [path]
-    while pending:
-        try:
-            listing = os.scandir(pending.pop())
-        except PermissionError:
-            continue  # As rglob did: an unreadable folder adds nothing.
-        with listing:
-            for entry in listing:
-                child = Path(entry.path)
-                yield child
-                if entry.is_dir(follow_symlinks=False):
-                    pending.append(child)
-
-
 def _files(path, vault):
-    """Regular files of a skill in hash order with their lstat, within the bounds."""
+    """Regular files of a skill in hash order with their lstat. Every entry counts while its folder is
+    still being listed, so a folder with a huge number of names stops at the bound."""
     if not _inside(path, vault):
         raise ValueError('skill escapes vault')
     if not path.is_dir() or not (path / 'SKILL.md').is_file():
         raise ValueError('skill must contain SKILL.md')
-    files, total = [], 0
-    for count, p in enumerate(_entries(path), 1):
-        if count > MAX_SKILL_FILES:
-            raise SkillTooLarge('skill has too many files to mirror')
-        info = p.lstat()
-        if stat.S_ISLNK(info.st_mode):
-            raise ValueError('nested skill symlink requires manual review')
-        if stat.S_ISREG(info.st_mode):
-            total += info.st_size
-            if total > MAX_SKILL_BYTES:
-                raise SkillTooLarge('skill is too large to mirror')
-            files.append((p, info))
+    pending, files = [path], []
+    count = total = 0
+    while pending:
+        try:
+            listing = os.scandir(pending.pop())
+        except PermissionError:
+            continue  # An unreadable folder adds nothing.
+        with listing:
+            for entry in listing:
+                count += 1
+                if count > MAX_SKILL_FILES:
+                    raise SkillTooLarge('skill has too many files to mirror')
+                child = Path(entry.path)
+                info = child.lstat()
+                if stat.S_ISLNK(info.st_mode):
+                    raise ValueError('nested skill symlink requires manual review')
+                if stat.S_ISREG(info.st_mode):
+                    total += info.st_size
+                    if total > MAX_SKILL_BYTES:
+                        raise SkillTooLarge('skill is too large to mirror')
+                    files.append((child, info))
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append(child)
     files.sort(key=lambda item: item[0])
     return files
 
@@ -112,7 +102,7 @@ def _digest(path, files):
             opened = os.fstat(handle.fileno())
             # Swapped for another file or a pipe since the listing. Windows fills st_ino
             # differently for a path and a descriptor, so there only the kind is compared.
-            if not stat.S_ISREG(opened.st_mode) or (os.name != 'nt' and (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino)):
+            if not stat.S_ISREG(opened.st_mode) or (os.name != 'nt' and not os.path.samestat(opened, info)):
                 raise ValueError('skill changed while it was hashed')
             left = info.st_size + 1  # One byte past the listed size shows growth without reading it all.
             while left > 0 and (block := handle.read(min(_CHUNK, left))):
@@ -126,18 +116,11 @@ def _digest(path, files):
 
 
 def _racy(files, started, finished):
-    """Whether a timestamp is too close to now to tell a same-tick change apart.
-
-    Only a window around now counts: a date far in the past or the future (archives, copies
-    that keep dates, a device with a fast clock) changes to the current time on any later
-    write. On POSIX the change time, which only the kernel sets, is checked as well.
-    """
+    """Whether a timestamp is too close to now to tell a same-tick change apart. A date far in the past
+    or future changes on any later write. On POSIX the kernel's own change time counts as well."""
     low, high = started - _RACY_NS, finished + _RACY_NS
-    for _, info in files:
-        stamps = (info.st_mtime_ns,) if os.name == 'nt' else (info.st_mtime_ns, info.st_ctime_ns)
-        if any(low <= value <= high for value in stamps):
-            return True
-    return False
+    return any(low <= info.st_mtime_ns <= high or os.name != 'nt' and low <= info.st_ctime_ns <= high
+               for _, info in files)
 
 
 def _key(path):
@@ -158,22 +141,19 @@ def _tree(path, vault, cache=None, fresh=False):
 class _TreeCache:
     """Skill hashes remembered by real folder and a stat signature of every file in it.
 
-    An unchanged skill costs a stat walk instead of a full read. The rows live in their own
-    table, so a release that only knows the skills table still uses the same database.
+    `rows` maps a folder to (signature, hash, settled). A hash that is not settled yet (_racy) is
+    reused in this sync only, so nothing is read twice while the write lock is held. The table is
+    separate, so a release that only knows the skills table still uses the same database.
     """
 
     def __init__(self, db):
-        self.db, self.rows, self.dirty, self.seen, self.fresh, self.walked = db, {}, {}, set(), {}, {}
+        self.db, self.rows, self.dirty, self.seen, self.fresh = db, {}, {}, set(), {}
         try:
             db.execute('CREATE TABLE IF NOT EXISTS skill_trees(path BLOB PRIMARY KEY, signature TEXT NOT NULL, hash TEXT NOT NULL)')
-            self.rows = {key: (signature, value) for key, signature, value in
+            self.rows = {key: (sig, value, True) for key, sig, value in
                          db.execute('SELECT path, signature, hash FROM skill_trees')}
         except sqlite3.Error:
             self.db = None
-
-    def begin(self):
-        """The write lock is taken: walk every skill again, but keep what was read before it."""
-        self.fresh.clear()
 
     def tree(self, path, vault, fresh=False):
         key = _key(path)
@@ -191,94 +171,73 @@ class _TreeCache:
             raise
         signature = _signature(path, files)
         self.seen.add(key)
-        # A hash read earlier in this sync is reused while the walk finds every file as it
-        # was, so nothing is read under the write lock unless it changed in between. The
-        # concurrency rechecks before a copy (fresh) trust only settled, remembered hashes.
-        for known in (self.rows.get(key), None if fresh else self.walked.get(key)):
-            if known and known[0] == signature:
-                value = known[1]
-                break
-        else:
+        # The concurrency recheck before a copy (fresh) trusts only a settled hash.
+        known, value, settled = self.rows.get(key, (None, None, False))
+        if signature != known or (fresh and not settled):
             value, stable = _digest(path, files)
+            settled = stable and not _racy(files, started, time.time_ns())
             if stable:
-                self.walked[key] = (signature, value)
-            else:
-                self.walked.pop(key, None)
-            if stable and not _racy(files, started, time.time_ns()):
-                self.rows[key] = self.dirty[key] = (signature, value)
+                self.rows[key] = (signature, value, settled)
             else:
                 self.rows.pop(key, None)
+            if settled:
+                self.dirty[key] = (signature, value)
+            else:
+                self.dirty.pop(key, None)
         self.fresh[key] = value
         return value
 
     def forget(self, path):
         key = _key(path)
-        for known in (self.fresh, self.rows, self.dirty, self.walked):
+        for known in (self.fresh, self.rows, self.dirty):
             known.pop(key, None)
 
     def save(self):
         if self.db is None:
             return
-        try:
+        with suppress(sqlite3.Error, ValueError):  # Only a cache. Still commit the skills table.
             self.db.executemany('INSERT OR REPLACE INTO skill_trees VALUES (?,?,?)',
-                                [(key, *row) for key, row in self.dirty.items() if key in self.rows])
+                                [(key, *row) for key, row in self.dirty.items()])
             stale = [row for row in self.db.execute('SELECT path FROM skill_trees') if row[0] not in self.seen]
             self.db.executemany('DELETE FROM skill_trees WHERE path=?', stale)
-        except (sqlite3.Error, ValueError):
-            pass  # Only a cache: the skills table is committed either way.
 
 
+SIDES = ('.agents', '.claude', '.kiro')
 # Harnesses load every folder under a skills root that holds a SKILL.md, dot-named or
 # not, so staging and reversible backups live in a sibling of the root (#157).
 BACKUP_DIR = '.skill-backups'
 PARKED = ('.v3-backup-', '.v3-skill-')
 
 
-def _plain_dir(path):
-    """A real folder, not a symlink or junction (Python 3.11 has no Path.is_junction())."""
-    info = path.lstat()
-    return stat.S_ISDIR(info.st_mode) and not getattr(info, 'st_reparse_tag', 0)
-
-
 def _backup_root(skills_root, vault):
-    """The backup folder beside a skills root, proven to be a real folder inside the vault.
-
-    It sits in vault content, which a shared or synced vault can shape. A link here would
-    carry parked skills and staged copies out of the vault, so it is refused, never followed.
-    """
+    """The backup folder beside a skills root, proven to be a real folder inside the vault. A link here
+    would carry parked skills and staged copies out of the vault, so it is refused, never followed."""
     root = Path(skills_root).parent / BACKUP_DIR
     refused = ValueError('skill backup folder must be a plain folder inside the vault')
-    # The skills root can link back into the vault while its parent sits outside;
-    # nothing, not even an empty folder, is created there.
+    # The skills root can link back into the vault while its parent sits outside.
     if not _inside(root.parent, vault):
         raise refused
     try:
-        root.lstat()
+        info = root.lstat()
     except FileNotFoundError:
         root.mkdir(exist_ok=True)
-    if not _plain_dir(root) or not _inside(root, vault):
+        info = root.lstat()
+    if not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_reparse_tag', 0) or not _inside(root, vault):
         raise refused
-    # Backups pile up with every mirrored edit; keep them out of a versioned vault.
-    # Created only, never through an existing name: a planted link stays unwritten.
-    # Bytes through a binary descriptor: a Windows text-mode one would turn the line
-    # ending into CR CR LF, which git no longer reads as `*`.
+    # Backups pile up with every mirrored edit; keep them out of a versioned vault. Created only,
+    # never through an existing name. A Windows text-mode descriptor would write CR CR LF, which
+    # git no longer reads as `*`.
     ignore = root / '.gitignore'
     if not os.path.lexists(ignore):
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
-        try:
-            with os.fdopen(os.open(ignore, flags, 0o644), 'wb') as handle:
-                handle.write(b'*\n')
-        except OSError:
-            pass
+        with suppress(OSError), os.fdopen(os.open(ignore, flags, 0o644), 'wb') as handle:
+            handle.write(b'*\n')
     return root
 
 
 def _relocate_parked(skills_root, vault):
-    """Move backups and stale stages older releases left inside a skills root.
-
-    Renamed, never deleted: a backup is the user's reversible original. Returns the moved
-    names and the names left in place because the backup folder is not safe to use.
-    """
+    """Move backups and stale stages older releases left inside a skills root. Renamed, never deleted: a
+    backup is the user's reversible original. Returns the moved names and the names left in place."""
     moved, refused = [], []
     try: entries = [p for p in skills_root.iterdir() if p.name.startswith(PARKED)]
     except OSError: return moved, refused
@@ -336,26 +295,43 @@ def _entry_identity(path):
     return entry.st_dev, entry.st_ino
 
 
-def _dead(link):
-    try:
-        link.stat()
-    except FileNotFoundError:
-        return True
-    return False
-
-
 def _drop_dead_links(roots, names):
     """Unlink the mirrors sync wrote for a recorded skill whose folder is gone.
 
     Counted as a copy, such a link kept a skill deleted everywhere else in conflict and its name taken.
     It holds no content; a link of any other form, or one whose target cannot be looked up, stays."""
     for link in (root / name for root in roots[1:] for name in names):
-        try:
+        with suppress(OSError, ValueError):
             target = os.readlink(link).replace('\\', '/')
-            if target in ['../../' + side + '/skills/' + link.name for side in ('.agents', '.claude', '.kiro')] and _dead(link):
-                link.unlink()
-        except (OSError, ValueError):
-            continue  # most often there is no link here
+            if target in ['../../' + side + '/skills/' + link.name for side in SIDES]:
+                try:
+                    link.stat()
+                except FileNotFoundError:
+                    link.unlink()
+
+
+def _versions(paths, vault, previous, cache):
+    """(hash the skill should have, hash of each copy), or None for a folder this vault does not manage.
+
+    A ValueError is a conflict that needs review. An external project skill is never traversed, copied or
+    mirrored: matching links and one-sided links stay usable by their host."""
+    present = [p.exists() or p.is_symlink() for p in paths]
+    external = [p for p, here in zip(paths, present) if here and not _inside(p, vault)]
+    if external:
+        if len(external) == sum(present) and len({_real(p) for p in external}) == 1:
+            return None
+        raise ValueError('external skill collides with managed skill')
+    if not previous and not any(p.is_dir() and (p / 'SKILL.md').is_file() for p in paths):
+        # Licenses, helper folders and caches beside skills. A skill that lost its SKILL.md still has
+        # a row and stays a conflict.
+        return None
+    hashes = [_tree(p, vault, cache) if here else None for p, here in zip(paths, present)]
+    if previous and None in hashes[:2]:
+        raise ValueError('one-sided removal requires review')  # Kiro is a derived mirror, recreated below.
+    changed = {h for h in hashes if h and h != previous}
+    if len(changed) > 1:
+        raise ValueError('multiple skill versions changed')
+    return next(iter(changed), previous), hashes
 
 
 def _state_in_vault(state, vault):
@@ -379,7 +355,7 @@ def _sync_skills(vault, state, mode, *, skill_import=None):
     db_path=state/'skills.sqlite3'
     if db_path.is_symlink():raise ValueError('skill state database must not be a symlink')
     state.mkdir(parents=True,exist_ok=True)
-    roots=(vault/'.agents/skills',vault/'.claude/skills',vault/'.kiro/skills')
+    roots = [vault / side / 'skills' for side in SIDES]
     for p in roots:
         if not _inside(p,vault):raise ValueError('skill root escapes vault')
         p.mkdir(parents=True,exist_ok=True)
@@ -397,24 +373,25 @@ def _sync_skills(vault, state, mode, *, skill_import=None):
                 try:cache.tree(entry,vault)
                 except (ValueError,OSError):pass
         db.execute('BEGIN IMMEDIATE')
-        cache.begin()
-        _drop_dead_links(roots,[name for name, in db.execute('SELECT name FROM skills')])
+        cache.fresh.clear()
+        existing = dict(db.execute('SELECT name, hash FROM skills'))
+        _drop_dead_links(roots, existing)
         if skill_import is not None:
             source,name=skill_import
-            for root,harness in zip(roots,('.agents','.claude','.kiro')):
+            for root,harness in zip(roots, SIDES):
                 if _entry_identity(root/name) is not None:
                     suffix='' if harness=='.agents' else ' in '+harness
                     raise ValueError('skill name already exists'+suffix)
             _copy(source,roots[0]/name,None,vault,source_root=source,cache=cache,report=result)
             # Only an accepted import can replace the stale baseline.
             db.execute('DELETE FROM skills WHERE name=?',(name,))
+            existing.pop(name, None)
         # Under the lock, so two syncs never race for the same parked folder.
         relocated=[]
         for root in roots:
             moved,refused=_relocate_parked(root,vault)
             relocated+=moved;result['conflicts']+=refused
         if relocated:result['relocated_backups']=relocated
-        existing=dict(db.execute('SELECT name, hash FROM skills').fetchall())
         root_names = [{p.name for p in root.iterdir() if not p.name.startswith('.')} for root in roots]
         names = set().union(*root_names)
         present = names.copy()
@@ -441,39 +418,17 @@ def _sync_skills(vault, state, mode, *, skill_import=None):
         for name in names:
             paths=[root / disk_names.get((root, name), name) for root in roots]
             try:
-                present=[p.exists() or p.is_symlink() for p in paths]
-                external=[exists and not _inside(p,vault) for p,exists in zip(paths,present)]
-                if any(external):
-                    # External project skills are intentionally outside this
-                    # vault's ownership. Never traverse, copy, or mirror them.
-                    # Matching links and one-sided links remain usable by
-                    # their host without wedging the V3 source queue.
-                    if (not any(exists and not outside for exists,outside in zip(present,external)) and
-                            len({_real(p) for p,outside in zip(paths,external) if outside}) == 1):
-                        result['unmanaged'].append(name)
-                        continue
-                    raise ValueError('external skill collides with managed skill')
-                previous=existing.get(name)
-                if not previous and not any((p.is_dir() and (p/'SKILL.md').is_file()) for p in paths):
-                    # Licenses, shared helper folders and caches live beside skills.
-                    # Never owned, so never a conflict; a skill that LOST its
-                    # SKILL.md still has a row and stays a conflict below.
+                previous = existing.get(name)
+                versions = _versions(paths, vault, previous, cache)
+                if versions is None:
                     result['unmanaged'].append(name)
                     continue
-                hashes=[_tree(p,vault,cache) if exists else None for p,exists in zip(paths,present)]
-                if previous and any(h is None for h in hashes[:2]):
-                    raise ValueError('one-sided removal requires review')
-                # Kiro is a derived mirror. Recreate a missing copy from a reviewed
-                # shared source, including after rollback from a Kiro-aware release.
-                changed={h for h in hashes if h and h!=previous}
-                if len(changed)>1:
-                    raise ValueError('multiple skill versions changed')
-                h=next(iter(changed), previous)
+                h, hashes = versions
                 if not h:
                     raise ValueError('skill source missing')
                 source=next(p for p,value in zip(paths,hashes) if value==h)
                 # Claude can link to Kiro. Update real folders first, including on resume.
-                targets = sorted(paths, key=Path.is_symlink) if previous and changed else paths
+                targets = sorted(paths, key=Path.is_symlink) if previous and h != previous else paths
                 for target in targets:
                     current=_tree(target,vault,cache) if target.exists() or target.is_symlink() else None
                     if current==h:continue
@@ -482,10 +437,9 @@ def _sync_skills(vault, state, mode, *, skill_import=None):
                         except OSError:_copy(source,target,None,vault,cache=cache)
                     else:_copy(source,target,current,vault,cache=cache,report=result)
                 if h!=previous:  # an unchanged row would cost every sync a commit and its disk flushes
-                    db.execute('INSERT OR REPLACE INTO skills VALUES (?,?)',(name,h));existing[name]=h
+                    db.execute('INSERT OR REPLACE INTO skills VALUES (?,?)', (name, h))
                 result['synced'].append(name)
             except SkillTooLarge:
-                # Left as it is, never read whole or copied; the reason stays visible.
                 result['unmanaged'].append(name);result.setdefault('too_large',[]).append(name)
             except (ValueError,OSError):result['conflicts'].append(name)
         cache.save()
@@ -495,12 +449,8 @@ def _sync_skills(vault, state, mode, *, skill_import=None):
 
 
 def copies_behind(vault, state):
-    """Names of skills the next mirroring pass would copy, without writing anything.
-
-    One edited side, or a skill that is new in one root, is waiting for that pass. Everything
-    the pass itself would refuse (a conflict, a skill outside the vault, one past the bounds)
-    is left to its own report.
-    """
+    """Names of skills the next mirroring pass would copy, without writing anything. What that pass
+    would refuse (a conflict, a skill outside the vault or past the bounds) is left to its own report."""
     vault = Path(vault).resolve()
     db_path = Path(state).resolve() / 'skills.sqlite3'
     recorded, cache = {}, None
@@ -510,32 +460,19 @@ def copies_behind(vault, state):
             db = sqlite3.connect(db_path.as_uri() + '?mode=ro', uri=True, timeout=1)
             recorded = dict(db.execute('SELECT name, hash FROM skills'))
             cache = _TreeCache(db)  # Remembered hashes only; save() is never called here.
-        roots = [vault / side / 'skills' for side in ('.agents', '.claude', '.kiro')]
+        roots = [vault / side / 'skills' for side in SIDES]
         names = set()
         for root in roots:
-            try:
+            with suppress(OSError):
                 if _inside(root, vault):
                     names.update(p.name for p in root.iterdir() if not p.name.startswith('.'))
-            except OSError:
-                continue
         behind = []
         for name in sorted(names):
             paths = [root / name for root in roots]
-            try:
-                present = [p.exists() or p.is_symlink() for p in paths]
-                if any(here and not _inside(p, vault) for p, here in zip(paths, present)):
-                    continue
-                previous = recorded.get(name)
-                if not previous and not any((p / 'SKILL.md').is_file() for p in paths):
-                    continue
-                hashes = [_tree(p, vault, cache) if here else None for p, here in zip(paths, present)]
-            except (ValueError, OSError):
-                continue
-            if previous and None in hashes[:2]:
-                continue  # A one-sided removal needs review.
-            changed = {value for value in hashes if value and value != previous}
-            if len(changed) <= 1 and len(set(hashes)) > 1:
-                behind.append(name)
+            with suppress(ValueError, OSError):
+                versions = _versions(paths, vault, recorded.get(name), cache)
+                if versions and len(set(versions[1])) > 1:
+                    behind.append(name)
         return behind
     finally:
         if db is not None:
@@ -547,7 +484,7 @@ def import_skill(vault, state, source, name=None, mode=None):
     vault=Path(vault).resolve();state=Path(state).resolve();source=Path(source).expanduser().resolve()
     if _state_in_vault(state,vault):raise ValueError('skill state must be outside vault')
     name=name or source.name
-    if not name or name.startswith('.') or '/' in name or '\\' in name or name in ('.','..'):
+    if not name or name.startswith('.') or '/' in name or '\\' in name:
         raise ValueError('invalid skill name')
     _tree(source,source)  # Reject all nested symlinks before importing assets.
     return _sync_skills(vault,state,mode,skill_import=(source,name))

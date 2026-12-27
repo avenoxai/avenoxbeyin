@@ -15,11 +15,11 @@ from v3_package_helpers import ScratchDirectory, build_package, inherited_env, r
 
 ROOT = Path(os.environ.get('BEYIN_TEST_REPO', Path(__file__).resolve().parents[1]))
 START, END = '<!-- beyin-v3:start -->', '<!-- beyin-v3:end -->'
-ENGLISH = ('A preference, decision or fact the user states directly is not an inference; '
-           'record it promptly without waiting to be asked.')
+ENGLISH = ('What the user states directly (a preference, decision or fact) is not an inference: record it promptly '
+           'without waiting to be asked, and never record your own inference as fact.')
 # #375: "record it promptly" is about timing; the target of a correction is chosen first.
-SCOPE_ENGLISH = ('Promptly is about timing, not target: a rule for every job goes to Kurallar.md, a correction that belongs to one project or area goes to '
-                 '`Kurallar.md` in the existing project folder (`🏰 300-Projects/<project>/` in the official template, or legacy `projects/<project>/`; do not create a second folder for the same project), leaving at most a one-line pointer in Kurallar.md.')
+SCOPE_ENGLISH = ('Choose the place first: a rule for every job goes to Kurallar.md, a rule of one project to `Kurallar.md` in its existing folder '
+                 '(`🏰 300-Projects/<project>/` or `projects/<project>/`) with a one-line pointer in the main file.')
 CLAUSES = (ENGLISH, SCOPE_ENGLISH)
 NOTE = '\nKullanıcının kendi notu: bu paragraf blok dışında ve korunmalı.\n'
 RULES = '# Kurallarım\nUSER_RULE_SENTINEL: yalnız AGENTS.md içinde yaşar.\n'
@@ -173,7 +173,7 @@ class InstructionBlockTest(unittest.TestCase):
                 self.assertIn(' '.join(ENGLISH.split()), ' '.join(block.split()))
                 self.assertNotIn('istenmesini beklemeden', block)  # the same rule a second time, in Turkish
                 self.assertEqual(block.count('`note-edit`'), 1)
-                self.assertLess(len(block.encode('utf-8')), 5900)  # every session pays for it
+                self.assertLess(len(block.encode('utf-8')), 3700)  # every session pays for it
 
     def test_correction_target_is_chosen_before_recording(self):
         # #375: the target of a user correction was fixed to Kurallar.md and scope was only a label,
@@ -478,7 +478,7 @@ class InstructionBlockTest(unittest.TestCase):
         for name in ('AGENTS.md', 'CLAUDE.md'):
             with self.subTest(file=name):
                 block = self.block(name)
-                self.assertIn('Read and edit existing human notes with `note-read` and `note-edit`.', block)
+                self.assertIn('existing notes change only through `note-read` and `note-edit`', block)
         router = (ROOT / 'template/CLAUDE.md').read_text(encoding='utf-8')
         self.assertIn('var olan insan notlarını `note-read` ile oku, `note-edit` ile düzenle', router)
 
@@ -487,12 +487,11 @@ class InstructionBlockTest(unittest.TestCase):
         self.vault, self.state = self.installed_once()
         skills = sorted(path.name for path in (self.vault / '.agents/skills').iterdir())
         self.assertIn('veri-cek', skills)
-        for name in skills:
-            with self.subTest(skill=name):
-                self.assertIn(f'`.agents/skills/{name}/SKILL.md`', self.block('AGENTS.md'))
-        asked = self.block('AGENTS.md').partition('Only when the user asks for it, read ')[2].partition('. Retrieved ')[0]
-        self.assertIn('beyin-kontrol', asked)
-        self.assertIn('veri-cek', asked)
+        named = self.block('AGENTS.md').partition('Skills are in `.agents/skills/<name>/SKILL.md`. ')[2].partition('\n')[0]
+        self.assertEqual(set(re.findall(r'`(beyin[a-z-]*|veri-cek)`', named)), set(skills))
+        asked = named.partition('Only when the user asks: ')[2]
+        self.assertIn('`beyin-kontrol` checks whether', asked)
+        self.assertIn('`veri-cek` brings over', asked)
 
     def test_block_answers_period_and_open_work_questions_with_a_command_that_does(self):
         # "Geçen hafta ne yaptık", "açık işler neler": the search finds words, not dates or states.
@@ -517,12 +516,17 @@ class InstructionBlockTest(unittest.TestCase):
 
     def test_closing_protocol_indexes_concepts_before_final_receipt(self):
         self.vault, self.state = self.installed_once()
-        texts = [self.block(name) for name in ('AGENTS.md', 'CLAUDE.md')]
-        texts.append((ROOT / 'template/CLAUDE.md').read_text(encoding='utf-8'))
-        for text in texts:
-            self.assertIn('Kavram yazınca `knowledge/index.md` kaydını tek satırla güncelle', text)
-            self.assertIn('gerçek ilişki varsa `knowledge/connections/`', text)
-            self.assertIn('receipt en son, kart ve Threads düzenlemelerinden sonra', text)
+        router = (ROOT / 'template/CLAUDE.md').read_text(encoding='utf-8')
+        self.assertIn('Kavram yazınca `knowledge/index.md` kaydını tek satırla güncelle', router)
+        self.assertIn('gerçek ilişki varsa `knowledge/connections/`', router)
+        self.assertIn('receipt en son, kart ve Threads düzenlemelerinden sonra', router)
+        for name in ('AGENTS.md', 'CLAUDE.md'):  # the block names the steps, `rehber` holds them
+            closing = next(line for line in self.block(name).split('\n') if 'rehber kapanis' in line)
+            self.assertLess(closing.index('Threads.md'), closing.index('`rehber bilgi`'))
+            self.assertTrue(closing.endswith('and the source-linked receipt last.'), closing)
+        steps = as_text(beyin_here(self.vault, self.env, 'rehber', 'bilgi')).stdout
+        self.assertIn('knowledge/index.md kaydını tek satır olacak biçimde güncelle', steps)
+        self.assertIn('gerçek bir ilişki varsa `knowledge/connections/`', steps)
 
 if __name__ == '__main__':
     unittest.main()

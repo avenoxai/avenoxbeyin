@@ -808,7 +808,7 @@ def fold(text):
 
 
 # 'nerede kal' only as a first-person continuity question: `kargo nerede kaldı` and `kaldıkları` are not.
-_RECALLING = _pattern(r'(?i)(son (oturum|konuş)|geçen (sefer|oturum|konuş)|ner(?:e)?de kal(?:dık|dıydık|mıştık|dığım|dım|dıydım|mıştım|mışız|mışım|dıysak|dıysam|dik|diydik|mistik|digim|dim|diydim|mistim|misiz|misim|diysak|diysam)(?!l[ae]r)|ne (yaptık|yapmıştık)|beni (tanı|hatırla)|kişili|tercihlerim|sen kimsin|kim olduğunu'
+_RECALLING = _pattern(r'(?i)(son (oturum|konuş)|geçen (sefer|oturum|konuş)|ner(?:e)?de kal(?:dık|dıydık|mıştık|dığım|dım|dıydım|mıştım|mışız|mışım|dıysak|dıysam|dik|diydik|mistik|digim|dim|diydim|mistim|misiz|misim|diysak|diysam)(?!l[ae]r)|ne (yaptık|yapmıştık)|beni (tanı|hatırla)|tercihlerim|sen kimsin|(?:senin |(?<![ıiuü]n ))kim olduğunu'
                       r'|\b(?:last (session|time)s?|previous sessions?|where (did we|we) leave|remember me|personality|my (preferences|name)|who (am i|are you))\b)')
 _SUBJECT_CUES = ('kisili', 'tercihlerim', 'personality', 'my ')
 
@@ -2044,6 +2044,11 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         def opened(name, text):
             # Shown, never written back: a CRLF file is cut and summarized by the same LF paragraph rules.
             text = whole[name] = text.replace('\r\n', '\n')
+            starter = STARTERS.get(name, '')
+            if protocol and name not in IDENTITY and starter and text.startswith(starter):
+                # How to fill it in stands in AGENTS.md. What came after that is the user's, in Threads.md a closed topic.
+                rest = text[len(starter):].lstrip('\n')
+                text = text if rest and name == 'Threads.md' else rest or 'Boş şablon.\n'
             return excerpt(name, text, project=rules_project)
         snapshot = store.source_snapshot(NAMES, budget_chars=200000,
                                          source_directory=target.relative_to(store.vault_root).as_posix(),
@@ -2375,8 +2380,11 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         from beyin_v3 import ContextDeadlineExceeded
         room = max(0, retrieval_budget - 100)
         try:
+            from beyin_v3 import _tokens
             from beyin_v3_passage import topicless
-            topic = recall_topic(query)
+            # "geçen hafta ne yaptık, açık işler var mı" names no topic: a note with "hafta" or in İşler/ is no answer.
+            idle = _tokens('açık bekleyen geciken iş işler işinde görev yapılacak sırada sıradaki var hafta gün dün bugün proje konu')
+            topic = ' '.join(word for word in recall_topic(query).split() if _tokens(word) - idle)
             if not topicless(topic, project):
                 ranked = store.context_for(harness, topic, project=project, budget_chars=room, deadline=deadline)
         except ContextDeadlineExceeded:

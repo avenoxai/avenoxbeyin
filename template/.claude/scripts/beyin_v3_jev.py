@@ -745,6 +745,8 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
     keep = [r for r in records if r['id'] in protected_strict or
             (passed and by_record.get(r['id'], 0.0)
              >= (bar['keep'] if r['id'] in known else bar['rescue']))]
+    if all(_path_key(r['source']).startswith(exclude_prefixes) and not _matches_keep(_path_key(r['source']), keep_prefixes) for r in keep):
+        keep = []  # a day of daily/ never comes by itself
     dropped = len([r for r in strict if r not in keep])
     rescued = len([r for r in keep if r['id'] not in known])
     client.log_event(store.state_dir, dict(outcome, outcome='scored' if bar['verified'] else 'scored_unverified',

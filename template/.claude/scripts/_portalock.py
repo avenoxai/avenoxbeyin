@@ -1,13 +1,8 @@
-"""Cross-platform advisory file locking for the machine-memory layer.
+"""Cross-platform advisory file locking for the V2 machine-memory layer.
 
-Upstream avenox v2 uses ``fcntl.flock`` directly. ``fcntl`` does not exist on
-Windows, so importing the engine there fails at module load and the whole
-daily-log / knowledge pipeline is dead before it runs. This module provides the
-two primitives the engine actually needs, with a POSIX path that behaves exactly
-as before and a Windows path built on ``msvcrt.locking``.
-
-Locking a single byte at offset 0 is enough: these are advisory locks between
-our own processes, not a general file-range API.
+``fcntl`` does not exist on Windows, so importing it there kills the whole daily-log pipeline at
+module load. Locking a single byte at offset 0 is enough on Windows: these are advisory locks
+between our own processes, not a general file-range API.
 """
 
 from __future__ import annotations
@@ -27,21 +22,15 @@ _RETRY_SECONDS = 0.5
 if sys.platform == "win32":  # pragma: no cover - platform branch
     import msvcrt
 
-    def _try_acquire(handle: IO[Any], blocking: bool) -> bool:
-        mode = msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK
+    _BLOCK, _TRY, _UNLOCK = msvcrt.LK_LOCK, msvcrt.LK_NBLCK, msvcrt.LK_UNLCK
+
+    def _lock(handle: IO[Any], mode: int) -> bool:
         handle.seek(0)
         try:
             msvcrt.locking(handle.fileno(), mode, 1)
             return True
         except OSError:
             return False
-
-    def _release(handle: IO[Any]) -> None:
-        handle.seek(0)
-        try:
-            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-        except OSError:
-            pass
 
     def detached_kwargs() -> dict[str, Any]:
         flags = subprocess.CREATE_NEW_PROCESS_GROUP
@@ -51,19 +40,14 @@ if sys.platform == "win32":  # pragma: no cover - platform branch
 else:
     import fcntl
 
-    def _try_acquire(handle: IO[Any], blocking: bool) -> bool:
-        flags = fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB
+    _BLOCK, _TRY, _UNLOCK = fcntl.LOCK_EX, fcntl.LOCK_EX | fcntl.LOCK_NB, fcntl.LOCK_UN
+
+    def _lock(handle: IO[Any], mode: int) -> bool:
         try:
-            fcntl.flock(handle.fileno(), flags)
+            fcntl.flock(handle.fileno(), mode)
             return True
         except OSError:
             return False
-
-    def _release(handle: IO[Any]) -> None:
-        try:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-        except OSError:
-            pass
 
     def detached_kwargs() -> dict[str, Any]:
         return {"start_new_session": True}
@@ -71,14 +55,14 @@ else:
 
 def acquire(handle: IO[Any], blocking: bool = True) -> bool:
     """Take an exclusive advisory lock. Returns False only when non-blocking."""
-    if _try_acquire(handle, blocking):
-        return True
     if not blocking:
-        return False
+        return _lock(handle, _TRY)
+    if _lock(handle, _BLOCK):
+        return True
     deadline = time.monotonic() + BLOCKING_TIMEOUT_SECONDS
     while time.monotonic() < deadline:
         time.sleep(_RETRY_SECONDS)
-        if _try_acquire(handle, blocking):
+        if _lock(handle, _BLOCK):
             return True
     raise TimeoutError("lock-wait-timeout")
 
@@ -91,4 +75,4 @@ def exclusive(handle: IO[Any], blocking: bool = True) -> Iterator[bool]:
         yield held
     finally:
         if held:
-            _release(handle)
+            _lock(handle, _UNLOCK)

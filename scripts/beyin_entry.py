@@ -1331,8 +1331,8 @@ def update_conflict_text(message):
              'dosyasına taşıyın; hangi satırların ek olduğunu beyin.py doctor --human gösterir. '
              'Dosyaların hepsi kurulu haline dönünce güncellemeyi yeniden çalıştırın.']
     if any(not row.endswith(' (kurulum kaydında yok)') for row in rows):
-        lines.append("Ya da Beyin'in metnini tek komutla geri koyun: " + python_command() + ' beyin.py update --restore-changed . '
-                     'Değiştirdiğiniz hal silinmez, bir kopyası kayıt klasöründe kalır.')
+        lines += ["Ya da Beyin'in metnini tek komutla geri koyun: " + python_command() + ' beyin.py update --restore-changed',
+                  'Değiştirdiğiniz hal silinmez, bir kopyası kayıt klasöründe kalır.']
     if any(row.endswith(' (silinmiş)') for row in rows):
         lines.append('Silinmiş dosyalar da aynı komutla geri gelir; notlarınıza dokunmaz.')
     if unmanaged:
@@ -2074,7 +2074,7 @@ def human_result(result, command, installed_version=None, *, brief=False):
             'parent_obsidian_index': ('üst klasörde de bir .obsidian var; Obsidian üst klasörü açıp bu kasayı alt klasör sayabilir.', '', 0),
             'code_inside_vault': ('kasa içinde kod klasörü var ({}); kod deposunu hafıza kasasının dışında tutun.', 'code_dirs', 5),
             'nested_git_repository': ('kasa içinde ayrı Git deposu var ({}).', 'nested_repositories', 3),
-            'backup_artifacts': ('kökte yedek ya da eşitleme kopyası var ({}); özel bir kopya taşıyor olabilir.', 'backup_artifacts', 5),
+            'backup_artifacts': ('kökte yedek kopyası var ({}); özel bir kopya taşıyor olabilir.', 'backup_artifacts', 5),
         }
         for finding in boundary_report.get('findings') or []:
             text, key, limit = boundary_texts.get(str(finding).split(':', 1)[0], ('', '', 0))
@@ -2395,8 +2395,9 @@ def human_result(result, command, installed_version=None, *, brief=False):
         records = result.get('records', [])
         message = '\n\n'.join(plain_text(r.get('source', '')) + '\n' + terminal_text(r.get('text', ''))
                                 for r in records) or 'Eşleşen not bulunamadı. Daha az sözcükle ya da notun başlığıyla yeniden arayın.'
-        if result.get('hint'):
-            message += '\n' + plain_text(result['hint'])
+        for note in ('incomplete', 'hint'):
+            if result.get(note):
+                message += '\n' + plain_text(result[note])
     elif command == 'project-scope':
         action = result.get('action', 'list')
         if action == 'list':
@@ -2812,7 +2813,8 @@ def unknown_command_lines(name):
 def kept_state_text(state):
     """What a removal leaves outside the vault. Someone removing Beyin for privacy has to know it."""
     return ('Kayıt klasörü de yerinde kalır; içinde notlarınızın bir kopyası olabilir: ' + plain_text(state) +
-            '. Beyin kaldırıldıktan sonra, yeniden kurmayacaksanız bu klasörü kendiniz silin.')
+            '. Beyin kaldırıldıktan sonra, yeniden kurmayacaksanız bu klasörü kendiniz silin.'
+            ' İçinde changed-files klasörü varsa önce onu alın: elle değiştirdiğiniz Beyin dosyalarının tek kopyası odur.')
 
 
 def removal_lines(vault, state):

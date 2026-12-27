@@ -120,6 +120,13 @@ class RecallDeadlineTest(unittest.TestCase):
             text = companion.context(store, budget, '0' * 24, 'claude', question, deadline=deadline)
         return text, companion.re.findall(r'\[Related source: ([^\]]+)\]', text), calls
 
+    def test_a_recipe_or_another_person_does_not_reopen_the_session(self):
+        for question, reopens in (('4 kişilik mercimek çorbası tarifi verir misin?', False), ('Kişiliğim hakkında ne biliyorsun?', True),
+                                  ("Tarkan'ın kim olduğunu açıkla", False), ('Senin kim olduğunu anlat', True),
+                                  ('Kim olduğunu hatırlıyor musun?', True)):
+            with self.subTest(question):
+                self.assertEqual(companion.relevant(question), reopens)
+
     def test_the_topic_of_a_question_is_what_is_left_of_it(self):
         for question, topic in (
                 ('son oturumda Sunucu Planı için ne yaptık', 'Sunucu Planı için'), ('NEREDE KALMIŞTIK Nebula', 'Nebula'),
@@ -145,6 +152,23 @@ class RecallDeadlineTest(unittest.TestCase):
         self.assertEqual(related, [])
         _, related, _ = self.related('What wording did I use for the subject line last time?')
         self.assertEqual(related[0], 'notes/billing.md')
+
+    def test_a_question_about_open_work_is_about_the_handoff(self):
+        self.addCleanup(sync.SyncEngine(self.vault, self.state).sync)
+        folder = self.vault / 'İşler'
+        folder.mkdir()
+        self.addCleanup(folder.rmdir)
+        for name, text in (('itiraz', 'Ali aradı, ödemeyi hallettik.'), ('piknik', 'Bu hafta sonu köfteyi Selin alacak.')):
+            (folder / f'{name}.md').write_text(text, encoding='utf-8')
+            self.addCleanup((folder / f'{name}.md').unlink)
+        sync.SyncEngine(self.vault, self.state).sync()
+        for question, found in (('Geçen hafta neler yaptık, açık işler var mı?', []), ('Projelerde nerede kaldık?', []),
+                                ('İtiraz işinde nerede kalmıştık?', ['İşler/itiraz.md']),
+                                ('Geçen hafta piknik için ne yaptık?', ['İşler/piknik.md'])):
+            with self.subTest(question):
+                text, related, _ = self.related(question)
+                self.assertIn(HANDOFF, text)
+                self.assertEqual(related, found)
 
     def test_english_recall_preserves_words_that_start_like_a_cue(self):
         for question, word in (('What did we download last time?', 'download'),

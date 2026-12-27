@@ -752,7 +752,14 @@ def rewrite_header(text, body, wanted):
     end = next((i for i, line in enumerate(lines) if i and line.strip() == '---'), None)
     newline = '\r\n' if '\r\n' in (lines[0] if end else text) else '\n'
     whole = ('\ufeff' if text.startswith('\ufeff') else '') + render(wanted, '').replace('\n', newline)
-    if not end or ''.join(lines[1:end]).lstrip().startswith('{'):
+    header = ''.join(lines[1:end or 1]).strip()
+    if not end or header.startswith('{'):
+        def once(pairs):  # a merge that kept both sides: the reader takes the last value, and the other would be gone
+            fields = dict(pairs)
+            if any(fields[key] != value for key, value in pairs):
+                raise ValueError('Notun üst bilgisinde aynı alan iki ayrı değerle yazılı. Doğru olanı bırakıp yeniden deneyin.')
+            return fields
+        json.loads(header or '{}', object_pairs_hook=once)
         return whole
     current, _, warnings, conflict = _parse_frontmatter(text)
     comments = Counter(_header_comments(text))
@@ -2271,8 +2278,8 @@ class SyncEngine:
                 'at': time.time(),
                 'status': sync_status,
                 'count': len(actionable_warnings),
-                'warnings': [{'source': None if w.get('hidden') else w.get('source'), 'reason': w.get('reason')}
-                             for w in actionable_warnings[:100]],
+                'warnings': [{'source': w.get('source'), 'reason': w.get('reason')}
+                             for w in agent_sync_warnings(actionable_warnings[:100])[0]],
                 'truncated': len(actionable_warnings) > 100,
             }
             if not index_only and provenance_durable and not layout_issue:

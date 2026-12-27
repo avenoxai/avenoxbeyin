@@ -144,6 +144,18 @@ class AutoContextTest(unittest.TestCase):
         sent = [n['title'] for n in self.calls[0][0]['state']['notes'].values()]
         self.assertEqual(sorted(sent), ['deploy', 'pricing', 'rollback'])
 
+    def test_a_later_day_is_never_sent_and_does_not_stay_alone(self):
+        self.config()
+        self.record('day', 'Quartz deploy steps: the site server no longer pulls.', source='daily/2026-01-01.md')
+        for name in ('deploy', 'pricing'):
+            os.utime(self.vault / (name + '.md'), (1.7e9, 1.7e9))
+        self.assertEqual(self.ids(self.local())[-1], 'day')
+        for scores, expected in ((dict(deploy=0.9, pricing=0.05), ['day', 'deploy']), (dict(deploy=0.05, pricing=0.05), [])):
+            self.answers.update(scores)
+            shutil.rmtree(self.state / '.cache', ignore_errors=True)
+            self.assertEqual(sorted(self.ids(self.filtered())), expected)
+            self.assertNotIn('no longer pulls', json.dumps([call[0] for call in self.calls]))
+
     def test_a_drop_returns_its_room_to_the_kept_record_text(self):
         detail = ' '.join('Deploy step %d checks the quartz site build.' % i for i in range(20))
         self.record('price-long', 'Quartz site pricing: deploy the yearly plan at ninety dollars. ' + detail)

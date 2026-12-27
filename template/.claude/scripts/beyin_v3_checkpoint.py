@@ -185,6 +185,7 @@ _CARD_MARKER = re.compile(r"^(?:## (?:[^\r\n]+ <!-- beyin-checkpoint:([a-f0-9]{6
 
 
 def _card_span(content, starts, owner, session):
+    """(start, end, revision, text if nobody edited it) of the live card this session wrote whole, or None."""
     pattern = re.compile(rf"## [^\r\n]+ <!-- beyin-checkpoint:{owner}:([a-f0-9]{{64}}) -->\r?$",
                          re.MULTILINE)
     opening = next((match for start in starts if (match := pattern.match(content, start))), None)
@@ -197,13 +198,14 @@ def _card_span(content, starts, owner, session):
     # A `merge=union` pull can interleave two devices' cards. Replacing such a span would delete
     # the other card's text, so it is left as it is and the new card goes on top.
     inside = content[opening.end():opening.end() + ending.start()]
+    # A card that still reads as it was saved is whole, whatever headings or markers its text holds.
+    label = re.match(r"## \S+ \S+ · (.*) · \S+ <!--", opening.group())
+    text = inside.replace("\r\n", "\n").strip("\n")
+    if label and opening.group(1) == _step_key(session, "card", label[1], text):
+        return opening.start(), opening.end() + ending.end(), opening.group(1), text
     if _CARD_MARKER.search(inside):
-        # A card that still reads as it was saved is whole, whatever headings or markers its text holds.
-        label = re.match(r"## \S+ \S+ · (.*) · \S+ <!--", opening.group())
-        body = inside.replace("\r\n", "\n").strip("\n")
-        if not label or opening[1] != _step_key(session, "card", label[1], body):
-            return None
-    return opening.start(), opening.end() + ending.end(), opening.group(1)
+        return None
+    return opening.start(), opening.end() + ending.end(), opening.group(1), ""
 
 
 def _prepare_card(content, card, session, now, seen=None):
@@ -217,6 +219,12 @@ def _prepare_card(content, card, session, now, seen=None):
         body += "\n" + fence
     revision = _step_key(session, "card", label, body)
     owner = _step_key(session, "card-owner") if session else revision
+    # A legacy eight-character suffix cannot prove ownership. Preserve those cards.
+    starts = _line_headings(content, 2)
+    span = _card_span(content, starts, owner, session)
+    if span and not body and card.get("body", "") is not None:
+        body = span[3]  # a new label alone keeps the text
+        revision = _step_key(session, "card", label, body)
     newline = "\r\n" if "\r\n" in content else "\n"
     short = owner[:8]
     if session:
@@ -230,14 +238,11 @@ def _prepare_card(content, card, session, now, seen=None):
     local_now = now if now.tzinfo is None else now.astimezone()
     card_text = (f"## {local_now:%Y-%m-%d %H:%M}{suffix}" + newline
                  + (body.replace("\n", newline) + newline if body else "") + end + newline)
-    # A legacy eight-character suffix cannot prove ownership. Preserve those cards.
-    starts = _line_headings(content, 2)
-    span = _card_span(content, starts, owner, session)
     live = content[span[0]:span[1]] if span else None
     if seen is not None:
         seen.append(live)
     if span:
-        start, stop, saved = span
+        start, stop, saved, _ = span
         if saved == revision:
             # Only a leading replay stays protected from compaction.
             return None, owner if start == starts[0] else None, marker, end, "replayed"

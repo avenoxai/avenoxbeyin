@@ -39,10 +39,9 @@ def validate(value):
         raise ValueError('Unsupported .beyin-preferences.json; fix the file or replace it with '
                          'beyin.py preferences --profile normal (the old copy is kept)')
     result = dict(PROFILES['normal'], **value)
-    if type(result['auto_sync']) is not bool:
-        raise ValueError('auto_sync must be boolean')
-    if type(result['secret_filter']) is not bool:
-        raise ValueError('secret_filter must be boolean')
+    for key in ('auto_sync', 'secret_filter'):
+        if type(result[key]) is not bool:
+            raise ValueError(key + ' must be boolean')
     for key, low, high in [('interval_minutes', 0, 1440), ('context_chars', 1000, 12000)]:
         if type(result[key]) is not int or not low <= result[key] <= high:
             raise ValueError(f'{key} must be an integer between {low} and {high}')
@@ -129,6 +128,12 @@ def save_note_language(vault, tag):
     return tag
 
 
+def _one_choice(value, key, choices):
+    """Whether value is {'schema': 1, key: one of choices} and nothing else."""
+    return (isinstance(value, dict) and set(value) == {'schema', key} and
+            type(value['schema']) is int and value['schema'] == 1 and value[key] in choices)
+
+
 def _daily_layout_path(vault):
     # Vault-owned like exclusions: all machines must project to the same paths.
     # Separate from the old strict schema so older releases can still read it.
@@ -144,9 +149,7 @@ def read_daily_layout(vault):
     if not path.exists():
         return 'v3'
     value = _load(path)
-    if (not isinstance(value, dict) or set(value) != {'schema', 'daily_layout'} or
-            type(value['schema']) is not int or value['schema'] != 1 or
-            value['daily_layout'] not in ('flat', 'v3', 'off')):
+    if not _one_choice(value, 'daily_layout', ('flat', 'v3', 'off')):
         raise ValueError('Invalid daily layout; expected schema 1 and daily_layout flat, v3 or off')
     return value['daily_layout']
 
@@ -185,9 +188,7 @@ def read_person_template(vault):
         value = json.loads(raw.decode('utf-8-sig'))
     except (json.JSONDecodeError, UnicodeDecodeError):
         raise ValueError(path.name + ' is not valid UTF-8 JSON') from None
-    if (not isinstance(value, dict) or set(value) != {'schema', 'person_template'} or
-            type(value['schema']) is not int or value['schema'] != 1 or
-            value['person_template'] not in ('seed', 'off')):
+    if not _one_choice(value, 'person_template', ('seed', 'off')):
         raise ValueError('Invalid person template setting; expected schema 1 and person_template seed or off')
     return value['person_template']
 
@@ -263,9 +264,7 @@ def read_context_share(state):
         if len(raw) > _CONTEXT_SHARE_MAX_BYTES:
             return 'top', False
         data = json.loads(raw)
-        if (not isinstance(data, dict) or set(data) != {'schema', 'context_share'} or
-                type(data.get('schema')) is not int or data['schema'] != 1 or
-                data.get('context_share') not in CONTEXT_SHARE_MODES):
+        if not _one_choice(data, 'context_share', CONTEXT_SHARE_MODES):
             return 'top', False
         return data['context_share'], True
     except (ValueError, OSError, RecursionError):
