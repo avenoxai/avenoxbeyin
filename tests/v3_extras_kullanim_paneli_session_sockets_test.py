@@ -1,19 +1,10 @@
-"""Kullanım paneli: oturum çerezi başka yerel portlara gitmez, boşta ya da yarım bağlantılar
-sunucuyu tutmaz.
-
-Tarayıcı çerezleri porta göre ayırmaz; 127.0.0.1 üzerindeki her port aynı çerezi alır. Bu yüzden
-oturum çerezi yalnız sunucunun rastgele uygulama yolunda geçerli olmalı. `http.cookiejar` da
-çerezleri porta göre ayırmaz ve yola göre süzer; tarayıcının bu davranışını burada o temsil eder.
-"""
 import http.client
 import http.cookiejar
 import json
-from pathlib import Path
 import re
 import socket
 import struct
 import sys
-import tempfile
 import threading
 import time
 import unittest
@@ -21,173 +12,131 @@ from unittest import mock
 import urllib.error
 import urllib.request
 
-ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / 'extras' / 'kullanim-paneli'
-sys.path.insert(0, str(PACK))
-
-import panel  # noqa: E402
-
-PROJECT = 'GizliMusteriProjesi'
-USAGE_MARK = b'"session": "s1"'
-
-
-def _write_transcript(projects):
-    folder = projects / ('-tmp-' + PROJECT)
-    folder.mkdir(parents=True)
-    rows = [
-        {'type': 'user', 'timestamp': '2026-11-30T10:00:00Z', 'message': {'role': 'user', 'content': 'merhaba'}},
-        {'type': 'assistant', 'timestamp': '2026-11-30T10:00:05Z', 'requestId': 'r1',
-         'message': {'id': 'm1', 'model': 'claude-test', 'usage': {'input_tokens': 42, 'output_tokens': 18}}},
-    ]
-    (folder / 's1.jsonl').write_text('\n'.join(json.dumps(r) for r in rows) + '\n', encoding='utf-8')
-
+from v3_extras_kullanim_paneli_test import PanelCase, MESSAGE_CANARY, panel
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
 
+class ServerCase(PanelCase):
+    USAGE_MARK = b'"session": "s1"'
 
-class Base(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='kullanim-paneli-oturum-')
-        self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name)
-        _write_transcript(root / 'projects')
-        self.core = panel.PanelCore(root / 'state', projects_dir=root / 'projects')
+        super().setUp()
+        self.write_session()
+        self.core = panel.PanelCore(self.state, projects_dir=self.projects)
 
     def start(self):
-        server = panel.PanelServer(0, self.core)
-        thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True)
+        with mock.patch('socket.getfqdn', side_effect=AssertionError('unnecessary reverse DNS')):
+            server = panel.PanelServer(0, self.core)
+        thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
         thread.start()
         self.addCleanup(lambda: (server.shutdown(), server.server_close(), thread.join(timeout=10)))
+        self.port, self.origin = server.port, f'http://127.0.0.1:{server.port}'
         return server
 
-    def request(self, port, method, path, headers=None, body=None):
-        conn = http.client.HTTPConnection('127.0.0.1', port, timeout=20)
+    def request(self, method, path, body=None, **headers):
+        conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=20)
         try:
-            sent = {'Host': f'127.0.0.1:{port}'}
-            sent.update(headers or {})
-            conn.request(method, path, body=body, headers=sent)
+            headers = {name.replace('_', '-'): value for name, value in headers.items()}
+            conn.request(method, path, body=body, headers={'Host': f'127.0.0.1:{self.port}', **headers})
             response = conn.getresponse()
-            return response.status, response.read()
+            return response, response.read()
         finally:
             conn.close()
 
+    def assert_owner_gets_in(self, server):
+        response, _ = self.request('GET', '/api/durum', Authorization='Bearer ' + server.token)
+        self.assertEqual(response.status, 200)
 
-class SessionCookieScopeTest(Base):
+class ServerSecurityTest(ServerCase):
+    def test_server_auth_security_headers_and_endpoints(self):
+        server = self.start()
+        for path in ('/', '/api/durum', '/api/usage', '/api/jev', '/api/oturum?id=s1'):
+            self.assertEqual(self.request('GET', path)[0].status, 401, path)
+        for headers in ({'Host': 'evil.example:80'}, {'Origin': 'http://evil.example'},
+                        {'Sec_Fetch_Site': 'cross-site'}):
+            self.assertEqual(self.request('GET', '/', **headers)[0].status, 403, headers)
+
+        login = '/?token=' + server.new_launch_token()
+        response, _ = self.request('GET', login)
+        app = server.app_path
+        self.assertEqual((response.status, response.getheader('Location')), (303, app))
+        for part in ('HttpOnly', 'SameSite=Strict', 'Path=' + app):
+            self.assertIn(part, response.getheader('Set-Cookie'))
+        cookie = response.getheader('Set-Cookie').split(';')[0]
+        self.assertEqual(self.request('GET', login)[0].status, 401)
+
+        response, page = self.request('GET', app, Cookie=cookie)
+        self.assertEqual(response.status, 200)
+        self.assertIn("script-src 'self'", response.getheader('Content-Security-Policy'))
+        self.assertEqual((response.getheader('X-Content-Type-Options'), response.getheader('X-Frame-Options')),
+                         ('nosniff', 'DENY'))
+        csrf = re.search(rb'name="panel-csrf" content="([^"]+)"', page).group(1).decode()
+        for path in ('/panel.css', '/panel.js'):
+            response, body = self.request('GET', path)
+            self.assertEqual((response.status, bool(body)), (200, True), path)
+
+        answers = {}
+        for path in ('api/usage?gun=0', 'api/jev', 'api/oturum?id=s1'):
+            response, raw = self.request('GET', app + path, Cookie=cookie)
+            self.assertEqual(response.status, 200, path)
+            self.assertNotIn(MESSAGE_CANARY.encode(), raw)
+            answers[path] = json.loads(raw)
+        total, calls = answers['api/usage?gun=0']['toplam'], answers['api/jev']
+        self.assertEqual((total['inp'], total['out']), (42, 18))
+        self.assertEqual((calls['cagri'], calls['hata_kodlari']), (1, [{'kod': 'rate_limit', 'adet': 1}]))
+
+        for token, status in (('yanlis', 403), (csrf, 200)):
+            response, _ = self.request('POST', app + 'api/etkinlik', b'{}', Cookie=cookie, Origin=self.origin,
+                                       Content_Type='application/json', X_Panel_CSRF=token)
+            self.assertEqual(response.status, status)
+
     def browser(self):
         jar = http.cookiejar.CookieJar()
-        return jar, urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar), _NoRedirect())
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar), _NoRedirect())
 
-    def open(self, opener, url, **headers):
-        request = urllib.request.Request(url, headers=headers)
-        try:
-            with opener.open(request, timeout=20) as response:
-                return response.status, dict(response.headers), response.read()
-        except urllib.error.HTTPError as error:
-            return error.code, dict(error.headers), error.read()
+        def visit(url):
+            try:
+                with opener.open(url, timeout=20) as response:
+                    return response.status, response.headers, response.read()
+            except urllib.error.HTTPError as error:
+                return error.code, error.headers, error.read()
+        return jar, visit
 
     def test_other_local_ports_never_receive_the_session_cookie(self):
         server = self.start()
-        jar, browser = self.browser()
-        origin = f'http://127.0.0.1:{server.port}'
-        status, headers, _ = self.open(browser, origin + '/?token=' + server.launch_token)
-        self.assertEqual(status, 303)
+        jar, visit = self.browser()
+        status, headers, _ = visit(self.origin + '/?token=' + server.launch_token)
         app = headers['Location']
+        self.assertEqual((status, len(jar)), (303, 1))
         self.assertTrue(app.startswith('/') and app != '/', app)
-        self.assertEqual(len(jar), 1)
-
         # Aynı bilgisayarda başka bir porttan yayın yapan bir sunucunun sayfası ve alt istekleri.
         other = socket.socket()
         self.addCleanup(other.close)
         other.bind(('127.0.0.1', 0))
-        elsewhere = f'http://127.0.0.1:{other.getsockname()[1]}'
         for path in ('/', '/favicon.ico', '/beacon', '/api/usage', app.rstrip('/'), '/s/'):
-            request = urllib.request.Request(elsewhere + path)
+            request = urllib.request.Request(f'http://127.0.0.1:{other.getsockname()[1]}{path}')
             jar.add_cookie_header(request)
             self.assertIsNone(request.get_header('Cookie'), path)
-
-        # Panelin kendisi oturumu kendi yolunda tanır ve çalışır.
-        status, _, page = self.open(browser, origin + app)
-        self.assertEqual(status, 200)
-        self.assertIn(b'panel-csrf', page)
-        status, _, body = self.open(browser, origin + app + 'api/usage?gun=0&yenile=1')
-        self.assertEqual(status, 200)
-        self.assertIn(USAGE_MARK, body)
+        for path, mark in (('', b'panel-csrf'), ('api/usage?gun=0&yenile=1', self.USAGE_MARK)):
+            status, _, body = visit(self.origin + app + path)
+            self.assertEqual(status, 200)
+            self.assertIn(mark, body)
 
     def test_a_copied_cookie_outside_the_app_path_opens_nothing(self):
         server = self.start()
-        _, browser = self.browser()
-        status, headers, _ = self.open(browser, f'http://127.0.0.1:{server.port}/?token=' + server.launch_token)
-        self.assertEqual(status, 303)
-        name, value = headers['Set-Cookie'].split(';')[0].split('=', 1)
-        cookie = {'Cookie': f'{name}={value}'}
-        status, page = self.request(server.port, 'GET', '/', cookie)
-        self.assertEqual(status, 401)
-        self.assertNotIn(b'panel-csrf', page)
-        for path in ('/api/durum', '/api/usage?gun=0', '/api/jev', '/api/oturum?id=s1'):
-            status, body = self.request(server.port, 'GET', path, cookie)
-            self.assertEqual(status, 401, path)
-            self.assertNotIn(USAGE_MARK, body)
-        status, _ = self.request(server.port, 'POST', '/api/kapat', {
-            **cookie, 'Origin': f'http://127.0.0.1:{server.port}', 'Content-Type': 'application/json',
-            'Content-Length': '2'}, b'{}')
-        self.assertEqual(status, 401)
+        headers = self.browser()[1](self.origin + '/?token=' + server.launch_token)[1]
+        cookie = headers['Set-Cookie'].split(';')[0]
+        for path in ('/', '/api/durum', '/api/usage?gun=0', '/api/jev', '/api/oturum?id=s1'):
+            response, body = self.request('GET', path, Cookie=cookie)
+            self.assertEqual(response.status, 401, path)
+            self.assertNotIn(b'panel-csrf', body)
+            self.assertNotIn(self.USAGE_MARK, body)
+        response, _ = self.request('POST', '/api/kapat', b'{}', Cookie=cookie, Origin=self.origin,
+                                   Content_Type='application/json')
+        self.assertEqual(response.status, 401)
         self.assertTrue(panel.alive({'port': server.port, 'token': server.token}))
-
-
-class SlowClientTest(Base):
-    def setUp(self):
-        super().setUp()
-        # Paketin kendi varsayılanı bir zaman aşımıdır; testi hızlandırmak için yalnız kısaltılır.
-        shipped = panel.PanelHandler.timeout
-        self.assertTrue(isinstance(shipped, (int, float)) and 0 < shipped <= 30, shipped)
-        patcher = mock.patch.object(panel.PanelHandler, 'timeout', 1)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-
-    def connect(self, port, payload=b''):
-        sock = socket.create_connection(('127.0.0.1', port), timeout=20)
-        self.addCleanup(sock.close)
-        if payload:
-            sock.sendall(payload)
-        return sock
-
-    def closed_by_server(self, sock, within):
-        sock.settimeout(within)
-        try:
-            while True:
-                data = sock.recv(4096)
-                if not data:
-                    return True
-        except (ConnectionError, OSError) as error:
-            return not isinstance(error, (socket.timeout, TimeoutError))
-
-    def test_idle_and_half_sent_connections_are_dropped_and_the_owner_still_gets_in(self):
-        server = self.start()
-        held = [self.connect(server.port) for _ in range(10)]
-        held.append(self.connect(server.port, b'GET /api/durum HTTP/1.1\r\nHost: 127.0.0.1\r\n'))
-        held.append(self.connect(server.port, (f'POST /api/kapat HTTP/1.1\r\nHost: 127.0.0.1:{server.port}\r\n'
-                                               'Content-Type: application/json\r\nContent-Length: 100\r\n\r\n{"a"')
-                                 .encode()))
-        for index, sock in enumerate(held):
-            self.assertTrue(self.closed_by_server(sock, 15), index)
-        status, _ = self.request(server.port, 'GET', '/api/durum',
-                                 {'Authorization': 'Bearer ' + server.token})
-        self.assertEqual(status, 200)
-
-    def test_connections_beyond_the_cap_are_turned_away_at_once(self):
-        server = self.start()
-        held = [self.connect(server.port) for _ in range(panel.MAX_CONNECTIONS)]
-        extra = self.connect(server.port)
-        started = time.monotonic()
-        self.assertTrue(self.closed_by_server(extra, 15))
-        self.assertLess(time.monotonic() - started, 0.9)  # zaman aşımından önce, sıra beklemeden
-        for sock in held:
-            self.assertTrue(self.closed_by_server(sock, 15))
-        status, _ = self.request(server.port, 'GET', '/api/durum',
-                                 {'Authorization': 'Bearer ' + server.token})
-        self.assertEqual(status, 200)
 
     def test_a_port_in_use_is_never_shared(self):
         # Windows'ta SO_REUSEADDR, dinlenen bir portu ikinci bir sunucuya da açardı (#2829).
@@ -197,19 +146,64 @@ class SlowClientTest(Base):
             with self.assertRaises(panel.PanelError):
                 panel.bind(self.core, other.getsockname()[1]).server_close()
 
+class SlowClientTest(ServerCase):
+    def setUp(self):
+        super().setUp()
+        # Paketin kendi varsayılanı bir zaman aşımıdır; testi hızlandırmak için yalnız kısaltılır.
+        shipped = panel.PanelHandler.timeout
+        self.assertTrue(isinstance(shipped, (int, float)) and 0 < shipped <= 30, shipped)
+        self.enterContext(mock.patch.object(panel.PanelHandler, 'timeout', 0.5))
+
+    def connect(self, payload=''):
+        sock = socket.create_connection(('127.0.0.1', self.port), timeout=20)
+        self.addCleanup(sock.close)
+        sock.sendall(payload.encode())
+        return sock
+
+    def closed_by_server(self, sock):
+        sock.settimeout(15)
+        try:
+            while sock.recv(4096):
+                pass
+        except TimeoutError:
+            return False
+        except OSError:
+            pass
+        return True
+
+    def test_idle_connections_are_dropped_and_those_beyond_the_cap_turned_away_at_once(self):
+        server = self.start()
+        held = [self.connect('GET /api/durum HTTP/1.1\r\nHost: 127.0.0.1\r\n'),
+                self.connect(f'POST /api/kapat HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\n'
+                             'Content-Type: application/json\r\nContent-Length: 100\r\n\r\n{"a"')]
+        held += [self.connect() for _ in range(panel.MAX_CONNECTIONS - len(held))]
+        extra = self.connect()
+        started = time.monotonic()
+        self.assertTrue(self.closed_by_server(extra))
+        self.assertLess(time.monotonic() - started, 0.9)  # zaman aşımından önce, sıra beklemeden
+        for index, sock in enumerate(held):
+            self.assertTrue(self.closed_by_server(sock), index)
+        self.assert_owner_gets_in(server)
+
     def test_a_reset_connection_is_not_reported_as_a_server_error(self):
         server = self.start()
-        with mock.patch.object(server, 'handle_error') as handle_error:
-            sock = self.connect(server.port, b'GET /api/durum HTTP/1.1\r\n')
+        finished, shutdown_request = threading.Semaphore(0), server.shutdown_request
+
+        def finish(sock):
+            shutdown_request(sock)
+            finished.release()
+
+        with mock.patch.object(server, 'handle_error') as handle_error, \
+                mock.patch.object(server, 'shutdown_request', finish):
+            sock = self.connect('GET /api/durum HTTP/1.1\r\n')
             # Winsock linger iki short, POSIX iki int kullanır.
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('hh' if sys.platform == 'win32' else 'ii', 1, 0))
+            linger = struct.pack('hh' if sys.platform == 'win32' else 'ii', 1, 0)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, linger)
             sock.close()
-            status, _ = self.request(server.port, 'GET', '/api/durum',
-                                     {'Authorization': 'Bearer ' + server.token})
-            self.assertEqual(status, 200)
-            time.sleep(1.5)
+            self.assert_owner_gets_in(server)
+            for _ in range(2):  # iki bağlantı da bitsin; hata bitişten önce bildirilirdi
+                self.assertTrue(finished.acquire(timeout=20))
         handle_error.assert_not_called()
 
-
-if __name__ == '__main__':
+if __name__ == "__main__":
     unittest.main()

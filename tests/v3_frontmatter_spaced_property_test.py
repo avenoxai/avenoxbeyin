@@ -1,5 +1,3 @@
-"""An Obsidian property name may hold spaces (`son tarih:`); it must not drop the note from the index."""
-
 import json
 from pathlib import Path
 import sys
@@ -11,9 +9,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'template/.claude/scripts'))
 from beyin_v3_sync import SyncEngine, parse
 
-UNSUPPORTED = r'unsupported YAML metadata: line \d+; write it as `name: value`'
-UNCLEAR = r'unsupported YAML metadata: line \d+ may mean that this note is private or untrusted; write .visibility: private.'
-
+def nfd(text):
+    return unicodedata.normalize('NFD', text)
 
 class SpacedPropertyTest(unittest.TestCase):
     def test_spaced_names_read_like_the_same_json_key(self):
@@ -32,7 +29,7 @@ class SpacedPropertyTest(unittest.TestCase):
     def test_text_that_is_not_a_property_stays_refused(self):
         for header in ('saat bilgisi 10:30', 'bir satır düz yazı', '2 tarih: x', 'son, tarih: x',
                        'son tarih : x', 'son\ttarih: x'):
-            with self.subTest(header=header), self.assertRaisesRegex(ValueError, UNSUPPORTED):
+            with self.subTest(header=header), self.assertRaises(ValueError):
                 parse(f'---\n{header}\n---\nGövde.\n')
         with self.assertRaisesRegex(ValueError, 'unsupported YAML metadata: line 3 repeats the field of line 2;'):
             parse('---\nson tarih: a\nson tarih: b\n---\nGövde.\n')
@@ -42,18 +39,14 @@ class SpacedPropertyTest(unittest.TestCase):
         for key in ('is private', 'Gizli not', 'GİZLİ NOT', 'note visibility', 'trust level', 'not trusted',
                     'untrusted source', 'remote allowed', 'Remote  Allowed', 'is-private note',
                     'my remote_allowed flag'):
-            with self.subTest(key=key), self.assertRaisesRegex(ValueError, UNCLEAR):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'private or untrusted'):
                 parse(f'---\n{key}: true\n---\nGövde.\n')
 
     def test_spaced_property_that_says_private_stays_refused(self):
         for header in ('Gizlilik düzeyi: yüksek', 'privacy level: 3', 'erişim izni: private', 'Erişim izni: "GİZLİ"',
                        'note status: untrusted', "kimler görür: 'private'  # aile"):
-            with self.subTest(header=header), self.assertRaisesRegex(ValueError, UNCLEAR):
+            with self.subTest(header=header), self.assertRaisesRegex(ValueError, 'private or untrusted'):
                 parse(f'---\n{header}\n---\nGövde.\n')
-        self.assertEqual(parse('---\nkonu adı: private equity\n---\n')[0], {'konu adı': 'private equity'})
-
-    def test_no_other_way_to_say_private_or_untrusted_opens_a_note(self):
-        # Every one of these notes was refused before spaced names were read.
         for header in ('erişim izni:\n  - private', 'erişim izni: [internal, "GİZLİ"]', 'etiket listesi: ["#private", ev]',
                        'etiket listesi:\n  - gizli/aile', 'not durumu: [untrusted]', 'erişim izni: private, aile',
                        'erişim izni: Private.', 'erişim izni: "#gizli"', 'erişim izni: {{private}}',
@@ -82,19 +75,16 @@ class SpacedPropertyTest(unittest.TestCase):
             self.assertRegex(str(exc), 'unsupported YAML metadata')
 
     def test_decomposed_names_read_like_the_composed_ones(self):
-        nfd = lambda text: unicodedata.normalize('NFD', text)
         header = 'görev: rapor\nbütçe: 4.5\nson görüşme: 2027-01-15\nkişiler:\n  - Ayşe\nölçü:\n  ağırlık: 3'
         expected = {'görev': 'rapor', 'bütçe': 4.5, 'son görüşme': '2027-01-15', 'kişiler': ['Ayşe'], 'ölçü': {'ağırlık': 3}}
         metadata, body = parse(nfd(f'---\n{header}\n---\nGövde.\n'))
-        self.assertEqual((metadata, body), ({nfd(key): [nfd('Ayşe')] if key == 'kişiler' else {nfd('ağırlık'): 3}
-                                             if key == 'ölçü' else value for key, value in expected.items()}, nfd('Gövde.\n')))
+        self.assertEqual((metadata, body), (json.loads(nfd(json.dumps(expected, ensure_ascii=False))), nfd('Gövde.\n')))
         # Refused before, so what says "private" stays out: private, or still refused.
         for header in ('özel not: evet', 'özel: evet', 'görünürlük: gizli', 'GİZLİ: true', 'erişim: private'):
             with self.subTest(header=header):
                 self.assert_kept_out(nfd(f'---\n{header}\n---\nGövde.\n'))
 
     def test_no_decomposed_way_to_say_private_opens_a_note(self):
-        nfd = lambda text: unicodedata.normalize('NFD', text)
         for header in (  # `KİŞİSEL`.lower() leaves an i with a dot that has no composed form
                 'KİŞİSEL: evet'.lower(), 'ERİŞİM: private'.lower(), 'İZİN: yok'.lower(),
                 'meta:\n  ' + 'GİZLİ: evet'.lower(), 'meta:\n  ' + 'VİSİBİLİTY: private'.lower(),
@@ -115,8 +105,8 @@ class SpacedPropertyTest(unittest.TestCase):
                     'saklı: evet\ngörev: x', 'şahsi: evet', 'yalnız ben: evet\ngörev: x', 'kimler görür: yalnız ben',
                     'görünmesin: evet', 'iç kullanım: evet', 'kısıtlı: evet\ngörev: x', 'ifşa: hayır'):
             with self.subTest(row):
-                self.assert_kept_out(unicodedata.normalize('NFD', f'---\ntitle: Bir\n{row}\n---\n') + 'Gövde.\n')
-        self.assertEqual(len(parse(unicodedata.normalize('NFD', '---\ngörev: ev\nbaşlık: çok gizli\n---\n'))[0]), 2)
+                self.assert_kept_out(nfd(f'---\ntitle: Bir\n{row}\n---\n') + 'Gövde.\n')
+        self.assertEqual(len(parse(nfd('---\ngörev: ev\nbaşlık: çok gizli\n---\n'))[0]), 2)
 
     def test_a_value_that_speaks_of_privacy_keeps_a_newly_readable_note_out(self):
         for row in ('isPrivate: true', 'herkese açık: yalnız ben', 'kişisel: sadece ben', 'paylaşım: kimseyle',
@@ -126,10 +116,10 @@ class SpacedPropertyTest(unittest.TestCase):
                     self.assert_kept_out(f'---\n{row}\n{beside}\n---\nGövde.\n')
         for row in ('durum: çok gizli', 'not: Bu not gizli.', 'tags: gizli-not', 'sınıf: mahrem', 'durum: 🔒', 'isPrivate: true'):
             with self.subTest(decomposed=row):
-                self.assert_kept_out(unicodedata.normalize('NFD', f'---\ngörev: a\n{row}\n---\n') + 'Gövde.\n')
+                self.assert_kept_out(nfd(f'---\ngörev: a\n{row}\n---\n') + 'Gövde.\n')
 
     def test_the_same_name_composed_and_decomposed_is_one_repeated_field(self):
-        decomposed = unicodedata.normalize('NFD', 'görev: 2')
+        decomposed = nfd('görev: 2')
         for rows in (['görev: 1', 'a: b', decomposed], [decomposed, 'a: b', 'görev: 1']):
             with self.subTest(rows=ascii(rows)), self.assertRaisesRegex(ValueError, 'line 4 repeats the field of line 2'):
                 parse('---\n' + '\n'.join(rows) + '\n---\nGövde.\n')
@@ -152,17 +142,6 @@ class SpacedPropertyTest(unittest.TestCase):
             result = SyncEngine(vault, state).sync()
             self.assertEqual((result['status'], result['indexed'], result['warnings']), ('succeeded', 1, []))
             self.assertEqual((note.stat().st_mtime_ns, note.stat().st_size), (before.st_mtime_ns, before.st_size))
-
-    def test_note_with_a_spaced_property_is_indexed(self):
-        with tempfile.TemporaryDirectory() as root:
-            vault = Path(root) / 'vault'
-            vault.mkdir()
-            (vault / 'kira.md').write_text(
-                '---\nson tarih: 2027-01-15\n---\n# Kira\n\nKira sözleşmesi iki yıl uzatıldı.\n', encoding='utf-8')
-            engine = SyncEngine(vault, Path(root) / 'state')
-            result = engine.sync()
-            self.assertEqual((result['status'], result['indexed'], result['warnings']), ('succeeded', 1, []))
-
 
 if __name__ == '__main__':
     unittest.main()

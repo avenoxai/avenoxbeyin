@@ -17,25 +17,19 @@ import beyin_v3_sync as sync
 QUERY = 'nebula kalibrasyon planı'
 POSIX = unittest.skipUnless(os.name == 'posix', 'needs POSIX permissions')
 
-
 def link_folder(link, target):
-    """A folder link that needs no privilege: a junction on Windows, a symlink elsewhere."""
     if os.name == 'nt':
         import _winapi
         _winapi.CreateJunction(str(target), str(link))
     else:
         link.symlink_to(target, target_is_directory=True)
 
-
 def unlink_folder(link):
     os.rmdir(link) if os.name == 'nt' else link.unlink()
 
-
 class FolderMemoryTest(unittest.TestCase):
     def setUp(self):
-        sandbox = tempfile.TemporaryDirectory(prefix='v3-folder-memory-')
-        self.addCleanup(sandbox.cleanup)
-        self.root = Path(sandbox.name).resolve()
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.vault = self.root / 'vault'
         self.vault.mkdir()
 
@@ -147,7 +141,6 @@ class FolderMemoryTest(unittest.TestCase):
         self.assertEqual(self.eligible(), (set(), 1))
 
     def assertCheckedAgain(self, change):
-        """`change` runs after the notes are ranked; the bytes at the old path stay the same."""
         self.index('kalan/a.md', 'konu/b.md')
         original = search.rank
 
@@ -172,7 +165,6 @@ class FolderMemoryTest(unittest.TestCase):
         link_folder(self.vault / 'konu', private / 'konu')
 
     def test_a_folder_swapped_in_the_middle_of_a_pass(self):
-        """A search remembers the folder but checks again before delivery, so nothing behind the swap arrives."""
         self.index(*(f'konu/n{number}.md' for number in range(6)))
         outside, folder = self.root / 'dis', self.vault / 'konu'
         judge = runtime.effective_visibility
@@ -196,7 +188,6 @@ class FolderMemoryTest(unittest.TestCase):
         self.assertLeftOut()
         self.move_to_private()
         self.assertLeftOut('b')
-
 
 if __name__ == '__main__':
     unittest.main()

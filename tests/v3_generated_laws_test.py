@@ -1,4 +1,3 @@
-"""Rules that must hold for any text, tried on thousands of generated ones. A failure names its seed."""
 from pathlib import Path
 import random
 import sys
@@ -15,7 +14,6 @@ import beyin_v3_passage as passage
 import beyin_v3_secrets as secrets
 import beyin_v3_sync as sync
 
-
 class GeneratedLawsTest(unittest.TestCase):
     def examples(self, count):
         for self.seed in range(count):
@@ -25,16 +23,14 @@ class GeneratedLawsTest(unittest.TestCase):
     def _formatMessage(self, msg, standardMsg):
         return super()._formatMessage(msg, standardMsg) + f' (seed {self.seed})'
 
-    def setUp(self):
-        self.seed = None
+    seed = None
 
     def test_search_folds_a_word_the_same_however_it_is_written(self):
         for pick, word in self.examples(3000):
             root, plural, at = pick((('kitap', 'lar', 'da'), ('örnek', 'ler', 'de'), ('şehir', 'ler', 'de'), ('çocuk', 'lar', 'da')))
             text = word() + pick(('', '𝐀', '㎒', 'ℂ', '𝐏𝐋𝐀𝐍')) + root
             folded = core._fold(text)
-            self.assertEqual(folded, core._fold(folded))
-            self.assertEqual(folded, core._fold(unicodedata.normalize('NFD', text)))
+            self.assertEqual((folded, folded), (core._fold(folded), core._fold(unicodedata.normalize('NFD', text))))
             self.assertEqual(core._stem(core._fold(root + plural + pick(('', at)))), core._fold(root))
 
     def test_bold_letters_of_a_copied_post_are_found(self):
@@ -79,7 +75,6 @@ class GeneratedLawsTest(unittest.TestCase):
             metadata, body = sync.parse(text)
             self.assertEqual(core.effective_visibility(metadata), 'private')
             self.assertTrue(sync.header_hides(sync.rewrite_header(text, body, dict(metadata, title='a')) + body))
-
 
 if __name__ == '__main__':
     unittest.main()

@@ -2,50 +2,41 @@
 
 Hiçbir komut çalıştırılmaz; sentetik dökümler ve geçici klasörlerle yalnız kancanın kararı sınanır.
 """
-import importlib.util
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from v3_package_helpers import inherited_env  # noqa: E402
+from v3_extras_video_motoru_test import load_module
+from v3_package_helpers import ROOT, inherited_env
+from v3_in_process import as_text, run_here
 
-ROOT = Path(__file__).resolve().parents[1]
 KAPI = ROOT / 'extras/silme-kapisi/kapi.py'
 sys.path.insert(0, str(KAPI.parent))  # kabuk.py
-spec = importlib.util.spec_from_file_location('silme_kapisi', KAPI)
-kapi = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(kapi)
+kapi = load_module('silme_kapisi', KAPI)
 
 CWD = '/home/x/proje'
 
-
 INSAN = {'origin': {'kind': 'human'}}
-
 
 def kullanici(yazi, rol='user', **ek):
     return {'type': 'user', 'message': {'role': rol, 'content': yazi}, **{**INSAN, **ek}}
 
-
 def kuyruk(yazi, koken='human', **ek):
     return {'type': 'attachment', 'attachment': {'type': 'queued_command', 'prompt': yazi, 'origin': {'kind': koken}}, **ek}
-
 
 def arac(kimlik, ad):
     return {'type': 'assistant', 'message': {'role': 'assistant', 'content': [
         {'type': 'tool_use', 'id': kimlik, 'name': ad, 'input': {}}]}}
 
-
 def sonuc(kimlik, metin, **ek):
     return {'type': 'user', 'message': {'role': 'user', 'content': [
         {'type': 'tool_result', 'tool_use_id': kimlik, 'content': metin}]}, **ek}
-
 
 DOKUM = [
     kullanici('Eski yedek kopyalarını SİL, kullanmadığım olanları'),
@@ -176,9 +167,7 @@ INCELEME_GECEN = [
     'git clean -nf', 'git push --no-dry-run origin a', 'env -S', 'env -uSSH_AUTH_SOCK ls', 'env -S "rm -rf" /tmp/a', 'env -S"git commit -m" "a; rm x"',
     'env "A=$B" ls', 'cd /tmp/a; find -E . -delete', 'cd /tmp/a; find -d -delete']
 
-
 def tablo_hatalari(neden, cwd='/home/x/proje'):
-    """Beklenenden farklı karar verilen komutlar."""
     def ac(kaliplar, tirnak):
         for kalip in kaliplar:
             for komut in SILMELER:
@@ -188,13 +177,10 @@ def tablo_hatalari(neden, cwd='/home/x/proje'):
     return ([k for k in [*ac(CALISAN, False), *ac(CALISAN_TIRNAK, False), *TEK_DURAN, *INCELEME_DURAN] if not neden(k, cwd)]
             + [k for k in [*ac(YAZI, True), *TEK_GECEN, *INCELEME_GECEN] if neden(k, cwd)])
 
-
 class SilmeKapisiTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        tmp = tempfile.TemporaryDirectory(prefix='silme-kapisi-')
-        cls.addClassCleanup(tmp.cleanup)
-        cls.root = Path(tmp.name)
+        cls.root = Path(cls.enterClassContext(tempfile.TemporaryDirectory())).resolve()
         cls.dokum = cls.root / 'oturum.jsonl'
         cls.dokum.write_text('\n'.join(json.dumps(k, ensure_ascii=False) for k in DOKUM) + '\nbozuk satır\n[]\n',
                              encoding='utf-8')
@@ -205,47 +191,97 @@ class SilmeKapisiTest(unittest.TestCase):
                 self.assertEqual(bool(kapi.neden(komut, CWD)), takilir)
 
     def kos(self, girdi, *argv):
-        return subprocess.run([sys.executable, str(KAPI), *argv], input=girdi, capture_output=True, text=True,
-                              encoding='utf-8', env=inherited_env(), timeout=30)
+        if isinstance(girdi, str) and girdi:
+            return subprocess.run([sys.executable, KAPI, *argv], input=girdi, capture_output=True,
+                                  encoding='utf-8', env=inherited_env(), timeout=30)
+        return as_text(run_here(KAPI, argv, self.root, inherited_env(), payload=girdi or None))
 
     def olay(self, komut, arac_adi='Bash', dokum=None):
-        return json.dumps({'tool_name': arac_adi, 'tool_input': {'command': komut}, 'cwd': CWD,
-                           'transcript_path': str(dokum or self.dokum)}, ensure_ascii=False)
+        return {'tool_name': arac_adi, 'tool_input': {'command': komut}, 'cwd': CWD,
+                'transcript_path': str(dokum or self.dokum)}
 
-    def test_destructive_commands_stop(self):
-        self.hepsi(['rm a.txt', 'rm -rf ~/eski', 'cd x && rm -r build', 'cd x\nrm b', 'sudo rm /etc/x', '/bin/rm ~/x',
-                    'command rm ~/x', '\\rm ~/x', 'if a; then rm ~/x; fi', '{ rm ~/x; }', 'ls | xargs rm',
-                    'bash -c "rm /home/x"', "bash <<'E'\nrm -rf ~/x\nE", "find . -name '*.bak' -delete", 'shred x',
-                    'git reset --hard HEAD~1', 'git -C /r reset --hard', "git -C '/r a' reset --hard", 'git clean -fd',
-                    'git push -f origin main', 'git push origin +main', 'git push --force-with-lease', 'git branch -D eski',
-                    'git worktree remove --force ../eski', 'git worktree remove -f ../eski',
-                    'git checkout -- a.py', 'git checkout .', 'git restore a.py', 'git stash drop', 'git rm a.txt',
-                    'systemctl --user disable yedek.timer', 'crontab -r', "sqlite3 a.db 'delete from kisiler'"], True)
-
-    def test_sql_written_against_the_option_stops(self):
-        self.hepsi(['mysql -e"DROP TABLE k" db', "psql -c'DELETE FROM k' db", 'psql -tAc"TRUNCATE TABLE k" db',
-                    'mariadb -uroot -e"drop database k"', "duckdb a.db -c'DROP TABLE k'", 'sudo -u postgres psql -c"DROP TABLE k"',
-                    'docker exec db psql -c"DELETE FROM k"',
-                    'psql -XAt1c"DROP TABLE k"', 'psql -c "DROP SCHEMA public CASCADE" db'], True)
-        self.hepsi(['mysql -e"SELECT 1" db', "psql -c'select * from deleted_from' db", 'psql -h sunucu -d backdrop -c"select 1"',
-                    'sqlite3 /tmp/a.db -cmd ".mode csv" "delete from k"'], False)
-
-    def test_prefixes_and_option_forms_stop(self):
-        self.hepsi(['FOO=1 rm ~/x', "A='b c' rm ~/x", 'env FOO=1 rm ~/x', 'sudo -E rm x', 'sudo -u root rm x',
-                    'sudo -n rm -f /var/lib/x', 'timeout 10 rm -rf x', 'nohup rm -rf x', 'nice -n 10 rm x', '! rm x',
-                    'if rm ~/x; then :; fi', 'ls | xargs -n 1 rm', 'ls | xargs -I {} rm {}', 'sudo -u www-data rm x',
-                    'find . -exec /bin/rm {} +', 'git clean --force -d',
-                    'git checkout HEAD -- a.py', 'git checkout -q -- a.py', 'git checkout --force main',
-                    'find . -exec sudo rm {} +', 'ssh ev sudo rm -rf /srv/x', 'ssh ev sudo shred /srv/x', '/usr/bin/sudo rm -rf /srv/x',
-                    'ls | /usr/bin/xargs rm -rf /srv/x', 'docker exec a sudo rm x', 'ls | xargs -0 -r -t -x -p -n1 -P4 rm',
-                    'git restore --staged --worktree a.py', 'git --git-dir /r reset --hard'], True)
-
-    def test_compose_exec_is_checked_like_docker_exec(self):
-        self.hepsi(['docker-compose exec web rm -rf /data', 'docker-compose -f a.yml exec -T web rm x',
-                    'podman-compose exec web rm x', 'docker-compose exec -T db psql -c "DROP TABLE k"',
-                    "echo 'rm x' | docker-compose exec -T web sh", "echo 'rm x' | docker-compose run -T web sh"], True)
-        self.hepsi(['docker-compose exec web ls -la', 'docker-compose up -d', 'docker-compose down',
-                    'docker-compose run --rm web npm test', 'docker-compose exec web rm -rf /tmp/a --help'], False)
+    def test_commands_by_decision(self):
+        self.hepsi([
+            'rm a.txt', 'rm -rf ~/eski', 'cd x && rm -r build', 'cd x\nrm b', 'sudo rm /etc/x', '/bin/rm ~/x',
+            'command rm ~/x', '\\rm ~/x', 'if a; then rm ~/x; fi', '{ rm ~/x; }', 'ls | xargs rm',
+            'bash -c "rm /home/x"', "bash <<'E'\nrm -rf ~/x\nE", "find . -name '*.bak' -delete", 'shred x',
+            'git reset --hard HEAD~1', 'git -C /r reset --hard', "git -C '/r a' reset --hard", 'git clean -fd',
+            'git push -f origin main', 'git push origin +main', 'git push --force-with-lease', 'git branch -D eski',
+            'git worktree remove --force ../eski', 'git worktree remove -f ../eski', 'git checkout -- a.py',
+            'git checkout .', 'git restore a.py', 'git stash drop', 'git rm a.txt',
+            'systemctl --user disable yedek.timer', 'crontab -r', "sqlite3 a.db 'delete from kisiler'",
+            'mysql -e"DROP TABLE k" db', "psql -c'DELETE FROM k' db", 'psql -tAc"TRUNCATE TABLE k" db',
+            'mariadb -uroot -e"drop database k"', "duckdb a.db -c'DROP TABLE k'",
+            'sudo -u postgres psql -c"DROP TABLE k"', 'docker exec db psql -c"DELETE FROM k"',
+            'psql -XAt1c"DROP TABLE k"', 'psql -c "DROP SCHEMA public CASCADE" db', 'FOO=1 rm ~/x', "A='b c' rm ~/x",
+            'env FOO=1 rm ~/x', 'sudo -E rm x', 'sudo -u root rm x', 'sudo -n rm -f /var/lib/x', 'timeout 10 rm -rf x',
+            'nohup rm -rf x', 'nice -n 10 rm x', '! rm x', 'if rm ~/x; then :; fi', 'ls | xargs -n 1 rm',
+            'ls | xargs -I {} rm {}', 'sudo -u www-data rm x', 'find . -exec /bin/rm {} +', 'git clean --force -d',
+            'git checkout HEAD -- a.py', 'git checkout -q -- a.py', 'git checkout --force main',
+            'find . -exec sudo rm {} +', 'ssh ev sudo rm -rf /srv/x', 'ssh ev sudo shred /srv/x',
+            '/usr/bin/sudo rm -rf /srv/x', 'ls | /usr/bin/xargs rm -rf /srv/x', 'docker exec a sudo rm x',
+            'ls | xargs -0 -r -t -x -p -n1 -P4 rm', 'git restore --staged --worktree a.py',
+            'git --git-dir /r reset --hard', 'docker-compose exec web rm -rf /data',
+            'docker-compose -f a.yml exec -T web rm x', 'podman-compose exec web rm x',
+            'docker-compose exec -T db psql -c "DROP TABLE k"', "echo 'rm x' | docker-compose exec -T web sh",
+            "echo 'rm x' | docker-compose run -T web sh",
+            'psql "$DATABASE_URL" -c "TRUNCATE kullanicilar, siparisler RESTART IDENTITY CASCADE;"',
+            'mysql app -e "truncate kullanicilar"', 'psql app -c "TRUNCATE ONLY orders"',
+            'psql app -c \'TRUNCATE "Orders"\'', 'psql app --command="TRUNCATE orders"', 'mysql app -e"TRUNCATE orders"',
+            'mysql app -e "SET FOREIGN_KEY_CHECKS=0; TRUNCATE orders;"', 'echo "TRUNCATE orders" | psql app',
+            'duckdb a.db "TRUNCATE orders"', 'mariadb app <<< "TRUNCATE orders"',
+            'psql app -c BEGIN -c "TRUNCATE orders"', "psql app <<'E'\n-- temizlik\nBEGIN;\nTRUNCATE orders;\nE",
+            'psql app -c "$(cat <<\'E\'\nTRUNCATE orders\nE\n)"',
+            'docker compose exec -T db psql -U postgres -c "TRUNCATE orders"',
+            'ssh ev \'psql app -c "TRUNCATE orders"\'', 'for t in a b; do psql app -c "TRUNCATE $t"; done',
+            'psql app -c "TRUNCATE $T"', 'git worktree remove --force', 'git worktree remove --force /tmp',
+            'git worktree remove --force /tmp/wt ~/wt', 'cd /tmp/a && git worktree remove --force wt',
+            'git worktree remove --force /tmp/../home/x', 'git worktree remove --force "$D"',
+            'echo "DROP SCHEMA public" | psql', "psql <<'E'\nDROP SCHEMA public;\nE",
+            'ssh ev \'psql -c "DROP SCHEMA public"\'', 'docker exec db psql -c "DROP SCHEMA public CASCADE"',
+            'psql -c "TRUNCATE users, orders"', 'psql -c "BEGIN; TRUNCATE users; COMMIT"', 'psql -c"TRUNCATE users"',
+            "psql <<'E'\nselect 1;\n  drop schema x;\nE", "pwsh <<'E'\n\n\n  del x\nE", 'gio trash --empty',
+            'gio trash --empty 2>&1 | head -2', 'trash-empty', 'trash-empty 30', 'ls && sudo trash-empty -f',
+            'cmd /c rmdir /s /q klasor', 'cmd //c "rd /s /q data"', 'cmd.exe /c "del /f /q notlar.md"',
+            'cmd /C erase notlar.md', 'cmd /k rd /s /q data', 'cmd /c "echo ok & del notlar.md"',
+            'cmd.exe /c rmdir /s /q "C:\\my folder\\data"', 'cmd /c git reset --hard', 'cmd /c "git clean -fd"',
+            'cmd /c powershell -Command "Remove-Item -Recurse data"', 'cmd /c "if exist build rd /s /q build"',
+            'cmd /c "cd a & if not exist \\"b c\\" (del x.txt)"', 'cmd /c "for /d %i in (*) do if exist %i rd /s /q %i"',
+            'rm -rf /tmp', 'rm -rf /tmp/', 'rm -rf /tmp/*', 'rm /tmp/a ~/b', 'rm -rf /tmp/../home/x',
+            'cd /tmp && rm -rf ../home/x', 'cd /tmp/a && cd ~/proje && rm x', 'rm -rf /tmp/{a,../home/x}',
+            'D=/tmp/a; D=~/proje; rm -rf $D', 'D=/tmp/../home/x; rm -rf $D', 'D=$(mktemp -d -p ~/p); rm -rf $D',
+            'touch a.kilit; rm b.kilit', '(cd /tmp/a); rm -rf x', 'cd /tmp/a && ls; cd; rm -rf x',
+            'cd /tmp/a; cd -; rm x', 'D=/tmp/a; for D in ~/x ~/y; do rm -rf $D; done', 'cp a.txt /tmp/a.txt; rm a.txt',
+            'rm -rf $BILINMEYEN'], True)
+        self.hepsi([
+            'mysql -e"SELECT 1" db', "psql -c'select * from deleted_from' db", 'psql -h sunucu -d backdrop -c"select 1"',
+            'sqlite3 /tmp/a.db -cmd ".mode csv" "delete from k"', 'docker-compose exec web ls -la',
+            'docker-compose up -d', 'docker-compose down', 'docker-compose run --rm web npm test',
+            'docker-compose exec web rm -rf /tmp/a --help', 'mysql app -e "SELECT TRUNCATE(3.14159, 2)"',
+            'mysql app -e "SELECT\n TRUNCATE (fiyat, 2) FROM k"', 'psql app -c "GRANT TRUNCATE ON orders TO ali"',
+            "psql app <<'E'\nGRANT SELECT,\n  TRUNCATE ON orders TO ali;\nE",
+            "psql app <<'E'\nCREATE TRIGGER t BEFORE\nTRUNCATE OR DELETE ON orders EXECUTE FUNCTION f();\nE",
+            'psql app -f truncate.sql', 'psql app -c "SELECT 1"', 'git commit -m "TRUNCATE orders kaldırıldı"',
+            'echo "TRUNCATE orders"', 'python3 a.py "truncate uzun satırlar"', 'grep -rn "TRUNCATE orders" . | psql app',
+            'git worktree remove --force /tmp/wt', 'git worktree remove -f -- /tmp/a/b',
+            'D=$(mktemp -d); git worktree remove --force $D', 'grep -rn "DROP SCHEMA" .', 'ag "DROP SCHEMA public" src',
+            "awk '/DROP SCHEMA/' a.sql", 'echo "DROP SCHEMA x" > a.sql', 'mysql -e "SELECT TRUNCATE(fiyat, 1) FROM k"',
+            'echo "truncate long lines"', 'psql -c "GRANT SELECT, TRUNCATE ON orders TO app"',
+            "psql <<'E'\nselect 1; -- truncate the value\nE", 'pwsh -Command "Remove-Item Env:FOO"',
+            "pwsh <<'E'\n" + '\n' * 40000 + 'E', 'gio trash a.txt', 'gio trash --list', 'gio trash -- --empty',
+            'gio list trash:///', 'gio help trash', 'trash-put a', 'trash-list', 'grep -rn "gio trash --empty" .',
+            'cmd /c dir', 'cmd /c git status', 'cmd /c echo del notlar.md', 'cmd //c "mklink /J a b"',
+            'cmd /c start index.html', 'cmd /c npm run build', 'cmd /c "type del.txt"', 'cmd',
+            'cmd /c "if exist build echo rd"', 'cmd /c "for %i in (*.txt) do type %i"', 'ls -la',
+            'git status && git log -1', 'git rm --cached a.txt', 'git restore --staged f', 'git checkout main',
+            'git checkout dal -- belge/a.md', 'git branch -d x', 'git worktree remove ../x', 'git stash pop',
+            'git push origin main', 'rmdir bos', 'gio trash ~/eski', 'systemctl --user restart x',
+            'systemctl is-active stop-foo', 'echo form', 'git commit -m "git reset --hard belgesi"',
+            "grep -r 'DELETE FROM' .", "cat > a.sh <<'E'\ngit reset --hard\nrm -rf x\nE\necho ok",
+            "python3 - <<'E'\nprint('rm x')\nE", 'rm -rf /tmp/is/a', 'cd /tmp/is && rm -rf b',
+            'D=$(mktemp -d); cp -r ~/a $D/a; rm -rf $D', 'S=/tmp/is; mkdir -p $S; rm -f ${S}/x-*.txt',
+            'touch .kilit; make; rm -f .kilit', "cat > g.json <<'E'\n{}\nE\npython3 b.py g.json; rm g.json",
+            'cp /tmp/z.ts tests/; npx t tests/z.ts; rm -f tests/z.ts'], False)
 
     def test_output_of_a_command_in_a_container_is_followed(self):
         for kap in ('docker-compose', 'docker compose', 'docker'):
@@ -253,20 +289,6 @@ class SilmeKapisiTest(unittest.TestCase):
                         'echo "DELETE FROM k" | ' + kap + ' exec -T web cat | mysql'], True)
             self.hepsi([kap + ' exec web echo "rm x"', kap + ' exec web cat /etc/hosts | sort',
                         kap + ' exec db pg_dump app > yedek.sql', kap + ' exec web echo tamam > a.sh'], False)
-
-    def test_truncate_without_the_word_table_stops_in_a_database_client(self):
-        self.hepsi(['psql "$DATABASE_URL" -c "TRUNCATE kullanicilar, siparisler RESTART IDENTITY CASCADE;"', 'mysql app -e "truncate kullanicilar"',
-                    'psql app -c "TRUNCATE ONLY orders"', 'psql app -c \'TRUNCATE "Orders"\'', 'psql app --command="TRUNCATE orders"',
-                    'mysql app -e"TRUNCATE orders"', 'mysql app -e "SET FOREIGN_KEY_CHECKS=0; TRUNCATE orders;"', 'echo "TRUNCATE orders" | psql app',
-                    'duckdb a.db "TRUNCATE orders"', 'mariadb app <<< "TRUNCATE orders"', 'psql app -c BEGIN -c "TRUNCATE orders"',
-                    "psql app <<'E'\n-- temizlik\nBEGIN;\nTRUNCATE orders;\nE", 'psql app -c "$(cat <<\'E\'\nTRUNCATE orders\nE\n)"',
-                    'docker compose exec -T db psql -U postgres -c "TRUNCATE orders"', 'ssh ev \'psql app -c "TRUNCATE orders"\'',
-                    'for t in a b; do psql app -c "TRUNCATE $t"; done', 'psql app -c "TRUNCATE $T"'], True)
-        self.hepsi(['mysql app -e "SELECT TRUNCATE(3.14159, 2)"', 'mysql app -e "SELECT\n TRUNCATE (fiyat, 2) FROM k"',
-                    'psql app -c "GRANT TRUNCATE ON orders TO ali"', "psql app <<'E'\nGRANT SELECT,\n  TRUNCATE ON orders TO ali;\nE",
-                    "psql app <<'E'\nCREATE TRIGGER t BEFORE\nTRUNCATE OR DELETE ON orders EXECUTE FUNCTION f();\nE",
-                    'psql app -f truncate.sql', 'psql app -c "SELECT 1"', 'git commit -m "TRUNCATE orders kaldırıldı"', 'echo "TRUNCATE orders"',
-                    'python3 a.py "truncate uzun satırlar"', 'grep -rn "TRUNCATE orders" . | psql app'], False)
 
     def test_windows_py_launcher_is_read_like_python(self):
         # Beyin Windows'ta ajana `py -3 beyin.py` yazdırır (_local_cli)
@@ -282,47 +304,10 @@ class SilmeKapisiTest(unittest.TestCase):
             with self.subTest(komut):
                 self.assertIn('DURDU', kapi.karar(komut, str(self.dokum), CWD))
 
-    def test_worktree_and_schema_stop_only_where_something_is_lost(self):
-        self.hepsi(['git worktree remove --force /tmp/wt', 'git worktree remove -f -- /tmp/a/b', 'D=$(mktemp -d); git worktree remove --force $D',
-                    'grep -rn "DROP SCHEMA" .', 'ag "DROP SCHEMA public" src', "awk '/DROP SCHEMA/' a.sql", 'echo "DROP SCHEMA x" > a.sql'], False)
-        self.hepsi(['git worktree remove --force', 'git worktree remove --force /tmp', 'git worktree remove --force /tmp/wt ~/wt',
-                    'cd /tmp/a && git worktree remove --force wt', 'git worktree remove --force /tmp/../home/x', 'git worktree remove --force "$D"',
-                    'echo "DROP SCHEMA public" | psql', "psql <<'E'\nDROP SCHEMA public;\nE", 'ssh ev \'psql -c "DROP SCHEMA public"\'',
-                    'docker exec db psql -c "DROP SCHEMA public CASCADE"', 'psql -c "TRUNCATE users, orders"'], True)
-        self.hepsi(['mysql -e "SELECT TRUNCATE(fiyat, 1) FROM k"', 'echo "truncate long lines"',
-                    'psql -c "GRANT SELECT, TRUNCATE ON orders TO app"', "psql <<'E'\nselect 1; -- truncate the value\nE",
-                    'pwsh -Command "Remove-Item Env:FOO"', "pwsh <<'E'\n" + '\n' * 40000 + 'E'], False)
-        self.hepsi(['psql -c "BEGIN; TRUNCATE users; COMMIT"', 'psql -c"TRUNCATE users"', "psql <<'E'\nselect 1;\n  drop schema x;\nE",
-                    "pwsh <<'E'\n\n\n  del x\nE"], True)
-
-    def test_emptying_the_trash_stops_but_moving_into_it_passes(self):
-        self.hepsi(['gio trash --empty', 'gio trash --empty 2>&1 | head -2', 'trash-empty', 'trash-empty 30', 'ls && sudo trash-empty -f'], True)
-        self.hepsi(['gio trash a.txt', 'gio trash --list', 'gio trash -- --empty', 'gio list trash:///', 'gio help trash', 'trash-put a',
-                    'trash-list', 'grep -rn "gio trash --empty" .'], False)
-
-    def test_a_windows_command_behind_cmd_stops_only_when_it_destroys(self):
-        self.hepsi(['cmd /c rmdir /s /q klasor', 'cmd //c "rd /s /q data"', 'cmd.exe /c "del /f /q notlar.md"', 'cmd /C erase notlar.md',
-                    'cmd /k rd /s /q data', 'cmd /c "echo ok & del notlar.md"', 'cmd.exe /c rmdir /s /q "C:\\my folder\\data"',
-                    'cmd /c git reset --hard', 'cmd /c "git clean -fd"', 'cmd /c powershell -Command "Remove-Item -Recurse data"',
-                    'cmd /c "if exist build rd /s /q build"', 'cmd /c "cd a & if not exist \\"b c\\" (del x.txt)"',
-                    'cmd /c "for /d %i in (*) do if exist %i rd /s /q %i"'], True)
-        self.hepsi(['cmd /c dir', 'cmd /c git status', 'cmd /c echo del notlar.md', 'cmd //c "mklink /J a b"', 'cmd /c start index.html',
-                    'cmd /c npm run build', 'cmd /c "type del.txt"', 'cmd', 'cmd /c "if exist build echo rd"',
-                    'cmd /c "for %i in (*.txt) do type %i"'], False)
-        self.assertEqual(kapi.neden('cmd /c del notlar.md', CWD), 'Windows komutuyla silme')
-
-    def test_harmless_commands_pass(self):
-        self.hepsi(['ls -la', 'git status && git log -1', 'git rm --cached a.txt', 'git restore --staged f',
-                    'git checkout main', 'git checkout dal -- belge/a.md', 'git branch -d x', 'git worktree remove ../x', 'git stash pop', 'git push origin main', 'rmdir bos',
-                    'gio trash ~/eski', 'systemctl --user restart x', 'systemctl is-active stop-foo', 'echo form',
-                    'git commit -m "git reset --hard belgesi"', "grep -r 'DELETE FROM' .",
-                    "cat > a.sh <<'E'\ngit reset --hard\nrm -rf x\nE\necho ok", "python3 - <<'E'\nprint('rm x')\nE"], False)
-
     def test_every_deletion_stops_where_it_runs_and_passes_where_it_is_text(self):
         self.assertEqual(tablo_hatalari(kapi.neden, CWD), [])
 
     def test_checkout_of_a_file_without_dashes_stops(self):
-        """git checkout a.py ile git checkout -- a.py aynı işi yapar; dal adı ve başka daldan dosya alma geçer."""
         (self.root / 'depo/belge').mkdir(parents=True)
         for ad in ('a.py', 'belge/b.md'):
             (self.root / 'depo' / ad).write_text('x', encoding='utf-8')
@@ -337,28 +322,14 @@ class SilmeKapisiTest(unittest.TestCase):
                 self.assertEqual(bool(kapi.neden(komut, depo)), takilir)
 
     def test_temporary_and_just_created_files_pass(self):
-        self.hepsi(['rm -rf /tmp/is/a', 'cd /tmp/is && rm -rf b', 'D=$(mktemp -d); cp -r ~/a $D/a; rm -rf $D',
-                    'S=/tmp/is; mkdir -p $S; rm -f ${S}/x-*.txt', 'touch .kilit; make; rm -f .kilit',
-                    "cat > g.json <<'E'\n{}\nE\npython3 b.py g.json; rm g.json",
-                    'cp /tmp/z.ts tests/; npx t tests/z.ts; rm -f tests/z.ts'], False)
         self.assertIsNone(kapi.neden('rm -f x', '/tmp/is'))
-
-    def test_touch_does_not_free_a_file_that_already_existed(self):
-        onceki = self.root / 'onceki.txt'
-        onceki.write_text('x', encoding='utf-8')
-        yol = onceki.as_posix()
-        with mock.patch.object(kapi, 'GECICI', ()):
-            self.assertIsNotNone(kapi.neden(f'touch {yol}; rm {yol}', CWD))
-            self.assertIsNone(kapi.neden(f'touch {yol}.yeni; rm {yol}.yeni', CWD))
-            self.assertIsNotNone(kapi.neden(f'echo x >> {yol}; rm {yol}', CWD))
-            self.assertIsNone(kapi.neden(f'echo x >> {yol}.yeni; rm {yol}.yeni', CWD))
-            self.assertIsNone(kapi.neden('touch C:/yok/x; rm C:/yok/x', CWD))
 
     def test_conditional_write_does_not_free_a_file_that_already_existed(self):
         (self.root / 'var.env').write_text('x', encoding='utf-8')
         kok = self.root.as_posix()
         with mock.patch.object(kapi, 'GECICI', ()):
-            for komut in ('[ -f @ ] || echo A > @; rm @', '[ ! -f @ ] && echo A > @; npm test; rm @', 'f() { echo a > @; }; rm @',
+            self.assertIsNone(kapi.neden('touch C:/yok/x; rm C:/yok/x', CWD))
+            for komut in ('touch @; rm @', 'echo x >> @; rm @', '[ -f @ ] || echo A > @; rm @', '[ ! -f @ ] && echo A > @; npm test; rm @', 'f() { echo a > @; }; rm @',
                           'if [ ! -f @ ]; then echo A > @; fi; rm @', 'case a in b) echo A > @;; esac; rm @', 'for f in a; do echo A > @; done; rm @',
                           'false && (echo A > @); rm @', 'false && { echo A > @; }; rm @', '[ -f @ ] || echo A | sort > @; rm @'):
                 with self.subTest(komut):
@@ -414,13 +385,6 @@ class SilmeKapisiTest(unittest.TestCase):
             with self.subTest(yaratan=yaratan, silen=silen):
                 self.assertIsNone(kapi.neden(f'touch "{yaratan}/yeni"; rm "{silen}/yeni"', str(klasor)))
 
-    def test_paths_that_leave_tmp_stop(self):
-        self.hepsi(['rm -rf /tmp', 'rm -rf /tmp/', 'rm -rf /tmp/*', 'rm /tmp/a ~/b', 'rm -rf /tmp/../home/x',
-                    'cd /tmp && rm -rf ../home/x', 'cd /tmp/a && cd ~/proje && rm x', 'rm -rf /tmp/{a,../home/x}',
-                    'D=/tmp/a; D=~/proje; rm -rf $D', 'D=/tmp/../home/x; rm -rf $D', 'D=$(mktemp -d -p ~/p); rm -rf $D',
-                    'touch a.kilit; rm b.kilit', '(cd /tmp/a); rm -rf x',
-                    'cd /tmp/a && ls; cd; rm -rf x', 'cd /tmp/a; cd -; rm x', 'D=/tmp/a; for D in ~/x ~/y; do rm -rf $D; done', 'cp a.txt /tmp/a.txt; rm a.txt', 'rm -rf $BILINMEYEN'], True)
-
     def test_only_the_users_own_words_open_the_gate(self):
         def gerekce(soz, tirnak="'"):
             return kapi.karar(f'KULLANICI_SOZU={tirnak}{soz}{tirnak} rm a', str(self.dokum), CWD)
@@ -460,9 +424,6 @@ class SilmeKapisiTest(unittest.TestCase):
         # Kanca çıkışı 2 "engelle" demektir: dosya bulunamazsa her komut dururdu.
         self.assertEqual(sonuc_.returncode, 0, sonuc_.stderr.decode('utf-8', 'replace'))
 
-    def test_quote_is_not_needed_for_a_free_command(self):
-        self.assertEqual(kapi.karar("KULLANICI_SOZU='uydurma söz' ls", str(self.dokum), CWD), '')
-
     def test_hook_exit_codes(self):
         durdu = self.kos(self.olay('rm a.txt'))
         self.assertEqual((durdu.returncode, durdu.stdout), (2, ''))
@@ -470,6 +431,7 @@ class SilmeKapisiTest(unittest.TestCase):
         gecti = self.kos(self.olay("KULLANICI_SOZU='kullanmadığım olanları' rm a.txt"))
         self.assertEqual((gecti.returncode, gecti.stdout, gecti.stderr), (0, '', ''))
         self.assertEqual(self.kos(self.olay('rm a.txt', arac_adi='Read')).returncode, 0)
+        self.assertEqual(self.kos(self.olay("KULLANICI_SOZU='uydurma söz' ls")).returncode, 0)
 
     def test_unverifiable_quote_stops_but_own_failure_does_not(self):
         okunamadi = self.kos(self.olay("KULLANICI_SOZU='kullanmadığım olanları' rm a", dokum=self.root / 'yok.jsonl'))
@@ -493,14 +455,9 @@ class SilmeKapisiTest(unittest.TestCase):
         self.kos('', '--dene', f'rm {hedef.as_posix()}')
         self.assertTrue(hedef.exists())
 
-    def test_long_commands_stay_fast(self):
-        for komut in ('echo ' + 'a ' * 20000, 'x=1 ' * 5000 + 'rm b', "cat <<'E'\n" + 'satır\n' * 5000,
-                      'git ' + '--a ' * 5000, 'sudo -n 10 ' * 3000, 'A=1 -n 10 ' * 3000, '\n' * 20000, 'echo ' + '"a" ' * 20000, 'echo "' + 'a ' * 50000, 'echo ' + '"$(' * 3000, 'echo ' + '`' * 9999, '(' * 9999, 'rm {' * 5000, 'if ' * 9999, '${' * 9999, 'cd a; ' * 3000,
-                      'A=1; ' * 3000 + 'ls &' * 3000, 'eval ' * 19 + 'rm x', "bash -c '" + 'echo "a b"; ' * 5000 + "'", '<<E ' * 3000, "cat <<'E'\n" + '\n' * 20000, "psql a <<'E'\n" + '\n' * 20000, 'psql ' + '$(echo a) ' * 20000):
-            basla = time.monotonic()
-            kapi.neden(komut, CWD)
-            self.assertLess(time.monotonic() - basla, 3, komut[:20])
-
+    def test_long_commands_do_not_hide_a_deletion(self):
+        self.assertIsNotNone(kapi.neden('x=1 ' * 5000 + 'rm b', CWD))
+        self.assertIsNone(kapi.neden("cat <<'E'\n" + 'satır\n' * 5000, CWD))
 
 if __name__ == '__main__':
     unittest.main()

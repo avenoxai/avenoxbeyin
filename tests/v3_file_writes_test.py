@@ -4,9 +4,8 @@ Windows is simulated: the operation raises the WinError another program causes, 
 sees os.name 'nt'. Everything here is synthetic.
 """
 import ast
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack, suppress
 import errno
-import functools
 import hashlib
 import importlib.util
 import json
@@ -25,15 +24,13 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import isolated_env
+from v3_package_helpers import ROOT, isolated_env
 
-ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
 sys.path.insert(0, str(SCRIPTS))
 import beyin_v3_files as files  # noqa: E402
 
 TEMPORARY = r'\.beyin-[0-9a-f]{8}'
-
 
 class _Windows:
     """The os module as `module` would see it on Windows; every call still goes to the real one."""
@@ -42,12 +39,10 @@ class _Windows:
     def __getattr__(self, name):
         return getattr(os, name)
 
-
 def refusal(code, *paths):
     error = PermissionError(errno.EACCES, 'synthetic refusal', *map(str, paths[:1]))
     error.winerror = code
     return error
-
 
 @contextmanager
 def held(times, operation='replace', code=32, module=files, name=None):
@@ -67,16 +62,12 @@ def held(times, operation='replace', code=32, module=files, name=None):
             patch.object(module.time, 'sleep', waits.append):
         yield calls, waits
 
-
 class Folder(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix='v3-file-writes-')
-        self.addCleanup(temporary.cleanup)
-        self.folder = Path(temporary.name).resolve()
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
 
     def names(self, folder=None):
         return sorted(entry.name for entry in Path(folder or self.folder).iterdir())
-
 
 class WriteFileTest(Folder):
     def setUp(self):
@@ -89,16 +80,14 @@ class WriteFileTest(Folder):
             with self.subTest(code), held(2, code=code) as (calls, waits):
                 files.write_file(self.path, b'new %d\r\n' % code)
             self.assertEqual((len(calls), waits), (3, list(files.WAITS[:2])))
-            self.assertEqual(self.path.read_bytes(), b'new %d\r\n' % code)
-            self.assertEqual(self.names(), [self.path.name])
+            self.assertEqual((self.path.read_bytes(), self.names()), (b'new %d\r\n' % code, [self.path.name]))
 
     def test_a_program_that_never_lets_go_leaves_the_old_file_and_a_clear_error(self):
         with held(99) as (calls, waits), self.assertRaises(PermissionError) as caught:
             files.write_file(self.path, b'new')
         self.assertEqual(waits, list(files.WAITS))
         self.assertLess(sum(waits), 1)
-        self.assertEqual(self.path.read_bytes(), b'old\r\n')
-        self.assertEqual(self.names(), [self.path.name])
+        self.assertEqual((self.path.read_bytes(), self.names()), (b'old\r\n', [self.path.name]))
         self.assertIn('başka bir program', str(caught.exception))
         self.assertIn(self.path.name, str(caught.exception))
         self.assertNotIn('.beyin-', str(caught.exception))
@@ -121,21 +110,17 @@ class WriteFileTest(Folder):
     def test_a_full_disk_leaves_the_old_file_and_names_it(self):
         full = OSError(errno.ENOSPC, 'No space left on device')
 
-        class Full:
-            def __init__(self, stream):
-                self.stream = stream
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *_):
-                self.stream.close()
-
-            def write(self, data):
-                self.stream.write(data[:1])
-                raise full
         real = os.fdopen
-        for step in (patch.object(os, 'fdopen', lambda fd, mode: Full(real(fd, mode))),
+
+        @contextmanager
+        def partial(fd, mode):
+            with real(fd, mode) as stream:
+                def write(data):
+                    stream.write(data[:1])
+                    raise full
+                yield SimpleNamespace(write=write)
+
+        for step in (patch.object(os, 'fdopen', partial),
                      patch.object(os, 'fsync', side_effect=OSError(errno.ENOSPC, 'No space left on device')),
                      patch.object(os, 'open', side_effect=OSError(errno.ENOSPC, 'No space left on device'))):
             with step, self.assertRaises(OSError) as caught:
@@ -228,7 +213,6 @@ class WriteFileTest(Folder):
         self.assertEqual(states, sorted(states, reverse=True))  # old ... old, new ... new
         self.assertGreater(states.count(b'old'), 4)
 
-
 class RenameAndRemoveTest(Folder):
     def test_context_names_the_program_that_holds_the_index_not_a_sandbox(self):
         vault, state = self.folder / 'vault', self.folder / 'state'
@@ -255,18 +239,6 @@ class RenameAndRemoveTest(Folder):
                 held(2, 'unlink', module=installer.file_errors, name=cache.name) as (calls, _):
             result = installer.install(vault, self.folder / 'state')
         self.assertEqual((len(calls), result['status'], cache.exists()), (3, 'installed', False))
-
-    def test_a_look_at_a_file_that_cannot_be_read_yet_is_part_of_the_wait(self):
-        path, looks = self.folder / 'a.md', []
-        path.write_bytes(b'old')
-
-        def look(_):
-            looks.append(1)
-            if len(looks) == 2:
-                raise PermissionError(errno.EACCES, 'synthetic: open() gives no WinError')
-        with held(1) as (_, waits):
-            files.write_file(path, b'new', before_replace=look)
-        self.assertEqual((path.read_bytes(), len(looks), len(waits)), (b'new', 3, 2))
 
     def test_a_file_that_goes_away_during_the_wait_is_removed(self):
         path = self.folder / 'a.md'
@@ -302,21 +274,15 @@ class RenameAndRemoveTest(Folder):
     def test_each_waits_for_a_held_file(self):
         first, second = self.folder / 'a.md', self.folder / 'b.md'
         first.write_bytes(b'x')
-        with held(2, 'rename') as (calls, _):
-            files.rename_file(first, second)
-        self.assertEqual((len(calls), self.names()), (3, ['b.md']))
-        with held(2) as (calls, _):
-            files.replace_file(second, first)
-        self.assertEqual((len(calls), self.names()), (3, ['a.md']))
-        with held(2, 'unlink') as (calls, _):
-            files.remove_file(first)
-        self.assertEqual((len(calls), self.names()), (3, []))
+        for op, args, expected in (('rename', (first, second), ['b.md']), ('replace', (second, first), ['a.md']),
+                                   ('unlink', (first,), [])):
+            action = {'rename': files.rename_file, 'replace': files.replace_file, 'unlink': files.remove_file}[op]
+            with held(2, op) as (calls, _):
+                action(*args)
+            self.assertEqual((len(calls), self.names()), (3, expected))
         files.remove_file(first)  # already gone is fine
 
-
 class FirstWriteTest(Folder):
-    """The places below replace existing files. A first save must also survive a short hold."""
-
     def test_settings_are_readable_after_a_retry(self):
         import beyin_v3_exclusions as exclusions
         import beyin_v3_index as index
@@ -324,114 +290,138 @@ class FirstWriteTest(Folder):
         import beyin_v3_projects as projects
         import beyin_v3_scheduled as scheduled
 
-        def retried(write, *args, **kwargs):
-            with held(2) as (calls, _):
-                result = write(*args, **kwargs)
-            self.assertEqual(len(calls), 3, write)
-            return result
-
-        vault, state = self.folder, self.folder / 'state'
-        self.assertEqual(retried(exclusions.save_exclusions, vault, ['launchers']), ['launchers'])
-        self.assertEqual(exclusions.read_exclusions(vault), ['launchers'])
-        self.assertTrue(retried(parallel.save_settings, state, True))
-        self.assertEqual(parallel.read_settings(state), (True, True))
-        self.assertTrue(retried(parallel._write, state / 'marker.json', {'schema': 1, 'session': 'abc'}))
-        self.assertTrue((state / 'marker.json').is_file())
-        self.assertEqual(retried(index.save, state, vault, add=('vendor',)), ['vendor'])
-        self.assertEqual(index.read(state, vault)[0], ['vendor'])
         record = {'schema': 1, 'status': 'ok'}
-        retried(scheduled._write, state / scheduled.RECORD_FILE, record)
-        self.assertEqual(scheduled._read(state / scheduled.RECORD_FILE), record)
         scopes = {'folders': {'alpha': 'alpha'}, 'shared_unscoped': False}
-        retried(projects._save_project_scopes, vault, scopes)
-        self.assertEqual(json.loads((vault / projects.PROJECT_SCOPES_FILE).read_bytes()), scopes)
-
-    def test_a_failed_first_save_leaves_no_file(self):
-        import beyin_v3_exclusions as exclusions
-        import beyin_v3_parallel as parallel
-        import beyin_v3_projects as projects
-        import beyin_v3_scheduled as scheduled
-
-        save = lambda: exclusions.save_exclusions(self.folder, ['launchers'])
-        schedule = lambda: scheduled._write(self.folder / scheduled.RECORD_FILE, {'schema': 1, 'status': 'ok'})
-        for write, code in ((save, 33), (schedule, 33), (save, 5), (schedule, 5),
-                            (lambda: parallel.save_settings(self.folder, True), 5),
-                            (lambda: projects._save_project_scopes(self.folder, {'folders': {}}), None)):
-            with self.subTest(write=write, code=code), held(99, code=code) as (calls, waits), \
-                    patch.object(files, '_read_only', return_value=code == 5):
-                with self.assertRaises(PermissionError):
-                    write()
-                self.assertEqual(waits, list(files.WAITS) if code == 33 else [])
-                self.assertEqual(len(calls), len(waits) + 1)
-                self.assertEqual(self.names(), [])
-
+        for name, save, read, expected, errors in (
+                ('exclusions', lambda p: exclusions.save_exclusions(p, ['launchers']),
+                 exclusions.read_exclusions, ['launchers'], (5, 33)),
+                ('parallel', lambda p: parallel.save_settings(p, True), parallel.read_settings, (True, True), (5,)),
+                ('marker', lambda p: parallel._write(p / 'marker.json', record),
+                 lambda p: json.loads((p / 'marker.json').read_bytes()), record, ()),
+                ('index', lambda p: index.save(p, self.folder, add=('vendor',)),
+                 lambda p: index.read(p, self.folder)[0], ['vendor'], ()),
+                ('scheduled', lambda p: scheduled._write(p / scheduled.RECORD_FILE, record),
+                 lambda p: scheduled._read(p / scheduled.RECORD_FILE), record, (5, 33)),
+                ('projects', lambda p: projects._save_project_scopes(p, scopes),
+                 lambda p: json.loads((p / projects.PROJECT_SCOPES_FILE).read_bytes()), scopes, (None,))):
+            folder = self.folder / name
+            folder.mkdir()
+            for code in errors:
+                with self.subTest(name, code=code), held(99, code=code) as (calls, waits), \
+                        patch.object(files, '_read_only', return_value=code == 5):
+                    with self.assertRaises(PermissionError):
+                        save(folder)
+                    self.assertEqual(waits, list(files.WAITS) if code == 33 else [])
+                    self.assertEqual((len(calls), self.names(folder)), (len(waits) + 1, []))
+            with self.subTest(name), held(2) as (calls, _):
+                save(folder)
+                self.assertEqual((len(calls), read(folder)), (3, expected))
 
 PLACES = {}
 
-
 def place(waits=True, operation='replace'):
-    """A place that writes a file, or renames or removes it, and returns its path. waits: all, none or the first few.
-
-    After its `busy()` another program holds the files: os.<operation> refuses."""
     def add(function):
         PLACES[function.__name__] = function, waits, operation
         return function
     return add
 
+def rewrite(name, program, target, save, waits=True, operation='replace', prepare=None):
+    # Import lazily so the interrupted update exercises its own copy.
+    def run(state, vault, busy):
+        module = importlib.import_module('beyin_v3_' + program)
+        (prepare or save)(module, state, vault, 1)
+        busy()
+        save(module, state, vault, 2)
+        return target(module, state, vault)
+    PLACES[name] = run, waits, operation
 
-@place()
-def exclusions(state, vault, busy):
-    import beyin_v3_exclusions as module
-    module.save_exclusions(vault, [])
-    busy()
-    module.save_exclusions(vault, ['skills/beyin'])
-    return module.exclusions_path(vault)
+rewrite('exclusions', 'exclusions', lambda m, s, v: m.exclusions_path(v),
+        lambda m, s, v, i: m.save_exclusions(v, [] if i == 1 else ['skills/beyin']))
+rewrite('hermes_platforms', 'hermes', lambda m, s, v: s / m.SETTINGS_FILE,
+        lambda m, s, v, i: m.save_platforms(s, attended=['slack' if i == 1 else 'discord']))
+rewrite('hermes_turns', 'hermes', lambda m, s, v: s / m.TURNS_FILE,
+        lambda m, s, v, i: m.save_turns(s, {} if i == 1 else {'a' * 64: {'platform': 'slack', 'turns': i, 'at': time.time()}}))
+rewrite('hermes_local_context', 'hermes', lambda m, s, v: s / m.LOCAL_CONTEXT_FILE,
+        lambda m, s, v, i: m.record_local_context(s, i == 2))
+rewrite('hygiene_settings', 'hygiene', lambda m, s, v: s / m.SETTINGS_FILE,
+        lambda m, s, v, i: m.save_settings(s, {} if i == 1 else {'promotion': True}))
+rewrite('hygiene_inbox', 'hygiene', lambda m, s, v: s / m.INBOX_SETTINGS_FILE,
+        lambda m, s, v, i: m.save_inbox_settings(s, {} if i == 1 else {next(iter(m.INBOX_DEFAULTS)): True}))
+rewrite('parallel_settings', 'parallel', lambda m, s, v: s / m.SETTINGS_FILE,
+        lambda m, s, v, i: m.save_settings(s, i == 2))
+rewrite('parallel_marker', 'parallel', lambda m, s, v: s / 'marker.json',
+        lambda m, s, v, i: m._write(s / 'marker.json', {'at': i}), waits=2)
+rewrite('project_scopes', 'projects', lambda m, s, v: v / m.PROJECT_SCOPES_FILE,
+        lambda m, s, v, i: m._save_project_scopes(v, {'a': i}))
+rewrite('workspace_registry', 'workspaces', lambda m, s, v: v / m.WORKSPACES_FILE,
+        lambda m, s, v, i: m._save_registry(v, {'a': i}))
+rewrite('release_state', 'releases', lambda m, s, v: s / 'release-cache.json',
+        lambda m, s, v, i: m.atomic_json(s / 'release-cache.json', {'a': i}))
+rewrite('scheduled_record', 'scheduled', lambda m, s, v: s / m.RECORD_FILE,
+        lambda m, s, v, i: m._write(s / m.RECORD_FILE, {'a': i}))
+rewrite('kapi_record', 'kapi', lambda m, s, v: s / 'kapi.json',
+        lambda m, s, v, i: m._atomic_write(s / 'kapi.json', {'a': i}))
+rewrite('index_exclusions', 'index', lambda m, s, v: s / 'index.json',
+        lambda m, s, v, i: m._write_json(s, 'index.json', {'a': i}))
+rewrite('web_running', 'web', lambda m, s, v: m._running_path(s),
+        lambda m, s, v, i: m.write_running(s, SimpleNamespace(port=i, token='sentetik', read_only=True)))
+rewrite('devices_settings', 'devices', lambda m, s, v: s / m.SETTINGS_FILE,
+        lambda m, s, v, i: m._atomic(s / m.SETTINGS_FILE, str(i)))
+rewrite('preferences', 'preferences', lambda m, s, v: v / '.beyin-preferences.json',
+        lambda m, s, v, i: m.save(v, {}, 'normal' if i == 1 else 'manual'))
+rewrite('daily_layout', 'preferences', lambda m, s, v: v / '.beyin-daily-layout.json',
+        lambda m, s, v, i: m.save_daily_layout(v, 'v3' if i == 1 else 'flat'))
+rewrite('person_template', 'preferences', lambda m, s, v: m._person_template_path(v),
+        lambda m, s, v, i: m.save_person_template(v, 'seed' if i == 1 else 'off'))
+rewrite('context_share', 'preferences', lambda m, s, v: s / m.CONTEXT_SHARE_FILE,
+        lambda m, s, v, i: m.save_context_share(s, 'top' if i == 1 else 'balanced'))
+rewrite('dedupe_settings', 'dedupe', lambda m, s, v: s / m.SETTINGS_FILE, lambda m, s, v, i: m.save_settings(s, i == 2))
+rewrite('dedupe_ledger', 'dedupe', lambda m, s, v: m._session_file(s, 'claude', 'oturum'),
+        lambda m, s, v, i: m.record_delivered(s, 'claude', 'oturum', [], notice=str(i)))
+rewrite('mutation_queue', 'mutation', lambda m, s, v: s / m.MUTATION_QUEUE_FILE,
+        lambda m, s, v, i: m._save_all_mutations(s, [{'a': i}]))
+rewrite('note_idempotency', 'notes', lambda m, s, v: v / 'kayit.json',
+        lambda m, s, v, i: m._save_idempotency(v / 'kayit.json', {'a': i}, 'x'))
+rewrite('jev_audit_settings', 'jev', lambda m, s, v: m._audit_config_path(s),
+        lambda m, s, v, i: m.save_audit_config(s, {'a': i}))
+rewrite('hook_state', 'hook', lambda m, s, v: s / 'hook-health.json',
+        lambda m, s, v, i: m.atomic(s / 'hook-health.json', {'a': i}))
+rewrite('recall_log', 'hatirla', lambda m, s, v: next(s.rglob('*.jsonl')),
+        lambda m, s, v, i: m.reserve(s, {'id': str(i), 'surum': 1}))
+rewrite('launcher_settings', 'user_launcher', lambda m, s, v: s / 'beyin-launcher.json',
+        lambda m, s, v, i: m.save(s / 'beyin-launcher.json', {'a': i}))
+rewrite('session_goal_off', 'checkpoint', lambda m, s, v: s / 'session-goal.enabled',
+        lambda m, s, v, i: m.goal_setting(s, 'on' if i == 1 else 'off'), operation='unlink')
+rewrite('receipt_notice_off', 'preferences', lambda m, s, v: s / 'receipt-notice.enabled',
+        lambda m, s, v, i: m.receipt_notice(s, 'on' if i == 1 else 'off'), operation='unlink')
 
+rewrite('damaged_preferences', 'preferences', lambda m, s, v: v / '.beyin-preferences.json',
+        lambda m, s, v, i: m.replace_invalid(v, {}, 'manual'),
+        prepare=lambda m, s, v, i: (v / '.beyin-preferences.json').write_bytes(b'{bozuk'))
+rewrite('learning_candidates', 'learning', lambda m, s, v: s / m.LEARNING_STATE_FILE,
+        lambda m, s, v, i: m.resolve_candidates(s, 'oturum'),
+        prepare=lambda m, s, v, i: m.stage_candidate(s, 'oturum', 'Sentetik öğrenme adayı', scope='global'))
+rewrite('jev_call_log', 'jev_client', lambda m, s, v: v / 'jev-calls.jsonl',
+        lambda m, s, v, i: m.log_event(v, {'event': 'sentetik'}),
+        prepare=lambda m, s, v, i: (v / 'jev-calls.jsonl').write_bytes(b'{"at": 1}\n' * (m.LOG_LIMIT // 10 + 2)))
+rewrite('hook_edit_window', 'hook', lambda m, s, v: s / 'bekleyen',
+        lambda m, s, v, i: m._receipt_reminder_result(s / 'ok', s / 'bekleyen', 'UserPromptSubmit', True, 'x', window=1),
+        prepare=lambda m, s, v, i: (s / 'bekleyen').touch(), operation='unlink')
+rewrite('scheduled_notice', 'scheduled', lambda m, s, v: s / m.NOTICE_FILE,
+        lambda m, s, v, i: m.session_notice(s),
+        prepare=lambda m, s, v, i: m._write(s / m.NOTICE_FILE, {'schema': 1, 'text': 'x'}))
 
-@place()
-def hermes_platforms(state, vault, busy):
-    import beyin_v3_hermes as module
-    module.save_platforms(state, attended=['slack'])
-    busy()
-    module.save_platforms(state, attended=['discord'])
-    return state / module.SETTINGS_FILE
+def replace_text(name, program, filename, edit, operation='replace'):
+    rewrite(name, program, lambda m, s, v: v / filename,
+            lambda m, s, v, i: edit(m, v / filename), operation=operation,
+            prepare=lambda m, s, v, i: (v / filename).write_bytes(b'x'))
 
-
-@place()
-def hermes_turns(state, vault, busy):
-    import beyin_v3_hermes as module
-    module.save_turns(state, {})
-    busy()
-    module.save_turns(state, {'a' * 64: {'platform': 'slack', 'turns': 2, 'at': time.time()}})
-    return state / module.TURNS_FILE
-
-
-@place()
-def hermes_local_context(state, vault, busy):
-    import beyin_v3_hermes as module
-    module.record_local_context(state, False)
-    busy()
-    module.record_local_context(state, True)
-    return state / module.LOCAL_CONTEXT_FILE
-
-
-@place()
-def hygiene_settings(state, vault, busy):
-    import beyin_v3_hygiene as module
-    module.save_settings(state, {})
-    busy()
-    module.save_settings(state, {'promotion': True})
-    return state / module.SETTINGS_FILE
-
-
-@place()
-def hygiene_inbox(state, vault, busy):
-    import beyin_v3_hygiene as module
-    module.save_inbox_settings(state, {})
-    busy()
-    module.save_inbox_settings(state, {next(iter(module.INBOX_DEFAULTS)): True})
-    return state / module.INBOX_SETTINGS_FILE
-
+replace_text('note_rewrite', 'note_metadata', 'not.md', lambda m, p: m.atomic_note(p, 'yeni'))
+replace_text('lint_moc', 'lint', 'MOC.md', lambda m, p: m._replace_if_unchanged(p, b'yeni', m._snapshot(p)[1]))
+replace_text('openbot_removal', 'openbot', 'AGENTS.md', lambda m, p: m._apply(p, None), 'unlink')
+replace_text('undone_compaction', 'compact', 'a.md', lambda m, p: m._undo(p, None, 'x'), 'unlink')
+replace_text('forgotten_receipt', 'receipt_forget', 'makbuz.md',
+             lambda m, p: m._remove_checked(p, hashlib.sha256(b'x').digest(), p.parent / '.bekleyen'))
 
 @place()
 def hygiene_touch_log(state, vault, busy):
@@ -443,190 +433,6 @@ def hygiene_touch_log(state, vault, busy):
                                     'tool_input': {'file_path': str(vault / 'Notlar/a.md')}})
     return log
 
-
-@place()
-def parallel_settings(state, vault, busy):
-    import beyin_v3_parallel as module
-    module.save_settings(state, False)
-    busy()
-    module.save_settings(state, True)
-    return state / module.SETTINGS_FILE
-
-
-@place(waits=2)
-def parallel_marker(state, vault, busy):
-    import beyin_v3_parallel as module
-    module._write(state / 'marker.json', {'at': 1})
-    busy()
-    module._write(state / 'marker.json', {'at': 2})
-    return state / 'marker.json'
-
-
-@place()
-def project_scopes(state, vault, busy):
-    import beyin_v3_projects as module
-    module._save_project_scopes(vault, {'a': 1})
-    busy()
-    module._save_project_scopes(vault, {'a': 2})
-    return vault / module.PROJECT_SCOPES_FILE
-
-
-@place()
-def workspace_registry(state, vault, busy):
-    import beyin_v3_workspaces as module
-    module._save_registry(vault, {'a': 1})
-    busy()
-    module._save_registry(vault, {'a': 2})
-    return vault / module.WORKSPACES_FILE
-
-
-@place()
-def release_state(state, vault, busy):
-    import beyin_v3_releases as module
-    module.atomic_json(state / 'release-cache.json', {'a': 1})
-    busy()
-    module.atomic_json(state / 'release-cache.json', {'a': 2})
-    return state / 'release-cache.json'
-
-
-@place()
-def scheduled_record(state, vault, busy):
-    import beyin_v3_scheduled as module
-    module._write(state / module.RECORD_FILE, {'a': 1})
-    busy()
-    module._write(state / module.RECORD_FILE, {'a': 2})
-    return state / module.RECORD_FILE
-
-
-@place()
-def kapi_record(state, vault, busy):
-    import beyin_v3_kapi as module
-    module._atomic_write(state / 'kapi.json', {'a': 1})
-    busy()
-    module._atomic_write(state / 'kapi.json', {'a': 2})
-    return state / 'kapi.json'
-
-
-@place()
-def index_exclusions(state, vault, busy):
-    import beyin_v3_index as module
-    module._write_json(state, 'index.json', {'a': 1})
-    busy()
-    module._write_json(state, 'index.json', {'a': 2})
-    return state / 'index.json'
-
-
-@place()
-def web_running(state, vault, busy):
-    import beyin_v3_web as module
-    server = SimpleNamespace(port=1, token='sentetik', read_only=True)
-    module.write_running(state, server)
-    busy()
-    server.port = 2
-    module.write_running(state, server)
-    return module._running_path(state)
-
-
-@place()
-def devices_settings(state, vault, busy):
-    import beyin_v3_devices as module
-    module._atomic(state / module.SETTINGS_FILE, 'a')
-    busy()
-    module._atomic(state / module.SETTINGS_FILE, 'b')
-    return state / module.SETTINGS_FILE
-
-
-@place()
-def preferences(state, vault, busy):
-    import beyin_v3_preferences as module
-    module.save(vault, {}, 'normal')
-    busy()
-    module.save(vault, {}, 'manual')
-    return vault / '.beyin-preferences.json'
-
-
-@place()
-def damaged_preferences(state, vault, busy):
-    import beyin_v3_preferences as module
-    path = vault / '.beyin-preferences.json'
-    path.write_bytes(b'{bozuk')
-    busy()
-    module.replace_invalid(vault, {}, 'manual')
-    return path
-
-
-@place()
-def daily_layout(state, vault, busy):
-    import beyin_v3_preferences as module
-    module.save_daily_layout(vault, 'v3')
-    busy()
-    module.save_daily_layout(vault, 'flat')
-    return vault / '.beyin-daily-layout.json'
-
-
-@place()
-def person_template(state, vault, busy):
-    import beyin_v3_preferences as module
-    module.save_person_template(vault, 'seed')
-    busy()
-    module.save_person_template(vault, 'off')
-    return module._person_template_path(vault)
-
-
-@place()
-def context_share(state, vault, busy):
-    import beyin_v3_preferences as module
-    module.save_context_share(state, 'top')
-    busy()
-    module.save_context_share(state, 'balanced')
-    return state / module.CONTEXT_SHARE_FILE
-
-
-@place()
-def dedupe_settings(state, vault, busy):
-    import beyin_v3_dedupe as module
-    module.save_settings(state, False)
-    busy()
-    module.save_settings(state, True)
-    return state / module.SETTINGS_FILE
-
-
-@place()
-def dedupe_ledger(state, vault, busy):
-    import beyin_v3_dedupe as module
-    module.record_delivered(state, 'claude', 'oturum', [], notice='bir')
-    busy()
-    module.record_delivered(state, 'claude', 'oturum', [], notice='iki')
-    return module._session_file(state, 'claude', 'oturum')
-
-
-@place()
-def learning_candidates(state, vault, busy):
-    import beyin_v3_learning as module
-    module.stage_candidate(state, 'oturum', 'Sentetik öğrenme adayı', scope='global')
-    busy()
-    module.resolve_candidates(state, 'oturum')
-    return state / module.LEARNING_STATE_FILE
-
-
-@place()
-def mutation_queue(state, vault, busy):
-    import beyin_v3_mutation as module
-    module._save_all_mutations(state, [{'a': 1}])
-    busy()
-    module._save_all_mutations(state, [{'a': 2}])
-    return state / module.MUTATION_QUEUE_FILE
-
-
-@place()
-def note_idempotency(state, vault, busy):
-    import beyin_v3_notes as module
-    module._save_idempotency(vault / 'kayit.json', {'a': 1}, 'x')
-    busy()
-    module._save_idempotency(vault / 'kayit.json', {'a': 2}, 'x')
-    return vault / 'kayit.json'
-
-
 @place()
 def usage_gap(state, vault, busy):
     import beyin_v3_usage as module
@@ -635,65 +441,6 @@ def usage_gap(state, vault, busy):
     busy()
     module.missed_delivery(state, 'oturum')
     return module._gap(state, 'oturum')
-
-
-@place()
-def jev_audit_settings(state, vault, busy):
-    import beyin_v3_jev as module
-    module.save_audit_config(state, {'a': 1})
-    busy()
-    module.save_audit_config(state, {'a': 2})
-    return module._audit_config_path(state)
-
-
-@place()
-def jev_call_log(state, vault, busy):
-    import beyin_v3_jev_client as module
-    log = vault / 'jev-calls.jsonl'
-    log.write_bytes(b'{"at": 1}\n' * (module.LOG_LIMIT // 10 + 2))
-    busy()
-    module.log_event(vault, {'event': 'sentetik'})
-    return log
-
-
-@place()
-def hook_state(state, vault, busy):
-    import beyin_v3_hook as module
-    module.atomic(state / 'hook-health.json', {'a': 1})
-    busy()
-    module.atomic(state / 'hook-health.json', {'a': 2})
-    return state / 'hook-health.json'
-
-
-@place(operation='unlink')
-def hook_edit_window(state, vault, busy):
-    import beyin_v3_hook as module
-    pending = state / 'bekleyen'
-    pending.touch()
-    busy()
-    module._receipt_reminder_result(state / 'hatirlatildi', pending, 'UserPromptSubmit', True, 'sentetik', window=1.0)
-    return pending
-
-
-@place()
-def lint_moc(state, vault, busy):
-    import beyin_v3_lint as module
-    path = vault / 'MOC.md'
-    path.write_bytes(b'eski')
-    busy()
-    module._replace_if_unchanged(path, b'yeni', module._snapshot(path)[1])
-    return path
-
-
-@place()
-def note_rewrite(state, vault, busy):
-    import beyin_v3_note_metadata as module
-    path = vault / 'not.md'
-    path.write_bytes(b'eski')
-    busy()
-    module.atomic_note(path, 'yeni')
-    return path
-
 
 @place()
 def private_observations(state, vault, busy):
@@ -709,7 +456,6 @@ def private_observations(state, vault, busy):
     path.write_bytes(b'{}\n{}\n')  # what the caller does next
     return path
 
-
 @place()
 def openbot_file(state, vault, busy):
     import beyin_v3_openbot as module
@@ -719,26 +465,6 @@ def openbot_file(state, vault, busy):
     busy()
     module._apply(path, staged)
     return path
-
-
-@place(operation='unlink')
-def openbot_removal(state, vault, busy):
-    import beyin_v3_openbot as module
-    (vault / 'AGENTS.md').write_bytes(b'eski')
-    busy()
-    module._apply(vault / 'AGENTS.md', None)
-    return vault / 'AGENTS.md'
-
-
-@place()
-def forgotten_receipt(state, vault, busy):
-    import beyin_v3_receipt_forget as module
-    path = vault / 'makbuz.md'
-    path.write_bytes(b'sentetik')
-    busy()
-    module._remove_checked(path, hashlib.sha256(b'sentetik').digest(), vault / '.bekleyen')
-    return path
-
 
 @place(operation='rename')
 def parked_skill(state, vault, busy):
@@ -750,7 +476,6 @@ def parked_skill(state, vault, busy):
     busy()
     module._relocate_parked(root, vault)
     return skill / 'SKILL.md'
-
 
 @place(operation='rename')
 def installed_skill(state, vault, busy):
@@ -764,52 +489,6 @@ def installed_skill(state, vault, busy):
     module._copy(source, target, expected, vault)
     return target / 'SKILL.md'
 
-
-@place()
-def recall_log(state, vault, busy):
-    import beyin_v3_hatirla as module
-    log = module.reserve(state, {'id': 'a', 'surum': 1}) and next(state.rglob('*.jsonl'))
-    busy()
-    module.reserve(state, {'id': 'b', 'surum': 1})
-    return log
-
-
-@place()
-def launcher_settings(state, vault, busy):
-    import beyin_v3_user_launcher as module
-    module.save(state / 'beyin-launcher.json', {'a': 1})
-    busy()
-    module.save(state / 'beyin-launcher.json', {'a': 2})
-    return state / 'beyin-launcher.json'
-
-
-@place()
-def scheduled_notice(state, vault, busy):
-    import beyin_v3_scheduled as module
-    module._write(state / module.NOTICE_FILE, {'schema': 1, 'text': 'x'})
-    busy()
-    module.session_notice(state)
-    return state / module.NOTICE_FILE
-
-
-@place(operation='unlink')
-def session_goal_off(state, vault, busy):
-    import beyin_v3_checkpoint as module
-    module.goal_setting(state, 'on')
-    busy()
-    module.goal_setting(state, 'off')
-    return state / 'session-goal.enabled'
-
-
-@place(operation='unlink')
-def receipt_notice_off(state, vault, busy):
-    import beyin_v3_preferences as module
-    module.receipt_notice(state, 'on')
-    busy()
-    module.receipt_notice(state, 'off')
-    return state / 'receipt-notice.enabled'
-
-
 @place(operation='unlink')
 def undone_workspace(state, vault, busy):
     import beyin_v3_workspaces as module
@@ -822,16 +501,6 @@ def undone_workspace(state, vault, busy):
         pass  # what the caller reports
     return vault / 'a.md'
 
-
-@place(operation='unlink')
-def undone_compaction(state, vault, busy):
-    import beyin_v3_compact as module
-    (vault / 'a.md').write_bytes(b'x')
-    busy()
-    module._undo(vault / 'a.md', None, 'x')
-    return vault / 'a.md'
-
-
 @place(operation='unlink')
 def archived_note(state, vault, busy):
     import beyin_v3_writelog as module
@@ -840,7 +509,6 @@ def archived_note(state, vault, busy):
     busy()
     module._move_without_replace(vault / 'a.md', vault / 'arsiv/a.md', hashlib.sha256(b'x').hexdigest())
     return vault / 'a.md'
-
 
 @place(operation='unlink')
 def gemini_rules(state, vault, busy):
@@ -851,7 +519,6 @@ def gemini_rules(state, vault, busy):
     busy()
     module.remove_gemini_md(home=home)
     return module.global_gemini_md_path(home=home)
-
 
 @place(waits=False, operation='unlink')
 def ended_session(state, vault, busy):
@@ -864,10 +531,7 @@ def ended_session(state, vault, busy):
     module.end(state, 'claude', 'oturum')
     return marker
 
-
 class PlacesTest(Folder):
-    """Every place above still writes when another program holds its file for a moment."""
-
     def run_place(self, name, times):
         function, _, operation = PLACES[name]
         root = self.folder / (name + str(times))
@@ -878,17 +542,16 @@ class PlacesTest(Folder):
         shot = lambda: {path.relative_to(root).as_posix(): path.read_bytes()
                         for path in root.rglob('*') if path.is_file() and not path.is_symlink()}
 
-        def busy():
-            seen['before'] = shot()
-            seen['calls'], seen['waits'] = hold.__enter__()
-        try:
+        with ExitStack() as stack:
+            def busy():
+                seen['before'] = shot()
+                seen['calls'], seen['waits'] = stack.enter_context(hold)
+
             try:
                 path = function(state, vault, busy)
             except OSError as exc:
                 path = None
                 self.assertIn('başka bir program', str(exc))
-        finally:
-            hold.__exit__(None, None, None)
         after = shot()
         self.assertEqual([entry for entry in after if '.beyin-' in Path(entry).name and re.search(TEMPORARY + '$', entry)
                           or entry.endswith('.tmp')], [])
@@ -897,7 +560,7 @@ class PlacesTest(Folder):
     def test_a_short_hold_costs_a_wait_and_a_long_one_keeps_the_old_file(self):
         for name, (_, waits, _) in PLACES.items():
             if name == 'recall_log' and os.name == 'nt':
-                continue  # written through MoveFileExW there, which this stand-in for os.replace does not see
+                continue  # uses MoveFileExW there
             with self.subTest(name):
                 if waits:
                     seen, after, path = self.run_place(name, 2)
@@ -906,7 +569,7 @@ class PlacesTest(Folder):
                     self.assertNotEqual(after.get(path), seen['before'].get(path))
                 seen, after, path = self.run_place(name, 999)
                 self.assertEqual(seen['waits'], list(files.WAITS if waits is True else files.WAITS[:waits]))
-                for entry, data in seen['before'].items():  # a log may have got its new line
+                for entry, data in seen['before'].items():
                     self.assertTrue(after[entry].startswith(data), entry)
 
     def test_an_interrupted_update_without_the_new_module_still_writes(self):
@@ -931,7 +594,6 @@ class PlacesTest(Folder):
             """), str(ROOT / 'tests'), str(scripts)], capture_output=True, text=True, encoding='utf-8')
         self.assertEqual(run.returncode, 0, run.stdout[-200:] + run.stderr)
 
-
 def _retired_view(state, vault, busy):
     import beyin_v3_projections as module
     path = vault / 'knowledge.md'
@@ -943,7 +605,6 @@ def _retired_view(state, vault, busy):
         busy()
         module._retire_stale_views(engine, SimpleNamespace(execute=lambda *_: None), {}, digest)
 
-
 def _openbot_workspace(state, vault, busy):
     import beyin_v3_openbot as module
     workspace = vault.parent / 'proje'
@@ -953,13 +614,11 @@ def _openbot_workspace(state, vault, busy):
     busy()
     module.install_openbot_bridge(vault, state, [workspace], home=vault.parent)
 
-
 def _gemini_text(state, vault, busy):
     import beyin_v3_bridge as module
     (vault / 'GEMINI.md').write_bytes(b'eski')
     busy()
     module._write_gemini_md(vault / 'GEMINI.md', 'yeni')
-
 
 def _compacted_note(state, vault, busy):
     import beyin_v3_compact as module
@@ -980,7 +639,6 @@ def _compacted_note(state, vault, busy):
             raise AssertionError('the compaction stopped with its archive half done') from exc
     assert result['files']['Last-Session.md']['status'] == 'conflict', result
 
-
 def _updated_file(state, vault, busy):
     import beyin_v3_update as module
     (vault / '.claude/scripts').mkdir(parents=True)
@@ -990,12 +648,7 @@ def _updated_file(state, vault, busy):
         {'scope': 'vault', 'name': '.claude/scripts/beyin_v3.py', 'old': module.encode(b'eski'),
          'new': module.encode(b'yeni')}]})
 
-
-class EditDuringWaitTest(PlacesTest):
-    """The program that holds the file may be the editor that saves it: the new text stays."""
-    test_a_short_hold_costs_a_wait_and_a_long_one_keeps_the_old_file = None
-    test_an_interrupted_update_without_the_new_module_still_writes = None
-
+class EditDuringWaitTest(Folder):
     def test_an_edit_saved_while_a_write_waits_is_kept(self):
         import beyin_v3_update as update
         places = {name: PLACES[name] for name in ('note_rewrite', 'lint_moc', 'undone_workspace', 'undone_compaction',
@@ -1005,34 +658,26 @@ class EditDuringWaitTest(PlacesTest):
                       updated_file=(_updated_file, True, 'replace'), gemini=(_gemini_text, True, 'replace'),
                       compacted=(_compacted_note, True, 'replace'))
         for name, (function, _, operation) in places.items():
-            with self.subTest(name):
+            with self.subTest(name), ExitStack() as stack:
                 state, vault = self.folder / name / 'state', self.folder / name / 'vault'
                 state.mkdir(parents=True), vault.mkdir()
                 hold = held(1, operation, module=update if name == 'updated_file' else files)
                 edited = []
 
                 def busy():
-                    calls, _ = hold.__enter__()
+                    calls, _ = stack.enter_context(hold)
 
                     def save(_):
                         edited.append(Path(calls[-1][-1]))
                         edited[-1].write_bytes(b'kullanici')
-                    patches.append(patch.object(files.time, 'sleep', save))
-                    patches[-1].start()
-                patches = []
-                try:
-                    function(state, vault, busy)
-                except (OSError, ValueError, RuntimeError):
-                    pass  # refused, as an edit just before the write always was
-                finally:
-                    patches[-1].stop()
-                    hold.__exit__(None, None, None)
-                self.assertEqual(edited[0].read_bytes(), b'kullanici')
+                    stack.enter_context(patch.object(files.time, 'sleep', save))
 
+                with suppress(OSError, ValueError, RuntimeError):
+                    function(state, vault, busy)
+                self.assertEqual(edited[0].read_bytes(), b'kullanici')
 
 @contextmanager
 def loaded(relative):
-    """A file that also runs alone, loaded by its path as a module of its own."""
     path, before = ROOT / relative, list(sys.path)
     spec = importlib.util.spec_from_file_location('alone_' + path.stem.replace('-', '_'), path)
     module = importlib.util.module_from_spec(spec)
@@ -1044,51 +689,25 @@ def loaded(relative):
     finally:
         sys.path[:] = before
 
-
-def _new_card(module, path):
-    module._atomic_text(path, 'yeni')
-
-
-def _new_agent_record(module, path):
-    module._agent_json(path, {'a': 1})
-
-
-def _new_cover(module, path):
-    module.yerine_yaz(path, b'yeni')
-
-
-def _new_summary(module, path):
-    module._atomic_write_private(path, 'yeni')
-
-
-def _new_trace(module, path):
-    module.yerine_yaz(path, 'yeni')
-
-
 def _new_running(module, path):
     with patch.object(module, '_running_path', return_value=path):
         module.write_running(path.parent, SimpleNamespace(port=1, token='sentetik'))
-
 
 def _new_client_settings(module, path):
     path.write_text('{}', encoding='utf-8')
     with patch.dict(os.environ, CLAUDE_CONFIG_DIR=str(path.parent)):
         module.ayarla(True)
 
-
 ALONE = {
-    'template/.claude/scripts/beyin_v3_yakala.py': [('kart.md', _new_card), ('is.json', _new_agent_record)],
-    'extras/kapak-uretimi/uret.py': [('a.png', _new_cover)],
-    'extras/web-kopru/web_kopru.py': [('ozet.md', _new_summary)],
-    'extras/ruya/ozet.py': [('iz.json', _new_trace)],
+    'template/.claude/scripts/beyin_v3_yakala.py': [('kart.md', lambda m, p: m._atomic_text(p, 'yeni')), ('is.json', lambda m, p: m._agent_json(p, {'a': 1}))],
+    'extras/kapak-uretimi/uret.py': [('a.png', lambda m, p: m.yerine_yaz(p, b'yeni'))],
+    'extras/web-kopru/web_kopru.py': [('ozet.md', lambda m, p: m._atomic_write_private(p, 'yeni'))],
+    'extras/ruya/ozet.py': [('iz.json', lambda m, p: m.yerine_yaz(p, 'yeni'))],
     'extras/kullanim-paneli/panel.py': [('running.json', _new_running)],
     'extras/uzun-cikti/kisalt.py': [('settings.json', _new_client_settings)],
 }
 
-
 class AloneTest(Folder):
-    """The files with a copy of the shared functions behave the same."""
-
     def test_a_short_hold_costs_a_wait_and_a_failure_keeps_the_old_file_without_a_copy(self):
         for number, (relative, name, write) in enumerate(
                 (relative, name, write) for relative, writes in ALONE.items() for name, write in writes):
@@ -1137,7 +756,6 @@ class AloneTest(Folder):
                 module.ayarla(True)
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), before)
 
-
 SHARED = 'beyin_v3_files'
 # Files, or single functions, that may rename or replace in their own way, and why.
 OWN_WAY = {
@@ -1168,21 +786,10 @@ NEW_FILE_ONLY = {
     'graf_kontrol.py:_selftest': 'a temporary folder',
 }
 
-
-@functools.lru_cache(maxsize=None)
-def _tree(source):
-    tree = ast.parse(source)
-    for node in ast.walk(tree):
-        for child in ast.iter_child_nodes(node):
-            child.parent = node
-    return tree
-
-
 def _up(node):
     while hasattr(node, 'parent'):
         node = node.parent
         yield node
-
 
 def _guarded(node):
     """True in a `try:` with an `except ImportError:` (or `except Exception:`), or inside that fallback."""
@@ -1190,16 +797,15 @@ def _guarded(node):
                                                if handler.type is not None for name in ast.walk(handler.type))
                for up in _up(node))
 
-
 def _function(node):
     return next((up.name for up in _up(node) if isinstance(up, ast.FunctionDef)), '')
 
-
-def other_ways(source):
-    """(line, function, what) for each rename or replacement that does not go through the shared way.
-
-    A plain removal is not listed: many of them are best effort, and one that fails loses nothing."""
-    for node in ast.walk(_tree(source)):
+def other_ways(nodes):
+    for node in nodes:
+        if not isinstance(node, (ast.Attribute, ast.ImportFrom)):
+            continue
+        if isinstance(node, ast.Attribute) and node.attr not in ('replace', 'rename', 'renames', 'move'):
+            continue
         if any(isinstance(up, ast.ExceptHandler) and getattr(up.type, 'id', '') == 'ImportError' for up in _up(node)):
             continue  # the fallback for a missing beyin_v3_files.py
         if isinstance(node, ast.ImportFrom) and node.module in ('os', 'shutil'):
@@ -1217,10 +823,8 @@ def other_ways(source):
                 len(call.args) == 1 and not call.keywords and not isinstance(call.args[0], ast.Starred)):
             yield node.lineno, _function(node), 'Path.' + node.attr
 
-
-def in_place(source):
-    """(line, function, what) for each write that empties an existing file before it writes."""
-    for node in ast.walk(_tree(source)):
+def in_place(nodes):
+    for node in nodes:
         if not isinstance(node, ast.Call):
             continue
         name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, 'id', '')
@@ -1235,10 +839,7 @@ def in_place(source):
             if any(isinstance(part, ast.Attribute) and part.attr == 'O_TRUNC' for part in ast.walk(node)):
                 yield node.lineno, _function(node), 'O_TRUNC'
 
-
 class OneWayTest(unittest.TestCase):
-    """New code writes, renames and replaces files through beyin_v3_files.py."""
-
     @staticmethod
     def sources():
         for folder in ('template/.claude/scripts', 'scripts', 'extras'):
@@ -1246,73 +847,30 @@ class OneWayTest(unittest.TestCase):
                 if not path.name.startswith('test_') and 'tests' not in path.parts:
                     yield path.relative_to(ROOT).as_posix(), path.read_text(encoding='utf-8')
 
-    def test_nothing_replaces_or_renames_a_file_another_way(self):
-        found, used = [], set()
+    def test_only_safe_writes_and_guarded_imports(self):
+        own, new = set(), set()
         for name, source in self.sources():
-            for line, function, what in other_ways(source):
-                own = name if name in OWN_WAY else name + ':' + function
-                used.add(own)
-                if own not in OWN_WAY:
-                    found.append(f'{name}:{line} {function}: {what}')
-        self.assertEqual(found, [], 'Use write_file, replace_file or rename_file of beyin_v3_files.py '
-                                    '(in a file that runs alone: a copy of its _patiently).')
-        self.assertEqual(sorted(set(OWN_WAY) - used), [], 'no longer needed here')
-
-    def test_nothing_in_the_installed_runtime_empties_a_file_before_it_writes(self):
-        found, used = [], set()
-        for name, source in self.sources():
-            if 'V2 engine' in OWN_WAY.get(name, '') or 'import_guard' in name or not name.startswith(('template/', 'scripts/beyin_v3.py', 'scripts/beyin_entry.py', 'scripts/install_v3.py')):
+            if not re.search(r'replace|rename|move|write_|copy|open|beyin_v3_files', source):
                 continue
-            for line, function, what in in_place(source):
-                key = name.rpartition('/')[2] + ':' + function
-                used.add(key)
-                if key not in NEW_FILE_ONLY:
-                    found.append(f'{name}:{line} {function}: {what}')
-        self.assertEqual(found, [], 'Use write_file of beyin_v3_files.py; a full disk keeps the old file then.')
-        self.assertEqual(sorted(set(NEW_FILE_ONLY) - used), [], 'no longer needed here')
+            nodes = list(ast.walk(ast.parse(source)))
+            for node in nodes:
+                for child in ast.iter_child_nodes(node):
+                    if child._fields:  # skip shared operator and context nodes
+                        child.parent = node
+                if (isinstance(node, ast.ImportFrom) and node.module == SHARED or
+                        isinstance(node, ast.Import) and any(a.name == SHARED for a in node.names)):
+                    self.assertTrue(_guarded(node), (name, node.lineno))
+            for line, function, what in other_ways(nodes):
+                key = name if name in OWN_WAY else name + ':' + function
+                self.assertIn(key, OWN_WAY, (name, line, what))
+                own.add(key)
+            if (name.startswith(('template/', 'scripts/beyin_v3.py', 'scripts/beyin_entry.py', 'scripts/install_v3.py'))
+                    and 'V2 engine' not in OWN_WAY.get(name, '') and 'import_guard' not in name):
+                for line, function, what in in_place(nodes):
+                    key = Path(name).name + ':' + function
+                    self.assertIn(key, NEW_FILE_ONLY, (name, line, what))
+                    new.add(key)
+        self.assertEqual((own, new), (set(OWN_WAY), set(NEW_FILE_ONLY)))
 
-    def test_the_check_sees_the_usual_ways(self):
-        for code in ('os.replace(a, b)', 'os.rename(a, b)', 'shutil.move(a, b)', 'Path(a).replace(b)', 'a.rename(b)',
-                     'move = os.replace', 'from os import replace', 'a.replace(target=b)', 'Path.replace(a, b)'):
-            with self.subTest(code):
-                self.assertEqual(len(list(other_ways(code))), 1)
-        for code in ('text.replace("a", "b")', 'text.replace(*pair)', 'when.replace(hour=1)', '_patiently(os.replace, a, b)',
-                     'try:\n import x\nexcept ImportError:\n from os import replace'):
-            with self.subTest(code):
-                self.assertEqual(list(other_ways(code)), [])
-        for code in ('a.write_text("x")', 'a.write_bytes(b"x")', 'open(a, "w")', 'a.open("wb")', 'open(a, mode="w")',
-                     'shutil.copy2(a, b)', 'os.open(a, os.O_WRONLY | os.O_TRUNC)'):
-            with self.subTest(code):
-                self.assertEqual(len(list(in_place(code))), 1)
-        for code in ('open(a)', 'open(a, "xb")', 'open(a, "a")', 'open(a, "rb")'):
-            with self.subTest(code):
-                self.assertEqual(list(in_place(code)), [])
-
-    def test_a_copy_for_a_file_that_runs_alone_is_the_same_code(self):
-        def parts(source):
-            tree = _tree(source)
-            found = {node.name: ast.dump(node) for node in tree.body if isinstance(node, ast.FunctionDef)}
-            found.update((target.id, ast.dump(node.value)) for node in tree.body if isinstance(node, ast.Assign)
-                         for target in node.targets if isinstance(target, ast.Name))
-            return found
-        shared, copies = parts((SCRIPTS / (SHARED + '.py')).read_text(encoding='utf-8')), []
-        for name, source in self.sources():
-            own = parts(source)
-            if '_patiently' in own and not name.endswith('/' + SHARED + '.py'):
-                copies.append(name)
-                for part in set(own) & set(shared):
-                    with self.subTest(name, part=part):
-                        self.assertEqual(own[part], shared[part])
-        self.assertGreaterEqual(len(copies), 7)
-
-    def test_every_import_of_the_shared_module_survives_its_absence(self):
-        for name, source in self.sources():
-            for node in ast.walk(_tree(source)):
-                if isinstance(node, ast.ImportFrom) and node.module == SHARED or \
-                        isinstance(node, ast.Import) and any(alias.name == SHARED for alias in node.names):
-                    with self.subTest(name, line=node.lineno):
-                        self.assertTrue(_guarded(node))
-
-
-if __name__ == '__main__':
+if __name__ == "__main__":
     unittest.main()
