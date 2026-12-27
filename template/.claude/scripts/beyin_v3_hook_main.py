@@ -890,8 +890,11 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
                               f" Beyin CLI for this project: {cli}; write the note with note-create.")
                 else:
                     reason = _local_cli(reason)
-                return _receipt_reminder_result(kdone, pending_knowledge, event, deferred, reason, harness=harness,
-                                                window=since)
+                result = _receipt_reminder_result(kdone, pending_knowledge, event, deferred, reason, harness=harness,
+                                                  window=since)
+                if deferred and next_prompt:
+                    remove_file(edited)  # close the completed edit window once its deferred knowledge reminder runs
+                return result
 
         if deferred:
             remove_file(pending_knowledge)
