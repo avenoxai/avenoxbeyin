@@ -6,6 +6,7 @@ import inspect
 import json
 import os
 from pathlib import Path
+import shlex
 import sqlite3
 import stat
 import subprocess
@@ -123,7 +124,8 @@ class SearchTest(IndexedVault):
         self.assertFalse(hatirla.row_text(result).strip().startswith('özel'))
 
         result = self.hit('gizli-not', 'soyadı gizli not')
-        self.assertTrue(result['ozel'] and hatirla.row_text(result).strip().startswith('özel'))
+        self.assertTrue(result['ozel'])
+        self.assertTrue(hatirla.row_text(result).strip().startswith('özel · Kart soyadı gizli'))
 
         self.assertNotIn('kasa-not', [r['id'] for r in self.found('kasa soyadı')])
 
@@ -147,6 +149,21 @@ class SearchTest(IndexedVault):
     def test_a_note_changed_since_the_index_is_not_offered(self):
         self.edit_decision()
         self.assertNotIn('festival-karar', [r['id'] for r in self.found()])
+
+    def test_terminal_advice_works_before_the_first_sync(self):
+        for i, message in enumerate((hatirla.NO_TK, hatirla.NO_TK_START)):
+            *args, example = shlex.split(message.split('beyin.py ')[1])
+            self.assertEqual(example, 'iki kelime')
+            answer = self.cli(self.state.with_name(f'fresh{i}'), *args, QUERY)
+            self.assertEqual(answer.returncode, 0, answer.stderr)
+            self.assertIn('festival-karar', answer.stdout)
+
+    def test_query_and_passage_without_a_matched_row_are_bounded(self):
+        self.assertEqual(len(hatirla.clean_query('a' * 1000)), hatirla.QUERY_CHARS)
+        pad = 'Rutin bir paragraf. ' * 80
+        text = hatirla.excerpt(hatirla._engine(), {'text': pad + DECISION + pad}, QUERY)
+        self.assertIn('Soyadı kayıt masasında', text)
+        self.assertLessEqual(len(text), hatirla.EXCERPT_CHARS)
 
     def test_empty_query_and_missing_index(self):
         self.assertEqual(hatirla.search(self.vault, self.state, '   \n '), {'status': 'bos', 'sonuclar': []})
@@ -553,7 +570,7 @@ class WindowCase(unittest.TestCase):
         self.copied.append(result and result['id'])
         return {'status': 'kopyalandi'}
 
-    def run_window(self, script):
+    def run_window(self, script, refresh_status='guncel'):
         def play(w):
             self.listing = w.widget(w.Listbox)
             script(w)
@@ -561,10 +578,10 @@ class WindowCase(unittest.TestCase):
         scripted = Scripted(play)
         system = types.SimpleNamespace(**{**vars(os), 'name': 'nt' if self.windows else 'posix'})
         with patch.dict(sys.modules, {'tkinter': scripted.module}), patch.object(hatirla, 'os', system), \
-                patch.multiple(hatirla, search=self.search, refresh=lambda *_: {'status': 'guncel'}, copy=self.copy), \
+                patch.multiple(hatirla, search=self.search, refresh=lambda *_: {'status': refresh_status}, copy=self.copy), \
                 patch.object(yakala, '_style_mac'), patch.object(yakala, '_win_dpi'), \
-                patch.object(yakala, '_win_managed_chrome'), patch.object(yakala, '_win_dwm'), \
-                patch.object(yakala, '_win_place'):
+                patch.object(yakala, '_win_managed_chrome') as self.chrome, patch.object(yakala, '_win_dwm'), \
+                patch.object(yakala, '_win_place') as self.place:
             self.assertEqual(hatirla.window(self.vault, self.state, yakala)['status'], 'kapandi')
         return scripted
 
@@ -586,6 +603,8 @@ class WindowCallbackTest(WindowCase):
             self.finish(w)  # sync
             self.finish(w)  # same query on the fresh index
             self.assertEqual(self.listing.chosen, selection)
+            if not selection:
+                self.assertIn('bir sonuç seç', self.status(w))
             w.key('<Return>')
             if not selection:
                 self.assertFalse(any(label.options.get('text') == 'metin a' for label in w.made))
@@ -606,6 +625,10 @@ class WindowCallbackTest(WindowCase):
             self.finish(w)
             self.assertIn('not yok', self.status(w))
         self.run_window(script)
+
+    def test_partial_refresh_warns_about_skipped_notes(self):
+        w = self.run_window(self.finish, refresh_status='kismen')
+        self.assertIn('kısmen', w.label('Dizin güncelleniyor…').options['text'])
 
     def test_the_latest_query_wins_even_when_the_first_finishes_last(self):
         def script(w):
@@ -636,6 +659,30 @@ class WindowCallbackTest(WindowCase):
         for self.windows in (True, False):
             self.run_window(close)
             self.assertEqual(self.pending, [])  # closing joined the running sync
+
+    def test_drag_windows_title_or_header(self):
+        self.windows = True
+        def drag(w):
+            self.chrome.assert_called_once_with(w.root)
+            title = w.label('✻  Hatırla')
+            for part in (title, title.master):
+                part.handlers['<ButtonPress-1>'](types.SimpleNamespace(x_root=110, y_root=90))
+                part.handlers['<B1-Motion>'](types.SimpleNamespace(x_root=230, y_root=170))
+                self.place.assert_called_once_with(w.root, 220, 160)
+                self.place.reset_mock()
+                part.handlers['<ButtonRelease-1>'](None)
+        self.run_window(drag)
+
+    def test_windows_frame_keeps_alt_f4(self):
+        user = unittest.mock.Mock()
+        user.GetWindowLongW = user.GetWindowLongPtrW
+        user.SetWindowLongW = user.SetWindowLongPtrW
+        user.GetWindowLongW.return_value = 0x00CF0000
+        with patch.object(ctypes, 'WinDLL', return_value=user, create=True), \
+                patch.object(yakala, '_win_hwnd', return_value=42), patch.object(yakala, '_win_dwm'):
+            yakala._win_managed_chrome(object())
+        styles = {index: bits for (_, index, bits), _ in user.SetWindowLongW.call_args_list}
+        self.assertTrue(styles[-16] & 0x00080000)  # WS_SYSMENU
 
 class LaunchTest(unittest.TestCase):
     def setUp(self):

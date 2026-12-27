@@ -103,7 +103,9 @@ class AgyBase(Base):
 
 class AgyPathTest(AgyBase):
     def test_same_layout_as_the_other_paths_even_with_an_extra_stdout_line(self):
-        code, output = self.run_agy(prefix=["top-down"], two_images=["close-up"])
+        code, output = self.run_agy("--paralel", "8", prefix=["top-down"], two_images=["close-up"])
+        self.assertIn("en çok 3", output)
+        self.assertIn("paralel 3", output)
         self.assertEqual(code, 0, output)
         manifest = self.assert_layout(self.out, ["v01", "v02", "v03"])
         self.assertEqual({r["yol"] for r in manifest["isler"]}, {"agy"})

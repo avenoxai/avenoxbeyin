@@ -8,13 +8,11 @@ import shutil
 import subprocess
 import sys
 import unittest
-from unittest.mock import patch
 
 from v3_bridge_test import OPENCODE_DRIVER, bridge
 from v3_in_process import run_here
 from v3_package_helpers import (HANG_GUARD, INSTALLER, ScratchDirectory, run_installer, isolated_env, run_as_python,
-                                run_python, snapshot)
-import beyin_v3_update as updater
+                                run_python, snapshot, build_package, rewrite_zip)
 
 HARNESSES = ('claude', 'codex', 'antigravity', 'opencode')
 
@@ -116,9 +114,15 @@ class GlobalBridgeDiagnosticsTest(unittest.TestCase):
     def test_update_steps_name_only_the_installed_bridge(self):
         self.bridge(self.old, 'claude')
         steps = [{'id': name, 'text': name, 'condition': 'bridge_installed:' + name} for name in ('claude', 'codex')]
-        with patch.dict(os.environ, self.env):
-            shown = updater._filter_after_update_steps(steps, self.old, self.state, {})
-        self.assertEqual([row['id'] for row in shown], ['claude'])
+
+        def add_steps(files):
+            manifest = json.loads(files['manifest.json'])
+            files['manifest.json'] = json.dumps(dict(manifest, after_update_steps=steps)).encode()
+
+        release = build_package(self.root / 'release.zip', '3.0.1', self.env)
+        package = rewrite_zip(release, self.root / 'update.zip', add_steps)
+        result = json.loads(self.cli(self.old, 'update', '--package', package, '--json', process=True))
+        self.assertEqual([row['id'] for row in result['after_update_steps']], ['claude'])
 
     def test_bom_global_settings_are_used_for_bridge_install_and_uninstall(self):
         original = {'custom-setting': {'keep': True}}

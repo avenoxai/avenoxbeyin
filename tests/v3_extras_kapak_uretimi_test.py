@@ -309,6 +309,11 @@ class JobsTest(Base):
             self.assertIn(str(temel), err)
             self.assertNotIn("gizli-metin", err)
 
+        temel.unlink()
+        self.assertIn("dosya yok", run_main(argv)[2])
+        temel.mkdir()
+        self.assertIn("bir dosya değil, klasör", run_main(argv)[2])
+
     def test_deeply_nested_json_and_a_manifest_folder_do_not_trace_back(self):
         deep = '{"a":' * 60000 + "1" + "}" * 60000
         out, jobs = self.folder("o"), self.tmp / "jobs.jsonl"
@@ -352,6 +357,13 @@ class ApiPathTest(Base):
 
     def assert_kept(self, files):
         self.assertEqual({name: (self.out / name).read_bytes() for name in files}, files)
+
+    def test_one_worker_exception_does_not_stop_the_batch(self):
+        with FakeApi() as api, mock.patch.object(uret, "cost", side_effect=[0, RuntimeError, 0]):
+            self.rerun(api, 1, 3, "--paralel", "1")
+        rows = manifest_rows(self.out)
+        self.assertEqual({k: r["durum"] for k, r in rows.items()}, {"v01": "tamam", "v02": "hata", "v03": "tamam"})
+        self.assertIn("beklenmeyen hata (RuntimeError)", rows["v02"]["hata"])
 
     def test_success_retry_permanent_error_and_rerun_skip(self):
         out = self.out
@@ -565,6 +577,13 @@ class KontrolTest(Base):
         self.assertNotIn(FAKE_KEY, raw)
 
 class ImageCheckTest(Base):
+    def test_stop_seen_during_cleanup_overrides_success(self):
+        def interrupted(args):
+            uret.DURDURMA["sinyal"] = 15  # signal recorded, exception swallowed during cleanup
+            return 0
+        with mock.patch.dict(uret.DURDURMA), mock.patch.object(uret, "cmd_denetle", interrupted):
+            self.assertEqual(run_main(["denetle", str(self.tmp)])[0], 143)
+
     def test_malformed_headers_are_reported_not_crashed_on(self):
         def png(width, height, color=2, extra=b""):
             header = width.to_bytes(4, "big") + height.to_bytes(4, "big") + bytes([8, color, 0, 0, 0])
@@ -575,6 +594,8 @@ class ImageCheckTest(Base):
                "jpeg0.jpg": jpeg_header(1280, 0)}
         for name, data in bad.items():
             (folder / name).write_bytes(data)
+        with self.assertRaises(ValueError):
+            uret.gorsel_bilgi(self.file("cut.png", png_bytes(64, 36)[:-12]))
         palette = self.file("palet.png", png(64, 36, color=3, extra=png_chunk(b"tRNS", b"\x00")))
         self.assertTrue(uret.gorsel_bilgi(palette)["alfa"])
         code, out, _ = run_main(["denetle", str(folder), "--json"])
@@ -603,6 +624,9 @@ class ImageCheckTest(Base):
     def test_denetle_clean_set_exits_zero_and_checks_delivery_copies(self):
         folder = self.folder("set")
         (folder / "a.png").write_bytes(png_bytes(64, 36))
+        self.assertEqual(run_main(["denetle", str(folder), "--oran", "0:9"])[0], 2)
+        with mock.patch.object(uret, "donusturucu", return_value=("ffmpeg", "ffmpeg")):
+            self.assertEqual(run_main(["teslim", str(folder), "a", "--boyut", "1280x0"])[0], 2)
         with mock.patch.object(uret, "donusturucu", return_value=(None, None)):
             self.assertEqual(run_main(["teslim", str(folder), "a"])[0], 2)
         (folder / "teslim").mkdir()

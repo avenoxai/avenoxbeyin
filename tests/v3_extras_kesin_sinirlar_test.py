@@ -294,23 +294,26 @@ class KesinSinirlarTest(unittest.TestCase):
                 self.kurallar.write_bytes(METIN.replace('Kod yok.', 'Kod yazılmaz.').encode(encoding))
                 result = git('git push -f')
                 self.assertEqual(result.returncode, 2, result.stderr)
-                self.assertIn(b'git-destructive', result.stderr)
-                self.assertIn('no-code-in-vault: işaretli', self.durum().stdout.decode())
+                self.assertIn(b'DUVAR (git-destructive)', result.stderr)
+                self.assertIn('no-code-in-vault: işaretli (satır 3)', self.durum().stdout.decode())
         self.assertEqual(git('git push').returncode, 0)
         self.kurallar.write_bytes('- Force-push yok, işaretsiz.\n'.encode('cp1254'))
         self.assertEqual(git('git push -f').returncode, 0)
         self.kurallar.write_text('- x <!-- beyin-guard: git-destructve -->\n', encoding='utf-8')
-        self.assertEqual((self.durum().returncode, git('git push -f').returncode), (1, 0))
+        status = self.durum()
+        self.assertEqual((status.returncode, git('git push -f').returncode), (1, 0))
+        self.assertIn('"git-destructve" tanınmıyor', status.stdout.decode())
 
     def test_bad_input_warns_without_blocking(self):
         event = {'tool_name': 'Bash', 'tool_input': {'command': 'git push -f'}}
         for result in (self.kanca(b'{', '--kasa', str(self.kasa)), self.kanca(event), self.kanca(event, '--yok')):
             self.assertEqual(result.returncode, 1)
             self.assertTrue(result.stderr)
-        for path in (self.root, self.root / 'yok.md'):
+        for path, reason in ((self.root, 'klasör.'), (self.root / 'yok.md', 'bulunamadı.')):
             for result in (self.durum(path), self.kanca(event, '--kasa', str(self.kasa), kurallar=path)):
                 self.assertEqual(result.returncode, 1)
                 self.assertIn(str(path), result.stderr.decode())
+                self.assertIn(reason, result.stderr.decode())
 
 if __name__ == "__main__":
     unittest.main()

@@ -347,11 +347,13 @@ class StopTest(CodexBase):
             with self.subTest(signal=signame):
                 self.state, self.out = self.folder(signame), self.tmp / (signame + "-o")
                 proc = self.start("codex", *self.prompts(*names), "--codex-bin", str(self.codex),
-                                  pids=self.codex_pids, FAKE_CODEX_SLEEP=AGENT_SECONDS)
+                                  pids=self.codex_pids, stderr=subprocess.PIPE, FAKE_CODEX_SLEEP=AGENT_SECONDS)
                 self.wait_until(lambda: len(self.calls()) == 3, proc, "fake codex jobs did not start")
                 ran, pids = set(self.calls()), self.codex_pids()
                 os.kill(proc.pid, getattr(signal, signame))  # the script only: the agents have their own sessions
-                self.assertEqual(proc.wait(timeout=60), expected)
+                _, errors = proc.communicate(timeout=60)
+                self.assertEqual(proc.returncode, expected)
+                self.assertNotIn(b"durdurulurken", errors)
                 assert_gone(self, pids)
                 self.assertEqual(set(self.calls()), ran, "a codex process was started after the signal")
                 rows = manifest_rows(self.out)

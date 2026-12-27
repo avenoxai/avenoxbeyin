@@ -222,6 +222,9 @@ class CodexFlowTest(CodexCase):
             kg.os.environ.pop(kg.CODEX_MODEL_ORTAM, None)
             self.assertNotEqual(kg.model_sec(None, kg.motor_sec(None)), "gemini-x")
             self.assertEqual(kg.motor_sec("agy"), "agy")
+            kg.os.environ[kg.MOTOR_ORTAM] = "baska"
+            with self.assertRaises(kg.Hata):
+                kg.motor_sec(None)
 
 class CodexCheckTest(unittest.TestCase):
     ANSWERS = {"account/read": {"account": {"type": "chatgpt", "email": "biri@example.com"}},
@@ -286,10 +289,11 @@ signal.signal(signal.SIGTERM, lambda *_: child.terminate())
 sys.exit(child.wait())
 '''
 WORKER = r'''
-import sys, time
+import pathlib, sys, time
 for _ in range(600):
     with open(sys.argv[1], "a", encoding="utf-8") as f:
         f.write("x")
+    pathlib.Path("hanging").touch()  # the first byte has been flushed
     time.sleep(0.05)
 '''
 
@@ -304,8 +308,7 @@ class CodexProcessTest(Base):
         return str(path)
 
     def test_timeout_also_stops_the_process_behind_the_wrapper(self):
-        trace = self.root / "trace"
-        popen = limit_from_hang(trace)
+        trace, popen = self.root / "trace", limit_from_hang()
         with patch.object(kg.subprocess, "Popen", popen):
             code = kg.agy_cagir([sys.executable, self.wrapper, self.script("worker.py", WORKER), str(trace)],
                                 str(self.root), self.root / "log", self.root / "err", 4, girdi="x")
