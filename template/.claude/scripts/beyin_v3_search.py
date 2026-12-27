@@ -40,8 +40,8 @@ try:
 except ImportError:  # an older one or none beside this file (interrupted update, rollback)
     remove_file, sqlite_uri = os.unlink, lambda file, mode="ro": file.as_uri() + "?mode=" + mode
 from beyin_v3_passage import (ACK_WORDS, FLOOR, LONG_CHARS, LONG_TERMS, META_CHARS, _CASE_SUFFIX, _CODE,
-                              _compile_dotted_patterns, _dotted_match_score, _folded_identifiers, _query_dotted_names, _query_terms, _requested_name, pool,
-                              second_stems, settings, split_blocks, written_names)
+                              _compile_dotted_patterns, _dotted_match_score, _folded_identifiers, _query_dotted_names,
+                              _query_terms, _requested_name, pool, second_stems, settings, split_blocks, written_names)
 
 # What people say to each other and to an assistant in any conversation, whatever it is about.
 EVERYDAY = frozenset(map(_stem, """
@@ -457,9 +457,10 @@ def _named(query, records, project, own):
     bare = _fold(name).removesuffix(".md")
     found = {r["id"] for r in records if _fold(PurePosixPath(r["source"]).name).removesuffix(".md") == bare}
     if not found:  # else the name as a word of the title and of the text: MQTT is not MQTT-2
-        whole = re.compile(r"""(?<![^\s(“"'‘\[`])""" + re.escape(name.translate(_PLAIN)) + "(?=(?:['’](?:" + "|".join(sorted(_CASE_SUFFIX))
-                           + r""")?)?[.,:;!?…]{0,4}(?:$|[\s)\]”"`]))""")
-        found = {r["id"] for r in records if whole.search(unicodedata.normalize("NFC", str(r.get("title") or "")).translate(_PLAIN))}
+        whole = re.compile(r"""(?<![^\s(“"'‘\[`])""" + re.escape(name.translate(_PLAIN)) + "(?=(?:['’](?:"
+                           + "|".join(sorted(_CASE_SUFFIX)) + r""")?)?[.,:;!?…]{0,4}(?:$|[\s)\]”"`]))""")
+        found = {r["id"] for r in records
+                 if whole.search(unicodedata.normalize("NFC", str(r.get("title") or "")).translate(_PLAIN))}
     return found if len(found) == 1 else set()
 
 
@@ -547,7 +548,8 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
     asked = words.keys() - light if words and len(wordings) == 1 else set()
     asked = asked if len(asked) <= 3 else set()
     alone = _only_name(query, words, light) if automatic and words else None
-    wanted = set().union(*(form for word in _tokens(alone or "") & words.keys() for form in (*words[word], fixes.get(word, ()))))
+    wanted = set().union(*(forms for word in _tokens(alone or "") & words.keys()
+                           for forms in (*words[word], fixes.get(word, ()))))
     size, at, named = 24 if dotted or doubts or asked else 8, 0, set()
     while at < len(found) and (limit is None or len(chosen) < limit):
         _check_deadline()
