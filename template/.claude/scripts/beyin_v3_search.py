@@ -39,9 +39,9 @@ try:
     from beyin_v3_files import remove_file, sqlite_uri
 except ImportError:  # an older one or none beside this file (interrupted update, rollback)
     remove_file, sqlite_uri = os.unlink, lambda file, mode="ro": file.as_uri() + "?mode=" + mode
-from beyin_v3_passage import (ACK_WORDS, FLOOR, LONG_CHARS, LONG_TERMS, META_CHARS, _CODE, _compile_dotted_patterns,
-                              _dotted_match_score, _folded_identifiers, _query_dotted_names, _query_terms, _requested_name, pool,
-                              second_stems, settings, split_blocks)
+from beyin_v3_passage import (ACK_WORDS, FLOOR, LONG_CHARS, LONG_TERMS, META_CHARS, _CASE_SUFFIX, _CODE,
+                              _compile_dotted_patterns, _dotted_match_score, _folded_identifiers, _query_dotted_names, _query_terms, _requested_name, pool,
+                              second_stems, settings, split_blocks, written_names)
 
 # What people say to each other and to an assistant in any conversation, whatever it is about.
 EVERYDAY = frozenset(map(_stem, """
@@ -441,6 +441,9 @@ def _users_words(store, db, words, audience):
     return meant
 
 
+_PLAIN = str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU")
+
+
 def _named(query, records, project, own):
     """Those of `records` that the prompt asks for by name: "KVKK notunu göster" and "MQTT'yi aç" the only note of
     that name, "Lale Bahçe kararlar" the notes of that project whose names hold the rest."""
@@ -454,9 +457,31 @@ def _named(query, records, project, own):
     bare = _fold(name).removesuffix(".md")
     found = {r["id"] for r in records if _fold(PurePosixPath(r["source"]).name).removesuffix(".md") == bare}
     if not found:  # else the name as a word of the title and of the text: MQTT is not MQTT-2
-        whole = re.compile(r"""(?<![^\s(“"'‘\[`])""" + re.escape(name) + r"""(?=['’]?\w{0,4}[.,:;!?…]{0,4}(?:$|[\s)\]”"`]))""")
-        found = {r["id"] for r in records if whole.search(unicodedata.normalize("NFC", str(r.get("title") or "")))}
+        whole = re.compile(r"""(?<![^\s(“"'‘\[`])""" + re.escape(name.translate(_PLAIN)) + "(?=(?:['’](?:" + "|".join(sorted(_CASE_SUFFIX))
+                           + r""")?)?[.,:;!?…]{0,4}(?:$|[\s)\]”"`]))""")
+        found = {r["id"] for r in records if whole.search(unicodedata.normalize("NFC", str(r.get("title") or "")).translate(_PLAIN))}
     return found if len(found) == 1 else set()
+
+
+def _only_name(query, words, light):
+    """The one name a prompt asks about, as it was typed. None: it asks for more, or the name is no plain word."""
+    name, subject = _requested_name(query), words.keys() - light
+    if name is None and len(subject) == 1:
+        name = next((part for part in re.split(r"['’]\w*|[^\w.+#/-]+", query) if subject <= _tokens(part)), None)
+    return name if name and name.isalnum() else None
+
+
+def _stands(name, wanted, record):
+    """Whether a note names it: NET is not folder\\NET, NET-next, NET.txt or a part of an address."""
+    text = "\n".join((*_name_candidates(record), record["text"][:200_000]))
+    plain = []
+    for part in re.split(r"[\s|()\[\]{}<>“”\"`*~,;]+", unicodedata.normalize("NFC", text)):
+        part, _, ending = part.lstrip("'‘’#_-–—").rstrip(".:!?…'‘’_-–—").replace("’", "'").partition("'")
+        if not ending or ending in _CASE_SUFFIX:
+            plain += [piece for piece in part.replace("-", "").split("/", part.count("/") == 1) if piece.isalnum()]
+    if _LIGHT & wanted and written_names(name):  # VaR, and not every "var"
+        return any(piece.startswith(name) for piece in plain)
+    return not wanted.isdisjoint(_counts(" ".join(plain)))
 
 
 def _look(db, row, record, asked, dotted, doubts):
@@ -486,7 +511,7 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         length = sum(len(word) + 1 for word in wording.split() if len(word) <= 64)  # a pasted key or hash is one word
         # Beside the name of a project an everyday word is the topic: "Lale Bahçe kontrol listesi".
         common = frozenset() if own else EVERYDAY if about else _LIGHT
-        light = linked | {word for word in words if common & (words[word][0] | {word})}
+        light = linked | {word for word in words if common & (words[word][0] | {word})} - written_names(wording)
         rows, fixes, weights = rank(db, words, LEVELS[audience], length > LONG_CHARS or len(words) > LONG_TERMS, light, meant)
         spelled.append({**meant, **{word: near for word, near in fixes.items() if near}})
         doubts += [(word, stem, test, weights[stem]) for word, (stem, test) in second.items() if stem in weights]
@@ -521,6 +546,8 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
     enough = WHOLE if about else 1 if words.keys().isdisjoint(light) else 9
     asked = words.keys() - light if words and len(wordings) == 1 else set()
     asked = asked if len(asked) <= 3 else set()
+    alone = _only_name(query, words, light) if automatic and words else None
+    wanted = set().union(*(form for word in _tokens(alone or "") & words.keys() for form in (*words[word], fixes.get(word, ()))))
     size, at, named = 24 if dotted or doubts or asked else 8, 0, set()
     while at < len(found) and (limit is None or len(chosen) < limit):
         _check_deadline()
@@ -539,6 +566,8 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
                     continue
                 at = len(found)
                 break
+            if alone and not _stands(alone, wanted, fresh[id]):
+                continue
             line = 0
             chosen.append([score, fresh[id], number, second, wording])
     if certain and not chosen and config["floor"] < 1 and (own or _requested_name(query)):
@@ -625,7 +654,7 @@ def context_for(store, harness, query, project=None, audience="internal", status
     chosen, fixes, stale, partial = search(store, query, project, audience, statuses, min(limit, MOST) if strict else limit,
                                            strict, today, also, write, every=not strict)
     if strict:
-        return _strict_pack(chosen, limit, budget_chars, stale)
+        return _strict_pack(chosen, limit, budget_chars, stale, project)
     chosen, more = chosen[:2 * limit], len(chosen[2 * limit:])
     wording, records = {row[1]["id"]: row[4] for row in chosen}, [row[1] for row in chosen]
     # A note without the word that was typed is cut around the one that brought it.
@@ -663,7 +692,7 @@ def _corrections(query, fixes, records):
     return spelled
 
 
-def _strict_pack(chosen, limit, budget_chars, stale):
+def _strict_pack(chosen, limit, budget_chars, stale, project=None):
     """The passages that match, each note as whole as the room allows."""
     from beyin_v3_evidence import reference
     excerpts, evidence, matching, beside, wider = [], {}, {}, {}, {}
@@ -692,7 +721,9 @@ def _strict_pack(chosen, limit, budget_chars, stale):
         excerpts.append(matching[record["id"]][0])
         if len(found) > 1:
             wider[record["id"]].append(cut(found))
-    packed = pack_widened(excerpts, wider, limit, budget_chars, stale)
+    # A passage that finds no room is cut around the words that were asked.
+    packed = pack_widened(excerpts, wider, limit, budget_chars, stale, project=project,
+                          query={row[1]["id"]: row[4][:4000] for row in chosen})
     packed.evidence = {r["id"]: evidence[r["id"]] for r in packed["records"]}
     packed.matching, packed.beside = matching, beside
     return packed

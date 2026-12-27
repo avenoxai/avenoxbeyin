@@ -137,9 +137,10 @@ def _exact(record):
 
 
 def _holds(record, passage):
-    """Whether the delivered text carries this passage; its heading may be shared, so only the body counts."""
-    text = str(passage.get('text'))
-    return (text.partition('\n\n')[2] or text) in str(record.get('text'))
+    """Whether the delivered text carries this passage, whole or cut; its heading may be shared, so only the body counts."""
+    from beyin_v3 import CONTEXT_MARKER
+    text, shown = str(passage.get('text')), str(record.get('text'))
+    return (text.partition('\n\n')[2] or text) in shown or bool(shown) and shown.removesuffix(CONTEXT_MARKER) in text
 
 
 def receipt_key(receipt):

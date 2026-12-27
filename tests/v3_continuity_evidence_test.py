@@ -43,7 +43,8 @@ class ContinuityEvidenceTest(EvidenceFixture):
         follow, inherited = continuity.resolve(self.store, 'claude', 'session', 'bunu detaylandır', rt.pack_context([]), budget_chars=5000, now=101)
         self.assertTrue(inherited)
         # More room in the follow-up cannot reveal characters omitted on the first turn.
-        self.assertEqual(follow['records'][0]['text'], delivered['records'][0]['text'][:-len(rt.CONTEXT_MARKER)])
+        self.assertEqual(follow['records'][0]['text'].removeprefix('Manual\n\n'),
+                         delivered['records'][0]['text'][:-len(rt.CONTEXT_MARKER)].removeprefix('Manual\n\n'))
         self.assertNotIn('variants', rt.render_context(follow, 5000)[0])
 
     def test_legacy_and_malformed_ranges_fall_back_to_local_context(self):
