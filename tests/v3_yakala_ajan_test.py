@@ -465,6 +465,33 @@ class AgentAutomaticClientTest(AgentFiles):
         self.assertEqual(yakala.agent_settings(self.vault, self.state)['client'], 'kapali')
         self.spawned.assert_not_called()
 
+    def test_setup_prevalidates_client_switch_off_and_view_before_install(self):
+        # 1. Switching Claude (with --effort) to Codex clears client-specific args before validation.
+        opts = self.vault.parent / 'claude_opts.json'
+        opts.write_text(json.dumps({'extra_args': ['--effort', 'high']}), encoding='utf-8')
+        self.cli(['ajan', 'claude', '--ayar', str(opts)])
+        with patch.object(yakala, 'install', return_value={'web_clipper_sablonu': 'clipper.json'}) as installer:
+            result = json.loads(self.cli(['kur', '--ajan', 'codex', '--ajan-gorunum', 'gizli']))
+        installer.assert_called_once()
+        self.assertEqual(result['ajan']['ajan'], 'codex')
+        self.assertEqual(yakala.agent_settings(self.vault, self.state)['extra_args'], [])
+
+        # 2. `kur --ajan kapali` still succeeds when config.json points to a moved/old vault.
+        bad = dict(yakala._agent_defaults(self.vault), vault=str(self.vault.parent / 'old-vault'))
+        self.config_path.write_text(json.dumps(bad), encoding='utf-8')
+        with patch.object(yakala, 'install', return_value={'web_clipper_sablonu': 'clipper.json'}) as installer:
+            result = json.loads(self.cli(['kur', '--ajan', 'kapali']))
+        installer.assert_called_once()
+        self.assertEqual(result['ajan']['ajan'], 'kapali')
+
+        # 3. Invalid --ajan-gorunum (or --ajan-gorunum without --ajan) fails before install().
+        for argv in (['kur', '--ajan', 'kapali', '--ajan-gorunum', 'pencere'],
+                     ['kur', '--ajan-gorunum', 'pencere']):
+            with self.subTest(argv=argv), patch.object(yakala, 'install') as installer:
+                with self.assertRaises(ValueError):
+                    self.cli(argv)
+                installer.assert_not_called()
+
     def test_setup_without_agent_stays_off_even_in_an_agent_session(self):
         with patch.dict(os.environ, {'CLAUDECODE': '1'}), \
                 patch.object(sys.stdin, 'isatty', return_value=True), \
