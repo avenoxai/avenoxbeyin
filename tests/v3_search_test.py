@@ -248,6 +248,18 @@ class SearchTest(unittest.TestCase):
         self.assertEqual(self.ids("Ledün Matbaası", False), ["e"])
         self.assertNotIn("incomplete", looked.context_for("claude", "Ledün Matbaası", explicit=True))
 
+    def test_a_companion_file_answers_once_something_is_written_in_it(self):
+        from beyin_v3_companion import STARTERS
+        for name, text in STARTERS.items():
+            self.write("850-Companion/" + name, text.replace("\n", "\r\n") if name == "Core.md" else text)
+        for question in ("çalışma biçimim nasıl olsun", "kaynak bağlantılarını nereye yazdık", "kullanıcının tercihleri"):
+            self.assertEqual(self.ids(question, False), [], question)
+        self.assertEqual(self.ids("threads", False), ["850-Companion/Threads"])
+        self.store.close()
+        self.setUp()
+        self.write("850-Companion/Kurallar.md", STARTERS["Kurallar.md"] + "\n- Tarihleri gün ay yıl yaz.\n")
+        self.assertEqual(self.ids("tarihleri nasıl yazayım", False), ["850-Companion/Kurallar"])
+
     def test_a_prompt_gets_the_note_and_not_its_sync_copy(self):
         text = "# Bakkal\nİzmir dükkanı için süt siparişi\nsalı günü {} koli\nödeme nakit\n"
         self.write("dukkan.md", text.format(7))

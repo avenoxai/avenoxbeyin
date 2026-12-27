@@ -1957,9 +1957,13 @@ _FORM_GUIDE = _pattern(r"<!--.*?-->|^##[^\n]*|^#[ \t\r]*$", re.DOTALL | re.MULTI
 
 
 def blank_person_form(record):
-    """True for the seeded person form while nothing is written in it.
+    """True for the seeded person form while nothing is written in it, and for a companion file as it was installed.
 
     A user who fills in the form itself instead of a copy still finds what they wrote."""
+    from beyin_v3_companion import STARTERS
+    starter = STARTERS.get(str(record.get("source")).rpartition("/")[2])
+    if starter and str(record.get("text")).replace("\r\n", "\n") == starter:
+        return True
     if record.get("source") != MemoryStore.PERSON_TEMPLATE or record.get("title") or record.get("aliases"):
         return False
     text, facts = str(record.get("text") or ""), record.get("facts")

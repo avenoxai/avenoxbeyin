@@ -155,7 +155,7 @@ def _counts(text):
     return counts
 
 
-VERSION = "9:" + hashlib.sha256(" ".join(sorted(_counts(_PROBE))).encode()).hexdigest()[:16]
+VERSION = "10:" + hashlib.sha256(" ".join(sorted(_counts(_PROBE))).encode()).hexdigest()[:16]
 
 
 @contextmanager
