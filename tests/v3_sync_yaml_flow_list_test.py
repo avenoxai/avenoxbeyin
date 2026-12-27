@@ -222,12 +222,14 @@ class ReadHeaderTest(SyncCase):
 
     def test_a_private_hashtag_below_tags_without_a_dash_still_keeps_the_note_out(self):
         for lines in ('tags:\n  #gizli\n  #sağlık', 'tags:\n  - sağlık\n  #gizli', 'tags:\n#gizli\n  - sağlık', 'etiketler:\n  #özel',
-                      'tags:\n  #iş #özel', 'tags:\n  #kişisel #özel', 'tags:\n  - sağlık\n  #ÖZEL #iş'):
+                      'tags:\n  #iş #özel', 'tags:\n  #kişisel #özel', 'tags:\n  - sağlık\n  #ÖZEL #iş',
+                      'tags:\n#iş #özel', 'tags:\n#gizli\ntitle: a', 'Etiketler:\n- sağlık\n#iş #Özel/aile'):
             with self.subTest(lines=lines), self.assertRaisesRegex(ValueError, 'private'):
                 self.module.parse(f'---\n{lines}\n---\nm\n')
         for lines in ('tags:\n  #iş\n  - ev', 'tags:\n  - ev\n  # gizli değil', 'tags:\n  #iş #okul\n  - ev', 'tags:\n  #kişisel #günlük\n  - ev',
                       'tags:\n  #kişisel\n  - ev', 'tags:\n  #personal\n  - ev',
-                      'visibility: internal\ntags:\n  #gizli\n  - ev'):
+                      'visibility: internal\ntags:\n  #gizli\n  - ev', 'visibility: internal\ntags:\n  - ev\n#gizli',
+                      'tags:\n  - ev\n#iş #okul\ngizlilik: yok', 'tags:\n  - ev\n#visibility: private', 'tags:\n  - ev\n# özel değil'):
             with self.subTest(lines=lines):
                 self.assertEqual(self.module.parse(f'---\n{lines}\n---\nm\n')[0]['tags'], ['ev'])
 
