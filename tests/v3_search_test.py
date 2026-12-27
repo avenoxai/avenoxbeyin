@@ -233,6 +233,21 @@ class SearchTest(unittest.TestCase):
         self.assertEqual([r["id"] for r in found["records"]], ["a"])
         self.assertFalse((self.store.state_dir / core.INDEX).exists())
 
+    def test_a_command_finds_a_new_note_while_another_process_reads_the_index(self):
+        self.ids("kombi")
+        self.store.busy_timeout = 0
+        with closing(sqlite3.connect(self.store.state_dir / core.INDEX)) as reader:
+            reader.execute("BEGIN")
+            reader.execute("SELECT * FROM state").fetchall()
+            self.write("e.md", "Ledün Matbaası katalog provası perşembe.")
+            self.write("f.md", "Ledün Matbaası katalog provası iptal.", visibility="private")
+            self.assertEqual(self.ids("Ledün Matbaası", False), ["e"])
+            # One that may not write takes the index as it is, and says so.
+            looked = runtime.MemoryStore(self.store.state_dir, self.vault, read_only=True)
+            self.assertIn("incomplete", looked.context_for("claude", "Ledün Matbaası", explicit=True))
+        self.assertEqual(self.ids("Ledün Matbaası", False), ["e"])
+        self.assertNotIn("incomplete", looked.context_for("claude", "Ledün Matbaası", explicit=True))
+
     def test_a_waiting_replacement_does_not_leave_the_old_note_in_use(self):
         self.ids("kombi")
         self.write("yeni.md", "Kombi bakımı artık 20 Nisan'da.", supersedes="a")

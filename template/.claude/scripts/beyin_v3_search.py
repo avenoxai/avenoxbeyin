@@ -122,8 +122,8 @@ SPELLED_WEIGHT = 0.6  # of a word one letter away from the one that was written,
 WEAKER = 0.7  # an automatic turn leaves out notes below this share of the best one
 MOST = 3  # notes with one automatic turn
 ROOMY = 3 * PASSAGE  # a note up to this long is delivered whole where there is room, of a longer one the parts around
-FEW, PENDING = 5, 0.02  # so many notes and this share of the vault may wait for the index before an answer is a partial one
-INCOMPLETE = "Arama dizini ilk kez kuruluyor: notların hepsi aranmadı. Birkaç dakika sonra yeniden ara."
+FEW, PENDING = 5, 0.02  # so many notes and this share of the vault may wait for the index before an automatic turn is silent
+INCOMPLETE = "Arama dizini henüz tamam değil: notların hepsi aranmadı. Birkaç dakika sonra yeniden ara."
 STEP = 0.3  # seconds of one write: a prompt that wants to index its own change waits no longer
 _SCHEMA = (
     "CREATE TABLE state(made_for TEXT NOT NULL, sequence INTEGER NOT NULL, event TEXT NOT NULL)",
@@ -161,7 +161,7 @@ VERSION = "9:" + hashlib.sha256(" ".join(sorted(_counts(_PROBE))).encode()).hexd
 @contextmanager
 def _open(store, mode):
     """The index with the notes beside it. mode: "rwc", "ro" or "memory" for one that is gone with the connection."""
-    path, timeout = store.state_dir / INDEX, min(store.busy_timeout, 2.0)
+    path, timeout = store.state_dir / INDEX, min(store.busy_timeout, 1.0)
     if _context_deadline.get() is not None:
         timeout = min(timeout, max(0, _context_deadline.get() - time.monotonic()))
     if mode != "memory" and path.is_symlink():
@@ -656,7 +656,8 @@ def _ask(store, seconds, write, ask):
         if tried:
             break
         tried = True
-        fill(store, seconds, rebuild=damaged)
+        if fill(store, seconds, rebuild=damaged) is None and deadline is None:
+            break  # the file cannot be written: a command has the time to read every note again
     with _open(store, "memory") as db:
         return ask(db, _step(db, seconds))
 
@@ -672,11 +673,10 @@ def search(store, query, project=None, audience="internal", statuses=None, limit
     wordings = [query] if also is None or also == query else [query, also]
 
     def ask(db, waiting):
-        partial = waiting > FEW + PENDING * db.execute("SELECT COUNT(*) FROM vault.records").fetchone()[0]
-        if strict and partial:
-            return [], [], 0, partial
+        if strict and waiting > FEW + PENDING * db.execute("SELECT COUNT(*) FROM vault.records").fetchone()[0]:
+            return [], [], 0, True
         gone = store._superseded_ids() if waiting else ()  # a waiting note may replace one that would still be delivered
-        return *_find(store, db, wordings, project, audience, statuses, strict, None if every else limit, gone, today), partial
+        return *_find(store, db, wordings, project, audience, statuses, strict, None if every else limit, gone, today), bool(waiting)
     # A read-only store protects the notes, not this file: a prompt during a sync still keeps its progress. A search that
     # promised to write nothing (--no-sync, the panel) takes the index as it is.
     chosen, spelled, stale, partial = _ask(store, 1.0 if strict else 20.0, write and (strict or not store.read_only), ask)

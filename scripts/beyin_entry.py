@@ -2415,8 +2415,9 @@ def human_result(result, command, installed_version=None, *, brief=False):
         records = result.get('records', [])
         message = '\n\n'.join(plain_text(r.get('source', '')) + '\n' + terminal_text(r.get('text', ''))
                                 for r in records) or 'Eşleşen not bulunamadı. Daha az sözcükle ya da notun başlığıyla yeniden arayın.'
-        if result.get('hint'):
-            message += '\n' + plain_text(result['hint'])
+        for note in ('incomplete', 'hint'):
+            if result.get(note):
+                message += '\n' + plain_text(result[note])
     elif command == 'project-scope':
         action = result.get('action', 'list')
         if action == 'list':
