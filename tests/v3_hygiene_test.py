@@ -300,11 +300,8 @@ class HygieneTest(HygieneCase):
 
         inbox = hygiene.inbox_report(self.vault, self.state, now=self.now)
         rows = {row['folder']: row for row in inbox['folders']}
-        self.assertNotIn('Gelen Kutusu', rows)
-        self.assertEqual(rows['Inbox']['notes'], 1)
-        excluded_only = hygiene.inbox_report(self.vault, self.state, now=self.now, folders=['Gelen Kutusu'])
-        self.assertEqual(excluded_only['folders'], [])
-        self.assertFalse(excluded_only['attention'])
+        # What waits in an inbox that is not searched is still counted (PREFERENCES.md, İndeks dışı klasörler).
+        self.assertEqual(rows['Gelen Kutusu']['notes'], 1)
 
         closed = hygiene.closed_tasks(self.vault, days=30, now=self.now, state=self.state)
         self.assertEqual([entry['source'] for entry in closed['closed']], ['tasks/normal.md'])
