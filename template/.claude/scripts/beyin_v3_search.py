@@ -42,7 +42,7 @@ except ImportError:  # an older one or none beside this file (interrupted update
 from beyin_v3_passage import (ACK_WORDS, FLOOR, LONG_CHARS, LONG_TERMS, META_CHARS, _CASE_SUFFIX, _CODE,
                               _compile_dotted_patterns, _dotted_match_score, _folded_identifiers, _path_key, _query_dotted_names,
                               _query_terms, _requested_name, note_name, pool, second_stems, settings, split_blocks,
-                              written_names)
+                              numbered_labels, written_names)
 
 # What people say to each other and to an assistant in any conversation, whatever it is about.
 EVERYDAY = frozenset(map(_stem, """
@@ -100,7 +100,7 @@ _REMEMBERED = re.compile(r"\b(?!(?:artik|plastik|klasik|otomatik|grafik|pratik|e
 INDEX = "search.sqlite3"
 # Another way to read words is another index: the version holds what this release makes of a few. Not the Unicode
 # version: with two Pythons on one computer each would build the index of the other again.
-_PROBE = "Kütüphanesindeki notlarımızı güncellediler, kutudakini; running tests İstanbul ŞEHİR 2026 kurulmalı D-68 2026_481 2026-12-03 3 ocakta"
+_PROBE = "Kütüphanesindeki notlarımızı güncellediler, kutudakini; running tests İstanbul ŞEHİR 2026 kurulmalı D-68 2026_481 2026-12-03 3 ocakta 4. hafta"
 PASSAGE = 900  # characters
 TEXT_CHARS = 3_600_000  # leading text of a note that is searched
 BITS = 13  # a passage is note << BITS | its number
@@ -153,6 +153,8 @@ def _counts(text):
     counts = _folded_counts(folded)
     for word in _folded_identifiers(folded):  # D-68 is one word more, D68
         counts.setdefault(word, 1)
+    for word in numbered_labels(folded):
+        counts[word] = 1
     return counts
 
 
@@ -282,7 +284,8 @@ def _add(db, id, record, digest, rows):
         " ".join([str(len(spans)), *sorted(beside.union(fields, whole, *counts))]))).lastrowid
     rows += [(word, note << BITS, 600) for word in {*fields, *whole}]  # what a task is about says its text
     for number, found in enumerate(counts):
-        length = 1.2 * (0.25 + 0.75 * sum(found.values()) / 100)
+        size = sum(often for word, often in found.items() if ":" not in word)  # the number of a label is no word more
+        length = 1.2 * (0.25 + 0.75 * size / 100)
         for word in beside.union(found):
             often = found.get(word, 0) + 3 * (word in name) + (word in beside and word not in name)
             rows.append((word, note << BITS | number, round(2200 * often / (often + length))))
@@ -359,8 +362,8 @@ def _spelled(db, word, level):
 
 
 def rank(db, words, level, long=False, light=frozenset(), meant={}, aside=frozenset()):
-    """([[score, note id, digest, passage number, the note's second passage or None, share]], {word: spellings one letter
-    away}, {spelling: its weight}), best first.
+    """([[score, note id, digest, passage number, the note's second passage or None, share, what the number of a label adds
+    to the score]], {word: spellings one letter away}, {spelling: its weight}), best first.
 
     words: {word: [spellings, those of a vault without the first ones]}. meant: {word: the user's own words for it}.
     A score is counted in words that only one note holds: 1.0 is one such word, met once. share: how much of what was
@@ -395,19 +398,21 @@ def rank(db, words, level, long=False, light=frozenset(), meant={}, aside=frozen
     if not asked:
         return [], fixes, {}
     best, weights = {}, {row[1]: row[0] for row in asked}
-    for score, id, digest, number, held in db.execute(
+    for score, id, digest, number, held, plain in db.execute(
             f"WITH asked(weight, word, meant, subject) AS (VALUES {','.join(['(?,?,?,?)'] * len(asked))}), "
-            "held AS (SELECT passage, subject, MAX(weight * value) AS score FROM asked CROSS JOIN postings "
+            "held AS (SELECT passage, meant, subject, MAX(weight * value) AS score FROM asked CROSS JOIN postings "
             "USING (word) GROUP BY passage, meant), "
-            "added AS (SELECT passage, ROUND(SUM(score) / 1000, 6) AS score, SUM(subject) AS held FROM held "
-            "GROUP BY passage HAVING COUNT(*) >= ? OR MAX(subject) = 99) "
-            "SELECT score, id, digest, passage & ?, held FROM added JOIN notes ON note = passage >> ? "
+            "added AS (SELECT passage, ROUND(SUM(score) / 1000, 6) AS score, SUM(subject) AS held, "
+            "SUM(score * (instr(meant, ':') = 0)) / 1000 AS plain FROM held "
+            "GROUP BY passage HAVING SUM(instr(meant, ':') = 0) >= ? OR MAX(subject) = 99) "
+            "SELECT score, id, digest, passage & ?, held, plain FROM added JOIN notes ON note = passage >> ? "
             "WHERE level <= ? AND NOT retired ORDER BY score DESC, updated DESC, id, passage",
             [value for row in asked for value in row] + [LONG_TOGETHER if long else 1, (1 << BITS) - 1, BITS, level]):
         if id not in best:
-            best[id] = [score, id, digest, number, None, 9 if held >= 99 else held / len(subject) if subject else 0]
+            best[id] = [score, id, digest, number, None, 9 if held >= 99 else held / len(subject) if subject else 0, score]
         elif best[id][4] is None:
             best[id][4] = number
+        best[id][6] = min(best[id][6], best[id][0] - plain)  # another passage may hold more of the words
     return list(best.values()), fixes, weights
 
 
@@ -424,6 +429,7 @@ def _question(query, project, automatic):
     link holds, {word: (second stem, test)}). No words: nothing was asked."""
     own = _tokens(project or "")
     terms, joined = _query_terms(query, STOPWORDS, loose=not automatic)
+    terms = {term for term in terms if ":" not in term or term.partition(":")[0] not in own}
     if automatic and terms - own <= ACK_WORDS or terms <= own:
         return {}, own, set(), {}
     second = second_stems(query, terms, STOPWORDS)
@@ -471,7 +477,7 @@ def _named(query, records, project, own):
     """Those of `records` that the prompt asks for by name: "KVKK notunu göster" and "MQTT'yi aç" the only note of
     that name, "Lale Bahçe kararlar" the notes of that project whose names hold the rest."""
     if own and len(query) <= 160:
-        rest = _question(query, project, True)[0].keys()
+        rest = {word for word in _question(query, project, True)[0] if ":" not in word}
         found = {r["id"] for r in records if rest and rest <= _counts(" ".join(_name_candidates(r))).keys()}
         return found if len(found) <= 5 else set()  # a word many names hold asks for none of them
     name = _requested_name(query)
@@ -566,7 +572,9 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         length = sum(len(word) + 1 for word in wording.split() if len(word) <= 64)  # a pasted key or hash is one word
         # Beside the name of a project an everyday word is the topic: "Lale Bahçe kontrol listesi".
         common = frozenset() if own else EVERYDAY if about else _LIGHT
-        light = linked | {word for word in words if common & (words[word][0] | {word})} - written_names(wording)
+        # Lab 4 goes before Lab 3 by its number. What the number does not do is make a note certain: "2. maddeyi yap".
+        numbers = {word for word in words if ":" in word}
+        light = numbers | linked | {word for word in words if common & (words[word][0] | {word})} - written_names(wording)
         aside, person = _asked_of(wording, words, light) if automatic else (frozenset(), False)
         rows, fixes, weights = rank(db, words, LEVELS[audience], length > LONG_CHARS or len(words) > LONG_TERMS, light, meant, aside)
         spelled.append({**meant, **{word: near for word, near in fixes.items() if near}})
@@ -574,11 +582,11 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         for row in rows:  # a note is as good as the better wording says, and better when both bring it
             better, worse = sorted((best.get(row[1], [0]), [*row, wording]), key=lambda row: -row[0])
             # The number of a file stays certain, whichever wording holds it.
-            best[row[1]] = [better[0] + 0.3 * worse[0], *better[1:5], max(better[5:6] + worse[5:6]), better[6]]
+            best[row[1]] = [better[0] + 0.3 * worse[0], *better[1:5], max(better[5:6] + worse[5:6]), *better[6:]]
     found = sorted(best.values(), key=lambda row: -row[0]) if len(wordings) > 1 else list(best.values())
     if not asks and not automatic and project and own & _tokens(query):
         # Nothing but the name of the project: its notes, the latest ones first.
-        found = [[0, id, digest, 0, None, 0, query] for id, digest in db.execute(
+        found = [[0, id, digest, 0, None, 0, 0, query] for id, digest in db.execute(
             "SELECT id, digest FROM notes WHERE level <= ? AND NOT retired ORDER BY updated DESC, id", (LEVELS[audience],))]
     coded = [row for row in found if row[5] == 9]  # a code is certain, and then nothing else is
     numbered = any("/" in word and word[0].isdigit() for word in asks)
@@ -622,8 +630,8 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
             row[0] += 2 * BY_NAME + max((other[0] for other in found), default=0)
         found, stale = rows + [row for row in found if row[1] not in {named[1] for named in rows}], 0
     ratio = config["floor"] / FLOOR  # strict_floor of the user's settings moves the lines in the same proportion
-    line = certain = _needed(query, words) * ratio if automatic and words else 0
-    enough = WHOLE if about else 1 if person or words.keys().isdisjoint(light - aside) else 9
+    line = certain = _needed(query, words.keys() - numbers) * ratio if automatic and words else 0
+    enough = WHOLE if about else 1 if person or words.keys().isdisjoint(light - aside - numbers) else 9
     # "dolar ne kadar" is about the world, unless a note is called so; and Kerem is kere (kiram is kira) only by name.
     called = not about and not person and not aside.isdisjoint(light) or automatic and any(
         words[word][0].isdisjoint(weights) and _without_my(word) in weights for word in words)
@@ -641,7 +649,10 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
             named |= {row[1] for row in part if (record := fresh.get(row[1]) or days.get(row[1]))
                       and _look(db, row, record, asked, dotted, doubts)}
             part.sort(key=lambda row: -row[0] - BY_NAME * (row[1] in named))
-        for score, id, _, number, second, share, wording in part:
+        # "3. maddeyi kısalt" is a command: its words alone say whether notes are asked for, the number only which of them.
+        sure = max((row[0] - row[6] for row in part if row[1] in fresh),
+                   default=0) if line and numbers and not _REMEMBERED.search(_fold(query)) else math.inf
+        for score, id, _, number, second, share, _, wording in part:
             if id not in fresh:
                 continue
             # The best note a reader may get decides, not the best one there is.
@@ -656,14 +667,15 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
                     continue
                 at = len(found)
                 break
-            if share < 9 and score < line and (share < enough or score < NAMED * ratio or called and id not in named):
+            plain = min(score, sure)
+            if share < 9 and plain < line and (share < enough or plain < NAMED * ratio or called and id not in named):
                 if id in named or not chosen and score >= NAMED * ratio:  # a weaker one may hold more of what was asked
                     continue
                 at = len(found)
                 break
             if alone and not _stands(alone, wanted, fresh[id]):
                 continue
-            line = 0 if score >= line or not called else line
+            line = 0 if plain >= line or not called else line
             held = held if chosen else share
             chosen.append([score, fresh[id], number, second, wording])
     if limit is None or len(chosen) < limit:
@@ -678,7 +690,7 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
     chosen = chosen[:limit]
     # The new decision often stands only in the diary of a day. A day never comes by itself, the long ones match everything
     # (#43): one passage of one later day comes last, after the note that it may have changed.
-    for score, id, _, number, _, share, wording in sorted(found, key=lambda row: -row[0]) if days and chosen and limit > 1 else ():
+    for score, id, _, number, _, share, _, wording in sorted(found, key=lambda row: -row[0]) if days and chosen and limit > 1 else ():
         if score < CERTAIN * ratio:
             break
         if id in days and share >= held / 2 and (not alone or _stands(alone, wanted, days[id])) and _later(store, days[id], chosen[0][1]):
