@@ -8,7 +8,7 @@ import time
 import unicodedata
 
 from beyin_v3 import (STOPWORDS, _allowed_statuses, _explicit_query_tokens, _fold, _name_candidates, _pattern, _query_compounds, _question_roots,
-                      _status_allowed, _strict_terms, _tokens, asks_about_topic, blank_person_form, drop_name_endings,
+                      _status_allowed, _stem, _strict_terms, _tokens, asks_about_topic, blank_person_form, drop_name_endings,
                       empty_question, strip_query_fillers)
 
 FLOOR = 0.20  # strict_floor where nobody set one; CERTAIN moves with it
@@ -61,6 +61,16 @@ _DAY = re.compile(r"(?<![0-9.,:/])0?([1-9]|[12][0-9]|3[01]) (oca[kg]|subat|mart|
 _DATED = re.compile(r"(?<![0-9.-])(?:(?:19|20)[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])(?![0-9])"
                     r"|(0?[1-9]|[12][0-9]|3[01])\.(0?[1-9]|1[0-2])\.(?:19|20)[0-9]{2}(?![0-9]|\.[0-9]))")
 _GROUPED = re.compile(r"(?<![\w.,])[1-9]\d{0,2}(?:\.\d{3})+(?!\w|\.\d)")  # 18.500
+
+
+# Lab 4 is not Lab 3, and 4. hafta is not 3. hafta. "4 hafta" is how long something takes, 3.2 a version, 4/12 a date.
+_NUMBERED = re.compile(r"(?<![a-z0-9])(?:([a-z]{2,20})[ _#-]{0,2}0?([1-9][0-9]?)|"
+                       r"(?<![0-9][.,/:-])0?([1-9][0-9]?)\. ?([a-z]{2,20}))(?![a-z0-9]|[.,/:-][0-9])")
+
+
+def numbered_labels(folded):
+    """{"lab:4"}: a word and the number of one or two digits that belongs to it."""
+    return {f"{_stem(before or after)}:{number or first}" for before, number, first, after in _NUMBERED.findall(folded)}
 
 
 def _folded_identifiers(text):
@@ -191,6 +201,10 @@ def _query_terms(query, ignored, loose=False):
         # Of 2026/481 the year alone points to unrelated files, 18.500 is not 18 and 500, and C++ is not the letter.
         terms.difference_update(code[0] if code[-1] in "+#" else re.split("[/.]", code) if code[-1].isdigit() else ())
         terms.add(code)
+    # "1-2-3" picks from a list and "tamam 2" says yes: a number counts only beside a word that asks for something.
+    topic = terms - ACK_WORDS
+    terms.update(code for code in numbered_labels(_fold(query))
+                 if code.partition(":")[0] in topic or code.replace(":", "") in topic)
     return terms, compounds
 
 
