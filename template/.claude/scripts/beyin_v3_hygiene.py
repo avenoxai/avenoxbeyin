@@ -10,6 +10,7 @@ rejects unknown preference keys, so a rollback would break its doctor and hooks.
 Folder names are Turkish, may carry an emoji or number prefix and can arrive NFD-encoded from macOS or
 iCloud: fold them (NFC, Turkish İ/ı, ASCII) before any word match, or a rule silently stops applying.
 """
+from contextlib import suppress
 import codecs
 from datetime import datetime
 from itertools import islice
@@ -32,12 +33,7 @@ except ImportError:  # no beyin_v3_files.py beside this file (interrupted update
     def write_file(path, data, **_):
         from beyin_v3_update import atomic
         atomic(path, data)
-from beyin_v3 import (
-    SENSITIVE_WORDS as SENSITIVE_WORDS,
-    sensitive_fold as fold,
-    sensitive_excluded,
-    sensitive_source as sensitive_source,
-)
+from beyin_v3 import SENSITIVE_WORDS, sensitive_fold as fold, sensitive_excluded, sensitive_source
 try:
     from beyin_v3 import iso_date_text
 except ImportError:  # a 3.36.0 beyin_v3.py beside this file (interrupted update, rollback)
@@ -134,11 +130,16 @@ def _skip_top_folder(name, companions):
             any(SORU_SKIP_DIRS.fullmatch(word) for word in _name_words(name)))
 
 
+def _settings(value, defaults, name):
+    """value over defaults without its schema; an unknown key is refused."""
+    if not isinstance(value, dict) or value.get('schema', 1) != 1 or value.keys() - defaults.keys() - {'schema'}:
+        raise ValueError(name + ' settings accept only ' + ', '.join(sorted(defaults)))
+    return {key: value.get(key, default) for key, default in defaults.items()}
+
+
 def check_settings(value):
     """Validated hygiene settings; unknown keys, wrong types and out-of-range caps are refused."""
-    if not isinstance(value, dict) or set(value) - set(SETTINGS_DEFAULTS) - {'schema'} or value.get('schema', 1) != 1:
-        raise ValueError('hygiene settings accept only ' + ', '.join(sorted(SETTINGS_DEFAULTS)))
-    result = dict(SETTINGS_DEFAULTS, **{key: item for key, item in value.items() if key != 'schema'})
+    result = _settings(value, SETTINGS_DEFAULTS, 'hygiene')
     for key in ('word_cap_warning', 'folder_questions', 'promotion'):
         if type(result[key]) is not bool:
             raise ValueError(f'hygiene {key} must be on or off')
@@ -150,9 +151,7 @@ def check_settings(value):
 
 def check_inbox_settings(value):
     """Validated inbox report settings; unknown keys, wrong types and out-of-range thresholds are refused."""
-    if not isinstance(value, dict) or set(value) - set(INBOX_DEFAULTS) - {'schema'} or value.get('schema', 1) != 1:
-        raise ValueError('inbox report settings accept only ' + ', '.join(sorted(INBOX_DEFAULTS)))
-    result = dict(INBOX_DEFAULTS, **{key: item for key, item in value.items() if key != 'schema'})
+    result = _settings(value, INBOX_DEFAULTS, 'inbox report')
     if type(result['enabled']) is not bool:
         raise ValueError('inbox report must be on or off')
     folders = result['folders']
@@ -161,7 +160,7 @@ def check_inbox_settings(value):
         raise ValueError(f'inbox folders must be a list of at most {INBOX_MAX_FOLDERS} top-level folder names')
     for name in folders:
         if (not name.strip() or name != name.strip() or len(name) > 255 or '/' in name or '\\' in name or
-                name in ('.', '..') or name.startswith('.') or sensitive_excluded(name)):
+                name.startswith('.') or sensitive_excluded(name)):
             raise ValueError('inbox folder must be one visible top-level folder name, not a kasa-class folder: ' +
                              repr(name))
     if len({fold(name) for name in folders}) != len(folders):
@@ -333,12 +332,16 @@ def flat_front_value(value):
 
 def private_note(text):
     """True for a note doctor counts without its name: private, or a header that cannot say so."""
-    from beyin_v3 import effective_visibility
     from beyin_v3_sync import parse
     try:
         front, _ = parse(text)
     except (TypeError, ValueError, RecursionError):
         return True
+    return _private(front)
+
+
+def _private(front):
+    from beyin_v3 import effective_visibility
     return effective_visibility(front) not in ('public', 'internal')
 
 
@@ -361,23 +364,26 @@ def _excluded(relative, companions):
 
 
 def _shallow_newest(folder, cutoff):
-    """Newest mtime among the folder itself and its direct children; 0 when unreadable.
+    """(newest mtime among the folder itself and its direct children, 0 when unreadable; whether it is empty).
 
     Deliberately shallow, for the SessionStart path: no rglob, stops at the first entry newer than the
-    cutoff and after SHALLOW_LIMIT children, so a huge attachment folder cannot stall a hook.
+    cutoff and after SHALLOW_LIMIT children, so a huge attachment folder cannot stall a hook. A folder
+    newer than the cutoff is never called empty.
     """
     try:
         newest = folder.stat().st_mtime
         if newest > cutoff:
-            return newest
+            return newest, False
+        empty = True
         with os.scandir(folder) as entries:
             for entry in islice(entries, SHALLOW_LIMIT):
+                empty = False
                 newest = max(newest, entry.stat(follow_symlinks=False).st_mtime)
                 if newest > cutoff:
                     break
+        return newest, empty
     except OSError:
-        return 0
-    return newest
+        return 0, False
 
 
 def edited_paths(payload, limit=5, include_deleted=False):
@@ -483,9 +489,8 @@ def hook_cap_warning(vault, payload, cap=DEFAULT_CAP, harness=None, state=None):
 
     Only for harnesses whose adapter is proven to deliver it; the others stay silent.
     """
-    if harness is not None and harness not in ('claude', 'codex', 'pi', 'antigravity'):
-        return ''
-    if payload.get('hook_event_name') != 'PostToolUse':
+    if (harness not in (None, 'claude', 'codex', 'pi', 'antigravity')
+            or payload.get('hook_event_name') != 'PostToolUse'):
         return ''
     lines = []
     for path in edited_paths(payload):
@@ -502,14 +507,14 @@ def hook_cap_warning(vault, payload, cap=DEFAULT_CAP, harness=None, state=None):
         advice = ('dosya tek soruyu cevapliyorsa birak; birden fazla soruyu cevapliyorsa '
                   'alt dosyaya bol ve notlar arasina [[wikilink]] ile bagla.')
         rel_lower = relative.lower()
-        if rel_lower.startswith('tasks/') or rel_lower.startswith('gorevler/'):
+        if rel_lower.startswith(('tasks/', 'gorevler/')):
             advice = ('gorev notu cok uzun; aciklama kisaltip [[wikilink]] ile detay notuna bagla, '
                       'veya gorevi alt gorevlere bol.')
-        elif rel_lower.startswith('receipts/') or rel_lower.startswith('makbuz/'):
+        elif rel_lower.startswith(('receipts/', 'makbuz/')):
             advice = ('makbuz ozeti cok uzun; ozeti kisaltip detaylari iliskili notlara [[wikilink]] ile bagla. '
                       'Makbuz sadece ozet tutar, detay kaynakta kalir.')
-        elif rel_lower.startswith('daily/') or rel_lower.startswith('gunluk/'):
-            advice = ('gunluk kayit cok uzun; o gun icin ozet tut, detaylari konu notlarina [[wikilink]] ile bagla.')
+        elif rel_lower.startswith(('daily/', 'gunluk/')):
+            advice = 'gunluk kayit cok uzun; o gun icin ozet tut, detaylari konu notlarina [[wikilink]] ile bagla.'
         lines.append('Buyuk not: %s %d kelime - %d kelime tavan uzerinde. Bolum SINYALI, emir degil: '
                      '%s\n' % (display_name(relative), words, words - cap, advice))
     return ''.join(lines)
@@ -538,26 +543,19 @@ def folder_questions(vault, state, cooldown_days=14, limit=3):
     cutoff = now - cooldown_days * 86400
     questions = []
     for name in _user_folders(vault, companion_names(vault, state)):
-        folder = vault / name
-        newest = _shallow_newest(folder, cutoff)
+        newest, empty = _shallow_newest(vault / name, cutoff)
         stamp = state / 'soruldu' / (name + '.stamp')
-        if not newest or newest > cutoff:
-            if newest:
-                try:
-                    stamp.unlink(missing_ok=True)
-                except OSError:
-                    pass
+        if not newest:
+            continue
+        if newest > cutoff:
+            with suppress(OSError):
+                stamp.unlink(missing_ok=True)
             continue
         try:
             stamp.parent.mkdir(parents=True, exist_ok=True)
             stamp.touch(exist_ok=False)
         except OSError:
             continue  # already asked in this quiet period: silence until the folder warms
-        try:
-            with os.scandir(folder) as entries:
-                empty = next(entries, None) is None
-        except OSError:
-            empty = False
         questions.append('%s klasoru %d gundur %s. Kullaniciya sor: bu alanda yazmaya '
                          'deger bir not var mi? Varsa o klasor altina kaynakli not yaz; yoksa sadece soruyu '
                          'ilet, kendin bos icerik uretme.' % (display_name(name + '/'), int((now - newest) // 86400),
@@ -587,15 +585,13 @@ def touch_log(state, vault, payload):
     if not rows:
         return
     log = state / 'touch-log.tsv'
-    try:
+    with suppress(OSError):
         log.parent.mkdir(parents=True, exist_ok=True)
         with log.open('a', encoding='utf-8') as out:
             out.write(''.join(rows))
         if log.stat().st_size > 2000 * 90:
             lines = log.read_text(encoding='utf-8').splitlines(True)
             write_file(log, ''.join(lines[len(lines) // 2:]).encode('utf-8'), durable=False)
-    except OSError:
-        pass
 
 
 def promotion(vault, state, days=30, limit=8):
@@ -607,7 +603,7 @@ def promotion(vault, state, days=30, limit=8):
     counts = {}
     log = state / 'touch-log.tsv'
     if log.is_file() and not log.is_symlink():
-        try:
+        with suppress(OSError, ValueError):
             for line in log.read_text(encoding='utf-8').splitlines():
                 parts = line.split('\t')
                 if len(parts) < 2 or not parts[0].isdigit() or '/' not in parts[1]:
@@ -615,12 +611,10 @@ def promotion(vault, state, days=30, limit=8):
                 top = parts[1].split('/')[0]
                 if int(parts[0]) >= cutoff and not _skip_top_folder(top, companions):
                     counts[top] = counts.get(top, 0) + 1
-        except (OSError, ValueError):
-            pass
     hot = sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:limit]
     cold = []
     for name in _user_folders(vault, companions):
-        newest = 0 if name in counts else _shallow_newest(vault / name, cutoff)
+        newest = 0 if name in counts else _shallow_newest(vault / name, cutoff)[0]
         if newest and newest < cutoff:
             cold.append({'folder': name, 'days_quiet': int((now - newest) // 86400)})
     cold.sort(key=lambda entry: (-entry['days_quiet'], entry['folder']))
@@ -721,6 +715,16 @@ def note_text(raw):
     return text.replace('\r\n', '\n').replace('\r', '\n')
 
 
+def _markdown_files(folder, onerror=None):
+    """The visible notes below folder, sorted; no link is followed and no kasa-class folder is entered."""
+    for directory, folders, files in os.walk(folder, onerror=onerror):
+        folders[:] = sorted(name for name in folders if not name.startswith('.') and not sensitive_excluded(name))
+        for name in sorted(files):
+            path = Path(directory) / name
+            if name.lower().endswith('.md') and not name.startswith('.') and not path.is_symlink():
+                yield path
+
+
 def closed_tasks(vault, days=30, limit=20, now=None):
     """Tasks under tasks/ whose frontmatter says closed and whose file is `days` old; the oldest first.
 
@@ -735,25 +739,19 @@ def closed_tasks(vault, days=30, limit=20, now=None):
     folder = vault / 'tasks'
     if not folder.is_dir() or folder.is_symlink():
         return {'closed_count': 0, 'closed': [], 'truncated': False, 'days': days}
-    for directory, folders, files in os.walk(folder):
-        folders[:] = sorted(name for name in folders if not name.startswith('.') and not sensitive_excluded(name))
-        for name in sorted(files):
-            path = Path(directory) / name
-            if not name.lower().endswith('.md') or name.startswith('.') or path.is_symlink():
+    for path in _markdown_files(folder):
+        try:
+            modified = path.stat().st_mtime
+            if modified > cutoff:
                 continue
-            try:
-                modified = path.stat().st_mtime
-                if modified > cutoff:
-                    continue
-                text = note_text(path.read_bytes())
-                front, _ = parse(text)
-            except (OSError, TypeError, ValueError, RecursionError):
-                continue
-            if _status_word(dict(front, kind='task')) not in CLOSED_TASK_STATUSES:
-                continue
-            if private_note(text):
-                private += 1
-                continue
+            front, _ = parse(note_text(path.read_bytes()))
+        except (OSError, TypeError, ValueError, RecursionError):
+            continue
+        if _status_word(dict(front, kind='task')) not in CLOSED_TASK_STATUSES:
+            continue
+        if _private(front):
+            private += 1
+        else:
             closed.append({'source': path.relative_to(vault).as_posix(),
                            'days_old': int((now - modified) // 86400)})
     closed.sort(key=lambda entry: (-entry['days_old'], entry['source']))
@@ -823,26 +821,19 @@ def inbox_report(vault, state=None, max_items=10, max_days=7, now=None, folders=
             nonlocal error
             error = error or type(exc).__name__
 
-        for directory, subfolders, files in os.walk(entry, onerror=unreadable):
-            subfolders[:] = sorted(sub for sub in subfolders if not sub.startswith('.') and not sensitive_excluded(sub))  # walk follows no link
-            for file in sorted(files):
-                path = Path(directory) / file
-                if not file.lower().endswith('.md') or file.startswith('.') or path.is_symlink():
-                    continue
-                if len(captured) >= INBOX_FILE_LIMIT:
-                    partial = True
-                    break
-                try:
-                    if include_note is not None and not include_note(path):
-                        continue
-                    modified = _capture_time(path)
-                except OSError as exc:
-                    unreadable(exc)
-                    continue
-                if modified is not None:
-                    captured.append(modified)
-            if partial:
+        for path in _markdown_files(entry, unreadable):
+            if len(captured) >= INBOX_FILE_LIMIT:
+                partial = True
                 break
+            try:
+                if include_note is not None and not include_note(path):
+                    continue
+                modified = _capture_time(path)
+            except OSError as exc:
+                unreadable(exc)
+                continue
+            if modified is not None:
+                captured.append(modified)
         oldest_days = max(0, int((now - min(captured)) // 86400)) if captured else None
         row = {'folder': name, 'notes': len(captured), 'oldest_days': oldest_days,
                'attention': len(captured) >= max_items or (oldest_days is not None and oldest_days >= max_days)}
