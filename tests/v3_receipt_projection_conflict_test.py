@@ -398,13 +398,13 @@ class ReceiptProjectionConflictTest(unittest.TestCase):
                                            'refs': ['Paylaşım/Özet.md']}), encoding='utf-8')
         entry = self.vault / 'beyin.py'
         receipt = subprocess.run([sys.executable, str(entry), 'receipt', '--file', str(receipt_file)], env=self.env,
-                                 capture_output=True, text=True, timeout=60)
+                                 capture_output=True, text=True, encoding='utf-8', timeout=60)
         self.assertEqual(receipt.returncode, 0, receipt.stderr)
         view = self.vault / 'knowledge/v3/outcomes.md'
         view.write_bytes(view.read_bytes() + b'\nInstalled user annotation')
         before = view.read_bytes()
         context = subprocess.run([sys.executable, str(entry), 'context', 'Nebula memory canary'], env=self.env,
-                                 capture_output=True, text=True, timeout=60)
+                                 capture_output=True, text=True, encoding='utf-8', timeout=60)
         self.assertEqual(context.returncode, 0, context.stderr)
         result = json.loads(context.stdout)
         self.assertTrue(any(row['source'] == 'Paylaşım/Özet.md' for row in result['records']))
