@@ -1,147 +1,68 @@
-"""Regression tests for index.json excluded_dirs enforcement in extras/web-kopru."""
-import importlib.util
+"""The bridge honors path policy and index exclusions on all sources."""
 import json
-from pathlib import Path
-import sys
-import tempfile
-import types
-import unittest
+from unittest.mock import patch
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-WEB_KOPRU_PATH = REPO_ROOT / "extras" / "web-kopru" / "web_kopru.py"
+from tests.v3_extras_web_kopru_test import Bridge, bridge, write
+
+INSIDE = "gunluk-notlar/ic-not.md"
+OUTSIDE = "public-notes/acik.md"
 
 
-def _load_web_kopru():
-    sys.dont_write_bytecode = True
-    spec = importlib.util.spec_from_file_location("web_kopru_excluded_test", WEB_KOPRU_PATH)
-    module = importlib.util.module_from_spec(spec)
-    assert spec is not None and spec.loader is not None
-    spec.loader.exec_module(module)
-    return module
-
-
-class WebKopruExcludedDirsTest(unittest.TestCase):
+class WebKopruExcludedDirsTest(Bridge):
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self._tmp.name).resolve()
-        self.vault = self.root / "vault"
-        self.state = self.root / "state"
-        self.out = self.root / "BEYIN-OZET.md"
-        self.config = self.root / "kopru-config.json"
-        (self.vault / "🔮 850-Companion").mkdir(parents=True)
-        (self.vault / "🔮 850-Companion" / "Core.md").write_text(
-            "---\nvisibility: public\n---\nOrnek kimlik metni.\n", encoding="utf-8"
-        )
-        (self.vault / "gunluk-notlar").mkdir(parents=True)
-        (self.vault / "gunluk-notlar" / "ic-not.md").write_text(
-            "---\nvisibility: internal\n---\nGIZLI-HARIC-ICERIK-12345\n", encoding="utf-8"
-        )
-        (self.vault / "public-notes").mkdir(parents=True)
-        (self.vault / "public-notes" / "acik.md").write_text(
-            "---\nvisibility: public\n---\nPAYLASILABILIR-ICERIK-67890\n", encoding="utf-8"
-        )
-        self.state.mkdir(parents=True)
-        self.config.write_text(
-            json.dumps({"ek_notlar": ["gunluk-notlar/ic-not.md", "public-notes/acik.md"]}),
-            encoding="utf-8",
-        )
-        self.mod = _load_web_kopru()
+        super().setUp()
+        self.state.mkdir()
+        self.index = self.state / "index.json"
+        write(self.vault / INSIDE, "---\nvisibility: internal\n---\nIC-ORNEK\n")
+        write(self.vault / OUTSIDE, "---\nvisibility: public\n---\nACIK-ORNEK\n")
 
-    def tearDown(self):
-        self._tmp.cleanup()
-
-    def _run_ozet(self):
-        args = types.SimpleNamespace(
-            vault=str(self.vault),
-            out=str(self.out),
-            config=str(self.config),
-            state=str(self.state),
-            dry_run=False,
-            json=True,
-        )
-        import io
-        from contextlib import redirect_stdout
-
-        buf = io.StringIO()
-        with redirect_stdout(buf):
-            rc = self.mod.cmd_ozet(args)
-        return rc, json.loads(buf.getvalue())
+    def test_one_normalization_per_policy_entry_even_with_many_notes(self):
+        folder = "GUNLUK-NOTLAR"
+        write(self.policy, json.dumps({"local_only_folders": [folder, "acik.md"]}))
+        write(self.vault / "acik.md", "IC-ORNEK\n")
+        sibling = "gunluk-notlarim.md"
+        write(self.vault / sibling, "KOMSU\n")
+        core, _ = bridge._load_core_modules(self.vault)
+        jev = core["beyin_v3_jev"]
+        with patch.object(jev, "_policy_key", wraps=jev._policy_key) as key:
+            text, report = self.summary(INSIDE, OUTSIDE, "acik.md", sibling, state=self.state)
+        for path in (INSIDE, "acik.md"):
+            self.assertIn({"source": path, "reason": "remote_policy"}, report["skipped"])
+        self.assertNotIn("IC-ORNEK", text)
+        self.assertIn(OUTSIDE, report["included"])
+        self.assertIn("KOMSU", text)
+        self.assertEqual([c.args[0] for c in key.call_args_list].count(folder), 1)
 
     def test_skips_note_in_index_excluded_dir(self):
-        (self.state / "index.json").write_text(
-            json.dumps({"excluded_dirs": ["gunluk-notlar"]}), encoding="utf-8"
-        )
-        rc, report = self._run_ozet()
-        self.assertEqual(rc, 0)
-        summary = self.out.read_text(encoding="utf-8")
-        self.assertNotIn("GIZLI-HARIC-ICERIK-12345", summary)
-        self.assertIn("PAYLASILABILIR-ICERIK-67890", summary)
-        self.assertIn({"source": "gunluk-notlar/ic-not.md", "reason": "excluded_dir"}, report["skipped"])
-        self.assertNotIn("gunluk-notlar/ic-not.md", report["included"])
+        for folder, path in (("gunluk-notlar", INSIDE), ("kişisel", "KİŞİSEL/gunluk.md")):
+            with self.subTest(folder=folder):
+                write(self.vault / path, "---\nvisibility: internal\n---\nIC-ORNEK\n")
+                write(self.index, json.dumps({"excluded_dirs": [folder]}))
+                text, report = self.summary(path, OUTSIDE, state=self.state)
+                self.assertNotIn("IC-ORNEK", text)
+                self.assertIn("ACIK-ORNEK", text)
+                self.assertIn({"source": path, "reason": "excluded_dir"}, report["skipped"])
+                self.assertNotIn(path, report["included"])
 
     def test_root_only_exclusion_keeps_the_same_name_deeper(self):
-        deeper = self.vault / "public-notes" / "gunluk-notlar"
-        deeper.mkdir()
-        (deeper / "derin.md").write_text("---\nvisibility: public\n---\nDERIN-ICERIK-24680\n", encoding="utf-8")
-        self.config.write_text(json.dumps(
-            {"ek_notlar": ["gunluk-notlar/ic-not.md", "public-notes/gunluk-notlar/derin.md"]}), encoding="utf-8")
-        (self.state / "index-root.json").write_text(
-            json.dumps({"root_excluded_dirs": ["gunluk-notlar"]}), encoding="utf-8")
-        rc, report = self._run_ozet()
-        self.assertEqual(rc, 0, report)
-        summary = self.out.read_text(encoding="utf-8")
-        self.assertNotIn("GIZLI-HARIC-ICERIK-12345", summary)
-        self.assertIn("DERIN-ICERIK-24680", summary)
-
-    def test_skips_turkish_case_folded_excluded_dir(self):
-        (self.vault / "KİŞİSEL").mkdir(parents=True)
-        (self.vault / "KİŞİSEL" / "gunluk.md").write_text(
-            "---\nvisibility: internal\n---\nTURKCE-HARIC-ICERIK-54321\n", encoding="utf-8"
-        )
-        self.config.write_text(
-            json.dumps({"ek_notlar": ["KİŞİSEL/gunluk.md", "public-notes/acik.md"]}),
-            encoding="utf-8",
-        )
-        (self.state / "index.json").write_text(
-            json.dumps({"excluded_dirs": ["kişisel"]}), encoding="utf-8"
-        )
-        rc, report = self._run_ozet()
-        self.assertEqual(rc, 0)
-        summary = self.out.read_text(encoding="utf-8")
-        self.assertNotIn("TURKCE-HARIC-ICERIK-54321", summary)
-        self.assertIn("PAYLASILABILIR-ICERIK-67890", summary)
-        self.assertIn({"source": "KİŞİSEL/gunluk.md", "reason": "excluded_dir"}, report["skipped"])
+        deeper = "public-notes/gunluk-notlar/derin.md"
+        write(self.vault / deeper, "---\nvisibility: public\n---\nDERIN-ORNEK\n")
+        write(self.state / "index-root.json", json.dumps({"root_excluded_dirs": ["gunluk-notlar"]}))
+        text, _ = self.summary(INSIDE, deeper, state=self.state)
+        self.assertNotIn("IC-ORNEK", text)
+        self.assertIn("DERIN-ORNEK", text)
 
     def test_open_tasks_leave_out_the_files_the_index_never_reads(self):
-        (self.vault / "tasks" / "ev").mkdir(parents=True)
         for name in ("ev/kira.md", "ev/kira (Ayşe conflicted copy 2026-10-06).md", "AGENTS.md", ".taslak.md"):
-            (self.vault / "tasks" / name).write_text("# Başlık\n", encoding="utf-8")
-        rc, report = self._run_ozet()
-        self.assertEqual(rc, 0, report)
-        self.assertEqual([name for name in report["included"] if name.startswith("tasks/")], ["tasks/ev/kira.md"])
+            write(self.vault / "tasks" / name, "# Başlık\n")
+        _, report = self.summary(state=self.state)
+        tasks = {name for name in report["included"] if name.startswith("tasks/")}
+        self.assertEqual(tasks, {"tasks/t-open.md", "tasks/ev/kira.md"})
 
-    def test_fails_closed_when_tasks_dir_is_in_index_exclusions(self):
-        (self.vault / "tasks").mkdir(parents=True)
-        (self.vault / "tasks" / "gizli-gorev.md").write_text(
-            "---\nstatus: open\nvisibility: internal\n---\n# GIZLI-GOREV-99999\n",
-            encoding="utf-8",
-        )
-        (self.state / "index.json").write_text(
-            json.dumps({"excluded_dirs": ["tasks"]}), encoding="utf-8"
-        )
-        rc, report = self._run_ozet()
-        self.assertEqual(rc, 1)
-        self.assertEqual(report["status"], "error")
-        self.assertIn("index_exclusions_invalid", report["error"])
-        self.assertFalse(self.out.exists())
-
-    def test_fails_closed_when_index_json_is_corrupt_and_no_last_applied(self):
-        (self.state / "index.json").write_text("{broken-json", encoding="utf-8")
-        rc, report = self._run_ozet()
-        self.assertEqual(rc, 1)
-        self.assertEqual(report["status"], "error")
-        self.assertFalse(self.out.exists())
-
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_invalid_exclusions_stop_export(self):
+        for data in ('{"excluded_dirs": ["tasks"]}', "{broken-json"):
+            with self.subTest(data=data):
+                write(self.index, data)
+                _, report = self.summary(state=self.state, ok=False)
+                self.assertEqual(report["status"], "error")
+                self.assertIn("index_exclusions_invalid", report["error"])

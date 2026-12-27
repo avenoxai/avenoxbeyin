@@ -194,15 +194,8 @@ composer.addPass(bitis);   // guncelle(T): bitis.uniforms.uZaman.value = T;
 
 ## 8. Denetim parametreleri
 
-Şablonun `motor.js`'i şunları verir; kendi sahnende sahneye özel olanları ekle:
-
-| Parametre | Ne yapar |
-|---|---|
-| `?t=6.5` | Zamanı dondurur; aynı T her yüklemede aynı kare |
-| `?demo=1` | Etkileşimli sahne kendi kendine oynar |
-| `?nopost=1` | Post zincirini atlar |
-| `?masa=1&aci=yan` | Döner tabla, yalnız kahraman ([KAHRAMAN.md](KAHRAMAN.md)) |
-| `?yakin=1` | Masada yakın plan |
+Temel kipler [sahne kurallarında](sablon/KURALLAR.md), sabit açılar
+[döner tabla rehberinde](KAHRAMAN.md). Sahneye özel kipleri kendin ekle.
 
 Sık eklenenler: `?debug=1`, `?nobloom=1`, `?cam=2` (tek çekime kilitle). `console.warn` satırları
 `bak.mjs` raporunun `konsolUyarilari` alanına düşer, `ok`'u bozmaz. Ölçüm render'dan hemen sonra
