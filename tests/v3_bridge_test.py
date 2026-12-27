@@ -2552,7 +2552,7 @@ assert bridge['hook_arguments'](command) == paths
         text = target.read_text(encoding='utf-8')
         self.assertIn(bridge.OPENCODE_MARKER, text)
         # The module is the same for every install; paths and roots live in the settings file.
-        self.assertEqual(text, bridge.opencode_plugin_content())
+        self.assertEqual(text, bridge.OPENCODE_PLUGIN)
         self.assertNotIn(str(self.vault), text)
         data = json.loads(settings.read_text(encoding='utf-8'))
         self.assertEqual(data['managed_by'], 'beyin-v3-bridge')
