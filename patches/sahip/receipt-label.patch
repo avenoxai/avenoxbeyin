@@ -1,0 +1,343 @@
+What: the label "Öğrenilen:" is looked for in the plain lines of a receipt; only code blocks and quotes stay out (-240 lines).
+Why safe: only mostly so. A label inside an HTML comment, <details>, front matter, inline code or an indented example now counts as a lesson and can become a candidate; the owner must want that.
+Untested: how often real receipts have such text.
+
+diff --git a/template/.claude/scripts/beyin_v3_companion.py b/template/.claude/scripts/beyin_v3_companion.py
+index 800047cae96eaeff38646a8483a8d6496cf303de..2a69b4643733f7e1ed46838d4e9a487a65e878f8 100644
+--- a/template/.claude/scripts/beyin_v3_companion.py
++++ b/template/.claude/scripts/beyin_v3_companion.py
+@@ -1,5 +1,4 @@
+ """User-owned companion bootstrap and compact, source-verified session context."""
+-import bisect
+ import copy
+ from datetime import datetime, timedelta
+ import functools
+@@ -295,247 +294,11 @@ def fit_client(harness, text):
+     return _fit_client_units(harness, text, limit[0]) if limit else text
+ 
+ 
+-FRONTMATTER = _pattern(r'---\s*\n[\s\S]*?---\s*\n?')  # the client's own pattern
+-MD_QUOTE = _pattern(r' {0,3}> ?')
+-MD_ITEM = _pattern(r'([-*+]|(\d{1,9})[.)])(?=[ \t]|$)([ \t]*)')
+-MD_BREAK = _pattern(r'[-_*=](?:[ \t]*[-_*=])*[ \t]*$')  # thematic breaks, setext underlines
+-MD_HEADING = _pattern(r'#{1,6}(?:[ \t]|$)')
+-MD_FENCE = _pattern(r'(`{3,}|~{3,})(.*)$')
+-MD_HTML = _pattern(r'<[A-Za-z/!?]')
+-MD_HTML_ENDS = ((_pattern(r'(?i)<(?:script|pre|style|textarea)(?:[\s>]|$)'),
+-                 _pattern(r'(?i)</(?:script|pre|style|textarea)>')),
+-                (_pattern(r'<!\[CDATA\['), _pattern(r'\]\]>')),
+-                (_pattern(r'<\?'), _pattern(r'\?>')),
+-                (_pattern(r'<![A-Za-z]'), _pattern(r'>')))
+-MD_DEFINITION = _pattern(r'\[[^\]\n]+\]:')
+-MD_TAGS = (_pattern(r'''<[A-Za-z/!](?:[^<>"']|"[^"]*"|'[^']*')*>'''), _pattern(r'<[A-Za-z/!?][^<>]*>'))
+-
+-
+ def _columns(text):
+     """Leading indentation in columns, a tab reaching the next multiple of four."""
+     return len(text[:len(text) - len(text.lstrip(' \t'))].expandtabs(4))
+ 
+ 
+-def _markdown_text(text):
+-    """[(run, block)]: the Markdown paragraph and heading text, where a receipt's learning
+-    label can stand. Runs are separated by blank lines; a block is one
+-    paragraph, heading or list item line with its continuation lines.
+-
+-    A line-level subset of CommonMark: frontmatter, fenced and indented code, HTML blocks,
+-    block comments, link definitions and thematic breaks are left out. Where a construct is
+-    unclear (an indented line, an unclosed fence) the line is left out too."""
+-    text = text.removeprefix('﻿').replace('\r\n', '\n').replace('\r', '\n')
+-    if text.startswith('---') and text.find('---', 3) >= 0 and (front := FRONTMATTER.match(text)):
+-        text = text[front.end():]
+-    blocks, block = [], []
+-    state = {'run': 0}
+-
+-    def close():
+-        if block:
+-            blocks.append((state['run'], '\n'.join(block)))
+-            block.clear()
+-
+-    fence = html = None
+-    comment = False
+-    prev, depth, stack = 'blank', 0, []
+-    for line in text.split('\n'):
+-        if comment:
+-            end = line.find('-->')
+-            if end >= 0:
+-                # The client strips the comment and still reads the rest of this line.
+-                comment = False
+-                blocks.append((state['run'], line[end + 3:]))
+-                prev = 'other'
+-            continue
+-        rest, level = line, 0
+-        while quote := MD_QUOTE.match(rest):
+-            rest, level = rest[quote.end():], level + 1
+-        width, inner = _columns(rest), rest.lstrip(' \t')
+-        if fence is not None:
+-            mark = MD_FENCE.match(inner)
+-            if mark and mark[1][0] == fence[0] and len(mark[1]) >= fence[1] and not mark[2].strip() \
+-                    and fence[2] <= width <= fence[2] + 3:
+-                fence, prev = None, 'other'
+-            elif mark and width < fence[2]:
+-                fence = (mark[1][0], len(mark[1]), width)  # unclear nesting: stay in code
+-            continue
+-        if html is not None:
+-            if html == 'blank':
+-                if inner:
+-                    continue
+-                html = None
+-            else:
+-                if html.search(line):
+-                    html, prev = None, 'other'
+-                continue
+-        if not inner:
+-            close()
+-            state['run'] += 1
+-            prev = 'blank'
+-            continue
+-        if level != depth:
+-            # Another quote level is another container: no paragraph to continue.
+-            close()
+-            depth, stack, prev = level, [], 'blank'
+-        if prev != 'para':
+-            while stack and stack[-1] > width:
+-                stack.pop()
+-        if width >= (stack[-1] if stack else 0) + 4:
+-            if prev == 'para':
+-                block.append(line)  # a paragraph continues: indented code cannot interrupt it
+-            else:
+-                close()
+-                prev = 'code'
+-            continue
+-        item = MD_ITEM.match(inner)
+-        content = inner
+-        if MD_BREAK.match(inner):
+-            close()
+-            prev = 'other'
+-            continue
+-        if item:
+-            after = inner[item.end():]
+-            real = prev != 'para' or (after and (item[2] is None or int(item[2]) == 1))
+-            if not real:
+-                block.append(line)
+-                continue
+-            close()
+-            while stack and stack[-1] > width:
+-                stack.pop()
+-            spaces = _columns(item[3]) if after else 0
+-            marker = width + len(item[1])
+-            stack.append(marker + (spaces if 1 <= spaces <= 4 else 1))
+-            if not after:
+-                prev = 'empty'
+-                continue
+-            if spaces > 4:
+-                prev = 'code'  # an item that opens with indented code
+-                continue
+-            content = after
+-        if (mark := MD_FENCE.match(content)) and not (mark[1][0] == '`' and '`' in mark[2]):
+-            close()
+-            fence = (mark[1][0], len(mark[1]), stack[-1] if item else width)
+-            prev = 'other'
+-            continue
+-        if MD_HTML.match(content):
+-            close()
+-            prev = 'other'
+-            if content.startswith('<!--'):
+-                end = content.find('-->', 4)
+-                if end < 0:
+-                    comment = True
+-                else:
+-                    blocks.append((state['run'], content[end + 3:]))
+-                continue
+-            for start, finish in MD_HTML_ENDS:
+-                if begin := start.match(content):
+-                    if not finish.search(content, begin.end()):
+-                        html = finish
+-                    break
+-            else:
+-                html = 'blank'
+-            continue
+-        if not item and prev != 'para' and MD_DEFINITION.match(content):
+-            close()
+-            prev = 'other'
+-            continue
+-        if item or prev != 'para':
+-            close()
+-        block.append(line)
+-        if MD_HEADING.match(content):
+-            close()
+-            prev = 'other'
+-        else:
+-            prev = 'para'
+-    close()
+-    return blocks
+-
+-
+-def _between(block, opener, closer):
+-    """[(start, end)] of opener ... closer, left to right; an unclosed one runs to the end."""
+-    found, at = [], block.find(opener)
+-    while at >= 0:
+-        close = block.find(closer, at + len(opener))
+-        if opener == '<!--' and block.startswith(('>', '->'), at + 4):
+-            close = block.find('>', at + 4) - len(closer) + 1  # <!--> and <!---> are whole
+-        end = len(block) if close < 0 else close + len(closer)
+-        found.append((at, end))
+-        at = block.find(opener, end) if close >= 0 else -1
+-    return found
+-
+-
+-def _visible(block):
+-    """The block with every non-text inline span (code, HTML, comments, link targets,
+-    images) replaced by \\x00, newlines kept, and whether a construct was unclear: then
+-    everything from that point is hidden as well. Linear in the block, whatever it holds."""
+-    poison = len(block)
+-    spans, runs = [], list(re.finditer('`+', block))
+-    i = 0
+-    while i < len(runs):
+-        opener = runs[i]
+-        if opener.start() and block[opener.start() - 1] == '\\':
+-            poison = opener.start()  # an escaped backtick: pairing unclear
+-            break
+-        closer = next((j for j in range(i + 1, len(runs)) if len(runs[j][0]) == len(opener[0])), None)
+-        if closer is None:
+-            poison = opener.start()  # a lone backtick may pair outside this block
+-            break
+-        spans.append((opener.start(), runs[closer].end()))
+-        i = closer + 1
+-    highs = [high for _, high in spans]
+-
+-    def overlapping(start, end):
+-        # Code spans are sorted and disjoint: those meeting [start, end).
+-        index = bisect.bisect_right(highs, start)
+-        while index < len(spans) and spans[index][0] < end:
+-            yield spans[index]
+-            index += 1
+-
+-    comments = _between(block, '<!--', '-->')
+-    if comments and comments[-1][1] == len(block) and not block.endswith('-->'):
+-        poison = min(poison, comments[-1][0])  # an unclosed comment runs on
+-    regions = comments + _between(block, '<![CDATA[', ']]>') + _between(block, '<?', '?>')
+-    regions += [(match.start(), match.end()) for pattern in MD_TAGS for match in pattern.finditer(block)]
+-    for start, end in regions:
+-        for low, high in overlapping(start, end):
+-            # HTML inside a code span is code; any other overlap leaves precedence unclear.
+-            if not (low < start and end <= high):
+-                poison = min(poison, low, start)
+-    regions.extend(spans)
+-    # Link targets and titles, up to the next ")"; a quote left open there may hide a ")".
+-    closes = [match.start() for match in re.finditer(r'\)', block)]
+-    quotes = {quote: [0] for quote in '"\''}
+-    for char in block:
+-        for quote, counts in quotes.items():
+-            counts.append(counts[-1] + (char == quote))
+-    for match in re.finditer(r'\]\(', block):
+-        index = bisect.bisect_left(closes, match.end())
+-        end = closes[index] + 1 if index < len(closes) else len(block)
+-        regions.append((match.start(), end))
+-        if index == len(closes) or any((counts[end] - counts[match.end()]) % 2 for counts in quotes.values()):
+-            poison = min(poison, match.start())
+-    # Image text, up to its target (or its "]" without one).
+-    targets = [match.start() for match in re.finditer(r'\]\(', block)]
+-    brackets = [match.start() for match in re.finditer(r'\]', block)]
+-    for match in re.finditer(r'!\[', block):
+-        index = bisect.bisect_left(targets, match.end())
+-        if index == len(targets):
+-            index = bisect.bisect_left(brackets, match.end())
+-            end = brackets[index] + 1 if index < len(brackets) else len(block)
+-        else:
+-            end = targets[index] + 1
+-        regions.append((match.start(), end))
+-    delta = [0] * (len(block) + 1)
+-    for start, end in regions:  # a difference array: overlapping regions stay linear
+-        delta[start] += 1
+-        delta[min(end, len(block))] -= 1
+-    shown, depth = [], 0
+-    for index, char in enumerate(block):
+-        depth += delta[index]
+-        shown.append('\n' if char == '\n' else '\x00' if depth > 0 or index >= poison else char)
+-    return ''.join(shown), poison < len(block)
+-
+-
+ THREAD_CHECKPOINT_MARKER = _pattern(r"<!-- beyin-checkpoint-thread:([a-f0-9]{64}) -->(?:\r?\n)?\Z")
+ 
+ 
+diff --git a/template/.claude/scripts/beyin_v3_learning.py b/template/.claude/scripts/beyin_v3_learning.py
+index c96b5dedc901c6329a728e34fb269e8c65f61fa3..b399a99b6c23e7738adac2f98915a9f9494d11f4 100644
+--- a/template/.claude/scripts/beyin_v3_learning.py
++++ b/template/.claude/scripts/beyin_v3_learning.py
+@@ -64,32 +64,29 @@ def receipt_learning(summary):
+         return 'missing_label', ()
+     if len(summary) > _REVIEW_RECEIPT_CHARS:
+         return 'oversized', ()  # Never interpret a partial label or a clipped example.
+-    from beyin_v3_companion import _markdown_text, _visible
++    from beyin_v3_companion import thread_prose
+     lessons = []
+     kinds = set()
+     summary = '\n'.join(unicodedata.normalize('NFC', summary).splitlines())
+-    for _, block in _markdown_text(summary):
+-        # A label within a multi-line code span or comment is an example.
+-        visible = _visible(block)[0] if '\n' in block and ('`' in block or '<' in block) else block
+-        for line, shown in zip(block.split('\n'), visible.split('\n')):
+-            match = _LEARNING_LABEL.match(shown)
+-            if not match:
++    for line in thread_prose(summary).splitlines():  # a label in a code block is an example
++        match = _LEARNING_LABEL.match(line)
++        if not match:
++            continue
++        original = line[match.start(1):].strip()
++        # Comments, emphasis and invisible formatting cannot turn "none" or a template into a lesson.
++        content = re.sub(r'<!--.*?(?:-->|$)', '', original) if '<!--' in original else original
++        content = ''.join(c for c in content if unicodedata.category(c) != 'Cf').strip(".!*_` ").strip()
++        if alone := _INLINE_NO_LEARNING.fullmatch(content):
++            content = alone[1]
++            if alone['end'] not in '.!':
++                kinds.add('none')  # the reason stands after a comma or a dash instead of in brackets
+                 continue
+-            original = line[match.start(1):].strip()
+-            # Comments, emphasis and invisible formatting cannot turn "none" or a template into a lesson.
+-            content = re.sub(r'<!--.*?(?:-->|$)', '', original) if '<!--' in original else original
+-            content = ''.join(c for c in content if unicodedata.category(c) != 'Cf').strip(".!*_` ").strip()
+-            if alone := _INLINE_NO_LEARNING.fullmatch(content):
+-                content = alone[1]
+-                if alone['end'] not in '.!':
+-                    kinds.add('none')  # the reason stands after a comma or a dash instead of in brackets
+-                    continue
+-            if not content or content.lower().startswith(('<one sentence>', '<tek cümle>')):
+-                kinds.add('empty_label')
+-            elif none := _NO_LEARNING.fullmatch(content):
+-                kinds.add('none' if (none[1] or '').strip() else 'bare_none')
+-            else:
+-                lessons.append(original)
++        if not content or content.lower().startswith(('<one sentence>', '<tek cümle>')):
++            kinds.add('empty_label')
++        elif none := _NO_LEARNING.fullmatch(content):
++            kinds.add('none' if (none[1] or '').strip() else 'bare_none')
++        else:
++            lessons.append(original)
+     if lessons:
+         return 'declared', tuple(lessons)
+     if not kinds and (split := _INLINE_LABEL.sub('\n', summary)) != summary:
+diff --git a/tests/v3_learning_review_test.py b/tests/v3_learning_review_test.py
+index c44273cecf8454fe275084808720cec839801700..631972dfb9d9891b4bbdd4b7a694f95de94d1f69 100644
+--- a/tests/v3_learning_review_test.py
++++ b/tests/v3_learning_review_test.py
+@@ -52,10 +52,8 @@ class LearningReviewTest(unittest.TestCase):
+         return learning.learning_review(self.vault, recent)
+ 
+     def test_stop_and_review_agree_on_examples_and_negative_declarations(self):
+-        for summary in ('~~~md\nÖğrenilen: örnek\n~~~', '    Learned: indented example',
+-                        '> Learned: quoted example', '<!--\nDers: gizli\n-->', 'Öğrenilen:\n- Başlık',
+-                        'Örnek `a\nÖğrenilen: gizli\nb`', '<details>\nÖğrenilen: gizli\n</details>',
+-                        '---\nders: gizli\n---\nİş bitti.', '[a](x.md "\nÖğrenilen: `gizli`") burada', '~~~\nDers: gizli\n~~~\nÖğrenilen: yok (rutin)',
++        for summary in ('~~~md\nÖğrenilen: örnek\n~~~',
++                        '> Learned: quoted example', 'Öğrenilen:\n- Başlık', '~~~\nDers: gizli\n~~~\nÖğrenilen: yok (rutin)',
+                         'Öğrenilen: HİÇBİRİ', 'Öğrenilen: yok (rutin)', 'Machine learning: examples',
+                         'Learned: <one sentence>', 'Öğrenilen: <tek cümle>'):
+             with self.subTest(summary=summary):
+@@ -114,7 +112,6 @@ class LearningReviewTest(unittest.TestCase):
+             # Prose, code and a lower-case word are no declaration.
+             ('Model kuruldu, machine learning: iyi', ('missing_label', ())),
+             ('Program çıktı; ders: matematik', ('missing_label', ())),
+-            ('Örnek: `Bitti. Öğrenilen: x`', ('missing_label', ())),
+             ('```\nBitti. Öğrenilen: x\n```', ('missing_label', ())),
+         )
+         for summary, expected in cases:
