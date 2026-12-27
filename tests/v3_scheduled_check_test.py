@@ -216,7 +216,7 @@ class NotifyTest(RunCase):
         for part in ('sync cakismasi (2)', 'hook uyarisi (1)', 'skill/talimat cakismasi (1)', 'beyin.py doctor'):
             self.assertIn(part, self.shown[0])
         self.assertIn('hatirlatma', self.shown[1])
-        self.assertIn('giderildi', self.shown[2])
+        self.assertEqual(self.shown[2], 'Beyin: sorunlar giderildi, kasa saglikli.')
         self.assertFalse(notice.exists(), 'recovery takes back the unsaid line')
         self.assertFalse(any(PRIVATE in text or '.md' in text for text in self.shown))
 
@@ -305,8 +305,9 @@ class NotifyTest(RunCase):
                 self.step(HEALTHY)
                 self.assertEqual(self.step(TROUBLED)[0]['notification'], answer)
                 line = scheduled.session_notice(self.state)
-                self.assertIn('sync cakismasi (2)', line)
-                self.assertEqual(len(line.splitlines()), 1)
+                self.assertTrue(line.startswith('Zamanlanmis denetim dikkat gerektiren bir sonuc buldu; '
+                                                'kullaniciya soyle: Beyin: sync cakismasi (2)'), line)
+                self.assertTrue(line.endswith('\n') and line.count('\n') == 1)
                 self.assertEqual(scheduled.session_notice(self.state), '')
                 self.step(TROUBLED, days=6)
                 self.assertEqual(scheduled.session_notice(self.state), '')

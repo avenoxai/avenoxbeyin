@@ -52,6 +52,8 @@ class CommandTest(unittest.TestCase):
                               env=inherited_env(HOME=str(self.home), USERPROFILE=str(self.home),
                                                 APPDATA=str(self.home), PYTHONUTF8="0", **env))
         self.assertEqual(done.returncode, 0, done.stderr.decode("utf-8", "replace"))
+        if payload is not None:
+            self.assertEqual(done.stderr, b"")  # a chat event must also be silent outside its vault
         return done.stdout.decode("utf-8")
 
     def evaluate(self, home):

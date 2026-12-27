@@ -801,7 +801,7 @@ class NamedPathTest(unittest.TestCase):
                  ['🎯 100-Merkez/İş Notu.md', 'notes/a.md', 'notes/b.md']),
                 ('cp x Şifre\\ Notu.md && beyin.py receipt --ref=notes/c.md', ['Şifre Notu.md', 'notes/c.md']),
                 ('cat "$HOME/x.md" https://example.test/a.md ${D}/b.md notes/{a,b}.md', []),
-                ('a.mdx README.MD', ['README.MD']),
+                ('a.mdx README.MD README.MD', ['README.MD']),
                 # Only a script argument is opened: a message that quotes a name stays one word.
                 ('git commit -m "bkz \'notes/a.md\'"', []),
                 ('grep -c "x" notes/a.md', ['notes/a.md']),
@@ -944,6 +944,8 @@ class ProbeTest(unittest.TestCase):
                 ('Bash', 'cd ' + absolute + ' && echo x >> not.md', names[0], True),
                 ('Bash', "cd R\\&D\\;\\ Ali\\'nin\\' && echo x >> not.md", names[4], True),
                 ('Bash', 'cd "Kasa Adim" && echo x >> not.md', names[0], True),
+                ('Bash', 'pushd Kasa && echo x >> not.md', names[2], True),
+                ('PowerShell', 'SL Kasa; Add-Content not.md x', names[2], True),
                 ('Bash', 'cd Kasa\\ Adim && echo x >> not.md', names[2], False),
                 ('Bash', 'cd Kasa\\Alt; echo x >> not.md', names[3], False),
                 ('Bash', 'cd Kasa/"Alt Klasor" && echo x >> not.md', names[3], False),
