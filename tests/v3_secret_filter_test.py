@@ -672,7 +672,7 @@ class SecretFilterTest(unittest.TestCase):
         self.assertEqual(redact('Şifre:\n- k#9"x}Lm2,p!q', self.state), ('Şifre:\n- [REDACTED]', 1))
         for text in (
                 'Token:\n- beyin_v3_search.py\n- beyin_v3_passage.py', 'Şifre:\n- 2026-12-27 yenilendi', 'Şifre:\n- 2026-12-27',
-                'Şifre:\n- 1Password', 'Şifre:\n- [[Modem 2026]]', 'Şifre:\n- https://example.com/kasa1',
+                'Şifre:\n- 1Password', 'Şifre:\n- [[Modem 2026]]', '## Şifre\n[[Kasa2x9b]]', 'Şifre:\n- https://example.com/kasa1',
                 'Parola:\n- değiştirilecek', 'Şifre:\n- en az 12 karakter', 'Token:\n- 12.500.000', 'API key:\n- ${API_KEY_2}',
                 '## Token\n\nGPT-5 sayımı', '## Şifre politikası\n%s' % VALUE, '## Token sayısı\n%s' % VALUE,
                 '## Şifre\n\nNot %s' % VALUE, 'Şifre\n%s' % VALUE, '## pad_token\n%s' % VALUE):

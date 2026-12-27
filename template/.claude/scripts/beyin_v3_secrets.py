@@ -1078,7 +1078,7 @@ def _match_span(pattern, text, match):
     elif pattern is _TABLE_ROW or pattern is _BELOW_LABEL:
         while stop - start > 2 and text[start] == text[stop - 1] and text[start] in '*_~\x60"\'':
             start, stop = start + 1, stop - 1
-        is_text = _is_table_text(text[start:stop])
+        is_text = _is_table_text(text[start:stop]) or pattern is _BELOW_LABEL and _is_pointer(text[start:stop])
     elif pattern is _XML_SECRET:
         is_text = _is_placeholder(value, min_len=8)
     elif pattern is _CURL_USER or pattern is _CURL_PROXY:
