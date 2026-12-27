@@ -8,6 +8,7 @@ from contextlib import contextmanager
 import errno
 import functools
 import hashlib
+import importlib
 import importlib.util
 import json
 import os
@@ -285,6 +286,42 @@ class RenameAndRemoveTest(Folder):
         self.assertEqual((len(calls), self.names()), (3, []))
         files.remove_file(first)  # already gone is fine
 
+    def test_a_temporary_file_that_cannot_be_removed_does_not_hide_the_first_error(self):
+        import beyin_v3_hygiene as hygiene
+        for save, settings in ((hygiene.save_inbox_settings, {'enabled': True}),
+                               (hygiene.save_settings, {'max_words': 100})):
+            for error in (FileNotFoundError('removed meanwhile'), OSError(errno.EACCES, 'held')):
+                with self.subTest(save=save.__name__, error=error), \
+                        patch.object(os, 'replace', side_effect=PermissionError('locked')), \
+                        patch.object(os, 'unlink', side_effect=error), \
+                        self.assertRaisesRegex(PermissionError, 'locked'):
+                    save(self.folder, settings)
+
+    def test_a_compaction_reports_the_conflict_when_its_archive_cannot_be_removed(self):
+        import beyin_v3_compact as module
+        for number, error in enumerate((FileNotFoundError('removed meanwhile'), OSError(errno.EACCES, 'held'))):
+            with self.subTest(error=error):
+                vault = self.folder / str(number)
+                note, archive = vault / 'companion/Last-Session.md', vault / 'companion/Arşiv/Last-Session-2023-10.md'
+                archive.parent.mkdir(parents=True)
+                note.write_text('## Previous\n2023-10-01 12:00: Test entry\n', encoding='utf-8')
+                read_bytes, unlink, removed = Path.read_bytes, os.unlink, []
+
+                def edited(path):  # the live file changes after the archive is written
+                    return b'different raw' if path == note and archive.exists() else read_bytes(path)
+
+                def refused(path, **_):
+                    if Path(path) != archive:
+                        return unlink(path)
+                    removed.append(path)
+                    raise error
+
+                with patch.object(Path, 'read_bytes', edited), patch.object(os, 'unlink', refused):
+                    result = module._compact_files(vault, note.parent, {'Last-Session.md': 10, 'Threads.md': 1000},
+                                                   dry_run=False, now=datetime(2023, 10, 1, tzinfo=timezone.utc))
+                self.assertEqual(result['files']['Last-Session.md']['status'], 'conflict')
+                self.assertEqual(len(removed), 1)
+
 
 class FirstWriteTest(Folder):
     """The places below replace existing files. A first save must also survive a short hold."""
@@ -351,58 +388,75 @@ def place(waits=True, operation='replace'):
     return add
 
 
-@place()
-def exclusions(state, vault, busy):
-    import beyin_v3_exclusions as module
-    module.save_exclusions(vault, [])
-    busy()
-    module.save_exclusions(vault, ['skills/beyin'])
-    return module.exclusions_path(vault)
+# A file that one function saves twice: name, module, the call, the first and the second value, the file.
+SAVED_TWICE = (
+    ('exclusions', 'exclusions', lambda module, state, vault, value: module.save_exclusions(vault, value),
+     [], ['skills/beyin'], lambda module, state, vault: module.exclusions_path(vault)),
+    ('hermes_platforms', 'hermes', lambda module, state, vault, value: module.save_platforms(state, attended=value),
+     ['slack'], ['discord'], lambda module, state, vault: state / module.SETTINGS_FILE),
+    ('hermes_turns', 'hermes', lambda module, state, vault, value: module.save_turns(state, value),
+     {}, {'a' * 64: {'platform': 'slack', 'turns': 2, 'at': time.time()}},
+     lambda module, state, vault: state / module.TURNS_FILE),
+    ('hermes_local_context', 'hermes', lambda module, state, vault, value: module.record_local_context(state, value),
+     False, True, lambda module, state, vault: state / module.LOCAL_CONTEXT_FILE),
+    ('hygiene_settings', 'hygiene', lambda module, state, vault, value: module.save_settings(state, value),
+     {}, {'promotion': True}, lambda module, state, vault: state / module.SETTINGS_FILE),
+    ('hygiene_inbox', 'hygiene', lambda module, state, vault, value: module.save_inbox_settings(state, value),
+     {}, {'enabled': True}, lambda module, state, vault: state / module.INBOX_SETTINGS_FILE),
+    ('parallel_settings', 'parallel', lambda module, state, vault, value: module.save_settings(state, value),
+     False, True, lambda module, state, vault: state / module.SETTINGS_FILE),
+    ('project_scopes', 'projects', lambda module, state, vault, value: module._save_project_scopes(vault, value),
+     {'a': 1}, {'a': 2}, lambda module, state, vault: vault / module.PROJECT_SCOPES_FILE),
+    ('workspace_registry', 'workspaces', lambda module, state, vault, value: module._save_registry(vault, value),
+     {'a': 1}, {'a': 2}, lambda module, state, vault: vault / module.WORKSPACES_FILE),
+    ('release_state', 'releases', lambda module, state, vault, value: module.atomic_json(state / 'cache.json', value),
+     {'a': 1}, {'a': 2}, lambda module, state, vault: state / 'cache.json'),
+    ('scheduled_record', 'scheduled', lambda module, state, vault, value: module._write(state / 'a.json', value),
+     {'a': 1}, {'a': 2}, lambda module, state, vault: state / 'a.json'),
+    ('kapi_record', 'kapi', lambda module, state, vault, value: module._atomic_write(state / 'kapi.json', value),
+     {'a': 1}, {'a': 2}, lambda module, state, vault: state / 'kapi.json'),
+    ('index_exclusions', 'index', lambda module, state, vault, value: module._write_json(state, 'index.json', value),
+     {'a': 1}, {'a': 2}, lambda module, state, vault: state / 'index.json'),
+    ('devices_settings', 'devices', lambda module, state, vault, value: module._atomic(state / 'a.json', value),
+     'a', 'b', lambda module, state, vault: state / 'a.json'),
+    ('preferences', 'preferences', lambda module, state, vault, value: module.save(vault, {}, value),
+     'normal', 'manual', lambda module, state, vault: vault / '.beyin-preferences.json'),
+    ('daily_layout', 'preferences', lambda module, state, vault, value: module.save_daily_layout(vault, value),
+     'v3', 'flat', lambda module, state, vault: vault / '.beyin-daily-layout.json'),
+    ('person_template', 'preferences', lambda module, state, vault, value: module.save_person_template(vault, value),
+     'seed', 'off', lambda module, state, vault: module._person_template_path(vault)),
+    ('context_share', 'preferences', lambda module, state, vault, value: module.save_context_share(state, value),
+     'top', 'balanced', lambda module, state, vault: state / module.CONTEXT_SHARE_FILE),
+    ('dedupe_settings', 'dedupe', lambda module, state, vault, value: module.save_settings(state, value),
+     False, True, lambda module, state, vault: state / module.SETTINGS_FILE),
+    ('dedupe_ledger', 'dedupe',
+     lambda module, state, vault, value: module.record_delivered(state, 'claude', 'oturum', [], notice=value),
+     'bir', 'iki', lambda module, state, vault: module._session_file(state, 'claude', 'oturum')),
+    ('mutation_queue', 'mutation', lambda module, state, vault, value: module._save_all_mutations(state, value),
+     [{'a': 1}], [{'a': 2}], lambda module, state, vault: state / module.MUTATION_QUEUE_FILE),
+    ('note_idempotency', 'notes', lambda module, state, vault, value: module._save_idempotency(vault / 'a', value, 'x'),
+     {'a': 1}, {'a': 2}, lambda module, state, vault: vault / 'a'),
+    ('jev_audit_settings', 'jev', lambda module, state, vault, value: module.save_audit_config(state, value),
+     {'a': 1}, {'a': 2}, lambda module, state, vault: module._audit_config_path(state)),
+    ('hook_state', 'hook', lambda module, state, vault, value: module.atomic(state / 'health.json', value),
+     {'a': 1}, {'a': 2}, lambda module, state, vault: state / 'health.json'),
+    ('launcher_settings', 'user_launcher', lambda module, state, vault, value: module.save(state / 'a.json', value),
+     {'a': 1}, {'a': 2}, lambda module, state, vault: state / 'a.json'),
+)
 
 
-@place()
-def hermes_platforms(state, vault, busy):
-    import beyin_v3_hermes as module
-    module.save_platforms(state, attended=['slack'])
-    busy()
-    module.save_platforms(state, attended=['discord'])
-    return state / module.SETTINGS_FILE
+def saved_twice(module_name, save, first, second, path):
+    def function(state, vault, busy):
+        module = importlib.import_module('beyin_v3_' + module_name)
+        save(module, state, vault, first)
+        busy()
+        save(module, state, vault, second)
+        return path(module, state, vault)
+    return function
 
 
-@place()
-def hermes_turns(state, vault, busy):
-    import beyin_v3_hermes as module
-    module.save_turns(state, {})
-    busy()
-    module.save_turns(state, {'a' * 64: {'platform': 'slack', 'turns': 2, 'at': time.time()}})
-    return state / module.TURNS_FILE
-
-
-@place()
-def hermes_local_context(state, vault, busy):
-    import beyin_v3_hermes as module
-    module.record_local_context(state, False)
-    busy()
-    module.record_local_context(state, True)
-    return state / module.LOCAL_CONTEXT_FILE
-
-
-@place()
-def hygiene_settings(state, vault, busy):
-    import beyin_v3_hygiene as module
-    module.save_settings(state, {})
-    busy()
-    module.save_settings(state, {'promotion': True})
-    return state / module.SETTINGS_FILE
-
-
-@place()
-def hygiene_inbox(state, vault, busy):
-    import beyin_v3_hygiene as module
-    module.save_inbox_settings(state, {})
-    busy()
-    module.save_inbox_settings(state, {next(iter(module.INBOX_DEFAULTS)): True})
-    return state / module.INBOX_SETTINGS_FILE
+for _name, *_row in SAVED_TWICE:
+    PLACES[_name] = saved_twice(*_row), True, 'replace'
 
 
 @place()
@@ -416,15 +470,6 @@ def hygiene_touch_log(state, vault, busy):
     return log
 
 
-@place()
-def parallel_settings(state, vault, busy):
-    import beyin_v3_parallel as module
-    module.save_settings(state, False)
-    busy()
-    module.save_settings(state, True)
-    return state / module.SETTINGS_FILE
-
-
 @place(waits=2)
 def parallel_marker(state, vault, busy):
     import beyin_v3_parallel as module
@@ -432,60 +477,6 @@ def parallel_marker(state, vault, busy):
     busy()
     module._write(state / 'marker.json', {'at': 2})
     return state / 'marker.json'
-
-
-@place()
-def project_scopes(state, vault, busy):
-    import beyin_v3_projects as module
-    module._save_project_scopes(vault, {'a': 1})
-    busy()
-    module._save_project_scopes(vault, {'a': 2})
-    return vault / module.PROJECT_SCOPES_FILE
-
-
-@place()
-def workspace_registry(state, vault, busy):
-    import beyin_v3_workspaces as module
-    module._save_registry(vault, {'a': 1})
-    busy()
-    module._save_registry(vault, {'a': 2})
-    return vault / module.WORKSPACES_FILE
-
-
-@place()
-def release_state(state, vault, busy):
-    import beyin_v3_releases as module
-    module.atomic_json(state / 'release-cache.json', {'a': 1})
-    busy()
-    module.atomic_json(state / 'release-cache.json', {'a': 2})
-    return state / 'release-cache.json'
-
-
-@place()
-def scheduled_record(state, vault, busy):
-    import beyin_v3_scheduled as module
-    module._write(state / module.RECORD_FILE, {'a': 1})
-    busy()
-    module._write(state / module.RECORD_FILE, {'a': 2})
-    return state / module.RECORD_FILE
-
-
-@place()
-def kapi_record(state, vault, busy):
-    import beyin_v3_kapi as module
-    module._atomic_write(state / 'kapi.json', {'a': 1})
-    busy()
-    module._atomic_write(state / 'kapi.json', {'a': 2})
-    return state / 'kapi.json'
-
-
-@place()
-def index_exclusions(state, vault, busy):
-    import beyin_v3_index as module
-    module._write_json(state, 'index.json', {'a': 1})
-    busy()
-    module._write_json(state, 'index.json', {'a': 2})
-    return state / 'index.json'
 
 
 @place()
@@ -500,24 +491,6 @@ def web_running(state, vault, busy):
 
 
 @place()
-def devices_settings(state, vault, busy):
-    import beyin_v3_devices as module
-    module._atomic(state / module.SETTINGS_FILE, 'a')
-    busy()
-    module._atomic(state / module.SETTINGS_FILE, 'b')
-    return state / module.SETTINGS_FILE
-
-
-@place()
-def preferences(state, vault, busy):
-    import beyin_v3_preferences as module
-    module.save(vault, {}, 'normal')
-    busy()
-    module.save(vault, {}, 'manual')
-    return vault / '.beyin-preferences.json'
-
-
-@place()
 def damaged_preferences(state, vault, busy):
     import beyin_v3_preferences as module
     path = vault / '.beyin-preferences.json'
@@ -528,75 +501,12 @@ def damaged_preferences(state, vault, busy):
 
 
 @place()
-def daily_layout(state, vault, busy):
-    import beyin_v3_preferences as module
-    module.save_daily_layout(vault, 'v3')
-    busy()
-    module.save_daily_layout(vault, 'flat')
-    return vault / '.beyin-daily-layout.json'
-
-
-@place()
-def person_template(state, vault, busy):
-    import beyin_v3_preferences as module
-    module.save_person_template(vault, 'seed')
-    busy()
-    module.save_person_template(vault, 'off')
-    return module._person_template_path(vault)
-
-
-@place()
-def context_share(state, vault, busy):
-    import beyin_v3_preferences as module
-    module.save_context_share(state, 'top')
-    busy()
-    module.save_context_share(state, 'balanced')
-    return state / module.CONTEXT_SHARE_FILE
-
-
-@place()
-def dedupe_settings(state, vault, busy):
-    import beyin_v3_dedupe as module
-    module.save_settings(state, False)
-    busy()
-    module.save_settings(state, True)
-    return state / module.SETTINGS_FILE
-
-
-@place()
-def dedupe_ledger(state, vault, busy):
-    import beyin_v3_dedupe as module
-    module.record_delivered(state, 'claude', 'oturum', [], notice='bir')
-    busy()
-    module.record_delivered(state, 'claude', 'oturum', [], notice='iki')
-    return module._session_file(state, 'claude', 'oturum')
-
-
-@place()
 def learning_candidates(state, vault, busy):
     import beyin_v3_learning as module
     module.stage_candidate(state, 'oturum', 'Sentetik öğrenme adayı', scope='global')
     busy()
     module.resolve_candidates(state, 'oturum')
     return state / module.LEARNING_STATE_FILE
-
-
-@place()
-def mutation_queue(state, vault, busy):
-    import beyin_v3_mutation as module
-    module._save_all_mutations(state, [{'a': 1}])
-    busy()
-    module._save_all_mutations(state, [{'a': 2}])
-    return state / module.MUTATION_QUEUE_FILE
-
-
-@place()
-def note_idempotency(state, vault, busy):
-    import beyin_v3_notes as module
-    module._save_idempotency(vault / 'kayit.json', {'a': 1}, 'x')
-    busy()
-    module._save_idempotency(vault / 'kayit.json', {'a': 2}, 'x')
-    return vault / 'kayit.json'
 
 
 @place()
@@ -622,15 +532,6 @@ def token_counts(state, vault, busy):
 
 
 @place()
-def jev_audit_settings(state, vault, busy):
-    import beyin_v3_jev as module
-    module.save_audit_config(state, {'a': 1})
-    busy()
-    module.save_audit_config(state, {'a': 2})
-    return module._audit_config_path(state)
-
-
-@place()
 def jev_call_log(state, vault, busy):
     import beyin_v3_jev_client as module
     log = vault / 'jev-calls.jsonl'
@@ -638,15 +539,6 @@ def jev_call_log(state, vault, busy):
     busy()
     module.log_event(vault, {'event': 'sentetik'})
     return log
-
-
-@place()
-def hook_state(state, vault, busy):
-    import beyin_v3_hook as module
-    module.atomic(state / 'hook-health.json', {'a': 1})
-    busy()
-    module.atomic(state / 'hook-health.json', {'a': 2})
-    return state / 'hook-health.json'
 
 
 @place(operation='unlink')
@@ -756,15 +648,6 @@ def recall_log(state, vault, busy):
     busy()
     module.reserve(state, {'id': 'b', 'surum': 1})
     return log
-
-
-@place()
-def launcher_settings(state, vault, busy):
-    import beyin_v3_user_launcher as module
-    module.save(state / 'beyin-launcher.json', {'a': 1})
-    busy()
-    module.save(state / 'beyin-launcher.json', {'a': 2})
-    return state / 'beyin-launcher.json'
 
 
 @place()
@@ -1029,26 +912,6 @@ def loaded(relative):
         sys.path[:] = before
 
 
-def _new_card(module, path):
-    module._atomic_text(path, 'yeni')
-
-
-def _new_agent_record(module, path):
-    module._agent_json(path, {'a': 1})
-
-
-def _new_cover(module, path):
-    module.yerine_yaz(path, b'yeni')
-
-
-def _new_summary(module, path):
-    module._atomic_write_private(path, 'yeni')
-
-
-def _new_trace(module, path):
-    module.yerine_yaz(path, 'yeni')
-
-
 def _new_running(module, path):
     with patch.object(module, '_running_path', return_value=path):
         module.write_running(path.parent, SimpleNamespace(port=1, token='sentetik'))
@@ -1061,10 +924,12 @@ def _new_client_settings(module, path):
 
 
 ALONE = {
-    'template/.claude/scripts/beyin_v3_yakala.py': [('kart.md', _new_card), ('is.json', _new_agent_record)],
-    'extras/kapak-uretimi/uret.py': [('a.png', _new_cover)],
-    'extras/web-kopru/web_kopru.py': [('ozet.md', _new_summary)],
-    'extras/ruya/ozet.py': [('iz.json', _new_trace)],
+    'template/.claude/scripts/beyin_v3_yakala.py': [
+        ('kart.md', lambda module, path: module._atomic_text(path, 'yeni')),
+        ('is.json', lambda module, path: module._agent_json(path, {'a': 1}))],
+    'extras/kapak-uretimi/uret.py': [('a.png', lambda module, path: module.yerine_yaz(path, b'yeni'))],
+    'extras/web-kopru/web_kopru.py': [('ozet.md', lambda module, path: module._atomic_write_private(path, 'yeni'))],
+    'extras/ruya/ozet.py': [('iz.json', lambda module, path: module.yerine_yaz(path, 'yeni'))],
     'extras/kullanim-paneli/panel.py': [('running.json', _new_running)],
     'extras/uzun-cikti/kisalt.py': [('settings.json', _new_client_settings)],
 }
@@ -1156,12 +1021,13 @@ NEW_FILE_ONLY = {
 
 
 @functools.lru_cache(maxsize=None)
-def _tree(source):
-    tree = ast.parse(source)
-    for node in ast.walk(tree):
+def _nodes(source):
+    """Every node of the source, the module first; each knows its parent."""
+    nodes = list(ast.walk(ast.parse(source)))
+    for node in nodes:
         for child in ast.iter_child_nodes(node):
             child.parent = node
-    return tree
+    return nodes
 
 
 def _up(node):
@@ -1181,32 +1047,38 @@ def _function(node):
     return next((up.name for up in _up(node) if isinstance(up, ast.FunctionDef)), '')
 
 
+def _other_way(node):
+    """The rename or replacement that this node is, or None."""
+    if isinstance(node, ast.ImportFrom) and node.module in ('os', 'shutil'):
+        return 'import' if {alias.name for alias in node.names} & {'replace', 'rename', 'renames', 'move'} else None
+    if not isinstance(node, ast.Attribute):
+        return None
+    owner = node.value.id if isinstance(node.value, ast.Name) else ''
+    call = node.parent if isinstance(node.parent, ast.Call) else None
+    if owner == 'os' and node.attr in ('replace', 'rename', 'renames') or owner == 'shutil' and node.attr == 'move':
+        if not (call and call.func is not node and getattr(call.func, 'id', '') == '_patiently'):
+            return owner + '.' + node.attr
+    elif call and call.func is node and node.attr in ('replace', 'rename') and owner != 'dataclasses' and (
+            owner == 'Path' or any(word.arg == 'target' for word in call.keywords) or
+            len(call.args) == 1 and not call.keywords and not isinstance(call.args[0], ast.Starred)):
+        return 'Path.' + node.attr
+    return None
+
+
 def other_ways(source):
     """(line, function, what) for each rename or replacement that does not go through the shared way.
 
     A plain removal is not listed: many of them are best effort, and one that fails loses nothing."""
-    for node in ast.walk(_tree(source)):
-        if any(isinstance(up, ast.ExceptHandler) and getattr(up.type, 'id', '') == 'ImportError' for up in _up(node)):
-            continue  # the fallback for a missing beyin_v3_files.py
-        if isinstance(node, ast.ImportFrom) and node.module in ('os', 'shutil'):
-            if {alias.name for alias in node.names} & {'replace', 'rename', 'renames', 'move'}:
-                yield node.lineno, _function(node), 'import'
-        if not isinstance(node, ast.Attribute):
-            continue
-        owner = node.value.id if isinstance(node.value, ast.Name) else ''
-        call = node.parent if isinstance(node.parent, ast.Call) else None
-        if owner == 'os' and node.attr in ('replace', 'rename', 'renames') or owner == 'shutil' and node.attr == 'move':
-            if not (call and call.func is not node and getattr(call.func, 'id', '') == '_patiently'):
-                yield node.lineno, _function(node), owner + '.' + node.attr
-        elif call and call.func is node and node.attr in ('replace', 'rename') and owner != 'dataclasses' and (
-                owner == 'Path' or any(word.arg == 'target' for word in call.keywords) or
-                len(call.args) == 1 and not call.keywords and not isinstance(call.args[0], ast.Starred)):
-            yield node.lineno, _function(node), 'Path.' + node.attr
+    for node in _nodes(source):
+        what = _other_way(node)
+        if what and not any(isinstance(up, ast.ExceptHandler) and getattr(up.type, 'id', '') == 'ImportError'
+                            for up in _up(node)):  # the fallback for a missing beyin_v3_files.py
+            yield node.lineno, _function(node), what
 
 
 def in_place(source):
     """(line, function, what) for each write that empties an existing file before it writes."""
-    for node in ast.walk(_tree(source)):
+    for node in _nodes(source):
         if not isinstance(node, ast.Call):
             continue
         name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, 'id', '')
@@ -1226,11 +1098,12 @@ class OneWayTest(unittest.TestCase):
     """New code writes, renames and replaces files through beyin_v3_files.py."""
 
     @staticmethod
+    @functools.lru_cache(maxsize=None)
     def sources():
-        for folder in ('template/.claude/scripts', 'scripts', 'extras'):
-            for path in sorted((ROOT / folder).rglob('*.py')):
-                if not path.name.startswith('test_') and 'tests' not in path.parts:
-                    yield path.relative_to(ROOT).as_posix(), path.read_text(encoding='utf-8')
+        return [(path.relative_to(ROOT).as_posix(), path.read_text(encoding='utf-8'))
+                for folder in ('template/.claude/scripts', 'scripts', 'extras')
+                for path in sorted((ROOT / folder).rglob('*.py'))
+                if not path.name.startswith('test_') and 'tests' not in path.parts]
 
     def test_nothing_replaces_or_renames_a_file_another_way(self):
         found, used = [], set()
@@ -1276,9 +1149,9 @@ class OneWayTest(unittest.TestCase):
 
     def test_a_copy_for_a_file_that_runs_alone_is_the_same_code(self):
         def parts(source):
-            tree = _tree(source)
-            found = {node.name: ast.dump(node) for node in tree.body if isinstance(node, ast.FunctionDef)}
-            found.update((target.id, ast.dump(node.value)) for node in tree.body if isinstance(node, ast.Assign)
+            body = _nodes(source)[0].body
+            found = {node.name: node for node in body if isinstance(node, ast.FunctionDef)}
+            found.update((target.id, node.value) for node in body if isinstance(node, ast.Assign)
                          for target in node.targets if isinstance(target, ast.Name))
             return found
         shared, copies = parts((SCRIPTS / (SHARED + '.py')).read_text(encoding='utf-8')), []
@@ -1288,12 +1161,12 @@ class OneWayTest(unittest.TestCase):
                 copies.append(name)
                 for part in set(own) & set(shared):
                     with self.subTest(name, part=part):
-                        self.assertEqual(own[part], shared[part])
+                        self.assertEqual(ast.dump(own[part]), ast.dump(shared[part]))
         self.assertGreaterEqual(len(copies), 7)
 
     def test_every_import_of_the_shared_module_survives_its_absence(self):
         for name, source in self.sources():
-            for node in ast.walk(_tree(source)):
+            for node in _nodes(source):
                 if isinstance(node, ast.ImportFrom) and node.module == SHARED or \
                         isinstance(node, ast.Import) and any(alias.name == SHARED for alias in node.names):
                     with self.subTest(name, line=node.lineno):
