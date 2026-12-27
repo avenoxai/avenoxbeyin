@@ -100,6 +100,21 @@ class ContextRefreshTest(unittest.TestCase):
                     self.assertEqual([r['id'] for r in output['records']], expected + ['renew-passport'])
                     self.assertEqual(output['unmatched_terms'], ['hologram'] if flags and query == 'hologram' else [])
 
+    def test_compact_json_says_the_same_without_the_index_fields(self):
+        self.write('Toner is ordered in March.', created='2026-03-02', updated='2026-04-01', supersedes=['old'],
+                   local_feedback='wrong', facts={'price': '40'})
+        self.write_task('toner-task', body='Order the toner.', kind='task', revision=3)
+        full, compact = (self.ok('context', 'toner', '--also', 'cartridge', *flag) for flag in ((), ('--compact-json',)))
+        self.assertEqual(sorted(r['id'] for r in full['records']), ['calibration', 'toner-task'])
+        for whole, shown in zip(full['records'], compact['records'], strict=True):
+            self.assertEqual(shown, {k: whole[k] for k in shown})
+            left = {'source_sha256', 'visibility', 'supersedes', 'local_feedback', 'facts', 'revision'}
+            left -= {'revision'} if whole['id'] == 'toner-task' else {'facts'}  # task-update asks for the revision
+            self.assertEqual(whole.keys() - shown.keys(), left & whole.keys())
+        self.assertEqual(compact.keys(), {'records', 'abstained', 'also_unmatched_terms'})
+        nothing = self.ok('context', 'zeppelin', '--compact-json')
+        self.assertEqual((nothing['records'], nothing['abstained']), ([], True))
+
     def test_context_task_field_search_respects_visibility_and_secret_screening(self):
         self.ok('preferences', '--secret-filter', 'on')
         token_suffix = 'syntheticonly' * 3
