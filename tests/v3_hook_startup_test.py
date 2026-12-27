@@ -3,6 +3,7 @@
 from contextlib import closing
 import json
 from pathlib import Path, PureWindowsPath
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -47,6 +48,43 @@ class HookStartupTest(unittest.TestCase):
         self.assertEqual(sqlite_uri(PureWindowsPath('C:\\Kasa #1\\a.db')), 'file:///C:/Kasa %231/a.db?mode=ro')
         # SQLite wants an empty host before a network path.
         self.assertEqual(sqlite_uri(PureWindowsPath('//sunucu/pay/a.db')), 'file:////sunucu/pay/a.db?mode=ro')
+
+    def test_every_connection_uses_the_shared_address(self):
+        # Path.as_uri names the server as the host, and SQLite opens no address with a host. Only the fallback for
+        # a package without beyin_v3_files.py may still build one.
+        own = [f'{path.relative_to(ROOT).as_posix()}:{number}'
+               for path in (*SCRIPTS.glob('*.py'), ROOT / 'scripts/beyin_v3.py', ROOT / 'scripts/install_v3.py')
+               for number, line in enumerate(path.read_text(encoding='utf-8').splitlines(), 1)
+               if re.search(r"""as_uri\(\)\s*\+\s*["']\?mode=""", line) and 'sqlite_uri = lambda' not in line
+               and 'sqlite_uri = os.unlink, lambda' not in line]
+        self.assertEqual(own, [])
+
+    @unittest.skipUnless(sys.platform == 'win32', 'a network path of Windows')
+    def test_state_on_a_network_share(self):
+        vault, state = self.root / 'kasa', self.root / 'state'
+        vault.mkdir()
+        (vault / 'fener.md').write_text('# Turnusol feneri\nMora boyanacak.\n', encoding='utf-8')
+        share = Path(f'//localhost/{state.drive[0]}$', *state.parts[1:])
+        try:
+            share.parent.stat()
+        except OSError:
+            self.skipTest('this account cannot open the administrative share of the drive')
+
+        def run(*args, cwd=vault):
+            result = subprocess.run([sys.executable, '-B', *map(str, args)], cwd=cwd, env=self.env, stdin=subprocess.DEVNULL,
+                                    capture_output=True, text=True, encoding='utf-8', timeout=120)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return result.stdout
+
+        install = (ROOT / 'scripts/install_v3.py', '--vault', vault, '--state', share)
+        run(*install, cwd=self.root)
+        run('beyin.py', 'sync')
+        run('beyin.py', 'receipt', '--harness', 'claude', '--event-id', 'fener', '--summary', 'Fener yazıldı', '--ref', 'fener.md')
+        run('beyin.py', 'learn', '--candidate', 'Fener mora boyanır', '--source', 'fener.md', '--scope', 'global')
+        self.assertIn('Fener mora', run('beyin.py', 'learn', '--list'))
+        run('beyin.py', 'receipt-forget', '--event-id', 'fener')
+        self.assertNotIn('OperationalError', run('beyin.py', 'doctor'))
+        run(*install, cwd=self.root)
 
     def exercise(self, scripts, imports=False):
         vault, state = self.root / 'kasa', self.root / 'state'

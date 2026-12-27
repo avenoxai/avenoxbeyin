@@ -21,6 +21,10 @@ import re
 import sqlite3
 import stat
 import time
+try:
+    from beyin_v3_files import sqlite_uri
+except ImportError:  # an older one or none beside this file (interrupted update, rollback)
+    sqlite_uri = lambda file, mode='ro': file.as_uri() + '?mode=' + mode
 
 EVENT_RETENTION_DAYS = 30
 EVENTS_PER_RECORD = 10
@@ -561,7 +565,7 @@ def maintain(store, now=None, batch=PRUNE_BATCH):
 
 
 def _sizes(database, *, events=False):
-    with closing(sqlite3.connect(Path(database).resolve().as_uri() + '?mode=ro', uri=True, timeout=1)) as db:
+    with closing(sqlite3.connect(sqlite_uri(Path(database).resolve()), uri=True, timeout=1)) as db:
         page_size = db.execute('PRAGMA page_size').fetchone()[0]
         pages = db.execute('PRAGMA page_count').fetchone()[0]
         free = db.execute('PRAGMA freelist_count').fetchone()[0]

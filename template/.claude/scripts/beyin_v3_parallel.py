@@ -16,8 +16,10 @@ import time
 import re
 import uuid
 try:
-    from beyin_v3_files import remove_file, write_file
-except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    from beyin_v3_files import remove_file, sqlite_uri, write_file
+except ImportError:  # an older one or none beside this file (interrupted update, rollback)
+    sqlite_uri = lambda file, mode='ro': file.as_uri() + '?mode=' + mode
+
     def remove_file(path, **_):
         Path(path).unlink(missing_ok=True)
 
@@ -298,7 +300,7 @@ def _prompted_session_keys(state, now):
     database = Path(state) / 'memory.sqlite3'
     if database.is_symlink() or not database.is_file():
         return set()
-    with closing(sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)) as db:
+    with closing(sqlite3.connect(sqlite_uri(database.resolve()), uri=True, timeout=1)) as db:
         db.execute('PRAGMA query_only=ON')
         columns = {row[1] for row in db.execute('PRAGMA table_info(receipt_checkpoints)')}
         if 'session' not in columns:

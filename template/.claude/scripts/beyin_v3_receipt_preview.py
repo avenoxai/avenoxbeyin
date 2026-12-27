@@ -5,6 +5,10 @@ import json
 import re
 import sqlite3
 import stat
+try:
+    from beyin_v3_files import sqlite_uri
+except ImportError:  # an older one or none beside this file (interrupted update, rollback)
+    sqlite_uri = lambda file, mode='ro': file.as_uri() + '?mode=' + mode
 
 from beyin_v3 import same_vault_spelling
 from beyin_v3_projections import receipt_day
@@ -47,7 +51,7 @@ def _indexed(vault, state, event_id, digest):
     signature = _database_signature(path)
     if signature is None:
         return None, None
-    with closing(sqlite3.connect(path.as_uri() + '?mode=ro&immutable=1', uri=True)) as db:
+    with closing(sqlite3.connect(sqlite_uri(path) + '&immutable=1', uri=True)) as db:
         db.execute('PRAGMA trusted_schema=OFF')
         # Require the V3 primary keys before interpreting a missing row as zero.
         for table, key, value in (('metadata', 'key', 'value'), ('receipts', 'id', 'payload')):
