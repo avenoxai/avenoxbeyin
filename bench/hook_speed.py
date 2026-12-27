@@ -1,16 +1,24 @@
 #!/usr/bin/env python3
-"""Measure the installed hooks and commands, and compare two releases byte for byte (Linux).
+"""Linux'ta kurulu kancaları karşılaştırmak için depo kökünde çalıştır.
+DIR yerine kasanın dışında yeni bir klasör, REPO yerine karşılaştıracağın kaynak
+deposunun yolunu yaz. Bütün adımlarda aynı not sayısını kullan.
 
-  prepare  --notes 3000 --work DIR [--source REPO]   synthetic vault, installed and synced
-  install  --notes 3000 --work DIR --source REPO     the same vault again, with another release's code
-  measure  --notes 3000 --work DIR --label before    wall, CPU, memory; cold and warm; normal and slow
-  trace    --notes 3000 --work DIR --label before    files, bytes and processes (strace)
-  answers  --notes 300 --work DIR --label before     every event's full output, clock frozen
-  diff     --work DIR before after
+  python3 bench/hook_speed.py prepare --notes 3000 --work DIR
+  python3 bench/hook_speed.py measure --notes 3000 --work DIR --label before --profiles warm --only UserPromptSubmit --runs 7
+  python3 bench/hook_speed.py trace --notes 3000 --work DIR --label before --only UserPromptSubmit
+  python3 bench/hook_speed.py install --notes 3000 --work DIR --source .
+  python3 bench/hook_speed.py answers --notes 3000 --work DIR --label before --prompts 10
+  python3 bench/hook_speed.py install --notes 3000 --work DIR --source REPO
+  python3 bench/hook_speed.py answers --notes 3000 --work DIR --label after --prompts 10
+  python3 bench/hook_speed.py diff --work DIR before after
 
-Everything runs as a client runs it: a shell starts the command the installer wrote into
-.claude/settings.local.json, with the payload on stdin. Synthetic data only. The slow profile and the cold cache
-need root (cgroup v1 cpu/cpuset, drop_caches); `answers` needs a C compiler for the frozen clock.
+prepare deneme kasasını silip yeniden kurar. trace için strace, answers için C derleyicisi
+gerekir. --profiles warm seçimini kaldırırsan measure sistem önbelleğini boşaltmayı ve
+işlemciyi sınırlamayı da dener. Bu işlemler yönetici yetkisi ister.
+
+Her answers adımından önce install ile başlangıç durumuna dön. diff iki dosyanın satır
+sayılarını ve ilk beş farkın satır numaralarını gösterir. İlk satırın numarası 0'dır. Aynı sürümde
+bile doctor çıktısındaki worker_pid değişebilir. Boş çıktı karşılaştırma yapıldığını göstermez.
 """
 import argparse
 import hashlib
