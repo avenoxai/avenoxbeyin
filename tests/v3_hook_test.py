@@ -675,6 +675,29 @@ class HookInstallerTest(unittest.TestCase):
                 result = self.lifecycle('UserPromptSubmit', session, prompt='Next again')
                 self.assertNotIn('Reminder from the previous turn', json.dumps(result))
 
+    def test_deferred_knowledge_reminder_closes_edit_window_for_next_turn(self):
+        engine = self.seed()
+        self.env['BEYIN_V3_RECEIPT_REMINDER'] = 'context'
+        session = 'deferred-next-edit'
+        digest = hashlib.sha256(session.encode()).hexdigest()
+        reminders = self.state / 'receipt-reminders'
+        self.lifecycle('UserPromptSubmit', session, prompt='Fix bug')
+        self.lifecycle('PostToolUse', session)
+        time.sleep(0.05)
+        engine.receipt(session, 'Bitti.\nÖğrenilen: Always validate inputs.', ['notes/task.md'], 'claude',
+                       session=session_key(session))
+        self.assertEqual(self.lifecycle('Stop', session), {})
+        self.assertTrue((reminders / (digest + '.pending-knowledge')).is_file())
+        second = self.lifecycle('UserPromptSubmit', session, prompt='Next task')
+        self.assertIn('Reminder from the previous turn', json.dumps(second))
+        self.assertFalse((reminders / (digest + '.edited')).exists())
+        time.sleep(0.05)
+        self.lifecycle('PostToolUse', session)
+        self.assertEqual(self.lifecycle('Stop', session), {})
+        self.assertTrue((reminders / (digest + '.pending-receipt')).is_file())
+        third = self.lifecycle('UserPromptSubmit', session, prompt='Another prompt')
+        self.assertIn('Reminder from the previous turn', json.dumps(third))
+
     def test_receipt_must_match_both_session_and_client(self):
         engine = self.seed()
         for name, client, session in [('receipted', 'claude', 'receipted'), ('other', 'codex', 'other'),
