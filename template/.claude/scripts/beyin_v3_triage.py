@@ -537,7 +537,7 @@ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: 
 
     # Creation comes first: the digest shows the rhythm of knowledge production (#469).
     created = ('created', 'created_at', 'date', 'tarih')
-    updated = ('updated_at', 'updated', 'modified')
+    updated = ('updated_at', 'updated', 'modified', 'last_modified', 'date_modified')
 
     for path, relative in _notes_below(vault, state, scan_error, tasks=False):
         head = ''

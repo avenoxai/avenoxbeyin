@@ -1002,6 +1002,9 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         undated_note = knowledge / 'tarihsiz.md'
         undated_note.write_text('# Tarihsiz\nNot\n', encoding='utf-8')
         self.set_age(undated_note, 2)
+        for key in ('last_modified', 'date_modified'):
+            (knowledge / f'{key}.md').write_text(f'---\n{key}: 2026-07-01\n---\nEski.\n', encoding='utf-8')
+            self.set_age(knowledge / f'{key}.md', 1)
 
         digest = triage_module.scan_knowledge_digest(self.vault, self.now, digest_days=7)
         # Old note with created 2026-07-01 must NOT be in 7-day digest!
@@ -1009,7 +1012,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertNotIn('knowledge/eski-bilgi.md', paths)
         self.assertIn('knowledge/yeni-bilgi.md', paths)
         self.assertIn('knowledge/tarihsiz.md', paths)
-        self.assertEqual(digest['mtime_count'], 1)
+        self.assertEqual((len(paths), digest['mtime_count']), (2, 1))
         report = triage_module.triage(self.vault, now=self.now)
         human = triage_module.format_human(report)
         self.assertIn('Tarih onceligi: created, yoksa updated, yoksa mtime', human)
