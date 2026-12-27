@@ -13,25 +13,20 @@ from v3_package_helpers import ROOT, inherited_env, snapshot
 
 SCRIPTS = ROOT / 'template/.claude/scripts'
 SKILL = ROOT / 'template/.agents/skills/beyin/SKILL.md'
-SENTENCE = re.compile(r'(?:(?<=[.!?])|(?<=\*\*))(?<!\(ör\.) (?=[A-ZÇĞİÖŞÜ`*"“])')
-# A sentence with one of these words is about privacy, consent or losing data until someone has read it.
-GUARDED = re.compile(r'private|gizli|görünürlü|güvenil|engellen|\bizin|\bizn|yetki|onay|ezme|silme|üzerine yaz|yeniden yaz|'
-                     r'yedek|yedeğ|çakışma|conflict|\bkoru\b|yeniden oku|yazmayın|değiştirmeyin', re.I)
-# Read: these describe what a command does or say nothing an agent could break.
-DESCRIPTIVE = ('Komut ana companion klasöründeki', 'Taşımadan sonra hala sınırı aşan', '- Kullanıcı izinli mevcut notlardan',
-               'Kaynak kimliği, değer ve gizli', 'Son kaydı ve gerektiğinde `doctor`')
-# Guarded sentences the word list above cannot see.
-ALSO_GUARDED = (
-    'Varsa `## Previous`', 'Başlıklardan ibaret bir listeye', 'İç muhakeme dökümü', "Geçici JSON'u kullanıcı içerik",
-    'Ayrıntı gerekiyorsa eski maddenin', '`python3 beyin.py companion-compact`',
-    'Arşivi bağlama yükleme;', 'Kullanıcının farklı bilgi düzeni', 'Yalnız basename taşıyan',
-    'Kasa dışındaki dosyaya erişim', 'Bağlanacak mevcut esas notları', 'Yalnız gösterilecek bilgi için',
-    'Kasa dışındaki dosyayı yerinde', 'Kanıt iki kaydı ayırmıyorsa', 'Senin tahminin',
-    'Önce `python3 beyin.py preferences`', 'Seyrek kontrol veya manuel modda', 'İstek olmadan ücretli',
-    'Checkpoint çıktısındaki hedefte', 'Hedefi paylaşılan Last-Session', 'Kullanıcı istemeden açma, API',
-    'Kullanıcı kapatmayı istediğinde', 'Otomatik tur danışması', 'Gönderim kuralları',
-    'Varsayılan V3 motoru Luna, Sonnet', 'Kullanıcının ayrıca açıkça etkinleştirdiği Jev auto_context',
-    'Kullanıcı bu danışmanı etkinleştirmişse', 'Geçici fikirleri tercihe')
+# What an agent has to know even when it never asks for a section: each rule in the skill's own words.
+KEPT = {
+    'kapanis': ('yalnız kendi oturumunun kartını yaz; başka oturumların kartlarını ezme, dosyanın tamamını yeniden yazma',
+                'beklemeye alınan konuyu gövdesiyle `## Beklemede` bölümüne taşı',
+                'Gizli nottan ya da aranmayan klasörden gelen bilgiyi Last-Session.md, Threads.md veya Journal.md dosyasına yazma'),
+    'kural': ('kısaltırken ve birleştirirken koşulu ve istisnayı koru', 'önce `Kurallar-Detay.md` notuna aynen kopyala'),
+    'arsiv': ('yalnız uyarı açıkça önerirse çalıştır; yedek yoksa dosyayı yeniden yazma',),
+    'gorev': ('Aynı ID veya dosya zaten varsa üzerine yazma', "revision'ı tahmin ederek tekrar deneme"),
+    'bilgi': ('Kullanıcının farklı bilgi düzeni varsa onu koru', 'elle değiştirme'),
+    'kisi': ('hassas bilgiyi kişi notuna yazma; kullanıcı açıkça isterse notu `visibility: private` yap', 'olgu sayma'),
+    'calisma-alani': ('önce `rehber calisma-alani` oku', 'bir bağlantı hedefini okuma veya yazma izni vermez'),
+    'tercihler': ('yalnız isteneni değiştir, sonucu geri oku', 'İstek olmadan ücretli zamanlayıcı, model runner veya yeni bağımlılık ekleme'),
+    'jev': ("Jev'i açma, API anahtarı isteme", '`remote_allowed: false` kayıt yerelde kalır'),
+}
 
 
 def load(path, name):
@@ -67,18 +62,16 @@ class RehberTest(unittest.TestCase):
                               env=inherited_env(HOME=str(self.base), **env), capture_output=True, timeout=60)
 
     def test_privacy_consent_and_data_loss_rules_stay_in_the_skill(self):
-        # An agent that never asks for a section must not miss a rule that protects the user.
-        found = set()
+        self.assertEqual(set(KEPT), set(self.guide.SECTIONS))  # a new section decides what stays in the skill
         without_identity = self.installer.without_identity_protocol(self.skill)
-        for name, (_, own, shared) in self.guide.SECTIONS.items():
-            for text, skill in ((own + shared, self.skill), (shared.replace(self.guide.GOAL_TO_CARD, ''), without_identity)):
-                lines = [line for line in text.splitlines() if not line.startswith(('{', '```'))]
-                for sentence in (part for line in lines for part in SENTENCE.split(line)):
-                    named = [opening for opening in ALSO_GUARDED if sentence.startswith(opening)]
-                    found.update(named)
-                    if named or GUARDED.search(sentence) and not sentence.startswith(DESCRIPTIVE):
-                        self.assertIn(sentence, skill, name)
-        self.assertEqual(found, set(ALSO_GUARDED))
+        for name, rules in KEPT.items():
+            for rule in rules:
+                self.assertIn(rule, self.skill, name)
+                if self.guide.SECTIONS[name][2] and name != 'kapanis':
+                    self.assertIn(rule, without_identity, name)
+        self.assertIn('Almadığın bölümün komutunu ve kurallarını tahmin etme', without_identity)
+        # The workspace commands are named only where their rules are.
+        self.assertNotIn('homepage-create', self.skill)
         # Agents in a live trial edited a card by hand and deleted the note backups.
         self.assertIn('doğrudan dosya araçlarıyla düzenleme.', self.skill)
         self.assertIn('klasörünü ve içindeki yedekleri silme;', self.skill)
