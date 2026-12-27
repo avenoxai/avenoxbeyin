@@ -1,14 +1,17 @@
-"""`yakala isle` on web pages as ordinary sites serve them, against a loopback page server.
+"""`yakala isle` on web pages: ordinary sites as a loopback server gives them, and the consent before Defuddle.
 
 Only the DNS answer and the address the socket dials are replaced: the request, the decoding, the
 HTML-to-text, the cards and `isle` are the real ones. No external network and no installed helper.
 """
 from contextlib import nullcontext
 from http.server import BaseHTTPRequestHandler
+import io
 import json
+import os
 from pathlib import Path
 import re
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -17,7 +20,9 @@ from unittest.mock import patch
 import urllib.request
 
 from local_server import HTTPServer
-from v3_package_helpers import isolate_user_state
+from v3_in_process import beyin_here, run_here
+from v3_package_helpers import ScratchDirectory, clean_environ, inherited_env, isolate_user_state, run_installer
+from v3_yakala_defuddle_consent_test import TerminalInput
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -450,6 +455,205 @@ class ShortClipTest(WebSourceCase):
                 entry, _ = self.process(name)
                 self.assertEqual((entry['durum'], entry.get('yontem')), expected)
         self.assertEqual(self.asked, [])
+
+
+
+ARTICLE = 'Synthetic article text with no external data. ' * 8
+FALLBACK = 'Synthetic standard-library fallback text. ' * 8
+TOOLS = dict(NO_TOOLS, npx='synthetic-npx')
+QUESTION = 'Onay veriyor musunuz?'
+
+
+class WebApprovalTest(unittest.TestCase):
+    """#717: the first Defuddle run asks at a terminal; the saved consent then works headlessly."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix='v3-web-approval-')
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.vault, self.state = root / 'Örnek Beyin', root / 'state'
+        self.vault.mkdir()
+        self.found = dict(TOOLS)
+        self.approval = yakala._defuddle_approval_path(self.state)
+        for patcher in (
+                clean_environ(HOME=str(root / 'home'), USERPROFILE=str(root / 'home'),
+                              XDG_STATE_HOME=str(root / 'xdg')),
+                patch.object(yakala, 'tools', return_value=self.found),
+                patch.object(yakala, '_HelperNetwork', side_effect=nullcontext),
+                patch.object(yakala, '_fetch_html', return_value=None),
+                patch.object(yakala, 'via_stdlib', return_value=FALLBACK),
+                patch.object(socket, 'getaddrinfo', return_value=[
+                    (socket.AF_INET, socket.SOCK_STREAM, 6, '', (PUBLIC, 443))]),
+                patch.object(socket, 'create_connection', side_effect=AssertionError('offline fixture'))):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def process(self, name, reply):
+        card = yakala.capture(self.vault, url='https://example.com/' + name, state=self.state)
+        err = io.StringIO()
+        with patch('sys.stdin', TerminalInput(reply)), patch('sys.stderr', err), \
+                patch.object(yakala, '_run', return_value=(0, json.dumps({'content': ARTICLE}), '')) as run:
+            entry = yakala.process(self.vault, [card['id']], state=self.state)['kartlar'][0]
+        return entry, run, err.getvalue()
+
+    def test_process_web_denial_and_eof_never_run_defuddle(self):
+        for name, reply in (('denied', 'hayir\n'), ('eof', '')):
+            with self.subTest(reply=reply):
+                entry, run, err = self.process(name, reply)
+                run.assert_not_called()
+                self.assertIn(QUESTION, err)
+                self.assertEqual((entry['durum'], entry['yontem']), ('cikarildi', 'http'))
+                self.assertIn(FALLBACK.strip(), (self.vault / entry['ham']).read_text(encoding='utf-8'))
+                self.assertFalse(self.approval.exists())
+
+    def test_process_web_approval_is_persisted_and_reused(self):
+        entry, run, err = self.process('approved', 'e\n')
+        self.assertEqual(entry['yontem'], 'defuddle')
+        self.assertIn(QUESTION, err)
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0][-2:], ['--', 'https://example.com/approved'])
+        self.assertEqual(json.loads(self.approval.read_text(encoding='utf-8')),
+                         {'schema': 1, 'approved': True, 'version': yakala.DEFUDDLE})
+        before = (self.approval.read_bytes(), self.approval.stat().st_mtime_ns)
+        again, run, err = self.process('reused', '')
+        self.assertEqual(again['yontem'], 'defuddle')
+        run.assert_called_once()
+        self.assertNotIn(QUESTION, err)
+        self.assertEqual((self.approval.read_bytes(), self.approval.stat().st_mtime_ns), before)
+        self.assertFalse(list(self.vault.rglob('defuddle-approval.json')))
+
+    def test_process_web_changed_version_requires_approval_again(self):
+        self.approval.parent.mkdir(parents=True)
+        self.approval.write_text(json.dumps({'schema': 1, 'approved': True, 'version': 'defuddle@0.0.0'}))
+        before = self.approval.read_bytes()
+        entry, run, err = self.process('new-version', 'no\n')
+        run.assert_not_called()
+        self.assertIn(QUESTION, err)
+        self.assertEqual(entry['yontem'], 'http')
+        self.assertEqual(self.approval.read_bytes(), before)
+
+    def test_library_process_without_state_keeps_http_fallback_without_npx(self):
+        card = yakala.capture(self.vault, url='https://example.com/no-state', state=self.state)
+        with patch('sys.stdin', TerminalInput('yes\n')), patch.object(yakala, '_run') as run:
+            entry = yakala.process(self.vault, [card['id']])['kartlar'][0]
+        run.assert_not_called()
+        self.assertEqual(entry['yontem'], 'http')
+        self.assertIn('state', entry['not'])
+        self.assertFalse(self.approval.exists())
+
+    def test_missing_npx_and_web_clipper_do_not_prompt(self):
+        with patch.object(yakala, '_prompt_defuddle_approval', side_effect=AssertionError('no helper needed')):
+            self.found['npx'] = None
+            entry, run, err = self.process('no-npx', '')
+            run.assert_not_called()
+            self.assertEqual((entry['yontem'], err), ('http', ''))
+            card = dict(meta={'url': 'https://example.com/clipped', 'kaynak_turu': 'web'},
+                        body='## Icerik\n' + ARTICLE)
+            self.assertEqual(yakala.extract(self.vault, card, TOOLS, state=self.state),
+                             (ARTICLE.strip(), 'web-clipper', None))
+        self.assertFalse(self.approval.exists())
+
+
+# Replaces only helper and network calls: the installed entry, its state folder, real cards, the question and the
+# saved answer are exercised. A child process loads it as sitecustomize.
+OFFLINE_HELPERS = '''
+import json, os, socket, sys
+from contextlib import nullcontext
+sys.path.insert(0, os.environ['YAKALA_TEST_SCRIPTS'])
+import beyin_v3_yakala as y
+
+def helper(command, **kwargs):
+    with open(os.environ['YAKALA_TEST_CALLS'], 'a', encoding='utf-8') as log:
+        log.write(json.dumps(command) + '\\n')
+    return 0, json.dumps({'content': %r}), ''
+
+def no_network(*args, **kwargs):
+    raise AssertionError('offline fixture')
+
+socket.create_connection = no_network
+socket.getaddrinfo = lambda host, port, *a, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('8.8.8.8', port))]
+y.tools = lambda: %r
+y._run, y._HelperNetwork, y._fetch_html = helper, lambda: nullcontext(), lambda *a, **kw: None
+y.via_stdlib = lambda url, info=None: %r
+''' % (ARTICLE, TOOLS, FALLBACK)
+
+
+class InstalledWebApprovalTest(unittest.TestCase):
+    def setUp(self):
+        tmp = ScratchDirectory(prefix='v3-web-approval-installed-')
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.vault, self.state, fixtures = root / 'Örnek Beyin', root / 'state', root / 'fixtures'
+        self.vault.mkdir()
+        fixtures.mkdir()
+        self.calls = fixtures / 'calls.jsonl'
+        self.env = inherited_env(BEYIN_V3_NO_SPAWN='1', PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8',
+                                 HOME=str(root / 'home'), USERPROFILE=str(root / 'home'),
+                                 XDG_STATE_HOME=str(root / 'xdg'))
+        result = run_installer(self.vault, self.state, self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (fixtures / 'sitecustomize.py').write_text(OFFLINE_HELPERS, encoding='utf-8')
+        self.env.update(YAKALA_TEST_SCRIPTS=str(self.vault / '.claude/scripts'), YAKALA_TEST_CALLS=str(self.calls))
+        self.child_env = dict(self.env, PYTHONPATH=str(fixtures))
+        self.command = [sys.executable, str(self.vault / 'beyin.py'), 'yakala', 'isle', '--ses-yok']
+
+    def add(self, name):
+        result = beyin_here(self.vault, self.env, 'yakala', 'ekle', 'https://example.com/' + name)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def isle(self, reply, terminal=True):
+        """`isle` in this process with `reply` as its input: (how the card was read, was the question asked)."""
+        def prepare():
+            exec(OFFLINE_HELPERS, {})
+            sys.stdin = TerminalInput(reply) if terminal else io.StringIO(reply)
+        with patch.object(socket, 'getaddrinfo'), patch.object(socket, 'create_connection'):  # put back afterwards
+            result = run_here(self.vault / 'beyin.py', self.command[2:], self.vault, self.env, prepare=prepare)
+        return self.outcome(result.returncode, result.stdout.decode('utf-8'), result.stderr.decode('utf-8'))
+
+    def outcome(self, code, out, err):
+        self.assertEqual(code, 0, err)
+        return json.loads(out)['kartlar'][0]['yontem'], QUESTION in err
+
+    def read_with_defuddle(self):
+        """The addresses the external helper was given."""
+        lines = self.calls.read_text(encoding='utf-8').splitlines() if self.calls.exists() else []
+        return [json.loads(line)[-1].rsplit('/', 1)[1] for line in lines]
+
+    def test_installed_cli_web_denial_then_approval(self):
+        for name, reply, terminal in (('denied', 'no\n', True), ('eof', '', True), ('piped-yes', 'yes\n', False)):
+            with self.subTest(name=name):
+                self.add(name)
+                self.assertEqual(self.isle(reply, terminal), ('http', terminal))
+                self.assertEqual(self.read_with_defuddle(), [], 'the external helper must not run')
+                self.assertFalse(yakala._defuddle_approval_path(self.state).exists())
+        self.add('approved')
+        self.assertEqual(self.isle('yes\n'), ('defuddle', True))
+        self.add('reused')  # headless, in a process of its own
+        result = subprocess.run(self.command, input='', env=self.child_env, cwd=self.vault, capture_output=True,
+                                text=True, encoding='utf-8', timeout=60)
+        self.assertEqual(self.outcome(result.returncode, result.stdout, result.stderr), ('defuddle', False))
+        self.assertEqual(self.read_with_defuddle(), ['approved', 'reused'])
+        self.assertTrue(yakala._defuddle_approval_granted(self.state))
+
+    @unittest.skipUnless(os.name == 'posix', 'a POSIX terminal')
+    def test_installed_cli_asks_at_a_real_terminal(self):
+        import pty
+        self.add('real-terminal')
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        child = subprocess.Popen(self.command, stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 env=self.child_env, cwd=self.vault, text=True, encoding='utf-8')
+        try:
+            os.write(master, b'yes\n')
+            out, err = child.communicate(timeout=60)
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.communicate(timeout=10)
+        self.assertEqual(self.outcome(child.returncode, out, err), ('defuddle', True))
+        self.assertTrue(yakala._defuddle_approval_granted(self.state))
+        self.assertEqual(self.read_with_defuddle(), ['real-terminal'])
 
 
 if __name__ == '__main__':
