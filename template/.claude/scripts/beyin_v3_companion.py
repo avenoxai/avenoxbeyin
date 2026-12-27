@@ -1488,6 +1488,28 @@ def item_line_fence(lines):
     return inside
 
 
+def code_lines(lines, bom=False):
+    """(line, code) of each line. code is '' outside code blocks, 'edge' on a line that opens or closes
+    one, 'inside' between them and 'item' in a block that opens on its list item's line. With `bom`
+    the first line is read and given without its first character."""
+    fence, in_item = '', item_line_fence(lines)
+    for index, line in enumerate(lines):
+        if bom and not index:
+            line = line[1:]
+        match = FENCE.match(line)
+        if fence:
+            closes = (match and match[1][0] == fence[0] and len(match[1]) >= len(fence)
+                      and not line[match.end():].strip())
+            if closes:
+                fence = ''
+            yield line, 'edge' if closes else 'inside'
+        elif in_item(index):
+            yield line, 'item'
+        else:
+            fence = match[1] if match else ''
+            yield line, 'edge' if match else ''
+
+
 # A tag value holds no bracket, so an unclosed `[scope:` stops at the next one instead of
 # scanning to the end of the text again for every tag; rule_scopes strips the value itself.
 # An unbracketed name is any run of Unicode word characters, hyphens and combining marks
@@ -1616,18 +1638,10 @@ def filter_scoped_rules(text, active_project=None):
 def rule_starts(text):
     """Offsets of the top-level list items, the same markers REASON knows. Lines inside a
     fenced code block (an example command, a sample list) are not rules."""
-    starts, fence, offset = [], None, 0
-    lines = text.split('\n')
-    in_item = item_line_fence(lines)
-    for index, line in enumerate(lines):
-        match = FENCE.match(line)
-        if fence:
-            if (match and match[1][0] == fence[0] and len(match[1]) >= len(fence)
-                    and not line[match.end():].strip()):
-                fence = None
-        elif not in_item(index) and match:
-            fence = match[1]
-        elif RULE.match(line):
+    starts, offset = [], 0
+    for line, code in code_lines(text.split('\n')):
+        # A list item that opens a block on its own line is a rule as well.
+        if code in ('', 'item') and RULE.match(line):
             starts.append(offset)
         offset += len(line) + 1
     return starts
@@ -2166,23 +2180,12 @@ def headings(text, level, *, lf_only=False):
 
     A BOM at the start of the file is not part of the first line: its heading offset
     points just after the BOM (#1412)."""
-    found, fence, offset = [], None, 0
     # Excerpts use multiline anchors, so only LF starts a fence there.
-    lines_in = list(io.StringIO(text)) if lf_only else text.splitlines(keepends=True)
-    in_item = item_line_fence(lines_in)
-    for index, line in enumerate(lines_in):
-        if not offset and line.startswith('\ufeff'):
-            line, offset = line[1:], 1
-        match = FENCE.match(line)
-        if fence:
-            if (match and match[1][0] == fence[0] and len(match[1]) >= len(fence)
-                    and not line[match.end():].strip()):
-                fence = None
-        elif in_item(index):
-            pass
-        elif match:
-            fence = match[1]
-        elif re.match(r'^#{' + str(level) + r'} [^\n]+', line):
+    lines = list(io.StringIO(text)) if lf_only else text.splitlines(keepends=True)
+    bom = text.startswith('\ufeff')
+    found, offset = [], int(bom)
+    for line, code in code_lines(lines, bom):
+        if not code and re.match(r'^#{' + str(level) + r'} [^\n]+', line):
             found.append(offset)
         offset += len(line)
     return found
@@ -2343,25 +2346,10 @@ def thread_view(text, budget, brief=False):
 
 def thread_prose(text, *, lf_only=False):
     """Overview input without fenced examples; full topic cards keep their source text."""
-    lines, fence = [], None
     # Excerpts use multiline anchors, so only LF starts a fence there.
-    lines_in = list(io.StringIO(text)) if lf_only else text.splitlines(keepends=True)
-    in_item = item_line_fence(lines_in)
-    for index, line in enumerate(lines_in):
-        match = FENCE.match(line)
-        if fence:
-            if (match and match[1][0] == fence[0] and len(match[1]) >= len(fence)
-                    and not line[match.end():].strip()):
-                fence = None
-                lines.append('\n')
-        elif in_item(index):
-            lines.append('\n')
-        elif match:
-            fence = match[1]
-            lines.append('\n')  # do not join paragraphs on opposite sides of an example
-        else:
-            lines.append(line)
-    return ''.join(lines)
+    lines = list(io.StringIO(text)) if lf_only else text.splitlines(keepends=True)
+    # The line break left for an example keeps the paragraphs on its two sides apart.
+    return ''.join('\n' if code else line for line, code in code_lines(lines) if code != 'inside')
 
 
 def thread_cards(text, brief=False):
