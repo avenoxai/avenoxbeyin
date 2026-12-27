@@ -32,7 +32,7 @@ flowchart TB
 
 Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
 
-> **V3.40.0** Beyin yalnız emin olduğunda konuşuyor: gereksiz not neredeyse hiç gelmiyor, gelen not daha doğru. Ajanının `ara` komutu `kiram ne kadar`, `Türkan Hanım kim` ya da `2025/733` gibi soruları da buluyor. Büyük kasada arama üç dört kat hızlı, kod 11.500 satır küçük. [Sürüm notu](docs/v3/releases/3.40.0.md) · [Önceki sürüm](docs/v3/releases/3.39.0.md).
+> **V3.40.1** Kararını değiştirdiysen yeni karar da geliyor, eskisi tek başına kalmıyor. Oturum açılışı yarı yarıya kısaldı, kart metni kaybolmuyor, gizli notların adı hiçbir uyarıda geçmiyor. 3.40 ile Beyin yalnız emin olduğunda konuşuyor. [Sürüm notu](docs/v3/releases/3.40.1.md) · [Önceki sürüm](docs/v3/releases/3.40.0.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum
