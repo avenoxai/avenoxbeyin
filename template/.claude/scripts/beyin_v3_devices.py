@@ -744,10 +744,15 @@ def _incoming_unsafe(vault, target):
         tracked = inspect('ls-files', '-z')
         replayed = inspect('log', '--format=', '--name-only', '--no-renames', '-z', target + '..HEAD', '--')
         names = (tracked + '\0' + replayed).split('\0')
-        spelled = {name.lower(): name for name in (item.lstrip('\n') for item in names) if name not in removed}
+        spelled = {}
+        for name in (item.lstrip('\n') for item in names):
+            if name and name not in removed:
+                spelled.setdefault(name.lower(), set()).add(name)
         for path in added:
-            if spelled.setdefault(path.lower(), path) != path:
+            seen = spelled.setdefault(path.lower(), {path})
+            if any(other != path for other in seen):
                 unsafe.setdefault(path, 'case_clash')
+            seen.add(path)
     if landing:
         # Git may replace an ignored local file, even on a path this machine stopped tracking.
         ignored = inspect('check-ignore', '-z', '--stdin', stdin='\0'.join(landing) + '\0', no_match=1)
