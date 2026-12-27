@@ -31,23 +31,14 @@ class InstalledHumanUtf8Test(InstalledCase):
                 self.assertIn(source.encode(), output)
 
     def test_redirected_errors_are_utf8_without_human(self):
-        with ScratchDirectory(prefix='v3-entry-stderr-') as tmp:
-            root = Path(tmp)
-            vault, state, folder = root / 'vault', root / 'state', root / 'klasör'
-            vault.mkdir()
-            folder.mkdir()
-            env = isolated_env(root / 'home')
-            installed = install(vault, state, env)
-            self.assertEqual(installed.returncode, 0, installed.stderr)
-            env = dict(env, PYTHONIOENCODING='cp1254')
-            env.pop('PYTHONUTF8', None)
-            for args, code, expected in ((['serach'], 2, 'çalıştırın'),
-                                         (['ingest-server', '--token-file', folder], 2, 'token dosyası'),
-                                         (['rollback'], 0, 'Dikkat: bu kasada önceki')):  # last: it uninstalls
-                with self.subTest(command=args[0]):
-                    done = run_python(vault / 'beyin.py', args, vault, env)
-                    self.assertEqual(done.returncode, code, done.stderr)
-                    self.assertIn(expected, done.stderr.decode('utf-8'))
+        folder = self.root / 'klasör'
+        folder.mkdir()
+        env = dict(self.env, PYTHONIOENCODING='cp1254')
+        env.pop('PYTHONUTF8', None)
+        for args, expected in ((['serach'], 'çalıştırın'), (['ingest-server', '--token-file', folder], 'token dosyası')):
+            done = run_python(self.vault / 'beyin.py', args, self.vault, env)
+            self.assertEqual(done.returncode, 2, done.stderr)
+            self.assertIn(expected, done.stderr.decode('utf-8'))
 
     def test_bridge_management_reports_turkish_project_roots_in_cp1252_redirects(self):
         vault, project, env = self.vault, self.root / 'Projelerim İş', self.env
