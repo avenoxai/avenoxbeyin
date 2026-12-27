@@ -46,7 +46,7 @@ except ImportError:  # an older core reads rows as they are
 from beyin_v3_passage import (ACK_WORDS, FLOOR, LONG_CHARS, LONG_TERMS, META_CHARS, _CASE_SUFFIX, _CODE,
                               _compile_dotted_patterns, _dotted_match_score, _folded_identifiers, _path_key, _query_dotted_names,
                               _query_terms, _requested_name, note_name, pool, second_stems, settings, split_blocks,
-                              numbered_labels, written_names)
+                              written_names)
 
 # What people say to each other and to an assistant in any conversation, whatever it is about.
 EVERYDAY = frozenset(map(_stem, """
@@ -104,7 +104,7 @@ _REMEMBERED = re.compile(r"\b(?!(?:artik|plastik|klasik|otomatik|grafik|pratik|e
 INDEX = "search.sqlite3"
 # Another way to read words is another index: the version holds what this release makes of a few. Not the Unicode
 # version: with two Pythons on one computer each would build the index of the other again.
-_PROBE = "Kütüphanesindeki notlarımızı güncellediler, kutudakini; running tests İstanbul ŞEHİR 2026 kurulmalı D-68 2026_481 2026-12-03 3 ocakta 4. hafta"
+_PROBE = "Kütüphanesindeki notlarımızı güncellediler, kutudakini; running tests İstanbul ŞEHİR 2026 kurulmalı D-68 2026_481 2026-12-03 3 ocakta lab 4"
 PASSAGE = 900  # characters
 TEXT_CHARS = 3_600_000  # leading text of a note that is searched
 BITS = 13  # a passage is note << BITS | its number
@@ -122,6 +122,7 @@ WHOLE = 0.66  # "X hakkında ne var" asks for notes: one that holds this share o
 NAMED = 0.8  # and so is one that holds every word of a prompt that says nothing but names ("zirkon"), from this score on
 BY_NAME = 1.5  # a note whose name holds all that was asked for goes before others by this much; it makes none certain
 EVERYDAY_WEIGHT = 0.3
+NUMBERED_WEIGHT = 1.1  # of "lab 4", which stands beside lab as one more spelling of it: Lab 4 goes before every other lab
 SPELLED_WEIGHT = 0.6  # of a word one letter away from the one that was written, or that the user's dictionary has for it
 WEAKER = 0.7  # an automatic turn leaves out notes below this share of the best one
 MOST = 3  # notes with one automatic turn
@@ -157,8 +158,6 @@ def _counts(text):
     counts = _folded_counts(folded)
     for word in _folded_identifiers(folded):  # D-68 is one word more, D68
         counts.setdefault(word, 1)
-    for word in numbered_labels(folded):
-        counts[word] = 1
     return counts
 
 
@@ -289,8 +288,7 @@ def _add(db, id, record, digest, rows):
         " ".join([str(len(spans)), *sorted(beside.union(fields, whole, *counts))]))).lastrowid
     rows += [(word, note << BITS, 600) for word in {*fields, *whole}]  # what a task is about says its text
     for number, found in enumerate(counts):
-        size = sum(often for word, often in found.items() if ":" not in word)  # the number of a label is no word more
-        length = 1.2 * (0.25 + 0.75 * size / 100)
+        length = 1.2 * (0.25 + 0.75 * sum(often for word, often in found.items() if ":" not in word) / 100)
         for word in beside.union(found):
             often = found.get(word, 0) + 3 * (word in name) + (word in beside and word not in name)
             rows.append((word, note << BITS | number, round(2200 * often / (often + length))))
@@ -381,7 +379,8 @@ def rank(db, words, level, long=False, light=frozenset(), meant={}, aside=frozen
     asked, fixes, seen = [], {}, set()
 
     def ask(word, spellings, share=1.0):
-        spellings = [spelled for spelled in spellings if spelled not in seen]  # boyum boyun: one "boy" answers one word
+        # boyum boyun: one "boy" answers one word. The numbers of a long pasted list ask for nothing.
+        spellings = [spelled for spelled in spellings if spelled not in seen and not (long and ":" in spelled)]
         seen.update(spellings)
         rows = [(spelled, db.execute(
             "SELECT COUNT(DISTINCT note) FROM postings CROSS JOIN notes ON note = passage >> ? WHERE word=? AND level <= ? "
@@ -389,7 +388,7 @@ def rank(db, words, level, long=False, light=frozenset(), meant={}, aside=frozen
         for spelled, found in rows:
             if 0 < found <= common:
                 weight = share * math.log(1 + (total - found + 0.5) / (found + 0.5)) / math.log(2 * total + 2)
-                asked.append((weight * (EVERYDAY_WEIGHT if word in light else 1), spelled, word,
+                asked.append((weight * (NUMBERED_WEIGHT if ":" in spelled else EVERYDAY_WEIGHT if word in light else 1), spelled, word,
                               99 if _CODE.fullmatch(word) or "/" in word else word in subject))
         return any(found for _, found in rows)
     subject = words.keys() - light - aside
@@ -402,18 +401,24 @@ def rank(db, words, level, long=False, light=frozenset(), meant={}, aside=frozen
     asked = sorted(asked, key=lambda row: (-row[0], row[1]))[:LONG_WORDS if long else QUERY_WORDS]
     if not asked:
         return [], fixes, {}
-    best, weights = {}, {row[1]: row[0] for row in asked}
-    for score, id, digest, number, held in db.execute(
+    best, weights, numbered = {}, {row[1]: row[0] for row in asked}, {}
+    for score, id, digest, number, held, labels, plain in db.execute(
             f"WITH asked(weight, word, meant, subject) AS (VALUES {','.join(['(?,?,?,?)'] * len(asked))}), "
-            "held AS (SELECT passage, meant, subject, MAX(weight * value) AS score FROM asked CROSS JOIN postings "
+            "held AS (SELECT passage, subject, MAX(weight * value) AS score, MAX(instr(word, ':') > 0) AS label, "
+            "MAX(weight * value * (instr(word, ':') = 0)) AS plain FROM asked CROSS JOIN postings "
             "USING (word) GROUP BY passage, meant), "
-            "added AS (SELECT passage, ROUND(SUM(score) / 1000, 6) AS score, SUM(subject) AS held FROM held "
-            "GROUP BY passage HAVING SUM(instr(meant, ':') = 0) >= ? OR MAX(subject) = 99) "
-            "SELECT score, id, digest, passage & ?, held FROM added JOIN notes ON note = passage >> ? "
+            "added AS (SELECT passage, ROUND(SUM(score) / 1000, 6) AS score, SUM(subject) AS held, SUM(label) AS labels, "
+            "SUM(plain) / 1000 AS plain FROM held "
+            "GROUP BY passage HAVING COUNT(*) >= ? OR MAX(subject) = 99) "
+            "SELECT score, id, digest, passage & ?, held, labels, plain FROM added JOIN notes ON note = passage >> ? "
             "WHERE level <= ? AND NOT retired ORDER BY score DESC, updated DESC, id, passage",
             [value for row in asked for value in row] + [LONG_TOGETHER if long else 1, (1 << BITS) - 1, BITS, level]):
         if id not in best:
+            held -= 0.01 * (held < 99 and labels and plain < NAMED)  # the 2 of "2. adımı yap" makes no note NAMED that adım does not
             best[id] = [score, id, digest, number, None, 9 if held >= 99 else held / len(subject) if subject else 0]
+            numbered[id] = labels
+        elif labels > numbered[id]:  # Bölüm 8 of a book, though another passage holds more of the other words
+            best[id][3:5], numbered[id] = (number, best[id][3]), labels
         elif best[id][4] is None:
             best[id][4] = number
     return list(best.values()), fixes, weights
@@ -432,7 +437,6 @@ def _question(query, project, automatic):
     link holds, {word: (second stem, test)}). No words: nothing was asked."""
     own = _tokens(project or "")
     terms, joined = _query_terms(query, STOPWORDS, loose=not automatic)
-    terms = {term for term in terms if ":" not in term or term.partition(":")[0] not in own}
     if automatic and terms - own <= ACK_WORDS or terms <= own:
         return {}, own, set(), {}
     second = second_stems(query, terms, STOPWORDS)
@@ -447,6 +451,9 @@ def _question(query, project, automatic):
             words[term][0].add(term.replace(".", "") if "." in term else grouped.get(term, (0, term))[1])
     for part, name in joined.items():  # claude-mem is also claudemem, and no more than its two words
         words.setdefault(part, [{part}])[0].add(name)
+    for label in _folded_identifiers(_fold(query)):
+        if ":" in label and (word := label.partition(":")[0]) in words:
+            words[word][0].add(label)
     # The project was chosen by its name: all its notes hold that, so it says nothing about any of them.
     return {word: words[word] for word in words if word not in own}, own & terms, set(_link_topic(query, terms)[1]), second
 
@@ -481,9 +488,7 @@ def _named(query, records, project, own):
     that name, "Lale Bahçe kararlar" the notes of that project whose names hold the rest."""
     if own and len(query) <= 160:
         rest = _question(query, project, True)[0].keys()
-        plain = {word for word in rest if ":" not in word}
-        names = {r["id"]: _counts(" ".join(_name_candidates(r))).keys() for r in records} if rest else {}
-        found = {id for id in names if rest <= names[id]} or {id for id in names if plain <= names[id]}
+        found = {r["id"] for r in records if rest and rest <= _counts(" ".join(_name_candidates(r))).keys()}
         return found if len(found) <= 5 else set()  # a word many names hold asks for none of them
     name = _requested_name(query)
     if not name:
@@ -579,9 +584,7 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         length = sum(len(word) + 1 for word in wording.split() if len(word) <= 64)  # a pasted key or hash is one word
         # Beside the name of a project an everyday word is the topic: "Lale Bahçe kontrol listesi".
         common = frozenset() if own else EVERYDAY if about else _LIGHT
-        # Lab 4 goes before Lab 3 by its number. What the number does not do is make a note certain: "2. maddeyi yap".
-        numbers = {word for word in words if ":" in word}
-        light = numbers | linked | {word for word in words if common & (words[word][0] | {word})} - written_names(wording)
+        light = linked | {word for word in words if common & (words[word][0] | {word})} - written_names(wording)
         aside, person = _asked_of(wording, words, light) if automatic else (frozenset(), False)
         rows, fixes, weights = rank(db, words, LEVELS[audience], length > LONG_CHARS or len(words) > LONG_TERMS, light, meant, aside)
         spelled.append({**meant, **{word: near for word, near in fixes.items() if near}})
@@ -637,8 +640,8 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
             row[0] += 2 * BY_NAME + max((other[0] for other in found), default=0)
         found, stale = rows + [row for row in found if row[1] not in {named[1] for named in rows}], 0
     ratio = config["floor"] / FLOOR  # strict_floor of the user's settings moves the lines in the same proportion
-    line = certain = _needed(query, words.keys() - numbers) * ratio if automatic and words else 0
-    enough = WHOLE if about else 1 if person or words.keys().isdisjoint(light - aside - numbers) else 9
+    line = certain = _needed(query, words) * ratio if automatic and words else 0
+    enough = WHOLE if about else 1 if person or words.keys().isdisjoint(light - aside) else 9
     # "dolar ne kadar" is about the world, unless a note is called so; and Kerem is kere (kiram is kira) only by name.
     called = not about and not person and not aside.isdisjoint(light) or automatic and any(
         words[word][0].isdisjoint(weights) and _without_my(word) in weights for word in words)

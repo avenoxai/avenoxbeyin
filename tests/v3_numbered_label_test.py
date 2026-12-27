@@ -23,7 +23,8 @@ class NumberedLabelTest(SearchCase):
     def test_the_note_with_the_number_asked_for_comes_first(self):
         for ask, kind in (('lab {} teslim tarihi neydi', 'lab'), ("Lab {}'ün devre raporu nerede", 'lab'),
                           ('lab-{} ölçümleri', 'lab'), ('{}. hafta toplantısında bütçe için ne dedik', 'hafta'),
-                          ('hafta {} sevkiyat planı', 'hafta'), ('what is the scope of sprint {}', 'sprint')):
+                          ('hafta {} sevkiyat planı', 'hafta'), ('peki {}. hafta sevkiyat planı neydi', 'hafta'),
+                          ('{}. haftada ne konuştuk', 'hafta'), ('lab {}', 'lab'), ('what is the scope of sprint {}', 'sprint')):
             for n in range(1, len(WORDS) + 1):
                 prompt = ask.format(n)
                 with self.subTest(prompt=prompt):
@@ -48,6 +49,34 @@ class NumberedLabelTest(SearchCase):
             with self.subTest(prompt=prompt):
                 self.assertEqual(self.ids(prompt), [])
 
+    def test_a_number_from_the_list_above_makes_no_note_certain(self):
+        """Many notes speak of a "deneme", one of them of a second: "2. denemeyi sil" is still about the list on the screen."""
+        for n in range(26):
+            self.ingest('tabak' + chr(97 + n), f'Seramik deneme {WORDS[n % 6]} sır renk ölçü fırın raf {n + 100} tabak kase.')
+        self.ingest('liste', 'İkinci fırın. 2. deneme: çatladı, raf eğrilmiş, sır akmış.')
+        for prompt in ('2. denemeyi sil', '2. deneme olsun', 'deneme 2'):
+            with self.subTest(prompt=prompt):
+                self.assertEqual(self.ids(prompt), [])
+        self.assertEqual(self.ids('fırında 2. deneme nasıl çatladı')[:1], ['liste'])
+
+    def test_a_code_stays_certain_in_a_vault_that_is_full_of_it(self):
+        for n in range(40):
+            self.ingest('kart' + chr(97 + n % 26) + chr(97 + n // 26), f'HATA-12 kaydı {WORDS[n % 6]} rafında bekliyor, koli {n + 100}.')
+        self.assertEqual([ident[:4] for ident in self.ids('HATA-12 devre raporu teslim tarihi neydi')], ['kart'] * 3)
+
+    def test_the_section_asked_for_is_shown_though_another_one_holds_more_of_the_question(self):
+        self.ingest('kitap', '# Alışkanlık kitabı\n\n' + '\n\n'.join(
+            f'## Bölüm {n}\n\n{topic} anlatılıyor. ' + f'Yazar {topic} üzerine örnek veriyor, günlük hayattan hikayeler ekliyor. ' * 12
+            for n, topic in enumerate(('Alışkanlık', 'Kimlik', 'İpucu', 'Çevre', 'İstek', 'Aile'), 1)))
+        found = self.store.context_for('claude', 'alışkanlık kitabı bölüm 4 neydi', strict=True)['records']
+        self.assertIn('Çevre anlatılıyor', found[0]['text'])
+
+    def test_a_long_prompt_with_numbered_steps_still_finds_its_note(self):
+        self.ingest('adimlar', ' '.join(f'{n}. adım: kutu.' for n in range(1, 21)))
+        self.ingest('sera', 'Serada domates fidesi, damla sulama hortumu, gübre dozu ve havalandırma penceresi için karar.')
+        prompt = ' '.join(f'{n}. adım: ekrandaki sonucu gözden geçir ve kısaca bildir, sonra sıradaki işe başla.' for n in range(1, 21))
+        self.assertEqual(self.ids('Seradaki domates fidesi, sulama hortumu, gübre dozu ve havalandırma penceresi için ne karar vermiştik? ' + prompt), ['sera'])
+
     def test_the_numbered_steps_of_a_long_prompt_bring_no_other_list(self):
         self.ingest('kurulum', '# Kurulum\n\n' + ' '.join(f'{n}. adım: {word} kutusu.' for n, word in enumerate(WORDS, 1)))
         steps = ('README dosyasındaki yazım hatalarını düzelt, başlıkları sadeleştir', 'düğmenin rengini lacivert yap',
@@ -57,13 +86,13 @@ class NumberedLabelTest(SearchCase):
         self.assertEqual(self.ids(prompt), [])
 
     def test_which_numbers_belong_to_a_word(self):
-        from beyin_v3_passage import numbered_labels
+        from beyin_v3_passage import _folded_identifiers
         for text, labels in (('lab 4', {'lab:4'}), ('lab-04 ve lab #5', {'lab:4', 'lab:5'}), ('lab4', {'lab:4'}),
-                             ('4. hafta', {'hafta:4'}), ("hafta 12'de", {'hafta:12'}),
+                             ('4. hafta', {'hafta:4'}), ('peki 4. hafta', {'peki:4', 'hafta:4'}), ("hafta 12'de", {'hafta:12'}),
                              ('4 hafta surdu', set()), ('bolum 3.2', set()), ('madde 4/5', set()), ('hafta 12:30', set()),
                              ('14.30 toplanti', set()), ('1-2-3', set()), ('2026 plani', set()), ('lab 412', set())):
             with self.subTest(text=text):
-                found = {(word[:3], number) for word, number in (label.split(':') for label in numbered_labels(text))}
+                found = {(word[:3], number) for word, number in (label.split(':') for label in _folded_identifiers(text) if ':' in label)}
                 self.assertEqual(found, {(word[:3], number) for word, number in (label.split(':') for label in labels)})
 
 
