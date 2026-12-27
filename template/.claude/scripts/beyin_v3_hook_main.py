@@ -955,19 +955,8 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
     if gate is None:
         from beyin_v3_preferences import receipt_gate_enabled
         gate = receipt_gate_enabled(vault)
-    if not gate:
-        # Chat trace, corrections and the write log share the user's no-memory choice.
-        session = payload.get('session_id')
-        if (event == 'UserPromptSubmit' and isinstance(session, str) and session
-                and not is_synthetic_prompt(payload) and has_opt_out(prompt_text(payload))):
-            try:
-                folder = Path(state) / 'receipt-reminders'
-                folder.mkdir(parents=True, exist_ok=True)
-                digest = hashlib.sha256(session.encode()).hexdigest()
-                (folder / (digest + '.optout')).touch()
-                remove_file(folder / (digest + '.pending-context-fill'))
-            except (OSError, UnicodeError):
-                pass
+    next_prompt = event == "UserPromptSubmit"
+    if not gate and not next_prompt:
         return None
     try:
         session_id = payload.get("session_id")
@@ -980,10 +969,9 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         optout = folder / (digest + ".optout")
         pending_receipt = folder / (digest + ".pending-receipt")
         pending_knowledge = folder / (digest + ".pending-knowledge")
-        next_prompt = event == "UserPromptSubmit"
         # In the global bridge, installing the event is the choice; the variable is the vault's own switch.
-        context_mode = harness == "claude" and (bridge_cli is not None
-                                                or os.environ.get("BEYIN_V3_RECEIPT_REMINDER") == "context")
+        context_mode = gate and harness == "claude" and (bridge_cli is not None
+                                                         or os.environ.get("BEYIN_V3_RECEIPT_REMINDER") == "context")
         # The global bridge defers only for a session whose UserPromptSubmit reached it (#1581): an
         # older install without that hook keeps the blocking Stop instead of a notice nobody delivers.
         prompt_seen = folder / (digest + ".prompt")
@@ -998,13 +986,15 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
             if is_synthetic_prompt(payload):
                 return None
             if has_opt_out(prompt_text(payload)):
+                # Kept without the gate too: chat trace, corrections and the write log read this choice.
                 folder.mkdir(parents=True, exist_ok=True)
                 optout.touch()
-                done.touch()
-                kdone.touch()
-                remove_file(edited)
-                remove_file(pending_receipt)
-                remove_file(pending_knowledge)
+                if gate:
+                    done.touch()
+                    kdone.touch()
+                    remove_file(edited)
+                    remove_file(pending_receipt)
+                    remove_file(pending_knowledge)
                 remove_file(folder / (digest + '.pending-context-fill'))
                 return None
             if not deferred or not (pending_receipt.is_file() or pending_knowledge.is_file()):
