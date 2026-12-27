@@ -40,18 +40,15 @@ _temporary = re.compile(r'\.beyin-[0-9a-f]{8}|\.marker-.*\.tmp').fullmatch
 def read_settings(state):
     """(enabled, valid). Missing file: off and valid. A damaged file reads as off and invalid."""
     path = Path(state) / SETTINGS_FILE
-    if not path.exists() and not path.is_symlink():
-        return False, True
     try:
-        if path.is_symlink():
-            raise ValueError('symlink')
-        data = json.loads(path.read_text(encoding='utf-8-sig'))
-        if not isinstance(data, dict) or set(data) - {'schema', 'enabled'} or data.get('schema', 1) != 1 \
-                or type(data.get('enabled')) is not bool:
-            raise ValueError('shape')
-        return data['enabled'], True
+        data = None if path.is_symlink() else json.loads(path.read_text(encoding='utf-8-sig'))
+    except FileNotFoundError:
+        return False, True
     except (ValueError, OSError):
         return False, False
+    valid = (isinstance(data, dict) and not set(data) - {'schema', 'enabled'} and data.get('schema', 1) == 1
+             and type(data.get('enabled')) is bool)
+    return valid and data['enabled'], valid
 
 
 def enabled(state):

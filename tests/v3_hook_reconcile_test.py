@@ -448,6 +448,23 @@ class HookReconcileTest(unittest.TestCase):
         # #353 A reconciled installation must still uninstall.
         self.assertEqual(self.install('--uninstall')['status'], 'uninstalled')
 
+    def test_linked_launcher_stays_and_the_rest_is_reconciled_with_its_record(self):
+        self.install()
+        launcher, own = self.vault / LAUNCHER, self.root / 'own launcher'
+        os.replace(launcher, own)
+        try:
+            launcher.symlink_to(own)
+        except OSError:
+            self.skipTest('symlink unavailable')
+        before = own.read_bytes()
+        result = self.cli('hook-reconcile', '--force')
+        self.assertEqual(result['status'], 'reconciled')
+        self.assertIn(CLAUDE, [row['file'] for row in result['files']])
+        self.assertTrue(launcher.is_symlink())
+        self.assertEqual(own.read_bytes(), before)
+        self.assertFalse(launcher.with_name(LAUNCHER + '.bak').exists())
+        self.check_hash(CLAUDE)
+
     def pin(self, state):
         path = self.vault / '.beyin-runtime.json'
         path.write_text(json.dumps(dict(json.loads(path.read_bytes()), state=state), indent=2) + '\n',
