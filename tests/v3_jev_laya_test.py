@@ -5,9 +5,7 @@ Laya-shaped answers (4 dp probabilities, entropy `confidence`, `answer_confidenc
 so these tests say nothing about model quality.
 """
 from http.server import BaseHTTPRequestHandler
-import io
 import json
-import math
 import os
 from pathlib import Path
 import socket
@@ -20,9 +18,8 @@ import unittest
 from unittest.mock import patch
 
 from local_server import ThreadingHTTPServer
-from v3_package_helpers import unhurried_advisor, windows_runtime_env
+from v3_package_helpers import ROOT, isolated_env, unhurried_advisor, windows_runtime_env
 
-ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
 sys.path.insert(0, str(SCRIPTS))
 import beyin_v3 as runtime
@@ -31,6 +28,7 @@ import beyin_v3_jev_client as client
 import beyin_v3_jev_contracts as contracts
 import beyin_v3_laya as laya
 from beyin_v3_memory_assessment import assess_memory
+from beyin_v3_sync import SyncEngine
 
 TYPESAFE_KEY = 'MARKERTYPESAFEKEY'
 LAYA_KEY = 'MARKERLAYAKEY'
@@ -142,10 +140,16 @@ class LayaCase(unittest.TestCase):
     def config(self, mode='shadow', url=None, **kw):
         return client.set_mode(self.state, mode, provider='laya', laya=dict(base_url=url or self.laya.url), **kw)
 
+    def saved(self):
+        return json.loads((self.state / 'jev.json').read_text(encoding='utf-8'))
+
+    def write(self, config):
+        self.state.mkdir(exist_ok=True)
+        (self.state / 'jev.json').write_text(json.dumps(config), encoding='utf-8')
+
     def hand_edit(self, **changes):
         """What a user typing into jev.json gets: set_mode refuses `on` for Laya, the file cannot."""
-        path = self.state / 'jev.json'
-        path.write_text(json.dumps(dict(json.loads(path.read_text(encoding='utf-8')), **changes)), encoding='utf-8')
+        self.write(dict(self.saved(), **changes))
 
     def cards(self, count=3):
         return [dict(id='c%d' % i, title='Kart %d' % i, statement=('RELEVANT ' if i == 0 else '') + 'MARKERCARD%d not metni.' % i,
@@ -167,14 +171,16 @@ class LayaCase(unittest.TestCase):
     def cache_files(self):
         return list((self.state / '.cache/jev').glob('*.json')) if (self.state / '.cache/jev').exists() else []
 
+    def log(self):
+        return [json.loads(line) for line in (self.state / 'jev-calls.jsonl').read_text(encoding='utf-8').splitlines()]
+
 
 class ConfigTest(LayaCase):
     def test_laya_block_is_written_with_the_pinned_defaults(self):
         status = client.set_mode(self.state, 'shadow', provider='laya')
-        written = json.loads((self.state / 'jev.json').read_text(encoding='utf-8'))
-        self.assertEqual(written['provider'], 'laya')
-        self.assertEqual(written['laya'], dict(base_url='http://127.0.0.1:8765', model='multilingual'))
-        self.assertEqual(status['laya'], dict(base_url='http://127.0.0.1:8765', model='multilingual', timeout=8.0))
+        block = dict(base_url='http://127.0.0.1:8765', model='multilingual')
+        self.assertEqual((self.saved()['provider'], self.saved()['laya']), ('laya', block))
+        self.assertEqual(status['laya'], dict(block, timeout=8.0))
         self.assertEqual((status['provider'], status['key_required'], status['endpoint_local']), ('laya', False, True))
         self.assertEqual(status['calibration'], 'jev_thresholds_unverified_for_laya')
         self.assertIs(status['auto_context_applied'], False)
@@ -185,49 +191,23 @@ class ConfigTest(LayaCase):
                dict(base_url='http://127.0.0.1:8765?x=1'), dict(base_url='http://127.0.0.1:99999'),
                dict(base_url='http://127.0.0.1:8765/other'), dict(base_url=8765), dict(model='jev-1.13.0'),
                dict(model='typed-decisions'), dict(timeout=11), dict(timeout=0), dict(timeout=float('nan')),
-               dict(local_only_notes=True), dict(api_key='x')]
-        self.state.mkdir()
-        for block in bad:
+               dict(local_only_notes=True), dict(api_key='x'), [], 'x']
+        good = [dict(base_url='http://[::1]:9000/'),
+                dict(base_url='https://127.0.0.1:9000/v1', model='english', timeout=2)]
+        for block in bad + good:
             with self.subTest(block=block):
-                (self.state / 'jev.json').write_text(json.dumps(dict(mode='on', provider='laya', laya=block)), encoding='utf-8')
-                self.assertFalse(client.inspect_config(self.state)['valid'])
-        for block in ([], 'x'):
-            (self.state / 'jev.json').write_text(json.dumps(dict(mode='on', laya=block)), encoding='utf-8')
-            self.assertFalse(client.inspect_config(self.state)['valid'])
-        for block in (dict(base_url='http://[::1]:9000/'), dict(base_url='https://127.0.0.1:9000/v1', model='english', timeout=2)):
-            (self.state / 'jev.json').write_text(json.dumps(dict(mode='on', provider='laya', laya=block)), encoding='utf-8')
-            self.assertTrue(client.inspect_config(self.state)['valid'], block)
-
-    def test_empty_userinfo_in_laya_base_url_is_rejected(self):
-        self.state.mkdir(exist_ok=True)
-        bad_urls = (
-            'http://@127.0.0.1:8765',
-            'http://:@127.0.0.1:8765',
-            'https://@127.0.0.1:8765/v1',
-            'http://@[::1]:8765',
-        )
-        for url in bad_urls:
-            with self.subTest(bad_url=url):
+                self.write(dict(mode='on', provider='laya', laya=block))
+                self.assertIs(client.inspect_config(self.state)['valid'], block in good)
+        for url in ('http://@127.0.0.1:8765', 'http://:@127.0.0.1:8765',
+                    'https://@127.0.0.1:8765/v1', 'http://@[::1]:8765'):
+            with self.subTest(url=url):  # an empty user name
                 with self.assertRaisesRegex(ValueError, 'endpoint_invalid'):
                     laya._root(url)
                 with self.assertRaisesRegex(ValueError, 'config_invalid'):
                     laya.validate({'base_url': url})
                 self.assertEqual(laya.health(url), {'reachable': False, 'code': 'endpoint_invalid'})
-                (self.state / 'jev.json').write_text(
-                    json.dumps({'mode': 'shadow', 'provider': 'laya', 'laya': {'base_url': url}}),
-                    encoding='utf-8',
-                )
+                self.write(dict(mode='shadow', provider='laya', laya=dict(base_url=url)))
                 self.assertFalse(client.inspect_config(self.state)['valid'])
-
-        for url in ('http://127.0.0.1:8765', 'http://[::1]:8765', 'https://127.0.0.1:8765/v1'):
-            with self.subTest(good_url=url):
-                laya._root(url)
-                laya.validate({'base_url': url})
-                (self.state / 'jev.json').write_text(
-                    json.dumps({'mode': 'shadow', 'provider': 'laya', 'laya': {'base_url': url}}),
-                    encoding='utf-8',
-                )
-                self.assertTrue(client.inspect_config(self.state)['valid'])
 
     def test_cli_options_are_checked_and_need_the_laya_provider(self):
         with self.assertRaisesRegex(ValueError, 'laya_option_invalid'):
@@ -242,8 +222,7 @@ class ConfigTest(LayaCase):
         self.config()
         client.set_mode(self.state, 'shadow', laya=dict(model='english'))
         switched = client.set_mode(self.state, 'on', provider='typesafe')
-        written = json.loads((self.state / 'jev.json').read_text(encoding='utf-8'))
-        self.assertEqual(written['laya'], dict(base_url=self.laya.url, model='english'))
+        self.assertEqual(self.saved()['laya'], dict(base_url=self.laya.url, model='english'))
         config = client.load_config(self.state)
         self.assertEqual((config['base_url'], config['model'], config['timeout']), ('https://api.typesafe.ai', 'jev-1.13.0', 3.0))
         self.assertEqual(switched['provider'], 'typesafe')
@@ -436,10 +415,8 @@ class SplitTest(LayaCase):
         self.assertEqual(len(self.plan('retrieval', body)), laya.MAX_REQUESTS)
 
     def test_size_units_count_dense_text_heavier(self):
-        self.assertEqual(laya.size_units('abc ışğ'), 7)
-        self.assertEqual(laya.size_units('2026'), 8)
-        self.assertEqual(laya.size_units('日'), 4)
-        self.assertEqual(laya.size_units('🍋'), 5)
+        for text, units in (('abc ışğ', 7), ('2026', 8), ('日', 4), ('🍋', 5)):
+            self.assertEqual(laya.size_units(text), units)
 
 
 class MergeTest(LayaCase):
@@ -458,8 +435,8 @@ class MergeTest(LayaCase):
         retrieval = client.evaluate(self.state, 'q', self.cards(2), facets=['a', 'b'])
         self.assertEqual(retrieval['scores'], {'c0': 1.6, 'c1': 1.6})
         self.assertEqual(retrieval['facet_scores'], {0: {'c0': 1.6, 'c1': 1.6}, 1: {'c0': 1.6, 'c1': 1.6}})
-        rows = [json.loads(line) for line in (self.state / 'jev-calls.jsonl').read_text(encoding='utf-8').splitlines()]
-        self.assertEqual([(r['provider'], r['network_requests'], r['http_requests']) for r in rows], [('laya', 1, 3), ('laya', 1, 4)])
+        self.assertEqual([(r['provider'], r['network_requests'], r['http_requests']) for r in self.log()],
+                         [('laya', 1, 3), ('laya', 1, 4)])
 
     def test_memory_assessment_merges_five_requests(self):
         self.config()
@@ -632,6 +609,15 @@ class GateTest(StoreCase):
         self.assertIn('feature_disabled', client.evaluate(self.state, '', [item], purpose='answer_check')['diagnostics'])
         self.assertEqual(self.laya.hits, [])
 
+    def typesafe(self, low, high, kind='noul'):
+        """A TypeSafe transport: `low` for every card that names pricing, else `high`."""
+        def transport(endpoint, body, key, timeout):
+            notes = body['state'].get('notes', {})
+            return dict(answers={
+                name: {'type': kind, kind: low if 'pricing' in json.dumps(notes.get(name, {})) else high}
+                for name in body['questions']})
+        return transport
+
     def test_auto_context_with_laya_only_logs_even_from_a_hand_edited_on(self):
         self.config(enable=['auto_context'])
         self.hand_edit(mode='on')
@@ -640,8 +626,7 @@ class GateTest(StoreCase):
         self.laya.noul = lambda state: 0.1 if 'pricing' in json.dumps(state) else 0.9
         self.assertEqual(self.auto(), local)
         self.assertEqual(len(self.laya.hits), 4)  # topical + deploy, pricing, rollback
-        rows = [json.loads(line) for line in (self.state / 'jev-calls.jsonl').read_text(encoding='utf-8').splitlines()]
-        scored = [row for row in rows if row.get('event') == 'auto_context']
+        scored = [row for row in self.log() if row.get('event') == 'auto_context']
         self.assertEqual((scored[-1]['mode'], scored[-1]['outcome'], scored[-1]['dropped'], scored[-1]['rescued']),
                          ('shadow', 'scored_unverified', 1, 1))
         # Even a measured threshold row never applies Laya scores: the provider is shadow-only.
@@ -650,10 +635,8 @@ class GateTest(StoreCase):
             self.assertEqual(self.auto(), local)
         # The same scores and a measured row would change a typesafe `on` context: the gate is the provider.
         self.hand_edit(mode='on', provider='typesafe')
-        def typesafe(endpoint, body, key, timeout):
-            return dict(answers={name: dict(type='noul', noul=0.1 if 'pricing' in json.dumps(body['state'].get('notes', {}).get(name, {})) else 0.9)
-                                 for name in body['questions']})
-        applied = advisor.auto_context(self.store, 'claude', self.QUERY, local, budget_chars=6000, transport=typesafe)
+        applied = advisor.auto_context(self.store, 'claude', self.QUERY, local, budget_chars=6000,
+                                       transport=self.typesafe(0.1, 0.9))
         self.assertEqual(sorted(r['id'] for r in applied['records']), ['deploy', 'rollback'])
 
     def test_manual_context_with_laya_never_reorders_from_a_hand_edited_on(self):
@@ -662,6 +645,7 @@ class GateTest(StoreCase):
         self.config(enable=['context'])
         self.hand_edit(mode='on')
         original = self.laya.answer
+
         def low(body):
             reply = original(body)
             for answer in reply['answers'].values():
@@ -676,9 +660,9 @@ class GateTest(StoreCase):
         self.assertEqual([r['id'] for r in advised['records']], plain)
         # The same low scores drop every card from a typesafe `on` result.
         self.hand_edit(mode='on', provider='typesafe')
-        def typesafe(endpoint, body, key, timeout):
-            return dict(answers={name: dict(type='score', score=0.2) for name in body['questions']})
-        self.assertEqual(advisor.advise_context(self.store, self.QUERY, project='quartz', transport=typesafe)['records'], [])
+        dropped = advisor.advise_context(self.store, self.QUERY, project='quartz',
+                                         transport=self.typesafe(0.2, 0.2, 'score'))
+        self.assertEqual(dropped['records'], [])
 
     def test_server_down_keeps_the_local_result(self):
         self.config(url='http://127.0.0.1:%d' % closed_port(), enable=['auto_context'])
@@ -686,18 +670,22 @@ class GateTest(StoreCase):
 
 
 class AnswerTest(StoreCase):
-    def claim(self, record, text):
-        return dict(text=text, citations=[dict(record_id=record['id'], source_sha256=record['source_sha256'], quote=record['text'][:20])])
+    def setUp(self):
+        super().setUp()
+        self.config()
+        self.hand_edit(mode='on')
+
+    def cite(self, record):
+        return dict(record_id=record['id'], source_sha256=record['source_sha256'], quote=record['text'][:18].strip())
 
     def test_one_worker_and_a_provider_sized_context_limit(self):
         short = self.record('short', 'Quartz project prefers short notes.', project='quartz')
         long = self.record('long', 'Quartz long note. ' + 'detay ' * 300, project='quartz')
         self.assertLess(len(advisor.source_context(long)), advisor.CONTEXT_LIMIT)
         self.assertGreater(len(advisor.source_context(long)), laya.CONTEXT_CHARS['multilingual'])
-        self.config()
-        self.hand_edit(mode='on')
         self.laya.delay = 0.02
-        claims = [self.claim(short, 'Short notes %d.' % i) for i in range(10)] + [self.claim(long, 'Long note.')]
+        claims = [dict(text='Short notes %d.' % i, citations=[self.cite(short)]) for i in range(10)]
+        claims.append(dict(text='Long note.', citations=[self.cite(long)]))
         result = advisor.verify_answer(self.store, claims, project='quartz')
         # Scored by the fake server (supports, 0.8) but never turned into a verdict: shadow-only.
         self.assertEqual([c['verdict'] for c in result['claims']], ['uncertain'] * 11)
@@ -710,13 +698,14 @@ class AnswerTest(StoreCase):
         self.assertEqual((len(self.laya.hits), self.laya.peak), (10, 1))
         self.assertEqual(result['calibration'], 'unverified_for_provider')
 
+    def assess(self, record, claim, *priors):
+        proposal = dict(status='proposed', project='quartz', claim=claim, prior_record_ids=[p['id'] for p in priors],
+                        evidence=[self.cite(record)])
+        return assess_memory(self.store, proposal, project='quartz')
+
     def test_memory_assessment_is_shadow_only_and_marks_unverified_calibration(self):
         note = self.record('note', 'Quartz project prefers short notes.', project='quartz')
-        self.config()
-        self.hand_edit(mode='on')
-        proposal = dict(status='proposed', project='quartz', claim='Quartz prefers short notes.', prior_record_ids=[],
-                        evidence=[dict(record_id='note', source_sha256=note['source_sha256'], quote='prefers short notes')])
-        result = assess_memory(self.store, proposal, project='quartz')
+        result = self.assess(note, 'Quartz prefers short notes.')
         self.assertEqual(result['calibration'], 'unverified_for_provider')
         self.assertEqual((result['diagnostics'], result['dimensions'], result['route']), (['shadow_not_applied'], {}, 'local_source_review'))
         # The logged shadow scores stay visible for measurement.
@@ -724,43 +713,120 @@ class AnswerTest(StoreCase):
         self.assertEqual(len(self.laya.hits), 3)
         self.assertFalse(result['memory_written'])
 
-    def test_memory_assessment_names_the_oversized_source(self):
-        self.config()
-        self.hand_edit(mode='on')
-        long = self.record('note', 'Quartz long note. ' + 'detay ' * 300, project='quartz')
-        proposal = dict(status='proposed', project='quartz', claim='Quartz has a long note.', prior_record_ids=[],
-                        evidence=[dict(record_id='note', source_sha256=long['source_sha256'], quote='Quartz long note.')])
-        result = assess_memory(self.store, proposal, project='quartz')
-        self.assertEqual(result['diagnostics'], ['source_context_incomplete'])
-        self.assertEqual(result['context_limit'], laya.CONTEXT_CHARS['multilingual'])
-        self.assertEqual(result['oversized_records'], ['note'])
-        self.assertEqual(result['oversized_record_chars'], {'note': len(advisor.source_context(long))})
-        serialized = json.dumps(result)
-        self.assertNotIn('detay', serialized)
-        self.assertNotIn(long['source'], serialized)
-        self.assertFalse(self.laya.hits)
-
     def test_memory_assessment_reports_each_oversized_record_size_without_calling_provider(self):
-        self.config()
-        self.hand_edit(mode='on')
         long = self.record('note', 'Quartz long note. ' + 'detay ' * 300, project='quartz')
         short_prior = self.record('short_prior', 'Quartz keeps short summaries.', project='quartz')
         big_prior = self.record('big_prior', 'Quartz prior archive. ' + 'arsiv ' * 250, project='quartz')
-        proposal = dict(status='proposed', project='quartz', claim='Quartz has a long note.',
-                        prior_record_ids=['short_prior', 'big_prior'],
-                        evidence=[dict(record_id='note', source_sha256=long['source_sha256'], quote='Quartz long note.')])
-        result = assess_memory(self.store, proposal, project='quartz')
+        result = self.assess(long, 'Quartz has a long note.', short_prior, big_prior)
         self.assertEqual(result['diagnostics'], ['source_context_incomplete'])
         self.assertEqual(result['context_limit'], laya.CONTEXT_CHARS['multilingual'])
         self.assertEqual(result['oversized_records'], ['note', 'big_prior'])
-        self.assertEqual(result['oversized_record_chars'], {
-            'note': len(advisor.source_context(long)),
-            'big_prior': len(advisor.source_context(big_prior)),
-        })
-        serialized = json.dumps(result)
+        self.assertEqual(result['oversized_record_chars'], {'note': len(advisor.source_context(long)),
+                                                            'big_prior': len(advisor.source_context(big_prior))})
         for leaked in ('detay', 'arsiv', long['source'], big_prior['source'], short_prior['source']):
-            self.assertNotIn(leaked, serialized)
+            self.assertNotIn(leaked, json.dumps(result))
         self.assertFalse(self.laya.hits)
+
+
+class RawServer:
+    """Answers every connection with `reply(conn, stop)`; stopped and closed on cleanup."""
+
+    def __init__(self, test, reply):
+        self.stop = threading.Event()
+        self.sock = socket.socket()
+        self.sock.bind(('127.0.0.1', 0))
+        self.sock.listen(8)
+        self.sock.settimeout(0.1)
+        self.url = 'http://127.0.0.1:%d' % self.sock.getsockname()[1]
+        self.reply = reply
+        threading.Thread(target=self.serve, daemon=True).start()
+        test.addCleanup(self.close)
+
+    def serve(self):
+        while not self.stop.is_set():
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                continue
+            threading.Thread(target=self.handle, args=(conn,), daemon=True).start()
+
+    def handle(self, conn):
+        try:
+            conn.settimeout(5)
+            conn.recv(4096)
+            self.reply(conn, self.stop)
+        except OSError:
+            pass
+        finally:
+            conn.close()
+
+    def close(self):
+        self.stop.set()
+        self.sock.close()
+
+
+def full_reply(body):
+    def reply(conn, stop):
+        conn.sendall(b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n'
+                     b'Connection: close\r\n\r\n' % len(body) + body)
+    return reply
+
+
+def dribble_reply(conn, stop):
+    # The header one byte every 0.2 s (about 15 s in all): each recv succeeds well inside a
+    # one-second socket timeout. A real peer can keep this up far longer; the cap only keeps
+    # the red run of this test short.
+    head = b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 4000\r\n\r\n'
+    for byte in head:
+        if stop.wait(0.2):
+            return
+        conn.sendall(bytes([byte]))
+    conn.sendall(b' ' * 4000)
+
+
+class LayaProbeTest(LayaCase):
+    """`jev status --check`: whatever listens on the port controls the /health reply.
+
+    The probe returns a bounded status, never raises, and keeps its one second in total, not per recv.
+    """
+
+    def probe(self, server):
+        client.set_mode(self.state, 'shadow', provider='laya', laya=dict(base_url=server.url))
+        started = time.monotonic()
+        result = client.probe(self.state)
+        return result, time.monotonic() - started
+
+    def test_a_broken_reply_is_reported_as_invalid_not_raised(self):
+        # http.client raises HTTPException subclasses for some of these, and HTTPException is not an OSError.
+        head = b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n'
+        replies = dict(
+            nested_lists=full_reply(b'[' * 4000),
+            nested_objects=full_reply(b'{"":' * 1020 + b'1'),
+            bad_status_line=b'garbage\r\n\r\n',
+            header_line_too_long=head + b'X: ' + b'a' * 70000 + b'\r\n\r\n{}',
+            too_many_headers=head + b''.join(b'X%d: y\r\n' % i for i in range(150)) + b'\r\n{}',
+            bad_chunk_size=head + b'Transfer-Encoding: chunked\r\n\r\nzz\r\n{}\r\n0\r\n\r\n',
+        )
+        for name, data in replies.items():
+            with self.subTest(name):
+                reply = data if callable(data) else lambda conn, stop, data=data: conn.sendall(data)
+                result, _ = self.probe(RawServer(self, reply))
+                self.assertEqual((result['checked'], result['reachable'], result['code']), (True, True, 'response_invalid'))
+                self.assertNotIn('status', result)
+
+    def test_dribbling_server_cannot_stretch_the_one_second_probe(self):
+        result, elapsed = self.probe(RawServer(self, dribble_reply))
+        # The dribbled header alone takes about 15 s; generous slack for a loaded CI runner.
+        self.assertLess(elapsed, 6, result)
+        self.assertEqual((result['checked'], result['reachable'], result['code']), (True, False, 'deadline_exceeded'))
+
+    def test_healthy_reply_still_reports_bounded_fields(self):
+        body = json.dumps(dict(status='ok', device='cpu', loaded=['multilingual', 'other'])).encode()
+        result, _ = self.probe(RawServer(self, full_reply(body)))
+        self.assertEqual((result['reachable'], result['status'], result['device'], result['loaded']),
+                         (True, 'ok', 'cpu', ['multilingual']))
+        self.assertIs(result['pinned_model_loaded'], True)
+        self.assertNotIn('code', result)
 
 
 HOOK_WRAPPER = '''import contextlib, importlib.util, io, json, sys
@@ -781,35 +847,25 @@ sys.stdout.write('REPORT:' + json.dumps({'output': buffer.getvalue(), 'modules':
 '''
 
 
-class HookTest(unittest.TestCase):
+class HookTest(LayaCase):
     def test_hook_with_laya_down_keeps_local_context_and_never_loads_torch(self):
-        from v3_package_helpers import isolated_env
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            vault, state = root / 'vault', root / 'state'
-            (vault / 'notes').mkdir(parents=True)
-            (vault / 'notes/deploy.md').write_text('---\nid: deploy\n---\nQuartz deploy steps: push to main.\n', encoding='utf-8')
-            from beyin_v3_sync import SyncEngine
-            SyncEngine(vault.resolve(), state.resolve()).sync()
-            wrapper = root / 'wrapper.py'
-            wrapper.write_text(HOOK_WRAPPER, encoding='utf-8')
-            env = isolated_env(root / 'home')
-
-            def run():
-                result = subprocess.run([sys.executable, str(wrapper), str(SCRIPTS), str(SCRIPTS / 'beyin_v3_hook.py'),
-                                         str(vault), str(state)], capture_output=True, timeout=60, env=env)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                return json.loads(result.stdout.decode('utf-8').split('REPORT:', 1)[1])
-            client.set_mode(state.resolve(), 'shadow', provider='laya', enable=['auto_context'],
-                            laya=dict(base_url='http://127.0.0.1:%d' % closed_port()))
-            config = state.resolve() / 'jev.json'
-            config.write_text(json.dumps(dict(json.loads(config.read_text(encoding='utf-8')), mode='on')), encoding='utf-8')
-            report = run()
-            context = json.loads(report['output'])['hookSpecificOutput']['additionalContext']
-            self.assertIn('Quartz deploy steps', context)
-            self.assertIn('beyin_v3_laya', report['modules'])
-            for name in ('laya', 'torch', 'transformers'):
-                self.assertNotIn(name, report['modules'])
+        vault, self.state = self.root / 'vault', self.state.resolve()
+        (vault / 'notes').mkdir(parents=True)
+        (vault / 'notes/deploy.md').write_text('---\nid: deploy\n---\nQuartz deploy steps: push to main.\n', encoding='utf-8')
+        SyncEngine(vault.resolve(), self.state).sync()
+        self.config(url='http://127.0.0.1:%d' % closed_port(), enable=['auto_context'])
+        self.hand_edit(mode='on')
+        wrapper = self.root / 'wrapper.py'
+        wrapper.write_text(HOOK_WRAPPER, encoding='utf-8')
+        command = [sys.executable, wrapper, SCRIPTS, SCRIPTS / 'beyin_v3_hook.py', vault, self.state]
+        result = subprocess.run(list(map(str, command)), capture_output=True, timeout=60,
+                                env=isolated_env(self.root / 'home'))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout.decode('utf-8').split('REPORT:', 1)[1])
+        self.assertIn('Quartz deploy steps', json.loads(report['output'])['hookSpecificOutput']['additionalContext'])
+        self.assertIn('beyin_v3_laya', report['modules'])
+        for name in ('laya', 'torch', 'transformers'):
+            self.assertNotIn(name, report['modules'])
 
 
 if __name__ == '__main__':
