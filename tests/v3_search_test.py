@@ -76,6 +76,24 @@ class SearchTest(unittest.TestCase):
         (self.vault / "yeni.md").write_text("Başka bir şey.", encoding="utf-8")
         self.assertEqual(self.ids("kombi bakımı ne zamandı"), [])
 
+    def test_a_later_note_is_not_dropped_for_being_weaker_than_the_old_decision(self):
+        later = "Ketenim torba logosu 5 santime indi, film parası almadı."
+        for expected, text, fields, day in (
+                (["eski", "yeni"], later, {}, None),
+                (["eski"], later, dict(updated_at="2026-03-28"), None),
+                (["eski"], later, dict(visibility="private"), None),
+                (["eski"], "Torba siparişi Ketenim için iki koli.", {}, None),  # later, and about something else
+                # Without a date the day of the file counts, and a copied vault has one day for all its files.
+                (["eski"], later, dict(updated_at=""), None),
+                (["eski", "yeni"], later, dict(updated_at=""), 1.7e9)):
+            with self.subTest(text=text, fields=fields, day=day):
+                self.setUp()
+                self.write("eski.md", "Bez torbalara Ketenim logosu 8 cm eninde, tam ortaya.", updated_at="2026-03-28")
+                self.write("yeni.md", text, **{"updated_at": "2026-04-03", **fields})
+                if day:
+                    os.utime(self.vault / "eski.md", (day, day))
+                self.assertEqual(self.ids("ketenim bez torba logosu kaç cm olacak"), expected)
+
     def test_what_happens_while_it_searches_is_seen_before_delivery(self):
         def private():
             (self.vault / "private").mkdir()

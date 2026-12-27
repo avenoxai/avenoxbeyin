@@ -531,6 +531,18 @@ def _look(db, row, record, asked, dotted, doubts):
     return bool(asked) and not any(forms.isdisjoint(names) for forms in asked)
 
 
+def _later(store, record, other):
+    """Whether a note was last written on a later day than the other: by the dates in them, or by their files when one has
+    no date. A vault that was copied or cloned has one day for all its files, and then none is later."""
+    days = [re.match(r"\d{4}-\d\d-\d\d", str(r.get("updated_at"))) for r in (record, other)]
+    try:
+        days = [day[0] for day in days] if all(days) else [
+            time.localtime(os.stat(store.vault_root / r["source"]).st_mtime)[:3] for r in (record, other)]
+    except (OSError, ValueError, OverflowError):
+        return False
+    return days[0] > days[1]
+
+
 def _find(store, db, wordings, project, audience, statuses, automatic, limit, gone, today=None):
     """([[score, record, passage number, second one, its wording]], [{word: spellings} of each wording], notes changed
     since the sync), best first: fresh, visible and of the statuses asked for; `limit` of them, or None for all."""
@@ -603,7 +615,7 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
     alone = _only_name(query, words.keys() - light - aside) if automatic and words else None
     wanted = set().union(*(forms for word in _tokens(alone or "") & words.keys()
                            for forms in (*words[word], fixes.get(word, ()))))
-    size, at, named = 24 if dotted or doubts or asked else 8, 0, set()
+    size, at, named, held = 24 if dotted or doubts or asked else 8, 0, set(), 0
     while at < len(found) and (limit is None or len(chosen) < limit):
         _check_deadline()
         part, at = found[at:at + size], at + size
@@ -615,16 +627,21 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
             if id not in fresh:
                 continue
             # The best note a reader may get decides, not the best one there is.
-            if share < 9 and (score < line and (share < enough or score < NAMED * ratio or called and id not in named)
-                              or automatic and chosen and score < WEAKER * chosen[0][0]):
+            weaker = automatic and bool(chosen) and share < 9 and score < WEAKER * chosen[0][0]
+            if weaker or share < 9 and score < line and (share < enough or score < NAMED * ratio or called and id not in named):
                 if id in named or not chosen and score >= NAMED * ratio:  # a weaker one may hold more of what was asked
                     continue
                 at = len(found)
-                break
+                # The next one may hold the newer decision. That the person asks for notes is settled by now.
+                if not weaker or score < CERTAIN * ratio or share < held / 2 or not _later(store, fresh[id], chosen[0][1]):
+                    break
             if alone and not _stands(alone, wanted, fresh[id]):
                 continue
             line = 0 if score >= line or not called else line
+            held = held if chosen else share
             chosen.append([score, fresh[id], number, second, wording])
+            if weaker:
+                break
     if certain and not chosen and config["floor"] < 1 and (own or _requested_name(query)):
         fresh = read(found[:64])
         only = _named(query, [r for r in fresh.values() if statuses or not _is_closed_task(r)], project, own)
