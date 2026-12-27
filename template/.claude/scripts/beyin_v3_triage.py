@@ -673,19 +673,19 @@ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: 
 def _active_thread_count(lines):
     """Open topics among the visible lines of Threads.md: below its active ## headings, or without one
     everything above the first closed section."""
-    words = [_heading_word(line.strip()[2:]) if re.match(r'\s*##\s+\S', line) else None for line in lines]
-    opens = [word is not None and (word.startswith('aktif') or word in ('active', 'acik', 'open')) for word in words]
+    headings = [(len(m[1]), m[2]) if (m := re.match(r'\s*(#{1,2})\s+(\S.*)', line)) else None for line in lines]
+    opens = [h is not None and h[0] == 2 and _open_section(*h) for h in headings]
     if any(opens):
         active, inside = [], False
-        for line, word, opening in zip(lines, words, opens):
-            if word is not None:
-                inside = opening  # as in _thread_topics: only an active heading opens a section
+        for line, heading, opening in zip(lines, headings, opens):
+            if heading is not None and (heading[0] == 2 or not _open_section(*heading)):
+                inside = opening  # as in _thread_topics: only an active ## heading opens a section
             elif inside:
                 active.append(line)
         labelled = active
     else:
-        end = next((index for index, word in enumerate(words)
-                    if word and word.startswith(('closed', 'kapan', 'kapal', 'onceki', 'arsiv'))), len(lines))
+        end = next((index for index, h in enumerate(headings)
+                    if h and _heading_word(h[1]).startswith(('closed', 'kapan', 'kapal', 'onceki', 'arsiv'))), len(lines))
         active, labelled = lines[:end], lines
     # Existing headingless records may contain action bullets.
     from beyin_v3_compact import _frontmatter_end

@@ -1037,6 +1037,26 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         (self.vault / 'tasks/T2.md').write_text('---\ntags: [gizli]\n---\n\n# Ayse maas zammi\n', encoding='utf-16')
         self.assertNotIn('maas', json.dumps(triage_module.triage(self.vault, now=self.now), ensure_ascii=False))
 
+    def test_active_thread_count_closes_on_level_one_closed_heading(self):
+        for closed in ('# Kapananlar', '# Closed'):
+            with self.subTest(closed=closed):
+                text = (
+                    '# Threads\n'
+                    '## Aktif Konular\n'
+                    '### Acik Konu\n'
+                    '2026-10-10\n'
+                    f'{closed}\n'
+                    '### Kapali 1\n### Kapali 2\n### Kapali 3\n### Kapali 4\n'
+                )
+                self.thread_source(text)
+                threads = triage_module.scan_stale_threads(self.vault, self.now, state=self.state)
+                companion = triage_module.scan_companion(self.vault, self.state)
+                self.assertEqual(threads['open_count'], 1)
+                self.assertEqual(companion['active_threads'], 1)
+        # Also without an explicit ## Active heading.
+        self.thread_source('# Threads\n### Acik Konu\n# Kapananlar\n### Kapali 1\n### Kapali 2\n')
+        self.assertEqual(triage_module.scan_companion(self.vault, self.state)['active_threads'], 1)
+
 
 
 if __name__ == '__main__':
