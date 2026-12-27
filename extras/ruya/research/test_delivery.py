@@ -385,14 +385,16 @@ class Delivery(DeliveryFixture):
         path = "receipts/" + hashlib.sha256(b"sample").hexdigest() + ".md"
         text = "---\n" + json.dumps(header, indent=2) + "\n---\n"
         item = dict(names=["fener-kararlari"], terms=["fener"], target="Fener kontrolü")
-        def conflict(name, body):
-            changes = delivery._ruya3_changed(self.c, "new", name, text+body)
+        def conflict(name, body, header=text):
+            changes = delivery._ruya3_changed(self.c, "new", name, header+body)
             return delivery._ruya3_conflict(item, name, changes, False)
         self.assertFalse(conflict(path, "Çiçek listesine bir tür eklendi."))
         self.assertTrue(conflict(path, "Not güncellendi. Önceki karar iptal edildi."))
         self.assertTrue(conflict(path, "Fener kontrolü değişti."))
-        self.assertTrue(conflict("receipts/other.md", "Çiçek listesine bir tür eklendi."))
-
+        # A rule at the start of the text is not a second header: the title below it still gives the subject.
+        self.assertTrue(conflict(path, "---\n\n# Fener\n\nTür eklendi.\n\nBu yöntem artık yasak.\n\n---\n",
+                                 text.replace("fener-kararlari", "liste")))
+        self.assertTrue(conflict("notes/yeni.md", "Çiçek listesine bir tür eklendi."))
 
     def test_rolling_receipt_index_does_not_replay_the_surviving_first_entry(self):
         path = "knowledge/v3/outcomes.md"
