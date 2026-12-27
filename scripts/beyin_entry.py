@@ -2674,13 +2674,15 @@ def _scan_leading_argv(argv):
     for arg in left:
         if arg == '--':
             return next(left, None), False
-        if arg in _GLOBAL_VALUE_FLAGS:
+        typed, inline, _ = arg.partition('=')  # argparse also takes a shortened name, as _leading_values does
+        flag = len(typed) > 2 and any(name.startswith(typed) for name in _GLOBAL_VALUE_FLAGS)
+        if flag and not inline:
             value = next(left, None)
             if value is None or value == '-h' or value.startswith('--'):
                 return None, False
         elif not arg.startswith('-') or arg == '-':
             return arg, False
-        elif arg.partition('=')[0] not in _GLOBAL_VALUE_FLAGS and arg not in ('--json', '--human'):
+        elif not flag and arg not in ('--json', '--human'):
             can_default = False
     return None, can_default
 

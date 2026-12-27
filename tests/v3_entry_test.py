@@ -434,7 +434,8 @@ class LeadingGlobalOptionsTest(unittest.TestCase):
             self.assertEqual(self.output(*args), doctor)
         triage = self.output('triage', '--human')
         self.assertIn('Triage', triage)
-        for args in [('--vault', vault, '--state', state), (f'--vault={vault}', f'--state={state}')]:
+        for args in [('--vault', vault, '--state', state), (f'--vault={vault}', f'--state={state}'),
+                     ('--va', vault, '--st', state), (f'--va={vault}', '--st', state)]:
             self.assertEqual(self.output(*args, 'triage', '--human'), triage)
     def test_vault_before_note_commands_preserves_json_contract(self):
         self.assertEqual(load_entry()._scan_leading_argv(['--', 'note-read', 'notes/a.md'])[0], 'note-read')
@@ -622,7 +623,8 @@ class LeadingGlobalOptionsTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads(result.stdout)['state'], str(outside / '-cache'))
     def test_no_subcommand_with_vault_defaults_to_doctor_and_preserves_help_and_errors(self):
-        for args in [('--vault', self.vault), (f'--vault={self.vault}',), ('--vault', self.vault, '--state', self.state)]:
+        for args in [('--vault', self.vault), (f'--vault={self.vault}',), ('--vault', self.vault, '--state', self.state),
+                     ('--va', self.vault)]:
             self.assertEqual(json.loads(self.output(*args))['status'], 'never_seen')
         self.assertIn('--vault VAULT', self.output('--vault', self.vault, '--help', '--tum'))
         dangling = self.run_entry('--vault')
