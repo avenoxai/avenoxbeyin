@@ -88,7 +88,7 @@ _SESSION_MARKERS = {
     'antigravity-notices': (re.compile(r'[0-9a-f]{64}\.json'), SESSION_MARKER_MAX_AGE_SECONDS),
     'correction-cues': (re.compile(r'[a-z]+-[0-9a-f]{24}\.(?:json|optout)'), 7 * 86400),
     'bridged-sessions': (re.compile(r'[0-9a-f]{64}\.json'), WINDOW_SECONDS),
-    'receipt-reminders': (re.compile(r'[0-9a-f]{64}\.(?:k?done|edited|cli|prompt|pending-(?:receipt|knowledge))'),
+    'receipt-reminders': (re.compile(r'[0-9a-f]{64}\.(?:k?done|edited|cli|prompt|pending-(?:receipt|knowledge|context-fill))'),
                           WINDOW_SECONDS),
 }
 
