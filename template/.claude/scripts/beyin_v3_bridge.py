@@ -43,7 +43,7 @@ except ImportError:  # this file alone, or an update that is not finished
     _pattern = re.compile
 
 try:
-    from beyin_v3_files import about, explain, remove_file, write_file
+    from beyin_v3_files import about, explain, remove_file
 except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
     from contextlib import nullcontext as about
 
@@ -52,10 +52,6 @@ except ImportError:  # no beyin_v3_files.py beside this file (interrupted update
 
     def remove_file(path, **_):
         Path(path).unlink(missing_ok=True)
-
-    def write_file(path, data, **_):
-        from beyin_v3_update import atomic
-        atomic(path, data)
 
 sys.dont_write_bytecode = True
 
@@ -71,11 +67,6 @@ ANTIGRAVITY = {'PreInvocation': 'SessionStart', 'Stop': 'Stop'}
 ANTIGRAVITY_NATIVE = dict(ANTIGRAVITY, SessionStart='SessionStart', PostToolUse=EDIT_EVENT)
 # Mirrors beyin_v3_hook.ANTIGRAVITY_EDIT_MATCHER: the tools whose PostToolUse opens the edit window.
 ANTIGRAVITY_EDIT_MATCHER = '^(?:write_file|edit_file|code_action|write_to_file|replace_file_content|multi_replace_file_content)$'
-
-
-def _prompt_marker(state, payload, suffix):
-    digest = hashlib.sha256(payload['session_id'].encode('utf-8')).hexdigest()
-    return Path(state) / 'receipt-reminders' / (digest + suffix)
 
 
 def selected_events(harness, chosen=None):
@@ -1704,10 +1695,7 @@ def main(argv=None):
             payload['event_id'] = json.dumps([harness, scope, event, payload['event_id']])
         # The hook reads Antigravity's session from conversationId; keep the namespaced one.
         payload['conversationId'] = payload['session_id']
-        # Markers use the full digest. Receipt commands use its first 24 characters.
-        receipt_marker = _prompt_marker(state, payload, '')
-        session = receipt_marker.name[:24]
-        pending = receipt_marker.with_suffix('.pending-context-fill')
+        session = hashlib.sha256(payload['session_id'].encode('utf-8')).hexdigest()[:24]
         cli = [sys.executable, str(vault / 'beyin.py')]
         if os.name == 'nt':
             command = '& ' + ' '.join(_powershell_literal(v) for v in cli)
@@ -1720,6 +1708,10 @@ def main(argv=None):
         def remind(payload, event):
             return receipt_reminder(payload, state, harness, event, vault=vault, bridge_cli=command,
                                     grant_origin=grant_origin, gate=gate)
+
+        def fill_reminder():
+            from beyin_v3_context_fill import context_fill_reminder
+            return context_fill_reminder(payload, state, harness, event, transcript_session=original_session)
         if opt_out:
             # Antigravity has no UserPromptSubmit: its PreInvocation carries the person's [kaydetme].
             remind(dict(payload, hook_event_name=NEXT_PROMPT_EVENT, prompt=payload['lastUserInput']), NEXT_PROMPT_EVENT)
@@ -1730,17 +1722,8 @@ def main(argv=None):
             reminder = remind(payload, event)
             if event == EDIT_EVENT:
                 return answer()
-            context = reminder.get('context') if isinstance(reminder, dict) else None
-            from beyin_v3_hook import is_synthetic_prompt
-            if pending.is_file() and not is_synthetic_prompt(payload):
-                try:
-                    reason = pending.read_text(encoding='utf-8').strip()
-                    remove_file(pending, waits=())
-                except (OSError, UnicodeError):
-                    reason = ''
-                if reason:
-                    note = 'Reminder from the previous turn: ' + reason
-                    context = context + '\n' + note if context else note
+            filled = fill_reminder() if (state / 'context-fill').is_dir() else None
+            context = '\n'.join(part['context'] for part in (reminder, filled) if part)
             return answer(output_context(harness, event, context) if context else None)
         previous_argv, previous_stdin = sys.argv, sys.stdin
         try:
@@ -1755,16 +1738,10 @@ def main(argv=None):
                 event in ('SessionEnd', 'PreCompact') or (event == 'SessionStart' and payload.get('source') == 'compact')):
             from beyin_v3_context_fill import reset_session_state
             reset_session_state(state, payload['session_id'])
-            remove_file(pending, waits=())  # the count is stale now
         if event == 'Stop':
             reminder = remind(payload, event)
             if gate and not reminder and harness in ('claude', 'antigravity') and (state / 'context-fill.json').is_file():
-                from beyin_v3_context_fill import context_fill_reminder
-                reminder = context_fill_reminder(payload, state, harness, event, transcript_session=original_session)
-                if reminder and harness == 'claude' and receipt_marker.with_suffix('.prompt').is_file():
-                    with contextlib.suppress(OSError, KeyError, TypeError):
-                        write_file(pending, reminder['reason'].encode('utf-8'), durable=False, waits=())
-                        reminder = None
+                reminder = fill_reminder()
             return answer(reminder or None)
         # Never inject Companion/history into an unrelated repository: the agent asks for scoped context.
         if event != 'SessionStart' or not args.context_chars or settings['context_mode'] == 'off':

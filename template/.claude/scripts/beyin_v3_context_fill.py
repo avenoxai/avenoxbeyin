@@ -1,4 +1,5 @@
 """Opt-in context reminders for Claude and Antigravity Stop events."""
+from contextlib import suppress
 import hashlib
 import json
 import os
@@ -8,12 +9,15 @@ import time
 from pathlib import Path
 
 from beyin_v3_notes import _unlinked
-from beyin_v3_learning import _ledger_lock
 try:
-    from beyin_v3_files import remove_file
+    from beyin_v3_files import remove_file, write_file
 except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
     def remove_file(path, **_):
         Path(path).unlink(missing_ok=True)
+
+    def write_file(path, data, **_):
+        from beyin_v3_update import atomic
+        atomic(path, data)
 
 CONTEXT_FILL_FILE = "context-fill.json"
 CONTEXT_FILL_DIR = "context-fill"
@@ -243,22 +247,45 @@ def reminder_reason(tokens, threshold):
             "sonra receipt yaz.")
 
 
-def context_fill_reminder(payload, state_dir, harness, event, *, transcript_session=None):
-    if (harness not in ("claude", "antigravity") or event != "Stop" or payload.get("stop_hook_active") is True
-            or os.environ.get("BEYIN_V3_NO_RECEIPT_REMINDER") == "1"):
+def _note(state_dir, session_id):
+    """The reminder a Stop kept for the next prompt of its session."""
+    digest = hashlib.sha256(session_id.encode("utf-8")).hexdigest()
+    return Path(state_dir) / "receipt-reminders" / (digest + ".pending-context-fill")
+
+
+def _kept_reminder(payload, note, bridged):
+    from beyin_v3_hook import is_synthetic_prompt, prompt_text
+    if is_synthetic_prompt(payload) or not bridged and not prompt_text(payload).strip():
         return None
+    reason = note.read_text(encoding="utf-8").strip()
+    remove_file(note, waits=())
+    return {"context": "Reminder from the previous turn: " + reason} if reason else None
+
+
+def context_fill_reminder(payload, state_dir, harness, event, *, transcript_session=None):
+    """The answer to a Stop past a threshold. With deferred reminders Stop keeps it instead, and the next prompt
+    of a person gets it as {'context': ...}. Only the global bridge passes transcript_session: there reminders
+    wait once its prompt hook was seen to work (#1581)."""
+    bridged = transcript_session is not None
     try:
-        from beyin_v3_hook import antigravity_continued_stop, reminder_opt_out
         session_id = payload.get("session_id")
-        if (not isinstance(session_id, str) or not session_id
+        if harness not in ("claude", "antigravity") or not isinstance(session_id, str) or not session_id:
+            return None
+        note = _note(state_dir, session_id)
+        deferred = harness == "claude" and (note.with_suffix(".prompt").is_file() if bridged else
+                                            os.environ.get("BEYIN_V3_RECEIPT_REMINDER") == "context")
+        if event == "UserPromptSubmit" and deferred:
+            return _kept_reminder(payload, note, bridged)
+        from beyin_v3_hook import antigravity_continued_stop, reminder_opt_out
+        if (event != "Stop" or payload.get("stop_hook_active") is True
+                or os.environ.get("BEYIN_V3_NO_RECEIPT_REMINDER") == "1"
                 or harness == "antigravity" and antigravity_continued_stop(payload)):
             return None
         config = load_config(state_dir)
         if not config["enabled"]:
             return None
         # [kaydetme] holds for the whole session.
-        digest = hashlib.sha256(session_id.encode()).hexdigest()
-        if reminder_opt_out(Path(state_dir) / "receipt-reminders", digest):
+        if reminder_opt_out(note.parent, note.stem):
             return None
         fields = ("prompt", "lastUserInput") if harness == "antigravity" else ("prompt",)
         if any(_has_optout_text(str(payload.get(key))) for key in fields):
@@ -268,13 +295,14 @@ def context_fill_reminder(payload, state_dir, harness, event, *, transcript_sess
             tokens, checkpoint_step = _extract_antigravity_context_tokens(payload)
         else:
             tokens, checkpoint_step = _extract_context_tokens(payload, transcript_session), None
-        session_digest = digest[:24]
+        session_digest = _session_digest(session_id)
         # A checkpoint alone may reset existing progress, never create a new session.
         if tokens == 0 and (checkpoint_step is None or not _session_state_path(state_dir, session_digest).is_file()):
             return None
         folder = _state_dir(state_dir)
         _unlinked(folder)
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        from beyin_v3_learning import _ledger_lock
         with _ledger_lock(folder, timeout=0, lock_name="writer.lock"):
             had_progress = _session_state_path(state_dir, session_digest).is_file()
             state = load_session_state(state_dir, session_digest)
@@ -291,8 +319,13 @@ def context_fill_reminder(payload, state_dir, harness, event, *, transcript_sess
                 state, last_reminded_tokens=tokens, last_reminded_at=time.time(),
                 reminders_sent=state.get("reminders_sent", 0) + 1))
             _cleanup_old_states(state_dir)
-        return {"decision": "continue" if harness == "antigravity" else "block",
-                "reason": reminder_reason(tokens, threshold)}
+        reason = reminder_reason(tokens, threshold)
+        if deferred:
+            with suppress(OSError):  # not kept: say it now
+                note.parent.mkdir(parents=True, exist_ok=True)
+                write_file(note, reason.encode("utf-8"), durable=False, waits=())
+                return None
+        return {"decision": "continue" if harness == "antigravity" else "block", "reason": reason}
     except Exception:
         return None  # fail open
 
@@ -303,10 +336,13 @@ def reset_session_state(state_dir, session_id):
     try:
         path = _session_state_path(state_dir, session_digest)
         if path.is_file():
+            from beyin_v3_learning import _ledger_lock
             with _ledger_lock(path.parent, timeout=0.25, lock_name="writer.lock"):
                 remove_file(path, waits=())  # a short hook; the next count replaces the file
     except (OSError, ValueError):
         pass
+    with suppress(OSError):
+        remove_file(_note(state_dir, session_id), waits=())  # the count is stale now
 
 
 def get_doctor_status(state_dir):

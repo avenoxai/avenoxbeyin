@@ -736,12 +736,6 @@ def _defer_reminder(harness, bridge_cli=None):
     return harness == "claude" and (bridge_cli is not None or os.environ.get("BEYIN_V3_RECEIPT_REMINDER") == "context")
 
 
-def _pending_fill(state, payload):
-    """The context-fill reason a deferred Stop left for the next prompt; the bridge uses the same file."""
-    digest = hashlib.sha256(payload['session_id'].encode('utf-8')).hexdigest()
-    return Path(state) / 'receipt-reminders' / (digest + '.pending-context-fill')
-
-
 def _receipt_reminder_result(marker, pending, event, deferred, reason, harness=None, window=None):
     if deferred and event == "Stop":
         pending.touch(exist_ok=False)
@@ -2081,7 +2075,6 @@ def main(*, grant_origin=None, gate=None):
                         from beyin_v3_context_fill import reset_session_state
                         if isinstance(raw_session, str):
                             reset_session_state(state, payload['session_id'])
-                            remove_file(_pending_fill(state, payload), waits=())  # the count is stale now
         if human and opening and payload.get("source") != "compact":
             enabled, held = _opening_parts(vault, state, harness, raw_session)
             if gate is None:
@@ -2130,26 +2123,15 @@ def main(*, grant_origin=None, gate=None):
             notice = (notice + "\n" if notice else "") + reminder["context"] + "\n"
             reminder = None
         fill = gate and not sync_note and (state / 'context-fill.json').is_file()
-        if (fill and prompt and _defer_reminder(harness) and not is_synthetic_prompt(payload)
-                and prompt_text(payload).strip()):
-            try:
-                waiting = _pending_fill(state, payload)  # not `pending`, which says that the sync still runs
-                reason = waiting.read_text(encoding='utf-8').strip()
-                remove_file(waiting, waits=())
-                notice += 'Reminder from the previous turn: ' + reason + '\n'
-            except (OSError, UnicodeError, KeyError, TypeError, AttributeError):
-                pass
-        if fill and not reminder and event == 'Stop' and harness in ('claude', 'antigravity'):
+        if fill and harness in ('claude', 'antigravity') and (
+                event == 'Stop' and not reminder
+                or prompt and _defer_reminder(harness) and (state / 'context-fill').is_dir()):
             from beyin_v3_context_fill import context_fill_reminder
-            reminder = context_fill_reminder(payload, state, harness, event)
-            if reminder and _defer_reminder(harness):
-                try:
-                    waiting = _pending_fill(state, payload)
-                    waiting.parent.mkdir(parents=True, exist_ok=True)
-                    write_file(waiting, reminder['reason'].encode('utf-8'), durable=False, waits=())
-                    reminder = None
-                except OSError:
-                    pass  # not kept: say it now, as without the setting
+            filled = context_fill_reminder(payload, state, harness, event)
+            if event == 'Stop':
+                reminder = filled
+            elif filled:
+                notice += filled['context'] + '\n'
         if (gate and turn and not sync_note and harness in ('claude', 'codex')
                 and event in ('UserPromptSubmit', 'PostToolUse', 'Stop')
                 and (state / 'receipt-notice.enabled').is_file() and not is_synthetic_prompt(payload)):
