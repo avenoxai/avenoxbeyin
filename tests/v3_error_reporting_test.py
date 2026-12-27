@@ -48,6 +48,8 @@ class SourceCliErrorTest(unittest.TestCase):
         # None: UTF-8 mode, as Python 3.15 and the global command start, below a shell with another code page.
         how = dict(PYTHONIOENCODING=encoding) if encoding else dict(PYTHONUTF8='1', LC_ALL='C')
         env = inherited_env(PYTHONDONTWRITEBYTECODE='1', BEYIN_V3_NO_SPAWN='1', BEYIN_UPDATES_OFF='1', **how)
+        if not encoding:
+            env.pop('PYTHONIOENCODING', None)
         return subprocess.run([sys.executable, str(CLI), '--vault', str(self.vault), '--state', str(self.state),
                                *map(str, args)], capture_output=True, stdin=subprocess.DEVNULL, env=env, timeout=60)
 

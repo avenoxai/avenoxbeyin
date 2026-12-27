@@ -9949,12 +9949,12 @@ def status(vault, state):
         desktop = _linux_desktop()
         if sys.platform == 'darwin':
             running = _listener_ok(wait=0)
-        elif os.name == 'nt':
-            running = _windows_listener_running(vault)
         elif desktop == 'kde':
             running = _kde_active()
         elif desktop == 'gnome':
             running = GNOME_PATH in (_gnome_list() or [])
+        elif os.name == 'nt':
+            running = _windows_listener_running(vault)
     return {'status': 'tamam', 'kurulu': _state_path(state).is_file(), 'dinleyici_calisiyor': running,
             'bekleyen': pending(vault, state), 'klasor': find_inbox(vault, state),
             'pano_uyarisi': _clipboard_warning(),
