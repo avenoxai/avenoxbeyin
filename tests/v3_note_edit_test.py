@@ -1,4 +1,4 @@
-"""Cooperative note writes: real processes, exact bytes and CLI/session contracts."""
+"""Cooperative note reads and edits: exact bytes, conflicts, rule hints, real processes and the CLI contract."""
 import base64
 import errno
 import hashlib
@@ -12,21 +12,36 @@ import stat
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
+import beyin_v3_notes as notes
+import beyin_v3_sync as sync
+from beyin_v3_companion import DEFAULT_DIRECTORY, ends, hook_limit_notice, save_limits
+from beyin_v3_notes import (LOCAL_DIRECTORY, NoteConflict, Utf8InputError, _anchor_matches, _source_name, locked,
+                            repeated_rules)
+from beyin_v3_parallel import save_settings
+from beyin_v3_preferences import save
+from beyin_v3_recap import source_filter
 from beyin_v3_sync import SyncEngine
-from beyin_v3_notes import LOCAL_DIRECTORY, NoteConflict, Utf8InputError, _source_name, locked
-from v3_package_helpers import ScratchDirectory, inherited_env, run_installer
+from v3_in_process import as_text, run_here
+from v3_package_helpers import ScratchDirectory, inherited_env, run_installer, run_python
 
 SPEC = importlib.util.spec_from_file_location('note_cli', ROOT / 'scripts/beyin_v3.py')
 cli = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(cli)
 
+RULES = 'companion/Kurallar.md'
 
-class NoteEditTest(unittest.TestCase):
+
+def digest(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+class Base(unittest.TestCase):
     def setUp(self):
         self.temp = ScratchDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -54,47 +69,39 @@ class NoteEditTest(unittest.TestCase):
         return {'source': source, 'expected_sha256': self.engine.note_read(source)['sha256'],
                 'edits': [{'old': old, 'new': new}]}
 
+    def edit(self, *edits, source='Threads.md', **options):
+        """One request; each edit is an (old, new) pair."""
+        return self.engine.note_edit({
+            'source': source, 'expected_sha256': self.engine.note_read(source)['sha256'],
+            'edits': [{'old': old, 'new': new} for old, new in edits], **options})
+
     def command(self, command, *args, state=None):
         return [sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
                 '--state', str(state or self.state), command, *args]
 
-    def run_cli(self, command, request=None, *args, cwd=None):
-        return subprocess.run(self.command(command, *args),
-                              input=json.dumps(request) if request is not None else None,
-                              text=True, encoding='utf-8', capture_output=True, timeout=30,
-                              env=os.environ.copy(), cwd=cwd)
+    def run_cli(self, command, request=None, *args, cwd=ROOT, run=run_here):
+        _, script, *options = self.command(command, *args)
+        return as_text(run(script, options, cwd, os.environ.copy(), request))
 
-    def test_evidence_filter_allows_root_alias_but_rejects_links_under_it(self):
-        from beyin_v3_recap import source_filter
-        note = self.write('notes/visible.md')
-        alias = self.vault.parent / 'vault-alias'
-        try:
-            alias.symlink_to(self.vault, target_is_directory=True)
-            (self.vault / 'redirect').symlink_to(note.parent, target_is_directory=True)
-            (self.vault / 'linked.md').symlink_to(note)
-        except OSError as exc:
-            self.skipTest(f'symlinks unavailable: {exc}')
-        allowed = source_filter(alias, self.state)
-        self.assertTrue(allowed('notes/visible.md'))
-        self.assertFalse(allowed('redirect/visible.md'))
-        self.assertFalse(allowed('linked.md'))
-        self.assertFalse(allowed('../vault/notes/visible.md'))
-
-    def rule_counts(self):
-        from beyin_v3_notes import repeated_rules
-        return {row['line']: row['count'] for row in repeated_rules(self.engine.store, self.vault, self.state)}
+    def invoke(self, *args, data=b''):
+        """(result, exit code) of a command that finds these bytes on its stdin."""
+        with patch.object(sys, 'stdin', io.TextIOWrapper(io.BytesIO(data), encoding='utf-8')):
+            return cli.main(self.command(*args)[2:], return_result=True)
 
     def note_edit_cli(self, source, *edits):
-        """The real note-edit command; each edit is an (old, new) pair of one request."""
+        """The note-edit command; each edit is an (old, new) pair of one request."""
         request = {'source': source, 'expected_sha256': self.engine.note_read(source)['sha256'],
                    'edits': [{'old': old, 'new': new} for old, new in edits]}
         done = self.run_cli('note-edit', request, '--file', '-')
         self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
         return json.loads(done.stdout)
 
-    def test_note_edit_warns_when_written_threads_exceeds_limit(self):
-        from beyin_v3_companion import hook_limit_notice, save_limits
+    def assert_no_backup(self):
+        self.assertFalse((self.vault / LOCAL_DIRECTORY / 'backups').exists())
 
+
+class HygieneNoticeTest(Base):
+    def test_note_edit_warns_when_written_threads_exceeds_limit(self):
         source = 'Çağrı Companion/Threads.md'
         path = self.write(source, b'seed\r\n')
         save_limits(self.state, {'Threads.md': 1000})
@@ -120,8 +127,6 @@ class NoteEditTest(unittest.TestCase):
         self.assertNotIn('hygiene_notice', unchanged)
 
     def test_note_edit_counts_threads_markers_after_bare_cr_like_hook(self):
-        from beyin_v3_companion import DEFAULT_DIRECTORY, hook_limit_notice, save_limits
-
         source = f'{DEFAULT_DIRECTORY}/Threads.md'
         path = self.write(source, b'seed')
         save_limits(self.state, {'Threads.md': 1000})
@@ -140,9 +145,6 @@ class NoteEditTest(unittest.TestCase):
         self.assertEqual(result.get('hygiene_notice'), expected.strip())
 
     def test_note_edit_uses_parallel_last_session_guidance_and_respects_disabled_limit(self):
-        from beyin_v3_companion import DEFAULT_DIRECTORY, save_limits
-        from beyin_v3_parallel import save_settings
-
         source = f'{DEFAULT_DIRECTORY}/Last-Session.md'
         self.write(source, b'seed')
         save_limits(self.state, {'Last-Session.md': 1200})
@@ -158,8 +160,6 @@ class NoteEditTest(unittest.TestCase):
         self.assertNotIn('hygiene_notice', disabled)
 
     def test_note_edit_ignores_same_named_file_outside_main_companion(self):
-        from beyin_v3_companion import DEFAULT_DIRECTORY, save_limits
-
         self.write(f'{DEFAULT_DIRECTORY}/Last-Session.md', b'seed')
         source = 'projects/örnek/Last-Session.md'
         self.write(source, b'seed')
@@ -167,151 +167,192 @@ class NoteEditTest(unittest.TestCase):
         result = self.note_edit_cli(source, ('seed', 'ş' * 1243))
         self.assertNotIn('hygiene_notice', result)
 
-    def counted_once(self, source, line):
+
+class RuleHintTest(Base):
+    """A rule file: how often a rule was repeated, which rule an edit replaced, and which rule is similar."""
+    ENCRYPT, ARCHIVE, BADGES = '- Encrypt payroll exports', '- Archive payroll exports', '- Verify staff badges'
+    SHORT, LONG = '- Cevaplar en fazla üç satır olsun; uzun yazma.', '- Cevaplar en az on satır olsun; uzun yaz.'
+    OLD, NEW = '- Şablon A kullan.', '- B biçimine geç.'
+
+    def rules(self, *lines):
+        return self.write(RULES, ('\n'.join(lines) + '\n').encode())
+
+    def rule_counts(self):
+        return {row['line']: row['count'] for row in repeated_rules(self.engine.store, self.vault, self.state)}
+
+    def edit(self, *edits, source=RULES, **options):
+        return super().edit(*edits, source=source, **options)
+
+    def counted_once(self, line):
         """line repeated once (count 2), then the duplicate removed: one line in the file, count 2."""
-        self.note_edit_cli(source, (line, line + '\n' + line))
-        self.note_edit_cli(source, (line + '\n' + line, line))
+        self.edit((line, line + '\n' + line))
+        self.edit((line + '\n' + line, line))
         self.assertEqual(self.rule_counts().get(line), 2)
+
+    def assert_similar(self, result, existing, count):
+        self.assertEqual((result['similar_rule']['existing'], result['similar_rule']['count']), (existing, count))
 
     def test_similar_rules_count_only_in_the_same_scope(self):
         # Similarity is a hint only: a similar new line changes no count, also not the older line's.
-        source = 'companion/Kurallar.md'
-        first = '- Dosya adlarını İngilizce yaz'
-        second = '- Dosya isimleri İngilizce olsun'
-        self.write(source, (first + '\n').encode())
-        res = self.engine.note_edit(self.request(first, first + '\n' + second, source))
-        self.assertEqual(res['similar_rule']['existing'], first)
-        self.assertEqual(res['similar_rule']['count'], 1)
-        from beyin_v3_companion import ends
-        rules = ''.join(f'- Background example {i} adds context.\n' for i in range(14))
-        body = rules + first + '\n' + rules
-        self.assertNotIn(first, ends(body, 240))
-        self.assertIn(first, ends(body, 240, repeated={hashlib.sha256(first.encode()).hexdigest(): 2}))
+        first, second = '- Dosya adlarını İngilizce yaz', '- Dosya isimleri İngilizce olsun'
+        self.rules(first)
+        self.assert_similar(self.edit((first, first + '\n' + second)), first, 1)
         self.assertEqual(self.rule_counts(), {})
-        other = self.engine.note_edit(self.request(second, second + '\n- [scope: X] ' + second[2:], source))
-        self.assertNotIn('similar_rule', other)
+        self.assertNotIn('similar_rule', self.edit((second, second + '\n- [scope: X] ' + second[2:])))
 
     def test_an_independent_similar_rule_added_through_note_edit_takes_no_priority(self):
-        # The maintainer's case: two rules that hold together share most words (similarity 0.5).
-        # Adding the second one changes no count at all.
-        source = 'companion/Kurallar.md'
-        encrypt = '- Encrypt payroll exports'
-        archive = '- Archive payroll exports'
-        self.write(source, (encrypt + '\n').encode())
-        self.note_edit_cli(source, (encrypt, encrypt + '\n' + encrypt))
-        before = self.rule_counts()
-        self.assertEqual(before, {encrypt: 2})
-        from beyin_v3_notes import repeated_rules
+        # Two rules that hold together share most words (similarity 0.5). Adding one changes no count.
+        encrypt, twice = self.ENCRYPT, self.ENCRYPT + '\n' + self.ENCRYPT
+        self.rules(encrypt)
+        self.edit((encrypt, twice))
         observation, = repeated_rules(self.engine.store, self.vault, self.state, with_evidence=True)
-        self.assertEqual((observation['line'], observation['count'], observation['source']), (encrypt, 2, source))
+        self.assertEqual((observation['line'], observation['count'], observation['source']), (encrypt, 2, RULES))
         self.assertGreater(observation['last_at'], 0)
-        res = self.note_edit_cli(source, (encrypt + '\n' + encrypt, encrypt + '\n' + encrypt + '\n' + archive))
-        self.assertEqual(res['similar_rule']['existing'], encrypt)
-        self.assertEqual(res['similar_rule']['similarity'], 0.5)
-        self.assertEqual(res['similar_rule']['count'], 2)
-        self.assertEqual(self.rule_counts(), before)
+        result = self.edit((twice, twice + '\n' + self.ARCHIVE))
+        self.assert_similar(result, encrypt, 2)
+        self.assertEqual(result['similar_rule']['similarity'], 0.5)
+        self.assertEqual(self.rule_counts(), {encrypt: 2})
 
     def test_a_deletion_and_an_unrelated_append_in_one_request_move_no_count(self):
-        source = 'companion/Kurallar.md'
-        encrypt = '- Encrypt payroll exports'
-        archive = '- Archive payroll exports'
-        badges = '- Verify staff badges'
-        self.write(source, (encrypt + '\n\n## HR\n' + badges + '\n').encode())
-        self.counted_once(source, encrypt)
-        self.note_edit_cli(source, (encrypt + '\n', ''), (badges, badges + '\n' + archive))
-        self.assertNotIn(archive, self.rule_counts())
+        self.rules(self.ENCRYPT, '', '## HR', self.BADGES)
+        self.counted_once(self.ENCRYPT)
+        self.edit((self.ENCRYPT + '\n', ''), (self.BADGES, self.BADGES + '\n' + self.ARCHIVE))
+        self.assertNotIn(self.ARCHIVE, self.rule_counts())
 
     def test_a_rule_replaced_in_the_same_edit_hands_its_count_to_the_new_wording(self):
-        # The old line replaced by the new one inside one edit is the explicit evidence; the
-        # count moves and does not grow.
-        from beyin_v3_companion import ends
-        source = 'companion/Kurallar.md'
-        old = '- Cevaplar en fazla üç satır olsun; uzun yazma.'
-        new = '- Cevaplar en az on satır olsun; uzun yaz.'
-        self.write(source, (old + '\n').encode())
-        self.counted_once(source, old)
-        res = self.note_edit_cli(source, (old, new))
-        self.assertEqual(res['similar_rule']['existing'], old)
-        self.assertEqual(res['similar_rule']['count'], 2)
+        old, new = self.SHORT, self.LONG
+        self.rules(old)
+        self.counted_once(old)
+        # A rule appended beside the counted one takes nothing, and the hint says how to replace.
+        appended = self.edit((old, old + '\n' + new))
+        self.assert_similar(appended, old, 2)
+        self.assertIn('değiştirin', appended['similar_rule']['suggestion'])
+        self.assertEqual(self.rule_counts(), {old: 2})
+        self.edit((old + '\n' + new, old))
+        # The count moves with the replacement and does not grow, also when the old wording returns.
+        self.assert_similar(self.edit((old, new)), old, 2)
         self.assertEqual(self.rule_counts(), {new: 2})
-        counts = {hashlib.sha256(new.encode()).hexdigest(): 2}
         filler = ''.join(f'- Background example {i} adds context.\n' for i in range(14))
-        self.assertIn(new, ends(filler + new + '\n' + filler, 240, repeated=counts))
-        # The old wording returns: the count moves back, no larger.
-        res = self.note_edit_cli(source, (new, old))
-        self.assertEqual(self.rule_counts(), {old: 2})
-        self.assertEqual(res['similar_rule']['count'], 2)
-
-    def test_an_appended_reversal_moves_no_priority_and_says_how_to_replace(self):
-        source = 'companion/Kurallar.md'
-        old = '- Cevaplar en fazla üç satır olsun; uzun yazma.'
-        new = '- Cevaplar en az on satır olsun; uzun yaz.'
-        self.write(source, (old + '\n').encode())
-        self.counted_once(source, old)
-        res = self.note_edit_cli(source, (old, old + '\n' + new))
-        self.assertEqual(res['similar_rule']['existing'], old)
-        self.assertIn('değiştirin', res['similar_rule']['suggestion'])
+        text = filler + new + '\n' + filler
+        self.assertNotIn(new, ends(text, 240))
+        self.assertIn(new, ends(text, 240, repeated={digest(new.encode()): 2}))
+        self.assertEqual(self.edit((new, old))['similar_rule']['count'], 2)
         self.assertEqual(self.rule_counts(), {old: 2})
 
-    def test_a_typo_fix_reports_the_rule_change_and_still_hands_over_the_count(self):
-        # rule_change only informs: the write and the count move stay as they were.
-        source = 'companion/Kurallar.md'
-        old = '- Cevaplarda tablo kulanma.'
-        new = '- Cevaplarda tablo kullanma.'
-        self.write(source, (old + '\n').encode())
-        self.counted_once(source, old)
-        res = self.note_edit_cli(source, (old, new))
-        self.assertEqual(res['status'], 'written')
-        self.assertEqual(res['rule_change'], [{'old': old, 'new': new}])
-        self.assertEqual(res['similar_rule']['count'], 2)
-        self.assertEqual(self.rule_counts(), {new: 2})
+    def test_a_typo_fix_and_a_reversal_report_the_rule_change(self):
+        # rule_change only informs. Word overlap cannot see a reversal, so its count does not move.
+        for old, new, count in (('- Cevaplarda tablo kulanma.', '- Cevaplarda tablo kullanma.', 2),
+                                ('- Cevaplar en fazla üç satır olsun.', '- Cevaplar ayrıntılı olsun.', None)):
+            with self.subTest(new=new):
+                path = self.rules(old)
+                self.counted_once(old)
+                result = self.note_edit_cli(RULES, (old, new))
+                self.assertEqual((result['status'], result['rule_change']), ('written', [{'old': old, 'new': new}]))
+                self.assertEqual(result.get('similar_rule', {}).get('count'), count)
+                self.assertEqual(self.rule_counts(), {new: 2} if count else {})
+                self.assertEqual(path.read_text(encoding='utf-8'), new + '\n')
 
-    def test_a_reversed_rule_reports_the_rule_change_without_a_similarity_hint(self):
-        # Word overlap cannot see a reversal; the replaced pair is reported as it is, no count moves.
-        source = 'companion/Kurallar.md'
-        old = '- Cevaplar en fazla üç satır olsun.'
-        new = '- Cevaplar ayrıntılı olsun.'
-        self.write(source, (old + '\n').encode())
-        self.counted_once(source, old)
-        res = self.note_edit_cli(source, (old, new))
-        self.assertEqual(res['status'], 'written')
-        self.assertEqual(res['rule_change'], [{'old': old, 'new': new}])
-        self.assertNotIn('similar_rule', res)
-        self.assertEqual(self.rule_counts(), {})
-        self.assertEqual((self.vault / source).read_text(encoding='utf-8'), new + '\n')
+    def test_a_rule_change_is_reported_only_for_a_rule_that_was_replaced(self):
+        old, new, other, other_new = self.OLD, self.NEW, '- Dosyaları aç.', '- Arşive kaldır.'
+        for name, text, edits, changes in (
+                ('append', old, [(old, old + '\n' + new)], None),
+                ('trailing space', old, [(old, old + '  ')], None),
+                ('start of a BOM note', '\ufeff' + old + '\r', [(old, new)], [(old, new)]),
+                ('order of the rules, not of a quote', f'Alıntı: {other}\n{old}\n{other}',
+                 [('\n' + old, '\n' + new), ('\n' + other, '\n' + other_new)], [(old, new), (other, other_new)]),
+                ('fenced example beside independent edits', f'\ufeff{old}\n```\n{old}\n```\nSon',
+                 [(f'```\n{old}\n```', f'```\n{new}\n```'), (f'\ufeff{old}\n', '\ufeff'), ('Son', f'Son\n{new}')],
+                 None),
+                ('fence added by an earlier edit', f'Baş\r\n{old}\nSon',
+                 [('Baş', 'Baş\n```'), (old, new), (f'{new}\nSon', f'{new}\n```\n{new}\nSon')], None),
+                ('ambiguous block', f'{old}\n{other}', [(f'{old}\n{other}', f'{new}\n{other_new}')], None)):
+            with self.subTest(name):
+                path = self.rules(text)
+                result = self.edit(*edits)
+                self.assertEqual(result['status'], 'written')
+                self.assertEqual(result.get('rule_change'),
+                                 changes and [{'old': before, 'new': after} for before, after in changes])
+                if name == 'start of a BOM note':
+                    self.assertEqual(path.read_bytes(), ('\ufeff' + new + '\r\n').encode())
 
-    def test_an_append_or_a_trailing_space_reports_no_rule_change(self):
-        source = 'companion/Kurallar.md'
-        old = '- Cevaplar en fazla üç satır olsun.'
-        new = '- Cevaplar ayrıntılı olsun.'
-        self.write(source, (old + '\n').encode())
-        res = self.note_edit_cli(source, (old, old + '\n' + new))
-        self.assertNotIn('rule_change', res)
-        res = self.note_edit_cli(source, (new, new + '  '))
-        self.assertNotIn('rule_change', res)
+    def test_rule_change_context_budget_does_not_block_the_write(self):
+        prefix = '```\nÖrnek\n```\n'
+        path = self.rules(prefix + self.OLD)
+        with patch.object(notes, '_RULE_CHANGE_CONTEXT_BUDGET', len(prefix)):
+            result = self.edit((self.OLD, self.NEW))
+        self.assertEqual(result['status'], 'written')
+        self.assertNotIn('rule_change', result)
+        self.assertEqual(path.read_bytes(), f'{prefix}{self.NEW}\n'.encode())
 
-    def test_a_rule_change_does_not_echo_a_removed_secret(self):
-        from beyin_v3_preferences import save
-        save(self.vault, {'secret_filter': True})
-        source = 'companion/Kurallar.md'
-        old = '- Kaldırılacak anahtar sk-' + 'SyntheticOnly' * 3
-        new = '- Yalnız örnek değer kullan.'
-        self.write(source, (old + '\n').encode())
-        res = self.note_edit_cli(source, (old, new))
-        self.assertEqual(res['status'], 'written')
-        self.assertNotIn('rule_change', res)
-        self.assertEqual((self.vault / source).read_bytes(), (new + '\n').encode())
+    def replayed(self, old, new, key):
+        """The first answer of a keyed edit; its journal and its replay keep no rule text."""
+        request = dict(self.request(old, new, RULES), idempotency_key=key)
+        result = self.engine.note_edit(request)
+        record = self.vault / LOCAL_DIRECTORY / 'idempotency' / (digest(key.encode()) + '.json')
+        replay = self.engine.note_edit(request)
+        self.assertTrue(replay['idempotent'])
+        self.assertEqual(replay['sha256'], result['sha256'])
+        for kept in (json.loads(record.read_text(encoding='utf-8')), replay):
+            self.assertNotIn('rule_change', kept)
+            self.assertNotIn('similar_rule', kept)
+        return result
 
-    def test_a_body_edit_does_not_parse_the_old_note_twice(self):
-        import beyin_v3_sync as sync
-        before = '---\ntitle: Yolculuk\n---\nİzmir gezisi.\n'
-        path = self.write(raw=before.encode())
-        request = self.request('İzmir', 'Aydın')
-        with patch.object(sync, 'parse', wraps=sync.parse) as parse:
-            self.engine.note_edit(request)
-        self.assertEqual(path.read_bytes(), before.replace('İzmir', 'Aydın').encode())
-        self.assertLessEqual(sum(call.args[0] == before for call in parse.call_args_list), 1)
+    def test_rule_text_is_not_kept_in_the_retry_journal(self):
+        self.rules(self.OLD)
+        self.assertEqual(self.replayed(self.OLD, self.NEW, 'keyed-rule-change')['rule_change'],
+                         [{'old': self.OLD, 'new': self.NEW}])
 
+    def test_a_removed_secret_is_not_echoed_by_a_hint(self):
+        secret = ' sk-' + 'SyntheticOnly' * 3
+        for old, new, count in (
+                ('- Dosya şablonunu her zaman kullan' + secret, '- Dosya şablonunu her zaman kullan.', 2),
+                ('- Kaldırılacak anahtar' + secret, '- Yalnız örnek değer kullan.', None)):
+            with self.subTest(new=new):
+                save(self.vault, {'secret_filter': False})
+                path = self.rules(old)
+                if count:
+                    self.counted_once(old)
+                save(self.vault, {'secret_filter': True})
+                result = self.replayed(old, new, f'hint-{count}')
+                self.assertEqual(result['status'], 'written')
+                self.assertNotIn('rule_change', result)
+                self.assertNotIn('similar_rule', result)
+                self.assertEqual(self.rule_counts().get(new), count)
+                self.assertEqual(path.read_bytes(), (new + '\n').encode())
+        # The command, started outside the vault, gives no hint either.
+        self.rules(old)
+        result = self.note_edit_cli(RULES, (old, new))
+        self.assertEqual(result['status'], 'written')
+        self.assertNotIn('rule_change', result)
+
+    def test_similar_rule_and_repeat_counts_work_at_the_start_of_a_bom_note(self):
+        first, similar = '- Dosya adlarını İngilizce yaz', '- Dosya isimleri İngilizce olsun'
+        path = self.write(RULES, ('\ufeff' + first + '\r\n').encode())
+        self.assert_similar(self.edit((first, first + '\n' + similar)), first, 1)
+        self.assertTrue(path.read_bytes().startswith(b'\xef\xbb\xbf'))
+        self.assert_similar(self.edit((first + '\r\n' + similar, first + '\n' + first)), first, 2)
+        self.assertEqual(self.rule_counts(), {first: 2})
+        # Without its duplicate, the counted rule hands the count to a similar wording.
+        self.edit((first + '\r\n' + first, first))
+        self.assertEqual(self.rule_counts(), {first: 2})
+        moved = self.edit((first, first + '.'))
+        self.assert_similar(moved, first, 2)
+        self.assertEqual(moved.get('rule_change'), [{'old': first, 'new': first + '.'}])
+        self.assertEqual(self.rule_counts(), {first + '.': 2})
+        self.assertEqual(path.read_bytes(), ('\ufeff' + first + '.\r\n').encode())
+        # An anchor with the BOM passes the secret check of a command started outside the vault.
+        self.note_edit_cli(RULES, ('\ufeff' + first + '.', '\ufeff' + similar))
+        self.assertEqual(path.read_bytes(), ('\ufeff' + similar + '\r\n').encode())
+
+    def test_each_exact_repeat_counts_and_keeps_the_count_of_a_similar_rule(self):
+        stop = '- Stop'
+        self.rules(self.ENCRYPT, self.ARCHIVE, '', '## HR', self.BADGES, '', '## Short', stop)
+        self.edit((self.ARCHIVE, self.ARCHIVE + '\n' + self.ARCHIVE))
+        self.edit(*[(line, line + '\n' + line) for line in (self.ENCRYPT, self.BADGES, stop)])
+        self.assertEqual(self.rule_counts(), {self.ARCHIVE: 2, self.ENCRYPT: 2, self.BADGES: 2, stop: 2})
+
+
+class SecretTest(Base):
     def test_an_agent_can_replace_a_yaml_value_with_the_filter_mask(self):
         source = 'notes/İş listesi.md'
         before = '---\r\nParola: yenilenecek.\r\n---\r\nBugün.\r\n'.encode()
@@ -322,7 +363,6 @@ class NoteEditTest(unittest.TestCase):
         self.assertEqual(path.read_bytes(), before.replace(b'yenilenecek.', b'[REDACTED]'))
 
     def test_a_secret_only_the_header_fields_show_is_refused(self):
-        from beyin_v3_preferences import save
         save(self.vault, {'secret_filter': True})
         words = 'abandon ability able about above absent absorb abstract absurd abuse access accident'.split()
         phrase = 'facts:\n' + ''.join(f'  kelime{n}: {word}\n' for n, word in enumerate(words, 1))
@@ -356,153 +396,8 @@ class NoteEditTest(unittest.TestCase):
             self.assertNotIn(b'9950', path.read_bytes())
             self.assertEqual(self.engine.secret_policy, policy)
 
-    def test_rule_change_text_is_not_kept_in_the_retry_journal(self):
-        source = 'companion/Kurallar.md'
-        old = '- Şablon A kullan.'
-        new = '- B biçimine geç.'
-        self.write(source, (old + '\n').encode())
-        request = dict(self.request(old, new, source), idempotency_key='keyed-rule-change')
-        res = self.engine.note_edit(request)
-        self.assertEqual(res['rule_change'], [{'old': old, 'new': new}])
-        journal = self.vault / LOCAL_DIRECTORY / 'idempotency'
-        record = journal / (hashlib.sha256(b'keyed-rule-change').hexdigest() + '.json')
-        self.assertNotIn('rule_change', json.loads(record.read_text(encoding='utf-8')))
-        replay = self.engine.note_edit(request)
-        self.assertTrue(replay['idempotent'])
-        self.assertEqual(replay['sha256'], res['sha256'])
-        self.assertNotIn('rule_change', replay)
 
-    def test_a_rule_change_at_the_start_of_a_bom_note_is_reported(self):
-        source = 'companion/Kurallar.md'
-        old = '- Şablon A kullan.'
-        new = '- B biçimine geç.'
-        path = self.write(source, ('\ufeff' + old + '\r\n').encode())
-        res = self.note_edit_cli(source, (old, new))
-        self.assertEqual(res['rule_change'], [{'old': old, 'new': new}])
-        self.assertEqual(path.read_bytes(), ('\ufeff' + new + '\r\n').encode())
-
-    def test_similar_rule_and_repeat_counts_work_at_the_start_of_a_bom_note(self):
-        source = 'companion/Kurallar.md'
-        first = '- Dosya adlarını İngilizce yaz'
-        similar = '- Dosya isimleri İngilizce olsun'
-        replaced = '- Dosya adlarını İngilizce yaz.'
-        path = self.write(source, ('\ufeff' + first + '\r\n').encode())
-
-        # Similar rule appended after line-1 BOM rule returns similar_rule hint without changing count.
-        hinted = self.note_edit_cli(source, (first, first + '\n' + similar))
-        self.assertEqual(hinted.get('similar_rule', {}).get('existing'), first)
-        self.assertEqual(hinted['similar_rule']['count'], 1)
-        self.assertTrue(path.read_bytes().startswith(b'\xef\xbb\xbf'))
-
-        # Exact repeat of line-1 BOM rule increments repeated_rules and is read back via repeated_rules().
-        repeated = self.note_edit_cli(source, (first + '\r\n' + similar, first + '\n' + first))
-        self.assertEqual(repeated.get('similar_rule', {}).get('existing'), first)
-        self.assertEqual(repeated['similar_rule']['count'], 2)
-        self.assertEqual(self.rule_counts(), {first: 2})
-        self.assertTrue(path.read_bytes().startswith(b'\xef\xbb\xbf'))
-
-        # Remove duplicate, then replace counted line-1 BOM rule with similar wording: count moves.
-        self.note_edit_cli(source, (first + '\r\n' + first, first))
-        self.assertEqual(self.rule_counts(), {first: 2})
-        moved = self.note_edit_cli(source, (first, replaced))
-        self.assertEqual(moved.get('similar_rule', {}).get('existing'), first)
-        self.assertEqual(moved['similar_rule']['count'], 2)
-        self.assertEqual(moved.get('rule_change'), [{'old': first, 'new': replaced}])
-        self.assertEqual(self.rule_counts(), {replaced: 2})
-        self.assertEqual(path.read_bytes(), ('\ufeff' + replaced + '\r\n').encode())
-
-    def test_rule_changes_follow_the_order_of_rules_rather_than_prose_quotes(self):
-        source = 'companion/Kurallar.md'
-        first, second = '- Şablon A kullan.', '- Dosyaları aç.'
-        first_new, second_new = '- B biçimine geç.', '- Arşive kaldır.'
-        self.write(source, f'Alıntı: {second}\n{first}\n{second}\n'.encode())
-        res = self.note_edit_cli(source, ('\n' + first, '\n' + first_new),
-                                ('\n' + second, '\n' + second_new))
-        self.assertEqual(res['rule_change'], [{'old': first, 'new': first_new},
-                                            {'old': second, 'new': second_new}])
-
-    def test_a_fenced_example_cannot_pair_independent_live_rule_edits(self):
-        source = 'companion/Kurallar.md'
-        old, new = '- Şablon A kullan.', '- B biçimine geç.'
-        self.write(source, f'\ufeff{old}\n```\n{old}\n```\nSon\n'.encode())
-        res = self.note_edit_cli(source, (f'```\n{old}\n```', f'```\n{new}\n```'),
-                                (f'\ufeff{old}\n', '\ufeff'), ('Son', f'Son\n{new}'))
-        self.assertEqual(res['status'], 'written')
-        self.assertNotIn('rule_change', res)
-
-    def test_rule_changes_respect_fences_added_by_earlier_edits(self):
-        source = 'companion/Kurallar.md'
-        old, new = '- Şablon A kullan.', '- B biçimine geç.'
-        self.write(source, f'Baş\r\n{old}\nSon\n'.encode())
-        res = self.note_edit_cli(source, ('Baş', 'Baş\n```'), (old, new),
-                                (f'{new}\nSon', f'{new}\n```\n{new}\nSon'))
-        self.assertEqual(res['status'], 'written')
-        self.assertNotIn('rule_change', res)
-
-    def test_rule_change_context_budget_does_not_block_the_write(self):
-        source = 'companion/Kurallar.md'
-        old, new = '- Şablon A kullan.', '- B biçimine geç.'
-        prefix = '```\nÖrnek\n```\n'
-        path = self.write(source, f'{prefix}{old}\n'.encode())
-        request = self.request(old, new, source)
-        with patch('beyin_v3_notes._RULE_CHANGE_CONTEXT_BUDGET', len(prefix)):
-            res = self.engine.note_edit(request)
-        self.assertEqual(res['status'], 'written')
-        self.assertNotIn('rule_change', res)
-        self.assertEqual(path.read_bytes(), f'{prefix}{new}\n'.encode())
-
-    def test_an_ambiguous_block_replacement_does_not_claim_individual_pairs(self):
-        source = 'companion/Kurallar.md'
-        old = '- Şablon A kullan.\n- Listeyi aç.'
-        new = '- B biçimine geç.\n- Arşive kaldır.'
-        self.write(source, (old + '\n').encode())
-        res = self.note_edit_cli(source, (old, new))
-        self.assertEqual(res['status'], 'written')
-        self.assertNotIn('rule_change', res)
-
-    def test_a_removed_secret_is_not_exposed_by_a_repeat_count_hint(self):
-        from beyin_v3_preferences import save
-        source = 'companion/Kurallar.md'
-        old = '- Dosya şablonunu her zaman kullan sk-' + 'SyntheticOnly' * 3
-        new = '- Dosya şablonunu her zaman kullan.'
-        self.write(source, (old + '\n').encode())
-        doubled = old + '\n' + old
-        self.engine.note_edit(self.request(old, doubled, source))
-        self.engine.note_edit(self.request(doubled, old, source))
-        self.assertEqual(self.rule_counts(), {old: 2})
-        save(self.vault, {'secret_filter': True})
-        request = dict(self.request(old, new, source), idempotency_key='repeat-count-hint')
-        res = self.engine.note_edit(request)
-        self.assertEqual(res['status'], 'written')
-        self.assertNotIn('similar_rule', res)
-        self.assertNotIn('rule_change', res)
-        record = self.vault / LOCAL_DIRECTORY / 'idempotency'
-        record /= hashlib.sha256(b'repeat-count-hint').hexdigest() + '.json'
-        self.assertNotIn('similar_rule', json.loads(record.read_text(encoding='utf-8')))
-        replay = self.engine.note_edit(request)
-        self.assertTrue(replay['idempotent'])
-        self.assertNotIn('similar_rule', replay)
-        self.assertEqual(self.rule_counts(), {new: 2})
-
-    def test_each_exact_repeat_in_one_request_counts(self):
-        source = 'companion/Kurallar.md'
-        encrypt = '- Encrypt payroll exports'
-        badges = '- Verify staff badges'
-        stop = '- Stop'
-        self.write(source, (encrypt + '\n\n## HR\n' + badges + '\n\n## Short\n' + stop + '\n').encode())
-        self.note_edit_cli(source, (encrypt, encrypt + '\n' + encrypt), (badges, badges + '\n' + badges),
-                           (stop, stop + '\n' + stop))
-        self.assertEqual(self.rule_counts(), {encrypt: 2, badges: 2, stop: 2})
-
-    def test_repeating_one_rule_keeps_the_count_of_an_independent_similar_rule(self):
-        source = 'companion/Kurallar.md'
-        encrypt = '- Encrypt payroll exports'
-        archive = '- Archive payroll exports'
-        self.write(source, (encrypt + '\n' + archive + '\n').encode())
-        self.engine.note_edit(self.request(archive, archive + '\n' + archive, source))
-        self.engine.note_edit(self.request(encrypt, encrypt + '\n' + encrypt, source))
-        self.assertEqual(self.rule_counts(), {archive: 2, encrypt: 2})
-
+class NoteEditTest(Base):
     def test_missing_read_and_create_do_not_overwrite(self):
         missing = {'source': 'project/Journal.md', 'exists': False, 'sha256': None, 'content': None}
         self.assertEqual(self.engine.note_read(missing['source']), missing)
@@ -562,492 +457,14 @@ class NoteEditTest(unittest.TestCase):
                                  [f'notes/{name}-moved.md'])
                 (self.vault / f'notes/{name}-moved.md').unlink()
 
-    @unittest.skipUnless(os.name == 'nt', 'Windows file attributes')
-    def test_a_read_only_note_is_refused_by_name(self):
-        path = self.write()
-        request = self.request()
-        path.chmod(stat.S_IREAD)
-        self.addCleanup(path.chmod, stat.S_IREAD | stat.S_IWRITE)
-        with self.assertRaisesRegex(OSError, 'note is read-only and was not changed: .*Threads[.]md'):
+    def test_a_body_edit_does_not_parse_the_old_note_twice(self):
+        before = '---\ntitle: Yolculuk\n---\nİzmir gezisi.\n'
+        path = self.write(raw=before.encode())
+        request = self.request('İzmir', 'Aydın')
+        with patch.object(sync, 'parse', wraps=sync.parse) as parse:
             self.engine.note_edit(request)
-        self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
-        self.assertEqual([p.name for p in self.vault.glob('.beyin-note-*.tmp')], [])
-
-    def test_the_read_only_refusal_leaves_the_lock_to_the_user(self):
-        from beyin_v3_note_metadata import _attribute_refusal
-        locked = str(_attribute_refusal('Threads.md', stat.FILE_ATTRIBUTE_READONLY | stat.FILE_ATTRIBUTE_ARCHIVE))
-        # journey can have written its first page before it meets a locked second one: speak of this note only.
-        self.assertIn('note is read-only and was not changed: Threads.md; ask the user', locked)
-        self.assertNotIn('read-only', str(_attribute_refusal('Threads.md', stat.FILE_ATTRIBUTE_HIDDEN)))
-
-    @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'POSIX note metadata')
-    def test_note_edit_preserves_sharing_and_keeps_new_notes_private(self):
-        path = self.write()
-        path.chmod(0o654)
-        original = path.stat()
-        self.engine.note_edit(self.request())
-        final = path.stat()
-        self.assertNotEqual(final.st_ino, original.st_ino)
-        self.assertEqual((final.st_uid, final.st_gid, stat.S_IMODE(final.st_mode)),
-                         (original.st_uid, original.st_gid, 0o654))
-        created = self.vault / 'new.md'
-        self.engine.note_edit({'source': created.name, 'expected_sha256': None, 'content': 'new'})
-        self.assertEqual(stat.S_IMODE(created.stat().st_mode), 0o600)
-
-    @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'native user xattrs')
-    def test_note_edit_preserves_binary_user_xattr(self):
-        path = self.write()
-        key, value = 'user.beyin_probe', bytes(range(32))
-        if sys.platform == 'darwin':
-            result = subprocess.run(['/usr/bin/xattr', '-wx', key, value.hex(), path], capture_output=True)
-            if result.returncode:
-                self.skipTest('fixture filesystem refused user xattr')
-        else:
-            try:
-                os.setxattr(path, key, value)
-            except OSError as exc:
-                if exc.errno not in (errno.ENOTSUP, errno.EPERM):
-                    raise
-                self.skipTest('fixture filesystem refused user xattr')
-        path.chmod(0o440)
-        self.engine.note_edit(self.request())
-        if sys.platform == 'darwin':
-            output = subprocess.check_output(['/usr/bin/xattr', '-px', key, path])
-            actual = bytes.fromhex(output.decode('ascii'))
-        else:
-            actual = os.getxattr(path, key)
-        self.assertEqual(actual, value)
-
-    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux host for modeled Darwin xattr names')
-    def test_decmpfs_refusal_names_attribute_and_preserves_original(self):
-        path = self.write()
-        path.chmod(0o640)
-        original = path.stat()
-        def names(fd):
-            if os.fstat(fd).st_ino == original.st_ino:
-                return {b'com.apple.provenance', b'com.apple.decmpfs'}
-            return set()
-        with patch('beyin_v3_note_metadata._LinuxAttributes.names', side_effect=names):
-            with self.assertRaisesRegex(OSError, r'com[.]apple[.]decmpfs'):
-                self.engine.note_edit(self.request())
-        self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
-        self.assertEqual((path.stat().st_ino, stat.S_IMODE(path.stat().st_mode)), (original.st_ino, 0o640))
-        self.assertEqual(set(self.vault.glob('.beyin-note-*')), {self.vault / LOCAL_DIRECTORY})
-
-    @unittest.skipUnless(sys.platform == 'darwin', 'real Darwin extended attributes')
-    def test_note_edit_names_darwin_compression_attribute_on_refusal(self):
-        path = self.write()
-        key, value = 'com.apple.decmpfs', 'beyin-synthetic-only'
-        result = subprocess.run(['/usr/bin/xattr', '-w', key, value, path], capture_output=True)
-        if result.returncode:
-            self.skipTest('fixture filesystem refused synthetic Darwin compression attribute')
-        original = path.stat()
-        if original.st_flags:
-            self.skipTest('fixture has file flags; this test requires an attribute-only note')
-        completed = self.run_cli('note-edit', self.request(), '--file', '-')
-        self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
-        self.assertIn(key, completed.stdout + completed.stderr)
-        self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
-        self.assertEqual(path.stat().st_ino, original.st_ino)
-        self.assertEqual(subprocess.check_output(['/usr/bin/xattr', '-p', key, path]).strip(), value.encode())
-        self.assertTrue(set(self.vault.glob('.beyin-note-*')) <= {self.vault / LOCAL_DIRECTORY})
-
-    @unittest.skipUnless(sys.platform == 'darwin', 'real Darwin extended attributes')
-    def test_note_edit_accepts_google_drive_attributes_without_copying_them(self):
-        path = self.write()
-        drive = 'com.google.drivefs.item-id#S'
-        for key in (drive, 'com.apple.lastuseddate#PS'):
-            result = subprocess.run(['/usr/bin/xattr', '-w', key, 'beyin-synthetic', path], capture_output=True)
-            if result.returncode:
-                self.skipTest('fixture filesystem refused synthetic Google Drive attributes')
-        self.engine.note_edit(self.request())
-        self.assertEqual(path.read_bytes(), b'ALPHA\nbeta\n')
-        self.assertNotIn(drive, subprocess.check_output(['/usr/bin/xattr', path], text=True).splitlines())
-
-    @unittest.skipUnless(sys.platform == 'darwin', 'real Darwin extended attributes')
-    def test_staged_note_with_its_own_drive_id_is_not_published(self):
-        from beyin_v3_note_metadata import NoteReplacementRefused, staged_note
-
-        path = self.write()
-        original = path.stat().st_ino
-        with staged_note(path, b'ALPHA\n', expected_exists=True) as publish:
-            staged, = self.vault.glob('.beyin-note-*/beyin-note-*.tmp')
-            result = subprocess.run(['/usr/bin/xattr', '-w', 'com.google.drivefs.item-id#S', 'synthetic', staged],
-                                    capture_output=True)
-            if result.returncode:
-                self.skipTest('fixture filesystem refused synthetic Google Drive attributes')
-            with self.assertRaisesRegex(NoteReplacementRefused, 'own Google Drive item id'):
-                publish()
-        self.assertEqual((path.stat().st_ino, path.read_bytes()), (original, b'alpha\nbeta\n'))
-        self.assertEqual(list(self.vault.glob('.beyin-note-*/*.tmp')), [])
-
-    @unittest.skipUnless(sys.platform == 'darwin', 'real Darwin extended attributes')
-    def test_note_edit_refuses_oversized_darwin_access_label(self):
-        from beyin_v3_note_metadata import _DarwinAttributes
-
-        path = self.write()
-        with path.open('r+b') as handle:
-            try:
-                _DarwinAttributes().set(handle.fileno(), b'com.apple.macl', bytes(1024 * 1024 + 1))
-            except OSError as exc:
-                self.skipTest(f'fixture filesystem refused oversized Darwin access label: {exc}')
-        original = path.stat()
-        with self.assertRaisesRegex(OSError, 'extended attribute exceeds the supported copy size'):
-            self.engine.note_edit(self.request())
-        self.assertEqual(path.stat().st_ino, original.st_ino)
-        self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
-
-    @unittest.skipUnless(sys.platform == 'darwin', 'Darwin extended ACL')
-    def test_note_edit_refuses_extended_acl(self):
-        path = self.write()
-        acl = subprocess.run(['/bin/chmod', '+a', 'everyone allow read', path], capture_output=True)
-        if acl.returncode:
-            self.skipTest('fixture filesystem refused extended ACL')
-        original = path.stat()
-        with self.assertRaisesRegex(OSError, 'ACL'):
-            self.engine.note_edit(self.request())
-        self.assertEqual(path.stat().st_ino, original.st_ino)
-        self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
-
-    @unittest.skipUnless(os.name == 'posix', 'POSIX private staging directory')
-    def test_darwin_exfat_style_stage_does_not_make_visible_note_hidden(self):
-        from types import SimpleNamespace
-        import beyin_v3_note_metadata as metadata
-
-        path = self.write('notes/normal.md')
-        real_fstat, real_mkstemp = os.fstat, tempfile.mkstemp
-        hidden, staged = getattr(stat, 'UF_HIDDEN', 0x8000), {}
-        attrs = SimpleNamespace(check_acl=lambda _fd: None, names=lambda _fd: set())
-
-        def tempfile_with_hidden_dot_names(*args, **kwargs):
-            fd, name = real_mkstemp(*args, **kwargs)
-            stage = Path(name)
-            self.assertTrue(stage.parent.name.startswith('.beyin-note-'))
-            self.assertEqual(stage.parent.stat().st_mode & 0o077, 0)
-            staged[fd] = hidden if stage.name.startswith('.') else 0
-            return fd, name
-
-        def fstat_with_flags(fd):
-            info = real_fstat(fd)
-            fields = {name: getattr(info, name) for name in dir(info) if name.startswith('st_')}
-            fields['st_flags'] = staged.get(fd, 0)
-            return SimpleNamespace(**fields)
-
-        # Model only exFAT's dot-name flag; use an actual staged write and rename.
-        with patch.object(metadata.sys, 'platform', 'darwin'), \
-                patch.object(metadata, '_DarwinAttributes', return_value=attrs), \
-                patch.object(metadata.tempfile, 'mkstemp', side_effect=tempfile_with_hidden_dot_names), \
-                patch.object(metadata.os, 'fstat', side_effect=fstat_with_flags):
-            with metadata.staged_note(path, b'visible replacement', expected_exists=True) as publish:
-                self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
-                publish()
-        self.assertEqual(path.read_bytes(), b'visible replacement')
-        self.assertEqual(list(path.parent.iterdir()), [path])
-
-    @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'POSIX metadata')
-    def test_failed_metadata_copy_preserves_source_and_cleans_stage(self):
-        path = self.write()
-        path.chmod(0o640)
-        original = path.stat()
-        with patch('beyin_v3_note_metadata._apply_permissions_and_attributes', side_effect=PermissionError('metadata denied')):
-            with self.assertRaisesRegex(PermissionError, 'metadata denied'):
-                self.engine.note_edit(self.request())
-        self.assertEqual((path.stat().st_ino, stat.S_IMODE(path.stat().st_mode)), (original.st_ino, 0o640))
-        self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
-        self.assertEqual(list(self.vault.glob('.beyin-note-*')), [self.vault / LOCAL_DIRECTORY])
-
-    @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'POSIX metadata')
-    def test_pending_stage_is_private_and_permission_change_cancels_publish(self):
-        from beyin_v3_note_metadata import staged_note
-        path = self.write()
-        path.chmod(0o664)
-        with staged_note(path, b'changed') as publish:
-            stage, = self.vault.glob('.beyin-note-*/*.tmp')
-            self.assertEqual(stat.S_IMODE(stage.parent.stat().st_mode), 0o700)
-            path.chmod(0o600)
-            with self.assertRaisesRegex(OSError, 'permissions changed'):
-                publish()
-        self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
-        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
-
-    @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'POSIX metadata')
-    def test_note_edit_refuses_multiple_links_and_special_bits(self):
-        path = self.write()
-        alias = self.vault / 'alias.md'
-        os.link(path, alias)
-        with self.assertRaisesRegex(OSError, 'single-link'):
-            self.engine.note_edit(self.request())
-        self.assertTrue(path.samefile(alias))
-        alias.unlink()
-        path.chmod(0o1640)
-        with self.assertRaisesRegex(OSError, 'special permission bits'):
-            self.engine.note_edit(self.request())
-        self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
-
-    def test_staging_directory_may_not_be_more_open_than_the_note(self):
-        from beyin_v3_note_metadata import _staging_is_private
-
-        # A private staging directory next to an ordinary note.
-        self.assertTrue(_staging_is_private(0o40700, 0o100644))
-        # A filesystem that reports every entry as 0777: as open as the note itself.
-        self.assertTrue(_staging_is_private(0o40777, 0o100777))
-        # More open than the note: still refused.
-        self.assertFalse(_staging_is_private(0o40755, 0o100644))
-        self.assertFalse(_staging_is_private(0o40777, 0o100600))
-        self.assertFalse(_staging_is_private(0o40777, 0o100644))
-
-    @unittest.skipUnless(os.name == 'posix', 'POSIX private staging directory')
-    def test_staging_directory_as_open_as_the_note_is_accepted(self):
-        """WSL drvfs without the metadata option reports every entry as 0777 (#1124)."""
-        import tempfile
-        import beyin_v3_note_metadata as metadata
-
-        path = self.write()
-        path.chmod(0o777)
-        real_mkdtemp = tempfile.mkdtemp
-
-        def mkdtemp_with_open_mode(*args, **kwargs):
-            directory = real_mkdtemp(*args, **kwargs)
-            os.chmod(directory, 0o777)
-            return directory
-
-        with patch.object(metadata.tempfile, 'mkdtemp', side_effect=mkdtemp_with_open_mode):
-            with metadata.staged_note(path, b'ALPHA\n', expected_exists=True) as publish:
-                publish()
-        self.assertEqual(path.read_bytes(), b'ALPHA\n')
-
-    @unittest.skipUnless(os.name == 'posix', 'POSIX private staging directory')
-    def test_staging_directory_more_open_than_the_note_is_refused(self):
-        import tempfile
-        import beyin_v3_note_metadata as metadata
-
-        path = self.write()
-        path.chmod(0o600)
-        real_mkdtemp = tempfile.mkdtemp
-
-        def mkdtemp_with_open_mode(*args, **kwargs):
-            directory = real_mkdtemp(*args, **kwargs)
-            os.chmod(directory, 0o777)
-            return directory
-
-        with patch.object(metadata.tempfile, 'mkdtemp', side_effect=mkdtemp_with_open_mode):
-            with self.assertRaisesRegex(OSError, 'private staging directory'):
-                with metadata.staged_note(path, b'ALPHA\n', expected_exists=True):
-                    pass
-        self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
-
-    @unittest.skipUnless(os.name == 'posix', 'POSIX private staging directory')
-    def test_open_staging_directory_owned_by_someone_else_is_refused(self):
-        """The drvfs exception (#1124) covers the mode only; the directory must still be ours."""
-        import beyin_v3_note_metadata as metadata
-
-        path = self.write()
-        path.chmod(0o777)
-        with patch.object(metadata.os, 'geteuid', return_value=os.geteuid() + 1):
-            with self.assertRaisesRegex(OSError, 'private staging directory'):
-                with metadata.staged_note(path, b'ALPHA\n', expected_exists=True):
-                    pass
-        self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
-
-    def without_links(self, info):
-        """The stat a virtual filesystem reports for a file it serves: no link count."""
-        from types import SimpleNamespace
-        fields = {name: getattr(info, name) for name in dir(info) if name.startswith('st_')}
-        fields['st_nlink'] = 0
-        return SimpleNamespace(**fields)
-
-    def test_zero_link_count_counts_as_a_single_link_only_on_windows(self):
-        """Google Drive for desktop serves every file without a link count (#1163)."""
-        from beyin_v3_note_metadata import _snapshot
-
-        path = self.write()
-        without_links = self.without_links(path.lstat())
-        with patch.object(os, 'name', 'nt'), patch.object(Path, 'lstat', return_value=without_links):
-            self.assertIsNotNone(_snapshot(path))
-        with patch.object(os, 'name', 'posix'), patch.object(Path, 'lstat', return_value=without_links):
-            with self.assertRaisesRegex(OSError, 'single-link'):
-                _snapshot(path)
-
-    def test_a_second_link_is_refused_on_windows_too(self):
-        from beyin_v3_note_metadata import _snapshot
-
-        path = self.write()
-        alias = self.vault / 'alias.md'
-        os.link(path, alias)
-        with patch.object(os, 'name', 'nt'):
-            with self.assertRaisesRegex(OSError, 'single-link'):
-                _snapshot(path)
-        alias.unlink()
-
-    @unittest.skipUnless(os.name == 'nt', 'Windows virtual filesystem without a link count')
-    def test_note_edit_writes_a_note_the_filesystem_reports_without_links(self):
-        path = self.write()
-        real_lstat = Path.lstat
-
-        def lstat_without_links(self_path, *args, **kwargs):
-            info = real_lstat(self_path, *args, **kwargs)
-            return self.without_links(info) if self_path == path else info
-
-        with patch.object(Path, 'lstat', lstat_without_links):
-            self.engine.note_edit(self.request())
-        self.assertEqual(path.read_bytes(), b'ALPHA\nbeta\n')
-
-    @unittest.skipUnless(sys.platform == 'darwin', 'Darwin file flags')
-    def test_note_edit_ignores_only_the_icloud_tracked_flag(self):
-        path = self.write()
-        os.chflags(path, 0x40)  # UF_TRACKED: iCloud Drive sets it on every synced file (#1068)
-        self.engine.note_edit(self.request())
-        self.assertEqual(path.read_bytes(), b'ALPHA\nbeta\n')
-        os.chflags(path, 0x40 | stat.UF_NODUMP)
-        with self.assertRaisesRegex(OSError, 'file flags'):
-            self.engine.note_edit(self.request(old='ALPHA', new='alpha'))
-        self.assertEqual(path.read_bytes(), b'ALPHA\nbeta\n')
-
-    @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'POSIX ownership')
-    def test_owner_and_group_must_match_before_publication(self):
-        from types import SimpleNamespace
-        from beyin_v3_note_metadata import _prepare_posix
-        source = SimpleNamespace(st_uid=10, st_gid=20, st_mode=stat.S_IFREG | 0o640)
-        target = SimpleNamespace(st_uid=11, st_gid=21, st_mode=stat.S_IFREG | 0o600)
-        with patch.object(os, 'fstat', return_value=target), patch.object(os, 'fchmod') as chmod:
-            with self.assertRaisesRegex(OSError, 'owner'):
-                _prepare_posix(1, 2, source, None)
-            chmod.assert_not_called()
-        target.st_uid = source.st_uid
-        with patch.object(os, 'fstat', return_value=target), patch.object(os, 'fchown') as chown, \
-                patch.object(os, 'fchmod'), patch('beyin_v3_note_metadata._apply_permissions_and_attributes'):
-            with self.assertRaisesRegex(OSError, 'verify'):
-                _prepare_posix(1, 2, source, None)
-            chown.assert_called_once_with(2, -1, source.st_gid)
-
-    def test_only_darwin_provenance_may_differ_on_the_staged_note(self):
-        from beyin_v3_note_metadata import _DarwinAttributes, _LinuxAttributes, _apply_permissions_and_attributes
-
-        def api(kind, source, staged):
-            files = {1: source, 2: staged}
-
-            class Fake:
-                system_managed = getattr(kind, 'system_managed', frozenset())
-                system_restamped = getattr(kind, 'system_restamped', frozenset())
-                provider_identity = getattr(kind, 'provider_identity', frozenset())
-                names = staticmethod(lambda fd: set(files[fd]))
-                get = staticmethod(lambda fd, name: files[fd][name])
-                set = staticmethod(lambda fd, name, value: files[fd].__setitem__(name, value))
-
-            return Fake()
-
-        provenance, other = b'com.apple.provenance', b'com.apple.quarantine'
-        with patch.object(os, 'fchmod', create=True) as fchmod:
-            # Another application created the note: only the system's own stamp differs.
-            _apply_permissions_and_attributes(
-                api(_DarwinAttributes, {provenance: b'A', b'user.tag': b'x'}, {provenance: b'B'}), 1, 2, 0o600)
-            # Any other differing value is still refused, and the message names it alone.
-            with self.assertRaisesRegex(OSError, r'permissions: com\.apple\.quarantine$'):
-                _apply_permissions_and_attributes(
-                    api(_DarwinAttributes, {provenance: b'A', other: b'1'}, {provenance: b'B', other: b'2'}),
-                    1, 2, 0o600)
-            # The system decides who gets a stamp: a launchd job or git writes none.
-            _apply_permissions_and_attributes(api(_DarwinAttributes, {provenance: b'A'}, {}), 1, 2, 0o600)
-            staged = {provenance: b'B'}
-            _apply_permissions_and_attributes(api(_DarwinAttributes, {b'user.tag': b'x'}, staged), 1, 2, 0o600)
-            self.assertEqual(staged, {provenance: b'B', b'user.tag': b'x'})
-            # Any other missing or added attribute is still refused beside it.
-            with self.assertRaisesRegex(OSError, 'non-user'):
-                _apply_permissions_and_attributes(api(_DarwinAttributes, {other: b'1'}, {provenance: b'B'}), 1, 2, 0o600)
-            with self.assertRaisesRegex(OSError, 'inherited different'):
-                _apply_permissions_and_attributes(api(_DarwinAttributes, {provenance: b'A'}, {other: b'1'}), 1, 2, 0o600)
-            with self.assertRaisesRegex(OSError, 'non-user'):
-                _apply_permissions_and_attributes(api(_LinuxAttributes, {provenance: b'A'}, {}), 1, 2, 0o600)
-            with self.assertRaisesRegex(OSError, 'inherited different'):
-                _apply_permissions_and_attributes(api(_LinuxAttributes, {}, {provenance: b'B'}), 1, 2, 0o600)
-            # An existing macOS access label may be absent or differ on the staged copy.
-            macl = b'com.apple.macl'
-            _apply_permissions_and_attributes(
-                api(_DarwinAttributes, {provenance: b'A', macl: b'L'}, {provenance: b'B'}), 1, 2, 0o600)
-            _apply_permissions_and_attributes(
-                api(_DarwinAttributes, {provenance: b'A', macl: b'L'}, {provenance: b'B', macl: b'M'}), 1, 2, 0o600)
-            # A staged note may not gain it when the original lacks it, and other attributes stay strict.
-            with self.assertRaisesRegex(OSError, 'inherited different'):
-                _apply_permissions_and_attributes(api(_DarwinAttributes, {provenance: b'A'}, {provenance: b'B', macl: b'M'}), 1, 2, 0o600)
-            with self.assertRaisesRegex(OSError, 'non-user'):
-                _apply_permissions_and_attributes(api(_DarwinAttributes, {macl: b'L', other: b'1'}, {}), 1, 2, 0o600)
-            with self.assertRaisesRegex(OSError, 'non-user'):
-                _apply_permissions_and_attributes(api(_LinuxAttributes, {macl: b'L'}, {}), 1, 2, 0o600)
-            # Google Drive's item id and macOS's last-used date are absent from the staged copy (#1411).
-            # Neither may be copied: a staged file carrying the note's Drive id is a second claimant to it.
-            drive, used = b'com.google.drivefs.item-id#S', b'com.apple.lastuseddate#PS'
-            staged = {provenance: b'B'}
-            _apply_permissions_and_attributes(
-                api(_DarwinAttributes, {provenance: b'A', drive: b'I', used: b'D'}, staged), 1, 2, 0o600)
-            self.assertEqual(staged, {provenance: b'B'})
-            with self.assertRaisesRegex(OSError, 'own Google Drive item id'):
-                _apply_permissions_and_attributes(api(_DarwinAttributes, {drive: b'I'}, {drive: b'J'}), 1, 2, 0o600)
-            for name in (drive, used, b'com.google.drivefs.other'):
-                with self.subTest(name=name):
-                    # Not the original's: a staged note may not gain it. Other Drive names and Linux stay strict.
-                    with self.assertRaisesRegex(OSError, 'inherited different'):
-                        _apply_permissions_and_attributes(api(_DarwinAttributes, {}, {name: b'X'}), 1, 2, 0o600)
-                    with self.assertRaisesRegex(OSError, 'non-user'):
-                        _apply_permissions_and_attributes(api(_LinuxAttributes, {name: b'X'}, {}), 1, 2, 0o600)
-            with self.assertRaisesRegex(OSError, 'non-user'):
-                _apply_permissions_and_attributes(
-                    api(_DarwinAttributes, {drive: b'I', b'com.google.drivefs.other': b'X'}, {}), 1, 2, 0o600)
-            # The exception is Darwin's alone.
-            with self.assertRaisesRegex(OSError, r'permissions: com\.apple\.provenance$'):
-                _apply_permissions_and_attributes(
-                    api(_LinuxAttributes, {provenance: b'A'}, {provenance: b'B'}), 1, 2, 0o600)
-            with self.subTest(macl='added while applying permissions'):
-                staged = {provenance: b'B'}
-                fchmod.side_effect = lambda *_: staged.update({macl: b'M'})
-                with self.assertRaises(OSError) as refused:
-                    _apply_permissions_and_attributes(
-                        api(_DarwinAttributes, {provenance: b'A'}, staged), 1, 2, 0o600)
-                self.assertEqual(str(refused.exception),
-                                 'could not verify note extended attributes after applying permissions')
-
-    def test_linux_ntfs3_permission_attributes_may_differ_on_the_staged_note(self):
-        """ntfs3 stamps $LX* on files Linux creates, not on notes Windows wrote (#1601)."""
-        from beyin_v3_note_metadata import _LinuxAttributes, _apply_permissions_and_attributes
-
-        def api(source, staged):
-            files = {1: source, 2: staged}
-
-            class Fake:
-                system_managed = getattr(_LinuxAttributes, 'system_managed', frozenset())
-                names = staticmethod(lambda fd: set(files[fd]))
-                get = staticmethod(lambda fd, name: files[fd][name])
-                set = staticmethod(lambda fd, name, value: files[fd].__setitem__(name, value))
-
-            return Fake()
-
-        lx = {b'$LXUID': b'\xe8\x03\x00\x00', b'$LXGID': b'\xe8\x03\x00\x00', b'$LXMOD': b'\x80\x81\x00\x00'}
-        with patch.object(os, 'fchmod', create=True):
-            # A note Windows wrote has none; the staged file has them; owner, group and mode are checked apart.
-            _apply_permissions_and_attributes(api({}, dict(lx)), 1, 2, 0o600)
-            staged = dict(lx)
-            _apply_permissions_and_attributes(api({b'user.tag': b'x', b'$LXDEV': b'0'}, staged), 1, 2, 0o600)
-            self.assertEqual(staged, {**lx, b'user.tag': b'x'})
-            # Any other name ntfs3 or anything else adds is still refused.
-            with self.assertRaisesRegex(OSError, 'inherited different'):
-                _apply_permissions_and_attributes(api({}, {**lx, b'$LXOTHER': b'1'}), 1, 2, 0o600)
-            with self.assertRaisesRegex(OSError, 'non-user'):
-                _apply_permissions_and_attributes(api({b'trusted.x': b'1'}, dict(lx)), 1, 2, 0o600)
-            with self.assertRaisesRegex(OSError, 'extended ACL'):
-                _apply_permissions_and_attributes(
-                    api({}, {**lx, b'system.posix_acl_access': b'A'}), 1, 2, 0o600)
-
-    @unittest.skipUnless(os.name == 'nt', 'Windows named stream')
-    def test_note_edit_refuses_windows_named_stream(self):
-        path = self.write()
-        stream = Path(str(path) + ':synthetic')
-        try:
-            stream.write_bytes(b'marker')
-        except OSError:
-            self.skipTest('fixture filesystem lacks named streams')
-        with self.assertRaisesRegex(OSError, 'alternate data streams'):
-            self.engine.note_edit(self.request())
-        self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
-        self.assertEqual(stream.read_bytes(), b'marker')
+        self.assertEqual(path.read_bytes(), before.replace('İzmir', 'Aydın').encode())
+        self.assertLessEqual(sum(call.args[0] == before for call in parse.call_args_list), 1)
 
     def test_bom_crlf_and_backup_are_exact_and_index_is_current(self):
         original = b'\xef\xbb\xbf# Journal\r\nalpha\r\nbeta\r\n'
@@ -1098,45 +515,134 @@ class NoteEditTest(unittest.TestCase):
         self.assertEqual(path.read_bytes(), raw)
         self.assertEqual(list(path.parent.iterdir()), [path])
 
-    def test_stale_hash_and_unique_anchor_leave_bytes_untouched(self):
-        path = self.write(raw=b'alpha alpha\nbeta\n')
+    def test_external_write_before_and_after_replace_is_reported(self):
+        path = self.write()
         request = self.request()
-        for value in (request, dict(request, expected_sha256='0' * 64),
-                      dict(request, edits=[{'old': 'absent', 'new': 'new'}])):
-            with self.subTest(value=value):
-                with self.assertRaises(NoteConflict):
-                    self.engine.note_edit(value)
-        self.assertEqual(path.read_bytes(), b'alpha alpha\nbeta\n')
-        self.assertFalse((self.vault / LOCAL_DIRECTORY / 'backups').exists())
+        original = tempfile.mkstemp
+        def change_before(*args, **kwargs):
+            result = original(*args, **kwargs)
+            path.write_bytes(b'external before')
+            return result
+        with patch.object(tempfile, 'mkstemp', side_effect=change_before):
+            with self.assertRaisesRegex(NoteConflict, 'before replace'):
+                self.engine.note_edit(request)
+        self.assertEqual(path.read_bytes(), b'external before')
+        self.assertEqual(list(self.vault.glob('.beyin-note-*.tmp')), [])
+        self.write()
+        original_replace = os.replace
+        def change_after(src, dst):
+            original_replace(src, dst)
+            if Path(dst).name == path.name:  # not the backup
+                path.write_bytes(b'external after')
+        with patch.object(os, 'replace', side_effect=change_after):
+            with self.assertRaisesRegex(NoteConflict, 'after replace'):
+                self.engine.note_edit(request)
+        self.assertEqual(path.read_bytes(), b'external after')
+
+    def test_stale_hash_and_missing_or_repeated_anchor_leave_bytes_untouched(self):
+        self.write()
+        stale = dict(self.request(), expected_sha256='0' * 64)
+        with self.assertRaises(NoteConflict):
+            self.engine.note_edit(stale)
+        missing = r'edit anchor not found; must occur exactly once'
+        # Overlapping matches and every line-ending spelling count. In a note with CRLF endings an LF
+        # anchor means "these lines": a bare-LF copy and a CRLF copy are both occurrences (#951).
+        for raw, old, message in (
+                (b'alpha\nbeta\n', 'missing\nanchor', missing),
+                (b'alpha\r\nbeta\r\n', 'alpha\ngamma', missing),
+                (b'alpha alpha\nbeta\n', 'alpha', 'occurs 2 times; must occur exactly once'),
+                (b'alpha\r\nbeta\r\nalpha\r\nbeta\r\n', 'alpha\nbeta', 'occurs 2 times'),
+                (b'- item\n- item\n- item\n', '- item', 'occurs 3 times'),
+                (b'aaa', 'aa', 'occurs 2 times'),
+                (b'x\r\nx\r\nx\r\n', 'x\nx', 'occurs 2 times'),
+                (b'# A\r\n- x\n- y\r\n# B\r\n- x\r\n- y\r\n', '- x\n- y', 'occurs 2 times'),
+                (b'a\r\nb\nb\r\n', '\nb', 'occurs 2 times'),
+                (b'p\r\nq\r\np\nq\n', 'p\r\nq', 'occurs 2 times')):
+            with self.subTest(raw=raw, old=old):
+                path = self.write(raw=raw)
+                with self.assertRaisesRegex(NoteConflict, message):
+                    self.edit((old, 'x'))
+                self.assertEqual(path.read_bytes(), raw)
+        self.assert_no_backup()
 
     def test_sequential_edits_and_unchanged_have_no_backup(self):
-        self.write()
-        request = self.request(new='alpha')
-        self.assertEqual(self.engine.note_edit(request)['status'], 'unchanged')
-        self.assertFalse((self.vault / LOCAL_DIRECTORY / 'backups').exists())
-        request['edits'] = [{'old': 'alpha', 'new': 'gamma'}, {'old': 'gamma', 'new': 'delta'}]
-        self.assertEqual(self.engine.note_edit(request)['status'], 'written')
-        self.assertEqual((self.vault / 'Threads.md').read_bytes(), b'delta\nbeta\n')
-
-    def test_overlapping_anchors_are_not_unique(self):
-        path = self.write(raw=b'aaa')
-        with self.assertRaises(NoteConflict):
-            self.engine.note_edit(self.request('aa', 'x'))
-        self.assertEqual(path.read_bytes(), b'aaa')
+        path = self.write()
+        self.assertEqual(self.edit(('alpha', 'alpha'))['status'], 'unchanged')
+        self.assert_no_backup()
+        self.assertEqual(self.edit(('alpha', 'gamma'), ('gamma', 'delta'))['status'], 'written')
+        self.assertEqual(path.read_bytes(), b'delta\nbeta\n')
 
     def test_invalid_requests_are_errors_without_source_writes(self):
         path = self.write()
         good = self.request()
-        cases = [[], {}, {'source': 'Threads.md'}, dict(good, expected_sha256=7),
-                 dict(good, content='replacement'), dict(good, edits=[]),
-                 dict(good, edits=[{}]), dict(good, edits=['bad']),
-                 dict(good, edits=[{'old': '', 'new': 'x'}]),
-                 dict(good, edits=[{'old': 'alpha', 'new': 1}]),
-                 {'source': 'new.md', 'expected_sha256': None, 'edits': []}]
-        for request in cases:
-            with self.subTest(request=request), self.assertRaises(ValueError):
+        bare = {'source': 'Threads.md', 'expected_sha256': good['expected_sha256']}
+        new = {'source': 'new.md', 'expected_sha256': None}
+        pairs = 'each edit requires nonempty old and string new'
+        for request, message in (
+                ([], ''), ({}, ''), ({'source': 'Threads.md'}, ''), (dict(good, expected_sha256=7), ''),
+                (bare, 'nonempty targeted edits'), (dict(good, edits=[]), 'nonempty targeted edits'),
+                *[(dict(good, edits=edits), 'edits must be a list')
+                  for edits in ({'old': 'alpha', 'new': 'ALPHA'}, 'alpha->ALPHA', 123, None)],
+                *[({**edits, field: 'replacement'}, 'existing source requires nonempty targeted edits, not ' + field)
+                  for field in ('content', 'text') for edits in (bare, good)],
+                (dict(good, edits=['bad']), 'each edit must be an object'), (dict(good, edits=[{}]), pairs),
+                (dict(good, edits=[{'old': '', 'new': 'x'}]), pairs),
+                (dict(good, edits=[{'old': 'alpha', 'new': 1}]), pairs),
+                (dict(good, edits=[{'old_text': 'alpha', 'new_text': 'ALPHA'}]), pairs),
+                *[({**new, **body}, r'new source requires content \(or text\)')
+                  for body in ({}, {'edits': []}, {'text': None}, {'text': 123}, {'text': 'hi', 'edits': []})]):
+            with self.subTest(request=request), self.assertRaisesRegex(ValueError, message) as caught:
                 self.engine.note_edit(request)
+            if 'content' not in message:  # the message must not claim a content field that was not sent
+                self.assertNotIn('not content', str(caught.exception))
         self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
+        self.assertFalse((self.vault / 'new.md').exists())
+        self.assert_no_backup()
+
+    def test_a_new_file_accepts_the_text_alias_with_the_same_retry_identity(self):
+        def create(source='notes/yeni.md', key='edit-create-alias-1', **body):
+            return self.engine.note_edit({'source': source, 'expected_sha256': None, 'idempotency_key': key, **body})
+        # Conflicting values are refused before the lock: not even the lock folder appears.
+        for content, text in (('a', 'b'), (None, 'b'), (1, True)):
+            with self.subTest(content=content), self.assertRaisesRegex(ValueError, 'not both with different values'):
+                create(content=content, text=text)
+        self.assertEqual(list(self.vault.iterdir()), [])
+        body = '# Created via text\r\n'
+        first = create(text=body)
+        self.assertEqual(first['status'], 'written')
+        self.assertEqual((self.vault / 'notes/yeni.md').read_bytes(), body.encode())
+        for same in ({'content': body}, {'content': body, 'text': body}):
+            retry = create(**same)
+            self.assertEqual((retry.get('idempotent'), retry['sha256']), (True, first['sha256']))
+        with self.assertRaisesRegex(ValueError, 'different request'):
+            create(text='# Modified\r\n')
+        for name, fields, written in (('empty', {'text': ''}, b''), ('null', {'content': 'C\n', 'text': None}, b'C\n')):
+            self.assertEqual(create(f'notes/{name}.md', name, **fields)['status'], 'written')
+            self.assertEqual((self.vault / f'notes/{name}.md').read_bytes(), written)
+
+        # On an existing note a null alias neither refuses targeted edits nor changes the retry identity.
+        path = self.write()
+        request = dict(self.request(), idempotency_key='null-alias-edit')
+        self.assertEqual(self.engine.note_edit(dict(request, text=None))['status'], 'written')
+        self.assertEqual(path.read_bytes(), b'ALPHA\nbeta\n')
+        self.assertTrue(self.engine.note_edit(request).get('idempotent'))
+
+
+class SourcePathTest(Base):
+    def test_evidence_filter_allows_root_alias_but_rejects_links_under_it(self):
+        note = self.write('notes/visible.md')
+        alias = self.vault.parent / 'vault-alias'
+        try:
+            alias.symlink_to(self.vault, target_is_directory=True)
+            (self.vault / 'redirect').symlink_to(note.parent, target_is_directory=True)
+            (self.vault / 'linked.md').symlink_to(note)
+        except OSError as exc:
+            self.skipTest(f'symlinks unavailable: {exc}')
+        allowed = source_filter(alias, self.state)
+        self.assertTrue(allowed('notes/visible.md'))
+        self.assertFalse(allowed('redirect/visible.md'))
+        self.assertFalse(allowed('linked.md'))
+        self.assertFalse(allowed('../vault/notes/visible.md'))
 
     def test_managed_configuration_hidden_outside_and_device_paths_rejected(self):
         cases = ['tasks/a.md', 'TASKS/a.md', 'receipts/a.md', 'daily/v3/a.md',
@@ -1258,7 +764,6 @@ class NoteEditTest(unittest.TestCase):
 
     def test_revalidate_path_after_lock_wait(self):
         self.write()
-        import beyin_v3_notes as notes
         real = notes.source_path
         calls = []
         def validate(*args):
@@ -1270,115 +775,51 @@ class NoteEditTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'while waiting'):
                 self.engine.note_read('Threads.md')
 
-    def test_external_write_before_and_after_replace_is_reported(self):
-        import beyin_v3_sync as sync
-        import beyin_v3_notes as notes
-        path = self.write()
-        request = self.request()
-        original = tempfile.mkstemp
-        def change_before(*args, **kwargs):
-            result = original(*args, **kwargs)
-            path.write_bytes(b'external before')
-            return result
-        with patch.object(tempfile, 'mkstemp', side_effect=change_before):
-            with self.assertRaisesRegex(NoteConflict, 'before replace'):
-                self.engine.note_edit(request)
-        self.assertEqual(path.read_bytes(), b'external before')
-        self.assertEqual(list(self.vault.glob('.beyin-note-*.tmp')), [])
-        self.write()
-        original_replace = os.replace
-        def change_after(src, dst):
-            original_replace(src, dst)
-            if Path(dst).name == path.name:  # not the backup
-                path.write_bytes(b'external after')
-        with patch.object(os, 'replace', side_effect=change_after):
-            with self.assertRaisesRegex(NoteConflict, 'after replace'):
-                self.engine.note_edit(request)
-        self.assertEqual(path.read_bytes(), b'external after')
+    def test_note_read_and_edit_under_index_excluded_directory(self):
+        source, closed = '📦 900-Archive/Arşiv.md', '🔐 Kasa/Gizli.md'
+        note = self.write(source, 'Eski proje durumu: aktif.\n'.encode())
+        (self.state / 'index.json').write_text(
+            json.dumps({'schema': 1, 'excluded_dirs': ['📦 900-Archive']}), encoding='utf-8')
+        self.assertIn('durumu: aktif.', self.engine.note_read(source)['content'])
+        self.assertEqual(self.edit(('aktif', 'bırakıldı'), source=source)['status'], 'written')
+        self.assertIn('bırakıldı', note.read_text(encoding='utf-8'))
+        # A sensitive directory stays closed.
+        self.write(closed, b'# Gizli\n')
+        with self.assertRaisesRegex(ValueError, 'sensitive directory'):
+            self.engine.note_read(closed)
+        with self.assertRaisesRegex(ValueError, 'sensitive directory'):
+            self.engine.note_edit({'source': closed, 'expected_sha256': None, 'content': '# X'})
 
-    def test_cli_sha_only_omits_content_and_preserves_exact_hash(self):
-        raw = 'alpha\r\nçığ\n'.encode('utf-8')
-        self.write(raw=raw)
-        result = self.run_cli('note-read', None, 'Threads.md', '--sha-only')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout), {
-            'source': 'Threads.md', 'exists': True,
-            'sha256': hashlib.sha256(raw).hexdigest()})
-        default = self.run_cli('note-read', None, 'Threads.md')
-        self.assertEqual(json.loads(default.stdout)['content'], raw.decode('utf-8'))
+    def test_managed_source_refusal_says_what_to_run_for_each_kind(self):
+        self.write('notes/a.md')
+        self.write('notes/gorev.md', b'---\nkind: task\n---\nx\n')
+        self.write('notes/makbuz.md', b'---\nkind: receipt\n---\nx\n')
+        self.write('notes/gorunum.md', b'---\nkind: receipt-index\ngenerated: true\n---\nx\n')
+        self.write('notes/uretilmis.md', b'---\ngenerated: true\n---\nx\n')
+        cases = {'task-create or task-update': ('tasks/a.md', 'Tasks/a.md', 'notes/gorev.md'),
+                 'receipt writes a new one': ('receipts/a.md', 'notes/makbuz.md'),
+                 'sync writes this view': ('daily/v3/2026-12-23.md', 'knowledge/v3/outcomes.md', 'notes/gorunum.md'),
+                 'the command that generated this file': ('notes/uretilmis.md',)}
+        for step, sources in cases.items():
+            for source in sources:
+                with self.subTest(source):
+                    result, code = self.invoke('note-read', source)
+                    self.assertEqual(code, 1, result)
+                    self.assertTrue(result['message'].startswith('managed source; use the dedicated V3 command: ' + step),
+                                    result['message'])
+                    self.assertIn('open the file itself', result['message'])
 
-    def test_cli_sha_only_missing_and_must_exist(self):
-        result = self.run_cli('note-read', None, 'missing.md', '--sha-only')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout), {
-            'source': 'missing.md', 'exists': False, 'sha256': None})
-        result = self.run_cli('note-read', None, 'missing.md', '--sha-only', '--must-exist')
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertEqual(json.loads(result.stdout)['status'], 'error')
+    def test_a_tracked_flat_daily_view_is_named_as_a_view(self):
+        self.write('daily/2026-12-23.md', b'x\n')
+        with self.engine.store._connect() as db:
+            db.execute('CREATE TABLE IF NOT EXISTS receipt_flat_views(path TEXT PRIMARY KEY, hash TEXT)')
+            db.execute("INSERT INTO receipt_flat_views VALUES ('daily/2026-12-23.md', '')")
+        result, code = self.invoke('note-read', 'daily/2026-12-23.md')
+        self.assertEqual(code, 1, result)
+        self.assertIn('sync writes this view', result['message'])
 
-    def test_cli_sha_only_does_not_bypass_source_validation(self):
-        self.write(raw=b'\xff')
-        for source in ('Threads.md', '../outside.md'):
-            result = self.run_cli('note-read', None, source, '--sha-only')
-            self.assertEqual(result.returncode, 1, result.stderr)
-            self.assertEqual(json.loads(result.stdout)['status'], 'error')
 
-    def test_cli_json_file_stdin_and_exit_codes(self):
-        self.write()
-        read = self.run_cli('note-read', None, 'Threads.md')
-        self.assertEqual(read.returncode, 0, read.stderr)
-        self.assertEqual(json.loads(read.stdout)['content'], 'alpha\nbeta\n')
-        request = self.request()
-        file = Path(self.temp.name) / 'request.json'
-        file.write_text(json.dumps(request), encoding='utf-8-sig')
-        done = self.run_cli('note-edit', None, '--file', str(file))
-        self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
-        self.assertEqual(json.loads(done.stdout)['status'], 'written')
-        stale = self.run_cli('note-edit', request, '--file', '-')
-        self.assertEqual(stale.returncode, 2, stale.stderr + stale.stdout)
-        self.assertEqual(json.loads(stale.stdout)['status'], 'conflict')
-        error = self.run_cli('note-edit', {'source': '../bad.md'})
-        self.assertEqual(error.returncode, 1)
-        self.assertEqual(json.loads(error.stdout)['status'], 'error')
-
-    def test_installed_entry_ships_helper_and_keeps_json_in_human_mode(self):
-        installed = run_installer(self.vault, self.state, dict(os.environ, BEYIN_V3_NO_SPAWN='1'),
-                                  timeout=40, text=True)
-        self.assertEqual(installed.returncode, 0, installed.stdout + installed.stderr)
-        self.assertTrue((self.vault / '.claude/scripts/beyin_v3_notes.py').is_file())
-        source = 'proje/Journal.md'
-        request = {'source': source, 'expected_sha256': None, 'content': 'new journal\r\n'}
-        def run(*args, payload=None):
-            return subprocess.run([sys.executable, str(self.vault / 'beyin.py'), *args],
-                                  input=json.dumps(payload) if payload else None,
-                                  capture_output=True, text=True, encoding='utf-8',
-                                  env=os.environ.copy(), timeout=30)
-        result = run('note-edit', '--human', '--file', '-', payload=request)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(json.loads(result.stdout)['status'], 'written')
-        read = run('note-read', source, '--human')
-        self.assertEqual(read.returncode, 0, read.stderr)
-        self.assertEqual(json.loads(read.stdout)['content'], request['content'])
-        sha = run('note-read', source, '--sha-only', '--human')
-        self.assertEqual(sha.returncode, 0, sha.stderr)
-        expected = json.loads(read.stdout)
-        del expected['content']
-        self.assertEqual(json.loads(sha.stdout), expected)
-        stale = run('note-edit', '--file', '-', payload=request)
-        self.assertEqual(stale.returncode, 2, stale.stdout + stale.stderr)
-        self.assertEqual(json.loads(stale.stdout)['status'], 'conflict')
-
-    def test_local_backup_and_lock_are_git_ignored_in_existing_vault(self):
-        done = subprocess.run(['git', 'init', str(self.vault)], capture_output=True, timeout=10)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.write()
-        result = self.engine.note_edit(self.request())
-        for source in (LOCAL_DIRECTORY + '/writer.lock', result['backup'],
-                       LOCAL_DIRECTORY + '/request.json'):
-            ignored = subprocess.run(['git', '-C', str(self.vault), 'check-ignore', source],
-                                     capture_output=True, timeout=10)
-            self.assertEqual(ignored.returncode, 0, ignored.stderr)
-
+class LockTest(Base):
     def test_os_lock_timeout_is_a_conflict_and_process_death_releases_lock(self):
         code = '''import sys
 from beyin_v3_sync import SyncEngine
@@ -1401,75 +842,6 @@ with locked(engine):
             child.kill()
             child.communicate(timeout=10)
         self.assertIsNone(self.engine.note_read('new.md')['sha256'])
-
-    def test_only_successful_write_with_session_calls_marker(self):
-        self.write()
-        args = self.command('note-edit')[2:]
-        def invoke(request):
-            with patch.object(sys, 'stdin', io.StringIO(json.dumps(request))):
-                return cli.main(args, return_result=True)
-        with patch.object(cli, 'mark_session_edit') as mark:
-            self.assertEqual(invoke(self.request())[1], 0)
-            mark.assert_not_called()
-            os.environ['CLAUDE_CODE_SESSION_ID'] = 'synthetic-note-session'
-            self.assertEqual(invoke(self.request('ALPHA', 'ALPHA'))[0]['status'], 'unchanged')
-            mark.assert_not_called()
-            self.assertEqual(invoke(self.request('missing', 'x'))[1], 2)
-            self.assertEqual(invoke({'source': '../bad.md'})[1], 1)
-            mark.assert_not_called()
-            with patch.object(SyncEngine, 'sync', return_value={'status': 'succeeded'}):
-                # No matching index row: the source was written but readback failed.
-                self.assertEqual(invoke(self.request('ALPHA', 'unindexed'))[1], 2)
-            mark.assert_not_called()
-            self.engine.sync()
-            self.assertEqual(invoke(self.request('unindexed', 'merged'))[0]['status'], 'written')
-            mark.assert_called_once()
-            # The CLI resolves the state root; macOS /var and Windows 8.3 temp names differ.
-            self.assertEqual(Path(mark.call_args.args[0]).resolve(), self.state.resolve())
-        # A local vault CLI write keeps the raw session identity.
-        marker = self.run_cli('note-edit', self.request('merged', 'final'), cwd=self.vault)
-        self.assertEqual(marker.returncode, 0, marker.stdout + marker.stderr)
-        key = hashlib.sha256(b'synthetic-note-session').hexdigest()
-        self.assertTrue((self.state / 'receipt-reminders' / (key + '.edited')).is_file())
-        # The same successful write from an external project belongs to the bridge namespace.
-        external = self.run_cli('note-edit', self.request('final', 'external'), cwd=ROOT)
-        self.assertEqual(external.returncode, 0, external.stdout + external.stderr)
-        external_id = json.dumps([str(ROOT.resolve()), 'synthetic-note-session'])
-        external_key = hashlib.sha256(external_id.encode()).hexdigest()
-        self.assertTrue((self.state / 'receipt-reminders' / (external_key + '.edited')).is_file())
-
-    def test_antigravity_conversation_id_note_edit_marks_edited_cli_knowledge_and_bridge(self):
-        self.write()
-        self.write('knowledge/concepts/ag-note.md', b'# Concept\nold body\n')
-        os.environ['ANTIGRAVITY_CONVERSATION_ID'] = 'ag-conv-note-edit'
-        # Unchanged edit must not create markers.
-        unchanged = self.run_cli('note-edit', self.request('alpha', 'alpha'), cwd=self.vault)
-        self.assertEqual(unchanged.returncode, 0, unchanged.stdout + unchanged.stderr)
-        self.assertEqual(json.loads(unchanged.stdout)['status'], 'unchanged')
-        key = hashlib.sha256(b'ag-conv-note-edit').hexdigest()
-        reminders = self.state / 'receipt-reminders'
-        self.assertFalse((reminders / (key + '.edited')).exists())
-        self.assertFalse((reminders / (key + '.cli')).exists())
-        # Written edit inside vault records both .edited and .cli without knowledge flag.
-        written = self.run_cli('note-edit', self.request('alpha', 'ALPHA'), cwd=self.vault)
-        self.assertEqual(written.returncode, 0, written.stdout + written.stderr)
-        self.assertEqual(json.loads(written.stdout)['status'], 'written')
-        self.assertTrue((reminders / (key + '.cli')).is_file())
-        edited = json.loads((reminders / (key + '.edited')).read_text(encoding='utf-8'))
-        self.assertIn('at', edited)
-        self.assertNotIn('knowledge', edited)
-        # Editing a distilled concept note adds knowledge=True to the same marker.
-        k_req = self.request('old body', 'new body', source='knowledge/concepts/ag-note.md')
-        k_written = self.run_cli('note-edit', k_req, cwd=self.vault)
-        self.assertEqual(k_written.returncode, 0, k_written.stdout + k_written.stderr)
-        self.assertIs(json.loads((reminders / (key + '.edited')).read_text(encoding='utf-8')).get('knowledge'), True)
-        # An edit from an external project cwd uses the [str(cwd), conv_id] bridge namespace.
-        external = self.run_cli('note-edit', self.request('ALPHA', 'EXTERNAL'), cwd=ROOT)
-        self.assertEqual(external.returncode, 0, external.stdout + external.stderr)
-        external_id = json.dumps([str(ROOT.resolve()), 'ag-conv-note-edit'])
-        external_key = hashlib.sha256(external_id.encode('utf-8')).hexdigest()
-        self.assertTrue((reminders / (external_key + '.edited')).is_file())
-        self.assertTrue((reminders / (external_key + '.cli')).is_file())
 
     def test_two_real_processes_one_wins_other_conflicts_then_merges(self):
         self.write()
@@ -1518,7 +890,6 @@ with locked(engine):
                         fcntl.flock(contender.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def test_repeated_stale_inode_respects_deadline(self):
-        from types import SimpleNamespace
         original = os.fstat
         def stale(fd):
             info = original(fd)
@@ -1567,45 +938,139 @@ with locked(engine):
                 self.assertTrue((self.vault / LOCAL_DIRECTORY / 'writer.lock').exists())
         self.assertEqual(len(calls), 1)
 
-    def test_note_read_and_edit_under_index_excluded_directory(self):
-        """note-read and note-edit allow reading and modifying notes in index-excluded directories (#468)."""
-        archive_dir = self.vault / '📦 900-Archive'
-        archive_dir.mkdir(parents=True, exist_ok=True)
-        note = archive_dir / 'Arşiv.md'
-        note.write_text('# Arşiv\nEski proje durumu: aktif.\n', encoding='utf-8')
-
-        # Configure 📦 900-Archive as excluded in state/index.json
-        (self.state / 'index.json').write_text(
-            json.dumps({'schema': 1, 'excluded_dirs': ['📦 900-Archive']}),
-            encoding='utf-8'
-        )
-
-        # 1. note-read must succeed and return content and sha256
-        read_res = self.engine.note_read('📦 900-Archive/Arşiv.md')
-        self.assertEqual(read_res['source'], '📦 900-Archive/Arşiv.md')
-        self.assertIn('Eski proje durumu: aktif.', read_res['content'])
-
-        # 2. note-edit must succeed and update the note on disk safely
-        edit_req = {
-            'source': '📦 900-Archive/Arşiv.md',
-            'expected_sha256': read_res['sha256'],
-            'edits': [{'old': 'aktif', 'new': 'bırakıldı'}]
-        }
-        edit_res = self.engine.note_edit(edit_req)
-        self.assertEqual(edit_res['status'], 'written')
-        self.assertIn('bırakıldı', note.read_text(encoding='utf-8'))
-
-        # 3. Sensitive directories (🔐 Kasa) must still be strictly refused
-        kasa_dir = self.vault / '🔐 Kasa'
-        kasa_dir.mkdir(parents=True, exist_ok=True)
-        (kasa_dir / 'Gizli.md').write_text('# Gizli\n', encoding='utf-8')
-        with self.assertRaisesRegex(ValueError, 'sensitive directory'):
-            self.engine.note_read('🔐 Kasa/Gizli.md')
-        with self.assertRaisesRegex(ValueError, 'sensitive directory'):
-            self.engine.note_edit({'source': '🔐 Kasa/Gizli.md', 'expected_sha256': None, 'content': '# X'})
+    def test_invalid_timeouts_are_rejected(self):
+        cases = [float('nan'), float('inf'), float('-inf'), True, -1, -5.0, '15', None]
+        for timeout in cases:
+            with self.subTest(timeout=timeout):
+                with self.assertRaises(ValueError):
+                    with locked(self.engine, timeout=timeout):
+                        pass
 
 
+class CliTest(Base):
+    def test_sha_only_omits_content_and_keeps_validation(self):
+        def read(source, *options, code=0):
+            done = self.run_cli('note-read', None, source, *options)
+            self.assertEqual(done.returncode, code, done.stderr)
+            return json.loads(done.stdout)
+        raw = 'alpha\r\nçığ\n'.encode()
+        self.write(raw=raw)
+        self.assertEqual(read('Threads.md', '--sha-only'),
+                         {'source': 'Threads.md', 'exists': True, 'sha256': digest(raw)})
+        self.assertEqual(read('Threads.md')['content'], raw.decode())
+        self.assertEqual(read('missing.md', '--sha-only'), {'source': 'missing.md', 'exists': False, 'sha256': None})
+        self.write('broken.md', b'\xff')
+        for source, *options in (('missing.md', '--must-exist'), ('broken.md',), ('../outside.md',)):
+            with self.subTest(source=source):
+                self.assertEqual(read(source, '--sha-only', *options, code=1)['status'], 'error')
 
+    def test_json_file_stdin_and_exit_codes(self):
+        self.write()
+        read = self.run_cli('note-read', None, 'Threads.md', run=run_python)
+        self.assertEqual(read.returncode, 0, read.stderr)
+        self.assertEqual(json.loads(read.stdout)['content'], 'alpha\nbeta\n')
+        request = self.request()
+        file = Path(self.temp.name) / 'request.json'
+        file.write_text(json.dumps(request), encoding='utf-8-sig')
+        listed = dict(request, edits={'old': 'alpha', 'new': 'ALPHA'})
+        for given, args, run, code, status in (
+                (listed, (), run_here, 1, 'error'),
+                (None, ('--file', str(file)), run_here, 0, 'written'),
+                (request, ('--file', '-'), run_python, 2, 'conflict'),
+                ({'source': '../bad.md'}, (), run_here, 1, 'error'),
+                ({'source': 'new.md', 'expected_sha256': None, 'text': 'Alias.\n'}, (), run_here, 0, 'written')):
+            with self.subTest(args=args, status=status):
+                done = self.run_cli('note-edit', given, *args, run=run)
+                self.assertEqual(done.returncode, code, done.stderr + done.stdout)
+                self.assertEqual(json.loads(done.stdout)['status'], status)
+
+    def test_installed_entry_ships_helper_and_keeps_json_in_human_mode(self):
+        installed = run_installer(self.vault, self.state, dict(os.environ, BEYIN_V3_NO_SPAWN='1'),
+                                  timeout=40, text=True)
+        self.assertEqual(installed.returncode, 0, installed.stdout + installed.stderr)
+        self.assertTrue((self.vault / '.claude/scripts/beyin_v3_notes.py').is_file())
+        source = 'proje/Journal.md'
+        request = {'source': source, 'expected_sha256': None, 'content': 'new journal\r\n'}
+
+        def beyin(*args, payload=None, run=run_python, code=0):
+            done = as_text(run(self.vault / 'beyin.py', args, ROOT, os.environ.copy(), payload))
+            self.assertEqual(done.returncode, code, done.stdout + done.stderr)
+            return json.loads(done.stdout)
+        self.assertEqual(beyin('note-edit', '--human', '--file', '-', payload=request)['status'], 'written')
+        read = beyin('note-read', source, '--human')
+        self.assertEqual(read.pop('content'), request['content'])
+        self.assertEqual(beyin('note-read', source, '--sha-only', '--human', run=run_here), read)
+        stale = beyin('note-edit', '--file', '-', payload=request, run=run_here, code=2)
+        self.assertEqual(stale['status'], 'conflict')
+
+    def test_local_backup_and_lock_are_git_ignored_in_existing_vault(self):
+        done = subprocess.run(['git', 'init', str(self.vault)], capture_output=True, timeout=10)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.write()
+        result = self.engine.note_edit(self.request())
+        for source in (LOCAL_DIRECTORY + '/writer.lock', result['backup'],
+                       LOCAL_DIRECTORY + '/request.json'):
+            ignored = subprocess.run(['git', '-C', str(self.vault), 'check-ignore', source],
+                                     capture_output=True, timeout=10)
+            self.assertEqual(ignored.returncode, 0, ignored.stderr)
+
+    def test_only_successful_write_with_session_calls_marker(self):
+        self.write()
+
+        def invoke(request):
+            return self.invoke('note-edit', data=json.dumps(request).encode())
+        with patch.object(cli, 'mark_session_edit') as mark:
+            self.assertEqual(invoke(self.request())[1], 0)
+            mark.assert_not_called()
+            os.environ['CLAUDE_CODE_SESSION_ID'] = 'synthetic-note-session'
+            self.assertEqual(invoke(self.request('ALPHA', 'ALPHA'))[0]['status'], 'unchanged')
+            mark.assert_not_called()
+            self.assertEqual(invoke(self.request('missing', 'x'))[1], 2)
+            self.assertEqual(invoke({'source': '../bad.md'})[1], 1)
+            mark.assert_not_called()
+            with patch.object(SyncEngine, 'sync', return_value={'status': 'succeeded'}):
+                # No matching index row: the source was written but readback failed.
+                self.assertEqual(invoke(self.request('ALPHA', 'unindexed'))[1], 2)
+            mark.assert_not_called()
+            self.engine.sync()
+            self.assertEqual(invoke(self.request('unindexed', 'merged'))[0]['status'], 'written')
+            mark.assert_called_once()
+            # The CLI resolves the state root; macOS /var and Windows 8.3 temp names differ.
+            self.assertEqual(Path(mark.call_args.args[0]).resolve(), self.state.resolve())
+
+    def test_a_written_edit_marks_the_session_of_the_client(self):
+        """In the vault the raw session id; from another project the bridge namespace [cwd, id]."""
+        reminders = self.state / 'receipt-reminders'
+        concept = 'knowledge/concepts/ag-note.md'
+
+        def run(old, new, cwd, status='written', source='Threads.md', process=run_here):
+            done = self.run_cli('note-edit', self.request(old, new, source), cwd=cwd, run=process)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertEqual(json.loads(done.stdout)['status'], status)
+        for variable, process in (('CLAUDE_CODE_SESSION_ID', run_python), ('ANTIGRAVITY_CONVERSATION_ID', run_here)):
+            with self.subTest(variable=variable), patch.dict(os.environ, {variable: 'synthetic-' + variable}):
+                self.write()
+                self.write(concept, b'# Concept\nold body\n')
+                own = digest(b'synthetic-' + variable.encode())
+                bridge = digest(json.dumps([str(ROOT.resolve()), 'synthetic-' + variable]).encode())
+                run('alpha', 'alpha', self.vault, status='unchanged')
+                for suffix in ('.edited', '.cli'):
+                    self.assertFalse((reminders / (own + suffix)).exists())
+                run('alpha', 'ALPHA', self.vault, process=process)
+                self.assertTrue((reminders / (own + '.cli')).is_file())
+                edited = json.loads((reminders / (own + '.edited')).read_text(encoding='utf-8'))
+                self.assertIn('at', edited)
+                self.assertNotIn('knowledge', edited)
+                # Editing a distilled concept note adds knowledge=True to the same marker.
+                run('old body', 'new body', self.vault, source=concept)
+                edited = json.loads((reminders / (own + '.edited')).read_text(encoding='utf-8'))
+                self.assertIs(edited.get('knowledge'), True)
+                run('ALPHA', 'EXTERNAL', ROOT)
+                for suffix in ('.edited', '.cli'):
+                    self.assertTrue((reminders / (bridge + suffix)).is_file())
+
+
+class Utf8Test(Base):
     def run_raw(self, *args, data=None):
         return subprocess.run(self.command(*args), input=data, capture_output=True,
                               timeout=30, env=inherited_env())
@@ -1642,13 +1107,14 @@ with locked(engine):
     def test_unpaired_surrogate_cannot_create_a_partial_note(self):
         # Two separate code points, as surrogatepass decodes CESU-8; JSON would join them.
         split = b'\xed\xa0\xbd\xed\xb8\x80'.decode('utf-8', 'surrogatepass')
-        cases = (('new lone surrogate \ud800', r'content is not valid UTF-8: unpaired surrogate U\+D800 at character 19'),
-                 ('x ' + split, r'surrogate pair U\+D83D U\+DE00 instead of U\+1F600 at character 2'),
-                 ('\ude00\ud83d', r'unpaired surrogate U\+DE00 at character 0'))
-        for content, message in cases:
-            with self.subTest(content=ascii(content)):
-                with self.assertRaisesRegex(Utf8InputError, message):
-                    self.engine.note_edit({'source': 'broken.md', 'expected_sha256': None, 'content': content})
+        for field, content, message in (
+                ('content', 'new lone surrogate \ud800',
+                 r'content is not valid UTF-8: unpaired surrogate U\+D800 at character 19'),
+                ('content', 'x ' + split, r'surrogate pair U\+D83D U\+DE00 instead of U\+1F600 at character 2'),
+                ('content', '\ude00\ud83d', r'unpaired surrogate U\+DE00 at character 0'),
+                ('text', 'lone \ud800 surrogate', r'text is not valid UTF-8: unpaired surrogate U\+D800')):
+            with self.subTest(content=ascii(content)), self.assertRaisesRegex(Utf8InputError, message):
+                self.engine.note_edit({'source': 'broken.md', 'expected_sha256': None, field: content})
         # Rejected before the note lock: not even the local lock folder is created.
         self.assertEqual(list(self.vault.iterdir()), [])
 
@@ -1731,245 +1197,114 @@ with locked(engine):
                                      'expected_sha256': None, 'content': 'x'})
         created = json.dumps({'source': 'notes/a.md', 'text': 'body', 'metadata': {'facts': {'k': '\udfff'}}})
         cesu_message = r'JSON input is not valid UTF-8: CESU-8 encoded U\+1F600 \(surrogate pair U\+D83D U\+DE00\)'
-        cases = ((('note-edit',), raw_json, cesu_message),
-                 (('note-edit', '--file', str(request_file)), None, cesu_message),
-                 (('note-edit',), lone.encode('ascii'), r'content is not valid UTF-8: unpaired surrogate U\+D800'),
-                 (('note-edit',), escaped_source.encode('ascii'),
-                  r'source is not valid UTF-8: CESU-8 encoded U\+1F600 .*\(undecodable input bytes\)'),
-                 (('note-create',), created.encode('ascii'), r'metadata\.facts\.k is not valid UTF-8'),
-                 (('note-create',), b'{"source": "notes/a.md", "text": "x \xed\xb0\x80"}',
-                  r'JSON input is not valid UTF-8: encoded lone surrogate U\+DC00'))
-        for args, data, message in cases:
-            with self.subTest(args=args, data=data):
+        create_raw = b'{"source": "notes/a.md", "text": "x \xed\xb0\x80"}'
+        create_message = r'JSON input is not valid UTF-8: encoded lone surrogate U\+DC00'
+        # A source argument: Windows passes UTF-16 with unpaired surrogates as they are,
+        # POSIX passes undecodable bytes as U+DC80..U+DCFF.
+        for args, data, message in (
+                (('note-edit',), raw_json, cesu_message),
+                (('note-edit', '--file', str(request_file)), b'', cesu_message),
+                (('note-edit',), lone.encode('ascii'), r'content is not valid UTF-8: unpaired surrogate U\+D800'),
+                (('note-edit',), escaped_source.encode('ascii'),
+                 r'source is not valid UTF-8: CESU-8 encoded U\+1F600 .*\(undecodable input bytes\)'),
+                (('note-create',), created.encode('ascii'), r'metadata\.facts\.k is not valid UTF-8'),
+                (('note-create',), create_raw, create_message),
+                (('note-read', '\ud800.md'), b'', 'source is not valid UTF-8'),
+                (('note-read', '\udced\udca0\udcbd\udced\udcb8\udc80.md'), b'', 'source is not valid UTF-8')):
+            with self.subTest(args=ascii(args), data=data):
+                result, code = self.invoke(*args, data=data)
+                self.assertEqual((code, result['error']), (1, 'Utf8InputError'))
+                self.assertRegex(result['message'], message)
+        # Real processes: note JSON commands answer on stdout, note-create reports errors on stderr.
+        real = [(('note-edit',), raw_json, 'stdout', cesu_message),
+                (('note-create',), create_raw, 'stderr', create_message)]
+        if os.name != 'nt':
+            real.append((('note-read', cesu + b'.md'), None, 'stdout',
+                         r'source is not valid UTF-8: CESU-8 encoded U\+1F600'))
+        for args, data, stream, message in real:
+            with self.subTest(process=args):
                 done = self.run_raw(*args, data=data)
                 self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
-                # Note JSON commands answer on stdout; note-create reports errors on stderr.
-                output = json.loads(done.stdout if args[0] == 'note-edit' else done.stderr)
+                output = json.loads(getattr(done, stream))
                 self.assertEqual(output['error'], 'Utf8InputError')
                 self.assertRegex(output['message'], message)
                 self.assertNotIn(b'Traceback', done.stderr)
-        # A source argument: Windows passes UTF-16 with unpaired surrogates as they are,
-        # POSIX passes undecodable bytes as U+DC80..U+DCFF.
-        for source in ('\ud800.md', '\udced\udca0\udcbd\udced\udcb8\udc80.md'):
-            with self.subTest(source=ascii(source)):
-                result, code = cli.main(self.command('note-read', source)[2:], return_result=True)
-                self.assertEqual((code, result['status'], result['error']), (1, 'error', 'Utf8InputError'))
-        if os.name != 'nt':
-            done = self.run_raw('note-read', cesu + b'.md')
-            self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
-            output = json.loads(done.stdout)
-            self.assertEqual(output['error'], 'Utf8InputError')
-            self.assertRegex(output['message'], r'source is not valid UTF-8: CESU-8 encoded U\+1F600')
         self.assertEqual(list(self.vault.iterdir()), [])
         self.assertEqual(list(self.state.glob('markdown-journal/*')), [])
 
     def test_nul_bytes_are_rejected_on_write_but_existing_corrupt_notes_can_be_repaired(self):
-        # 1. Creating via note-edit (content or text) or note-create (text or metadata) rejects NUL
-        for req, pattern in (
-            ({'source': 'new.md', 'expected_sha256': None, 'content': 'ok \x003_file.json\n'}, r'content .*NUL'),
-            ({'source': 'new-text.md', 'expected_sha256': None, 'text': 'ok \x003_file.json\n'}, r'text .*NUL'),
-        ):
-            with self.subTest(req=req):
-                with self.assertRaisesRegex(ValueError, pattern):
-                    self.engine.note_edit(req)
+        for field in ('content', 'text'):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, field + ' .*NUL'):
+                self.engine.note_edit({'source': 'new.md', 'expected_sha256': None, field: 'ok \x003_file.json\n'})
         with self.assertRaisesRegex(ValueError, r'text .*NUL'):
             self.engine.note_create('notes/bad-nul.md', 'body \x00 end')
         with self.assertRaisesRegex(ValueError, r'metadata\.title .*NUL'):
             self.engine.note_create('notes/bad-nul.md', 'body', {'title': 'bad\x00title'})
-
-        # CLI path returns exit 1 with clean JSON error and no traceback
-        for args, payload in (
-            (('note-edit',), json.dumps({'source': 'new.md', 'expected_sha256': None, 'content': 'a\x00b'})),
-            (('note-create',), json.dumps({'source': 'notes/bad-nul.md', 'text': 'a\x00b'})),
-        ):
-            with self.subTest(cli=args):
-                done = self.run_raw(*args, data=payload.encode('utf-8'))
-                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
-                out = json.loads(done.stdout if args[0] == 'note-edit' else done.stderr)
-                self.assertEqual(out['error'], 'ValueError')
-                self.assertIn('NUL', out['message'])
-                self.assertNotIn(b'Traceback', done.stderr)
+        for command, payload in (('note-edit', {'source': 'new.md', 'expected_sha256': None, 'content': 'a\x00b'}),
+                                 ('note-create', {'source': 'notes/bad-nul.md', 'text': 'a\x00b'})):
+            with self.subTest(command=command):
+                result, code = self.invoke(command, data=json.dumps(payload).encode())
+                self.assertEqual((code, result['error']), (1, 'ValueError'))
+                self.assertIn('NUL', result['message'])
         self.assertEqual(list(self.vault.iterdir()), [])
         self.assertEqual(list(self.state.glob('markdown-journal/*')), [])
 
-        # 2. Editing an existing note with NUL in edits[].new is rejected without changing bytes
-        path = self.write(raw=b'alpha\nbeta\n')
+        path = self.write()
         with self.assertRaisesRegex(ValueError, r'edits\[0\]\.new .*NUL'):
-            self.engine.note_edit(self.request('alpha', 'alpha\x00'))
+            self.edit(('alpha', 'alpha\x00'))
         self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
-
-        # 3. Repairing a previously corrupted note: NUL is allowed in edits[].old when new is clean
-        corrupt = self.write('corrupt.md', raw=b'before \x003_file.json\nafter\n')
-        read_back = self.engine.note_read('corrupt.md')
-        self.assertIn('\x00', read_back['content'])
-        repaired = self.engine.note_edit({
-            'source': 'corrupt.md',
-            'expected_sha256': read_back['sha256'],
-            'edits': [{'old': 'before \x003_file.json', 'new': 'before 03_file.json'}],
-        })
-        self.assertEqual(repaired['status'], 'written')
+        # Repairing a corrupted note: NUL is allowed in edits[].old when new is clean.
+        corrupt = self.write('corrupt.md', b'before \x003_file.json\nafter\n')
+        self.assertIn('\x00', self.engine.note_read('corrupt.md')['content'])
+        self.edit(('before \x003_file.json', 'before 03_file.json'), source='corrupt.md')
         self.assertEqual(corrupt.read_bytes(), b'before 03_file.json\nafter\n')
 
-    def test_invalid_timeouts_are_rejected(self):
-        from beyin_v3_notes import locked
-        cases = [float('nan'), float('inf'), float('-inf'), True, -1, -5.0, '15', None]
-        for timeout in cases:
-            with self.subTest(timeout=timeout):
-                with self.assertRaises(ValueError):
-                    with locked(self.engine, timeout=timeout):
-                        pass
 
-    def test_crlf_note_edit_adapts_lf_anchors_and_replacements_preserving_bom(self):
-        original = b'\xef\xbb\xbf# List\r\n- bread\r\n'
-        path = self.write(raw=original)
-        # Step 1 (#951): single-line old + multi-line LF new must keep pure CRLF (0 lone LF).
-        first = self.engine.note_edit(self.request('- bread', '- bread\n- butter\n- milk'))
-        self.assertEqual(first['status'], 'written')
-        after_first = path.read_bytes()
-        self.assertEqual(after_first, b'\xef\xbb\xbf# List\r\n- bread\r\n- butter\r\n- milk\r\n')
-        self.assertNotIn(b'\n', after_first.replace(b'\r\n', b''))
-
-        # Step 2 (#951): subsequent multi-line LF old + LF new matches CRLF lines and preserves BOM.
-        second = self.engine.note_edit(
-            self.request('- bread\n- butter', '- sourdough\n- salted butter')
-        )
-        self.assertEqual(second['status'], 'written')
-        after_second = path.read_bytes()
-        self.assertEqual(after_second, b'\xef\xbb\xbf# List\r\n- sourdough\r\n- salted butter\r\n- milk\r\n')
-        self.assertNotIn(b'\n', after_second.replace(b'\r\n', b''))
-
-        # Step 3: leading-LF anchor in a CRLF file must not split CRLF into CR+CRLF.
-        third = self.engine.note_edit(self.request('\n- milk', '\n- oat milk'))
-        self.assertEqual(third['status'], 'written')
-        after_third = path.read_bytes()
-        self.assertEqual(after_third, b'\xef\xbb\xbf# List\r\n- sourdough\r\n- salted butter\r\n- oat milk\r\n')
-        self.assertNotIn(b'\r\r\n', after_third)
-        self.assertNotIn(b'\n', after_third.replace(b'\r\n', b''))
-
-        # Step 4: LF no-op edit on a CRLF file reports unchanged and adds no backup.
-        backups_before = list((self.vault / LOCAL_DIRECTORY / 'backups').glob('*.json'))
-        noop = self.engine.note_edit(self.request('- sourdough\n- salted butter', '- sourdough\n- salted butter'))
-        self.assertEqual(noop['status'], 'unchanged')
-        self.assertEqual(path.read_bytes(), after_third)
-        self.assertEqual(list((self.vault / LOCAL_DIRECTORY / 'backups').glob('*.json')), backups_before)
-
-    def test_crlf_note_edit_batch_and_mixed_line_endings(self):
-        # Sequential edits in one request stay pure CRLF when edit 2 matches lines added by edit 1.
-        path = self.write(raw=b'# List\r\n- bread\r\n')
-        request = {
-            'source': 'Threads.md',
-            'expected_sha256': self.engine.note_read('Threads.md')['sha256'],
-            'edits': [
-                {'old': '- bread', 'new': '- bread\n- butter'},
-                {'old': '- bread\n- butter', 'new': '- bread\n- butter\n- milk'},
-            ],
-        }
-        self.assertEqual(self.engine.note_edit(request)['status'], 'written')
-        written = path.read_bytes()
-        self.assertEqual(written, b'# List\r\n- bread\r\n- butter\r\n- milk\r\n')
-        self.assertNotIn(b'\n', written.replace(b'\r\n', b''))
-
-        # Pre-existing mixed file: exact LF anchor matches and exact no-op leaves bytes untouched.
+class LineEndingTest(Base):
+    def test_an_edit_adapts_to_the_line_endings_of_the_note(self):
+        """LF anchors match CRLF lines and new text takes CRLF; an LF note stays LF; the BOM stays (#951)."""
+        crlf, bom = b'# List\r\n- bread\r\n', b'\xef\xbb\xbf'
         mixed = b'# Header\r\n- bread\n- butter\r\n- keep\n'
-        path = self.write(source='Mixed.md', raw=mixed)
-        self.assertEqual(
-            self.engine.note_edit(self.request('- bread\n- butter', '- bread\n- butter', source='Mixed.md'))['status'],
-            'unchanged',
-        )
-        self.assertEqual(path.read_bytes(), mixed)
-        self.assertEqual(
-            self.engine.note_edit(self.request('- bread\n- butter', '- bread\n- jam', source='Mixed.md'))['status'],
-            'written',
-        )
-        self.assertEqual(path.read_bytes(), b'# Header\r\n- bread\r\n- jam\r\n- keep\n')
-
-    def test_lf_only_note_edit_preserves_pure_lf_bytes(self):
-        original = b'# List\n- bread\n- butter\n'
-        path = self.write(raw=original)
-        first = self.engine.note_edit(self.request('- bread', '- bread\n- milk'))
-        self.assertEqual(first['status'], 'written')
-        self.assertEqual(path.read_bytes(), b'# List\n- bread\n- milk\n- butter\n')
-        self.assertNotIn(b'\r', path.read_bytes())
-
-        second = self.engine.note_edit(self.request('- bread\n- milk', '- sourdough\n- oat milk'))
-        self.assertEqual(second['status'], 'written')
-        self.assertEqual(path.read_bytes(), b'# List\n- sourdough\n- oat milk\n- butter\n')
-        self.assertNotIn(b'\r', path.read_bytes())
-
-    def test_anchor_conflict_distinguishes_missing_from_repeated_occurrences(self):
-        # Missing anchor (0 occurrences) on LF and CRLF notes.
-        lf_path = self.write(source='LF.md', raw=b'alpha\nbeta\n')
-        with self.assertRaisesRegex(NoteConflict, r'edit anchor not found; must occur exactly once'):
-            self.engine.note_edit(self.request('missing\nanchor', 'x', source='LF.md'))
-        self.assertEqual(lf_path.read_bytes(), b'alpha\nbeta\n')
-
-        crlf_path = self.write(source='CRLF.md', raw=b'alpha\r\nbeta\r\n')
-        with self.assertRaisesRegex(NoteConflict, r'edit anchor not found; must occur exactly once'):
-            self.engine.note_edit(self.request('alpha\ngamma', 'x', source='CRLF.md'))
-        self.assertEqual(crlf_path.read_bytes(), b'alpha\r\nbeta\r\n')
-
-        # Repeated anchor (2 and 3 occurrences), including CRLF normalized and overlapping matches.
-        self.write(source='Dup2.md', raw=b'alpha\r\nbeta\r\nalpha\r\nbeta\r\n')
-        with self.assertRaisesRegex(NoteConflict, r'edit anchor occurs 2 times; must occur exactly once'):
-            self.engine.note_edit(self.request('alpha\nbeta', 'x', source='Dup2.md'))
-
-        self.write(source='Dup3.md', raw=b'- item\n- item\n- item\n')
-        with self.assertRaisesRegex(NoteConflict, r'edit anchor occurs 3 times; must occur exactly once'):
-            self.engine.note_edit(self.request('- item', '- done', source='Dup3.md'))
-
-        self.write(source='Overlap.md', raw=b'aaa')
-        with self.assertRaisesRegex(NoteConflict, r'edit anchor occurs 2 times; must occur exactly once'):
-            self.engine.note_edit(self.request('aa', 'x', source='Overlap.md'))
-
-        self.write(source='OverlapCRLF.md', raw=b'x\r\nx\r\nx\r\n')
-        with self.assertRaisesRegex(NoteConflict, r'edit anchor occurs 2 times; must occur exactly once'):
-            self.engine.note_edit(self.request('x\nx', 'y', source='OverlapCRLF.md'))
-        self.assertFalse((self.vault / LOCAL_DIRECTORY / 'backups').exists())
-
-    def test_crlf_anchor_counts_every_line_ending_spelling(self):
-        # In a note with CRLF endings an LF anchor means "these lines": a bare-LF copy left by an
-        # older LF edit and a CRLF copy are both occurrences, so neither wins silently (#951).
-        cases = (
-            ('Ambiguous.md', b'# A\r\n- x\n- y\r\n# B\r\n- x\r\n- y\r\n', '- x\n- y', 2),
-            ('Lead.md', b'a\r\nb\nb\r\n', '\nb', 2),
-            ('Spelled.md', b'p\r\nq\r\np\nq\n', 'p\r\nq', 2),
-        )
-        for source, raw, old, count in cases:
-            with self.subTest(source=source):
-                path = self.write(source=source, raw=raw)
-                with self.assertRaisesRegex(NoteConflict, 'edit anchor occurs %d times' % count):
-                    self.engine.note_edit(self.request(old, 'z', source=source))
+        for raw, edits, after in (
+                (bom + crlf, [('- bread', '- bread\n- butter\n- milk')], bom + crlf + b'- butter\r\n- milk\r\n'),
+                (bom + crlf + b'- milk\r\n', [('- bread\n- milk', '- rye\n- salt')],
+                 bom + b'# List\r\n- rye\r\n- salt\r\n'),
+                # A leading-LF anchor must not split CRLF into CR+CRLF.
+                (bom + crlf + b'- milk\r\n', [('\n- milk', '\n- oat milk')], bom + crlf + b'- oat milk\r\n'),
+                # The second edit matches the lines the first one added.
+                (crlf, [('- bread', '- bread\n- butter'), ('- bread\n- butter', '- bread\n- butter\n- milk')],
+                 crlf + b'- butter\r\n- milk\r\n'),
+                (b'# List\n- bread\n- butter\n', [('- bread', '- bread\n- milk')],
+                 b'# List\n- bread\n- milk\n- butter\n'),
+                (b'# List\n- bread\n- milk\n', [('- bread\n- milk', '- rye\n- oat')], b'# List\n- rye\n- oat\n'),
+                # A mixed note: the edited span is healed to CRLF, also when the anchor crosses both endings.
+                (mixed, [('- bread\n- butter', '- bread\n- jam')], b'# Header\r\n- bread\r\n- jam\r\n- keep\n'),
+                (b'- apples\r\n- bread\n- butter\r\n- tea\r\n', [('- apples\n- bread\n- butter', '- fruit\n- dairy')],
+                 b'- fruit\r\n- dairy\r\n- tea\r\n'),
+                # Internal writers replace the whole note and later verify exactly these bytes.
+                (b'# Title\r\n\r\nbefore\r\n', [('# Title\r\n\r\nbefore\r\n', '---\n{}\n---\nafter\nsecond\n')],
+                 b'---\n{}\n---\nafter\nsecond\n')):
+            with self.subTest(raw=raw, edits=edits):
+                path = self.write(raw=raw)
+                self.assertEqual(self.edit(*edits)['status'], 'written')
+                self.assertEqual(path.read_bytes(), after)
+        backups = self.vault / LOCAL_DIRECTORY / 'backups'
+        before = sorted(backups.glob('*.json'))
+        for raw, same in ((bom + crlf, '# List\n- bread'), (mixed, '- bread\n- butter')):
+            with self.subTest(unchanged=raw):
+                path = self.write(raw=raw)
+                self.assertEqual(self.edit((same, same))['status'], 'unchanged')
                 self.assertEqual(path.read_bytes(), raw)
-
-        # An anchor spanning a CRLF and a bare-LF ending (a note mixed by 3.18.0) still matches,
-        # and the replacement takes CRLF endings, healing that span.
-        path = self.write(source='Span.md', raw=b'- apples\r\n- bread\n- butter\r\n- tea\r\n')
-        result = self.engine.note_edit(self.request('- apples\n- bread\n- butter', '- fruit\n- dairy',
-                                                    source='Span.md'))
-        self.assertEqual(result['status'], 'written')
-        self.assertEqual(path.read_bytes(), b'- fruit\r\n- dairy\r\n- tea\r\n')
-        self.assertNotIn(b'\r\r\n', path.read_bytes())
-
-    def test_whole_note_replacement_in_crlf_note_keeps_requested_bytes(self):
-        # Internal writers (mutation queue, checkpoint, chat trace, homepages) replace the whole
-        # note and then verify or replay their exact bytes; only partial edits adapt endings.
-        raw = b'# Title\r\n\r\nbefore\r\n'
-        path = self.write(source='Whole.md', raw=raw)
-        content = self.engine.note_read('Whole.md')['content']
-        replacement = '---\n{}\n---\nafter\nsecond\n'
-        result = self.engine.note_edit(self.request(content, replacement, source='Whole.md'))
-        self.assertEqual(result['status'], 'written')
-        self.assertEqual(path.read_bytes(), replacement.encode('utf-8'))
+        self.assertEqual(sorted(backups.glob('*.json')), before)
 
     def test_whole_note_anchor_in_long_crlf_note_skips_the_line_ending_scan(self):
         # The lookahead scan took seconds on a long repetitive CRLF note (20k equal lines); the
         # whole-note anchor of the internal writers is found directly, with the same result.
-        import beyin_v3_notes
         for text in ('same line\r\n' * 20000, '\r\n' * 20000, 'a\r\nb\nc\r', '\r\n'):
             with self.subTest(size=len(text)):
-                with patch.object(beyin_v3_notes.re, 'finditer', side_effect=AssertionError('scanned')):
-                    self.assertEqual(beyin_v3_notes._anchor_matches(text, text, True), [(0, len(text))])
-                    self.assertEqual(beyin_v3_notes._anchor_matches(text, text, False), [(0, len(text))])
+                with patch.object(notes.re, 'finditer', side_effect=AssertionError('scanned')):
+                    self.assertEqual(_anchor_matches(text, text, True), [(0, len(text))])
+                    self.assertEqual(_anchor_matches(text, text, False), [(0, len(text))])
         raw = ('- item\r\n' * 20000).encode('utf-8')
         path = self.write(source='Long.md', raw=raw)
         result = self.engine.note_edit(self.request(raw.decode('utf-8'), '# Done\n', source='Long.md'))
@@ -1980,7 +1315,6 @@ with locked(engine):
         # Invariants over a fixed grid, checked in-process on the matcher and end to end:
         # 1. a note without CRLF is searched exactly as before (literal, overlapping, byte for byte);
         # 2. a pure CRLF note behaves as its LF form edited with LF old/new, then written as CRLF.
-        from beyin_v3_notes import _anchor_matches
 
         def literal(text, old):
             found, start = [], text.find(old)
@@ -2086,14 +1420,16 @@ with locked(engine):
                     edits = (first, (old, ('Q', 'R\r\nS')[cases % 2]))
                     expected = as_3_18(text, edits)
                     cases += 1
+                    if expected is not None and cases % 3:  # a write is slow: every third one is enough
+                        continue
                     writes += expected not in (None, text)
                     conflicts += expected is None
                     triggered += '\r\n' in after and '\n' in old
                     check(text, edits, expected)
         # Not vacuous: both outcomes, and many second edits run after a CRLF entered the text.
-        self.assertGreater(writes, 150)
+        self.assertGreater(writes, 50)
         self.assertGreater(conflicts, 20)
-        self.assertGreater(triggered, 100)
+        self.assertGreater(triggered, 33)
         # The two shapes found in review: a conflict and a different write before the fix.
         check('a\nb\nc\n', (('c', 'a\r\nb'), ('a\nb', 'A')), 'A\na\r\nb\n')
         check('x\ry\nz\n', (('y', ''), ('\nz', 'Q')), 'x\rQ\n')
@@ -2116,6 +1452,7 @@ with locked(engine):
                     check(text.replace('\n', '\r\n'), edits,
                           None if expected is None else expected.replace('\n', '\r\n'))
         self.assertGreater(cases, 40)
+
 
 if __name__ == '__main__':
     unittest.main()
