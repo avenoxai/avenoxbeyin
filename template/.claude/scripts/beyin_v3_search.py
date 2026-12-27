@@ -828,8 +828,16 @@ def _strict_pack(chosen, limit, budget_chars, stale, project=None):
         blocks = split_blocks(text) if len(text) < 100_000 else []
         if second == first:  # of a day only the lines that match, the rest is about other things
             (start, end), asked = spans[first], _counts(wording).keys()
-            parts = [(start + at, start + stop) for _, at, stop in split_blocks(text[start:end], DAY, 0)] or [(start, end)]
-            part = max(parts, key=lambda part: len(asked & _counts(text[slice(*part)]).keys()))
+            content, meaningful = asked - STOPWORDS - EVERYDAY, asked - STOPWORDS
+            parts = [(head or next((h for h, _, stop in blocks if stop > start + at), ""), start + at, start + stop)
+                     for head, at, stop in split_blocks(text[start:end], DAY, 0)] or [("", start, end)]
+
+            def _day_score(item):
+                words = _counts(f"{item[0]} {text[item[1]:item[2]]}").keys()
+                return len(content & words), len(meaningful & words), len(asked & words)
+
+            _, p_start, p_end = max(parts, key=_day_score)
+            part = (p_start, p_end)
             spans, first, second = [part, *spans][:1 + (text[slice(*part)] != text.strip())], 0, 0
 
         def cut(numbers):
