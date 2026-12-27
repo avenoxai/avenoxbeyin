@@ -421,5 +421,109 @@ class SecretScanKeepsTheBudgetTest(GateCase):
         self.assertFalse(workers[0].is_alive())
         self.assertFalse(self.calls)
 
+
+class CleanNotesAreRememberedTest(GateCase):
+    """What a scan of the whole note found holds until the note, the rules or the user's literals change."""
+
+    TEXT = 'Quartz deploy rollback runs make rollback on the site server.'
+
+    def setUp(self):
+        super().setUp()
+        self.runbook = self.note('runbook', self.TEXT)
+        self.note('leaky', 'Quartz deploy rollback notes.\n\npassword: ' + MARKER)
+        self.config()
+        self.file = self.state / 'jev-clean-notes.txt'
+        self.asked = 0
+
+    def change(self, text):
+        (self.vault / 'runbook.md').write_text(text, encoding='utf-8')
+        self.runbook = self.store.update_task('runbook', self.runbook['revision'], dict(text=text))
+
+    def ask(self):
+        """The whole notes scanned for one question, and what was sent for it."""
+        self.calls.clear()
+        self.asked += 1  # an answered question would come from the score cache
+        with patch.object(advisor, 'redact', wraps=advisor.redact) as scan:
+            self.filtered('how do we run the quartz deploy rollback %d' % self.asked, timeout_cap=30)
+        whole = {r['id']: advisor._scan_text(r) for r in self.store._records()}
+        texts = [call.args[0] for call in scan.call_args_list]
+        self.assertNotIn(MARKER, self.sent())
+        return sorted(ident for ident, text in whole.items() if text in texts), self.sent()
+
+    def test_a_clean_note_is_scanned_once_and_one_with_a_secret_every_time(self):
+        self.assertEqual(self.ask()[0], ['leaky', 'runbook'])
+        for _ in range(2):
+            scanned, sent = self.ask()
+            self.assertEqual(scanned, ['leaky'])
+            self.assertIn('make rollback', sent)
+        kept = self.file.read_text(encoding='ascii').split()
+        self.assertEqual([len(digest) for digest in kept], [64])  # the clean one; no text, name or verdict
+        if os.name == 'posix':
+            self.assertEqual(self.file.stat().st_mode & 0o777, 0o600)
+
+    def test_a_secret_added_to_a_clean_note_is_found(self):
+        self.ask()
+        self.change(self.TEXT + '\n\npassword: ' + MARKER)
+        scanned, sent = self.ask()
+        self.assertEqual(scanned, ['leaky', 'runbook'])
+        self.assertNotIn('make rollback', sent)
+
+    def test_a_new_literal_of_the_user_reads_every_note_again(self):
+        self.ask()
+        patterns = self.state / 'secret-patterns.txt'
+        patterns.write_text('site server\n', encoding='utf-8')
+        scanned, sent = self.ask()
+        self.assertEqual(scanned, ['leaky', 'runbook'])
+        self.assertNotIn('make rollback', sent)
+        patterns.write_text('abc\n', encoding='utf-8')  # too short: the list is invalid, nothing may leave
+        self.assertNotIn('make rollback', self.ask()[1])
+        self.assertTrue(advisor._NoteScan(self.store).holds_secret(self.runbook))
+
+    def test_other_rules_or_another_python_read_every_note_again(self):
+        self.ask()
+        for change in (patch.object(advisor, 'RULES_SHA256', '0' * 64), patch.object(advisor.sys, 'version', '4.0')):
+            with change:
+                self.assertEqual(self.ask()[0], ['leaky', 'runbook'])
+
+    def test_a_damaged_or_unusable_file_means_scanning_again(self):
+        self.ask()
+        whole = self.file.read_bytes()
+        for damaged in (whole[:40], b'\xff\x00' + whole, b'', whole.replace(whole[:1], b'x')):
+            with self.subTest(damaged=damaged[:8]):
+                self.file.write_bytes(damaged)
+                self.assertEqual(self.ask()[0], ['leaky', 'runbook'])
+                self.assertEqual(self.ask()[0], ['leaky'])
+        self.file.unlink()
+        self.file.mkdir()
+        for _ in range(2):
+            scanned, sent = self.ask()
+            self.assertEqual(scanned, ['leaky', 'runbook'])
+            self.assertIn('make rollback', sent)
+
+    def test_the_file_stays_small(self):
+        with patch.object(advisor, 'CLEAN_LIMIT', 3):
+            for i in range(5):
+                self.change(self.TEXT + ' Step %d.' % i)
+                self.ask()
+            self.assertEqual(len(self.file.read_text(encoding='ascii').split()), 3)
+            self.assertEqual(self.ask()[0], ['leaky'])  # the newest are kept
+
+    def test_what_was_scanned_before_the_time_ran_out_is_kept(self):
+        for i in range(3):
+            self.note('extra%d' % i, 'Quartz deploy rollback extra %d.' % i)
+        real, done = advisor.redact, []
+
+        def slow(text, *args, **kwargs):
+            if done:
+                raise advisor._OutOfTime
+            done.append(text)
+            return real(text, *args, **kwargs)
+
+        with patch.object(advisor, 'redact', slow):
+            self.filtered('how do we run the quartz deploy rollback', timeout_cap=30)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(len(self.file.read_text(encoding='ascii').split()), 1)
+
+
 if __name__ == '__main__':
     unittest.main()

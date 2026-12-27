@@ -10,12 +10,13 @@ from pathlib import Path, PurePosixPath
 import queue
 import re
 import stat
+import sys
 import threading
 import time
 
 from beyin_v3_jev_client import names_file, write_file
 import beyin_v3_jev_client as client
-from beyin_v3_secrets import redact
+from beyin_v3_secrets import RULES_SHA256, _custom_literals, redact
 from beyin_v3 import (MemoryStore, PackedContext, _scope_folder_exists, _scope_key, _scope_path, _status_allowed,
                       effective_visibility, normalize_privacy_metadata, pack_context, pack_widened)
 
@@ -109,6 +110,42 @@ def _holds_secret(store, record):
         return bool(redact(_scan_text(record), store.state_dir)[1])
     except (ValueError, OSError, TypeError):
         return True
+
+
+CLEAN_FILE = 'jev-clean-notes.txt'
+CLEAN_LIMIT = 4096
+
+
+class _NoteScan:
+    """_holds_secret for whole notes: one that was found clean is read again only after something changed.
+
+    The file holds a digest per clean note: of its text, the rules, the Python that ran them and the user's
+    own literals. A note with a secret is never listed. A digest that is missing or damaged matches nothing,
+    and the note is scanned. Written after each scan: the time of a prompt can end before the last one.
+    """
+
+    def __init__(self, store):
+        self.store, self.path = store, Path(store.state_dir) / CLEAN_FILE
+        try:
+            with open(self.path, 'rb') as stream:
+                self.clean = dict.fromkeys(stream.read(CLEAN_LIMIT * 65).decode('ascii').split())
+        except (OSError, ValueError):
+            self.clean = {}
+
+    def holds_secret(self, note):
+        try:
+            rules = [RULES_SHA256, sys.version, _custom_literals(self.store.state_dir)]
+            digest = hashlib.sha256(json.dumps([rules, _scan_text(note)]).encode('ascii')).hexdigest()
+        except (ValueError, OSError, TypeError):
+            return True
+        if digest in self.clean:
+            return False
+        if _holds_secret(self.store, note):
+            return True
+        self.clean = dict.fromkeys([digest, *self.clean][:CLEAN_LIMIT])
+        with suppress(OSError):
+            write_file(self.path, '\n'.join(self.clean).encode('ascii'), mode=0o600, durable=False, waits=())
+        return False
 
 
 def _scan_text(record):
@@ -430,14 +467,14 @@ def advise_context(store, query, *, project, audience='internal', statuses=None,
     records = store.candidates(query, **params, limit=MANUAL_POOL)
     before = _signature(records)
     strict_pool = store.candidates(query, **params, strict=True, limit=MANUAL_POOL)
-    held = {}
+    held, scan = {}, _NoteScan(store)
 
     def withheld(record):
         # A note holding a secret anywhere is local-only data, whichever excerpt would be cut.
         if not sendable(record):
             return True
         if record['id'] not in held:
-            held[record['id']] = _holds_secret(store, record)
+            held[record['id']] = scan.holds_secret(record)
         return held[record['id']]
     remote = [r for r in records if not withheld(r)]
     # Withheld notes still need strict local evidence.
@@ -647,7 +684,7 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
         # places of loose candidates.
         found = store.candidates(query, project=project, limit=AUTO_SCAN)
         due()
-        remote_pool, withheld = [], False
+        remote_pool, withheld, scan = [], False, _NoteScan(store)
         # Strict matches take the first slots. Screen loose notes only until the pool fills.
         for record in chain(strict, filter(loose_admissible, found)):
             due()
@@ -656,7 +693,7 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
             ident = record['id']
             # Check the indexed note as well as any distinct passage shown on the card.
             note = whole.get(ident, record)
-            if (_holds_secret(store, note) or
+            if (scan.holds_secret(note) or
                     (_scan_text(record) != _scan_text(note) and _holds_secret(store, record))):
                 withheld = True
                 continue

@@ -73,7 +73,7 @@ python3 beyin.py jev shadow --disable answer
 
 Yönlendirmeler izlenmez, uzak adresler HTTPS olmalıdır. İzinler, kaynak dosyalar ve ayar gönderimden hemen önce yeniden denetlenir; çağrı sürerken kaynak değişirse puan atılır.
 
-**Bu bilgisayarda kalan kayıtlar** (state klasörü): `jev-calls.jsonl` her çağrının amacını, sağlayıcısını, süresini, token sayısını ve hata kodunu; `.cache/jev/` yalnız puanları tutar. İkisinde de soru, not metni veya anahtar yoktur.
+**Bu bilgisayarda kalan kayıtlar** (state klasörü): `jev-calls.jsonl` her çağrının amacını, sağlayıcısını, süresini, token sayısını ve hata kodunu; `.cache/jev/` yalnız puanları tutar. `jev-clean-notes.txt`, sır taramasından temiz geçen notların özetini (hash) tutar; not, tarama kuralları ya da `secret-patterns.txt` değişince not yeniden taranır. Hiçbirinde soru, not metni veya anahtar yoktur.
 
 ### Klasörle yerelde tutma (isteğe bağlı)
 

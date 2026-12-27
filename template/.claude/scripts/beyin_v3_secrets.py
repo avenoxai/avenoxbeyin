@@ -23,6 +23,9 @@ try:
 except ImportError:  # this file alone, or an update that is not finished
     _pattern = re.compile
 
+# The rules this process runs. Read here: an update can replace the file while the process lives on.
+RULES_SHA256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+
 
 # Match credential suffixes including Turkish possessives. Leave API_KEY_COUNT alone.
 _TURKISH_POSSESSIVE = r"[ıi](?:m[ıi]z|n[ıi]z|m|n)?"
