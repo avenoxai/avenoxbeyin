@@ -608,10 +608,26 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
     if name and len(wordings) == 1 and config["floor"] < 1:
         # A note named İş ("is") or Su: its words are in the index too, and only the exact name below counts.
         terms = _question(name, None, False)[0] or {word: [{word}] for word in _tokens(name) & STOPWORDS}
-        rows = sorted(rank(db, terms, LEVELS[audience])[0], key=lambda row: -row[0])[:64]
+        ranked, target, matched = rank(db, terms, LEVELS[audience])[0], _fold(name), []
+        for at in range(0, len(ranked), 900):
+            _check_deadline()
+            by_id = {row[1]: row for row in ranked[at:at + 900]}
+            for id, source, title, aliases in db.execute(
+                    f"SELECT id, json_extract(payload, '$.source'), json_extract(payload, '$.title'), "
+                    f"json_extract(payload, '$.aliases') FROM vault.records WHERE id IN ({','.join('?' * len(by_id))})",
+                    list(by_id)):
+                record = {"source": "" if source is None else source, "title": "" if title is None else title}
+                if isinstance(aliases, str):
+                    try:
+                        record["aliases"] = json.loads(aliases)
+                    except ValueError:
+                        pass
+                if target in map(_fold, _name_candidates(record)):
+                    matched.append(by_id[id])
+        rows = sorted(matched, key=lambda row: -row[0])[:64]
         fresh = read(rows)
         rows = [[*row, query] for row in rows
-                if row[1] in fresh and _fold(name) in map(_fold, _name_candidates(fresh[row[1]]))]
+                if row[1] in fresh and target in map(_fold, _name_candidates(fresh[row[1]]))]
         if automatic and rows:
             return [[row[0], fresh[row[1]], row[3], row[4], query] for row in rows] if len(rows) == 1 else [], spelled, stale
         for row in rows:
