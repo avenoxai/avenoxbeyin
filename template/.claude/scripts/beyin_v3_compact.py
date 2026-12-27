@@ -754,6 +754,18 @@ def _deferred_active_cards(text, name, limit, active_sessions=None, protected_ow
     return len(entries) if all(_card_session_protected(block, lines, active_sessions, protected_owners, now) for block in entries) else 0
 
 
+def waits(vault, state, text, limit):
+    """Whether Last-Session.md is over its limit only through cards that compact() leaves in place for now."""
+    from beyin_v3_parallel import active_session_keys
+    now, name = datetime.now(timezone.utc).astimezone(), 'Last-Session.md'
+    try:
+        active = active_session_keys(state, vault=vault, now=now.timestamp())
+    except Exception:
+        return False
+    return (plan(text, name, limit * 7 // 10, '', active, None, now) is None
+            and _deferred_active_cards(text, name, limit, active, None, now) > 0)
+
+
 def plan(text, name, limit, pointer, active_sessions=None, protected_owners=None, now=None):
     """Decide what moves. Returns None when nothing can move (the file needs a rewrite).
 

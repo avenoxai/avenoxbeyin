@@ -297,6 +297,18 @@ class HygieneCliTest(unittest.TestCase):
         later = compact_module.compact(self.vault, self.state, now=now + timedelta(hours=1))['files']['Last-Session.md']
         self.assertEqual((later['status'], 'RECENT' in last.read_text(encoding='utf-8')), ('compacted', False))
 
+    def test_nobody_is_told_to_archive_cards_that_are_too_new_to_move(self):
+        companion_module.save_limits(self.state, {'Last-Session.md': 1000})
+        now = datetime.now().astimezone()
+        for age, advised in ((30, []), (300, ['Last-Session.md'])):
+            cards = ''.join(f'## {now - timedelta(minutes=minutes):%Y-%m-%d %H:%M} · oturum {minutes}\n' + 'metin ' * 150 + '\n\n'
+                            for minutes in (1, age))
+            path = self.write('Last-Session.md', '# Son oturum\n\n' + cards)
+            with self.subTest(age=age):
+                self.assertEqual(companion_module.hygiene(self.vault, self.state)['over_limit'], advised)
+                self.assertEqual(bool(companion_module.note_edit_limit_notice(self.vault, self.state, path.relative_to(self.vault), path.read_text(encoding='utf-8'))),
+                                 bool(advised))
+
     def test_compact_human_distinguishes_disabled_limit_from_within_limit(self):
         self.write('Threads.md', '# Threads\n' + 'x' * 9000)
         for limit, status, message in (('0', 'limit_off', 'sınır kapalı'),

@@ -731,6 +731,8 @@ def hygiene(vault, state=None, names=NAMES, target=None, include_projects=False)
             if name in LIMITS:
                 entry['limit'] = configured[name]
                 entry['over_limit'] = bool(configured[name]) and entry['chars'] > configured[name]
+                if entry['over_limit'] and name == 'Last-Session.md' and dir_path == target:
+                    entry['over_limit'] = not _too_new_to_move(vault, state, path.read_bytes().decode('utf-8', 'replace'), configured[name])
                 if entry['over_limit']:
                     report['over_limit'].append(name)
             report['files'][name] = entry
@@ -857,6 +859,15 @@ def hook_limit_notice(vault, state, payload, harness=None):
     return _limit_notice(vault, state, hygiene(vault, state, names, target))
 
 
+def _too_new_to_move(vault, state, text, limit):
+    """No advice to run companion-compact while it would move nothing."""
+    try:
+        from beyin_v3_compact import waits
+    except ImportError:  # an update that is not finished
+        return False
+    return waits(vault, state, text, limit)
+
+
 def note_edit_limit_notice(vault, state, source, text):
     """Describe the verified note-edit result without reading the note again."""
     path = Path(source)
@@ -865,6 +876,8 @@ def note_edit_limit_notice(vault, state, source, text):
         return ''
     limit, chars = read_limits(state)[0][name], companion_chars(name, text)
     if not limit or chars <= limit:
+        return ''
+    if name == 'Last-Session.md' and _too_new_to_move(vault, state, text, limit):
         return ''
     target = directory(vault)
     if target is None or target.is_symlink() or target.resolve() != (Path(vault) / path.parent).resolve():
