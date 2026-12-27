@@ -1,6 +1,7 @@
 """Deterministic receipt indexes; never rewrite existing human daily/knowledge."""
 from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
+import functools
 import hashlib
 from itertools import islice
 import json
@@ -14,7 +15,7 @@ import unicodedata
 import math
 
 from beyin_v3 import (RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, _receipt_lf, _rejected_inference,
-                      _status_word, _untrusted, effective_visibility, inside_nested_checkout)
+                      _status_word, _untrusted, _path_redirected, effective_visibility, inside_nested_checkout)
 try:
     from beyin_v3 import load_json
 except ImportError:  # a 3.25.0 beyin_v3.py beside this file (interrupted update, rollback)
@@ -125,10 +126,15 @@ def _hidden_ref_sources(db, refs, vault=None, *, unresolved=None, may_be_missing
     hidden = {ref for ref in refs if sensitive_source(ref)}
     if vault is not None:
         root = Path(vault).resolve()
+        def outside(target):
+            return not target.is_relative_to(root) or inside_nested_checkout(root, target)
+        folder_outside = functools.lru_cache(maxsize=None)(lambda name: outside((root / name).resolve() / 'a.md'))
         for ref in refs:
             try:
-                target = (root / ref).resolve()
-                if not target.is_relative_to(root) or inside_nested_checkout(root, target):
+                # Many notes, few folders. A link, a missing file and an unusual name are resolved in full.
+                folder, _, name = ref.rpartition('/')
+                plain = ref[:1] != '/' and re.fullmatch(r'[^\\:]*[^\\:. ]', name) and not _path_redirected(f'{root}/{ref}')
+                if folder_outside(folder) if plain else outside((root / ref).resolve()):
                     hidden.add(ref)
             except (OSError, RuntimeError, ValueError):
                 hidden.add(ref)
