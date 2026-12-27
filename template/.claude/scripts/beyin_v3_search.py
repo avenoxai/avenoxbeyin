@@ -581,7 +581,7 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         found = [[0, id, digest, 0, None, 0, query] for id, digest in db.execute(
             "SELECT id, digest FROM notes WHERE level <= ? AND NOT retired ORDER BY updated DESC, id", (LEVELS[audience],))]
     coded = [row for row in found if row[5] == 9]  # a code is certain, and then nothing else is
-    numbered = any("/" in word and word[0].isdigit() for word in asks) and re.search(r"\d ?/ ?\d", " ".join(wordings))
+    numbered = any("/" in word and word[0].isdigit() for word in asks)
     if automatic and (coded or numbered) or coded and numbered:
         found = coded  # of 2026/481 another file can match all the rest
     elif numbered:  # no note has that number: the rest of the question, but never the note of another case
