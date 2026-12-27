@@ -111,6 +111,20 @@ class Flow(unittest.TestCase):
             self.assertEqual(r.execute("weekly","run",self.now)["status"],"ok")
             self.assertEqual((job.call_count,view.call_count),(1,2))
 
+    def test_interrupted_last_attempt_stops_reporting_running_after_timeout(self):
+        from datetime import timedelta
+        with patch.object(r, "run_review", side_effect=[ValueError(), KeyboardInterrupt()]) as job:
+            self.assertEqual(r.execute("weekly", "run", self.now)["status"], "failed")
+            with self.assertRaises(KeyboardInterrupt):
+                r.execute("weekly", "run", self.now)
+            later = self.now + timedelta(minutes=40)
+            self.assertEqual(r.execute("weekly", "run", later-timedelta(seconds=1))["status"], "running")
+            result = r.execute("weekly", "run", later)
+            self.assertEqual((result["attempt"], result["status"]), (2, "failed"))
+            self.assertEqual(r.execute("weekly", "status", later), result)
+            self.assertEqual(r.execute("weekly", "run", later), result)
+            self.assertEqual(job.call_count, 2)
+
     def test_failed_retry_cap(self):
         with patch.object(r,"run_review",side_effect=ValueError("Sensitive example")) as fn:
             for i in range(3):

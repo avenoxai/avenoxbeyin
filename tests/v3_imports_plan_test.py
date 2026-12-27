@@ -17,6 +17,7 @@ from v3_package_helpers import ROOT, ScratchDirectory, inherited_env, isolated_e
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3_imports as imports  # noqa: E402
 import beyin_v3_parts as parts  # noqa: E402
+from parts_area import owners  # noqa: E402
 import beyin_v3_skills as skills  # noqa: E402
 import beyin_v3_update as updater  # noqa: E402
 
@@ -114,7 +115,7 @@ class AgreesWithImportTest(Base):
             self.assertEqual(plan['importable'], expected, label)
         if recorded:
             self.assertEqual(plan['tree_sha256'], recorded, label)
-            self.assertEqual([part_id for path in plan['part']['paths'] for part_id in parts.owners(path)],
+            self.assertEqual([part_id for path in plan['part']['paths'] for part_id in owners(path)],
                              ['jobs/skill-mirror'] * 3, 'today the skill mirror owns an imported folder')
         else:
             self.assertEqual((plan['writes'], plan['part']), ([], None))

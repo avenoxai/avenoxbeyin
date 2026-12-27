@@ -25,6 +25,7 @@ from v3_package_helpers import INSTALLER, ROOT, changed_runtime_release, isolate
 
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3_parts as parts  # noqa: E402
+from parts_area import part_for  # noqa: E402
 sys.path.pop(0)
 
 CLIENTS = {'claude': '.claude/settings.local.json', 'codex': '.codex/hooks.json',
@@ -302,7 +303,7 @@ class CustomVaultContractTest(unittest.TestCase):
         for name in self.before.keys() | after.keys():
             if self.before.get(name) == after.get(name):
                 continue
-            owner = parts.part_for(name)
+            owner = part_for(name)
             self.assertNotIn(owner, self.disabled, name)
             if self.declared:
                 # Only the runtime itself (and the note lock) may appear; no seed, view or mirror.
@@ -352,7 +353,7 @@ class CustomVaultContractTest(unittest.TestCase):
         if declared:
             self.assertEqual({k: v['state'] for k, v in plan['hook_ownership'].items()},
                              {'hooks/claude': 'replaced', 'hooks/codex': 'replaced'})
-            self.assertEqual({part for name in plan['write'] for part in [parts.part_for(name)]}, {'core/runtime'})
+            self.assertEqual({part for name in plan['write'] for part in [part_for(name)]}, {'core/runtime'})
             self.assertEqual(plan['diger_hooklar'], [])
         self.check('plan')
         self.assertEqual(self.run_json(INSTALLER, *args)['status'], 'installed')

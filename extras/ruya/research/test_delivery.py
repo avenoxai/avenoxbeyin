@@ -342,6 +342,36 @@ class Delivery(DeliveryFixture):
         with self.c:self.c.execute("DELETE FROM delivery_log WHERE kind='review_only'")
         self.assertIn('1 yanıtsız kart',greet())
 
+    def test_checked_card_survives_the_cutoff_for_starting_another_check(self):
+        self.card.update(target='Yeni deneme', target_id='s', kind='link', important=True)
+        other=self.publish()['ids'][0]
+        real=delivery._ruya3_guard
+        elapsed=0
+        def guard(*args):
+            check=real(*args)
+            def timed(*a):
+                nonlocal elapsed
+                result=check(*a)
+                elapsed=2.6
+                return result
+            return timed
+        with patch.object(delivery,'_ruya3_guard',guard), patch.object(time,'monotonic',lambda:elapsed):
+            self.assertIn(self.k[:8],self.call())
+        self.assertEqual(self.c.execute("SELECT state,shown FROM cards WHERE id=?",(other,)).fetchone(),('ready',None))
+        self.assertFalse(self.call())
+
+    def test_prior_review_does_not_hide_a_new_source_failure(self):
+        self.review('recorded')
+        self.assertFalse(self.call(room=1500, notify_review=True))
+        (self.dir/'s.md').write_text('Başka bir not.',encoding='utf8')
+        self.assertEqual(self.inspect()['reason'],'source')
+        self.assertIn('Kaynak kontrolü gereken',self.page())
+        msg=self.call(room=1500, notify_review=True)
+        self.assertIn('1 yanıtsız',msg)
+        self.assertNotIn(self.card['target'],msg)
+        self.assertEqual(self.c.execute('SELECT state,shown FROM cards').fetchone(),('ready',None))
+        self.assertFalse(self.call(room=1500, notify_review=True))
+
     def test_new_offer_waits_two_days(self):
         self.put('interval_hours',48)
         self.put('previous_offer',time.time()-47*3600)

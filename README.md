@@ -32,7 +32,7 @@ flowchart TB
 
 Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
 
-> **V3.41.1** "3 aralıkta" diye sorunca günü `2026-12-03` diye yazan not da geliyor, adı "İş" olan not adıyla bulunuyor. 3.41 ile ajanın her oturumda okuduğu metin yarıya indi, program küçüldü, komutlar ve ayarlar aynı kaldı. [Sürüm notu](docs/v3/releases/3.41.1.md) · [Önceki sürüm](docs/v3/releases/3.41.0.md).
+> **V3.41.2** Girintisiz yazılan `#özel` etiketi de notu gizliyor, `2026-481` diye sorunca başka dosyanın notu gelmiyor, çok kayıtlı kasada mesajlar daha az bekliyor. 3.41 ile ajanın her oturumda okuduğu metin yarıya indi, program küçüldü. [Sürüm notu](docs/v3/releases/3.41.2.md) · [Önceki sürüm](docs/v3/releases/3.41.1.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum

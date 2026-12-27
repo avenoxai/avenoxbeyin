@@ -95,6 +95,21 @@ class SearchTest(unittest.TestCase):
                     os.utime(self.vault / "eski.md", (day, day))
                 self.assertEqual(self.ids("ketenim bez torba logosu kaç cm olacak"), expected)
 
+    def test_a_later_named_note_is_not_dropped_for_being_weaker_than_the_old_decision(self):
+        later = " ".join(f"madde{i}" for i in range(60)) + " Ketenim logosu 5 santime indi."
+        for expected, updated_at, extra in (
+                (["eski", "yeni"], "2026-04-03", {"title": "Ketenim logosu"}),
+                (["eski", "yeni"], "2026-04-03", {"aliases": ["Ketenim logosu"]}),
+                (["eski"], "2026-03-20", {"title": "Ketenim logosu"})):
+            with self.subTest(updated_at=updated_at, extra=extra):
+                self.setUp()
+                for i in range(15):
+                    self.write(f"diger{i}.md", f"Alakasız not {i}: bahçe sulama ve kargo takibi.", updated_at="2026-01-01")
+                self.write("eski.md", "Ketenim logosu karar konuştuk: Ketenim logosu 8 cm olacak, tam ortaya basılacak diye karar konuştuk.",
+                           updated_at="2026-03-28", title="Ketenim logosu")
+                self.write("yeni.md", later, updated_at=updated_at, **extra)
+                self.assertEqual(self.ids("ketenim logosu ne karar konuştuk"), expected)
+
     def test_a_later_day_of_the_diary_stands_behind_the_note_and_never_alone(self):
         question, changed = "ketenim bez torba logosu kaç cm olacak", "Ketenim torba logosu 5 santime indi, film parası almadı."
         old, day = ("eski.md", "Bez torbalara Ketenim logosu 8 cm eninde, tam ortaya."), "daily/2026-04-03.md"
@@ -121,6 +136,24 @@ class SearchTest(unittest.TestCase):
                     self.assertEqual(found[-1].get("text_truncated", False), LONG in text)
                 # Whoever ranks or sends the notes on asks without the diary.
                 self.assertEqual([r["id"] for r in self.store.candidates(question, strict=True)], ["eski"])
+
+    def test_daily_excerpt_prefers_heading_and_topic_words_over_filler_chatter(self):
+        self.write("eski.md", "Bez torbalara Ketenim logosu 8 cm eninde, tam ortaya.", updated_at="2026-03-28")
+        diary = (
+            "Günlük notlar\n\n"
+            "Bugün çok güzel bir gün oldu. Her şey için bu konuyu da ekip ile konuştuk, "
+            "ne kadar güzel bir ilerleme var, nasıl olacak bakalım.\n\n"
+            "## Ketenim bez torba logosu\n\n"
+            "Artık 5 santime indi, film parası almadı."
+        )
+        self.write("daily/2026-04-03.md", diary, updated_at="")
+        result = self.store.context_for("claude", "Ketenim bez torba logosu için bu konu ne oldu, nasıl olacak?", strict=True)
+        found = result["records"]
+        self.assertEqual([r["id"] for r in found], ["eski", "daily/2026-04-03"])
+        self.assertIn("5 santime", found[-1]["text"])
+        self.assertNotIn("Bugün çok güzel", found[-1]["text"])
+        ranges = delivered_ranges(result.evidence["daily/2026-04-03"], found[-1])
+        self.assertIn("5 santime", "".join(diary[start:end] for start, end in ranges))
 
     def test_what_happens_while_it_searches_is_seen_before_delivery(self):
         def private():
@@ -425,6 +458,17 @@ class SearchTest(unittest.TestCase):
         self.write("daily/At.md", "Bugünkü antrenman.")
         self.assertEqual(self.ids("At notunu göster"), [])
 
+    def test_exact_note_name_is_found_even_when_many_notes_mention_its_word(self):
+        for index in range(70):
+            self.write(f"n{index}.md", "Bu iş bitti, su içildi, diğer iş bekliyor, iş listesi tamam.")
+        self.write("notes/İş.md", "Haftalık toplantılar, proje teslim tarihleri ve ekip görevleri burada takip edilir.\n" * 3,
+                   title="İş")
+        self.write("takip.md", "Aylık sayaç ve abonelik notları burada durur.\n" * 3, aliases=["Su"])
+        self.assertEqual(self.ids("İş", False), ["notes/İş"])
+        self.assertEqual(self.ids("İş notunu göster"), ["notes/İş"])
+        self.assertEqual(self.ids("Su", False), ["takip"])
+        self.assertEqual(self.ids("Su notunu göster"), ["takip"])
+
     def test_how_a_turkish_person_names_a_thing(self):
         """note: text of the note, then what brings it first. "?" before a question: the command, not the prompt hook."""
         for note, text, *asked in (
@@ -493,6 +537,26 @@ class SearchTest(unittest.TestCase):
                 ("atlas vergi", "atlas", "atlas", ["vergi"])):
             with self.subTest(query=query, also=also):
                 self.assertEqual(self.ids(query, False, also=also, project=project), wanted)
+
+    def test_file_numbers_with_hyphen_or_underscore_stay_isolated(self):
+        self.write("dava.md", "Dosya 2026/481: zirkon kristal duruşma 4 Mart.")
+        self.write("dava2.md", "Dosya 2026/512: zirkon kristal duruşma 9 Mart.")
+        self.write("genel.md", "Zirkon kristal duruşma hazırlık listesi.")
+        for query in ("2026-999 zirkon duruşma", "2026_999 zirkon duruşma"):
+            with self.subTest(strict=True, query=query):
+                self.assertEqual(self.ids(query), [])
+            with self.subTest(strict=False, query=query):
+                self.assertEqual(self.ids(query, False), ["genel"])
+        for query in ("2026-481 zirkon duruşma", "2026_481 zirkon duruşma"):
+            with self.subTest(existing=query):
+                self.assertEqual(self.ids(query, False), ["dava"])
+        for query, also in (("2026-999 duruşma", "hearing date"), ("duruşma", "2026_999 duruşma")):
+            with self.subTest(query=query, also=also):
+                self.assertEqual(self.ids(query, False, also=also), ["genel"])
+        # Dates and year spans are not case numbers and keep bringing matching case notes.
+        for query in ("2026-12-03 zirkon duruşma", "2026-2027 zirkon duruşma"):
+            with self.subTest(non_case=query):
+                self.assertIn("dava", self.ids(query, False))
 
     def test_nobody_gets_an_untrusted_or_rejected_note_and_a_retired_one_only_by_its_status(self):
         self.write("u.md", "Teleferik ihalesi kazanıldı.", trust="untrusted")

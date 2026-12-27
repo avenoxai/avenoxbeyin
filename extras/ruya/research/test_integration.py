@@ -91,6 +91,18 @@ class Boundary(unittest.TestCase):
         with patch('modelio.remaining',return_value=None):
             with self.assertRaisesRegex(RuntimeError,'quota_guard'):
                 with modelio.Session('blocked',None): self.fail()
+    def test_copied_range_keeps_its_overlap(self):
+        import itertools
+        refs = dict(wide=dict(doc_id='A', start=1, end=2, text='Cam silindi. Kapı kapandı.'),
+                    tail=dict(doc_id='A', start=2, end=2, text='Kapı kapandı.'),
+                    copy=dict(doc_id='B', start=1, end=2, text='Cam silindi. Kapı kapandı.'))
+        for order in itertools.permutations(refs):
+            self.assertEqual(engine.independent(refs, order), 1)
+        refs['wide']['derived'] = True
+        self.assertEqual(engine.independent(refs, list(refs)), 2)
+        refs['tail']['event'] = refs['copy']['event'] = 'one'
+        self.assertEqual(engine.independent(refs, list(refs)), 1)
+
     def test_overlapping_lines(self):
         refs={k:dict(doc_id='A',text=k,start=i,end=j) for k,i,j in [('a',1,2),('b',2,2),('c',3,4),('d',4,8)]}
         self.assertEqual(engine.independent(refs,['a','b']),1)
