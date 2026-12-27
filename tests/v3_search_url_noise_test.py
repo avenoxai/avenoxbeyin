@@ -11,7 +11,9 @@ class SearchUrlNoiseTest(v3_passage_test.Vault):
     def test_unrelated_url_does_not_match(self):
         self.ingest('other', '# Başka\n\nBağlantı https://example.com/other', 'notes/other.md')
         self.ingest('target', '# Fxtwitter\n\nApi fxtwitter status kullanıcı paylaşımı.', 'notes/target.md')
-        self.assertEqual(self.sources('https://api.fxtwitter.com/user/status/1'), ['notes/target.md'])
+        url = 'https://api.fxtwitter.com/user/status/1'
+        self.assertNotIn('notes/other.md', self.sources(url))
+        self.assertEqual([r['source'] for r in self.store.context_for('codex', url, explicit=True)['records']], ['notes/target.md'])
 
     def test_url_terms(self):
         for query, expected in [
