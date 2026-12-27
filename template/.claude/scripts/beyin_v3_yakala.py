@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
-"""Optional capture ("yakala"): a one-key popup, a browser clipper template and a source queue.
-
-Capturing never touches the network: a card is one Markdown file in the inbox folder.
-`isle` and the separately enabled Ctrl+Enter agent may fetch captured sources. Nothing here
-runs unless the user calls it; `kur` is the explicit opt-in for the hotkey and the
-SessionStart notice (state/yakala.json, outside the preferences schema so rollback stays safe).
-"""
+"""Offline capture cards, optional extraction and the desktop shortcut. Also runs as a standalone copy."""
 import sys
 if __name__ == '__main__' and sys.path and not getattr(sys.flags, 'safe_path', False):
     # Python put this script's folder first on sys.path. It sits in the vault, where a stray
@@ -36,7 +30,7 @@ import argparse
 import errno
 import ipaddress
 import socket
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from datetime import datetime
 import json
 import os
@@ -239,10 +233,7 @@ def _public_ip(address):
 
 
 def _safe_source_url(url):
-    """Accept a public HTTP(S) URL, never a helper option or a local file address. No network I/O.
-
-    A clean URL that only names a local or private host raises _LocalAddress, still a ValueError.
-    """
+    """Check syntax and literal IPs offline. Local addresses raise _LocalAddress."""
     if not isinstance(url, str) or not url or any(c.isspace() or ord(c) < 32 or c == '\\' for c in url):
         raise ValueError('Yakala URL gecersiz: bosluk veya kontrol karakteri var.')
     try:
@@ -287,10 +278,7 @@ def _public_answers(host, port):
 
 
 def _safe_network_url(url):
-    """Reject private DNS answers before a helper or a stdlib request, redirects included.
-
-    The connections themselves are pinned to a checked address: _public_opener and _EgressGuard.
-    """
+    """Check DNS here and pin the connection separately to prevent rebinding."""
     _safe_source_url(url)
     parsed = urlparse(url)
     _public_answers(parsed.hostname, parsed.port or (443 if parsed.scheme.lower() == 'https' else 80))
@@ -298,8 +286,7 @@ def _safe_network_url(url):
 
 
 def _public_connection(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None):
-    """socket.create_connection to a literal IP checked here, so a DNS answer that changes after
-    _safe_network_url (rebinding) cannot reach a local address. TLS still verifies the host name."""
+    """Dial only checked IP literals. TLS still verifies the original hostname."""
     host, port = address[:2]
     error = None
     for item in _public_answers(host, port):
@@ -311,10 +298,7 @@ def _public_connection(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_a
 
 
 def _public_opener(*handlers):
-    """Keep origin Host/TLS identity while pinning every direct or proxied destination.
-
-    The proxy choice stays urllib's; a proxy gets a checked numeric tunnel target, never a host name.
-    """
+    """Let urllib pick the proxy but tunnel only to a checked IP, preserving Host and TLS."""
     import http.client
     from urllib.request import HTTPHandler, HTTPSHandler, ProxyHandler, build_opener, proxy_bypass
 
@@ -360,11 +344,9 @@ def _public_opener(*handlers):
 
 # ---------------------------------------------------------------- helper egress guard
 
-# Defuddle and yt-dlp fetch by themselves: they would follow a public page's redirect to a local address and
-# resolve its name again after our check (#299). Each run therefore gets a loopback proxy as its only proxy:
-# every connection, redirects included, passes the public-address gate and is dialled to the checked IP, through
-# the user's own proxy when there is one. Every local account can reach loopback, so the guard asks for a login
-# made for this run; the helper gets it by environment or private file, never on a command line (`ps`).
+# Defuddle and yt-dlp would follow a public page's redirect to a local address and resolve its name again
+# after our check (#299), so each run gets this loopback proxy as its only way out, even through a user proxy.
+# Loopback is shared across accounts. Keep the per-run login off argv.
 _PROXY_VARIABLES = ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY')
 _PROXY_SCHEMES = ('http', 'socks4', 'socks4a', 'socks5', 'socks5h')
 _HOP_HEADERS = frozenset(('connection', 'proxy-connection', 'keep-alive', 'proxy-authorization', 'te',
@@ -373,8 +355,7 @@ _HELPER_NETWORK = threading.local()
 
 
 def _user_proxies(system):
-    """The proxies the helper would have used, for the guard to chain to: the environment and, for a
-    helper that also reads the OS settings (`system`: yt-dlp), those. {'http'|'https'|'all'|'no': value}."""
+    """Include OS proxy settings for yt-dlp only."""
     import urllib.request
     try:
         proxies = urllib.request.getproxies() if system else urllib.request.getproxies_environment()
@@ -385,8 +366,7 @@ def _user_proxies(system):
 
 
 def _guarded_env(env, proxy):
-    """The guard as the helper's only proxy, without a NO_PROXY list that would go around it. npm ignores
-    ALL_PROXY and keeps the user's own settings for its registry through npm_config_*."""
+    """Route helper traffic through the guard. Keep npm registry settings separate."""
     def first(*names):
         return next((value for name in names for key, value in env.items() if key.upper() == name and value.strip()), None)
     npm = {'npm_config_noproxy': first('NO_PROXY'), 'npm_config_https_proxy': first('HTTPS_PROXY', 'HTTP_PROXY'),
@@ -400,8 +380,7 @@ def _guarded_env(env, proxy):
 
 
 def _proxy_address(value):
-    """(scheme, host, port, user, password) of a proxy setting; without a scheme it is an HTTP proxy.
-    OSError for one the guard cannot chain to. The value may carry a password: never put it in a message."""
+    """Parse a proxy setting without ever logging its credentials."""
     try:
         parsed = urlparse(value if '://' in value else 'http://' + value)
         scheme, host, port = parsed.scheme.lower(), parsed.hostname, parsed.port
@@ -473,11 +452,7 @@ def _socks_tunnel(sock, scheme, address, port, user, password):
 
 
 def _proxy_open(proxy, port, answers, timeout=30):
-    """Open a tunnel to a checked numeric address through the user's proxy.
-
-    Remote-DNS schemes get IP literals too: a second lookup at the proxy would undo the gate. HTTP uses
-    CONNECT for plain HTTP as well. A proxy that cannot tunnel the checked target fails closed.
-    """
+    """Tunnel to a checked IP even for remote DNS schemes. Never fall back to a direct connection."""
     scheme, proxy_host, proxy_port, user, password = proxy
     family = (socket.AF_INET,) if scheme.startswith('socks4') else (socket.AF_INET, socket.AF_INET6)
     names = list(dict.fromkeys(item[4][0].split('%')[0] for item in answers if item[0] in family))
@@ -499,10 +474,8 @@ def _proxy_open(proxy, port, answers, timeout=30):
 
 
 def _socket_end(sock, how=socket.SHUT_RDWR):
-    try:
+    with suppress(OSError):
         sock.shutdown(how)
-    except OSError:
-        pass
 
 
 def _proxy_head(sock):
@@ -527,8 +500,7 @@ def _proxy_reply(code, reason):
 
 
 def _proxy_login_matches(head, expected):
-    """Whether a proxy request head carries exactly one `Proxy-Authorization: Basic <expected>`
-    (`expected`: the base64 login as bytes), compared in constant time."""
+    """Require exactly one matching Basic login."""
     values = [line.split(':', 1)[1].strip() for line in head.split('\r\n')[1:]
               if line.split(':', 1)[0].strip().lower() == 'proxy-authorization']
     if len(values) != 1:
@@ -538,8 +510,7 @@ def _proxy_login_matches(head, expected):
 
 
 def _ytdlp_proxy_file(folder, url, *options):
-    """A 0600 yt-dlp config file in the private `folder` that sets each of `options` to `url`, for
-    `--config-locations`: the URL carries a login, and every local account can read a command line."""
+    """Keep the proxy login off the command line in a private yt-dlp config."""
     handle, path = tempfile.mkstemp(prefix='vekil-', suffix='.conf', dir=folder)
     with os.fdopen(handle, 'w', encoding='utf-8', newline='\n') as config:
         config.write(''.join(option + ' ' + url + '\n' for option in options))
@@ -547,9 +518,7 @@ def _ytdlp_proxy_file(folder, url, *options):
 
 
 class _EgressGuard:
-    """Loopback proxy for one helper run: CONNECT tunnels (TLS stays end to end) and plain HTTP
-    GET/HEAD, one request per connection. Nothing reaches a local or private address; a target that
-    passes goes on through the user's `proxies`. A request without the login in `url` gets 407."""
+    """Authenticated loopback proxy for one helper run, one request per connection."""
 
     def __init__(self, proxies=None):
         import base64
@@ -575,7 +544,6 @@ class _EgressGuard:
         self.thread.start()
 
     def ytdlp_config(self):
-        """Path of a private config file that names this guard, login included, as yt-dlp's --proxy."""
         self.folder = self.folder or tempfile.mkdtemp(prefix='beyin-yakala-vekil-')  # 0700
         return _ytdlp_proxy_file(self.folder, self.url, '--proxy')
 
@@ -589,7 +557,6 @@ class _EgressGuard:
             _socket_end(sock)
 
     def _upstream(self, scheme, host):
-        """The user's proxy for this target, picked as Defuddle and yt-dlp pick it, or None."""
         value = self.proxies.get(scheme) or (self.proxies.get('http') if scheme == 'https' else None) \
             or self.proxies.get('all')
         if not value:
@@ -601,8 +568,7 @@ class _EgressGuard:
         return _proxy_address(value)
 
     def _open(self, head):
-        """(socket to the checked public address, bytes that start the stream there or None for a
-        tunnel, bytes for the helper after the tunnel answer)."""
+        """Return the upstream socket, HTTP request (None for CONNECT), and any early response bytes."""
         lines = head.split('\r\n')
         request = lines[0].split(' ')
         if len(request) != 3 or not request[2].startswith('HTTP/1.'):
@@ -679,30 +645,21 @@ class _EgressGuard:
 
     @staticmethod
     def _relay(client, upstream):
-        """Both ways. The target's end of stream ends the helper's; a helper that hangs up ends both."""
-        def back():
+        def forward(source, target, end):
             try:
-                while True:
-                    data = upstream.recv(65536)
-                    if not data:
-                        break
-                    client.sendall(data)
+                while data := source.recv(65536):
+                    target.sendall(data)
             except OSError:
                 pass
             finally:
-                _socket_end(client, socket.SHUT_WR)
-        reader = threading.Thread(target=back, name='yakala-egress-relay', daemon=True)
+                _socket_end(target, end)
+
+        reader = threading.Thread(target=forward, args=(upstream, client, socket.SHUT_WR),
+                                  name='yakala-egress-relay', daemon=True)
         reader.start()
         try:
-            while True:
-                data = client.recv(65536)
-                if not data:
-                    break
-                upstream.sendall(data)
-        except OSError:
-            pass
+            forward(client, upstream, socket.SHUT_RDWR)
         finally:
-            _socket_end(upstream)
             reader.join(5)
 
     def close(self):
@@ -719,8 +676,7 @@ class _EgressGuard:
 
 @contextmanager
 def _HelperNetwork(system=False):
-    """Around one helper run: `_run` gives a helper started inside it a fresh _EgressGuard as its only
-    proxy. `system`: the helper also reads the OS proxy settings (yt-dlp), see _user_proxies."""
+    """Give each network helper its own guard until the child exits."""
     guard = _HELPER_NETWORK.guard = _EgressGuard(_user_proxies(system))
     try:
         yield guard
@@ -731,9 +687,7 @@ def _HelperNetwork(system=False):
 
 # ---------------------------------------------------------------- cards
 
-# The doctor's inbox report tells an inbox folder by these words on a folded name
-# (beyin_v3_hygiene: INBOX_WORDS, SENSITIVE_WORDS, fold). Copied, not imported: the hotkey
-# listener runs this file alone from the state folder. A test keeps the copies equal.
+# Copied from beyin_v3_hygiene, not imported: the hotkey listener runs this file alone. A test keeps them equal.
 INBOX_WORDS = re.compile(r'(?:inbox|inboxes|gelenkutusu|gelenkutum)')
 SENSITIVE_WORDS = re.compile(
     r'(?:kasa|sifre|parola|kimlik|kimlig|finans|finansal|musteri|vergi|fatura|maas|ozel|gizli|gizlilik)'
@@ -852,8 +806,7 @@ def slug(text, limit=48):
     return (text[:limit].rstrip('-') or 'not')
 
 
-# Click trackers added by newsletters, ads and share buttons; they never choose the page.
-# Named one by one: `utm_zone` is a map coordinate. A `;` may hold a second parameter, so that part stays.
+# Only named trackers are safe to discard. Keep utm_zone and compound values containing semicolons.
 _TRACKING = re.compile(r'(?:utm_(?:source|medium|campaign|term|content|id|source_platform|creative_format|'
                        r'marketing_tactic)|fbclid|gclid)(?:=[^;]*)?', re.I)
 
@@ -868,8 +821,9 @@ def kind_of(url=None, files=(), app=None):
         return 'dosya'
     if not url:
         return 'mail' if app and re.search(r'mail|outlook|spark|thunderbird', app, re.I) else 'metin'
-    host = (urlparse(url).hostname or '').lower().rstrip('.').removeprefix('www.').removeprefix('m.')
-    path = urlparse(url).path.lower()
+    parsed = urlparse(url)
+    host = (parsed.hostname or '').lower().rstrip('.').removeprefix('www.').removeprefix('m.')
+    path = parsed.path.lower()
     if host in ('youtube.com', 'youtu.be', 'music.youtube.com'):
         return 'youtube'
     if host in ('x.com', 'twitter.com', 'fxtwitter.com', 'vxtwitter.com'):
@@ -890,12 +844,7 @@ def _encoded(part):
 
 
 def canonical(url):
-    """Same video or page captured twice must land on one card; different pages never share one.
-
-    Other pages than YouTube and X ignore scheme, www/m and a trailing slash, but keep a non-default port
-    and a routing fragment (#/..., #!...). Webmail and Telegram Web name the open message or chat in the
-    fragment, so theirs is kept. Never raises: a broken value in a card names only itself.
-    """
+    """Card identity. Keep routing and message fragments, discard only known trackers."""
     if not url or not isinstance(url, str):
         return ''
     try:
@@ -994,7 +943,6 @@ def _card_head(path):
 
 
 def _card_snapshot(path):
-    """A card's full bytes, with the same regular-file and size checks as the card list."""
     raw = _card_bytes(path, CARD_BYTES)
     if len(raw) > CARD_BYTES:
         raise OSError('Kart okuma sinirini asiyor: ' + str(path))
@@ -1047,8 +995,7 @@ _LINE_ENDS = {0x85: '\\u0085', 0x2028: '\\u2028', 0x2029: '\\u2029'}
 
 
 def _json_line(value):
-    """A frontmatter value as JSON on one line. json.dumps leaves NEL, U+2028 and U+2029 raw, where
-    str.splitlines() ends a line: such a character in page text would start a new key."""
+    """Escape the extra line breaks splitlines() recognizes so a value cannot start a new field."""
     return json.dumps(value, ensure_ascii=False).translate(_LINE_ENDS)
 
 
@@ -1056,52 +1003,38 @@ def _field_line(key, value):
     return key + ': ' + _json_line(value) + '\n'
 
 
-def _dump(meta, body, original=None):
-    """Card text. With the card's current text, an unchanged field keeps its own lines: an Obsidian
-    list, a flow property or a comment would otherwise be lost on every status update."""
-    lines = _kept_header(meta, original) if original is not None else None
-    if lines is None:
-        lines = [_field_line(key, value) for key, value in meta.items() if value is not None and value != '']
-    header = ''.join(lines)
-    if header and not header.endswith('\n'):
-        header += '\n'  # a kept line can end in U+2028 or NEL; the closing --- must start its own line
-    return '---\n' + header + '---\n\n' + body.rstrip() + '\n'
-
-
 def _kept_header(meta, original):
-    end = original.find('\n---', 3) if original.startswith('---') else -1
-    if end < 0:
-        return None
-    before, _ = _parse_card_text(original)
-    raw = original[3:end + 1].splitlines(keepends=True)  # with the newline before ---: every line ends
-    if raw and not raw[0].strip():
-        raw = raw[1:]  # the rest of the opening line
-    groups = []  # [field or None, its lines]; an indented or list line belongs to the field above it
-    for line in raw:
-        content = line.splitlines()[0]
-        match = re.match(r'^([A-Za-z_][\w-]*):\s?(.*)$', content)
-        if match:
-            groups.append([match.group(1), [line]])
-        elif groups and groups[-1][0] is not None and line[:1] in (' ', '\t', '-'):
-            groups[-1][1].append(line)
-        else:
-            groups.append([None, [line]])
+    """Preserve unchanged Obsidian properties, including comments and multiline lists."""
     lines, seen = [], set()
-    for key, chunk in groups:
-        if key is None:
-            lines.extend(chunk)
-            continue
-        if key not in meta:
-            continue  # the caller removed this field
-        value = meta[key]
-        if type(value) is type(before.get(key)) and value == before.get(key):
-            lines.extend(chunk)
-        elif key not in seen and value is not None and value != '':
-            lines.append(_field_line(key, value))
-        seen.add(key)
+    end = original.find('\n---', 3) if original and original.startswith('---') else -1
+    if end >= 0:
+        before, _ = _parse_card_text(original)
+        keep = True
+        for index, line in enumerate(original[3:end + 1].splitlines(keepends=True)):
+            if not index and not line.strip():
+                continue
+            match = re.match(r'^([A-Za-z_][\w-]*):', line)
+            if match:
+                key = match[1]
+                value = meta.get(key)
+                keep = key in meta and type(value) is type(before.get(key)) and value == before.get(key)
+                if not keep and key not in seen and value is not None and value != '':
+                    lines.append(_field_line(key, value))
+                seen.add(key)
+            elif not line.startswith((' ', '\t', '-')):
+                keep = True  # a standalone comment or blank line ends the previous field
+            if keep:
+                lines.append(line)
     lines.extend(_field_line(key, value) for key, value in meta.items()
                  if key not in seen and value is not None and value != '')
-    return lines
+    return ''.join(lines)
+
+
+def _dump(meta, body, original=None):
+    header = _kept_header(meta, original)
+    if header and not header.endswith('\n'):
+        header += '\n'  # NEL and U+2028 also end lines, but the closing --- needs an LF
+    return '---\n' + header + '---\n\n' + body.rstrip() + '\n'
 
 
 def _atomic_text(path, text):
@@ -1109,7 +1042,6 @@ def _atomic_text(path, text):
 
 
 def write_card(path, meta, body):
-    """Replace a card; the fields the caller did not change keep their original lines."""
     try:
         original = _card_text(path)
     except (OSError, ValueError):
@@ -1117,25 +1049,27 @@ def write_card(path, meta, body):
     return _atomic_text(path, _dump(meta, body, original))
 
 
-def cards(vault, state=None, folder=None):
-    folder = Path(folder) if folder else inbox(vault, state)
+def _inbox_cards(folder, names=()):
     if not folder.is_dir():
-        return []
-    found = []
+        return
     for path in sorted(folder.glob('*.md')):
+        if names and path.stem not in names and path.name not in names:
+            continue
         try:
             meta, body = read_card(path)
-        except (OSError, ValueError):  # a link, pipe, oversized or non-UTF-8 file is not a card
+        except (OSError, ValueError):
             continue
         if meta.get('tur') == 'yakala':
-            found.append({'path': path, 'id': path.stem, 'meta': meta, 'body': body})
-    return found
+            yield {'path': path, 'id': path.stem, 'meta': meta, 'body': body}
+
+
+def cards(vault, state=None, folder=None):
+    return list(_inbox_cards(Path(folder) if folder else inbox(vault, state)))
 
 
 def find_card(vault, card_id, state=None):
-    for card in cards(vault, state):
-        if card['id'] == card_id or card['path'].name == card_id:
-            return card
+    for card in _inbox_cards(inbox(vault, state), (card_id,)):
+        return card
     raise ValueError('Kart bulunamadi: ' + str(card_id))
 
 
@@ -1151,17 +1085,14 @@ def _card_head_status(head):
 
 
 def pending(vault, state=None):
-    """Cheap: one directory listing, a 600-character head read per card."""
     folder, count = inbox(vault, state), 0
     try:
         names = os.listdir(folder)
     except OSError:  # not there, not readable or a drive that is away: nothing to announce
         return 0
     for name in names:
-        try:
+        with suppress(OSError):
             count += name.endswith('.md') and _card_head_status(_card_head(folder / name)) == 'bekliyor'
-        except OSError:
-            pass
     return count
 
 
@@ -1175,12 +1106,9 @@ def _is_link(info):
 
 
 def _confined_folder(vault, folder):
-    """`folder` as a real directory inside the vault, created when missing; _LinkedFolder otherwise.
+    """Create real directories below the vault. The vault itself may be a link.
 
-    Every part from the vault down is checked without following it: a symlink or junction that a synced or
-    shared vault carries never takes a write outside the vault or onto another note. The vault folder itself
-    may be a link. Pair it with a writer that never follows the last name (`_atomic_text`, `_new_file`).
-    """
+    A symlink or junction inside a synced or shared vault must never take a write outside it."""
     base, target = Path(vault).absolute(), Path(folder).absolute()
     try:
         parts = target.relative_to(base).parts
@@ -1194,10 +1122,8 @@ def _confined_folder(vault, folder):
         try:
             info = os.lstat(current)
         except FileNotFoundError:
-            try:
+            with suppress(FileExistsError):
                 current.mkdir()
-            except FileExistsError:
-                pass
             info = os.lstat(current)
         if _is_link(info) or not stat.S_ISDIR(info.st_mode):
             raise _LinkedFolder('Yakala klasoru sembolik bag veya junction olamaz, yazilmadi: ' +
@@ -1209,7 +1135,6 @@ def _confined_folder(vault, folder):
 
 
 def _new_file(path):
-    """Create a new file for binary writing; an existing name, a dangling link included, is never followed."""
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
     return os.fdopen(os.open(str(path), flags, 0o666), 'wb')
 
@@ -1219,11 +1144,9 @@ def _local_only(vault, folder):
     _confined_folder(vault, folder)
     ignore = folder / '.gitignore'
     if not os.path.lexists(ignore):
-        try:
+        with suppress(OSError):
             with _new_file(ignore) as stream:
                 stream.write(b'*\n')
-        except OSError:
-            pass
     return folder
 
 
@@ -1243,11 +1166,7 @@ _CAPTURE_LOCK = threading.RLock()
 
 
 def _capture_lock_path(vault):
-    """One machine-local lock for a vault directory, regardless of its path spelling; never in the vault.
-
-    Capture and the worker must not switch locks when the agent is enabled, disabled or moved to another
-    state folder. macOS realpath keeps case aliases, so the device and inode name the vault, as in samefile.
-    """
+    """Device and inode give all vault aliases the same local lock, independent of agent state."""
     vault = Path(vault).resolve()
     info = vault.stat()
     return (Path(default_state(vault)).resolve().parent / 'yakala-card-locks' /
@@ -1278,8 +1197,7 @@ def _WindowsCommitLock(vault):
                 if handle:
                     K.CloseHandle(handle)
         elif os.name != 'nt':
-            # POSIX capture can create a new vault. Establish its directory identity
-            # before choosing the lock, so a second process cannot use another key.
+            # All writers must lock the same directory identity, even when creating the vault.
             Path(vault).mkdir(parents=True, exist_ok=True)
             with _AgentFileLock(_capture_lock_path(vault)):
                 yield
@@ -1287,8 +1205,7 @@ def _WindowsCommitLock(vault):
             yield
 
 
-# Frontmatter list of the store files Yakala copied for a card. Only the host writes it: a Web
-# Clipper card's frontmatter is the template's fixed set, and captured text lives in the body.
+# Only the host writes this list. Clipped page text stays in the body.
 ATTACHED_FILES = 'ekli_dosyalar'
 
 
@@ -1314,163 +1231,156 @@ SELECTED_FILES = 20  # what one key press takes from Finder, a Linux file manage
 
 
 def _first_files(paths):
-    """Context of a file selection: the files one capture takes and, above the limit, how many stay out."""
     left_out = len(paths) - SELECTED_FILES
     return {'dosyalar': paths[:SELECTED_FILES], **({'dosyalar_disinda': left_out} if left_out > 0 else {})}
 
 
 def _left_out_note(count):
-    """The same words in the window, the plain dialogs and the card; '' when every selected file is taken."""
     return '%d öğe dışarıda kaldı (bir seferde en çok %d dosya)' % (count, SELECTED_FILES) if count else ''
 
 
-def capture(vault, url=None, text=None, files=(), why='', app=None, title=None, tool='masaustu', state=None, capture_id=None, extra_urls=(), left_out=0):
+def capture(vault, url=None, text=None, files=(), why='', app=None, title=None, tool='masaustu',
+            state=None, capture_id=None, extra_urls=(), left_out=0):
     if capture_id is not None and (not isinstance(capture_id, str) or not re.fullmatch(r'[a-f0-9]{32}', capture_id)):
         raise ValueError('Gecersiz yakalama kimligi.')
     with _WindowsCommitLock(vault):
+        folder = inbox(vault, state)
+        existing = _inbox_cards(folder)
         if capture_id:
-            for card in cards(vault, state):
+            # Check replay before validating the payload. Reuse this scan for URL matching.
+            checked = []
+            for card in existing:
                 if capture_id in _capture_ids(card['meta']):
                     return dict(status='ayni_yakalama', id=card['id'], path=card['path'].relative_to(vault).as_posix())
-        return _capture(vault, url, text, files, why, app, title, tool, state, capture_id, extra_urls, left_out)
+                checked.append(card)
+            existing = checked
+        return _capture(Path(vault), folder, existing, url, text, files, why, app, title, tool,
+                        capture_id, extra_urls, left_out)
 
 
 def _forget_copies(paths):
-    """Windows: a failed capture leaves no copied file behind."""
-    for path in paths if os.name == 'nt' else ():
-        try:
+    if os.name != 'nt':
+        return
+    for path in paths:
+        with suppress(OSError):
             path.unlink()
-        except OSError:
-            pass
 
 
-def _write_capture_card(path, meta, body, vault, copied):
-    try:
-        _confined_folder(vault, Path(path).parent)  # a linked inbox never receives the card
-        write_card(path, meta, body)
-    except BaseException:
-        _forget_copies(Path(vault) / item for item in copied)
-        raise
+def _matching_card(existing, url):
+    """An exact spelling wins over earlier aliases, even in a folder with duplicate cards."""
+    key = canonical(url)
+    match = None
+    for card in existing:
+        other = card['meta'].get('url')
+        if other == url:
+            return card
+        if match is None and other and canonical(other) == key:
+            match = card
+    return match
 
 
-def _capture(vault, url, text, files, why, app, title, tool, state, capture_id, extra_urls, left_out):
-    """Write one card; a repeated URL gains notes and explicitly selected attachments. No network.
-    `left_out`: how many selected files the desktop reader did not hand over; the card says so."""
-    vault = Path(vault)
+def _capture(vault, folder, existing, url, text, files, why, app, title, tool, capture_id, extra_urls, left_out):
     if os.name == 'nt' and not vault.is_dir():
         raise ValueError('Vault bulunamadi; tasindiysa yeni konumunda yakala kur komutunu calistir: ' + str(vault))
-    # Native UTF-16 text (window titles, accessibility names) may hold a lone surrogate half; the card is
-    # UTF-8, so it is replaced visibly instead of failing the save.
+    # A window title can hold a lone surrogate half. Replace it visibly instead of failing the save.
     url, text, why, app, title, tool = (_extracted_unicode(value) for value in (url, text, why, app, title, tool))
-    extra_urls = [_extracted_unicode(value) for value in extra_urls]
+    given = [_extracted_unicode(value) for value in extra_urls]
     url = (url or '').strip() or None
     text = (text or '').strip() or None
-    if not url and text and re.fullmatch(r'https?://\S+', text):  # a copied link is a source, not a selection
-        try:
-            _safe_source_url(text)
-            url, text = text, None
-        except ValueError:
-            pass  # a local or malformed link stays what it was: copied text, never fetched
     if url:
-        _safe_source_url(url)  # Capturing stays offline.
-    given = extra_urls
-    extra_urls, local_urls = _extra_urls(url, extra_urls)
+        _safe_source_url(url)
+    elif text and re.fullmatch(r'https?://\S+', text):
+        with suppress(ValueError):  # A local or malformed link stays plain text.
+            url, text = _safe_source_url(text), None
+    public, local = _extra_urls(url, given)
     why = (why or '').strip()
     files = [Path(f).expanduser() for f in files]
     for source in files:
-        # A desktop reader hands over absolute paths; a relative one would depend on the working
-        # directory of the process (`/` for a login service), so it is never guessed.
+        # Never guess a relative path: it would depend on the working directory (`/` for a login service).
         if not source.is_absolute():
             raise ValueError('Dosya yolu tam olmali: ' + str(source))
     if not (url or text or files):
         raise ValueError('Yakalanacak bir sey yok: URL, metin ya da dosya ver.')
-    folder = inbox(vault, state)
     folder.mkdir(parents=True, exist_ok=True)
     stamp = now()
-    if url:
-        key = canonical(url)
-        # Earlier releases may have left one card per spelling: the card with this very address comes first.
-        for card in sorted(cards(vault, folder=folder), key=lambda card: card['meta'].get('url') != url):
-            if card['meta'].get('url') and canonical(card['meta']['url']) == key:
-                body = card['body'].rstrip()
-                addition = '\n\n## Yeniden yakalandi (' + stamp.strftime('%Y-%m-%d %H:%M') + ')\n' + why
-                if text:
-                    addition += '\n\n' + _quote(text)
-                kept = (_stored_list(card['meta'].get('ek_urller')), _stored_list(card['meta'].get('ek_urller_yerel')))
-                merged, merged_local = _extra_urls(url, kept[0] + kept[1] + extra_urls + local_urls, stored=True)
-                same_page = _other_addresses(given, [card['meta']['url']] + merged + merged_local)
-                if same_page:
-                    addition += '\n\n' + SAME_PAGE + ':\n\n' + '\n'.join('- ' + item for item in same_page)
-                # An unchanged list keeps the card's own text. A hand-edited one is sorted again: a local
-                # value moves out of `ek_urller`, which an older release would hand on as a normal link.
-                if (merged, merged_local) != kept:
-                    for key, values, name, links in (
-                            ('ek_urller', merged, 'Ek bağlantılar', '\n'.join('- ' + item for item in merged)),
-                            ('ek_urller_yerel', merged_local, LOCAL_LINKS, _local_links(merged_local))):
-                        if not values:  # a hand-edited list that held only local or broken values
-                            if key in card['meta']:
-                                card['meta'].pop(key)
-                                body = _update_links(body, name, values, kept[0] + kept[1]).rstrip()
-                            continue
-                        card['meta'][key] = values
-                        if _section(body, name):
-                            body = _update_links(body, name, values, kept[0] + kept[1])
-                        else:
-                            addition += '\n\n## ' + name + '\n\n' + links
-                copied = _capture_files(vault, folder, files)
-                if copied:
-                    addition += '\n\n## Dosyalar\n\n' + '\n'.join('- [[' + item + ']]' for item in copied)
-                    addition += '\n\n_' + _left_out_note(left_out) + '_' if left_out else ''
-                    card['meta'][ATTACHED_FILES] = _attached_files(card['meta']) + copied
-                if text or copied or merged_local or any(kind_of(value) == 'mail' for value in [url] + merged):
-                    card['meta']['visibility'] = 'private'
-                if capture_id:
-                    identifiers = _capture_ids(card['meta'])
-                    card['meta']['yakalama_idleri'] = identifiers + [capture_id]
-                _write_capture_card(card['path'], card['meta'], body + addition, vault, copied)
-                result = {'status': 'mevcut_karta_eklendi', 'id': card['id'], 'path': str(card['path'].relative_to(vault)),
-                          'durum': card['meta'].get('durum')}
-                if result['durum'] in DONE_STATUSES:
-                    result['ipucu'] = ('Kart durumu ' + result['durum'] + '; yeni not kuyruga alinmadi. '
-                                       'Yeniden islemek icin: yakala isle ' +
-                                       # The file name: no flag of the entry or of `isle` ends in `.md`, so an id
-                                       # like `--json` keeps its card. `--`: `--tekrar.md` is not an option either.
-                                       ('-- ' if card['path'].name.startswith('-') else '') +
-                                       _shell_arg(card['path'].name))
-                return result
-    # A page with an attached picture stays a link card, so `isle` still fetches it.
-    kind = kind_of(url, () if url else files, app)
-    if not title:
-        title = _extracted_unicode(url or (files[0].name if files else _first_line(text)))
-    copied = _capture_files(vault, folder, files)
-    name = stamp.strftime('%Y-%m-%d-%H%M') + '-' + (url_slug(url) if url and title == url else slug(title))
-    path = _unique(folder / (name + '.md'))
-    meta = {'tur': 'yakala', 'durum': 'bekliyor', 'kaynak_turu': kind, 'baslik': _first_line(title, 160),
-            'url': url, 'yakalandi': stamp.isoformat(timespec='seconds'), 'arac': tool, 'uygulama': app,
-            'visibility': 'private' if (kind in ('mail', 'metin', 'dosya') or text or files or local_urls or
-                                       any(kind_of(value) == 'mail' for value in extra_urls)) else 'internal'}
-    body = ['# ' + _first_line(title, 160), '', '## Neden', '', why]
-    if url:
-        body += ['', '## Kaynak', '', url]
-    if extra_urls:
-        meta['ek_urller'] = extra_urls
-        body += ['', '## Ek bağlantılar', ''] + ['- ' + item for item in extra_urls]
-    if local_urls:
-        meta['ek_urller_yerel'] = local_urls
-        body += ['', '## ' + LOCAL_LINKS, '', _local_links(local_urls)]
-    same_page = _other_addresses(given, [url] + extra_urls + local_urls)
-    if same_page:
-        body += ['', '## ' + SAME_PAGE, ''] + ['- ' + item for item in same_page]
-    if text:
-        body += ['', '## Secim', '', _quote(text)]
+    card = _matching_card(existing, url) if url else None
+    if card:
+        path, meta, body = card['path'], card['meta'], card['body'].rstrip()
+        addition = '\n\n## Yeniden yakalandi (' + stamp.strftime('%Y-%m-%d %H:%M') + ')\n' + why
+        if text:
+            addition += '\n\n' + _quote(text)
+        kept = _stored_list(meta.get('ek_urller')), _stored_list(meta.get('ek_urller_yerel'))
+        previous = kept[0] + kept[1]
+        public, local = _extra_urls(url, previous + public + local, stored=True)
+        aliases = _other_addresses(given, [meta['url']] + public + local)
+        if aliases:
+            addition += '\n\n' + SAME_PAGE + ':\n\n' + _bullets(aliases)
+        # A hand-edited link can change category. Leave unchanged lists and user annotations intact.
+        if (public, local) != kept:
+            for key, values, name in (('ek_urller', public, 'Ek bağlantılar'),
+                                      ('ek_urller_yerel', local, LOCAL_LINKS)):
+                if values:
+                    meta[key] = values
+                    if _section(body, name):
+                        body = _update_links(body, name, values, previous)
+                    else:
+                        addition += '\n\n## ' + name + '\n\n' + _bullets(values, name == LOCAL_LINKS)
+                elif key in meta:
+                    del meta[key]
+                    body = _update_links(body, name, values, previous).rstrip()
+        body += addition
+        copied = _capture_files(vault, folder, files)
+        if text or copied or local or any(kind_of(value) == 'mail' for value in [url] + public):
+            meta['visibility'] = 'private'
+    else:
+        kind = kind_of(url, () if url else files, app)  # a page with a file stays a link, so `isle` fetches it
+        if not title:
+            title = _extracted_unicode(url or (files[0].name if files else _first_line(text)))
+        copied = _capture_files(vault, folder, files)
+        name = stamp.strftime('%Y-%m-%d-%H%M') + '-' + (url_slug(url) if url and title == url else slug(title))
+        path = _unique(folder / (name + '.md'))
+        private = (kind in ('mail', 'metin', 'dosya') or text or files or local
+                   or any(kind_of(value) == 'mail' for value in public))
+        meta = {'tur': 'yakala', 'durum': 'bekliyor', 'kaynak_turu': kind, 'baslik': _first_line(title, 160),
+                'url': url, 'yakalandi': stamp.isoformat(timespec='seconds'), 'arac': tool, 'uygulama': app,
+                'visibility': 'private' if private else 'internal'}
+        body = '# ' + meta['baslik'] + '\n\n## Neden\n\n' + why
+        if url:
+            body += '\n\n## Kaynak\n\n' + url
+        if public:
+            meta['ek_urller'] = public
+            body += '\n\n## Ek bağlantılar\n\n' + _bullets(public)
+        if local:
+            meta['ek_urller_yerel'] = local
+            body += '\n\n## ' + LOCAL_LINKS + '\n\n' + _bullets(local, True)
+        aliases = _other_addresses(given, [url] + public + local)
+        if aliases:
+            body += '\n\n## ' + SAME_PAGE + '\n\n' + _bullets(aliases)
+        if text:
+            body += '\n\n## Secim\n\n' + _quote(text)
     if copied:
-        body += ['', '## Dosyalar', ''] + ['- [[' + item + ']]' for item in copied]
-        body += ['', '_' + _left_out_note(left_out) + '_'] if left_out else []
-        meta[ATTACHED_FILES] = copied
+        body += '\n\n## Dosyalar\n\n' + '\n'.join('- [[' + item + ']]' for item in copied)
+        if left_out:
+            body += '\n\n_' + _left_out_note(left_out) + '_'
+        meta[ATTACHED_FILES] = _attached_files(meta) + copied
     if capture_id:
-        meta['yakalama_idleri'] = [capture_id]
-    _write_capture_card(path, meta, '\n'.join(body), vault, copied)
-    return {'status': 'yakalandi', 'id': path.stem, 'kaynak_turu': kind, 'path': path.relative_to(vault).as_posix()}
+        meta['yakalama_idleri'] = _capture_ids(meta) + [capture_id]
+    try:
+        _confined_folder(vault, path.parent)
+        write_card(path, meta, body)
+    except BaseException:
+        _forget_copies(vault / item for item in copied)
+        raise
+    if not card:
+        return {'status': 'yakalandi', 'id': path.stem, 'kaynak_turu': kind, 'path': path.relative_to(vault).as_posix()}
+    result = {'status': 'mevcut_karta_eklendi', 'id': card['id'], 'path': str(path.relative_to(vault)),
+              'durum': meta.get('durum')}
+    if result['durum'] in DONE_STATUSES:
+        # The file name, not the id: a card named `--json` must not read as a flag.
+        argument = ('-- ' if path.name.startswith('-') else '') + _shell_arg(path.name)
+        result['ipucu'] = ('Kart durumu ' + result['durum'] + '; yeni not kuyruga alinmadi. '
+                           'Yeniden islemek icin: yakala isle ' + argument)
+    return result
 
 
 LOCAL_LINKS = 'Yerel ağ bağlantıları'
@@ -1479,12 +1389,9 @@ LOCAL_LINKS_NOTE = '_Yerel veya özel ağ adresi: Yakala bu adresleri açmaz, ka
 
 
 def _extra_urls(url, values, stored=False):
-    """(public, local) attachments, validated offline; the primary URL's identity stays stable.
-
-    A local or private address does not cancel the capture (#486): it is kept apart as a reference that
-    `isle` never opens. Anything else unsafe is refused, or skipped when it was read back from a card
-    (`stored`), so a hand-edited or synced card can never block a new capture of its page.
-    """
+    """(public, local) links. A local address does not cancel the capture (#486): it stays a private reference
+    that `isle` never opens. Invalid links are skipped only when read back from a card (`stored`), so an edited
+    card cannot block a new capture of its page."""
     seen, public, local = {canonical(url)}, [], []
     for value in values:
         try:
@@ -1504,32 +1411,29 @@ def _extra_urls(url, values, stored=False):
 
 
 def _other_addresses(given, held):
-    """Given links to a page the card already has, only written differently (another `t=` or `#` part)."""
     return [value for value in dict.fromkeys(given) if value not in held]
 
 
-def _local_links(links):
-    return '\n'.join([LOCAL_LINKS_NOTE, ''] + ['- ' + item for item in links])
+def _bullets(links, local=False):
+    return (LOCAL_LINKS_NOTE + '\n\n' if local else '') + '\n'.join('- ' + link for link in links)
 
 
 def _stored_list(value):
     return value if isinstance(value, list) else [value] if isinstance(value, str) else []
 
 
-# Characters that end or split a wikilink (`]]`, `|`, `#`, `^`, `[`), a path separator or stream
-# marker the file card reader refuses (`\`, `:`), and line breaks: never part of a stored copy's name.
+# Keep stored names valid both inside a wikilink and as attachment paths.
 _STORED_NAME_UNSAFE = re.compile(r'[\[\]|#^\\:\x00-\x1f\x7f-\x9f\u2028\u2029]')
 
 
 def _stored_name(name):
-    """The name of the copy in `dosyalar/`: its `- [[...]]` line is one link to that copy, and isle can open it."""
     name = _STORED_NAME_UNSAFE.sub('_', name).rstrip(' .') or 'dosya'
     return ('_' + name) if _windows_reserved_name(name) else name
 
 
 def _capture_source(source):
-    """Open a selected file for copying. A symlink is refused, not followed: its target is another
-    file than the one whose name the user selected (an archive can carry `notlar.txt -> ~/.ssh/...`)."""
+    """Refuse symlinks and verify that the opened file is still the selected one.
+    An archive can carry `notlar.txt -> ~/.ssh/...`: another file than the name the user selected."""
     try:
         info = os.lstat(source)
     except OSError:
@@ -1574,7 +1478,6 @@ def _capture_files(vault, folder, files):
 
 
 def url_slug(url):
-    """Readable file name before the real title is known: youtube-<id>, x-<user>-<id>, site-last-segment."""
     key = canonical(url)
     if key.startswith('youtube:'):
         return 'youtube-' + slug(key[8:], 20)
@@ -1583,7 +1486,6 @@ def url_slug(url):
         return slug('x-' + parts.path.strip('/').split('/')[0] + '-' + key[2:])
     host = (parts.hostname or 'link').lower().removeprefix('www.').split('.')[0]
     tail = next((seg for seg in reversed(parts.path.split('/')) if seg), '')
-    # Browsers copy non-ASCII paths percent-encoded: %C4%B0stanbul is İstanbul, not c4-b0stanbul.
     return slug(host + '-' + re.sub(r'\.[a-z0-9]{2,5}$', '', unquote(tail)))
 
 
@@ -1599,11 +1501,7 @@ def _quote(text):
 # ---------------------------------------------------------------- extraction
 
 def _which(*names):
-    """The first of `names` found in an absolute PATH folder, as a full path; None without one.
-
-    `isle` runs from the vault root, so a program there must never be chosen. Windows (shutil.which too)
-    looks in the current folder first, and an empty or relative PATH entry does the same everywhere:
-    each absolute PATH folder is therefore asked by full path."""
+    """Search absolute PATH entries by full path so neither the vault nor Windows CWD can supply a helper."""
     windows = sys.platform == 'win32'
     folders = []
     for folder in os.environ.get('PATH', os.defpath).split(os.pathsep):
@@ -1624,9 +1522,8 @@ def _which(*names):
     return None
 
 
-# On Windows a batch file (.cmd/.bat) runs through cmd.exe, which acts on & | < > ^ ( ) " and % in arguments that
-# list2cmdline leaves unquoted, so a captured URL could run as a command. An npm .cmd shim is rewritten to the
-# node.exe call it stands for; any other batch helper is declined for such an argument and the caller falls back.
+# cmd.exe interprets metacharacters even in some list2cmdline arguments.
+# Bypass npm shims with node.exe or decline unsafe batch arguments.
 _CMD_METACHARACTERS = frozenset('&|<>^%"()') | {'\r', '\n'}
 
 
@@ -1634,34 +1531,23 @@ class _UnsafeBatchArgument(OSError):
     """Declined rather than hand cmd.exe an argument it could interpret; callers fall back."""
 
 
-def _node_shim_rewrite(command):
-    """npx.cmd/npm.cmd as the `node.exe <...>\\npm\\bin\\<name>-cli.js` they run, when both files lie beside the
-    launcher (the official installer, nvm-windows, fnm); None otherwise."""
-    launcher = Path(command[0])
-    name = launcher.stem.lower()
-    node = launcher.with_name('node.exe')
-    script = launcher.parent / 'node_modules' / 'npm' / 'bin' / (name + '-cli.js')
-    if name in ('npx', 'npm') and node.is_file() and script.is_file():
-        return [str(node), str(script), *command[1:]]
-    return None
-
-
 def _windows_safe_command(command):
-    """Choke point: keep a child process's arguments away from cmd.exe on Windows."""
     command = [str(part) for part in command]
-    if Path(command[0]).suffix.lower() not in ('.cmd', '.bat'):
+    launcher = Path(command[0])
+    if launcher.suffix.lower() not in ('.cmd', '.bat'):
         return command
-    rewritten = _node_shim_rewrite(command)
-    if rewritten is not None:
-        return rewritten
-    if any(ch in _CMD_METACHARACTERS for part in command[1:] for ch in part):
-        raise _UnsafeBatchArgument(Path(command[0]).name)
+    name = launcher.stem.lower()
+    if name in ('npx', 'npm'):
+        node = launcher.with_name('node.exe')
+        script = launcher.parent / 'node_modules' / 'npm' / 'bin' / (name + '-cli.js')
+        if node.is_file() and script.is_file():
+            return [str(node), str(script), *command[1:]]
+    if any(_CMD_METACHARACTERS.intersection(part) for part in command[1:]):
+        raise _UnsafeBatchArgument(launcher.name)
     return command
 
 
 class _HelperOutputLimit(OSError):
-    """A helper wrote more than its `limit` and was stopped; `output` holds the text before it."""
-
     def __init__(self, output):
         super().__init__('Yardimci aracin ciktisi sinira ulasti.')
         self.output = output
@@ -1674,7 +1560,6 @@ def _head_text(data, encoding='utf-8', errors='replace', final=False):
 
 
 def _wait_bounded(process, timeout, out, limit):
-    """process.wait(timeout) that also returns True as soon as the file `out` grows past `limit` (None: no limit)."""
     if limit is None:
         process.wait(timeout=timeout)
         return False
@@ -1685,15 +1570,12 @@ def _wait_bounded(process, timeout, out, limit):
         left = deadline - time.monotonic()
         if left <= 0:
             raise subprocess.TimeoutExpired(process.args, timeout)
-        try:
+        with suppress(subprocess.TimeoutExpired):
             process.wait(timeout=min(0.05, left))
             return os.fstat(out.fileno()).st_size > limit
-        except subprocess.TimeoutExpired:
-            pass
 
 
-# Leader of one helper run's process group. It holds the group while the run lasts and ends it,
-# itself included, when its stdin closes: the engine closed it, or the engine itself ended.
+# The group leader kills the whole group on EOF, including when the engine dies.
 _HELPER_GROUP_LEADER = ('import os, signal\n'
                         'def stop(*_):\n'
                         '    raise SystemExit\n'
@@ -1708,32 +1590,22 @@ _HELPER_GROUP_LEADER = ('import os, signal\n'
 
 @contextmanager
 def _helper_group():
-    """POSIX: Popen options that put a helper in a process group of its own; nothing in that group (npx's
-    node, yt-dlp's ffmpeg) outlives the block, however the helper ends.
-
-    A small leader process owns the group. The group stays in the caller's session, so a closed terminal
-    still reaches it, and the engine's end closes the leader's stdin, so the leader ends the group. The
-    leader is our unreaped child until the group is killed: its ID can never belong to anyone else.
-    Without a leader the options are empty and the helper runs as before."""
+    """The leader owns the group until reaped. Closing stdin kills descendants even if the engine dies."""
     import signal
     leader = None
     if os.name != 'nt' and hasattr(os, 'killpg'):
-        try:
+        with suppress(OSError, ValueError, subprocess.SubprocessError):
             leader = subprocess.Popen([sys.executable, '-I', '-S', '-c', _HELPER_GROUP_LEADER],
                                       stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                       stderr=subprocess.DEVNULL, process_group=0)
-        except (OSError, ValueError, subprocess.SubprocessError):
-            pass
     if leader is None:
         yield {}
         return
     try:
         yield {'process_group': leader.pid}
     finally:
-        try:
+        with suppress(OSError):
             os.killpg(leader.pid, signal.SIGKILL)  # before the leader is reaped, never after
-        except OSError:
-            pass
         leader.stdin.close()  # nothing was ever written, so there is nothing to flush
         try:
             leader.wait(timeout=5)
@@ -1759,11 +1631,7 @@ def _run_to_files(command, timeout, cwd, env, limit, **group):
 
 
 def _run(command, timeout, cwd=None, limit=None):
-    """(returncode, stdout, stderr) of one helper.
-
-    Without `cwd` the helper starts in a new empty private folder, never in the caller's: `isle` runs from the
-    vault root, and yt-dlp, npm and Windows' own program and DLL search read files from the working folder.
-    `limit` bounds stdout in bytes: past it the helper is stopped and _HelperOutputLimit carries the text before it."""
+    """Return exit code, stdout and stderr. Isolate helper config from the vault and bound output on request."""
     if os.name == 'nt':
         command = _windows_safe_command(command)
     env = dict(os.environ, PYTHONIOENCODING='utf-8', NO_COLOR='1')
@@ -1850,7 +1718,6 @@ def _windows_resume(pid):
 
 
 def tools():
-    """Optional helpers; each one only widens what `isle` can do."""
     whisper = _which('mlx_whisper', 'whisper-ctranslate2', 'whisper')
     return {'npx': _which('npx'), 'yt_dlp': _which('yt-dlp', 'yt_dlp'), 'whisper': whisper,
             'pdftotext': _which('pdftotext'), 'ffmpeg': _which('ffmpeg')}
@@ -1861,7 +1728,6 @@ def _defuddle_approval_path(state):
 
 
 def _defuddle_approval_granted(state):
-    """Whether the user has approved running this pinned release with npx."""
     try:
         raw = _card_bytes(_defuddle_approval_path(state), 4096)
         data = json.loads(raw.decode('utf-8')) if len(raw) <= 4096 else None
@@ -1878,10 +1744,8 @@ def _grant_defuddle_approval(state):
 
 
 def _prompt_defuddle_approval(state):
-    """Ask the person at the terminal; True and saved when granted."""
-    try:
-        # Never consume piped/agent input or wait for an open pipe. Saved consent still
-        # permits headless use; the first approval requires a person's terminal.
+    with suppress(EOFError, KeyboardInterrupt, OSError, ValueError):
+        # Only a terminal can grant initial consent. Never consume piped input.
         if sys.stdin is None or not sys.stdin.isatty():
             print('Defuddle ilk onayı etkileşimli terminal gerektirir; npx çalıştırılmadı.', file=sys.stderr)
             return False
@@ -1894,8 +1758,6 @@ def _prompt_defuddle_approval(state):
         if len(response) <= 128 and response.strip().lower() in ('e', 'evet', 'yes', 'y'):
             _grant_defuddle_approval(state)
             return True
-    except (EOFError, KeyboardInterrupt, OSError, ValueError):
-        pass
     return False
 
 PAGE_META_CHARS = 160  # page title, author, site and date: a label, not a place for page text
@@ -1903,17 +1765,12 @@ PAGE_META_KEYS = (('author', 'yazar'), ('published', 'yayin'), ('site', 'site'))
 
 
 def _page_meta(value):
-    """A page label on one line (any line break or control folds to a space), short."""
     return ' '.join(str(value).split())[:PAGE_META_CHARS]
 
 
 
 def via_defuddle(url, found, info=None, lang=None, state=None):
-    """Main text as Markdown; title, author, date and language go into `info` when given.
-
-    `lang` asks for a video transcript in that language; `language` in the answer is the track it took.
-    The first use asks the person for approval (#691.5).
-    """
+    """Extract Markdown after approval (#691). Record page metadata and actual transcript language in info."""
     info = {} if info is None else info
     if not found['npx']:
         return None
@@ -1926,9 +1783,7 @@ def via_defuddle(url, found, info=None, lang=None, state=None):
         return None
     _safe_network_url(url)  # after the consent: a refused page is not even looked up
     try:
-        # npm takes its project from the working folder or the first parent that has node_modules or
-        # package.json. A private folder holding only an empty node_modules ends that walk, so no project
-        # in the vault or above the temp folder reaches npx. (`--prefix` would also move the global npmrc.)
+        # An empty node_modules stops npm from picking a project in the vault or above the temp folder.
         with tempfile.TemporaryDirectory(prefix='beyin-defuddle-', ignore_cleanup_errors=True) as project, \
                 _HelperNetwork() as guard:  # Defuddle reads ALL_PROXY for the page and each redirect
             os.mkdir(os.path.join(project, 'node_modules'))
@@ -1943,8 +1798,7 @@ def via_defuddle(url, found, info=None, lang=None, state=None):
         if data.get(key) and _page_meta(data[key]):
             info[key] = _page_meta(data[key])
     text = str(data.get('content') or '').strip()
-    # A few words are often the error of a page that needs JavaScript. An X post, which Defuddle answers
-    # with its @handle and nothing but the post's own text, can be that short.
+    # A short reply can be a complete X post. Elsewhere it usually means the page needs JavaScript.
     post = data.get('site') == 'X (Twitter)' and str(data.get('author') or '').startswith('@')
     return text if len(text) > (0 if post else 80) else None
 
@@ -1965,8 +1819,7 @@ def vtt_text(raw):
         # Cue numbers, comments and headers stand outside a cue; inside one, `1500` and `NOTER` are speech.
         if not cue and (line.startswith(('WEBVTT', 'Kind:', 'Language:', 'NOTE')) or line.isdigit()):
             continue
-        # Without a clean empty line between cues the next number and timing look like speech: WebVTT
-        # allows no `-->` in cue text, and a number right above a timing line is that cue's number.
+        # With no blank separator, a number just before a timing line is the next cue ID.
         if '-->' in line or line.isdigit() and '-->' in following:
             continue
         line = unescape(re.sub(r'<[^>]+>', '', line)).replace('\xa0', ' ').strip()
@@ -1988,7 +1841,6 @@ TRACK = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]*')  # also a literal for --sub-lan
 
 
 def _base(code):
-    """`en` for `en-US`, `en-orig` and `EN_us`."""
     return re.split(r'[-_]', str(code or '').strip().lower())[0]
 
 
@@ -2010,28 +1862,24 @@ def _spoken(data, recognised):
     return str(spoken) if spoken and LANGUAGE.fullmatch(str(spoken)) else None, dubbed
 
 
-def _ytdlp(executable, guard, *args):
-    """yt-dlp argv for `isle`. No config file of the user or the working folder is read and --exec is cleared:
-    such a file could add --exec, or a --proxy that outranks the guard's ALL_PROXY. The guard is named as
-    --proxy in its own private config file, because its address carries the run's login."""
-    config = guard.ytdlp_config() if isinstance(guard, _EgressGuard) else None
-    return [executable, '--ignore-config', '--no-exec', *(['--config-locations', config] if config else []), *args]
+def _ytdlp(found, *args, timeout):
+    """Ignore external configs, which could add --exec or a --proxy that outranks the guard.
+    The guard's login goes only through a private file."""
+    with _HelperNetwork(system=True) as guard:
+        command = [found['yt_dlp'], '--ignore-config', '--no-exec']
+        if isinstance(guard, _EgressGuard):
+            command += ['--config-locations', guard.ytdlp_config()]
+        return _run(command + list(args), timeout=timeout)
 
 
 def youtube_tracks(url, found, workdir):
-    """One yt-dlp metadata request: {'dil': spoken language or None, 'dublaj': bool, 'adaylar': [(track, automatic), ...]}.
-
-    `-orig` is the speech recognition of one audio track; an auto-dubbed video has one per dub, and its plain
-    `en`/`tr` tracks are machine translations, so a track name alone does not say what is spoken (#277).
-    Candidates are the tracks in the spoken language, a manual one first; when the language is unknown they
-    are a best effort. None without yt-dlp or without an answer.
-    """
+    """Prefer manual tracks in the spoken language. On a dubbed video the plain `en`/`tr` tracks are machine
+    translations, only -orig is recognised speech (#277)."""
     if not found['yt_dlp']:
         return None
     _safe_network_url(url)
     try:
-        with _HelperNetwork(system=True) as guard:
-            _, out, _ = _run(_ytdlp(found['yt_dlp'], guard, '--skip-download', '--no-playlist', '-J', '--', url), timeout=180)
+        _, out, _ = _ytdlp(found, '--skip-download', '--no-playlist', '-J', '--', url, timeout=180)
         data = json.loads(out)
         if isinstance(data, dict) and isinstance(data.get('entries'), list):  # a playlist address: its first video
             data = data['entries'][0] if data['entries'] else None
@@ -2072,14 +1920,10 @@ DAMGA = re.compile(r'\*\*(?:(\d+):)?(\d+):(\d+)\*\*')
 
 
 def bozuk_altyazi(text, duration=None):
-    """Why a transcript looks unusable (mostly [Music] tags, a looping phrase, a track that stops early,
-    hardly any letters), or None. Cheap checks only; a false alarm costs a Whisper run.
-    `duration` in seconds, from yt-dlp; without it the last two checks are skipped.
-    """
+    """Return the reason to try Whisper, or None. Duration is in seconds when known."""
     stamps = [int(h or 0) * 3600 + int(m) * 60 + int(s) for h, m, s in DAMGA.findall(text or '')]
     body = DAMGA.sub(' ', text or '')
-    # A ♪ wraps each sung line of ordinary lyrics captions, so only bracketed tags are counted;
-    # captions of notes alone still have no words.
+    # Music notes can surround ordinary lyrics. Count only bracketed tags.
     tags = len(ETIKET.findall(body.replace('♪', ' ')))
     words = re.findall(r'[^\W\d_]{2,}', ETIKET.sub(' ', body))
     if not words:
@@ -2093,8 +1937,7 @@ def bozuk_altyazi(text, duration=None):
         lowered = [w.lower() for w in words]
         grams = list(zip(lowered, lowered[1:], lowered[2:], lowered[3:]))
         top = max(grams.count(g) for g in set(grams[:400]))
-        # The share of distinct words falls as any talk grows (an hour of speech can drop under 12%),
-        # so it is judged in windows of 500 words and a loop must fill most of them.
+        # Use local vocabulary ratios since even normal long talks repeat many words.
         windows = [lowered[i:i + 500] for i in range(0, len(lowered), 500)]
         looping = sum(len(set(part)) < 0.12 * len(part) for part in windows)
         if looping * 2 > len(windows) or top >= 8 and top > 0.1 * len(grams):
@@ -2114,8 +1957,7 @@ def via_subtitles(found, workdir, track, automatic):
                '--write-auto-subs' if automatic else '--write-subs', '--sub-langs', track, '--sub-format', 'vtt',
                '-o', str(Path(workdir) / 'sub.%(ext)s')]
     try:
-        with _HelperNetwork(system=True) as guard:
-            _run(_ytdlp(found['yt_dlp'], guard, *options), timeout=120)
+        _ytdlp(found, *options, timeout=120)
         text = vtt_text((Path(workdir) / ('sub.' + track + '.vtt')).read_text(encoding='utf-8', errors='replace'))
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -2123,9 +1965,7 @@ def via_subtitles(found, workdir, track, automatic):
 
 
 def _whisper_options(lang):
-    """`--model` from BEYIN_WHISPER_MODEL (the default `small` garbles many non-English words) and
-    `--language` for the spoken language, only as a plain ISO 639 code: it comes from video metadata.
-    Whisper's own guess hears just the first 30 seconds, often music."""
+    """Only pass a plain language code from untrusted video metadata to Whisper."""
     model = os.environ.get('BEYIN_WHISPER_MODEL', '').strip()
     lang = _base(lang)
     return ((['--model', model] if model else []), (['--language', lang] if re.fullmatch(r'[a-z]{2,3}', lang) else []))
@@ -2140,14 +1980,12 @@ def _last_line(text, pattern=None):
     return lines[-1][:160] if lines else ''
 
 
-# yt-dlp --match-filter: not live, not yet started. The old option name is kept on purpose: older
-# yt-dlp releases know only `--match-filter`, today's take it as the prefix of `--match-filters`.
+# The singular option works with both old and new yt-dlp releases.
 LIVE_FILTER = '!is_live & live_status!=?is_upcoming'
 LIVE_SKIPPED = 'Canli ya da henuz baslamamis yayin; ses indirilmedi. Yayin bitince `yakala isle <kart>` ile yeniden dene.'
 
 
 def _live_stream(workdir):
-    """True when the metadata `youtube_tracks` wrote into `workdir` names a live or upcoming stream."""
     try:
         data = json.loads((Path(workdir) / YT_INFO).read_text(encoding='utf-8', errors='replace'))
     except (OSError, ValueError, RecursionError):
@@ -2156,12 +1994,8 @@ def _live_stream(workdir):
 
 
 def via_audio(url, found, workdir, lang=None, problems=None):
-    """Last resort: download only the audio, transcribe locally, delete the audio.
-
-    A live or upcoming stream does not end, so it is never downloaded: the metadata of `youtube_tracks`
-    says so, without it yt-dlp's own filter. whisper-ctranslate2 picks CUDA by itself and exits 0 when a
-    CUDA library is missing; that run is tried once more on the CPU. `problems` gains what went wrong.
-    """
+    """Transcribe nonlive audio locally. whisper-ctranslate2 exits 0 when a CUDA library is missing: that run is
+    tried once more on the CPU."""
     problems = [] if problems is None else problems
     if not (found['yt_dlp'] and found['whisper']):
         return None
@@ -2171,10 +2005,8 @@ def via_audio(url, found, workdir, lang=None, problems=None):
         return None
     audio = Path(workdir) / 'ses'
     try:
-        with _HelperNetwork(system=True) as guard:
-            _code, out, err = _run(_ytdlp(found['yt_dlp'], guard, '-f', 'bestaudio/best', '--no-playlist',
-                                          '--match-filter', LIVE_FILTER, '-o', str(audio) + '.%(ext)s', '--', url),
-                                   timeout=900)
+        _, out, err = _ytdlp(found, '-f', 'bestaudio/best', '--no-playlist', '--match-filter', LIVE_FILTER,
+                              '-o', str(audio) + '.%(ext)s', '--', url, timeout=900)
         files = sorted(Path(workdir).glob('ses.*'))
         if not files:
             if 'does not pass filter' in out + err:
@@ -2213,13 +2045,7 @@ def via_audio(url, found, workdir, lang=None, problems=None):
 
 
 def via_youtube(url, found, allow_audio, info, state):
-    """(text, method, note) for a video, the transcript in the spoken language where that can be told.
-
-    yt-dlp names the spoken language and Defuddle is asked for it. A transcript in another language (a dub,
-    a translation) gives way to the yt-dlp track; when that cannot be had it is kept. Audio is the last
-    resort. `info` gains `dil` (language of the stored transcript), `altyazi` (yt-dlp track) and `uyari`, set
-    only on evidence of a problem: an unknown language alone is none.
-    """
+    """Prefer the original speech. Keep a doubtful or dubbed transcript if every better source fails."""
     info.update(dil=None, altyazi=None, uyari=None)
     with tempfile.TemporaryDirectory(prefix='beyin-yakala-') as workdir:
         tracks = youtube_tracks(url, found, workdir) or {}
@@ -2290,12 +2116,7 @@ FETCH_BUDGET = 60  # seconds for the fallback's whole request, generous for a 5 
 
 
 def _fetch_html(url, complete=False, *, budget, info=None):
-    """One bounded, guarded HTML request, shared by the check and the fallback.
-
-    `budget` (seconds) covers the whole request: name lookup, connection, redirects, headers and body, so a
-    server that drips bytes cannot hold `isle`. A request that runs out of time answers None, never partial
-    text. A file (a PDF, a document) answers None too; `info` then gets `dosya`.
-    """
+    """One guarded request with a total deadline. Check only complete pages, keep up to 5 MB for fallback."""
     from urllib.request import HTTPRedirectHandler, Request
 
     deadline = time.monotonic() + budget
@@ -2311,8 +2132,7 @@ def _fetch_html(url, complete=False, *, budget, info=None):
             return super().redirect_request(request, fp, code, msg, headers, new_url)
 
     def fetch():
-        # http.client sends ASCII only. A readable address (/wiki/İstanbul) goes out percent-encoded, as
-        # browsers send it; what is ASCII already, %C4%B0 included, is left as it was written.
+        # http.client needs ASCII. Preserve already escaped bytes.
         target = re.sub(r'[^\x00-\x7f]+', lambda found: quote(found.group()), url)
         request = Request(target, headers={'User-Agent': 'Mozilla/5.0 (beyin-yakala)'})
         timeout = min(CHECK_TIMEOUT if complete else FETCH_TIMEOUT, budget)  # complete: the check
@@ -2340,13 +2160,10 @@ def _fetch_html(url, complete=False, *, budget, info=None):
             return raw.decode(_page_charset(named, raw), 'replace')
 
     def run():
-        try:
+        with suppress(Exception):
             answer.append(fetch())
-        except Exception:
-            pass
 
-    # urllib reads the status line and headers before any check above can run, so only a wait outside the
-    # request bounds that phase. A request still running at the deadline is abandoned (a daemon thread).
+    # The outer deadline also covers urllib waiting for the status line and headers.
     _safe_network_url(url)
     answer, files = [], []
     worker = threading.Thread(target=run, name='beyin-yakala-fetch', daemon=True)
@@ -2358,13 +2175,8 @@ def _fetch_html(url, complete=False, *, budget, info=None):
 
 
 def _completeness_check(html, markdown):
-    """Conservative evidence of dropped content, not a proof of complete extraction.
-
-    Only an unambiguous main/article region is compared. Two signals, both seen with the pinned Defuddle
-    (#600): h2/h3 sections removed by its id/class word rules, and blocks with the Tailwind class
-    `empty:hidden`, visible whenever they have content. Text may appear anywhere in the Markdown. An empty
-    result means unknown; only every eligible heading found and no lost block clear a warning.
-    """
+    """Detect what Defuddle drops (#600): headings, and empty:hidden text that is visible once it has content.
+    Only a unique content region is compared. {} means unknown."""
     from html import unescape
     from html.parser import HTMLParser
 
@@ -2379,10 +2191,9 @@ def _completeness_check(html, markdown):
 
         def __init__(self):
             super().__init__()
-            self.stack, self.regions, self.count, self.invalid, self.run, self.runs = [], [], 0, False, [], 0
+            self.stack, self.regions, self.count, self.invalid, self.run, self.runs = [], {}, 0, False, [], 0
 
         def flush(self):
-            """One block of `empty:hidden` text; lists and paragraphs are separate blocks in Markdown too."""
             if not self.run:
                 return
             text, self.run = normalized(''.join(self.run)), []
@@ -2390,7 +2201,7 @@ def _completeness_check(html, markdown):
                 self.runs += 1
                 for node in self.stack:
                     if node['region'] is not None:
-                        node['region']['dropped'].append(text)
+                        node['region']['dropped'].add(text)
 
         def handle_starttag(self, tag, attrs):
             if tag == 'br':
@@ -2421,10 +2232,13 @@ def _completeness_check(html, markdown):
                     re.match(r'(?:sm|md|lg|xl|2xl|min-\[|max-\[):(?:block|flex|grid|inline|table|contents)', token)
                     for token in tokens))
             region = None
-            if not hidden and (tag in ('main', 'article') or role in ('main', 'article')):
-                region = {'headings': [], 'dropped': []}
-                parents = [node['region'] for node in self.stack if node['region'] is not None]
-                self.regions.append((tag if tag in ('main', 'article') else role, region, parents))
+            kind = tag if tag in ('main', 'article') else role
+            if not hidden and kind in ('main', 'article'):
+                # Only a single region or a nested main/article pair can identify the page.
+                if kind in self.regions or self.regions and not any(node['region'] for node in self.stack):
+                    self.invalid = True
+                    return
+                region = self.regions[kind] = {'headings': set(), 'dropped': set()}
             heading = [] if not hidden and tag in ('h2', 'h3') else None
             self.stack.append({'tag': tag, 'hidden': hidden, 'region': region, 'heading': heading, 'dropped': dropped})
 
@@ -2445,7 +2259,7 @@ def _completeness_check(html, markdown):
                             if len(title) >= 12 and len(title.split()) >= 2:
                                 for ancestor in self.stack[:i]:
                                     if ancestor['region'] is not None:
-                                        ancestor['region']['headings'].append(title)
+                                        ancestor['region']['headings'].add(title)
                     del self.stack[i:]
                     break
 
@@ -2462,20 +2276,14 @@ def _completeness_check(html, markdown):
     parser = Source()
     parser.feed(html)
     parser.close()
-    articles = [region for region in parser.regions if region[0] == 'article']
-    mains = [region for region in parser.regions if region[0] == 'main']
-    if parser.invalid or parser.stack or len(articles) > 1 or len(mains) > 1:
+    if parser.invalid or parser.stack or not parser.regions:
         return {}
-    if articles and mains and not (any(parent is mains[0][1] for parent in articles[0][2]) or
-                                   any(parent is articles[0][1] for parent in mains[0][2])):
-        return {}  # disjoint main/article regions are competing candidates, not a nested article
-    region = (articles or mains or [(None, {'headings': [], 'dropped': []})])[0][1]
-    headings, blocks = set(region['headings']), set(region['dropped'])
+    region = parser.regions.get('article') or parser.regions['main']
+    headings, blocks = region['headings'], region['dropped']
     if len(headings) > 512 or len(headings) < 6 and not blocks or len(markdown) > 5_000_000:
         return {}
-    # Preserve code before stripping markup: backtick text can itself contain <T> or [a](b).
-    # A backslash escape is literal text: Defuddle writes a heading "The <details> element" as "\<details>".
-    # Every repetition is bounded or stops at the next opener, so page text cannot make this quadratic.
+    # Keep code and escaped literals before stripping markup.
+    # Bound every repetition or stop at the next opener to avoid quadratic matching.
     markup = (r'(`{1,16})(.{0,2000}?)\1'
               r'|!?\[([^\[\]\n]{1,500})\]\([^\[\n)]{0,2000}\)'
               r'|!?\[([^\[\]\n]{1,500})\]\[[^\[\]\n]{0,200}\]'
@@ -2508,11 +2316,9 @@ _BLOCKS = frozenset(('address', 'article', 'blockquote', 'dd', 'details', 'div',
 
 
 def _table_text(parts):
-    """The read text with every table row on one line, its cells as `a | b`, however the HTML is indented."""
     lines = []
     for row in ''.join(parts).split(_ROW):
         cells = [cell.strip() for cell in row.split(_CELL)]
-        # A row with no text (a spacer, a grid filled in by a script) says nothing.
         lines.append(row if len(cells) == 1 else ' | '.join(cells) if any(cells) else '')
     return '\n'.join(lines)
 
@@ -2531,7 +2337,7 @@ _KEPT = str.maketrans('\x01\x02', ' \t')
 
 
 def via_stdlib(url, info=None):
-    """No helper installed: plain HTTP fetch and a rough HTML-to-text. `info`: see _fetch_html."""
+    """Plain HTML fallback when the helper cannot extract a page."""
     from html.parser import HTMLParser
 
     class Text(HTMLParser):
@@ -2543,16 +2349,13 @@ def via_stdlib(url, info=None):
             self.parts, self.size, self.depth, self.title, self.in_title = [], 0, 0, '', False
             self.row_open = False
             self.pre = 0
-            # Each open form: `parts` and `size` before it, whether it holds the page, whether it asks who you
-            # are, and what was seen since its last button: a field that asks this, a box to write a message in.
+            # A rejected form rolls back both parts and size to its opening tag.
             self.forms = []
             self.login = False  # a password box outside every form
             self.regions, self.headers = 0, []  # open article/main tags; for each open header, skipped or not
 
         def end_form(self, closed=True):
-            """Leave a form out unless something shows that it holds the page: the state field of ASP.NET, an
-            article or main inside it, or no end tag (an old search form). Its length shows nothing. A form that
-            asks for a password, an e-mail address or a phone number stays out even then: a login page."""
+            """Only a page wrapper may keep its contents. Login forms are always excluded."""
             self.end_fields()
             form = self.forms.pop()
             if form['asks'] or closed and not form['page'] or self.size - form['size'] <= 200:
@@ -2648,8 +2451,7 @@ def via_stdlib(url, info=None):
     parser = Text()
     web_forms = re.search(r'<input\b[^<>]*\b(?:name|id)=["\']__VIEWSTATE["\']', html, re.I)
     if web_forms:
-        # ASP.NET Web Forms wraps the whole page in one <form>.
-        # An unclosed list or box would swallow the rest of the article, so only closed ones are skipped.
+        # Web Forms wraps the page in a form. Ignore only balanced controls or they can swallow the page.
         low = html.lower()
         parser.skip = (Text.skip - {'select'}) | {tag for tag in ('select', 'textarea')
                                                 if low.count('<' + tag) == low.count('</' + tag)}
@@ -2658,8 +2460,7 @@ def via_stdlib(url, info=None):
         parser.end_form(closed=False)
     if web_forms and parser.login:
         return None  # nothing says which text belongs to the login box; the user opens the page in the browser
-    # In a table row a space keeps the words apart, so the row stays on one line. A cell that holds lines
-    # of its own (code, paragraphs) keeps them apart as elsewhere.
+    # Single-line cells stay on one row. Preserve paragraphs and code in multiline cells.
     def gap(row):
         cells = [cell.strip('\x03 \t\r\n') for cell in row.split(_CELL)]
         return ' ' if len(cells) > 1 and not any('\n' in cell for cell in cells) else '\n'
@@ -2678,20 +2479,10 @@ def _section(body, name):
     return match.group(1).strip() if match else ''
 
 
-# The Web Clipper template ends with `## Icerik`, and `{{content}}` carries the page's own `##`
-# headings. The section therefore runs to the next heading that this module itself appends to a card:
-# a re-capture note (`capture`) or the `## Islendi` summary (`finish`). Anything else is page text.
+# Page headings belong to the clip. Only a later capture or completion ends the section.
 _CLIPPER_SECTION = re.compile(r'^## (Icerik|\u0130\u00e7erik)\s*$(.*?)'
                               r'(?=^## (?:Islendi|Yeniden yakalandi \(\d{4}-\d{2}-\d{2} \d{2}:\d{2}\))[ \t]*$|\Z)',
                               re.M | re.S)
-
-
-def _clipper_section(body):
-    """The clipped page body under `## Icerik`, including its internal ## headings."""
-    match = _CLIPPER_SECTION.search(body)
-    return match.group(2).strip() if match else ''
-
-
 _CLIPPER_POINTER = re.compile(r'Tam metin ham dosyaya tasindi: `([^`\n]+)`[ \t]*(?:\n|\Z)')
 _CLIPPER_LEGACY_NOTE = ('Onceki surumde ilk alt baslikta kesilen Web Clipper metni, ham dosyadaki '
                         'girisle birlestirilerek yeniden yazildi.')
@@ -2699,14 +2490,10 @@ _CLIPPER_EXISTING_NOTE = 'Tam metin zaten ham dosyada; Web Clipper icerigi korun
 _CLIPPER_PRESERVED = object()
 
 
-def _clipper_text(vault, card, clipped):
-    """(page text, note) for the `## Icerik` section of a card that may already be processed.
-
-    After `isle` the section holds only the pointer to the raw file; while that pointer matches this card's
-    intact `web-clipper` raw file, another run keeps it instead of fetching over the clipped text. Before
-    3.18.0 (#908) `isle` cut the page at its first `##` heading and left the rest in the card under the
-    pointer: such a card is rebuilt from both halves.
-    """
+def _clipper_text(vault, card):
+    """Keep an intact raw clip. Before 3.18.0 `isle` cut the page at its first heading (#908): join both halves."""
+    match = _CLIPPER_SECTION.search(card['body'])
+    clipped = match[2].strip() if match else ''
     pointer = _CLIPPER_POINTER.match(clipped)
     if not pointer:
         return clipped, None
@@ -2721,8 +2508,7 @@ def _clipper_text(vault, card, clipped):
     head = stored.split('\n---\n', 1)[0] + '\n'
     kart = card['path'].relative_to(vault).as_posix()
     boundary = re.search(r'^<!-- yakala-kaynak:([0-9a-f]{32}):baslangic -->\n', stored, re.M)
-    # This release writes the card path with _json_line; 3.25.0 and earlier wrote json.dumps (the two
-    # differ only when the name holds NEL, U+2028 or U+2029).
+    # Older JSON paths can contain unescaped NEL, U+2028 and U+2029.
     if not boundary or not any('\nkart: ' + form + '\n' in head
                                for form in (_json_line(kart), json.dumps(kart, ensure_ascii=False))) \
             or '\nyontem: "web-clipper"\n' not in head:
@@ -2745,8 +2531,7 @@ _LIST_ITEM = re.compile(r'\s*(?:[-*+]|\d{1,9}[.)])\s')
 
 
 def _holds_link(line, link):
-    """Whether a list item is this link however the person wrote it: `- [ad](url)`, `* url`, `- url: not`.
-    The whole address counts, so a longer one that only starts the same is another link."""
+    """The whole address counts: a longer one that only starts the same is another link."""
     if not _LIST_ITEM.match(line):
         return False
     first = re.search(r'https?://', line, re.I)
@@ -2756,8 +2541,7 @@ def _holds_link(line, link):
 
 
 def _list_blocks(lines):
-    """(start, end) of each outer list item with what belongs to it: the lines below it up to a blank one,
-    and an indented block after that. Stops at the first subheading; returns the blocks and that index."""
+    """Outer list items with continuations and the insertion point before the first subheading."""
     blocks, start, level, fence = [], None, 0, None
     for index, line in enumerate([*lines, '#']):
         mark = re.match(r'\s*(```+|~~~+)', line)
@@ -2807,11 +2591,6 @@ def _update_links(body, name, links, old):
     return re.sub(r'^## ' + name + r'\s*$(.*?)(?=^## |\Z)', section, body, count=1, flags=re.M | re.S)
 
 
-def _without_clipper_section(body, replacement):
-    """Replace the whole clipped page body; the card's own later sections stay in the card."""
-    return _CLIPPER_SECTION.sub(lambda match: '## ' + match.group(1) + '\n\n' + replacement + '\n\n', body, count=1)
-
-
 def _windows_reserved_name(part):
     """Windows device names, on every host."""
     import ntpath
@@ -2821,9 +2600,7 @@ def _windows_reserved_name(part):
 
 
 def _safe_vault_file(vault_root, link):
-    """Reject Windows anchors/UNC and traversal before resolve can initiate SMB I/O. Yakala writes links
-    with `/`; outside Windows a backslash is part of a file name and never splits a link into folders.
-    """
+    """Check Windows anchors and traversal before resolve can initiate SMB access."""
     windows = PureWindowsPath(link)
     if (windows.drive or windows.anchor or not windows.parts or (os.name != 'nt' and '\\' in link) or any(
             part == '..' or ':' in part or part.endswith((' ', '.')) or _windows_reserved_name(part)
@@ -2835,53 +2612,38 @@ def _safe_vault_file(vault_root, link):
     return path
 
 
-def _card_files(vault_root, card):
-    """The card's own attachment folder, resolved: capture() copies every attached file into
-    `<card folder>/dosyalar`. None when it is missing or is itself a link (symlink, junction)."""
+def _card_file(vault_root, card, link):
+    """Only the resolved, unlinked attachment store beside this card can supply files (#299): an edited or
+    synced card must not get a kasa folder or `.obsidian/` copied into `.ham/`."""
+    path = _safe_vault_file(vault_root, link)  # reject UNC paths before any filesystem access
     folder = Path(card['path']).parent if card.get('path') else inbox(vault_root)
+
+    def folded(value):
+        return unicodedata.normalize('NFC', str(value)).casefold()
+
     try:
         files = (folder / FILES).resolve()
         expected = folder.resolve() / FILES
     except (OSError, RuntimeError):
-        return None
-    return files if files == expected and files.is_dir() else None
+        files = None
+    if files and files == expected and files.is_dir():
+        if folded(path).startswith(folded(files).rstrip('\\/') + os.sep):
+            return path
+    raise ValueError('Yakala dosya baglantisi kartin dosyalar klasorunde degil: ' + link)
 
 
-def _fold_path(path):
-    return unicodedata.normalize('NFC', str(path)).casefold()
-
-
-def _card_file(vault_root, card, link):
-    """A `## Dosyalar` link names only a file captured into that card's `dosyalar/` (#299): a hand-edited or
-    synced card cannot have a kasa-class folder or `.obsidian/` copied into `.ham/`. The resolved location
-    decides, not the spelling (Unicode form, case) of the link."""
-    path = _safe_vault_file(vault_root, link)  # syntax first: no resolve for UNC, drives or `..`
-    folder = _card_files(vault_root, card)
-    if folder is None or not _fold_path(path).startswith(_fold_path(folder).rstrip('\\/') + os.sep):
-        raise ValueError('Yakala dosya baglantisi kartin dosyalar klasorunde degil: ' + link)
-    return path
-
-
-# One `## Dosyalar` line that is exactly one link, as capture writes it (`- [[...]]`; a bare
-# `[[...]]` line from an edited card too). Anchored on the whole line, so a run of `[` costs one pass.
+# Exactly one attachment link per line, with or without the bullet. Keep the match anchored.
 _FILES_SECTION_LINK = re.compile(r'(?:- )?\[\[([^\]\r\n]+)\]\][ \t]*')
 
 
 def _card_attachment_links(meta, body):
-    """The files a file card lists: whole link lines under `## Dosyalar` (the only record on a card
-    from an older release), then the host-written `ekli_dosyalar` entries they do not repeat. A line
-    holding more than one link, or a link cut short by `]]` inside a name, names no file."""
-    links = []
-    for line in _section(body, 'Dosyalar').splitlines():
-        match = _FILES_SECTION_LINK.fullmatch(line.strip())
-        if match:
-            links.append(match.group(1))
+    links = [m[1] for line in _section(body, 'Dosyalar').splitlines()
+             if (m := _FILES_SECTION_LINK.fullmatch(line.strip()))]
     return links + [item for item in _attached_files(meta) if item not in links]
 
 
 def _docx_reader():
-    """The stdlib DOCX reader beside this file, by path: `python -I` leaves the script folder off sys.path.
-    None when this file runs alone (the hotkey listener's copy, #501): the agent reads the file then."""
+    """Load the sibling by path under -I. The standalone listener has no DOCX reader (#501)."""
     source = Path(__file__).resolve().with_name('beyin_v3_docx.py')
     if not source.is_file():
         return None
@@ -2892,35 +2654,23 @@ def _docx_reader():
     return module
 
 
-# Text taken from the attachments of one file card, all together: text files, what pdftotext prints and
-# DOCX text. A 9 KB PDF can inflate to gigabytes, and a synced or edited card can list it many times;
-# past this the start is kept and the card says the rest is for the agent to read.
+# One output budget for the whole card. Even tiny PDFs can expand to gigabytes.
 FILE_TEXT_LIMIT = 2 * 1024 * 1024
 FILE_CARD_SECONDS = 300  # all helper time for one file card; each PDF still has its own 120 s
 _card_clock = time.monotonic
 
 
-def _fit_text(text, budget):
-    """(text, bytes used, cut) for text kept within `budget` UTF-8 bytes."""
-    data = text.encode('utf-8', 'replace')
-    if len(data) <= budget:
-        return text, len(data), False
-    return _head_text(data[:budget]), budget, True
-
-
-# Goes into the card's `uyari`, which is how a later run knows the card.
+# The warning doubles as the retry marker.
 _PAGE_MISSING = 'Sayfa alinamadi; karttaki kisa Web Clipper metni kullanildi.'
 _PAGE_RETRY = ' Sayfayi yeniden denemek icin: yakala isle --tekrar'
 _FILE_LINK = 'Bu baglanti bir sayfa degil, dosya (PDF gibi); dosyayi indirip dosya olarak yakala.'
 
 
 def _page_missing(meta):
-    """The card's text is a short Web Clipper text, taken because the page could not be fetched."""
     return meta.get('yontem') == 'web-clipper' and _PAGE_MISSING in str(meta.get('uyari') or '')
 
 
 def _other_warning(meta):
-    """The card's `uyari` without the texts above: what the user or another tool wrote there stays."""
     text = str(meta.get('uyari') or '')
     for own in (_PAGE_MISSING + _PAGE_RETRY, _PAGE_MISSING, _FILE_LINK):
         text = text.replace(own, '')
@@ -2928,11 +2678,7 @@ def _other_warning(meta):
 
 
 def _with_clip(clipped, text):
-    """(text, note) for a fetched page whose card holds a short Web Clipper text.
-
-    The clip comes from the user's own browser, signed in; this request is not, and may have got the
-    login page. A clip the fetched text does not hold is therefore kept, before it.
-    """
+    """Keep a signed-in browser clip if the fetched page lacks it, e.g. a login screen."""
     def words(value):
         value = re.sub(r'!?\[([^\[\]\n]{0,500})\]\([^\[\n)]{0,2000}\)', r'\1', value)  # a link counts as its text
         return ' '.join(re.findall(r'[^\W_]+', unicodedata.normalize('NFKC', value).casefold()))
@@ -2946,14 +2692,14 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
     """Return (text, method, note). Prefer what is already captured, then the cheapest fetch."""
     info = {} if info is None else info
     meta, body = card['meta'], card['body']
-    url, kind = meta.get('url'), meta.get('kaynak_turu') or kind_of(meta.get('url'))
+    url, kind = meta.get('url'), meta.get('kaynak_turu')
+    actual = kind_of(url) if not kind else None
     if url:
         _safe_source_url(url)  # Cards can also be edited, clipped or synced.
-        if kind == 'youtube' and kind_of(url) != 'youtube':
-            kind = kind_of(url)  # an edited field never hands another site to yt-dlp's generic extractor
-        if kind_of(url) == 'mail':
-            kind = 'mail'  # a card from a release that did not know this mail host is not fetched either
-    clipped, legacy = _clipper_text(vault, card, _clipper_section(body))
+        actual = actual or kind_of(url)
+    if not kind or actual == 'mail' or url and kind == 'youtube':
+        kind = actual  # Never fetch webmail or feed an unrelated site to yt-dlp.
+    clipped, legacy = _clipper_text(vault, card)
     if clipped is _CLIPPER_PRESERVED:
         if kind != 'youtube':
             return None, 'web-clipper-mevcut', legacy
@@ -2991,12 +2737,12 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
 
         def keep(path, text, cut=False):
             nonlocal budget
-            text, used, over = _fit_text(text, budget)
-            # A source cut at the budget took all of it, even when the text kept is a few bytes shorter
-            # (CRLF and a BOM removed, a character split at the cut dropped): nothing more is opened or run.
-            budget = 0 if cut or over else budget - used
+            data = text.encode('utf-8', 'replace')
+            if len(data) > budget:
+                text, cut = _head_text(data[:budget]), True
+            budget = 0 if cut else budget - len(data)  # even a split last character spends the budget
             parts.append('## ' + path.name + '\n\n' + text)
-            if cut or over:
+            if cut:
                 document_issues.append(path.name + ': output_text_limit')
 
         for link in _card_attachment_links(meta, body):
@@ -3061,9 +2807,7 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
             return '\n\n'.join(parts), 'dosya', note
         return None, 'ajan-okusun', note or 'Dosyayi ajan dogrudan okusun (gorsel, PDF ya da ikili dosya).'
     if url:
-        # A clip of 200 characters or fewer may be only a part, so the page is tried first. When it cannot
-        # be had the clip is the text, unless an earlier run already stored the page. The site may only be
-        # down: `process` leaves this clip in the card, and `isle <id>` or `isle --tekrar` tries the page again.
+        # Try the full page before a short clip. Never replace a previously fetched page with the clip.
         clip = None
         if clipped and (not meta.get('ham') or meta.get('yontem') == 'web-clipper'):
             warning = _PAGE_MISSING + _PAGE_RETRY
@@ -3078,14 +2822,11 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
         check = {}
         text, method = via_defuddle(url, found, info, state=state), 'defuddle'
         if text:
-            try:
-                # Defuddle's CLI does not return the HTML it fetched, so the check needs its own guarded
-                # request. Bounded in time and size; any failure means unknown.
+            with suppress(Exception):
+                # Defuddle omits the source HTML. The separate bounded check can fail independently.
                 html = _fetch_html(url, complete=True, budget=CHECK_BUDGET)
                 if html is not None:
                     check = _completeness_check(html, text)
-            except Exception:  # DNS refusal, parser edge cases: an optional check never discards a page
-                pass
             info.update(check)
         else:
             text, method = via_stdlib(url, info), 'http'
@@ -3108,16 +2849,11 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
     return _section(body, 'Secim') or None, 'metin', None
 
 
-def _write_raw(path, text):
-    """Replace `.ham/<id>.md` on every system: a planted link there is replaced, never written through."""
-    _atomic_text(path, text)
+_write_raw = _atomic_text  # a planted link at `.ham/<id>.md` is replaced, never written through
 
 
 def _extracted_unicode(text):
-    """Keep Unicode scalars; combine adjacent UTF-16 pairs and visibly replace lone halves.
-
-    Do not guess where a Markdown marker belonged between separated surrogate halves.
-    """
+    """Combine adjacent UTF-16 surrogate pairs and visibly replace lone halves."""
     if not isinstance(text, str) or not re.search(r'[\ud800-\udfff]', text):
         return text
     return text.encode('utf-16-le', 'surrogatepass').decode('utf-16-le', 'replace')
@@ -3174,8 +2910,7 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
                 meta['baslik'] = entry['baslik'] = _first_line(info['title'], 160)
             if text:
                 _local_only(vault, raw.parent)
-                # The page's author, date and site are page text: they go to the private record that is
-                # marked untrusted, after its own markers, never into the internal card.
+                # Keep page-supplied fields in the private, untrusted record.
                 page = [_field_line(target, info[source]).rstrip('\n') for source, target in PAGE_META_KEYS
                         if info.get(source)]
                 header = ['---', 'tur: yakala-ham', 'kart: ' + _json_line(entry['kart']),
@@ -3184,8 +2919,7 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
                           'yontem: ' + json.dumps(method), 'cikarildi: ' + json.dumps(now().isoformat(timespec='seconds')),
                           'visibility: private', 'kaynak_guveni: guvenilmeyen', 'trust: untrusted', *page, '---', '']
                 for source, target in PAGE_META_KEYS:
-                    # Drop only the copy that 3.9.0 to 3.25.1 put on the card (it is in the record now);
-                    # the user's own value, or a Web Clipper template property, stays.
+                    # Only remove legacy copies that still match. Keep user and template values.
                     if info.get(source) and isinstance(meta.get(target), str) and _page_meta(meta[target]) == info[source]:
                         del meta[target]
                 boundary = secrets.token_hex(16)
@@ -3199,14 +2933,13 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
                            '## Kaynak içeriği\n\n' + opening + '\n')
                 raw_write = (raw, '\n'.join(header) + '\n\n' + warning + text.strip() + '\n' + closing + '\n')
                 if method == 'web-clipper':
-                    # A short clip stays in the card: a later run that gets the page, or a mail with a new
-                    # selection, replaces the raw file.
-                    body = _without_clipper_section(body, text.strip() if len(text.strip()) <= 200 else
-                                                    'Tam metin ham dosyaya tasindi: `' + raw_rel + '`')
+                    clip = text.strip()
+                    if len(clip) > 200:
+                        clip = 'Tam metin ham dosyaya tasindi: `' + raw_rel + '`'
+                    body = _CLIPPER_SECTION.sub(lambda m: f'## {m[1]}\n\n{clip}\n\n', body, count=1)
                 meta.update(durum='cikarildi', yontem=method, ham=raw_rel)
                 meta.pop('hata', None)
-                # Video, DOCX and the web completeness check report these; only explicit
-                # evidence replaces an earlier warning, an unknown check keeps it.
+                # A missing check must leave an earlier warning intact.
                 for key in ('dil', 'altyazi', 'uyari'):
                     if key in info:
                         meta.pop(key, None)
@@ -3245,17 +2978,14 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
                         _confined_folder(vault, raw_write[0].parent)
                         _write_raw(*raw_write)
                     write_card(card['path'], meta, body)
-        except _LinkedFolder as exc:  # one linked folder must not stop the queue; nothing was written
-            for key in ('ham', 'yontem', 'karakter'):
-                entry.pop(key, None)
-            entry.update(durum='hata')
-            entry['not'] = str(exc)[:200]
-        except OSError as exc:
-            if os.name != 'nt':
+        except (_LinkedFolder, OSError) as exc:
+            if isinstance(exc, _LinkedFolder):
+                entry.pop('yontem', None)
+                entry.pop('karakter', None)
+            elif os.name != 'nt':
                 raise
             entry.pop('ham', None)
-            entry.update(durum='hata')
-            entry['not'] = str(exc)[:200]
+            entry.update({'durum': 'hata', 'not': str(exc)[:200]})
         results.append(entry)
     return {'status': 'tamam', 'islenen': len(results), 'kartlar': results,
             'araclar': {name: bool(path) for name, path in found.items()}}
@@ -3369,8 +3099,7 @@ CHROMIUM = {'com.google.Chrome', 'com.google.Chrome.canary', 'com.brave.Browser'
             'com.vivaldi.Vivaldi', 'com.operasoftware.Opera', 'com.operasoftware.OperaGX',
             'com.operasoftware.OperaAir', 'org.chromium.Chromium'}
 MAC_SAFARI = {'com.apple.Safari', 'com.apple.SafariTechnologyPreview'}
-# Arc's dictionary differs from Chromium. Gecko has no browser AppleScript dictionary.
-# They use the same native AX role/URL contract, never an address-bar text heuristic.
+# Use AX roles for Arc and Gecko. Their AppleScript interfaces differ from Chromium's.
 MAC_AX_BROWSERS = CHROMIUM | MAC_SAFARI | {
     'company.thebrowser.Browser', 'org.mozilla.firefox', 'org.mozilla.firefoxdeveloperedition',
     'org.mozilla.nightly', 'app.zen-browser.zen', 'app.zen-browser.zen-twilight',
@@ -3381,7 +3110,6 @@ MAC_AX_NODES = 256
 
 
 def _mac_window_cursor(pid, objc, send):
-    """Window-server identity and pointer in AX's top-left screen coordinates; missing metadata disables capture."""
     import ctypes as C
     cg = C.CDLL('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics')
     cf = C.CDLL('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation')
@@ -3462,10 +3190,7 @@ def _mac_inside(point, rectangle):
 
 
 class _MacAX:
-    """Small, read-only ApplicationServices binding, used only in the killable AX child.
-
-    Every Copy/Create result is retained until close. CFEqual, not pointer equality, compares AX objects.
-    """
+    """Hold AX Copy/Create results until close. Compare AX elements with CFEqual."""
 
     def __init__(self, pid):
         import ctypes as C
@@ -3663,12 +3388,10 @@ def _mac_ax_document(ax, window):
     url = _mac_url(ax.text(document, 'AXURL'))
     if not url or ax.flag(document, 'AXLoaded') is False:
         raise ValueError('ax-document-unsettled')
-    # Gecko's AXLoaded has used a zero BUSY & STALE mask. Its progress still reports
-    # stale=0, busy=0.5, ready=1; use that independent signal when the provider has it.
+    # Gecko may report AXLoaded for stale or busy pages. Check progress independently.
     progress = ax.number(document, 'AXLoadingProgress')
     if progress is not None and (type(progress) not in (int, float) or not math.isfinite(progress) or progress != 1.0):
         raise ValueError('ax-document-unsettled')
-    # A readiness attribute appearing/disappearing between reads is also a change.
     return document, url, ax.text(document, 'AXTitle') or '', progress
 
 
@@ -3793,8 +3516,7 @@ def _mac_script_result(out, front):
 
 
 def _osascript(script, timeout=2.5, exact=False, args=()):
-    # Data never goes on argv (any local account reads it with ps): it becomes the string literals of a
-    # top-level `argv` list, and the whole script travels on stdin.
+    # Keep user data off process listings by sending AppleScript and its arguments on stdin.
     if not isinstance(args, (tuple, list)) or any(not isinstance(arg, str) or '\x00' in arg for arg in args):
         return None
     argv, feed = ['/usr/bin/osascript', '-e', script], {'stdin': subprocess.DEVNULL}
@@ -3851,11 +3573,7 @@ def mac_context(front=None):
 
 
 def _finder_selection(out):
-    """Absolute paths of the Finder script's output; [] unless every selected item is accounted for.
-
-    The script prints the item count, then one LF before each POSIX path. A path that holds a line feed
-    gives more records than items and drops the whole selection instead of a guess.
-    """
+    """Check Finder's item count so a filename containing LF cannot turn into two paths."""
     if not isinstance(out, str) or not out:
         return []
     count, *records = (out[:-1] if out.endswith('\n') else out).split('\n')  # osascript adds one LF
@@ -3866,7 +3584,6 @@ def _finder_selection(out):
 
 
 def _mac_reader_main(kind):
-    """Private AX-only endpoint. No subprocess descendants, automation or filesystem reads."""
     try:
         raw = sys.stdin.buffer.read(WIN_MESSAGE_LIMIT + 1)
         if len(raw) > WIN_MESSAGE_LIMIT or sys.platform != 'darwin' or kind != 'browser':
@@ -3912,7 +3629,6 @@ def windows_context(read_url=True):
 
 
 def _win_process_path(pid):
-    """Full path of a process's program, or None."""
     import ctypes as C
     kernel = C.WinDLL('kernel32')
     kernel.OpenProcess.argtypes, kernel.OpenProcess.restype = [C.c_uint32, C.c_int32, C.c_uint32], C.c_void_p
@@ -3929,11 +3645,9 @@ def _win_process_path(pid):
         kernel.CloseHandle(handle)
 
 
-# Process name -> the UIA class of its address bar (Brave subclasses Chromium's). Matching that class, not
-# "the first Edit", keeps a text field inside the page from being read as the address.
+# Match the browser-specific UIA class to avoid reading a text field inside the page.
 WIN_CHROMIUM = {'chrome': 'OmniboxViewViews', 'msedge': 'OmniboxViewViews', 'chromium': 'OmniboxViewViews',
                 'brave': 'BraveOmniboxViewViews', 'vivaldi': 'OmniboxViewViews'}
-# New families use committed document values, never a guessed address-bar class or scheme.
 WIN_GECKO = frozenset(('firefox', 'zen'))
 WIN_DOCUMENT_CHROMIUM = frozenset(('browser',))  # Yandex; its generic basename also needs a product path check.
 WIN_DOCUMENT_BROWSERS = WIN_GECKO | WIN_DOCUMENT_CHROMIUM | {'opera'}
@@ -3948,7 +3662,6 @@ def _com_call(obj, index, *args, argtypes=(), restype=None):
 
 
 def _uia_types():
-    """COM structures shared by the UIA and MSAA readers; ctypes stays unloaded until one of them runs."""
     import ctypes
     GUID = _win_abi_types().GUID
 
@@ -3960,10 +3673,7 @@ def _uia_types():
 
 
 class _UIAutomation:
-    """In-process IUIAutomation (no PowerShell), used only in a killable reader.
-
-    Every COM reference stays registered from before the native call until the block ends.
-    """
+    """Own UI Automation references before the native calls, including partial failures."""
 
     def __enter__(self):
         import ctypes
@@ -3997,7 +3707,6 @@ class _UIAutomation:
         return out
 
     def open(self, window):
-        """The window's element, or None when COM cannot start on this thread."""
         from ctypes import wintypes
         if not self.started:
             return None
@@ -4020,7 +3729,6 @@ class _UIAutomation:
         return self._get(element, 5, 4, condition, argtypes=(self.C.c_int, self.C.c_void_p))  # FindFirst, descendants
 
     def every(self, element, condition):
-        """FindAll among the descendants, in document order."""
         C = self.C
         found, count = self._get(element, 6, 4, condition, argtypes=(C.c_int, C.c_void_p)), C.c_int()
         if found:
@@ -4031,7 +3739,6 @@ class _UIAutomation:
                 yield item
 
     def read(self, element, ident, convert):
-        """convert(VARIANT) of GetCurrentPropertyValue; the VARIANT is cleared afterwards."""
         value = self.VARIANT()
         try:
             _com_call(element, 10, ident, self.C.byref(value), argtypes=(self.C.c_int, self.C.POINTER(self.VARIANT)))
@@ -4059,11 +3766,9 @@ def _uia_address_bar(window, class_name):
 
 
 POST_PERMALINKS = (
-    # X/Twitter: a post and its photo/video/analytics sub-pages all name the same post.
     (re.compile(r'^https://(?:www\.|mobile\.)?(?:x|twitter)\.com/([A-Za-z0-9_]{1,15})/status/(\d+)(?:[/?#]|$)', re.I),
      lambda m: 'https://x.com/%s/status/%s' % (m.group(1), m.group(2))),
-    # Instagram: a post or a reel, with or without the author's name before it. A reel's sound
-    # page (/reels/audio/<id>/) is no post: it must not become a made-up /reel/audio/ address.
+    # Exclude reel sound pages such as /reels/audio/<id> from post links.
     (re.compile(r'^https://(?:www\.)?instagram\.com/(?:[A-Za-z0-9_.]{1,30}/)?(p|reels?)/(?!audio(?:[/?#]|$))'
                 r'([A-Za-z0-9_-]{5,})(?:[/?#]|$)', re.I),
      lambda m: 'https://www.instagram.com/%s/%s/' % ('p' if m.group(1).lower() == 'p' else 'reel', m.group(2))),
@@ -4071,7 +3776,6 @@ POST_PERMALINKS = (
 
 
 def _post_permalink(href):
-    """The canonical address of the post a link belongs to, or None when it is no post link."""
     for pattern, build in POST_PERMALINKS:
         match = pattern.match(href or '')
         if match:
@@ -4083,10 +3787,7 @@ POST_SITES = ('x.com', 'twitter.com', 'instagram.com')
 
 
 def _post_site(url):
-    """True when the committed page itself is X/Twitter or Instagram.
-
-    Only there is the ARIA article under the pointer one post; a news page is one article too, whatever it embeds.
-    """
+    """Only on these sites does an article under the pointer represent a single post."""
     try:
         host = (urlparse(url or '').hostname or '').lower().rstrip('.')
     except ValueError:
@@ -4095,11 +3796,7 @@ def _post_site(url):
 
 
 def _post_title(post, article, link=''):
-    """A short card title for a post read from its article.
-
-    X reads an article as "<name> <badge> @<handle> <time> <text>": the text after the time (the post's
-    own link), prefixed by the handle, is the title. Other sites keep the text.
-    """
+    """For X keep the handle and the text following the post's own timestamp."""
     text = re.sub(r'\s+', ' ', article or '').strip()
     link = re.sub(r'\s+', ' ', link or '').strip()
     handle = re.match(r'^https://x\.com/([A-Za-z0-9_]{1,15})/status/', post or '')
@@ -4107,9 +3804,8 @@ def _post_title(post, article, link=''):
         at = text.find(link)
         mention = re.search(r'@' + re.escape(handle.group(1)) + r'(?![A-Za-z0-9_])', text, re.I)
         if mention:
-            # A name or handle can itself contain the time (@abc2h), so in "@handle · <time>" the time right
-            # after the handle splits. A time after the name but before the mention means the header omits
-            # the handle and the body mentions it: the first time splits.
+            # A handle can contain a time (@abc2h). Split after the handle unless a time
+            # already precedes it, in which case the mention belongs to the body.
             after = text.find(link, mention.end())
             header = after >= 0 and not text[mention.end():after].strip(' ·')
             if header or not 0 < at < mention.start():
@@ -4121,24 +3817,13 @@ def _post_title(post, article, link=''):
 
 
 def _uia_link_at_cursor(window, at=None, root=None, posts=False):
-    """The link under the mouse pointer inside `window` as {'value': href, 'name': text}, else None.
-
-    `root` optionally scopes UIA to a validated renderer child; pointer ownership stays top-level.
-    A hovered YouTube card plays its preview above the link, so every Hyperlink is asked for its
-    rectangle and the one containing the pointer wins.
-
-    A post's text or video is no link on X or in the Instagram feed. With `posts` (only for such a page)
-    the innermost ARIA article under the pointer then gives its first post link, its own permalink; a
-    second distinct one is the quoted post ('quote').
-    """
+    """Test link rectangles even under video previews. On feeds, fall back to the innermost post."""
     import ctypes
     from ctypes import wintypes
     user32 = ctypes.WinDLL('user32')
-    try:
+    with suppress(AttributeError):
         user32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
         user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))  # physical pixels, as UI Automation reports them
-    except AttributeError:
-        pass
     point = wintypes.POINT()
     if at is not None:
         point.x, point.y = at  # the key press position from the listener, not where the mouse is now
@@ -4155,7 +3840,6 @@ def _uia_link_at_cursor(window, at=None, root=None, posts=False):
     oleaut32.SafeArrayGetUBound.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.POINTER(ctypes.c_long)]
 
     def area(box):
-        """Width*height when a BoundingRectangle (SAFEARRAY of left, top, width, height) holds the pointer, else 0."""
         upper, data = ctypes.c_long(), ctypes.c_void_p()
         if box.vt != 0x2005 or not box.v1 or oleaut32.SafeArrayGetUBound(box.v1, 1, ctypes.byref(upper)) \
                 or upper.value != 3 or oleaut32.SafeArrayAccessData(box.v1, ctypes.byref(data)):
@@ -4244,7 +3928,6 @@ def _opera_renderer(window):
 
 
 def _opera_url(value):
-    """Opera's document/link provider must supply an explicit public HTTP(S) URL."""
     if not isinstance(value, str) or not re.match(r'https?://', value, re.I):
         return None
     try:
@@ -4254,10 +3937,7 @@ def _opera_url(value):
 
 
 def _msaa_document(window):
-    """Committed renderer document only: MSAA CHILDID_SELF, never editable address text.
-
-    Slots: get_accName=10, get_accValue=11, get_accRole=13, get_accState=14.
-    """
+    """Read only the renderer document itself. MSAA slots 10/11/13/14 are name, value, role and state."""
     import ctypes as C
     from ctypes import wintypes as W
     GUID, VARIANT, guid = _uia_types()
@@ -4316,11 +3996,7 @@ OPERA_TIMEOUT = 1.8  # the reader process start, the warm-up and the bracketing 
 
 
 def _uia_touch(window):
-    """Turn on Chromium's web accessibility with one UI Automation request; nothing found is read or returned.
-
-    An MSAA query alone does not turn it on (measured on Opera Air, 17.10.2026: four seconds of polling
-    still gave the placeholder); the window's element plus one search for the page Document does.
-    """
+    """Wake Chromium accessibility with a UIA Document query. MSAA alone may see only a placeholder."""
     with _UIAutomation() as uia:
         element = uia.open(window)
         if element:
@@ -4328,20 +4004,14 @@ def _uia_touch(window):
 
 
 def _opera_snapshot(window, at=None):
-    """Page and hovered link from one stable foreground renderer, inside the timed reader.
-
-    Chromium turns accessibility off again after a while; _uia_touch wakes it and the document is then built
-    asynchronously, so it is read again until it is there or the short warm-up ends.
-    """
+    """Wait for the document, then bracket the hover reads with renderer and page checks."""
     identity = _opera_renderer(window)
     if not identity:
         return {}
     first = _msaa_document(identity[0])
     if not first.get('value'):
-        try:
+        with suppress(Exception):
             _uia_touch(identity[0])
-        except Exception:
-            pass
     deadline = time.monotonic() + OPERA_WARMUP
     while not first.get('value') and time.monotonic() < deadline:
         time.sleep(0.05)
@@ -4373,7 +4043,6 @@ def _opera_snapshot(window, at=None):
 
 
 def _win_document_identity(window, app):
-    """Live foreground identity of a window of `app`, one of WIN_GECKO or WIN_DOCUMENT_CHROMIUM."""
     import ctypes as C
     import ntpath
     user = C.WinDLL('user32')
@@ -4427,11 +4096,7 @@ def _win_msaa_types(pointer_type=None):
 
 
 class _WindowsMSAA:
-    """Read-only IAccessible adapter, owned wholly by a killable browser helper process.
-
-    Nodes are (IAccessible pointer, child ID). Every acquired COM reference remains alive until
-    close, so IUnknown identity cannot be reused during the snapshot.
-    """
+    """Retain each IAccessible reference until close so IUnknown identities cannot be reused."""
     def __init__(self):
         import ctypes as C
         self.C, self.T = C, _win_msaa_types()
@@ -4457,11 +4122,9 @@ class _WindowsMSAA:
 
     def close(self):
         for obj in reversed(self.owned):
-            try:
+            with suppress(Exception):
                 if obj:
                     _com_call(obj, 2, restype=self.C.c_uint32)  # IUnknown::Release returns ULONG, not HRESULT.
-            except Exception:
-                pass
         self.owned.clear()
         if self.started >= 0:
             self.ole.CoUninitialize()
@@ -4587,16 +4250,13 @@ GECKO_BRANDS = {'firefox': r'Mozilla Firefox|Firefox Developer Edition|Firefox N
 
 
 def _gecko_ordinary_window(title, app):
-    """Whether the title is that of an ordinary window. A private or unrecognised window's page is never read."""
+    """A private or unrecognised window's page is never read."""
     title = re.sub('[\u200e\u200f\u202a-\u202e\u2066-\u2069]', '', title or '').strip()  # direction marks
     return bool(re.search(r'(?:^|\s[-–—]\s+)(?:' + GECKO_BRANDS[app] + ')$', title))
 
 
 def _gecko_sight(provider, node):
-    """One read of a visible document: (address, title, rectangle), or None.
-
-    Firefox 162 answers every tree walk with a new COM object (#1667), so two reads are compared by these.
-    """
+    """Compare address, title and bounds. Firefox 162 gives each tree walk a fresh COM object (#1667)."""
     if provider.integer(node, 13) != 15 or provider.integer(node, 14) & (0x800 | 0x8000 | 0x10000):
         return None  # not a DOCUMENT, or BUSY, INVISIBLE, OFFSCREEN
     left, top, width, height = provider.rectangle(node)
@@ -4608,8 +4268,7 @@ def _gecko_sight(provider, node):
 
 def _gecko_document(provider, root, limit=512):
     """Exactly one visible top-level document, (node, sight); stop before iframe/content descendants."""
-    # Firefox DocAccessible typeChrome -> CHROME_WINDOW -> MSAA APPLICATION (14).
-    # Do not special-case chrome:// strings if an unexpected provider reports DOCUMENT instead.
+    # Firefox chrome is APPLICATION (14). Count every DOCUMENT, including internal pages.
     pending, seen, found = [(root, 0)], set(), []
     while pending:
         node, depth = pending.pop()
@@ -4670,8 +4329,7 @@ def _gecko_hover(provider, target, at):
             value = _opera_url(provider.text(node, 11))
             if not value or found:
                 return {}
-            # The place stays private but is part of equality between the two reads: a page that moved
-            # under the pointer is read as moved, even where the next link has the same href and name.
+            # Compare geometry privately so an identical link moving under the cursor invalidates the read.
             found.append({'value': value, 'name': re.sub(r'\s+', ' ', provider.text(node, 10)).strip(),
                           '_place': (left, top, width, height)})
         node = provider.parent(node)
@@ -4699,8 +4357,7 @@ def _gecko_snapshot(window, app, at=None):
         except Exception:
             hovered = {}
         second = _gecko_document(provider, provider.root(window))
-        # The first node is still held: after a navigation or a tab switch it is gone, hidden or changed,
-        # even where the new document has the same address, title and place.
+        # Recheck the held node to detect navigation even to a page with identical title, URL and bounds.
         if not second or second[1] != seen or _gecko_sight(provider, held) != seen \
                 or _win_document_identity(window, app) != identity:
             return {}
@@ -4723,7 +4380,6 @@ def _document_browser_snapshot(window, app, at=None):
 
 
 def _windows_document_snapshot(window, app, at=None, cancel=None):
-    """Page and hovered link of one of WIN_DOCUMENT_BROWSERS, read together by one reader process."""
     request = {'hwnd': int(window)}
     if at is not None:
         request['at'] = [int(at[0]), int(at[1])]
@@ -4734,11 +4390,7 @@ def _windows_document_snapshot(window, app, at=None, cancel=None):
 
 
 def _chromium_committed_url(window, class_name):
-    """The page address; an omitted omnibox scheme is resolved by the real document in the same timed child.
-
-    A focused or unreadable address bar never enables the renderer fallback, and the box must still be
-    unfocused and unchanged after it.
-    """
+    """Recover a hidden scheme only from the real document between two identical unfocused reads."""
     if _win_foreground({'hwnd': window}) != window:
         return None
     first = _uia_address_bar(window, class_name)
@@ -4750,8 +4402,7 @@ def _chromium_committed_url(window, class_name):
     if re.search(r'\s|[\\]', first):
         return None
     try:
-        # Parse a network-path reference, without choosing a protocol. Searches, pseudo-schemes,
-        # credentials and malformed ports cannot initiate a document read from this branch.
+        # Check as a network-path reference before attempting to read the document.
         parsed = urlparse('//' + first)
         if not parsed.hostname or '.' not in parsed.hostname or parsed.username is not None \
                 or parsed.password is not None or parsed.port == 0:
@@ -4763,8 +4414,7 @@ def _chromium_committed_url(window, class_name):
     if not value:
         return None
     displayed = value.partition('://')[2]
-    # Chromium hides a trailing root slash and one leading "www." (measured on Brave 158). Any other
-    # difference (percent decoding, IDN formatting) needs device evidence and is not accepted.
+    # Accept only the hidden trailing root slash and one leading www. that Chromium omits.
     document = urlparse(value)
     root_slash = document.path == '/' and not document.query and not document.fragment
     shown = (displayed, displayed[4:]) if displayed.startswith('www.') else (displayed,)
@@ -4776,23 +4426,19 @@ def _chromium_committed_url(window, class_name):
 
 
 def tab_url(value):
-    """Only explicit, safe HTTP(S) values are URLs; never invent an omitted browser scheme."""
     return _opera_url(value.strip()) if isinstance(value, str) else None
 
 
 def windows_browser_url(window, app, cancel=None):
-    """A committed page URL from an existing omnibox or an explicitly allowlisted document."""
     app = (app or '').lower()
     if not window or app not in WIN_DOCUMENT_BROWSERS and app not in WIN_CHROMIUM:
         return None
-    try:
+    with suppress(AttributeError):
         import ctypes
         user = ctypes.windll.user32
         user.IsHungAppWindow.argtypes = [ctypes.c_void_p]
         if user.IsHungAppWindow(window):
             return None
-    except AttributeError:
-        pass
     if app in WIN_DOCUMENT_BROWSERS:
         return _opera_url(_windows_document_snapshot(window, app, cancel=cancel).get('value'))
     # Scheme-omitted Chromium omnibox values fall back to _opera_snapshot(), hence its budget.
@@ -4801,12 +4447,7 @@ def windows_browser_url(window, app, cancel=None):
 
 
 def windows_hovered_link(window, app, at=None, cancel=None, extra=None, posts=False):
-    """(url, text) of a real link under the pointer in a WIN_CHROMIUM browser, e.g. a video card on a home page.
-
-    `at` is the pointer position recorded at the key press (physical pixels); without it the current one.
-    A quoted post inside the pointed post is stored as extra['quote'] when `extra` is a dict.
-    `posts` (the page is X/Instagram, _post_site) lets a post under the pointer name its permalink.
-    """
+    """Return the link under the pointer and optionally record a quoted post in extra."""
     if not window or (app or '').lower() not in WIN_CHROMIUM:
         return None, None
     request = {'hwnd': int(window)}
@@ -4834,7 +4475,6 @@ def _win_browser(app):
 
 
 def _win_page_title(window_title, app):
-    """Remove browser branding, with the profile name some browsers put after it."""
     title = str(window_title or '').strip()
     key = _win_browser(app)
     if key:
@@ -4844,7 +4484,6 @@ def _win_page_title(window_title, app):
 
 
 def _win_foreground(context):
-    """Reject switched windows, including contexts from a pre-HWND listener."""
     import ctypes
     user32 = ctypes.WinDLL('user32')
     user32.GetForegroundWindow.restype = ctypes.c_void_p
@@ -4928,7 +4567,6 @@ def windows_enrich(context, cancel=None):
 
 
 def _win_window_png(hwnd):
-    """The window's rendered pixels as (PNG, width, height), or None. Per-monitor DPI so the frame is exact."""
     import ctypes
     from ctypes import wintypes
     user32, gdi32 = ctypes.WinDLL('user32'), ctypes.WinDLL('gdi32')
@@ -4953,12 +4591,10 @@ def _win_window_png(hwnd):
     if not hwnd or user32.IsIconic(hwnd) or user32.GetForegroundWindow() != hwnd:
         return None
     previous = None
-    try:
+    with suppress(AttributeError):
         user32.SetThreadDpiAwarenessContext.argtypes = [handle]
         user32.SetThreadDpiAwarenessContext.restype = handle
         previous = user32.SetThreadDpiAwarenessContext(handle(-4))  # PER_MONITOR_AWARE_V2 for this thread only
-    except AttributeError:
-        pass
     screen = memory = bitmap = None
     try:
         rect = wintypes.RECT()
@@ -4996,7 +4632,6 @@ def _win_window_png(hwnd):
 
 
 def _temp_picture(name, png, width, height):
-    """A captured picture in a temp folder of its own; _drop_image removes both when it is not kept."""
     folder = tempfile.mkdtemp(prefix='beyin-yakala-')
     try:
         path = Path(folder) / (name + datetime.now().strftime('%Y%m%d-%H%M%S') + '.png')
@@ -5009,7 +4644,7 @@ def _temp_picture(name, png, width, height):
 
 def window_image(context, cancel=None):
     """WGC then PrintWindow, never a desktop rectangle. All native waits live in disposable children."""
-    try:
+    with suppress(Exception):
         hwnd = _win_foreground(context)
         if not hwnd:
             return None
@@ -5027,13 +4662,10 @@ def window_image(context, cancel=None):
                 return None
             return dict(_temp_picture('pencere-', raw[:info[2]], *info[:2]),
                         method='WGC' if kind == 'wgc' else 'PrintWindow')
-    except Exception:
-        pass
     return None
 
 
 def _win_focus(hwnd):
-    """Normal foreground request using the listener's grant; never join another input queue."""
     import ctypes
     user32 = ctypes.WinDLL('user32')
     user32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
@@ -5094,44 +4726,41 @@ def clipboard_fresh(vault, number, state=None, baseline=None, generation=None):
 def _clipboard_saved(vault, number, state=None, generation=None):
     if not number:
         return
-    try:
+    with suppress(OSError):
         path = Path(state or resolve_state(Path(vault))) / 'yakala' / 'pano-sira.txt'
         path.parent.mkdir(parents=True, exist_ok=True)
         value = dict(sequence=number, generation=generation) if generation else number
         _atomic_text(path, json.dumps(value, ensure_ascii=True))
-    except OSError:
-        pass
 
 
 def windows_sources(context, clip, fresh, image=None, shot=None):
-    """Pure source decisions. All alternatives survive, even when another is initially selected."""
-    sources = []
+    sources, pages = [], {}
 
     def add(kind, value, label, on, key, title=None, picture=None, clipboard=False):
-        if kind == 'url' and value and any(source['kind'] == 'url' and canonical(source['value']) == canonical(value)
-                                          for source in sources):
+        if not value:
             return
-        if value:
-            sources.append(dict(kind=kind, value=value, label=label, on=bool(on), key=key, title=title, image=picture,
-                                clipboard=clipboard or key in ('p', 'm', 'g')))
+        source = dict(kind=kind, value=value, label=label, on=bool(on), key=key, title=title,
+                      image=picture, clipboard=clipboard or key in ('p', 'm', 'g'))
+        if kind == 'url':
+            first = pages.setdefault(canonical(value), source)
+            if first is not source:
+                if key == 'p' and fresh:
+                    first['clipboard'] = True
+                return
+        sources.append(source)
+
     copied_url = tab_url(clip) if re.match(r'^https?://', clip, re.I) else None
     hovered, page = context.get('url_imlec'), context.get('url')
-    # A link read from the browser is what the key was pressed for; without one a fresh clipboard leads.
+    # A link read from the browser is what the key was pressed for. Without one a fresh clipboard leads.
     clipboard_leads = fresh and not (hovered or page)
     add('url', hovered, 'İmlecin altındaki bağlantı', True, 'i', context.get('baslik_imlec'))
     add('url', page, 'Etkin sayfa', not hovered, 's', context.get('baslik'))
     add('url', context.get('url_alinti'), 'Alıntılanan gönderi', False, 'a')
-    same = next((source for source in sources if source['kind'] == 'url' and copied_url and
-                 canonical(source['value']) == canonical(copied_url)), None)
-    if copied_url and not same:
-        add('url', copied_url, 'Pano bağlantısı', clipboard_leads, 'p')
-    elif same and fresh:
-        same['clipboard'] = True  # the copied link is this source, whatever its position
+    add('url', copied_url, 'Pano bağlantısı', clipboard_leads, 'p')
     if clip and not copied_url and fresh:
         add('text', clip, 'Pano metni', clipboard_leads, 'm')
     for picture, label, on, key in ((image, 'Pano görüntüsü', clipboard_leads, 'g'),
-                                    # Whatever window was in front (chat, mail, a password manager) is never attached
-                                    # unasked: `isle` hands a picture to the agent as is. Alt+W or a click adds it.
+                                    # Window shots can contain private data. They always require a selection.
                                     (shot, 'Pencere görüntüsü', False, 'w')):
         if picture:
             add('file', picture['path'], label, on, key, picture=picture)
@@ -5159,11 +4788,7 @@ def _source_arguments(sources):
 
 
 def _browser_source_choices(context, clip='', image=None, fresh=False):
-    """Offer a verified desktop hover and its page without hiding clipboard alternatives.
-
-    macOS/Linux readers bind the hover to a committed page. Their ordinary page-only,
-    file-manager and clipboard capture flows keep the original preview and controls.
-    """
+    """Show alternatives only for a verified hover alongside its page. Files retain their own preview."""
     if context.get('dosyalar'):
         return None
     page, hovered = _opera_url(context.get('url')), _opera_url(context.get('url_imlec'))
@@ -5192,12 +4817,7 @@ def _source_shortcut(event):
 
 
 def _typed_char(char, keysym_num, windows=None):
-    """The character a Windows key press really typed when Tk delivered it as '?', else None (#994).
-
-    Windows Tk decodes through the keyboard layout's ANSI code page, so a letter outside it (ə on cp1254)
-    arrives as '?' while keysym_num still holds its code point, bare or with X11's 0x1000000 offset.
-    0xFE00-0xFFFF is Tk's own key-name block (dead keys, BackSpace, F1, Shift).
-    """
+    """Recover a letter outside the ANSI code page (ə on cp1254), which Windows Tk delivers as ? (#994)."""
     if not (os.name == 'nt' if windows is None else windows) or char != '?':
         return None
     if isinstance(keysym_num, bool) or not isinstance(keysym_num, int):
@@ -5213,7 +4833,6 @@ def _typed_char(char, keysym_num, windows=None):
 
 
 def _source_row_layout(count, room):
-    """(card height, gap): two-line cards while they fit `room`, else one-line cards (scrolled past that)."""
     if count * 66 - 8 <= room:
         return 58, 8
     return max(36, min(44, (room + 4) // max(count, 1))) - 4, 4
@@ -5229,22 +4848,16 @@ CHECK_BOX, CHECK_BOX_CHECKED = '\ue739', '\ue73d'  # Checkbox, CheckboxComposite
 
 
 def _check_glyph_font(families, windows=None):
-    """The Windows icon font that draws a check box, or None.
-
-    Tk on Windows draws polygons without anti-aliasing and Segoe UI has no '✓'; the icon font is smooth.
-    """
+    """Use the Windows icon font for smooth checkboxes when available."""
     if not (os.name == 'nt' if windows is None else windows):
         return None
     return next((family for family in WIN_ICON_FONTS if family in families), None)
 
 
 def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt', entry=None, reveal=None, layout=(58, 8)):
-    """Independent source cards with a check box and a shortcut badge; consume shortcuts before Entry's class bindings.
-
-    `layout` is (card height, gap); a height under 50 means one-line cards: name, then what it holds after it.
-    """
+    """Bind shortcuts before Entry's class bindings. Short rows show label and detail side by side."""
     import tkinter.font as tkfont
-    tiles, shortcuts = [], {}
+    shortcuts = {}
     P, (height, gap) = PALETTE, layout
     compact = height < 50
     name_font, detail_font, badge_font = _font(12, 'bold'), _font(11), _font(10, 'bold')
@@ -5253,24 +4866,7 @@ def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt',
     icons = _check_glyph_font(set(getattr(tkfont, 'families', lambda **_options: ())(root=root)))
     mark = 9 if height >= 40 else 8
 
-    def paint():
-        for tile in tiles:
-            on, hover = tile['source']['on'], tile['hover'] and not tile['source']['on']
-            canvas.itemconfigure(tile['card'], fill=P['selected'] if on else P['card'],
-                                 outline=P['accent'] if on else P['faint'] if hover else P['card_line'])
-            canvas.itemconfigure(tile['name'], fill=P['text'] if on else P['soft'])
-            canvas.itemconfigure(tile['detail'], fill=P['soft'] if on else P['muted'])
-            if tile['fill'] is not None:
-                canvas.itemconfigure(tile['fill'], state='normal' if on else 'hidden')
-                canvas.itemconfigure(tile['mark'], state='hidden' if on else 'normal', fill=P['soft'] if hover else P['faint'])
-            else:
-                canvas.itemconfigure(tile['mark'], fill=P['accent'] if on else '', outline=P['accent'] if on else P['faint'])
-            canvas.itemconfigure(tile['tick'], state='normal' if on and tile['fill'] is None else 'hidden')
-            if tile['badge'] is not None:
-                canvas.itemconfigure(tile['badge'], fill=P['chip'] if on else P['key'], outline=P['accent'] if on else P['key_line'])
-                canvas.itemconfigure(tile['keys'], fill=P['chip_text'] if on else P['muted'])
-
-    for index, source in enumerate(sources):
+    def draw_row(index, source, y):
         middle = y + height / 2
         card = _round_rect(canvas, pad, y, width - pad, y + height, 12, fill=P['card'], outline=P['card_line'])
         cx = pad + 18 + mark
@@ -5297,53 +4893,69 @@ def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt',
             picture['thumb'] = thumb
             thumb_item = canvas.create_image(right, middle, image=thumb, anchor='e')
             right -= thumb.width() + 12
-        # A link shows the address itself, so what will be saved can be checked before Enter.
         value = source['value'] if source['kind'] == 'url' else (source.get('title') or source['value'])
         if picture:
             value = '%d×%d' % (picture['width'], picture['height'])
             if picture.get('method'):
                 value += ' · ' + picture['method']
         value = _first_line(value, 200)
-        if compact:
-            name = _fit(canvas, source['label'], name_font, (right - text_x) * 0.6)
-            name_item = canvas.create_text(text_x, middle, anchor='w', font=name_font, text=name)
-            detail_x = text_x + name_measure(name) + 12
-            detail = canvas.create_text(detail_x, middle, anchor='w', font=detail_font,
-                                        text=_fit(canvas, value, detail_font, right - detail_x))
-        else:
-            name_item = canvas.create_text(text_x, middle - 10, anchor='w', font=name_font,
-                                           text=_fit(canvas, source['label'], name_font, right - text_x))
-            detail = canvas.create_text(text_x, middle + 11, anchor='w', font=detail_font,
-                                        text=_fit(canvas, value, detail_font, right - text_x))
-        tile = dict(source=source, card=card, name=name_item, detail=detail, mark=shape, tick=tick, fill=fill,
-                    badge=badge, keys=keys_text, hover=False)
-        tiles.append(tile)
+        space = right - text_x
+        name = _fit(canvas, source['label'], name_font, space * 0.6 if compact else space)
+        name_y, detail_y = (middle, middle) if compact else (middle - 10, middle + 11)
+        detail_x = text_x + name_measure(name) + 12 if compact else text_x
+        name_item = canvas.create_text(text_x, name_y, anchor='w', font=name_font, text=name)
+        detail = canvas.create_text(detail_x, detail_y, anchor='w', font=detail_font,
+                                    text=_fit(canvas, value, detail_font, right - detail_x))
+        hovered = False
 
-        def toggle(_event=None, chosen=source, row=index):
-            _source_toggle(sources, chosen)
+        def paint():
+            on = source['on']
+            border = P['accent'] if on else P['faint'] if hovered else P['card_line']
+            canvas.itemconfigure(card, fill=P['selected'] if on else P['card'], outline=border)
+            canvas.itemconfigure(name_item, fill=P['text'] if on else P['soft'])
+            canvas.itemconfigure(detail, fill=P['soft'] if on else P['muted'])
+            if fill is not None:
+                canvas.itemconfigure(fill, state='normal' if on else 'hidden')
+                canvas.itemconfigure(shape, state='hidden' if on else 'normal',
+                                     fill=P['soft'] if hovered and not on else P['faint'])
+            else:
+                canvas.itemconfigure(shape, fill=P['accent'] if on else '', outline=P['accent'] if on else P['faint'])
+            canvas.itemconfigure(tick, state='normal' if on and fill is None else 'hidden')
+            if badge is not None:
+                canvas.itemconfigure(badge, fill=P['chip'] if on else P['key'], outline=P['accent'] if on else P['key_line'])
+                canvas.itemconfigure(keys_text, fill=P['chip_text'] if on else P['muted'])
+
+        def toggle(_event=None):
+            _source_toggle(sources, source)
             paint()
             if reveal:
-                reveal(row)
+                reveal(index)
             return 'break'
 
-        def hover(entered, tile=tile):
-            tile['hover'] = entered
+        def hover(entered):
+            nonlocal hovered
+            hovered = entered
             canvas.configure(cursor='hand2' if entered else '')
             paint()
+
+        paint()
         for item in (card, fill, shape, tick, name_item, detail, badge, keys_text, thumb_item):
             if item is None:
                 continue
             canvas.tag_bind(item, '<Button-1>', toggle)
-            canvas.tag_bind(item, '<Enter>', lambda _event, tile=tile: hover(True, tile))
-            canvas.tag_bind(item, '<Leave>', lambda _event, tile=tile: hover(False, tile))
+            canvas.tag_bind(item, '<Enter>', lambda _event: hover(True))
+            canvas.tag_bind(item, '<Leave>', lambda _event: hover(False))
         if thumb_item is not None and os.name == 'nt':
-            # The thumbnail is too small to read; a click on it opens the image large and leaves the selection.
-            def preview(_event=None, picture=picture):
+            # Preview clicks leave the selection unchanged.
+            def preview(_event=None):
                 _image_preview(root, picture, entry)
                 return 'break'
             canvas.tag_bind(thumb_item, '<Button-1>', preview)
         if source['key']:
             shortcuts[source['key']] = toggle
+
+    for index, source in enumerate(sources):
+        draw_row(index, source, y)
         y += height + gap
 
     def shortcut(event):
@@ -5354,17 +4966,11 @@ def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt',
     root.bind('<' + key_label + '-KeyPress>', shortcut)
     if entry is not None:
         entry.bind('<' + key_label + '-KeyPress>', shortcut)
-    paint()
     return y
 
 
 def _escape_scope(front, source, popup, own=()):
-    """What a global Esc does while the popup is open: None (Tk's own binding handles it, or no
-    window), 'consume' (the source page is in front: close the popup, keep Esc from the page) or
-    'pass' (another window was clicked: close the popup and let that window see Esc too).
-
-    `own` holds the popup's other windows (an image preview, a Hatırla window opened beside it):
-    their Esc is theirs, not the popup's."""
+    """Leave companion windows alone. Only swallow Esc when the source window is in front."""
     if not front or front == popup or front in own:
         return None
     return 'consume' if source and front == source else 'pass'
@@ -5375,7 +4981,6 @@ RECALL_WATCH_MS = 200
 
 
 def _recall_process_alive(proc):
-    """Whether a launched Hatırla child process is still running."""
     poll = getattr(proc, 'poll', None)
     if not callable(poll):
         return False
@@ -5386,10 +4991,7 @@ def _recall_process_alive(proc):
 
 
 def _recall_starting(data, now=None):
-    """Whether the side-by-side Hatırla launched last is still coming up: alive, window never seen, in grace.
-
-    The window's life decides, not the process's: after Esc the process may still finish a sync.
-    """
+    """A process can outlive its window during sync. Wait only until the first window appears."""
     started = data.get('_recall_started')
     if data.get('_recall_seen') or not isinstance(started, (int, float)):
         return False
@@ -5399,7 +5001,6 @@ def _recall_starting(data, now=None):
 
 
 def _recall_prototypes(user32):
-    """The user32 calls _find_recall_window makes; set up before a keyboard hook uses them."""
     import ctypes
     handle = ctypes.c_void_p
     user32.FindWindowExW.argtypes = [handle, handle, ctypes.c_wchar_p, ctypes.c_wchar_p]
@@ -5410,7 +5011,6 @@ def _recall_prototypes(user32):
 
 
 def _find_recall_window(pid, user32=None, *, configure=True):
-    """Return the HWND of our visible Hatırla Tk window owned by `pid` on Windows, or None."""
     if type(pid) is not int or pid <= 0:
         return None
     try:
@@ -5438,12 +5038,9 @@ def _find_recall_window(pid, user32=None, *, configure=True):
 
 
 def _focus_existing_recall(pid):
-    """Bring our already-open Hatırla window to the foreground on Windows; return its HWND or None.
-
-    Windows may refuse the focus change; the HWND is still returned, so the caller launches no second one.
-    """
+    """Return the existing window even if Windows denies focus, to avoid opening another."""
     hwnd = None
-    try:
+    with suppress(AttributeError, OSError, TypeError, ValueError):
         import ctypes
         user32 = ctypes.WinDLL('user32')
         hwnd = _find_recall_window(pid, user32)
@@ -5455,13 +5052,10 @@ def _focus_existing_recall(pid):
             user32.ShowWindow(hwnd, 9)  # SW_RESTORE
         user32.SetForegroundWindow.argtypes, user32.SetForegroundWindow.restype = [ctypes.c_void_p], ctypes.c_int
         user32.SetForegroundWindow(hwnd)
-    except (AttributeError, OSError, TypeError, ValueError):
-        pass  # whatever failed after the lookup, a found window stays found
     return hwnd
 
 
 def _escape_own_windows(root, user32=None, *, configure=True):
-    """Companion window HWNDs whose Esc belongs to them, not the capture popup."""
     data = getattr(root, '__dict__', {})
     handles = set(data.get('_preview_windows') or ())
     if data.get('_recall_side_active'):
@@ -5472,31 +5066,22 @@ def _escape_own_windows(root, user32=None, *, configure=True):
 
 
 def _recall_side_env(root, tcl_error):
-    """Geometry, window handle and PID of the open capture popup for a side-by-side Hatırla window."""
     env = {}
     errors = (AttributeError, OSError, TypeError, ValueError, tcl_error)
-    try:
+    with suppress(*errors):
         vals = (root.winfo_rootx(), root.winfo_rooty(), root.winfo_width(), root.winfo_height())
         if all(type(v) is int for v in vals) and vals[2] > 0 and vals[3] > 0:
             env['BEYIN_HATIRLA_YANINDA'] = '%d,%d,%d,%d' % vals
-    except errors:
-        pass
-    try:
+    with suppress(*errors):
         hwnd = _win_hwnd(root)
         if type(hwnd) is int and hwnd > 0:
             env['BEYIN_HATIRLA_YAKALA_HWND'] = str(hwnd)
             env['BEYIN_HATIRLA_YAKALA_PID'] = str(os.getpid())
-    except errors:
-        pass
     return env
 
 
 def _win_escape_modified(event):
-    """Whether an Esc that reached the popup carries Shift, Ctrl, Alt or Win: the hook's rule for Tk.
-
-    event.state holds Shift 0x1, Control 0x4 and Alt 0x20000, next to lock states that do not count. Tk
-    leaves the Windows key out of it; GetKeyState reads that as of this key message on the GUI thread.
-    """
+    """Tk reports Shift, Ctrl and Alt. Query Win keys as of this message on the GUI thread."""
     if getattr(event, 'state', 0) & 0x20005:
         return True
     try:
@@ -5509,10 +5094,7 @@ def _win_escape_modified(event):
 
 
 def _win_escape_guard(root, popup, source, dismiss):
-    """Esc closes the open popup wherever the keyboard focus went, until the popup closes.
-
-    Without the focus Tk never receives the key, so a low-level hook does.
-    """
+    """Keep Esc available when the popup lacks focus and Tk will not receive the key."""
     import ctypes
     user32 = ctypes.WinDLL('user32', use_last_error=True)
     handle = ctypes.c_void_p
@@ -5559,8 +5141,7 @@ def _win_escape_guard(root, popup, source, dismiss):
     kernel32.GetModuleHandleW.argtypes, kernel32.GetModuleHandleW.restype = [ctypes.c_wchar_p], handle
     hook = user32.SetWindowsHookExW(13, callback, kernel32.GetModuleHandleW(None), 0)  # WH_KEYBOARD_LL
     if hook:
-        # One snapshot outside the callback covers modifiers already held at installation;
-        # subsequent key down/up events maintain the state (left and right independently).
+        # Seed held modifiers before installing the hook. Track left and right keys independently.
         for key in (0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C):
             if user32.GetAsyncKeyState(key) & 0x8000:
                 modifiers.add(key)
@@ -5590,7 +5171,6 @@ def _win_escape_guard(root, popup, source, dismiss):
 
 
 def _try(command, timeout=5):
-    """(returncode, stdout); (None, '') when the tool is missing or hangs."""
     try:
         code, out, _ = _run(command, timeout)
         return code, out
@@ -5599,7 +5179,6 @@ def _try(command, timeout=5):
 
 
 def _linux_clipboard():
-    """Clipboard text through one helper: wl-paste on Wayland (the reader the window uses), else xclip or xsel."""
     text = _wl_paste()
     if text is None:
         for name, options in (('xclip', ['-o', '-selection', 'clipboard']), ('xsel', ['-ob'])):
@@ -5611,7 +5190,6 @@ def _linux_clipboard():
 
 
 def _file_uri_path(line):
-    """Path of a local file:// URI; None for other text and for a URI that names another machine."""
     match = re.fullmatch(r'file://(?:localhost)?(/.*)', line)
     return unquote(match.group(1)) if match else None
 
@@ -5637,7 +5215,6 @@ def _linux_x11_session():
 
 
 def _linux_process_identity(pid):
-    """OS process metadata only. No browser profiles, command lines or session files."""
     if type(pid) is not int or not 0 < pid < 2 ** 31:
         return None
     try:
@@ -5783,7 +5360,6 @@ class _LinuxX11:
 
 
 class _LinuxAtspi:
-    """Small libatspi C binding, with explicit ownership and no Python GI dependency."""
 
     def __init__(self):
         import ctypes as C
@@ -5851,8 +5427,7 @@ class _LinuxAtspi:
         value = getattr(self.lib, 'atspi_' + name)(*args, self.C.byref(error))
         if error:
             try:
-                # Some libatspi methods allocate an empty/sentinel output even on
-                # GError (notably Component.get_extents). The caller still owns it.
+                # Free even partial results on GError, including Component.get_extents.
                 if value and cleanup:
                     cleanup(value)
             finally:
@@ -5864,8 +5439,7 @@ class _LinuxAtspi:
         if not pointer:
             return ''
         try:
-            # libc returns a NUL-terminated allocation. Read one byte at a time up to
-            # the cap; string_at(pointer, cap) would read beyond a short allocation.
+            # Read up to NUL one byte at a time. A fixed-size read could exceed a short allocation.
             raw = bytearray()
             data = self.C.cast(pointer, self.C.POINTER(self.C.c_ubyte))
             for index in range(limit + 1):
@@ -6017,9 +5591,7 @@ def _linux_document(api, frame, attribute):
 
 
 def _linux_link_at_point(api, document, point, frame):
-    """Point-hit descent plus bounded ancestry, only inside the selected committed document."""
-    # Start at the window to respect a browser-chrome overlay above the document.
-    # A document-only hit test could otherwise see through a sibling dialog/panel.
+    # Start at the frame so a dialog over the document blocks links behind it.
     node, seen = frame, set()
     for _ in range(32):
         if node in seen or not _linux_visible(api.states(node)) or not _linux_contains(api.rect(node), point):
@@ -6109,7 +5681,6 @@ def _linux_reader_main(kind):
 
 
 def linux_browser_context():
-    """Browser-only data; unavailable/Wayland/ambiguous providers give an empty mapping."""
     if not _linux_x11_session():
         return {}
     result = _process_packet([sys.executable, str(Path(__file__).resolve()), '_linux-read', 'browser'],
@@ -6129,24 +5700,18 @@ def linux_browser_context():
     return context
 
 
-# Clipboard targets a file manager offers for copied files. A web page can write any plain text to the
-# clipboard, but not these, so only they become a file list; `file://` lines in plain text stay text.
+# Only file-list targets can supply file paths. A page can put arbitrary file:// URLs in plain text.
 LINUX_FILE_LIST_TYPES = ('text/uri-list', 'x-special/gnome-copied-files')
 
 
-# "Do not capture" markers a password manager puts next to a copied secret (nspasteboard.org; KDE's
-# hint, which KeePassXC also sets on X11; Microsoft's clipboard monitor opt-out, which Hatirla writes
-# too). Yakala reads the clipboard like any monitor: a marked clipboard is never offered.
+# Honor password manager and clipboard monitor opt-outs before reading any format.
 MAC_CONCEALED_TYPES = frozenset({'org.nspasteboard.ConcealedType', 'org.nspasteboard.TransientType'})
 LINUX_CONCEALED_TYPES = frozenset({'x-kde-passwordManagerHint'})
 WIN_CONCEALED_FORMATS = ('ExcludeClipboardContentFromMonitorProcessing', 'Clipboard Viewer Ignore')
 
 
 def _linux_clipboard_targets():
-    """(read command without its target, offered targets) of wl-paste on Wayland, else xclip; None without either.
-
-    xsel cannot list targets, so neither copied files nor a password manager's marker can be seen through it.
-    """
+    """Return a read command and available formats. xsel cannot list them."""
     tool = _which('wl-paste') if os.environ.get('WAYLAND_DISPLAY') else None
     if tool:
         listing, read = [tool, '--list-types'], [tool, '--no-newline', '--type']
@@ -6160,7 +5725,6 @@ def _linux_clipboard_targets():
 
 
 def _mac_pasteboard_types(board=None):
-    """Type names on the general (or the given) pasteboard; an empty set when AppKit cannot be asked."""
     import ctypes
     pool = None
     try:
@@ -6182,7 +5746,6 @@ def _mac_pasteboard_types(board=None):
 
 
 def _tk_clipboard_targets(root):
-    """Targets Tk itself lists for the clipboard (X11 or XWayland); an empty set when it cannot."""
     try:
         listed = root.clipboard_get(type='TARGETS') if root is not None else ''
     except Exception:
@@ -6193,11 +5756,7 @@ def _tk_clipboard_targets(root):
 
 
 def _clipboard_concealed(root=None):
-    """True when the macOS or Linux clipboard carries a password manager's "do not capture" marker.
-
-    Without wl-paste or xclip the window reads the text through Tk, so Tk lists the targets. A listing
-    that fails counts as unmarked.
-    """
+    """Look for password manager opt-outs, including on the Tk clipboard fallback."""
     if sys.platform == 'darwin':
         return bool(MAC_CONCEALED_TYPES & _mac_pasteboard_types())
     if sys.platform.startswith('linux'):
@@ -6208,7 +5767,6 @@ def _clipboard_concealed(root=None):
 
 
 def _linux_clipboard_files(targets):
-    """Paths copied in a file manager, given _linux_clipboard_targets(); None when there is no file list."""
     if not targets:
         return None
     read, offered = targets
@@ -6226,7 +5784,6 @@ def _linux_clipboard_files(targets):
 
 
 def _linux_clipboard_context():
-    """Portable fallback: copied files, one copied link or plain text; nothing from a concealed clipboard."""
     targets = _linux_clipboard_targets()
     if targets and LINUX_CONCEALED_TYPES & targets[1]:
         return {}
@@ -6245,12 +5802,10 @@ def linux_context():
     context = linux_browser_context()
     copied = _linux_clipboard_context()
     if copied.get('dosyalar'):
-        # The file preview owns this capture. An unseen browser URL could deduplicate
-        # against an older page card and silently skip copying these files on POSIX.
+        # Do not let a hidden page URL redirect a file capture to an older card.
         return copied
     if context:
-        # Preserve copied text. The popup reads a copied URL as its own source;
-        # it must not overwrite the independently attested current browser page.
+        # Keep the verified browser URL. The popup offers a copied URL separately.
         context.update({key: value for key, value in copied.items() if key != 'url'})
         return context
     return copied
@@ -6268,7 +5823,6 @@ def gather_context():
 
 # ---------------------------------------------------------------- popup
 
-# Warm neutrals with one terracotta accent. `card_on` / `chip` are the accent's tint, `field` is the note box.
 PALETTES = {
     'dark': {'bg': '#262624', 'card': '#2E2D2B', 'selected': '#3A2F29', 'card_line': '#403E3A', 'line': '#403E3A',
              'text': '#F5F4EE', 'soft': '#C9C6BC', 'muted': '#9C998F', 'faint': '#7C7A72', 'accent': '#D97757',
@@ -6282,15 +5836,12 @@ PALETTES = {
 
 
 def _system_theme():
-    """'light' when Windows apps use the light theme; macOS and Linux windows stay dark."""
     if os.name == 'nt':
-        try:
+        with suppress(OSError, ImportError, ValueError):
             import winreg
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
                                 r'Software\Microsoft\Windows\CurrentVersion\Themes\Personalize') as key:
                 return 'light' if winreg.QueryValueEx(key, 'AppsUseLightTheme')[0] else 'dark'
-        except (OSError, ImportError, ValueError):
-            pass
     return 'dark'
 
 
@@ -6299,10 +5850,7 @@ KIND_LABEL = {'youtube': 'VİDEO', 'x': 'TWEET', 'mail': 'MAİL', 'github': 'REP
 
 
 def _aa_round_rect_rows(w, h, r, fill, outline, width, bg):
-    """Rows of '#rrggbb' strings for an anti-aliased rounded rectangle, pre-blended over `bg`.
-
-    Only the corner bands are computed; straight edges and middle rows repeat.
-    """
+    """Preblend antialiased corners over bg. Reuse straight edges and middle rows."""
     hexrgb = lambda c: tuple(int(c.lstrip('#')[k:k + 2], 16) for k in (0, 2, 4))
     B, F, O = hexrgb(bg), hexrgb(fill), hexrgb(outline)
     w, h = int(w), int(h)
@@ -6330,7 +5878,6 @@ def _aa_round_rect_rows(w, h, r, fill, outline, width, bg):
 
 
 def _aa_round_rect(canvas, w, h, r, fill, outline, width, bg):
-    """An opaque PhotoImage of `_aa_round_rect_rows`, or None; reuse the same size and colours for this canvas."""
     import tkinter as tk
     key = (int(w), int(h), r, fill, outline, width, bg)
     cache = vars(canvas).setdefault('_aa_rect_images', {})
@@ -6345,25 +5892,18 @@ def _aa_round_rect(canvas, w, h, r, fill, outline, width, bg):
 
 
 def _win_dwm(hwnd):
-    """Windows 11: ask the compositor for rounded window corners and, in the dark theme, a dark caption."""
     import ctypes as C
-    try:
+    with suppress(AttributeError, OSError):
         dwm = C.WinDLL('dwmapi')
         dwm.DwmSetWindowAttribute.argtypes = [C.c_void_p, C.c_uint32, C.c_void_p, C.c_uint32]
         corner = C.c_int(2)  # DWMWCP_ROUND
         dwm.DwmSetWindowAttribute(C.c_void_p(hwnd), 33, C.byref(corner), 4)  # DWMWA_WINDOW_CORNER_PREFERENCE
         dark = C.c_int(1 if PALETTE.get('bg') == PALETTES['dark']['bg'] else 0)
         dwm.DwmSetWindowAttribute(C.c_void_p(hwnd), 20, C.byref(dark), 4)  # DWMWA_USE_IMMERSIVE_DARK_MODE
-    except (AttributeError, OSError):
-        pass
 
 
 def _win_resize_png(data, width, height):
-    """PNG bytes scaled to width x height with GDI+ high-quality bicubic, as PNG bytes; None on any failure.
-
-    Tk can only shrink by dropping pixels, which leaves text in a window capture unreadable. Both ends
-    stay in memory: no file is written and no path is read back.
-    """
+    """Scale PNG bytes in memory with GDI+ bicubic interpolation to keep small text legible."""
     import ctypes as C
     try:
         g, shlwapi, ole32 = C.WinDLL('gdiplus'), C.WinDLL('shlwapi'), C.WinDLL('ole32')
@@ -6373,8 +5913,7 @@ def _win_resize_png(data, width, height):
     class StartupInput(C.Structure):
         _fields_ = [('version', C.c_uint32), ('callback', C.c_void_p), ('no_thread', C.c_int), ('no_codecs', C.c_int)]
     vp = C.c_void_p
-    # Every pointer below is a c_void_p or a byref and every other argument an int: ctypes passes both
-    # correctly without a prototype. Only a returned pointer needs one.
+    # Arguments here are ints, c_void_p or byref. Only pointer returns need a prototype.
     shlwapi.SHCreateMemStream.restype = vp
     with _ComScope() as streams:  # GDI+ reads the stream while the image lives: released only after it
         stream, out = streams.own(vp(shlwapi.SHCreateMemStream(bytes(data), len(data)))), streams.out()
@@ -6423,8 +5962,7 @@ def _win_resize_png(data, width, height):
 
 
 def _checked_png(picture):
-    """The picture's PNG bytes, read once, or None unless it is one complete PNG within the limits and
-    still has the size it had when captured. The preview decodes these bytes, never the path."""
+    """Validate the exact bytes sent to the decoder against the dimensions at capture."""
     try:
         with open(picture['path'], 'rb') as stream:
             data = stream.read(IMAGE_LIMIT + 1)
@@ -6437,7 +5975,6 @@ def _checked_png(picture):
 
 
 def _preview_fit(width, height, room_w, room_h):
-    """Scale for a width x height image inside room_w x room_h: small images double, large ones shrink."""
     fit = min(room_w / max(width, 1), room_h / max(height, 1))
     if fit >= 2 and width * height <= 2_000_000:
         return 2.0
@@ -6445,11 +5982,7 @@ def _preview_fit(width, height, room_w, room_h):
 
 
 def _preview_photo(root, picture, scale):
-    """A PhotoImage of the picture at `scale`, or None; kept on the picture, so reopening it is instant.
-
-    Both decoders get checked bytes in memory, never a file. Shrinking uses GDI+ on Windows; elsewhere, and
-    when GDI+ fails, Tk's integer zoom/subsample with the closest up/down ratio.
-    """
+    """Cache previews by scale. Use Tk's integer zoom and subsample when GDI+ is unavailable."""
     import base64
     import tkinter as tk
 
@@ -6494,18 +6027,13 @@ def _preview_photo(root, picture, scale):
 
 
 def _image_preview(root, picture, entry=None):
-    """Show a captured image large before it is saved; a click or Esc closes it.
-
-    The preview windows are listed on `root._preview_windows` so the global Esc guard leaves them alone.
-    """
+    """Track preview windows so the global Esc guard lets them handle their own dismissal."""
     import tkinter as tk
     P = PALETTE
     work = None
     if os.name == 'nt':
-        try:
+        with suppress(AttributeError, OSError, tk.TclError):
             work = _win_monitor(_win_hwnd(root))
-        except (AttributeError, OSError, tk.TclError):
-            pass
     L, T, R, B = work or (0, 0, root.winfo_screenwidth(), root.winfo_screenheight())
     MW, MH = R - L, B - T
     width, height = picture.get('width') or 1, picture.get('height') or 1
@@ -6516,15 +6044,11 @@ def _image_preview(root, picture, entry=None):
     dim, view = tk.Toplevel(root), tk.Toplevel(root)
     for win in (dim, view):
         win.overrideredirect(True)
-        try:
+        with suppress(tk.TclError):
             win.attributes('-topmost', True)
-        except tk.TclError:
-            pass
     dim.configure(bg='#000000', cursor='hand2')
-    try:
+    with suppress(tk.TclError):
         dim.attributes('-alpha', 0.72)
-    except tk.TclError:
-        pass
     view.configure(bg=P['bg'])
     vw, vh = img.width(), img.height()
     canvas = tk.Canvas(view, width=vw, height=vh, bg=P['bg'], highlightthickness=0, bd=0, cursor='hand2')
@@ -6539,16 +6063,12 @@ def _image_preview(root, picture, entry=None):
     def close(_event=None):
         own.difference_update(handles)
         for win in (view, dim):
-            try:
+            with suppress(tk.TclError):
                 win.destroy()
-            except tk.TclError:
-                pass
-        try:
+        with suppress(tk.TclError):
             root.focus_force()
             if entry is not None:
                 entry.focus_set()
-        except tk.TclError:
-            pass
         return 'break'
     for win in (dim, view):
         win.bind('<Escape>', close)
@@ -6559,14 +6079,12 @@ def _image_preview(root, picture, entry=None):
     total_h = view.winfo_reqheight()
     x, y = L + (MW - vw) // 2, T + (MH - total_h) // 2
     if os.name == 'nt':
-        try:
+        with suppress(AttributeError, OSError, tk.TclError):
             _win_place(dim, L, T, MW, MH)
             _win_place(view, x, y, vw, total_h)
             handles.extend(_win_hwnd(win) for win in (dim, view))
             own.update(handles)
             _win_dwm(handles[1])
-        except (AttributeError, OSError, tk.TclError):
-            pass
     else:
         dim.geometry('%dx%d+%d+%d' % (MW, MH, L, T))
         view.geometry('%dx%d+%d+%d' % (vw, total_h, x, y))
@@ -6586,7 +6104,6 @@ def _font(size, weight='normal'):
 
 
 def _serif(size, weight='normal'):
-    """Title face: Georgia reads like a book cover next to the UI font; Linux falls back to DejaVu Serif."""
     family = 'DejaVu Serif' if sys.platform.startswith('linux') else 'Georgia'
     return (family, size, weight)
 
@@ -6597,8 +6114,7 @@ def _nsstring(objc, send, text):
 
 
 def _style_mac(focus=True):
-    """Spotlight-like panel: no title bar or buttons, dark appearance, floats over every Space."""
-    try:
+    with suppress(Exception):
         import ctypes
         objc, send = _objc()
         app = send(objc.objc_getClass(b'NSApplication'), b'sharedApplication')
@@ -6623,8 +6139,6 @@ def _style_mac(focus=True):
             send(window, b'setHasShadow:', ctypes.c_void_p, ctypes.c_bool(True))
         if focus:
             send(app, b'activateIgnoringOtherApps:', ctypes.c_void_p, ctypes.c_bool(True))
-    except Exception:
-        pass
 
 
 def _round_rect(canvas, x1, y1, x2, y2, radius, **options):
@@ -6635,7 +6149,6 @@ def _round_rect(canvas, x1, y1, x2, y2, radius, **options):
 
 
 def _fit(canvas, text, font, width):
-    """Trim with an ellipsis so the text fits `width` pixels in `font`."""
     import tkinter.font as tkfont
     fonts = canvas.__dict__.setdefault('_fit_fonts', {})  # dies with its canvas, never shared between Tk roots
     if font not in fonts:  # building a Font is the expensive part; one per window and description
@@ -6653,14 +6166,12 @@ def _fit(canvas, text, font, width):
     return text[:low].rstrip() + '…'
 
 
-# After Win+Shift+S the clipboard holds the picture and a file-drop entry for a temp file that Windows
-# deletes later: the picture is saved, never that path.
+# Windows may delete a snip's temporary file. Save the clipboard bitmap.
 
 IMAGE_PIXEL_LIMIT = 16_777_216  # decoded pixels, checked before any Tk decode
 IMAGE_LIMIT = 64 * 1024 * 1024  # bytes taken from the clipboard; two 4K screens side by side fit as a bitmap
 PNG_MAGIC = b'\x89PNG\r\n\x1a\n'
-# The reported path is ...\AppData\Local\Packages\<app>\TempState\ScreenClip\{GUID}.png. Any picture under a
-# packaged app's TempState counts, so the folder below it is not relied on.
+# Packaged apps can use any subfolder below TempState.
 SNIP_TEMP = re.compile(r'[a-z]:/(?:[^/\r\n]+/)*packages/[^/\r\n]+/tempstate/(?:[^/\r\n]+/)*[^/\r\n]+\.(?:png|jpe?g|bmp|gif)', re.I)
 
 
@@ -6700,11 +6211,7 @@ def _png_chunk(kind, body):
 
 
 def dib_to_png(data, level=2):
-    """Packed DIB (CF_DIB: header, optional masks and colour table, pixels) -> (PNG bytes, width, height).
-
-    24 and 32 bits per pixel, BI_RGB and byte-aligned BI_BITFIELDS; None for any other layout. The PNG is
-    always opaque: the fourth byte of a 32-bit DIB is all zero after a screen grab, not alpha.
-    """
+    """Convert packed 24/32-bit DIBs to opaque PNG. Screen grabs often have a zero fourth byte."""
     import struct
     import zlib
     if len(data) < 40:
@@ -6744,18 +6251,12 @@ def dib_to_png(data, level=2):
 
 
 def snip_path(text):
-    """The Snipping Tool's temp picture when `text` is nothing but its path (either slash, optional quotes), else None."""
     text = str(text or '').strip().strip('"')
     return text if SNIP_TEMP.fullmatch(text.replace('\\', '/')) else None
 
 
 def _win_clipboard_payload():
-    """Text, copied files and raw image bytes (`png`, `dib`) of one Windows clipboard generation.
-
-    None when the clipboard cannot be opened (another process holds it) or changes meanwhile. It is closed
-    before anything is converted or written. CF_DIB is asked for instead of CF_DIBV5: Windows builds it from
-    whichever bitmap format the source gave, and its header has no V5 mask-offset ambiguity.
-    """
+    """Read one clipboard generation. Use CF_DIB to avoid ambiguous V5 mask offsets."""
     import ctypes
     from ctypes import wintypes
     user32, kernel32 = ctypes.WinDLL('user32'), ctypes.WinDLL('kernel32')  # private copies: prototypes stay local
@@ -6780,7 +6281,6 @@ def _win_clipboard_payload():
         return code and user32.IsClipboardFormatAvailable(code)
 
     def read(code, least=1, most=IMAGE_LIMIT):
-        """A copy of one format's bytes; None when the owner gives nothing or a size outside the bounds."""
         handle = user32.GetClipboardData(code)
         size = kernel32.GlobalSize(handle) if handle else 0
         pointer = kernel32.GlobalLock(handle) if least <= size <= most else None
@@ -6797,7 +6297,6 @@ def _win_clipboard_payload():
             return read(code)
 
     def concealed():
-        """A password manager's (or Hatirla's) opt-out from clipboard monitors and history."""
         if any(offered(user32.RegisterClipboardFormatW(name)) for name in WIN_CONCEALED_FORMATS):
             return True
         code = user32.RegisterClipboardFormatW('CanIncludeInClipboardHistory')
@@ -6825,11 +6324,9 @@ def _win_clipboard_payload():
                 length = shell32.DragQueryFileW(handle, i, None, 0)
                 buf = ctypes.create_unicode_buffer(length + 1)
                 shell32.DragQueryFileW(handle, i, buf, length + 1)
-                try:
+                with suppress(OSError, ValueError):
                     if buf.value and Path(buf.value).is_file():
                         files.append(buf.value)
-                except (OSError, ValueError):
-                    pass
             if files:
                 found['dosyalar'] = files
                 if count > SELECTED_FILES:
@@ -6886,7 +6383,6 @@ def _linux_image_payload(limit=IMAGE_LIMIT):
 
 
 def _clipboard_payload():
-    """Raw image bytes on the clipboard outside the Windows window, which reads its own snapshot."""
     return _linux_image_payload() if sys.platform.startswith('linux') else None
 
 
@@ -6895,11 +6391,7 @@ def _windows_clipboard(cancel=None):
 
 
 def clipboard_image(clip, context, payload=None, offered=False):
-    """The image on the clipboard as a temp PNG the popup shows and can attach, or None (also on failure).
-
-    Unless `offered` beside other sources, only when nothing else would be saved: no page, file or text from
-    the context, and the clipboard text is empty or just the screenshot's own temp path.
-    """
+    """Offer an image only on an otherwise empty capture unless the user can select individual sources."""
     try:
         own = snip_path(clip)
         if not offered and (context.get('url') or context.get('dosyalar') or context.get('metin') or (str(clip or '').strip() and not own)):
@@ -6937,7 +6429,6 @@ def _image_thumb(root, image, box=(112, 54)):
 
 
 def _chip(canvas, root, x, y, text):
-    """A source kind such as VİDEO: its box, its label and the x where the text after it starts."""
     import tkinter.font as tkfont
     font = _font(10, 'bold')
     width = tkfont.Font(root=root, font=font).measure(text) + 18
@@ -6947,10 +6438,7 @@ def _chip(canvas, root, x, y, text):
 
 
 def _image_card(canvas, root, image, y, width, pad, changed):
-    """Preview card for the clipboard image; Tab or a click switches it. Calls changed(on), returns the next y.
-
-    It starts off: an agent reads what is saved, so the user decides about every picture.
-    """
+    """Leave the image off until the user explicitly selects it by Tab or click."""
     P, height, state = PALETTE, 78, {'on': False}
     items = [_round_rect(canvas, pad, y, width - pad, y + height, 12, fill=P['card'], outline=P['card_line'])]
     right = width - pad - 16
@@ -6985,7 +6473,6 @@ def _image_card(canvas, root, image, y, width, pad, changed):
 
 
 def _image_done(image):
-    """The vault has its own copy by now (or the user closed the window): drop the temp file."""
     if image:
         image.pop('thumb', None)
         image.pop('preview', None)  # the preview's PhotoImage, like the thumbnail: freed while Tk still runs
@@ -7012,7 +6499,6 @@ CLIP_CUT = '\n\n[Pano metni 1 MB sınırında kesildi.]'
 
 
 def _tool_text(command):
-    """Text printed by a clipboard helper, read as UTF-8 in any locale; '' when it fails, is missing or hangs."""
     try:
         result = subprocess.run(command, capture_output=True, timeout=CLIP_TIMEOUT, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
@@ -7024,7 +6510,6 @@ def _tool_text(command):
 
 
 def _wl_paste():
-    """Wayland clipboard as text; None when this is not a Wayland session or wl-clipboard is missing."""
     tool = _which('wl-paste') if os.environ.get('WAYLAND_DISPLAY') else None
     # Without --type text wl-paste hands over whatever is offered, image bytes included.
     return _tool_text([tool, '--no-newline', '--type', 'text']) if tool else None
@@ -7044,7 +6529,6 @@ def _clipboard(root):
 
 
 def _clipboard_warning():
-    """Wayland's native clipboard needs wl-paste; Tk's XWayland fallback may be empty."""
     if sys.platform.startswith('linux') and os.environ.get('WAYLAND_DISPLAY') and not _which('wl-paste'):
         return 'Wayland panosu icin wl-paste yok; baglanti/metin gelmeyebilir. wl-clipboard kur.'
     return None
@@ -7060,10 +6544,7 @@ def _hotkey_hint(vault, state=None):
 
 
 def popup(vault, context=None, state=None, root=None, session=None):
-    """Command-palette window: what will be saved, one line for why, Enter saves, Esc closes.
-
-    `root` is a Tk that a warm window already built while it waited for the key (Windows).
-    """
+    """Capture popup. A Windows listener may supply a prebuilt Tk root."""
     context = dict(context or {})
     try:
         agent_client = agent_settings(vault, state or resolve_state(vault))['client']
@@ -7113,17 +6594,14 @@ def popup(vault, context=None, state=None, root=None, session=None):
 
     work = (0, 0, root.winfo_screenwidth(), root.winfo_screenheight())
     if windows:
-        try:
+        with suppress(Exception):
             work = _win_monitor(context.get('hwnd') or 0) or work
-        except Exception:
-            pass
     P, pad = PALETTE, 28 if work[2] - work[0] >= 560 else 20
     W, max_height = _popup_bounds(work)
     _window_chrome(root)
     canvas = tk.Canvas(root, width=W, highlightthickness=0, bd=0, bg=P['bg'])
     canvas.pack(fill='both', expand=True)
 
-    # Header: brand mark, name, where it came from.
     y = 34
     canvas.create_text(pad, y, text='✻', anchor='w', fill=P['accent'], font=_font(18, 'bold'))
     canvas.create_text(pad + 28, y, text='Beyne at', anchor='w', fill=P['text'], font=_serif(17))
@@ -7132,7 +6610,6 @@ def popup(vault, context=None, state=None, root=None, session=None):
         canvas.create_text(W - pad - (26 if windows else 0), y, text=_fit(canvas, source, _font(12), W // 3),
                            anchor='e', fill=P['muted'], font=_font(12))
 
-    # Main field: a soft card with the accent ring while it has the keyboard, placeholder inside.
     y = 64
     field_on = field_off = None
     if windows:  # Tk does not anti-alias polygons on Windows: the field is a smoothed image instead
@@ -7217,7 +6694,6 @@ def popup(vault, context=None, state=None, root=None, session=None):
                 entry.bind(key, page)
         y += viewport + 8
 
-    # Preview card.
     if files or url or clip_text:
         if files:
             kind = 'DOSYA'
@@ -7238,7 +6714,6 @@ def popup(vault, context=None, state=None, root=None, session=None):
                                anchor='w', fill=P['muted'], font=_font(12))
         y += card_h + 10
 
-    # Optional clipboard toggle when something better is already being saved.
     if clip_text and (url or files):
         box = _round_rect(canvas, pad + 2, y + 2, pad + 18, y + 18, 5, fill=P['bg'], outline=P['faint'])
         tick = canvas.create_text(pad + 10, y + 10, text='✓', fill=P['accent_text'], font=_font(10, 'bold'), state='hidden')
@@ -7262,7 +6737,6 @@ def popup(vault, context=None, state=None, root=None, session=None):
             hint.configure(text='Neden kaydediyorsun?' if on else 'Aklındakini yaz…')
         y = _image_card(canvas, root, image, y, W, pad, image_changed)
 
-    # Footer: a hairline, status on the left, key hints on the right.
     y += 4
     canvas.create_line(pad, y, W - pad, y, fill=P['line'])
     footer_y = y + 26
@@ -7289,7 +6763,6 @@ def popup(vault, context=None, state=None, root=None, session=None):
     if W >= 520:
         right = keycap(right, 'esc', 'Kapat')
     if W >= 560:
-        # The second verb on the same key: a hint only, nothing is searched before it is chosen.
         keycap(right, 'Ctrl F', 'Hatırla')
     agent_button = None
     if agent_client != 'kapali':
@@ -7297,7 +6770,6 @@ def popup(vault, context=None, state=None, root=None, session=None):
                                           text='Ctrl+Enter · Kaydet ve ajana ver (' + agent_client + ')')
     height = footer_y + (56 if agent_button is not None else 26)
     canvas.configure(height=height)
-    # The window can end up a little larger than the canvas; the frame follows its real edge.
     frame = canvas.create_rectangle(0, 0, W - 1, height - 1, outline=P['line'])
     canvas.bind('<Configure>', lambda e: canvas.coords(frame, 0, 0, e.width - 1, e.height - 1))
     result = {}
@@ -7308,13 +6780,11 @@ def popup(vault, context=None, state=None, root=None, session=None):
         saving['on'] = True  # a Return queued during the fade must not save a card or start an agent job
 
         def fade(alpha):
-            try:
+            with suppress(tk.TclError):
                 if alpha > 0:
                     root.attributes('-alpha', alpha)
                     root.after(10, fade, round(alpha - 0.34, 2))
                     return
-            except tk.TclError:
-                pass
             leave_window()
         fade(1.0)
 
@@ -7379,7 +6849,6 @@ def popup(vault, context=None, state=None, root=None, session=None):
     def send_agent(_event=None):
         if agent_client == 'kapali':
             if not (saving['on'] or result):
-                # Before the agent existed Ctrl+Enter fell through to a plain save; say why nothing happened.
                 canvas.itemconfigure(status, text='Ajan kapalı · kaydetmek için Enter', fill=P['accent'])
             return 'break'
         return save(send_agent=True)
@@ -7391,10 +6860,8 @@ def popup(vault, context=None, state=None, root=None, session=None):
 
     def restore_entry_focus(event):
         if vars(root).get('_recall_side_active') and getattr(event, 'widget', None) is root:
-            try:
+            with suppress(tk.TclError):
                 entry.focus_set()
-            except tk.TclError:
-                pass
 
     def enable_recall_side_focus():
         if not vars(root).get('_recall_side_active'):
@@ -7402,7 +6869,6 @@ def popup(vault, context=None, state=None, root=None, session=None):
             root.bind('<Activate>', restore_entry_focus, add='+')
 
     def watch_recall_window(proc, pid):
-        """Note once the launched Hatırla's window is visible, so its later closing is told from startup."""
         deadline = time.monotonic() + RECALL_STARTUP_GRACE
 
         def check():
@@ -7412,17 +6878,12 @@ def popup(vault, context=None, state=None, root=None, session=None):
             if _find_recall_window(pid):
                 data['_recall_seen'] = True
             elif _recall_process_alive(proc) and time.monotonic() < deadline:
-                try:
+                with suppress(tk.TclError):
                     root.after(RECALL_WATCH_MS, check)
-                except tk.TclError:
-                    pass
-        try:
+        with suppress(tk.TclError):
             root.after(RECALL_WATCH_MS, check)
-        except tk.TclError:
-            pass
 
     def recall(_event=None):
-        # Hatırla runs as its own process; by default this window closes as on Esc.
         if saving['on'] or result:
             return 'break'
         active_state = state or resolve_state(vault)
@@ -7436,8 +6897,7 @@ def popup(vault, context=None, state=None, root=None, session=None):
             if _recall_starting(vars(root)):
                 enable_recall_side_focus()
                 return 'break'
-            # No window: closed (its process may still be finishing a sync) or never came up. A new one opens;
-            # the old process ends on its own.
+            # The old window is gone. Its process can finish syncing on its own.
             for key in ('_recall_process', '_recall_pid', '_recall_seen', '_recall_started'):
                 vars(root).pop(key, None)
         options = {}
@@ -7521,11 +6981,9 @@ def popup(vault, context=None, state=None, root=None, session=None):
     root.update_idletasks()
     x, top = _popup_position(work, W, height)
     root.geometry('%dx%d' % (W, height) if windows else '%dx%d+%d+%d' % (W, height, x, top))
-    try:
+    with suppress(tk.TclError):
         root.attributes('-alpha', 0.0)
         root.attributes('-topmost', True)
-    except tk.TclError:
-        pass
     root.deiconify()
     if sys.platform == 'darwin':
         _style_mac()
@@ -7534,11 +6992,9 @@ def popup(vault, context=None, state=None, root=None, session=None):
         root.focus_force()
     entry.focus_set()
     if windows:
-        try:
+        with suppress(Exception):
             _win_managed_chrome(root)
             _win_place(root, x, top, W, height)
-        except Exception:
-            pass  # a regular managed frame is safer than a non-activatable invisible palette
 
         def focus(source_hwnd):
             nonlocal stop_escape
@@ -7589,7 +7045,6 @@ LINUX_NO_WINDOW = ('Pencere acilamiyor: bu Python\'da tkinter yok, kdialog ya da
 
 
 def _linux_window():
-    """What can show the window here: 'tkinter', the path of kdialog or zenity, or None."""
     try:
         import tkinter  # noqa: F401
         return 'tkinter'
@@ -7598,11 +7053,7 @@ def _linux_window():
 
 
 def _linux_described(url=None, files=(), text=''):
-    """What the Linux dialog says will be saved: a kind and a size, never the value itself.
-
-    kdialog and zenity take their label only as an argument, which every local account can read while
-    the dialog waits: no copied password, no token in a URL's query and no file name may be in it.
-    """
+    """Dialog labels go on public argv. Show only the host or size, never clipboard text or paths."""
     if url:
         try:
             host = urlparse(url).hostname or ''
@@ -7615,12 +7066,7 @@ def _linux_described(url=None, files=(), text=''):
 
 
 def _linux_ask(shown=''):
-    """Reason typed in kdialog or zenity; None when cancelled. Neither tool: an error, nothing is saved unseen.
-
-    `shown` comes from _linux_described, never captured data (argv is public). It follows the fixed
-    question in one argument, so it cannot be read as an option, and Qt does not take it for rich text.
-    Both tools expand backslash escapes; zenity drops a single underscore as a mnemonic.
-    """
+    """Both dialogs expand backslashes. Zenity also treats single underscores as mnemonics."""
     shown = re.sub(r'[\x00-\x1f\x7f]+', ' ', str(shown)).strip()[:120].replace('\\', '\\\\')
     kdialog, zenity = _which('kdialog'), _which('zenity')
     if kdialog:
@@ -7635,7 +7081,7 @@ def _linux_ask(shown=''):
 
 
 def _window_chrome(root):
-    """Title, background and frame: fixed for every capture, and these wm calls cost ~90 ms on Windows."""
+    """Fixed for every capture: these wm calls cost ~90 ms on Windows."""
     if getattr(root, '_chrome', False):
         return
     root.title('Beyne at')
@@ -7654,7 +7100,6 @@ _MAC_FALLBACK_SCRIPT = ('return text returned of (display dialog (item 1 of argv
 
 
 def _popup_fallback(vault, context, state=None):
-    """No tkinter: show the source and ask for a reason; macOS offers the page only."""
     if os.name == 'nt' and sys.platform == 'win32':
         return {'status': 'vazgecildi'}  # no dialog to confirm with: a found page or window is never saved unasked
     why = ''
