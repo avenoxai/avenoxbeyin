@@ -2,11 +2,7 @@
 """Explicitly scoped global lifecycle bridge with opt-in global hook management."""
 import sys
 if __name__ == '__main__' and sys.path and not getattr(sys.flags, 'safe_path', False):
-    # Python put this script's folder first on sys.path. It sits in the vault, where a stray
-    # json.py or msvcrt.py must not replace the standard library: the import guard makes the
-    # folder serve only Beyin's own modules. The guard is read from this folder by path, so a
-    # copy elsewhere on sys.path cannot stand in for it. Guarded, the folder stays first and this
-    # vault's runtime wins over a Beyin copy on PYTHONPATH; without the guard it goes last.
+    # Only this vault's import guard may put the script folder before the standard library.
     def _guarded(folder):
         guard = type(sys)('beyin_v3_import_guard')
         guard.__file__ = __import__('os').path.join(folder, 'beyin_v3_import_guard.py')
@@ -17,6 +13,7 @@ if __name__ == '__main__' and sys.path and not getattr(sys.flags, 'safe_path', F
         sys.modules['beyin_v3_import_guard'] = guard
         return True
     _folder = sys.path.pop(0)
+    # A file that does not parse names itself (#587); the exception type is kept.
     try:
         _first = _guarded(_folder)
     except Exception:  # run alone, outside the installed folder, or a folder from before the guard
@@ -38,7 +35,6 @@ import re
 import shlex
 import stat
 import subprocess
-import sys
 import time
 import unicodedata
 try:
@@ -64,15 +60,14 @@ except ImportError:  # no beyin_v3_files.py beside this file (interrupted update
 sys.dont_write_bytecode = True
 
 EVENTS = ('SessionStart', 'Stop', 'PreCompact', 'SessionEnd')
+# Observe edits for Stop. Never put PostToolUse or UserPromptSubmit in --event on disk.
 # Edit observation for the Stop receipt reminder. No --event choice: an older bridge would refuse it.
 EDIT_EVENT = 'PostToolUse'
 EDIT_MATCHER = 'Edit|Write|apply_patch|MultiEdit|NotebookEdit'
 # Defers the receipt and context-fill reminders to the next prompt. Installed only when asked for; the
 # installed command line does not name it, so an older bridge still parses that line.
 NEXT_PROMPT_EVENT = 'UserPromptSubmit'
-# Antigravity has no SessionEnd/PreCompact; its conversation start and idle Stop are the boundaries.
-# --native-event keeps the two values every bridge since 3.10 parses; the other handlers go without it,
-# so that a rolled back bridge answers {} for them.
+# Only these two events take --native-event, so older bridges accept every command.
 ANTIGRAVITY = {'PreInvocation': 'SessionStart', 'Stop': 'Stop'}
 ANTIGRAVITY_NATIVE = dict(ANTIGRAVITY, SessionStart='SessionStart', PostToolUse=EDIT_EVENT)
 # Mirrors beyin_v3_hook.ANTIGRAVITY_EDIT_MATCHER: the tools whose PostToolUse opens the edit window.
@@ -85,7 +80,6 @@ def _prompt_marker(state, payload, suffix):
 
 
 def selected_events(harness, chosen=None):
-    """The chosen lifecycle events (default all four), plus NEXT_PROMPT_EVENT only when it was asked for."""
     chosen = list(dict.fromkeys(chosen or EVENTS))
     lifecycle = [event for event in chosen if event != NEXT_PROMPT_EVENT] or list(EVENTS)
     if NEXT_PROMPT_EVENT in chosen:
@@ -100,7 +94,6 @@ def selected_events(harness, chosen=None):
 
 
 def bridge_command(vault, state, harness, roots, events, context_chars):
-    """[this script, arguments...] of an installed hook; the interpreter goes before it."""
     command = [str(Path(__file__).resolve()), '--vault', str(vault),
                '--state', str(state), '--harness', harness, '--context-chars', str(context_chars)]
     for root in roots:
@@ -132,8 +125,7 @@ def hook_groups(shell, harness, events):
 
 
 def antigravity_groups(command, events):
-    """The named hook's event lists. PreInvocation starts a conversation only when no SessionStart did
-    (a client without that event): its invocationNum restarts at 0 on every user message."""
+    # PreInvocation covers clients without SessionStart. Its counter resets on every prompt.
     def handler(argv):
         return {'type': 'command', 'command': shell_command(argv), 'timeout': 20 if os.name == 'nt' else 5}
     groups = {}
@@ -147,23 +139,19 @@ def antigravity_groups(command, events):
 
 
 def working_directory(payload, harness):
-    if harness == 'antigravity':
-        # Antigravity sends no cwd and runs the hook in the hooks.json folder, so the first
-        # workspace is the project: a cwd field or the process directory never stands in for it.
-        paths = payload.get('workspacePaths')
-        value = paths[0] if isinstance(paths, list) and paths else None
-    else:
-        value = payload.get('cwd')
-        if value is None:
-            value = os.environ.get('CLAUDE_PROJECT_DIR') if harness == 'claude' else None
-        if value is None:
-            try:
-                value = os.getcwd()
-            except OSError:
-                return None
-    if not isinstance(value, str) or not value:
-        return None
     try:
+        if harness == 'antigravity':
+            # Antigravity runs in the hooks.json folder, so only workspacePaths counts.
+            paths = payload.get('workspacePaths')
+            value = paths[0] if isinstance(paths, list) and paths else None
+        else:
+            value = payload.get('cwd')
+            if value is None and harness == 'claude':
+                value = os.environ.get('CLAUDE_PROJECT_DIR')
+            if value is None:
+                value = os.getcwd()
+        if not isinstance(value, str) or not value:
+            return None
         path = Path(value)
         return path.resolve(strict=True) if path.is_absolute() else None
     except (RuntimeError, OSError, ValueError):
@@ -171,19 +159,14 @@ def working_directory(payload, harness):
 
 
 def _held_by(cwd, root):
-    """root as cwd spells it when cwd is that folder or lies inside it, else None.
-
-    A root is kept as typed at install; the client may report another letter case or Unicode form of it.
-    Only the disk's file identity decides that, and only for two names that read alike: a network share
-    can report every folder as the same, and a wrong match would open another folder to the bridge. The
-    home folder and those above it are never matched this way.
-    """
+    """The user's root as cwd spells it. Check spelling too: a share may reuse one file id."""
     if cwd.is_relative_to(root):
         return root
 
     def key(path):
         return unicodedata.normalize('NFC', str(path)).casefold()
-    alike = next((folder for folder in (cwd, *cwd.parents) if key(folder) == key(root)), None)
+    expected = key(root)
+    alike = next((folder for folder in (cwd, *cwd.parents) if key(folder) == expected), None)
     if alike is None:
         return None
     from beyin_v3_kapi import fs_id
@@ -195,30 +178,21 @@ def _held_by(cwd, root):
 
 
 def repo_root(cwd, roots):
-    """The explicit --project-root that is one verified git repo and owns cwd, else None.
-
-    Claude Code carries `cd`, so a subfolder is the same project as its root. The longest owning root
-    wins; a nested repo or worktree between cwd and the root keeps its own boundary.
-    """
+    """Deepest owning root, unless cwd starts there or crosses another git boundary."""
     if cwd is None:
         return None
-    owners = [held for held in (_held_by(cwd, root) for root in roots) if held is not None]
-    if not owners:
+    owners = (_held_by(cwd, root) for root in roots)
+    owner = max(filter(None, owners), default=None, key=lambda root: len(root.parts))
+    if owner is None or cwd == owner:
         return None
-    owner = max(owners, key=lambda root: len(root.parts))
-    if cwd == owner:
-        return None  # already the root: identity unchanged
-    try:
-        if not (owner / '.git').exists():
-            return None
-        folder = cwd
-        while folder != owner:
-            if (folder / '.git').exists():
-                return None
-            folder = folder.parent
-    except OSError:
-        return None
-    return owner
+    with contextlib.suppress(OSError):
+        if (owner / '.git').exists():
+            for folder in (cwd, *cwd.parents):
+                if folder == owner:
+                    return owner
+                if (folder / '.git').exists():
+                    break
+    return None
 
 
 def bridge_roots(harness, state, vault, home=None):
@@ -230,16 +204,15 @@ def bridge_roots(harness, state, vault, home=None):
         want = (Path(state).resolve(), Path(vault).resolve())
         roots = []
         for _, handler in _handlers(settings.get('hooks')):
-            for field in ('command', 'commandWindows'):
-                command = handler.get(field)
-                if 'beyin_v3_bridge.py' not in _decoded_command(command):
+            for command in _bridge_commands(handler):
+                if not command:
                     continue
                 arguments = hook_arguments(command)
                 if _owner_binding(arguments) != want:
                     continue
-                for index, value in enumerate(arguments[:-1]):
-                    if value == '--project-root':
-                        path = Path(arguments[index + 1])
+                for flag, value in zip(arguments, arguments[1:]):
+                    if flag == '--project-root':
+                        path = Path(value)
                         if path.is_absolute() and path.is_dir():
                             roots.append(path.resolve())
         return list(dict.fromkeys(roots))
@@ -287,10 +260,8 @@ def save_project_context(state, enabled):
 
 
 def _visible(record):
-    """The default internal audience gate shared with retrieval (_eligible)."""
-    from beyin_v3 import _rejected_inference, _untrusted, effective_visibility
-    return (effective_visibility(record) in ('public', 'internal') and not _untrusted(record)
-            and not _rejected_inference(record))
+    from beyin_v3 import _trusted_record, effective_visibility
+    return effective_visibility(record) in ('public', 'internal') and _trusted_record(record)
 
 
 def _fresh(vault, record, check_link=None):
@@ -299,6 +270,7 @@ def _fresh(vault, record, check_link=None):
     check_link is MemoryStore._link_check(): a note moved into a private or excluded folder can
     leave a link at its old path, with the indexed path and bytes unchanged until the next sync.
     """
+    # A note moved to a private folder may leave a link with the same path and hash.
     from beyin_v3_hygiene import sensitive_source
     if sensitive_source(record.get('source')):
         return False
@@ -323,28 +295,22 @@ def _one_line(value, limit):
     return (cut.rsplit(' ', 1)[0] if ' ' in cut else cut) + '...'
 
 
-def review_notice(vault, state):
-    """Return only a bounded, source-independent due-review summary for SessionStart."""
-    try:
-        from beyin_v3 import MemoryStore
+def review_notice(vault, state, store=None):
+    with contextlib.suppress(Exception):
         from beyin_v3_projections import review_health
-        review = review_health(MemoryStore(state, vault, read_only=True, busy_timeout=0.5), source_verified=True)
+        if store is None:
+            from beyin_v3 import MemoryStore
+            store = MemoryStore(state, vault, read_only=True, busy_timeout=0.5)
+        review = review_health(store, source_verified=True)
         due = review.get('due') or []
         if review.get('due_count') and due:
             oldest = min(item['review_at'] for item in due if item.get('review_at'))
             return f'Due reviews: {review["due_count"]}; oldest {oldest}.\n'
-    except Exception:
-        pass
     return ''
 
 
 def project_context(vault, state, project_id, project_name, budget=1200, today_iso=None, other_count=True, tasks=True):
-    """Scoped, read-only project block for an opted-in external SessionStart.
-
-    The latest receipt of this project_id (gate: beyin_v3_projections.current_receipt) and its due open
-    tasks behind the retrieval gates. Other due tasks: count only, never titles; none at all with
-    other_count=False (a linked folder). Whole lines only, within budget.
-    """
+    """This project's receipt and due tasks. For other projects at most a count, never titles."""
     if budget < 80 or not project_id:
         return ''
     import sqlite3
@@ -356,8 +322,8 @@ def project_context(vault, state, project_id, project_name, budget=1200, today_i
     database = Path(state) / 'memory.sqlite3'
     if database.is_symlink() or not database.is_file():
         return ''
-    db = sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)
-    try:
+    uri = database.resolve().as_uri() + '?mode=ro'
+    with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=1)) as db:
         db.execute('PRAGMA query_only=ON')
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         summary = ''
@@ -394,8 +360,7 @@ def project_context(vault, state, project_id, project_name, budget=1200, today_i
                     continue
                 if due > today or not _fresh(vault, record, check_link):
                     continue
-                # An explicit identity is authoritative, including a mismatch or invalid value.
-                # Display-name fallback is only for legacy records without this field.
+                # Never match by name when an id is present, even if invalid.
                 if 'project_id' in record:
                     match = isinstance(record['project_id'], str) and record['project_id'] == project_id
                 else:
@@ -406,10 +371,6 @@ def project_context(vault, state, project_id, project_name, budget=1200, today_i
                         current.append((due, title, _one_line(record.get('next_action'), 200)))
                 elif other_count:
                     other_due += 1
-    finally:
-        db.close()
-    if not summary and not current and not other_due:
-        return ''
     header = f'Project context ({project_name}):'
     tail = f'(bu proje disinda {other_due} tarihi gelmis gorev)' if other_due else ''
     room = budget - len(header) - (len(tail) + 1 if tail else 0)
@@ -443,7 +404,6 @@ def project_context(vault, state, project_id, project_name, budget=1200, today_i
 
 
 def vault_owned(path, vault):
-    # Another installed vault owns its own local events too.
     return path.is_relative_to(vault) or any((p / '.beyin-runtime.json').exists() for p in (path, *path.parents))
 
 
@@ -474,16 +434,12 @@ def _powershell_unescape(value):
 
 
 def shell_command(argv):
-    """The global hook command for [python, bridge script, ...], run by the client's shell.
-
-    It exits 0 and runs nothing once the bridge script is gone: the interpreter would exit 2, which
-    clients read as a blocking hook result. hook_arguments reads it back as argv."""
+    """The guard exits zero if a moved vault lost its script. Exit 2 would block prompts."""
     if any(any(c in str(value) for c in '\r\n\x00') for value in argv):
         raise ValueError('Unsupported command path')
     if os.name != 'nt':
         return f'test -f {shlex.quote(str(argv[1]))} && exec {shlex.join(map(str, argv))} ; exit 0'
-    # Test-Path can load a module on every event: only for ConstrainedLanguage, which disallows
-    # File.Exists. The single-quoted values stay exactly argv, in order: older releases read them.
+    # Only ConstrainedLanguage needs Test-Path, which can load a module on every event.
     python, file, *args = map(_powershell_literal, argv)
     script = (f'$py={python}; $file={file}; '
               '$exists = if ("FullLanguage" -eq $ExecutionContext.SessionState.LanguageMode) '
@@ -495,14 +451,9 @@ def shell_command(argv):
     return subprocess.list2cmdline([launcher]) + ' -NoProfile -NonInteractive -EncodedCommand ' + encoded
 
 
-# harness -> (variable that moves the client's folder, folder in the home folder, settings file)
 _HOOK_FILES = {'antigravity': (None, '.gemini/config', 'hooks.json'),
                'codex': ('CODEX_HOME', '.codex', 'hooks.json'),
                'claude': ('CLAUDE_CONFIG_DIR', '.claude', 'settings.json')}
-
-
-def _home_folder(home):
-    return (Path.home() if home is None else Path(home)).resolve()
 
 
 def global_hook_path(harness, home=None):
@@ -512,11 +463,13 @@ def global_hook_path(harness, home=None):
         raise ValueError(f'Unsupported harness: {harness}')
     variable, folder, name = _HOOK_FILES[harness]
     custom = os.environ.get(variable) if variable and home is None else None
-    return (Path(custom).resolve() if custom else _home_folder(home) / folder) / name
+    if custom:
+        return Path(custom).resolve() / name
+    return (Path.home() if home is None else Path(home)).resolve() / folder / name
 
 
 def global_gemini_md_path(home=None):
-    return _home_folder(home) / '.gemini/config/GEMINI.md'
+    return global_hook_path('antigravity', home).with_name('GEMINI.md')
 
 
 def global_opencode_plugin_path(home=None):
@@ -528,34 +481,31 @@ def global_opencode_plugin_path(home=None):
 
 
 def global_opencode_settings_path(home=None):
-    """The bridge command and roots, beside (not inside) the folder OpenCode imports plugins from."""
     return global_opencode_plugin_path(home=home).parent.parent / 'beyin-v3-bridge.json'
 
 
-# The markers count only on a line of their own: an earlier release wrote project roots inside
-# the block, and a folder name may hold the literal end marker.
+# A project name in an old block may contain a marker. Only a line of its own counts.
 GEMINI_BLOCK = _pattern(r"^<!-- beyin-v3-bridge:start -->[ \t\r]*$.*?^<!-- beyin-v3-bridge:end -->[ \t\r]*$",
                           re.S | re.M)
 _GEMINI_SPAN = _pattern(r"(?:\r?\n)*" + GEMINI_BLOCK.pattern + r"(?:\r?\n)*", re.S | re.M)
-# Earlier releases opened their block with this line before the vault path (3.12: "Vault konumu:").
 _GEMINI_LEGACY_LINE = _pattern(r"^Vault konumu(?: \(veri\))?:", re.M)
-# Outside every complete block, these lines mean that which lines are ours is unclear.
 _GEMINI_STRAY = _pattern(r"^(?:<!-- beyin-v3-bridge:(?:start|end) -->[ \t\r]*|Vault konumu \(veri\):.*)$", re.M)
 
 
 def _read_gemini_md(path):
-    """('\\ufeff' or '', text) of a regular GEMINI.md, None when absent or a special file (a pipe would
-    block doctor). The BOM is split off so that the line-anchored markers see line 1."""
-    if not path.is_file():
-        return None
-    with path.open(encoding='utf-8', newline='') as handle:  # keep the file's own line endings
-        text = handle.read()
-    return ('\ufeff', text[1:]) if text.startswith('\ufeff') else ('', text)
+    """Read text and determine ownership together. A pipe must never block doctor."""
+    with contextlib.suppress(OSError, UnicodeError):
+        if path.is_file():
+            with path.open(encoding='utf-8', newline='') as handle:
+                text = handle.read()
+            bom = '\ufeff' if text.startswith('\ufeff') else ''
+            text = text.removeprefix(bom)
+            return bom, text, bool(_GEMINI_STRAY.search(GEMINI_BLOCK.sub('', text)))
+    return '', None, path.exists()
 
 
 def _rewrite_in_place(target, text, what, undo, check=None):
-    """A file with other hard links is rewritten in place, so every link keeps seeing it; a failed
-    write puts the old bytes back."""
+    """Keep hard links together, restoring the original bytes on a failed write."""
     payload = text.encode('utf-8')
     with target.open('r+b', buffering=0) as handle:
         original = handle.read()
@@ -577,7 +527,6 @@ def _rewrite_in_place(target, text, what, undo, check=None):
 
 
 def _write_gemini_md(path, text):
-    """Replace the user's GEMINI.md whole or not at all; a symlink stays, its target is replaced."""
     from beyin_v3_sync import atomic
     target = Path(path).resolve()
     if not target.parent.is_dir():
@@ -621,48 +570,32 @@ def gemini_md_content():
     )
 
 
+def _legacy_paths(text):
+    return bool(text) and any(_GEMINI_LEGACY_LINE.search(m.group()) for m in GEMINI_BLOCK.finditer(text))
+
+
 def gemini_md_has_paths(home=None):
-    """GEMINI.md still holds an earlier release's block, which named the vault path."""
-    try:
-        read = _read_gemini_md(global_gemini_md_path(home=home))
-    except (OSError, UnicodeError):
-        return False
-    return bool(read) and any(_GEMINI_LEGACY_LINE.search(m.group(0)) for m in GEMINI_BLOCK.finditer(read[1]))
+    return _legacy_paths(_read_gemini_md(global_gemini_md_path(home))[1])
 
 
 def gemini_md_unclear(home=None):
-    """Install and uninstall leave GEMINI.md alone: no regular file, or a marker or an earlier vault
-    line outside every complete block."""
-    path = global_gemini_md_path(home=home)
-    try:
-        read = _read_gemini_md(path)
-    except (OSError, UnicodeError):
-        return path.exists()
-    if read is None:
-        return path.exists()
-    return bool(_GEMINI_STRAY.search(GEMINI_BLOCK.sub('', read[1])))
-
-
-def _antigravity_owner(state, home=None, vault=None):
-    target = global_hook_path('antigravity', home=home)
-    if not target.exists():
-        return 'absent'
-    try:
-        data = _read_global_settings(target) if target.is_file() else None
-    except ValueError:
-        data = None
-    return 'unidentified' if data is None else _bridge_owner('antigravity', state, data, vault)['state']
+    return _read_gemini_md(global_gemini_md_path(home))[2]
 
 
 def antigravity_pointer(state, home=None, vault=None):
-    """Doctor's read-only view of GEMINI.md, reported whether or not a handler remains; None when clean."""
-    if gemini_md_unclear(home=home):
-        status = 'manual_cleanup'
-    elif gemini_md_has_paths(home=home):
-        status = 'legacy_paths'
-    else:
+    """Report a leftover pointer even if no handler remains."""
+    _, text, unclear = _read_gemini_md(global_gemini_md_path(home))
+    if not unclear and not _legacy_paths(text):
         return None
-    return {'status': status, 'owner': _antigravity_owner(state, home=home, vault=vault)}
+    target = global_hook_path('antigravity', home)
+    owner = 'absent'
+    if target.exists():
+        try:
+            data = _read_global_settings(target) if target.is_file() else None
+        except ValueError:
+            data = None
+        owner = 'unidentified' if data is None else _bridge_owner('antigravity', state, data, vault)['state']
+    return {'status': 'manual_cleanup' if unclear else 'legacy_paths', 'owner': owner}
 
 
 def _backup_file(path, *, source=None):
@@ -691,8 +624,7 @@ def _backup_file(path, *, source=None):
         return backup
 
 
-# Says how a DACL came to be, not who may use the file; Windows drops it when a descriptor is applied
-# to another file, so equal access rules would differ because of it alone.
+# Windows drops this provenance bit when copying an otherwise identical DACL.
 _SE_DACL_AUTO_INHERITED = 0x0400
 
 
@@ -724,89 +656,54 @@ def _windows_label(path):
 
 
 def _windows_owner_name(path):
-    r"""Best-effort Windows account name (DOMAIN\Name or SID string) for path's owner."""
+    """Best-effort account name, falling back to the numeric SID."""
     try:
         import ctypes
-        from ctypes import wintypes
+        from ctypes import byref, c_void_p, POINTER
+        from ctypes.wintypes import BOOL, DWORD, LPDWORD, LPWSTR
 
         raw = _windows_security_descriptor(path, 0x01)
         advapi = ctypes.WinDLL('advapi32', use_last_error=True)
-
         get_owner = advapi.GetSecurityDescriptorOwner
-        get_owner.argtypes = [
-            ctypes.c_void_p,
-            ctypes.POINTER(ctypes.c_void_p),
-            ctypes.POINTER(wintypes.BOOL),
-        ]
-        get_owner.restype = wintypes.BOOL
-
-        sid = ctypes.c_void_p()
-        defaulted = wintypes.BOOL()
-        if not get_owner(raw, ctypes.byref(sid), ctypes.byref(defaulted)) or not sid.value:
+        get_owner.argtypes = [c_void_p, POINTER(c_void_p), POINTER(BOOL)]
+        get_owner.restype = BOOL
+        sid = c_void_p()
+        if not get_owner(raw, byref(sid), byref(BOOL())) or not sid.value:
             return None
 
-        lookup = advapi.LookupAccountSidW
-        lookup.argtypes = [
-            ctypes.c_wchar_p,
-            ctypes.c_void_p,
-            ctypes.c_wchar_p,
-            ctypes.POINTER(wintypes.DWORD),
-            ctypes.c_wchar_p,
-            ctypes.POINTER(wintypes.DWORD),
-            ctypes.POINTER(wintypes.DWORD),
-        ]
-        lookup.restype = wintypes.BOOL
+        account = advapi.LookupAccountSidW
+        account.argtypes = [LPWSTR, c_void_p, LPWSTR, LPDWORD, LPWSTR, LPDWORD, LPDWORD]
+        account.restype = BOOL
+        name_len, domain_len, sid_type = DWORD(), DWORD(), DWORD()
 
-        name_len = wintypes.DWORD(0)
-        domain_len = wintypes.DWORD(0)
-        sid_type = wintypes.DWORD(0)
-        lookup(
-            None,
-            sid,
-            None,
-            ctypes.byref(name_len),
-            None,
-            ctypes.byref(domain_len),
-            ctypes.byref(sid_type),
-        )
+        def lookup(name, domain):
+            return account(None, sid, name, byref(name_len), domain, byref(domain_len), byref(sid_type))
+
+        lookup(None, None)  # ask for the required sizes
         if name_len.value:
-            name_buf = ctypes.create_unicode_buffer(name_len.value)
-            domain_buf = ctypes.create_unicode_buffer(max(domain_len.value, 1))
-            if lookup(
-                None,
-                sid,
-                name_buf,
-                ctypes.byref(name_len),
-                domain_buf,
-                ctypes.byref(domain_len),
-                ctypes.byref(sid_type),
-            ):
-                return f'{domain_buf.value}\\{name_buf.value}' if domain_buf.value else name_buf.value
+            name = ctypes.create_unicode_buffer(name_len.value)
+            domain = ctypes.create_unicode_buffer(max(domain_len.value, 1))
+            if lookup(name, domain):
+                return f'{domain.value}\\{name.value}' if domain.value else name.value
 
-        convert_sid = advapi.ConvertSidToStringSidW
-        convert_sid.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
-        convert_sid.restype = wintypes.BOOL
-        str_ptr = ctypes.c_void_p()
-        if convert_sid(sid, ctypes.byref(str_ptr)) and str_ptr.value:
+        convert = advapi.ConvertSidToStringSidW
+        convert.argtypes = [c_void_p, POINTER(c_void_p)]
+        convert.restype = BOOL
+        text = c_void_p()
+        if convert(sid, byref(text)) and text.value:
             try:
-                return ctypes.wstring_at(str_ptr.value)
+                return ctypes.wstring_at(text.value)
             finally:
-                kernel = ctypes.WinDLL('kernel32', use_last_error=True)
-                local_free = kernel.LocalFree
-                local_free.argtypes = [ctypes.c_void_p]
-                local_free.restype = ctypes.c_void_p
-                local_free(str_ptr)
+                free = ctypes.WinDLL('kernel32', use_last_error=True).LocalFree
+                free.argtypes = [c_void_p]
+                free.restype = c_void_p
+                free(text)
     except Exception:
         return None
-    return None
 
 
 def _copy_windows_security_metadata(source, staged):
-    """Give the staged file the note's own primary group, DACL and, when Windows permits it, owner.
-
-    An elevated session can have written the note under another owner or group. The owner is best
-    effort: _check_windows_replacement_metadata still refuses the replacement if it stays different.
-    """
+    """Try copying the note's owner. The metadata gate below still refuses any difference."""
     import ctypes
     from ctypes import wintypes
 
@@ -817,21 +714,17 @@ def _copy_windows_security_metadata(source, staged):
         return bool(set_security(str(staged), parts, descriptor))
 
     descriptor = _windows_security_descriptor(source, 0x06)  # group + DACL
-    # Write nothing when the staged file already matches: a volume without Windows ACLs (FAT, exFAT)
-    # can refuse SetFileSecurityW.
+    # FAT and exFAT may refuse even a no-op write.
     if descriptor != _windows_security_descriptor(staged, 0x06):
         if not _apply(0x06, descriptor):
             raise ctypes.WinError(ctypes.get_last_error())
 
     owner = _windows_security_descriptor(source, 0x01)  # owner
     if owner != _windows_security_descriptor(staged, 0x01):
-        try:
-            # The gate does not see integrity labels, which the replacement would drop: a note with its
-            # own label keeps the owner refusal.
+        # A changed integrity label must still trigger the owner refusal.
+        with contextlib.suppress(OSError):
             if _windows_label(source) == _windows_label(staged):
                 _apply(0x01, owner)
-        except OSError:
-            pass
 
 
 def _check_windows_replacement_metadata(source, staged):
@@ -839,13 +732,13 @@ def _check_windows_replacement_metadata(source, staged):
     import ctypes
     from ctypes import wintypes
 
-    # The combined owner/group/DACL read decides; partial reads only explain a refusal.
-    if _windows_security_descriptor(source, 0x07) != _windows_security_descriptor(staged, 0x07):
+    def same(parts):
+        return _windows_security_descriptor(source, parts) == _windows_security_descriptor(staged, parts)
+
+    # Only the combined owner/group/DACL read decides. Partial reads explain a refusal.
+    if not same(0x07):
         try:
-            owner_only = (_windows_security_descriptor(source, 0x06) ==
-                          _windows_security_descriptor(staged, 0x06) and
-                          _windows_security_descriptor(source, 0x01) !=
-                          _windows_security_descriptor(staged, 0x01))
+            owner_only = same(0x06) and not same(0x01)
         except OSError:
             owner_only = False
         if owner_only:
@@ -855,19 +748,16 @@ def _check_windows_replacement_metadata(source, staged):
             if target_owner.startswith('S-1-'):
                 # An account name that did not resolve; icacls takes a numeric SID only after '*'.
                 target_owner = '*' + target_owner
-            detail = (
-                f' (source: {source_owner}, staged: {staged_owner})'
-                if source_owner and staged_owner
-                else ''
-            )
+            detail = ''
+            if source_owner and staged_owner:
+                detail = f' (source: {source_owner}, staged: {staged_owner})'
             raise OSError(
                 f'Windows replacement has a different owner than the source ({source}){detail}; '
                 f'source preserved. Set the owner to match the current session, then rerun: '
                 f'icacls "{source}" /setowner "{target_owner}"'
             )
         try:
-            group_only = (_windows_security_descriptor(source, 0x05) ==
-                          _windows_security_descriptor(staged, 0x05))
+            group_only = same(0x05)
         except OSError:
             group_only = False
         if group_only:
@@ -905,16 +795,13 @@ def _check_windows_replacement_metadata(source, staged):
 
 
 def _copy_global_json_metadata(source, staged, current):
-    try:
+    with contextlib.suppress(OSError, AttributeError):
         os.chown(staged, current.st_uid, current.st_gid)
-    except (PermissionError, OSError, AttributeError):
-        pass
 
     mode = stat.S_IMODE(current.st_mode)
     if os.name == 'nt':
         _check_windows_replacement_metadata(source, staged)
-        # A read-only destination cannot be replaced on Windows. Reject it before
-        # marking the temp file read-only too, which would also prevent cleanup.
+        # A read-only staging file could neither replace the target nor be cleaned up.
         if not mode & stat.S_IWRITE:
             raise PermissionError('Windows global settings are read-only; preserved')
     os.chmod(staged, mode)
@@ -1006,24 +893,33 @@ def hook_arguments(command: str) -> list:
         arguments = shlex.split(command)
     except ValueError:
         return []
-    # The fail-open guard of shell_command: `test -f <script> && exec <argv> ; exit 0`.
     if arguments[:2] == ['test', '-f'] and arguments[3:5] == ['&&', 'exec'] and arguments[-3:] == [';', 'exit', '0']:
         return arguments[5:-3]
     return arguments
 
 
+def _group_handlers(group):
+    handlers = group.get('hooks', [group]) if isinstance(group, dict) else None
+    return handlers if isinstance(handlers, list) else ()
+
+
 def _handlers(events):
-    """(event, handler) for each handler of a client's hook map; entries of another shape are skipped."""
     for event, groups in events.items() if isinstance(events, dict) else ():
         for group in groups if isinstance(groups, list) else ():
-            handlers = group.get('hooks', [group]) if isinstance(group, dict) else ()
-            for handler in handlers if isinstance(handlers, list) else ():
+            for handler in _group_handlers(group):
                 if isinstance(handler, dict):
                     yield event, handler
 
 
+def _bridge_commands(handler):
+    # A non-bridge companion command makes this whole handler unsafe to replace.
+    for field in ('command', 'commandWindows'):
+        if field in handler:
+            command = handler[field]
+            yield command if 'beyin_v3_bridge.py' in _decoded_command(command) else None
+
+
 def _flag(arguments, name):
-    """The value after a flag that the command names exactly once, else None."""
     if arguments.count(name) == 1 and arguments[-1] != name:
         return arguments[arguments.index(name) + 1]
     return None
@@ -1032,20 +928,16 @@ def _flag(arguments, name):
 def _owner_binding(arguments):
     if not isinstance(arguments, list) or not all(isinstance(arg, str) for arg in arguments):
         return None
-    paths = []
-    for flag in ('--state', '--vault'):
-        value = _flag(arguments, flag)
-        try:
-            if value is None or not Path(value).is_absolute():
-                return None
-            paths.append(Path(value).resolve())
-        except (OSError, ValueError, RuntimeError):
-            return None
-    return tuple(paths)
+    state, vault = _flag(arguments, '--state'), _flag(arguments, '--vault')
+    if state is not None and vault is not None:
+        with contextlib.suppress(OSError, ValueError, RuntimeError):
+            state, vault = Path(state), Path(vault)
+            if state.is_absolute() and vault.is_absolute():
+                return state.resolve(), vault.resolve()
+    return None
 
 
 def _settings_path(harness, home=None):
-    """The JSON file that holds the bridge command; OpenCode's hook path is the plugin beside it."""
     return global_opencode_settings_path(home=home) if harness == 'opencode' else global_hook_path(harness, home=home)
 
 
@@ -1055,8 +947,8 @@ def bridge_owner(harness, state=None, home=None):
 
 
 def _bridge_owner(harness, state, settings, vault=None):
-    """With a vault, this state's bridge that calls another vault still installed (a copy that kept
-    the state pin, not a move) is 'other', as in Kapı (#765)."""
+    """A bridge of this state that calls another vault still installed (a copied vault that kept the state
+    pin, not a move) is 'other', as in Kapı (#765)."""
     my_state = Path(state).resolve() if state is not None else None
     bindings = set()
     if harness == 'opencode':
@@ -1065,11 +957,9 @@ def _bridge_owner(harness, state, settings, vault=None):
     else:
         key = 'beyin-v3-bridge' if harness == 'antigravity' else 'hooks'
         for _, handler in _handlers(settings.get(key)):
-            commands = [handler[field] for field in ('command', 'commandWindows') if field in handler]
-            managed = ['beyin_v3_bridge.py' in _decoded_command(command) for command in commands]
-            if any(managed):
-                bindings.update(_owner_binding(hook_arguments(command)) if own else None
-                                for command, own in zip(commands, managed))
+            commands = list(_bridge_commands(handler))
+            if any(commands):
+                bindings.update(_owner_binding(hook_arguments(cmd)) if cmd else None for cmd in commands)
         if harness == 'antigravity' and key in settings and not bindings:
             bindings.add(None)
 
@@ -1091,8 +981,7 @@ def _bridge_owner(harness, state, settings, vault=None):
 
 
 def python_gone(python):
-    """True when an installed command names a Python by full path and nothing is there any more; any other
-    failure to look (no permission, an unreachable drive) proves nothing."""
+    """Report only a missing absolute path. Permission and network failures prove nothing."""
     if not isinstance(python, str) or not os.path.isabs(python):
         return False
     try:
@@ -1100,7 +989,7 @@ def python_gone(python):
     except (FileNotFoundError, NotADirectoryError):
         return True
     except (OSError, ValueError):
-        pass
+        pass  # The optional block never costs the startup instructions.
     return False
 
 
@@ -1130,12 +1019,10 @@ def global_bridge_paths(vault: Path, state: Path, only_harness=None, home=None) 
         if only_harness and harness != only_harness:
             continue
         try:
-            data = json.loads(_settings_path(harness, home).read_text(encoding='utf-8-sig'))
+            data = _read_global_settings(_settings_path(harness, home))
         except (OSError, ValueError):
             continue
-        if not isinstance(data, dict):
-            continue
-        if harness == 'opencode':  # a managed plugin with its command as a list, not a hook command
+        if harness == 'opencode':
             command = data.get('command')
             if (data.get('managed_by') == OPENCODE_MANAGED and isinstance(command, list) and command
                     and all(isinstance(value, str) for value in command)):
@@ -1163,15 +1050,14 @@ def global_bridge_paths(vault: Path, state: Path, only_harness=None, home=None) 
                           'installed it. Global settings were not changed.')
     return result
 
+
 def _decoded_command(command):
     if not isinstance(command, str):
         return ""
     match = re.search(r"-EncodedCommand\s+([A-Za-z0-9+/=]+)", command, re.IGNORECASE)
     if match:
-        try:
+        with contextlib.suppress(Exception):
             return base64.b64decode(match.group(1)).decode("utf-16le")
-        except Exception:
-            pass
     return command
 
 
@@ -1226,36 +1112,27 @@ def _settings_value(data):
     return json.dumps(data, sort_keys=True)  # text, where true and 1 differ
 
 
-def _without_bridge(groups):
-    cleaned, removed = [], 0
-    for group in groups:
-        handlers = group.get('hooks', [group]) if isinstance(group, dict) else None
-        if not isinstance(handlers, list):
-            cleaned.append(group)
-            continue
-        remaining = [handler for handler in handlers if not (
-            isinstance(handler, dict) and any('beyin_v3_bridge.py' in _decoded_command(handler.get(key))
-                                             for key in ('command', 'commandWindows')))]
-        count = len(handlers) - len(remaining)
-        removed += count
-        if not count:
-            cleaned.append(group)
-        elif remaining:
-            cleaned.append(dict(group, hooks=remaining))
-    return cleaned, removed
-
-
 def _drop_bridge(hooks_map, wanted=()):
-    """Take every bridge handler out of the hook map and return how many there were. Other handlers
-    and their order stay; an event left empty goes too, unless it is wanted."""
+    """Keep user handlers in order, including empty groups we did not touch."""
     total = 0
     for event, groups in list(hooks_map.items()):
-        cleaned, removed = _without_bridge(groups) if isinstance(groups, list) else (groups, 0)
-        if removed and (cleaned or event in wanted):
-            hooks_map[event] = cleaned
-        elif removed:
-            del hooks_map[event]
-        total += removed
+        if not isinstance(groups, list):
+            continue
+        cleaned = []
+        before = total
+        for group in groups:
+            handlers = _group_handlers(group)
+            kept = [h for h in handlers if not (isinstance(h, dict) and any(_bridge_commands(h)))]
+            total += len(handlers) - len(kept)
+            if len(handlers) == len(kept):
+                cleaned.append(group)
+            elif kept:
+                cleaned.append(dict(group, hooks=kept))
+        if total != before:
+            if cleaned or event in wanted:
+                hooks_map[event] = cleaned
+            else:
+                del hooks_map[event]
     return total
 
 
@@ -1263,10 +1140,10 @@ def update_gemini_md(home=None):
     gemini_path = global_gemini_md_path(home=home)
     gemini_path.parent.mkdir(parents=True, exist_ok=True)
     block = gemini_md_content()
-    if gemini_md_unclear(home=home):
+    bom, original, unclear = _read_gemini_md(gemini_path)
+    if unclear:
         return gemini_path  # left alone; install reports the manual cleanup
-    if gemini_path.is_file():
-        bom, original = _read_gemini_md(gemini_path)
+    if original is not None:
         eol = _gemini_eol(original)
         block = block.replace("\n", eol)
         if _GEMINI_SPAN.search(original):
@@ -1283,10 +1160,8 @@ def update_gemini_md(home=None):
 
 def remove_gemini_md(home=None):
     gemini_path = global_gemini_md_path(home=home)
-    if not gemini_path.is_file() or gemini_md_unclear(home=home):
-        return 0  # an unclear file is left alone; uninstall reports the manual cleanup
-    bom, original = _read_gemini_md(gemini_path)
-    if not _GEMINI_SPAN.search(original):
+    bom, original, unclear = _read_gemini_md(gemini_path)
+    if unclear or original is None or not _GEMINI_SPAN.search(original):
         return 0
     eol = _gemini_eol(original)
     new_content = _GEMINI_SPAN.sub(eol * 2, original).strip()
@@ -1507,18 +1382,11 @@ def opencode_settings_content(vault, state, roots, events, context_chars):
 
 
 def _managed_opencode_file(path):
-    """Only files this bridge wrote are replaced or removed; anything else at the path is preserved."""
+    # The JSON owner comes from the settings snapshot. Only the plugin carries a marker.
     try:
-        text = path.read_text(encoding='utf-8')
+        return path.suffix == '.js' and OPENCODE_MARKER in path.read_text(encoding='utf-8')
     except (OSError, ValueError):
         return False
-    if path.suffix == '.js':
-        return OPENCODE_MARKER in text
-    try:
-        data = json.loads(text)
-    except ValueError:
-        return False
-    return isinstance(data, dict) and data.get('managed_by') == OPENCODE_MANAGED
 
 
 def _state_in_vault(state, vault):
@@ -1538,7 +1406,6 @@ def _same_directory(a, b):
 
 
 def refused_root(root, vault, home=None):
-    """Why a project root is so broad that the bridge would serve the whole machine; None when it is not."""
     root = Path(root)
     vault = Path(vault)
     home = Path(home).expanduser().resolve() if home is not None else Path.home().resolve()
@@ -1560,6 +1427,24 @@ def _checked_roots(roots, vault, home=None):
         if reason:
             raise ValueError(f'Project root is too broad ({reason}): {p}')
     return roots
+
+
+def _configure_hooks(data, vault, state, harness, roots, events, context_chars, settings_file=None):
+    command = [sys.executable, *bridge_command(vault, state, harness, roots, events, context_chars)]
+    if harness == 'antigravity':
+        data['beyin-v3-bridge'] = antigravity_groups(command, events)
+    else:
+        hooks_map = data.setdefault('hooks', {})
+        if not isinstance(hooks_map, dict) or any(not isinstance(groups, list) for groups in hooks_map.values()):
+            with about(settings_file):
+                raise ValueError('Invalid global hooks configuration; preserved')
+        wanted = hook_groups(shell_command(command), harness, events)
+        # A narrower reinstall has to retire handlers for deselected events too.
+        _drop_bridge(hooks_map, wanted)
+        for event, group in wanted.items():
+            hooks_map.setdefault(event, []).append(group)
+
+    return data
 
 
 def install_bridge(vault, state, harness, roots, events=None, context_chars=1500, home=None, *, replace=False, kapi=False, openbot_db=None):
@@ -1635,25 +1520,11 @@ def install_bridge(vault, state, harness, roots, events=None, context_chars=1500
         return installed()
 
     target.parent.mkdir(parents=True, exist_ok=True)
-    command = [sys.executable, *bridge_command(vault, state, harness, roots, events, context_chars)]
     settings_file = snapshot[0]
-    if harness == 'antigravity':
-        data['beyin-v3-bridge'] = antigravity_groups(command, events)
-    else:
-        hooks_map = data.setdefault('hooks', {})
-        if not isinstance(hooks_map, dict) or any(not isinstance(groups, list) for groups in hooks_map.values()):
-            with about(settings_file):
-                raise ValueError('Invalid global hooks configuration; preserved')
-        wanted = hook_groups(shell_command(command), harness, events)
-        # Every earlier handler goes, mine or a replaced owner's: a narrower reinstall must not
-        # leave one that forwards an event the user removed.
-        _drop_bridge(hooks_map, wanted)
-        for event, group in wanted.items():
-            hooks_map.setdefault(event, []).append(group)
-
-    new_bytes = (json.dumps(data, indent=2, ensure_ascii=False) + '\n').encode('utf-8')
-    if not settings_file.is_file() or settings_file.read_bytes() != new_bytes:
-        _write_global_json(target, data, expected=snapshot)
+    _configure_hooks(data, vault, state, harness, roots, events, context_chars, settings_file)
+    text = json.dumps(data, indent=2, ensure_ascii=False) + '\n'
+    if not settings_file.is_file() or settings_file.read_bytes() != text.encode('utf-8'):
+        _write_global_json(target, data, expected=snapshot, text=text)
     else:
         _check_snapshot(target, snapshot)
     # A Kapı-only install (no roots) writes no GEMINI.md pointer.
@@ -1678,8 +1549,7 @@ def uninstall_bridge(harness, home=None, *, state=None, roots=None, vault=None):
         settings_managed = data.get('managed_by') == OPENCODE_MANAGED
         _check_snapshot(settings_path, snapshot)
         _check_snapshot(target, plugin_snapshot)
-        # Preserve foreign or linked files. Scoped removal requires proof from the settings
-        # before removing the adapter even when its managed marker is present.
+        # Scoped removal needs settings ownership as well as the plugin marker.
         if settings_managed and not settings_path.is_symlink():
             remove_file(settings_path, recheck=lambda: _check_snapshot(settings_path, snapshot))
             removed_count += 1
@@ -1717,27 +1587,11 @@ def uninstall_bridge(harness, home=None, *, state=None, roots=None, vault=None):
     return result
 
 
-class _ParserExit(SystemExit):
-    """Only this bridge parser may ask the embedding entry point to return a code."""
-
-
-def _bridge_parser(**options):
-    import argparse  # every hook imports this module for its helpers, none for its command line
-
-    class BridgeParser(argparse.ArgumentParser):
-        def exit(self, status=0, message=None):
-            if message:
-                self._print_message(message, sys.stderr)
-            raise _ParserExit(status)
-    return BridgeParser(**options)
-
-
 RUNTIME_PIN_BYTES = 64 * 1024  # the installer writes about a hundred bytes
 
 
 def _runtime_pin_bytes(vault):
-    """The raw .beyin-runtime.json, read like `beyin.py` reads it (scripts/beyin_entry.py): only a small
-    regular file, so that a pipe or device never blocks a hook. Raises OSError or ValueError."""
+    """Read a bounded, regular file only, as in beyin.py. A pipe would block the hook."""
     path = os.path.join(vault, '.beyin-runtime.json')
     if not stat.S_ISREG(os.stat(path).st_mode):
         raise OSError('.beyin-runtime.json normal bir dosya degil')
@@ -1752,7 +1606,6 @@ def _runtime_pin_bytes(vault):
 
 
 def _resolve_runtime_state(vault, raw_state):
-    """Use the same local state as the installed beyin.py entry point."""
     from beyin_v3 import default_state, resolve_state
 
     pinned = Path(raw_state)
@@ -1765,25 +1618,14 @@ def utf8_result():
     """Let stdout take a management result, which names the project roots as typed: a pipe or a file gets
     UTF-8 (Windows would use the ANSI code page), and what a terminal cannot show is escaped."""
     if hasattr(sys.stdout, 'reconfigure'):
-        try:
+        with contextlib.suppress(OSError, ValueError):
             if sys.stdout.isatty():
                 sys.stdout.reconfigure(errors='backslashreplace')
             else:
                 sys.stdout.reconfigure(encoding='utf-8', errors='backslashreplace')
-        except (OSError, ValueError):
-            pass  # the stream keeps its encoding
-
-
-def main(argv=None):
-    """Return argument-error/help codes to embedders; unrelated runtime exits propagate."""
-    try:
-        return _main(argv)
-    except _ParserExit as exc:
-        return exc.code
 
 
 def _read_payload():
-    """The hook payload. One cut at the read limit is not JSON: the caller answers quietly."""
     if hasattr(sys.stdin, 'reconfigure'):
         sys.stdin.reconfigure(encoding='utf-8-sig', errors='replace')
     payload = json.loads(sys.stdin.read(1_000_000).lstrip('\ufeff').strip() or '{}')
@@ -1792,10 +1634,11 @@ def _read_payload():
     return payload
 
 
-def _main(argv=None):
+def _arguments(argv):
+    import argparse
     # Python 3.14 argparse would name `python -m <module>` here.
-    parser = _bridge_parser(prog=os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0] else 'beyin_v3_bridge.py',
-                            description=__doc__)
+    prog = os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0] else 'beyin_v3_bridge.py'
+    parser = argparse.ArgumentParser(prog=prog, description=__doc__)
     parser.add_argument('--vault', type=Path, help='Path to vault root')
     parser.add_argument('--state', type=Path, help='Defaults to the installed vault runtime locator')
     parser.add_argument('--harness', choices=('claude', 'codex', 'antigravity', 'pi', 'opencode', 'openbot'), required=True)
@@ -1818,18 +1661,41 @@ def _main(argv=None):
     if argv is None and managing:
         utf8_result()  # a call with arguments leaves the stream to its caller
 
-    # Antigravity's Stop contract expects a decision; "stop" lets the agent finish as usual.
-    quiet = '{"decision":"stop"}' if args.harness == 'antigravity' and args.native_event == 'Stop' else '{}'
+    if args.uninstall and args.harness == 'openbot' and not args.project_root:
+        parser.error('--project-root is required with --uninstall for openbot')
+    if not args.uninstall and not (managing and args.harness == 'pi'):
+        if not args.vault:
+            parser.error('--vault is required')
+        if not args.project_root and managing:
+            parser.error('--project-root is required')
+    return args, managing
+
+
+def main(argv=None):
+    # Return argparse exits to embedders. A SystemExit in a real command still propagates.
     try:
-        if args.harness == 'pi' and managing:
+        args, managing = _arguments(argv)
+    except SystemExit as exc:
+        return exc.code
+
+    harness = args.harness
+    quiet = '{"decision":"stop"}' if harness == 'antigravity' and args.native_event == 'Stop' else '{}'
+
+    def answer(result=None, *, escape=False):
+        if result is None:
+            print(quiet)
+        elif managing:
+            print(json.dumps(result, indent=2, ensure_ascii=escape))
+        else:
+            print(json.dumps(result))
+        return 0
+
+    try:
+        if harness == 'pi' and managing:
             raise ValueError('Pi uses the installed extension with --beyin-project-root, not hook JSON')
         if args.uninstall:
-            if args.harness == 'openbot':
-                if not args.project_root:
-                    parser.error('--project-root is required with --uninstall for openbot')
-                result = uninstall_bridge(args.harness, vault=args.vault, roots=args.project_root)
-                print(json.dumps(result, indent=2, ensure_ascii=False))
-                return 0
+            if harness == 'openbot':
+                return answer(uninstall_bridge(harness, vault=args.vault, roots=args.project_root))
             target_state = args.state.expanduser() if args.state else None
             vault_dir = args.vault.expanduser().resolve() if args.vault else None
             if not target_state and vault_dir:
@@ -1841,29 +1707,22 @@ def _main(argv=None):
                     target_state = _resolve_runtime_state(vault_dir, pinned_state)
             if target_state is None:
                 raise ValueError('Uninstall requires --state or a vault with installed runtime settings')
-            result = uninstall_bridge(args.harness, state=target_state, vault=vault_dir)
-            print(json.dumps(result, indent=2, ensure_ascii=False))
-            return 0
+            return answer(uninstall_bridge(harness, state=target_state, vault=vault_dir))
 
-        if not args.vault:
-            parser.error('--vault is required')
-        if not args.project_root and managing:
-            parser.error('--project-root is required')
-        if (not args.project_root and args.state is None) or (args.harness == 'openbot' and not managing):
-            print(quiet); return 0
+        if (not args.project_root and args.state is None) or (harness == 'openbot' and not managing):
+            return answer()
 
         payload = None
-        if args.harness == 'antigravity' and not managing:
-            # Antigravity runs PreInvocation on every model call (invocationNum=1, 2, ...) and Stop
-            # on non-idle pauses; exit before resolving roots or importing hook/preferences modules.
+        if harness == 'antigravity' and not managing:
+            # Skip model calls and non-idle pauses before any paths or hook imports.
             payload = _read_payload()
             native = args.native_event or payload.get('hookEventName')
             if native == 'Stop':
                 quiet = '{"decision":"stop"}'
+                if payload.get('fullyIdle') is not True:
+                    return answer()
             if native == 'PreInvocation' and payload.get('invocationNum') != 0:
-                print(quiet); return 0
-            if native == 'Stop' and payload.get('fullyIdle') is not True:
-                print(quiet); return 0
+                return answer()
 
         vault = args.vault.expanduser().resolve()
         if not vault.is_dir() or not 0 <= args.context_chars <= 4000:
@@ -1872,7 +1731,6 @@ def _main(argv=None):
             state = args.state.expanduser()
         else:
             with about(vault / '.beyin-runtime.json'):
-                # A file that does not parse names itself (#587); the exception type is kept.
                 try:
                     runtime = json.loads(_runtime_pin_bytes(vault).decode('utf-8-sig'))
                 except RecursionError:  # as beyin_v3.load_json: nesting past the decoder's limit is malformed JSON
@@ -1890,67 +1748,49 @@ def _main(argv=None):
         if _state_in_vault(state, vault):
             raise ValueError('Runtime state must be outside vault')
         if args.install:
-            result = install_bridge(vault, state, args.harness, args.project_root, args.event, args.context_chars,
+            result = install_bridge(vault, state, harness, args.project_root, args.event, args.context_chars,
                                     replace=args.replace, openbot_db=args.openbot_db)
-            print(json.dumps(result, indent=2, ensure_ascii=False))
-            return 0
-        if args.harness == 'openbot':
+            return answer(result)
+        if harness == 'openbot':
             from beyin_v3_openbot import plan_openbot_bridge
             result = plan_openbot_bridge(vault, args.project_root, replace=args.replace, openbot_db=args.openbot_db)
-            print(json.dumps(result, indent=2, ensure_ascii=False))
-            return 0
+            return answer(result)
         if args.print_config:
             roots = _checked_roots(args.project_root, vault)
-        else:
-            # On an event a deleted root covers nothing; it must not silence the other roots and links.
-            roots = [p for p in (p.expanduser().resolve() for p in args.project_root or ()) if p.is_dir()]
-        events = selected_events(args.harness, args.event)
+            events = selected_events(harness, args.event)
+            if harness == 'opencode':
+                result = {'plugin': str(global_opencode_plugin_path()), 'content': OPENCODE_PLUGIN,
+                          'settings': str(global_opencode_settings_path()),
+                          'settings_content': opencode_settings_content(vault, state, roots, events, args.context_chars)}
+                return answer(result)
+            result = _configure_hooks({}, vault, state, harness, roots, events, args.context_chars)
+            return answer(result, escape=True)
 
+        # A deleted root covers nothing, but must not silence the remaining roots and links.
+        roots = [p for p in (p.expanduser().resolve() for p in args.project_root or ()) if p.is_dir()]
+        events = selected_events(harness, args.event)
         links = []
-        # Pi passes its own roots per run; Kapı links are not served there in this release.
-        if not managing and args.harness != 'pi':
-            # Source-checkout bridges continue to serve only their explicit roots.
-            if Path(__file__).resolve() == (vault / '.claude/scripts/beyin_v3_bridge.py').resolve():
-                from beyin_v3_kapi import read_links
-                links = read_links(state, vault, args.harness)
-            if not roots and not links:
-                print(quiet); return 0
+        if harness != 'pi' and Path(__file__).resolve() == (vault / '.claude/scripts/beyin_v3_bridge.py').resolve():
+            from beyin_v3_kapi import read_links
+            links = read_links(state, vault, harness)
+        if not roots and not links and harness != 'pi':
+            return answer()
 
-        if args.print_config:
-            if args.harness == 'opencode':
-                print(json.dumps({'plugin': str(global_opencode_plugin_path()), 'content': OPENCODE_PLUGIN,
-                                  'settings': str(global_opencode_settings_path()),
-                                  'settings_content': opencode_settings_content(vault, state, roots, events,
-                                                                                args.context_chars)},
-                                 indent=2, ensure_ascii=False))
-                return 0
-            command = [sys.executable, *bridge_command(vault, state, args.harness, roots, events, args.context_chars)]
-            if args.harness == 'antigravity':
-                # One named hook, as in the vault's .agents/hooks.json.
-                print(json.dumps({'beyin-v3-bridge': antigravity_groups(command, events)}, indent=2))
-                return 0
-            groups = hook_groups(shell_command(command), args.harness, events)
-            print(json.dumps({'hooks': {event: [group] for event, group in groups.items()}}, indent=2))
-            return 0
-        # Management calls do not consume the embedding host's input, nor does the parser.
         if payload is None:
             payload = _read_payload()
         opt_out = opened = False
-        if args.harness == 'antigravity':
+        if harness == 'antigravity':
             from beyin_v3_hook import (has_opt_out, antigravity_tool_input, antigravity_session_marker, antigravity_continued_stop,
                                        antigravity_abnormal_stop, antigravity_subagent_root, _antigravity_nonhuman_start,
                                        _antigravity_nonhuman_turn)
             main_id = antigravity_subagent_root(payload)
             if main_id:
                 if native != 'PostToolUse':
-                    print(quiet); return 0
+                    return answer()
                 payload['conversationId'] = main_id  # the main conversation owes the receipt for this write
             conversation = payload.get('conversationId')
-            # Keyed like the receipt session: one conversation id in two projects is two sessions.
             marker = (antigravity_session_marker(state, json.dumps(['bridge', conversation, payload.get('workspacePaths')]))
                       if isinstance(conversation, str) and conversation else None)
-            # Same boundaries as the vault adapter: the conversation's start, once, a normal, fully idle
-            # Stop and a successful file write. A nested agent (no user input) stays silent.
             if native == 'SessionStart':
                 first = not _antigravity_nonhuman_start(payload)
             elif native == 'PreInvocation':
@@ -1965,81 +1805,78 @@ def _main(argv=None):
                          and not antigravity_abnormal_stop(payload)  # before any transcript read
                          and not _antigravity_nonhuman_turn(payload, native))
             paths = payload.get('workspacePaths')
-            # A vault among the workspaces runs its own local hooks; do not count the session twice.
-            if (not first or not isinstance(paths, list) or not all(isinstance(p, str) and Path(p).is_absolute() for p in paths)
-                    or any(vault_owned(Path(p).resolve(), vault) for p in paths)):
-                print(quiet); return 0
+            if not first or not isinstance(paths, list) or not paths:
+                return answer()
+            if not all(isinstance(p, str) and Path(p).is_absolute() for p in paths):
+                return answer()
             if native == 'Stop' and antigravity_continued_stop(payload):
                 payload['stop_hook_active'] = True  # a Stop that ends work a Stop hook asked for
             payload.update(hook_event_name=ANTIGRAVITY_NATIVE[native], session_id=conversation)
         event = payload.get('hook_event_name')
-        # The installed command line does not name NEXT_PROMPT_EVENT; receiving it means it was installed.
-        # Pi sends every prompt: only its [kaydetme] is kept, so that Stop asks for no receipt.
-        prompt_hook = event == NEXT_PROMPT_EVENT and args.harness in ('claude', 'pi') and 'Stop' in events
-        if not (prompt_hook or event in handled_events(args.harness, events)) or payload.get('no_memory') is True or os.environ.get('BEYIN_V3_INTERNAL') or os.environ.get('BEYIN_V3_SKIP') == '1':
-            print(quiet); return 0
-        # The OpenCode service runs in its own directory (home on 2.x) for every session: only the
-        # session folder the plugin sends may select a project root, never the process directory.
-        if args.harness == 'opencode' and not isinstance(payload.get('cwd'), str):
-            print(quiet); return 0
-        cwd = working_directory(payload, args.harness)
-        if not isinstance(payload.get('session_id'), str) or payload['session_id'] in ('', 'unknown'):
-            print(quiet); return 0
-        link = None
-        if args.harness == 'antigravity':
-            try:
-                folders = [Path(p).resolve(strict=True) for p in payload['workspacePaths']] or [None]
-            except (OSError, RuntimeError, ValueError):
-                folders = [None]
+        # Pi forwards every prompt for [kaydetme]. Claude forwards only when opted in.
+        prompt_hook = event == NEXT_PROMPT_EVENT and harness in ('claude', 'pi') and 'Stop' in events
+        if not (prompt_hook or event in handled_events(harness, events)):
+            return answer()
+        if payload.get('no_memory') is True or os.environ.get('BEYIN_V3_INTERNAL') or os.environ.get('BEYIN_V3_SKIP') == '1':
+            return answer()
+        original_session = payload.get('session_id')
+        if not isinstance(original_session, str) or original_session in ('', 'unknown'):
+            return answer()
+        if harness == 'antigravity':
+            folders = [Path(p).resolve(strict=True) for p in paths]
+            cwd = folders[0]
         else:
+            # The OpenCode service directory has no relation to the session.
+            if harness == 'opencode' and not isinstance(payload.get('cwd'), str):
+                return answer()
+            cwd = working_directory(payload, harness)
             folders = [cwd]
+        link = None
         if links:
             from beyin_v3_kapi import linked_root
             link = linked_root(folders, vault, links)
-        # Every workspace of the conversation must be served, not only the first one.
+        # Both routes exclude vault-owned folders and must cover every workspace.
         if link is None and not all(eligible(folder, vault, roots) for folder in folders):
-            print(quiet); return 0
+            return answer()
         from beyin_v3_preferences import read
         settings = read(vault)
         if not settings['auto_sync'] and not opt_out and event != NEXT_PROMPT_EVENT:
-            print(quiet); return 0
-        if (settings['auto_sync'] and args.harness == 'antigravity' and native in ('SessionStart', 'PreInvocation')
+            return answer()
+        if (settings['auto_sync'] and harness == 'antigravity' and native in ('SessionStart', 'PreInvocation')
                 and marker is not None):
-            # Only a conversation the bridge serves leaves the once-per-conversation marker.
-            try:
+            with contextlib.suppress(OSError):
                 from beyin_v3_hook import atomic
                 atomic(marker, {'at': time.time()})
-            except OSError:
-                pass  # without the marker a later message repeats the bootstrap
+        # Equal session ids in different projects or generations of a grant are unrelated.
         # Per project, so that equal session IDs in two projects do not satisfy each other's receipts. A
         # linked folder is named by its grant id: nothing recorded under an old grant reaches a new one.
         payload['cwd'] = str(cwd)
-        scope = link['id'] if link else str(cwd)
-        grant_origin = dict(project=link['project'], project_id=link['id']) if link else None
-        owner = None
-        if link is None and args.harness != 'antigravity':
-            owner = repo_root(cwd, roots)
-            if owner is not None:
-                # One verified repo: its subfolders share the root's project id and session namespace.
-                scope = str(owner)
-                grant_origin = origin({'cwd': str(owner)}, args.harness, vault)
-        original_session = payload['session_id']
-        payload['session_id'] = json.dumps([scope, payload.get('session_id', 'unknown')])
+        owner = repo_root(cwd, roots) if link is None and harness != 'antigravity' else None
+        scope = link['id'] if link else str(owner or cwd)
+        grant_origin = None
+        if link:
+            grant_origin = dict(project=link['project'], project_id=link['id'])
+        elif owner is not None:
+            grant_origin = origin({'cwd': scope}, harness, vault)
+        payload['session_id'] = json.dumps([scope, original_session])
         if not settings['auto_sync']:
             # As in the vault's own hook: nothing runs, but [kaydetme] is still kept for chat trace.
             from beyin_v3_hook import receipt_reminder
             if opt_out:
                 payload.update(prompt=payload['lastUserInput'])
-            receipt_reminder(payload, state, args.harness, NEXT_PROMPT_EVENT, vault=vault, gate=False)
-            print(quiet); return 0
+            receipt_reminder(payload, state, harness, NEXT_PROMPT_EVENT, vault=vault, gate=False)
+            return answer()
         if event == 'SessionStart':
             from beyin_v3_writelog import remember_bridged
-            remember_bridged(state, args.harness, original_session, payload['session_id'])
+            remember_bridged(state, harness, original_session, payload['session_id'])
         if payload.get('event_id'):
-            payload['event_id'] = json.dumps([args.harness, scope, event, payload['event_id']])
+            payload['event_id'] = json.dumps([harness, scope, event, payload['event_id']])
         # The hook reads Antigravity's session from conversationId; keep the namespaced one.
         payload['conversationId'] = payload['session_id']
-        session = hashlib.sha256(payload['session_id'].encode()).hexdigest()[:24]
+        # Markers use the full digest. Receipt commands use its first 24 characters.
+        receipt_marker = _prompt_marker(state, payload, '')
+        session = receipt_marker.name[:24]
+        pending = receipt_marker.with_suffix('.pending-context-fill')
         cli = [sys.executable, str(vault / 'beyin.py')]
         if os.name == 'nt':
             command = '& ' + ' '.join(_powershell_literal(v) for v in cli)
@@ -2050,23 +1887,20 @@ def _main(argv=None):
         gate = receipt_gate_enabled(vault)
 
         def remind(payload, event):
-            return receipt_reminder(payload, state, args.harness, event, vault=vault, bridge_cli=command,
+            return receipt_reminder(payload, state, harness, event, vault=vault, bridge_cli=command,
                                     grant_origin=grant_origin, gate=gate)
         if opt_out:
             # Antigravity has no UserPromptSubmit: its PreInvocation carries the person's [kaydetme].
             remind(dict(payload, hook_event_name=NEXT_PROMPT_EVENT, prompt=payload['lastUserInput']), NEXT_PROMPT_EVENT)
             if opened:
-                print(quiet); return 0  # the conversation already had its opening
-        if event == EDIT_EVENT:
-            # Opens the receipt edit window, but queues nothing: an outside edit changes nothing in the vault.
-            remind(payload, event)
-            print(quiet); return 0
-        if event == NEXT_PROMPT_EVENT:
-            # Only the deferred reminder: no checkpoint, retrieval or context on the prompt.
+                return answer()  # the conversation already had its opening
+        if event in (EDIT_EVENT, NEXT_PROMPT_EVENT):
+            # Outside edits and deferred prompts only manage reminders, never checkpoints.
             reminder = remind(payload, event)
+            if event == EDIT_EVENT:
+                return answer()
             context = reminder.get('context') if isinstance(reminder, dict) else None
             from beyin_v3_hook import is_synthetic_prompt
-            pending = _prompt_marker(state, payload, '.pending-context-fill')
             if pending.is_file() and not is_synthetic_prompt(payload):
                 try:
                     reason = pending.read_text(encoding='utf-8').strip()
@@ -2076,41 +1910,34 @@ def _main(argv=None):
                 if reason:
                     note = 'Reminder from the previous turn: ' + reason
                     context = context + '\n' + note if context else note
-            print(json.dumps(output_context(args.harness, event, context)) if context else quiet); return 0
+            return answer(output_context(harness, event, context) if context else None)
         previous_argv, previous_stdin = sys.argv, sys.stdin
         try:
             sys.argv = ['beyin_v3_hook.py', '--vault', str(vault), '--state', str(state),
-                        '--harness', args.harness, '--metadata-only']
+                        '--harness', harness, '--metadata-only']
             sys.stdin = io.StringIO(json.dumps(payload))
             with contextlib.redirect_stdout(io.StringIO()):
                 hook_main(grant_origin=grant_origin, gate=gate)
         finally:
             sys.argv, sys.stdin = previous_argv, previous_stdin
-        if args.harness == 'claude' and (state / 'context-fill').is_dir() and (
+        if harness == 'claude' and (state / 'context-fill').is_dir() and (
                 event in ('SessionEnd', 'PreCompact') or (event == 'SessionStart' and payload.get('source') == 'compact')):
             from beyin_v3_context_fill import reset_session_state
             reset_session_state(state, payload['session_id'])
-            remove_file(_prompt_marker(state, payload, '.pending-context-fill'), waits=())  # the count is stale now
+            remove_file(pending, waits=())  # the count is stale now
         if event == 'Stop':
-            # After the Stop checkpoint is queued: one block per session when edits have no receipt.
             reminder = remind(payload, event)
-            if gate and not reminder and args.harness in ('claude', 'antigravity') and (state / 'context-fill.json').is_file():
+            if gate and not reminder and harness in ('claude', 'antigravity') and (state / 'context-fill.json').is_file():
                 from beyin_v3_context_fill import context_fill_reminder
-                reminder = context_fill_reminder(payload, state, args.harness, event, transcript_session=original_session)
-                if (reminder and args.harness == 'claude'
-                        and _prompt_marker(state, payload, '.prompt').is_file()):
-                    # Deferred like the receipt reminder: the reason (a token count) waits for the next prompt.
-                    try:
-                        write_file(_prompt_marker(state, payload, '.pending-context-fill'), reminder['reason'].encode('utf-8'),
-                                   durable=False, waits=())
+                reminder = context_fill_reminder(payload, state, harness, event, transcript_session=original_session)
+                if reminder and harness == 'claude' and receipt_marker.with_suffix('.prompt').is_file():
+                    with contextlib.suppress(OSError, KeyError, TypeError):
+                        write_file(pending, reminder['reason'].encode('utf-8'), durable=False, waits=())
                         reminder = None
-                    except (OSError, KeyError, TypeError):
-                        pass
-            if reminder:
-                print(json.dumps(reminder)); return 0
+            return answer(reminder or None)
         # Never inject Companion/history into an unrelated repository: the agent asks for scoped context.
         if event != 'SessionStart' or not args.context_chars or settings['context_mode'] == 'off':
-            print(quiet); return 0
+            return answer()
         from beyin_v3_companion import receipt_header
         lookup = ''
         if link:
@@ -2129,7 +1956,7 @@ def _main(argv=None):
             head = 'Beyin bridge active. Generic technical questions need no lookup.\n'
         prefix = (head
                   + (receipt_header(session) if gate else '') +
-                  f'harness={args.harness}.\n'
+                  f'harness={harness}.\n'
                   + review_notice(vault, state) +
                   f'Beyin CLI: {command}\n'
                   'Prefix commands with that CLI.\n'
@@ -2139,7 +1966,7 @@ def _main(argv=None):
             note = ('(set metadata.project as above for project notes), ' if project else
                     'with stdin JSON {"source":"knowledge/concepts/NAME.md","text":"..."} '
                     'keeps the result or lasting learning, ')
-            suffix = (f'2) receipt --harness {args.harness} --session {session} --event-id EVENT_ID --summary "Work result" --ref PATH --json.\n'
+            suffix = (f'2) receipt --harness {harness} --session {session} --event-id EVENT_ID --summary "Work result" --ref PATH --json.\n'
                       'EVENT_ID unique; PATH an existing vault-relative source such as that note, repeatable; --summary-file FILE reads UTF-8. '
                       'JSON alternative: --file RECEIPT.json with event_id, summary, refs, session. ')
         else:
@@ -2147,53 +1974,44 @@ def _main(argv=None):
             suffix = 'Follow the vault owner workflow for handoff. '
         suffix += ('Read vault sources before claiming facts. Do not infer completion from checkpoints. '
                    'Do not copy external project files or transcripts without authorization. No-memory requests take precedence.')
+        block = ''
         if link:
-            block = ''
-            try:
-                # Only what the grant includes, rendered once at its fixed cap; whole or not at all.
+            with contextlib.suppress(Exception):
+                # The approved block is included whole or left out.
                 from beyin_v3_kapi import project_block
                 extra = project_block(vault, state, link)
                 if extra and len(prefix + note + suffix) + 2 + len(extra) <= args.context_chars:
                     block = '\n\n' + extra
-            except Exception:
-                pass
-            suffix += block
         if gate and project:
-            # A note without the project is missing from the --project search named above. Keep the short hint
-            # if the full example would displace the approved summary.
+            # Fall back to the short example if the full one would displace the summary.
             example = {'source': 'knowledge/concepts/NAME.md', 'text': '...', 'metadata': {'project': project}}
             scoped = ('with stdin JSON ' + json.dumps(example, ensure_ascii=False, separators=(',', ':'))
                       + ' for project notes, ')
-            if len(prefix + scoped + suffix) <= args.context_chars:
+            if len(prefix + scoped + suffix + block) <= args.context_chars:
                 note = scoped
         if link:
-            # An unlinked project gets its recall line above; a linked one only when it displaces nothing.
             for also in (' --also "same topic in synonyms and English"', ''):
                 recall = f'\nFor recall within this project: context "topic"{also} --project {shlex.quote(link["project"])} --json.'
-                if len(prefix + note + suffix + recall) <= args.context_chars:
-                    suffix = suffix.removesuffix(block) + recall + block
+                if len(prefix + note + suffix + recall + block) <= args.context_chars:
+                    suffix += recall
                     break
-        text = prefix + note + suffix
+        text = prefix + note + suffix + block
         if not link and read_project_context(state):
-            try:
-                proj_info = grant_origin or origin(payload, args.harness, vault)
+            with contextlib.suppress(Exception):
+                proj_info = grant_origin or origin(payload, harness, vault)
                 rem_budget = min(1200, max(0, args.context_chars - len(text) - 2))
                 extra = project_context(vault, state, proj_info.get('project_id', ''), proj_info.get('project', ''),
                                         budget=rem_budget)
                 if extra:
                     text = text + '\n\n' + extra
-            except Exception:
-                pass  # The optional block never costs the startup instructions.
         # Do not cut a command, path or JSON token in half for a small budget.
-        print(json.dumps(output_context(args.harness, event, text)) if len(text) <= args.context_chars else '{}')
-        return 0
+        return answer(output_context(harness, event, text) if len(text) <= args.context_chars else None)
     except Exception as exc:
         if managing:
             found = explain(exc)
             print(f'Bridge error: {exc}' + ('\n' + found['hint'] + '\nDosya: ' + found['file'] if found else ''), file=sys.stderr)
             return 1
-        print(quiet)  # Never block the host or expose a path/payload in an error.
-        return 0
+        return answer()  # Never block the host or expose a path/payload in an error.
 
 
 if __name__ == '__main__':
