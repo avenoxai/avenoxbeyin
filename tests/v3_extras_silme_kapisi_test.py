@@ -2,7 +2,9 @@
 
 Hiçbir komut çalıştırılmaz; sentetik dökümler ve geçici klasörlerle yalnız kancanın kararı sınanır.
 """
+import contextlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -205,6 +207,14 @@ class SilmeKapisiTest(unittest.TestCase):
                 self.assertEqual(bool(kapi.neden(komut, CWD)), takilir)
 
     def kos(self, girdi, *argv):
+        """Kancanın main'i bu süreçte; her çıkış kodu bir kez de gerçek süreçle (surec) denenir."""
+        cikti, hata = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, 'stdin', io.TextIOWrapper(io.BytesIO(girdi.encode('utf-8')))), \
+                contextlib.redirect_stdout(cikti), contextlib.redirect_stderr(hata):
+            kod = kapi.main(list(argv))
+        return subprocess.CompletedProcess(argv, kod, cikti.getvalue(), hata.getvalue())
+
+    def surec(self, girdi, *argv):
         return subprocess.run([sys.executable, str(KAPI), *argv], input=girdi, capture_output=True, text=True,
                               encoding='utf-8', env=inherited_env(), timeout=30)
 
@@ -433,10 +443,10 @@ class SilmeKapisiTest(unittest.TestCase):
         self.assertEqual(kapi.karar("KULLANICI_SOZU='uydurma söz' ls", str(self.dokum), CWD), '')
 
     def test_hook_exit_codes(self):
-        durdu = self.kos(self.olay('rm a.txt'))
+        durdu = self.surec(self.olay('rm a.txt'))
         self.assertEqual((durdu.returncode, durdu.stdout), (2, ''))
         self.assertIn('KULLANICI_SOZU=', durdu.stderr)
-        gecti = self.kos(self.olay("KULLANICI_SOZU='kullanmadığım olanları' rm a.txt"))
+        gecti = self.surec(self.olay("KULLANICI_SOZU='kullanmadığım olanları' rm a.txt"))
         self.assertEqual((gecti.returncode, gecti.stdout, gecti.stderr), (0, '', ''))
         self.assertEqual(self.kos(self.olay('rm a.txt', arac_adi='Read')).returncode, 0)
 
@@ -450,14 +460,14 @@ class SilmeKapisiTest(unittest.TestCase):
             self.assertEqual(self.kos(self.olay("KULLANICI_SOZU='kullanmadığım olanları' rm a", dokum=bozuk)).returncode, 2)
         for girdi in ('bozuk', '[]', '{"tool_name": "Bash"}'):
             with self.subTest(girdi):
-                sonuc = self.kos(girdi)
+                sonuc = self.surec(girdi) if girdi == 'bozuk' else self.kos(girdi)
                 self.assertEqual(sonuc.returncode, 1)  # komutu durdurmaz, uyarıyı gösterir
                 self.assertIn('denetlenemedi', sonuc.stderr)
 
     def test_dry_run_reports_without_running(self):
         hedef = self.root / 'kalsin.txt'
         hedef.write_text('x', encoding='utf-8')
-        self.assertEqual(self.kos('', '--dene', 'git reset --hard').stdout.strip(), 'git reset --hard')
+        self.assertEqual(self.surec('', '--dene', 'git reset --hard').stdout.strip(), 'git reset --hard')
         self.assertEqual(self.kos('', '--dene', 'ls').stdout.strip(), 'serbest')
         self.kos('', '--dene', f'rm {hedef.as_posix()}')
         self.assertTrue(hedef.exists())
