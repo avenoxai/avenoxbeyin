@@ -15,7 +15,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 from beyin_v3_jev import _safe
-from beyin_v3_secrets import _without_format, recovery_phrase_spans, redact
+from beyin_v3_secrets import _without_format, recovery_phrase_spans, redact, secret_field
 
 VALUE = 'Synth3ticValue99xyz'
 PHRASE = 'legal winner thank year wave sausage worth useful legal winner thank yellow'
@@ -802,6 +802,42 @@ class SecretFilterTest(unittest.TestCase):
         spans = recovery_phrase_spans(['legal winner thank year wave sausage', second])
         self.assertEqual(len(spans), 1)
         self.assertEqual(spans[0][-1], ((1,), 0, len(second)))
+
+    def test_pascalcase_and_acronym_credential_keys_are_masked(self):
+        for text, secret in (
+                ('DbPassword = "MySecretPass123"', 'MySecretPass123'),
+                ('DBPassword = "MySecretPass123"', 'MySecretPass123'),
+                ('AuthToken: MySecretToken123', 'MySecretToken123'),
+                ('JWTSecret: MySuperSecretKey123', 'MySuperSecretKey123'),
+                ('{"RootPassword": "MySecretPass123", "JwtSecret": "MySuperSecretKey123"}', 'MySecretPass123'),
+                ('<DbPassword>MySecretPass123</DbPassword>', 'MySecretPass123'),
+                ('<DBPassword>MySecretPass123</DBPassword>', 'MySecretPass123'),
+                ('| DbPassword | MySecretPass123 |', 'MySecretPass123'),
+                ('OpenAiApiKey = "MySecretKey12345"', 'MySecretKey12345'),
+                ('OpenAIApiKey = "MySecretKey12345"', 'MySecretKey12345'),
+                ('WifiSifresi: EvinGizliSifresi99', 'EvinGizliSifresi99'),
+                ('https://example.invalid/cb?AuthToken=MySecretToken123', 'MySecretToken123'),
+                ('foo\\nDBPassword=MySecretPass123', 'MySecretPass123')):
+            with self.subTest(positive=text):
+                masked, count = redact(text, self.state)
+                self.assertGreaterEqual(count, 1, masked)
+                self.assertNotIn(secret, masked)
+        self.assertEqual(redact('<DbPassword>MySecretPass123</DbPassword>', self.state),
+                         ('<DbPassword>[REDACTED]</DbPassword>', 1))
+        self.assertEqual(redact('<DBPassword>MySecretPass123</DBPassword>', self.state),
+                         ('<DBPassword>[REDACTED]</DBPassword>', 1))
+        self.assertEqual(secret_field({'DbPassword': 'MySecretPass123'}, self.state, ''), 'DbPassword')
+        for text in (
+                'DBPASSWORD = "MySecretPass123"',
+                'MYSECRET = "MySecretPass123"',
+                'NOTOKENS: Synth3ticValue99xyz',
+                'PadToken: Synth3ticValue99xyz',
+                'PasswordHash: sha256value12345',
+                'ByPass = "MySecretPass123"',
+                '<DBPASSWORD>MySecretPass123</DBPASSWORD>'):
+            with self.subTest(negative=text):
+                self.assertEqual(redact(text, self.state), (text, 0))
+        self.assertIsNone(secret_field({'DBPASSWORD': 'MySecretPass123'}, self.state, ''))
 
     def test_scan_time_grows_with_the_text(self):
         # The bound is relative to plain text on this machine, so a slow runner does not fail a linear scan;
