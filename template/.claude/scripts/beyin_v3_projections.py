@@ -1579,7 +1579,7 @@ def _adopt_stale_receipt_views(engine, db, desired, tracked, _hash):
     layout_off = read_daily_layout(engine.root) == 'off' if discovered else False
     comparison_views = None
     for relative, observed_hash in discovered.items():
-        if relative in desired:
+        if relative in desired or relative in tracked:
             continue
         # A header alone cannot prove that nobody edited a generated view.
         alternate = _other_layout(relative)
@@ -1590,9 +1590,9 @@ def _adopt_stale_receipt_views(engine, db, desired, tracked, _hash):
                 comparison_views = _receipt_view_contents(engine, db, include_human_daily=True)
             expected = comparison_views.get(alternate)
         # Older releases wrote the render without LF normalization. The observed bytes are never normalized.
-        owned_hash = observed_hash if expected is not None and observed_hash in (
+        tracked[relative] = observed_hash if expected is not None and observed_hash in (
             _hash(expected), _hash(_receipt_lf(expected))) else ''
-        db.execute(f'INSERT OR IGNORE INTO {_receipt_view_table(relative)} VALUES (?,?)', (relative, owned_hash))
+        db.execute(f'INSERT INTO {_receipt_view_table(relative)} VALUES (?,?)', (relative, tracked[relative]))
 
 
 def _receipt_view_matches(engine, db, relative, raw, tracked, _hash):
@@ -1647,95 +1647,75 @@ def project_receipts(engine, db, warnings=None, recover_views=False, recovered=N
         return []
     if desired is None:
         desired = _receipt_view_contents(engine, db, warnings)
-    tracked_views = dict(receipt_view_rows(db))
-    _adopt_stale_receipt_views(engine, db, desired, tracked_views, _hash)
+    tracked = dict(receipt_view_rows(db))
+    _adopt_stale_receipt_views(engine, db, desired, tracked, _hash)
     conflicts = []
-    for relative, content in desired.items():
-        if _human_daily(engine, relative, tracked_views, warnings):
+    # Then the proven views that are no longer projected, e.g. a UTC-named daily/v3 file after #149.
+    for relative in (*desired, *sorted(tracked.keys() - desired.keys())):
+        if relative in desired and _human_daily(engine, relative, tracked, warnings):
             continue
-        content = _receipt_lf(content)
-        path = engine._path(relative)
-        raw = path.read_bytes() if path.exists() else None
-        old = _hash(raw) if raw is not None else None
-        desired_hash = _hash(content)
-        tracked = tracked_views.get(relative)
-        edited = (old is not None and old != desired_hash and old != tracked and
-                  _receipt_lf(raw) != _receipt_lf(content.encode('utf-8')) and
-                  not _receipt_view_matches(engine, db, relative, raw, tracked, _hash))
-        if edited and not recover_views:
-            reason = 'manual receipt view edit preserved' if tracked is not None else 'untracked receipt view preserved'
+        reason = _settle_receipt_view(engine, db, relative, desired.get(relative), tracked.get(relative),
+                                      _hash, atomic, recover_views, recovered)
+        if reason:
             conflicts.append({'source': relative, 'reason': reason})
-            continue
-        if old != desired_hash:
-            try:
-                if edited:
-                    archive = _archive_receipt_view(engine, path, old, _hash)
-                atomic(path, content, before_replace=lambda: _still(path, old, _hash, allow_missing=not edited))
-            except (OSError, ValueError) as exc:
-                if not edited and isinstance(exc, OSError):
-                    raise
-                reason = 'receipt view recovery failed; preserved' if edited else str(exc)
-                conflicts.append({'source': relative, 'reason': reason})
-                continue
-        if edited or tracked != desired_hash:
-            db.execute(f'INSERT OR REPLACE INTO {_receipt_view_table(relative)} VALUES (?,?)', (relative, desired_hash))
-        if edited and recovered is not None:
-            recovered.append({'source': relative, 'archive': archive.relative_to(engine.root).as_posix(),
-                              'status': 'recovered'})
-    conflicts.extend(_retire_stale_views(engine, db, desired, _hash, recover_views=recover_views, recovered=recovered))
     refresh_gaps(engine, db)
     return conflicts
 
 
-def _still(path, digest, _hash, *, allow_missing=False):
-    current = None if allow_missing and not path.exists() else _hash(path.read_bytes())
-    if current != digest:
-        raise ValueError('receipt view changed during projection')
+def _settle_receipt_view(engine, db, relative, content, tracked, _hash, atomic, recover_views, recovered):
+    """Write one view, or remove it when `content` is None. An edited file is archived first on explicit
+    recovery, otherwise never touched. Returns the reason why the file was left alone."""
+    retire = content is None
+    if retire and not is_receipt_view_source(relative, proven=True):
+        return 'unexpected receipt view path; preserved'
+    try:
+        path = engine._path(relative)
+        raw = path.read_bytes() if (path.is_file() if retire else path.exists()) else None
+    except (ValueError, OSError):
+        if not retire:
+            raise
+        return 'stale receipt view unreadable; preserved'
+    content = None if retire else _receipt_lf(content)
+    old, new = (None if data is None else _hash(data) for data in (raw, content))
+    if raw is None:
+        edited = retire and path.exists()  # a folder took the name
+    else:
+        edited = (old not in (tracked, new) and (retire or _receipt_lf(raw) != content.encode('utf-8'))
+                  and not _receipt_view_matches(engine, db, relative, raw, tracked, _hash))
+    if edited and not recover_views:
+        if tracked is None:
+            return 'untracked receipt view preserved'
+        return 'manual receipt view edit preserved' + ('; view no longer generated' if retire else '')
 
+    def unchanged():
+        current = None if not retire and not path.exists() else _hash(path.read_bytes())
+        if current != old:
+            raise ValueError('receipt view changed during projection')
 
-def _retire_stale_views(engine, db, desired, _hash, recover_views=False, recovered=None):
-    """Remove proven views that are no longer projected, e.g. a UTC-named daily/v3 file after #149. An edited
-    file is archived first on explicit recovery, otherwise never touched."""
-    conflicts = []
-    for relative, tracked in receipt_view_rows(db):
-        if relative in desired:
-            continue
-        if not is_receipt_view_source(relative, proven=True):
-            conflicts.append({'source': relative, 'reason': 'unexpected receipt view path; preserved'})
-            continue
-        try:
-            path = engine._path(relative)
-            raw = path.read_bytes() if path.is_file() else None
-            current = _hash(raw) if raw is not None else None
-        except (ValueError, OSError):
-            conflicts.append({'source': relative, 'reason': 'stale receipt view unreadable; preserved'})
-            continue
-        archive = None
-        if current is not None or path.exists():
-            edited = current != tracked and (raw is None or not _receipt_view_matches(
-                engine, db, relative, raw, tracked, _hash))
-            if edited and not recover_views:
-                conflicts.append({'source': relative, 'reason': 'manual receipt view edit preserved; view no longer generated'})
-                continue
-            try:
-                if edited:
-                    archive = _archive_receipt_view(engine, path, current, _hash)
-                else:
-                    _still(path, current, _hash)
-                remove_file(path, recheck=lambda: _still(path, current, _hash))
-            except (ValueError, OSError) as exc:
-                if edited:
-                    conflicts.append({'source': relative, 'reason': 'receipt view recovery failed; preserved'})
-                    continue
-                if not isinstance(exc, FileNotFoundError):
-                    reason = str(exc) if isinstance(exc, ValueError) else 'stale receipt view could not be removed'
-                    conflicts.append({'source': relative, 'reason': reason})
-                    continue
+    try:
+        if edited:
+            archive = _archive_receipt_view(engine, path, old, _hash)
+        if not retire and old != new:
+            atomic(path, content, before_replace=unchanged)
+        elif retire and raw is not None:
+            unchanged()
+            remove_file(path, recheck=unchanged)
+    except (OSError, ValueError) as exc:
+        if edited:
+            return 'receipt view recovery failed; preserved'
+        if isinstance(exc, ValueError):
+            return str(exc)
+        if not retire:
+            raise
+        if not isinstance(exc, FileNotFoundError):  # gone meanwhile is what retiring wants
+            return 'stale receipt view could not be removed'
+    if retire:
         db.execute(f'DELETE FROM {_receipt_view_table(relative)} WHERE path=?', (relative,))
-        if archive is not None and recovered is not None:
-            recovered.append({'source': relative, 'archive': archive.relative_to(engine.root).as_posix(),
-                              'status': 'archived_and_retired'})
-    return conflicts
+    elif tracked != new:
+        db.execute(f'INSERT OR REPLACE INTO {_receipt_view_table(relative)} VALUES (?,?)', (relative, new))
+    if edited and recovered is not None:
+        recovered.append({'source': relative, 'archive': archive.relative_to(engine.root).as_posix(),
+                          'status': 'archived_and_retired' if retire else 'recovered'})
 
 
 _FRONTMATTER_KEY = r'(?:^|[\s{,])["\']?%s["\']?\s*[:=]\s*'
