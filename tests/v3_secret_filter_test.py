@@ -15,7 +15,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 from beyin_v3_jev import _safe
-from beyin_v3_secrets import _without_format, redact
+from beyin_v3_secrets import _without_format, recovery_phrase_spans, redact
 
 VALUE = 'Synth3ticValue99xyz'
 PHRASE = 'legal winner thank year wave sausage worth useful legal winner thank yellow'
@@ -787,6 +787,21 @@ class SecretFilterTest(unittest.TestCase):
                     masked, count = redact(quoted + ": " + value, self.state)
                     self.assertEqual(count, 1)
                     self.assertNotIn(value, masked)
+
+    def test_trailing_encoded_secret_characters_are_masked_whole(self):
+        for text, expected in (
+                ('{"Authorization": "Basic YWRtaW46c2VjcmV0MTI\\u003d"}', '{"Authorization": "[REDACTED]"}'),
+                ('Authorization: Bearer AbCdEfGhIjKlMnOpQrStUvWx%3D', 'Authorization: [REDACTED]'),
+                ('{"t": "ghp_1234567890abcdefghij1234567890\\u0031"}', '{"t": "[REDACTED]"}'),
+                ('api_key%3DMySecretKey123%21', '[REDACTED]'),
+                ('ghp_Q7xK2mN9pL4vR8tZ1wY6sB3dF5hJ0cA2eG4&#49;', '[REDACTED]'),
+                ('whsec_AbCdEfGhIjKlMnOpQrStUvWxYz01234567&equals;', '[REDACTED]')):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (expected, 1))
+        second = 'worth useful legal winner thank yello&#119;'
+        spans = recovery_phrase_spans(['legal winner thank year wave sausage', second])
+        self.assertEqual(len(spans), 1)
+        self.assertEqual(spans[0][-1], ((1,), 0, len(second)))
 
     def test_scan_time_grows_with_the_text(self):
         # The bound is relative to plain text on this machine, so a slow runner does not fail a linear scan;

@@ -772,8 +772,20 @@ def _percent_or_hex_value(match):
     return _shown(code) if code < 0x80 else None
 
 
+def _pos_start(item):
+    return item[0] if isinstance(item, tuple) else item
+
+
+def _pos_stop(item):
+    return item[1] if isinstance(item, tuple) else item + 1
+
+
+def _span_bounds(index, start, stop):
+    return _pos_start(index[start]), _pos_stop(index[stop - 1])
+
+
 def _rewrite(text, index, changes, original=None):
-    """Apply ordered substitutions. Every inserted character maps to the start of its match.
+    """Apply ordered substitutions. Every inserted character maps to the span of its match.
     When a later scan already has the new text, update just the positions and original spans.
     """
     parts, mapped, end = [], [], 0
@@ -782,10 +794,12 @@ def _rewrite(text, index, changes, original=None):
             continue
         if text is not None:
             parts.extend((text[end:start], value))
+        orig_start, orig_stop = _span_bounds(index, start, stop)
         if original is not None:
-            original.append((index[start], index[stop - 1] + 1, value))
+            original.append((orig_start, orig_stop, value))
         mapped.extend(index[end:start])
-        mapped.extend([index[start]] * len(value))
+        marker = (orig_start, orig_stop) if orig_stop > orig_start + 1 else orig_start
+        mapped.extend([marker] * len(value))
         end = stop
     if not end:
         return text, index
@@ -1165,7 +1179,7 @@ def _token_spans(text, positions, provider_patterns):
         offset = 0
         while (match := pattern.search(text, offset)) is not None:
             start, stop = match.span()
-            spans.append((positions[start], positions[stop - 1] + 1, '[REDACTED]'))
+            spans.append((*_span_bounds(positions, start, stop), '[REDACTED]'))
             # Another token of the same family can start inside this match.
             offset = start + 1
     return spans
@@ -1198,7 +1212,7 @@ def _redact(text, patterns, preserve_status=False, *, collect=None, prepared=Non
         for pattern in patterns:
             changes = ((a, b, '[REDACTED]') for a, b in _secret_spans(pattern, reading)
                        if not (preserve_status and pattern is _ASSIGNMENT
-                               and _is_status_line(text, positions[a], positions[b - 1] + 1)))
+                               and _is_status_line(text, *_span_bounds(positions, a, b))))
             reading, positions = _rewrite(reading, positions, changes, spans)
     return _restore_original(text, spans, collect)
 
@@ -1313,7 +1327,7 @@ def _basic_auth_spans(text, positions):
         if b':' not in decoded:
             continue
         start, stop = match.span()
-        spans.append((positions[start], positions[stop - 1] + 1, '[REDACTED]'))
+        spans.append((*_span_bounds(positions, start, stop), '[REDACTED]'))
     return spans
 
 
@@ -1467,13 +1481,13 @@ def recovery_phrase_spans(value, sequences=(list, tuple), prose=False):
     # Where each leaf starts in the probe (the map back to the original only grows).
     probe_starts = starts
     if positions:
-        probe_starts = [bisect.bisect_left(positions, start) for start in starts]
+        probe_starts = [bisect.bisect_left(positions, start, key=_pos_start) for start in starts]
         probe_starts[-1] = len(probe) + 1
 
     def touched(start, end):
         """(leaf index, start, end in the leaf) for a span of the probe."""
         if positions:
-            start, end = positions[start], positions[end - 1] + 1
+            start, end = _span_bounds(positions, start, end)
         index = bisect.bisect_right(starts, start) - 1
         while index < len(leaves) and starts[index] < end:
             yield index, max(start - starts[index], 0), min(end - starts[index], len(leaves[index][1]))
