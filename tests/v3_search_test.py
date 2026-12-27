@@ -494,6 +494,26 @@ class SearchTest(unittest.TestCase):
             with self.subTest(query=query, also=also):
                 self.assertEqual(self.ids(query, False, also=also, project=project), wanted)
 
+    def test_file_numbers_with_hyphen_or_underscore_stay_isolated(self):
+        self.write("dava.md", "Dosya 2026/481: zirkon kristal duruşma 4 Mart.")
+        self.write("dava2.md", "Dosya 2026/512: zirkon kristal duruşma 9 Mart.")
+        self.write("genel.md", "Zirkon kristal duruşma hazırlık listesi.")
+        for query in ("2026-999 zirkon duruşma", "2026_999 zirkon duruşma"):
+            with self.subTest(strict=True, query=query):
+                self.assertEqual(self.ids(query), [])
+            with self.subTest(strict=False, query=query):
+                self.assertEqual(self.ids(query, False), ["genel"])
+        for query in ("2026-481 zirkon duruşma", "2026_481 zirkon duruşma"):
+            with self.subTest(existing=query):
+                self.assertEqual(self.ids(query, False), ["dava"])
+        for query, also in (("2026-999 duruşma", "hearing date"), ("duruşma", "2026_999 duruşma")):
+            with self.subTest(query=query, also=also):
+                self.assertEqual(self.ids(query, False, also=also), ["genel"])
+        # Dates and year spans are not case numbers and keep bringing matching case notes.
+        for query in ("2026-12-03 zirkon duruşma", "2026-2027 zirkon duruşma"):
+            with self.subTest(non_case=query):
+                self.assertIn("dava", self.ids(query, False))
+
     def test_nobody_gets_an_untrusted_or_rejected_note_and_a_retired_one_only_by_its_status(self):
         self.write("u.md", "Teleferik ihalesi kazanıldı.", trust="untrusted")
         self.write("r.md", "Teleferik ihalesi kaybedildi.", kind="inference", status="rejected", rejected_at="2026-10-12")
