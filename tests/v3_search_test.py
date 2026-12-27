@@ -6,6 +6,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -279,6 +280,13 @@ class SearchTest(unittest.TestCase):
                 self.assertEqual(self.ids(query), [wanted])
         self.assertEqual(self.ids("C++", False)[:1], ["cpp"])
         self.assertEqual(self.ids("2026/999 duruşma ne zaman"), [])
+
+    def test_a_very_long_prompt_is_read_once(self):
+        # One word of 300,000 letters and a log full of numbers each took minutes, and the opening of the session with them.
+        for pasted in ("x" * 300_000, "".join(f"satır {n}\n" for n in range(25_000))):
+            started = time.process_time()
+            self.ids("merhaba " + pasted)
+            self.assertLess(time.process_time() - started, 10)
 
     def test_a_number_alone_finds_notes_in_the_command(self):
         self.write("kat.md", "Depo 3 numarada.")

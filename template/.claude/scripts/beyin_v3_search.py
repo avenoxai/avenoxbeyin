@@ -410,9 +410,10 @@ def _question(query, project, automatic):
     second = {term: found for term, found in second.items() if term.isalpha()}
     # durum is a word of its own, and dur only what is left of it in a vault that never says durum.
     words = {term: [{term, second.get(term, (term,))[0]}, {_short_root(term)} - own - {None}] for term in terms}
+    grouped = _grouped_numbers(query)
     for term in terms:  # a note writes 18.500, a question 18500
         if re.fullmatch(r"[\d.]+", term):
-            words[term][0].add(term.replace(".", "") if "." in term else _grouped_numbers(query).get(term, (0, term))[1])
+            words[term][0].add(term.replace(".", "") if "." in term else grouped.get(term, (0, term))[1])
     for part, name in joined.items():  # claude-mem is also claudemem, and no more than its two words
         words.setdefault(part, [{part}])[0].add(name)
     # The project was chosen by its name: all its notes hold that, so it says nothing about any of them.
@@ -480,7 +481,7 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         words, own, linked, second = _question(wording, project, automatic)
         meant = {} if automatic else _users_words(store, db, words, audience)
         # The site of a link that only goes along with a question is not what it asks for.
-        beside = re.sub(r"\S+://\S+", " ", wording)
+        beside = " ".join(word for word in wording.split() if "://" not in word)
         names += _query_dotted_names(beside if _tokens(beside) - STOPWORDS else wording)
         length = sum(len(word) + 1 for word in wording.split() if len(word) <= 64)  # a pasted key or hash is one word
         # Beside the name of a project an everyday word is the topic: "Lale Bahçe kontrol listesi".
