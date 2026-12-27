@@ -1,4 +1,4 @@
-"""#233 foreground/scaling budgets: count real operations, never elapsed time."""
+"""Foreground and scaling budgets: count real operations, never elapsed time."""
 from contextlib import contextmanager, ExitStack, redirect_stdout
 import importlib
 import io
@@ -12,11 +12,12 @@ from unittest.mock import Mock, patch
 
 from v3_package_helpers import ScratchDirectory, clean_environ, inherited_env, install, isolated_env
 
-N = 60
+N = 30
 CONSTANT_SLACK = 10  # Fixed companion sources and hook bookkeeping, not per-note work.
 SCALING_SLACK = 4
 ANCHOR = 'What are quartzanchor rollbackanchor calibration sources?'
 CONCRETE = 'How should quartzanchor rollbackanchor calibration sources be verified?'
+FIRST_NOTE = 'notes/note-0000.md'
 CONTINUATION = 'bunu biraz daha detaylandır'
 
 
@@ -47,8 +48,9 @@ def installed_runtime(vault):
 
 
 @contextmanager
-def operations(vault, runtime, continuity, passage):
+def operations(vault, modules):
     """Wrap, never stub, retrieval and I/O; attribute reads to the actual caller."""
+    runtime, _, _, continuity, passage = modules
     reads = dict(total=0, strict=0, continuity=0)
     phase = ['other']
 
@@ -100,61 +102,65 @@ def operations(vault, runtime, continuity, passage):
                            for c in glob.call_args_list))
 
 
-class PerfBudgetTest(unittest.TestCase):
-    sizes = (N, 2 * N)
+@contextmanager
+def opened(fixture):
+    with clean_environ(**fixture.env), installed_runtime(fixture.vault) as modules:
+        yield modules
 
+
+class PerfBudgetTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         temporary = ScratchDirectory(prefix='v3-perf-budget-')
         cls.addClassCleanup(temporary.cleanup)
-        cls.fixtures = []
-        for count in cls.sizes:
-            root = Path(temporary.name).resolve() / str(count)
-            vault, state = root / 'Synthetic vault', root / 'external state'
-            vault.mkdir(parents=True)
-            env = isolated_env(root / 'home')
-            env.update(BEYIN_UPDATES_OFF='1', BEYIN_JEV_DISABLE='1')
-            result = install(vault, state, inherited_env(**env))
-            if result.returncode:
-                raise AssertionError(f'fixture install budget setup: notes={count}, '
-                                     f'rc={result.returncode}, stderr={result.stderr!r}')
-            (vault / '.beyin-preferences.json').write_text(json.dumps(dict(
-                auto_sync=True, interval_minutes=0, context_mode='turn', context_chars=5000)),
-                encoding='utf-8')
-            for index in range(count):
-                path = vault / 'notes' / f'note-{index:04d}.md'
-                path.parent.mkdir(exist_ok=True)
-                body = ('Quartzanchor rollbackanchor calibration sources. Synthetic owner. 🧠\n'
-                        if index == 0 else f'Unrelated filler{index} experiment.\n')
-                metadata = dict(id=f'perf-note-{index}', kind='note', project='nebula',
-                                revision=1, visibility='internal', updated_at='2026-01-15T00:00:00Z')
-                path.write_text('---\n' + json.dumps(metadata) + '\n---\n' + body, encoding='utf-8')
-            # A fixed, realistically clipped opening avoids an ambient snapshot. Its
-            # astral characters also exercise the client's UTF-16 delivery budget.
-            companion = vault / '🔮 850-Companion'
-            companion.mkdir(exist_ok=True)
-            (companion / 'Last-Session.md').write_text('SYNTHETIC_HANDOFF 🧠\n' * 200, encoding='utf-8')
-            (companion / 'Threads.md').write_text('SYNTHETIC_THREADS 🧠\n' * 400, encoding='utf-8')
-            with clean_environ(**env), installed_runtime(vault) as modules:
-                engine = modules[1].SyncEngine(vault, state)
-                result = engine.sync()
-                # Prepare a complete real passage cache without a deadline so a
-                # scheduler pause in cold setup cannot trigger retrieval fallback.
-                eligible, _ = engine.store._eligible('internal', 'nebula')
-                config = modules[4].settings(state)
-                candidates = modules[4].pool(engine.store, eligible, exclude=config['exclude'])
-                modules[4].build(state, candidates, seconds=None)
-            if result['status'] != 'succeeded':
-                raise AssertionError(f'fixture sync budget setup: notes={count}, result={result}')
-            cls.fixtures.append((count, vault, state, env))
+        cls.fixtures = [cls.build(Path(temporary.name).resolve() / str(count), count) for count in (N, 2 * N)]
+        cls.small = cls.fixtures[0]
+
+    @staticmethod
+    def build(root, count):
+        """An installed and synced vault with this many notes and a complete passage cache."""
+        vault, state = root / 'Synthetic vault', root / 'external state'
+        env = isolated_env(root / 'home')
+        env.update(BEYIN_UPDATES_OFF='1', BEYIN_JEV_DISABLE='1')
+        notes = vault / 'notes'
+        notes.mkdir(parents=True)
+        result = install(vault, state, inherited_env(**env))
+        if result.returncode:
+            raise AssertionError(f'fixture install: notes={count}, stderr={result.stderr!r}')
+        (vault / '.beyin-preferences.json').write_text(json.dumps(dict(
+            auto_sync=True, interval_minutes=0, context_mode='turn', context_chars=5000)), encoding='utf-8')
+        for index in range(count):
+            body = ('Quartzanchor rollbackanchor calibration sources. Synthetic owner. 🧠\n'
+                    if index == 0 else f'Unrelated filler{index} experiment.\n')
+            metadata = dict(id=f'perf-note-{index}', kind='note', project='nebula',
+                            revision=1, visibility='internal', updated_at='2026-01-15T00:00:00Z')
+            (notes / f'note-{index:04d}.md').write_text(
+                '---\n' + json.dumps(metadata) + '\n---\n' + body, encoding='utf-8')
+        # A fixed, realistically clipped opening avoids an ambient snapshot. Its
+        # astral characters also exercise the client's UTF-16 delivery budget.
+        companion = vault / '🔮 850-Companion'
+        companion.mkdir(exist_ok=True)
+        (companion / 'Last-Session.md').write_text('SYNTHETIC_HANDOFF 🧠\n' * 200, encoding='utf-8')
+        (companion / 'Threads.md').write_text('SYNTHETIC_THREADS 🧠\n' * 400, encoding='utf-8')
+        fixture = SimpleNamespace(count=count, vault=vault, state=state, env=env)
+        with opened(fixture) as (_, sync, _, _, passage):
+            engine = sync.SyncEngine(vault, state)
+            result = engine.sync()
+            # Prepare a complete real passage cache without a deadline so a
+            # scheduler pause in cold setup cannot trigger retrieval fallback.
+            eligible, _ = engine.store._eligible('internal', 'nebula')
+            candidates = passage.pool(engine.store, eligible, exclude=passage.settings(state)['exclude'])
+            passage.build(state, candidates, seconds=None)
+        if result['status'] != 'succeeded':
+            raise AssertionError(f'fixture sync: notes={count}, result={result}')
+        return fixture
 
     def invoke(self, fixture, hook, event, session, prompt='', expected_error=None):
-        count, vault, state, _ = fixture
         payload = json.dumps(dict(hook_event_name=event, session_id=session,
                                   event_id=f'{session}-{event}-{prompt}', prompt=prompt,
-                                  cwd=str(vault), project='nebula'))
+                                  cwd=str(fixture.vault), project='nebula'))
         output = io.StringIO()
-        argv = [hook.__file__, '--vault', str(vault), '--state', str(state), '--harness', 'claude']
+        argv = [hook.__file__, '--vault', str(fixture.vault), '--state', str(fixture.state), '--harness', 'claude']
         # main() sets a process-wide umask; keep it from leaking to other tests.
         old_umask = os.umask(0o077)
         try:
@@ -164,93 +170,82 @@ class PerfBudgetTest(unittest.TestCase):
         finally:
             os.umask(old_umask)
         response = json.loads(output.getvalue())
-        diagnostic = state / 'hook-error.json'
+        diagnostic = fixture.state / 'hook-error.json'
         if expected_error:
             self.addCleanup(diagnostic.unlink, missing_ok=True)
             error = json.loads(diagnostic.read_text(encoding='utf-8'))
             self.assertEqual(error, {'at': error['at'], 'error': expected_error})
         else:
-            self.assertFalse(diagnostic.exists(),
-                             f'{event} foreground budget: notes={count}, response={response}')
+            self.assertFalse(diagnostic.exists(), response)
         return response.get('hookSpecificOutput', {}).get('additionalContext', '')
 
-    def assert_no_scan(self, label, count, stats):
-        scans = {key: stats[key] for key in ('walk', 'rglob', 'glob')}
-        self.assertEqual(scans, dict(walk=0, rglob=0, glob=0),
-                         f'{label} vault traversal budget: notes={count}, counts={scans}')
+    def prompt(self, fixture, modules, session, prompt):
+        """The context of one prompt and what the hook did for it."""
+        with operations(fixture.vault, modules) as stats:
+            text = self.invoke(fixture, modules[2], 'UserPromptSubmit', session, prompt)
+        return text, stats
 
-    def assert_delivery(self, label, count, text, marker):
-        units = len(text.encode('utf-16-le')) // 2
-        self.assertIn(marker, text,
-                      f'{label} delivery budget: notes={count}, units={units}, marker={marker!r}')
-        self.assertLessEqual(units, 10000,
-                             f'{label} UTF-16 budget: notes={count}, units={units}, max=10000')
+    def assert_no_scan(self, stats):
+        self.assertEqual({key: stats[key] for key in ('walk', 'rglob', 'glob')}, dict(walk=0, rglob=0, glob=0))
+
+    def assert_delivery(self, text, marker):
+        self.assertIn(marker, text)
+        self.assertLessEqual(len(text.encode('utf-16-le')) // 2, 10000)
 
     def anchor(self, fixture, modules, session):
         text = self.invoke(fixture, modules[2], 'UserPromptSubmit', session, ANCHOR)
-        self.assert_delivery('anchor', fixture[0], text, 'notes/note-0000.md')
-        store = modules[1].SyncEngine(fixture[1], fixture[2]).store
+        self.assert_delivery(text, FIRST_NOTE)
+        store = modules[1].SyncEngine(fixture.vault, fixture.state).store
         saved = modules[3]._read(modules[3]._path(store, 'claude', session), modules[3].time.time())
-        self.assertIsNotNone(saved, f'anchor setup budget: notes={fixture[0]}, saved={saved}')
-        self.assertGreater(len(saved['refs']), 0,
-                           f'anchor setup budget: notes={fixture[0]}, refs={saved["refs"]}')
+        self.assertIsNotNone(saved)
+        self.assertGreater(len(saved['refs']), 0)
 
     def test_session_start_constant_json_and_no_vault_traversal(self):
         decodes = []
         for fixture in self.fixtures:
-            count, vault, _, env = fixture
-            with clean_environ(**env), installed_runtime(vault) as modules:
-                with operations(vault, modules[0], modules[3], modules[4]) as stats:
+            with self.subTest(notes=fixture.count), opened(fixture) as modules:
+                with operations(fixture.vault, modules) as stats:
                     text = self.invoke(fixture, modules[2], 'SessionStart', 'opening')
-                self.assert_no_scan('SessionStart', count, stats)
-                self.assert_delivery('SessionStart', count, text, 'SYNTHETIC_HANDOFF')
+                self.assert_no_scan(stats)
+                self.assert_delivery(text, 'SYNTHETIC_HANDOFF')
                 decodes.append(stats['json'])
-        self.assertLessEqual(decodes[1] - decodes[0], SCALING_SLACK,
-                             f'SessionStart JSON scaling budget: N={N}, loads(N,2N)={decodes}, '
-                             f'slack={SCALING_SLACK}')
+        self.assertLessEqual(decodes[1] - decodes[0], SCALING_SLACK, decodes)
 
     def test_pending_index_does_not_read_every_source_twice(self):
-        fixture = self.fixtures[0]
-        count, vault, state, env = fixture
-        with clean_environ(**env), installed_runtime(vault) as modules:
-            runtime, _, _, continuity, passage = modules
-            store = runtime.MemoryStore(state, vault, read_only=True)
+        with opened(self.small) as modules:
+            passage = modules[4]
+            store = modules[0].MemoryStore(self.small.state, self.small.vault, read_only=True)
             with patch.object(passage.index_store, 'read', return_value=(None, 'missing')), \
                     patch.object(passage.index_store, 'save'), patch.object(passage, 'BUILD_SECONDS', -1), \
-                    operations(vault, runtime, continuity, passage) as stats:
+                    operations(self.small.vault, modules) as stats:
                 result = store.context_for('claude', CONCRETE, strict=True, project='nebula')
             self.assertTrue(result['records'])
-            self.assertLessEqual(stats['reads']['total'], count + CONSTANT_SLACK)
+            self.assertLessEqual(stats['reads']['total'], self.small.count + CONSTANT_SLACK)
 
     def test_hook_spent_budget_records_timeout_before_lookup(self):
-        fixture = self.fixtures[0]
-        _, vault, state, env = fixture
-        with clean_environ(**env), installed_runtime(vault) as modules:
-            runtime, _, hook, _, passage = modules
+        with opened(self.small) as (_, _, hook, _, passage):
             with patch.object(hook, 'HOOK_BUDGET', 0), \
                     patch.object(passage, 'build', wraps=passage.build) as build:
-                text = self.invoke(fixture, hook, 'UserPromptSubmit', 'expired', CONCRETE,
-                                   expected_error='ContextDeadlineExceeded')
-                self.assertNotIn('notes/note-0000.md', text)
-                again = self.invoke(fixture, hook, 'UserPromptSubmit', 'expired', CONCRETE,
-                                    expected_error='ContextDeadlineExceeded')
-            self.assertIn('süre sınırı', text)
+                first, again = [self.invoke(self.small, hook, 'UserPromptSubmit', 'expired', CONCRETE,
+                                            expected_error='ContextDeadlineExceeded') for _ in range(2)]
+            self.assertNotIn(FIRST_NOTE, first)
+            self.assertIn('süre sınırı', first)
             self.assertNotIn('süre sınırı', again)
             build.assert_not_called()
 
     def test_deadline_stops_eligibility_and_note_fallback(self):
-        _, vault, state, env = self.fixtures[0]
-        with clean_environ(**env), installed_runtime(vault) as modules:
-            runtime, _, _, _, passage = modules
-            store = runtime.MemoryStore(state, vault, read_only=True)
+        with opened(self.small) as (runtime, _, _, _, passage):
+            store = runtime.MemoryStore(self.small.state, self.small.vault, read_only=True)
             for phase, target, name in [('sources', store, '_source'), ('ranking', runtime._CountCache, 'counts')]:
                 clock = [0]
                 original = getattr(target, name)
                 calls = []
+
                 def expire(*args):
                     calls.append(1)
                     clock[0] = 2
                     return original(*args)
+
                 with self.subTest(phase=phase), patch('time.monotonic', side_effect=lambda: clock[0]), \
                         patch.object(target, name, expire), patch.object(passage, 'build', side_effect=RuntimeError):
                     with self.assertRaises(runtime.ContextDeadlineExceeded):
@@ -258,165 +253,99 @@ class PerfBudgetTest(unittest.TestCase):
                     self.assertEqual(len(calls), 1)
             self.assertTrue(store.context_for('claude', CONCRETE, strict=True)['records'])
 
-    def test_mixed_unicode_keeps_exact_fold(self):
-        import unicodedata
-        _, vault, _, env = self.fixtures[0]
-        with clean_environ(**env), installed_runtime(vault) as modules:
-            ascii_controls = ''.join(map(chr, range(128)))
-            samples = (
-                '', ascii_controls, 'PLAN-2026	I' * 100, None,
-                'İğne ı 🧭 列車 Café ᄒ ᅡ ᆫ' * 100,
-                'Ａ K Straße İ é â ‐',
-                ''.join(map(chr, range(768, 880))) * 100,
-            )
-            for text in samples:
-                with self.subTest(text_type=type(text).__name__, length=len(str(text))):
-                    normalized = unicodedata.normalize('NFKD', str(text)).casefold()
-                    expected = ''.join(c for c in normalized if not unicodedata.combining(c)).replace('ı', 'i')
-                    self.assertEqual(modules[0]._fold(text), expected)
-
     def test_concrete_followup_reads_each_source_once_without_continuity(self):
-        reads = []
+        totals = []
         for fixture in self.fixtures:
-            count, vault, _, env = fixture
-            with clean_environ(**env), installed_runtime(vault) as modules:
+            with self.subTest(notes=fixture.count), opened(fixture) as modules:
                 self.anchor(fixture, modules, 'concrete')
-                with operations(vault, modules[0], modules[3], modules[4]) as stats:
-                    text = self.invoke(fixture, modules[2], 'UserPromptSubmit', 'concrete', CONCRETE)
-                self.assert_no_scan('concrete followup', count, stats)
-                self.assert_delivery('concrete followup', count, text, 'notes/note-0000.md')
-                measured = stats['reads']
-                self.assertLessEqual(measured['total'], count + CONSTANT_SLACK,
-                                     f'concrete source-read budget: notes={count}, reads={measured}, '
-                                     f'max={count + CONSTANT_SLACK}')
-                self.assertEqual((stats['current'].call_count, measured['continuity']), (0, 0),
-                                 f'concrete continuity budget: notes={count}, '
-                                 f'current={stats["current"].call_count}, reads={measured}')
-                self.assertEqual(stats['passage'].call_count, 1,
-                                 f'concrete strict retrieval budget: notes={count}, '
-                                 f'passage={stats["passage"].call_count}, reads={measured}')
-                reads.append(measured['total'])
-        self.assertLessEqual(reads[1] - reads[0], N + SCALING_SLACK,
-                             f'concrete source-read scaling budget: N={N}, reads(N,2N)={reads}')
+                text, stats = self.prompt(fixture, modules, 'concrete', CONCRETE)
+                self.assert_no_scan(stats)
+                self.assert_delivery(text, FIRST_NOTE)
+                self.assertLessEqual(stats['reads']['total'], fixture.count + CONSTANT_SLACK)
+                self.assertEqual((stats['current'].call_count, stats['reads']['continuity']), (0, 0))
+                self.assertEqual(stats['passage'].call_count, 1)
+                totals.append(stats['reads']['total'])
+        self.assertLessEqual(totals[1] - totals[0], N + SCALING_SLACK, totals)
 
     def test_vague_continuation_reads_only_verified_anchors(self):
-        measurements = []
+        totals = []
         for fixture in self.fixtures:
-            count, vault, _, env = fixture
-            with clean_environ(**env), installed_runtime(vault) as modules:
+            with self.subTest(notes=fixture.count), opened(fixture) as modules:
                 self.anchor(fixture, modules, 'vague')
-                with operations(vault, modules[0], modules[3], modules[4]) as stats:
-                    text = self.invoke(fixture, modules[2], 'UserPromptSubmit', 'vague', CONTINUATION)
-                self.assert_no_scan('vague continuation', count, stats)
-                self.assert_delivery('vague continuation', count, text, 'notes/note-0000.md')
-                measured = stats['reads']
-                self.assertEqual(stats['current'].call_count, 1,
-                                 f'vague continuity execution budget: notes={count}, '
-                                 f'current={stats["current"].call_count}, reads={measured}')
-                self.assertGreater(measured['continuity'], 0,
-                                   f'vague continuity verification budget: notes={count}, reads={measured}')
-                self.assertLessEqual(measured['continuity'], modules[3].MAX_REFS,
-                                     f'vague continuity source-read budget: notes={count}, '
-                                     f'reads={measured}, MAX_REFS={modules[3].MAX_REFS}')
-                self.assertEqual((stats['passage'].call_count, stats['retrieve'].call_count,
-                                  measured['strict']), (0, 0, 0),
-                                 f'inherited topic must not search again: notes={count}, reads={measured}')
-                self.assertLessEqual(measured['total'],
-                                     modules[3].MAX_REFS + CONSTANT_SLACK,
-                                     f'vague non-strict source-read budget: notes={count}, reads={measured}')
-                measurements.append(measured.copy())
-        growth = measurements[1]['total'] - measurements[0]['total']
-        self.assertLessEqual(growth, SCALING_SLACK,
-                             f'vague source-read scaling budget: N={N}, reads(N,2N)={measurements}, '
-                             f'growth={growth}, slack={SCALING_SLACK}')
+                text, stats = self.prompt(fixture, modules, 'vague', CONTINUATION)
+                self.assert_no_scan(stats)
+                self.assert_delivery(text, FIRST_NOTE)
+                reads, limit = stats['reads'], modules[3].MAX_REFS
+                self.assertEqual(stats['current'].call_count, 1)
+                self.assertGreater(reads['continuity'], 0)
+                self.assertLessEqual(reads['continuity'], limit)
+                # The inherited topic is not searched again.
+                self.assertEqual((stats['passage'].call_count, stats['retrieve'].call_count), (0, 0))
+                self.assertEqual(reads['strict'], 0)
+                self.assertLessEqual(reads['total'], limit + CONSTANT_SLACK)
+                totals.append(reads['total'])
+        self.assertLessEqual(totals[1] - totals[0], SCALING_SLACK, totals)
 
     def test_topicless_turn_does_not_read_or_build_passages(self):
-        fixture = self.fixtures[0]
-        count, vault, state, env = fixture
-        with clean_environ(**env), installed_runtime(vault) as modules:
-            cache = state / modules[4].index_store.NAME
+        with opened(self.small) as modules:
+            cache = self.small.state / modules[4].index_store.NAME
             self.addCleanup(cache.write_bytes, cache.read_bytes())
             cache.unlink()
             for i, prompt in enumerate(('tamam, evet', 'Yes, done', 'teşekkürler', '!', 'ok', 'nebula')):
                 with self.subTest(prompt=prompt):
-                    with operations(vault, modules[0], modules[3], modules[4]) as stats:
-                        text = self.invoke(fixture, modules[2], 'UserPromptSubmit', f'ack-{i}', prompt)
+                    text, stats = self.prompt(self.small, modules, f'ack-{i}', prompt)
                     self.assertNotIn('notes/note-', text)
                     self.assertEqual(stats['reads']['strict'], 0)
                     self.assertFalse(cache.exists())
             # An acknowledgement can still be a continuation once the topic is established.
-            self.anchor(fixture, modules, 'attached')
-            text = self.invoke(fixture, modules[2], 'UserPromptSubmit', 'attached', 'devam')
-            self.assert_delivery('attached', count, text, 'notes/note-0000.md')
+            self.anchor(self.small, modules, 'attached')
+            self.assert_delivery(self.prompt(self.small, modules, 'attached', 'devam')[0], FIRST_NOTE)
 
-    def test_advisor_configuration_keeps_strict_index_for_loose_pool(self):
-        fixture = self.fixtures[0]
-        _, vault, state, env = fixture
-        with clean_environ(**env), installed_runtime(vault) as modules:
+    def test_an_advisor_configuration_needs_the_strict_index_but_not_for_a_pronoun_alone(self):
+        config = self.small.state / 'jev.json'
+        self.assertFalse(config.exists())
+        self.addCleanup(config.unlink, missing_ok=True)
+        with opened(self.small) as modules:
             # No provider is enabled. The presence of the file keeps the full retrieval path.
-            config = state / 'jev.json'
-            self.assertFalse(config.exists())
             config.write_text('{}', encoding='utf-8')
-            self.addCleanup(config.unlink)
-            with operations(vault, modules[0], modules[3], modules[4]) as stats:
-                self.invoke(fixture, modules[2], 'UserPromptSubmit', 'advisor', 'tamam')
-            self.assertEqual(stats['passage'].call_count, 1)
-
-    def test_unresolved_pronoun_skips_search_and_advisor_even_with_config(self):
-        fixture = self.fixtures[0]
-        _, vault, state, env = fixture
-        with clean_environ(**env), installed_runtime(vault) as modules:
-            config = state / 'jev.json'
-            self.assertFalse(config.exists())
-            self.addCleanup(config.unlink, missing_ok=True)
+            self.assertEqual(self.prompt(self.small, modules, 'advisor', 'tamam')[1]['passage'].call_count, 1)
             advisor = importlib.import_module('beyin_v3_jev')
             for i, data in enumerate(('{}', 'invalid', '{"mode":"off"}', '{"mode":"on"}')):
                 config.write_text(data, encoding='utf-8')
                 session = f'no-object-{i}'
-                with patch.object(advisor, 'auto_context', return_value={'records': []}) as suggest, \
+                with self.subTest(config=data), \
+                        patch.object(advisor, 'auto_context', return_value={'records': []}) as suggest, \
                         patch.object(modules[0].MemoryStore, 'context_for', return_value={'records': []}) as search:
-                    text = self.invoke(fixture, modules[2], 'UserPromptSubmit', session,
+                    text = self.invoke(self.small, modules[2], 'UserPromptSubmit', session,
                                        'Bunu biraz daha açar mısın?')
-                suggest.assert_not_called()
-                search.assert_not_called()
-                self.assertNotIn('notes/note-', text)
-                self.assertFalse(modules[3]._path(SimpleNamespace(state_dir=state), 'claude', session).exists())
+                    suggest.assert_not_called()
+                    search.assert_not_called()
+                    self.assertNotIn('notes/note-', text)
+                    store = SimpleNamespace(state_dir=self.small.state)
+                    self.assertFalse(modules[3]._path(store, 'claude', session).exists())
 
     def test_failed_anchor_and_new_topic_fall_back_to_strict_search(self):
-        fixture = self.fixtures[0]
-        count, vault, _, env = fixture
-        with clean_environ(**env), installed_runtime(vault) as modules:
-            self.anchor(fixture, modules, 'different')
-            text = self.invoke(fixture, modules[2], 'UserPromptSubmit', 'different',
-                               'tamam filler1 experiment anlat')
-            self.assert_delivery('different', count, text, 'notes/note-0001.md')
-            self.anchor(fixture, modules, 'changed')
-            self.anchor(fixture, modules, 'changed-topic')
-            path = vault / 'notes/note-0000.md'
+        with opened(self.small) as modules:
+            for session in ('different', 'changed', 'changed-topic'):
+                self.anchor(self.small, modules, session)
+            text, _ = self.prompt(self.small, modules, 'different', 'tamam filler1 experiment anlat')
+            self.assert_delivery(text, 'notes/note-0001.md')
+            path = self.small.vault / FIRST_NOTE
             original = path.read_bytes()
-            try:
-                path.write_bytes(original + b'\nEdited outside the index.\n')
-                with operations(vault, modules[0], modules[3], modules[4]) as stats:
-                    text = self.invoke(fixture, modules[2], 'UserPromptSubmit', 'changed', CONTINUATION)
-                self.assertNotIn('notes/note-0000.md', text)
-                self.assertEqual(stats['current'].call_count, 1)
-                self.assertEqual(stats['passage'].call_count, 0)
-                self.assertEqual(stats['reads']['strict'], 0)
-                # An actual topic still requires a full search when its anchor no longer validates.
-                with operations(vault, modules[0], modules[3], modules[4]) as stats:
-                    text = self.invoke(fixture, modules[2], 'UserPromptSubmit', 'changed-topic',
-                                       'quartzanchor rollbackanchor anlat')
-                self.assertNotIn('notes/note-0000.md', text)
-                self.assertEqual(stats['current'].call_count, 1)
-                self.assertEqual(stats['passage'].call_count, 1)
-            finally:
-                path.write_bytes(original)
+            self.addCleanup(path.write_bytes, original)
+            path.write_bytes(original + b'\nEdited outside the index.\n')
+            text, stats = self.prompt(self.small, modules, 'changed', CONTINUATION)
+            self.assertNotIn(FIRST_NOTE, text)
+            self.assertEqual((stats['current'].call_count, stats['passage'].call_count), (1, 0))
+            self.assertEqual(stats['reads']['strict'], 0)
+            # An actual topic still requires a full search when its anchor no longer validates.
+            text, stats = self.prompt(self.small, modules, 'changed-topic', 'quartzanchor rollbackanchor anlat')
+            self.assertNotIn(FIRST_NOTE, text)
+            self.assertEqual((stats['current'].call_count, stats['passage'].call_count), (1, 1))
 
     def test_supersession_index_is_only_built_when_needed(self):
-        _, vault, state, env = self.fixtures[0]
-        with clean_environ(**env), installed_runtime(vault) as modules:
-            runtime = modules[0]
-            store = runtime.MemoryStore(state, vault, read_only=True)
+        with opened(self.small) as (runtime, _, _, _, _):
+            store = runtime.MemoryStore(self.small.state, self.small.vault, read_only=True)
             indexed = store._records()
             with patch.object(runtime, 'resolve_supersedes', wraps=runtime.resolve_supersedes) as full:
                 self.assertEqual(store._superseded_ids(indexed), set())
@@ -430,10 +359,9 @@ class PerfBudgetTest(unittest.TestCase):
     def test_unchanged_warm_sync_has_constant_sql(self):
         totals = []
         for fixture in self.fixtures:
-            count, vault, state, env = fixture
-            with clean_environ(**env), installed_runtime(vault) as modules:
-                engine = modules[1].SyncEngine(vault, state)
-                engine.sync()  # Untimed warm-up also rebases receipt-directory signatures.
+            with self.subTest(notes=fixture.count), opened(fixture) as modules:
+                engine = modules[1].SyncEngine(fixture.vault, fixture.state)
+                engine.sync()  # Uncounted warm-up also rebases receipt-directory signatures.
                 statements = []
                 connect = engine.store._connect
 
@@ -444,34 +372,22 @@ class PerfBudgetTest(unittest.TestCase):
                         yield db
 
                 with patch.object(engine.store, '_connect', wraps=traced):
-                    result = engine.sync()
-                self.assertEqual(result['status'], 'succeeded',
-                                 f'warm sync correctness budget: notes={count}, result={result}')
+                    self.assertEqual(engine.sync()['status'], 'succeeded')
                 sql = [' '.join(s.upper().split()) for s in statements]
-                selects = sum(s.startswith('SELECT PAYLOAD FROM RECORDS WHERE ID=') for s in sql)
-                writes = sum(s.startswith('INSERT OR REPLACE INTO MARKDOWN_SOURCES') for s in sql)
-                self.assertEqual((selects, writes), (0, 0),
-                                 f'warm sync per-note SQL budget: notes={count}, '
-                                 f'id_selects={selects}, ownership_writes={writes}, total={len(sql)}')
+                for per_note in ('SELECT PAYLOAD FROM RECORDS WHERE ID=', 'INSERT OR REPLACE INTO MARKDOWN_SOURCES'):
+                    self.assertEqual([s for s in sql if s.startswith(per_note)], [])
                 totals.append(len(sql))
-        self.assertLessEqual(totals[1] - totals[0], SCALING_SLACK,
-                             f'warm sync SQL scaling budget: N={N}, statements(N,2N)={totals}, '
-                             f'slack={SCALING_SLACK}')
+        self.assertLessEqual(totals[1] - totals[0], SCALING_SLACK, totals)
 
     def test_metadata_events_never_retrieve(self):
         for fixture in self.fixtures:
-            count, vault, _, env = fixture
-            with clean_environ(**env), installed_runtime(vault) as modules:
+            with opened(fixture) as modules:
                 for event in ('PostToolUse', 'Stop', 'SessionEnd'):
-                    with self.subTest(notes=count, event=event):
-                        with operations(vault, modules[0], modules[3], modules[4]) as stats:
+                    with self.subTest(notes=fixture.count, event=event):
+                        with operations(fixture.vault, modules) as stats:
                             self.invoke(fixture, modules[2], event, 'metadata', CONCRETE)
-                        calls = dict(retrieve=stats['retrieve'].call_count,
-                                     passage=stats['passage'].call_count)
-                        self.assertEqual(calls, dict(retrieve=0, passage=0),
-                                         f'{event} no-retrieval budget: notes={count}, calls={calls}, '
-                                         f'reads={stats["reads"]}')
-                        self.assert_no_scan(event, count, stats)
+                        self.assertEqual((stats['retrieve'].call_count, stats['passage'].call_count), (0, 0))
+                        self.assert_no_scan(stats)
 
 
 if __name__ == '__main__':

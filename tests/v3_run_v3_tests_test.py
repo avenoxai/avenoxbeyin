@@ -98,7 +98,8 @@ class TestRunnerCli(unittest.TestCase):
         self.assertEqual(code, 0, output)
         self.assertIn('Running 1 test modules', output)
         self.assertIn('[v3_a_test.py]', output)
-        self.assertEqual([part.keys() for part in json.loads(record.read_bytes()).values()], [seconds.keys()] * 2)  # the others keep their time
+        kept = [part.keys() for part in json.loads(record.read_bytes()).values()]
+        self.assertEqual(kept, [seconds.keys()] * 2)  # the others keep their time
 
         # What others did on the base after this branch started is not a change of this branch.
         self.git('checkout', '-q', '-b', 'dal')
@@ -189,30 +190,29 @@ class TestRunnerCli(unittest.TestCase):
         self.assertEqual(report.read_bytes(), b'keep this data')
 
     def test_unreadable_timings_keep_test_output_and_failure_summary(self):
-        for source in ('pass', "self.fail('synthetic failure')"):
-            with self.subTest(source=source):
-                self.make_test('v3_sample_test.py', source)
-                with patch.object(Path, 'read_text', side_effect=OSError('report read failed')):
-                    code, output = self.invoke('--timings')
-                self.assertEqual(code, 1, output)
-                self.assertIn('Ran 1 test', output)
-                self.assertIn('report read failed', output)
-                self.assertIn('Failed: v3_sample_test.py', output)
+        self.make_test('v3_a_test.py')
+        self.make_test('v3_b_test.py', "self.fail('synthetic failure')")
+        with patch.object(Path, 'read_text', side_effect=OSError('report read failed')):
+            code, output = self.invoke('--timings')
+        self.assertEqual(code, 1, output)
+        self.assertEqual(output.count('Ran 1 test'), 2, output)
+        self.assertEqual(output.count('report read failed'), 2, output)
+        self.assertIn('Failed: v3_a_test.py, v3_b_test.py', output)
 
     def test_malformed_timings_keep_test_output_and_failure_summary(self):
         reports = ('', 'null', '{}', '[[0.1, "ok"], ["slow", "bad"]]', '[[NaN, "bad"]]',
                    '[' * 1500 + ']' * 1500)
-        for report in reports:
-            with self.subTest(report=report[:60]):
-                # Only the fixture process replaces the report writer.
-                self.make_test('v3_sample_test.py', 'import json\n'
-                               f'json.dump = lambda rows, stream: stream.write({report!r})')
-                code, output = self.invoke('--timings')
-                self.assertEqual(code, 1, output)
-                self.assertIn('Ran 1 test', output)
-                self.assertIn('Could not read timings for v3_sample_test.py', output)
-                self.assertIn('Failed: v3_sample_test.py', output)
-                self.assertFalse(any(line.startswith('test ') for line in output.splitlines()), output)
+        names = [f'v3_{index}_test.py' for index in range(len(reports))]
+        for name, report in zip(names, reports):
+            # Only the fixture process replaces the report writer.
+            self.make_test(name, f'import json\njson.dump = lambda rows, stream: stream.write({report!r})')
+        code, output = self.invoke('--timings', '--jobs', '2')
+        self.assertEqual(code, 1, output)
+        self.assertEqual(output.count('Ran 1 test'), len(reports), output)
+        for name in names:
+            self.assertIn(f'Could not read timings for {name}', output)
+        self.assertIn('Failed: ' + ', '.join(names), output)
+        self.assertFalse(any(line.startswith('test ') for line in output.splitlines()), output)
 
     def test_timings_escape_test_ids_unencodable_on_stdout(self):
         self.make_test('v3_ılık_test.py', "self.id = lambda: 'İ ı Ş KALDIK ILIK \\ud800'")
