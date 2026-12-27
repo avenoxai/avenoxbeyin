@@ -83,29 +83,24 @@ def dosya_hatasi(yol, hata):
 def ekle(dizin, dosya, kayit):
     yol = dizin / dosya
     try:
-        _ekle(yol, kayit)
+        yol.parent.mkdir(parents=True, exist_ok=True)
+        satir = (json.dumps(kayit, ensure_ascii=False) + '\n').encode('utf-8')
+        with open(yol, 'a+b') as cikti:
+            if cikti.seek(0, os.SEEK_END):
+                cikti.seek(-1, os.SEEK_END)
+                if cikti.read(1) != b'\n':
+                    satir = b'\n' + satir  # yarım kalmış son satır yeni kaydı yutmasın
+            cikti.write(satir)
+        if os.name != 'nt':
+            os.chmod(yol, 0o600)
     except OSError as hata:
         raise dosya_hatasi(yol, hata) from None
-
-
-def _ekle(yol, kayit):
-    yol.parent.mkdir(parents=True, exist_ok=True)
-    satir = (json.dumps(kayit, ensure_ascii=False) + '\n').encode('utf-8')
-    with open(yol, 'a+b') as cikti:
-        if cikti.seek(0, os.SEEK_END):
-            cikti.seek(-1, os.SEEK_END)
-            if cikti.read(1) != b'\n':
-                satir = b'\n' + satir  # yarım kalmış son satır yeni kaydı yutmasın
-        cikti.write(satir)
-    if os.name != 'nt':
-        os.chmod(yol, 0o600)
 
 
 def satirlar(yol):
     try:
         with open(yol, 'rb') as girdi:
-            girdi.seek(0, os.SEEK_END)
-            boy = girdi.tell()
+            boy = girdi.seek(0, os.SEEK_END)
             girdi.seek(max(0, boy - OKUMA_SINIRI))
             veri = girdi.read()
     except OSError:
@@ -160,22 +155,16 @@ def son_istek(dokum):
 
     Kanca ve sistem bildirimleri (`<` ile başlayan) ve araç sonuçları istek sayılmaz.
     Bağlam sıkıştırma özeti de kullanıcı kaydı olarak yazılır ama kullanıcının isteği değildir."""
-    indeks = None
     for i in range(len(dokum) - 1, -1, -1):
         kayit = dokum[i]
         if kayit.get('type') != 'user' or kayit.get('isMeta') or kayit.get('isCompactSummary') or kayit.get('isSidechain') is True:
             continue
         yazi = yazilan(metin((kayit.get('message') or {}).get('content')))
         if yazi and not yazi.startswith('<'):
-            indeks = i
-            break
-    if indeks is None:
-        return None, None, ''
-    kayit = dokum[indeks]
-    yazi = yazilan(metin((kayit.get('message') or {}).get('content')))
-    yanit = ' '.join(metin((k.get('message') or {}).get('content'))
-                     for k in dokum[indeks + 1:] if k.get('type') == 'assistant')
-    return yazi, zaman(kayit.get('timestamp')), yanit
+            yanit = ' '.join(metin((k.get('message') or {}).get('content'))
+                             for k in dokum[i + 1:] if k.get('type') == 'assistant')
+            return yazi, zaman(kayit.get('timestamp')), yanit
+    return None, None, ''
 
 
 def kuyruktakiler(dokum):
@@ -248,12 +237,11 @@ def eslesir(kural, istek):
 
 def kanit_bul(durum, ad, baslangic):
     """Başlangıçtan sonra yazılmış en yeni `ad` kanıtı."""
-    bulunan, bulunan_zamani = None, None
+    bulunan, esik = None, baslangic
     for kayit in satirlar(durum / KANIT_DOSYASI):
         ne_zaman = zaman(kayit.get('zaman'))
-        if (kayit.get('ad') == ad and ne_zaman and baslangic and ne_zaman >= baslangic
-                and (bulunan_zamani is None or ne_zaman >= bulunan_zamani)):
-            bulunan, bulunan_zamani = kayit, ne_zaman
+        if kayit.get('ad') == ad and ne_zaman and esik and ne_zaman >= esik:
+            bulunan, esik = kayit, ne_zaman
     return bulunan
 
 
@@ -278,17 +266,16 @@ def stop(olay, kurallar_yolu, durum):
         istek, istek_zamani, yanit = son_istek(dokum)
     except (AttributeError, TypeError):
         raise DosyaHatasi(f'{dokum_yolu} (oturum dökümü) beklenen biçimde değil. Yeni bir oturum aç.') from None
-    if not istek or not istek_zamani:
+    if not istek_zamani:
         return {}
     # Araya yazılan "hızlı ol" turu başlatan isteği düşürmesin: kural turun bütün isteklerine sorulur.
     istekler = [(istek, istek_zamani)] + [(y, z) for y, z in kuyruktakiler(dokum) if z and z >= istek_zamani]
-    kurallar = kurallari_oku(kurallar_yolu)
     engel = []
-    for kural in kurallar:
-        uyan = [z for y, z in istekler if eslesir(kural, y)]
-        if not uyan:
+    for kural in kurallari_oku(kurallar_yolu):
+        son = max((z for y, z in istekler if eslesir(kural, y)), default=None)
+        if son is None:
             continue
-        sonuc, anilmayan = denetle(kural, max(uyan), yanit, durum)
+        sonuc, anilmayan = denetle(kural, son, yanit, durum)
         ekle(durum, OLAY_DOSYASI, {'zaman': simdi(), 'oturum': str(olay.get('session_id', ''))[:64],
                                    'kural': kural['ad'], 'sonuc': sonuc, 'mod': kural['mod']})
         if sonuc == 'tamam' or kural['mod'] != 'engelle':
