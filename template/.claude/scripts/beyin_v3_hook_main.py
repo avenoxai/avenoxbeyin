@@ -473,9 +473,7 @@ def receipt_context(vault, state, *, learning_review=None, own=None):
     if found is None:
         return ""
     source, indexed = found
-    from beyin_v3 import _receipt_lf
     from beyin_v3_companion import inert_labels, one_line
-    summary = _receipt_lf(indexed["summary"])
     path = Path(vault) / source
     budget, marker = 1200, "\n[truncated: read source]\n"
     # current_receipt checked the refs and the indexed summary, not today's file. An agent writes the
@@ -484,17 +482,18 @@ def receipt_context(vault, state, *, learning_review=None, own=None):
         with path.open(encoding="utf-8", buffering=8192) as reader:
             content = reader.read(budget + 1)
     except UnicodeDecodeError:
-        content = "[Receipt source contains invalid UTF-8. Showing the indexed summary.]\n" + inert_labels(summary)
+        content = "[Receipt source contains invalid UTF-8. Showing the indexed summary.]\n" + inert_labels(indexed["summary"])
     except OSError:
         content = "[Receipt source could not be read.]\n"
     else:
+        from beyin_v3 import _receipt_lf
         from beyin_v3_projections import render_receipt
         try:
-            expected = _receipt_lf(render_receipt(indexed))[:budget + 1]
+            expected = _receipt_lf(render_receipt(indexed))[:budget + 1]  # Git on Windows checks out CRLF
         except (KeyError, TypeError, ValueError):
             expected = None
         if content != expected:
-            content = "[Receipt source differs from index. Showing the indexed summary.]\n" + inert_labels(summary)
+            content = "[Receipt source differs from index. Showing the indexed summary.]\n" + inert_labels(indexed["summary"])
         else:
             if learning_review is not None:
                 try:
@@ -508,7 +507,7 @@ def receipt_context(vault, state, *, learning_review=None, own=None):
             refs = [json.dumps(ref, ensure_ascii=False)[1:-1] for ref in refs if isinstance(ref, str)]
             head = f"{indexed.get('created_at') or ''} · refs: {', '.join(refs[:5])}"
             content = one_line(head + (f' (+{len(refs) - 5})' if len(refs) > 5 else '')) + '\n'
-            content += inert_labels(summary) + '\n'
+            content += inert_labels(indexed['summary']) + '\n'
     if indexed.get('session'):
         from beyin_v3 import MemoryStore
         from beyin_v3_writelog import snapshot_status

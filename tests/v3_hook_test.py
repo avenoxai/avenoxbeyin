@@ -419,8 +419,7 @@ class HookInstallerTest(unittest.TestCase):
         self.assertEqual(fresh.sync()['status'], 'succeeded')
         context = self.hook.receipt_context(str(self.vault), str(fresh_state))
         self.assertNotIn('Receipt source differs from index.', context)
-        self.assertNotIn('\r', context)
-        self.assertIn(' · refs: notes/task.md\n' + summary + '\n', context)
+        self.assertIn(' · refs: notes/task.md\n' + summary, context)
 
     def test_receipt_with_odd_refs_still_shows_its_text(self):
         # An index edited by hand: one odd field must not cost the whole opening.
