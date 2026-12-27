@@ -1347,8 +1347,8 @@ def update_conflict_text(message):
              'dosyasına taşıyın; hangi satırların ek olduğunu beyin.py doctor --human gösterir. '
              'Dosyaların hepsi kurulu haline dönünce güncellemeyi yeniden çalıştırın.']
     if any(not row.endswith(' (kurulum kaydında yok)') for row in rows):
-        lines.append("Ya da Beyin'in metnini tek komutla geri koyun: " + python_command() + ' beyin.py update --restore-changed . '
-                     'Değiştirdiğiniz hal silinmez, bir kopyası kayıt klasöründe kalır.')
+        lines += ["Ya da Beyin'in metnini tek komutla geri koyun: " + python_command() + ' beyin.py update --restore-changed',
+                  'Değiştirdiğiniz hal silinmez, bir kopyası kayıt klasöründe kalır.']
     if any(row.endswith(' (silinmiş)') for row in rows):
         lines.append('Silinmiş dosyalar da aynı komutla geri gelir; notlarınıza dokunmaz.')
     if unmanaged:
