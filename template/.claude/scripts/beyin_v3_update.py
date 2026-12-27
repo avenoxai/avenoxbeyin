@@ -1,5 +1,5 @@
 """Verified stable-release updates with local journal recovery. Standard library only."""
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import base64
 import hashlib
 import importlib.util
@@ -766,15 +766,27 @@ def _apply(vault, state, journal, migration=None):
             # Windows refuses to replace or delete a read-only file (WinError 5). Lift the flag for the
             # replacement only and put it back below: a user who locked a managed file keeps the lock.
             read_only = path.exists() and not _writable(path)
+            locked = None
             if read_only:
                 try:
+                    if os.name == 'nt':
+                        locked = path.stat()
                     path.chmod(stat.S_IWRITE | stat.S_IREAD)
                 except OSError:
-                    pass
-            if after is None:
-                remove_file(path, recheck=unchanged)
-            else:
-                atomic(path, after, unchanged)
+                    locked = None
+            try:
+                if after is None:
+                    remove_file(path, recheck=unchanged)
+                else:
+                    atomic(path, after, unchanged)
+            except Exception:
+                # A resumed uninstall reads the mode from disk. Restore it only on the original file.
+                if locked is not None and locked.st_ino:
+                    with suppress(OSError):
+                        if os.path.samestat(locked, path.lstat()):
+                            path.chmod(stat.S_IMODE(locked.st_mode))
+                raise
+            if after is not None:
                 if new_mode is not None: path.chmod(new_mode)
                 if read_only:
                     path.chmod(stat.S_IMODE(path.stat().st_mode) & ~(stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH))

@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import unittest
@@ -122,6 +123,34 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
         self.assertEqual([name for name in ('AGENTS.md', 'beyin.py', '.beyin-runtime.json')
                           if (self.vault / name).exists()], [])
         self.assertFalse((self.state / 'update-journal.json').exists())
+
+    @unittest.skipUnless(os.name == 'nt', 'only Windows blocks replacement and deletion while a reader is open')
+    def test_a_stopped_uninstall_keeps_the_read_only_flag(self):
+        self.own_process = True
+        for original in (RULES.encode('utf-8'), None):
+            with self.subTest(operation='replace' if original else 'delete'):
+                self.fresh()
+                self.env.update(isolated_env(self.base / 'home'))
+                path = self.vault / 'AGENTS.md'
+                if original:
+                    path.write_bytes(original)
+                self.install()
+                path.chmod(stat.S_IREAD)
+                before = path.read_bytes()
+                installer = (ROOT / 'scripts/install_v3.py', '--vault', self.vault, '--uninstall')
+                with path.open('rb'):
+                    stopped = self.run_cli(*installer)
+                self.assertEqual(stopped.returncode, 1, stopped.stderr)
+                self.assertRegex(stopped.stderr, r'WinError (5|32)\b')
+                self.assertTrue((self.state / 'update-journal.json').exists())
+                self.assertEqual(path.read_bytes(), before)
+                self.assertTrue(path.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY)
+                self.assertTrue(self.ok(*installer).get('resumed'))
+                if original:
+                    self.assertEqual(path.read_bytes(), original)
+                    self.assertTrue(path.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY)
+                else:
+                    self.assertFalse(path.exists())
 
     @unittest.skipIf(os.name == 'nt', 'POSIX permission bits')
     def test_a_mode_changed_after_a_stopped_uninstall_is_kept(self):
