@@ -1,6 +1,7 @@
 """The search (beyin_v3_search.py): right note, silence, privacy, and an index that repairs itself."""
 from pathlib import Path
 from contextlib import closing
+import json
 import os
 import sqlite3
 import subprocess
@@ -75,6 +76,51 @@ class SearchTest(unittest.TestCase):
         self.assertEqual(self.ids("kombi bakımı ne zamandı"), ["yeni"])
         (self.vault / "yeni.md").write_text("Başka bir şey.", encoding="utf-8")
         self.assertEqual(self.ids("kombi bakımı ne zamandı"), [])
+
+    def test_a_later_note_is_not_dropped_for_being_weaker_than_the_old_decision(self):
+        later = "Ketenim torba logosu 5 santime indi, film parası almadı."
+        for expected, text, fields, day in (
+                (["eski", "yeni"], later, {}, None),
+                (["eski"], later, dict(updated_at="2026-03-28"), None),
+                (["eski"], later, dict(visibility="private"), None),
+                (["eski"], "Torba siparişi Ketenim için iki koli.", {}, None),  # later, and about something else
+                # Without a date the day of the file counts, and a copied vault has one day for all its files.
+                (["eski"], later, dict(updated_at=""), None),
+                (["eski", "yeni"], later, dict(updated_at=""), 1.7e9)):
+            with self.subTest(text=text, fields=fields, day=day):
+                self.setUp()
+                self.write("eski.md", "Bez torbalara Ketenim logosu 8 cm eninde, tam ortaya.", updated_at="2026-03-28")
+                self.write("yeni.md", text, **{"updated_at": "2026-04-03", **fields})
+                if day:
+                    os.utime(self.vault / "eski.md", (day, day))
+                self.assertEqual(self.ids("ketenim bez torba logosu kaç cm olacak"), expected)
+
+    def test_a_later_day_of_the_diary_stands_behind_the_note_and_never_alone(self):
+        question, changed = "ketenim bez torba logosu kaç cm olacak", "Ketenim torba logosu 5 santime indi, film parası almadı."
+        old, day = ("eski.md", "Bez torbalara Ketenim logosu 8 cm eninde, tam ortaya."), "daily/2026-04-03.md"
+        for expected, source, text, fields, settings in (
+                (["eski", day[:-3]], day, changed, {}, {}),
+                (["eski", day[:-3]], day, LONG + "\n" + changed + "\n" + LONG, {}, {}),
+                (["eski"], "daily/2026-03-01.md", changed, {}, {}),
+                (["eski"], day, "Torba siparişi Ketenim için iki koli.", {}, {}),
+                (["eski"], day, changed, dict(visibility="private"), {}),
+                (["eski"], day, changed, dict(trust="untrusted"), {}),
+                (["eski"], day, changed, {}, dict(strict_exclude=["daily/"])),
+                (["eski"], "receipts/2026-04-03.md", changed, {}, {})):
+            with self.subTest(source=source, text=text[:50], fields=fields, settings=settings):
+                self.setUp()
+                self.write(source, text, updated_at="", **fields)
+                (self.store.state_dir / "retrieval.json").write_text(json.dumps(settings), encoding="utf-8")
+                self.assertEqual(self.ids(question), [])
+                self.write(*old, updated_at="2026-03-28")
+                found = self.store.context_for("claude", question, strict=True)["records"]
+                self.assertEqual([r["id"] for r in found], expected)
+                if len(expected) > 1:  # the rest of a day is about other things
+                    self.assertIn("5 santime", found[-1]["text"])
+                    self.assertLess(len(found[-1]["text"]), core.DAY + core.PASSAGE // 3)
+                    self.assertEqual(found[-1].get("text_truncated", False), LONG in text)
+                # Whoever ranks or sends the notes on asks without the diary.
+                self.assertEqual([r["id"] for r in self.store.candidates(question, strict=True)], ["eski"])
 
     def test_what_happens_while_it_searches_is_seen_before_delivery(self):
         def private():
