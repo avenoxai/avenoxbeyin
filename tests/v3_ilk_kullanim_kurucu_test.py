@@ -108,6 +108,11 @@ class Case(unittest.TestCase):
         return self.answer(run_python(vault / 'beyin.py', args, vault, self.env) if process else
                            beyin_here(vault, self.env, *args), code)
 
+    def human(self, *args, code=0):
+        done = as_text(beyin_here(self.vault, self.env, *args, '--human'))
+        self.assertEqual(done.returncode, code, done.stderr + done.stdout)
+        return done.stdout if code == 0 else done.stderr
+
     def rename(self):
         os.rename(self.old, self.new)
         self.vault = self.new
@@ -253,11 +258,6 @@ class UpdateAfterRenameTest(Case):
 
     def update(self, *args, code=0, **options):
         return self.beyin('update', '--package', self.package, *args, code=code, **options)
-
-    def human(self, *args, code=0):
-        done = as_text(beyin_here(self.vault, self.env, *args, '--human'))
-        self.assertEqual(done.returncode, code, done.stderr + done.stdout)
-        return done.stdout if code == 0 else done.stderr
 
     def test_a_renamed_vault_is_told_the_way_out_and_one_option_repairs_it(self):
         self.beyin('sync')
@@ -723,23 +723,21 @@ class UserCommandAfterRenameTest(Case):
             found = {path: path.read_bytes() for path in self.home.rglob('*') if path.is_file()}
             return {path: data for path, data in found.items() if any(text in data for text in spellings)}
 
-        def rebind():
-            return entry.human_result(self.beyin('update', '--package', package, '--rebind-state'), 'update')
-
         self.beyin('sync')
         before = records()
         self.assertTrue(before)
         self.rename()
         package, gate = build_package(self.base / 'ayni.zip', VERSION, self.env), self.state / 'kapi-kur.json'
-        rebind()
+        rebind = ('update', '--package', package, '--rebind-state')
+        self.beyin(*rebind)
         self.assertFalse(records())
         for path, data in before.items():  # as if the first run had stopped right after the index moved
             path.write_bytes(data)
         gate.write_text(json.dumps({'vault': str(self.old)}), encoding='utf-8')
-        self.assertIn('Kapı eski yolu gösteriyor', rebind())
+        self.assertIn('Kapı eski yolu gösteriyor', self.human(*rebind))
         self.assertFalse(records())
         gate.write_text(json.dumps({'vault': str(self.new)}), encoding='utf-8')
-        self.assertNotIn('Kapı eski yolu', rebind())
+        self.assertNotIn('Kapı eski yolu', self.human(*rebind))
 
     def test_the_same_folder_under_another_spelling_is_not_another_vault(self):
         # A volume that ignores letter case still finds the recorded path; a link stands in for that here.
