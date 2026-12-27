@@ -175,8 +175,9 @@ class HygieneCliTest(HygieneCase):
         self.assertIn('ENTRY_000', text)
         self.assertLessEqual(len(text), 8000)
         (self.vault / '.beyin-preferences.json').write_text(json.dumps({'context_chars': 1000, 'context_mode': 'session'}))
+        self.run_cli('preferences', '--parallel-sessions', 'on')
         small = self.hook()
-        self.assertTrue(small.startswith('Memory hygiene: '))
+        self.assertEqual(small.splitlines()[0], text.splitlines()[0])
         self.assertLessEqual(len(small), 1000)
 
     def test_limit_counts_characters_not_bytes_or_utf16_units(self):
@@ -244,12 +245,17 @@ class HygieneCliTest(HygieneCase):
         old = '## 2026-09-21 09:55 · bitmiş · b2222222\nOLDER ' + 'eski ' * 150 + '\n'
         companion_module.save_limits(self.state, {'Last-Session.md': 1000})
         last = self.write('Last-Session.md', head + recent + old)
-        self.assertEqual(compact_module.compact(self.vault, self.state, now=now)['files']['Last-Session.md']['status'], 'compacted')
+        result = compact_module.compact(self.vault, self.state, now=now)
+        self.assertEqual(result['files']['Last-Session.md']['status'], 'compacted')
+        human = entry_cli.human_result(result, 'companion-compact')
+        self.assertIn('kart korunuyor', human)
+        self.assertNotIn('yeniden yaz', human)
         self.assertIn(recent, last.read_text(encoding='utf-8'))
         self.assertNotIn('OLDER', last.read_text(encoding='utf-8'))
         last = self.write('Last-Session.md', head + recent)
-        report = compact_module.compact(self.vault, self.state, now=now)['files']['Last-Session.md']
-        self.assertEqual(report['status'], 'deferred_active_sessions')
+        deferred = compact_module.compact(self.vault, self.state, now=now)
+        self.assertEqual(deferred['files']['Last-Session.md']['status'], 'deferred_active_sessions')
+        self.assertIn('taşınabilir içerik yok', entry_cli.human_result(deferred, 'companion-compact'))
         later = compact_module.compact(self.vault, self.state, now=now + timedelta(hours=1))['files']['Last-Session.md']
         self.assertEqual((later['status'], 'RECENT' in last.read_text(encoding='utf-8')), ('compacted', False))
 
@@ -270,6 +276,10 @@ class HygieneCliTest(HygieneCase):
         saved = self.run_cli('preferences', '--last-session-chars', '0', '--threads-chars', '200000', run=run_python)
         self.assertEqual(saved['status'], 'saved')
         self.assertEqual(saved['companion_limits'], {'Last-Session.md': 0, 'Threads.md': 200000})
+        self.assertIn('Last-Session.md: kapalı', entry_cli.human_result(saved, 'preferences'))
+        plan = entry_cli.human_result(self.run_cli('companion-compact', '--dry-run'), 'companion-compact')
+        self.assertIn('Last-Session.md: sınır kapalı', plan)
+        self.assertIn('Threads.md: sınır içinde', plan)
         self.assertFalse((self.vault / '.beyin-preferences.json').exists(), 'vault preference schema must not change')
         stored = json.loads((self.state / 'companion-limits.json').read_text(encoding='utf-8'))
         self.assertEqual(stored, {'schema': 1, 'Last-Session.md': 0, 'Threads.md': 200000})
@@ -298,6 +308,7 @@ class HygieneCliTest(HygieneCase):
         self.assertNotIn('limit', hygiene['files']['Journal.md'], 'the Journal accumulates by design')
         self.assertGreater(hygiene['files']['Journal.md']['chars'], 8000)
         self.assertNotEqual(doctor['status'], 'needs_attention')
+        self.assertIn('beyin.py companion-compact', entry_cli.human_result(doctor, 'doctor'))
 
     def test_compaction_is_lossless_fits_the_limits_and_clears_the_notice(self):
         last, threads = self.oversized()
@@ -305,6 +316,7 @@ class HygieneCliTest(HygieneCase):
         journal = (self.directory / 'Journal.md').read_bytes()
         plan = self.run_cli('companion-compact', '--dry-run', run=run_python)
         self.assertEqual(plan['status'], 'dry_run')
+        self.assertIn('karakter arşive taşınacak', entry_cli.human_result(plan, 'companion-compact'))
         self.assertEqual({name: path.read_text(encoding='utf-8') for name, path in
                           (('Last-Session.md', last), ('Threads.md', threads))}, originals)
         self.assertFalse((self.directory / 'Arşiv').exists())
@@ -314,6 +326,10 @@ class HygieneCliTest(HygieneCase):
         self.assertFalse(result['model_calls'])
         self.assertEqual(result['sync']['status'], 'succeeded')
         self.assertEqual((self.directory / 'Journal.md').read_bytes(), journal)
+        human = entry_cli.human_result(result, 'companion-compact')
+        moved = result['files']['Threads.md']['moved_chars']
+        self.assertIn(f'{moved} karakter arşive taşındı', human)
+        self.assertIn('Hiçbir metin silinmedi', human)
         for path, limit in ((last, 3000), (threads, 8000)):
             live = path.read_text(encoding='utf-8')
             archive = self.month_archive(path.stem)
@@ -735,11 +751,13 @@ class HygieneCliTest(HygieneCase):
         (self.state / 'companion-limits.json').write_text('{broken', encoding='utf-8')
         refused = self.run_cli('companion-compact')
         self.assertEqual((refused['status'], refused['limits_file']), ('needs_attention', 'invalid'))
+        self.assertIn('Sınır ayarı okunamadı', entry_cli.human_result(refused, 'companion-compact'))
         self.assertEqual(last.read_bytes(), before)
         (self.state / 'companion-limits.json').unlink()
         last.write_bytes(before + b'\xff\xfe eski kodlama\n')
         result = self.run_cli('companion-compact')
         self.assertEqual(result['files']['Last-Session.md']['status'], 'needs_attention')
+        self.assertIn('Last-Session.md: not UTF-8', entry_cli.human_result(result, 'companion-compact'))
         self.assertEqual(last.read_bytes(), before + b'\xff\xfe eski kodlama\n')
         self.assertFalse((self.directory / 'Arşiv').exists())
 
@@ -1154,6 +1172,12 @@ class CompactionRaceTest(unittest.TestCase):
                 out.close()
                 out.join_thread()
 
+    def test_missing_companion_needs_no_lock(self):
+        empty = self.vault / 'empty'
+        empty.mkdir()
+        self.assertEqual(compact_module.compact(empty, self.state)['status'], 'within_limit')
+        self.assertEqual(list(empty.iterdir()), [])
+
     def test_lock_failure_reports_needs_attention_without_modifying_files(self):
         original_open = Path.open
 
@@ -1166,6 +1190,9 @@ class CompactionRaceTest(unittest.TestCase):
             result = compact_module.compact(self.vault, self.state, now=NOW)
         self.assertEqual(result['status'], 'needs_attention')
         self.assertIn('cannot open compaction lock', result['reason'])
+        with mock.patch.object(compact_module, 'vault_locked', side_effect=OSError('no locks available')):
+            result = compact_module.compact(self.vault, self.state, now=NOW)
+        self.assertEqual(result['status'], 'needs_attention')
         self.assertEqual(self.live.read_bytes(), before)
         self.assertFalse(self.archive.exists())
 
@@ -1284,6 +1311,11 @@ class CompactionRaceTest(unittest.TestCase):
     def project_notice(self):
         report = companion_module.hygiene(self.vault, self.state, include_projects=True)
         return companion_module.hygiene_notice(report).splitlines()
+
+    def test_project_scan_keeps_an_ambiguous_directory_report(self):
+        (self.vault / 'Companion').mkdir()
+        report = companion_module.hygiene(self.vault, self.state, include_projects=True)
+        self.assertEqual(report['status'], 'ambiguous_directory')
 
     def test_project_companion_hygiene_checks_limits_and_skips_excluded_dirs(self):
         for project in ('demo', 'secret_proj', 'Şifre'):

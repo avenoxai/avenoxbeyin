@@ -593,10 +593,25 @@ class OpeningReportTest(OpeningCase):
         self.write({})
         self.assertEqual(companion.opening_report(self.store, 8000)[1]['status'], 'no_sources')
 
+    def test_doctor_names_a_long_topic_with_english_history(self):
+        self.write({'Threads.md': '## Active Threads\n### Plans\nNext: review.\n' + 'older event ' * 200})
+        _, opening = companion.opening_report(self.store, 1000)
+        self.assertEqual(opening['files']['Threads.md']['longest_topic'], 'Plans')
+
     def human(self, opening):
         result = {'status': 'ok', 'companion_opening': opening}
         lines = entry.human_result(result, 'doctor', '3.21.0').splitlines()
         return [line for line in lines if line.startswith('Core.md')], entry.doctor_attention_count(result)
+
+    def test_identity_share_advice(self):
+        core = dict(chars=1000, clipped=True)
+        for shown in (499, 501):
+            report = dict(status='clipped', files={'Core.md': dict(core, source_chars=shown)})
+            self.assertEqual(bool(self.human(report)[0]), shown == 499)
+        report = dict(status='warn', files={'Core.md': dict(core, omitted=True)})
+        [warning], _ = self.human(report)
+        self.assertIn('Kurallar.md, Last-Session.md ve Threads.md', warning)
+        self.assertNotIn('dosyayı kısalt', warning)
 
     def test_identity_warning_counts_source_text_not_truncation_marker(self):
         self.write(SHAPES['field_one'])

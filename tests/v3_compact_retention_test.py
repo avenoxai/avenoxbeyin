@@ -382,6 +382,13 @@ class BackupTest(Base):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(recovered.read_bytes(), version.encode('utf-8'))
 
+    def test_an_archive_without_a_private_header_stays_untouched(self):
+        legacy = '# Old archive\nKeep this text.\n'
+        self.write(self.archive(), legacy)
+        self.write(self.threads, OVERSIZED)
+        self.assertEqual(self.run_compact()['files']['Threads.md']['status'], 'needs_attention')
+        self.assertEqual(self.archive().read_bytes(), legacy.encode('utf-8'))
+
     def test_legacy_archive_retained_byte_for_byte_prefix(self):
         legacy = PRIVATE_ARCHIVE + '# Old legacy archive\nDO_NOT_REMOVE\n'
         self.write(self.archive(), legacy)

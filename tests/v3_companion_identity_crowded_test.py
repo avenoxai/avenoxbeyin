@@ -751,6 +751,9 @@ class HookOpeningTest(VaultTest):
         }
         for name, (middle, files) in reviewed.items():
             store = self.store(files)
+            if name == 'the topics quote the own card':
+                # The identity floor would cut the session's only copy out of Threads.md here.
+                self.pair(store, 'claude', 4293, 'compact')
             for harness, budget in product(CLIENTS, (max(1000, middle - 90), middle, middle + 90)):
                 with self.subTest(name, harness=harness, budget=budget):
                     self.pair(store, harness, budget, 'compact')

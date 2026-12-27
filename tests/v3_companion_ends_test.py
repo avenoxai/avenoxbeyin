@@ -42,6 +42,12 @@ class EndsTest(unittest.TestCase):
                 self.assertIn('kural 000', result)
                 self.assertIn('kural 299', result)
 
+    def test_plain_rules_leave_less_than_one_line_unused(self):
+        line = 'Önce kaynağı oku.\n'
+        text = line * 100 + 'Sonra notları düzenle.\n' * 100
+        for budget in range(500, 525):
+            self.assertLess(budget - len(ends(text, budget)), len(line))
+
     def test_list_lines_in_a_code_block_are_not_counted_as_rules(self):
         # A rule with an example command block: its `- ` lines must not shift the numbers.
         example = '```\n- ornek satir\n- ornek satir\n```\n~~~~\n1. ornek\n```\n- hala ornek\n~~~~\n'

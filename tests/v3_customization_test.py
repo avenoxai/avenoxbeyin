@@ -112,6 +112,14 @@ class ExclusionTest(VaultTest):
         self.assertEqual(self.manifest()['excluded_components'], ['skills/beyin-doktor'])
         self.assertFalse(self.beyin('doctor', '--json').get('exclusions_error'))
 
+    def test_doctor_can_read_exclusions_in_an_incomplete_install(self):
+        self.install()
+        self.config.write_text('["launchers"]', encoding='utf-8')
+        (self.vault / '.claude/scripts/beyin_v3_files.py').unlink()
+        done = run_python(self.vault / 'beyin.py', ['doctor', '--json'], self.vault, self.env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout)['pending_exclusions'], ['launchers'])
+
     def test_doctor_names_the_step_that_applies_a_waiting_exclusion(self):
         def waiting():
             return [line for line in self.beyin('doctor', '--human').splitlines() if '(launchers)' in line]
@@ -174,6 +182,7 @@ class ExclusionTest(VaultTest):
 
     def test_installed_updater_removes_excluded_files(self):
         self.install()
+        (self.vault / '.claude/scripts/__pycache__').mkdir(exist_ok=True)
         self.config.write_text(json.dumps({'excluded_components': ['skills', 'launchers', 'adapters']}),
                                encoding='utf-8')
         before = set(self.manifest()['files'])

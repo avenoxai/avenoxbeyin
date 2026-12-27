@@ -62,6 +62,8 @@ class HookCase(ContinuityCase):
         self.turns = getattr(self, 'turns', 0) + 1
         launcher = patient_hook(self.root, SCRIPTS / 'beyin_v3_hook.py')
         env = dict(isolated_env(self.root / 'home'), BEYIN_UPDATES_OFF='1', BEYIN_JEV_DISABLE='1')
+        if start is run_python:
+            env.pop('BEYIN_V3_NO_SPAWN')  # exercise the sync worker on the real first turn
         payload = {'hook_event_name': event, 'session_id': session, 'event_id': f'turn-{self.turns}',
                    'cwd': str(self.vault), 'prompt': prompt, **fields}
         result = start(launcher, ['--vault', self.vault, '--state', self.state, '--harness', harness],

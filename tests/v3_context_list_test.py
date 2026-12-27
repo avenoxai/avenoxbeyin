@@ -78,6 +78,11 @@ class BalancedPackTest(unittest.TestCase):
                     self.assertGreater(min(long), floor)
                     self.assertLessEqual(max(long) - min(long), 20)
 
+    def test_oversized_metadata_does_not_take_a_slot(self):
+        notes = [record(0, 200), record(1, 200, facts={'details': 'x' * 2000}), record(2, 200)]
+        result = pack_context(notes, limit=2, budget_chars=1500, share='balanced')
+        self.assertEqual(ids(result), [notes[0]['id'], notes[2]['id']])
+
     def test_asymmetric_metadata_still_shares_text_budget_fairly(self):
         records = [record(0, 3200, metadata=True, facts={'notes': 'm' * 400})] + [record(i, 3200) for i in range(1, 5)]
         result = pack_context(records, limit=5, budget_chars=8000, share='balanced')
@@ -380,6 +385,17 @@ class ContextListTest(SmallVault):
         request.write_text(json.dumps({'query': QUERY, 'share': 'balanced'}), encoding='utf-8')
         self.assertRefused('context', '--file', str(request), '--list', says=says)
         self.assertRefused('context', QUERY, '--list', '--limit', '-1', says='')
+
+    def test_list_mode_on_both_packers(self):
+        notes = [record(i, 500) for i in range(3)]
+        for pack, extra in ((pack_context, ()), (runtime.pack_widened, ({},))):
+            with self.subTest(pack=pack.__name__):
+                result = pack(notes, *extra, list_mode=True, limit=2, budget_chars=100)
+                self.assertEqual((ids(result), result['omitted_count']), ([n['id'] for n in notes[:2]], 1))
+                with self.assertRaises(ValueError):
+                    pack(notes, *extra, list_mode='yes')
+                with self.assertRaises(ValueError):
+                    pack(notes, *extra, share='')
 
     def test_a_task_in_a_list_keeps_its_state_and_drops_bookkeeping(self):
         kept = {'kind': 'task', 'status': 'active', 'project': 'garden', 'score': 4.25}

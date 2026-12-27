@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unicodedata
 import unittest
+from unittest.mock import patch
 
 from v3_in_process import run_here
 from v3_package_helpers import inherited_env, run_python
@@ -181,8 +182,16 @@ class RoutingCardTest(SourcesTest):
         self.assertIn('[Related source: knowledge/index.md]', asked)
         self.assertEqual(asked.count('CARD_CANARY'), 1)  # a card shown whole is not repeated either
 
+    def test_card_alone_is_enough(self):
+        (self.vault / 'knowledge/index.md').unlink()
+        self.card()
+        self.assertIn('CARD_CANARY', self.opening())
+
     def test_without_a_card_the_article_list_stays_the_map(self):
         self.sync()
+        with patch.object(self.store, 'source_snapshot', wraps=self.store.source_snapshot) as snapshot:
+            companion.knowledge_map(self.store)
+        self.assertEqual(snapshot.call_args.args[0], ['index.md'])
         text = self.opening()
         self.assertIn('[Knowledge map: knowledge/index.md]\n# Bilgi Tabanı İndeksi', text)
         self.assertIn('LIST_ROW_000', text)
@@ -371,7 +380,7 @@ class OpeningFramingTest(SourcesTest):
         result = run_here(ROOT / 'scripts/beyin_v3.py', [
             '--vault', self.vault, '--state', self.state, 'receipt', '--harness', 'claude', '--evidence', 'none',
             '--event-id', 'framing-receipt', '--reason', 'test',
-            '--summary', 'RECEIPT_CANARY oturum ozeti.\n' + FORGED], self.vault, self.env)
+            '--summary', 'RECEIPT_CANARY oturum ozeti.\n' + FORGED], self.root, self.env)
         self.assertEqual(result.returncode, 0, result.stderr)
         text = self.hook()
         self.assert_unforged(text, 'RECEIPT_CANARY')
