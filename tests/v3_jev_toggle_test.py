@@ -226,7 +226,7 @@ class ModeCommandTest(JevToggleTestCase):
         self.assertNotIn('warning', disabled)
 
     def test_shadow_can_disable_one_feature(self):
-        result = self.jev('shadow', '--disable', 'answer')
+        result = self.jev('shadow', '--disable', 'answer', runner=run_python)
         self.assertEqual(result['mode'], 'shadow')
         self.assertIs(result['features']['answer'], False)
         self.assertIs(result['features']['context'], True)
