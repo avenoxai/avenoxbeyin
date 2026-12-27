@@ -170,13 +170,14 @@ class HygieneTest(HygieneCase):
 
     def test_cap_advice_by_client_and_project_file(self):
         # #707. Archive the handoff, split an ordinary note.
-        for name in ('Threads.md', 'Threads.MD', 'Plan.md'):
-            payload = self.payload(self.note('projects/ornek/' + name, 'konu ' * 600))
+        for folder, name in enumerate(('Threads.md', 'Threads.MD', 'Plan.md')):  # one file on Windows, hence the folders
+            name = f'{folder}/{name}'
+            payload = self.payload(self.note('projects/' + name, 'konu ' * 600))
             for client in ('claude', 'codex', 'pi', 'antigravity'):
                 text = hygiene.hook_cap_warning(self.vault, payload, harness=client)
-                self.assertIn(f'"projects/ornek/{name}" 600 kelime', text)
-                self.assertEqual('Arsiv/' in text, name != 'Plan.md')
-                self.assertEqual('Bolum SINYALI' in text, name == 'Plan.md')
+                self.assertIn(f'"projects/{name}" 600 kelime', text)
+                self.assertEqual('Arsiv/' in text, 'Plan' not in name)
+                self.assertEqual('Bolum SINYALI' in text, 'Plan' in name)
             for client in ('opencode', 'omp', 'hermes'):
                 self.assertEqual(hygiene.hook_cap_warning(self.vault, payload, harness=client), '')
 

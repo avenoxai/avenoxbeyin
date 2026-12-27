@@ -10,7 +10,7 @@ from contextlib import redirect_stdout
 from unittest.mock import patch
 
 from v3_line_endings_test import module
-from v3_package_helpers import inherited_env, unhurried_advisor
+from v3_package_helpers import isolated_env, unhurried_advisor
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -326,7 +326,7 @@ def run_hook(vault, state, prompt):
     output = io.StringIO()
     argv = ['hook', '--vault', str(vault), '--state', str(state), '--harness', 'claude']
     with patch.object(sys, 'argv', argv), patch.object(sys, 'stdin', io.StringIO(payload)), \
-            patch.dict(os.environ, inherited_env(BEYIN_V3_NO_SPAWN='1', TYPESAFE_API_KEY='synthetic-key'), clear=True), \
+            patch.dict(os.environ, dict(isolated_env(Path(state).parent / 'ev'), TYPESAFE_API_KEY='synthetic-key'), clear=True), \
             patch.object(hook, 'HOOK_BUDGET', 60), redirect_stdout(output):
         hook.main()
     return json.loads(output.getvalue())

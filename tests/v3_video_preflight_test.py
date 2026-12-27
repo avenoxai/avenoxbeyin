@@ -32,7 +32,9 @@ class ProbeCase(unittest.TestCase):
             self.asked.append(name)
             return f"/fake/bin/{name}" if name in TOOLS else None
 
-        def run(command, **options):
+        def run(command, real=subprocess.run, **options):
+            if isinstance(command, str):  # Python itself asks Windows for its version with "ver"
+                return real(command, **options)
             self.probes.append((command, Path(options.get('cwd') or '.').resolve()))
             name = Path(command[0]).name
             if "hyperframes" in command:

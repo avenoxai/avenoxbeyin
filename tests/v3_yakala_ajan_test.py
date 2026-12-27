@@ -23,6 +23,7 @@ from v3_yakala_window_helpers import window_model, seen
 import v3_yakala_pano_test as pano
 
 CODEX_HOME = yakala._agent_codex_home
+HOST = sys.platform
 
 @contextlib.contextmanager
 def simulated(os_name, platform):
@@ -1075,7 +1076,7 @@ class AgentPopupTest(AgentFiles):
         enqueue = yakala.enqueue_agent
         def host_enqueue(*args, **kwargs):
             # Queue files use the host lock and fsync even when the popup simulates Linux on Windows.
-            with patch.multiple(yakala, os=os, sys=sys):
+            with patch.object(yakala, 'os', os), patch.object(sys, 'platform', HOST):
                 return enqueue(*args, **kwargs)
         with window_model(widgets, platform='linux'), patch.object(yakala, 'enqueue_agent', host_enqueue), \
                 patch.dict(os.environ, {'BEYIN_YAKALA_SNAPSHOT': ''}), patch.object(yakala, '_window_chrome'):
