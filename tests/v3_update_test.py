@@ -793,17 +793,24 @@ class OfflineUpdateTest(InstalledUpdate):
         start, end = b'<!-- beyin-v3:start -->', b'<!-- beyin-v3:end -->'
         before = b'ust\n\n' + start + b'\neski\n' + end + b'\n'
         after = before.replace(b'eski', b'yeni')
-        restore = self.module._router_restore
+        def restore(before, after, now, name='AGENTS.md'):
+            return self.module._keep_user_additions(name, after, now, before)
         self.assertEqual(restore(before, after, after + b'kendi\n'), before + b'kendi\n')
         self.assertEqual(restore(before, after, (after + b'kendi\n').replace(b'\n', b'\r\n')),
                          (before + b'kendi\n').replace(b'\n', b'\r\n'))
-        # The update changed text outside the block too: not something to merge.
-        self.assertIsNone(restore(before, after + b'eklendi\n', after + b'eklendi\nkendi\n'))
-        self.assertIsNone(restore(before, after, b'\xff\n'))
-        self.assertIsNone(restore(None, after, after + b'kendi\n'))
+        # Mixed line endings: every line of the user stays as it was saved.
+        self.assertEqual(restore(before, after, after + b'kendi\r\n'), before + b'kendi\r\n')
+        self.assertEqual(restore(before + before, after + after, after + b'ara\n' + after), before + b'ara\n' + before)
+        self.assertEqual(restore(None, after, after + b'kendi\n'), b'ust\n\nkendi\n')
         imported = b'@AGENTS.md\n'
-        self.assertEqual(restore(imported, imported, imported + b'kendi\n'), imported + b'kendi\n')
-        self.assertIsNone(restore(imported, imported, b'bambaska\n'))
+        self.assertEqual(restore(imported, imported, imported + b'kendi\n\n', 'CLAUDE.md'), imported + b'kendi\n\n')
+        self.assertEqual(restore(imported, imported, imported + b'\n\n', 'CLAUDE.md'), imported + b'\n\n')
+        # The update changed text outside the block too, or the block is gone: not something to merge.
+        for case in ((before, after + b'eklendi\n', after + b'eklendi\nkendi\n'), (before, after, b'\xff\n'),
+                     (before, after, b'ust\n'), (before, before, b'ust\n\n@AGENTS.md\n', 'CLAUDE.md'),
+                     (imported, imported, b'bambaska\n', 'CLAUDE.md')):
+            with self.subTest(case), self.assertRaises(ValueError):
+                restore(*case)
 
     def test_semver_uses_numeric_order_and_rejects_downgrade(self):
         newer = build_package(self.base / 'newer.zip', '3.0.10', self.env)

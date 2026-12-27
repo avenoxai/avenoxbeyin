@@ -90,7 +90,7 @@ is_component_excluded = managed.is_component_excluded
 AGENTS_BLOCK, inside_root = managed.AGENTS_BLOCK, managed.within
 recorded_vault, installed_vault = managed.recorded_vault, managed.installed_vault
 _gone, _same_directory, _same_spelling = managed.gone, managed.same_directory, managed.same_spelling
-commands, hook_words = managed.hook_commands, managed.hook_words
+commands, hook_words, encoded_script = managed.hook_commands, managed.hook_words, managed.encoded_script
 # Antigravity PostToolUse tools that write files; mirrors ANTIGRAVITY_EDIT_MATCHER in beyin_v3_hook_main.py (#903).
 ANTIGRAVITY_EDIT_MATCHER = "^(?:write_file|edit_file|code_action|write_to_file|replace_file_content|multi_replace_file_content)$"
 LEGACY_HOOK_FILES = tuple(name + suffix for name in ("session-start", "session-end", "pre-compact", "prompt-counter") for suffix in (".sh", ".ps1"))
@@ -229,7 +229,8 @@ def handler_text(handler):
 
 
 def managed_handler(handler, previous, kept=(), vault=None, foreign=None, resolve=True, *, encoded=False):
-    """Only planning retires unrecorded Windows -EncodedCommand hooks (#204)."""
+    """Only planning (encoded) retires a Windows -EncodedCommand hook of another machine (#204). The conflict
+    check still takes it for a foreign one, so an update over such a file applies."""
     command = handler.get("command", "")
     if command in previous:
         return True
@@ -266,24 +267,11 @@ def retired_handlers(original, installed):
     """The handlers install took out of the original hook file: Beyin runners the installed file no longer
     holds. From the record, not the disk: a volume mounted or a file restored since must not change the answer."""
     def runner(handler):
-        words = hook_words(handler_text(handler)) + hook_words(encoded_script(handler.get("command", "")))
+        words = hook_words(handler_text(handler)) + hook_words(encoded_script(handler.get("command", "")) or "")
         return any(_is_runner(word, path) for word in words for path in (V3_HOOK_RUNNER, *LEGACY_ENTRIES))
     key = lambda handler: json.dumps(handler, sort_keys=True)
     still = {key(h) for h in _hook_handlers(installed) if isinstance(h, dict)}
     return {key(h) for h in _hook_handlers(original) if isinstance(h, dict) and key(h) not in still and runner(h)}
-
-
-def encoded_script(command):
-    """The PowerShell text inside a Windows -EncodedCommand hook; empty for any other command. Only planning
-    drops such an entry of another machine; the conflict check (managed_handler) still takes it for a
-    foreign one, so an update over such a file applies."""
-    match = re.search(r"-EncodedCommand\s+([A-Za-z0-9+/=]+)", str(command), re.I)
-    if not match:
-        return ""
-    try:
-        return base64.b64decode(match.group(1), validate=True).decode("utf-16le")
-    except (ValueError, UnicodeError):
-        return ""
 
 
 def digest(data):
@@ -561,12 +549,14 @@ def codex_hooks_enabled(text):
     return bom + edited
 
 
-def uninstalled_content(name, item, current, previous, kept, vault=None):
+def uninstalled_content(name, item, current, previous, kept, vault=None, off=False):
     """What uninstall leaves at a managed path: the recorded original (None: absent), or, when the
     user added bytes outside the managed part, the file with only that part taken out.
 
     A reinstall over such an edit stores it in installed_content, so neither the hash nor the record
-    separates the user's bytes from V3's: the answer is derived from the file itself."""
+    separates the user's bytes from V3's: the answer is derived from the file itself.
+    off: the client is only switched off. An original with Beyin handlers of its own (a vault synced from
+    another machine) would register a runner again, so the file stays as it is, without them."""
     original = decode(item.get("original"))
     if name not in USER_REGION_FILES:
         return original
@@ -578,6 +568,10 @@ def uninstalled_content(name, item, current, previous, kept, vault=None):
         rest = unmanaged_json(name, json.loads(current), previous, kept, vault, retired)
         if original is None:
             return jbytes(rest) if rest else None
+        ours = retired or any(managed_handler(h, previous, kept, vault, resolve=False)
+                              for h in _hook_handlers(original) if isinstance(h, dict))
+        if off and ours:
+            return jbytes(rest)
         before = unmanaged_json(name, json.loads(original), previous, kept, vault, retired)
         if rest == before:
             return original
@@ -586,10 +580,8 @@ def uninstalled_content(name, item, current, previous, kept, vault=None):
         try:
             return updater._merge_json(jbytes(before), jbytes(rest), original)
         except ValueError:
-            if retired or any(managed_handler(h, previous, kept, vault, resolve=False)
-                              for h in _hook_handlers(original) if isinstance(h, dict)) or not all(
-                    group.get("hooks") or group.keys() <= {"hooks", "matcher"}
-                    for groups in json.loads(original).get("hooks", {}).values() for group in groups):
+            if ours or not all(group.get("hooks") or group.keys() <= {"hooks", "matcher"}
+                               for groups in json.loads(original).get("hooks", {}).values() for group in groups):
                 raise
             return jbytes(rest)  # only an empty "hooks" or event of the original overlaps: nothing to put back
     except (ValueError, UnicodeError, TypeError, AttributeError):
@@ -597,24 +589,6 @@ def uninstalled_content(name, item, current, previous, kept, vault=None):
                               " (content differs)")
         conflict.inseparable = name.endswith(".json")  # --restore-changed stops here too
         raise conflict from None
-
-
-def switched_off_content(name, item, current, previous, kept, vault=None):
-    """What `off` leaves at a hook file: uninstall's answer, unless the recorded original itself holds
-    Beyin handlers (a vault synced from another machine): restoring them would register a runner again.
-    Then it is the current file without Beyin's handlers."""
-    if name not in HOOK_SETTINGS or item.get("original") is None:
-        return uninstalled_content(name, item, current, previous, kept, vault)
-    original = decode(item["original"])
-    installed = installed_content(item)
-    retired = retired_handlers(original, current if installed is None else installed)
-    if not any(managed_handler(h, previous, kept, vault, resolve=False) or json.dumps(h, sort_keys=True) in retired
-               for h in _hook_handlers(original) if isinstance(h, dict)):
-        return uninstalled_content(name, item, current, previous, kept, vault)
-    try:
-        return jbytes(unmanaged_json(name, json.loads(current), previous, kept, vault, retired))
-    except (ValueError, UnicodeError, TypeError, AttributeError):
-        raise ValueError("Hook file changed; preserve and reconcile " + name + " (content differs)") from None
 
 
 def restored_mode(path):
@@ -713,26 +687,14 @@ def follow_edits(updater, vault, state, journal, inactive, restore_changed):
     try:
         manifest = json.loads((state / "v3-install.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
-        # The record goes after every other file: whatever differs now is the user's, written since.
-        changed = False
-        for operation in journal["operations"]:
-            path = vault / operation["name"]
-            if operation["scope"] != "vault" or not updater._contained(vault, path):
-                continue
-            current = encode(path.read_bytes() if path.exists() else None)
-            if current not in (operation["old"], operation["new"]):
-                operation.update(old=current, new=current)
-                changed = True
-        if changed:
-            updater.atomic(state / "update-journal.json", jbytes(journal))
-        return
+        manifest = {"files": {}}  # it goes after every other file: whatever differs now is the user's, written since
     previous, user_owned = manifest.get("commands", []), manifest.get("kept_legacy", [])
     records = {**(manifest.get("retained_hooks") or {}), **manifest["files"]}
     copies, planned = {}, False
     result = journal.setdefault("result", {"status": "uninstalled"})
     for operation in journal["operations"]:
         name, item = operation["name"], records.get(operation["name"])
-        if operation["scope"] != "vault" or item is None:
+        if operation["scope"] != "vault":
             continue
         path = vault / name
         if not updater._contained(vault, path):
@@ -741,10 +703,9 @@ def follow_edits(updater, vault, state, journal, inactive, restore_changed):
         if encode(current) in (operation["old"], operation["new"]):
             continue
         planned = True
-        if current is None:
-            operation.update(old=None, new=None)
+        if current is None or item is None:
+            operation.update(old=encode(current), new=encode(current))
             continue
-        off = name in inactive
         if name in USER_REGION_FILES and not beyin_part_left(name, current, previous, user_owned, vault):
             content = current  # edited after its part was taken out
         else:
@@ -753,7 +714,7 @@ def follow_edits(updater, vault, state, journal, inactive, restore_changed):
                 if name == ".codex/config.toml":
                     operation.update(old=encode(current), new=encode(current))  # the switch Beyin set is gone
                     continue
-            content = (switched_off_content if off else uninstalled_content)(name, item, current, previous, user_owned, vault)
+            content = uninstalled_content(name, item, current, previous, user_owned, vault, name in inactive)
         operation.update(old=encode(current), new=encode(content))
         if content is not None:
             result["kept_user_text"] = sorted({name, *result.get("kept_user_text", ())})
@@ -1210,8 +1171,7 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
                         continue  # the switch Beyin set is gone from it: nothing of Beyin's to take out
                 # Decided for every file before the first write, so a conflict still changes nothing. A client
                 # switched off gets no registration back from the recorded original either.
-                restore[name] = (switched_off_content if name in inactive else uninstalled_content)(
-                    name, item, current, previous, user_owned, vault)
+                restore[name] = uninstalled_content(name, item, current, previous, user_owned, vault, name in inactive)
                 if restore[name] is not None and restore[name] != decode(item.get("original")):
                     kept_user_text.append(name)
             result = {"status": "uninstalled", "restored": len(restore) + len(aliases)}
@@ -1615,24 +1575,18 @@ Before cloning, installing or building code check that the target is outside the
                 continue  # not V3's file, and which of its lines a block would hold is unclear: left as it is
             outside = managed.without_block(text, name)
             original_bytes = decode(item.get("original")) if item else None
-            if item is None:
-                # Not a file V3 created or changed: never delete it; only strip a stray block.
-                cleaned = outside.encode("utf-8") if AGENTS_BLOCK.search(text) else current_bytes
-            elif original_bytes is not None:
-                same = managed.comparable(outside) == managed.comparable(original_bytes.decode("utf-8", errors="replace"))
-                cleaned = original_bytes if same else outside.encode("utf-8")
-            elif not outside.strip() or (name == "CLAUDE.md" and outside.strip() == "@AGENTS.md"):
-                cleaned = None
-            else:
-                cleaned = outside.encode("utf-8")
+            cleaned = outside.encode("utf-8")
+            if original_bytes is not None:
+                if managed.comparable(outside) == managed.comparable(original_bytes.decode("utf-8", errors="replace")):
+                    cleaned = original_bytes
+            elif item and (not outside.strip() or name == "CLAUDE.md" and outside.strip() == "@AGENTS.md"):
+                cleaned = None  # V3 made the file; one it only found is never deleted
+            if cleaned != current_bytes:
+                planned[name] = cleaned
             if cleaned is None:
-                planned[name] = None
                 removed.append(name)
-            else:
-                if current_bytes != cleaned:
-                    planned[name] = cleaned
-                if original_bytes is not None and cleaned != original_bytes:
-                    preserved_excluded.append(name)
+            elif original_bytes not in (None, cleaned):
+                preserved_excluded.append(name)
     else:
         for name in ("AGENTS.md", "CLAUDE.md"):
             path = vault / name
@@ -1748,7 +1702,7 @@ Before cloning, installing or building code check that the target is outside the
             if still_registered(name):
                 retained[name] = item
             continue
-        content = switched_off_content(name, item, current, manifest.get("commands", []), user_owned, vault)
+        content = uninstalled_content(name, item, current, manifest.get("commands", []), user_owned, vault, off=True)
         if content != current:
             planned[name] = content
             seen[name] = current

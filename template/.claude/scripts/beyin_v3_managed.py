@@ -391,6 +391,8 @@ def without_block(text, name="AGENTS.md"):
 
 FEATURES_HEADER = _pattern(r"""(?m)^[ \t]*\[[ \t]*(?:features|"features"|'features')[ \t]*\][ \t]*(?:#[^\r\n]*)?\r?$""")
 TABLE_HEADER = _pattern(r"""(?m)^[ \t]*\[\[?[ \t]*[\w"'-][^\r\n\]]*\]\]?[ \t]*(?:#[^\r\n]*)?\r?$""")
+HOOKS_LINE = _pattern(r"(?m)^hooks\s*=.*(?:\r?\n|$)")
+HOOKS_ON = _pattern(r"(?m)^hooks\s*=\s*true[ \t]*(#[^\r\n]*)?(?:\r?\n|$)")
 DOTTED_HOOKS = _pattern(r"""(?m)^[ \t]*(?:features|"features")[ \t]*\.[ \t]*hooks[ \t]*=[^\r\n]*(?:\r?\n|$)""")
 DOTTED_HOOKS_ON = _pattern(r"""(?m)^[ \t]*(?:features|"features")[ \t]*\.[ \t]*hooks[ \t]*=[ \t]*true[ \t]*(?:\r?\n|$)""")
 
@@ -448,13 +450,9 @@ def features_table(text):
 
 def unmanaged_toml(text, original):
     """config.toml with the installer's `hooks = true` undone in place; None when that line is gone."""
-    found = features_table(text)
-    line = None
-    if found:
-        section, stop = found
-        body = text[section.end():stop]
-        line = re.search(r"(?m)^hooks\s*=\s*true[ \t]*(#[^\r\n]*)?(?:\r?\n|$)", body)
-    if line is None:
+    table, before = features_table(text), features_table(original)
+    line = table and HOOKS_ON.search(text, table[0].end(), table[1])
+    if not line:
         # The dotted form, written where the table has no header: the original's own line comes back.
         dotted = DOTTED_HOOKS_ON.search(text)
         if dotted is None:
@@ -462,16 +460,13 @@ def unmanaged_toml(text, original):
         prior = DOTTED_HOOKS.search(original)
         return with_lines_apart(text[:dotted.start()] + (prior.group(0) if prior else ""), text[dotted.end():],
                                 dotted.group(0))
-    before_found = features_table(original)
-    before = before_found[0] if before_found else None
-    prior = ""
-    if before:
-        found = re.search(r"(?m)^hooks\s*=.*(?:\r?\n|$)", original[before.end():before_found[1]])
-        if found:
-            # The original's own value comes back; keep the line break the following text relies on.
-            prior = found.group(0) if found.group(0).endswith("\n") else found.group(0) + line.group(0)[len(line.group(0).rstrip("\r\n")):]
-    comment = body[line.start(1):line.end()] if line[1] else ""  # the user's, on a line of its own
-    body = body[:line.start()] + prior + comment + body[line.end():]
+    section, stop = table
+    found = before and HOOKS_LINE.search(original, before[0].end(), before[1])
+    prior = found[0] if found else ""
+    if prior and not prior.endswith("\n"):
+        prior += line[0][len(line[0].rstrip("\r\n")):]  # the line break the following text relies on
+    comment = text[line.start(1):line.end()] if line[1] else ""  # the user's, on a line of its own
+    body = text[section.end():line.start()] + prior + comment + text[line.end():stop]
     if before is None and not body.strip():
         return text[:section.start()] + text[stop:]
     return text[:section.end()] + body + text[stop:]
@@ -528,17 +523,21 @@ def reverted_text(name, installed, current, target):
     plain = lambda raw: raw.replace(b"\r\n", b"\n")
     if not owned_text_unchanged(name, plain(installed), plain(current), ()):
         raise ValueError("managed block changed")
-    if target is not None and comparable(without_block(plain(installed).decode("utf-8"), name)) != \
-            comparable(without_block(plain(target).decode("utf-8", "replace"), name)):
+    if target is None:
+        return text_without_beyin(name, current, None)
+    newer, older = plain(installed).decode("utf-8"), plain(target).decode("utf-8")
+    if comparable(without_block(newer, name)) != comparable(without_block(older, name)):
         raise ValueError("the update changed more than the block")
-    text = current.decode("utf-8")
-    older = AGENTS_BLOCK.findall(plain(target).decode("utf-8")) if target is not None else []
-    if not older:
-        return text_without_beyin(name, current, target)
-    if len(older) != 1 or AGENTS_BLOCK.search(text) is None:
+    old_blocks, new_blocks, now = (AGENTS_BLOCK.findall(text) for text in (older, newer, plain(current).decode("utf-8")))
+    if old_blocks and (now != new_blocks or len(old_blocks) != len(now)):
         raise ValueError("managed block changed")
-    block = older[0].replace("\n", "\r\n") if "\r\n" in AGENTS_BLOCK.search(text).group(0) else older[0]
-    return AGENTS_BLOCK.sub(lambda _: block, text).encode("utf-8")
+    if old_blocks == new_blocks:
+        return current
+    if not old_blocks:
+        return text_without_beyin(name, current, target)
+    blocks = iter(old_blocks)
+    return AGENTS_BLOCK.sub(lambda match: next(blocks).replace("\n", "\r\n" if "\r\n" in match.group(0) else "\n"),
+                            current.decode("utf-8")).encode("utf-8")
 
 
 BEYIN_HOOK_KEYS = ("beyin-v3", "avenox-beyin")  # in Antigravity: the current one and the one install retires
@@ -571,18 +570,22 @@ def hook_words(text):
     return words
 
 
+def encoded_script(command):
+    """The PowerShell text inside a Windows -EncodedCommand hook, "" if it cannot be read; None for any other command."""
+    match = re.search(r"-EncodedCommand\s+([A-Za-z0-9+/=]+)", str(command), re.I)
+    try:
+        return match and base64.b64decode(match[1], validate=True).decode("utf-16le")
+    except (ValueError, UnicodeError):
+        return ""
+
+
 def _command_words(text):
     """Handle PowerShell EncodedCommand before normalizing slashes."""
-    text = str(text)
-    match = re.search(r"-EncodedCommand\s+([A-Za-z0-9+/=]+)", text, re.I)
-    if match:
-        try:
-            script = base64.b64decode(match.group(1), validate=True).decode("utf-16le")
-        except (ValueError, UnicodeError):
-            return []
-        quoted = re.findall(r"'((?:[^']|'')*)'", script)
-        return [word.replace("''", "'").replace("\\", "/") for word in quoted] or script.replace("\\", "/").split()
-    return hook_words(text)
+    script = encoded_script(text)
+    if script is None:
+        return hook_words(text)
+    quoted = re.findall(r"'((?:[^']|'')*)'", script)
+    return [word.replace("''", "'").replace("\\", "/") for word in quoted] or script.replace("\\", "/").split()
 
 
 def hook_commands(argv, guard=False):

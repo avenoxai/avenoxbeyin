@@ -1255,39 +1255,12 @@ def _merge_json(base, current, target):
     return jbytes(merge(json.loads(base), json.loads(current), json.loads(target)))
 
 
-def _router_restore(before, after, actual, managed=None):
-    """Restore only the old blocks, preserving edits outside them."""
-    managed = managed or _managed_helpers()
-    AGENTS_BLOCK, AGENTS_IMPORT, unpaired_marker_line = managed.AGENTS_BLOCK, managed.AGENTS_IMPORT, managed.unpaired_marker_line
-    if before is None or after is None or actual is None:
-        return None
-    try:
-        old, new, now = (data.replace(b'\r\n', b'\n').decode('utf-8') for data in (before, after, actual))
-    except UnicodeError:
-        return None
-    if (unpaired_marker_line(now) is not None or AGENTS_BLOCK.findall(now) != AGENTS_BLOCK.findall(new)
-            or AGENTS_BLOCK.sub('\0', old) != AGENTS_BLOCK.sub('\0', new)):
-        return None
-    # Beyin's part must be there to keep: the block, or the @AGENTS.md import of a CLAUDE.md without one.
-    if not AGENTS_BLOCK.search(new) and not (AGENTS_IMPORT.search(new) and AGENTS_IMPORT.search(now)):
-        return None
-    if AGENTS_BLOCK.findall(old) == AGENTS_BLOCK.findall(new):
-        return actual
-    blocks = iter(AGENTS_BLOCK.findall(old))
-    text = AGENTS_BLOCK.sub(lambda _: next(blocks), now)
-    return (text.replace('\n', '\r\n') if b'\r\n' in actual else text).encode('utf-8')
-
-
 def _keep_user_additions(name, installed, current, target):
     """Keep edits outside managed regions. Refuse overlapping edits."""
     managed = _managed_helpers()
     if current is None or name not in managed.USER_REGION_FILES:
         raise ValueError('not a file with a part of the user')
-    if name in ('AGENTS.md', 'CLAUDE.md'):
-        restore = _router_restore(target, installed, current, managed)
-        if restore is not None:
-            return restore
-    if name in ('AGENTS.md', 'CLAUDE.md', '.codex/config.toml'):
+    if not name.endswith('.json'):
         return managed.reverted_text(name, installed, current, target)
     installed, current_as_before = _with_old_commands(installed, current, target) if target is not None else (installed, current)
     merged = _merge_json(installed, current_as_before, target if target is not None else b'{}')
