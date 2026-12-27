@@ -606,10 +606,8 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
     if not name and not automatic and not words and not found and _tokens(query) <= STOPWORDS:
         name = query.strip()
     if name and len(wordings) == 1 and config["floor"] < 1:
-        terms = _question(name, None, False)[0]
-        # "İş" folds to "is". Its postings still exist, and only the exact name below can match.
-        if not terms and (tokens := _tokens(name)) <= STOPWORDS:
-            terms = {word: [{word}] for word in tokens}
+        # A note named İş ("is") or Su: its words are in the index too, and only the exact name below counts.
+        terms = _question(name, None, False)[0] or {word: [{word}] for word in _tokens(name) & STOPWORDS}
         rows = sorted(rank(db, terms, LEVELS[audience])[0], key=lambda row: -row[0])[:64]
         fresh = read(rows)
         rows = [[*row, query] for row in rows
