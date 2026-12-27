@@ -8,7 +8,7 @@ import time
 import unicodedata
 
 from beyin_v3 import (STOPWORDS, _allowed_statuses, _explicit_query_tokens, _fold, _name_candidates, _pattern, _query_compounds, _question_roots,
-                      _status_allowed, _strict_terms, _tokens, asks_about_topic, blank_person_form, drop_name_endings,
+                      _status_allowed, _stem, _strict_terms, _tokens, asks_about_topic, blank_person_form, drop_name_endings,
                       empty_question, strip_query_fillers)
 
 FLOOR = 0.20  # strict_floor where nobody set one; CERTAIN moves with it
@@ -61,11 +61,15 @@ _DAY = re.compile(r"(?<![0-9.,:/])0?([1-9]|[12][0-9]|3[01]) (oca[kg]|subat|mart|
 _DATED = re.compile(r"(?<![0-9.-])(?:(?:19|20)[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])(?![0-9])"
                     r"|(0?[1-9]|[12][0-9]|3[01])\.(0?[1-9]|1[0-2])\.(?:19|20)[0-9]{2}(?![0-9]|\.[0-9]))")
 _GROUPED = re.compile(r"(?<![\w.,])[1-9]\d{0,2}(?:\.\d{3})+(?!\w|\.\d)")  # 18.500
+# Lab 4 is not Lab 3, nor 4. hafta 3. hafta. But "4 hafta" is how long, 3.2 a version and 4/12 a date.
+_NUMBERED = re.compile(r"(?<![a-z0-9])([a-z]{2,})[ _#-]{0,2}(?=0?([1-9][0-9]?)(?![a-z0-9]|[.,/:-][0-9]))|"
+                       r"(?<![a-z0-9.,/:-])0?([1-9][0-9]?)\. ?([a-z]{2,})(?![a-z0-9])")
 
 
 def _folded_identifiers(text):
     out = {f"{day}.{month[:3]}" for day, month in _DAY.findall(text)}.union(_SYMBOL.findall(text), _GROUPED.findall(text))
     out.update(f"{int(day or first)}.{_MONTHS[int(month or second) - 1]}" for month, day, first, second in _DATED.findall(text))
+    out.update(f"{_stem(word or after)}:{number or first}" for word, number, first, after in _NUMBERED.findall(text))
     for match in _FILE_NUMBER.finditer(text):
         # Keep months (2026/12) and school years (2026/2027) as ordinary date words.
         number = match[2] or match[3]
@@ -188,6 +192,8 @@ def _query_terms(query, ignored, loose=False):
         topic = _particle_stripped_tokens(strip_query_fillers(query) if asks_about_topic(query) else query)
         terms, compounds = _query_compounds(query, _strict_terms(topic - ignored))
     for code in _folded_identifiers(_fold(query)):
+        if ":" in code:  # lab:4 is another spelling of lab, see _question
+            continue
         # Of 2026/481 the year alone points to unrelated files, 18.500 is not 18 and 500, and C++ is not the letter.
         terms.difference_update(code[0] if code[-1] in "+#" else re.split("[/.]", code) if code[-1].isdigit() else ())
         terms.add(code)
