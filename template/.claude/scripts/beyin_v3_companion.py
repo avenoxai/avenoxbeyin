@@ -79,44 +79,38 @@ def directory(vault, *, strict=False):
 
     def is_type(path, kind):
         if not strict:
-            try:
-                return getattr(path, 'is_' + kind)()
-            except OSError:
-                return False
+            return getattr(path, 'is_' + kind)()
         try:
             mode = path.stat(follow_symlinks=kind != 'symlink').st_mode
         except (FileNotFoundError, NotADirectoryError):
             return False
         return {'dir': stat.S_ISDIR, 'file': stat.S_ISREG, 'symlink': stat.S_ISLNK}[kind](mode)
 
+    def is_named(path):
+        return path.name == DEFAULT_DIRECTORY or path.name.casefold().endswith(('companion', 'echo'))
+
     vault = Path(vault).resolve()
     candidates = []
     named = []
     unreadable = []
-    unreadable_other = []
-    for path in vault.iterdir():
-        is_named = (path.name == DEFAULT_DIRECTORY or
-                    path.name.casefold().endswith(('companion', 'echo')))
+    for path in sorted(vault.iterdir(), key=is_named, reverse=True):
+        if named and not is_named(path):
+            break  # the others do not count now, and one that cannot be read must not stop the opening
         try:
             if (path.name.startswith('.') or is_type(path, 'symlink') or not is_type(path, 'dir') or
                     re.search(r'(?i)(archive|arşiv|arsiv)', path.name)):
                 continue
-            if is_named:
+            if is_named(path):
                 named.append(path)
             elif any(is_type(path / name, 'file') for name in ('Core.md', 'Soul.md')):
                 candidates.append(path)
         except OSError:
             # It may still compete with readable identities: never silently select another one.
-            if strict and is_named:
+            if strict and is_named(path):
                 unreadable.append(str(path))
-                continue
-            if strict:
-                unreadable_other.append(str(path))
                 continue
             raise
     candidates = named or candidates
-    if not named and unreadable_other:
-        unreadable.extend(unreadable_other)
     if unreadable:
         raise RuntimeError('cannot inspect companion directory candidates: ' + ', '.join(unreadable))
     if len(candidates) > 1:
