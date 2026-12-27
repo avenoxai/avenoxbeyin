@@ -110,7 +110,7 @@ Varsayılan kapalıdır; Claude Code ve Codex'te yalnız son receipt, `off` seç
 
 **Ne zaman not gelmez:**
 
-- Mesaj yalnız onaysa (`tamam, devam`) ya da soru kalıbıysa (`ne var`).
+- Mesaj yalnız selam, onay ya da tek kelimelik komutsa (`merhaba`, `tamam, devam`, `kaydet`) ya da soru kalıbıysa (`ne var`).
 - Arama yeterince emin değilse. Az notta geçen kelime çok, her konuşmada geçen kelime (`bugün`, `yaz`, `dosya`) az sayılır. Geçmişte konuşulan bir şeyi soran cümle (`neydi`, `kaça anlaşmıştık`) daha kolay, kod isteği ve uzun mesaj daha zor not getirir. `ADR-0007`, `D68`, `2026/481` gibi tam bir kod tek başına yeter; `utf-8`, `gpt-4` kod sayılmaz.
 - Büyük bir kasada arama dizini ilk kez kurulurken.
 - Not `daily/` ya da `receipts/` altındaysa, özel, güvenilmeyen, eskimiş ya da başka notla değiştirilmişse.
@@ -119,7 +119,10 @@ Varsayılan kapalıdır; Claude Code ve Codex'te yalnız son receipt, `off` seç
 **Bilmen yararlı olanlar:**
 
 - `Telegram hakkında ne var` sorusunda konu `Telegram` sayılır; dolgu sözcükleri aranmaz.
-- Notu adıyla isteyebilirsin: `KVKK notunu göster`, `internet notumu aç`. Kısa bir istekteki tek ad da (`MQTT'yi kısaca açıklar mısın?`) yalnız bir notun başlığında geçiyorsa o notu getirir.
+- Notu adıyla isteyebilirsin: `KVKK notunu göster`, `Web sitesi notumu aç`. Aynı adda iki not varsa hiçbiri gelmez.
+- Kişiyi unvanıyla sorabilirsin: `Türkan Hanım kim`, `Necdet Bey'in numarası`. Unvanın ve sorulan şeyin notta geçmesi gerekmez.
+- `kira ne kadar`, `nişan ne zaman` gibi sorular yalnız adında o kelime geçen notu getirir; `dolar ne kadar` dünyayla ilgilidir.
+- Kısa bir istekteki tek ad da (`MQTT'yi kısaca açıklar mısın?`) yalnız bir notun başlığında geçiyorsa o notu getirir.
 - Yapıştırılan bağlantıda sayfa yolu ile `v` ve `id` değerleri aranır. Yanında en az iki konu kelimesi yazarsan soru metni öne geçer.
 - `api.fxtwitter.com` gibi noktalı adlar eşleşen notu öne taşır, tek başına yeni aday getirmez.
 - 1.500 karakteri ya da 120 kelimeyi aşan mesaj yapıştırılmış metin sayılır: en nadir 12 kelimeye bakılır ve bölüm bunlardan dördünü paylaşmalıdır.
