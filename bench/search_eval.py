@@ -8,6 +8,7 @@
 Notes and questions (bench/search_eval/) were written by hand by two authors who knew no search; everything in them is
 invented. Tune on `open`. `closed`, 40 % of the questions, only ever prints totals: look at it once, at the end, because
 every look makes it worth less. `repo` are the older sets under tests/fixtures/v3. DIR must be a new folder.
+Private notes are counted against the records of the set each question belongs to.
 NAME=VALUE arguments go into the environment of the measured program.
 
 `reworded` is the search an agent runs next when the hook brought nothing that fits: rewordings.jsonl holds, for the open
@@ -207,21 +208,30 @@ def main():
                     for turn in range(2 if args.notes > 5000 else 3) for prompt in SPEED]
             print(f"{args.notes} notes, {way}: median {statistics.median(took):.0f} ms, slowest {max(took):.0f} ms")
     else:
-        run, private = str(time.time_ns()), {r["id"] for r in lines("notes.jsonl") if r.get("visibility") == "private"}
+        run = str(time.time_ns())
+        jobs = []
+
+        def add_set(name, rows, questions):
+            vault = Vault(work / name, extra)
+            private = {r["id"] for r in rows if r.get("visibility") == "private"}
+            jobs.extend((vault, q, private) for q in questions)
+
         if args.set == "repo":
-            jobs = [(Vault(work / name, extra), q) for name in REPO_SETS for q in fixture(name)[1]]
+            for name in REPO_SETS:
+                add_set(name, *fixture(name))
         else:
-            vault = Vault(work / "700", extra)
-            jobs = [(vault, q) for q in lines("questions.jsonl") if closed(q) == (args.set == "closed")]
+            questions = [q for q in lines("questions.jsonl") if closed(q) == (args.set == "closed")]
+            add_set("700", lines("notes.jsonl"), questions)
         if args.way == "reworded":
             if args.set != "open":
                 parser.error("only the open questions have rewordings")
             found = {r["id"]: r["search"] for r in lines("rewordings.jsonl")}
-            jobs = [(vault, dict(q, search=found[q["id"]])) for vault, q in jobs if q["id"] in found]
+            jobs = [(vault, dict(q, search=found[q["id"]]), private) for vault, q, private in jobs if q["id"] in found]
 
         def one(job):
-            records, chars, ms = job[0].ask(job[1], args.way, run)
-            return dict(score(job[1], records, private), chars=chars, ms=ms)
+            vault, question, private = job
+            records, chars, ms = vault.ask(question, args.way, run)
+            return dict(score(question, records, private), chars=chars, ms=ms)
         with ThreadPoolExecutor(os.cpu_count()) as pool:
             rows = list(pool.map(one, jobs))
         report(rows, f"{args.set}, {args.way}", args.set != "closed")
