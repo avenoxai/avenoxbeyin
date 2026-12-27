@@ -14,7 +14,7 @@ import sys
 import unittest
 import zipfile
 
-from v3_package_helpers import (ROOT, ScratchDirectory, build_package, inherited_env, run_installer,
+from v3_package_helpers import (ROOT, ScratchDirectory, build_package, inherited_env, released_skills, run_installer,
                                  run_python, snapshot)
 
 SKILL = ROOT / 'template/.agents/skills/beyin-kontrol/SKILL.md'
@@ -27,16 +27,9 @@ RELEASED_ALLOWLIST = re.compile(r'scripts/(?:install_v3|beyin_v3|beyin_entry)\.p
                                 r'template/\.agents/skills/(?:beyin|beyin-doktor|beyin-guncelle)/SKILL\.md')
 
 
-def installer():
-    spec = importlib.util.spec_from_file_location('beyin_kontrol_installer', ROOT / 'scripts/install_v3.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 class KontrolSkillTextTest(unittest.TestCase):
-    def test_installer_carries_the_template_bytes(self):
-        self.assertEqual(installer().AUDIT_SKILL_TEXT.encode('utf-8'), SKILL.read_bytes())
+    def test_a_release_carries_the_template_bytes(self):
+        self.assertEqual(released_skills()['beyin-kontrol'].encode('utf-8'), SKILL.read_bytes())
 
     def test_skill_is_user_invoked_read_only_and_names_real_commands(self):
         text = SKILL.read_text(encoding='utf-8')

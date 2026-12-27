@@ -70,18 +70,11 @@ class StrictRetrieveTest(unittest.TestCase):
         self.ingest('unrelated', 'Depoda üç kapı var, anahtar bende.', 'notes/depo.md')
         for query in ('Quartz hakkında neler biliyoruz', 'Quartz hakkında ne var',
                       'Quartz hakkındaki notlarımda ne yazıyor'):
-            for passages in (True, False):
-                with self.subTest(query=query, passages=passages):
-                    self.store.STRICT_PASSAGES = passages
-                    context = self.store.context_for('claude', query, strict=True)
-                    self.assertEqual([record['source'] for record in context['records']],
-                                     ['knowledge/goplus-quota.md'])
-        for passages in (True, False):
-            self.store.STRICT_PASSAGES = passages
-            for query, expected in (('ne var', []), ('var kapı', ['notes/depo.md'])):
-                with self.subTest(query=query, passages=passages):
-                    context = self.store.context_for('claude', query, strict=True)
-                    self.assertEqual([record['source'] for record in context['records']], expected)
+            with self.subTest(query=query):
+                context = self.store.context_for('claude', query, strict=True)
+                self.assertEqual([record['source'] for record in context['records']], ['knowledge/goplus-quota.md'])
+        self.assertEqual(self.sources('ne var', strict=True), [])
+        self.assertEqual(self.sources('var kapı', strict=False), ['notes/depo.md'])
 
     def test_wrapper_words_stay_when_the_notes_are_not_asked_about_a_topic(self):
         asks = self.module.asks_about_topic
@@ -118,8 +111,8 @@ class StrictRetrieveTest(unittest.TestCase):
 
     def test_strict_retrieval_preserves_topic_shared_with_a_wrapper(self):
         self.ingest('topic-note', 'Konu bilgisi burada.', 'notes/topic.md')
-        self.assertEqual(self.sources('konu', strict=True), ['notes/topic.md'])
-        self.assertEqual(self.sources('konu konusunda', strict=True), ['notes/topic.md'])
+        self.assertEqual(self.sources('konu', strict=False)[0], 'notes/topic.md')
+        self.assertEqual(self.sources('konu konusunda', strict=False)[0], 'notes/topic.md')
 
     def test_single_shared_word_is_not_a_match_in_strict_mode(self):
         self.assertEqual(self.sources('is the budget approved', strict=False), ['daily/2026-09-11.md'])

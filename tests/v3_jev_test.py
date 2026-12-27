@@ -40,6 +40,7 @@ class AdvisorTest(unittest.TestCase):
         text = 'Quartz project prefers short notes.'
         path = self.vault / (ident + '.md')
         path.write_text(text, encoding='utf-8')
+        extra.setdefault('updated_at', '2026-01-02' if ident == 'b' else '2026-01-01')  # of two that match alike the later first
         return self.store.ingest(dict(id=ident, text=text, source=path.name,
                                      project=extra.pop('project', 'quartz'), **extra))
 

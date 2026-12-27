@@ -268,41 +268,46 @@ class HygieneCliTest(unittest.TestCase):
         self.assertEqual(companion_module.hook_limit_notice(
             self.vault, self.state, dict(payload, hook_event_name='Stop'), 'claude'), '')
 
-    def test_parallel_last_session_notice_preserves_other_cards_and_offers_limit(self):
+    def test_the_size_warning_is_the_same_with_parallel_notices_on(self):
         path = self.write('Last-Session.md', '# Son oturum\n' + 'x' * 3958)
         self.run_cli('sync')
-        self.run_cli('preferences', '--parallel-sessions', 'on')
-        before = path.read_bytes()
-        text = self.hook()
-        self.assertIn('preferences --last-session-chars 4000', text)
-        self.assertIn("Do not compact other sessions' fresh cards", text)
-        self.assertNotIn('Before other memory writes run:', text)
-        self.assertEqual(path.read_bytes(), before)
-        self.assertEqual(self.run_cli('preferences')['companion_limits']['Last-Session.md'], 3000)
-        self.run_cli('preferences', '--parallel-sessions', 'off')
-        self.assertIn('Before other memory writes run:', self.hook())
-        self.assertNotIn('--last-session-chars', self.hook())
+        lines = []
+        for value in ('off', 'on'):
+            self.run_cli('preferences', '--parallel-sessions', value)
+            lines.append(next(line for line in self.hook().splitlines() if line.startswith('Memory hygiene:')))
+        self.assertEqual(lines[0], lines[1])
+        self.assertIn("beyin.py companion-compact (archives old entries verbatim, keeps open sessions' cards)", lines[0])
+        self.assertEqual(path.read_text(encoding='utf-8'), '# Son oturum\n' + 'x' * 3958)
 
-    def test_parallel_notice_bounds_and_threads_only_keep_existing_guidance(self):
-        report = {'over_limit': ['Last-Session.md'], 'files': {
-            'Last-Session.md': {'chars': 200001, 'limit': 3000}}}
-        text = companion_module.hygiene_notice(report, parallel=True)
-        self.assertIn('exceeds the supported limit', text)
-        self.assertNotIn('--last-session-chars', text)
-        report = {'over_limit': ['Threads.md'], 'files': {
-            'Threads.md': {'chars': 9000, 'limit': 8000}}}
-        text = companion_module.hygiene_notice(report, parallel=True)
-        self.assertIn('Before other memory writes run:', text)
-        self.assertNotIn('--last-session-chars', text)
-        self.assertEqual(companion_module.hygiene_notice({'over_limit': []}, parallel=True), '')
+    def test_a_card_of_the_last_two_hours_stays_whoever_wrote_it(self):
+        # No marker and no recorded prompt: a client without hooks, one long turn, or another computer.
+        now = datetime(2026, 9, 21, 12, 0).astimezone()
+        head = '# Son oturum\n\n## 2026-09-21 11:55 · newest · a1111111\nNEWEST ' + 'yeni ' * 60 + '\n\n'
+        recent = '## 2026-09-21 10:05 · başka oturum\nRECENT ' + 'taze ' * 150 + '\n\n'
+        old = '## 2026-09-21 09:55 · bitmiş · b2222222\nOLDER ' + 'eski ' * 150 + '\n'
+        companion_module.save_limits(self.state, {'Last-Session.md': 1000})
+        last = self.write('Last-Session.md', head + recent + old)
+        self.assertEqual(compact_module.compact(self.vault, self.state, now=now)['files']['Last-Session.md']['status'], 'compacted')
+        self.assertIn(recent, last.read_text(encoding='utf-8'))
+        self.assertNotIn('OLDER', last.read_text(encoding='utf-8'))
+        # Nothing old is left to move: no agent is told to shorten a file that holds open cards.
+        last = self.write('Last-Session.md', head + recent)
+        report = compact_module.compact(self.vault, self.state, now=now)['files']['Last-Session.md']
+        self.assertEqual(report['status'], 'deferred_active_sessions')
+        later = compact_module.compact(self.vault, self.state, now=now + timedelta(hours=1))['files']['Last-Session.md']
+        self.assertEqual((later['status'], 'RECENT' in last.read_text(encoding='utf-8')), ('compacted', False))
 
-    def test_invalid_parallel_settings_do_not_change_notice(self):
-        self.write('Last-Session.md', 'x' * 4001)
-        self.run_cli('sync')
-        (self.state / 'parallel-sessions.json').write_text('{broken', encoding='utf-8')
-        text = self.hook()
-        self.assertIn('Before other memory writes run:', text)
-        self.assertNotIn('--last-session-chars', text)
+    def test_nobody_is_told_to_archive_cards_that_are_too_new_to_move(self):
+        companion_module.save_limits(self.state, {'Last-Session.md': 1000})
+        now = datetime.now().astimezone()
+        for age, advised in ((30, []), (300, ['Last-Session.md'])):
+            cards = ''.join(f'## {now - timedelta(minutes=minutes):%Y-%m-%d %H:%M} · oturum {minutes}\n' + 'metin ' * 150 + '\n\n'
+                            for minutes in (1, age))
+            path = self.write('Last-Session.md', '# Son oturum\n\n' + cards)
+            with self.subTest(age=age):
+                self.assertEqual(companion_module.hygiene(self.vault, self.state)['over_limit'], advised)
+                self.assertEqual(bool(companion_module.note_edit_limit_notice(self.vault, self.state, path.relative_to(self.vault), path.read_text(encoding='utf-8'))),
+                                 bool(advised))
 
     def test_compact_human_distinguishes_disabled_limit_from_within_limit(self):
         self.write('Threads.md', '# Threads\n' + 'x' * 9000)
@@ -903,7 +908,7 @@ class HumanOutputTest(unittest.TestCase):
         deferred = self.entry.human_result({'status': 'deferred_active_sessions', 'files': {
             'Last-Session.md': {'status': 'deferred_active_sessions', 'chars': 3600, 'limit': 3000,
                                 'protected_cards': 3}}}, 'companion-compact')
-        self.assertIn('Last-Session.md: taşınabilir içerik yok; kartlar çalışan oturumlara ait (3 kart), oturumlar kapanınca arşivlenecek.', deferred)
+        self.assertIn('Last-Session.md: taşınabilir içerik yok; kartlar süren oturumlara ait ya da son iki saatte yazılmış (3 kart). Sonra yeniden çalıştırınca arşivlenecek.', deferred)
         for status in ('planned', 'compacted'):
             mixed = self.entry.human_result({'status': status, 'files': {
                 'Last-Session.md': {'status': status, 'chars': 4200, 'chars_after': 3800, 'limit': 3000,
@@ -1573,37 +1578,19 @@ class CompactionRaceTest(unittest.TestCase):
         project.mkdir(parents=True)
         (project / 'Threads.md').write_text('x' * 8100, encoding='utf-8')
 
-        for parallel in (False, True):
-            with self.subTest(parallel=parallel):
-                report = companion_module.hygiene(self.vault, self.state, include_projects=True)
-                notice = companion_module.hygiene_notice(report, parallel=parallel)
-                main_line, project_line = notice.splitlines()
-                self.assertIn('Last-Session.md', main_line)
-                self.assertIn('fresh cards' if parallel else 'companion-compact', main_line)
-                self.assertIn('"projects/demo/Threads.md" is 8100 chars', project_line)
-                self.assertIn('separate archive note', project_line)
-                self.assertNotIn('companion-compact', project_line)
+        report = companion_module.hygiene(self.vault, self.state, include_projects=True)
+        main_line, project_line = companion_module.hygiene_notice(report).splitlines()
+        self.assertIn('Last-Session.md', main_line)
+        self.assertIn('companion-compact', main_line)
+        self.assertIn('"projects/demo/Threads.md" is 8100 chars', project_line)
+        self.assertIn('none from today, to a separate archive note', project_line)
+        self.assertNotIn('companion-compact', project_line)
 
         self.live.unlink()
         report = companion_module.hygiene(self.vault, self.state, include_projects=True)
         notice = companion_module.hygiene_notice(report)
         self.assertIn('"projects/demo/Threads.md" is 8100 chars', notice)
         self.assertNotIn('companion-compact', notice)
-
-    def test_project_handoff_notice_defers_archiving_during_parallel_sessions(self):
-        project = self.vault / 'projects' / 'demo'
-        project.mkdir(parents=True)
-        (project / 'Last-Session.md').write_text('x' * 3100, encoding='utf-8')
-        self.live.unlink()
-        (self.directory / 'Threads.md').write_text('x' * 8100, encoding='utf-8')
-
-        report = companion_module.hygiene(self.vault, self.state, include_projects=True)
-        main_line, project_line = companion_module.hygiene_notice(report, parallel=True).splitlines()
-        self.assertIn('Threads.md is 8100 chars', main_line)
-        self.assertIn('companion-compact', main_line)
-        self.assertIn('"projects/demo/Last-Session.md" is 3100 chars', project_line)
-        self.assertIn('After other sessions finish', project_line)
-        self.assertNotIn('companion-compact', project_line)
 
 
 if __name__ == '__main__':

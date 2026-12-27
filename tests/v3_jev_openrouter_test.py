@@ -115,7 +115,7 @@ class Case(unittest.TestCase):
 
     def requests(self):
         """(purpose, query, candidates, facets) for every purpose the client accepts."""
-        return [('retrieval', QUERY, self.cards(), None), ('memory_review', QUERY, self.cards(), ['Requested relationship']),
+        return [('retrieval', QUERY, self.cards(), None),
                 ('evidence_review', QUERY, self.cards(1), ['Do the quotes support the claim?']),
                 ('auto_context', QUERY, self.notes(), None), ('answer_check', '', self.items(), None),
                 ('memory_assessment', '', self.memory(), None)]
@@ -647,7 +647,7 @@ class EngineTest(Case):
         self.vault.mkdir()
         self.store = runtime.MemoryStore(self.state, self.vault)
         self.state = self.store.state_dir
-        self.record('pricing', 'Quartz pricing: deploy the yearly plan at ninety dollars.', project='quartz')
+        self.record('pricing', 'Quartz site pricing: deploy the yearly plan at ninety dollars.', project='quartz')
         self.deploy = self.record('deploy', 'Quartz deploy steps: push to main, the site server pulls.', project='quartz')
         self.record('rollback', 'Undo a release: revert the previous commit, then deploy again.', project='quartz')
 

@@ -396,6 +396,10 @@ class SourceSyncTest(unittest.TestCase):
         self.assertEqual(created['status'], 'succeeded')
         self.assertEqual(created['source_sync']['status'], 'succeeded')
         self.assertIn('possible file sync copy', created['source_sync']['warnings'][0]['reason'])
+        # Held open by a sync client, the copy may be a private one: an agent is not told its name.
+        with patch.object(self.module, '_note_says_private', side_effect=PermissionError(13, 'busy')):
+            report = self.engine.note_create('notes/Plan.md', 'Nebula plan.')['source_sync']
+        self.assertEqual([(w.get('source'), w.get('kind')) for w in report['warnings']], [(None, 'privacy_refused')])
         snapshot = self.engine.note_read('notes/Sezon 2.md')
         edited = self.engine.note_edit({'source': 'notes/Sezon 2.md', 'expected_sha256': snapshot['sha256'],
                                         'edits': [{'old': 'iki', 'new': 'IKI'}]})
@@ -475,8 +479,8 @@ class SourceSyncTest(unittest.TestCase):
         # Each side may hold words written on one device only: said once, and never with the advice to delete one.
         line, = [line for line in text.splitlines() if name in line]
         reason, = [w['reason'] for w in report['warnings'] if w['source'] == name]
-        from beyin_v3_recap import _format_unreadable_line
-        for advice in (line, _format_unreadable_line(dict(source=name, kind='sync_copy'))):
+        from beyin_v3_recap import _UNREADABLE_TR
+        for advice in (line, _UNREADABLE_TR['sync_copy']):
             self.assertIn('asıl notta birleştirin', advice)
             self.assertNotIn('sil', advice)
         self.assertNotIn('delete', reason)
@@ -1086,10 +1090,12 @@ class SourceSyncTest(unittest.TestCase):
                 self.module.parse(f'---\n{text}\n---\nm\n')
 
     def test_a_private_hashtag_below_tags_without_a_dash_still_keeps_the_note_out(self):
-        for lines in ('tags:\n  #gizli\n  #sağlık', 'tags:\n  - sağlık\n  #gizli', 'tags:\n#gizli\n  - sağlık', 'etiketler:\n  #özel'):
+        for lines in ('tags:\n  #gizli\n  #sağlık', 'tags:\n  - sağlık\n  #gizli', 'tags:\n#gizli\n  - sağlık', 'etiketler:\n  #özel',
+                      'tags:\n  #iş #özel', 'tags:\n  - sağlık\n  #ÖZEL #iş'):
             with self.subTest(lines=lines), self.assertRaisesRegex(ValueError, 'private'):
                 self.module.parse(f'---\n{lines}\n---\nm\n')
-        for lines in ('tags:\n  #iş\n  - ev', 'tags:\n  - ev\n  # gizli değil', 'visibility: internal\ntags:\n  #gizli\n  - ev'):
+        for lines in ('tags:\n  #iş\n  - ev', 'tags:\n  - ev\n  # gizli değil', 'tags:\n  #iş #okul\n  - ev', 'tags:\n  #kişisel #günlük\n  - ev',
+                      'visibility: internal\ntags:\n  #gizli\n  - ev'):
             with self.subTest(lines=lines):
                 self.assertEqual(self.module.parse(f'---\n{lines}\n---\nm\n')[0]['tags'], ['ev'])
 
@@ -1152,6 +1158,19 @@ class SourceSyncTest(unittest.TestCase):
         metadata, body = self.module.parse(text)
         self.assertEqual(self.module.rewrite_header(text, body, dict(metadata, tags=['c'])),
                          '---\n# sözleşme 2027\ntags: ["c"]\ntitle: Kira\n---\n')
+
+    def test_a_text_block_of_several_paragraphs_moves_as_one(self):
+        for marker in ('|', '|-', '>-'):
+            for gap, above in (('', ''), ('\n', '# üst yorum\n')):
+                with self.subTest(marker=marker, above=above):
+                    text = (f'---\nid: t2\nkind: task\nnext_action: {marker}\n  İlk paragraf\n\n  # blok içi metin\n\n'
+                            f'  Son paragraf\n{gap}{above}status: open\n---\nGövde\n')
+                    metadata, body = self.module.parse(text)
+                    self.assertEqual(self.module.rewrite_header(text, body, dict(metadata, next_action='Yeni')),
+                                     f'---\nid: t2\nkind: task\nnext_action: "Yeni"\n{gap}{above}status: open\n---\n')
+                    del metadata['next_action']
+                    self.assertEqual(self.module.rewrite_header(text, body, metadata),
+                                     f'---\nid: t2\nkind: task\n{gap}{above}status: open\n---\n')
 
     def test_receipt_has_immutable_iso_created_at(self):
         self.write()

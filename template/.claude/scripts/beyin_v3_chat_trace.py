@@ -1,9 +1,7 @@
 """Opt-in conversation checkpoints: metadata-only hints, explicit short Markdown writes.
 
-This prototype never reads transcript message bodies or infers what a conversation meant. The
-switch and counters stay in state; only an explicit write creates a searchable
-source. Unknown turn origins are deliberately silent. Older Claude Code transcripts are read only
-by the separate, explicitly invoked backfill (beyin_v3_chat_backfill), never from a hook.
+Never reads transcript message bodies or infers what a conversation meant. The switch and counters
+stay in state; only an explicit write creates a searchable source. Unknown turn origins stay silent.
 """
 from contextlib import contextmanager, nullcontext
 from datetime import date, datetime
@@ -27,8 +25,8 @@ MAX_PARAGRAPH = 450
 MAX_NOTE_BYTES = 256_000
 ANTIGRAVITY_META_LIMIT = 65_536
 WRITER_WAIT = 15  # seconds an explicit write waits for another session's write
-# (originator, source) in the session metadata of the interactive Codex terminal. The TUI names itself codex-tui
-# (read in the 0.163.0 and 0.177.0 sources); its source is vscode when it runs through the shared app-server.
+# (originator, source) in the session metadata of the interactive Codex terminal; the source is vscode when
+# it runs through the shared app-server.
 CODEX_TERMINAL = (('codex_cli_rs', 'cli'), ('codex-tui', 'cli'), ('codex-tui', 'vscode'))
 
 
@@ -153,8 +151,7 @@ def _antigravity_human_transcript(value):
 def codex_meta(payload):
     """The session metadata of the file Codex names in this payload; {} when missing, unreadable or another session's.
 
-    Codex 0.163.0 does not include originator in UserPromptSubmit JSON. Read only
-    the bounded first metadata line; no message body or transcript is retained.
+    Its hook payload has no originator. Only the bounded first line is read, never a message body.
     """
     try:
         from beyin_v3_notes import _unlinked
@@ -349,10 +346,8 @@ def write(vault, state, harness, session, text, *, day=None, record=None, checkp
           secret_policy=None):
     """Append only the explicitly supplied summary through the existing source writer.
 
-    `day` is set only by the explicit backfill (#599): a past session's own first day, so its
-    trace lands in that month instead of the day the summary was written. It also passes `record`
-    (#766): a callable run under this same writer lock once the note is confirmed, so the backfill
-    ledger entry and the note can never be separated by another process taking the lock between them.
+    Backfill sets `day`, the past session's own first day, and `record`, a callable run under this same
+    writer lock once the note is confirmed, so no other process can separate the note and its ledger entry.
     A unified checkpoint pins its original journal date across retries using a content key.
     """
     require_enabled(state, 'chat trace is off; explicitly enable it before writing')
@@ -403,9 +398,8 @@ def write(vault, state, harness, session, text, *, day=None, record=None, checkp
             metadata = {'kind': 'note', 'title': 'Sohbet izleri ' + month,
                         'visibility': 'internal', 'remote_allowed': False, 'chat_trace': 1}
             if record is not None:
-                # A process can exit after replacing the note and before updating its
-                # ledger. Keep only a digest in private state so a retry can recognize
-                # that paragraph even when the caller supplied a different summary.
+                # A process can exit between the note and its ledger entry. A digest in private state lets
+                # a retry recognize that paragraph even when the caller supplied a different summary.
                 pending = value.get('backfill_digest')
                 if pending and content and len(content.encode('utf-8')) <= MAX_NOTE_BYTES:
                     _, existing_body = parse(content)
@@ -446,16 +440,15 @@ def write(vault, state, harness, session, text, *, day=None, record=None, checkp
                                                'edits': [{'old': content, 'new': expected}]})
             if result.get('status') not in ('written', 'unchanged'):
                 raise NoteConflict('chat trace write was not confirmed; checkpoint left open')
-            # Cooperative locking does not cover Obsidian or git. Check our exact
-            # intended bytes again before acknowledging the checkpoint, including
-            # the replay path which performed no write of its own.
+            # The lock does not cover Obsidian or git: check the exact bytes again, also after a replay
+            # that wrote nothing itself.
             if engine.note_read(source)['content'] != expected:
                 raise NoteConflict('chat trace changed before acknowledgement; checkpoint left open')
         if record is not None:
             record()
             value.pop('backfill_digest', None)
             value.pop('backfill_month', None)
-        elif harness == 'claude' and re.fullmatch(r'[0-9a-f]{24}', session):
+        elif harness == 'claude':
             # A live trace answers for the session too: backfill must not offer it again once it ends.
             from beyin_v3_chat_backfill import _record_locked, session_hash
             try:
@@ -471,8 +464,6 @@ def write(vault, state, harness, session, text, *, day=None, record=None, checkp
                     _record_locked(state, key, 'written')
             except (OSError, ValueError):
                 pass  # a full or damaged ledger is backfill's own loud error; the trace stays written
-        # A committed, verified trace closes this checkpoint. Replaying after a crash
-        # finds the exact paragraph before acknowledging, so it cannot duplicate it.
         value.update(covered=value['turns'], since=time.time(), next_due=value['turns'] + 2)
         atomic(path, json.dumps(value))
         if checkpoint is not None:

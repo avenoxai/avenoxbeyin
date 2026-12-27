@@ -439,7 +439,7 @@ class OfflineUpdateTest(unittest.TestCase):
         """An installed update and its passage index; knows: the release before it had one too.
         The update runs for the first caller; the next ones get the whole folder as it left it."""
         state = self.state.resolve()  # as the updater names it: macOS and Windows hand out linked and short temp paths
-        index = [state / ('passages.sqlite3' + end) for end in ('', '-journal', '-wal', '-shm')]
+        index = [state / ('search.sqlite3' + end) for end in ('', '-journal', '-wal', '-shm')]
         if knows in self.with_index:
             self.with_index[knows].restore()
             return index
@@ -448,7 +448,7 @@ class OfflineUpdateTest(unittest.TestCase):
         backup = self.state / 'last-update.json'
         journal = json.loads(backup.read_text(encoding='utf-8'))
         for operation in journal['operations']:
-            if operation['name'].endswith('/beyin_v3_passage_store.py') and not knows:
+            if operation['name'].endswith('/beyin_v3_search.py') and not knows:
                 operation['old'] = None
         backup.write_text(json.dumps(journal), encoding='utf-8')
         for path in index:
@@ -477,14 +477,14 @@ class OfflineUpdateTest(unittest.TestCase):
         backup.write_text(json.dumps(journal), encoding='utf-8')
         there = []
         with patch.object(self.module, 'transaction_hook', lambda event, at: there.append(
-                (self.vault / '.runtime/beyin_v3_passage_store.py').exists())):
+                (self.vault / '.runtime/beyin_v3_search.py').exists())):
             self.assertEqual(self.module.rollback(self.vault, self.state), {'status': 'rolled_back', 'version': '3.0.0'})
         self.assertEqual([path.exists() for path in index], [False] * 4)
         self.assertFalse(there[0])  # the module that writes it went first
 
     def test_a_rollback_that_stops_anywhere_leaves_no_index_behind(self):
         """The updater that comes back knows nothing of the index, and it is the one that finishes the rollback."""
-        store, updater = (self.vault / f'.claude/scripts/beyin_v3_{name}.py' for name in ('passage_store', 'update'))
+        store, updater = (self.vault / f'.claude/scripts/beyin_v3_{name}.py' for name in ('search', 'update'))
 
         class Stopped(BaseException):
             pass
@@ -509,7 +509,7 @@ class OfflineUpdateTest(unittest.TestCase):
                     self.assertEqual([path.exists() for path in index], [False] * 4)
                 self.module.recover(self.vault, self.state)
                 self.assertEqual((self.version(), [path.exists() for path in index]), ('3.0.0', [False] * 4))
-            shutil.copyfile(ROOT / 'template/.claude/scripts/beyin_v3_passage_store.py', store)
+            shutil.copyfile(ROOT / 'template/.claude/scripts/beyin_v3_search.py', store)
 
     def test_rollback_leaves_the_index_to_a_release_that_has_one(self):
         index = self.update_that_brought_the_index(knows=True)
@@ -546,7 +546,7 @@ class OfflineUpdateTest(unittest.TestCase):
                 if not emptied:
                     self.assertIn(str(index[0]), note.read_text(encoding='utf-8'))
                 self.assertFalse((self.state / 'update-journal.json').exists())
-                name = '.claude/scripts/beyin_v3_passage_store.py'  # 3.0.0 has one after all: ready for the next update
+                name = '.claude/scripts/beyin_v3_search.py'  # 3.0.0 has one after all: ready for the next update
                 shutil.copyfile(ROOT / 'template' / name, self.vault / name)
 
     def test_a_rollback_names_the_index_it_could_not_take_along(self):
@@ -556,10 +556,10 @@ class OfflineUpdateTest(unittest.TestCase):
         for status in ('rolled_back', 'recovered'):
             quiet = entry.human_result({'status': status, 'version': '3.33.0'}, 'rollback', '3.34.0')
             self.assertNotIn('Arama dizini', quiet)
-            told = entry.human_result({'status': status, 'version': '3.33.0', 'search_index_left': ['/durum/passages.sqlite3']},
+            told = entry.human_result({'status': status, 'version': '3.33.0', 'search_index_left': ['/durum/search.sqlite3']},
                                       'rollback', '3.34.0')
             self.assertTrue(told.startswith(quiet + '\nArama dizini silinemedi'), told)
-            self.assertTrue(told.endswith(' /durum/passages.sqlite3'), told)
+            self.assertTrue(told.endswith(' /durum/search.sqlite3'), told)
 
     def orphaned_flush(self, name, age=7200):
         """The record a stock V2 flush leaves when it dies mid-summary, beside its free lock."""

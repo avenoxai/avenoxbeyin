@@ -10,8 +10,10 @@ görev açıklamaları hiçbir tabloda saklanmaz ve API çıktısında dönmez. 
 sayaçları, tur/istek sıra numaraları, zaman damgaları, model/proje/ajan türü adları ve
 araç/hook/açılış karakter uzunlukları tutulur.
 """
+from contextlib import closing
 from datetime import datetime, timedelta
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -165,9 +167,7 @@ def _project_name(folder):
         return 'Claude Desktop scratch'
     if name.startswith(('-private-tmp-', '-tmp-', 'private-tmp-')):
         return 'geçici klasör'
-    if name.startswith('Developer-'):
-        name = name[len('Developer-'):]
-    return name or folder.name
+    return name.removeprefix('Developer-') or folder.name
 
 
 # Transkript satırı dış veri sayılır: alan türleri doğrulanmadan kullanılmaz.
@@ -194,14 +194,12 @@ _WRITE_ERRORS = (sqlite3.IntegrityError, sqlite3.InterfaceError, sqlite3.Program
 
 def _count(value):
     """Token sayacını güvenle tamsayıya çevirir; bozuk, negatif ya da sonsuz değer 0 olur."""
-    if isinstance(value, bool):
-        return 0
     if isinstance(value, str):
         value = value.strip()
         value = int(value) if value.isascii() and value.isdigit() and len(value) < 19 else 0
-    if isinstance(value, float):
-        value = int(value) if value == value and abs(value) != float('inf') else 0
-    if not isinstance(value, int):
+    elif isinstance(value, float):
+        value = int(value) if math.isfinite(value) else 0
+    elif type(value) is not int:
         return 0
     return min(max(value, 0), TOKEN_CAP)
 
@@ -234,9 +232,7 @@ def _text_len(content):
             if isinstance(part, dict):
                 if part.get('type') == 'text':
                     total += len(_str(part.get('text')))
-                elif part.get('type') == 'image':
-                    total += 0
-                else:
+                elif part.get('type') != 'image':
                     total += _json_len(part)
             else:
                 total += _json_len(part) if isinstance(part, list) else len(str(part))
@@ -244,22 +240,13 @@ def _text_len(content):
     return _json_len(content) if content is not None else 0
 
 
-def _has_user_prompt(message):
+def _has_user_prompt(content):
     """Kullanıcı turu sayacını artırmak için metin var mı kontrol eder; metni saklamaz."""
-    content = message.get('content')
-    if isinstance(content, str):
-        stripped = content.strip()
-        return bool(stripped) and not stripped.startswith('<local-command') and not stripped.startswith('<command-name>')
     if isinstance(content, list):
-        if any(isinstance(p, dict) and p.get('type') == 'tool_result' for p in content):
-            return False
-        texts = [p.get('text') for p in content
-                 if isinstance(p, dict) and p.get('type') == 'text' and _str(p.get('text'))]
-        if not texts:
-            return False
-        joined = '\n'.join(texts).strip()
-        return bool(joined) and not joined.startswith('<local-command') and not joined.startswith('<command-name>')
-    return False
+        content = '\n'.join(p['text'] for p in content
+                            if isinstance(p, dict) and p.get('type') == 'text' and isinstance(p.get('text'), str))
+    text = content.strip() if isinstance(content, str) else ''
+    return bool(text) and not text.startswith(('<local-command', '<command-name>'))
 
 
 def _joined_len(value):
@@ -270,26 +257,22 @@ def _joined_len(value):
     return _json_len(value) if value else 0
 
 
-# Açılış bileşenleri: attachment türü -> (etiket, karakteri veren alanlar)
+# Açılış bileşenleri: attachment türü -> (etiket, karakteri veren alan)
 STARTUP_PARTS = {
-    'prompt_snapshot': ('Sistem istemi', ('systemPrompt',)),
-    'instructions': ('CLAUDE.md ve kural dosyaları', ('files',)),
-    'skill_listing': ('Skill listesi', ('content',)),
-    'agent_listing_delta': ('Ajan listesi', ('addedLines',)),
-    'mcp_instructions_delta': ('MCP yönergeleri', ('addedBlocks',)),
-    'deferred_tools_delta': ('Ertelenmiş araç adları', ('addedLines',)),
-    'session_context': ('Oturum bağlamı', ('context',)),
-    'environment': ('Ortam bilgisi', ('snapshot',)),
+    'prompt_snapshot': ('Sistem istemi', 'systemPrompt'),
+    'instructions': ('CLAUDE.md ve kural dosyaları', 'files'),
+    'skill_listing': ('Skill listesi', 'content'),
+    'agent_listing_delta': ('Ajan listesi', 'addedLines'),
+    'mcp_instructions_delta': ('MCP yönergeleri', 'addedBlocks'),
+    'deferred_tools_delta': ('Ertelenmiş araç adları', 'addedLines'),
+    'session_context': ('Oturum bağlamı', 'context'),
+    'environment': ('Ortam bilgisi', 'snapshot'),
 }
 
 
 def _instruction_chars(files):
-    total = 0
-    if isinstance(files, list):
-        for item in files:
-            if isinstance(item, dict):
-                total += len(_str(item.get('content')))
-    return total
+    files = files if isinstance(files, list) else []
+    return sum(len(_str(item.get('content'))) for item in files if isinstance(item, dict))
 
 
 def parse_file(path, agent_type):
@@ -299,17 +282,14 @@ def parse_file(path, agent_type):
     requests, hooks, tools = {}, {}, {}
     tool_names = {}
     first_ts, last_ts = None, None
-    startup_parts, first_ctx, startup_ts, seen_assistant = {}, None, None, False
-    prompt_idx, ctx_idx = -1, 0
+    startup_parts, first_ctx, startup_ts = {}, None, None
+    prompt_idx = -1
     with open(path, encoding='utf-8', errors='replace') as handle:
         for line in handle:
             try:
                 entry = json.loads(line)
-            except (ValueError, RecursionError):
-                continue
-            if not isinstance(entry, dict):
-                continue
-            try:
+                if not isinstance(entry, dict):
+                    continue
                 kind = entry.get('type')
                 ts = _str(entry.get('timestamp')) or None
                 day = _local_day(ts) if ts else None
@@ -331,37 +311,34 @@ def parse_file(path, agent_type):
                         ident = _str(entry.get('uuid')) or f'{name}:{ts}:{len(hooks)}'
                         chars = _joined_len(att.get('content'))
                         hooks[ident] = (day or '', name, chars)
-                        if not seen_assistant:
-                            label = 'Hook bağlamı: ' + name
-                            startup_parts[label] = startup_parts.get(label, 0) + chars
-                    elif not seen_assistant and isinstance(atype, str) and atype in STARTUP_PARTS:
-                        label, fields = STARTUP_PARTS[atype]
-                        if atype == 'instructions':
-                            chars = _instruction_chars(att.get('files'))
-                        else:
-                            chars = sum(_joined_len(att.get(f)) for f in fields)
+                        label = 'Hook bağlamı: ' + name
+                    elif isinstance(atype, str) and atype in STARTUP_PARTS:
+                        label, field = STARTUP_PARTS[atype]
+                        chars = (_instruction_chars if atype == 'instructions' else _joined_len)(att.get(field))
+                    else:
+                        continue
+                    if not requests:  # ilk API cevabından sonra gelen ek açılış bağlamı değildir
                         startup_parts[label] = startup_parts.get(label, 0) + chars
                     continue
                 message = entry.get('message')
                 if not isinstance(message, dict):
                     continue
+                content = message.get('content')
                 if kind == 'user':
-                    content = message.get('content')
+                    count_prompt = not entry.get('isMeta') and not entry.get('isCompactSummary')
                     if isinstance(content, list):
                         for part in content:
                             if isinstance(part, dict) and part.get('type') == 'tool_result':
+                                count_prompt = False
                                 use_id = _str(part.get('tool_use_id'))
                                 ident = use_id or f'{ts}:{len(tools)}'
                                 name = tool_names.get(use_id, 'bilinmeyen')
                                 tools[ident] = (day or '', name, _text_len(part.get('content')))
-                    if entry.get('isMeta') or entry.get('isCompactSummary'):
-                        continue
-                    if _has_user_prompt(message):
+                    if count_prompt and _has_user_prompt(content):
                         prompt_idx += 1
                     continue
                 if kind != 'assistant':
                     continue
-                content = message.get('content')
                 if isinstance(content, list):
                     for part in content:
                         if isinstance(part, dict) and part.get('type') == 'tool_use':
@@ -377,24 +354,18 @@ def parse_file(path, agent_type):
                 cache = cache if isinstance(cache, dict) else {}
                 cc_total = _count(usage.get('cache_creation_input_tokens'))
                 cc1h = _count(cache.get('ephemeral_1h_input_tokens'))
-                cc5 = _count(cache.get('ephemeral_5m_input_tokens'))
-                if cc5 + cc1h != cc_total:
-                    cc5 = max(cc_total - cc1h, 0)
+                cc5 = max(cc_total - cc1h, 0)
                 row = [ts, day or '', model, max(prompt_idx, 0), 0,
                        _count(usage.get('input_tokens')), _count(usage.get('output_tokens')),
                        cc5, cc1h, _count(usage.get('cache_read_input_tokens'))]
             except _LINE_ERRORS:
                 continue
             old = requests.get(key)
-            if old is None:
-                ctx_idx += 1
-                row[4] = ctx_idx
-                requests[key] = row
-            elif row[6] > old[6]:  # akışta aynı cevap birden çok satır yazar; en büyük çıktıyı tut
-                row[4] = old[4]
-                requests[key] = row
-            if not seen_assistant:
-                seen_assistant = True
+            if old is not None and row[6] <= old[6]:  # akışta aynı cevap için en büyük çıktıyı tut
+                continue
+            row[4] = old[4] if old is not None else len(requests) + 1
+            requests[key] = row
+            if first_ctx is None:
                 first_ctx = row[5] + row[7] + row[8] + row[9]
                 startup_ts = ts
     return {
@@ -469,10 +440,9 @@ def ingest(state, projects_dir=None):
                         [(f, k, r[0], r[1], session, project, r[2], agent_type,
                           r[3], r[4], r[5], r[6], r[7], r[8], r[9])
                          for k, r in data['requests'].items()])
-                    con.executemany('INSERT OR REPLACE INTO hooks VALUES(?,?,?,?,?,?,?)',
-                                    [(f, session, project, i, d, n, c) for i, (d, n, c) in data['hooks'].items()])
-                    con.executemany('INSERT OR REPLACE INTO tools VALUES(?,?,?,?,?,?,?)',
-                                    [(f, session, project, i, d, n, c) for i, (d, n, c) in data['tools'].items()])
+                    for table in ('hooks', 'tools'):
+                        con.executemany(f'INSERT OR REPLACE INTO {table} VALUES(?,?,?,?,?,?,?)',
+                                        [(f, session, project, i, *event) for i, event in data[table].items()])
                     if agent_type is None:
                         row = con.execute('SELECT first_ts FROM sessions WHERE session=?', (session,)).fetchone()
                         first = min((x for x in (data['first_ts'], row['first_ts'] if row else None) if x),
@@ -505,18 +475,11 @@ def ingest(state, projects_dir=None):
 
 # --- panel sorguları --------------------------------------------------------
 
-def _total(a=''):
-    return f'({a}inp + {a}out + {a}cc5 + {a}cc1h + {a}cr)'
-
-
-def _sums(a=''):
-    return (f'COALESCE(SUM({a}inp), 0) inp, COALESCE(SUM({a}out), 0) out, COALESCE(SUM({a}cc5), 0) cc5, '
-            f'COALESCE(SUM({a}cc1h), 0) cc1h, COALESCE(SUM({a}cr), 0) cr, '
-            f'COALESCE(SUM{_total(a)}, 0) toplam, COUNT(*) istek')
-
-
-TOTAL = _total()
-SUMS = _sums()
+TOTAL = '(inp + out + cc5 + cc1h + cr)'
+LOCAL_HOUR = "CAST(strftime('%H', ts, 'localtime') AS INTEGER)"
+SUMS = ('COALESCE(SUM(inp), 0) inp, COALESCE(SUM(out), 0) out, COALESCE(SUM(cc5), 0) cc5, '
+        'COALESCE(SUM(cc1h), 0) cc1h, COALESCE(SUM(cr), 0) cr, '
+        f'COALESCE(SUM{TOTAL}, 0) toplam, COUNT(*) istek')
 
 
 def _rows(cursor):
@@ -530,28 +493,20 @@ def _cutoff_day(days, now=None):
     return (base.date() - timedelta(days=int(days) - 1)).strftime('%Y-%m-%d')
 
 
-def _where(days, project, a='', extra=None, day=None, hour=None, now=None):
+def _where(cutoff, project, day=None, hour=None, extra=None):
     """day: tek gün (YYYY-MM-DD). hour: günün yerel saati (0-23); yalnız ts sütunu olan tablolarda verilir."""
-    clauses, args = [], []
-    if day:
-        clauses.append(f'{a}day = ?')
-        args.append(day)
-    if hour is not None:
-        clauses.append(f"CAST(strftime('%H', {a}ts, 'localtime') AS INTEGER) = ?")
-        args.append(int(hour))
-    cutoff = _cutoff_day(days, now=now)
-    if cutoff:
-        clauses.append(f'{a}day >= ?')
-        args.append(cutoff)
-    if project:
-        clauses.append(f'{a}project = ?')
-        args.append(project)
-    if extra:
-        clauses.append(extra)
+    clauses = [extra] if extra else []
+    args = []
+    for clause, value in (('day = ?', day or None),
+                          (f'{LOCAL_HOUR} = ?', int(hour) if hour is not None else None),
+                          ('day >= ?', cutoff), ('project = ?', project or None)):
+        if value is not None:
+            clauses.append(clause)
+            args.append(value)
     return (' WHERE ' + ' AND '.join(clauses)) if clauses else '', args
 
 
-def _jumps(con, where, args, table='ureq'):
+def _jumps(con, where, args):
     """Bağlamı önceki iki istekten JUMP_TOKENS'tan fazla büyüyen istekler, projeye göre, ölçülen usage'dan.
 
     Önceki iki isteğin büyüğüyle karşılaştırılır: araya giren küçük bir yan istekten sonra aynı
@@ -560,7 +515,7 @@ def _jumps(con, where, args, table='ureq'):
         'SELECT project, COUNT(*) kez, SUM(buyume) token, MAX(buyume) en_buyuk FROM ('
         'SELECT day, ts, project, baglam - MAX(baglam) OVER (PARTITION BY file ORDER BY ctx_idx '
         'ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING) buyume FROM ('
-        f'SELECT *, inp + cc5 + cc1h + cr baglam FROM {table} WHERE inp + cc5 + cc1h + cr > 0))' + where + (' AND' if where else ' WHERE') +
+        'SELECT *, inp + cc5 + cc1h + cr baglam FROM _ureq_once WHERE inp + cc5 + cc1h + cr > 0))' + where +
         ' buyume > ? GROUP BY project ORDER BY token DESC', [*args, JUMP_TOKENS]))
 
 
@@ -568,15 +523,15 @@ def summary(state, days=30, project=None, day=None, hour=None, projects_dir=None
     """day ve hour yalnız alt listeleri ve kartları süzer; günlük ve saatlik grafik süzülmez.
     Araç çıktıları ve hook bağlamı saat taşımadığından yalnız güne göre süzülür."""
     root = projects_root(projects_dir)
-    con = connect(state)
-    try:
+    with closing(connect(state)) as con:
         # Materialize the deduplicated request view once per summary call instead of running
         # the full ROW_NUMBER() window sort across every aggregation below.
         con.execute('CREATE TEMP TABLE _ureq_once AS SELECT * FROM ureq')
         req = '_ureq_once'
-        base, bargs = _where(days, project, now=now)
-        where, args = _where(days, project, day=day, hour=hour, now=now)
-        dwhere, dargs = _where(days, project, day=day, now=now)
+        cutoff = _cutoff_day(days, now=now)
+        base, bargs = _where(cutoff, project)
+        where, args = _where(cutoff, project, day, hour)
+        dwhere, dargs = _where(cutoff, project, day)
         out = {'suzgec': {'tarih': day, 'saat': hour}}
         out.update({'kaynak': str(root), 'ambar': str(db_path(state)), 'oran_karakter_token': CHARS_PER_TOKEN})
         meta = {r['key']: r['value'] for r in con.execute('SELECT key, value FROM meta')}
@@ -585,49 +540,41 @@ def summary(state, days=30, project=None, day=None, hour=None, projects_dir=None
         out['ilk_gun'] = con.execute(f'SELECT MIN(day) FROM {req}').fetchone()[0]
         out['toplam'] = dict(con.execute('SELECT ' + SUMS + f' FROM {req}' + where, args).fetchone())
         out['gunluk'] = _rows(con.execute('SELECT day, ' + SUMS + f' FROM {req}' + base + ' GROUP BY day ORDER BY day', bargs))
-        out['saatlik'] = _rows(con.execute("SELECT CAST(strftime('%H', ts, 'localtime') AS INTEGER) saat, " + SUMS +
+        out['saatlik'] = _rows(con.execute(f'SELECT {LOCAL_HOUR} saat, ' + SUMS +
                                            f' FROM {req}' + base + ' GROUP BY saat ORDER BY saat', bargs))
         out['gun_sayisi'] = con.execute(f'SELECT COUNT(DISTINCT day) FROM {req}' + base, bargs).fetchone()[0]
         out['model'] = _rows(con.execute('SELECT model, ' + SUMS + f' FROM {req}' + where + ' GROUP BY model ORDER BY toplam DESC', args))
         out['proje'] = _rows(con.execute('SELECT project, ' + SUMS + f' FROM {req}' + where + ' GROUP BY project ORDER BY toplam DESC', args))
         out['ajan'] = _rows(con.execute("SELECT COALESCE(agent_type, 'ana oturum') ajan, " + SUMS + f' FROM {req}' + where +
                                         ' GROUP BY ajan ORDER BY toplam DESC', args))
-        rw, rargs = _where(days, project, 'r.', day=day, hour=hour, now=now)
         out['oturumlar'] = _rows(con.execute(
-            'SELECT r.session, r.project, MIN(r.ts) ilk, MAX(r.ts) son, '
-            f'SUM(CASE WHEN r.agent_type IS NULL THEN 0 ELSE {_total("r.")} END) ajan_toplam, '
-            'COUNT(DISTINCT CASE WHEN r.agent_type IS NULL THEN r.prompt_idx END) tur, '
-            'MAX(CASE WHEN r.agent_type IS NULL THEN r.inp + r.cc5 + r.cc1h + r.cr END) en_buyuk_baglam, '
-            'GROUP_CONCAT(DISTINCT r.model) modeller, ' + _sums('r.') +
-            f' FROM {req} r' + rw +
-            ' GROUP BY r.session ORDER BY toplam DESC LIMIT 200', rargs))
+            'SELECT session, project, MIN(ts) ilk, MAX(ts) son, '
+            f'SUM(CASE WHEN agent_type IS NULL THEN 0 ELSE {TOTAL} END) ajan_toplam, '
+            'COUNT(DISTINCT CASE WHEN agent_type IS NULL THEN prompt_idx END) tur, '
+            'MAX(CASE WHEN agent_type IS NULL THEN inp + cc5 + cc1h + cr END) en_buyuk_baglam, '
+            'GROUP_CONCAT(DISTINCT model) modeller, ' + SUMS +
+            f' FROM {req}' + where +
+            ' GROUP BY session ORDER BY toplam DESC LIMIT 200', args))
         # The list above stops at 200; the total does not.
         out['oturum_sayisi'] = con.execute(f'SELECT COUNT(DISTINCT session) FROM {req}' + where, args).fetchone()[0]
-        mw, margs = _where(days, project, 'r.', 'r.agent_type IS NULL', day, hour, now=now)
+        more = where + (' AND' if where else ' WHERE')
         out['top_tur'] = _rows(con.execute(
-            'SELECT r.session, r.project, r.prompt_idx, MIN(r.ts) ts, ' + _sums('r.') +
-            f' FROM {req} r' + mw +
-            ' GROUP BY r.session, r.prompt_idx ORDER BY toplam DESC LIMIT 10', margs))
-        aw, aargs = _where(days, project, 'r.', 'r.agent_type IS NOT NULL', day, hour, now=now)
+            'SELECT session, project, prompt_idx, MIN(ts) ts, ' + SUMS +
+            f' FROM {req}' + more + ' agent_type IS NULL'
+            ' GROUP BY session, prompt_idx ORDER BY toplam DESC LIMIT 10', args))
         out['top_ajan'] = _rows(con.execute(
-            'SELECT r.session, r.project, r.agent_type, ' + _sums('r.') +
-            f' FROM {req} r' + aw +
-            ' GROUP BY r.file ORDER BY toplam DESC LIMIT 10', aargs))
+            'SELECT session, project, agent_type, ' + SUMS +
+            f' FROM {req}' + more + ' agent_type IS NOT NULL'
+            ' GROUP BY file ORDER BY toplam DESC LIMIT 10', args))
         out['araclar'] = _rows(con.execute(
             'SELECT tool, COUNT(*) cagri, SUM(chars) karakter FROM utools' + dwhere +
             ' GROUP BY tool ORDER BY karakter DESC LIMIT 25', dargs))
         out['hooklar'] = _rows(con.execute(
             'SELECT hook, COUNT(*) adet, SUM(chars) karakter FROM uhooks' + dwhere + ' GROUP BY hook ORDER BY karakter DESC', dargs))
-        out['sicrama'] = _jumps(con, where, args, table=req)
+        out['sicrama'] = _jumps(con, more, args)
         # Açılış: yalnız ilk API cevabı kendine ait olan ana oturumlar.
-        startup_clauses = [f"session IN (SELECT session FROM {req} WHERE ctx_idx = 1 AND agent_type IS NULL)"]
-        startup_args = []
-        if project:
-            startup_clauses.append('project = ?')
-            startup_args.append(project)
-        starts = _rows(con.execute('SELECT session, ts, project, first_ctx, parts FROM startup WHERE ' +
-                                   ' AND '.join(startup_clauses) + ' ORDER BY ts', startup_args))
-        cutoff = _cutoff_day(days, now=now)
+        sw, sargs = _where(None, project, extra=f'session IN (SELECT session FROM {req} WHERE ctx_idx = 1 AND agent_type IS NULL)')
+        starts = _rows(con.execute('SELECT ts, first_ctx, parts FROM startup' + sw + ' ORDER BY ts', sargs))
         if cutoff or day or hour is not None:
             def _in_filter(ts):
                 try:
@@ -644,12 +591,12 @@ def summary(state, days=30, project=None, day=None, hour=None, projects_dir=None
             ctx_values.append(s['first_ctx'] or 0)
             for k, v in json.loads(s['parts'] or '{}').items():
                 parts_total[k] = parts_total.get(k, 0) + v
-        n = len(starts) or 1
+        n = len(starts)
         out['acilis'] = {
-            'oturum': len(starts),
+            'oturum': n,
             'ortalama_baglam': round(sum(ctx_values) / n) if starts else None,
             'medyan_baglam': round(median(ctx_values)) if ctx_values else None,
-            'en_buyuk': max(ctx_values) if ctx_values else None,
+            'en_buyuk': max(ctx_values, default=None),
             'parcalar': sorted(({'ad': k, 'ortalama_karakter': round(v / n)} for k, v in parts_total.items()),
                                key=lambda x: -x['ortalama_karakter']),
             'seri': [{'ts': s['ts'], 'baglam': s['first_ctx']} for s in starts[-60:]],
@@ -658,12 +605,10 @@ def summary(state, days=30, project=None, day=None, hour=None, projects_dir=None
             estimated = sum(p['ortalama_karakter'] for p in out['acilis']['parcalar']) / CHARS_PER_TOKEN
             out['acilis']['olculmeyen_kalan'] = max(round(out['acilis']['ortalama_baglam'] - estimated), 0)
         t = out['toplam']
-        t['taze'] = (t.get('inp') or 0) + (t.get('out') or 0) + (t.get('cc5') or 0) + (t.get('cc1h') or 0)
-        out['ajan_bekleme'] = _agent_waits(con, where, args, table=req)
+        t['taze'] = t['inp'] + t['out'] + t['cc5'] + t['cc1h']
+        out['ajan_bekleme'] = _agent_waits(con, where, args)
         out['ipuclari'] = _tips(out)
         return out
-    finally:
-        con.close()
 
 
 # 1 saatlik cache yazması girdinin 2 katı, 5 dakikalık 1,25 katıdır: subagentPromptCacheTtl ayarı ancak
@@ -671,7 +616,7 @@ def summary(state, days=30, project=None, day=None, hour=None, projects_dir=None
 WAIT_SHARE = 0.4
 
 
-def _agent_waits(con, where, args, table='ureq'):
+def _agent_waits(con, where, args):
     """Beş dakikalık cache süresi dolduktan sonra bağlamını yeniden yazan subagent istekleri.
 
     Ölçülen usage sayılarından: önceki istekten beş dakika ile bir saat arası sonra, önceki bağlamın
@@ -683,23 +628,22 @@ def _agent_waits(con, where, args, table='ureq'):
         'AND (julianday(ts) - julianday(onceki_ts)) * 1440 BETWEEN 5 AND 60 bekledi FROM ('
         'SELECT day, project, ts, agent_type, cc5, cr, cc5 + cc1h cc, '
         'LAG(inp + cc5 + cc1h + cr) OVER sira onceki, LAG(ts) OVER sira onceki_ts '
-        f'FROM {table} WHERE agent_type IS NOT NULL WINDOW sira AS (PARTITION BY file ORDER BY ctx_idx)))' + where, args)
+        'FROM _ureq_once WHERE agent_type IS NOT NULL WINDOW sira AS (PARTITION BY file ORDER BY ctx_idx)))' + where, args)
     return dict(row.fetchone())
 
 
 def session_detail(state, session):
-    con = connect(state)
-    try:
+    with closing(connect(state)) as con:
         s = con.execute('SELECT session, project, first_ts, last_ts FROM sessions WHERE session=?', (session,)).fetchone()
         out = {'oturum': dict(s) if s else {'session': session}}
         out['istekler'] = _rows(con.execute(
             'SELECT ts, model, agent_type, prompt_idx, ctx_idx, inp, out, cc5, cc1h, cr, ' + TOTAL + ' toplam '
             'FROM ureq WHERE session=? AND agent_type IS NULL ORDER BY ts', (session,)))
         out['turlar'] = _rows(con.execute(
-            'SELECT r.prompt_idx, MIN(r.ts) ts, ' + _sums('r.') + ' FROM ureq r '
+            'SELECT r.prompt_idx, MIN(r.ts) ts, ' + SUMS + ' FROM ureq r '
             'WHERE r.session=? AND r.agent_type IS NULL GROUP BY r.prompt_idx ORDER BY r.prompt_idx', (session,)))
         out['ajanlar'] = _rows(con.execute(
-            'SELECT f.agent_type, ' + _sums('r.') + ' FROM ureq r JOIN files f ON f.path=r.file '
+            'SELECT f.agent_type, ' + SUMS + ' FROM ureq r JOIN files f ON f.path=r.file '
             'WHERE r.session=? AND r.agent_type IS NOT NULL GROUP BY r.file ORDER BY toplam DESC', (session,)))
         out['araclar'] = _rows(con.execute(
             'SELECT tool, COUNT(*) cagri, SUM(chars) karakter FROM utools WHERE session=? GROUP BY tool ORDER BY karakter DESC',
@@ -707,8 +651,6 @@ def session_detail(state, session):
         st = con.execute('SELECT first_ctx, parts FROM startup WHERE session=?', (session,)).fetchone()
         out['acilis'] = {'baglam': st['first_ctx'], 'parcalar': json.loads(st['parts'] or '{}')} if st else None
         return out
-    finally:
-        con.close()
 
 
 def _fmt(n):
@@ -718,11 +660,11 @@ def _fmt(n):
 def _tips(data):
     """Ölçülen sayılardan çıkan gözlemler. Öneri değil gözlem; karar kullanıcının."""
     tips = []
-    t = data['toplam'] or {}
-    total = t.get('toplam') or 0
+    t = data['toplam']
+    total = t['toplam']
     if not total:
         return tips
-    cr, cc = t.get('cr') or 0, (t.get('cc5') or 0) + (t.get('cc1h') or 0)
+    cr, cc = t['cr'], t['cc5'] + t['cc1h']
     if cc:
         tips.append({'baslik': 'Cache okuma ve yazma oranı',
                      'metin': f'Cache okuma {_fmt(cr)}, cache yazma {_fmt(cc)}: her yazılan token ortalama '
@@ -772,8 +714,8 @@ def _tips(data):
     return tips
 
 
-def main(argv=None):
-    import argparse
+def configure_output():
+    """Terminal kendi kodlamasında kalır, yönlendirilen çıktı UTF-8 olur."""
     import sys
     for stream in (sys.stdout, sys.stderr):
         if stream is None or not hasattr(stream, 'reconfigure'):
@@ -782,6 +724,11 @@ def main(argv=None):
             stream.reconfigure(errors='replace')
         else:
             stream.reconfigure(encoding='utf-8', errors='replace')
+
+
+def main(argv=None):
+    import argparse
+    configure_output()
     parser = argparse.ArgumentParser(
         prog='usage.py',
         description='Transkriptlerden ham mesaj metni saklamadan token kullanım ambarını günceller',

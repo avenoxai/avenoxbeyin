@@ -6,6 +6,7 @@ import re
 from types import SimpleNamespace as Kayit
 
 EN_DERIN = 60
+BOSLUK = re.compile(r'(?:[ \t\r]+|\\\n|#[^\n]*)+')
 YON = re.compile(r'(?:\d*|\{\w+\})(?:<<<|<<-?|<&|<>|<(?!\()|>>|>\||>&|>(?!\())|&>>?')
 DEGISKEN = re.compile(r'\$(?:(\w+)|[?#@*!$-])')
 SUSLU = re.compile(r'\$\{(\w+)(?::\?[^}$`]*)?\}')
@@ -32,16 +33,8 @@ class Ayristirici:
         return self.k.startswith(metin, self.i)
 
     def bosluk(self):
-        while self.i < self.n:
-            if self.k[self.i] in ' \t\r':
-                self.i += 1
-            elif self.bak('\\\n'):
-                self.i += 2
-            elif self.k[self.i] == '#':
-                son = self.k.find('\n', self.i)
-                self.i = self.n if son < 0 else son
-            else:
-                return
+        if eslesen := BOSLUK.match(self.k, self.i):
+            self.i = eslesen.end()
 
     def alt_liste(self, bitir):
         self.derinlik += 1
@@ -73,13 +66,12 @@ class Ayristirici:
                 ayrac = c
                 self.i += 1
             elif c == ')':
+                self.i += 1
                 if bitir == ')':
-                    self.i += 1
                     break
                 if bitir == 'esac':  # case deseni: a|b)
                     boru = []
                 ayrac = ';'
-                self.i += 1
             else:
                 asama = self.asama(bitir)
                 if asama == 'bitti':
@@ -133,14 +125,7 @@ class Ayristirici:
                 grup.liste.insert(0, ([Kayit(liste=None, sozcukler=bas, yonler=[])], ';'))
             return self.kuyruk(grup)
         if ad == '[[':
-            sozcukler = [ilk]
-            while self.i < self.n and not self.bak(']]'):
-                if self.k[self.i] in ' \t\r\n;&|()<>':
-                    self.i += 1
-                else:
-                    sozcukler.append(self.sozcuk())
-            self.i += 2
-            return Kayit(liste=None, sozcukler=sozcukler, yonler=[])
+            return Kayit(liste=None, sozcukler=[ilk, *self._ic_sozcukler(']]')], yonler=[])
         if ad == 'function':
             self.bosluk()
             self.sozcuk()
@@ -155,6 +140,15 @@ class Ayristirici:
             govde = self.asama('') if self.i < self.n else None
             return Kayit(liste=[([govde], ';')], alt_kabuk=True, kosullu=True, yonler=[]) if isinstance(govde, Kayit) else None
         return self.kuyruk(Kayit(liste=None, sozcukler=[ilk], yonler=[]))
+
+    def _ic_sozcukler(self, son):
+        """Koşul ve dizi içinde işleçler komut başlatmaz."""
+        while self.i < self.n and not self.bak(son):
+            if self.k[self.i] in ' \t\r\n;&|()<>':
+                self.i += 1
+            else:
+                yield self.sozcuk()
+        self.i += len(son)
 
     def kuyruk(self, asama):
         """Basit komutun kalan sözcükleri ve yönlendirmeler."""
@@ -173,12 +167,8 @@ class Ayristirici:
                 return asama
             elif self.bak('('):  # dizi: A=(a b)
                 self.i += 1
-                while self.i < self.n and self.k[self.i] != ')':
-                    if self.k[self.i] in ' \t\r\n;&|(<>':
-                        self.i += 1
-                    else:
-                        asama.sozcukler[-1].parcalar += [('duz', ' ', True), *self.sozcuk().parcalar]
-                self.i += 1
+                for soz in self._ic_sozcukler(')'):
+                    asama.sozcukler[-1].parcalar += [('duz', ' ', True), *soz.parcalar]
             else:
                 asama.sozcukler.append(self.sozcuk())
 

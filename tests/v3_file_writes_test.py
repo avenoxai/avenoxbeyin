@@ -637,18 +637,6 @@ def usage_gap(state, vault, busy):
     return module._gap(state, 'oturum')
 
 
-@place(waits=False)
-def token_counts(state, vault, busy):
-    import beyin_v3 as module
-    for text in ('bir', 'iki'):
-        if text == 'iki':
-            busy()
-        cache = module._CountCache(state)
-        cache.counts(text)
-        cache.save()
-    return state / 'token-counts.json'
-
-
 @place()
 def jev_audit_settings(state, vault, busy):
     import beyin_v3_jev as module
@@ -1164,7 +1152,6 @@ OWN_WAY = {
     'extras/hivemind/hivemind.py:yerine_koy': 'its own sabirla() waits around it',
     'extras/ruya/upgrade.py': 'swaps whole folders and finishes an interrupted swap on the next run',
     'extras/ruya/e5.py': 'moves a new download into place; the setup can be run again',
-    'scripts/triage_round.py': 'a maintainer tool',
     'scripts/evaluate_v3_answers.py': 'a maintainer tool',
 }
 # A file written in place is lost when the disk is full. These functions write only a new file.
@@ -1175,8 +1162,7 @@ NEW_FILE_ONLY = {
     'beyin_v3_update.py:_preflight': 'a temporary folder',
     'beyin_v3_update.py:_resume': 'a temporary folder',
     'beyin_v3_yakala.py:youtube_tracks': 'a temporary folder',
-    'beyin_v3_yakala.py:clipboard_image': 'a temporary folder',
-    'beyin_v3_yakala.py:window_image': 'a temporary folder',
+    'beyin_v3_yakala.py:_temp_picture': 'a temporary folder',
     'beyin_v3_yakala.py:_agent_music_sample': 'a new sample in the folder of the job',
     'beyin_v3_yakala.py:_agent_run_job': 'the streams of one run',
     'graf_kontrol.py:_selftest': 'a temporary folder',

@@ -1,21 +1,15 @@
 """A mixed file card keeps extracted text and names a PDF with no text layer."""
-import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
-import sys
 import unittest
 import zlib
 
-from v3_package_helpers import ScratchDirectory, inherited_env, run_installer
+from v3_yakala_helpers import InstalledCase
 
 
-ROOT = Path(__file__).resolve().parents[1]
-
-
-def write_pdf(path, text=False):
-    """Write a valid one page raster PDF or one with a real text layer."""
+def pdf_bytes(text=False):
+    """A valid one page raster PDF or one with a real text layer."""
     if text:
         content = b'BT /F1 12 Tf 10 50 Td (Searchable PDF words) Tj ET'
         resources = b'<< /Font << /F1 4 0 R >> >>'
@@ -44,11 +38,11 @@ def write_pdf(path, text=False):
     for offset in offsets[1:]:
         data.extend(f'{offset:010d} 00000 n \n'.encode())
     data.extend(f'trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n'.encode())
-    path.write_bytes(data)
+    return bytes(data)
 
 
 @unittest.skipUnless(shutil.which('pdftotext'), 'pdftotext required for a real PDF extraction check')
-class PdfWarningCliTest(unittest.TestCase):
+class PdfWarningCliTest(InstalledCase):
     @classmethod
     def setUpClass(cls):
         # Git for Windows bundles Xpdf; it crashes (0xC0000374) on most calls once USERPROFILE
@@ -61,86 +55,59 @@ class PdfWarningCliTest(unittest.TestCase):
                 raise unittest.SkipTest('Xpdf pdftotext crashes under an isolated USERPROFILE on Windows; '
                                         'put Poppler first on PATH')
 
-    def setUp(self):
-        tmp = ScratchDirectory(prefix='yakala-pdf-warning-')
-        self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name)
-        self.vault, self.state = root / 'vault', root / 'state'
-        self.vault.mkdir()
-        self.env = inherited_env(BEYIN_V3_NO_SPAWN='1', PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8',
-                                 HOME=str(root / 'home'), USERPROFILE=str(root / 'home'),
-                                 APPDATA=str(root / 'appdata'), LOCALAPPDATA=str(root / 'localappdata'),
-                                 XDG_STATE_HOME=str(root / 'xdg'))
-        result = run_installer(self.vault, self.state, self.env, timeout=120, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
+    def environment(self):
+        home = str(self.root / 'home')
+        return dict(super().environment(), USERPROFILE=home, LOCALAPPDATA=str(self.root / 'localappdata'),
+                    XDG_STATE_HOME=str(self.root / 'xdg'))
 
-    def cli(self, *args):
-        result = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'yakala', *map(str, args)],
-                                capture_output=True, text=True, encoding='utf-8', env=self.env,
-                                cwd=self.vault, timeout=60)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        return json.loads(result.stdout)
+    def reread(self, card_id, *options):
+        """`isle` for one card -> its entry, the card's text and the `.ham/` text."""
+        entry, = self.entry('isle', card_id, *options)['kartlar']
+        return (entry, *((self.vault / entry[key]).read_text(encoding='utf-8') if key in entry else ''
+                         for key in ('kart', 'ham')))
+
+    def captured(self, name):
+        return self.vault / '📥 000-Inbox/Yakala/dosyalar' / name
 
     def test_mixed_text_and_image_pdf_reports_pdf_in_result_and_card(self):
-        source = self.vault.parent / 'ders.txt'
         full_text = 'Birinci satır.\nİkinci satır: tam metin korunur.\n'
-        source.write_text(full_text, encoding='utf-8')
-        pdf = self.vault.parent / 'taranmış not.pdf'
-        write_pdf(pdf)
+        pdf = self.file('taranmış not.pdf', pdf_bytes())
         extracted = subprocess.run(['pdftotext', '-layout', str(pdf), '-'], capture_output=True, text=True)
         self.assertEqual(extracted.returncode, 0, extracted.stderr)
         self.assertFalse(extracted.stdout.strip())
-        added = self.cli('ekle', source, pdf)
-        entry = self.cli('isle', added['id'])['kartlar'][0]
+        added = self.entry('ekle', self.file('ders.txt', full_text), pdf)
+        entry, card, raw = self.reread(added['id'])
         self.assertEqual((entry['durum'], entry['yontem']), ('cikarildi', 'dosya'))
         self.assertIn(pdf.name, entry['not'])
-        card_text = (self.vault / entry['kart']).read_text(encoding='utf-8')
-        self.assertIn('uyari:', card_text.split('---', 2)[1])
-        self.assertIn(pdf.name, card_text.split('---', 2)[1])
-        raw = (self.vault / entry['ham']).read_text(encoding='utf-8')
+        self.assertIn('uyari:', card.split('---', 2)[1])
+        self.assertIn(pdf.name, card.split('---', 2)[1])
         self.assertIn(full_text, raw)
         self.assertNotIn('## ' + pdf.name, raw)
 
         # A later retry can extract a repaired text layer and clears the old warning.
-        captured_pdf = self.vault / '📥 000-Inbox/Yakala/dosyalar' / pdf.name
-        write_pdf(captured_pdf, text=True)
-        again = self.cli('isle', added['id'], '--tekrar')['kartlar'][0]
-        self.assertNotIn('not', again)
-        self.assertNotIn('uyari:', (self.vault / again['kart']).read_text(encoding='utf-8'))
-        self.assertIn('Searchable PDF words', (self.vault / again['ham']).read_text(encoding='utf-8'))
+        self.captured(pdf.name).write_bytes(pdf_bytes(text=True))
+        entry, card, raw = self.reread(added['id'], '--tekrar')
+        self.assertNotIn('not', entry)
+        self.assertNotIn('uyari:', card)
+        self.assertIn('Searchable PDF words', raw)
 
     def test_successful_pdf_and_other_file_types_keep_previous_behavior(self):
-        pdf = self.vault.parent / 'searchable.pdf'
-        write_pdf(pdf, text=True)
-        binary = self.vault.parent / 'archive.bin'
-        binary.write_bytes(b'\0\1\2')
-        added = self.cli('ekle', pdf, binary)
-        entry = self.cli('isle', added['id'])['kartlar'][0]
+        added = self.entry('ekle', self.file('searchable.pdf', pdf_bytes(text=True)), self.file('archive.bin', b'\0\1\2'))
+        entry, card, raw = self.reread(added['id'])
         self.assertEqual((entry['durum'], entry['yontem']), ('cikarildi', 'dosya'))
         self.assertNotIn('not', entry)
-        self.assertNotIn('uyari:', (self.vault / entry['kart']).read_text(encoding='utf-8'))
-        self.assertIn('Searchable PDF words', (self.vault / entry['ham']).read_text(encoding='utf-8'))
+        self.assertNotIn('uyari:', card)
+        self.assertIn('Searchable PDF words', raw)
 
     def test_pdf_only_warning_and_retry_do_not_keep_old_raw_reference(self):
-        pdf = self.vault.parent / 'sayfa.pdf'
-        write_pdf(pdf)
-        added = self.cli('ekle', pdf)
-        first = self.cli('isle', added['id'])['kartlar'][0]
-        self.assertEqual((first['durum'], first['yontem']), ('cikarildi', 'ajan-okusun'))
-        self.assertIn(pdf.name, first['not'])
-        card = self.vault / first['kart']
-        self.assertIn('uyari:', card.read_text(encoding='utf-8'))
-        captured_pdf = self.vault / '📥 000-Inbox/Yakala/dosyalar' / pdf.name
-        write_pdf(captured_pdf, text=True)
-        success = self.cli('isle', added['id'], '--tekrar')['kartlar'][0]
-        self.assertNotIn('not', success)
-        self.assertIn('ham:', card.read_text(encoding='utf-8'))
-        write_pdf(captured_pdf)
-        failed_again = self.cli('isle', added['id'], '--tekrar')['kartlar'][0]
-        self.assertEqual(failed_again['yontem'], 'ajan-okusun')
-        self.assertIn(pdf.name, failed_again['not'])
-        self.assertNotIn('ham:', card.read_text(encoding='utf-8'))
-        self.assertIn('uyari:', card.read_text(encoding='utf-8'))
+        added = self.entry('ekle', self.file('sayfa.pdf', pdf_bytes()))
+        for readable, options in (False, []), (True, ['--tekrar']), (False, ['--tekrar']):
+            with self.subTest(readable=readable, options=options):
+                self.captured('sayfa.pdf').write_bytes(pdf_bytes(readable))
+                entry, card, _ = self.reread(added['id'], *options)
+                self.assertEqual((entry['durum'], entry['yontem']), ('cikarildi', 'dosya' if readable else 'ajan-okusun'))
+                self.assertEqual('sayfa.pdf' in entry.get('not', ''), not readable)
+                self.assertEqual(('uyari:' in card, 'ham:' in card), (not readable, readable))
 
 
 if __name__ == '__main__':

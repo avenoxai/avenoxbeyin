@@ -47,12 +47,9 @@ def load_audit_config(state_dir):
         if not isinstance(data, dict):
             return dict(AUTO_AUDIT_DEFAULTS)
         result = dict(AUTO_AUDIT_DEFAULTS, **data)
-        if type(result.get('enabled')) is not bool:
-            result['enabled'] = False
-        if type(result.get('include_scores')) is not bool:
-            result['include_scores'] = True
-        if type(result.get('include_topical')) is not bool:
-            result['include_topical'] = True
+        for name, default in AUTO_AUDIT_DEFAULTS.items():
+            if type(result[name]) is not bool:
+                result[name] = default
         return result
     except (json.JSONDecodeError, UnicodeDecodeError, OSError):
         return dict(AUTO_AUDIT_DEFAULTS)
@@ -136,12 +133,11 @@ def _scan_text(record):
 def _fresh(store, records):
     try:
         for record in records:
-            path = store.vault_root / store._source(record['source'])
-            if hashlib.sha256(path.read_bytes()).hexdigest() != record['source_sha256']:
-                return False
-            for dependency in record.get('homepage_dependencies', []):
-                path = store.vault_root / store._source(dependency['source'])
-                if hashlib.sha256(path.read_bytes()).hexdigest() != dependency['sha256']:
+            sources = [(record['source'], record['source_sha256'])]
+            sources += [(d['source'], d['sha256']) for d in record.get('homepage_dependencies', [])]
+            for source, digest in sources:
+                path = store.vault_root / store._source(source)
+                if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
                     return False
             if 'homepage_scope_sha256' in record:
                 from beyin_v3_homepages import scope_stamp
@@ -216,11 +212,10 @@ def _policy_bytes(path):
 
 @names_file(REMOTE_POLICY_FILE)
 def read_remote_policy(vault_root):
-    """Vault-root paths whose records never reach a remote advisor (#1206); None when absent.
+    """Vault-root paths whose records never reach a remote advisor; None when absent.
 
-    Entries follow the .beyin-projects.json path rules (vault-relative, NFC, case-insensitive,
-    folder boundary). Unlike that file, one bad entry invalidates the whole policy: any
-    ValueError here means no remote request at all, never a partly applied policy. Only a
+    Entries follow the .beyin-projects.json path rules, but here one bad entry invalidates the whole
+    policy: any ValueError means no remote request at all, never a partly applied policy. Only a
     missing file is absent; an unreadable one is invalid.
     """
     raw = _policy_bytes(Path(vault_root) / REMOTE_POLICY_FILE)
@@ -265,11 +260,11 @@ def _policy_key(value):
 
 
 def policy_local_only(vault_root):
-    """The path half of remote_gate: a predicate for vault-relative paths the remote policy keeps local.
+    """A predicate for the vault-relative paths the remote policy keeps local; None without a policy file.
 
-    None without a policy file. Raises ValueError for an unusable policy, as remote_gate does.
-    A writer that copies text from one note into another asks this as well as remote_allowed(),
-    so a file kept local by path never feeds a note that remote models may read.
+    Raises ValueError for an unusable policy. A writer that copies text from one note into another asks
+    this as well as remote_allowed(), so a file kept local by path never feeds a note that remote models
+    may read.
     """
     policy = read_remote_policy(vault_root)
     if policy is None:
@@ -305,50 +300,41 @@ def _path_rule(vault_root, folders, files=(), *, unresolved=True):
     return local_only
 
 
+def _from_any(record, rule):
+    """A workspace homepage carries text from its dependencies, so one matching source decides for the page."""
+    sources = [r.get('source', '') for r in (record, *record.get('homepage_dependencies', []))]
+    return any(rule(source) for source in sources)
+
+
 def remote_gate(store):
     """The one remote-send decision: remote_allowed() narrowed by the vault's remote policy.
 
-    Every advisor path (context --jev, jev-review, jev-answer, jev-memory, per-turn
-    auto_context) builds this, through advisor_gate(), once per call and filters with it right before cards are
-    made, so a record read from the index, the passage index or a cached request meets
-    the same decision. Matching is by path, so a note created later in a listed folder is
-    covered without frontmatter. It only narrows: nothing remote_allowed() refuses passes.
+    Every advisor path builds this, through advisor_gate(), once per call and filters with it right before
+    cards are made, so a record from any index or cache meets the same decision. It only narrows.
     Raises ValueError for an unusable policy; callers then make no remote request.
     """
     local_only = policy_local_only(store.vault_root)
     if local_only is None:
         return remote_allowed
-
-    def allowed(record):
-        # A workspace homepage carries text from its dependencies; any local-only one keeps it local.
-        sources = [record.get('source', '')] + [d.get('source', '') for d in record.get('homepage_dependencies', [])]
-        return remote_allowed(record) and not any(local_only(source) for source in sources)
-    return allowed
+    return lambda record: remote_allowed(record) and not _from_any(record, local_only)
 
 
 def advisor_gate(store):
-    """remote_gate() for Jev itself: session logs (daily/) never go to a provider either.
-
-    With or without a policy file, on every advisor path, and also when a search setting
-    (strict_keep) or a homepage brings one in. Apart from remote_gate because the Ruya lab uses
-    that one to read the user's session logs.
+    """remote_gate() for Jev itself: session logs (daily/) never go to a provider either, also when a
+    search setting (strict_keep) or a homepage brings one in. Apart from remote_gate because the Ruya
+    lab uses that one to read the user's session logs.
     """
     allowed = remote_gate(store)
     session_log = _path_rule(store.vault_root, [folder.rstrip('/') for folder in MemoryStore.STRICT_EXCLUDE], unresolved=False)
-
-    def sendable(record):
-        sources = [record.get('source', '')] + [d.get('source', '') for d in record.get('homepage_dependencies', [])]
-        return allowed(record) and not any(session_log(source) for source in sources)
-    return sendable
+    return lambda record: allowed(record) and not _from_any(record, session_log)
 
 
 def remote_policy_status(vault_root):
     """For `jev status` and doctor: the configured paths only, never a note.
 
-    An entry that names nothing keeps nothing local, so it is listed: missing_folders, and
-    missing_files for file entries with no file under the send-time folding (a renamed note,
-    a path through a link, or a folder written as a file; the latter also in
-    files_naming_folders). A warning only.
+    An entry that names nothing keeps nothing local, so it is listed as a warning: missing_folders, and
+    missing_files for file entries with no file under the send-time folding (a folder written as a file
+    is also in files_naming_folders).
     """
     try:
         policy = read_remote_policy(vault_root)
@@ -359,9 +345,8 @@ def remote_policy_status(vault_root):
     listings = {}
 
     def listing(folder):
-        # (key, is folder, is file) per child, once per folder. A link or junction is
-        # neither: sync never indexes a note under such a spelling and the gate matches entries
-        # against indexed sources without resolving them, so such an entry keeps nothing local.
+        # (key, is folder, is file, path) per child, once per folder. A link or junction is neither: the
+        # gate matches indexed sources without resolving the entry, so such an entry keeps nothing local.
         if folder not in listings:
             children = []
             try:
@@ -431,28 +416,21 @@ MANUAL_EXCERPT = 800
 def _packaged(store, query, cards, project, versions, facets, mode, transport, *, source_guard=None):
     """One advisor call, or up to client.PACKAGE_LIMIT when the pool is over one request's budget.
 
-    Sixteen ordinary notes with 800-character excerpts exceed the default 24,000-character
-    request, so the whole pool used to be refused before any network call and the command
-    silently kept local order. Packages are planned locally and sent once each, never
-    retried; if any package fails, the whole advice is degraded and local order stands, so
-    a partial ranking never reorders only part of the pool.
+    Packages are planned locally and sent once each, never retried; if any package fails, the whole
+    advice is degraded and local order stands, so a partial ranking never reorders only part of the pool.
     """
+    def ask(part, sources):
+        return client.evaluate(store.state_dir, query, part, scope='project:' + project, source_versions=sources,
+                               facets=facets, transport=transport, source_guard=source_guard, checked_policy=mode)
+
     parts = client.packages(store.state_dir, query, cards, facets=facets)
     if parts is None or len(parts) == 1:
         # None: over the package limit; evaluate reports budget_exceeded before any call.
-        advice = client.evaluate(store.state_dir, query, cards, scope='project:' + project,
-                                 source_versions=versions, facets=facets, transport=transport, source_guard=source_guard,
-                                 checked_policy=mode)
-        return dict(advice, packages=0 if parts is None else 1)
-
-    def ask(part):
-        return client.evaluate(store.state_dir, query, part, scope='project:' + project,
-                               source_versions={c['id']: versions[c['id']] for c in part},
-                               facets=facets, transport=transport, source_guard=source_guard, checked_policy=mode)
+        return dict(ask(cards, versions), packages=0 if parts is None else 1)
     # A local single-worker server (laya) would only queue parallel requests.
     started = time.monotonic()
     with ThreadPoolExecutor(max_workers=1 if mode.get('provider') == 'laya' else len(parts)) as pool:
-        advices = list(pool.map(ask, parts))
+        advices = list(pool.map(lambda part: ask(part, {c['id']: versions[c['id']] for c in part}), parts))
     # Counters cover every package that was sent, including a failed one.
     usage = {k: sum(a['usage'][k] for a in advices) for k in ('input_tokens', 'output_tokens', 'cost')
              if all(k in a.get('usage', {}) for a in advices)}
@@ -555,37 +533,27 @@ AUTO_MIN_CHARS = 12  # a one or two word prompt carries no reliable topic
 AUTO_PROMPT = 2000
 AUTO_EXCERPT = 600
 AUTO_POOL = 8
-AUTO_SCAN = 64  # loose candidates looked at per order before AUTO_POOL cards are chosen (#533)
+AUTO_SCAN = 64  # loose candidates looked at per order before AUTO_POOL cards are chosen
 AUTO_LIMIT = 5
 # timeout_cap is the whole budget the hook can give: local work before the call, the provider's
 # wait and the re-checks after it. AUTO_RESERVE is held back for the work after the answer; a
 # call that could wait less than AUTO_MIN_WAIT is not made.
 AUTO_RESERVE = 0.25
 AUTO_MIN_WAIT = 0.15
-# Live synthetic calibration: greetings scored <= 0.16 on the gate and real topics >= 0.39;
-# past the gate, off-topic notes stayed <= 0.31 and on-topic ones >= 0.76. A strict local match
-# already has lexical evidence, so it is kept unless clearly off topic. A loose match enters
-# only when Jev is confident. Shadow mode is how a vault checks these on its own notes.
-# The values live in client.THRESHOLDS, keyed by (provider, checkpoint).
+# Thresholds live in client.THRESHOLDS. A strict local match already has lexical evidence, so it is kept
+# unless clearly off topic; a loose match enters only when Jev is confident.
 
 
 def limits(mode, advice=None):
-    """Thresholds for the configured provider and checkpoint (Jev's unless provider is laya).
-
-    OpenRouter's and OpenAI's rows are chosen by the model that answered (`advice`), not the
-    configured name.
-    """
+    """Thresholds for the configured provider and checkpoint; OpenRouter's and OpenAI's rows are chosen by
+    the model that answered (`advice`), not the configured name."""
     if mode.get('provider') in ('openrouter', 'openai'):
         return client.thresholds(mode['provider'], (advice or {}).get('reported_model'))
     return client.thresholds(mode.get('provider'), mode.get('model'))
 
 
 def _unclipped(context):
-    """The strict records as retrieved, before packing clipped them to the budget.
-
-    The advisor's pool is packed again below; packing a clip a second time would lose the text
-    the first pass cut, so a source keeps its whole excerpt until the final pack.
-    """
+    """The strict records as retrieved: packing a clip a second time would lose the text the first pass cut."""
     records = context.get('records') or []
     sources = getattr(context, 'sources', ())
     if len(sources) == len(records) and all(s['id'] == r['id'] for s, r in zip(sources, records)):
@@ -606,19 +574,14 @@ def _card_heading(head, limit, overlap):
 
 
 def card_excerpt(record, query='', project=None, limit=None, fill=False):
-    """Best-matching heading-aware passage excerpt for a Jev candidate card (#507).
+    """The heading-aware excerpt of a note that best matches the query, for a Jev candidate card.
 
-    If the candidate already carries a strict passage excerpt (text_truncated=True)
-    or is shorter than limit, its opening slice is already authoritative.
-    For longer loose/ambient notes, locate the Markdown block with highest lexical
-    overlap with query terms, preserving the section heading path for Jev.
+    A strict passage excerpt (text_truncated) or a text within the limit is used from its opening.
     """
     limit = AUTO_EXCERPT if limit is None else limit
     text = record.get('text', '')
-    if not text or len(text) <= limit or record.get('text_truncated'):
-        return text[:limit]
-
-    if not query or not isinstance(query, str):
+    if (not text or len(text) <= limit or record.get('text_truncated')
+            or not query or not isinstance(query, str)):
         return text[:limit]
 
     try:
@@ -638,13 +601,9 @@ def card_excerpt(record, query='', project=None, limit=None, fill=False):
             tokens = _tokens(value)
             return sum(term in tokens or roots.get(term) in tokens for term in terms)
 
-        blocks = split_blocks(text, target=limit // 2, overlap=limit // 6)
-        if not blocks:
-            return text[:limit]
-
         best_score = (0, 0, 0)
-        best_block = None
-        for head, start, end in blocks:
+        best_block = text[:limit]
+        for head, start, end in split_blocks(text, target=limit // 2, overlap=limit // 6):
             # Score only the bounded window that will actually reach the advisor.
             # Reserve up to a third for headings; long paragraphs are split above.
             head_limit = limit // 3 - 2
@@ -653,10 +612,8 @@ def card_excerpt(record, query='', project=None, limit=None, fill=False):
             passage = (lead + text[start:end])[:limit]
             score = (overlap(passage), 0, 0)
             if fill:
-                # The explicit manual path keeps its full budget, so continue past the block. Rank by
-                # what the whole window holds: the words may be spread over neighbouring sections. An
-                # earlier window that only just reaches the matching section ties with that section,
-                # so the block's own words decide next, then a heading that names the question.
+                # The manual path fills its whole budget past the block, so rank by what that window
+                # holds; on a tie the block's own words decide, then a heading that names the question.
                 own = score[0]
                 passage = (lead + text[start:])[:limit]
                 score = (overlap(passage), own, overlap(head))
@@ -664,23 +621,19 @@ def card_excerpt(record, query='', project=None, limit=None, fill=False):
                 best_score = score
                 best_block = passage
 
-        if best_block is not None:
-            return best_block
+        return best_block
     except Exception:
-        pass
-
-    return text[:limit]
+        return text[:limit]
 
 
 class _OutOfTime(Exception):
     """auto_context's deadline passed between two steps of its local work."""
 
 
-def _within(seconds, function, *args, **kwargs):
+def _within(seconds, function):
     """function's result, or None when it does not finish within seconds.
 
-    It runs on a daemon thread, as the client bounds a provider call: a late result is
-    dropped, nothing waits for it, and it ends with the hook process.
+    It runs on a daemon thread: a late result is dropped and the thread ends with the hook process.
     """
     if seconds <= 0:
         return None
@@ -688,7 +641,7 @@ def _within(seconds, function, *args, **kwargs):
 
     def call():
         try:
-            output.put((True, function(*args, **kwargs)))
+            output.put((True, function()))
         except Exception as exc:
             output.put((False, exc))
     threading.Thread(target=call, daemon=True).start()
@@ -704,16 +657,13 @@ def _within(seconds, function, *args, **kwargs):
 def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.0, transport=None, project=None):
     """Per-turn hook path: strict local matches plus a loose lexical pool, judged in one call.
 
-    Multiword strict queries require two shared words (one-word queries require one), so
-    a paraphrased question can still find nothing. The
-    loose pool passes the same visibility, trust, freshness and supersession gates; only the
-    word-overlap bar is lower, and a loose record needs the rescue threshold. Any failure
-    or doubt returns the strict result untouched.
+    The loose pool passes the same visibility, trust, freshness and supersession gates; only the
+    word-overlap bar is lower, and a loose record needs the rescue threshold. Any failure or doubt
+    returns the strict result untouched.
 
-    timeout_cap bounds the call, local work included: the hook passes what is left of its own
-    budget, so out of time means the strict result, never a later hook. The checks after the
-    answer read only the records involved and fit in AUTO_RESERVE; only a source that changes
-    during the call makes the strict pass run again.
+    timeout_cap bounds the call, local work included: out of time means the strict result, never a
+    later hook. The checks after the answer read only the records involved and fit in AUTO_RESERVE;
+    only a source that changes during the call makes the strict pass run again.
     """
     deadline = time.monotonic() + timeout_cap
 
@@ -736,8 +686,7 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
     strict = _unclipped(context)
     if any(r.get('visibility') == 'private' for r in strict):
         return context
-    # The gates read only the records involved, not the whole index (one decode, no file reads
-    # beyond these sources); a full pass per turn grew with the vault past the hook's limit.
+    # The gates read only the records involved: a full pass per turn would grow with the vault.
     indexed = store._records()
     eligible = _eligible(store, project, ids={r['id'] for r in strict}, records=indexed)
     valid_strict = [eligible[r['id']] for r in strict if r['id'] in eligible]
@@ -748,7 +697,7 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
         strict = _unclipped(context)
     known = {r['id'] for r in strict}
     try:
-        from beyin_v3_passage import settings as passage_settings, _matches_keep, _path_key, loose_ranking
+        from beyin_v3_passage import settings as passage_settings, _matches_keep, _path_key
         config = passage_settings(store.state_dir)
         exclude_prefixes = tuple(_path_key(p) for p in config.get('exclude', ()))
         keep_prefixes = config.get('strict_keep', ())
@@ -756,7 +705,6 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
         exclude_prefixes = ()
         keep_prefixes = ()
         _path_key = lambda s: str(s).lower()
-        loose_ranking = lambda *args, **kwargs: []
 
     def sendable(record):
         return str(record.get('text', '')).strip() and allowed(record)
@@ -768,7 +716,6 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
 
     from beyin_v3_evidence import loose_passages, loose_delivery, card_excerpt as passage_card
     wider = dict(getattr(context, 'wider', {}))
-    extensions = dict(getattr(context, 'extensions', {}))
     evidence = dict(getattr(context, 'evidence', {}))
     whole = {r.get('id'): r for r in indexed}
     # Strict records have verified lexical matches and take precedence in the advisor pool.
@@ -781,28 +728,16 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
     def select():
         """The loose pool, the secret gate and the cards: local work that grows with note length.
 
-        It runs under the deadline and stops at the next step once the deadline has passed, so
-        an abandoned run ends after the step it is in rather than finishing the whole pool.
+        It stops at the next step once the deadline has passed, so an abandoned run ends soon.
         """
-        # Filter before the cutoff (#533): session logs, strict matches and local-only notes used to
-        # take places in the first 2 * AUTO_POOL hits and were dropped only afterwards, leaving the
-        # remote slots empty. The store ranks every match anyway; a longer slice costs nothing.
+        # Filter before the cutoff: session logs, strict matches and local-only notes must not take the
+        # places of loose candidates.
         found = store.candidates(query, project=project, limit=AUTO_SCAN)
         due()
-        by_words = [r for r in found if loose_admissible(r)]
-        # A second, passage-level order puts a long note whose one section answers the prompt next
-        # to the short notes whole-note BM25 prefers. The orders alternate, so the first word match
-        # keeps its slot; the same gates apply to both, and the cards sent stay AUTO_POOL.
-        ranked_ids = loose_ranking(store, query, project, AUTO_SCAN)
-        passage_pool = _eligible(store, project, ids=set(ranked_ids), records=indexed) if ranked_ids else {}
-        by_passage = [passage_pool[i] for i in ranked_ids
-                      if i in passage_pool and loose_admissible(passage_pool[i])]
-        loose_remote = _interleave([by_words, by_passage])
+        loose_remote = [r for r in found if loose_admissible(r)]
 
-        # The secret gate reads each record whole, before a card window can hide part of a secret.
-        # A strict record may be a passage of its note, so the indexed note is read as well, once;
-        # the record itself only when its text differs. Only records about to take a slot are
-        # scanned; a withheld one stays local.
+        # The secret gate reads each record whole, before a card window can hide part of a secret. A
+        # strict record may be a passage, so its indexed note is read once as well. Withheld ones stay local.
         notes, withheld = {}, []
 
         def holds_secret(record):
@@ -846,13 +781,16 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
             return records, keys, None, withheld
 
         def excerpt(record):
-            # Selected ranges give each passage its share of the card. A strict record
-            # without them (the note-level fallback while the passage index builds) keeps
-            # the heading-aware best block of #507: one card implementation per case.
+            # Selected ranges give each passage its share of the card. A record without them gets the
+            # heading-aware best block.
             due()
             ref = evidence.get(record['id'])
             if ref is None:
                 return card_excerpt(record, query, project)
+            found = ref['variants'][-1]
+            if ref['channel'] == 'strict' and len(found['text']) > AUTO_EXCERPT and record['id'] in whole:
+                # A passage of the search is longer than the card and may answer in two places.
+                ref = loose_passages(whole[record['id']], query, project, found['spans'])[2]
             return passage_card(query, record, wider.get(record['id']), ref, AUTO_EXCERPT, project=project)
 
         cards = [dict(id=k, title=str(r.get('title') or '')[:160], excerpt=excerpt(r),
@@ -864,8 +802,7 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
             cards = None
         return records, keys, cards, withheld
 
-    # On a large vault or with long notes this alone can outlast the budget, so it gets only what
-    # is left and is abandoned past that: out of time means the strict result and no call.
+    # Local work alone can outlast the budget: it is abandoned then, with the strict result and no call.
     try:
         selected = _within(left() - AUTO_RESERVE - AUTO_MIN_WAIT, select)
     except _OutOfTime:
@@ -926,37 +863,33 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
     rescued = len([r for r in keep if r['id'] not in known])
     client.log_event(store.state_dir, dict(outcome, outcome='scored' if bar['verified'] else 'scored_unverified',
                                            gate_passed=passed, dropped=dropped, rescued=rescued))
-    audit_cfg = load_audit_config(store.state_dir)
-    if audit_cfg.get('enabled'):
+    audit = load_audit_config(store.state_dir)
+    if audit['enabled']:
         kept_ids = {r['id'] for r in keep}
-        notes_detail = []
+        notes = []
         for k, r in keys.items():
-            record_id = r['id']
-            is_strict = record_id in known
-            score = by_record.get(record_id, 0.0)
+            is_strict, kept = r['id'] in known, r['id'] in kept_ids
             threshold = bar['keep'] if is_strict else bar['rescue']
-            kept = record_id in kept_ids
-            notes_detail.append({
+            notes.append({
                 'key': k,
-                'source_id': record_id,
+                'source_id': r['id'],
                 'strict': is_strict,
-                'score': score if audit_cfg.get('include_scores') else None,
-                'threshold': threshold if audit_cfg.get('include_scores') else None,
+                'score': by_record[r['id']] if audit['include_scores'] else None,
+                'threshold': threshold if audit['include_scores'] else None,
                 'kept': kept,
                 'outcome': 'rescued' if (not is_strict and kept) else ('kept' if kept else 'dropped'),
             })
-        topical_score = scores.get('topical')
-        audit_entry = {
+        _write_audit_log(store.state_dir, {
             'at': time.time(),
             'query_hash': hashlib.sha256(query.encode('utf-8')).hexdigest()[:16],
             'mode': mode['mode'],
             'gate_passed': passed,
-            'topical_score': topical_score if audit_cfg.get('include_topical') else None,
+            'topical_score': scores['topical'] if audit['include_topical'] else None,
             'gate_threshold': bar['gate'],
             'keep_threshold': bar['keep'],
             'rescue_threshold': bar['rescue'],
             'verified': bar['verified'],
-            'notes': notes_detail,
+            'notes': notes,
             'summary': {
                 'strict_sent': sent_strict,
                 'loose_sent': sent_loose,
@@ -964,8 +897,7 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
                 'dropped': dropped,
                 'rescued': rescued,
             },
-        }
-        _write_audit_log(store.state_dir, audit_entry)
+        })
     if not bar['verified'] or advice['mode'] != 'on' or not (dropped or rescued):
         return context
     if not _fresh(store, records) or client.inspect_config(store.state_dir) != mode:
@@ -987,14 +919,12 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
     ranked_remote = sorted([r for r in keep if r['id'] in by_record],
                            key=lambda r: (-by_record[r['id']], r['id']))
     ranked_local = [r for r in keep if r['id'] not in by_record and r['id'] in known]
-    packed = pack_widened(_interleave([ranked_remote, ranked_local]), wider, AUTO_LIMIT, budget_chars,
-                          extensions=extensions)
+    packed = pack_widened(_interleave([ranked_remote, ranked_local]), wider, AUTO_LIMIT, budget_chars)
     selected_ids = {r['id'] for r in packed['records']}
     # Report delivered membership changes, not pre-budget model intentions.
     result = PackedContext(context, **packed)
     result.sources, result.wider = packed.sources, packed.wider  # the final envelope repacks from these
-    result.extensions = packed.extensions
-    result.seconds = getattr(context, 'seconds', {})
+    result.matching, result.beside = getattr(context, 'matching', {}), getattr(context, 'beside', {})
     result.evidence = {ident: evidence[ident] for ident in selected_ids if ident in evidence}
     result['jev'] = dict(dropped=len(known - selected_ids), added=len(selected_ids - known))
     return result
@@ -1003,23 +933,15 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
 def _eligible(store, project, ids=None, records=None):
     """Records that pass the runtime gates: scope, visibility, trust, freshness, supersession, status.
 
-    With `ids`, only those records are checked: one index decode and a read of their sources,
-    instead of every source in the vault. Supersession is still resolved over the whole index.
-    A workspace homepage is resolved by the store against the whole index too, reading only the
-    page and its dependency sources, so a homepage costs no full pass either. `records` reuses
-    an index already decoded in the same step.
+    With `ids`, only those records and their sources are read; supersession and homepages are still
+    resolved over the whole index. `records` reuses an index already decoded in the same step.
     """
-    if ids is not None:
-        everything = store._records() if records is None else records
-        wanted = [r for r in everything if r.get('id') in ids]
-        passed, _stale = store._eligible('internal', project, records=wanted)
-        superseded = store._superseded_ids(everything)
-        return {r['id']: r for r in passed if r['id'] not in superseded
-                and _status_allowed(r, None) and not r.get('text_truncated')}
-    # Existing runtime gates enforce scope, visibility, trust, freshness and supersession.
-    eligible = store._retrieve('', project=project, audience='internal',
-                               limit=100000, budget_chars=10000000, snapshot=True)['records']
-    return {r['id']: r for r in eligible if not r.get('text_truncated')}
+    everything = store._records() if records is None else records
+    wanted = everything if ids is None else [r for r in everything if r.get('id') in ids]
+    passed, _stale = store._eligible('internal', project, records=wanted)
+    superseded = store._superseded_ids(everything)
+    return {r['id']: r for r in passed if r['id'] not in superseded
+            and _status_allowed(r, None) and not r.get('text_truncated')}
 
 
 def _index_rows(store, records):
@@ -1073,8 +995,7 @@ def _verified_evidence(store, evidence, project, by_id=None):
         if (record is None or item['source_sha256'] != record['source_sha256']
                 or not isinstance(quote, str) or not quote.strip() or quote not in record['text']):
             raise ValueError('evidence_not_current_or_exact')
-        # The exact match is the one above. read_text turns CRLF into LF, so the quote gets the same line
-        # ends here: the index keeps CRLF, and a record stored with `ingest` can hold LF for a CRLF file.
+        # read_text turns CRLF into LF, so the quote gets the same line ends; the exact match is the one above.
         raw = (store.vault_root / store._source(record['source'])).read_text(encoding='utf-8')
         if quote.replace('\r\n', '\n').replace('\r', '\n') not in raw:
             raise ValueError('evidence_not_in_source')
@@ -1102,16 +1023,19 @@ def review_candidate(store, proposal, *, project, transport=None):
     refs = _verified_evidence(store, evidence, project)
     mode = client.inspect_config(store.state_dir)
     enabled = mode['valid'] and mode['mode'] != 'off' and 'review' in mode.get('features', [])
+
+    def advisory(advice):
+        return dict(status='advisory_only', approved=False, memory_written=False, jev=advice)
+
+    def refused(code):
+        return advisory(_clear({'mode': mode['mode']}, code))
     if enabled:
         try:
             allowed = advisor_gate(store)
         except ValueError:
-            return dict(status='advisory_only', approved=False, memory_written=False,
-                        jev=_clear({'mode': mode['mode']}, 'remote_policy_invalid'))
-    if enabled and not all(allowed(r) for r in refs):
-        return dict(status='advisory_only', approved=False, memory_written=False,
-                    jev=_clear({'mode': mode['mode']}, 'source_local_only'))
-    if enabled:
+            return refused('remote_policy_invalid')
+        if not all(allowed(r) for r in refs):
+            return refused('source_local_only')
         _safe(store, proposal)
     versions = _signature(refs)
     contexts = []
@@ -1120,8 +1044,7 @@ def review_candidate(store, proposal, *, project, transport=None):
             contexts = _context(refs, context_limit(mode))
             _safe(store, contexts)
         except (ValueError, OSError):
-            return dict(status='advisory_only', approved=False, memory_written=False,
-                        jev=_clear({'mode': mode['mode']}, 'source_context_unavailable'))
+            return refused('source_context_unavailable')
     card = dict(id='proposal', title='Unapproved proposal', scope='project:' + project, domains=[],
                 statement=json.dumps({'stored_claim': proposal['claim'],
                                       'evidence_quotes': [e['quote'] for e in evidence], 'source_context': contexts}, ensure_ascii=False))
@@ -1137,7 +1060,7 @@ def review_candidate(store, proposal, *, project, transport=None):
             raise ValueError('configuration_changed')
     except (ValueError, OSError):
         result = _clear(result, 'source_or_configuration_changed')
-    return dict(status='advisory_only', approved=False, memory_written=False, jev=result)
+    return advisory(result)
 
 
 BATCH = 8            # claims per request; hard items weaken late in a longer list
@@ -1162,18 +1085,13 @@ class SourceContextIncomplete(ValueError):
 
 def context_size_detail(refs, limit):
     """`oversized_records` lists sources that exceed the limit alone; empty means only the sum does."""
-    windows = []
-    seen_windows = set()
-    oversized = {}
+    windows, oversized = {}, {}
     for record in refs:
         text = source_context(record)
-        if text not in seen_windows:
-            seen_windows.add(text)
-            windows.append(text)
-        ident = record['id']
-        if ident not in oversized and len(text) > limit:
-            oversized[ident] = len(text)
-    return dict(context_chars=sum(len(text) for text in windows), context_limit=limit,
+        windows[text] = len(text)
+        if len(text) > limit:
+            oversized.setdefault(record['id'], len(text))
+    return dict(context_chars=sum(windows.values()), context_limit=limit,
                 oversized_records=list(oversized), oversized_record_chars=oversized)
 
 
@@ -1190,12 +1108,8 @@ def context_limit(mode):
 
 
 def _calibration(result, mode, advices=()):
-    """Mark decisions made with thresholds nobody measured for this provider.
-
-    OpenRouter and OpenAI are measured per answering model and Google per configured model;
-    client.evaluate already read an unmeasured model's `on` as `shadow`, so the mark only
-    explains why nothing was applied.
-    """
+    """Mark decisions made with thresholds nobody measured for this provider; client.evaluate already
+    read an unmeasured model's `on` as `shadow`, so for the others the mark only explains that."""
     if not mode.get('valid') or mode.get('mode') == 'off':
         return result
     if mode.get('provider') in ('openrouter', 'google', 'openai'):
@@ -1248,14 +1162,11 @@ def verify_answer(store, claims, *, project, transport=None):
             item['diagnostics'] = ['citation_not_current_or_exact']
             continue
         item['mechanical_verified'] = True
-        if not enabled:
-            item.update(verdict='uncertain', diagnostics=['semantic_off'])
-            continue
-        if allowed is None:
-            item.update(verdict='uncertain', diagnostics=['remote_policy_invalid'])
-            continue
-        if not all(allowed(r) for r in refs):
-            item.update(verdict='uncertain', diagnostics=['source_local_only'])
+        blocked = ('semantic_off' if not enabled else
+                   'remote_policy_invalid' if allowed is None else
+                   'source_local_only' if not all(allowed(r) for r in refs) else None)
+        if blocked:
+            item.update(verdict='uncertain', diagnostics=[blocked])
             continue
         try:
             context = _context(refs, context_limit(mode))

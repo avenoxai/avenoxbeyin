@@ -6,7 +6,9 @@ creating permanent vault pages.
 """
 from __future__ import annotations
 
+from collections import Counter
 from datetime import date, datetime
+import functools
 import hashlib
 import json
 import os
@@ -16,7 +18,6 @@ import unicodedata
 
 from beyin_v3 import (
     CLOSED_TASK_STATUSES,
-    _rejected_inference,
     _status_word,
     _trusted_record,
     effective_visibility,
@@ -67,7 +68,7 @@ _ISO_STAMP_RE = re.compile(
 )
 _SLASH_YMD_RE = re.compile(r'(\d{4})/(\d{2})/(\d{2})')
 _DAY_FIRST_RE = re.compile(r'(?<!\d)(\d{2})([-/.])(\d{2})\2(\d{4})(?!\d)')
-_INLINE_ISO_DAY_RE = re.compile(r'(?<!\d)(\d{4}-\d{2}-\d{2})(?!\d)')
+_INLINE_ISO_DAY_RE = re.compile(r'(?<!\d)([0-9]{4})-([0-9]{2})-([0-9]{2})(?!\d)')
 
 _NOTE_DATE_KEYS = (
     'created', 'created_at', 'date', 'tarih',
@@ -83,10 +84,6 @@ _TASK_DATE_KEYS = (
 _COUNT_KEYS = ('notes', 'knowledge_notes', 'completed_tasks', 'closed_threads', 'journal_entries', 'receipts')
 
 
-def _empty_bucket() -> dict[str, int]:
-    return {key: 0 for key in _COUNT_KEYS}
-
-
 def _total(counts):
     return sum(counts[key] for key in _COUNT_KEYS if key != 'knowledge_notes')  # those are among the notes
 
@@ -96,88 +93,47 @@ def _verifiable_date(raw) -> date | None:
     if not isinstance(raw, str):
         return None
     text = raw.strip()
-    if not text or (text.startswith('{{') and text.endswith('}}')):
-        return None
-    if _ISO_DAY_RE.fullmatch(text):
-        try:
+    try:
+        if _ISO_DAY_RE.fullmatch(text):
             return date.fromisoformat(text)
-        except ValueError:
-            return None
-    if _ISO_STAMP_RE.fullmatch(text):
-        try:
+        if _ISO_STAMP_RE.fullmatch(text):
             stamp = datetime.fromisoformat(text.replace('Z', '+00:00'))
-        except ValueError:
-            return None
-        if stamp.tzinfo is None:
-            return stamp.date()
-        try:
-            return stamp.astimezone(_local_zone()).date()
-        except (ValueError, OverflowError, OSError):
-            return None
-    match = _SLASH_YMD_RE.fullmatch(text)
-    if match:
-        try:
+            return (stamp if stamp.tzinfo is None else stamp.astimezone(_local_zone())).date()
+        if match := _SLASH_YMD_RE.fullmatch(text):
             return date(int(match[1]), int(match[2]), int(match[3]))
-        except ValueError:
-            return None
-    match = _DAY_FIRST_RE.fullmatch(text)
-    if match:
-        try:
+        if match := _DAY_FIRST_RE.fullmatch(text):
             return date(int(match[4]), int(match[3]), int(match[1]))
-        except ValueError:
-            return None
+    except (ValueError, OverflowError, OSError):
+        pass
     return None
 
 
-def _verifiable_month(raw) -> str | None:
-    parsed = _verifiable_date(raw)
-    return f'{parsed.year:04d}-{parsed.month:02d}' if parsed is not None else None
+def _first_month(record, keys) -> str | None:
+    """YYYY-MM of the first of these fields that holds a verifiable date."""
+    return next((day.isoformat()[:7] for key in keys if (day := _verifiable_date(record.get(key))) is not None), None)
 
 
-def _extract_inline_dates(text: str) -> list[date]:
-    """Extract all valid calendar dates embedded in prose/headings in order of appearance."""
-    normalized = unicodedata.normalize('NFC', text or '')
-    found: list[tuple[int, date]] = []
-    for match in _INLINE_ISO_DAY_RE.finditer(normalized):
+def _first_inline_date(text: str) -> date | None:
+    """The first valid calendar date embedded in prose/headings."""
+    text = unicodedata.normalize('NFC', text)
+    found = [(match.start(), match[1], match[2], match[3]) for match in _INLINE_ISO_DAY_RE.finditer(text)]
+    found += [(match.start(), match[3], _MONTH_NAMES.get(match[2].replace('İ', 'i').lower(), 0), match[1])
+              for match in _WRITTEN_DATE_RE.finditer(text) if match[1]]
+    found += [(match.start(), match[4], match[3], match[1]) for match in _DAY_FIRST_RE.finditer(text)]
+    for _, year, month, day in sorted(found, key=lambda item: item[0]):
         try:
-            found.append((match.start(), date.fromisoformat(match[1])))
+            return date(int(year), int(month), int(day))
         except ValueError:
             continue
-    for match in _WRITTEN_DATE_RE.finditer(normalized):
-        if not match[1]:
-            continue
-        month_name = match[2].replace('İ', 'i').lower()
-        month_num = _MONTH_NAMES.get(month_name)
-        if not month_num:
-            continue
-        try:
-            found.append((match.start(), date(int(match[3]), month_num, int(match[1]))))
-        except ValueError:
-            continue
-    for match in _DAY_FIRST_RE.finditer(normalized):
-        try:
-            found.append((match.start(), date(int(match[4]), int(match[3]), int(match[1]))))
-        except ValueError:
-            continue
-    found.sort(key=lambda item: item[0])
-    return [item[1] for item in found]
+    return None
 
 
 def _companion_dirs(vault: Path, state: Path | None, threads_source: Path | None) -> set[str]:
-    dirs = set()
+    folders = [folder for name in companion_names(vault, state)
+               if (folder := vault / name).is_relative_to(vault) and folder.is_dir() and not folder.is_symlink()]
     if threads_source is not None:
-        try:
-            dirs.add(threads_source.parent.relative_to(vault).as_posix())
-        except ValueError:
-            pass
-    for name in companion_names(vault, state):
-        cand = vault / name
-        if cand.is_dir() and not cand.is_symlink():
-            try:
-                dirs.add(cand.relative_to(vault).as_posix())
-            except ValueError:
-                pass
-    return dirs
+        folders.append(threads_source.parent)
+    return {folder.relative_to(vault).as_posix() for folder in folders}
 
 
 def _is_companion_structural(source: str, comp_dirs: set[str]) -> bool:
@@ -196,13 +152,7 @@ def _is_companion_structural(source: str, comp_dirs: set[str]) -> bool:
 
 def _read_visible_companion_text(path: Path | None, vault: Path, allowed) -> str | None:
     """Read a companion markdown file only when safe, allowed, visible, and trusted."""
-    if path is None or not path.exists():
-        return None
-    try:
-        rel = path.relative_to(vault).as_posix()
-    except ValueError:
-        return None
-    if not allowed(rel):
+    if path is None or not path.exists() or not allowed(path.relative_to(vault).as_posix()):
         return None
     try:
         from beyin_v3_sync import parse
@@ -210,69 +160,38 @@ def _read_visible_companion_text(path: Path | None, vault: Path, allowed) -> str
         meta, _ = parse(text)
     except (OSError, ValueError, UnicodeError, TypeError):
         return None
-    if isinstance(meta, dict):
-        if effective_visibility(meta) not in ('public', 'internal'):
-            return None
-        if not _trusted_record(meta):
-            return None
+    if effective_visibility(meta) not in ('public', 'internal') or not _trusted_record(meta):
+        return None
     return text
 
 
 def _split_closed_section_entries(lines: list[str]) -> list[str]:
     """Split lines under a closed-threads heading into discrete thread entries."""
     lines = _COMMENT_BLOCK.sub('', '\n'.join(lines)).split('\n')
-    entries = []
-    current_h3 = None
-    has_h3 = any(re.match(r'^###[ \t]+\S', line) for line in lines)
-    if has_h3:
-        preface = []
-        for line in lines:
-            if re.match(r'^###[ \t]+\S', line):
-                if current_h3 is not None:
-                    entries.append('\n'.join(current_h3))
-                current_h3 = [line]
-            elif current_h3 is not None:
-                current_h3.append(line)
-            else:
-                preface.append(line)
-        if current_h3 is not None:
-            entries.append('\n'.join(current_h3))
-        if preface:
-            entries = _split_bullet_entries(preface) + entries
-        return entries
-    return _split_bullet_entries(lines)
+    preface, cards = [], []
+    for line in lines:
+        if re.match(r'^###[ \t]+\S', line):
+            cards.append([line])
+        else:
+            (cards[-1] if cards else preface).append(line)
+    return _split_bullet_entries(preface) + ['\n'.join(card) for card in cards]
 
 
 def _split_bullet_entries(lines: list[str]) -> list[str]:
     entries = []
-    current = None
+    in_item = False  # an indented line belongs to the list item above it
     for line in lines:
         stripped = line.strip()
-        if not stripped:
-            if current is not None:
-                entries.append('\n'.join(current))
-                current = None
-            continue
-        if (stripped.casefold() in _PLACEHOLDER_ENTRIES or _POINTER_LINE.match(stripped)
-                or (_THEMATIC_BREAK.fullmatch(line) and not (current is not None and line[0] in ' \t'))):
-            if current is not None:
-                entries.append('\n'.join(current))
-                current = None
-            continue
-        if re.match(r'^(?:[-*+]|\d+[.)])[ \t]+\S', line):
-            if current is not None:
-                entries.append('\n'.join(current))
-            current = [line]
-        elif re.match(r'^[ \t]+', line) and current is not None:
-            current.append(line)
+        indented = in_item and line[:1] in (' ', '\t')
+        if (not stripped or stripped.casefold() in _PLACEHOLDER_ENTRIES or _POINTER_LINE.match(stripped)
+                or (_THEMATIC_BREAK.fullmatch(line) and not indented)):
+            in_item = False
+        elif indented:
+            entries[-1].append(line)
         else:
-            if current is not None:
-                entries.append('\n'.join(current))
-                current = None
-            entries.append(line)
-    if current is not None:
-        entries.append('\n'.join(current))
-    return entries
+            entries.append([line])
+            in_item = re.match(r'(?:[-*+]|\d+[.)])[ \t]+\S', line) is not None
+    return ['\n'.join(entry) for entry in entries]
 
 
 def _strip_thread_field_line(raw_line: str) -> str:
@@ -287,13 +206,7 @@ def _closing_date(value: str) -> date | None:
     value = value.strip()
     if value.startswith('(') and value.endswith(')'):
         value = value[1:-1].strip()
-    parsed = _verifiable_date(value)
-    if parsed is not None:
-        return parsed
-    if _WRITTEN_DATE_RE.fullmatch(value):
-        dates = _extract_inline_dates(value)
-        return dates[0] if dates else None
-    return None
+    return _verifiable_date(value) or (_first_inline_date(value) if _WRITTEN_DATE_RE.fullmatch(value) else None)
 
 
 def _closed_thread_date(lines: list[str], *, in_closed_section: bool) -> tuple[bool, date | None]:
@@ -323,87 +236,54 @@ def _closed_thread_date(lines: list[str], *, in_closed_section: bool) -> tuple[b
     return closed, explicit or status_date or heading_date
 
 
-def _collect_closed_threads(vault: Path, state: Path | None, allowed, opening_counts=None) -> tuple[list[str], int, Path | None]:
-    """Return (list of YYYY-MM for dated closed threads, undated count, threads_source)."""
+def _opening_month(entry: list[str]) -> str | None:
+    """YYYY-MM of a thread's opening field; None without one or when two of them disagree."""
+    days = set()
+    for line in entry:
+        head, _, value = _strip_thread_field_line(line).partition(':')
+        if fold(head).replace('_', ' ') in ('opened', 'opened at', 'opened on', 'opened date',
+                                            'acilis', 'acilis tarihi', 'acilma tarihi'):
+            days.add(_closing_date(value))
+    days.discard(None)
+    return days.pop().isoformat()[:7] if len(days) == 1 else None
+
+
+def _collect_closed_threads(vault: Path, state: Path | None, allowed) -> tuple[list[str], int, Path | None, Counter]:
+    """Return (list of YYYY-MM for dated closed threads, undated count, threads_source, opened threads by month)."""
     source, reason = _threads_source(vault, state)
-    if reason or source is None:
-        return [], 0, None
+    if reason:
+        return [], 0, None, Counter()
     text = _read_visible_companion_text(source, vault, allowed)
     if text is None:
-        return [], 0, source
+        return [], 0, source, Counter()
 
     lines = text.splitlines()
-    unfenced = list(_unfenced_thread_lines(lines[_frontmatter_end(lines):]))
-
-    months = []
-    undated = 0
-    in_closed = False
-    closed_buf = []
-    active_h3 = None
-
-    def count_opening(entry):
-        if opening_counts is None:
-            return
-        days = set()
-        for line in entry:
-            head, _, value = _strip_thread_field_line(line).partition(':')
-            if fold(head).replace('_', ' ') in ('opened', 'opened at', 'opened on', 'opened date',
-                                                'acilis', 'acilis tarihi', 'acilma tarihi'):
-                day = _closing_date(value)
-                if day:
-                    days.add(day)
-        if len(days) == 1:
-            month = days.pop().isoformat()[:7]
-            opening_counts[month] = opening_counts.get(month, 0) + 1
-
-    def flush_active_h3():
-        nonlocal undated
-        if active_h3 is None:
-            return
-        count_opening(active_h3)
-        is_closed, closed_day = _closed_thread_date(active_h3, in_closed_section=False)
-        if not is_closed:
-            return
-        if closed_day is not None:
-            months.append(f'{closed_day.year:04d}-{closed_day.month:02d}')
-        else:
-            undated += 1
-
-    def flush_closed():
-        nonlocal undated
-        if not closed_buf:
-            return
-        for entry in _split_closed_section_entries(closed_buf):
-            count_opening(entry.splitlines())
-            _, closed_day = _closed_thread_date(entry.splitlines(), in_closed_section=True)
-            if closed_day is not None:
-                months.append(f'{closed_day.year:04d}-{closed_day.month:02d}')
-            else:
-                undated += 1
-        closed_buf.clear()
-
-    for line in unfenced:
-        heading2 = re.match(r'^##[ \t]+(\S.*)$', line)
-        if heading2:
-            flush_active_h3()
-            active_h3 = None
-            if in_closed:
-                flush_closed()
+    open_cards, closed_sections = [], []
+    current, in_closed = None, False
+    for line in _unfenced_thread_lines(lines[_frontmatter_end(lines):]):
+        if re.match(r'^##[ \t]+\S', line):
             in_closed = bool(_CLOSED_THREADS_HEADING.match(line))
-            continue
-        if in_closed:
-            closed_buf.append(line)
-            continue
-        if re.match(r'^###[ \t]+\S', line):
-            flush_active_h3()
-            active_h3 = [line]
-        elif active_h3 is not None:
-            active_h3.append(line)
+            current = [] if in_closed else None
+            if in_closed:
+                closed_sections.append(current)
+        elif not in_closed and re.match(r'^###[ \t]+\S', line):
+            current = [line]
+            open_cards.append(current)
+        elif current is not None:
+            current.append(line)
 
-    flush_active_h3()
-    if in_closed:
-        flush_closed()
-    return months, undated, source
+    months, undated = [], 0
+    entries = [(card, False) for card in open_cards]
+    entries += [(entry.splitlines(), True)
+                for section in closed_sections for entry in _split_closed_section_entries(section)]
+    for entry, in_closed in entries:
+        is_closed, closed_day = _closed_thread_date(entry, in_closed_section=in_closed)
+        if is_closed and closed_day is not None:
+            months.append(closed_day.isoformat()[:7])
+        elif is_closed:
+            undated += 1
+    opened = Counter(month for entry, _ in entries if (month := _opening_month(entry)))
+    return months, undated, source, opened
 
 
 def _has_archived_threads(threads_source: Path | None) -> bool:
@@ -417,44 +297,24 @@ def _has_archived_threads(threads_source: Path | None) -> bool:
 def _collect_journal_entries(vault: Path, state: Path | None, threads_source: Path | None,
                              allowed) -> tuple[list[str], int]:
     """Return (list of YYYY-MM for dated Journal.md headings, undated heading count)."""
-    journal_path = None
     if threads_source is not None:
         journal_path = threads_source.parent / 'Journal.md'
     else:
-        for cdir in sorted(_companion_dirs(vault, state, None)):
-            cand = vault / cdir / 'Journal.md'
-            if cand.exists():
-                journal_path = cand
-                break
+        candidates = [vault / folder / 'Journal.md' for folder in sorted(_companion_dirs(vault, state, None))]
+        journal_path = next((path for path in candidates if path.exists()), None)
     text = _read_visible_companion_text(journal_path, vault, allowed)
     if text is None:
         return [], 0
 
     lines = text.splitlines()
-    unfenced = list(_unfenced_thread_lines(lines[_frontmatter_end(lines):]))
-    months = []
-    undated = 0
-    for line in unfenced:
-        m = re.match(r'^##[ \t]+(\S.*)$', line)
-        if not m:
-            continue
-        heading_text = m.group(1).strip()
-        if '{{' in heading_text and '}}' in heading_text:
-            continue
-        dates = _extract_inline_dates(heading_text)
-        if dates:
-            entry_date = dates[0]
-            months.append(f'{entry_date.year:04d}-{entry_date.month:02d}')
-        else:
-            undated += 1
-    return months, undated
+    days = [_first_inline_date(line[2:]) for line in _unfenced_thread_lines(lines[_frontmatter_end(lines):])
+            if re.match(r'^##[ \t]+\S', line) and not ('{{' in line and '}}' in line)]
+    return [day.isoformat()[:7] for day in days if day], days.count(None)
 
 
 def _month_window(months: int, today: date) -> tuple[str, str]:
-    total = today.year * 12 + (today.month - 1)
-    start_total = total - (months - 1)
-    sy, sm = divmod(start_total, 12)
-    return f'{sy:04d}-{sm + 1:02d}', f'{today.year:04d}-{today.month:02d}'
+    year, month = divmod(today.year * 12 + today.month - months, 12)
+    return f'{year:04d}-{month + 1:02d}', today.isoformat()[:7]
 
 
 def collect_journey(
@@ -487,194 +347,123 @@ def collect_journey(
     missing_receipt_sources = 0
 
     def bump(ym: str, key: str) -> None:
-        bucket = buckets.setdefault(ym, _empty_bucket())
-        bucket[key] += 1
+        buckets.setdefault(ym, dict.fromkeys(_COUNT_KEYS, 0))[key] += 1
 
     # 1. Closed threads and journal entries from visible companion sources
-    opening_counts = {} if (details or publication) else None
     first_clients = {}
-    thread_months, undated_threads, threads_source = _collect_closed_threads(vault, state, allowed, opening_counts)
+    thread_months, undated['closed_threads'], threads_source, opened = _collect_closed_threads(vault, state, allowed)
     for ym in thread_months:
         bump(ym, 'closed_threads')
-    undated['closed_threads'] = undated_threads
-
-    journal_months, undated_journal = _collect_journal_entries(vault, state, threads_source, allowed)
+    journal_months, undated['journal_entries'] = _collect_journal_entries(vault, state, threads_source, allowed)
     for ym in journal_months:
         bump(ym, 'journal_entries')
-    undated['journal_entries'] = undated_journal
-
-    comp_dirs = _companion_dirs(vault, state, threads_source)
 
     # 2. Notes and completed tasks from indexed records (verified against current vault files)
-    superseded = set()
-    if store is not None:
+    comp_dirs = _companion_dirs(vault, state, threads_source)
+    try:
+        superseded = store._superseded_ids()
+    except Exception:  # also without a store: then no task counts as replaced
+        superseded = set()
+
+    seen_sources = set()
+    for (payload,) in db.execute('SELECT payload FROM records ORDER BY id'):
         try:
-            superseded = store._superseded_ids()
-        except Exception:
-            superseded = set()
+            record = json.loads(payload)
+        except (TypeError, ValueError):
+            continue
+        if (not isinstance(record, dict) or not _trusted_record(record)
+                or effective_visibility(record) not in ('public', 'internal') or record.get('generated') is True):
+            continue
 
-    has_records = db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='records'"
-    ).fetchone() is not None
-    if has_records:
-        seen_sources = set()
-        for (payload,) in db.execute('SELECT payload FROM records ORDER BY id'):
-            try:
-                record = json.loads(payload)
-            except (TypeError, ValueError):
-                continue
-            if not isinstance(record, dict):
-                continue
-            if not _trusted_record(record) or _rejected_inference(record):
-                continue
-            if effective_visibility(record) not in ('public', 'internal'):
-                continue
-            if record.get('generated') is True:
-                continue
+        source = record.get('source')
+        if not isinstance(source, str) or not source:
+            continue
+        rel = source.replace('\\', '/')
+        if (rel in seen_sources or rel in _NON_CONTENT_NOTES or is_receipt_view_source(rel)
+                or _is_companion_structural(rel, comp_dirs) or not allowed(rel)):
+            continue
+        seen_sources.add(rel)
 
-            source = record.get('source')
-            if not isinstance(source, str) or not source:
+        parts = Path(rel).parts[:-1]
+        top_folder = fold(parts[0]) if parts else ''
+        if record.get('kind') == 'task' or 'task' in top_folder or 'gorev' in top_folder:
+            if record.get('id') in superseded or _status_word(record) not in COMPLETED_TASK_STATUSES:
                 continue
-            rel = source.replace('\\', '/')
-            if rel in seen_sources:
-                continue
-            if rel in _NON_CONTENT_NOTES or is_receipt_view_source(rel, proven=True):
-                continue
-            if _is_companion_structural(rel, comp_dirs):
-                continue
-            if not allowed(rel):
-                continue
-            seen_sources.add(rel)
-
-            parts = Path(rel).parts[:-1]
-            is_task = record.get('kind') == 'task' or (
-                bool(parts) and ('task' in fold(parts[0]) or 'gorev' in fold(parts[0]))
-            )
-            if is_task:
-                if record.get('id') in superseded:
-                    continue
-                status = _status_word(record)
-                if status not in COMPLETED_TASK_STATUSES:
-                    continue
-                ym = next(
-                    (val for key in _TASK_DATE_KEYS if (val := _verifiable_month(record.get(key))) is not None),
-                    None,
-                )
-                if ym is None:
-                    undated['completed_tasks'] += 1
-                else:
-                    bump(ym, 'completed_tasks')
-            else:
-                ym = next(
-                    (val for key in _NOTE_DATE_KEYS if (val := _verifiable_month(record.get(key))) is not None),
-                    None,
-                )
-                if ym is None:
-                    undated['notes'] += 1
-                else:
-                    bump(ym, 'notes')
-                    if is_distilled_note(rel):
-                        bump(ym, 'knowledge_notes')
+            keys, counted = _TASK_DATE_KEYS, 'completed_tasks'
+        else:
+            keys, counted = _NOTE_DATE_KEYS, 'notes'
+        ym = _first_month(record, keys)
+        if ym is None:
+            undated[counted] += 1
+            continue
+        bump(ym, counted)
+        if counted == 'notes' and is_distilled_note(rel):
+            bump(ym, 'knowledge_notes')
 
     # 3. Receipts from receipts table + live receipts/ directory
-    has_receipts = db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='receipts'"
-    ).fetchone() is not None
-    if has_receipts:
-        withheld = _withheld_view_receipts(db)
-        receipts_dir = vault / 'receipts'
+    withheld = _withheld_view_receipts(db)
+    try:
+        present_names = {entry.name for entry in os.scandir(vault / 'receipts') if entry.is_file(follow_symlinks=False)}
+    except OSError:
+        present_names = set()
+
+    candidates = []
+    for receipt_id, payload in db.execute('SELECT id, payload FROM receipts'):
+        if receipt_id in withheld:
+            continue
+        filename = hashlib.sha256(receipt_id.encode()).hexdigest() + '.md'
         try:
-            present_names = {entry.name for entry in os.scandir(receipts_dir) if entry.is_file(follow_symlinks=False)}
-        except OSError:
-            present_names = set()
+            event = json.loads(payload)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(event, dict) or event.get('event_id') != receipt_id:
+            continue
+        refs = event.get('refs', [])
+        if not isinstance(refs, list) or not all(isinstance(ref, str) for ref in refs):
+            continue
+        if external_work_reason(event):
+            refs = []  # The compatibility self-reference is not a cited source; recap drops it too.
+        candidates.append((filename, 'receipts/' + filename, event, refs))
 
-        candidates = []
-        for receipt_id, payload in db.execute('SELECT id, payload FROM receipts'):
-            if receipt_id in withheld:
-                continue
-            filename = hashlib.sha256(receipt_id.encode()).hexdigest() + '.md'
-            source = 'receipts/' + filename
+    ref_allowed = functools.cache(allowed)  # many receipts cite the same sources
+    hidden = _hidden_ref_sources(db, [ref for _, source, _, refs in candidates for ref in [source, *refs]])
+    import beyin_v3_projections as projections
+    protected = (projections.protected_receipt_refs(db, (event for _, _, event, _ in candidates), vault, hidden,
+                                                    source_allowed=ref_allowed)
+                 if hasattr(projections, 'protected_receipt_refs') else {})  # an update from 3.25 that is not finished
+    for filename, source, event, refs in candidates:
+        if (event['event_id'] in protected or source in hidden or
+                any(ref in hidden or not ref_allowed(ref, reference=True) for ref in refs)):
+            continue
+        stamp = _receipt_instant(event.get('created_at'))
+        if filename not in present_names:
             try:
-                event = json.loads(payload)
-            except (TypeError, ValueError):
-                continue
-            if not isinstance(event, dict) or event.get('event_id') != receipt_id:
-                continue
-            refs = event.get('refs', [])
-            if not isinstance(refs, list) or not all(isinstance(ref, str) for ref in refs):
-                continue
-            if external_work_reason(event):
-                refs = []  # The compatibility self-reference is not a cited source; recap drops it too.
-            candidates.append((filename, source, event, refs))
-        ref_allowed_cache: dict[str, bool] = {}
-
-        def ref_allowed(ref: str, *, reference: bool = True) -> bool:
-            if not reference:
-                return allowed(ref)
-            cached = ref_allowed_cache.get(ref)
-            if cached is None:
-                cached = bool(allowed(ref, reference=True))
-                ref_allowed_cache[ref] = cached
-            return cached
-
-        hidden = _hidden_ref_sources(db, [ref for _, source, _, refs in candidates for ref in [source, *refs]])
-        import beyin_v3_projections as projections
-        protected = (projections.protected_receipt_refs(db, (event for _, _, event, _ in candidates), vault, hidden,
-                                                         source_allowed=ref_allowed)
-                     if hasattr(projections, 'protected_receipt_refs') else {})
-        for filename, source, event, refs in candidates:
-            if (event['event_id'] in protected or source in hidden or
-                    any(ref in hidden or not ref_allowed(ref) for ref in refs)):
-                continue
-            if filename not in present_names:
-                try:
-                    if not (vault / source).is_symlink() and _receipt_instant(event.get('created_at')) is not None:
-                        missing_receipt_sources += 1
-                except OSError:
-                    pass
-                continue
-            if not allowed(source) or not isinstance(event.get('summary'), str):
-                continue
-
-            stamp = _receipt_instant(event.get('created_at'))
-            if stamp is None:
-                undated['receipts'] += 1
-                continue
-            try:
-                day = stamp.astimezone(_local_zone()).date()
-            except (ValueError, OverflowError, OSError):
-                undated['receipts'] += 1
-                continue
-            bump(f'{day.year:04d}-{day.month:02d}', 'receipts')
-            if details:
-                client = event.get('client') or event.get('harness')
-                observed = (day.isoformat(), source)
-                if isinstance(client, str) and client and (client not in first_clients or observed < first_clients[client]):
-                    first_clients[client] = observed
+                if stamp is not None and not (vault / source).is_symlink():
+                    missing_receipt_sources += 1
+            except OSError:
+                pass
+            continue
+        if not allowed(source) or not isinstance(event.get('summary'), str):
+            continue
+        try:
+            day = stamp.astimezone(_local_zone()).date()
+        except (AttributeError, ValueError, OverflowError, OSError):  # no stamp, or one outside the calendar
+            undated['receipts'] += 1
+            continue
+        bump(day.isoformat()[:7], 'receipts')
+        client = event.get('client') or event.get('harness')
+        if isinstance(client, str) and client:
+            observed = (day.isoformat(), source)
+            first_clients[client] = min(observed, first_clients.get(client, observed))
 
     # Filter window if --months N was requested
-    from_month = None
-    through_month = None
     if months is not None:
         from_month, through_month = _month_window(months, local_today)
-        selected_months = sorted(ym for ym in buckets if from_month <= ym <= through_month)
     else:
-        selected_months = sorted(buckets)
-        if selected_months:
-            from_month = selected_months[0]
-            through_month = selected_months[-1]
-
-    month_rows = []
-    totals = _empty_bucket()
-    for ym in selected_months:
-        counts = buckets[ym]
-        row = {'month': ym, **counts, 'total': _total(counts)}
-        month_rows.append(row)
-        for key in _COUNT_KEYS:
-            totals[key] += counts[key]
-
-    totals_total = _total(totals)
-    undated_total = sum(undated.values())
+        from_month, through_month = min(buckets, default=None), max(buckets, default=None)
+    selected_months = sorted(ym for ym in buckets if from_month <= ym <= through_month)
+    month_rows = [{'month': ym, **buckets[ym], 'total': _total(buckets[ym])} for ym in selected_months]
+    totals = {key: sum(row[key] for row in month_rows) for key in _COUNT_KEYS}
 
     result = {
         'status': 'ok',
@@ -689,10 +478,10 @@ def collect_journey(
         'totals': {
             'months': len(month_rows),
             **totals,
-            'total': totals_total,
+            'total': _total(totals),
         },
         'omitted': {
-            'undated': {**undated, 'total': undated_total},
+            'undated': {**undated, 'total': sum(undated.values())},
             'missing_receipt_sources': missing_receipt_sources,
             'archived_threads': _has_archived_threads(threads_source),
         },
@@ -702,8 +491,8 @@ def collect_journey(
         ),
     }
 
-    if opening_counts is not None:
-        result['opened_threads'] = {month: count for month, count in sorted(opening_counts.items())
+    if details or publication:
+        result['opened_threads'] = {month: count for month, count in sorted(opened.items())
                                     if months is None or from_month <= month <= through_month}
     if details:
         result['details'] = live_details(vault, state, store, result['window'], first_clients)
@@ -755,8 +544,7 @@ def live_details(vault, state, store, window, first_clients):
     }
 
 
-def _owned_page(kind, body):
-    data = body.encode('utf-8')
+def _owned_page(kind, data):
     marker = hashlib.sha256(data).hexdigest()
     header = f'---\nvisibility: private\ngenerated: true\n---\n<!-- beyin-journey:{kind}:v1 {marker} -->\n'
     return header.encode('utf-8') + data
@@ -765,7 +553,7 @@ def _owned_page(kind, body):
 def _page_target(path, kind, body):
     from beyin_v3_notes import _unlinked
     _unlinked(path)
-    desired = _owned_page(kind, body)
+    desired = _owned_page(kind, body.encode('utf-8'))
     if not path.exists():
         return None, desired, 'created'
     if not path.is_file() or path.stat().st_size > 4_000_000:
@@ -773,16 +561,11 @@ def _page_target(path, kind, body):
     original = path.read_bytes()
     # Git for Windows checks the page out with CRLF; only that difference is not a user edit.
     page = original.replace(b'\r\n', b'\n')
-    _, marker, content = page.partition(b' -->\n')
-    if not marker:
-        return original, desired, 'user_owned'
-    try:
-        owned = _owned_page(kind, content.decode('utf-8'))
-    except UnicodeError:
-        return original, desired, 'user_owned'
-    if owned != page:
-        return original, desired, 'user_owned'
-    return original, desired, 'unchanged' if page == desired else 'updated'
+    if page == desired:
+        return original, desired, 'unchanged'
+    # Any user edit breaks the page's own hash.
+    content = page.partition(b' -->\n')[2]
+    return original, desired, 'updated' if page == _owned_page(kind, content) else 'user_owned'
 
 
 def write_journey(vault, state, result):
@@ -823,48 +606,26 @@ def format_human(result: dict) -> str:
         '## Aylık kayıt sayıları',
         'Yalnız tarihi ve kaynağı doğrulanabilen kayıtlar sayılır; dosya değişiklik zamanı veya kural geçmişi kullanılmaz.',
     ]
-    rows = result.get('months') or []
-    totals = result.get('totals') or {}
+    rows = result['months']
     if rows:
         lines.append('')
         lines.append('| Ay | Not | Bilgi notu | Tamamlanan görev | Kapanan konu | Günlük | İş kaydı | Toplam |')
         lines.append('| --- | --- | --- | --- | --- | --- | --- | --- |')
-        for row in rows:
-            lines.append(
-                f"| {plain_text(row.get('month', ''))} "
-                f"| {int(row.get('notes', 0))} "
-                f"| {int(row.get('knowledge_notes', 0))} "
-                f"| {int(row.get('completed_tasks', 0))} "
-                f"| {int(row.get('closed_threads', 0))} "
-                f"| {int(row.get('journal_entries', 0))} "
-                f"| {int(row.get('receipts', 0))} "
-                f"| {int(row.get('total', 0))} |"
-            )
-        lines.append(
-            f"| Toplam "
-            f"| {int(totals.get('notes', 0))} "
-            f"| {int(totals.get('knowledge_notes', 0))} "
-            f"| {int(totals.get('completed_tasks', 0))} "
-            f"| {int(totals.get('closed_threads', 0))} "
-            f"| {int(totals.get('journal_entries', 0))} "
-            f"| {int(totals.get('receipts', 0))} "
-            f"| {int(totals.get('total', 0))} |"
-        )
+        for row in [*rows, {**result['totals'], 'month': 'Toplam'}]:
+            lines.append('| ' + ' | '.join(str(row[key]) for key in ('month', *_COUNT_KEYS, 'total')) + ' |')
         lines.append('')
         lines.append('Not: Bilgi notu sayısı toplam not sayısının içindedir.')
     else:
         lines.append('Tarihi ve kaynağı doğrulanabilen aylık kayıt bulunamadı.')
 
-    omitted = result.get('omitted') or {}
-    undated_total = int((omitted.get('undated') or {}).get('total', 0))
-    missing_receipts = int(omitted.get('missing_receipt_sources', 0))
-    if undated_total > 0:
-        lines.append(f'Tarihi doğrulanamayan {undated_total} kayıt aylık sayıma dahil edilmedi.')
-    if missing_receipts > 0:
-        lines.append(f'Dosyası artık bulunmayan {missing_receipts} eski iş kaydı sayıma dahil edilmedi.')
-    if omitted.get('archived_threads'):
+    omitted = result['omitted']
+    if omitted['undated']['total']:
+        lines.append(f"Tarihi doğrulanamayan {omitted['undated']['total']} kayıt aylık sayıma dahil edilmedi.")
+    if omitted['missing_receipt_sources']:
+        lines.append(f"Dosyası artık bulunmayan {omitted['missing_receipt_sources']} eski iş kaydı sayıma dahil edilmedi.")
+    if omitted['archived_threads']:
         lines.append('Arşivde kapanmış konu varsa sayılmaz; geçmiş ayların kapanan konu sayısı eksik olabilir.')
-    if result.get('partial') or (result.get('source_sync') or {}).get('status') == 'degraded':
+    if result.get('partial'):
         lines.append('Uyarı: bazı kaynaklar okunamadı; sayılar eksik olabilir.')
     for month, count in result.get('opened_threads', {}).items():
         lines.append(f'{month} · Açılış tarihi yazılı konular: {count}')

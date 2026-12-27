@@ -56,11 +56,7 @@ class NotePartialWrite(NoteConflict):
 
 
 class Utf8InputError(UnicodeError):
-    """Text that is not standard UTF-8; raised before any source write (#543).
-
-    Lone surrogates and CESU-8 encoded supplementary characters are rejected, never
-    passed through or replaced. A UnicodeError, so also a ValueError for callers.
-    """
+    """Text that is not standard UTF-8 (lone surrogates and CESU-8 included), refused before any write."""
 
 
 _SURROGATE = _pattern('[\ud800-\udfff]')
@@ -163,7 +159,7 @@ def require_utf8_values(value, what):
 def _require_request_text(request):
     require_utf8_text(request.get('content'), 'content')
     require_utf8_text(request.get('text'), 'text')
-    # Evidence paths are hashed into the retry identity and checked as vault paths (#443).
+    # Evidence paths are hashed into the retry identity and checked as vault paths.
     require_utf8_values(request.get('evidence_refs'), 'evidence_refs')
     edits = request.get('edits')
     if isinstance(edits, list):
@@ -189,26 +185,24 @@ def read_json(path):
     return json.loads(path.read_text(encoding='utf-8-sig'))
 
 
-# A new note or task name must be one that Windows, macOS and Linux can all store, so the vault
-# stays movable between them. 255 UTF-8 bytes is the smallest common per-name limit (ext4);
-# the whole source stays under half of macOS' 1024-byte path limit, leaving room for the vault
-# folder. Windows' 260-character path limit still depends on where the vault lives.
+# A new name must be one that Windows, macOS and Linux can all store, so the vault can move between
+# them. 255 UTF-8 bytes is the smallest per-name limit (ext4); the whole source stays under half of
+# macOS' 1024-byte path limit, leaving room for the vault folder.
 MAX_NAME_BYTES = 255
 MAX_SOURCE_BYTES = 512
 _RESERVED_CHARACTERS = '<>:"|?*'
 
 
 def validate_source_name(source):
-    """Reject nonportable names before note-create, task-create or a creating note-edit writes.
+    """Reject nonportable names before a new note or task is written.
 
-    Reading or editing a file that already exists does not use this. An existing note
-    whose name is legal on macOS or Linux, such as knowledge/Neden?.md, stays readable.
+    Not for a file that exists: knowledge/Neden?.md, legal on macOS and Linux, stays readable.
     """
     _source_name(source, creating=True)
 
 
 def _source_name(source, *, creating, root=None):
-    """creating adds the portability checks. Read and edit keep main's set.
+    """creating adds the portability checks.
 
     A dot or space at the end of a name (`Örnek A.Ş./plan.md`) is refused unless that path is on
     disk under root. Windows drops both, so there it could open another file and stays refused.
@@ -230,10 +224,7 @@ def _source_name(source, *, creating, root=None):
 
 
 def _portable_name(source, parts):
-    try:
-        size = len(source.encode('utf-8'))
-    except UnicodeEncodeError:
-        raise ValueError('source name is not valid Unicode text') from None
+    size = len(source.encode('utf-8'))
     for part in parts:
         if not part or part in ('.', '..'):
             continue  # reported by the shared visible-path check
@@ -291,7 +282,7 @@ def refuse_unicode_alias(root, source):
         return
 
 
-# What to run instead, by the kind of managed file (#1741). The text never names the file.
+# What to run instead, by the kind of managed file. The text never names the file.
 _MANAGED = {
     'task': 'task-create or task-update writes a task; no command reads one, so open the file itself',
     'receipt': 'receipt writes a new one and an existing one is never edited; recap lists them, or open the file itself',
@@ -332,11 +323,10 @@ def _checked_source(engine, source):
 
 
 def source_path(engine, source):
-    """Use the directory entry spelling, including case and Windows short aliases.
+    """The path under its stored spelling, whatever letter case or Windows short name was given.
 
-    A casefolded SQL lookup would conflate distinct files on a case-sensitive
-    volume. Match actual filesystem identity, preferring an exact entry name,
-    and recheck the stored path so an 8.3 alias cannot bypass source exclusions.
+    Matched by file identity, not by folded names: a case-sensitive volume can hold both. The stored
+    path is checked again, so an 8.3 alias cannot bypass the source exclusions.
     """
     path = _checked_source(engine, source)
     cursor = engine.root
@@ -356,8 +346,7 @@ def source_path(engine, source):
         if exact is not None:
             cursor = cursor / exact.name
             continue
-        # DirEntry.stat reports zero st_ino/st_dev on Windows; use lstat for
-        # both identities instead of its cached FindFirstFile attributes.
+        # Not DirEntry.stat: it reports zero st_ino/st_dev on Windows.
         matches = [entry.name for entry in children
                    if os.path.samestat(info, (cursor / entry.name).lstat())]
         if len(matches) != 1:
@@ -370,8 +359,7 @@ def source_path(engine, source):
 
 
 def _fsync_parent(path):
-    # Windows does not expose directory fsync through this API. On POSIX, a
-    # failed fsync must report a committed but unverified write, not success.
+    # Windows has no directory fsync here. On POSIX a failed one is raised: the write is unverified.
     if os.name != 'nt':
         directory = os.open(path.parent, os.O_RDONLY)
         try:
@@ -390,12 +378,9 @@ def _human(text):
 
 
 def _refuse_tracked_view(engine, source):
-    # A generated flat daily can lose its frontmatter during an external edit.
-    # Current ownership rows still make it a managed view. Use the canonical
-    # source, not a filename pattern or historical provenance of a retired view.
+    # An external edit can take the frontmatter off a generated daily; its ownership row still makes it
+    # a managed view. Before the first projection the tables are missing.
     with engine.store._connect() as db:
-        # #411 keeps flat ownership outside the table understood by older engines.
-        # Check both schemas so either PR can be installed independently.
         for table in ('receipt_views', 'receipt_flat_views'):
             exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
             if not exists:
@@ -414,11 +399,8 @@ def _same_file(first, second):
 
 
 def _bytes(path):
-    """A note's bytes, or None when it is missing.
-
-    Only a regular file is read. A named pipe, socket or device named like a note would
-    block or never end while the caller holds the vault-wide writer lock.
-    """
+    """A note's bytes, or None when it is missing. Only a regular file is read: a pipe or device named
+    like a note would block or never end while the caller holds the vault-wide writer lock."""
     try:
         info = os.lstat(path)
     except FileNotFoundError:
@@ -442,11 +424,9 @@ def _bytes(path):
         return handle.read()
 
 
-@contextmanager
 def locked(engine, timeout=15):
     """Engine entry point; all human-note writers share the vault protocol."""
-    with vault_locked(engine.root, timeout=timeout) as folder:
-        yield folder
+    return vault_locked(engine.root, timeout=timeout)
 
 
 def _unlock(handle):
@@ -474,8 +454,8 @@ def vault_locked(vault, timeout=15, *, shared=False):
     if not math.isfinite(timeout) or timeout < 0:
         raise ValueError('timeout must be finite and non-negative')
     vault = Path(vault).resolve()
-    # Recovery can run inside note-create/note-edit's sync. Reuse only this
-    # thread's lock; a forked child and other threads still need their own OS lock.
+    # Recovery can run inside note-create/note-edit's sync, so this thread's own lock is reused;
+    # a forked child and other threads still need theirs.
     held = getattr(_HELD_LOCKS, 'held', None)
     if held is None:
         held = _HELD_LOCKS.held = {}
@@ -494,7 +474,6 @@ def vault_locked(vault, timeout=15, *, shared=False):
         if not os.path.lexists(ignore) or (ignore.is_file() and not ignore.stat().st_size):
             write_file(ignore, b'*\n')
     lock = folder / 'writer.lock'
-    _unlinked(lock)
     deadline = time.monotonic() + timeout
     while True:
         _unlinked(lock)
@@ -519,13 +498,10 @@ def vault_locked(vault, timeout=15, *, shared=False):
                         raise NoteConflict('writer busy; reread the source and retry') from exc
                     time.sleep(0.05)
 
-            stale = False
             try:
-                st1 = os.fstat(handle.fileno())
+                opened = os.fstat(handle.fileno())
                 _unlinked(lock)
-                st2 = os.stat(lock)
-                if st1.st_dev != st2.st_dev or st1.st_ino != st2.st_ino:
-                    stale = True
+                stale = not os.path.samestat(opened, os.stat(lock))
             except OSError:
                 stale = True
 
@@ -539,21 +515,18 @@ def vault_locked(vault, timeout=15, *, shared=False):
             try:
                 if not shared:  # a shared hold never stands in for the writer's lock
                     held[key] = folder
-                try:
-                    yield folder
-                    return
-                finally:
-                    held.pop(key, None)
+                yield folder
+                return
             finally:
+                held.pop(key, None)
                 _unlock(handle)
 
 
 def _enter_read_lock(stack, engine):
-    """Reading waits for a running writer but needs no right to write (#1679).
+    """Reading waits for a running writer but needs no right to write.
 
-    A read-only sandbox refuses to create the lock or open it for writing; the existing lock is
-    then held shared. Where it cannot be opened at all the note is read without it, and False is
-    returned: a writer publishes whole files only and note-edit compares the SHA-256 again.
+    A read-only sandbox holds the existing lock shared. Where it cannot be opened at all, False: the
+    note is read without it, as a writer publishes whole files only and note-edit compares the SHA-256.
     """
     try:
         stack.enter_context(locked(engine))
@@ -582,8 +555,7 @@ def read(engine, source):
         text = decode_utf8(raw) if raw is not None else None
         if text is not None:
             _human(text)
-    # A missing note reads as nulls so the caller can create it; `exists` says so
-    # without a null check (#587).
+    # A missing note reads as nulls so the caller can create it.
     return {'source': source, 'exists': raw is not None,
             'sha256': _hash(raw) if raw is not None else None, 'content': text}
 
@@ -593,8 +565,7 @@ def apply(engine, request, *, finalize=None):
     try:
         return _apply(engine, request, committed, finalize)
     except Exception as exc:
-        # Includes cleanup, path checks, directory fsync, sync, DB readback,
-        # diagnostics and lock release. Every exception after replace is explicit.
+        # Any failure after the replace, lock release included, must say that the note was written.
         if committed:
             raise NotePartialWrite(committed, exc) from exc
         raise
@@ -611,10 +582,8 @@ def check_idempotency_key(key):
 def evidence_refs(engine, refs, own_source=None, existing=True):
     """Note evidence follows the task contract: existing vault sources, stored as POSIX paths.
 
-    Free-form session or candidate ids are not sources; cite the session's receipt
-    source instead. Note metadata is delivered with the note, so a source under a
-    sensitive folder is rejected rather than named. existing=False only canonicalizes,
-    which lets a retry be matched before its evidence is checked again.
+    Metadata is delivered with the note, so a source under a sensitive folder is rejected rather than
+    named. existing=False only canonicalizes: a retry is matched before its evidence is checked again.
     """
     if refs is None:
         return []
@@ -646,8 +615,6 @@ def evidence_refs(engine, refs, own_source=None, existing=True):
 
 def _index_excluded(engine, source):
     from beyin_v3_index import exclusions as index_exclusions, path_excluded, root_keys
-    if not engine.state:
-        return False
     excluded_keys, report = index_exclusions(engine.state, engine.root)
     return path_excluded(source, excluded_keys, root_keys(report))
 
@@ -657,8 +624,7 @@ def _idempotency_path(folder, key):
     _unlinked(directory)
     directory.mkdir(exist_ok=True, mode=0o700)
     _unlinked(directory)
-    # Case-insensitive volumes would merge keys that differ only in case; a digest keeps
-    # every key distinct and keeps caller text out of file names.
+    # A digest: a case-insensitive volume would merge keys that differ only in case.
     path = directory / (hashlib.sha256(key.encode('ascii')).hexdigest() + '.json')
     _unlinked(path)
     return path
@@ -670,19 +636,17 @@ def _request_digest(request):
 
 
 def _save_idempotency(path, details, fingerprint):
-    _unlinked(path.parent)
-    _unlinked(path)
-
-    def unlinked_still(_):
+    def unlinked(_=None):
         _unlinked(path.parent)
         _unlinked(path)
+    unlinked()
     write_file(path, json.dumps(dict(details, request_sha256=fingerprint), ensure_ascii=False).encode('utf-8'),
-               before_replace=unlinked_still)
+               before_replace=unlinked)
 
 
-def _prune_idempotency(directory, keep, now=None):
+def _prune_idempotency(directory, keep):
     """Keep at most IDEMPOTENCY_MAX_RECORDS recent records; the caller holds the writer lock."""
-    now = time.time() if now is None else now
+    now = time.time()
     records = []
     try:
         names = os.listdir(directory)
@@ -723,13 +687,12 @@ def _journal_idempotency(path, details, fingerprint, state):
 
 
 def _seal_idempotency(path, details, fingerprint, output):
-    # The source write is already verified, so a journal failure here must not turn it
-    # into a conflict. The record stays pending, which still replays matching bytes.
+    # The write is verified: a journal failure must not turn it into a conflict. A record that stays
+    # pending still replays matching bytes.
     try:
         _save_idempotency(path, dict(details, state='committed'), fingerprint)
     except (OSError, ValueError):
         output['idempotency_journal'] = 'pending'
-    return output
 
 
 def _finalize_write(finalize, details, path, fingerprint):
@@ -737,8 +700,7 @@ def _finalize_write(finalize, details, path, fingerprint):
         return
 
     def checkpoint(written):
-        # Only a verified write to this operation's source can advance its hash.
-        # An interruption after cell refresh can then resume from pending bytes.
+        # The homepage refresh wrote this source again; an interruption after it can still be replayed.
         if written['source'] == details['source']:
             details['sha256'] = written['sha256']
             if path:
@@ -750,7 +712,6 @@ def _finalize_write(finalize, details, path, fingerprint):
 def _replay_idempotency(engine, path, source, fingerprint, source_path, refs=(), finalize=None):
     """Answer a retry from the journal, or None when the keyed request never replaced the source."""
     from beyin_v3_sync import _hash
-    _unlinked(path)
     raw = _bytes(path)
     if raw is None:
         return None
@@ -774,7 +735,6 @@ def _replay_idempotency(engine, path, source, fingerprint, source_path, refs=(),
                            'note-read again')
     answer = {k: v for k, v in saved.items() if k not in ('request_sha256', 'state')}
     if saved.get('status') == 'unchanged':
-        # The original answer wrote nothing and verified no projection; neither does its replay.
         return dict(answer, **({'evidence_refs': list(refs)} if refs else {}), idempotent=True)
     # Recover a write interrupted after source replacement but before final publication.
     result = engine.sync()
@@ -805,11 +765,8 @@ _RULE_CHANGE_CONTEXT_BUDGET = 2 * 1024 * 1024
 def _anchor_matches(text, old, crlf):
     """(start, end) of every occurrence of old in text, overlapping ones included.
 
-    crlf says whether the note had CRLF endings before the request, decided once per request,
-    so an edit that brings a CRLF into an LF note cannot change how later edits match. A note
-    without CRLF keeps the exact byte search of 3.18.0. In a note with CRLF endings a line break
-    in old matches either ending, so an agent's LF anchor finds CRLF and mixed lines, and every
-    spelling counts towards 'exactly once' instead of the first one found winning (#951).
+    crlf: the note had CRLF endings before the request. A line break in old then matches either ending,
+    so an agent's LF anchor finds CRLF and mixed lines, and every spelling counts towards 'exactly once'.
     """
     if old == text:
         # The whole note, the shape internal writers send, occurs once at 0 in either mode;
@@ -856,8 +813,7 @@ def _replaced_rules(original, edits, removed, added, *, in_context=False):
     """(old line, new line) pairs that one targeted edit replaced: the old line is in that edit's
     matched lines and leaves the file, the new line is in what the same edit wrote.
 
-    The response verifies unambiguous pairs against each edit's Markdown context.
-    Repeat counts retain their original matching rules.
+    in_context: only unambiguous pairs that are rules in the Markdown around the edit.
     """
     crlf = '\r\n' in original
     text = original
@@ -913,11 +869,7 @@ def _replaced_rules(original, edits, removed, added, *, in_context=False):
 
 
 def _rule_change(original, updated, edits):
-    """Unambiguous rule replacements in Kurallar.md, as {'old', 'new'}, in file order.
-
-    Only informs: whether the new wording reverses the old one is not decided here, and nothing
-    is rejected. Pairs come from the same edit and do not depend on similarity.
-    """
+    """Unambiguous rule replacements in Kurallar.md, as {'old', 'new'}, in file order. Only informs."""
     old = Counter(_rule_lines(original))
     new = Counter(_rule_lines(updated))
     added = new - old
@@ -1078,7 +1030,7 @@ def _apply(engine, request, committed, finalize=None):
         raise ValueError('note-edit request must be an object')
     source = request.get('source')
     source_path(engine, source)
-    # expected_source_hash is an alias with the same meaning; both may be sent only if equal.
+    # expected_source_hash is an alias; both may be sent only if equal.
     if 'expected_sha256' not in request and 'expected_source_hash' not in request:
         raise ValueError('expected_sha256 is required; use note-read first')
     if 'expected_sha256' in request and 'expected_source_hash' in request:
@@ -1089,8 +1041,7 @@ def _apply(engine, request, committed, finalize=None):
                                  not re.fullmatch('[0-9a-f]{64}', expected)):
         raise ValueError('expected_sha256 must be a SHA-256 hex digest or null')
     _require_request_text(request)  # Before the lock: invalid text writes nothing at all.
-    # 'text' is an alias for 'content' on new-file creation; both may be sent only if equal.
-    # A null 'text' counts as absent, so a request without the alias behaves as before it.
+    # 'text' is an alias for 'content' in a new note; both may be sent only if equal, null counts as absent.
     has_content = 'content' in request
     has_text = request.get('text') is not None
     if has_content and has_text:
@@ -1141,17 +1092,14 @@ def _apply(engine, request, committed, finalize=None):
                 raise ValueError('existing source requires nonempty targeted edits')
             original = text = decode_utf8(raw)
             before = _human(text)
-            # Like checkpoint: any CRLF makes new edit text CRLF, so a note mixed by an older
-            # LF edit heals instead of mixing further. A note without CRLF keeps exact bytes.
-            # The line endings are read once, from the note as it stood before this request:
-            # both how anchors match and how new text is written follow that one reading.
+            # Any CRLF makes new edit text CRLF, so a mixed note heals instead of mixing further. Read once,
+            # before the first edit: an edit that brings a CRLF must not change how later ones match.
             crlf = '\r\n' in text
             for edit in request['edits']:
                 if not isinstance(edit, dict):
                     raise ValueError('each edit must be an object')
                 old, new = edit.get('old'), edit.get('new')
-                # The empty source has one unambiguous insertion point. The full
-                # source hash was checked under the writer lock above.
+                # The empty source has one unambiguous insertion point.
                 empty_source_edit = raw == b'' and len(request['edits']) == 1 and old == ''
                 if not isinstance(old, str) or (not old and not empty_source_edit) or not isinstance(new, str):
                     raise ValueError('each edit requires nonempty old and string new')
@@ -1173,13 +1121,11 @@ def _apply(engine, request, committed, finalize=None):
             if refs:
                 res['evidence_refs'] = refs
             return res
-        # Check the actual replacement bytes before staging or backing up.
-        # During a mixed-version update an older scanner has no size limit.
+        # hasattr: during a mixed-version update an older scanner has no size limit.
         import beyin_v3_sync
         if hasattr(beyin_v3_sync, '_check_source_size'):
             beyin_v3_sync._check_source_size(len(updated))
-        # Preserve the exact requested bytes. With the opt-in filter enabled,
-        # reject a secret-bearing result instead of silently rewriting its anchors.
+        # A result that holds a secret is refused, not masked: only the exact requested bytes are written.
         if engine._protect(text)[1] or _header_secret(engine, before, fields):
             engine._refuse_or(text, text, 1)  # outside the vault: with that refusal's own words
             raise ValueError('secret_filter rejected note-edit content; remove secrets before retrying')
@@ -1221,8 +1167,7 @@ def _apply(engine, request, committed, finalize=None):
         _fsync_parent(path)
         if _bytes(source_path(engine, source)) != updated:
             raise NoteConflict('external edit detected after replace; reread source')
-        # Keep the lock through indexing so another participating writer cannot
-        # change this source between the write and projection readback.
+        # Still under the lock: no other writer may change the source before the index readback.
         result = engine.sync()
         if not _index_excluded(engine, source):
             with engine.store._connect() as db:
@@ -1236,8 +1181,7 @@ def _apply(engine, request, committed, finalize=None):
             if _bytes(source_path(engine, source)) != updated:
                 raise NoteConflict('external edit detected after replace; reread source')
         written_details = dict(journal)
-        # Derived homepage cells may update this source again. Finish them under
-        # the writer lock before publishing the keyed operation's final hash.
+        # The homepage refresh may write this source again: finish it before the final hash is journaled.
         _finalize_write(finalize, written_details, idempotency_file, fingerprint)
         change = None
         if raw is not None and Path(source).name == 'Kurallar.md':

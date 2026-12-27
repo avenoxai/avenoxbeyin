@@ -119,7 +119,7 @@ class Case(unittest.TestCase):
                      prior=[dict(statement='Eski karar.', updated_at='2026-09-01')])]
 
     def requests(self):
-        return [('retrieval', QUERY, self.cards(), None), ('memory_review', QUERY, self.cards(), ['Requested relationship']),
+        return [('retrieval', QUERY, self.cards(), None),
                 ('evidence_review', QUERY, self.cards(1), ['Do the quotes support the claim?']),
                 ('auto_context', QUERY, self.notes(), None), ('answer_check', '', self.items(), None),
                 ('memory_assessment', '', self.memory(), None)]
@@ -473,7 +473,7 @@ class EngineTest(Case):
         self.vault.mkdir()
         self.store = runtime.MemoryStore(self.state, self.vault)
         self.state = self.store.state_dir
-        for ident, text in (('pricing', 'Quartz pricing: deploy the yearly plan at ninety dollars.'),
+        for ident, text in (('pricing', 'Quartz site pricing: deploy the yearly plan at ninety dollars.'),
                             ('deploy', 'Quartz deploy steps: push to main, the site server pulls.'),
                             ('rollback', 'Undo a release: revert the previous commit, then deploy again.')):
             path = self.vault / (ident + '.md')

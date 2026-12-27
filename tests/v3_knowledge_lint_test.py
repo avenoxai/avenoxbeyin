@@ -269,8 +269,8 @@ class KnowledgeLintTest(unittest.TestCase):
                                          '[[b#Adım `a b` sonra]]', encoding='utf-8')
         self.assertEqual(linter.lint_vault(self.vault)['broken_links'], [])
         # A link that leaves the code out does not open in Obsidian.
-        (self.vault / 'a.md').write_text('[[b#Komut çalıştır]] [[b#Adım sonra]]', encoding='utf-8')
-        self.assertEqual(linter.lint_vault(self.vault)['broken_links_count'], 2)
+        (self.vault / 'a.md').write_text('[[b#Komut çalıştır]] [[b#Adım sonra]] [[b#`a`, `b`#`c`]]', encoding='utf-8')
+        self.assertEqual(linter.lint_vault(self.vault)['broken_links_count'], 3)
 
     def test_table_row_escaped_alias_pipe_is_not_part_of_the_target(self):
         # Obsidian writes [[note#heading\|alias]] inside a table so the pipe does not split the cell.
@@ -1419,6 +1419,10 @@ And another link on line 8: [[Components/Auth]].
         moc = (self.vault / 'knowledge/MOC.md').read_text(encoding='utf-8')
         self.assertIn('knowledge/active.md', moc)
         self.assertNotIn('Canary', moc)
+
+    def test_a_text_without_that_kind_of_link_is_not_walked(self):
+        with patch.object(linter, '_lines_outside_code', side_effect=AssertionError('walked')):
+            self.assertEqual(linter.extract_wikilinks('# A\n[b](b.md)') + linter.extract_markdown_links('# A\n[[b]]'), [])
 
     def test_markdown_links_ignored_external_anchors_and_code(self):
         (self.vault / "a.md").write_text(

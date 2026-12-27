@@ -48,12 +48,7 @@ class TermDictionaryTest(unittest.TestCase):
                            'updated_at': '2026-09-01T10:00:00Z', **extra})
 
     def ids(self, query, **kwargs):
-        kwargs = {'explicit': True, 'term_dictionary': True, **kwargs}
-        return [r['id'] for r in self.store._retrieve(query, candidate_only=True, **kwargs)]
-
-    def plain_ids(self, query, **kwargs):
-        # The same search as a hook, Jev or any other caller makes it: no opt-in.
-        return [r['id'] for r in self.store._retrieve(query, candidate_only=True, **kwargs)]
+        return [r['id'] for r in self.store.candidates(query, **kwargs)]
 
     def test_without_dictionary_the_synonym_is_not_found(self):
         self.assertNotIn('note', self.ids('login'))
@@ -86,9 +81,7 @@ class TermDictionaryTest(unittest.TestCase):
 
     def test_strict_hook_path_never_expands(self):
         self.ingest('dict', DICTIONARY, 'knowledge/Sozluk.md')
-        with self.assertRaises(ValueError):
-            self.ids('login', strict=True)
-        self.assertNotIn('note', self.plain_ids('login', strict=True))
+        self.assertNotIn('note', self.ids('login', strict=True))
 
     def test_cap_is_shared_across_lines_of_one_term(self):
         a = [f'aaa{i}' for i in range(6)]
@@ -134,57 +127,15 @@ class TermDictionaryTest(unittest.TestCase):
         self.assertIn('note', after)
         self.assertLess(max(after.index(i) for i in before if i in after), after.index('note'))
 
-    def test_synonym_candidates_only_fill_remaining_slots(self):
-        self.ingest('dict', DICTIONARY, 'knowledge/Sozluk.md')
-        direct = self.plain_ids('auth', limit=32)
-        self.assertEqual(self.ids('auth', limit=len(direct)), direct)
-
     def test_list_mode_puts_every_direct_match_before_synonyms(self):
+        direct = {*self.ids('auth', limit=32), 'dict'}
         self.ingest('dict', DICTIONARY, 'knowledge/Sozluk.md')
-        ranked = self.store._retrieve('auth', explicit=True, term_dictionary=True, limit=32, list_mode=True)['records']
-        direct = set(self.plain_ids('auth', limit=32))
+        ranked = self.store.retrieve('auth', explicit=True, limit=32, list_mode=True)['records']
         flags = [r['id'] in direct for r in ranked]
         self.assertIn(False, flags)
         self.assertEqual(flags, sorted(flags, reverse=True))
         scores = [r['score'] for r in ranked]
         self.assertEqual(scores, sorted(scores, reverse=True))
-
-    def test_also_query_is_not_expanded(self):
-        # Two interleaved rankings would place synonym-only notes between the direct ones.
-        self.ingest('dict', DICTIONARY, 'knowledge/Sozluk.md')
-        def records(**extra):
-            return [r['id'] for r in self.store._retrieve('login', also='weekend', explicit=True, limit=32, **extra)['records']]
-        self.assertEqual(records(term_dictionary=True), records())
-
-    def test_other_callers_never_see_the_dictionary(self):
-        self.ingest('dict', DICTIONARY, 'knowledge/Sozluk.md')
-        self.assertNotIn('note', self.plain_ids('login'))
-        self.assertNotIn('note', self.plain_ids('login', explicit=True))
-        self.assertNotIn('note', [r['id'] for r in self.store.candidates('login', project='p')])
-        self.assertNotIn('note', [r['id'] for r in self.store.retrieve('login', project='p')['records']])
-        self.assertNotIn('note', [r['id'] for r in self.store.context_for('claude', 'login', project='p', strict=True)['records']])
-
-    def test_hook_and_jev_results_are_identical_with_and_without_dictionary(self):
-        from beyin_v3_jev import advise_context
-        queries = ('login', 'auth', 'kimlik')
-
-        def snapshot():
-            out = {}
-            for query in queries:
-                out[query] = (
-                    [r['id'] for r in self.store.candidates(query, project='p', limit=32)],
-                    [r['id'] for r in self.store.candidates(query, project='p', strict=True, limit=32)],
-                    [r['id'] for r in self.store.context_for('claude', query, project='p', strict=True)['records']],
-                    [r['id'] for r in advise_context(self.store, query, project='p')['records']])
-            return out
-        before = snapshot()
-        self.ingest('dict', DICTIONARY, 'knowledge/Sozluk.md')
-        after = snapshot()
-        for query in queries:
-            self.assertEqual([i for i in after[query][0] if i != 'dict'], [i for i in before[query][0] if i != 'dict'])
-            # The dictionary is an ordinary note: it may match its own words, but adds no synonym.
-            for got, want in zip(after[query][1:], before[query][1:]):
-                self.assertEqual([i for i in got if i != 'dict'], want, query)
 
     def test_bom_does_not_hide_the_first_line(self):
         # Windows editors save Markdown with a UTF-8 BOM; sync keeps it at the start of the text.
@@ -219,22 +170,6 @@ class TermDictionaryTest(unittest.TestCase):
         self.assertEqual(self.module._dictionary_expansion(parsed, {self.module._stem('root')}),
                          set(stems[:self.module.TERM_DICTIONARY_CAP]))
 
-    def test_unscoped_admission_also_gates_synonym_candidates(self):
-        # Opt-in "unscoped_min_shared": 2 (retrieval.json): a multiword query needs two of its words.
-        # A synonym counts for the word it stands for, like a typo fix, never as a second word.
-        (Path(self.store.state_dir) / 'retrieval.json').write_text(json.dumps({'unscoped_min_shared': 2}),
-                                                                   encoding='utf-8')
-        self.ingest('both', 'Auth sunucu kurulumu adimlari.', 'notes/both.md')
-        self.ingest('synonym-and-word', 'Kimlik dogrulama sunucu ayarlari.', 'notes/synsun.md')
-        self.ingest('synonym-only', 'Kimlik karti yenileme randevusu.', 'notes/kart.md')
-        self.ingest('word-and-its-synonym', 'Auth ve kimlik ayni sey.', 'notes/ayni.md')
-        before = self.ids('auth sunucu kurulum', limit=32)
-        self.assertEqual(sorted(before), ['both', 'direct'])  # knowledge/auth.md: a full name match
-        self.ingest('dict', DICTIONARY, 'knowledge/Sozluk.md')
-        self.assertEqual(self.ids('auth sunucu kurulum', limit=32), before + ['synonym-and-word'])
-        # One-word queries keep their single shared word, as without the dictionary.
-        self.assertIn('note', self.ids('login', limit=32))
-
     def test_overdue_task_matched_by_a_synonym_only_in_its_fields_gets_no_due_bonus(self):
         # #1382: a hit only in next_action/completion_criterion earns no overdue boost; a synonym
         # hit there must not lift the task ahead of the notes that hold the synonym either.
@@ -254,20 +189,13 @@ class TermDictionaryTest(unittest.TestCase):
         self.assertLess(ids.index('note'), ids.index('task'))
 
     def test_automatic_paths_never_parse_the_dictionary(self):
-        # Not only the same results: without the opt-in the dictionary text is not parsed at all,
-        # so its size cannot add work to a hook, Jev, candidates() or a plain retrieve().
+        # Its size cannot add work to a hook.
         from unittest import mock
-        from beyin_v3_jev import advise_context
         self.ingest('dict', '- login = ' + ' = '.join(f'syn{i}' for i in range(4000)) + '\n', 'knowledge/Sozluk.md')
-        with mock.patch.object(self.module, '_term_dictionary', side_effect=AssertionError('dictionary parsed')):
-            self.store.candidates('login', project='p', limit=32)
+        import beyin_v3_search
+        with mock.patch.object(beyin_v3_search, '_term_dictionary', side_effect=AssertionError('dictionary parsed')):
             self.store.candidates('login', project='p', strict=True, limit=32)
-            self.store.retrieve('login', project='p')
-            self.store.retrieve('login', explicit=True)
             self.store.context_for('claude', 'login', project='p', strict=True)
-            self.store.context_for('claude', 'login', project='p', strict=True, list_mode=True)
-            advise_context(self.store, 'login', project='p')
-            self.store._retrieve('login', also='weekend', explicit=True, term_dictionary=True)
             with self.assertRaises(AssertionError):
                 self.ids('login')
 

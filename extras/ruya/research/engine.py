@@ -79,7 +79,7 @@ def key(x):
     return hashlib.sha256(dumps(x).encode()).hexdigest()
 def independent(refs,ids):
     unique=set();texts=set();spans={}
-    for i in ids:
+    for i in sorted(ids,key=lambda i:refs[i]['end']):  # else a wide passage hides the two it covers
         r=refs[i]
         if r.get('derived'):continue
         text=' '.join(r['text'].casefold().split())

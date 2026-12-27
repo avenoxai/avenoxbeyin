@@ -105,8 +105,8 @@ class ContextDedupeHookTest(unittest.TestCase):
     def test_other_section_of_a_note_delivered_whole_is_held_back(self):
         # Alone, the note fits whole. Beside another match only its section does, which the session has seen.
         self.note_a_path.write_text(
-            '# Greenhouse\n\n## Irrigation\n\n' + 'The irrigation valve opens at dawn on weekdays. ' * 44
-            + '\n\n## Packaging\n\n' + 'The packaging carton is sealed with amber tape. ' * 44, encoding='utf-8')
+            '# Greenhouse\n\n## Irrigation\n\n' + 'The irrigation valve opens at dawn on weekdays. ' * 26
+            + '\n\n## Packaging\n\n' + 'The packaging carton is sealed with amber tape. ' * 26, encoding='utf-8')
         self.note_b_path.write_text(
             '# Warehouse\n\n' + 'The packaging carton is stacked on the lower shelf. ' * 44, encoding='utf-8')
         self.sync_engine(self.vault, self.state).sync()
@@ -161,14 +161,14 @@ hook.run_installed()"""), encoding='utf-8')
         self.assertEqual(turn('where is the packaging carton'), '')
 
     def test_a_note_that_left_in_another_form_than_the_search_had_is_held_back(self):
-        # The search has room for the whole section, the finished turn beside its header only for the paragraph
-        # that answers. The two begin differently, so the note came back word for word with every prompt.
+        # The search and the finished turn measure their room differently: one has room for the whole note, the other
+        # only for the passages that answer. The two begin differently, so the note came back with every prompt.
         import beyin_v3_dedupe as dedupe
         import beyin_v3_hook as hook
         from beyin_v3 import MemoryStore
         self.cli('preferences', '--context-dedupe', 'on')
-        prompt, other_form = 'when does the irrigation valve open', 0
-        for size in range(4480, 4760, 20):
+        prompt, other_form = 'when does the irrigation valve open at dawn on weekdays', 0
+        for size in range(1700, 2100, 20):
             self.note_a_path.write_text(
                 '# Greenhouse\n\n## Rota\n\n' + ('The gardeners swap their shifts on Friday. ' * 120)[:size]
                 + '\n\nThe irrigation valve opens at dawn on weekdays.\n', encoding='utf-8')
@@ -176,10 +176,11 @@ hook.run_installed()"""), encoding='utf-8')
             store, payload = MemoryStore(self.state, self.vault), {'session_id': f's{size}', 'prompt': prompt}
             found = []
             for _ in range(2):
-                lookup = hook._prompt_lookup(store, 'claude', payload, prompt, None, 5000, '', cache=False)
-                turn = hook.prompt_context(store, 'claude', payload, 5000, lookup=lookup, session='s', dedupe_enabled=True)
+                lookup = hook._prompt_lookup(store, 'claude', payload, prompt, None, 2200, '', cache=False)
+                turn = hook.prompt_context(store, 'claude', payload, 2200, lookup=lookup, session='s', dedupe_enabled=True)
                 found.append([r['text'] for r in turn.delivered['records']])
-                dedupe.record_delivered(self.state, 'claude', payload['session_id'], turn.delivered['records'])
+                dedupe.record_delivered(self.state, 'claude', payload['session_id'], turn.delivered['records'],
+                                        passages=dedupe.passages_of(lookup[1]))
                 other_form += len(found) == 1 and [r['text'][:150] for r in lookup[1]['records']] != [
                     text[:150] for text in found[0]]
             self.assertEqual((len(found[0]), found[1]), (1, []), size)
@@ -208,8 +209,9 @@ hook.run_installed()"""), encoding='utf-8')
         self.note_a_path.write_text(
             '# Depot guide\n\n## Depot address\n\nThe depot address is Harbour Street, gate three. The entrance faces the '
             'ferry landing, the guard asks for a card and the lift stops on the second floor near the key cabinet.\n\n'
-            '## Delivery hours\n\nDelivery hours run from nine to five on weekdays. ' + filler
-            + '\n\n## Fuel\n\n' + filler + '\n\n## Upkeep\n\n' + filler + '\n\n## Archive\n\n' + filler * 2 + '\n', encoding='utf-8')
+            '## Fuel\n\n' + filler + '\n\n## Upkeep\n\n' + filler
+            + '\n\n## Delivery hours\n\nDelivery hours run from nine to five on weekdays. ' + filler
+            + '\n\n## Archive\n\n' + filler * 2 + '\n', encoding='utf-8')
         self.sync_engine(self.vault, self.state).sync()
         def ask(session, prompt):
             context = self.invoke('UserPromptSubmit', session, prompt).get('hookSpecificOutput', {}).get('additionalContext', '')
@@ -229,7 +231,7 @@ hook.run_installed()"""), encoding='utf-8')
         extra = ''.join(f'\n\n## Extra {n}\n\n{filler * 2}' for n in range(6))
         self.note_a_path.write_text(
             '# Depot guide\n\n## Depot address\n\nThe depot address is Harbour Street, gate three. ' + filler
-            + '\n\n## Delivery hours\n\nDelivery hours run from nine to five on weekdays. ' + filler + extra, encoding='utf-8')
+            + extra + '\n\n## Delivery hours\n\nDelivery hours run from nine to five on weekdays. ' + filler, encoding='utf-8')
         for n in range(4):
             (self.note_a_path.parent / f'older{n}.md').write_text(
                 f'# Older {n}\n\n## Entry\n\nStreet delivery hours, entry {n}. ' + filler + extra, encoding='utf-8')
@@ -404,18 +406,31 @@ hook.run_installed()"""), encoding='utf-8')
 
     def test_dedupe_off_repeats_the_receipt_like_before(self):
         self.write_receipt('receipt-one', 'Receipt marker zebra-one: the ferry handoff is finished.')
-        for setting in (None, 'off'):
-            if setting:
-                self.cli('preferences', '--context-dedupe', setting)
-            session = 'off-%s' % setting
-            first = self.assert_turn(self.invoke('UserPromptSubmit', session_id=session, prompt='why is the GoPlus quota wasted'),
-                                     ['knowledge/goplus-quota.md'], 'zebra-one')
-            second = self.assert_turn(self.invoke('UserPromptSubmit', session_id=session,
-                                                  prompt='how does postgres performance indexing work'),
-                                      ['knowledge/postgres-index.md'], 'zebra-one')
-            receipt = first[first.index('\nLatest receipt ('):]
-            self.assertTrue(second.endswith(receipt))
+        self.cli('preferences', '--context-dedupe', 'off')
+        first = self.assert_turn(self.invoke('UserPromptSubmit', prompt='why is the GoPlus quota wasted'),
+                                 ['knowledge/goplus-quota.md'], 'zebra-one')
+        second = self.assert_turn(self.invoke('UserPromptSubmit', prompt='how does postgres performance indexing work'),
+                                  ['knowledge/postgres-index.md'], 'zebra-one')
+        self.assertTrue(second.endswith(first[first.index('\nLatest receipt ('):]))
         self.assertFalse((self.state / 'session-delivery').exists())
+
+    def test_by_default_the_receipt_comes_once_and_a_note_every_time(self):
+        # A rewound conversation has lost the note, and no hook says so. The receipt is still in its opening.
+        def ask(session, receipt=None):
+            self.assert_turn(self.invoke('UserPromptSubmit', session_id=session, prompt='why is the GoPlus quota wasted'),
+                             ['knowledge/goplus-quota.md'], receipt)
+        self.write_receipt('receipt-one', 'Receipt marker zebra-one: the ferry handoff is finished.')
+        ask('a', 'zebra-one')
+        ask('a')
+        self.write_receipt('receipt-two', 'Receipt marker zebra-two: the timetable is printed.')
+        ask('a', 'zebra-two')
+        self.invoke('PreCompact', session_id='a')
+        ask('a', 'zebra-two')
+        self.assertIn('zebra-two', self.context_of(self.invoke('SessionStart', session_id='b', source='startup')))
+        ask('b')
+        from beyin_v3_dedupe import receipt_once
+        self.assertEqual([receipt_once(self.state, harness) for harness in ('claude', 'codex', 'opencode', 'hermes')],
+                         [True, True, False, False])
 
     def test_new_receipt_is_delivered_alone_when_every_record_is_held_back(self):
         self.cli('preferences', '--context-dedupe', 'on')
@@ -446,9 +461,9 @@ hook.run_installed()"""), encoding='utf-8')
         self.invoke('PreCompact')
         self.assert_turn(self.invoke('UserPromptSubmit', prompt='how does postgres performance indexing work'),
                          ['knowledge/postgres-index.md'], 'zebra-one')
-        self.invoke('SessionStart', source='compact')
+        self.assertIn('zebra-one', self.context_of(self.invoke('SessionStart', source='compact')))
         self.assert_turn(self.invoke('UserPromptSubmit', prompt='why is the GoPlus quota wasted'),
-                         ['knowledge/goplus-quota.md'], 'zebra-one')
+                         ['knowledge/goplus-quota.md'])
 
     # The receipt coverage notice is once per session regardless of context-dedupe (#960):
     # parallel-session churn in N must not repeat the warning on every turn.
@@ -853,11 +868,11 @@ class DedupeLedgerTest(unittest.TestCase):
         key = 'receipt_coverage_gap'
         one = '\nLatest receipt (receipts/one.md; ...):\nbody one'
 
-        # Both absent settings file and explicit enabled=False leave dedupe off.
-        (self.state / d.SETTINGS_FILE).unlink()
-        for off_mode in ('absent', 'false'):
-            if off_mode == 'false':
-                d.save_settings(self.state, False)
+        # Both a damaged settings file and explicit enabled=False leave dedupe off.
+        for off_mode in ('false', 'damaged'):
+            d.save_settings(self.state, False)
+            if off_mode == 'damaged':
+                (self.state / d.SETTINGS_FILE).write_text('{', encoding='utf-8')
             sess = f's-{off_mode}'
             # Records and receipts must NOT create a ledger when dedupe is off.
             d.record_delivered(self.state, 'claude', sess, [self.record('a')], receipt=one)

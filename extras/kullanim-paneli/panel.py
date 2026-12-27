@@ -152,10 +152,6 @@ def unlock_page(failed):
     return _UNLOCK.format(message=html.escape(message))
 
 
-def _static(name, kind):
-    return (kind, (STATIC_DIR / name).read_text(encoding='utf-8'))
-
-
 @contextmanager
 def _without_bytecode():
     """Kasa modüllerini içe aktarırken __pycache__ / .pyc yazımını geçici olarak kapatır."""
@@ -196,7 +192,6 @@ def _runtime_pin(vault):
     the reader. A UTF-8 BOM (Notepad, PowerShell 5) is accepted, as the installer accepts it.
     Raises OSError or ValueError (a JSONDecodeError for nesting past the decoder limit too).
     """
-    import stat
     path = os.path.join(vault, '.beyin-runtime.json')
     if not stat.S_ISREG(os.stat(path).st_mode):
         raise OSError('.beyin-runtime.json normal bir dosya degil')
@@ -453,12 +448,9 @@ class PanelHandler(BaseHTTPRequestHandler):
         url = urllib.parse.urlsplit(self.path)
         if not self._guard(self._launch_navigation(url)):
             return
-        if url.path == '/panel.css':
-            ctype, text = _static('panel.css', 'text/css; charset=utf-8')
-            self._send(200, text.encode('utf-8'), ctype)
-            return
-        if url.path == '/panel.js':
-            ctype, text = _static('panel.js', 'text/javascript; charset=utf-8')
+        if url.path in ('/panel.css', '/panel.js'):
+            ctype = 'text/css; charset=utf-8' if url.path == '/panel.css' else 'text/javascript; charset=utf-8'
+            text = (STATIC_DIR / url.path[1:]).read_text(encoding='utf-8')
             self._send(200, text.encode('utf-8'), ctype)
             return
         if url.path == '/':
@@ -783,16 +775,6 @@ def _say(as_json, data, text):
     print(json.dumps(data, ensure_ascii=True) if as_json else text, flush=True)
 
 
-def _replace_unprintable(stream):
-    """Terminal kendi kodlamasında kalır; dosyaya ya da başka programa giden çıktı UTF-8 olur."""
-    if stream is None or not hasattr(stream, 'reconfigure'):
-        return
-    if stream.isatty():
-        stream.reconfigure(errors='replace')
-    else:
-        stream.reconfigure(encoding='utf-8', errors='replace')
-
-
 def _manual_launch_help():
     return ('Yeni oturum için ayrı bir terminalde panel.py ac --no-browser --json çalıştırın. '
             'JSON adres alanı tek kullanımlık giriş bağlantısı içerir; paylaşmayın veya kaydetmeyin.')
@@ -931,14 +913,9 @@ def _detect_cwd_vault():
     return None
 
 
+@_without_bytecode()
 def main(argv=None):
-    with _without_bytecode():
-        return _main(argv)
-
-
-def _main(argv=None):
-    for stream in (sys.stdout, sys.stderr):
-        _replace_unprintable(stream)
+    usage.configure_output()
     common = argparse.ArgumentParser(add_help=False, argument_default=argparse.SUPPRESS)
     common.add_argument('--json', action='store_true', help=argparse.SUPPRESS)
     common.add_argument('--vault', type=Path, help=argparse.SUPPRESS)

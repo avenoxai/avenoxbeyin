@@ -4,29 +4,19 @@ import ctypes
 import io
 import json
 import os
-from pathlib import Path
 import re
-import sys
-import tempfile
 import types
 import unittest
 from unittest.mock import Mock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'template/.claude/scripts'))
-import beyin_v3_yakala as yakala  # noqa: E402
-from v3_package_helpers import isolate_user_state  # noqa: E402
-isolate_user_state(yakala)  # card locks stay out of the real user state root
+from v3_yakala_helpers import YakalaCase, yakala
 
 
-class AddItemsTest(unittest.TestCase):
+class AddItemsTest(YakalaCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='yakala-ekle-')
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name).resolve()
-        self.vault, self.state = self.root / 'vault', self.root / 'state'
-        self.vault.mkdir()
-        self.source = self.root / 'fiş 1.txt'
-        self.source.write_text('Kira 45.000 TL', encoding='utf-8')
+        super().setUp()
+        self.root = self.root.resolve()
+        self.source = self.file('fiş 1.txt', 'Kira 45.000 TL')
 
     def add(self, *items):
         out = io.StringIO()
@@ -84,34 +74,26 @@ class AddItemsTest(unittest.TestCase):
     def test_an_item_next_to_metin_is_not_dropped(self):
         self.assertEqual(yakala._section(self.add('birinci', '--metin', 'ikinci')['body'], 'Secim'), '> ikinci\n> birinci')
 
-    def test_a_folder_is_refused_not_stored_as_its_path(self):
+    def test_a_folder_or_a_missing_path_is_refused_not_stored_as_text(self):
         folder = self.root / 'Tez'
         folder.mkdir()
-        self.refuse('Klasor yakalanmaz.*Tez', folder)
-        self.refuse('Klasor yakalanmaz.*Tez', self.source, folder)
-
-    def test_a_missing_file_path_is_refused_not_stored_as_text(self):
-        self.refuse('bulunamadi.*yok.pdf', self.root / 'Belgelerim' / 'yok.pdf')
         with patch.dict(os.environ, {'HOME': str(self.root), 'USERPROFILE': str(self.root)}):
-            self.refuse('bulunamadi.*yok.pdf', '~/yok.pdf')
+            for message, *items in (('Klasor yakalanmaz.*Tez', folder), ('Klasor yakalanmaz.*Tez', self.source, folder),
+                                    ('Klasor yakalanmaz', self.root.as_uri()),
+                                    ('bulunamadi.*yok.pdf', self.root / 'Belgelerim' / 'yok.pdf'),
+                                    ('bulunamadi.*yok.pdf', '~/yok.pdf'), ('bulunamadi.*yok.pdf', (self.root / 'yok.pdf').as_uri()),
+                                    # no extension to go by, but its place is there
+                                    ('Dosya ya da klasor bulunamadi.*Tezz', self.root / 'Tezz'),
+                                    ('Dosya ya da klasor bulunamadi.*Tezz', '~/Tezz')):
+                with self.subTest(items=items):
+                    self.refuse(message, *items)
 
-    def test_a_missing_folder_is_refused_too(self):
-        self.refuse('Dosya ya da klasor bulunamadi.*Tezz', self.root / 'Tezz')  # no extension to go by, but its place is there
-        with patch.dict(os.environ, {'HOME': str(self.root), 'USERPROFILE': str(self.root)}):
-            self.refuse('Dosya ya da klasor bulunamadi.*Tezz', '~/Tezz')
-
-    def test_a_file_address_names_the_file(self):
-        card = self.add(self.source.as_uri())
-        self.assertEqual((self.vault / card['meta']['ekli_dosyalar'][0]).read_text(encoding='utf-8'), 'Kira 45.000 TL')
-
-    def test_a_missing_file_address_is_refused(self):
-        self.refuse('bulunamadi.*yok.pdf', (self.root / 'yok.pdf').as_uri())
-        self.refuse('Klasor yakalanmaz', self.root.as_uri())
-
-    def test_a_file_is_still_copied(self):
-        card = self.add(self.source)
-        self.assertEqual(card['meta']['kaynak_turu'], 'dosya')
-        self.assertEqual((self.vault / card['meta']['ekli_dosyalar'][0]).read_text(encoding='utf-8'), 'Kira 45.000 TL')
+    def test_a_file_or_its_address_is_copied(self):
+        for item in (self.source, self.source.as_uri()):
+            with self.subTest(item=item):
+                meta = self.add(item)['meta']
+                self.assertEqual(meta['kaynak_turu'], 'dosya')
+                self.assertEqual((self.vault / meta['ekli_dosyalar'][0]).read_text(encoding='utf-8'), 'Kira 45.000 TL')
 
     def test_text_stays_text_whatever_it_looks_like(self):
         for text in ('kelime ' * 200, '~50 kişi geldi', '~yok-boyle-biri/not', '/compact komutunu dene', 'rapor.pdf geldi mi',

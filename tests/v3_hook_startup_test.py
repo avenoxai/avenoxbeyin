@@ -77,6 +77,19 @@ class HookStartupTest(unittest.TestCase):
                 if event == 'PostToolUse':
                     self.assertNotIn('tempfile', loaded)
 
+    def test_a_hook_never_looks_through_its_objects_for_cycles(self):
+        vault = self.root / 'kasa'
+        vault.mkdir()
+        driver = ('import atexit, gc, runpy, sys\n'
+                  'atexit.register(lambda: print("gc", gc.isenabled(), gc.get_freeze_count() > 0, file=sys.stderr))\n'
+                  'sys.argv.pop(0)\nsys.path[0] = sys.argv.pop(0)\nrunpy.run_path(sys.argv[0], run_name="__main__")\n')
+        done = subprocess.run(
+            [sys.executable, '-c', driver, str(SCRIPTS), str(SCRIPTS / 'beyin_v3_hook.py'), '--vault', str(vault),
+             '--state', str(self.root / 'state'), '--harness', 'claude'],
+            input=json.dumps(dict(hook_event_name='Stop', session_id='s', cwd=str(vault))), capture_output=True,
+            encoding='utf-8', env=inherited_env(HOME=str(self.root), BEYIN_V3_NO_SPAWN='1'), cwd=vault)
+        self.assertEqual((done.returncode, done.stderr.splitlines()[-1:]), (0, ['gc False True']), done.stderr)
+
     def test_hooks_work_beside_an_older_files_module(self):
         """An update or rollback that stopped halfway can leave the module without the new function."""
         scripts, vault, state = self.root / 'scripts', self.root / 'kasa', self.root / 'state'

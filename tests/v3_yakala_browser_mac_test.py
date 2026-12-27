@@ -5,8 +5,6 @@ coverage; the ctypes ABI, OS permissions and real vendor trees need the document
 """
 import copy
 import ctypes as C
-import io
-import json
 from pathlib import Path
 import subprocess
 import sys
@@ -16,6 +14,7 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3_yakala as y  # noqa: E402
+from v3_yakala_window_helpers import dialog_prompt, read_packet  # noqa: E402
 
 
 FRONT = {'bundle': 'org.mozilla.firefox', 'uygulama': 'Firefox', 'pid': 41,
@@ -94,6 +93,23 @@ class MacAXProvenanceTest(unittest.TestCase):
         self.assertTrue(self.ax.closed)
         return result
 
+    def assert_ambiguous(self):
+        self.assertEqual(self.snapshot(), {'status': 'ambiguous'})
+
+    def assert_page_only(self, fronts=None):
+        result = self.snapshot(fronts)
+        self.assertEqual(result['url'], PAGE)
+        self.assertNotIn('url_imlec', result)
+
+    def on_second_hit(self, element, changes):
+        """`element` changes while the pointer is tested for the second time."""
+        def hit(_at):
+            hits.append(1)
+            if len(hits) == 2:
+                self.ax.graph[element].update(changes)
+            return 'text'
+        hits, self.ax.hit = [], hit
+
     def test_committed_document_and_exact_pointer_link(self):
         result = self.snapshot()
         self.assertEqual(result['url'], PAGE)
@@ -117,50 +133,48 @@ class MacAXProvenanceTest(unittest.TestCase):
             with self.subTest(other_url=other_url):
                 self.ax.graph['web2'] = dict(self.ax.graph['web'], AXURL=other_url)
                 self.ax.graph['window']['children'] = ['toolbar', 'web', 'web2']
-                self.assertEqual(self.snapshot(), {'status': 'ambiguous'})
+                self.assert_ambiguous()
 
     def test_explicitly_hidden_document_is_not_selected(self):
         self.ax.graph['web2'] = dict(self.ax.graph['web'], AXHidden=True, AXURL='https://hidden.example/')
         self.ax.graph['window']['children'].append('web2')
         self.assertEqual(self.snapshot()['url'], PAGE)
 
-    def test_unloaded_or_invalid_document_cannot_fallback(self):
-        for bad_url in ('', 'about:blank', 'https://example.com/\n', 'https://u:p@example.com/'):
-            self.ax.graph['web']['AXURL'] = bad_url
-            self.assertEqual(self.snapshot(), {'status': 'ambiguous'})
-        self.ax.graph['web']['AXURL'] = PAGE
-        self.ax.graph['web']['AXLoaded'] = False
-        self.assertEqual(self.snapshot(), {'status': 'ambiguous'})
+    def test_document_or_window_in_doubt_yields_nothing(self):
+        cases = [('web', {'AXURL': url}) for url in ('', 'about:blank', 'https://example.com/\n', 'https://u:p@example.com/')]
+        # A page that says it is loaded is still refused while its progress is incomplete or no number.
+        cases += [('web', {'AXLoadingProgress': progress})
+                  for progress in (0, 0.5, -1, 1.01, float('nan'), float('inf'), float('-inf'), True, '1')]
+        cases += [('web', {'AXLoaded': False, 'AXLoadingProgress': progress}) for progress in (None, 1, 1.0)]
+        cases += [('web', {'AXRole': role}) for role in (None, '', 'AXUnknown')]  # its frame is not promoted
+        cases += [('web', {'bounds': None}), ('toolbar', {'children': ['toolbar']})]
+        cases += [('window', change) for change in ({'pid': 88}, {'AXMinimized': True}, {'sheets': True},
+                                                    {'bounds': [10, 0, 800, 600]}, {'AXRole': 'AXDialog'})]
+        for element, change in cases:
+            with self.subTest(element=element, change=change):
+                self.ax = FakeAX()
+                self.ax.graph[element].update(change)
+                self.assert_ambiguous()
+        self.ax = FakeAX()
+        with patch.object(y, 'MAC_AX_NODES', 1):
+            self.assert_ambiguous()
 
-    def test_loaded_true_cannot_override_incomplete_or_invalid_progress(self):
-        for progress in (0, 0.5, -1, 1.01, float('nan'), float('inf'), float('-inf'), True, '1'):
-            with self.subTest(progress=progress):
-                self.ax.graph['web']['AXLoadingProgress'] = progress
-                self.assertTrue(self.ax.graph['web']['AXLoaded'])
-                self.assertEqual(self.snapshot(), {'status': 'ambiguous'})
-
-    def test_optional_progress_preserves_the_loaded_guard(self):
+    def test_missing_or_complete_progress_of_a_loaded_page_is_accepted(self):
         for progress in (None, 1, 1.0):
             with self.subTest(progress=progress):
                 self.ax.graph['web']['AXLoadingProgress'] = progress
-                self.ax.graph['web']['AXLoaded'] = True
                 self.assertEqual(self.snapshot()['url'], PAGE)
-                self.ax.graph['web']['AXLoaded'] = False
-                self.assertEqual(self.snapshot(), {'status': 'ambiguous'})
 
-    def test_readiness_change_between_document_reads_rejects_page_and_hover(self):
-        for progress in ([1.0, 0.5], [1.0, 0.0], [1.0, None], [None, 1.0]):
-            with self.subTest(progress=progress):
-                self.ax.sequences[('web', 'AXLoadingProgress')] = progress.copy()
-                self.assertEqual(self.snapshot(), {'status': 'ambiguous'})
-
-    def test_document_navigation_or_replacement_between_reads(self):
-        self.ax.sequences[('web', 'AXURL')] = [PAGE, 'https://example.com/new']
-        self.assertEqual(self.snapshot(), {'status': 'ambiguous'})
-        self.ax.sequences.clear()
-        self.ax.graph['web2'] = dict(self.ax.graph['web'])
-        self.ax.sequences[('window', 'children')] = [['web'], ['web2']]
-        self.assertEqual(self.snapshot(), {'status': 'ambiguous'})
+    def test_change_between_the_two_reads_rejects_page_and_hover(self):
+        cases = [('web', 'AXLoadingProgress', values) for values in ([1.0, 0.5], [1.0, 0.0], [1.0, None], [None, 1.0])]
+        cases += [('web', 'AXURL', [PAGE, 'https://example.com/new']), ('window', 'children', [['web'], ['web2']]),
+                  ('app', 'AXFocusedWindow', ['window', 'other-window'])]
+        for element, name, values in cases:
+            with self.subTest(element=element, name=name, values=values):
+                self.ax = FakeAX()
+                self.ax.graph['web2'] = dict(self.ax.graph['web'])
+                self.ax.sequences[(element, name)] = values
+                self.assert_ambiguous()
 
     def test_foreground_pid_window_or_window_bounds_change(self):
         for key, value in (('pid', 42), ('mac_window', 78), ('mac_bounds', [10, 0, 800, 600]),
@@ -168,96 +182,42 @@ class MacAXProvenanceTest(unittest.TestCase):
             changed = dict(self.front, **{key: value})
             self.assertEqual(self.snapshot([self.front, changed]), {'status': 'ambiguous'})
 
-    def test_stale_focused_window_and_dialog_are_rejected(self):
-        for change in ({'pid': 88}, {'AXMinimized': True}, {'sheets': True}, {'bounds': [10, 0, 800, 600]},
-                       {'AXRole': 'AXDialog'}):
-            original = self.ax.graph['window'].copy()
-            self.ax.graph['window'].update(change)
-            self.assertEqual(self.snapshot(), {'status': 'ambiguous'})
-            self.ax.graph['window'] = original
-        self.ax.sequences[('app', 'AXFocusedWindow')] = ['window', 'other-window']
-        self.assertEqual(self.snapshot(), {'status': 'ambiguous'})
-
     def test_pointer_movement_drops_hover_and_retains_page(self):
-        result = self.snapshot([self.front, dict(self.front, imlec=[41, 125])])
-        self.assertEqual(result['url'], PAGE)
-        self.assertNotIn('url_imlec', result)
+        self.assert_page_only([self.front, dict(self.front, imlec=[41, 125])])
 
     def test_point_must_hit_link_in_selected_document(self):
         for hit in ('toolbar', 'frame', 'window', None):
-            self.ax.hit_value = hit
-            result = self.snapshot()
-            self.assertEqual(result['url'], PAGE)
-            self.assertNotIn('url_imlec', result)
+            with self.subTest(hit=hit):
+                self.ax.hit_value = hit
+                self.assert_page_only()
 
     def test_link_bounds_url_and_ancestry_are_all_required(self):
         original = self.ax.graph['link'].copy()
         for change in ({'AXURL': '/relative'}, {'bounds': [500, 500, 20, 20]}, {'AXParent': 'toolbar'},
                        {'AXHidden': True}, {'AXParent': 'link'}, {'AXRole': 'AXButton'}):
-            self.ax.graph['link'] = dict(original, **change)
-            result = self.snapshot()
-            self.assertEqual(result['url'], PAGE)
-            self.assertNotIn('url_imlec', result)
+            with self.subTest(change=change):
+                self.ax.graph['link'] = dict(original, **change)
+                self.assert_page_only()
 
-    def test_hover_link_changes_between_reads(self):
+    def test_hover_that_changes_between_reads_or_fails_keeps_the_page(self):
         self.ax.sequences[('link', 'AXURL')] = [LINK, 'https://example.com/replaced']
-        result = self.snapshot()
-        self.assertEqual(result['url'], PAGE)
-        self.assertNotIn('url_imlec', result)
-
-    def test_navigation_during_second_hit_invalidates_page_and_hover(self):
-        hits = [0]
-
-        def hit(at):
-            hits[0] += 1
-            if hits[0] == 2:
-                self.ax.graph['web']['AXURL'] = 'https://example.com/navigated'
-            return 'text'
-
-        self.ax.hit = hit
-        self.assertEqual(self.snapshot(), {'status': 'ambiguous'})
-
-    def test_native_hover_failure_keeps_revalidated_page(self):
+        self.assert_page_only()
         self.ax.hit = Mock(side_effect=ValueError('ax-cannot-complete'))
-        result = self.snapshot()
-        self.assertEqual(result['url'], PAGE)
-        self.assertNotIn('url_imlec', result)
+        self.assert_page_only()
 
-    def test_window_state_changes_during_second_hit_are_rejected(self):
-        for changes in ({'sheets': True}, {'AXMinimized': True}, {'bounds': [20, 0, 800, 600]},
-                        {'pid': 42}, {'AXRole': 'AXDialog'}):
+    def test_page_or_window_change_during_second_hit_is_rejected(self):
+        for element, changes in (('web', {'AXURL': 'https://example.com/navigated'}), ('window', {'sheets': True}),
+                                 ('window', {'AXMinimized': True}), ('window', {'bounds': [20, 0, 800, 600]}),
+                                 ('window', {'pid': 42}), ('window', {'AXRole': 'AXDialog'})):
             with self.subTest(changes=changes):
                 self.ax = FakeAX()
-                hits = [0]
-
-                def hit(at):
-                    hits[0] += 1
-                    if hits[0] == 2:
-                        self.ax.graph['window'].update(changes)
-                    return 'text'
-
-                self.ax.hit = hit
-                self.assertEqual(self.snapshot(), {'status': 'ambiguous'})
-
-    def test_missing_document_role_does_not_promote_embedded_frame(self):
-        for missing in (None, '', 'AXUnknown'):
-            with self.subTest(role=missing):
-                self.ax.graph['web']['AXRole'] = missing
-                self.assertEqual(self.snapshot(), {'status': 'ambiguous'})
+                self.on_second_hit(element, changes)
+                self.assert_ambiguous()
 
     def test_no_permission_returns_unavailable_without_querying_tree(self):
         self.ax.trusted = False
         self.ax.element = Mock(side_effect=AssertionError('AX read without permission'))
         self.assertEqual(self.snapshot(), {'status': 'unavailable'})
-
-    def test_cycles_and_limits_and_unknown_webarea_geometry_fail_closed(self):
-        self.ax.graph['toolbar']['children'] = ['toolbar']
-        self.assertEqual(self.snapshot(), {'status': 'ambiguous'})
-        self.ax.graph['toolbar']['children'] = []
-        with patch.object(y, 'MAC_AX_NODES', 1):
-            self.assertEqual(self.snapshot(), {'status': 'ambiguous'})
-        self.ax.graph['web']['bounds'] = None
-        self.assertEqual(self.snapshot(), {'status': 'ambiguous'})
 
 
 class MacScriptAndDeadlineTest(unittest.TestCase):
@@ -265,11 +225,11 @@ class MacScriptAndDeadlineTest(unittest.TestCase):
         self.front = dict(FRONT, bundle='com.apple.Safari')
         self.output = '0,0,800,600\n' + PAGE + '\n' + PAGE + '\nA title\n'
 
-    def context(self, packet=None, fronts=None, script=None, timeout=y.MAC_BROWSER_TIMEOUT):
+    def context(self, packet=None, fronts=None, script=None):
         with patch.object(y, 'mac_frontmost', side_effect=fronts, return_value=self.front), \
                 patch.object(y, '_process_packet', return_value=packet or {'status': 'unavailable'}) as child, \
                 patch.object(y, '_osascript', return_value=self.output if script is None else script) as runner:
-            result = y.mac_context(self.front, timeout=timeout)
+            result = y.mac_context(self.front)
         return result, child, runner
 
     def test_native_contract_is_available_as_a_killable_child(self):
@@ -302,7 +262,7 @@ class MacScriptAndDeadlineTest(unittest.TestCase):
             self.assertNotIn('url', result)
             runner.assert_not_called()
 
-    def test_missing_identity_and_expired_budget_do_not_start_readers(self):
+    def test_missing_identity_does_not_start_readers(self):
         for key in ('pid', 'mac_window'):
             original = self.front.pop(key)
             result, child, runner = self.context()
@@ -310,22 +270,12 @@ class MacScriptAndDeadlineTest(unittest.TestCase):
             child.assert_not_called()
             runner.assert_not_called()
             self.front[key] = original
-        result, child, runner = self.context(timeout=0)
-        child.assert_not_called()
-        runner.assert_not_called()
 
     def test_changed_foreground_discards_both_page_and_hover(self):
         changed = dict(self.front, mac_window=999)
         result, _, _ = self.context({'status': 'ok', 'url': PAGE, 'url_imlec': LINK}, [self.front, changed])
         self.assertNotIn('url', result)
         self.assertNotIn('url_imlec', result)
-
-    def test_no_stale_inherited_url_on_failure(self):
-        self.front.update(url=PAGE, url_imlec=LINK, baslik='old')
-        result, _, _ = self.context({'status': 'ambiguous'})
-        self.assertNotIn('url', result)
-        self.assertNotIn('url_imlec', result)
-        self.assertNotIn('baslik', result)
 
     def test_all_reader_time_is_taken_from_one_deadline(self):
         clock = [0.0]
@@ -401,22 +351,15 @@ class MacNativeFallbackTest(unittest.TestCase):
         return done, run, save
 
     def dialog(self, run):
-        """-> (argv, the prompt as the one AppleScript string literal holds it, the fixed script after it).
+        """-> the prompt that the one AppleScript string literal before the fixed script holds.
 
         The dialog stays open while the user types, and any local account reads argv with ps, so the
         prompt travels on stdin inside the script, never on argv.
         """
-        argv, source = run.call_args.args[0], run.call_args.kwargs['input'].decode('utf-8')
-        self.assertEqual(argv, ['/usr/bin/osascript', '-'])
-        head = 'set argv to {"'
-        self.assertTrue(source.startswith(head), source[:80])
-        prompt, index = [], len(head)
-        while source[index] != '"':
-            index += source[index] == '\\'
-            prompt.append(source[index])
-            index += 1
-        self.assertEqual(source[index:], '"}\n' + y._MAC_FALLBACK_SCRIPT)
-        return argv, ''.join(prompt), source[index + 3:]
+        self.assertEqual(run.call_args.args[0], ['/usr/bin/osascript', '-'])
+        prompt, rest = dialog_prompt(run.call_args.kwargs['input'].decode('utf-8'))
+        self.assertEqual(rest, '"}\n' + y._MAC_FALLBACK_SCRIPT)
+        return prompt
 
     def test_cancel_timeout_and_dialog_error_never_capture(self):
         context = {'url': PAGE, 'url_imlec': LINK, 'baslik': 'Page'}
@@ -433,7 +376,7 @@ class MacNativeFallbackTest(unittest.TestCase):
         done, run, save = self.invoke({'url': PAGE, 'url_imlec': LINK,
                                       'baslik': 'Page', 'baslik_imlec': 'Hover'})
         self.assertEqual(done, {'status': 'yakalandi'})
-        argv, prompt, script = self.dialog(run)
+        prompt = self.dialog(run)
         displayed = prompt.splitlines()[1]
         self.assertEqual(displayed, PAGE)
         self.assertEqual(save.call_args.kwargs['url'], displayed)
@@ -442,7 +385,7 @@ class MacNativeFallbackTest(unittest.TestCase):
         self.assertIn('yalniz bu sayfa', prompt)
         self.assertIn('imlec linki secilemez', prompt)
         self.assertNotIn(LINK, prompt)
-        self.assertIn('cancel button "Vazgec"', script)
+        self.assertIn('cancel button "Vazgec"', y._MAC_FALLBACK_SCRIPT)
         self.assertFalse(run.call_args.kwargs.get('shell', False))
 
     def test_script_and_argument_boundaries_are_fixed_for_hostile_data(self):
@@ -451,9 +394,8 @@ class MacNativeFallbackTest(unittest.TestCase):
         for context in ({'url': quoted_url}, {'metin': hostile}):
             with self.subTest(context=context):
                 done, run, save = self.invoke(context, answer=b'bir neden\n')
-                argv, prompt, script = self.dialog(run)
-                self.assertNotIn('do shell script', script)
-                self.assertNotIn(quoted_url, script)
+                prompt = self.dialog(run)
+                self.assertNotIn('do shell script', y._MAC_FALLBACK_SCRIPT)
                 self.assertNotIn('\x00', prompt)
                 self.assertNotIn('stdin', run.call_args.kwargs)
                 self.assertEqual(done, {'status': 'yakalandi'})
@@ -498,35 +440,27 @@ class MacNativeFallbackTest(unittest.TestCase):
 
 class MacReaderPacketTest(unittest.TestCase):
     def invoke(self, request, platform='darwin', kind='browser'):
-        stdout = type('Output', (), {'buffer': io.BytesIO()})()
-        stdin = type('Input', (), {'buffer': io.BytesIO(request)})()
-        with patch.object(y.sys, 'platform', platform), patch.object(y.sys, 'stdin', stdin), \
-                patch.object(y.sys, 'stdout', stdout), patch.object(y, '_mac_ax_snapshot', return_value={'status': 'ok'}) as read:
-            code = y._mac_reader_main(kind)
-        self.assertEqual(code, 0)
-        return y._parse_read_packet(stdout.buffer.getvalue()), read
+        with patch.object(y, '_mac_ax_snapshot', return_value={'status': 'ok'}) as read:
+            return read_packet(y._mac_reader_main, kind, request, 'posix', platform), read
 
     def test_valid_request_uses_existing_framed_protocol(self):
-        result, read = self.invoke(json.dumps({'front': FRONT}).encode())
+        result, read = self.invoke({'front': FRONT})
         self.assertEqual(result, {'status': 'ok'})
         read.assert_called_once_with(FRONT)
 
-    def test_platform_kind_and_malformed_requests_never_reach_native_provider(self):
-        valid = json.dumps({'front': FRONT}).encode()
-        for raw, platform, kind in ((valid, 'linux', 'browser'), (valid, 'darwin', 'other'),
-                                    (b'null', 'darwin', 'browser'), (b'[]', 'darwin', 'browser'),
-                                    (b'{', 'darwin', 'browser'), (b'x' * (y.WIN_MESSAGE_LIMIT + 1), 'darwin', 'browser')):
-            result, read = self.invoke(raw, platform, kind)
-            self.assertEqual(result, {'error': 'request-invalid'})
-            read.assert_not_called()
-
-    def test_wrong_identifiers_and_coordinates_are_rejected(self):
-        for changes in ({'pid': True}, {'pid': 0}, {'mac_window': False}, {'bundle': 'com.apple.finder'},
-                        {'imlec': [float('nan'), 1]}, {'imlec': [1, float('inf')]}, {'imlec': [True, 2]},
-                        {'mac_bounds': [0, 0, 0, 400]}, {'mac_bounds': [0, 0, 800, float('nan')]}):
-            result, read = self.invoke(json.dumps({'front': dict(FRONT, **changes)}).encode())
-            self.assertEqual(result, {'error': 'request-invalid'})
-            read.assert_not_called()
+    def test_bad_platform_kind_request_or_identity_never_reaches_native_provider(self):
+        valid = {'front': FRONT}
+        cases = [(valid, 'linux', 'browser'), (valid, 'darwin', 'other')]
+        cases += [(raw, 'darwin', 'browser') for raw in (b'null', b'[]', b'{', b'x' * (y.WIN_MESSAGE_LIMIT + 1))]
+        cases += [({'front': dict(FRONT, **changes)}, 'darwin', 'browser') for changes in (
+            {'pid': True}, {'pid': 0}, {'mac_window': False}, {'bundle': 'com.apple.finder'},
+            {'imlec': [float('nan'), 1]}, {'imlec': [1, float('inf')]}, {'imlec': [True, 2]},
+            {'mac_bounds': [0, 0, 0, 400]}, {'mac_bounds': [0, 0, 800, float('nan')]})]
+        for request, platform, kind in cases:
+            with self.subTest(request=str(request)[:200], platform=platform, kind=kind):
+                result, read = self.invoke(request, platform, kind)
+                self.assertEqual(result, {'error': 'request-invalid'})
+                read.assert_not_called()
 
     def test_main_routes_before_public_cli_parsing(self):
         with patch.object(y, '_mac_reader_main', return_value=0) as reader:

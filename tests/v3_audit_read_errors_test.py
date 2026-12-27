@@ -102,7 +102,6 @@ class AuditReadErrorsTest(unittest.TestCase):
 
         walk = [(str(self.a.parent), [], ['a.md', 'b.md', 'c.md'])]
         with patch.object(Path, 'read_bytes', fail), patch.object(audit.os, 'walk', return_value=walk):
-            self.assertEqual(len(audit.scan_audit_candidates(self.vault)), 2)
             self.assert_scan_error()
 
     def test_directory_enumeration_error_is_not_a_complete_scan(self):
@@ -114,7 +113,6 @@ class AuditReadErrorsTest(unittest.TestCase):
             return original(path)
 
         with patch.object(audit.os, 'scandir', fail):
-            self.assertEqual(audit.scan_audit_candidates(self.vault), [])
             self.assert_scan_error()
 
     def test_explicit_archive_target_read_error_is_sanitized(self):
@@ -127,7 +125,7 @@ class AuditReadErrorsTest(unittest.TestCase):
             return original(path, *args, **kwargs)
 
         with patch.object(Path, 'read_bytes', fail):
-            self.assertEqual(len(audit.scan_audit_candidates(self.vault)), 2)
+            self.assertEqual(len(audit.scan_audit_candidates(self.vault)), 2)  # the walk never opens the target
             self.assert_scan_error('archive/target.md')
 
     def test_excluded_directories_remain_unread_and_invalid_frontmatter_is_skipped(self):
@@ -147,10 +145,8 @@ class AuditReadErrorsTest(unittest.TestCase):
         self.assertEqual(len(report['findings']), 1)
         self.assertNotIn('PRIVATE-CANARY', json.dumps(report))
 
-    def test_default_helpers_keep_best_effort_read_behavior(self):
+    def test_every_note_unreadable_is_an_error_too(self):
         with patch.object(Path, 'read_bytes', side_effect=OSError('PRIVATE-CANARY')):
-            self.assertIsNone(audit._auditable(self.a, 'knowledge/a.md'))
-            self.assertEqual(audit.scan_audit_candidates(self.vault), [])
             self.assert_scan_error()
 
     def test_healthy_report_shape_and_missing_target_behavior_are_unchanged(self):

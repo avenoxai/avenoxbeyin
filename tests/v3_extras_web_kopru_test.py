@@ -768,6 +768,10 @@ class WebKopruPackTest(unittest.TestCase):
                                              "Sonraki_adim: ölçüm ekibi belirleyecek"])
         self.assertEqual(found[0]["kararlar"], ["Tarih: teslim 5 Ocak"])
         self.assertEqual(found[0]["sonraki_adim"], "Sipariş ver")
+        # `TARİH`.lower() keeps a combining dot: the item is still no field, and a date given twice is still given twice.
+        found = notes("tarih: 2026-12-24\nproje: Sera\nozet:\n- Bir\n- TARİH: teslim 5 Ocak\n- İki\nkararlar:\n- Üç\n")
+        self.assertEqual((found[0]["ozet"], found[0]["kararlar"]), (["Bir", "TARİH: teslim 5 Ocak", "İki"], ["Üç"]))
+        self.assertEqual(notes("TARİH: 2026-12-24\ntarih: 2026-12-25\nproje: Sera\nozet:\n- Bir\n"), [])
         # A block whose fields are bullets themselves is read as before.
         found = notes("- tarih: 2026-12-24\n- proje: Sera\n- ozet:\n- Bir\n- sonraki_adim: Sipariş ver\n")
         self.assertEqual((found[0]["proje"], found[0]["ozet"], found[0]["sonraki_adim"]), ("Sera", ["Bir"], "Sipariş ver"))

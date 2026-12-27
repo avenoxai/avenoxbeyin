@@ -143,7 +143,7 @@ def _live(vault, source, target, index):
             continue
         inside = True
         relative = Path(os.path.relpath(os.path.normpath(path), vault)).as_posix()
-        if _exists(path) or _key(relative) in index:
+        if _exists(path) or not _absolute(target) and _key(relative) in index:
             return True
     return False if inside else None
 

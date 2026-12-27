@@ -6,19 +6,13 @@ same state directory, or settings made through `beyin.py yakala` stay invisible 
 """
 import importlib.util
 import json
-import os
 from pathlib import Path
-import subprocess
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import clean_environ, inherited_env
-
-ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = ROOT / 'template/.claude/scripts'
-SOURCE = SCRIPTS / 'beyin_v3_yakala.py'
+from v3_package_helpers import clean_environ
+from v3_yakala_helpers import ROOT, SCRIPTS, CopiedCliCase
 
 
 def _load(name, path):
@@ -30,7 +24,7 @@ def _load(name, path):
 
 
 CLI = _load('beyin_v3_cli_state_pin_under_test', ROOT / 'scripts/beyin_v3.py')
-YAKALA = _load('beyin_v3_yakala_state_pin_under_test', SOURCE)
+YAKALA = _load('beyin_v3_yakala_state_pin_under_test', SCRIPTS / 'beyin_v3_yakala.py')
 NOTICE = _load('beyin_v3_yakala_notice_state_pin_under_test', SCRIPTS / 'beyin_v3_yakala_notice.py')
 KEY = '0123456789abcdef'
 
@@ -51,24 +45,7 @@ def entry_state(vault, raw):
     return CLI.default_state(vault)
 
 
-class YakalaStatePinTest(unittest.TestCase):
-    def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix='yakala-state-pin-')
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name).resolve()
-        self.vault = self.root / 'vault'
-        self.home = self.root / 'home'
-        self.cwd = self.root / 'neutral'
-        for folder in (self.vault, self.home, self.cwd):
-            folder.mkdir()
-        self.env = dict(HOME=str(self.home), USERPROFILE=str(self.home),
-                        XDG_STATE_HOME=str(self.root / 'xdg'),
-                        LOCALAPPDATA=str(self.home / 'local'), APPDATA=str(self.home / 'roaming'),
-                        BEYIN_UPDATES_OFF='1', BEYIN_V3_NO_SPAWN='1')
-
-    def pin(self, raw):
-        (self.vault / '.beyin-runtime.json').write_text(json.dumps({'state': raw}), encoding='utf-8')
-
+class YakalaStatePinTest(CopiedCliCase):
     def test_standalone_entry_uses_the_local_state_beyin_py_redirects_to(self):
         foreign = foreign_default_pin()
         self.pin(foreign)
@@ -81,16 +58,8 @@ class YakalaStatePinTest(unittest.TestCase):
         local.mkdir(parents=True)
         (local / YAKALA.STATE_FILE).write_text(json.dumps({'klasor': inbox}), encoding='utf-8')
 
-        env = inherited_env(PATH='', **self.env)
-        env.pop('PYTHONPATH', None)
-        env.pop('PYTHONHOME', None)
         # The way the hotkey popup and listener launch Yakala: the module, the vault, no state.
-        result = subprocess.run([sys.executable, '-I', '-S', str(SOURCE), '--vault', str(self.vault), '--json',
-                                 'ekle', '--metin', 'Sentetik kaynak metni', '--baslik', 'Pin denemesi'],
-                                cwd=self.cwd, env=env, capture_output=True, text=True,
-                                encoding='utf-8', timeout=120)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        captured = json.loads(result.stdout)
+        captured = self.command('ekle', '--metin', 'Sentetik kaynak metni', '--baslik', 'Pin denemesi')
         self.assertEqual(captured['status'], 'yakalandi')
         self.assertEqual(Path(captured['path']).parts[0], inbox, captured['path'])
 

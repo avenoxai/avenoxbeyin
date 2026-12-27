@@ -1,6 +1,6 @@
 from contextlib import closing
 from pathlib import Path
-import unittest,tempfile,sqlite3,json
+import itertools,unittest,tempfile,sqlite3,json
 import trial,engine,research,modelio
 from unittest.mock import patch
 class Boundary(unittest.TestCase):
@@ -98,5 +98,7 @@ class Boundary(unittest.TestCase):
         self.assertEqual(engine.independent(refs,['a','b']),1)
         self.assertEqual(engine.independent(refs,['d','c']),1)
         self.assertEqual(engine.independent(refs,['a','c']),2)
+        refs={k:dict(doc_id='A',text=k,start=i,end=j) for k,i,j in [('wide',1,3),('first',1,1),('last',3,3)]}
+        for ids in itertools.permutations(refs):self.assertEqual(engine.independent(refs,ids),2)
 
 if __name__=='__main__':unittest.main()

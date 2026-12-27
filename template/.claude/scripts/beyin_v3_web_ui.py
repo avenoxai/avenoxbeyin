@@ -3,8 +3,7 @@
 Shipped as Python text because the update package carries only beyin_v3*.py runtime files.
 Nothing here loads from the network: no CDN, no web font, no remote image. The script builds
 every element with textContent, never innerHTML, so vault text cannot become markup; the CSP
-in beyin_v3_web.py allows only these same-origin files. The palette follows the contributed
-"Citrus" design (#423): dark slate surfaces with a lemon accent.
+in beyin_v3_web.py allows only these same-origin files.
 """
 import html
 
@@ -12,7 +11,7 @@ APP_CSS = r"""
 :root {
   --zemin: #0a0e14; --panel: #161b22; --panel-2: #1c2026; --cizgi: #30363d;
   --metin: #dfe2eb; --soluk: #8b949e; --limon: #f9d71c; --limon-koyu: #f5c518;
-  --yesil: #67df70; --kirmizi: #ffb4ab; --mavi: #8ab4f8;
+  --yesil: #67df70; --kirmizi: #ffb4ab;
   --yazi: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
 }
@@ -127,7 +126,7 @@ APP_JS = r"""
     never_seen: ['Hook henüz çalışmadı', 'uyari'], needs_attention: ['Dikkat gerekiyor', 'kotu'] };
   const ESITLEME = { succeeded: 'tamamlandı', degraded: 'uyarılarla tamamlandı', conflict: 'çakışma var' };
   const HAFIZA = { within_limit: 'Sınır içinde', limit_off: 'Sınır kapalı', planned: 'Taşınacak', needs_rewrite: 'Elle kısaltılmalı',
-    deferred_active_sessions: 'Çalışan oturumlar bekleniyor',
+    deferred_active_sessions: 'Yeni kartlar bekletiliyor',
     needs_attention: 'Dikkat', compacted: 'Taşındı', ok: 'Sağlıklı', dry_run: 'Önizleme', conflict: 'Başka bir işlem sürüyor' };
   if (!CSRF) { return; }
 
@@ -174,7 +173,10 @@ APP_JS = r"""
     const response = await fetch('.' + path, options);
     let data = null;
     try { data = await response.json(); } catch (error) { data = null; }
-    if (response.status === 401) { window.location.replace('/'); }
+    if (response.status === 401) {  // the login page would discard a task that is not saved yet
+      const form = $('yeni-gorev');
+      if (!form.baslik.value && !form.aciklama.value) { window.location.replace('/'); }
+    }
     if (!response.ok) { throw new Error((data && data.mesaj) || ('HTTP ' + response.status)); }
     return data;
   }

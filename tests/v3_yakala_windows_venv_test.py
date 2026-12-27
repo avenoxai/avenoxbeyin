@@ -5,30 +5,18 @@ its own child. The broker accepts READY only from the process it started, so eve
 must start the base interpreter directly, with __PYVENV_LAUNCHER__ naming the venv, as CPython's
 multiprocessing does (bpo-35797).
 """
-import ctypes
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import textwrap
-import threading
 import unittest
 from unittest.mock import patch
 
 from v3_package_helpers import inherited_env
-from v3_yakala_windows_test import FakeSession, MODULE, SCRIPTS, WINDOWS, wait_until, yakala as y
-
-
-class _Sys:
-    """The module's view of `sys`: chosen values over the real module."""
-
-    def __init__(self, **values):
-        self.__dict__.update(values)
-
-    def __getattr__(self, name):
-        return getattr(sys, name)
+from v3_yakala_window_helpers import listen
+from v3_yakala_windows_test import FakeSession, MODULE, SCRIPTS, WINDOWS, WindowsEyes, wait_until, yakala as y
 
 
 class _Stop(OSError):
@@ -58,9 +46,9 @@ class WindowsVenvCommandTest(unittest.TestCase):
         raise _Stop('captured')
 
     def use_sys(self, platform='win32', executable=None, base=None, in_venv=True):
-        fake = _Sys(platform=platform, executable=str(executable or self.venv / 'pythonw.exe'),
-                    _base_executable=str(base or self.base / 'pythonw.exe'),
-                    prefix=str(self.venv.parent if in_venv else self.base), base_prefix=str(self.base))
+        fake = WindowsEyes(sys, platform=platform, executable=str(executable or self.venv / 'pythonw.exe'),
+                           _base_executable=str(base or self.base / 'pythonw.exe'),
+                           prefix=str(self.venv.parent if in_venv else self.base), base_prefix=str(self.base))
         patcher = patch.object(y, 'sys', fake)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -68,23 +56,13 @@ class WindowsVenvCommandTest(unittest.TestCase):
     def listener_spawn(self):
         """Run the real listener until its first warm popup is started; return (command, env)."""
         session = FakeSession()
+        session.install(self)
         for patcher in (
-                patch.object(y, '_WIN32', (session, session)),
-                patch.object(ctypes, 'get_last_error', session.get_error, create=True),
-                patch.object(ctypes, 'set_last_error', session.set_error, create=True),
                 patch.object(y, '_clipboard_sequence', return_value=10),
                 patch.object(y, '_OwnedProcess', side_effect=self.capture)):
             patcher.start()
             self.addCleanup(patcher.stop)
-        result = {}
-
-        def listen():
-            try:
-                result['code'] = y.listen_windows(self.vault, MODULE, spec='ctrl+alt+b', state=self.state)
-            except SystemExit as exc:
-                result['code'] = exc.code
-        thread = threading.Thread(target=listen, daemon=True)
-        thread.start()
+        thread, _result = listen(self.vault, MODULE, 'ctrl+alt+b', self.state)
         try:
             self.assertTrue(wait_until(lambda: bool(self.spawned), 10))
         finally:

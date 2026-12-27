@@ -87,7 +87,7 @@ class ContextRefreshTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         records = json.loads(result.stdout)['records']
         self.assertEqual([r['id'] for r in records], ['due', 'future', 'field-hit'])
-        self.assertEqual(len({r['score'] for r in records}), 1)
+        self.assertEqual(records[0]['score'], records[1]['score'])
 
     def test_unscoped_due_tie_survives_term_iteration_order(self):
         from unittest.mock import patch
@@ -147,13 +147,13 @@ class ContextRefreshTest(unittest.TestCase):
                 ('Zorblatt', ('--list',), ['zorblatt'], {'zorblatt': 'zorblat'}),
                 ('Zorblat', (), [], None),
                 ('Zorblat Zorbat', (), ['zorbat'], None),
-                ('Sorblat', (), ['sorblat'], None),
+                ('Sorblat', (), ['sorblat'], {'sorblat': 'zorblat'}),  # no note knows the word: one letter off is a typo
                 ('Vexnor', (), ['vexnor'], None)):
             with self.subTest(query=query, flags=flags):
                 proc = self.run_cli('context', query, *flags)
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 output = json.loads(proc.stdout)
-                ids = [] if query in ('Sorblat', 'Vexnor') else ['calibration']
+                ids = [] if query == 'Vexnor' else ['calibration']
                 self.assertEqual([r['id'] for r in output['records']], ids)
                 self.assertEqual(output['abstained'], not ids)
                 self.assertEqual(output['unmatched_terms'], unmatched)
@@ -174,8 +174,9 @@ class ContextRefreshTest(unittest.TestCase):
         clipped = json.loads(self.run_cli('context', query, '--budget-chars', '1500').stdout)
         self.assertEqual([r['id'] for r in clipped['records']], ['calibration'])
         self.assertTrue(clipped['records'][0]['text_truncated'])
-        self.assertNotIn('Zorblat', clipped['records'][0]['text'])
-        self.assertNotIn('corrected_terms', clipped)
+        # The excerpt is cut around the word that was meant, and only what it shows is named.
+        self.assertIn('Zorblat', clipped['records'][0]['text'])
+        self.assertEqual(clipped['corrected_terms'], {'zorbat': 'zorblat', 'truncatd': 'truncated'})
         empty = json.loads(self.run_cli('context', query, '--budget-chars', '0').stdout)
         self.assertTrue(empty['abstained'])
         self.assertNotIn('corrected_terms', empty)
@@ -297,7 +298,8 @@ class ContextRefreshTest(unittest.TestCase):
     def test_no_sync_source_cli_does_not_create_bytecode(self):
         from v3_package_helpers import snapshot
         checkout = Path(self.temp.name) / 'read-only checkout'
-        for name in ('scripts/beyin_v3.py', 'template/.claude/scripts/beyin_v3.py'):
+        for name in ('scripts/beyin_v3.py', *('template/.claude/scripts/beyin_v3' + part + '.py' for part in (
+                '', '_search', '_passage', '_evidence', '_files', '_index', '_source_paths'))):
             target = checkout / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / name, target)

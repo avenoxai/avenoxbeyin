@@ -5,27 +5,20 @@ a pipe, a huge file or a deeply nested frontmatter value. Card readers must skip
 without blocking, streaming without end or raising, so SessionStart and the other cards keep working.
 A status update (bitti, isle, the agent) must not drop list or flow properties such as a private tag.
 """
-from pathlib import Path
 import contextlib
 import io
 import json
 import os
 import subprocess
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import inherited_env, isolate_user_state
-
-ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = ROOT / 'template/.claude/scripts'
-sys.path.insert(0, str(SCRIPTS))
-import beyin_v3 as engine  # noqa: E402
-import beyin_v3_sync as sync  # noqa: E402
-import beyin_v3_yakala as yakala  # noqa: E402
-import beyin_v3_yakala_notice as notice  # noqa: E402
-isolate_user_state(yakala)
+from v3_package_helpers import inherited_env
+from v3_yakala_helpers import SCRIPTS, YakalaCase, yakala
+import beyin_v3 as engine
+import beyin_v3_sync as sync
+import beyin_v3_yakala_notice as notice
 
 CARD = ('---\ntur: yakala\ndurum: bekliyor\nkaynak_turu: makale\nbaslik: Ekstre\n'
         'url: https://example.com/{name}\nvisibility: internal\n{extra}---\n\n# Ekstre\n\n## Neden\n\nOzetle\n')
@@ -35,16 +28,17 @@ def card(name, extra='', status='bekliyor'):
     return CARD.format(name=name, extra=extra).replace('durum: bekliyor', 'durum: ' + status)
 
 
-class YakalaCardReadWriteTest(unittest.TestCase):
+class YakalaCardReadWriteTest(YakalaCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='yakala-card-rw-')
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
-        self.vault = self.root / 'vault'
-        self.state = self.root / 'state'
+        super().setUp()
         self.inbox = self.vault / yakala.DEFAULT_INBOX
         self.inbox.mkdir(parents=True)
         (self.inbox / 'gercek.md').write_text(card('gercek'), encoding='utf-8')
+
+    def finish(self, name):
+        with contextlib.redirect_stdout(io.StringIO()):
+            yakala.main(['bitti', name, '--json'], vault=self.vault, state=self.state)
+        return yakala.find_card(self.vault, name, self.state)
 
     def run_reader(self, code, blocked='card reader blocked on a non-regular inbox entry'):
         """Run a reader in a child, so a read that blocks fails the test instead of hanging it."""
@@ -75,24 +69,8 @@ class YakalaCardReadWriteTest(unittest.TestCase):
         self.assertEqual(result['pending'], 1)
         self.assertEqual(result['cards'], ['gercek'])
 
-    def test_linked_card_is_not_read(self):
-        outside = self.root / 'disarida.md'
-        outside.write_text(card('disarida'), encoding='utf-8')
-        try:
-            (self.inbox / 'bagli.md').symlink_to(outside)
-        except (OSError, NotImplementedError) as exc:  # Windows without the symlink privilege
-            self.skipTest('symlinks unavailable: ' + str(exc))
-        self.assertEqual([item['id'] for item in yakala.cards(self.vault, self.state)], ['gercek'])
-        self.assertEqual(yakala.pending(self.vault, self.state), 1)
-        self.assertIn('Yakalanan 1 kaynak bekliyor', notice.session_notice(self.vault, self.state))
-
     def test_linked_or_oversized_card_is_not_read(self):
-        outside = self.root / 'disarida.md'
-        outside.write_text(card('disarida'), encoding='utf-8')
-        try:
-            (self.inbox / 'bagli.md').symlink_to(outside)
-        except (OSError, NotImplementedError) as exc:  # Windows without the symlink privilege
-            self.skipTest('symlinks unavailable: ' + str(exc))
+        self.link(self.inbox / 'bagli.md', self.file('disarida.md', card('disarida')))
         (self.inbox / 'buyuk.md').write_text(card('buyuk') + 'x' * 4096, encoding='utf-8')
         with patch.object(yakala, 'CARD_BYTES', 2048), patch.object(notice, 'CARD_BYTES', 2048):
             self.assertEqual([item['id'] for item in yakala.cards(self.vault, self.state)], ['gercek'])
@@ -108,11 +86,9 @@ class YakalaCardReadWriteTest(unittest.TestCase):
         listed = yakala.listing(self.vault, state=self.state)
         self.assertEqual(sorted(row['id'] for row in listed['kartlar']), ['derin', 'gercek'])
         self.assertEqual(yakala.find_card(self.vault, 'gercek', self.state)['meta']['durum'], 'bekliyor')
-        with contextlib.redirect_stdout(io.StringIO()):
-            yakala.main(['bitti', 'derin', '--json'], vault=self.vault, state=self.state)
+        self.assertEqual(self.finish('derin')['meta']['durum'], 'islendi')
         text = (self.inbox / 'derin.md').read_text(encoding='utf-8')
         self.assertIn(deep, text, 'the unparsed value is kept as it was')
-        self.assertEqual(yakala.find_card(self.vault, 'derin', self.state)['meta']['durum'], 'islendi')
 
     def test_unterminated_escaped_value_is_parsed_in_linear_time(self):
         # A frontmatter value that opens a string and never closes it must cost one pass, like
@@ -180,16 +156,12 @@ class YakalaCardReadWriteTest(unittest.TestCase):
 
     def test_queue_does_not_read_a_card_that_became_a_link(self):
         first, second = self.two_text_cards()
-        outside = self.root / 'disarida.txt'
-        outside.write_text('DISARIDAKI-ISARET\n', encoding='utf-8')
+        outside = self.file('disarida.txt', 'DISARIDAKI-ISARET\n')
+        self.link(self.root / 'deneme-baglanti', outside)
 
         def swap():
             second.unlink()
             second.symlink_to(outside)
-        try:
-            os.symlink(outside, self.root / 'deneme-baglanti')
-        except (OSError, NotImplementedError) as exc:  # Windows without the symlink privilege
-            self.skipTest('symlinks unavailable: ' + str(exc))
         result = self.run_queue(swap)
         rows = {row['id']: row for row in result['kartlar']}
         self.assertEqual(rows[first.stem]['durum'], 'cikarildi')
@@ -202,17 +174,13 @@ class YakalaCardReadWriteTest(unittest.TestCase):
 
     def test_queue_does_not_commit_over_a_card_that_became_a_link_during_its_extract(self):
         first, _ = self.two_text_cards()
-        outside = self.root / 'disarida.md'
-        outside.write_text(first.read_text(encoding='utf-8'), encoding='utf-8')
+        before = first.read_text(encoding='utf-8')
+        outside = self.file('disarida.md', before)
+        self.link(self.root / 'deneme-baglanti', outside)
 
         def swap():
             first.unlink()
             first.symlink_to(outside)  # the same bytes, behind a link
-        try:
-            os.symlink(outside, self.root / 'deneme-baglanti')
-        except (OSError, NotImplementedError) as exc:
-            self.skipTest('symlinks unavailable: ' + str(exc))
-        before = outside.read_text(encoding='utf-8')
         result = self.run_queue(swap)
         row = {row['id']: row for row in result['kartlar']}[first.stem]
         self.assertEqual(row['durum'], 'hata')
@@ -236,12 +204,10 @@ class YakalaCardReadWriteTest(unittest.TestCase):
 
         self.assertEqual({name: visibility(name) for name in variants}, dict.fromkeys(variants, 'private'))
         for name, extra in variants.items():
-            with contextlib.redirect_stdout(io.StringIO()):
-                yakala.main(['bitti', name, '--json'], vault=self.vault, state=self.state)
+            meta = self.finish(name)['meta']
             text = (self.inbox / (name + '.md')).read_text(encoding='utf-8')
             self.assertIn(extra, text, name)
             self.assertEqual(visibility(name), 'private', name)
-            meta = yakala.find_card(self.vault, name, self.state)['meta']
             self.assertEqual((meta['durum'], meta['visibility']), ('islendi', 'internal'), name)
             self.assertTrue(meta.get('islendi'), name)
 
@@ -273,10 +239,7 @@ class YakalaCardReadWriteTest(unittest.TestCase):
                 encoding='utf-8')
         for index, separator in enumerate(separators):
             name = 'ayirici-%d' % index
-            with contextlib.redirect_stdout(io.StringIO()):
-                yakala.main(['bitti', name, '--json'], vault=self.vault, state=self.state)
-            found = yakala.find_card(self.vault, name, self.state)
-            self.assertIsNotNone(found, repr(separator))
+            found = self.finish(name)
             self.assertEqual((found['meta']['durum'], found['meta']['not'], found['meta']['baslik']),
                              ('islendi', 'synced', 'Kart'), repr(separator))
             self.assertTrue(found['body'].startswith(body), repr(separator))  # bitti appends its own section

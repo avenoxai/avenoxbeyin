@@ -1,8 +1,6 @@
 """A post under the pointer (X, Instagram) is named by its own permalink, never by a guess."""
 import contextlib
 import ctypes as C
-import io
-import json
 from pathlib import Path
 import sys
 import types
@@ -12,6 +10,7 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3_yakala as y
+from v3_yakala_window_helpers import read_packet  # noqa: E402
 
 POST = 'https://x.com/Avenoxai/status/2111140017993310368'
 QUOTE = 'https://x.com/thsottiaux/status/2111244596131111253'
@@ -72,12 +71,12 @@ class QuotedPostTest(unittest.TestCase):
             self.assertEqual(y.windows_hovered_link(42, 'chrome', extra=extra), (None, None))
             self.assertEqual(extra, {})
 
-    def test_opera_snapshot_quote_reaches_the_hovered_link(self):
+    def test_opera_snapshot_quote_reaches_the_context(self):
         snapshot = {'value': 'https://x.com/home', 'hover_value': POST, 'hover_name': 'Avenox', 'hover_quote': QUOTE}
-        with patch.object(y, '_windows_opera_snapshot', return_value=snapshot):
-            extra = {}
-            self.assertEqual(y.windows_hovered_link(42, 'opera', extra=extra), (POST, 'Avenox'))
-            self.assertEqual(extra, {'quote': QUOTE})
+        with patch.object(y, '_windows_document_snapshot', return_value=snapshot), \
+                patch.object(y, '_win_foreground', return_value=42):
+            context = y.windows_enrich({'hwnd': 42, 'uygulama': 'opera'})
+        self.assertEqual((context['url_imlec'], context['baslik_imlec'], context['url_alinti']), (POST, 'Avenox', QUOTE))
 
 
 class PostSiteTest(unittest.TestCase):
@@ -196,12 +195,8 @@ class ArticleScopeTest(unittest.TestCase):
 
     def test_reader_passes_posts_and_rejects_a_non_boolean(self):
         def run(request):
-            stdin = types.SimpleNamespace(buffer=io.BytesIO(json.dumps(request).encode('utf-8')))
-            stdout = types.SimpleNamespace(buffer=io.BytesIO())
-            with patch.object(y.sys, 'stdin', stdin), patch.object(y.sys, 'stdout', stdout), \
-                    patch.object(y.os, 'name', 'nt'), patch.object(y, '_uia_link_at_cursor', return_value=None) as link:
-                y._windows_reader_main('uia_link')
-            return y._parse_read_packet(stdout.buffer.getvalue()), link
+            with patch.object(y, '_uia_link_at_cursor', return_value=None) as link:
+                return read_packet(y._windows_reader_main, 'uia_link', request), link
         for request, posts in (({'hwnd': 42}, False), ({'hwnd': 42, 'posts': True}, True)):
             with self.subTest(request=request):
                 result, link = run(request)
@@ -225,16 +220,32 @@ class ArticleScopeTest(unittest.TestCase):
 
 
 class PostTitleTest(unittest.TestCase):
-    def test_x_title_is_handle_and_text_after_the_time_link(self):
-        article = 'Varun Mohan Verified account @_mohansolo 2 hours ago Lots of excitement   for Argon'
-        self.assertEqual(y._post_title('https://x.com/_mohansolo/status/1', article, '2 hours ago'),
-                         '@_mohansolo: Lots of excitement for Argon')
+    def title(self, handle, article, time):
+        return y._post_title('https://x.com/' + handle + '/status/1', article, time)
 
-    def test_localised_or_missing_time_keeps_the_article_text(self):
-        article = 'Varun Mohan Onaylanmış hesap @_mohansolo 2 saat Metin'
-        self.assertEqual(y._post_title('https://x.com/_mohansolo/status/1', article, '2 saat'), '@_mohansolo: Metin')
-        self.assertEqual(y._post_title('https://x.com/_mohansolo/status/1', article, ''), article)
-        self.assertEqual(y._post_title('https://x.com/_mohansolo/status/1', 'Varun 2h', '2h'), '@_mohansolo')
+    def test_x_title_is_handle_and_text_after_the_time_link(self):
+        for handle, article, time, text in (
+                ('_mohansolo', 'Varun Mohan Verified account @_mohansolo 2 hours ago Lots of excitement   for Argon',
+                 '2 hours ago', ': Lots of excitement for Argon'),
+                ('_mohansolo', 'Varun Mohan Onaylanmış hesap @_mohansolo 2 saat Metin', '2 saat', ': Metin'),
+                ('_mohansolo', 'Varun 2h', '2h', ''),
+                # The time inside the handle or the display name is not the split.
+                ('abc2h', 'Author @abc2h · 2h Actual post', '2h', ': Actual post'),
+                ('normal', '2h channel @normal · 2h Actual post', '2h', ': Actual post'),
+                ('normal', 'Channel 2h @normal · 2h Actual post', '2h', ': Actual post'),
+                ('normal', 'Channel 2h @normal 2h Actual post', '2h', ': Actual post'),
+                ('ABC2h', 'Author @abc2H · 2h Actual post', '2h', ': Actual post'),
+                # The header omits the handle and the body mentions it after the real time.
+                ('alice', 'Alice 2h Follow @alice', '2h', ': Follow @alice'),
+                ('alice', 'Alice 2h Follow @alice back in 2h please', '2h', ': Follow @alice back in 2h please')):
+            with self.subTest(article=article):
+                self.assertEqual(self.title(handle, article, time), '@' + handle + text)
+
+    def test_missing_time_keeps_the_whole_article(self):
+        for handle, article, time in (('_mohansolo', 'Varun Mohan Onaylanmış hesap @_mohansolo 2 saat Metin', ''),
+                                      ('abc2h', '2h display name @abc2h Without a time link', '2h')):
+            with self.subTest(article=article):
+                self.assertEqual(self.title(handle, article, time), article)
 
     def test_instagram_keeps_text_and_titles_are_bounded(self):
         self.assertEqual(y._post_title('https://www.instagram.com/p/abcde/', 'Photo by VL STUDIO', 'x'), 'Photo by VL STUDIO')

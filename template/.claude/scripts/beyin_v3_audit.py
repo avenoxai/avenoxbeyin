@@ -1,12 +1,7 @@
-"""Advisory memory auditor: evaluates notes for near-duplicates, staleness, and status contradictions (#372).
+"""Advisory memory auditor: evaluates notes for near-duplicates, staleness, and status contradictions.
 
-Local-first, deterministic, and strictly read-only:
-- Compares candidate notes across knowledge, projects, and notes directories.
-- Measures lexical overlap (containment and Jaccard) using V3 stemmer and stopwords.
-- Identifies status/outcome contradictions across time (antonym pairs).
-- Generates actionable, non-destructive advice (superseding, consolidation, linking).
-- Respects privacy (visibility: private) and untrusted boundaries.
-- Never deletes, merges, or modifies any user notes.
+Deterministic and strictly read-only: it only advises, never changes a note, and leaves private and
+untrusted notes out.
 """
 from __future__ import annotations
 
@@ -18,11 +13,6 @@ from pathlib import Path
 import re
 import sqlite3
 import stat
-import sys
-
-_MODULE_DIR = str(Path(__file__).resolve().parent)
-if _MODULE_DIR not in sys.path:
-    sys.path.insert(0, _MODULE_DIR)
 
 # No local fallback: a weaker copy of the kasa-word list would silently widen what the
 # report may print. The runtime modules always ship next to this file.
@@ -58,9 +48,8 @@ STATUS_ANTIPAIRS = [
         {"dogrulandi", "dogrulanmis", "verified", "passed", "kanitlandi", "onaylandi", "gecerli"},
         {"dogrulanmadi", "dogrulanmamis", "unverified", "failed", "kanitlanmadi", "reddedildi", "gecersiz"},
     ),
-    # Calisiyor / Calismiyor (Operational state). "acik", "kapali", "canli" and "devam" name no
-    # state in most Turkish prose ("acik kaynak", "canli yayin", "devam etti"); in a measured
-    # 855-note vault they produced 10 of 13 contradictions between live notes.
+    # Calisiyor / Calismiyor (Operational state). "acik", "kapali", "canli" and "devam" stay out: they name
+    # no state in most Turkish prose ("acik kaynak", "canli yayin", "devam etti").
     (
         {"calisiyor", "working", "aktif", "active"},
         {"calismiyor", "broken", "pasif", "inactive", "calismadi"},
@@ -103,20 +92,12 @@ SYSTEM_EXCLUDED_FILES = {
 }
 
 
-def parse_frontmatter_and_body(text: str) -> tuple[dict, str]:
-    """Frontmatter through the sync engine's parser, so a BOM, YAML booleans and Obsidian
-    lists read exactly as they do for context. Raises ValueError for frontmatter the
-    engine would not index either."""
-    meta, body = _parse_note(text)
-    return meta, body.strip()
-
-
 def _scan_error(_error):
     """An incomplete explicit audit is not a healthy report; never expose raw file errors."""
     raise OSError('audit source scan failed') from None
 
 
-def _auditable(path: Path, rel_path: str, *, strict: bool = False) -> tuple[dict, str] | None:
+def _auditable(path: Path, rel_path: str) -> tuple[dict, str] | None:
     """(metadata, body) when a note may appear in the report, else None.
 
     The context boundary, not a looser copy of it: no symlink (the folder check would name
@@ -132,13 +113,12 @@ def _auditable(path: Path, rel_path: str, *, strict: bool = False) -> tuple[dict
         if not stat.S_ISREG(info.st_mode) or info.st_size > NOTE_READ_MAX_BYTES:
             return None
         text = path.read_bytes().decode('utf-8-sig')  # sync refuses a note in another encoding
-        meta, body = parse_frontmatter_and_body(text.replace('\r\n', '\n').replace('\r', '\n'))
+        meta, body = _parse_note(text.replace('\r\n', '\n').replace('\r', '\n'))
     except OSError as exc:
-        if strict:
-            _scan_error(exc)
-        return None
+        _scan_error(exc)
     except ValueError:
         return None
+    body = body.strip()
     if meta.get('visibility', 'internal') not in ('public', 'internal') or not _trusted_record(meta):
         return None
     if meta.get('kind') == 'receipt' or meta.get('generated') is True or _status_word(meta) in RETIRED_STATUSES:
@@ -153,10 +133,7 @@ def _auditable(path: Path, rel_path: str, *, strict: bool = False) -> tuple[dict
 def _link_keys_from_body(body: str, rel_path: str) -> tuple[tuple[bool, str], ...]:
     """(is_wikilink, folded vault key) for each link in the note body outside code.
 
-    Parsing and skipping code are the core's (`_link_keys`, the same reader `rejected_dependents` uses) so
-    [[note|alias]], [[note#heading]], [[note^block]], .md suffixes, URL-encoded and
-    folder-relative Markdown paths read the same everywhere; keys are NFC + casefold so an
-    NFD (macOS/iCloud) file name still matches the link a person typed.
+    Keys are NFC + casefold, so an NFD (macOS/iCloud) file name still matches the link a person typed.
     """
     keys = []
     for raw, key in _link_keys({'text': body, 'source': rel_path}):
@@ -242,7 +219,6 @@ def _extract_template_structure(body: str, explicit_title: str, title_tokens: se
                 run = len(stripped) - len(stripped.lstrip(fence_char))
                 if run >= fence_len and not stripped[run:].strip(' \t'):
                     fence_char = ''
-                    fence_len = 0
             continue
 
         fence_match = _FENCE_OPEN_RE.match(line)
@@ -317,17 +293,10 @@ def _record_words(title: str) -> frozenset[str]:
 def _template_only_overlap(a: dict, b: dict, threshold: float) -> bool:
     """True when two structured notes only crossed the overlap gate via shared template scaffold.
 
-    Only cards whose titles name different records can go quiet (#953). When every word of
-    one note's title (its file name if it has none) is in the other's, as with "North Bakery
-    Ltd" and "North Bakery Ltd 2", the notes are copies or revisions of one record: the rule
-    stays out and the pair reports exactly as without it, whatever share of the values was
-    revised and whether the status changed. Different records under one generic title
-    ("Weekly sync") therefore report as before too.
-
-    For the rest the test is the overlap gate itself, applied to what is left once the shared
-    headings and field labels are discounted: the smaller value set's containment (shared /
-    smaller) stays below `threshold`. So a note whose values are a subset of the other's
-    always reports, and two empty templates (no substantive values) report as well.
+    Only cards whose titles name different records can go quiet. When every word of one title is in
+    the other's ("North Bakery Ltd", "North Bakery Ltd 2"), they are revisions of one record and report.
+    The rest pass the overlap gate again without the shared headings and field labels; two empty
+    templates report as well.
     """
     tpl_a = a.get('template')
     tpl_b = b.get('template')
@@ -391,7 +360,6 @@ def _candidate(path: Path, rel_path: str, meta: dict, body: str) -> dict:
         # The id sync gives the record, so `supersedes: [<id>]` from note-create resolves here too.
         'id': note_id if isinstance(note_id, str) and note_id else 'md-' + _hash(rel_path)[:24],
         'path': rel_path,
-        'full_path': path,
         'title': title,
         'tokens': body_tokens | title_tokens,
         'template': template,
@@ -402,7 +370,6 @@ def _candidate(path: Path, rel_path: str, meta: dict, body: str) -> dict:
         'updated_ts': updated_ts,
         'words_count': sum(1 for _ in _WORD_RE.finditer(body)),
         'supersedes': [str(s).strip() for s in supersedes if s],
-        # Read from the body already in memory; resolved against the whole pool in audit_memory.
         'link_keys': _link_keys_from_body(body, rel_path),
     }
 
@@ -424,38 +391,30 @@ def parse_date_to_timestamp(val: str | None) -> float | None:
 
 
 def _index_excluded_predicate(state: Path | None, vault: Path):
-    if state is None:
-        return lambda name, at_root=False: False
-    try:
-        from beyin_v3_index import dir_key, exclusions, root_keys
-        keys, report = exclusions(state, vault)
-        rkeys = root_keys(report)
-    except Exception:
-        keys, rkeys = frozenset(), frozenset()
-    if not keys and not rkeys:
-        return lambda name, at_root=False: False
-    return lambda name, at_root=False: dir_key(name) in keys or (at_root and dir_key(name) in rkeys)
+    if state is not None:
+        try:
+            from beyin_v3_index import dir_key, exclusions, root_keys
+            keys, report = exclusions(state, vault)
+            rkeys = root_keys(report)
+            return lambda name, at_root=False: dir_key(name) in keys or (at_root and dir_key(name) in rkeys)
+        except Exception:
+            pass  # a damaged list never stops the report
+    return lambda name, at_root=False: False
 
 
-def scan_audit_candidates(vault: Path, state: Path | None = None, *, strict: bool = False) -> list[dict]:
-    """Scan eligible notes; strict reads report incomplete file reads or directory enumeration."""
+def scan_audit_candidates(vault: Path, state: Path | None = None) -> list[dict]:
+    """Scan eligible notes; an unreadable file or folder is an error, not a shorter list."""
     vault = Path(vault).resolve()
     candidates = []
     is_index_excluded = _index_excluded_predicate(state, vault)
 
-    for root_str, dirs, files in os.walk(vault, onerror=_scan_error if strict else None):
+    for root_str, dirs, files in os.walk(vault, onerror=_scan_error):
         root_path = Path(root_str)
         at_root = root_path == vault
-        # Prune system/excluded directories
-        pruned_dirs = []
-        for d in dirs:
-            dfold = fold(d)
-            if (d.startswith('.') or dfold in SYSTEM_EXCLUDED_DIRS
-                    or _LEADING_NON_LETTERS.sub('', dfold) in _ARCHIVE_TEMPLATE_DIRS
-                    or sensitive_excluded(d) or is_index_excluded(d, at_root=at_root)):
-                pruned_dirs.append(d)
-        for d in pruned_dirs:
-            dirs.remove(d)
+        dirs[:] = [d for d in dirs
+                   if not (d.startswith('.') or fold(d) in SYSTEM_EXCLUDED_DIRS
+                           or _LEADING_NON_LETTERS.sub('', fold(d)) in _ARCHIVE_TEMPLATE_DIRS
+                           or sensitive_excluded(d) or is_index_excluded(d, at_root=at_root))]
 
         for f in files:
             # A hidden .note is skipped like the cap scan skips it.
@@ -465,12 +424,8 @@ def scan_audit_candidates(vault: Path, state: Path | None = None, *, strict: boo
                 continue
 
             full_path = root_path / f
-            try:
-                rel_path = full_path.relative_to(vault).as_posix()
-            except ValueError:
-                rel_path = full_path.as_posix()
-
-            checked = _auditable(full_path, rel_path, strict=strict)
+            rel_path = full_path.relative_to(vault).as_posix()
+            checked = _auditable(full_path, rel_path)
             if checked is None:
                 continue
             candidates.append(_candidate(full_path, rel_path, *checked))
@@ -521,22 +476,17 @@ def _evaluate_pair(a: dict, b: dict, threshold: float, min_shared: int) -> dict 
 
     min_vocab = min(len(tokens_a), len(tokens_b))
     max_vocab = max(len(tokens_a), len(tokens_b))
-    if min_vocab == 0:
-        return None
-
     overlap = shared_count / min_vocab
     if overlap < threshold:
         return None
 
-    union_count = len(tokens_a | tokens_b)
-    jaccard = (shared_count / union_count) if union_count else 0.0
+    jaccard = shared_count / len(tokens_a | tokens_b)
     vocab_ratio = max_vocab / min_vocab
 
     # An asymmetric pair (e.g. giant note containing words of a tiny note)
-    # is neither a true near duplicate nor a valid context for body-level status conflict (#466).
+    # is neither a true near duplicate nor a valid context for body-level status conflict.
     symmetric_pair = vocab_ratio <= 3.0 and jaccard >= 0.20
 
-    # Determine temporal order
     time_a = a.get('updated_ts') or a.get('created_ts') or 0.0
     time_b = b.get('updated_ts') or b.get('created_ts') or 0.0
     if time_a < time_b:
@@ -557,10 +507,8 @@ def _evaluate_pair(a: dict, b: dict, threshold: float, min_shared: int) -> dict 
     # A path tie-break keeps output stable but cannot establish a change over time.
     chronology_known = time_a > 0 and time_b > 0 and time_a != time_b
     conflict = _detect_status_conflict(older, newer, allow_body=symmetric_pair) if chronology_known else None
-    novel_newer = sorted(newer['tokens'] - older['tokens'])
-    novel_sample = novel_newer[:6]
-
-    # Context bloat heuristic
+    novel_sample = sorted(newer['tokens'] - older['tokens'])[:6]
+    pct = int(round(overlap * 100))
     context_bloat = older['words_count'] >= 500 and newer['words_count'] >= 500 and overlap >= 0.70
 
     if conflict:
@@ -574,7 +522,6 @@ def _evaluate_pair(a: dict, b: dict, threshold: float, min_shared: int) -> dict 
     elif overlap >= 0.80 and jaccard >= 0.30 and vocab_ratio <= 3.0:
         finding_type = 'near_duplicate'
         severity = 'warning' if overlap >= 0.85 else 'info'
-        pct = int(round(overlap * 100))
         recom = (
             f"Iki kayit buyuk olcude ortusuyor (%{pct}). Ayri not acmak yerine '{older['path']}' "
             f"kaydini guncellemek veya yeni bulgulari mevcut nota eklemek baglam yukunu azaltabilir."
@@ -582,7 +529,6 @@ def _evaluate_pair(a: dict, b: dict, threshold: float, min_shared: int) -> dict 
     elif jaccard >= 0.20 and vocab_ratio <= 4.0:
         finding_type = 'substantial_overlap'
         severity = 'info'
-        pct = int(round(overlap * 100))
         novel_str = ', '.join(f"'{w}'" for w in novel_sample[:4]) if novel_sample else 'ek kavramlar'
         recom = (
             f"Notlar ortak bir konuyu paylasiyor (%{pct} ortusme). Yeni not {novel_str} gibi ek kavramlar "
@@ -595,13 +541,9 @@ def _evaluate_pair(a: dict, b: dict, threshold: float, min_shared: int) -> dict 
         # Two Yakala cards record two sources; what they share is the card's own form.
         return _TEMPLATE_PAIR
     if _template_only_overlap(a, b, threshold):
-        # Sibling cards that only crossed the gate via shared headings and field labels describe
-        # different records; skip both overlap noise and false cross-entity status flips (#953).
         return _TEMPLATE_PAIR
     if not conflict and _notes_linked(a, b):
-        # Explicitly linked notes (e.g. summary <-> detail pairs) still surface status
-        # contradictions, without repeating near_duplicate/overlap "link them" noise; the
-        # report counts them so a silenced pair is not invisible.
+        # Linked notes (summary <-> detail) need no "link them" advice; a status contradiction still shows.
         return _LINKED_PAIR
 
     finding = {
@@ -692,7 +634,7 @@ def audit_memory(
     if limit < 0:
         raise ValueError("limit must be nonnegative")
 
-    candidates = scan_audit_candidates(vault, state=state, strict=True)
+    candidates = scan_audit_candidates(vault, state=state)
     target_rel = None
     target_candidate = None
 
@@ -722,7 +664,7 @@ def audit_memory(
         if target_candidate is None:
             # A folder the scan skips by name (daily/, archive/) may still be audited on request,
             # but never a note the context itself would not show.
-            checked = _auditable(given, target_rel, strict=True)
+            checked = _auditable(given, target_rel)
             if checked is None:
                 raise ValueError("audit target is private, untrusted, retired, generated, a symlink or unreadable")
             target_candidate = _candidate(target_path, target_rel, *checked)
@@ -747,28 +689,20 @@ def audit_memory(
     template_pairs_skipped = 0
 
     if target_candidate:
-        for c in candidates:
-            if c['path'] == target_candidate['path']:
-                continue
-            pairs_compared += 1
-            f = _evaluate_pair(target_candidate, c, threshold=threshold, min_shared=min_shared)
+        pairs = [(target_candidate, c) for c in candidates if c['path'] != target_candidate['path']]
+        batches = [(len(pairs), pairs)]
+    else:
+        batches = _overlapping(candidates, threshold, min_shared)
+    for compared, pairs in batches:
+        pairs_compared += compared
+        for a, b in pairs:
+            f = _evaluate_pair(a, b, threshold=threshold, min_shared=min_shared)
             if f is _LINKED_PAIR:
                 linked_pairs_skipped += 1
             elif f is _TEMPLATE_PAIR:
                 template_pairs_skipped += 1
             elif f:
                 findings.append(f)
-    else:
-        for compared, pairs in _overlapping(candidates, threshold, min_shared):
-            pairs_compared += compared
-            for a, b in pairs:
-                f = _evaluate_pair(a, b, threshold=threshold, min_shared=min_shared)
-                if f is _LINKED_PAIR:
-                    linked_pairs_skipped += 1
-                elif f is _TEMPLATE_PAIR:
-                    template_pairs_skipped += 1
-                elif f:
-                    findings.append(f)
 
     # Sort findings: status contradictions first, then highest overlap. A short note inside
     # a long one also overlaps fully, so jaccard puts real copies ahead of it. Pairs come out of set
@@ -787,7 +721,7 @@ def audit_memory(
         'pairs_compared': pairs_compared,
         # Overlaps not reported because one note already links the other (summary <-> detail).
         'linked_pairs_skipped': linked_pairs_skipped,
-        # Overlaps not reported because the notes only share template headings/field labels (#953).
+        # Overlaps not reported because the notes only share template headings/field labels.
         'template_pairs_skipped': template_pairs_skipped,
         'threshold': threshold,
         'min_shared': min_shared,
@@ -826,46 +760,26 @@ def format_audit_human(report: dict) -> str:
         lines.append("Belirgin bir tekrar, celiski veya guncellik sorunu tespit edilmedi; hafiza durumu dengeli.")
         return '\n'.join(lines)
 
-    contradictions = [f for f in findings if f.get('type') == 'status_contradiction']
-    duplicates = [f for f in findings if f.get('type') == 'near_duplicate']
-    overlaps = [f for f in findings if f.get('type') == 'substantial_overlap']
-
-    if contradictions:
-        lines.append("[Celiski ve Guncellik Sinyalleri]")
-        for c in contradictions:
-            lines.append(f"  - {c['older_note']} <-> {c['newer_note']}")
-            pct = int(round(c.get('overlap', 0) * 100))
-            lines.append(f"    Ortusme: %{pct} ({c.get('shared_terms_count', 0)} ortak terim)")
-            conf = c.get('conflict', {})
-            if conf:
+    for kind, heading, novel_label in (
+            ('status_contradiction', '[Celiski ve Guncellik Sinyalleri]', None),
+            ('near_duplicate', '[Yuksek Tekrar ve Ortusme]', 'Yeni terimler'),
+            ('substantial_overlap', '[Kismi Ortusme ve Iliskilendirme]', 'Ek kavramlar')):
+        section = [f for f in findings if f.get('type') == kind]
+        if section:
+            lines.append(heading)
+        for f in section:
+            lines.append(f"  - {f['older_note']} <-> {f['newer_note']}")
+            pct = int(round(f.get('overlap', 0) * 100))
+            lines.append(f"    Ortusme: %{pct} ({f.get('shared_terms_count', 0)} ortak terim)")
+            conf = f.get('conflict')
+            if conf and kind == 'status_contradiction':
                 lines.append(f"    Eski durum: \"{conf.get('older_term')}\" -> Yeni durum: \"{conf.get('newer_term')}\"")
-            lines.append(f"    Tavsiye: {c.get('recommendation', '')}")
-            lines.append("")
-
-    if duplicates:
-        lines.append("[Yuksek Tekrar ve Ortusme]")
-        for d in duplicates:
-            lines.append(f"  - {d['older_note']} <-> {d['newer_note']}")
-            pct = int(round(d.get('overlap', 0) * 100))
-            lines.append(f"    Ortusme: %{pct} ({d.get('shared_terms_count', 0)} ortak terim)")
-            nov = d.get('novel_terms_newer_sample', [])
-            if nov:
-                lines.append(f"    Yeni terimler: {', '.join(nov[:5])}")
-            if d.get('context_bloat'):
-                lines.append(f"    Baglam boyutu: {d.get('words_older', 0)} ve {d.get('words_newer', 0)} kelime")
-            lines.append(f"    Tavsiye: {d.get('recommendation', '')}")
-            lines.append("")
-
-    if overlaps:
-        lines.append("[Kismi Ortusme ve Iliskilendirme]")
-        for o in overlaps:
-            lines.append(f"  - {o['older_note']} <-> {o['newer_note']}")
-            pct = int(round(o.get('overlap', 0) * 100))
-            lines.append(f"    Ortusme: %{pct} ({o.get('shared_terms_count', 0)} ortak terim)")
-            nov = o.get('novel_terms_newer_sample', [])
-            if nov:
-                lines.append(f"    Ek kavramlar: {', '.join(nov[:5])}")
-            lines.append(f"    Tavsiye: {o.get('recommendation', '')}")
+            novel = f.get('novel_terms_newer_sample')
+            if novel and novel_label:
+                lines.append(f"    {novel_label}: {', '.join(novel[:5])}")
+            if f.get('context_bloat') and kind == 'near_duplicate':
+                lines.append(f"    Baglam boyutu: {f.get('words_older', 0)} ve {f.get('words_newer', 0)} kelime")
+            lines.append(f"    Tavsiye: {f.get('recommendation', '')}")
             lines.append("")
 
     lines.append("[Denetci Siniri]")

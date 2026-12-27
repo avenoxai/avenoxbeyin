@@ -1,13 +1,9 @@
-"""Unified Workspace Registry (RFC #368 P0-C, P0-D).
+"""Workspace registry and provisioning.
 
-Workspace metadata (name, kind, lifecycle, rules file, note roots, provisioning
-state) lives in its own vault-local file, ``.beyin-workspaces.json``. Folder
-bindings stay in the existing ``.beyin-projects.json`` ``folders`` map, whose
-format does not change: an older release reads that file exactly as before and
-ignores the registry, so an update rollback keeps every explicit-project gate
-working. A workspace's sources are always derived from that map, so a later
-``project-scope add/remove`` (from this or an older release) can never leave
-the registry pointing at a stale binding. Pure stdlib, zero added dependencies.
+Workspace metadata lives in ``.beyin-workspaces.json``. The folder bindings live only in the
+``folders`` map of ``.beyin-projects.json``, and a workspace's sources are always derived from it:
+a ``project-scope add/remove``, also by an older release, can never leave a stale binding here.
+Standard library only.
 """
 from datetime import datetime, timezone
 from functools import wraps
@@ -66,8 +62,6 @@ WORKSPACE_KINDS = (
     "general",
     "custom",
 )
-
-
 
 # A record left by an interrupted or failed provisioning; `workspace provision <id>` resumes it.
 RESUMABLE_PROVISION_STATES = ("pending", "failed")
@@ -194,7 +188,7 @@ def _folders(scopes):
 
 
 def _binding_problem(folder, project):
-    """Why the scope reader skips this raw entry (#419), or None when it uses it."""
+    """Why the scope reader skips this raw entry, or None when it uses it."""
     try:
         _scope_path(folder)
     except ValueError as exc:
@@ -210,7 +204,7 @@ def _bindings(folders):
 
 
 def _writable_folders(scopes):
-    """The raw folders map for a write; refuses, naming the entry, while one is skipped (#419)."""
+    """The raw folders map for a write; refuses, naming the entry, while one is skipped."""
     folders = _folders(scopes)
     for folder, project in folders.items():
         problem = _binding_problem(folder, project)
@@ -268,11 +262,7 @@ def _unbind(vault_root, workspace_id, sources):
 
 
 def _project_parent(vault_root):
-    """The vault's own project folder ('🏰 300-Projects' in the official template), else projects.
-
-    Rule discovery already looks there; a second top-level projects/ tree would split one
-    project across two folders.
-    """
+    """The vault's own project folder ('🏰 300-Projects' in the official template), else projects."""
     from beyin_v3_projects import candidate_project_folders
     try:
         with os.scandir(vault_root) as entries:
@@ -527,11 +517,6 @@ def unarchive_workspace(vault_root, workspace_id):
     return _set_lifecycle(vault_root, workspace_id, "active")
 
 
-def plan_workspace(vault_root, workspace_id, kind="general", name=None, description=None, sources=None, rules=None):
-    """Generate a verifiable provisioning plan for a workspace without disk mutation (RFC #368 P0-D)."""
-    return _plan(vault_root, workspace_id, kind, name, description, sources, rules)
-
-
 def _workspace_path(vault_root, relative, planned):
     """Use the unique on-disk spelling for each component of a case-folded binding."""
     current = Path(vault_root)
@@ -555,7 +540,9 @@ def _workspace_path(vault_root, relative, planned):
     return "/".join(parts)
 
 
-def _plan(vault_root, workspace_id, kind="general", name=None, description=None, sources=None, rules=None, resume=False, project_parent=None):
+def plan_workspace(vault_root, workspace_id, kind="general", name=None, description=None, sources=None, rules=None,
+                   *, resume=False, project_parent=None):
+    """What provisioning would create and bind; writes nothing."""
     workspace_id = _validate_id(workspace_id)
     _validate_kind(kind)
 
@@ -565,30 +552,17 @@ def _plan(vault_root, workspace_id, kind="general", name=None, description=None,
     display_name = name.strip() if isinstance(name, str) and name.strip() else workspace_id.replace("-", " ").title()
     desc = description.strip() if isinstance(description, str) and description.strip() else f"{display_name} çalışma alanı"
 
-    # Default folders
     parent = _scope_path(project_parent) if project_parent is not None else _project_parent(vault_root)
     planned = {}
     default_project_dir = _workspace_path(vault_root, f"{parent}/{workspace_id}", planned)
     default_note_dir = _workspace_path(vault_root, f"notes/{workspace_id}", planned)
 
-    source_list = []
-    if sources:
-        if isinstance(sources, str):
-            sources = [s.strip() for s in sources.split(",") if s.strip()]
-        for s in sources:
-            norm = _workspace_path(vault_root, s, planned)
-            if norm not in source_list:
-                source_list.append(norm)
-    if not source_list:
-        source_list = [default_project_dir]
+    if isinstance(sources, str):
+        sources = [s.strip() for s in sources.split(",") if s.strip()]
+    source_list = (list(dict.fromkeys(_workspace_path(vault_root, s, planned) for s in sources or []))
+                   or [default_project_dir])
+    directories = [default_project_dir, default_note_dir] + source_list
 
-    dirs_to_create = []
-    for d in [default_project_dir, default_note_dir] + source_list:
-        norm_d = _scope_path(d)
-        if norm_d not in dirs_to_create:
-            dirs_to_create.append(norm_d)
-
-    # Scaffolding templates
     rules_file_path = _workspace_path(vault_root, f"{default_project_dir}/Kurallar.md", planned)
     rules_body = rules.strip() if isinstance(rules, str) and rules.strip() else "- Bu çalışma alanına ait kararlar ve tercihler yerinde tutulur.\n- Genel vault kuralları geçerlidir."
 
@@ -640,7 +614,7 @@ def _plan(vault_root, workspace_id, kind="general", name=None, description=None,
         "rules_file": rules_file_path,
         "note_roots": [default_note_dir],
         "memory_policy": "selective",
-        "directories": dirs_to_create,
+        "directories": list(dict.fromkeys(map(_scope_path, directories))),
         "files": files_to_create,
         "bindings": bindings,
     }
@@ -709,8 +683,7 @@ def _compensate(root, workspace_id, token, resumed, created_dirs, created_files,
             if path.is_symlink() or not path.is_file():
                 continue
             current = path.read_bytes()
-            # Only the bytes this attempt wrote (or a prefix left by a failed write) are ours.
-            if current == item["content"] or (not item["complete"] and item["content"].startswith(current)):
+            if current == item["content"]:  # only the bytes this attempt wrote are ours
                 def ours():
                     if path.read_bytes() != current:
                         raise OSError("changed meanwhile")
@@ -771,17 +744,14 @@ def _compensate(root, workspace_id, token, resumed, created_dirs, created_files,
 
 @_serialized_write
 def provision_workspace(vault_root, workspace_id, kind=None, name=None, description=None, sources=None, rules=None, dry_run=False):
-    """Provision a workspace with compensating rollback, template scaffolding and verification (RFC #368 P0-D).
+    """Create a workspace's folders, templates and bindings, verify them, or undo this attempt.
 
     A registry record marked ``provision.status: pending`` is written before the first
     file, so an interrupted run stays visible. On failure only this attempt's own changes
-    are undone (unchanged files it created, empty directories it created, bindings that
-    still name the workspace, its own pending record); concurrent changes by others are
-    kept. Anything left behind is reported in ``workspace_reconciliation`` and the record
-    stays ``failed``. The validated planner inputs survive both states, so the ID-only
-    recovery command resumes the original request; conflicting options fail before writing.
-    Older interrupted records without saved inputs fail closed because their original
-    source folders and custom rules cannot be recovered reliably.
+    are undone; concurrent changes by others are kept. Anything left behind is reported in
+    ``workspace_reconciliation`` and the record stays ``failed``. The planner inputs are saved
+    in the record, so the ID alone resumes the original request. An older record without them
+    fails closed.
     """
     vault_root = Path(vault_root)
     workspace_id = _validate_id(workspace_id)
@@ -790,8 +760,8 @@ def provision_workspace(vault_root, workspace_id, kind=None, name=None, descript
               and (previous.get("provision") or {}).get("status") in RESUMABLE_PROVISION_STATES)
     requested = dict(kind=kind, name=name, description=description, sources=sources, rules=rules)
     if resume:
-        # Persist planner inputs, never arbitrary output paths/content instructions. Rebuild
-        # through the same validation used by a fresh request, including containment below.
+        # Only planner inputs are saved, never output paths or content: the plan is rebuilt
+        # through the validation of a fresh request, including containment below.
         saved = previous["provision"].get("plan")
         fields = {"kind", "name", "description", "sources", "rules", "project_parent"}
         if (not isinstance(saved, dict) or set(saved) != fields
@@ -800,13 +770,12 @@ def provision_workspace(vault_root, workspace_id, kind=None, name=None, descript
                 or not isinstance(saved["sources"], list) or not saved["sources"]
                 or not all(isinstance(source, str) for source in saved["sources"])):
             raise ValueError("workspace provision cannot resume without a valid saved plan; inspect the workspace registry")
-        plan = _plan(vault_root, workspace_id, **saved, resume=True)
-        candidate = dict(saved)
-        candidate.update({key: value for key, value in requested.items() if value is not None})
-        if _plan(vault_root, workspace_id, **candidate, resume=True) != plan:
+        plan = plan_workspace(vault_root, workspace_id, **saved, resume=True)
+        candidate = saved | {key: value for key, value in requested.items() if value is not None}
+        if plan_workspace(vault_root, workspace_id, **candidate, resume=True) != plan:
             raise ValueError("workspace provision options conflict with the saved plan; resume with the workspace ID only")
     else:
-        plan = _plan(vault_root, workspace_id, **dict(requested, kind=kind if kind is not None else "general"))
+        plan = plan_workspace(vault_root, workspace_id, **dict(requested, kind=kind if kind is not None else "general"))
         saved = {
             "kind": plan["kind"], "name": plan["name"], "description": plan["description"],
             "sources": plan["sources"], "rules": rules if isinstance(rules, str) else None,
@@ -871,7 +840,7 @@ def provision_workspace(vault_root, workspace_id, kind=None, name=None, descript
             content = fspec["content"].encode("utf-8")
             try:
                 create_note(file_path, fspec["content"])
-                created_files.append({"path": file_path, "content": content, "complete": True})
+                created_files.append({"path": file_path, "content": content})
             except FileExistsError:
                 written_files.append({"path": fspec["path"], "status": "preserved"})
             else:
@@ -932,68 +901,39 @@ def manage(
     dry_run=False,
     include_archived=False,
 ):
-    """Unified CLI dispatcher for beyin.py workspace actions."""
+    """Dispatcher for beyin.py workspace actions."""
     vault_root = Path(vault_root)
     if action == "list":
         workspaces = list_workspaces(vault_root, include_archived=include_archived, kind=kind)
         return {"status": "ok", "action": "list", "workspaces": workspaces, "count": len(workspaces)}
-    elif action == "inspect":
-        if not workspace_id:
-            raise ValueError("workspace inspect requires workspace ID")
-        return inspect_workspace(vault_root, workspace_id)
-    elif action == "create":
-        if not workspace_id:
-            raise ValueError("workspace create requires workspace ID")
-        sources = [source] if source else []
-        ws = create_workspace(vault_root, workspace_id, name=name, kind=(kind or "general"), sources=sources)
-        return {"status": "created", "action": "create", "workspace": ws}
-    elif action == "connect":
-        if not workspace_id or not source:
-            raise ValueError("workspace connect requires workspace ID and --source")
-        ws = connect_source(vault_root, workspace_id, source)
-        return {"status": "connected", "action": "connect", "workspace": ws, "source": source}
-    elif action == "disconnect":
-        if not workspace_id or not source:
-            raise ValueError("workspace disconnect requires workspace ID and --source")
-        ws = disconnect_source(vault_root, workspace_id, source)
-        return {"status": "disconnected", "action": "disconnect", "workspace": ws, "source": source}
-    elif action == "archive":
-        if not workspace_id:
-            raise ValueError("workspace archive requires workspace ID")
-        ws = archive_workspace(vault_root, workspace_id)
-        return {"status": "archived", "action": "archive", "workspace": ws}
-    elif action == "unarchive":
-        if not workspace_id:
-            raise ValueError("workspace unarchive requires workspace ID")
-        ws = unarchive_workspace(vault_root, workspace_id)
-        return {"status": "unarchived", "action": "unarchive", "workspace": ws}
-    elif action == "plan":
-        if not workspace_id:
-            raise ValueError("workspace plan requires workspace ID")
-        sources = [source] if source else None
-        plan = plan_workspace(
-            vault_root,
-            workspace_id,
-            kind=(kind or "general"),
-            name=name,
-            description=description,
-            sources=sources,
-            rules=rules,
-        )
-        return {"status": "ok", "action": "plan", "plan": plan}
-    elif action == "provision":
-        if not workspace_id:
-            raise ValueError("workspace provision requires workspace ID")
-        sources = [source] if source else None
-        return provision_workspace(
-            vault_root,
-            workspace_id,
-            kind=kind,
-            name=name,
-            description=description,
-            sources=sources,
-            rules=rules,
-            dry_run=dry_run,
-        )
-    else:
+    if action not in ("inspect", "create", "connect", "disconnect", "archive", "unarchive", "plan", "provision"):
         raise ValueError(f"unknown workspace action: {action}")
+    needs_source = action in ("connect", "disconnect")
+    if not workspace_id or needs_source and not source:
+        raise ValueError(f"workspace {action} requires workspace ID" + (" and --source" if needs_source else ""))
+
+    sources = [source] if source else None
+    if action == "inspect":
+        return inspect_workspace(vault_root, workspace_id)
+    if action == "plan":
+        plan = plan_workspace(vault_root, workspace_id, kind=kind or "general", name=name,
+                              description=description, sources=sources, rules=rules)
+        return {"status": "ok", "action": "plan", "plan": plan}
+    if action == "provision":
+        return provision_workspace(vault_root, workspace_id, kind=kind, name=name, description=description,
+                                   sources=sources, rules=rules, dry_run=dry_run)
+    if action == "create":
+        status = "created"
+        workspace = create_workspace(vault_root, workspace_id, name=name, kind=kind or "general", sources=sources)
+    elif action == "connect":
+        status, workspace = "connected", connect_source(vault_root, workspace_id, source)
+    elif action == "disconnect":
+        status, workspace = "disconnected", disconnect_source(vault_root, workspace_id, source)
+    elif action == "archive":
+        status, workspace = "archived", archive_workspace(vault_root, workspace_id)
+    else:
+        status, workspace = "unarchived", unarchive_workspace(vault_root, workspace_id)
+    result = {"status": status, "action": action, "workspace": workspace}
+    if needs_source:
+        result["source"] = source
+    return result

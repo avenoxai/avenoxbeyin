@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Project-local lifecycle adapter; persists metadata, never transcript text."""
 import sys
+if __name__ == "__main__":
+    import atexit, gc  # built in: no file beside this one can stand in for them
+    gc.disable()  # this process ends in a moment and gives its memory back with it
+    atexit.register(gc.freeze)  # so Python's own four collections at exit find nothing to walk
 if __name__ == "__main__" and sys.path and not getattr(sys.flags, "safe_path", False):
     # Python put this script's folder first on sys.path. It sits in the vault, where a stray
     # json.py or msvcrt.py must not replace the standard library: the import guard makes the

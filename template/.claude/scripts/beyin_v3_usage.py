@@ -52,8 +52,7 @@ def _sensitive_name(source):
 def _is_private_or_sensitive(record):
     if record.get("private") or record.get("is_private") or record.get("trusted") is False:
         return True
-    # Count only what the default internal audience may already see; any other
-    # or unknown visibility stays out (#891).
+    # Count only what the default internal audience may already see; any other or unknown visibility stays out.
     if effective_visibility(record) not in ("public", "internal"):
         return True
     if record.get("trust") in ("false", "private") or _untrusted(record):
@@ -67,10 +66,6 @@ def _trackable(record):
     return (isinstance(record.get("id"), str) and record["id"].strip()
             and isinstance(record.get("source"), str) and record["source"].strip()
             and not _is_private_or_sensitive(record))
-
-
-def _targets(records):
-    return {record["id"]: record["source"] for record in records if _trackable(record)}
 
 
 def _version(record):
@@ -144,8 +139,7 @@ def _schema(db):
         session TEXT PRIMARY KEY, at REAL NOT NULL, targets TEXT NOT NULL
     )""")
     db.execute("CREATE INDEX IF NOT EXISTS turns_at ON turns(at)")
-    # Keep turns and its JSON values readable by earlier clients. A rolled-back
-    # writer can replace a turn but cannot bind an old verdict to its new target.
+    # A rolled-back writer can replace a turn but cannot bind an old verdict to its new target.
     db.execute("CREATE TABLE IF NOT EXISTS turn_versions (session TEXT PRIMARY KEY, versions TEXT NOT NULL)")
     for action in ("UPDATE", "DELETE"):
         db.execute(f"""CREATE TRIGGER IF NOT EXISTS clear_turn_versions_{action}
@@ -276,7 +270,7 @@ def record_cited(state, event_id, refs, sync):
             row = db.execute("SELECT payload FROM records WHERE id=?", (note_id,)).fetchone()
             if row:
                 records.append(json.loads(row[0]))
-    targets = _targets(records)
+    targets = {record["id"]: record["source"] for record in records if _trackable(record)}
     if not targets:
         return
     at = _timestamp(None)
@@ -299,8 +293,7 @@ def _turn(db, session):
 
 
 def _delivered_version(db, session, note_id):
-    # An older installation may have written the turn. In that case the
-    # aggregate counter remains valid, but no revision can be inferred.
+    # An older installation may have written the turn: its counter is valid, but names no revision.
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='turn_versions'").fetchone():
         return None
     row = db.execute("SELECT versions FROM turn_versions WHERE session=?", (session,)).fetchone()
@@ -375,7 +368,7 @@ def summarize_usage(state, *, window_days=30, now=None):
     return result
 
 
-# SessionStart budget for the flagged-note hint, as for the learning candidate scan (#1126).
+# SessionStart budget for the flagged-note hint.
 OPENING_MAX_FLAGGED_NOTES = 64
 OPENING_MAX_FLAGGED_BYTES = 512 * 1024
 
@@ -384,8 +377,6 @@ OPENING_MAX_FLAGGED_BYTES = 512 * 1024
 def flagged_notes(state, store, *, max_notes=None, max_bytes=None):
     """Notes with more wrong/stale than ok verdicts that the internal audience may still see.
 
-    These historical counters include votes cast by older clients without revision data.
-    The separate, revision-specific delivery warning never changes the balance.
     With a budget (the SessionStart hint) the result is None, never a partial list, when the
     check would pass max_notes flagged notes, max_bytes of index payload or of live note files
     (the freshness gate hashes each file), or a homepage dependency (it reads the whole index).
@@ -410,8 +401,7 @@ def flagged_notes(state, store, *, max_notes=None, max_bytes=None):
             rows = db.execute("SELECT payload FROM records WHERE id IN (SELECT value FROM json_each(?))",
                               (ids,)).fetchall()
         else:
-            # One statement, so the measured rows are the fetched rows. octet_length (SQLite 3.43)
-            # takes the byte size from the record header; older SQLite measures through a cast.
+            # One statement, so the measured rows are the fetched rows. octet_length needs SQLite 3.43.
             size = "octet_length(payload)" if sqlite3.sqlite_version_info >= (3, 43) else "length(CAST(payload AS BLOB))"
             rows = db.execute(
                 f"WITH total(n) AS (SELECT coalesce(sum({size}), 0) FROM records "
@@ -435,13 +425,11 @@ def flagged_notes(state, store, *, max_notes=None, max_bytes=None):
                 continue  # the bounded read below still covers it
         if size > max_bytes:
             return None  # cheap early exit; the read itself is bounded too
-        from beyin_v3 import ReadBudgetExceeded
-        try:
-            eligible, _ = store._eligible("internal", records=records, max_read=max_bytes)
-        except ReadBudgetExceeded:
-            return None  # a note grew after the size check
-    else:
-        eligible, _ = store._eligible("internal", records=records)
+    from beyin_v3 import ReadBudgetExceeded
+    try:
+        eligible, _ = store._eligible("internal", records=records, max_read=max_bytes)
+    except ReadBudgetExceeded:
+        return None  # a note grew after the size check
     return [dict(id=record["id"], source=record["source"], **dict(zip(VERDICTS, counts[record["id"]])))
             for record in sorted(eligible, key=lambda record: record["source"])]
 

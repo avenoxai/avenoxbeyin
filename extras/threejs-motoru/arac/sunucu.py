@@ -117,9 +117,7 @@ def sunucu_kur(kok, port=4981):
     sorun = kok_sorunu(kok)
     if sorun:
         raise ValueError(sorun)
-    sunucu = Sunucu(("127.0.0.1", port), partial(Sessiz, directory=str(Path(kok).resolve())))
-    sunucu.daemon_threads = True
-    return sunucu
+    return Sunucu(("127.0.0.1", port), partial(Sessiz, directory=str(Path(kok).resolve())))
 
 
 def main(argv=None):

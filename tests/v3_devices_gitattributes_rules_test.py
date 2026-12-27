@@ -69,6 +69,8 @@ class GitattributesRulesTest(unittest.TestCase):
             with self.subTest(later=later):
                 summary = self._summary("**/Journal.md merge=union" + later)
                 self.assertIn("**/Journal.md merge=union", summary["missing_union_rules"])
+                archive = self._summary("**/Arşiv/*.md merge=union" + later.replace("Journal", "Arşiv/*"))
+                self.assertFalse(archive["archive_union_conflict"])
 
 
 if __name__ == "__main__":

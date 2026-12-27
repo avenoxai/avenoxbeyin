@@ -1,13 +1,13 @@
 """Codex's reviewed feature contract and client-specific settings (no model calls)."""
 import contextlib
+import ctypes
 import json
 from pathlib import Path
 import subprocess
-import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from tests.v3_yakala_ajan_test import AgentFiles, yakala
+from tests.v3_yakala_ajan_test import AgentFiles, simulated, yakala
 
 
 CONFIG_FILES = yakala._agent_codex_config_files
@@ -34,8 +34,8 @@ def feature_table(disabled=False):
 
 
 class CodexFeatureReviewTest(AgentFiles):
-    def preflight(self, version='codex-cli 0.155.1', plain=None, effective=None,
-                  rc=0, mcp_enabled=False, fail_mcp_disable=False):
+    def preflight(self, version='codex-cli 0.155.1', plain=None, effective=None, rc=0, mcp_enabled=False,
+                  fail_mcp_disable=False, mcp=None, plugins='{"installed": [], "available": []}'):
         self.calls = []
 
         def run(argv, timeout, cwd=None):
@@ -49,10 +49,11 @@ class CodexFeatureReviewTest(AgentFiles):
             if argv[-3:] == ['mcp', 'list', '--json']:
                 enabled = mcp_enabled and (fail_mcp_disable or
                                            'mcp_servers.local_mcp.enabled=false' not in argv)
-                return 0, json.dumps([{'name': 'local_mcp', 'enabled': enabled}]), ''
+                return 0, mcp or json.dumps([{'name': 'local_mcp', 'enabled': enabled},
+                                             {'name': 'already_off', 'enabled': False}]), ''
             if argv[-3:] == ['plugin', 'list', '--json']:
                 # The user's plugin can be enabled, but --disable plugins applies to this run.
-                return 0, '{"installed": [], "available": []}', ''
+                return 0, plugins, ''
             if argv[-2:] == ['exec', '--help']:
                 return 0, '--ignore-rules --json --sandbox --skip-git-repo-check', ''
             if argv[-1] == '--help':
@@ -152,6 +153,17 @@ class CodexFeatureReviewTest(AgentFiles):
         self.assertNotIn('mcp_servers.local_mcp.enabled=false', calls[0])
         self.assertIn('mcp_servers.local_mcp.enabled=false', calls[1])
         self.assertFalse(self.config_path.exists())
+        for argv in (argv for argv, _, _ in self.calls if argv[-1] == '--json'):
+            self.assertLessEqual({'plugins', 'unified_exec', 'computer_use'}, set(argv))
+
+    def test_unknown_inventories_an_enabled_plugin_and_an_unsafe_server_name_are_refused(self):
+        plugin = '{"installed": [{"pluginId": "other@market", "enabled": true}], "available": []}'
+        names = ('a.b', 'x y', 'yakala', '')
+        for options in (*({'mcp': text} for text in ('{}', 'null', 'not json')),
+                        *({'plugins': text} for text in ('[]', '{}', 'null', 'not json', plugin)),
+                        *({'mcp': json.dumps([{'name': name, 'enabled': True}])} for name in names)):
+            with self.subTest(**options), self.assertRaisesRegex(ValueError, '^Codex '):
+                self.preflight(**options)
 
     def test_mcp_that_remains_enabled_is_still_rejected(self):
         with self.assertRaisesRegex(ValueError, 'MCP sunuculari'):
@@ -165,10 +177,7 @@ class CodexFeatureReviewTest(AgentFiles):
                 (name, platform, view)
                 for name, platform in (('nt', 'win32'), ('posix', 'linux'), ('posix', 'darwin'))
                 for view in ('gizli', 'pencere')):
-            system = types.SimpleNamespace(**{**vars(yakala.os), 'name': os_name})
-            runtime = types.SimpleNamespace(**{**vars(yakala.sys), 'platform': platform})
-            with self.subTest(platform=platform, view=view), \
-                    patch.object(yakala, 'os', system), patch.object(yakala, 'sys', runtime), \
+            with self.subTest(platform=platform, view=view), simulated(os_name, platform), \
                     patch.object(yakala, '_agent_window_supported', return_value=True), \
                     patch.object(yakala, '_agent_executable', return_value=['codex']):
                 job['config']['gorunum'] = view
@@ -195,21 +204,14 @@ class CodexFeatureReviewTest(AgentFiles):
 
 
 class CodexPermissionReviewTest(AgentFiles):
-    @contextlib.contextmanager
-    def posix(self, platform='linux'):
-        # Only Codex policy probes/argv use the simulated platform. State/card
-        # writes must keep the host OS (Windows cannot open directories to fsync).
-        system = types.SimpleNamespace(**{**vars(yakala.os), 'name': 'posix'})
-        runtime = types.SimpleNamespace(**{**vars(yakala.sys), 'platform': platform})
-        with patch.object(yakala, 'os', system), patch.object(yakala, 'sys', runtime):
-            yield
-
+    # Only Codex policy probes/argv use the simulated platform. State/card
+    # writes must keep the host OS (Windows cannot open directories to fsync).
     def preflight(self, *args, **kwargs):
-        with self.posix():
+        with simulated('posix', 'linux'):
             return CodexFeatureReviewTest.preflight(self, *args, **kwargs)
 
     def job_preflight(self, *args, **kwargs):
-        with self.posix():
+        with simulated('posix', 'linux'):
             return PREFLIGHT(*args, **kwargs)
 
     def setUp(self):
@@ -226,6 +228,14 @@ class CodexPermissionReviewTest(AgentFiles):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding='utf-8')
 
+    @contextlib.contextmanager
+    def config(self, path, text):
+        self.write_config(path, text)
+        try:
+            yield
+        finally:
+            path.unlink()
+
     def test_allowlists_in_every_user_and_system_layer_abort_before_feature_probes(self):
         for path, _ in self.sources:
             for text in ('allowed_permission_profiles = [":workspace"]',
@@ -238,15 +248,11 @@ class CodexPermissionReviewTest(AgentFiles):
                          '[[remote_sandbox_config]]\nhostname_patterns = ["build-*"]\n'
                          'allowed_sandbox_modes = ["read-only"]',
                          'remote_sandbox_config = {}'):
-                with self.subTest(source=path.name, text=text):
-                    self.write_config(path, text)
-                    try:
-                        with self.assertRaisesRegex(ValueError, 'ajan baslatilmadi') as caught:
-                            self.preflight()
-                        self.assertTrue(str(caught.exception).isascii())
-                        self.assertEqual(len(self.calls), 1)  # --help only; no model/run commands
-                    finally:
-                        path.unlink()
+                with self.subTest(source=path.name, text=text), self.config(path, text):
+                    with self.assertRaisesRegex(ValueError, 'ajan baslatilmadi') as caught:
+                        self.preflight()
+                    self.assertTrue(str(caught.exception).isascii())
+                    self.assertEqual(len(self.calls), 1)  # --help only; no model/run commands
 
     def test_managed_mcp_env_names_are_not_policy_keys(self):
         self.write_config(self.sources[1][0], '[mcp_servers.example]\ncommand = "example"\n'
@@ -269,13 +275,9 @@ class CodexPermissionReviewTest(AgentFiles):
                 (self.sources[1][0], '[unknown.mcp_servers.example.env]\ndefault_permissions = ":read-only"'),
                 (self.sources[2][0], '[mcp_servers.example.env]\ndefault_permissions = ":read-only"'),
                 (self.sources[1][0], '[profiles.work]\nsandbox_mode = "workspace-write"')):
-            with self.subTest(source=path.name, text=text):
-                self.write_config(path, text)
-                try:
-                    with self.assertRaisesRegex(ValueError, 'ajan baslatilmadi'):
-                        self.preflight()
-                finally:
-                    path.unlink()
+            with self.subTest(source=path.name, text=text), self.config(path, text), \
+                    self.assertRaisesRegex(ValueError, 'ajan baslatilmadi'):
+                self.preflight()
 
     def test_mcp_env_exception_covers_only_the_top_level_string_table_in_every_config_layer(self):
         name = 'allowed_permission_profiles'  # a policy key in unmanaged layers too
@@ -294,30 +296,22 @@ class CodexPermissionReviewTest(AgentFiles):
         self.codex_config_files.return_value = (*self.sources, fragment)
         for path, _ in (*self.sources, fragment):
             for text in (*environment, *policy):
-                with self.subTest(source='/'.join(path.parts[-2:]), text=text):
-                    self.write_config(path, text)
-                    try:
-                        if text in environment and path.name != 'requirements.toml':
-                            self.assertEqual(self.preflight(), ())
-                        else:
-                            with self.assertRaisesRegex(ValueError, name + '.*ajan baslatilmadi'):
-                                self.preflight()
-                    finally:
-                        path.unlink()
+                with self.subTest(source='/'.join(path.parts[-2:]), text=text), self.config(path, text):
+                    if text in environment and path.name != 'requirements.toml':
+                        self.assertEqual(self.preflight(), ())
+                    else:
+                        with self.assertRaisesRegex(ValueError, name + '.*ajan baslatilmadi'):
+                            self.preflight()
 
     def test_managed_default_selectors_are_refused_but_user_legacy_defaults_still_work(self):
         for key, value in (('default_permissions', '":workspace"'), ('sandbox_mode', '"workspace-write"')):
             for path, managed in self.sources:
-                with self.subTest(key=key, managed=managed):
-                    self.write_config(path, key + ' = ' + value)
-                    try:
-                        if managed:
-                            with self.assertRaisesRegex(ValueError, key):
-                                self.preflight()
-                        else:
-                            self.assertEqual(self.preflight(), ())
-                    finally:
-                        path.unlink()
+                with self.subTest(key=key, managed=managed), self.config(path, key + ' = ' + value):
+                    if managed:
+                        with self.assertRaisesRegex(ValueError, key):
+                            self.preflight()
+                    else:
+                        self.assertEqual(self.preflight(), ())
 
     def test_missing_and_unrestricted_configs_preserve_the_existing_command_policy(self):
         self.assertEqual(self.preflight(), ())
@@ -333,7 +327,7 @@ class CodexPermissionReviewTest(AgentFiles):
             with patch.object(yakala, '_agent_window_supported', return_value=True):
                 self.configure('codex', gorunum=view)
                 _, job, _ = self.queued()
-                with self.posix(), patch.object(yakala, '_agent_executable', return_value=['codex']):
+                with simulated('posix', 'linux'), patch.object(yakala, '_agent_executable', return_value=['codex']):
                     self.assert_codex_filesystem_policy(
                         yakala._agent_command(self.vault, self.state, job, job['config']))
 
@@ -381,8 +375,7 @@ class CodexPermissionReviewTest(AgentFiles):
 
     def test_windows_does_not_read_the_profile_policy_and_keeps_read_only(self):
         self.write_config(self.sources[1][0], 'allowed_permission_profiles = [":workspace"]')
-        system = types.SimpleNamespace(**{**vars(yakala.os), 'name': 'nt'})
-        with patch.object(yakala, 'os', system):
+        with simulated('nt', yakala.sys.platform):
             self.assertEqual(CodexFeatureReviewTest.preflight(self), ())
             self.assertEqual(yakala._agent_codex_permissions(), ['-s', 'read-only'])
         self.codex_config_files.assert_not_called()
@@ -448,28 +441,21 @@ class CodexPermissionReviewTest(AgentFiles):
         self.assertNotIn('private directory', str(caught.exception))
 
     def test_macos_managed_preferences_are_refused_and_absence_is_accepted(self):
-        for key_index in (None, 0, 1, 2, 3):
-            import ctypes
-            from unittest.mock import Mock
-            cf = Mock()
-            cf.CFStringCreateWithCString.return_value = 1
-            cf.CFPreferencesCopyAppValue.return_value = 0
-            if key_index is not None:
-                cf.CFPreferencesCopyAppValue.side_effect = [
-                    2 if index == key_index else 0 for index in range(4)]
-            with self.subTest(key_index=key_index), self.posix(platform='darwin'), \
+        for managed_key in ('none', 0, 1, 2, 3, 'unavailable'):
+            library = Mock()
+            library.CFStringCreateWithCString.return_value = 1
+            library.CFPreferencesCopyAppValue.side_effect = [2 if index == managed_key else 0 for index in range(4)] * 2
+            loaded = {'return_value': library}
+            if managed_key == 'unavailable':
+                loaded = {'side_effect': OSError('unavailable')}
+            with self.subTest(managed_key=managed_key), simulated('posix', 'darwin'), \
                     patch.object(yakala, '_agent_codex_mdm_preflight', side_effect=MDM_PREFLIGHT), \
-                    patch.object(ctypes, 'CDLL', return_value=cf):
-                if key_index is None:
+                    patch.object(ctypes, 'CDLL', **loaded):
+                if managed_key == 'none':
                     self.assertEqual(CodexFeatureReviewTest.preflight(self), ())
                 else:
                     with self.assertRaisesRegex(ValueError, 'macOS.*ajan baslatilmadi'):
                         CodexFeatureReviewTest.preflight(self)
-        with self.posix(platform='darwin'), \
-                patch.object(yakala, '_agent_codex_mdm_preflight', side_effect=MDM_PREFLIGHT), \
-                patch.object(ctypes, 'CDLL', side_effect=OSError('unavailable')):
-            with self.assertRaisesRegex(ValueError, 'macOS.*ajan baslatilmadi'):
-                CodexFeatureReviewTest.preflight(self)
 
 
 class AgentClientOptionsReviewTest(AgentFiles):
@@ -490,10 +476,14 @@ class AgentClientOptionsReviewTest(AgentFiles):
         self.assertNotIn('--effort', argv)
         self.assertNotIn(previous_binary, argv)
 
-    def test_switching_back_does_not_leak_codex_model_to_claude(self):
-        self.configure('codex', extra_args=['--model', 'gpt-test'])
-        yakala.configure_agent(self.vault, self.state, 'claude')
-        self.assertEqual(yakala.agent_settings(self.vault, self.state)['extra_args'], [])
+    def test_options_of_one_client_do_not_come_back_for_another(self):
+        for client, options, steps in (('codex', ['--model', 'gpt-test'], ('claude',)),
+                                       ('claude', ['--model', 'haiku', '--effort', 'low'], ('kapali', 'codex'))):
+            with self.subTest(client=client, steps=steps):
+                self.configure(client, extra_args=options)
+                for step in steps:
+                    yakala.configure_agent(self.vault, self.state, step)
+                self.assertEqual(yakala.agent_settings(self.vault, self.state)['extra_args'], [])
 
     def test_explicit_new_options_are_applied_after_client_defaults(self):
         self.configure('claude', extra_args=['--model', 'haiku', '--effort', 'low'])
@@ -511,12 +501,6 @@ class AgentClientOptionsReviewTest(AgentFiles):
         self.assertEqual(config['extra_args'], ['--model', 'haiku'])
         self.assertEqual(config['executable'], binary)
         self.assertEqual(config['ag'], 'acik')
-
-    def test_off_then_enable_cannot_reintroduce_previous_cli_options(self):
-        self.configure('claude', extra_args=['--model', 'haiku', '--effort', 'low'])
-        yakala.configure_agent(self.vault, self.state, 'kapali')
-        yakala.configure_agent(self.vault, self.state, 'codex')
-        self.assertEqual(yakala.agent_settings(self.vault, self.state)['extra_args'], [])
 
     def test_switch_does_not_rewrite_already_queued_client_snapshot(self):
         self.configure('claude', extra_args=['--model', 'haiku'])

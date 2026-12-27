@@ -45,8 +45,11 @@ class SourceCliErrorTest(unittest.TestCase):
         self.vault.mkdir()
 
     def run_cli(self, *args, encoding='utf-8'):
-        env = inherited_env(PYTHONIOENCODING=encoding, PYTHONDONTWRITEBYTECODE='1',
-                            BEYIN_V3_NO_SPAWN='1', BEYIN_UPDATES_OFF='1')
+        # None: UTF-8 mode, as Python 3.15 and the global command start, below a shell with another code page.
+        how = dict(PYTHONIOENCODING=encoding) if encoding else dict(PYTHONUTF8='1', LC_ALL='C')
+        env = inherited_env(PYTHONDONTWRITEBYTECODE='1', BEYIN_V3_NO_SPAWN='1', BEYIN_UPDATES_OFF='1', **how)
+        if not encoding:
+            env.pop('PYTHONIOENCODING', None)
         return subprocess.run([sys.executable, str(CLI), '--vault', str(self.vault), '--state', str(self.state),
                                *map(str, args)], capture_output=True, stdin=subprocess.DEVNULL, env=env, timeout=60)
 
@@ -145,6 +148,17 @@ class SourceCliErrorTest(unittest.TestCase):
                     raw = stderr.buffer.getvalue()
                     self.assertIn(expected, raw)
                     self.assertEqual(json.loads(raw.decode('utf-8'))['source_sync']['warnings'][0]['source'], source)
+
+    def test_results_carry_turkish_letters_and_plain_ascii_in_another_encoding(self):
+        note = self.vault / 'şişe.md'
+        note.write_bytes('# Şişe\n\nSırlı çömlek 🏺 \u202eters\u202c 12\u00a0TL s\u0327\r\n'.encode('utf-8'))
+        self.run_cli('sync')
+        for command in (('note-read', 'şişe.md'), ('context', 'çömlek', '--no-sync'), ('context', 'çömlek', '--no-sync', '--list')):
+            with self.subTest(command):
+                shown, plain, mode = (self.run_cli(*command, encoding=encoding).stdout for encoding in ('utf-8', 'cp1254', None))
+                self.assertEqual(mode, plain)
+                self.assertIn('Sırlı çömlek 🏺 \\u202eters\\u202c 12\\u00a0TL s\\u0327', shown.decode('utf-8'))
+                self.assertEqual(json.loads(plain.decode('ascii')), json.loads(shown))
 
     def test_hidden_and_reordering_characters_stay_escaped(self):
         # Turkish letters print as they are; a bidi override, a line separator, a control

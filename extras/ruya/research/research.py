@@ -108,14 +108,16 @@ CANDIDATE_INPUT_SCHEMA: dict[str, Any] = _strict_object(
     }
 )
 
-RESEARCH_TURN_SCHEMA: dict[str, Any] = _strict_object(
-    {
+def _turn_schema(field: str, items: dict[str, Any]) -> dict[str, Any]:
+    return _strict_object({
         "decision": {"type": "string", "enum": ["tool_call", "finalize"]},
         "summary": {"type": "string"},
         "tool_requests": {"type": "array", "items": TOOL_REQUEST_SCHEMA},
-        "candidates": {"type": "array", "items": CANDIDATE_INPUT_SCHEMA},
-    }
-)
+        field: {"type": "array", "items": items},
+    })
+
+
+RESEARCH_TURN_SCHEMA: dict[str, Any] = _turn_schema("candidates", CANDIDATE_INPUT_SCHEMA)
 
 REVIEW_VERDICT_SCHEMA: dict[str, Any] = _strict_object(
     {
@@ -131,14 +133,7 @@ REVIEW_VERDICT_SCHEMA: dict[str, Any] = _strict_object(
     }
 )
 
-REVIEW_TURN_SCHEMA: dict[str, Any] = _strict_object(
-    {
-        "decision": {"type": "string", "enum": ["tool_call", "finalize"]},
-        "summary": {"type": "string"},
-        "tool_requests": {"type": "array", "items": TOOL_REQUEST_SCHEMA},
-        "verdicts": {"type": "array", "items": REVIEW_VERDICT_SCHEMA},
-    }
-)
+REVIEW_TURN_SCHEMA: dict[str, Any] = _turn_schema("verdicts", REVIEW_VERDICT_SCHEMA)
 
 REVISION_DECISION_SCHEMA: dict[str, Any] = _strict_object(
     {
@@ -154,14 +149,7 @@ REVISION_DECISION_SCHEMA: dict[str, Any] = _strict_object(
     }
 )
 
-REVISION_TURN_SCHEMA: dict[str, Any] = _strict_object(
-    {
-        "decision": {"type": "string", "enum": ["tool_call", "finalize"]},
-        "summary": {"type": "string"},
-        "tool_requests": {"type": "array", "items": TOOL_REQUEST_SCHEMA},
-        "revisions": {"type": "array", "items": REVISION_DECISION_SCHEMA},
-    }
-)
+REVISION_TURN_SCHEMA: dict[str, Any] = _turn_schema("revisions", REVISION_DECISION_SCHEMA)
 
 ALL_SCHEMAS: dict[str, dict[str, Any]] = {
     "skill": SKILL_SCHEMA,
@@ -287,16 +275,8 @@ def _detect_untrusted_instruction(text: str) -> bool:
 
 
 def _unique_strs(items: Sequence[str]) -> list[str]:
-    seen: set[str] = set()
-    out: list[str] = []
-    for item in items:
-        if not isinstance(item, str):
-            continue
-        cleaned = item.strip()
-        if cleaned and cleaned not in seen:
-            seen.add(cleaned)
-            out.append(cleaned)
-    return out
+    cleaned = (item.strip() for item in items if isinstance(item, str))
+    return list(dict.fromkeys(item for item in cleaned if item))
 
 
 def _empty_skill() -> dict[str, Any]:
@@ -313,15 +293,6 @@ def _clean_skill(raw: Mapping[str, Any] | None) -> dict[str, Any]:
         "exception": str(raw.get("exception", "")).strip(),
         "test": str(raw.get("test", "")).strip(),
     }
-
-
-def _has_skill_content(skill: Mapping[str, Any]) -> bool:
-    return bool(
-        str(skill.get("when", "")).strip()
-        or any(isinstance(s, str) and s.strip() for s in skill.get("steps", []))
-        or str(skill.get("exception", "")).strip()
-        or str(skill.get("test", "")).strip()
-    )
 
 
 def _is_evidence_chunk(obj: Any) -> bool:
@@ -419,8 +390,6 @@ class _ArchiveState:
         self.seq = 0
         self.stopped_early = False
         self.evidence: dict[str, dict[str, Any]] = {}
-        self.seed_ids: list[str] = []
-        self.seed_doc_ids: set[str] = set()
         self.shown_ids_by_role: dict[str, set[str]] = {r: set() for r in RESEARCHERS}
         self.shown_docs_by_role: dict[str, set[str]] = {r: set() for r in RESEARCHERS}
         self.turns_by_role: dict[str, int] = {r: 0 for r in RESEARCHERS}
@@ -542,7 +511,8 @@ class _ArchiveState:
 
     def count_distinct_events(self, evidence_ids: Sequence[str]) -> tuple[int, list[tuple[str, str]]]:
         """Aynı metinli veya aynı belgede örtüşen kanıtları yinelenen olay olarak ayırır."""
-        unique_ids = [cid for cid in _unique_strs(evidence_ids) if cid in self.evidence]
+        unique_ids = sorted((cid for cid in _unique_strs(evidence_ids) if cid in self.evidence),
+                            key=lambda cid: self.evidence[cid]["end"])  # yoksa geniş pasaj içindeki ikisini gizler
         kept: list[dict[str, Any]] = []
         duplicates: list[tuple[str, str]] = []
         for cid in unique_ids:
@@ -611,25 +581,17 @@ def _ask_strict(
         if state.should_stop():
             return None
         state.turns_by_role[role] += 1
-        state.emit("turn_start", researcher=role, phase=phase, turn=turn, attempt=attempt)
+        context = dict(researcher=role, phase=phase, turn=turn, attempt=attempt)
+        state.emit("turn_start", **context)
         try:
             response = session.ask(current_prompt, schema)
         except TrialStopped:
             raise
         except Exception as exc:  # noqa: BLE001
-            state.parse_errors_by_role[role] += 1
             err_msg = f"Oturum hatası: {type(exc).__name__}: {exc}"
-            state.errors.append(
-                {"researcher": role, "phase": phase, "turn": turn, "attempt": attempt, "error": err_msg}
-            )
-            state.emit(
-                "invalid_response",
-                researcher=role,
-                phase=phase,
-                turn=turn,
-                attempt=attempt,
-                errors=[err_msg],
-            )
+            state.parse_errors_by_role[role] += 1
+            state.errors.append(dict(context, error=err_msg))
+            state.emit("invalid_response", **context, errors=[err_msg])
             current_prompt = (
                 "Önceki yanıt okunamadı. Yalnızca istenen strict JSON şemasına tam uyan kısa Türkçe yanıt döndür."
             )
@@ -640,17 +602,8 @@ def _ask_strict(
             return response
 
         state.parse_errors_by_role[role] += 1
-        state.errors.append(
-            {"researcher": role, "phase": phase, "turn": turn, "attempt": attempt, "errors": val_errors}
-        )
-        state.emit(
-            "invalid_response",
-            researcher=role,
-            phase=phase,
-            turn=turn,
-            attempt=attempt,
-            errors=val_errors,
-        )
+        state.errors.append(dict(context, errors=val_errors))
+        state.emit("invalid_response", **context, errors=val_errors)
         current_prompt = (
             "Önceki JSON şemaya uymadı: "
             + "; ".join(val_errors[:5])
@@ -842,6 +795,51 @@ def _build_tool_followup_prompt(
     )
 
 
+def _run_turns(
+    session: Any,
+    role: str,
+    tool: Callable[[str, dict[str, Any]], Any],
+    state: _ArchiveState,
+    *,
+    phase: str,
+    prompt: str,
+    schema: dict[str, Any],
+    max_turns: int,
+    final_prompt: str,
+    empty_prompt: str = "tool_requests boş; geçerli araç isteği gönder veya decision='finalize' döndür.",
+) -> dict[str, Any] | None:
+    for turn in range(1, max_turns + 1):
+        if state.should_stop():
+            break
+        response = _ask_strict(session, role, phase, turn, prompt, schema, state)
+        if response is None:
+            break
+        if response["decision"] == "finalize":
+            return response
+
+        if turn == max_turns:
+            if not state.should_stop():
+                final = _ask_strict(session, role, phase + "_finalize", turn + 1, final_prompt, schema, state)
+                if final is not None and final["decision"] == "finalize":
+                    return final
+            break
+        if state.remaining_tool_budget(role) <= 0:
+            prompt = final_prompt
+            continue
+        if not response["tool_requests"]:
+            prompt = empty_prompt
+            continue
+
+        tool_results = _execute_tool_requests(
+            response["tool_requests"], role=role, phase=phase, turn=turn, tool=tool, state=state
+        )
+        force_fin = (turn + 1 >= max_turns) or (state.remaining_tool_budget(role) <= 0)
+        prompt = _build_tool_followup_prompt(role, phase, tool_results, state, force_finalize=force_fin)
+
+    state.phase_incomplete(role, phase)
+    return None
+
+
 def _run_independent_phase(
     session: Any,
     role: str,
@@ -858,49 +856,24 @@ def _run_independent_phase(
         seed_count=len(seed_chunks),
     )
 
-    max_turns = state.budgets["max_independent_turns"]
-    prompt = _build_independent_prompt(role, seed_chunks, state)
-    raw_candidates: list[dict[str, Any]] | None = None
-
-    for turn in range(1, max_turns + 1):
-        if state.should_stop():
-            break
-        response = _ask_strict(session, role, "independent", turn, prompt, RESEARCH_TURN_SCHEMA, state)
-        if response is None:
-            break
-        if response["decision"] == "finalize":
-            raw_candidates = response["candidates"]
-            break
-
-        is_last_turn = turn >= max_turns
-        if is_last_turn or state.remaining_tool_budget(role) <= 0:
-            prompt = (
-                "Araç veya tur bütçesi doldu. decision='finalize' ile mevcut gösterilen kanıtlara dayalı "
-                "adaylarını kısa Türkçe JSON olarak döndür."
-            )
-            if is_last_turn and not state.should_stop():
-                final_resp = _ask_strict(session, role, "independent_finalize", turn + 1, prompt, RESEARCH_TURN_SCHEMA, state)
-                if final_resp is not None and final_resp["decision"] == "finalize":
-                    raw_candidates = final_resp["candidates"]
-            continue
-
-        requests = response["tool_requests"]
-        if not requests:
-            prompt = (
-                "decision='tool_call' seçildi ama tool_requests boş. Geçerli araç isteği gönder veya "
-                "decision='finalize' döndür."
-            )
-            continue
-
-        tool_results = _execute_tool_requests(
-            requests, role=role, phase="independent", turn=turn, tool=tool, state=state
-        )
-        force_fin = (turn + 1 >= max_turns) or (state.remaining_tool_budget(role) <= 0)
-        prompt = _build_tool_followup_prompt(role, "independent", tool_results, state, force_finalize=force_fin)
-
-    if raw_candidates is None:
-        state.phase_incomplete(role, "independent")
+    response = _run_turns(
+        session, role, tool, state,
+        phase="independent",
+        prompt=_build_independent_prompt(role, seed_chunks, state),
+        schema=RESEARCH_TURN_SCHEMA,
+        max_turns=state.budgets["max_independent_turns"],
+        final_prompt=(
+            "Araç veya tur bütçesi doldu. decision='finalize' ile mevcut gösterilen kanıtlara dayalı "
+            "adaylarını kısa Türkçe JSON olarak döndür."
+        ),
+        empty_prompt=(
+            "decision='tool_call' seçildi ama tool_requests boş. Geçerli araç isteği gönder veya "
+            "decision='finalize' döndür."
+        ),
+    )
+    if response is None:
         return []
+    raw_candidates = response["candidates"]
 
     seq = state.emit(
         "independent_complete",
@@ -913,6 +886,19 @@ def _run_independent_phase(
     )
     state.independent_complete_seq[role] = seq
     return raw_candidates
+
+
+def _grounded_ids(raw: dict[str, Any], shown: set[str]) -> tuple[dict[str, list[str]], list[str]]:
+    grounded = {}
+    ungrounded = []
+    for field in ("source_ids", "success_ids", "counter_ids"):
+        grounded[field] = []
+        for eid in _unique_strs(raw[field]):
+            if eid in shown:
+                grounded[field].append(eid)
+            else:
+                ungrounded.append(eid)
+    return grounded, ungrounded
 
 
 def _build_candidate_record(
@@ -934,28 +920,7 @@ def _build_candidate_record(
     shown_ids = state.shown_ids_by_role[author]
     shown_docs = state.shown_docs_by_role[author]
 
-    ungrounded: list[str] = []
-    grounded_sources: list[str] = []
-    for eid in _unique_strs(raw["source_ids"]):
-        if eid in shown_ids:
-            grounded_sources.append(eid)
-        else:
-            ungrounded.append(eid)
-
-    grounded_successes: list[str] = []
-    for eid in _unique_strs(raw["success_ids"]):
-        if eid in shown_ids:
-            grounded_successes.append(eid)
-        else:
-            ungrounded.append(eid)
-
-    grounded_counters: list[str] = []
-    for eid in _unique_strs(raw["counter_ids"]):
-        if eid in shown_ids:
-            grounded_counters.append(eid)
-        else:
-            ungrounded.append(eid)
-
+    grounded, ungrounded = _grounded_ids(raw, shown_ids)
     raw_target_id = raw["target_id"].strip()
     if raw_target_id and raw_target_id not in shown_ids and raw_target_id not in shown_docs:
         ungrounded.append(raw_target_id)
@@ -967,10 +932,10 @@ def _build_candidate_record(
         "candidate_id": cid,
         "author": author,
         "kind": raw["kind"],
-        "source_ids": grounded_sources,
-        "success_ids": grounded_successes,
+        "source_ids": grounded["source_ids"],
+        "success_ids": grounded["success_ids"],
         "target_id": grounded_target_id,
-        "counter_ids": grounded_counters,
+        "counter_ids": grounded["counter_ids"],
         "ungrounded_ids": _unique_strs(ungrounded),
         "target": raw["target"].strip(),
         "scope": raw["scope"].strip(),
@@ -1051,47 +1016,22 @@ def _run_peer_review(
         f"{_wrap_untrusted_json('AKRAN_ADAYLARI', packet)}"
     )
 
-    max_turns = state.budgets["max_review_turns"]
-    raw_verdicts: list[dict[str, Any]] | None = None
-
-    for turn in range(1, max_turns + 1):
-        if state.should_stop():
-            break
-        response = _ask_strict(session, reviewer, "peer_review", turn, prompt, REVIEW_TURN_SCHEMA, state)
-        if response is None:
-            break
-        if response["decision"] == "finalize":
-            raw_verdicts = response["verdicts"]
-            break
-
-        is_last = turn >= max_turns
-        if is_last or state.remaining_tool_budget(reviewer) <= 0:
-            prompt = "Araç veya tur bütçesi doldu; decision='finalize' ile akran denetimi kararlarını döndür."
-            if is_last and not state.should_stop():
-                final_resp = _ask_strict(session, reviewer, "peer_review_finalize", turn + 1, prompt, REVIEW_TURN_SCHEMA, state)
-                if final_resp is not None and final_resp["decision"] == "finalize":
-                    raw_verdicts = final_resp["verdicts"]
-            continue
-
-        if not response["tool_requests"]:
-            prompt = "tool_requests boş; geçerli araç isteği gönder veya decision='finalize' döndür."
-            continue
-
-        tool_results = _execute_tool_requests(
-            response["tool_requests"], role=reviewer, phase="peer_review", turn=turn, tool=tool, state=state
-        )
-        force_fin = (turn + 1 >= max_turns) or (state.remaining_tool_budget(reviewer) <= 0)
-        prompt = _build_tool_followup_prompt(reviewer, "peer_review", tool_results, state, force_finalize=force_fin)
-
-    if raw_verdicts is None:
-        state.phase_incomplete(reviewer, "peer_review")
+    response = _run_turns(
+        session, reviewer, tool, state,
+        phase="peer_review",
+        prompt=prompt,
+        schema=REVIEW_TURN_SCHEMA,
+        max_turns=state.budgets["max_review_turns"],
+        final_prompt="Araç veya tur bütçesi doldu; decision='finalize' ile akran denetimi kararlarını döndür.",
+    )
+    if response is None:
         return {}
 
     valid_cids = {c["candidate_id"] for c in peer_candidates}
     shown_by_reviewer = state.shown_ids_by_role[reviewer]
     verdict_map: dict[str, dict[str, Any]] = {}
 
-    for raw in raw_verdicts:
+    for raw in response["verdicts"]:
         cid = raw["candidate_id"].strip()
         if cid not in valid_cids:
             continue
@@ -1164,77 +1104,32 @@ def _run_revision_phase(
         f"{_wrap_untrusted_json('DENETIM_GERI_BILDIRIMI', packet)}"
     )
 
-    max_turns = state.budgets["max_revision_turns"]
-    raw_revisions: list[dict[str, Any]] | None = None
-
-    for turn in range(1, max_turns + 1):
-        if state.should_stop():
-            break
-        response = _ask_strict(session, author, "revision", turn, prompt, REVISION_TURN_SCHEMA, state)
-        if response is None:
-            break
-        if response["decision"] == "finalize":
-            raw_revisions = response["revisions"]
-            break
-
-        is_last = turn >= max_turns
-        if is_last or state.remaining_tool_budget(author) <= 0:
-            prompt = "Araç veya tur bütçesi doldu; decision='finalize' ile güncelleme kararlarını döndür."
-            if is_last and not state.should_stop():
-                final_resp = _ask_strict(session, author, "revision_finalize", turn + 1, prompt, REVISION_TURN_SCHEMA, state)
-                if final_resp is not None and final_resp["decision"] == "finalize":
-                    raw_revisions = final_resp["revisions"]
-            continue
-
-        if not response["tool_requests"]:
-            prompt = "tool_requests boş; geçerli araç isteği gönder veya decision='finalize' döndür."
-            continue
-
-        tool_results = _execute_tool_requests(
-            response["tool_requests"], role=author, phase="revision", turn=turn, tool=tool, state=state
-        )
-        force_fin = (turn + 1 >= max_turns) or (state.remaining_tool_budget(author) <= 0)
-        prompt = _build_tool_followup_prompt(author, "revision", tool_results, state, force_finalize=force_fin)
-
-    if raw_revisions is None:
-        state.phase_incomplete(author, "revision")
+    response = _run_turns(
+        session, author, tool, state,
+        phase="revision",
+        prompt=prompt,
+        schema=REVISION_TURN_SCHEMA,
+        max_turns=state.budgets["max_revision_turns"],
+        final_prompt="Araç veya tur bütçesi doldu; decision='finalize' ile güncelleme kararlarını döndür.",
+    )
+    if response is None:
         return {}
 
     valid_cids = {c["candidate_id"] for c in challenged}
     shown_by_author = state.shown_ids_by_role[author]
     rev_map: dict[str, dict[str, Any]] = {}
 
-    for raw in raw_revisions:
+    for raw in response["revisions"]:
         cid = raw["candidate_id"].strip()
         if cid not in valid_cids:
             continue
-        ungrounded: list[str] = []
-        src = []
-        for eid in _unique_strs(raw["source_ids"]):
-            if eid in shown_by_author:
-                src.append(eid)
-            else:
-                ungrounded.append(eid)
-        suc = []
-        for eid in _unique_strs(raw["success_ids"]):
-            if eid in shown_by_author:
-                suc.append(eid)
-            else:
-                ungrounded.append(eid)
-        cnt = []
-        for eid in _unique_strs(raw["counter_ids"]):
-            if eid in shown_by_author:
-                cnt.append(eid)
-            else:
-                ungrounded.append(eid)
+        grounded, ungrounded = _grounded_ids(raw, shown_by_author)
         rev_map[cid] = {
             "author": author,
             "candidate_id": cid,
             "decision": raw["decision"],
             "reason": raw["reason"].strip(),
-            "source_ids": src,
-            "success_ids": suc,
-            "counter_ids": cnt,
+            **grounded,
             "ungrounded_ids": _unique_strs(ungrounded),
             "scope": raw["scope"].strip(),
             "action": raw["action"].strip(),
@@ -1252,29 +1147,21 @@ def _apply_revision(cand: dict[str, Any], revision: dict[str, Any]) -> None:
     cand["revisions"].append(revision)
     if revision["reason"]:
         cand["decision_reasons"].append(f"{cand['author']} (güncelleme): {revision['reason']}")
-    if revision["ungrounded_ids"]:
-        cand["ungrounded_ids"] = _unique_strs(cand["ungrounded_ids"] + revision["ungrounded_ids"])
-    if revision["counter_ids"]:
-        cand["counter_ids"] = _unique_strs(cand["counter_ids"] + revision["counter_ids"])
+    for field in ("ungrounded_ids", "counter_ids"):
+        if revision[field]:
+            cand[field] = _unique_strs(cand[field] + revision[field])
 
     decision = revision["decision"]
     if decision == "update":
-        if revision["source_ids"]:
-            cand["source_ids"] = _unique_strs(cand["source_ids"] + revision["source_ids"])
-        if revision["success_ids"]:
-            cand["success_ids"] = _unique_strs(cand["success_ids"] + revision["success_ids"])
-        if revision["scope"]:
-            cand["scope"] = revision["scope"]
-        if revision["action"]:
-            cand["action"] = revision["action"]
-        if _has_skill_content(revision["skill"]):
-            merged = dict(cand["skill"])
-            for field in ("when", "exception", "test"):
-                if revision["skill"][field]:
-                    merged[field] = revision["skill"][field]
-            if revision["skill"]["steps"]:
-                merged["steps"] = list(revision["skill"]["steps"])
-            cand["skill"] = merged
+        for field in ("source_ids", "success_ids"):
+            if revision[field]:
+                cand[field] = _unique_strs(cand[field] + revision[field])
+        for field in ("scope", "action"):
+            if revision[field]:
+                cand[field] = revision[field]
+        for field, value in revision["skill"].items():
+            if value:
+                cand["skill"][field] = list(value) if field == "steps" else value
     elif decision == "demote_to_draft":
         cand["is_draft"] = True
 
@@ -1316,11 +1203,7 @@ def _adjudicate_candidate(cand: dict[str, Any], state: _ArchiveState) -> None:
     distinct_successes, dup_success_pairs = state.count_distinct_events(cand["success_ids"])
 
     is_skill = cand["kind"] == "skill"
-    skill = _clean_skill(cand["skill"])
-    has_when = bool(skill["when"])
-    has_steps = bool(skill["steps"])
-    has_exception = bool(skill["exception"])
-    has_test = bool(skill["test"])
+    skill = cand["skill"]
 
     grounded_ok = len(cand["ungrounded_ids"]) == 0
     has_min_evidence = distinct_sources >= 2
@@ -1335,34 +1218,24 @@ def _adjudicate_candidate(cand: dict[str, Any], state: _ArchiveState) -> None:
     peer_approved = peer_verdict in ("approve","plan_conflict") or (
         peer_verdict == "revise" and revision_decision == "update"
     )
-    has_counter = len(cand["counter_ids"]) > 0
-    if is_skill:
-        has_unresolved_counter = has_counter and (not has_exception or not peer_approved)
-    else:
-        has_unresolved_counter = has_counter and not peer_approved
+    has_unresolved_counter = bool(cand["counter_ids"]) and (
+        not peer_approved or (is_skill and not skill["exception"])
+    )
 
     missing: list[str] = []
     if not grounded_ok:
         missing.append("grounded_evidence")
     if not has_min_evidence:
         missing.append("min_two_evidence")
-    if not cand["target"]:
-        missing.append("target")
-    if not cand["reason"]:
-        missing.append("reason")
-    if not cand["action"]:
-        missing.append("action")
+    for field in ("target", "reason", "action"):
+        if not cand[field]:
+            missing.append(field)
     if is_skill:
         if not has_min_successes:
             missing.append("min_two_successes")
-        if not has_when:
-            missing.append("when")
-        if not has_steps:
-            missing.append("steps")
-        if not has_exception:
-            missing.append("exception")
-        if not has_test:
-            missing.append("test")
+        for field in ("when", "steps", "exception", "test"):
+            if not skill[field]:
+                missing.append(field)
     if not peer_approved:
         missing.append("peer_approval")
     elif peer_verdict not in ("approve","plan_conflict") or (revision and revision.get("requires_fresh_approval")):
@@ -1381,10 +1254,10 @@ def _adjudicate_candidate(cand: dict[str, Any], state: _ArchiveState) -> None:
         "distinct_success_count": distinct_successes if is_skill else 0,
         "has_min_evidence": has_min_evidence,
         "has_min_successes": has_min_successes,
-        "has_when": has_when if is_skill else True,
-        "has_steps": has_steps if is_skill else True,
-        "has_exception": has_exception if is_skill else True,
-        "has_test": has_test if is_skill else True,
+        "has_when": not is_skill or bool(skill["when"]),
+        "has_steps": not is_skill or bool(skill["steps"]),
+        "has_exception": not is_skill or bool(skill["exception"]),
+        "has_test": not is_skill or bool(skill["test"]),
         "has_peer_approval": peer_approved,
         "has_unresolved_counter": has_unresolved_counter,
         "is_duplicate_event": is_duplicate_event,
@@ -1426,7 +1299,7 @@ def _adjudicate_candidate(cand: dict[str, Any], state: _ArchiveState) -> None:
     else:
         cand["status"] = "draft"
         draft_notes: list[str] = []
-        if is_skill and (not has_min_successes or not has_exception or not has_test or not has_when or not has_steps):
+        if is_skill and (not has_min_successes or not all(skill.values())):
             draft_notes.append("Beceri taslağı eksik alanlar nedeniyle kart olmadı: " + ", ".join(missing) + ".")
         elif peer_verdict == "missing":
             draft_notes.append("Akran denetimi tamamlanmadığı için taslak olarak saklandı.")
@@ -1511,18 +1384,15 @@ def run(
 
     for idx, item in enumerate(seed):
         if _is_evidence_chunk(item):
-            cid = state.register_chunk(item, source="seed", shown_to=RESEARCHERS)
-            if cid is not None and cid not in state.seed_ids:
-                state.seed_ids.append(cid)
-                state.seed_doc_ids.add(state.evidence[cid]["doc_id"])
+            state.register_chunk(item, source="seed", shown_to=RESEARCHERS)
         else:
             state.emit("seed_item_skipped", index=idx)
 
-    state.emit("seed_loaded", evidence_count=len(state.seed_ids), doc_count=len(state.seed_doc_ids))
-    seed_prompt_chunks = [state.prompt_chunk(cid) for cid in state.seed_ids]
+    seed_doc_ids = {rec["doc_id"] for rec in state.evidence.values()}
+    state.emit("seed_loaded", evidence_count=len(state.evidence), doc_count=len(seed_doc_ids))
+    seed_prompt_chunks = [state.prompt_chunk(cid) for cid in state.evidence]
 
     session_stats: dict[str, list[Any]] = {RESEARCHER_A: [], RESEARCHER_B: []}
-    raw_by_role: dict[str, list[dict[str, Any]]] = {RESEARCHER_A: [], RESEARCHER_B: []}
     candidates_by_role: dict[str, list[dict[str, Any]]] = {RESEARCHER_A: [], RESEARCHER_B: []}
     used_candidate_ids: set[str] = set()
 
@@ -1534,12 +1404,12 @@ def run(
             state.emit("session_open", researcher=role)
             sess = stack.enter_context(factory(role, work))
             sessions[role] = sess
-            raw_by_role[role] = _run_independent_phase(sess, role, seed_prompt_chunks, tool, state)
+            raw_candidates = _run_independent_phase(sess, role, seed_prompt_chunks, tool, state)
             candidates_by_role[role] = [
                 _build_candidate_record(
                     raw, author=role, index=i + 1, state=state, used_ids=used_candidate_ids
                 )
-                for i, raw in enumerate(raw_by_role[role])
+                for i, raw in enumerate(raw_candidates)
             ]
 
         if (
@@ -1551,27 +1421,16 @@ def run(
         ):
             state.peer_review_start_seq = state.emit(
                 "peer_review_start",
-                after_independent_seqs={
-                    RESEARCHER_A: state.independent_complete_seq[RESEARCHER_A],
-                    RESEARCHER_B: state.independent_complete_seq[RESEARCHER_B],
-                },
+                after_independent_seqs=dict(state.independent_complete_seq),
             )
 
-            verdicts_for_a = _run_peer_review(
-                sessions[RESEARCHER_B], RESEARCHER_B, candidates_by_role[RESEARCHER_A], tool, state
-            )
-            for cand in candidates_by_role[RESEARCHER_A]:
-                verdict = verdicts_for_a.get(cand["candidate_id"])
-                if verdict is not None:
-                    cand["reviews"].append(verdict)
-
-            verdicts_for_b = _run_peer_review(
-                sessions[RESEARCHER_A], RESEARCHER_A, candidates_by_role[RESEARCHER_B], tool, state
-            )
-            for cand in candidates_by_role[RESEARCHER_B]:
-                verdict = verdicts_for_b.get(cand["candidate_id"])
-                if verdict is not None:
-                    cand["reviews"].append(verdict)
+            for author, reviewer in ((RESEARCHER_A, RESEARCHER_B), (RESEARCHER_B, RESEARCHER_A)):
+                candidates = candidates_by_role[author]
+                verdicts = _run_peer_review(sessions[reviewer], reviewer, candidates, tool, state)
+                for cand in candidates:
+                    verdict = verdicts.get(cand["candidate_id"])
+                    if verdict is not None:
+                        cand["reviews"].append(verdict)
 
             for role in RESEARCHERS:
                 if state.should_stop():
@@ -1652,8 +1511,8 @@ def run(
         "candidates": all_candidates,
         "counter_examples": list(counter_map.values()),
         "scope": {
-            "seed_doc_ids": sorted(state.seed_doc_ids),
-            "discovered_doc_ids": sorted(set(all_doc_ids) - state.seed_doc_ids),
+            "seed_doc_ids": sorted(seed_doc_ids),
+            "discovered_doc_ids": sorted(set(all_doc_ids) - seed_doc_ids),
             "all_doc_ids": all_doc_ids,
             "shown_evidence_count": len(evidence_refs),
             "budgets": budgets,
@@ -1664,19 +1523,16 @@ def run(
         "usage": {
             "session_stats": session_stats,
             "turns": {
-                RESEARCHER_A: state.turns_by_role[RESEARCHER_A],
-                RESEARCHER_B: state.turns_by_role[RESEARCHER_B],
+                **state.turns_by_role,
                 "total": sum(state.turns_by_role.values()),
             },
             "tool_calls": {
-                RESEARCHER_A: state.tool_calls_by_role[RESEARCHER_A],
-                RESEARCHER_B: state.tool_calls_by_role[RESEARCHER_B],
+                **state.tool_calls_by_role,
                 "total": sum(state.tool_calls_by_role.values()),
                 "by_tool": dict(state.tool_calls_by_name),
             },
             "parse_errors": {
-                RESEARCHER_A: state.parse_errors_by_role[RESEARCHER_A],
-                RESEARCHER_B: state.parse_errors_by_role[RESEARCHER_B],
+                **state.parse_errors_by_role,
                 "total": sum(state.parse_errors_by_role.values()),
             },
             "stopped_early": state.stopped_early,

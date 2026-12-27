@@ -121,7 +121,6 @@ class TaskDuePriorityTest(unittest.TestCase):
                                  ['eski-0', 'disci', 'eski-4', 'eski-3', 'eski-2', 'eski-1'])
 
     def test_scoped_and_automatic_queries_rank_relevance_before_due_date(self):
-        import beyin_v3_passage as passage
         self.record('handbook', text='Kamera sensör temizliği için tek bir kuru bez yeterli.', project='A')
         self.record('shipment', kind='task', due_at='2020-01-01', project='A',
                     text='Kamera sensör siparişi bugün yola çıktı.')
@@ -129,35 +128,18 @@ class TaskDuePriorityTest(unittest.TestCase):
         self.record('hidden', text='Kamera sensör temizliği', title='Kamera sensör temizliği',
                     project='A', visibility='private')
         query = 'Kamera sensör temizliği'
-        for method, options in ((self.store.retrieve, {'explicit': True}),
-                                (self.store.retrieve, {'explicit': True, 'list_mode': True}),
-                                (self.store.retrieve, {'strict': True}),
-                                (lambda q, **kw: passage.context_for(self.store, 'claude', q, **kw), {})):
-            with self.subTest(method=method, options=options):
-                result = method(query, project='A', **options)
+        for options in ({'explicit': True}, {'explicit': True, 'list_mode': True}):
+            with self.subTest(options=options):
+                result = self.store.retrieve(query, project='A', **options)
                 self.assertEqual([r['id'] for r in result['records']], ['handbook', 'shipment'])
-        self.assertEqual(passage.loose_ranking(self.store, query, project='A'), ['handbook', 'shipment'])
-        # Without a topic, due tasks still come first. Generic consumers retain #503.
-        for result in (self.store.retrieve('A', project='A', explicit=True),
-                       self.store.retrieve(query, project='A'), self.store.snapshot_context(project='A')):
+        self.assertEqual(self.store.retrieve(query, project='A', strict=True)['records'][0]['id'], 'handbook')
+        # Without a topic, due tasks come first.
+        for result in (self.store.retrieve('A', project='A', explicit=True), self.store.snapshot_context(project='A')):
             self.assertEqual(result['records'][0]['id'], 'shipment')
-
-    def test_candidates_can_use_the_context_due_rule(self):
-        self.record('handbook', text='Kamera sensör temizliği için tek bir kuru bez yeterli.', project='A')
-        self.record('shipment', kind='task', due_at='2020-01-01', project='A',
-                    text='Kamera sensör siparişi bugün yola çıktı.')
-        query = 'Kamera sensör temizliği'
-
-        def order(topic, **options):
-            return [r['id'] for r in self.store.candidates(topic, project='A', **options)]
-        self.assertEqual(order(query, due_tiebreak=True), ['handbook', 'shipment'])
-        # Provider pools keep the fixed bonus; a listing by project name has no topic to rank.
-        self.assertEqual(order(query), ['shipment', 'handbook'])
-        self.assertEqual(order('A', due_tiebreak=True), ['shipment', 'handbook'])
-        # Equal relevance still puts the overdue task first, before a newer note.
+        # Equal relevance puts the overdue task first, before a newer note.
         self.record('fatura-notu', text='Fatura bekliyor.', updated_at='2026-10-20T10:00:00Z', project='A')
         self.record('fatura-isi', text='Fatura bekliyor.', kind='task', due_at='2020-01-01', project='A')
-        self.assertEqual(order('fatura', due_tiebreak=True), ['fatura-isi', 'fatura-notu'])
+        self.assertEqual([r['id'] for r in self.store.candidates('fatura', project='A')], ['fatura-isi', 'fatura-notu'])
 
     def test_selftest_and_web_search_rank_like_context(self):
         # #1705: overdue tasks sharing one word with the question filled both lists.
@@ -278,18 +260,16 @@ class TaskDuePriorityTest(unittest.TestCase):
         result = self.store.due_tasks_context()
         self.assertEqual(result['records'], [])
 
-    def test_passage_context_prioritizes_due_and_open_tasks(self):
+    def test_automatic_context_prioritizes_due_and_open_tasks(self):
         self.record('a-due', source='tasks/due.md', kind='task', due_at='2020-01-01',
-                    text='database migration instructions', updated_at='2026-01-01')
+                    text='harbor lantern migration instructions', updated_at='2026-01-01')
         self.record('z-future', source='tasks/future.md', kind='task', due_at='2099-01-01',
-                    text='database migration instructions', updated_at='2026-10-01')
+                    text='harbor lantern migration instructions', updated_at='2026-10-01')
         self.record('zz-done', source='tasks/done.md', kind='task', status='done',
-                    text='database migration instructions', updated_at='2026-10-02')
-        from beyin_v3_passage import context_for
-        # Direct call proves the passage path, rather than the silent fallback.
-        result = context_for(self.store, 'claude', 'database migration', limit=3)
+                    text='harbor lantern migration instructions', updated_at='2026-10-02')
+        result = self.store.context_for('claude', 'harbor lantern migration', strict=True, limit=3)
         self.assertEqual([r['id'] for r in result['records']], ['a-due', 'z-future', 'zz-done'])
-        result = context_for(self.store, 'claude', 'database migration', statuses=['done'])
+        result = self.store.context_for('claude', 'harbor lantern migration', strict=True, statuses=['done'])
         self.assertEqual([r['id'] for r in result['records']], ['zz-done'])
 
     def test_companion_context_preserves_due_tasks_when_companion_clipped(self):
@@ -342,6 +322,21 @@ class TaskDuePriorityTest(unittest.TestCase):
                 self.assertEqual(tasks.count('[truncated'), 1)
                 # A small opening keeps the first task instead of five unreadable stubs.
                 self.assertIn('Adım 0', opening(700))
+
+    def test_opening_shows_a_handwritten_task_beside_long_explicit_ones(self):
+        self.record('kdv', source='tasks/kdv.md', kind='note', status='active', due_at='2020-01-01', text='Beyannameyi gönder.')
+        for index in range(3):
+            self.record(f'is-{index}', source=f'tasks/is-{index}.md', kind='task', status='active',
+                        due_at=f'2020-02-0{index + 1}', text='Uzun açıklama. ' * 100)
+        for ambient in (True, False):
+            output = companion_mod.context(self.store, 8000, 'session-12345678', 'claude', ambient_snapshot=ambient)
+            self.assertRegex(output, r'(?s)tasks/kdv\.md.*tasks/is-')
+
+    def test_an_undated_list_under_tasks_leaves_room_for_the_project_notes(self):
+        self.record('liste', source='tasks/alisveris.md', kind='note', text='Süt, ekmek, peynir. ' * 100)
+        self.record('karar', source='proje/karar.md', kind='decision', text='Sunucu Hetzner olacak.')
+        output = companion_mod.context(self.store, 8000, 'session-12345678', 'claude', ambient_snapshot=True)
+        self.assertIn('Hetzner', output)
 
     def test_opening_notes_take_no_room_from_a_due_task_or_the_receipt(self):
         from datetime import date

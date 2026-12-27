@@ -84,6 +84,7 @@ class SyntheticPromptPrefixTest(unittest.TestCase):
     def test_messages_from_another_session_are_synthetic(self):
         from beyin_v3_chat_trace import _human_content
         peer, idle = PEER_ENVELOPE % 'Ayar değişti.\n\nBundan sonra geçerli.', IDLE_NOTICE % 'ok'
+        self.assertTrue(self.hook.is_synthetic_prompt({'prompt': '[SYSTEM NOTIFICATION - NOT USER INPUT]\n' + TASK_NOTIFICATION}))
         for prompt in (peer, idle, '\n ' + peer + '\n', peer.replace('\n', '\r\n'), peer + '\n\n' + peer,
                        PEER_ENVELOPE % '', '<cross-session-message>\nok\n</cross-session-message>'):
             with self.subTest(prompt=prompt):

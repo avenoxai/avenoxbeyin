@@ -134,8 +134,8 @@ class ContinuityTopicTest(unittest.TestCase):
             self.assertIn(self.rollback, send('quartz rollback switch', 'first'))
             self.assertNotIn('PROOF', send('onu da yap', 'outside', 'other'))
             self.assertIn(self.rollback, send('Bunu biraz daha açar mısın?', 'second'))
-            for turn, prompt, marker in (('fiber', 'ONU kontrol et', 'FIBERPROOF'),
-                                         ('slides', 'Sunu aç', 'SLIDEPROOF')):
+            for turn, prompt, marker in (('fiber', 'ONU fiber ayarını kontrol et', 'FIBERPROOF'),
+                                         ('slides', 'Sunu göster komutu neydi', 'SLIDEPROOF')):
                 self.assertIn(self.rollback, send('quartz rollback switch', 'anchor-' + turn, turn))
                 actual = send(prompt, 'change-' + turn, turn)
                 self.assertNotIn(self.rollback, actual)

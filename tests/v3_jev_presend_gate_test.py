@@ -242,14 +242,14 @@ class AutoContextBudgetTest(_Base):
 
     def test_no_full_index_eligibility_pass_on_the_hook_path(self):
         local = self.store.context_for('claude', QUERY, strict=True)
-        real = self.store._retrieve
+        real = self.store._eligible
         passes = []
 
-        def spy(query, *args, **kwargs):
-            if kwargs.get('snapshot') and kwargs.get('limit') == 100000:
-                passes.append(query)
-            return real(query, *args, **kwargs)
-        with patch.object(self.store, '_retrieve', side_effect=spy):
+        def spy(*args, records=None, **kwargs):
+            if records is None:
+                passes.append(args)
+            return real(*args, records=records, **kwargs)
+        with patch.object(self.store, '_eligible', side_effect=spy):
             advisor.auto_context(self.store, 'claude', QUERY, local, budget_chars=6000, transport=self.transport)
         self.assertEqual(len(self.calls), 1)
         self.assertEqual(passes, [])
@@ -472,17 +472,19 @@ class ChangedBetweenCheckAndDispatchTest(_Base):
                     self.assertFalse(self.calls)
 
     def test_a_row_rewritten_under_the_same_revision_is_honoured(self):
-        def rewrite(**change):
+        def rewrite(change=None):
             with self.store._connect() as db:
                 [payload] = db.execute("SELECT payload FROM records WHERE id='server'").fetchone()
-                db.execute("UPDATE records SET payload=? WHERE id='server'", (json.dumps(dict(json.loads(payload), **change)),))
+                db.execute("UPDATE records SET payload=? WHERE id='server'", (change or json.dumps(dict(json.loads(payload), remote_allowed=False)),))
+            return payload
         for path in self.paths():
             with self.subTest(path=path):
                 client.set_mode(self.state, 'on', provider='typesafe', enable=['auto_context'])
+                before = []
                 try:
-                    self.assertTrue(self.run_with(lambda: rewrite(remote_allowed=False), path))
+                    self.assertTrue(self.run_with(lambda: before.append(rewrite()), path))
                 finally:
-                    rewrite(remote_allowed=True)
+                    rewrite(*before)
                 self.assertFalse(self.calls)
 
     def test_a_local_only_neighbour_does_not_stop_the_notes_that_may_be_sent(self):
@@ -533,14 +535,14 @@ class HomepageStaysOnTheBudgetPathTest(unittest.TestCase):
     def test_homepage_strict_hit_makes_no_full_index_pass(self):
         local = self.store.context_for('claude', self.QUERY, strict=True)
         self.assertIn(self.page['id'], [r['id'] for r in local['records']])
-        real = self.store._retrieve
+        real = self.store._eligible
         passes = []
 
-        def spy(query, *args, **kwargs):
-            if kwargs.get('limit') == 100000:
-                passes.append(query)
-            return real(query, *args, **kwargs)
-        with patch.object(self.store, '_retrieve', side_effect=spy):
+        def spy(*args, records=None, **kwargs):
+            if records is None:
+                passes.append(args)
+            return real(*args, records=records, **kwargs)
+        with patch.object(self.store, '_eligible', side_effect=spy):
             advisor.auto_context(self.store, 'claude', self.QUERY, local, budget_chars=6000,
                                  transport=self.transport)
         self.assertEqual(passes, [])

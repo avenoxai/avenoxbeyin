@@ -5,7 +5,6 @@ from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import date, datetime
-from itertools import chain, zip_longest
 import functools
 import hashlib
 import json
@@ -145,6 +144,20 @@ def _privacy_alias_match(entries):
         if _fold_privacy_token(key) in PRIVACY_ALIAS_KEYS and _is_privacy_truthy(value):
             return key
     return None
+
+
+def _within_edits(left, right, limit):
+    if abs(len(left) - len(right)) > limit:
+        return False
+    previous = list(range(len(right) + 1))
+    for row, a in enumerate(left, 1):
+        current = [row]
+        for col, b in enumerate(right, 1):
+            current.append(min(previous[col] + 1, current[-1] + 1, previous[col - 1] + (a != b)))
+        if min(current) > limit:
+            return False
+        previous = current
+    return previous[-1] <= limit
 
 
 def _near_visibility(name):
@@ -762,7 +775,7 @@ def _due_order(records):
 
 def iso_date_text(value):
     """A written date as text that starts YYYY-MM-DD, or None. Also reads YYYY/MM/DD and day-first
-    DD.MM.YYYY / DD-MM-YYYY / DD/MM/YYYY as Turkish templates write it. A converted value must be a
+    DD.MM.YYYY / DD-MM-YYYY / DD/MM/YYYY as Turkish templates write it, 5.1.2027 too. A converted value must be a
     real date: month-first text such as 12/31/2026 is None instead of becoming 2026-31-12."""
     if not isinstance(value, str):
         return None
@@ -770,14 +783,14 @@ def iso_date_text(value):
     match = re.match(r"^(\d{4})/(\d{2})/(\d{2})(.*)$", text)
     parts = (match[1], match[2], match[3], match[4]) if match else None
     if parts is None:
-        match = re.match(r"^(\d{2})([-/.])(\d{2})\2(\d{4})(.*)$", text)
+        match = re.match(r"^(\d{1,2})([-/.])(\d{1,2})\2(\d{4})(.*)$", text)
         parts = (match[4], match[3], match[1], match[5]) if match else None
     if parts is not None:
         try:
             datetime(int(parts[0]), int(parts[1]), int(parts[2]))
         except ValueError:
             return None
-        text = f"{parts[0]}-{parts[1]}-{parts[2]}{parts[3]}"
+        text = f"{parts[0]}-{parts[1]:0>2}-{parts[2]:0>2}{parts[3]}"
     return text if re.match(r"^\d{4}-\d{2}-\d{2}", text) else None
 
 
@@ -1152,7 +1165,7 @@ def workspace_read_grant(record, project, scopes):
 # Turkish is agglutinative, so exact token intersection loses "fark" against "farki" and
 # "not" against "notlar". Every token is replaced by ONE canonical stem, with the same
 # function on the query and the document side. Replacement, not expansion: the score stays
-# "how many query words matched", which STRICT_MIN_SHARED and the idf weight depend on.
+# "how many query words matched", which the share of a question that a note holds depends on.
 # A hyphenated name is the one exception (_COMPOUND): a note also counts its joined
 # spelling, and a query uses that spelling only in place of a missing part (_query_compounds).
 # Input reaches the stemmer already ASCII folded, so the table is written folded too.
@@ -1192,7 +1205,7 @@ _SUFFIXES = (
     ("ten", 4, "voiceless"), ("tan", 4, "voiceless"), ("den", 4, "voiced"), ("dan", 4, "voiced"),
     ("nin", 5, "vowel"), ("nun", 5, "buffer"), ("nde", 5, "vowel"), ("nda", 5, "buffer"),
     ("miz", 4, "vowel"), ("muz", 4, "vowel"), ("niz", 4, "vowel"), ("nuz", 4, "vowel"),
-    ("yla", 4, "vowel"), ("yle", 4, "vowel"),
+    ("yla", 4, "vowel"), ("yle", 4, "vowel"), ("ydi", 4, "vowel"), ("ydu", 4, "vowel"),  # paraydı, numarasıydı
     ("ler", 3, "any"), ("lar", 3, "any"),
     ("mak", 4, "ln"), ("mek", 4, "ln"), ("mis", 4, "ln"), ("mus", 4, "ln"),
     ("te", 4, "voiceless"), ("ta", 4, "voiceless"), ("de", 4, "voiced"), ("da", 4, "voiced"),
@@ -1432,7 +1445,7 @@ def _grouped_numbers(query):
 
 
 def second_stem_tests(query, terms):
-    """second_stems for the command. A genitive (kiranın) stays out: it needs the counts of the passage index."""
+    """second_stems for the command. A genitive (kiranın) stays out: it needs to know which of the two words the vault writes."""
     try:
         from beyin_v3_passage import second_stems
     except ImportError:
@@ -1518,64 +1531,6 @@ def _folded_counts(text):
 
 def _tokens(text):
     return set(_token_counts(text))
-
-
-@functools.lru_cache(maxsize=1)
-def _counts_version():
-    # Counts also depend on stemming, folding and Python's Unicode tables. Hash the
-    # implementation rather than relying on a probe to exercise every changed rule.
-    return hashlib.sha256(Path(__file__).read_bytes()).hexdigest() + ':' + unicodedata.unidata_version
-
-
-class _CountCache:
-    """Disposable whole-note counts, never eligibility or query-dependent scores."""
-    MAX_BYTES = 64 * 1024 * 1024
-
-    def __init__(self, state_dir):
-        self.path = Path(state_dir) / 'token-counts.json'
-        self.entries, self.used, self.changed = {}, {}, False
-        try:
-            self.version = _counts_version()
-            if not self.path.is_symlink() and self.path.stat().st_size <= self.MAX_BYTES:
-                blob = json.loads(self.path.read_text(encoding='utf-8'))
-                if (isinstance(blob, dict) and blob.get('version') == self.version
-                        and isinstance(blob.get('records'), dict)):
-                    self.entries = blob['records']
-        except (OSError, ValueError, RecursionError):
-            self.version = None  # unavailable implementation or cache: compute normally
-
-    def counts(self, text):
-        key = hashlib.sha256(text.encode('utf-8', 'surrogatepass')).hexdigest()
-        if key in self.used:
-            return Counter(self.used[key])
-        entry = self.entries.get(key)
-        if (not isinstance(entry, dict) or not all(
-                isinstance(word, str) and type(count) is int and count > 0
-                for word, count in entry.items())):
-            entry = dict(_token_counts(text))
-            self.changed = True
-        self.used[key] = entry
-        # Stopword removal and short-root folding mutate the caller's copy.
-        return Counter(entry)
-
-    def save(self):
-        if not self.changed:
-            return
-        try:
-            version = self.version or _counts_version()
-            # Keep other scopes and both filename-salience variants within a bound.
-            entries = dict(self.entries) if len(self.entries) <= 2 * len(self.used) + 256 else {}
-            entries.update(self.used)
-            # Preserve Counter's first-seen key order as well as its values: strict
-            # ranking constructs sets from these keys before summing floating weights.
-            data = json.dumps(dict(version=version, records=entries), ensure_ascii=False, separators=(',', ':'))
-            if len(data.encode('utf-8')) > self.MAX_BYTES or self.path.is_symlink():
-                return
-            from beyin_v3_files import write_file
-            # A question is waiting: no second attempt while another program holds the cache.
-            write_file(self.path, data.encode('utf-8'), mode=0o600, durable=False, waits=())
-        except (OSError, ValueError, ImportError):
-            pass  # a missing, unwritable or concurrently replaced cache is only slower
 
 
 # Stopwords are matched against stems, so Turkish content words had to leave the list:
@@ -1665,34 +1620,6 @@ def _delivered_text(value):
     if isinstance(value, (list, tuple)):
         return ' '.join(_delivered_text(item) for item in value)
     return str(value) if value is not None else ''
-
-
-def _within_edits(left, right, limit):
-    if abs(len(left) - len(right)) > limit:
-        return False
-    previous = list(range(len(right) + 1))
-    for row, a in enumerate(left, 1):
-        current = [row]
-        for col, b in enumerate(right, 1):
-            current.append(min(previous[col] + 1, current[-1] + 1, previous[col - 1] + (a != b)))
-        if min(current) > limit:
-            return False
-        previous = current
-    return previous[-1] <= limit
-
-
-def _name_expansion(word, names):
-    """Return (candidate stems, method), or None to keep ordinary typo tolerance."""
-    if not 5 <= len(word) <= 64:
-        return None
-    distance = 2 if len(word) >= 9 else 1
-    neighbors = [name for name in names if _within_edits(name, word, distance + 1)]
-    # A runner-up one edit beyond the cutoff can be a different person's name.
-    if len(neighbors) > 1:
-        return set(), 'near_title'
-    if neighbors and _within_edits(neighbors[0], word, distance):
-        return {_stem(neighbors[0])}, 'near_title'
-    return None
 
 
 @names_file('knowledge/v3/query-aliases.json')
@@ -1797,34 +1724,6 @@ def _dictionary_expansion(dictionary, terms, by_term=None):
     return kept
 
 
-def _delivered_typo_corrections(query, records, typo_fixes, added_terms, vocabularies):
-    """Explain only unique expansions that scored a delivered record and are visible in it."""
-    unique = {term: next(iter(words)) for term, words in typo_fixes.items()
-              if len(words) == 1 and words <= added_terms}
-    if not unique or not records:
-        return {}
-    spellings = {target: set() for target in unique.values()}
-    for record in records:
-        scored = spellings.keys() & vocabularies[record["id"]]
-        if not scored:
-            continue
-        text = record["text"]
-        if record.get("text_truncated"):
-            text = text.removesuffix(CONTEXT_MARKER)
-        visible = [text] + [_delivered_text(record.get(key, "")) for key in ("title", "facts", "aliases")]
-        for word in re.findall(r"[a-z0-9]+", _fold(" ".join(visible))):
-            stem = _stem(word)
-            if stem in scored:
-                spellings[stem].add(word)
-    # Report the folded spelling the reader can see, including any suffix.
-    corrections = {}
-    for word in re.findall(r"[a-z0-9]+", _fold(query)):
-        forms = spellings.get(unique.get(_stem(word)))
-        if forms and len(forms) == 1:
-            corrections[word] = next(iter(forms))
-    return corrections
-
-
 # Pronouns and auxiliaries a prompt carries around its topic. Not retrieval stopwords (that list
 # changes ranking); they only stay out of the automatic context's term coverage (#909).
 _COVERAGE_FILLERS = _tokens(
@@ -1881,52 +1780,6 @@ def _explicit_query_tokens(query):
     if stripped == folded:
         return terms
     return terms - (_tokens(folded) - _tokens(stripped))
-
-
-def _guess_weights(typo_fixes, fixes):
-    """One missing word splits its vote across guesses. Exact terms keep full weight."""
-    weights = {}
-    for candidates in typo_fixes.values():
-        for word in candidates & fixes:
-            weights[word] = max(weights.get(word, 0), 1 / len(candidates))
-    return weights
-
-
-# A written day and month are a phrase. Only score literal adjacent words, never
-# infer a date from a file timestamp or expand a search to include daily notes.
-_NAMED_DAY = _pattern(
-    r"(?<!\w)(0?[1-9]|[12][0-9]|3[01])[ \t]+"
-    r"(ocak|[şs]ubat|mart|nisan|mayıs|haziran|temmuz|a[ğg]ustos|eyl[üu]l|ekim|kasım|aralık)"
-    r"\b(?:[ \t]+([0-9]{4})\b)?", re.I)
-
-
-def _named_day_hits(topic, ranked):
-    """A single day/month mention can distinguish near-duplicate dated entries."""
-    def standalone(m):
-        return m.start() == 0 or m.string[m.start() - 1] not in "/.,-"
-
-    topic = unicodedata.normalize("NFC", topic)
-    match = _NAMED_DAY.search(topic)
-    if not match or not standalone(match) or _NAMED_DAY.search(topic, match.end()):
-        return frozenset()
-    day, month, year = int(match[1]), _fold(match[2]), match[3]
-
-    def mentions(text, limit):
-        # A cut through a longer word must not create a word boundary.
-        sample = unicodedata.normalize("NFC", text[:limit])
-        probe = sample + text[limit:limit + 1]
-        return any(m.end() <= len(sample) and standalone(m) and int(m[1]) == day
-                   and _fold(m[2]) == month and (not year or m[3] == year)
-                   for m in _NAMED_DAY.finditer(probe))
-
-    return {r["id"] for _, r in ranked if mentions(str(r.get("title", "")), 160)
-            or mentions(r["text"], 2048)}
-
-
-def _link_weight(shared, link_terms):
-    """Count an attached URL as at most one word's share of the lexical score."""
-    count = len(link_terms.intersection(shared))
-    return (len(shared) - count + 1) / len(shared) if count > 1 else 1.0
 
 
 def query_term_coverage(query, records):
@@ -2072,22 +1925,6 @@ def _query_compounds(query, terms, *, prefer_topic=False):
     return terms, alternatives
 
 
-def _fold_query_roots(term_counts, terms, ignored, compounds=None, *, related_counts=()):
-    """Count each note's _query_roots occurrences under the query term, in place.
-
-    compounds (_query_compounds) fold the same way where neither the term nor its root is in the note.
-    """
-    term_counts = list(term_counts)
-    alternatives = _query_roots(terms, lambda token: sum(1 for counts in term_counts if token in counts), ignored)
-    for counts in chain(term_counts, related_counts):
-        for term, root in alternatives.items():
-            if root in counts:
-                counts[term] += counts.pop(root)
-        for term, joined in (compounds or {}).items():
-            if term not in counts and joined in counts:
-                counts[term] = counts.pop(joined)
-
-
 # Conventional Unicode hyphens/dashes and compatibility forms of ASCII hyphen.
 # Keep this filename-only: mathematical minus and arbitrary punctuation are not prefixes.
 _NAME_SEPARATORS = str.maketrans({c: " " for c in "-_\u2010\u2011\u2012\u2013\u2014\u2015\ufe63\uff0d"})
@@ -2115,9 +1952,6 @@ def _name_candidates(record):
     return candidates
 
 
-_STOCK_RULE_TITLE_TERMS = _tokens("kural kurallar")
-_STOCK_RULE_HEADING = _pattern(r"^[ ]{0,3}#{1,6}[ \t]+(?:kural|kurallar)(?:[ \t]+#+)?[ \t]*\r?$", re.I | re.M)
-NAME_GENERIC_TERMS = _tokens("durum proje projeler not notlar karar kararlar arsiv sablon genel ozet guncel") | _STOCK_RULE_TITLE_TERMS
 # Hints, section headings and the empty title line of the seeded person form.
 _FORM_GUIDE = _pattern(r"<!--.*?-->|^##[^\n]*|^#[ \t\r]*$", re.DOTALL | re.MULTILINE)
 
@@ -2131,49 +1965,6 @@ def blank_person_form(record):
     text, facts = str(record.get("text") or ""), record.get("facts")
     return (len(text) < 4096 and not _FORM_GUIDE.sub("", text).strip()
             and not (any(facts.values()) if isinstance(facts, dict) else facts))
-
-
-def _name_match_score(record, terms):
-    """Salience signal when query terms contain all meaningful words of a note's name (#354).
-
-    Returns the number of matching name terms (higher = more specific title match),
-    or 0 if no candidate name is fully covered by the query terms.
-    """
-    if not terms:
-        return 0
-    best_score = 0
-    for cand in _name_candidates(record):
-        # Parts only: a joined hyphenated name must not demand that the query hyphenate too.
-        cand_tokens = _tokens(cand.translate(_NAME_SEPARATORS)) - STOPWORDS
-        meaningful = {t for t in cand_tokens if len(t) >= 2}
-        if meaningful and meaningful - NAME_GENERIC_TERMS and meaningful.issubset(terms):
-            if len(meaningful) > best_score:
-                best_score = len(meaningful)
-    return best_score
-
-
-# These words do not distinguish a general title from a more specific
-# result. Unlike retrieval stopwords they do not change admission or BM25.
-_LOOKUP_WORDS = NAME_GENERIC_TERMS | _COVERAGE_FILLERS | _tokens(
-    "open read describe explain file files document documents note notes summary information "
-    "aç oku göster belge belgesi belgesini dosya dosyası dosyasını notu notunu "
-    "hakkında ilgili konusunda bilgi ver anlat açıkla")
-
-
-def _detail_terms(terms):
-    return _strict_terms(terms - _LOOKUP_WORDS)
-
-
-def _specific_names(names, matches, wanted):
-    """A general title cannot settle a more specific question.
-
-    Keep the normal title bonus unless an admitted result covers every term
-    and the title's own result misses at least two. A lone extra word may
-    simply be conversational. This affects ranking, never admission.
-    """
-    if not names or wanted < 3 or wanted not in matches.values():
-        return names
-    return {key: score for key, score in names.items() if matches.get(key, wanted) >= wanted - 1}
 
 
 def receipt_forgotten(vault, digest):
@@ -2212,9 +2003,6 @@ def inside_nested_checkout(root, target):
         if os.path.lexists(folder / '.git'):
             return True
     return False
-
-
-_WINDOWS_ODD_PATH = _pattern(r'[\\:]|[. ](?:/|\Z)')
 
 
 def _path_redirected(path):
@@ -2390,6 +2178,13 @@ def _certified_map(db):
         return None  # an older index or a mixed installation: read every record, as before
 
 
+def _search_module():
+    if _MODULE_DIR not in sys.path:
+        sys.path.insert(0, _MODULE_DIR)
+    import beyin_v3_search
+    return beyin_v3_search
+
+
 class MemoryStore:
     def __init__(self, state_dir, vault_root, read_only=False, busy_timeout=10):
         self.read_only = bool(read_only)
@@ -2504,24 +2299,38 @@ class MemoryStore:
         """Connections are scoped to each operation; provided for callers."""
 
     def context_for(self, harness, query, *, deadline=None, write_passages=True, **kwargs):
-        # write_passages=False: a standalone job (beyin.py hook run) leaves the passage index as it is.
+        # write_passages=False: a standalone job (beyin.py hook run) leaves the search index as it is.
         if deadline is None:
             return self._context_for(harness, query, write_passages=write_passages, **kwargs)
         with _context_budget(deadline):
             return self._context_for(harness, query, write_passages=write_passages, **kwargs)
 
     def _context_for(self, harness, query, *, write_passages=True, **kwargs):
-        if kwargs.get("strict") is True and self.STRICT_PASSAGES and not kwargs.get("list_mode"):
-            try:
-                if _MODULE_DIR not in sys.path:
-                    sys.path.insert(0, _MODULE_DIR)
-                from beyin_v3_passage import context_for as passage_context
-                return passage_context(self, harness, query, write=write_passages, fallback_pending=True, **kwargs)
-            except ContextDeadlineExceeded:
-                raise
-            except Exception:
-                pass  # a real failure or a still-building index keeps the note-level path
-        return shared_context(self, harness, query, **kwargs)
+        return _search_module().context_for(self, harness, query, write=write_passages, **kwargs)
+
+    def task_screen(self):
+        """A function that takes secrets out of the fields of a task before an explicit search shows them."""
+        redact = None
+        try:
+            from beyin_v3_preferences import read as read_preferences
+            if not read_preferences(self.vault_root)["secret_filter"]:
+                return lambda record: record
+            from beyin_v3_secrets import redact
+        except (ImportError, OSError, ValueError):
+            pass  # standalone readers and invalid settings cannot safely expose these fields
+
+        def screen(record):
+            if not _is_task(record):
+                return record
+            # Hand-edited Markdown can carry unscreened metadata in an existing index.
+            record = dict(record)
+            for key in TASK_SEARCH_FIELDS:
+                if redact is None:
+                    record.pop(key, None)
+                elif isinstance(record.get(key), str):
+                    record[key] = redact(record[key], self.state_dir, preserve_status=True)[0]
+            return record
+        return screen
 
     def _source(self, value, *, _resolved=None):
         """The canonical vault-relative name."""
@@ -2770,55 +2579,40 @@ class MemoryStore:
             db.execute("INSERT OR IGNORE INTO receipts VALUES (?,?)", (event_id, payload))
         return dict(event, id=event_id, status="succeeded")
 
-    def retrieve(self, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000, strict=False, today=None, explicit=False, share="top", list_mode=False, also=None, near_name=False, term_dictionary=False):
-        # explicit=True is the `beyin.py context` command: see the unscoped explicit rules below.
-        return self._checked(query, project, audience, statuses=statuses, limit=limit, budget_chars=budget_chars,
-                             strict=strict, today=today, explicit=explicit, share=share, list_mode=list_mode,
-                             also=also, near_name=near_name, term_dictionary=term_dictionary)
+    def retrieve(self, query, **kwargs):
+        """The search without a client: explicit=True is what `beyin.py context` asks, strict=True what an automatic turn asks."""
+        return self._context_for("codex", query, **kwargs)
 
-    def _checked(self, query, project, audience, **options):
-        """_retrieve without reading every note: rank with the signatures sync settled, then read what is
-        about to be delivered, as passage search does. If one of those changed, read them all."""
-        try:
-            records, unchanged = self._signed_records()
-        except (AttributeError, KeyError, TypeError):  # one odd old row must not cost the whole opening
-            records, unchanged = self._records(), None
-        superseded = self._superseded_ids(records)
-        for trusted in (unchanged, None):
-            eligible, stale_count = self._eligible(audience, project, records=records, unchanged=trusted)
-            result = self._retrieve(query, project, audience, **options, _verified=(eligible, stale_count, superseded))
-            if trusted is None:
-                return result
-            used = {r["id"] for r in result["records"]}
-            if options.get("term_dictionary"):  # it widens the question without being among the results
-                used |= {r["id"] for r in eligible if r["source"] == TERM_DICTIONARY_SOURCE}
-            current, _stale = self._eligible(audience, project, records=[r for r in records if r["id"] in used])
-            if {r["id"] for r in current} == used:
-                return result
-
-    def candidates(self, query, project=None, audience="internal", statuses=None, limit=32, strict=False, today=None,
-                   *, due_tiebreak=False):
-        """Bounded eligible candidates before any final context packing.
-
-        Callers must build separately bounded provider cards and pack final output.
-        A long leading source must not hide later candidates from a reranker.
-        due_tiebreak: rank a topic as the context command does, an overdue task first only on
-        equal relevance (#1705). Provider pools keep the fixed due bonus (#503).
-        """
+    def candidates(self, query, project=None, audience="internal", statuses=None, limit=32, strict=False, today=None):
+        """The whole records that answer, best first, before anything is packed: a long first note must not hide the
+        others from a caller that ranks them again. Such callers build bounded cards and pack what they deliver."""
         if type(limit) is not int or not 0 <= limit <= 128:
             raise ValueError("candidate limit must be 0..128")
-        return self._retrieve(query, project, audience, statuses, limit, 0,
-                              strict=strict, candidate_only=True, today=today, due_tiebreak=due_tiebreak)
+        return [row[1] for row in _search_module().search(self, query, project, audience, statuses, limit, strict, today)[0]]
 
     def snapshot_context(self, audience="internal", budget_chars=6000, limit=5, project=None, today=None,
                          plain_notes=True):
-        """Explicit bounded current-state snapshot; normal empty queries abstain.
+        """Explicit bounded current-state snapshot: tasks that are due, then the notes last changed.
 
         plain_notes=False leaves out notes with neither a date, a status nor a kind. Nothing orders
         those but their id, the hash of the path: every session would open with the same few old ones.
         """
-        return self._checked("", project, audience, statuses=("active", "waiting", "inbox"), limit=limit,
-                             budget_chars=budget_chars, snapshot=True if plain_notes else "marked", today=today)
+        records, allowed = self._records(), _allowed_statuses(("active", "waiting", "inbox"))
+        records = [r for r in records if r.get("id")]  # an odd row costs only itself
+        superseded = self._superseded_ids(records)
+        # The Turkish words open a task only: a waiting Yakala card (durum: bekliyor) has its own notice.
+        records = [r for r in records if r["id"] not in superseded and (_status_allowed(r, allowed) or _is_open_task(r)) and (
+            plain_notes or r.get("updated_at") or r.get("status") or _is_task(r) or r.get("kind", "note") != "note")]
+        records.sort(key=lambda r: (str(r.get("updated_at") or ""), r["id"]), reverse=True)
+        due = _due_order([r for r in records if is_due_task(r, today)])
+        ids, fresh, stale = {r["id"] for r in due}, [], 0
+        records = due + [r for r in records if r["id"] not in ids]
+        for at in range(0, len(records), max(1, limit)):  # only what is about to be delivered has to be read
+            current, changed = self._eligible(audience, project, records=records[at:at + max(1, limit)])
+            fresh, stale = fresh + current, stale + changed
+            if len(fresh) >= limit:
+                break
+        return pack_context(fresh, limit, budget_chars, stale)
 
     def due_tasks_context(self, audience="internal", budget_chars=1500, limit=5, project=None, today=None):
         """Bounded due task snapshot when ambient snapshot is skipped."""
@@ -2976,226 +2770,8 @@ class MemoryStore:
             result["truncated"] = True
         return result
 
-    @staticmethod
-    def _lexical_weights(ranked, terms, vocabularies):
-        """(weight, shared_count, record) for every candidate; see the strict comment for the formula."""
-        frequency = {}
-        for vocabulary in vocabularies.values():
-            for token in terms & vocabulary:
-                frequency[token] = frequency.get(token, 0) + 1
-        total = max(1, len(vocabularies))
-        idf_max = math.log((total + 1) / 2) + 1
-        weighted = []
-        for shared_count, record in ranked:
-            vocabulary = vocabularies[record["id"]]
-            weight = sum(math.log((total + 1) / (frequency.get(token, 0) + 1)) + 1 for token in terms & vocabulary)
-            weighted.append((weight / idf_max / math.log(10 + len(vocabulary)), shared_count, record))
-        return weighted
-
-    @staticmethod
-    def _by_weight(weighted, tie_priority_ids=frozenset()):
-        weighted.sort(key=lambda item: (item[0], item[1]["id"] in tie_priority_ids,
-                                        item[1].get("updated_at", ""), item[1]["id"]), reverse=True)
-        return weighted
-
-    @staticmethod
-    def _name_candidates(record):
-        return _name_candidates(record)
-
-    @staticmethod
-    def _name_match_score(record, terms):
-        return _name_match_score(record, terms)
-
-    is_due_task = staticmethod(is_due_task)
-
-    def _strict_rank(self, ranked, terms, vocabularies, name_scores=None, today=None, allowed_statuses=None,
-                     link_terms=frozenset()):
-        """Keep meaningful matches without making one-word queries impossible."""
-        min_shared = min(self.STRICT_MIN_SHARED, len(terms))
-        min_weight = self.STRICT_SINGLE_TERM_MIN_WEIGHT if len(terms) == 1 else self.STRICT_MIN_WEIGHT
-        today_iso = str(today)[:10] if today else date.today().isoformat()
-        weighted = []
-        due_ids = set()
-        details = _detail_terms(terms - link_terms) if name_scores else set()
-        matches = {}
-        for weight, shared_count, record in self._lexical_weights(ranked, terms, vocabularies):
-            if shared_count >= min_shared and weight >= min_weight:
-                if link_terms:
-                    weight *= _link_weight(terms & vocabularies[record["id"]], link_terms)
-                if is_due_task(record, today_iso):
-                    due_ids.add(record["id"])
-                elif allowed_statuses is None and _is_closed_task(record):
-                    weight -= self.CLOSED_TASK_PENALTY
-                weighted.append((weight, record))
-                if len(details) >= 3 and weight >= 0:
-                    matches[record["id"]] = len(details & vocabularies[record["id"]])
-        if name_scores:
-            names = _specific_names(name_scores, matches, len(details))
-            weighted = [(weight + self.NAME_MATCH_STRICT_WEIGHT * names.get(record["id"], 0), record)
-                        for weight, record in weighted]
-        return self._by_weight(weighted, due_ids)
-
-    BM25_K1 = 1.5
-    BM25_B = 0.75
-    NAME_MATCH_WEIGHT = 20.0
-    NAME_MATCH_STRICT_WEIGHT = 10.0
-    DUE_BONUS = 50.0
-    CLOSED_TASK_PENALTY = 50.0
-
-    def _weighted_rank(self, ranked, terms, term_counts, name_scores=None, today=None, allowed_statuses=None,
-                       factors=None, task_field_matches_only=frozenset(), *, due_tiebreak=False,
-                       link_terms=frozenset(), dotted_scores=None, guess_weights=None, day_hits=()):
-        """Order without dropping anything: Okapi BM25 over stem counts, no thresholds.
-
-        A raw shared-term count favours whichever note has the largest vocabulary, so one long
-        hub note can win every query; a presence-only idf weight still cannot tell a note that
-        is about a term from one that mentions it once. Records with no shared term (scoped
-        listings, snapshots) weigh 0 and keep their previous updated_at order. factors scales
-        the BM25 part of a record's weight only (opt-in dominant-project demotion); name, due
-        and closed-task adjustments keep their size, so a negative weight is never raised.
-        In explicit topic searches, due tasks break ties without changing the score.
-        """
-        total = len(term_counts)
-        lengths = {rid: sum(counts.values()) for rid, counts in term_counts.items()}
-        average = sum(lengths.values()) / total if total else 0
-        # Compute idf once per term, including its share of a spelling guess.
-        term_weights = {}
-        for term in terms:
-            hits = sum(1 for counts in term_counts.values() if term in counts)
-            idf = math.log((total - hits + 0.5) / (hits + 0.5) + 1)
-            term_weights[term] = idf * guess_weights.get(term, 1) if guess_weights else idf
-        day_idf = math.log((total + 1) / (len(day_hits) + 0.5)) if day_hits else 0.0
-        # A dotted name is also one phrase. Weight each match point by the BM25
-        # idf of dotted hits, capped at a single title term even on multi-name queries.
-        if dotted_scores:
-            hits = sum(bool(score) for score in dotted_scores.values())
-            dotted_idf = math.log((total + 1) / (hits + 0.5))
-        today_iso = str(today)[:10] if today else date.today().isoformat()
-        weighted = []
-        due_ids = set()
-        # Equal BM25 contributions can occur in different orders. Preserve the tie
-        # across hash seeds on Python 3.11 without rounding distinct scores.
-        sum_terms = math.fsum if due_tiebreak else sum
-        for _, record in ranked:
-            counts = term_counts[record["id"]]
-            norm = self.BM25_K1 * (1 - self.BM25_B + self.BM25_B * (lengths[record["id"]] / average if average else 0))
-            weight = sum_terms(term_weights[term] * counts[term] * (self.BM25_K1 + 1) / (counts[term] + norm)
-                               for term in terms if counts.get(term))
-            if record["id"] in day_hits:
-                weight += day_idf
-            if factors and record["id"] in factors:
-                weight *= factors[record["id"]]
-            if link_terms:
-                weight *= _link_weight(counts.keys() & terms, link_terms)
-            if dotted_scores:
-                weight += min(self.NAME_MATCH_WEIGHT, dotted_idf * dotted_scores.get(record["id"], 0))
-            if name_scores and record["id"] in name_scores:
-                weight += self.NAME_MATCH_WEIGHT * name_scores[record["id"]]
-            if record["id"] not in task_field_matches_only and is_due_task(record, today_iso):
-                if due_tiebreak:
-                    due_ids.add(record["id"])
-                else:
-                    weight += self.DUE_BONUS
-            elif allowed_statuses is None and _is_closed_task(record):
-                weight -= self.CLOSED_TASK_PENALTY
-            weighted.append((weight, record))
-        return self._by_weight(weighted, due_ids)
-
-    # Unscoped explicit lookups (`beyin.py context` without --project, which passes
-    # explicit=True; not strict, not a snapshot) can opt into two extra rules in the runtime
-    # retrieval.json (docs/v3/PREFERENCES.md). Both are off by default; scoped (--project)
-    # queries, the strict hook path, companion retrieval, the advisor pools and plain
-    # retrieve()/candidates() calls never use them.
-    # Admission ("unscoped_min_shared": 2): a multiword query needs two shared query words,
-    # the same gate as the strict hook path, so a question that shares one common word with
-    # some note ("password", "recipe") abstains instead of returning that note. A full name
-    # match or a word naming the record's own project still admits it alone; one-word
-    # queries keep their single shared word, and a typo fix counts for the word it fixes.
-    # Dominant project ("unscoped_dominant_weight": 0 < w < 1): when one project owns more
-    # than DOMINANT_PROJECT_SHARE of the eligible records (in an index of at least
-    # DOMINANT_PROJECT_MIN_RECORDS), the BM25 part of its records' weights is multiplied by
-    # w, so a large course or archive project cannot fill every unscoped top-5 by volume
-    # alone. Nothing is removed. The demotion is skipped when a query word names that
-    # project (its id, or the name of a folder mapped to it in .beyin-projects.json).
-    # Why opt-in (#532): on one 698-note vault whose course project held 83 % of the notes,
-    # w = 0.25 raised English top-1 from 14 to 16 of 20 but lowered top-3 from 18 to 17, and
-    # admission cost one later-read note its top-5 place (8 -> 7). On the repository's
-    # frozen fixtures queried through this path, demotion lowers recall whenever the answers
-    # live inside the dominant project, at every w from 0.25 to 0.9, and admission drops one
-    # expected decision note while it cuts everyday/agent-command noise from 12 and 13 to
-    # 5 and 4 of 15.
-    DOMINANT_PROJECT_SHARE = 0.5
-    DOMINANT_PROJECT_MIN_RECORDS = 20
-
-    def _unscoped_settings(self):
-        """(min_shared, dominant_weight) from the runtime retrieval.json; (1, 1.0) is off."""
-        try:
-            if _MODULE_DIR not in sys.path:
-                sys.path.insert(0, _MODULE_DIR)
-            from beyin_v3_passage import unscoped_settings
-        except ImportError:
-            return 1, 1.0
-        value = unscoped_settings(self.state_dir)
-        return value["min_shared"], value["dominant_weight"]
-
-    def _record_projects(self, records):
-        """Project of every record (scope file folders included) and the words naming each project."""
-        try:
-            scopes = read_project_scopes(self.vault_root)
-        except ValueError:
-            scopes = None  # an invalid scope file is reported by scoped queries and doctor
-        owners, names = {}, {}
-        for record in records:
-            owner = record_scope(record, scopes) if scopes else record.get("project")
-            if isinstance(owner, str) and owner.strip():
-                owners[record["id"]] = owner
-                names.setdefault(owner, set()).update(_tokens(owner))
-        for folder, owner in (scopes or {}).get("folders", ()):
-            names.setdefault(owner, set()).update(_tokens(folder.rsplit("/", 1)[-1]))
-        return owners, names
-
-    def _unscoped_rules(self, ranked, terms, typo_fixes, vocabularies, eligible, name_scores,
-                        min_shared, dominant_weight):
-        """Opt-in admission and dominant-project factors for unscoped explicit lookups (see above).
-
-        terms are the query's own words; typo_fixes maps a misspelled word to the vocabulary
-        words searched for it, which count once, for that word. Returns (ranked, factors).
-        """
-        owners, names = self._record_projects(eligible)
-        if min_shared > 1:
-            needed = min(min_shared, len(terms))
-            groups = [typo_fixes.get(term, set()) | {term} for term in terms]
-            # A full name match (#354) or a word naming the record's own project is enough
-            # evidence on its own: "tavla oyunu ne durumda" must still reach the tavla notes.
-            ranked = [(score, record) for score, record in ranked
-                      if sum(1 for group in groups if group & vocabularies[record["id"]]) >= needed or
-                      record["id"] in name_scores or terms & names.get(owners.get(record["id"]), set())]
-        if dominant_weight >= 1 or not ranked or len(eligible) < self.DOMINANT_PROJECT_MIN_RECORDS:
-            return ranked, None
-        counts = Counter(owners.values())
-        dominant = {owner for owner, count in counts.items()
-                    if count > self.DOMINANT_PROJECT_SHARE * len(eligible) and not (terms & names[owner])}
-        factors = {record["id"]: dominant_weight for _, record in ranked if owners.get(record["id"]) in dominant}
-        return ranked, factors or None
-
-    # Strict automatic context: multiword queries need two shared words so that an incidental
-    # common word cannot pull an unrelated note into the prompt. One-word queries use a
-    # separate weight floor and still reject weak matches. Weight = sum of relative idf over
-    # shared terms, divided by log(10 + note vocabulary size). Relative idf (idf / idf of a
-    # term seen in exactly one note) keeps the scale independent of vault size, so the
-    # threshold works for a 20-note vault and a 300-note vault alike.
-    # Calibration (real vault, 265 notes, 16 prompts): irrelevant prompts scored 0.19-0.37,
-    # relevant 0.33-1.21; 0.30 silenced 6/7 irrelevant and kept 7/7 relevant.
-    STRICT_MIN_SHARED = 2
-    STRICT_MIN_WEIGHT = 0.30
-    # A single query term cannot meet the two-term gate; still exclude incidental long-note hits.
-    STRICT_SINGLE_TERM_MIN_WEIGHT = 0.20
     STRICT_EXCLUDE = ("daily/",)  # session logs are records, not knowledge; they match everything
     PERSON_TEMPLATE = "📋 Templates/Kisi.md"  # blank form seeded by the installer
-
-    # Per-turn strict context ranks Markdown passages instead of whole notes and delivers the
-    # matching block (#83, beyin_v3_passage.py). An empty passage result is an answer.
-    STRICT_PASSAGES = True
 
     def _records(self):
         with self._connect() as db:
@@ -3204,59 +2780,6 @@ class MemoryStore:
                 _check_deadline()
                 rows.append(json.loads(row[0]))
             return rows
-
-    def _signed_records(self):
-        """Every indexed record, and a check that tells whether a source still has the signature
-        sync settled for exactly that payload. The check is None when no signature can be trusted.
-
-        One statement reads both, so a sync that commits meanwhile cannot pair an old payload
-        with a new signature.
-        """
-        try:
-            # Not imported from beyin_v3_sync: loading that module costs every prompt about 0.1 s.
-            epoch = signature_epoch(os.path.join(_MODULE_DIR, 'beyin_v3_sync.py'), __file__)
-            with self._connect() as db:
-                stored = db.execute("SELECT value FROM metadata WHERE key='source_signature_epoch'").fetchone()
-                if stored is None or stored[0] != epoch:
-                    return self._records(), None
-                records, signatures, payloads = [], {}, {}
-                deadline = _context_deadline.get()
-                if deadline is not None:
-                    # SQLite prepares the join before its first row, where no check below runs.
-                    db.set_progress_handler(lambda: time.monotonic() >= deadline, 1000)
-                try:
-                    # Row by row, as in _records: Windows has no alarm that could interrupt a fetchall.
-                    for payload, source, *signature, digest in db.execute(
-                            'SELECT r.payload, s.source, s.size, s.mtime_ns, s.ctime_ns, s.ino, s.payload_sha256 '
-                            'FROM records r LEFT JOIN source_signatures s ON s.id=r.id ORDER BY r.id'):
-                        _check_deadline()
-                        record = json.loads(payload)
-                        if records and records[-1]['id'] == record['id']:
-                            signatures.pop(record['id'], None)  # two sources claim this id: read it
-                            continue
-                        records.append(record)
-                        payloads[id(record)] = actual = hashlib.sha256(payload.encode('utf-8')).digest()
-                        if source == record.get('source') and actual.hex() == digest:
-                            signatures[record['id']] = tuple(signature)
-                finally:
-                    db.set_progress_handler(None, 0)
-        except OSError:
-            return self._records(), None
-        except sqlite3.OperationalError as exc:
-            if getattr(exc, 'sqlite_errorcode', None) == sqlite3.SQLITE_INTERRUPT:
-                raise ContextDeadlineExceeded from None
-            if 'no such table' not in str(exc):
-                raise  # a lock: the caller's fallback waits for it once more, not twice
-            return self._records(), None
-
-        def unchanged(record, st):
-            known = signatures.get(record['id'])
-            if known is None:
-                return False
-            return _has_change_time(st) and known == _stat_signature(st)
-        # The digest of each row as read, by record object: the passage index recognises a record by it.
-        unchanged.payloads = payloads
-        return records, unchanged
 
     @staticmethod
     def _homepage_dependent(records):
@@ -3301,41 +2824,7 @@ class MemoryStore:
                 raise ValueError("source links into a folder that is never indexed")
         return check
 
-    def _plain_sources(self):
-        """Return the stat of an ordinary note that _source and _link_check would both pass.
-
-        They walk every parent folder of every note, and most notes share a few hundred folders.
-        One pass over the index looks at each folder once here, and at each note itself: no link
-        on the way and no nested checkout. Any other shape, a link included, returns None and gets
-        the full checks. A folder swapped during the pass goes unseen, so only a caller that
-        checks what it delivers again may use this."""
-        root = str(self.vault_root)
-        # A vault at a drive or filesystem root has no parent for plain_folder to stop below.
-        if os.path.realpath(root) != root or os.path.dirname(root) == root:
-            return lambda source: None
-
-        @functools.lru_cache(maxsize=None)
-        def plain_folder(folder):
-            return folder == root or (not _path_redirected(folder) and not os.path.lexists(folder + "/.git")
-                                      and plain_folder(os.path.dirname(folder)))
-
-        def plain(source):
-            if not isinstance(source, str) or not {"", ".", ".."}.isdisjoint(source.split("/")):
-                return None
-            # Windows reads these as another path: a separator, a drive, a stream, a trimmed name.
-            if os.name != "posix" and _WINDOWS_ODD_PATH.search(source):
-                return None
-            path = root + "/" + source
-            try:
-                info = source_stat(path, follow_symlinks=False)
-                if (stat.S_ISREG(info.st_mode) and not getattr(info, "st_reparse_tag", 0)
-                        and plain_folder(os.path.dirname(path))):
-                    return info
-            except (OSError, ValueError):
-                return None
-        return plain
-
-    def _eligible(self, audience="internal", project=None, rejected_only=False, records=None, max_read=None, unchanged=None):
+    def _eligible(self, audience="internal", project=None, rejected_only=False, records=None, max_read=None):
         """Visibility, trust, project and source-freshness gates shared by every retrieval path.
 
         rejected_only inverts the rejection gate alone, for rejected_matches: the same
@@ -3344,8 +2833,6 @@ class MemoryStore:
         the full index, never just that subset. Ordinary subsets need no table scan.
         max_read bounds the bytes the freshness gate reads in total; past it the gate
         raises ReadBudgetExceeded instead of returning a partial answer.
-        unchanged(record, stat) may vouch for a source without reading it. A caller that
-        passes it must check what it delivers again without it.
         """
         if audience not in ("public", "internal", "private"):
             raise ValueError("invalid audience")
@@ -3361,7 +2848,6 @@ class MemoryStore:
         stale_count = 0
         remaining = max_read
         check_link = self._link_check()
-        plain = self._plain_sources() if unchanged is not None else None
         for record in records:
             _check_deadline()
             # Old indexes can still hold these notes until the next sync. Never deliver them.
@@ -3380,13 +2866,8 @@ class MemoryStore:
                         continue
             try:
                 source = record["source"]
-                info = plain(source) if plain else None
-                if info is None:
-                    self._source(source)
-                    check_link(source)
-                if unchanged is not None and unchanged(record, info or source_stat(self.vault_root / source)):
-                    eligible.append(record)
-                    continue
+                self._source(source)
+                check_link(source)
                 path = self.vault_root / source
                 if remaining is None:
                     raw = path.read_bytes()
@@ -3420,355 +2901,6 @@ class MemoryStore:
                 isinstance(row, dict) and row.get("supersedes") for row in records):
             return set()
         return resolve_supersedes(records)[0]
-
-    def _retrieve(self, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000, snapshot=False, strict=False, candidate_only=False, today=None, explicit=False, share="top", list_mode=False, also=None, near_name=False, term_dictionary=False, _verified=None, due_tiebreak=False):
-        if audience not in ("public", "internal", "private"):
-            raise ValueError("invalid audience")
-        if (not isinstance(query, str) or type(limit) is not int or limit < 0
-                or type(budget_chars) is not int or budget_chars < 0 or type(list_mode) is not bool):
-            raise ValueError("invalid query or budget")
-        if share not in CONTEXT_SHARE_MODES:
-            raise ValueError("share must be 'top' or 'balanced'")
-        if also is not None and (not explicit or strict or snapshot or candidate_only
-                                 or not isinstance(also, str) or not also.strip()):
-            raise ValueError("also requires a nonempty alternate for explicit local context")
-        if term_dictionary and (type(term_dictionary) is not bool or not explicit or strict or snapshot):
-            raise ValueError("term_dictionary requires explicit non-strict local context")
-        _check_deadline()
-        if _verified is None:
-            records = self._records()
-            eligible, stale_count = self._eligible(audience, project, records=records)
-            superseded = self._superseded_ids(records)
-        else:
-            eligible, stale_count, superseded = _verified
-        allowed_statuses = _allowed_statuses(statuses)
-        if strict:
-            try:
-                if _MODULE_DIR not in sys.path:
-                    sys.path.insert(0, _MODULE_DIR)
-                from beyin_v3_passage import _matches_keep, _path_key, settings
-            except ImportError:
-                # Without the exclusion policy, strict fallback must not deliver sources.
-                return [] if candidate_only else pack_context([], limit, budget_chars, stale_count, list_mode=list_mode)
-            _settings = settings(self.state_dir)
-            prefixes = tuple(_path_key(prefix) for prefix in _settings["exclude"])
-            strict_keep_prefixes = _settings.get("strict_keep", ())
-            eligible = [record for record in eligible
-                        if not _path_key(str(record.get("source", ""))).startswith("receipts/")
-                        and (not _path_key(str(record.get("source", ""))).startswith(prefixes)
-                             or _matches_keep(_path_key(str(record.get("source", ""))), strict_keep_prefixes))]
-        screen_task_fields = False
-        redact_task_fields = None
-        if explicit and not strict and not snapshot:
-            try:
-                from beyin_v3_preferences import read as read_preferences
-                screen_task_fields = read_preferences(self.vault_root)["secret_filter"]
-                if screen_task_fields:
-                    from beyin_v3_secrets import redact as redact_task_fields
-            except (ImportError, OSError, ValueError):
-                # Standalone readers and invalid settings cannot safely expose these fields.
-                screen_task_fields = True
-        scanned = []
-        for record in eligible:
-            _check_deadline()
-            if record["id"] in superseded:
-                continue
-            # The Turkish words open a task only: a waiting Yakala card (durum: bekliyor) has its own notice.
-            if not _status_allowed(record, allowed_statuses) and not (snapshot and _is_open_task(record)):
-                continue
-            if strict:
-                source = str(record.get("source", ""))
-                key = _path_key(source)
-                if source.startswith(self.STRICT_EXCLUDE) and not _matches_keep(key, strict_keep_prefixes):
-                    continue
-            if screen_task_fields and _is_task(record):
-                # Hand-edited Markdown can carry unscreened metadata in an existing index.
-                record = dict(record)
-                for key in TASK_SEARCH_FIELDS:
-                    if redact_task_fields is None:
-                        record.pop(key, None)
-                    elif isinstance(record.get(key), str):
-                        record[key] = redact_task_fields(record[key], self.state_dir, preserve_status=True)[0]
-            scanned.append(record)
-        multi = also is not None and also != query
-        if multi and today is None:
-            today = date.today()
-        dictation = _dictation_aliases(self.vault_root) if explicit and not strict else {}
-        # Opt-in per call (the `context` command only); hooks, Jev and plain retrieve never pass it.
-        # Not with --also: interleaving two rankings would put synonym-only notes between direct ones.
-        dictionary = _term_dictionary(eligible, superseded) if term_dictionary and not multi else []
-        primary_query = query
-        ranked, terms, cache, primary_typos = self._rank_query(query, project, eligible, scanned, allowed_statuses,
-                                                strict, snapshot, explicit, today, None, stable_sum=multi, near_name=near_name, dictation=dictation, dictionary=dictionary,
-                                                due_tiebreak=due_tiebreak)
-        if multi:
-            alternate, other_terms, cache, alternate_typos = self._rank_query(also, project, eligible, scanned, allowed_statuses,
-                                                             strict, snapshot, explicit, today, cache, stable_sum=True, near_name=near_name, dictation=dictation, dictionary=dictionary)
-            ranked, query, terms = _interleave_rankings((ranked, query, terms), (alternate, also, other_terms))
-        if cache is not None and not self.read_only:
-            cache.save()
-        if candidate_only:
-            return [record for _, record in ranked[:limit]]
-        if list_mode:
-            scored = [dict(record, score=round(float(weight), 3)) for weight, record in ranked]
-            result = pack_list_context(scored, limit=limit, budget_chars=budget_chars, stale_count=stale_count,
-                                       query=query, project=project, terms=terms)
-        else:
-            result = pack_context([record for _, record in ranked], limit, budget_chars, stale_count,
-                                  query=query, project=project, share=share,
-                                  scores=[score for score, _ in ranked])
-        diagnostics = [(primary_query, primary_typos, "corrected_terms")]
-        if multi:
-            diagnostics.append((also, alternate_typos, "also_corrected_terms"))
-        for wording, evidence, key in diagnostics:
-            if evidence:
-                delivered = [r for r in result["records"] if not multi or query[r["id"]] == wording]
-                methods = evidence[3]
-                corrections = _delivered_typo_corrections(wording, delivered, *evidence[:3])
-                if corrections:
-                    result[key] = corrections
-                    explained = [{"from": word, "to": target, "by": methods[_stem(word)]}
-                                 for word, target in corrections.items() if _stem(word) in methods]
-                    if explained:
-                        result["also_query_corrections" if key.startswith("also_") else "query_corrections"] = explained
-        return result
-
-    def _rank_query(self, query, project, eligible, scanned, allowed_statuses, strict, snapshot,
-                    explicit, today, count_cache, *, stable_sum, near_name=False, dictation=None, dictionary=(),
-                    due_tiebreak=False):
-        names = set()
-        if explicit and (near_name or dictation):
-            for record in scanned:
-                aliases = record.get('aliases', [])
-                aliases = aliases[:32] if isinstance(aliases, list) else []
-                parts = [_list_title(record), *(a[:160] for a in aliases if isinstance(a, str))]
-                names.update(re.findall(r'[a-z]+', _fold(' '.join(parts))))
-        mapped = {}
-        if explicit and dictation:
-            # User mappings are literal token replacements even for short/known words.
-            # Only names from the eligible source pool can become search targets.
-            def substitute(match):
-                word = _fold(match[0])
-                target = dictation.get(word)
-                if target in names and word != target:
-                    mapped[_stem(word)] = {_stem(target)}
-                    return target
-                return match[0]
-            query = re.sub(r'\w+', substitute, query)
-        query_tokens = (_explicit_query_tokens(query) if explicit and not strict and not snapshot
-                        else _tokens(query))
-        project_tokens = _tokens(project or "")
-        terms = query_tokens - STOPWORDS - project_tokens
-        scoped_listing = project is not None and bool(query_tokens & project_tokens) and not (query_tokens - STOPWORDS - project_tokens)
-        if strict:
-            terms, compounds = _query_compounds(query, _strict_terms(_strict_query_tokens(query) - STOPWORDS - project_tokens))
-            if not terms and not scoped_listing and not snapshot:
-                return [], terms, count_cache, None
-        else:
-            terms, compounds = _query_compounds(query, terms, prefer_topic=explicit)
-        ranked = []
-        vocabularies = {}
-        term_counts = {}
-        task_counts_without_fields = {}
-        name_scores = {}
-        methods = {}
-        if terms and count_cache is None:
-            count_cache = _CountCache(self.state_dir)
-        seconds = second_stem_tests(query, terms) if terms and explicit and not strict else {}
-        for record in scanned:
-            _check_deadline()
-            # Aliases are source metadata, never a shortcut around eligibility gates.
-            aliases = record.get("aliases", [])
-            aliases = aliases if isinstance(aliases, list) else []
-            alias_text = " ".join(a[:160] for a in aliases[:32] if isinstance(a, str))
-            name_score = self._name_match_score(record, terms)
-            # A filename is a salience signal only for an actual topical name match.
-            # Unrelated/generic stems must not widen candidates or dilute BM25 lengths.
-            source_stem = (Path(record.get("source", "")).stem.replace("-", " ").replace("_", " ")
-                           if name_score else "")
-            # Without a query term no count can score or reorder a record (snapshots, scoped
-            # listings, the advisor's eligibility pass), so the note text is not tokenised.
-            title_text = str(record.get("title", ""))
-            title_terms = _tokens(title_text) if terms else set()
-            if title_terms and title_terms <= _STOCK_RULE_TITLE_TERMS:
-                # The stock heading alone is not a lexical topic (#811).
-                # Preserve actual rule mentions, scoped names and aliases.
-                title_text = ""
-            search_body = record["text"]
-            if terms and _fold(Path(record["source"]).stem) in ("kural", "kurallar"):
-                # The stock Markdown section label is structure, not body evidence.
-                search_body = _STOCK_RULE_HEADING.sub("", search_body)
-            facts = record["facts"]
-            if terms and blank_person_form(record):
-                # Its headings, hints and empty fields are not evidence; it is found by name only.
-                search_body, facts = "", {}
-            counts = (count_cache.counts(search_body + " " + _json(facts) + " " + title_text + " " + alias_text + " " + source_stem)
-                      if terms else Counter())
-            if terms and explicit and not strict and not snapshot and _is_task(record):
-                fields = " ".join(record[key] for key in TASK_SEARCH_FIELDS
-                                  if isinstance(record.get(key), str))
-                if fields.strip():
-                    # A new metadata-only hit can earn lexical weight but must not jump to the
-                    # top of an unrelated search just because the task is overdue.
-                    task_counts_without_fields[record["id"]] = counts.copy()
-                    counts.update(count_cache.counts(fields))
-            for stopword in STOPWORDS & counts.keys():
-                del counts[stopword]
-            for term, (second, spells) in seconds.items():
-                if second in counts and term not in counts and spells(search_body + "\n" + title_text):
-                    counts[term] = 1  # asked as 18500 or faturasını, written as 18.500 or fatura, as in the strict search
-            term_counts[record["id"]] = counts
-            if name_score:
-                name_scores[record["id"]] = name_score
-        # Root use is counted over every scanned note, so the counts are final only after the scan.
-        _fold_query_roots(term_counts.values(), terms, STOPWORDS | project_tokens, compounds,
-                          related_counts=task_counts_without_fields.values())
-        for record in scanned:
-            vocabulary = set(term_counts[record["id"]])
-            vocabularies[record["id"]] = vocabulary
-            score = len(terms & vocabulary)
-            if snapshot == "marked" and not (record.get("updated_at") or record.get("status") or _is_task(record)
-                                             or record.get("kind", "note") != "note"):
-                continue
-            if score or record["id"] in name_scores or scoped_listing or snapshot:
-                ranked.append((score, record))
-        # Typo tolerance: a query word that appears in no record ("zmaan", "anketii") also
-        # searches its closest vocabulary words, so misspelled prompts still reach the note.
-        # Strict mode stays exact so automatic injection never widens on a guess.
-        query_terms, typo_fixes = terms, {}
-        fixes = set()
-        missing = {term for term in terms if len(term) >= 4 and not term.isdigit()}
-        if missing and not strict:
-            known = set().union(*vocabularies.values()) if vocabularies else set()
-            for term in missing - known:
-                # Only swapped, missing or extra letters count as typos; a substituted letter makes
-                # another word (kural/kurul), so the letter counts may differ by at most one.
-                letters = Counter(term)
-                import difflib
-                typo_fixes[term] = {word for word in difflib.get_close_matches(term, known, n=3, cutoff=0.75)
-                                    if sum(((letters - Counter(word)) + (Counter(word) - letters)).values()) <= 1}
-                if explicit and near_name:
-                    raw_words = {word for word in re.findall(r'[a-z]+', _fold(query)) if _stem(word) == term}
-                    if len(raw_words) == 1:
-                        raw_word = next(iter(raw_words))
-                        expansion = _name_expansion(raw_word, names)
-                        if expansion is not None:
-                            typo_fixes[term], methods[term] = expansion
-                fixes.update(typo_fixes[term])
-            fixes -= terms
-            if fixes:
-                terms = terms | fixes
-                seen = {record["id"] for _, record in ranked}
-                ranked = [(len(terms & vocabularies[record["id"]]), record) for _, record in ranked]
-                ranked += [(len(terms & vocabularies[record["id"]]), record) for record in scanned
-                           if record["id"] not in seen
-                           and terms & vocabularies[record["id"]]]
-        synonyms = {}
-        expanded = _dictionary_expansion(dictionary, query_terms, synonyms) - fixes if dictionary else set()
-        topic, link_terms = _link_topic(query, query_terms) if (strict or explicit) and not snapshot else (query, ())
-        # A host in a pasted link is not a request for a same-named note.
-        # Admission and field-only checks still use the original names.
-        rank_names = name_scores
-        if link_terms and name_scores:
-            prose_terms = query_terms - link_terms
-            rank_names = {r["id"]: self._name_match_score(r, prose_terms)
-                          for _, r in ranked if r["id"] in name_scores}
-        if strict and not snapshot:
-            ranked = self._strict_rank(ranked, terms, vocabularies, name_scores=rank_names, link_terms=link_terms,
-                                       today=today, allowed_statuses=allowed_statuses)
-        else:
-            factors = None
-            min_shared = 1
-            topic_search = explicit and not snapshot and bool(query_terms)
-            due_tiebreak = due_tiebreak or topic_search
-            if topic_search and project is None:
-                min_shared, dominant_weight = self._unscoped_settings()
-                if min_shared > 1 or dominant_weight < 1:
-                    ranked, factors = self._unscoped_rules(ranked, query_terms, typo_fixes, vocabularies, eligible,
-                                                           name_scores, min_shared, dominant_weight)
-            field_only = {rid for rid, baseline in task_counts_without_fields.items()
-                          if not scoped_listing and rid not in name_scores and not terms.intersection(baseline)}
-            if topic_search and rank_names and not fixes:
-                details = _detail_terms(query_terms - link_terms)
-                if len(details) >= 3:
-                    matches = {r["id"]: len(details & vocabularies[r["id"]]) for _, r in ranked
-                               if allowed_statuses is not None or not _is_closed_task(r)}
-                    rank_names = _specific_names(rank_names, matches, len(details))
-            dotted_scores = None
-            if topic_search and "." in topic:
-                try:
-                    from beyin_v3_passage import dotted_record_scores
-                except ImportError:
-                    pass  # Standalone runtimes retain ordinary BM25.
-                else:
-                    dotted_scores = dotted_record_scores(topic, ranked)
-            # Date and spelling weights apply only to candidates already admitted.
-            guesses = _guess_weights(typo_fixes, fixes) if topic_search and fixes else None
-            days = _named_day_hits(topic, ranked) if topic_search else frozenset()
-            ranked = self._weighted_rank(ranked, sorted(terms) if stable_sum else terms,
-                                         term_counts, name_scores=rank_names,
-                                         today=today, allowed_statuses=allowed_statuses, factors=factors,
-                                         task_field_matches_only=field_only, due_tiebreak=due_tiebreak,
-                                         link_terms=link_terms, dotted_scores=dotted_scores,
-                                         guess_weights=guesses, day_hits=days)
-            if snapshot:
-                # Due tasks tie on weight and only a few fit: the order of due_tasks_context, not the last edit.
-                today_iso = str(today)[:10] if today else date.today().isoformat()
-                order = {r["id"]: i for i, r in enumerate(_due_order(
-                    [r for _, r in ranked if is_due_task(r, today_iso)]))}
-                ranked.sort(key=lambda item: order.get(item[1]["id"], len(order)))
-            if expanded:
-                # Synonym-only notes never outrank or reorder a direct match: they follow it.
-                direct = {record["id"] for _, record in ranked}
-                extra = [(len(expanded & vocabularies[record["id"]]), record) for record in scanned
-                         if record["id"] not in direct and record.get("source") != TERM_DICTIONARY_SOURCE
-                         and expanded & vocabularies[record["id"]]]
-                if min_shared > 1:
-                    # The opt-in admission holds here too: a synonym counts once, for the query
-                    # word it stands for, like a typo fix, never as a second shared word.
-                    stands_for = {term: typo_fixes.get(term, set()) | synonyms.get(term, set())
-                                  for term in query_terms}
-                    extra, _ = self._unscoped_rules(extra, query_terms, stands_for, vocabularies, eligible,
-                                                    name_scores, min_shared, 1.0)
-                # A synonym hit only in task fields earns no overdue boost, as for direct words (#1382).
-                extra_field_only = {rid for rid, baseline in task_counts_without_fields.items()
-                                    if not expanded.intersection(baseline)}
-                extra = self._weighted_rank(extra, sorted(expanded), term_counts, today=today,
-                                            allowed_statuses=allowed_statuses,
-                                            task_field_matches_only=extra_field_only, due_tiebreak=due_tiebreak)
-                # Strictly below the last direct score, so no later tie-break can move one ahead of it.
-                ceiling = math.nextafter(ranked[-1][0], -math.inf) if ranked else math.inf
-                ranked += [(min(weight, ceiling), record) for weight, record in extra]
-                # Excerpt terms per record: a direct match keeps the excerpt of the words it matched,
-                # only a synonym-only note centers its excerpt on the synonyms.
-                wide = terms | expanded
-                terms = {record["id"]: terms if record["id"] in direct else wide for _, record in ranked}
-        if mapped:
-            typo_fixes.update(mapped)
-            for source, targets in mapped.items():
-                fixes.update(targets)
-                methods[source] = 'dictation'
-        evidence = (typo_fixes, fixes, vocabularies, methods) if explicit and fixes else None
-        return ranked, terms, count_cache, evidence
-
-
-def _interleave_rankings(primary, alternate):
-    """Merge by rank, primary first at each rank. The first occurrence owns the excerpt."""
-    ranked, wording_by_id, terms_by_id = [], {}, {}
-    primary_items, primary_query, primary_terms = primary
-    other_items, other_query, other_terms = alternate
-    for left, right in zip_longest(primary_items, other_items):
-        for item, query, terms in ((left, primary_query, primary_terms), (right, other_query, other_terms)):
-            if item is None:
-                continue
-            weight, record = item
-            rid = record["id"]
-            if rid in wording_by_id:
-                continue
-            ranked.append((weight, record))
-            wording_by_id[rid], terms_by_id[rid] = query, terms
-    return ranked, wording_by_id, terms_by_id
-
 
 # A rejected claim is proposed again when the new text restates most of it. Coverage is
 # measured on the rejected statement, not on the new text, so a proposal that wraps the
@@ -3833,13 +2965,14 @@ class PackedContext(dict):
     re-pack for the hook envelope from the originals instead of clipping a clip, and a
     source dropped there returns its share to the better sources. `wider` holds the wider
     version of a record (see pack_widened) that a later pack may use if its budget has room.
-    `seconds` holds that second passage on its own, for a session that was already given the
-    other one (beyin_v3_dedupe.drop_delivered).
+    `matching` holds the passages of each note that answer, best first, and `beside` those that
+    stand around them, each on its own: a session that was given some gets the others
+    (beyin_v3_dedupe.drop_delivered).
     """
     sources = ()
     wider = {}
-    seconds = {}
-    extensions = {}
+    matching = {}
+    beside = {}
     evidence = {}
     query = None
     project = None
@@ -3953,7 +3086,7 @@ def _dominant_top_score(s0, s1):
         return False
     if not (math.isfinite(s0) and math.isfinite(s1)):
         return False
-    return (s1 > 0 and s0 >= 2.0 * s1) or (s0 > 0 and s1 <= 0)
+    return (s1 > 0 and s0 >= 1.5 * s1) or (s0 > 0 and s1 <= 0)
 
 
 # A line of Obsidian tags (#gorev #acil) is not a heading, which has a space after its #s.
@@ -3985,17 +3118,14 @@ def _list_title(record):
     return ""
 
 
-def _list_snippet(text, query=None, max_chars=LIST_SNIPPET_CHARS, project=None, terms=None):
+def _list_snippet(text, query=None, max_chars=LIST_SNIPPET_CHARS, project=None):
     """Return (snippet, truncated) centered on the densest matched query span, bounded to max_chars."""
     if not isinstance(text, str):
         text = "" if text is None else str(text)
     if len(text) <= max_chars:
         return text, False
     ignored = STOPWORDS | _tokens(project or "")
-    if terms is None:
-        match_terms = _tokens(query) - ignored if isinstance(query, str) and query else set()
-    else:
-        match_terms = set(terms) - ignored
+    match_terms = _tokens(query) - ignored if isinstance(query, str) and query else set()
     best_span = None
     inner = max(1, max_chars - 6)
     if match_terms:
@@ -4078,7 +3208,7 @@ def _list_snippet(text, query=None, max_chars=LIST_SNIPPET_CHARS, project=None, 
 
 
 def pack_list_context(records, limit=20, budget_chars=8000, stale_count=0, query=None, project=None,
-                      *, snippet_chars=LIST_SNIPPET_CHARS, terms=None):
+                      *, snippet_chars=LIST_SNIPPET_CHARS):
     """Pack compact candidate records up to `limit` independently of full-text `budget_chars` (#974).
 
     Heavy index bookkeeping and redundant top-level citations are omitted because every record
@@ -4093,9 +3223,8 @@ def pack_list_context(records, limit=20, budget_chars=8000, stale_count=0, query
     used, clipped_any = 0, False
     for record in records[:limit]:
         raw_text = record.get("text", "")
-        match_terms = terms[record["id"]] if isinstance(terms, dict) else terms
-        snippet, snippet_clipped = _list_snippet(raw_text, query=query, max_chars=snippet_chars,
-                                                 project=project, terms=match_terms)
+        wording = query[record["id"]] if isinstance(query, dict) else query
+        snippet, snippet_clipped = _list_snippet(raw_text, query=wording, max_chars=snippet_chars, project=project)
         is_truncated = bool(snippet_clipped or record.get("text_truncated"))
         score_raw = record.get("score")
         score = round(float(score_raw), 3) if isinstance(score_raw, (int, float)) and type(score_raw) is not bool else 0.0
@@ -4275,7 +3404,7 @@ def pack_context(records, limit=5, budget_chars=8000, stale_count=0, query=None,
     return packed
 
 
-def pack_widened(records, wider, limit=5, budget_chars=8000, stale_count=0, *, extensions=None,
+def pack_widened(records, wider, limit=5, budget_chars=8000, stale_count=0, *,
                  query=None, project=None, share="top", scores=None, list_mode=False):
     """pack_context, then each wholly delivered record may take its wider version (id -> record)
     from the room every record left over, in rank order.
@@ -4308,30 +3437,9 @@ def pack_widened(records, wider, limit=5, budget_chars=8000, stale_count=0, *, e
     if widened:
         packed = pack_context(chosen, limit, budget_chars, stale_count, query=query, project=project,
                               share=share, scores=scores)
-    # Optional source/section context spends only what the existing passage
-    # policy left over. Reserve every source's original second passage first;
-    # a rich first source must not displace a later source's answering passage.
-    if extensions:
-        spare = budget_chars - packed['used_chars']
-        chosen = list(packed['records'])
-        extended = False
-        for position, record in enumerate(chosen):
-            for alternative in extensions.get(record['id'], ()):
-                extra = len(_json(alternative)) - len(_json(record))
-                if extra <= spare:
-                    chosen[position], spare = alternative, spare - extra
-                    extended = True
-                    break
-        if extended:
-            prior = packed
-            packed = pack_context(chosen, len(chosen), budget_chars, stale_count, query=query, project=project,
-                                  share=prior.share, scores=prior.scores)
-            packed['omitted_count'] = prior['omitted_count']
-            packed['truncated'] = packed['truncated'] or bool(prior['omitted_count'])
     by_id = {r["id"]: r for r in records}
     packed.sources = tuple(by_id[s["id"]] for s in packed.sources)
     packed.wider = dict(wider)
-    packed.extensions = dict(extensions or {})
     return packed
 
 
@@ -4355,30 +3463,6 @@ def context_workspaces(vault, query):
 
 def context_project(vault, query):
     return context_workspaces(vault, query)[0]
-
-
-def shared_context(store, harness, query, **kwargs):
-    """All supported harnesses call the same source-backed retrieval function."""
-    if harness not in HARNESSES:
-        raise ValueError("unsupported harness")
-    return store.retrieve(query, **kwargs)
-
-
-def codex_context(store, query, **kwargs):
-    return shared_context(store, "codex", query, **kwargs)
-
-
-def claude_context(store, query, **kwargs):
-    return shared_context(store, "claude", query, **kwargs)
-
-
-def optional_provider(enabled=False, factory=None):
-    """No provider code is imported or called unless explicitly enabled."""
-    if not enabled:
-        return None
-    if factory is None or not callable(factory):
-        raise ValueError("explicit provider factory required")
-    return factory()
 
 
 # Index bookkeeping the reader does not need: source hashes and revisions verify freshness,
@@ -4414,7 +3498,6 @@ def render_context(context, budget_chars, prefix="", suffix=""):
         records = list(sources)  # re-clip the envelope from the originals, not from a clip
     full = {r["id"]: r for r in records}
     wider = getattr(context, "wider", {})
-    extensions = getattr(context, "extensions", {})
 
     local_feedback = getattr(context, "local_feedback", {})
 
@@ -4429,7 +3512,6 @@ def render_context(context, budget_chars, prefix="", suffix=""):
     records = [delivery(r) for r in records]
     wider_views = {key: ([delivery(r) for r in record] if isinstance(record, (list, tuple))
                          else delivery(record)) for key, record in wider.items()}
-    extension_views = {key: [delivery(r) for r in choices] for key, choices in extensions.items()}
     extra = {k: v for k, v in context.items() if k not in
              {"records", "citations", "used_chars", "budget_chars", "omitted_count", "truncated", "abstained", "stale_count"}}
     ctx_share = getattr(context, "share", "top")
@@ -4442,7 +3524,7 @@ def render_context(context, budget_chars, prefix="", suffix=""):
     payload_budget = available
     while True:
         packed = pack_widened(records, wider_views, len(records), payload_budget, context.get("stale_count", 0),
-                              extensions=extension_views, query=getattr(context, "query", None),
+                              query=getattr(context, "query", None),
                               project=getattr(context, "project", None), share=ctx_share, scores=ctx_scores)
         packed["omitted_count"] += context.get("omitted_count", 0)
         packed["truncated"] = packed["truncated"] or bool(context.get("truncated"))
@@ -4460,7 +3542,6 @@ def render_context(context, budget_chars, prefix="", suffix=""):
                 for r in packed["records"]])
             delivered.sources = tuple(full[s["id"]] for s in packed.sources)  # a re-render keeps identities
             delivered.wider = dict(wider)
-            delivered.extensions = dict(extensions)
             delivered.query = getattr(context, "query", None)
             delivered.project = getattr(context, "project", None)
             delivered.share = packed.share

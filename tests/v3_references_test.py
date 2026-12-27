@@ -111,6 +111,13 @@ class ReferencesTest(unittest.TestCase):
             '']))
         self.assertEqual(self.dead(), [('AGENTS.md', 2, missing.as_posix())])
 
+    def test_an_absolute_link_is_dead_when_its_note_moved_below_another_folder(self):
+        self.write('Arşiv/notlar/kira.md', 'x')
+        old, new = '/notlar/kira.md', '/Arşiv/notlar/kira.md'
+        self.write('AGENTS.md', '\n'.join([f'[eski]({old})', f'[eski](<{(self.vault / old[1:]).as_posix()}>)', f'[yeni]({new})',
+                                           f'[yeni]({new[:-3]})', '[[notlar/kira]]', '']))
+        self.assertEqual(self.dead(), [('AGENTS.md', 1, old), ('AGENTS.md', 2, (self.vault / old[1:]).as_posix())])
+
     def test_a_leading_slash_target_outside_the_vault_that_does_not_exist_is_still_dead(self):
         """A leading slash is also a vault-root link, so a target found nowhere stays dead.
 

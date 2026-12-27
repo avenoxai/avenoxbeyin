@@ -39,7 +39,6 @@ class GeneratedLawsTest(unittest.TestCase):
 
     def test_bold_letters_of_a_copied_post_are_found(self):
         self.assertEqual(core._tokens('🚀 𝐘𝐄𝐍İ 𝐊𝐀𝐌𝐏𝐀𝐍𝐘𝐀'), core._tokens('yeni kampanya'))
-        self.assertIn('plan', passage._passage_tokens(passage._PROBE))  # so an older passage index is rebuilt
 
     def test_an_edit_changes_its_own_place_only(self):
         for pick, word in self.examples(3000):

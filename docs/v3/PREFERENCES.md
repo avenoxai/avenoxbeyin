@@ -83,7 +83,7 @@ Varsayılan `Last-Session.md` için 3.000, `Threads.md` için 8.000 karakterdir.
 python3 beyin.py preferences --context-dedupe on
 ```
 
-Varsayılan kapalıdır. Açıkken bir oturumda verilmiş not parçası, son receipt dahil, yeniden verilmez; boşalan yer yeni kayıtlara kalır. Yeni bir şey yoksa bağlam eklenmez. "Nerede kalmıştık?" sorusuna gelen devir kartı ve konular her seferinde yeniden gelir.
+Varsayılan kapalıdır; Claude Code ve Codex'te yalnız son receipt, `off` seçilmedikçe, oturumda bir kez gelir. Açıkken bir oturumda verilmiş not parçası, son receipt dahil, yeniden verilmez; boşalan yer yeni kayıtlara kalır. Yeni bir şey yoksa bağlam eklenmez. "Nerede kalmıştık?" sorusuna gelen devir kartı ve konular her seferinde yeniden gelir.
 
 - Not ya da receipt değişirse yeniden gelir. Uzun notun henüz verilmemiş bölümü yeni sayılır.
 - Bağlam sıkıştırılınca ve oturum bitince defter sıfırlanır. Antigravity'de sıkıştırma, kayıttaki yeni `CHECKPOINT` adımından anlaşılır. Hermes ve Kiro sıkıştırmayı bildirmez; orada yalnız aynı parça tekrar sayılır.
@@ -100,26 +100,29 @@ Varsayılan kapalıdır. Açıkken bir oturumda verilmiş not parçası, son rec
 | `python3 beyin.py preferences --context-share balanced` | Bu makinede varsayılan |
 | `python3 beyin.py context "konu" --list --limit 30` | Yalnız aday listesi |
 
-- `top` (varsayılan) bütçenin büyük payını ilk kayda verir. `balanced` kayıtlar arasında eşit paylaştırır; doğru not sık sık 2-5. sıradaysa işe yarar. İlk kaydın puanı ikincinin en az iki katıysa ya da kırpılan kayda 1.000 karakterden az düşecekse yine `top` gibi davranır.
+- `top` (varsayılan) bütçenin büyük payını ilk kayda verir. `balanced` kayıtlar arasında eşit paylaştırır; doğru not sık sık 2-5. sıradaysa işe yarar. İlk kaydın puanı ikincinin en az bir buçuk katıysa ya da kırpılan kayda 1.000 karakterden az düşecekse yine `top` gibi davranır.
 - Ayar yalnız `context` komutunu etkiler, kanca bağlamını değiştirmez. Komuttaki `--share` ayardan önce gelir; `--jev` ve `--list` ile birlikte verilemez.
 - `--list` her aday için kaynak, başlık, puan ve en çok 150 karakterlik parça verir. Varsayılan 20 adaydır, sığmayanların sayısı `omitted_count` alanındadır. Gizlilik ve kapsam kuralları normal aramayla aynıdır. Seçtiğin notu `note-read` ile aç.
 
 ## Tur başı bağlam: pasaj düzeyinde strict arama
 
-`--context-mode turn` iken her mesajda notun tamamı değil, soruyla en iyi eşleşen bölümü başlığıyla gelir. Ayarlanacak bir şey yoktur; eşik ve klasörler için [`retrieval.json`](#retrievaljson).
+`--context-mode turn` iken mesajla çok iyi eşleşen en çok üç not gelir: kısa not bütün, uzun notun eşleşen bölümü çevresiyle. Ayarlanacak bir şey yoktur; eşik ve klasörler için [`retrieval.json`](#retrievaljson).
 
 **Ne zaman not gelmez:**
 
-- Mesaj yalnız onaysa (`tamam, devam`) ya da soru kalıbıysa (`ne var`).
-- Çok kelimeli soru ile not en az iki kelime paylaşmıyorsa ya da puan eşiğin altındaysa. `ADR-0007` gibi tam bir kimlik tek başına yeter; `utf-8`, `gpt-4` kimlik sayılmaz.
-- Dörtten çok konu kelimesi olan bir istekle yalnız dağınık birkaç kelime paylaşıyorsa ve bütünüyle o konudan söz eden notlar başkaysa.
+- Mesaj yalnız selam, onay ya da tek kelimelik komutsa (`merhaba`, `tamam, devam`, `kaydet`) ya da soru kalıbıysa (`ne var`).
+- Arama yeterince emin değilse. Az notta geçen kelime çok, her konuşmada geçen kelime (`bugün`, `yaz`, `dosya`) az sayılır. Geçmişte konuşulan bir şeyi soran cümle (`neydi`, `kaça anlaşmıştık`) daha kolay, kod isteği ve uzun mesaj daha zor not getirir. `ADR-0007`, `D68`, `2026/481` gibi tam bir kod tek başına yeter; `utf-8`, `gpt-4` kod sayılmaz.
+- Büyük bir kasada arama dizini ilk kez kurulurken.
 - Not `daily/` ya da `receipts/` altındaysa, özel, güvenilmeyen, eskimiş ya da başka notla değiştirilmişse.
-- Arama 3,8 saniyede bitmezse ([süre sınırı ve önbellek](RUNTIME.md#pasaj-önbelleği-ve-süre-sınırı)). Kanca eşitlemeyi en çok 1,5 saniye bekler; bitmezse eşitleme arkada sürer, son indeks kullanılır.
+- Arama 3,8 saniyede bitmezse ([süre sınırı ve dizin](RUNTIME.md#arama-dizini-ve-süre-sınırı)). Kanca eşitlemeyi en çok 1,5 saniye bekler; bitmezse eşitleme arkada sürer, son indeks kullanılır.
 
 **Bilmen yararlı olanlar:**
 
 - `Telegram hakkında ne var` sorusunda konu `Telegram` sayılır; dolgu sözcükleri aranmaz.
-- Kısa bir istekte geçen tek ad (`MQTT'yi kısaca açıklar mısın?`), yalnız bir notun hem başlığında hem getirilecek bölümünde geçiyorsa o notu getirebilir.
+- Notu adıyla isteyebilirsin: `KVKK notunu göster`, `Web sitesi notumu aç`. Aynı adda iki not varsa hiçbiri gelmez.
+- Kişiyi unvanıyla sorabilirsin: `Türkan Hanım kim`, `Necdet Bey'in numarası`. Unvanın ve sorulan şeyin notta geçmesi gerekmez.
+- `kira ne kadar`, `nişan ne zaman` gibi sorular yalnız adında o kelime geçen notu getirir; `dolar ne kadar` dünyayla ilgilidir.
+- Kısa bir istekteki tek ad da (`MQTT'yi kısaca açıklar mısın?`) yalnız bir notun başlığında geçiyorsa o notu getirir.
 - Yapıştırılan bağlantıda sayfa yolu ile `v` ve `id` değerleri aranır. Yanında en az iki konu kelimesi yazarsan soru metni öne geçer.
 - `api.fxtwitter.com` gibi noktalı adlar eşleşen notu öne taşır, tek başına yeni aday getirmez.
 - 1.500 karakteri ya da 120 kelimeyi aşan mesaj yapıştırılmış metin sayılır: en nadir 12 kelimeye bakılır ve bölüm bunlardan dördünü paylaşmalıdır.
@@ -152,55 +155,18 @@ Runtime klasöründe elle yazılan, isteğe bağlı ve makineye özel dosyadır 
 | `strict_floor` | 0-2, varsayılan 0,20 | Yükseltmek ilgisiz notu da doğru notu da azaltır. |
 | `strict_exclude` | en çok 64 yol başlangıcı | Mesaj bağlamına girmez; `context` ile yine bulunur, indekste kalır. `daily/` ve `receipts/` zaten dışarıdadır. Oturum başını etkilemez. |
 | `strict_keep` | en çok 64 dosya ya da klasör | `strict_exclude` ve Jev puan elemesinden korur. `receipts/` yine girmez; gizlilik, proje, eşik ve bütçe kuralları sürer. |
-| `unscoped_min_shared` | 1 (varsayılan) ya da 2 | Aşağıda. |
-| `unscoped_dominant_weight` | 0'dan büyük, en çok 1 (varsayılan 1) | Aşağıda. |
 
 Yollar kasa köküne göredir; büyük/küçük harf ve Unicode yazımı fark etmez. Bozuk dosyada ya da geçersiz değerde varsayılan kullanılır. Dosyayı BOM'suz UTF-8 kaydet; BOM'lu `retrieval.json` yok sayılır (öbür ayar dosyalarında BOM sorun olmaz). Klasörü her aramadan çıkarmak için [`--index-exclude-dir`](#indeks-dışı-klasörler) kullan.
 
 ### Vadenin arama sırasına etkisi
 
-Vadesi gelen görev aramada yalnız puanlar eşitse öne geçer; yalnız `next_action` ya da `completion_criterion` alanından eşleşen görev bu önceliği almaz. En az üç konu kelimeli aramada, tümünü içeren sonuç varsa iki veya daha çok kelimeyi kaçıran genel bir başlık adı yüzünden öne geçmez. Açılış özetinde ve yalnız proje adıyla alınan listede vade önceliklidir.
-
-### Projesiz açık arama: iki isteğe bağlı kural (#532)
-
-Notlarının çoğu tek bir projedeyse `--project` vermeden yaptığın `context` aramalarını o proje doldurabilir. Şunu `retrieval.json` içine yaz ve kendi sorularınla önce/sonra karşılaştır:
-
-```json
-{"unscoped_min_shared": 2, "unscoped_dominant_weight": 0.25}
-```
-
-- `unscoped_min_shared: 2`: çok kelimeli soruda not en az iki kelime paylaşmalıdır; kalan olmazsa sonuç boş döner. Tam ad ya da notun kendi projesinin adı tek başına yeter.
-- `unscoped_dominant_weight`: uygun kayıtların yarısından fazlası tek projedeyse (en az 20 kayıt) o projenin puanını düşürür, kaydı silmez. Soruda projenin adı geçiyorsa uygulanmaz.
-- `--project` aramasını, mesaj ve oturum başı bağlamını ve `--jev` aramasını etkilemezler.
-
-İkisi de doğru not kaybettirebildiği için kapalıdır. Depodaki sentetik ölçümlerde iki kelime kuralı gürültüyü 15 gündelik mesajda 12'den 5'e indirdi, ama karar sorularında beklenen 22 nottan bulunanı 19'dan 18'e düşürdü. Baskın proje kuralı, yanıtlar o projedeyken 42 kısa soruda bulunanı 41'den 24'e (notların %71'i) ya da 10'a (%80'i) indirdi. Baskın projeyi sık soruyorsan ikincisini açma.
+Vadesi gelen görev aramada yalnız puanlar eşitse öne geçer. Açılış özetinde ve yalnız proje adıyla alınan listede vade önceliklidir.
 
 ### Ölçüm ve varsayılan `strict_floor`
 
-| Komut | Ne yapar |
-| --- | --- |
-| `python3 scripts/evaluate_v3_passages.py` | Hazır örnekte ölçer |
-| `python3 scripts/evaluate_v3_passages.py --vault DIR --questions FILE` | Kendi kasanda ölçer, salt okunur |
+`strict_floor` otomatik bağlamın emin olma eşiğini aynı oranda taşır: 0,25 eşiği dörtte bir yükseltir, 0,15 dörtte bir indirir. İlgisiz not çok geliyorsa 0,25 dene.
 
-Betik depo klasöründedir. `answerable` yanıt cümlesinin bağlamda birebir geldiği soruların payı, `noise` karşılığı olmayan mesaja not eklenen payıdır. Sentetik korpusta (152 not, 42 soru, eşik 0,20) yanıt gelen soru sayısı:
-
-| | bütün not, 2000 | bölüm, 2000 | bütün not, 5000 | bölüm, 5000 |
-|---|---|---|---|---|
-| kısa soru | 32/42 | 33/42 | 32/42 | 34/42 |
-| uzun sohbet mesajı | 24/42 | 29/42 | 24/42 | 31/42 |
-
-Gürültü iki bütçede de aynıdır: gündelik mesajda 0/15; ajan komutunda bütün not 0/15, bölüm 1/15; kasanın sık kelimelerinden kurulmuş mesajda 8/10 ve 10/10.
-
-Varsayılan 0,20, 1.285 notluk Türkçe ağırlıklı tek bir gerçek kasada eski bir sürümle yapılan ölçümden seçildi: gündelik ve ajan komutu gürültüsünü bütün not aramasının üstüne çıkarmayan en düşük eşikti.
-
-| 5000 bütçe | bütün not | 0,15 | 0,20 | 0,25 |
-|---|---|---|---|---|
-| yanıt gelen | 60/264 | 178/264 | 160/264 | 147/264 |
-| gündelik gürültü | 4/20 | 5/20 | 1/20 | 0/20 |
-| ajan komutu gürültüsü | 16/40 | 23/40 | 13/40 | 8/40 |
-| sık kelime gürültüsü | 0/20 | 19/20 | 16/20 | 5/20 |
-
-İlgisiz not çok geliyorsa 0,25 dene.
+Varsayılan eşik, depodaki `bench/search_eval.py` ile ölçülerek seçildi: iki ayrı grup insanın elle yazdığı 760 dağınık not ve 577 gündelik mesaj, yarıya yakını hiç not istemiyor. Seçim kuralı, not gerekmeyen mesajların en çok beşte birinde not getirmekti. Kendi kasanda ölçmek için `beyin.py selftest` kullan.
 
 ## Opt-in sır süzgeci
 

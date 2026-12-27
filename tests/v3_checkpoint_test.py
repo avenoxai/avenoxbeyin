@@ -486,12 +486,12 @@ class CheckpointTest(unittest.TestCase):
         path = self.comp / "Last-Session.md"
         path.write_text("# Last-Session\n", encoding="utf-8")
         now = datetime(2026, 11, 22, 10, 0, tzinfo=timezone.utc)
-        touch(self.state, "claude", "open-session", now=now.timestamp(), vault=self.vault)
         for session, body in (("open-session", "İş sürüyor."), ("other-session", "```\nTraceback"),
                               ("last-session", "x" * 3000)):
+            touch(self.state, "claude", "open-session", now=now.timestamp(), vault=self.vault)
             result = run_checkpoint(self.sync, self.vault, self.state, {
                 "card": {"label": session, "body": body}, "now": now.isoformat()}, session=session)
-            now += timedelta(minutes=1)
+            now += timedelta(hours=3)
         self.assertEqual(result["steps"]["compact"], "compacted")
         live = path.read_text(encoding="utf-8")
         self.assertNotIn("Traceback", live)  # the finished session's card moved to the archive
@@ -876,7 +876,7 @@ class CheckpointTest(unittest.TestCase):
         first = run_checkpoint(self.sync, self.vault, self.state, old, "claude", "archive-owner")
         self.assertEqual(first["steps"]["card"], "written")
         self.assertEqual(first["steps"]["receipt"], "succeeded")
-        newer = {"card": {"body": "Synthetic filler. " * 128}, "now": "2026-11-18T12:46:00"}
+        newer = {"card": {"body": "Synthetic filler. " * 128}, "now": "2026-11-18T14:01:00"}
         moved = run_checkpoint(self.sync, self.vault, self.state, newer, "claude", "other-owner")
         self.assertEqual(moved["steps"]["compact"], "compacted")
         archive = self.comp / "Ar\u015fiv" / "Last-Session-2026-11.md"
@@ -891,7 +891,7 @@ class CheckpointTest(unittest.TestCase):
         self.assertEqual(retry["steps"]["receipt"], "succeeded")
         self.assertNotIn("previous_card_archived", retry)
 
-        new = {"card": {"body": "Synthetic returned card."}, "now": "2026-11-18T12:47:00"}
+        new = {"card": {"body": "Synthetic returned card."}, "now": "2026-11-18T14:02:00"}
         other = run_checkpoint(self.sync, self.vault, self.state, new, "claude", "unrelated-owner")
         self.assertNotIn("previous_card_archived", other)
 
@@ -921,7 +921,7 @@ class CheckpointTest(unittest.TestCase):
         path = self.comp / "Last-Session.md"
         source = path.relative_to(self.vault).as_posix()
         card, *_ = _prepare_card("", old["card"], "archive-owner", datetime.fromisoformat(old["now"]))
-        new = {"card": {"body": "Synthetic returned card."}, "now": "2026-11-18T12:47:00"}
+        new = {"card": {"body": "Synthetic returned card."}, "now": "2026-11-18T14:02:00"}
         for fenced in (False, True):
             with self.subTest(fenced=fenced):
                 path.write_bytes(b"# Last-Session\r\n")
@@ -945,7 +945,7 @@ class CheckpointTest(unittest.TestCase):
         archived_card, *_ = _prepare_card("", old["card"], "archive-owner", datetime.fromisoformat(old["now"]))
         fenced = _record("move", source, "example", "```md\n" + archived_card + "```\n", "\n")
         corrupt = saved.replace("Synthetic previous card.", "Synthetic altered card.")
-        new = {"card": {"body": "Synthetic returned card."}, "now": "2026-11-18T12:47:00"}
+        new = {"card": {"body": "Synthetic returned card."}, "now": "2026-11-18T14:02:00"}
         for label, prefix, content in (
             ("private", "---\nvisibility: private\n---\n", saved),
             ("remote disallowed", "---\nremote_allowed: false\n---\n", saved),
@@ -2130,7 +2130,7 @@ class CheckpointTest(unittest.TestCase):
         self.assertEqual(entry["protected_cards"], 2)
         self.assertEqual(
             entry["reason"],
-            "Taşınabilir içerik yok; kartlar çalışan oturumlara ait, oturumlar kapanınca arşivlenecek.",
+            "Taşınabilir içerik yok; kartlar süren oturumlara ait ya da son iki saatte yazılmış, sonra arşivlenecek.",
         )
 
         # When a third active session joins and Last-Session already has a pointer-only history section,

@@ -251,9 +251,8 @@ class CodexFlowTest(CodexCase):
             return 0
         out = io.StringIO()
         with patch.object(kg, "hazirla", side_effect=lambda f, k, t, ayar: prepared.append(ayar) or plan), \
-                patch.object(kg, "codex_gerekli", return_value="/fake/codex"), \
+                patch.object(kg, "arac", side_effect={"codex": "/fake/codex"}.get), \
                 patch.object(kg, "codex_bayraklari", return_value=[]), \
-                patch.object(kg, "_caffeinate", return_value=None), \
                 patch.object(kg, "agy_cagir", side_effect=fake), redirect_stdout(out):
             self.assertEqual(kg.incele("dinle", self.args()), 0, out.getvalue())
             self.assertEqual(kg.incele("dinle", self.args(dilim=90)), 0)

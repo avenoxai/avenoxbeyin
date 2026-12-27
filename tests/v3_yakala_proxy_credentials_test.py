@@ -8,12 +8,9 @@ never through a command line, which other local accounts can read (`ps`).
 import base64
 import json
 import os
-import shlex
 import socket
 import socketserver
-import stat
 import sys
-import tempfile
 import textwrap
 import threading
 import time
@@ -22,11 +19,8 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import urlparse
 
-from v3_yakala_egress_test import PUBLIC, Pages, Upstream, without_proxies
-
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
-import beyin_v3_yakala as yakala  # noqa: E402
+from v3_yakala_egress_test import Pages, Upstream, exchange, without_proxies
+from v3_yakala_helpers import PUBLIC, YakalaCase, yakala
 
 USER_LOGIN = 'kullanici:Parola-7731'
 
@@ -35,36 +29,13 @@ def basic(text):
     return 'Basic ' + base64.b64encode(text.encode()).decode()
 
 
-def send(port, head, follow=b''):
-    """One raw proxy request; the whole answer. With `follow`, it is sent after a 200 tunnel answer."""
-    with socket.create_connection(('127.0.0.1', port), 10) as client:
-        client.sendall(head)
-        data = b''
-        if follow:
-            while b'\r\n\r\n' not in data:
-                chunk = client.recv(4096)
-                if not chunk:
-                    return data
-                data += chunk
-            if not data.startswith(b'HTTP/1.1 200'):
-                return data
-            client.sendall(follow)
-        while True:
-            chunk = client.recv(65536)
-            if not chunk:
-                return data
-            data += chunk
-
-
-class EgressGuardCredentialTest(unittest.TestCase):
+class EgressGuardCredentialTest(YakalaCase):
     """The guard of a helper run, with the user's authenticated proxy behind it."""
 
     def setUp(self):
         self.pages = Pages(self)
         self.upstream = Upstream(self)
-        env = without_proxies()
-        env.start()
-        self.addCleanup(env.stop)
+        self.start(without_proxies())
         proxy = 'http://%s@127.0.0.1:%d' % (USER_LOGIN, self.upstream.port)
         os.environ.update(HTTPS_PROXY=proxy, HTTP_PROXY=proxy)
 
@@ -86,19 +57,19 @@ class EgressGuardCredentialTest(unittest.TestCase):
             }
             for name, header in strangers.items():
                 with self.subTest(client=name):
-                    reply = send(url.port, connect + header + b'\r\n')
+                    reply = exchange(url.port, connect + header + b'\r\n')
                     self.assertTrue(reply.startswith(b'HTTP/1.1 407'), reply[:80])
                     self.assertIn(b'Proxy-Authenticate: Basic', reply)
-                    reply = send(url.port, b'GET http://ornek.example/duz HTTP/1.1\r\nHost: ornek.example\r\n' + header + b'\r\n')
+                    reply = exchange(url.port, b'GET http://ornek.example/duz HTTP/1.1\r\nHost: ornek.example\r\n' + header + b'\r\n')
                     self.assertTrue(reply.startswith(b'HTTP/1.1 407'), reply[:80])
             self.assertEqual(self.upstream.asked, [])
             self.assertEqual(self.pages.hits, {'public': [], 'secret': []})
 
             # The helper itself: the run's credential opens the tunnel through the user's proxy.
-            tunnel = send(url.port, connect + ('Proxy-Authorization: %s\r\n\r\n' % own).encode(),
-                          b'GET /acik HTTP/1.1\r\nHost: ornek.example\r\nConnection: close\r\n\r\n')
-            plain = send(url.port, ('GET http://ornek.example/duz HTTP/1.1\r\nHost: ornek.example\r\n'
-                                    'proxy-authorization: basic %s\r\n\r\n' % own.split(' ', 1)[1]).encode())
+            tunnel = exchange(url.port, connect + ('Proxy-Authorization: %s\r\n\r\n' % own).encode(),
+                              b'GET /acik HTTP/1.1\r\nHost: ornek.example\r\nConnection: close\r\n\r\n')
+            plain = exchange(url.port, ('GET http://ornek.example/duz HTTP/1.1\r\nHost: ornek.example\r\n'
+                                        'proxy-authorization: basic %s\r\n\r\n' % own.split(' ', 1)[1]).encode())
         self.assertIn(b'Acik makale metni.', tunnel)
         self.assertIn(b'Acik makale metni.', plain)
         self.assertEqual(self.upstream.asked, [('http', 'CONNECT', PUBLIC + ':443', basic(USER_LOGIN)),
@@ -136,26 +107,19 @@ YTDLP = textwrap.dedent('''
 ''')
 
 
-class YtDlpCredentialTest(unittest.TestCase):
+class YtDlpCredentialTest(YakalaCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='yakala-vekil-')
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        super().setUp()
         self.pages = Pages(self)
-        (self.root / 'yt_dlp_stub.py').write_text(YTDLP, encoding='utf-8')
         self.report = self.root / 'report.json'
+        script = self.file('yt_dlp_stub.py', YTDLP)
         real_run = yakala._run
 
         def run(command, timeout, cwd=None, limit=None):  # the real _run (env, guard), aimed at the stand-in
-            return real_run([sys.executable, str(self.root / 'yt_dlp_stub.py'), *command[1:]], timeout, cwd)
-        env = without_proxies()
-        env.start()
-        self.addCleanup(env.stop)
+            return real_run([sys.executable, str(script), *command[1:]], timeout, cwd)
+        self.start(without_proxies(), patch.object(yakala, '_run', run), patch.object(yakala, '_safe_network_url'),
+                   patch('urllib.request.getproxies', return_value={}))
         os.environ['YAKALA_TEST_REPORT'] = str(self.report)
-        for patcher in (patch.object(yakala, '_run', run), patch.object(yakala, '_safe_network_url'),
-                        patch('urllib.request.getproxies', return_value={})):
-            patcher.start()
-            self.addCleanup(patcher.stop)
 
     def test_isle_ytdlp_gets_the_guard_credential_from_a_private_file_not_from_argv(self):
         workdir = self.root / 'is'
@@ -206,18 +170,15 @@ MUSIC_YTDLP = textwrap.dedent('''
 ''')
 
 
-class MusicGatewayCredentialTest(unittest.TestCase):
+class MusicGatewayCredentialTest(YakalaCase):
     def test_music_gateway_secret_reaches_ytdlp_only_through_a_private_file(self):
-        tmp = tempfile.TemporaryDirectory(prefix='yakala-muzik-vekil-')
-        self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name)
-        (root / 'stub.py').write_text(MUSIC_YTDLP, encoding='utf-8')
+        root, stub = self.root, self.file('stub.py', MUSIC_YTDLP)
         folder = root / 'job'
         folder.mkdir()
         real_run = yakala._agent_music_run
 
         def run(command, where, timeout, limit, input_bytes=None):  # the real launcher, aimed at the stand-in
-            return real_run([sys.executable, '-I', str(root / 'stub.py'), *command[1:]], where, timeout, limit, input_bytes)
+            return real_run([sys.executable, '-I', str(stub), *command[1:]], where, timeout, limit, input_bytes)
 
         class Echo(socketserver.BaseRequestHandler):
             def handle(self):
