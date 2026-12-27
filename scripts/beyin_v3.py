@@ -2657,6 +2657,14 @@ def writes_utf8(stream):
         return False
 
 
+def reads_utf8(stream):
+    """Whether the other end of a UTF-8 stream expects UTF-8. In UTF-8 mode (the default from Python 3.15, and
+    -X utf8 in the user launcher) every pipe is called UTF-8, whatever code page the shell decodes it with."""
+    import locale
+    return (not sys.flags.utf8_mode or bool(os.environ.get("PYTHONIOENCODING")) or stream.isatty()
+            or locale.getencoding().lower().replace("-", "") == "utf8")
+
+
 def print_error(error, stream, embedded=False):
     """An error object with real characters in UTF-8 (#587); escaped, still valid JSON, on a stream that cannot
     take them. embedded (return_result): the caller's streams stay as they are."""
@@ -4418,7 +4426,8 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             if compact and args.compact_json:
                 utf8_output()
             # Agents read this, and "\u0131" costs six characters. Another encoding (a Windows pipe) gets plain ASCII.
-            print(readable_json(result, **layout) if writes_utf8(sys.stdout) else json.dumps(result, **layout))
+            readable = writes_utf8(sys.stdout) and (compact and args.compact_json or reads_utf8(sys.stdout))
+            print((readable_json if readable else json.dumps)(result, **layout))
         return exit_code
     except Exception as exc:
         if args.command == "sync" and type(exc) is sqlite3.DatabaseError and state is not None and damaged_index(state):
