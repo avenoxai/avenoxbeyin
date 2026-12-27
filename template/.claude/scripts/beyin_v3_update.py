@@ -29,7 +29,7 @@ except ImportError:  # not beside this module: an interrupted update, or a load 
 MAX_PACKAGE = 32 * 1024 * 1024
 # Managed hook definitions whose change asks the client for a trust review (beyin_entry.TRUST_REVIEW).
 HOOK_FILES = ('.claude/settings.local.json', '.codex/hooks.json', '.agents/hooks.json', '.kiro/hooks/beyin-v3.json')
-# Mirrors install_v3.MANAGED_SKILL_PATHS.
+# The skill files that install_v3 manages.
 MANAGED_SKILL_PATHS = frozenset(root + '/skills/' + name + '/SKILL.md' for root in ('.agents', '.claude', '.kiro')
                                 for name in ('beyin', 'beyin-doktor', 'beyin-guncelle'))
 
