@@ -508,6 +508,9 @@ def receipt_context(vault, state, *, learning_review=None, own=None):
 
 # created_at is written in whole microseconds. The time of an edit can be finer.
 _RECEIPT_TICK = 1e-6
+# Windows NTFS stamps st_mtime on the 15.625 ms system timer tick and Linux VFS uses
+# CLOCK_REALTIME_COARSE (4-10 ms), so a file written right after time.time() can lag `since`.
+_FS_MTIME_TICK = 0.05
 
 
 def _get_session_receipts(database, harness, session, since, own_id=None):
@@ -573,7 +576,7 @@ def _has_knowledge_update(vault, receipt, since):
             resolved_rel = path.relative_to(root).as_posix()
             if not path.is_file() or not is_distillation(root, resolved_rel):
                 continue
-            if path.stat().st_mtime >= since:
+            if path.stat().st_mtime >= since - _FS_MTIME_TICK:
                 return True
     return False
 
