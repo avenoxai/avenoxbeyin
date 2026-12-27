@@ -445,6 +445,28 @@ class SearchTest(unittest.TestCase):
                 self.assertEqual(self.ids(query, False), [note, *others])
                 self.assertEqual(self.ids(query), [note])
 
+    def test_note_name_requests_accept_oku_bul_getir(self):
+        self.write("notes/İş.md", "Vardiya pazartesi başlıyor.")
+        self.write("sayaç.md", "Fatura ay sonunda.", title="Su")
+        self.write("KVKK.md", "Başvuru süresi otuz gün.", title="KVKK")
+        self.write("notlar.md", "Log satırları ve hata sebebi.")
+        for query, note in (
+            ("İş notunu oku", "notes/İş"),
+            ("İş notunu okur musun", "notes/İş"),
+            ("İş notunu bul", "notes/İş"),
+            ("İş notunu getir", "notes/İş"),
+            ("Su dosyasını bulur musun", "sayaç"),
+            ("Su notunu getirir misin", "sayaç"),
+            ("KVKK notunu oku", "KVKK"),
+            ("KVKK'yı oku", "KVKK"),
+        ):
+            with self.subTest(query=query):
+                self.assertEqual(self.ids(query), [note])
+                self.assertEqual(self.ids(query, False)[:1], [note])
+        for prompt in ("log dosyasını oku", "hata sebebini bul"):
+            with self.subTest(silent=prompt):
+                self.assertEqual(self.ids(prompt), [])
+
     def test_only_visible_names_count_when_the_name_is_a_stopword(self):
         self.write("Su.md", "Sayaç değişti.")
         self.write("özel/Su.md", "Abone numarası.", visibility="private")
