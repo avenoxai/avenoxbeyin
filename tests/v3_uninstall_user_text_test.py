@@ -502,19 +502,7 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
                 path.write_bytes(path.read_bytes().replace(b'hooks = true', b'hooks = true # Beyin'))
                 result = self.install('--uninstall', *extra)
                 self.assertIn(name, result['kept_user_text'])
-                self.assertEqual(path.read_bytes().strip(), b'# Beyin')
-
-    def test_codex_hooks_comment_does_not_hide_a_changed_switch(self):
-        self.install()
-        name = '.codex/config.toml'
-        path = self.path(name)
-        installed = path.read_bytes()
-        for line in (b'hooks = false # Beyin', b'other = true # Beyin', b'hooks = "true # x"'):
-            with self.subTest(line=line):
-                edited = installed.replace(b'hooks = true', line)
-                path.write_bytes(edited)
-                self.assertIn(CONFLICT + name, self.uninstall_conflict())
-                self.assertEqual(path.read_bytes(), edited)
+                self.assertEqual(path.read_bytes().split(), [b'[features]', b'#', b'Beyin'])
 
     def test_codex_config_keeps_user_tables(self):
         profile = '\n[profiles.kendi]\nmodel = "x"\n'

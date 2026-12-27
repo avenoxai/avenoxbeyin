@@ -453,7 +453,7 @@ def unmanaged_toml(text, original):
     if found:
         section, stop = found
         body = text[section.end():stop]
-        line = re.search(r"(?m)^hooks\s*=\s*true[ \t]*(?P<comment>#[^\r\n]*)?(?P<end>\r?\n|$)", body)
+        line = re.search(r"(?m)^hooks\s*=\s*true[ \t]*(#[^\r\n]*)?(?:\r?\n|$)", body)
     if line is None:
         # The dotted form, written where the table has no header: the original's own line comes back.
         dotted = DOTTED_HOOKS_ON.search(text)
@@ -469,13 +469,11 @@ def unmanaged_toml(text, original):
         found = re.search(r"(?m)^hooks\s*=.*(?:\r?\n|$)", original[before.end():before_found[1]])
         if found:
             # The original's own value comes back; keep the line break the following text relies on.
-            prior = found.group(0) if found.group(0).endswith("\n") else found.group(0) + line["end"]
-    # A comment added to the switch stays on its own line, even when the whole table goes.
-    comment = line["comment"] + line["end"] if line["comment"] else ""
-    head, tail = body[:line.start()], body[line.end():]
-    if before is None and not (head + tail).strip():
-        return text[:section.start()] + comment + text[stop:]
-    body = head + with_lines_apart(prior, comment, line.group(0)) + tail
+            prior = found.group(0) if found.group(0).endswith("\n") else found.group(0) + line.group(0)[len(line.group(0).rstrip("\r\n")):]
+    comment = body[line.start(1):line.end()] if line[1] else ""  # the user's, on a line of its own
+    body = body[:line.start()] + prior + comment + body[line.end():]
+    if before is None and not body.strip():
+        return text[:section.start()] + text[stop:]
     return text[:section.end()] + body + text[stop:]
 
 
