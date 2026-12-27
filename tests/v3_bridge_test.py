@@ -1933,7 +1933,7 @@ class BridgeTest(BridgeFixture):
 
     def test_opencode_bridge_plugin_never_sends_a_prompt_or_a_tool(self):
         recorder, sent = self.root / 'recorder.py', self.root / 'sent.jsonl'
-        recorder.write_text('import sys\nopen(sys.argv[1], "a").write(sys.stdin.read() + "\\n")\n', encoding='utf-8')
+        recorder.write_text('import sys\nopen(sys.argv[1], "ab").write(sys.stdin.buffer.read() + b"\\n")\n', encoding='utf-8')
         rows = self.run_plugin(OPENCODE_PRIVACY_DRIVER, bridge.global_opencode_settings_path(home=self.home),
                                sys.executable, recorder, sent, self.project)
         self.assertEqual(rows, [dict(hook_event_name=event, session_id=session, cwd=str(self.project))
