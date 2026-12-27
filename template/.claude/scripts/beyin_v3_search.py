@@ -603,8 +603,14 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
                         and not key.startswith(left_out) and _status_allowed(r, allowed))
         return {r["id"]: r for r in fresh if _status_allowed(r, allowed)}
     name = note_name(query)
+    if not name and not automatic and not words and not found and _tokens(query) <= STOPWORDS:
+        name = query.strip()
     if name and len(wordings) == 1 and config["floor"] < 1:
-        rows = sorted(rank(db, _question(name, None, False)[0], LEVELS[audience])[0], key=lambda row: -row[0])[:64]
+        terms = _question(name, None, False)[0]
+        # "İş" folds to "is". Its postings still exist, and only the exact name below can match.
+        if not terms and (tokens := _tokens(name)) <= STOPWORDS:
+            terms = {word: [{word}] for word in tokens}
+        rows = sorted(rank(db, terms, LEVELS[audience])[0], key=lambda row: -row[0])[:64]
         fresh = read(rows)
         rows = [[*row, query] for row in rows
                 if row[1] in fresh and _fold(name) in map(_fold, _name_candidates(fresh[row[1]]))]
