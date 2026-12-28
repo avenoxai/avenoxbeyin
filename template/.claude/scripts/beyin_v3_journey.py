@@ -24,10 +24,6 @@ from beyin_v3_triage import _threads_source, _unfenced_thread_lines
 
 COMPLETED_TASK_STATUSES = CLOSED_TASK_STATUSES - {'cancelled', 'canceled', 'iptal'}  # closed, not completed
 _THREAD_CLOSED_STATUSES = COMPLETED_TASK_STATUSES | frozenset({'kapatildi'})
-_THREAD_OPENING_KEYS = frozenset({
-    'opened', 'opened at', 'opened on', 'opened date',
-    'acilis', 'acilis tarihi', 'acilma tarihi',
-})
 _THREAD_STATUS_KEYS = frozenset({'status', 'durum'})
 _THREAD_CLOSING_KEYS = frozenset({
     'closed', 'closed at', 'closed on', 'closed date',
@@ -188,10 +184,8 @@ def _thread_dates(entry, in_closed_section):
         head, colon, value = cleaned.partition(':')
         if not colon:
             continue
-        field = fold(head)
-        # The field name is normalized once, so a space before the colon reads as the same field.
-        key = field.strip().replace('_', ' ')
-        if key in _THREAD_OPENING_KEYS:
+        key = fold(head).strip().replace('_', ' ')
+        if key in ('opened', 'opened at', 'opened on', 'opened date', 'acilis', 'acilis tarihi', 'acilma tarihi'):
             if day := _closing_date(value):
                 opened.add(day)
         if key in _THREAD_STATUS_KEYS:
