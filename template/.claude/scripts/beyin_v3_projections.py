@@ -1777,16 +1777,30 @@ def is_distilled_note(relative):
             not is_distillation_path_excluded(relative))
 
 
-def _note_frontmatter(path):
+_FRONTMATTER_CLOSE = re.compile(r'(?m)^---[ \t]*$')
+_FRONTMATTER_CLOSE_BYTES = re.compile(rb'(?m)^---[ \t]*\r?$')
+
+
+def _note_head(path):
     with path.open('rb') as handle:  # frontmatter only; a whole (possibly evicted) note is never read
         raw = handle.read(4096)
-        while (raw.removeprefix(b'\xef\xbb\xbf').startswith(b'---') and raw.find(b'\n---', 3) == -1
+        while (raw.removeprefix(b'\xef\xbb\xbf').startswith(b'---')
+               and not _FRONTMATTER_CLOSE_BYTES.search(raw, 3)
                and len(raw) < 1024 * 1024 and (more := handle.read(len(raw)))):
             raw += more
     from beyin_v3_hygiene import note_text
-    head = note_text(raw)
-    end_idx = head.find('\n---', 3) if head.startswith('---') else -1
-    return head[3:end_idx] if end_idx != -1 else ''
+    return note_text(raw)
+
+
+def _note_frontmatter(path):
+    head = _note_head(path)
+    if not head.startswith('---'):
+        return ''
+    first_end = head.find('\n')
+    if first_end == -1 or head[:first_end].strip() != '---':
+        return ''
+    close = _FRONTMATTER_CLOSE.search(head, first_end + 1)
+    return head[first_end:close.start()] if close else ''
 
 
 def is_distillation(vault, relative):
@@ -1804,7 +1818,7 @@ def knowledge_freshness(vault, db, now=None):
     from beyin_v3_index import path_excluded
     vault = Path(vault)
     excluded = _excluded_keys(db) if db is not None else (frozenset(), frozenset())
-    latest_mtime = latest_source = latest_header = None
+    latest_mtime = latest_source = latest_path = None
     for root in DISTILLATION_ROOTS:
         knowledge_dir = vault / root
         if not knowledge_dir.is_dir():
@@ -1830,10 +1844,14 @@ def knowledge_freshness(vault, db, now=None):
                     mtime = datetime.fromisoformat(m[1].replace(' ', 'T').replace('Z', '+00:00')).timestamp()
             if latest_mtime is None or mtime > latest_mtime:
                 latest_mtime = mtime
-                latest_source, latest_header = relative, frontmatter
+                latest_source, latest_path = relative, path
 
-    if latest_header and private_note('---' + latest_header + '\n---\n'):
-        latest_source = None  # the date is enough; doctor does not name a private note
+    if latest_path is not None:
+        try:
+            if private_note(_note_head(latest_path)):
+                latest_source = None  # the date is enough; doctor does not name a private note
+        except OSError:
+            latest_source = None
     total = since = 0
     # A store error propagates: doctor reports "unavailable" instead of a silent zero.
     for _, created in _stamped_receipts(db) if db is not None else ():
