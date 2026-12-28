@@ -702,6 +702,11 @@ class AyristirTest(WebKopruCase):
         for text, count, left_out in (
             (good + cut, 1, ["unclosed_block"]),
             (cut.replace("[BEYIN-NOTU]", r"\[BEYIN-NOTU\]"), 0, ["unclosed_block"]),
+            # The spellings that a closed block may have, cut short.
+            ("[BEYIN-NOTU]\n**Tarih:** 2026-12-24\n**Özet:** Cevap burada kesil", 0, ["unclosed_block"]),
+            ("[BEYIN-NOTU]\n**Tarih**: 2026-12-24\nÖzet: Cevap", 0, ["unclosed_block"]),
+            ("[BEYIN-NOTU]\n• Başlık: Vana\n• Özet: Cevap", 0, ["unclosed_block"]),
+            ("> [BEYIN-NOTU]\n> tarih: 2026-12-24\n> ozet: Cevap", 0, ["unclosed_block"]),
             # Prose that only names the tag is no lost note.
             ("Notlar [BEYIN-NOTU] bloğu içinde gelir.\n\n" + good.replace("\n", "\r\n"), 1, []),
             (good + "\nBaşka [BEYIN-NOTU] yok.\n", 1, []),
