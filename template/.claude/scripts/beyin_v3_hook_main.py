@@ -2301,8 +2301,10 @@ def main(*, grant_origin=None, gate=None):
                 sources = 'Last-Session/Threads and current sources' if companion_enabled(vault) else 'current sources'
                 coverage_notice = (f'Prior checkpoints may lack structured receipts ({detail}); '
                                    f'check {sources} for unfinished work.\n')
-        dedupe_enabled = (harness in ('claude', 'codex') or (state / 'context-dedupe.json').is_file()
-                          or os.environ.get('BEYIN_V3_CONTEXT_DEDUPE') == '1')
+        # OpenCode's plugin sends the opening and the latest turn only, so an earlier turn's note is gone.
+        dedupe_enabled = harness != 'opencode' and (
+            harness in ('claude', 'codex') or (state / 'context-dedupe.json').is_file()
+            or os.environ.get('BEYIN_V3_CONTEXT_DEDUPE') == '1')
         # Once per session regardless of context-dedupe (#960), whatever N becomes.
         if coverage_notice:
             with suppress(Exception):

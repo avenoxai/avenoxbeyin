@@ -43,7 +43,11 @@ try:
     from beyin_v3 import stored_record
 except ImportError:  # an older core reads rows as they are
     stored_record = json.loads
-from beyin_v3_passage import (ACK_WORDS, FLOOR, LONG_CHARS, LONG_TERMS, META_CHARS, _CASE_SUFFIX, _CODE,
+try:
+    from beyin_v3 import _certified_map
+except ImportError:  # an older core has no certificate for sync's source map
+    _certified_map = lambda db: None
+from beyin_v3_passage import (ACK_WORDS, FLOOR, LONG_CHARS, LONG_TERMS, META_CHARS, _CASE_SUFFIX, _CODE, _DATED,
                               _compile_dotted_patterns, _dotted_match_score, _folded_identifiers, _path_key, _query_dotted_names,
                               _query_terms, _requested_name, note_name, pool, second_stems, settings, split_blocks,
                               written_names)
@@ -91,6 +95,10 @@ _LIGHT = EVERYDAY | CODE
 _TITLE = re.compile(r"(?:hanim|bey|hanimefendi|beyefendi|efendi|abi|abla|hoca|dayi|amca|teyze|yenge|eniste|usta|mudur)"
                     r"(?:n?[iu]n|[yn]?[aeiu]|[dt][ae]n?|y?l[ae])?")
 _TITLE_ALSO = {"doktor": "dr", "avukat": "av", "profesor": "prof"}
+# zammı is zam and reddi ret, in a vault that writes only the other one.
+_DOUBLED = {"zamm": "zam", "zam": "zamm", "redd": "ret", "ret": "redd"}
+# hakkım is hak, hattı hat and hissi his. Not hatta, hisse and hakkında; and Hakkı is a man too, so only for a command.
+_DOUBLED_ENDING = re.compile(r"\b(hakk(?=i(?!n?m?da))|hatt(?=i)|hiss(?=i)|sirr(?=i))")
 _ASKS = frozenset(map(_stem, "kim kimdi kimin kime kac kaca kacta kacti kadar kadardi zaman zamandi nerede nere nereye lira tl kisi".split()))
 _ASKED_OF = re.compile(r"\b(?:numarasi|telefonu|adresi|maili|ibani|\w+[iu]yor)\b")
 # A name of nothing but these says no more than a folder does; every project has its Kurallar.md (#811).
@@ -123,6 +131,7 @@ NAMED = 0.8  # and so is one that holds every word of a prompt that says nothing
 BY_NAME = 1.5  # a note whose name holds all that was asked for goes before others by this much; it makes none certain
 EVERYDAY_WEIGHT = 0.3
 NUMBERED_WEIGHT = 1.1  # of "lab 4", which stands beside lab as one more spelling of it: Lab 4 goes before every other lab
+CALLED_WEIGHT = 2  # of the full name of a note, for a question that says "my" with it: kiram, and the note is Kira
 SPELLED_WEIGHT = 0.6  # of a word one letter away from the one that was written, or that the user's dictionary has for it
 WEAKER = 0.7  # an automatic turn leaves out notes below this share of the best one
 MOST = 3  # notes with one automatic turn
@@ -161,8 +170,8 @@ def _counts(text):
     return counts
 
 
-# With an older core the passages are those of 11, and the next complete update builds the index of 12.
-VERSION = ("11:" if stored_record is json.loads else "12:") + hashlib.sha256(" ".join(sorted(_counts(_PROBE))).encode()).hexdigest()[:16]
+# With an older core the passages are those of 11, and the next complete update builds the index of 13.
+VERSION = ("11:" if stored_record is json.loads else "13:") + hashlib.sha256(" ".join(sorted(_counts(_PROBE))).encode()).hexdigest()[:16]
 
 
 @contextmanager
@@ -174,7 +183,8 @@ def _open(store, mode):
     if mode != "memory" and path.is_symlink():
         raise OSError("the search index is a link")
     if mode == "rwc":
-        os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
+        # Without O_BINARY, Windows drops a last byte of 0x1A when it opens a file for reading and writing.
+        os.close(os.open(path, os.O_CREAT | os.O_RDWR | getattr(os, "O_BINARY", 0), 0o600))
     db = sqlite3.connect(":memory:" if mode == "memory" else sqlite_uri(path, mode), uri=True, timeout=timeout, isolation_level=None)
     try:
         db.execute("ATTACH ? AS vault", (sqlite_uri(store.database.resolve()),))
@@ -262,6 +272,11 @@ def _whole(name):
     return "=" + "_".join(_fold(name).split())
 
 
+def _numbers(name):
+    """2025/733 of a file or folder called 2025-733-kiraci-tahliye or dava-2025-733."""
+    return _folded_identifiers(re.sub("(?<=[a-z])-|-(?=[a-z])", " ", _fold(name)))
+
+
 def _add(db, id, record, digest, rows):
     hidden = _untrusted(record) or _rejected_inference(record) or sensitive_source(record.get("source"))
     level = NOBODY if hidden else LEVELS.get(effective_visibility(record), NOBODY)
@@ -269,10 +284,10 @@ def _add(db, id, record, digest, rows):
     if level != NOBODY:
         source = PurePosixPath(str(record.get("source", "")))
         # 2026-12-01-GÖREV-42 is named in the raw stem only
-        name = set(_counts(" ".join(_name_candidates(record)))) | _folded_identifiers(_fold(source.stem))
+        name = set(_counts(" ".join(_name_candidates(record)))) | _folded_identifiers(_fold(source.stem)) | _numbers(source.stem)
         # Of the folder the part a person named: without the numbered shelves of the vault.
-        shelf = [part for part in source.parts[:-1] if not re.search(r"\d00-", part)]
-        place = set(_counts(" ".join(shelf[-2:]) + " " + str(record.get("project") or ""))) - STOPWORDS - name
+        shelf = " ".join([part for part in source.parts[:-1] if not re.search(r"\d00-", part)][-2:])
+        place = (set(_counts(shelf + " " + str(record.get("project") or ""))) | _numbers(shelf)) - STOPWORDS - name
         if name <= _STOCK:
             place, name = place | name - {_stem("kural")}, set()
         beside, blank = name | place, blank_person_form(record)
@@ -398,6 +413,11 @@ def rank(db, words, level, long=False, light=frozenset(), meant={}, aside=frozen
             fixes[word] = [near for near in _spelled(db, word, level) if near not in words]
             ask(word, fixes[word], SPELLED_WEIGHT)
         ask(word, sorted(meant.get(word, ())), SPELLED_WEIGHT)
+        # One line "kiramı yatırdım" in a diary does not hide the note called Kira; another note that says kiram still does.
+        if _without_my(word) in words[word][-1] and not db.execute(
+                "SELECT 1 FROM postings CROSS JOIN notes ON note = passage >> ? JOIN vault.records USING (id) WHERE word=? AND level <= ? "
+                """AND NOT retired AND payload NOT LIKE '%"source":"daily/%' LIMIT 1""", (BITS, word, level)).fetchone():
+            ask(word, [_without_my(word, name=True)], CALLED_WEIGHT)
     asked = sorted(asked, key=lambda row: (-row[0], row[1]))[:LONG_WORDS if long else QUERY_WORDS]
     if not asked:
         return [], fixes, {}
@@ -424,12 +444,16 @@ def rank(db, words, level, long=False, light=frozenset(), meant={}, aside=frozen
     return list(best.values()), fixes, weights
 
 
-def _without_my(stem):
+_ROOTS_IN_M = ("kalem", "ekim", "ilim")  # a pen is not my castle
+
+
+def _without_my(stem, name=False):
     """kiram, kiran and kiramın are kira to a note, evimiz is ev; _stem peels what follows a longer consonant root."""
     stem = re.sub("(?<=..[mn])[iu]z$", "", stem)
-    if len(stem) < 4 or stem in _ROOTS_IN_N or not re.search("[aeiou][mn]$", stem):
+    if len(stem) < 4 or stem in _ROOTS_IN_N or stem in _ROOTS_IN_M or not re.search("[aeiou][mn]$", stem):
         return None
-    return _stem(stem[:-2] if len(stem) == 4 and stem[2] in "iu" else stem[:-1])
+    root = stem[:-2] if len(stem) == 4 and stem[2] in "iu" else stem[:-1]
+    return _whole(root) if name else _stem(root)
 
 
 def _question(query, project, automatic):
@@ -442,9 +466,11 @@ def _question(query, project, automatic):
     second = second_stems(query, terms, STOPWORDS)
     second = {term: found for term, found in second.items() if term.isalpha()}
     mine = not automatic or len(terms) <= 4  # in a longer message kere for Kerem would only add up
+    doubled = () if automatic else _DOUBLED_ENDING.findall(_fold(query))
     # durum is a word of its own, and dur only what is left of it in a vault that never says durum.
     words = {term: [{term, second.get(term, (term,))[0], _TITLE_ALSO.get(term, term)},
-                    {_short_root(term), mine and _without_my(term)} - own - {None, False}] for term in terms}
+                    {_short_root(term), mine and _without_my(term), _DOUBLED.get(term), term in doubled and term[:-1]}
+                    - own - {None, False}] for term in terms}
     grouped = _grouped_numbers(query)
     for term in terms:  # a note writes 18.500, a question 18500
         if re.fullmatch(r"[\d.]+", term):
@@ -466,11 +492,25 @@ def _needed(query, words):
     return line
 
 
+def _dictionary_payloads(store, db):
+    """The indexed, not retired records that may be the term dictionary."""
+    # A connection of its own: the certificate names its tables unqualified, which through `db` would be the index.
+    with store._connect() as own:
+        found = own.execute("SELECT id, payload FROM records WHERE id IN (SELECT id FROM markdown_sources WHERE source=?)",
+                            (TERM_DICTIONARY_SOURCE,)).fetchall() if _certified_map(own) else None
+    if found is not None:
+        return [payload for id, payload in found
+                if db.execute("SELECT 1 FROM notes WHERE id=? AND NOT retired", (id,)).fetchone()]
+    # Without that certificate a record may be missing from the map (never synced, ingested JSON): read them all.
+    return [payload for payload, in db.execute(
+        "SELECT payload FROM vault.records JOIN notes USING (id) WHERE NOT retired AND instr(payload, ?)",
+        (TERM_DICTIONARY_SOURCE,))]
+
+
 def _users_words(store, db, words, audience, project):
     """{word: the user's own words for it}, of knowledge/Sozluk.md, unless it is another project's, and the dictation aliases."""
-    rows = db.execute("SELECT payload FROM vault.records JOIN notes USING (id) WHERE NOT retired AND instr(payload, ?)",
-                      (TERM_DICTIONARY_SOURCE,)).fetchall()
-    records = [record for record in (json.loads(payload) for payload, in rows) if record["source"] == TERM_DICTIONARY_SOURCE
+    records = [record for record in map(json.loads, _dictionary_payloads(store, db))
+               if record["source"] == TERM_DICTIONARY_SOURCE
                and (project is None or (record.get("project") or project) == project)]
     meant = {}
     if records:
@@ -821,10 +861,16 @@ def context_for(store, harness, query, project=None, audience="internal", status
     wording, records = {row[1]["id"]: row[4] for row in chosen}, [row[1] for row in chosen]
     # A note without the word that was typed is cut around the one that brought it.
     around, other = dict(wording), dict(zip((query, also), fixes))
-    for record in records:
-        if found := other[wording[record["id"]]]:
-            lost = found.keys() - _counts(record["text"]).keys()
-            around[record["id"]] += "".join(" " + form for word in sorted(lost) for form in sorted(found[word]))
+    asked = {words: _question(words, project, False)[0] for words in set(wording.values())}
+    for _, record, number, _, words in chosen:
+        text = record["text"][slice(*passages(record)[number])]
+        held = _counts(text).keys()
+        for word, spellings in sorted(asked[words].items()):
+            forms = () if word in held else held & set().union(*spellings) or other[words].get(word, ())  # kiram: kira
+            if re.fullmatch(r"\d+\.[a-z]{3}", word):  # 3 Aralık stands there as 2026-12-03
+                days = _DATED.finditer(text if word in held else record["text"])
+                forms = [day[0] for day in days if word in _folded_identifiers(day[0])][:1]
+            around[record["id"]] += "".join(" " + form for form in sorted(forms))
     if list_mode:
         result = pack_list_context([dict(row[1], score=round(row[0], 3)) for row in chosen], limit, budget_chars, stale, around, project)
     else:

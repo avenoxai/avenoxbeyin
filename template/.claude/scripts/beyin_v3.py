@@ -2265,14 +2265,14 @@ class MemoryStore:
         records = [r for r in records if r["id"] not in superseded and (_status_allowed(r, allowed) or _is_open_task(r)) and (
             plain_notes or r.get("updated_at") or r.get("status") or _is_task(r) or r.get("kind", "note") != "note")]
         records.sort(key=lambda r: (str(r.get("updated_at") or ""), r["id"]), reverse=True)
-        due = _due_order([r for r in records if is_due_task(r, today)])
-        ids, fresh, stale = {r["id"] for r in due}, [], 0
-        records = due + [r for r in records if r["id"] not in ids]
-        for at in range(0, len(records), max(1, limit)):  # only what is about to be delivered has to be read
-            current, changed = self._eligible(audience, project, records=records[at:at + max(1, limit)])
-            fresh, stale = fresh + current, stale + changed
-            if len(fresh) >= limit:
-                break
+        due = [r for r in records if is_due_task(r, today)]
+        ids, step = {r["id"] for r in due}, max(1, limit)
+        rest = [r for r in records if r["id"] not in ids]
+        fresh, stale = self._eligible(audience, project, records=due)  # a hidden task has no place in the order
+        fresh = _due_order(fresh)
+        while rest and len(fresh) < limit:  # only what is about to be delivered has to be read
+            current, changed = self._eligible(audience, project, records=rest[:step])
+            fresh, stale, rest = fresh + current, stale + changed, rest[step:]
         return pack_context(fresh, limit, budget_chars, stale)
 
     def due_tasks_context(self, audience="internal", budget_chars=1500, limit=5, project=None, today=None):
@@ -2833,10 +2833,9 @@ def pack_list_context(records, limit=20, budget_chars=8000, stale_count=0, query
         kind = record.get("kind")
         if kind and kind != "note":
             item["kind"] = kind
-        if record.get("status"):
-            item["status"] = record["status"]
-        if record.get("project"):
-            item["project"] = record["project"]
+        for key in ("status", "project", "updated_at"):  # the agent is told that the newest source wins
+            if record.get(key):
+                item[key] = record[key]
         selected.append(item)
         sources.append(record)
         clipped_any = clipped_any or is_truncated
@@ -3042,7 +3041,8 @@ def render_context(context, budget_chars, prefix="", suffix=""):
     if ctx_scores is not None and len(ctx_scores) != len(records):
         ctx_scores = None
     available = max(0, budget_chars - len(prefix))
-    payload_budget = available
+    # The envelope prints no citations list, for which the packing keeps room.
+    payload_budget = available + sum(len(_json({"id": r["id"], "source": r["source"]})) for r in records)
     while True:
         packed = pack_widened(records, wider_views, len(records), payload_budget, context.get("stale_count", 0),
                               query=getattr(context, "query", None),

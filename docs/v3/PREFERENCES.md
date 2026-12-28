@@ -91,6 +91,7 @@ Varsayılan kapalıdır; Claude Code ve Codex'te yalnız son receipt, `off` seç
 
 - Not ya da receipt değişirse yeniden gelir. Uzun notun henüz verilmemiş bölümü yeni sayılır.
 - Bağlam sıkıştırılınca ve oturum bitince defter sıfırlanır. Antigravity'de sıkıştırma, kayıttaki yeni `CHECKPOINT` adımından anlaşılır. Hermes ve Kiro sıkıştırmayı bildirmez; orada yalnız aynı parça tekrar sayılır.
+- OpenCode'da ayar bir şey değiştirmez: eklentisi modele yalnız açılışı ve son mesajın bağlamını gönderir, önceki mesajda gelen not sonraki istekte yoktur.
 - Defter runtime klasöründe `session-delivery/` altındadır. Oturum kimliği ve metin yerine özetleri (hash) tutulur, 24 saatten eskiler silinir.
 - `BEYIN_V3_CONTEXT_DEDUPE=1` ortam değişkeni aynı özelliği dosyaya yazmadan açar.
 
@@ -106,7 +107,7 @@ Varsayılan kapalıdır; Claude Code ve Codex'te yalnız son receipt, `off` seç
 
 - `top` (varsayılan) bütçenin büyük payını ilk kayda verir. `balanced` kayıtlar arasında eşit paylaştırır; doğru not sık sık 2-5. sıradaysa işe yarar. İlk kaydın puanı ikincinin en az bir buçuk katıysa ya da kırpılan kayda 1.000 karakterden az düşecekse yine `top` gibi davranır.
 - Ayar yalnız `context` komutunu etkiler, kanca bağlamını değiştirmez. Komuttaki `--share` ayardan önce gelir; `--jev` ve `--list` ile birlikte verilemez.
-- `--list` her aday için kaynak, başlık, puan ve en çok 150 karakterlik parça verir. Varsayılan 20 adaydır, sığmayanların sayısı `omitted_count` alanındadır. Gizlilik ve kapsam kuralları normal aramayla aynıdır. Seçtiğin notu `note-read` ile aç.
+- `--list` her aday için kaynak, başlık, puan, varsa notun tarihi (`updated_at`) ve en çok 150 karakterlik parça verir. Varsayılan 20 adaydır, sığmayanların sayısı `omitted_count` alanındadır. Gizlilik ve kapsam kuralları normal aramayla aynıdır. Seçtiğin notu `note-read` ile aç.
 
 <a id="tur-başı-bağlam-pasaj-düzeyinde-strict-arama"></a>
 ## Mesaj yazınca ne zaman not gelir?
@@ -383,7 +384,7 @@ python3 beyin.py preferences --promotion on
 
 Hepsi varsayılan olarak kapalıdır, dosya taşımaz ve bölmez; `off` ile kapanır.
 
-- **`--word-cap-warning`:** ajan uzun bir not yazınca bölmeyi önerir; `doctor` da sınırı aşanları listeler (özel notların yalnız sayısını). Sınır 10-100.000 kelimedir, varsayılan 500. Uyarı Claude Code, Codex, Pi ve Antigravity'de çıkar (Antigravity'de bir sonraki adımda); OpenCode, OMP ve Hermes'te çıkmaz. Arşivlenmiş ya da kapanmış (`done`, `bitti`) notlar ile `daily`, `knowledge`, `receipts`, `raw`, `tasks` ve indeks dışı klasörler ölçülmez. Şablon klasörleri ölçülür. Companion dışındaki `Threads.md` ve `Last-Session.md` için bölme yerine kapanan bölümleri `Arsiv/` altına taşıma önerilir.
+- **`--word-cap-warning`:** ajan uzun bir not yazınca bölmeyi önerir; `doctor` da sınırı aşanları listeler (özel notların yalnız sayısını). Sınır 10-100.000 kelimedir, varsayılan 500. Uyarı Claude Code, Codex, Pi ve Antigravity'de çıkar (Antigravity'de bir sonraki adımda); OpenCode, OMP ve Hermes'te çıkmaz. Arşivlenmiş ya da kapanmış (`done`, `bitti`) notlar, `AGENTS.md` gibi talimat dosyaları, `moc` haritaları ile `daily`, `knowledge`, `receipts`, `raw`, `tasks` ve indeks dışı klasörler ölçülmez. Şablon klasörleri ölçülür. Companion dışındaki `Threads.md` ve `Last-Session.md` için bölme yerine kapanan bölümleri `Arsiv/` altına taşıma önerilir.
 - **`--folder-questions`:** oturum başında, 14 gündür sessiz en çok üç üst klasör için "yazmaya değer bir not var mı" diye sorar. Yalnız klasöre ve ilk düzeyine bakar. Klasör yeniden hareketlenene kadar bir kez sorulur.
 - **`--promotion`:** düzenlenen notların yolunu makinedeki `touch-log.tsv` dosyasına yazar; `doctor` son 30 günün sıcak ve soğuk klasörlerini gösterir.
 

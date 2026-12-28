@@ -35,6 +35,9 @@ class LazySyncImportTest(unittest.TestCase):
                 self.assertEqual(code, 0, result)
                 if sync is not None:
                     self.assertEqual('beyin_v3_sync' in sys.modules, sync, argv)
+                engines = [name for name, module in sys.modules.items()
+                           if getattr(module, '__file__', None) == str(SCRIPTS / 'beyin_v3.py')]
+                self.assertEqual(engines, ['beyin_v3'], argv)  # one copy, from the compiled cache
                 return result
 
         def hook(event='UserPromptSubmit', **payload):
