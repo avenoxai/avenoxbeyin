@@ -71,6 +71,22 @@ class RepoSubfolderTest(BridgeFixture):
         self.assertNotEqual(inner, from_root)
         self.assertNotEqual(elsewhere, from_root)
 
+    def test_opencode_cli_write_scope_follows_the_installed_bridge_root(self):
+        bridge.install_bridge(self.vault, self.state, 'opencode', [self.repo], home=self.home)
+        self.assertEqual(bridge.bridge_roots('opencode', self.state, self.vault, home=self.home),
+                         [self.repo.resolve()])
+        self.assertEqual(bridge.bridge_roots('opencode', self.root / 'other-state', self.vault, home=self.home), [])
+        with unittest.mock.patch.dict(os.environ, {'HOME': str(self.home), 'USERPROFILE': str(self.home)}):
+            os.environ.pop('XDG_CONFIG_HOME', None)
+            from_sub = writelog.session_key('raw', self.vault, self.repo / 'src', state=self.state, harness='opencode')
+            from_root = writelog.session_key('raw', self.vault, self.repo, state=self.state, harness='opencode')
+            inner = writelog.session_key('raw', self.vault, self.repo / 'vendor' / 'inner', state=self.state, harness='opencode')
+            elsewhere = writelog.session_key('raw', self.vault, self.plain, state=self.state, harness='opencode')
+        self.assertEqual(from_sub, from_root)
+        self.assertEqual(from_root, hashlib.sha256(json.dumps([str(self.repo), 'raw']).encode()).hexdigest()[:24])
+        self.assertNotEqual(inner, from_root)
+        self.assertNotEqual(elsewhere, from_root)
+
     def test_a_root_typed_in_another_spelling_serves_the_same_folder(self):
         # The client reports the folder as the disk spells it, the installed command keeps the typed root.
         turkish = [unicodedata.normalize(form, 'Çalışmalarım') for form in ('NFD', 'NFC')]
