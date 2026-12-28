@@ -920,7 +920,7 @@ def api_call(job, key, base, timeout, durdur):
                     data = resp.read()
                 except (OSError, http.client.HTTPException) as exc:  # görsel üretildi: kendiliğinden ikinci kez istenmez
                     return None, (f'yanıt yolda kesildi ({type(exc).__name__}); görsel ücretlendirilmiş olabilir. '
-                                  'Aynı komut onu yeniden üretir ve yeniden ücret yazılabilir')
+                                  'Yeniden üretilirse yeniden ücret yazılabilir')
                 return json.loads(data), None
         except urllib.error.HTTPError as exc:
             try:

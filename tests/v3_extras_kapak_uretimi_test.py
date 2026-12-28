@@ -597,6 +597,11 @@ class ApiPathTest(Base):
             api.script["side view"] = [(503, {"error": {"message": "busy"}, "cut": True}), (200, {"data": [], "cut": True})]
             self.assertIn("yanıt yolda kesildi", self.rerun(api, 1, 4))  # the 503 is asked again, the 200 is not
             self.rerun(api, 0, 5)
+            api.script["side view"] = [(200, {"data": [], "cut": True})]
+            told = self.rerun(api, 1, 8, "--yeniden")  # the same command would buy the finished ones again too
+            self.assertNotIn("aynı komut ", told.lower())
+            self.assertIn("aynı komutu --yeniden olmadan çalıştır", told)
+            self.rerun(api, 0, 9)
 
     def test_a_run_that_waited_keeps_the_rows_of_the_run_before_it(self):
         with FakeApi() as api:
