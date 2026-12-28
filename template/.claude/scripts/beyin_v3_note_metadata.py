@@ -100,8 +100,9 @@ def _snapshot(path):
 
 
 # OneDrive and its like set and clear these by themselves, some seconds after a write as well: sparse, reparse,
-# offline, recall on open, pinned ("Always keep on this device"), unpinned, recall on data access.
-_CLOUD_ATTRIBUTES = 0x5C1600
+# offline, recall on open, pinned ("Always keep on this device"), unpinned, recall on data access. The extended
+# attribute a service leaves behind (Dropbox keeps its own in a stream) is one of them as well.
+_CLOUD_ATTRIBUTES = 0x7C1600
 
 
 def _file_attributes(info):
