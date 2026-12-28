@@ -557,15 +557,8 @@ def receipt_line_endings(vault: Path) -> dict:
 
 def load_engine():
     _ensure_scripts_path()
-    adjacent = Path(__file__).resolve().parent / "beyin_v3.py"
-    path = adjacent if adjacent != Path(__file__).resolve() and adjacent.exists() else Path(__file__).resolve().parents[1] / "template/.claude/scripts/beyin_v3.py"
-    spec = importlib.util.spec_from_file_location("beyin_v3_shared_engine", path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError("Shared V3 engine could not be loaded")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
+    import beyin_v3
+    return beyin_v3
 
 
 def _files():
