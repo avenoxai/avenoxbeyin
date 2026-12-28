@@ -10,6 +10,7 @@ from v3_package_helpers import ROOT
 
 sys.path.insert(0, str(ROOT / "template/.claude/scripts"))
 from beyin_v3 import MemoryStore
+from beyin_v3_sync import SyncEngine
 
 
 class HistorySensitiveSourceTest(unittest.TestCase):
@@ -48,6 +49,18 @@ class HistorySensitiveSourceTest(unittest.TestCase):
         self.event("moved", "Şifreler/old.md", "ingest")
         self.event("moved", "notes/public.md", "update", current=True)
         self.assertEqual([row["record"]["source"] for row in self.store.history("moved")], ["notes/public.md"])
+
+    def test_a_note_moved_into_a_sensitive_folder_takes_its_history_along(self):
+        engine = SyncEngine(self.vault, self.store.state_dir)
+        for name in ("maas", "silinen"):
+            (self.vault / (name + ".md")).write_text(f"---\nid: {name}\n---\nSynthetic\n", encoding="utf-8")
+        engine.sync()
+        (self.vault / "isler/Finans").mkdir(parents=True)
+        (self.vault / "maas.md").rename(self.vault / "isler/Finans/maas.md")
+        (self.vault / "silinen.md").unlink()
+        engine.sync()
+        self.assertEqual(self.store.history("maas"), [])
+        self.assertEqual([row["event_type"] for row in self.store.history("silinen")], ["ingest", "delete"])
 
 
 if __name__ == '__main__':
