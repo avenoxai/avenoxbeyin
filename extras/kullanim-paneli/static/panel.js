@@ -280,11 +280,17 @@
     return kutu;
   }
 
+  function kalan(kutu, satirlar, sinir) {
+    if (satirlar.length > sinir) { kutu.append(el('p', { class: 'aciklama', text: '… ve ' + (satirlar.length - sinir) + ' satır daha' })); }
+    return kutu;
+  }
+
   function yatayBolum(baslik, satirlar, anahtar) {
     const kutu = el('div', { class: 'bolum' }, el('h2', {}, baslik, el('small', { text: OLCU_AD[ayar.olcu] })));
     if (!satirlar.length) { kutu.append(el('p', { class: 'bos', text: 'Veri yok.' })); return kutu; }
     const max = Math.max.apply(null, satirlar.map(olc).concat([1]));
     const top = satirlar.reduce(function (a, r) { return a + olc(r); }, 0) || 1;
+    satirlar = satirlar.slice().sort(function (a, b) { return olc(b) - olc(a); });  // sunucu toplama göre sıralar
     kutu.append(el('div', { class: 'yatay' }, satirlar.slice(0, 12).map(function (r) {
       const parca = ayar.olcu === 'taze' ? [['inp', r.inp], ['cc', (r.cc5 || 0) + (r.cc1h || 0)], ['out', r.out]] : [[ayar.olcu === 'out' ? 'out' : 'cr', olc(r)]];
       return el('div', { class: 'satir', title: (r.istek || 0) + ' istek · toplam ' + kisa(r.toplam) + ' · cache okuma ' + kisa(r.cr) },
@@ -292,7 +298,7 @@
         el('span', { class: 'izi' }, parca.map(function (p) { return el('span', { style: 'width:' + (100 * (p[1] || 0) / max).toFixed(2) + '%;background:' + RENK[p[0]] }); })),
         el('span', { class: 'sayi', text: kisa(olc(r)) + ' · ' + Math.round(100 * olc(r) / top) + '%' }));
     })));
-    return kutu;
+    return kalan(kutu, satirlar, 12);
   }
 
   function acilisBolum(a) {
@@ -400,7 +406,7 @@
         el('span', { class: 'izi' }, el('span', { style: 'width:' + (100 * s.karakter / max).toFixed(1) + '%;background:var(--cikti)' })),
         el('span', { class: 'sayi', text: '~' + kisa(s.karakter / 4) + ' · ' + s[adetAd] + '×' }));
     })));
-    return kutu;
+    return kalan(kutu, satirlar, 15);
   }
 
   async function oturumDetay(r) {

@@ -109,6 +109,14 @@ async function main() {
   const detail = prompt_idx => ({...data.detail, turlar: [{...data.detail.turlar[0], prompt_idx}]});
   await race(drawer, first, second, detail, 77, 88);
 
+  // The server orders by total; the list shows fresh tokens, so the busiest project may be its last row.
+  const proje = Array.from({length: 14}, (_, i) => ({...data.usage.proje[0], project: 'proje-' + i, out: 1000 * i, toplam: 1e6 - i}));
+  await respond(refresh(usage, 'api/usage?'), {...data.usage, proje});
+  const section = usage.all().find(n => n.className === 'bolum' && n.children[0].children[0].textContent === 'Proje');
+  const names = section.all().filter(n => n.className === 'ad').map(n => n.textContent);
+  assert.deepEqual([names.length, names[0], names[11]], [12, 'proje-13', 'proje-2']);
+  assert.equal(section.children.at(-1).textContent, '… ve 2 satır daha');
+
   window.location.hash = '#usage-jev';
   window.hashchange();
   const jev = get('jev-icerik');
