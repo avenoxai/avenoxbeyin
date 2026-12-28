@@ -296,10 +296,13 @@ def _dotted_count(value):
 
 
 # The variable that holds the credential. Beside another value (`${NAME:-value}`, `|| "value"`, `if x else "value"`) it
-# stays masked, and so does a bare $NAME without an underscore: $UMMER2026 is a password.
+# stays masked, and so does a name that does not end like one of a credential: $UMMER2026 and $ECRET_2026 are passwords.
+_ENV_NAME = r"[A-Za-z_]\w*(?<=(?i:.key|oken|cret|word|pass|.pwd|sswd|rola|ifre))"
 _ENV_REFERENCE = _pattern(
-    r"""\\{0,8}["']?(?:\$(?:env:[A-Za-z_]\w*|[A-Z][A-Z0-9]*_[A-Z0-9_]+)|\$\{(?:env[:.])?[A-Za-z_]\w*\}|\$\([A-Za-z_]\w*\)"""
-    r"""|(?:\w+\.)*(?i:env|environ|getenv)(?:\.get)?(?:\.[A-Za-z_]\w*|[\[(]\\{0,8}["'][A-Za-z_]\w*\\{0,8}["'][\])]))"""
+    r"""\\{0,8}["']?(?:\$(?:env:""" + _ENV_NAME + r"""|(?=[A-Z0-9]+_[A-Z0-9_]+(?!\w))""" + _ENV_NAME + ")"
+    r"""|\$\{(?:env[:.])?""" + _ENV_NAME + r"""\}|\$\(""" + _ENV_NAME + r"""\)"""
+    r"""|(?:\w+\.)*(?i:env|environ|getenv)(?:\.get)?(?:\.""" + _ENV_NAME +
+    r"""|[\[(]\\{0,8}["']""" + _ENV_NAME + r"""\\{0,8}["'][\])]))"""
     r"""[.,;:)\]}"'\\]*""")
 _ENV_DEFAULT = _pattern(_SPACE + r"*(?:\|\||[?+]|(?:\|" + _SPACE + r"*default|or|if)\b)")
 
