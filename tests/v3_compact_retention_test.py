@@ -560,6 +560,21 @@ class TopicFieldTest(unittest.TestCase):
                         self.assertIn('2026-12-20', result['live'])
                         self.assertIn('2026-12-01', result['archive'])
 
+    def test_the_only_open_work_below_the_updates_stays_live(self):
+        for below in ('**Açık:** KDV testi yazılacak.\n', '**Açık iş**: KDV testi yazılacak.\n',
+                      '**Açık:** KDV testi yazılacak.\n**Açık:** Rapor gönderilecek.\n',
+                      '**Açık iş:** KDV testi yazılacak.\n\n**Açık iş:** Rapor gönderilecek.\n',
+                      '**Open:**\n- KDV testi yazılacak.\n- Rapor gönderilecek.\n', 'Açık: KDV testi yazılacak.\n'):
+            with_their_own = [f'{update}  **Açık:** ARA_İŞ\n' for update in NEWEST_FIRST]
+            for updates in (NEWEST_FIRST, NEWEST_FIRST[::-1], with_their_own):
+                with self.subTest(below=below, updates=updates[0][:80]):
+                    result = moved(topic(updates, below))
+                    self.assertGreater(result['moved_entries'], 0)
+                    self.assertIn(below, result['live'])
+        each = [f'2026-12-{day:02}: Güncelleme. {DETAIL}\n\n**Açık:** IS_{day:02}\n\n' for day in range(20, 0, -1)]
+        self.assertIn('IS_01', moved(topic(each, ''))['archive'])
+        self.assertIn('KOD', moved(topic(NEWEST_FIRST, '**Açık kaynak:** KOD\n'))['archive'])
+
     def test_the_opening_shows_the_same_next_step_after_compaction(self):
         for label in ('**Sonraki adım:**', '**Sonraki adım**:', '**Sonraki adımlar:**', '**Next steps**:'):
             text = topic(NEWEST_FIRST, label + ' KDV testi yazılacak.\n')
