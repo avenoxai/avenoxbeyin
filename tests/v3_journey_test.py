@@ -198,6 +198,7 @@ class CountsTest(JourneyCase):
         self.threads.write_text(
             '# Threads\n\n## Active Threads\n'
             '### Taslak\nDurum: Tamam değil\n'
+            '### Hazırlık\nStatus: done_later\n'
             '### İnceleme\n**Durum:** Kapalı DEĞİL\nKapanış tarihi: 2026-04-01\n'
             f'### Onarım\n**Durum:** ✅ {resolved} (2026-05-02)\n'
             '### Başvuru\nDurum: Tamam\n', encoding='utf-8')
