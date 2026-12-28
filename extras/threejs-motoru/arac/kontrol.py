@@ -173,6 +173,8 @@ def _paket_oku(tanim):
         return None, f"geçerli JSON değil (satır {hata.lineno})" if hata.doc.strip() else "boş"
     except RecursionError:
         return None, "geçerli JSON değil (çok derin iç içe)"
+    except ValueError as hata:
+        return None, f"okunamadı ({type(hata).__name__})"
 
 
 def _disaridaki_kopya(proje, ad):
