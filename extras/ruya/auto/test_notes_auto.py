@@ -103,6 +103,11 @@ class NoteBoundary(unittest.TestCase):
         monthly=self.collect("monthly")[0]
         self.assertEqual(sorted(r["date"] for r in monthly),["2026-11-01","2026-12-02"])
 
+    def test_what_was_written_after_the_sunday_run_is_in_the_next_one(self):
+        self.add("daily/2026-12-20.md","Sera için damla sulamaya geçildi.",modified="2026-12-20")
+        self.add("daily/2026-12-19.md","Sera için yağmurlama denendi.",modified="2026-12-19")
+        self.assertEqual([r["date"] for r in n.collect(*self.args,"2026-12-27","weekly")[0]],["2026-12-20"])
+
     def test_a_paragraph_of_tag_lines_stays_here(self):
         for i,tag in enumerate("kişiye-özel özel-hayat gizli_not çokgizli mahremiyet terapi sera".split()):
             self.add(f"300-Projects/P{i}/Plan.md",f"#{tag} Vana kararı bekliyor.\n\n#{tag} #okuma")
