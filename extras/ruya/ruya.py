@@ -258,7 +258,8 @@ def run(a):
         cutoff = _scanned(a,packet["automation"]["at"])
         def validate(snapshot):
             return _automatic(a,packet,snapshot)
-        view = validate(weekly.preview(a.project,a.state,now=cutoff,**opts))
+        live = weekly.preview(a.project,a.state,now=cutoff,**opts)
+        view = validate(live)
         opts.update(reviewed_at=cutoff,validate_selection=validate)
     else:
         # Legacy automation did not retain enough data for a safe close.
@@ -268,7 +269,7 @@ def run(a):
         # A review held in the reviewed project adds the proposal and the user's answer to the same transcripts.
         # They wait for the next review. A packet without the time of its preview is compared with everything up to now.
         cutoff = _scanned(a,packet["at"]) if "at" in packet else None
-        view = weekly.preview(a.project,a.state,now=cutoff,**opts)
+        live = view = weekly.preview(a.project,a.state,now=cutoff,**opts)
         if cutoff is not None:
             opts.update(reviewed_at=cutoff,validate_selection=lambda snapshot: snapshot)
     shown = _shown(a) if view["pending"] else lambda item: True
@@ -281,7 +282,7 @@ def run(a):
     answers = load(a.answers)
     with _content(a.answers):
         decisions = review.decisions_for(result,rows,answers)
-    return summary(weekly.close(a.project,a.state,view["batch"],decisions,
+    return summary(weekly.close(a.project,a.state,live["batch"],decisions,
                                 confirmed=True,note_ids=notes,**opts))
 
 
