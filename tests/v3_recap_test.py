@@ -583,6 +583,24 @@ class DailySummaryTest(InstalledVault):
         self.assertNotEqual(refused.returncode, 0)
         self.assertEqual(refused.stdout, b'')
 
+    def test_recap_human_surfaces_non_private_broken_frontmatter_and_hides_private_or_excluded(self):
+        self.seed('notes/bozuk-yaml.md', '---\ntitle: "kapanmamis\n---\nGövde.\n')
+        self.seed('notes/kapanmamis.md', '---\ntitle: Açık kalmış\nGövde satırı.\n')
+        self.seed('notes/gizli-bozuk.md', '---\nvisibility: private\ntitle: "kapanmamis\n---\nGizli.\n')
+        self.seed('notes/guvensiz-bozuk.md', '---\ntrusted: false\ntitle: "kapanmamis\n---\nGüvensiz.\n')
+        self.seed('Kasa/kasa-bozuk.md', '---\ntitle: "kapanmamis\n---\nKasa.\n')
+        self.seed('notes/normal-gizli.md', '---\nvisibility: private\n---\nGizli normal.\n')
+        text = self.human()
+        attention = self.section(text, ATTENTION)
+        for source in ('notes/bozuk-yaml.md', 'notes/kapanmamis.md'):
+            self.assertIn(f'- "{source}" notunun üst bilgi bölümü okunamadı; dosyayı açıp başındaki "---" alanını düzeltin.', attention)
+        for hidden in ('gizli-bozuk.md', 'guvensiz-bozuk.md', 'kasa-bozuk.md', 'normal-gizli.md'):
+            self.assertNotIn(hidden, text)
+        allowed = recap.source_filter(self.vault, self.state)
+        check = getattr(allowed, 'unreadable', allowed)
+        for hidden_source in ('notes/gizli-bozuk.md', 'notes/guvensiz-bozuk.md', 'Kasa/kasa-bozuk.md'):
+            self.assertFalse(check(hidden_source), hidden_source)
+
     def test_recap_keeps_harness_sessions_distinct_and_labels_receipt_claims(self):
         self.seed('notes/visible.md', '# Visible\n')
         noon = self.now.replace(hour=12, minute=0, second=0)

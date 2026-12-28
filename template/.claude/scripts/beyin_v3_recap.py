@@ -127,9 +127,10 @@ def _ensure_period(sentence: str) -> str:
 
 def source_filter(vault: Path, state: Path | None, *, index_walk_skips=()):
     """Authorize live evidence against privacy and index exclusions, accounting for any supplied scan skips."""
-    from beyin_v3 import sensitive_source
+    from beyin_v3 import _untrusted, effective_visibility, sensitive_source
+    from beyin_v3_hygiene import sensitive_excluded
     from beyin_v3_index import dir_key, exclusions, root_keys
-    from beyin_v3_triage import _scan_allowed
+    from beyin_v3_triage import _is_safe_file, _scan_allowed, _scan_front_values
 
     vault = Path(vault).resolve()
     keys, report = exclusions(state, vault) if state is not None else (frozenset(), None)
@@ -151,6 +152,40 @@ def source_filter(vault: Path, state: Path | None, *, index_walk_skips=()):
         return _safe_regular_file(path, vault) and _scan_allowed(
             path, vault, keys, index_walk_skips=index_walk_skips, root_excluded=rkeys)
 
+    def unreadable_allowed(source):
+        relative = Path(source)
+        if not relative.parts or relative.is_absolute() or relative.drive:
+            return False
+        if any(part.startswith('.') for part in relative.parts) or sensitive_source(source):
+            return False
+        path = vault / relative
+        if not _safe_regular_file(path, vault, max_bytes=float('inf')):
+            return False
+        try:
+            parts = path.relative_to(vault).parts[:-1]
+            if any(sensitive_excluded(part) or (dir_key(part) in keys and part.casefold() not in index_walk_skips)
+                   for part in parts):
+                return False
+            if parts and dir_key(parts[0]) in rkeys and parts[0].casefold() not in index_walk_skips:
+                return False
+            if not _is_safe_file(path):
+                return False
+            values = _scan_front_values(path, ('visibility', 'trust', 'trusted', 'status', 'durum', 'kind'))
+            if values is not None:
+                return effective_visibility(values) in ('public', 'internal') and not _untrusted(values)
+            from beyin_v3_sync import _note_says_private, header_hides, read_head
+            if _note_says_private(path, refused=True):
+                return False
+            with open(path, 'rb') as handle:
+                utf16 = handle.read(2) in (b'\xff\xfe', b'\xfe\xff')
+            heads = [read_head(path, 'utf-16' if utf16 else 'utf-8-sig')]
+            if '\ufffd' in heads[0]:
+                heads.append(read_head(path, 'cp1254'))
+            return not any(header_hides(head, trust=True) for head in heads)
+        except (OSError, ValueError):
+            return False
+
+    allowed.unreadable = unreadable_allowed
     return allowed
 
 
@@ -443,9 +478,10 @@ def _collect_unreadable_notes(sync_result: dict | None, allowed) -> list[dict]:
     from beyin_v3 import agent_sync_warnings
     visible, _held = agent_sync_warnings(sync_result.get('warnings'))
     kinds = {}
+    check = getattr(allowed, 'unreadable', allowed)
     for warning in visible:
         source = warning.get('source') if isinstance(warning, dict) else None
-        if not isinstance(source, str) or not source.strip() or not allowed(source):
+        if not isinstance(source, str) or not source.strip() or not check(source):
             continue
         kind = _classify_warning_kind(warning)
         if kind is not None:
