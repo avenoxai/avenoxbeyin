@@ -32,7 +32,7 @@ flowchart TB
 
 Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
 
-> **V3.42.1** Büyük kasada mesajlar daha hızlı, adında gün yazan not bulunuyor, bitmiş görev eski kopyadan geri dönmüyor. 3.42 ile "Lab 4" diye sorunca lab 4 geliyor ve gömülü resimler ajanın bağlamını doldurmuyor. [Sürüm notu](docs/v3/releases/3.42.1.md) · [Önceki sürüm](docs/v3/releases/3.42.0.md).
+> **V3.42.2** Mesajına "notlarımı kullanma" yazınca o mesaja not eklenmiyor, daha yeni karar günlüğün arkasında kalmıyor, iç içe yazılmış gizlilik işareti de notu gizliyor. 3.42 ile "Lab 4" diye sorunca lab 4 geliyor ve büyük kasada mesajlar hızlandı. [Sürüm notu](docs/v3/releases/3.42.2.md) · [Önceki sürüm](docs/v3/releases/3.42.1.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum
