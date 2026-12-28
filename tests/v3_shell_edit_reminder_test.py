@@ -831,6 +831,25 @@ class NamedPathTest(unittest.TestCase):
             with self.subTest(powershell=command):
                 self.assertEqual(shell_edits.markdown_tokens(command, powershell=True), tokens)
 
+    def test_powershell_double_quotes_treat_backtick_not_backslash_as_escape(self):
+        self.assertEqual(
+            shell_edits.markdown_tokens(r'Set-Location "Kasa Adim\"; Add-Content "İş Notu.md" x', powershell=True),
+            ['İş Notu.md'],
+        )
+        self.assertEqual(
+            shell_edits.markdown_tokens(r'Copy-Item "C:\src\" "C:\vault\İş Notu.md"', powershell=True),
+            [r'C:\vault\İş Notu.md'],
+        )
+        scripts = []
+        cmd = 'powershell -Command "Add-Content -Path `"Kasa Adim\\İş Notu.md`" -Value `"x`""'
+        shell_edits.markdown_tokens(cmd, powershell=True, scripts=scripts)
+        self.assertEqual(scripts, [('Add-Content -Path "Kasa Adim\\İş Notu.md" -Value "x"', True)])
+        self.assertEqual(shell_edits.markdown_tokens(scripts[0][0], powershell=True), [r'Kasa Adim\İş Notu.md'])
+        # Unterminated PowerShell double-quoted run with backtick-escaped quotes scans linearly.
+        start = time.monotonic()
+        shell_edits.markdown_tokens('"' + '`"' * 32000, powershell=True)
+        self.assertLess(time.monotonic() - start, 1.0)
+
     def test_receipt_views_match_case_insensitively_and_git_bash_drive_paths_map_on_windows(self):
         # A case-insensitive volume keeps the typed case in resolve(): `Daily/V3/...` is the sync's view.
         with tempfile.TemporaryDirectory(prefix='v3-shell-case-') as folder:
@@ -1048,6 +1067,18 @@ class ProbeTest(unittest.TestCase):
                 rows = claude_turn(f'echo x >> "{named}"', self.issued, self.issued + 6, tool, cwd)
                 self.assertIsNotNone(self.probe(rows, observed_paths=observed))
                 self.assertEqual(observed, {expected})
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows PowerShell backslash paths')
+    def test_powershell_double_quoted_edits_are_seen(self):
+        note = self.note('Kasa Adim/İş Notu.md')
+        os.utime(note, (self.issued + 3, self.issued + 3))
+        for command in (
+            r'Set-Location "Kasa Adim\"; Add-Content "İş Notu.md" x',
+            'powershell -Command "Add-Content -Path `"Kasa Adim\\İş Notu.md`" -Value `"x`""',
+        ):
+            with self.subTest(command=command):
+                rows = claude_turn(command, self.issued, self.issued + 6, 'PowerShell', self.vault)
+                self.assertIsNotNone(self.probe(rows))
 
     def test_long_whitespace_and_quote_runs_scan_in_linear_time(self):
         # Such a command, written by an agent that followed injected text, once held the Stop hook for minutes.
