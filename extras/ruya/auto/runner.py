@@ -92,17 +92,23 @@ def problem(exc):
 
 
 @contextmanager
-def lock(folder):
+def lock(folder, tries=1):
     path = folder / "runner.lock"
     if path.is_symlink() or (path.exists() and path.stat().st_nlink>1): raise ValueError("lock")
     with path.open("a+b") as f:
         f.seek(0)
-        if os.name=="nt":
-            import msvcrt
-            msvcrt.locking(f.fileno(),msvcrt.LK_NBLCK,1)
-        else:
-            import fcntl
-            fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        for left in reversed(range(tries)):
+            try:
+                if os.name=="nt":
+                    import msvcrt
+                    msvcrt.locking(f.fileno(),msvcrt.LK_NBLCK,1)
+                else:
+                    import fcntl
+                    fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                break
+            except (BlockingIOError,PermissionError): # held by another job, on Windows a PermissionError
+                if not left: raise
+                sleep(10)
         yield
 
 
@@ -158,7 +164,8 @@ def inputs(mode, end, now):
     if mode=="weekly":
         try:
             stamp=snapshot()
-            view=weekly.preview(PROJECT, PRIVATE/"history", enabled=True, now=now)
+            # The prompt is cut to its own limit, so a busy week needs no second consent.
+            view=weekly.preview(PROJECT, PRIVATE/"history", enabled=True, now=now, allow_large=True)
             scope.update(chat_status="ok",messages_seen=len(view["messages"]),
                          skipped_private=view["skipped_private"],skipped_links=view["skipped_links"],
                          sessions=view["sessions"])
@@ -201,7 +208,7 @@ def run_review(mode,end,now,dest,*,probe=False):
             sleep(wait)
             current=snapshot()
             if stamp==current: return True
-            try: found=weekly.preview(PROJECT,PRIVATE/"history",enabled=True,now=now)
+            try: found=weekly.preview(PROJECT,PRIVATE/"history",enabled=True,now=now,allow_large=True)
             except (OSError,ValueError,ozet.Hata): continue
             if found["batch"]!=view["batch"]: return False # the stamp stays old, so every later look refuses too
             # Rows that land during this scan are later than the batch too. The next look scans them.
@@ -288,7 +295,7 @@ def run_review(mode,end,now,dest,*,probe=False):
                f"Kapsam dışında kalan {scope['eligible_messages']-summary['selected_messages']}.\n")
         # Notes use the scheduled date. Conversation preview and revalidation
         # share the actual scan instant, even when the machine wakes up late.
-        text += "\nNotlar için dönem sonu " + end.isoformat() + "."
+        text += "\nNotlar için dönem sonu " + end.isoformat() + ". O gün yazılan sıradan notlar sonraki rapora kalır."
         if scope.get("chat_status") == "ok":
             cutoff = now.astimezone(TZ).isoformat(timespec="minutes")
             text += " Sohbet taraması " + cutoff + " anına kadar."
@@ -332,7 +339,8 @@ def execute(mode,action,now,*,local_compare=False):
     if action=="status":
         return load(status) if status.exists() else dict(**base,status="missing")
     if action!="run": raise ValueError
-    with lock(PRIVATE):
+    # The weekly task has one start a week. The monthly one or a refreshed center may be at work right then.
+    with lock(PRIVATE,240):
         if status.exists():
             previous=load(status)
             if any(not isinstance(previous.get(k),t) for k,t in (("status",str),("attempt",int),("start",str))):

@@ -212,6 +212,11 @@ class AutomaticReview(CommandReview):
         with self.assertRaises(ValueError):
             self.invoke()
 
+    def test_a_packet_of_a_week_above_the_manual_limit_can_be_closed(self):
+        with patch.object(weekly, "LIMIT", 1):
+            self.prepare_close()
+            self.assertEqual(self.invoke()["messages"], 1)
+
     def test_guard_rechecked_under_lock(self):
         self.prepare_close()
         self.check.guard.side_effect=[True,False]

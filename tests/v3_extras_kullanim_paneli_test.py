@@ -177,6 +177,18 @@ class UsagePrivacyAndMetricsTest(PanelCase):
         self.ingest()
         self.assertEqual(self.summary(days=30)['toplam']['toplam'], total['toplam'])
 
+    def test_project_name_drops_any_home_folder_and_updates_stored_rows(self):
+        for number, home in enumerate(('/home/ali', '/home/ali.kaya', '/Users/ayşe_k', '/Users/Öcel', '/home/son_', '/Users/sonş')):
+            folder = home.translate(str.maketrans('/._şÖ', '-----'))
+            write_jsonl(self.projects / f'{folder}-sera' / f'{number}.jsonl', assistant(f'a{number}'))
+            write_jsonl(self.projects / folder / f'ev{number}.jsonl', assistant(f'b{number}'))
+            self.ingest()  # stored under the name an older version gave
+            with self.subTest(home=home), mock.patch.object(usage.Path, 'home', return_value=Path(home)):
+                self.ingest()
+                names = {row['project'] for row in self.summary()['proje']}
+                self.assertLessEqual({'sera', 'ev klasörü (~)'}, names)
+                self.assertFalse([name for name in names if name.startswith(folder)])
+
     def test_session_total_is_not_capped_by_the_list(self):
         for n in range(204):
             write_jsonl(self.projects / 'many' / f'{n}.jsonl',

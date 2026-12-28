@@ -103,6 +103,21 @@ class NoteBoundary(unittest.TestCase):
         monthly=self.collect("monthly")[0]
         self.assertEqual(sorted(r["date"] for r in monthly),["2026-11-01","2026-12-02"])
 
+    def test_what_was_written_after_the_sunday_run_is_in_the_next_one(self):
+        self.add("daily/2026-12-20.md","Sera için damla sulamaya geçildi.",modified="2026-12-20")
+        self.add("daily/2026-12-19.md","Sera için yağmurlama denendi.",modified="2026-12-19")
+        for sunday,expected in (("2026-12-20",["2026-12-19"]),("2026-12-27",["2026-12-20"]),("2027-01-03",[])):
+            with self.subTest(sunday):  # every note is news in exactly one report
+                self.assertEqual([r["date"] for r in n.collect(*self.args,sunday,"weekly")[0]],expected)
+
+    def test_a_private_tag_keeps_a_chat_message_here_too(self):
+        import corpus
+        self.add("tasks/Tower.md","Kol uzunluğu ölçümü gerekli.")
+        tags=["-".join(words) for words in corpus.LOCAL_TAGS]+["GİZLİ","özel","kişisel","sır","yayınlama","iş/hassas","gizli/iş"]
+        kept=messages("Orkide geldi. #sera","Orkide satıldı. #blocked","Gizlilik kuralı yazıldı. #gizlilik")
+        self.assertEqual(n.filter_messages(*self.args,messages(*(f"Orkide satılacak. #{tag}" for tag in tags))),[])
+        self.assertEqual([m["text"] for m in n.filter_messages(*self.args,kept)],[m["text"] for m in kept])
+
     def test_a_paragraph_of_tag_lines_stays_here(self):
         for i,tag in enumerate("kişiye-özel özel-hayat gizli_not çokgizli mahremiyet terapi sera".split()):
             self.add(f"300-Projects/P{i}/Plan.md",f"#{tag} Vana kararı bekliyor.\n\n#{tag} #okuma")

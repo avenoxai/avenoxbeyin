@@ -23,8 +23,11 @@ GIZLI = re.compile(r"((?<![^\W_])sk-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{0,40}?(?
 # En içteki çift: kullanıcının yazdığı "<system-reminder>" sözcüğü, istemcinin notuna kadarki kendi metnini silmesin.
 HATIRLATMA = re.compile(r"<system-reminder>(?:(?!<system-reminder>).)*?</system-reminder>", re.S)
 ETIKET = re.compile(r"<(ide_[a-z_]+|command-[a-z-]+|local-command-[a-z]+)>.*?</\1>", re.S)
-# Kullanıcının "bunu saklama" işaretleri (weekly.PRIVATE ile aynı): mesaj da ona verilen cevap da özete girmez.
-KAYDETME = re.compile(r"(?i)\[(?:nosave|kaydetme|private|local.only|gizli|personal)\]")
+# Kullanıcının "bunu saklama" işaretleri: mesaj da ona verilen cevap da özete ve haftalık incelemeye girmez.
+# Etiketler notlardaki corpus.LOCAL_TAGS ile aynı.
+KAYDETME = re.compile(r"(?i)\[(?:nosave|kaydetme|private|local.only|gizli|personal)\]|"
+                      r"(?<!\w)#(?:[\w-]+/)*(?:gizli|[oö]zel|aile|mahrem|hassas|embargo|ki[sş]isel|s[ıi]r|yay[ıi]nlama|kaydetme|"
+                      r"nosave|private|personal|sensitive|confidential|local[-_]only|remote_disabled)(?![\w-])")
 HOOK_ONEK = ("stop hook", "pretooluse", "posttooluse", "userpromptsubmit", "sessionstart", "notification hook",
              # İstemcinin kullanıcı satırı olarak yazdığı, kullanıcının yazmadığı metin (sohbet geri doldurması da saymaz).
              "another claude session sent a message:", "[request interrupted by user")
