@@ -762,6 +762,8 @@ def calistir(jobs, cikti, yol, paralel, force, worker, run_info):
 
     pool = cf.ThreadPoolExecutor(max_workers=max(1, paralel))
     futures, eski_isleyiciler = [], {}
+    # Aynı komut --yeniden ile biten işleri de baştan (yeniden ücretle) üretir.
+    tekrar = f"aynı komutu {'--yeniden olmadan' if force else 'yeniden'} çalıştır"
     # İşleyici ajanları hemen durdurur. Havuzun kilidi eldeyken istisna yükseltmek kilidi
     # bırakmadan çıkabileceği için Sonlandirildi'yi havuz kapandıktan sonra yükselt.
     DURDURMA['ertele'] = True
@@ -786,14 +788,17 @@ def calistir(jobs, cikti, yol, paralel, force, worker, run_info):
             if DURDURMA['basladi']:
                 try:  # terminal kapandıysa (SIGHUP) yazmak hata verir; temizlik yine sürmeli
                     print('durduruluyor: yeni istek gönderilmez, yolda olanlar bitince çıkılır. Biten işler '
-                          'kaydedilir, aynı komutla kalanlar üretilir', file=sys.stderr)
+                          f'kaydedilir, kalanlar için {tekrar}', file=sys.stderr)
                 except (OSError, ValueError):
                     pass
             # İlk durdurmada yoldaki API isteğini bekle. İkincisi hemen çıkar.
             pool.shutdown(wait=True, cancel_futures=True)
             kayitli = {id(r) for r in results}
-            for future in futures:  # durdurma sırasında biten işler de manifest'e girsin
-                if future.done() and not future.cancelled():
+            for job, future in zip(todo, futures):  # durdurma sırasında biten işler de manifest'e girsin
+                if future.cancelled():
+                    if force:  # eski görsel duruyor: sonraki koşu bu işi bitmiş saymasın
+                        cikti.kaydet(_hata(satir(job, yol), 'gönderilmedi: koşu durduruldu'))
+                elif future.done():
                     row = future.result()
                     if id(row) not in kayitli:
                         cikti.kaydet(row)
@@ -814,10 +819,10 @@ def calistir(jobs, cikti, yol, paralel, force, worker, run_info):
     if not donusturucu()[0]:
         print('not: JPG dönüştürücü yok (ffmpeg ya da macOS sips); önizleme yapılmadı, galeri PNG gösterir')
     if failed:
-        print('hatalı işler (aynı komutu yeniden çalıştır, tamamlananlar atlanır): ' + ', '.join(failed))
+        print(f'hatalı işler ({tekrar}, tamamlananlar atlanır): ' + ', '.join(failed))
     if duplicates:
         print('UYARI aynı görsel birden çok işte, kopya sayıldı: ' + ', '.join(duplicates)
-              + ' (yeniden çalıştır; tekrar olursa --paralel 1 ile)')
+              + f' ({tekrar}; tekrar olursa --paralel 1 ile)')
     return 1 if failed or duplicates else 0
 
 
