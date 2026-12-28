@@ -290,5 +290,36 @@ raise SystemExit(install_v3.main())
         self.assertFalse((self.state / 'index.json').exists())
         self.assertFalse((self.vault / 'beyin.py').exists())
 
+    def test_refused_install_never_writes_index_exclusions_to_another_vaults_state(self):
+        self.new_vault('Projects', name='vault-a')
+        self.installer()
+        self.beyin('sync')
+        self.assertFalse((self.state / 'index.json').exists())
+        state_before = snapshot(self.state)
+        vault_b = self.base / 'vault-b'
+        vault_b.mkdir()
+        done = run_here(
+            INSTALLER,
+            ['--vault', vault_b, '--state', self.state, '--version', '3.0.0',
+             '--index-exclude-dir', 'Projects', '--index-exclude-root-dir', 'Projects'],
+            self.base, self.env,
+        )
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        combined = (done.stdout + done.stderr).decode('utf-8', errors='replace')
+        self.assertIn('State is bound to another vault path', combined)
+        self.assertFalse((self.state / 'index.json').exists())
+        self.assertFalse((self.state / 'index-root.json').exists())
+        self.assertEqual(snapshot(self.state), state_before)
+
+        bad_component = run_here(
+            INSTALLER,
+            ['--vault', self.vault, '--state', self.state, '--version', '3.0.0',
+             '--exclude-component', 'no-such-component', '--index-exclude-dir', 'Projects'],
+            self.base, self.env,
+        )
+        self.assertNotEqual(bad_component.returncode, 0, bad_component.stdout + bad_component.stderr)
+        self.assertFalse((self.state / 'index.json').exists())
+        self.assertEqual(snapshot(self.state), state_before)
+
 if __name__ == '__main__':
     unittest.main()
