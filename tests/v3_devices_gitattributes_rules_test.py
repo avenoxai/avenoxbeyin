@@ -31,3 +31,18 @@ class GitattributesRulesTest(Base):
                 self.assertIn("**/Journal.md merge=union", summary["missing_union_rules"])
                 archive = self._summary("**/Arşiv/*.md merge=union" + later.replace("Journal", "Arşiv/*"))
                 self.assertFalse(archive["archive_union_conflict"])
+
+    def test_binary_macro_and_overridden_text_or_eol_follow_git_semantics(self):
+        cases = (
+            ("receipts/** binary\n**/Arşiv/*.md binary\n", True, True),
+            ("receipts/** -text\nreceipts/** text\n**/Arşiv/*.md -text\n**/Arşiv/*.md text=auto\n", False, False),
+            ("receipts/** -text !text\n**/Arşiv/*.md binary -binary\n", False, False),
+            ("receipts/** eol=lf\nreceipts/** eol=crlf\n**/Arşiv/*.md -text\n", False, True),
+            ("receipts/** eol=lf\nreceipts/** -eol\n", False, False),
+            ("receipts/** text eol=lf\n", True, False),
+        )
+        for content, expected_receipts, expected_archive in cases:
+            with self.subTest(content=content):
+                summary = self._summary(content)
+                self.assertEqual(summary["receipts_no_text"], expected_receipts)
+                self.assertEqual(summary["archive_no_text"], expected_archive)

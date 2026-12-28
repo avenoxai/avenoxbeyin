@@ -346,6 +346,21 @@ class InstalledVaultTest(unittest.TestCase):
                     self.assertNotIn('Supersedes uyarısı', self.output(command, '--human'))
                 self.assertEqual(snapshot(self.vault), sources)
 
+    def test_the_answer_of_note_create_names_a_replacement_that_retires_nothing(self):
+        self.note('notes/kargo.md', 'n-old')
+        request = self.vault / '.beyin-note-write/istek.json'
+        request.parent.mkdir(exist_ok=True)
+        for source, target, said in (('notes/kargo-2.md', 'notes/kargoo.md', [('notes/kargoo.md', UNRESOLVED)]),
+                                     ('notes/kargo-3.md', 'notes/kargo.md', [])):
+            with self.subTest(target=target):
+                request.write_text(json.dumps({'source': source, 'text': NOTE_QUERY,
+                                               'metadata': {'kind': 'decision', 'supersedes': [target]}}), encoding='utf-8')
+                result = self.cli('note-create', '--file', str(request))
+                self.assertEqual(result['status'], 'succeeded')
+                self.assertEqual([(item['value'], item['reason']) for item in result['warnings']], said)
+                self.assertEqual(result['source_sync']['warning_count'], len(said))
+                self.assertEqual('n-old' in self.active(), bool(said))
+
     def test_references_that_resolve_to_nothing_stay_informational(self):
         self.note('a/İş/plan.md', 'n-old')
         self.note('notes/plan-v2.md', 'n-new', supersedes=['iş/plan'])  # another letter, named instead of guessed

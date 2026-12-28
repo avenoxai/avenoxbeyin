@@ -242,6 +242,71 @@ class SkillLinkConfinementTest(unittest.TestCase):
                 self.assertTrue(health['skill_error'])
                 self.assertTrue(health['skill_conflicts'])
 
+    def test_nested_reparse_point_is_refused_while_cloud_placeholder_passes(self):
+        self.skill('.agents', 'demo', '# Demo\n')
+        sub = self.vault / '.agents/skills/demo/sub'
+        sub.mkdir()
+        extra = sub / 'extra.txt'
+        extra.write_text('extra\n', encoding='utf-8')
+        src = self.root / 'ext-skill'
+        (src / 'sub').mkdir(parents=True)
+        (src / 'SKILL.md').write_text('# Ext\n', encoding='utf-8')
+        (src / 'sub/extra.txt').write_text('ext\n', encoding='utf-8')
+
+        original_lstat = Path.lstat
+        stat_fields = ('st_mode', 'st_ino', 'st_dev', 'st_nlink', 'st_uid', 'st_gid', 'st_size',
+                       'st_atime', 'st_mtime', 'st_ctime', 'st_atime_ns', 'st_mtime_ns', 'st_ctime_ns')
+
+        def fake_lstat(tag, target_paths):
+            def wrapper(path, *args, **kwargs):
+                real = original_lstat(path, *args, **kwargs)
+                if path in target_paths:
+                    data = {name: getattr(real, name) for name in stat_fields}
+                    data['st_reparse_tag'] = tag
+                    return SimpleNamespace(**data)
+                return real
+            return wrapper
+
+        # Name-surrogate reparse point (Windows NTFS junction, bit 0x20000000 set) must be refused.
+        with mock.patch.object(Path, 'lstat', fake_lstat(0xA0000003, {sub, src / 'sub'})):
+            res = skills.sync_skills(self.vault, self.state, mode='copy')
+            self.assertIn('demo', res['conflicts'])
+            self.assertNotIn('demo', res['synced'])
+            self.assertFalse((self.vault / '.claude/skills/demo').exists())
+            with self.assertRaisesRegex(ValueError, 'nested skill symlink'):
+                skills.import_skill(self.vault, self.state, src, name='ext', mode='copy')
+            self.assertFalse((self.vault / '.agents/skills/ext').exists())
+
+        # Non-surrogate cloud placeholder (OneDrive/iCloud, bit 0x20000000 clear) must still sync.
+        with mock.patch.object(Path, 'lstat', fake_lstat(0x9000001A, {extra})):
+            res = skills.sync_skills(self.vault, self.state, mode='copy')
+            self.assertIn('demo', res['synced'])
+            self.assertNotIn('demo', res['conflicts'])
+
+    @unittest.skipUnless(os.name == 'nt', 'NTFS junction test')
+    def test_nested_windows_junction_cannot_copy_outside_files(self):
+        import _winapi
+        (self.outside / 'secret.txt').write_text('OUTSIDE_SECRET', encoding='utf-8')
+
+        self.skill('.agents', 'demo', '# Demo\n')
+        j1 = self.vault / '.agents/skills/demo/leak'
+        _winapi.CreateJunction(str(self.outside), str(j1))
+        self.addCleanup(lambda: j1.rmdir() if os.path.lexists(j1) else None)
+        res = skills.sync_skills(self.vault, self.state, mode='copy')
+        self.assertIn('demo', res['conflicts'])
+        self.assertNotIn('demo', res['synced'])
+        self.assertFalse((self.vault / '.claude/skills/demo/leak/secret.txt').exists())
+
+        src = self.root / 'ext-skill'
+        src.mkdir()
+        (src / 'SKILL.md').write_text('# Ext\n', encoding='utf-8')
+        j2 = src / 'leak'
+        _winapi.CreateJunction(str(self.outside), str(j2))
+        self.addCleanup(lambda: j2.rmdir() if os.path.lexists(j2) else None)
+        with self.assertRaisesRegex(ValueError, 'nested skill symlink'):
+            skills.import_skill(self.vault, self.state, src, name='ext', mode='copy')
+        self.assertFalse((self.vault / '.agents/skills/ext').exists())
+
 
 if __name__ == '__main__':
     unittest.main()

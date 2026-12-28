@@ -1409,6 +1409,8 @@ def set_mode(vault, mode=None, enable=(), disable=(), provider=None, laya=None):
     unchosen = provider is None and _unchosen(dict(supplied, provider=name))
     if unchosen and (options or supplied.get('mode', DEFAULTS['mode']) != 'off'):
         raise ValueError('provider_not_chosen')
+    # Turning Jev off must work on any file: a saved key-shaped setting stays refused everywhere else.
+    disabling = provider is None and not options and supplied.get('mode', DEFAULTS['mode']) == 'off'
     if (spec.default_model or spec.custom_base) and not unchosen:
         if not spec.custom_base and set(options) - {'model'}:
             raise ValueError('laya_option_requires_laya_provider')
@@ -1417,8 +1419,9 @@ def set_mode(vault, mode=None, enable=(), disable=(), provider=None, laya=None):
         try:
             supplied[name] = _model_block(spec, dict(supplied.get(name, {}), **options))
         except ValueError as exc:
-            if str(exc) == 'credential_in_setting': raise
-            raise ValueError(name + '_model_invalid' if set(options) == {'model'} else 'config_invalid') from None
+            if str(exc) != 'credential_in_setting':
+                raise ValueError(name + '_model_invalid' if set(options) == {'model'} else 'config_invalid') from None
+            if not disabling: raise
         options = {}
     if options and name != 'laya':
         raise ValueError('laya_option_requires_laya_provider')
@@ -1435,9 +1438,11 @@ def set_mode(vault, mode=None, enable=(), disable=(), provider=None, laya=None):
         if name not in FEATURES: raise ValueError('feature_unknown')
     features=[f for f in FEATURES if (f in features or f in enable) and f not in disable]
     if enable or disable or 'features' in supplied: supplied['features']=features
-    checked=_validated(dict(DEFAULTS,**supplied))
+    try: checked=_validated(dict(DEFAULTS,**supplied))
+    except ValueError as exc:
+        if not disabling or str(exc) != 'credential_in_setting': raise
     if (provider is not None or laya) and _holds_known_key(checked, *_shown_settings(checked)):
-        raise ValueError('credential_in_setting')  # `jev off` must work on any file
+        raise ValueError('credential_in_setting')
     folder=Path(vault); folder.mkdir(parents=True,exist_ok=True)
     path=folder/'jev.json'
     if path.is_symlink(): _damaged_block(folder)

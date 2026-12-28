@@ -374,6 +374,36 @@ class ComputersSyncTest(Base):
             selected = devices._git(vault, "rev-parse", "--show-toplevel")
             self.assertEqual(selected.returncode, 0, selected.stderr)
             self.assertEqual(Path(selected.stdout.strip()).resolve(), vault.resolve())
+    def test_commit_during_index_sync_defers_push(self):
+        bare, (vault, state), _ = self.setup_bare_pair()
+        devices.apply(vault, state, {"level": "computers"})
+        base = git(bare, "rev-parse", "main")
+        git(vault, "commit", "--allow-empty", "-qm", "first session")
+
+        def concurrent_commit():
+            git(vault, "commit", "--allow-empty", "-qm", "second session")
+
+        result = devices.sync_once(vault, state, push=True, sync_callback=concurrent_commit)
+        self.assertEqual(git(bare, "rev-parse", "main"), base)
+        self.assertEqual((result["status"], result["pushed"], result["ahead_after"]), ("busy", False, 2))
+
+    def test_commit_at_push_does_not_travel_with_the_indexed_commit(self):
+        bare, (vault, state), _ = self.setup_bare_pair()
+        devices.apply(vault, state, {"level": "computers"})
+        git(vault, "commit", "--allow-empty", "-qm", "first session")
+        indexed = git(vault, "rev-parse", "HEAD")
+        real_git = devices._git
+
+        def commit_at_push(folder, *args, **kwargs):
+            if args[0] == "push":
+                git(vault, "commit", "--allow-empty", "-qm", "second session")
+            return real_git(folder, *args, **kwargs)
+
+        with mock.patch.object(devices, "_git", side_effect=commit_at_push):
+            result = devices.sync_once(vault, state, push=True)
+        self.assertEqual(git(bare, "rev-parse", "main"), indexed)
+        self.assertEqual((result["pushed"], result["ahead_after"]), (True, 1))
+
     def test_push_updates_configured_upstream_when_local_name_differs(self):
         bare, (vault, state), _ = self.setup_bare_pair()
         git(vault, "branch", "-m", "workstation")
@@ -781,3 +811,38 @@ class ComputersSyncTest(Base):
                 ["--vault", str(vault_a), "--state", str(state_a), "devices", "--sync-once"], return_result=True )
         self.assertEqual(exit_code, 2)
         self.assertEqual((cli_result['status'], cli_result['error_type']), ('sync_degraded', 'RuntimeError'))
+
+    def test_sync_once_records_local_sync_conflicts_count_in_last_sync(self):
+        _, (vault_a, state_a), _ = self.setup_bare_pair()
+        devices.apply(vault_a, state_a, {"level": "computers"})
+        result = devices.sync_once(
+            vault_a, state_a, push=False,
+            sync_callback=lambda: {
+                "status": "conflict",
+                "conflicts": [{"source": "a.md"}, {"source": "b.md"}],
+                "indexed": 0,
+                "deleted": 0,
+            },
+        )
+        self.assertEqual(result["status"], "sync_degraded")
+        self.assertEqual(result["sync"]["conflicts_count"], 2)
+        last_sync = json.loads((state_a / devices.LAST_SYNC_FILE).read_bytes())
+        self.assertEqual(last_sync["status"], "sync_degraded")
+        self.assertEqual(last_sync["conflicts_count"], 2)
+        self.assertEqual(devices.status(vault_a, state_a)["last_sync"]["conflicts_count"], 2)
+        self.assertEqual(devices.doctor(state_a, vault=vault_a)["last_sync"]["conflicts_count"], 2)
+
+        warning_result = devices.sync_once(
+            vault_a, state_a, push=False,
+            sync_callback=lambda: {
+                "status": "degraded",
+                "conflicts": [],
+                "warnings": [{"source": "a.md"}],
+                "indexed": 1,
+                "deleted": 0,
+            },
+        )
+        self.assertEqual(warning_result["status"], "sync_degraded")
+        warning_last_sync = json.loads((state_a / devices.LAST_SYNC_FILE).read_bytes())
+        self.assertEqual(warning_last_sync["status"], "sync_degraded")
+        self.assertEqual(warning_last_sync["conflicts_count"], 0)

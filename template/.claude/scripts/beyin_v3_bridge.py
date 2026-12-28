@@ -188,17 +188,20 @@ def repo_root(cwd, roots):
 
 def bridge_roots(harness, state, vault, home=None):
     """The --project-root folders of this state's own installed global bridge (read only, never executed)."""
-    if harness not in ('claude', 'codex'):
+    if harness not in ('claude', 'codex', 'opencode'):
         return []
     try:
-        _, settings = _settings_snapshot(global_hook_path(harness, home=home))
+        _, settings = _settings_snapshot(_settings_path(harness, home))
         want = (Path(state).resolve(), Path(vault).resolve())
         roots = []
-        for _, handler in _handlers(settings.get('hooks')):
-            for command in filter(None, _bridge_commands(handler)):
-                arguments = hook_arguments(command)
-                if _owner_binding(arguments) == want:
-                    roots += [Path(value) for flag, value in zip(arguments, arguments[1:]) if flag == '--project-root']
+        if harness == 'opencode':
+            installed = [settings.get('command')] if settings.get('managed_by') == OPENCODE_MANAGED else []
+        else:
+            installed = [hook_arguments(command) for _, handler in _handlers(settings.get('hooks'))
+                         for command in filter(None, _bridge_commands(handler))]
+        for arguments in installed:
+            if _owner_binding(arguments) == want:
+                roots += [Path(value) for flag, value in zip(arguments, arguments[1:]) if flag == '--project-root']
         return list(dict.fromkeys(root.resolve() for root in roots if root.is_absolute() and root.is_dir()))
     except (OSError, ValueError, RuntimeError):
         return []
@@ -1809,6 +1812,15 @@ def main(argv=None):
                 if len(prefix + note + suffix + recall + block) <= args.context_chars:
                     suffix += recall
                     break
+        if project:
+            with contextlib.suppress(Exception):
+                # Only the path: the rules stay in the vault and are read like any other visible note.
+                from beyin_v3 import MemoryStore
+                from beyin_v3_companion import project_rule_record
+                rules = project_rule_record(MemoryStore(state, vault, read_only=True, busy_timeout=0.5), project)
+                named = rules and f'\nProject rules of the user, read them first: note-read {shlex.quote(rules["source"])}.'
+                if named and len(prefix + note + suffix + named + block) <= args.context_chars:
+                    suffix += named
         text = prefix + note + suffix + block
         if not link and read_project_context(state):
             with contextlib.suppress(Exception):
