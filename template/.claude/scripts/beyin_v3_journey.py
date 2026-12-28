@@ -24,6 +24,10 @@ from beyin_v3_triage import _threads_source, _unfenced_thread_lines
 
 COMPLETED_TASK_STATUSES = CLOSED_TASK_STATUSES - {'cancelled', 'canceled', 'iptal'}  # closed, not completed
 _THREAD_CLOSED_STATUSES = COMPLETED_TASK_STATUSES | frozenset({'kapatildi'})
+_THREAD_OPENING_KEYS = frozenset({
+    'opened', 'opened at', 'opened on', 'opened date',
+    'acilis', 'acilis tarihi', 'acilma tarihi',
+})
 _THREAD_STATUS_KEYS = frozenset({'status', 'durum'})
 _THREAD_CLOSING_KEYS = frozenset({
     'closed', 'closed at', 'closed on', 'closed date',
@@ -185,11 +189,11 @@ def _thread_dates(entry, in_closed_section):
         if not colon:
             continue
         field = fold(head)
-        if field.replace('_', ' ') in ('opened', 'opened at', 'opened on', 'opened date',
-                                        'acilis', 'acilis tarihi', 'acilma tarihi'):
+        # The field name is normalized once, so a space before the colon reads as the same field.
+        key = field.strip().replace('_', ' ')
+        if key in _THREAD_OPENING_KEYS:
             if day := _closing_date(value):
                 opened.add(day)
-        key = field.strip().replace('_', ' ')
         if key in _THREAD_STATUS_KEYS:
             # The seeded Threads.md writes "🟢 Active: created DATE": an icon may lead, a colon or dash may follow.
             status = re.match(r'[\s\u2300-\u23ff\u2600-\u27bf\U0001f000-\U0001faff\ufe0f\u200d]*(\w+)\s*(?:[:\u2013\u2014-]\s*)?(.*)$', value)
