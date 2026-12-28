@@ -82,7 +82,7 @@ class KontrolTest(Base):
             result = self.report(self.tmp)[0]["three"]
             self.assertEqual(result["durum"], "yok")
             return result["ayrinti"]
-        broken_json(self, target, check)
+        broken_json(self, target, check, b'{"version":' + b'9' * 5000 + b'}')
 
         target.write_bytes(b'{"version":')
         rapor = []
