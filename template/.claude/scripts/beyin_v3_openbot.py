@@ -168,7 +168,7 @@ WINDOWS = " (Windows'ta `py -3`)"
 
 
 def _with_old(text):
-    """This text and the one of releases up to 3.42.2, which named `python`: a normal Mac or Linux has none (#1000)."""
+    """This text and the one of releases up to 3.42.3, which named `python`: a normal Mac or Linux has none (#1000)."""
     return text, text.replace(WINDOWS.encode(), b"").replace(b"`python3 ", b"`python ")
 
 
