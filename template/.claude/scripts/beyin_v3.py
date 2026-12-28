@@ -2257,17 +2257,13 @@ class MemoryStore:
             plain_notes or r.get("updated_at") or r.get("status") or _is_task(r) or r.get("kind", "note") != "note")]
         records.sort(key=lambda r: (str(r.get("updated_at") or ""), r["id"]), reverse=True)
         due = [r for r in records if is_due_task(r, today)]
-        due_ids = {r["id"] for r in due}
-        fresh, stale = self._eligible(audience, project, records=due)
+        ids, step = {r["id"] for r in due}, max(1, limit)
+        rest = [r for r in records if r["id"] not in ids]
+        fresh, stale = self._eligible(audience, project, records=due)  # a hidden task has no place in the order
         fresh = _due_order(fresh)
-        if len(fresh) < limit:
-            rest = [r for r in records if r["id"] not in due_ids]
-            step = max(1, limit)
-            for at in range(0, len(rest), step):  # only what is about to be delivered has to be read
-                current, changed = self._eligible(audience, project, records=rest[at:at + step])
-                fresh, stale = fresh + current, stale + changed
-                if len(fresh) >= limit:
-                    break
+        while rest and len(fresh) < limit:  # only what is about to be delivered has to be read
+            current, changed = self._eligible(audience, project, records=rest[:step])
+            fresh, stale, rest = fresh + current, stale + changed, rest[step:]
         return pack_context(fresh, limit, budget_chars, stale)
 
     def due_tasks_context(self, audience="internal", budget_chars=1500, limit=5, project=None, today=None):
@@ -2642,11 +2638,11 @@ def _locate_matching_passage(text, query, project=None, reach=0):
     return None
 
 
-def _clip_to(record, cite_cost, room, query=None, project=None):
+def _clip_to(record, citation, room, query=None, project=None):
     """Fit a prefix or a window around the best match. Only the text varies during bisection."""
     text = record["text"]
     clipped = dict(record, text=CONTEXT_MARKER, text_truncated=True)
-    remaining = room - len(_json(clipped)) - cite_cost
+    remaining = room - len(_json(clipped)) - len(_json(citation))
     span = _locate_matching_passage(text, query, project, reach=remaining * 9 // 10)
     low, high = 0, min(len(text), remaining)
     best = None
@@ -2677,7 +2673,7 @@ def _clipped_size(item, chars):
     if len(text) <= chars:
         return item.full
     clipped = dict(item.record, text=text[:chars] + CONTEXT_MARKER, text_truncated=True)
-    return min(item.full, len(_json(clipped)) + item.cite_cost)
+    return min(item.full, len(_json(clipped)) + len(_json(item.citation)))
 
 
 def _fair_share(lengths, budget):
@@ -2853,9 +2849,8 @@ def pack_list_context(records, limit=20, budget_chars=8000, stale_count=0, query
 
 
 def pack_context(records, limit=5, budget_chars=8000, stale_count=0, query=None, project=None,
-                 share="top", scores=None, list_mode=False, *, charge_citations=True):
+                 share="top", scores=None, list_mode=False):
     """Reserve each admitted note's minimum excerpt, including metadata and citation.
-    charge_citations=False is for output that does not print the citations list.
     Top protects a larger first excerpt and spends the rest in rank order. Balanced
     divides the surplus evenly unless one result dominates or the excerpts are too short.
     """
@@ -2874,9 +2869,8 @@ def pack_context(records, limit=5, budget_chars=8000, stale_count=0, query=None,
         if len(admitted) >= limit:
             break
         citation = {"id": record["id"], "source": record["source"]}
-        cite_cost = len(_json(citation)) if charge_citations else 0
-        full = len(_json(record)) + cite_cost
-        item = SimpleNamespace(record=record, citation=citation, cite_cost=cite_cost, full=full)
+        full = len(_json(record)) + len(_json(citation))
+        item = SimpleNamespace(record=record, citation=citation, full=full)
         item.room = _clipped_size(item, MIN_CONTEXT_TEXT)
         if item.room > spare - protected:
             continue
@@ -2895,8 +2889,7 @@ def pack_context(records, limit=5, budget_chars=8000, stale_count=0, query=None,
             first, second = admitted[:2]
             same_query = not isinstance(query, dict) or query[first.record["id"]] == query[second.record["id"]]
             if same_query and _dominant_top_score(first.score, second.score):
-                return pack_context(records, limit, budget_chars, stale_count, query, project,
-                                    charge_citations=charge_citations)
+                return pack_context(records, limit, budget_chars, stale_count, query, project)
         even, remainder = _fair_share((item.full - item.room for item in admitted), spare)
         for item in admitted:
             item.room += even
@@ -2908,8 +2901,7 @@ def pack_context(records, limit=5, budget_chars=8000, stale_count=0, query=None,
             # Below that, a narrow budget or a wide --limit cuts every source to a stub and the best
             # one loses the window top mode keeps for it, so balanced behaves as top instead.
             if item.room < item.full and item.room < _clipped_size(item, BALANCED_MIN_TEXT):
-                return pack_context(records, limit, budget_chars, stale_count, query, project,
-                                    charge_citations=charge_citations)
+                return pack_context(records, limit, budget_chars, stale_count, query, project)
     else:
         for item in admitted:
             extra = min(spare, item.full - item.room)
@@ -2923,11 +2915,11 @@ def pack_context(records, limit=5, budget_chars=8000, stale_count=0, query=None,
         record, citation, size = item.record, item.citation, item.full
         if size > room:
             wording = query[record["id"]] if isinstance(query, dict) else query
-            record = _clip_to(record, item.cite_cost, room, query=wording, project=project)
+            record = _clip_to(record, citation, room, query=wording, project=project)
             if record is None:  # unreachable while room >= floor; never overspend
                 carry = room
                 continue
-            size = len(_json(record)) + item.cite_cost
+            size = len(_json(record)) + len(_json(citation))
         carry = room - size
         selected.append(record)
         sources.append(item.record)
@@ -2948,7 +2940,7 @@ def pack_context(records, limit=5, budget_chars=8000, stale_count=0, query=None,
 
 
 def pack_widened(records, wider, limit=5, budget_chars=8000, stale_count=0, *,
-                 query=None, project=None, share="top", scores=None, list_mode=False, charge_citations=True):
+                 query=None, project=None, share="top", scores=None, list_mode=False):
     """Spend leftover room on complete alternatives in rank order. Retain originals for later repacking."""
     if type(list_mode) is not bool:
         raise ValueError("invalid budget")
@@ -2956,7 +2948,7 @@ def pack_widened(records, wider, limit=5, budget_chars=8000, stale_count=0, *,
         return pack_list_context(records, limit=limit, budget_chars=budget_chars, stale_count=stale_count,
                                  query=query, project=project)
     packed = pack_context(records, limit, budget_chars, stale_count, query=query, project=project,
-                          share=share, scores=scores, charge_citations=charge_citations)
+                          share=share, scores=scores)
     widened, spare, chosen = False, budget_chars - packed["used_chars"], list(records)
     whole = {r["id"] for r, s in zip(packed["records"], packed.sources) if r["text"] == s["text"]}
     for position, record in enumerate(records):
@@ -2971,7 +2963,7 @@ def pack_widened(records, wider, limit=5, budget_chars=8000, stale_count=0, *,
                 break
     if widened:
         packed = pack_context(chosen, limit, budget_chars, stale_count, query=query, project=project,
-                              share=share, scores=scores, charge_citations=charge_citations)
+                              share=share, scores=scores)
     by_id = {r["id"]: r for r in records}
     packed.sources = tuple(by_id[s["id"]] for s in packed.sources)
     packed.wider = dict(wider)
@@ -3040,12 +3032,12 @@ def render_context(context, budget_chars, prefix="", suffix=""):
     if ctx_scores is not None and len(ctx_scores) != len(records):
         ctx_scores = None
     available = max(0, budget_chars - len(prefix))
-    payload_budget = available
+    # The envelope prints no citations list, for which the packing keeps room.
+    payload_budget = available + sum(len(_json({"id": r["id"], "source": r["source"]})) for r in records)
     while True:
         packed = pack_widened(records, wider_views, len(records), payload_budget, context.get("stale_count", 0),
                               query=getattr(context, "query", None),
-                              project=getattr(context, "project", None), share=ctx_share, scores=ctx_scores,
-                              charge_citations=False)  # the envelope prints no citations list
+                              project=getattr(context, "project", None), share=ctx_share, scores=ctx_scores)
         packed["omitted_count"] += context.get("omitted_count", 0)
         packed["truncated"] = packed["truncated"] or bool(context.get("truncated"))
         packed.update(extra)
