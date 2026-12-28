@@ -424,12 +424,12 @@ class SyncedRecheckTest(StoreCase):
         self.sync()
 
     def run_auto(self, change=lambda: None):
-        """The delivered context and how many full index reads followed the answer."""
+        """The delivered context and how many full index reads came before and after the answer."""
         reads, answered = [], []
         full = self.store._records
 
         def counted():
-            reads.extend(answered)
+            reads.append(bool(answered))
             return full()
 
         def answer(*args):
@@ -443,13 +443,13 @@ class SyncedRecheckTest(StoreCase):
             result = advisor.auto_context(self.store, 'claude', QUERY, context, project='alpha',
                                           budget_chars=6000, transport=answer)
         self.assertTrue(answered)
-        return result, len(reads)
+        return result, (reads.count(False), reads.count(True))
 
-    def test_no_full_read_after_the_answer(self):
+    def test_no_full_read_before_or_after_the_answer(self):
         self.seed()
         result, reads = self.run_auto()
         self.assertEqual(self.ids(result), ['deploy'])
-        self.assertEqual(reads, 0)
+        self.assertEqual(reads, (0, 0))
         for ids in (set(), {'deploy', 'pricing', 'gone'}):
             self.assertEqual(advisor._eligible(self.store, 'alpha', ids),
                              advisor._eligible(self.store, 'alpha', ids, self.store._records()))
@@ -460,7 +460,7 @@ class SyncedRecheckTest(StoreCase):
         self.seed()
         result, reads = self.run_auto()
         self.assertEqual(self.ids(result), ['deploy'])
-        self.assertEqual(reads, 1)
+        self.assertEqual(reads, (1, 1))
 
     def rewrite_row(self, **fields):
         with self.store._connect() as db:
@@ -503,7 +503,7 @@ class SyncedRecheckTest(StoreCase):
                 with patch.object(advisor, '_fresh', return_value=True):
                     result, reads = self.run_auto(change)
                 self.assertNotIn('deploy', self.ids(result))
-                self.assertEqual(reads, 0)
+                self.assertEqual(reads, (0, 0))
 
 class AuditLogTest(DeploymentCase):
     def test_audit_logs_each_note_without_text_once_it_is_enabled(self):
