@@ -561,8 +561,10 @@ class Cikti:
         self.out = Path(out).expanduser()
         self.yol = yol
         self.lock = threading.Lock()
-        self.rows = {}
-        self.runs = []
+        self.oku()
+
+    def oku(self):
+        self.rows, self.runs = {}, []
         path = self.out / 'manifest.json'
         if path.exists():
             try:
@@ -740,6 +742,7 @@ def calistir(jobs, cikti, *kosu):
         die(f"{out / 'manifest.json'} bir dosya değil, klasör; başka yere taşı ya da yeni bir --out ver")
     out.mkdir(parents=True, exist_ok=True)
     with klasor_kilidi(out):
+        cikti.oku()  # kilidi beklerken biten koşunun kayıtları silinmesin
         return _kosu(jobs, cikti, *kosu)
 
 
@@ -900,7 +903,12 @@ def api_call(job, key, base, timeout, durdur):
                                      headers={'Authorization': 'Bearer ' + key, 'Content-Type': kind})
         try:
             with ac(req, timeout) as resp:
-                return json.loads(resp.read()), None
+                try:
+                    data = resp.read()
+                except (OSError, http.client.HTTPException) as exc:  # görsel üretildi: kendiliğinden ikinci kez istenmez
+                    return None, (f'yanıt yolda kesildi ({type(exc).__name__}); görsel ücretlendirilmiş olabilir. '
+                                  'Aynı komut onu yeniden üretir ve yeniden ücret yazılabilir')
+                return json.loads(data), None
         except urllib.error.HTTPError as exc:
             try:
                 err = json.loads(exc.read()).get('error')
@@ -921,7 +929,7 @@ def api_call(job, key, base, timeout, durdur):
                 return None, last
             if exc.code not in RETRY_STATUS:
                 return None, last
-        except (OSError, ValueError, http.client.HTTPException) as exc:  # HTTPException: yarıda kesilen yanıt
+        except (OSError, ValueError, http.client.HTTPException) as exc:
             last = f'bağlantı hatası ({type(exc).__name__})'
         if attempt < len(BACKOFF) and KESILDI.wait(BACKOFF[attempt]):
             return None, 'gönderilmedi: koşu durduruldu (Ctrl-C)'
