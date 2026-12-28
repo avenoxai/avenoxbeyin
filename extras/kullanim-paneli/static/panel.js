@@ -280,11 +280,6 @@
     return kutu;
   }
 
-  function kalan(kutu, satirlar, sinir) {
-    if (satirlar.length > sinir) { kutu.append(el('p', { class: 'aciklama', text: '… ve ' + (satirlar.length - sinir) + ' satır daha' })); }
-    return kutu;
-  }
-
   function yatayBolum(baslik, satirlar, anahtar) {
     const kutu = el('div', { class: 'bolum' }, el('h2', {}, baslik, el('small', { text: OLCU_AD[ayar.olcu] })));
     if (!satirlar.length) { kutu.append(el('p', { class: 'bos', text: 'Veri yok.' })); return kutu; }
@@ -298,7 +293,7 @@
         el('span', { class: 'izi' }, parca.map(function (p) { return el('span', { style: 'width:' + (100 * (p[1] || 0) / max).toFixed(2) + '%;background:' + RENK[p[0]] }); })),
         el('span', { class: 'sayi', text: kisa(olc(r)) + ' · ' + Math.round(100 * olc(r) / top) + '%' }));
     })));
-    return kalan(kutu, satirlar, 12);
+    return kutu;
   }
 
   function acilisBolum(a) {
@@ -406,7 +401,7 @@
         el('span', { class: 'izi' }, el('span', { style: 'width:' + (100 * s.karakter / max).toFixed(1) + '%;background:var(--cikti)' })),
         el('span', { class: 'sayi', text: '~' + kisa(s.karakter / 4) + ' · ' + s[adetAd] + '×' }));
     })));
-    return kalan(kutu, satirlar, 15);
+    return kutu;
   }
 
   async function oturumDetay(r) {

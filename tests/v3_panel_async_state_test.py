@@ -124,7 +124,6 @@ async function main() {
   const section = usage.all().find(n => n.className === 'bolum' && n.children[0].children[0].textContent === 'Proje');
   const names = section.all().filter(n => n.className === 'ad').map(n => n.textContent);
   assert.deepEqual([names.length, names[0], names[11]], [12, 'proje-13', 'proje-2']);
-  assert.equal(section.children.at(-1).textContent, '… ve 2 satır daha');
 
   window.location.hash = '#usage-jev';
   window.hashchange();
