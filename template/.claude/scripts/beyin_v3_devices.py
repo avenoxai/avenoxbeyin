@@ -142,14 +142,10 @@ def _read_last_sync(state):
 
 
 def _write_last_sync(state, result):
-    sync = result.get('sync')
-    sync_conflicts = sync.get('conflicts_count') if isinstance(sync, dict) else 0
-    if not isinstance(sync_conflicts, int) or isinstance(sync_conflicts, bool) or sync_conflicts < 0:
-        sync_conflicts = 0
     summary = {
         'status': result.get('status'),
         'at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
-        'conflicts_count': len(result.get('conflicts') or []) + sync_conflicts,
+        'conflicts_count': len(result.get('conflicts') or []) + (result.get('sync') or {}).get('conflicts_count', 0),
         'pushed': bool(result.get('pushed', False)),
         'rebased': bool(result.get('rebased', False)),
     }
@@ -318,6 +314,13 @@ def _gitattributes_summary(vault):
         text, exists = '', False
     except OSError:
         text, exists, unavailable = '', True, True
+    def last(value, names, wanted):
+        # In Git the last rule for an attribute counts, and `binary` also switches text and merging off.
+        for item in attributes:
+            if item.lstrip('-!').partition('=')[0] in names:
+                value = item in wanted
+        return value
+
     receipts_no_text = receipts_eol_lf = archive_no_text = False
     archive_pattern = '**/Arşiv/*.md'
     quoted_archive = '"' + archive_pattern + '"'
@@ -336,21 +339,12 @@ def _gitattributes_summary(vault):
             pattern, _, values = line.partition(' ')
         attributes = values.split(' ')
         if pattern == 'receipts/**':
-            for item in attributes:
-                name = item.lstrip('-!').partition('=')[0]
-                if name in ('text', 'binary'):
-                    receipts_no_text = item in ('-text', 'binary')
-                elif name == 'eol':
-                    receipts_eol_lf = item == 'eol=lf'
+            receipts_no_text = last(receipts_no_text, ('text', 'binary'), ('-text', 'binary'))
+            receipts_eol_lf = last(receipts_eol_lf, ('eol',), ('eol=lf',))
         if pattern == archive_pattern:
-            for item in attributes:
-                if item.lstrip('-!').partition('=')[0] in ('text', 'binary'):
-                    archive_no_text = item in ('-text', 'binary')
-        # In Git the last merge attribute counts, and `binary` also switches merging off.
+            archive_no_text = last(archive_no_text, ('text', 'binary'), ('-text', 'binary'))
         if pattern in union:
-            for item in attributes:
-                if item.lstrip('-!').partition('=')[0] in ('merge', 'binary'):
-                    union[pattern] = item == 'merge=union'
+            union[pattern] = last(union[pattern], ('merge', 'binary'), ('merge=union',))
     return {
         'exists': exists,
         **({'unavailable': True} if unavailable else {}),
