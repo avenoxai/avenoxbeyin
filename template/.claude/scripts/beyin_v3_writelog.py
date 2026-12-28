@@ -339,22 +339,28 @@ def undo_plan(store, vault, key, client=None, audience='internal'):
             return result
         result['log'] = 'present'
         everything = _rows(log, 'source IN (SELECT source FROM write_log WHERE session=?'
-                           + (' AND harness=?' if client else '') + ')', (key, client) if client else (key,))
-    mine = [row for row in everything if row[0] == key and (not client or row[1] == client)]
+                           + (' AND harness IN (?,?)' if client else '') + ')',
+                           (key, *log_clients(client)) if client else (key,))
+    allowed_clients = set(log_clients(client)) if client else None
+    mine = [row for row in everything if row[0] == key and (not allowed_clients or row[1] in allowed_clients)]
     visible = authorized(store, vault, {row[4] for row in mine}, audience)
     eligible = {(row[4], row[1]) for row in mine if row[4] in visible and row[6] in visible[row[4]][3]}
     clients = {harness for _, harness in eligible}
     if client is None and len(clients) > 1:
-        raise ValueError('this session key has rows from several clients; give --client')
+        if clients == {'omp', 'pi'}:
+            client = 'omp'
+        else:
+            raise ValueError('this session key has rows from several clients; give --client')
     client = client or next(iter(clients), None)
     result['client'] = client
-    histories = {source: [] for source in sorted(visible) if (source, client) in eligible}
+    allowed_clients = set(log_clients(client)) if client else set()
+    histories = {source: [] for source in sorted(visible) if any((source, c) in eligible for c in allowed_clients)}
     for row in everything:  # include later writes by others in the same chronological pass
         if row[4] in histories:
             histories[row[4]].append(row)
     for hashed, history in histories.items():
         path, _, current, revisions = visible[hashed]
-        own = lambda row: row[0] == key and row[1] == client
+        own = lambda row: row[0] == key and row[1] in allowed_clients
         note = {'source': path, 'current_sha256': current}
         result['notes'].append(note)
         last = history[-1]

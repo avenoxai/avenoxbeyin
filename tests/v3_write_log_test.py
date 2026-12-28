@@ -847,6 +847,43 @@ log.apply_restore(engine, sys.argv[5], 'claude', 'internal', None, sys.argv[4])
             self.assertEqual([n['source'] for n in raw_plan['notes']], ['notes/rawhex.md'])
             self.assertEqual(raw_plan['session'], session_key(raw_hex))
 
+    def test_undo_plan_matches_omp_and_pi_rows_via_log_clients(self):
+        # Case 1: OMP CLI write logged under harness='pi' (PI_SESSION_ID exported in OMP shell).
+        self.create('notes/omp-note.md', 'v1', 'seed')
+        self.edit_as('notes/omp-note.md', 'v1', 'v2', 'omp-one')
+        key = session_key('omp-one')
+        with self.log() as db, db:
+            db.execute("UPDATE write_log SET harness='pi' WHERE session=? AND source=?",
+                       (key, log.source_key('notes/omp-note.md')))
+        omp_plan = log.undo_plan(self.engine.store, self.vault, key, client='omp')
+        self.assertEqual([(n['source'], n['action']) for n in omp_plan['notes']],
+                         [('notes/omp-note.md', 'candidate')])
+        self.assertEqual(log.undo_plan(self.engine.store, self.vault, key, client='claude')['notes'], [])
+
+        # Case 2: Same OMP session wrote both an 'omp' row and a later 'pi' row on the same note.
+        self.edit_as('notes/omp-note.md', 'v2', 'v3', 'omp-one')
+        with self.log() as db, db:
+            last_id = db.execute('SELECT MAX(rowid) FROM write_log WHERE session=?', (key,)).fetchone()[0]
+            first_id = db.execute('SELECT MIN(rowid) FROM write_log WHERE session=?', (key,)).fetchone()[0]
+            db.execute("UPDATE write_log SET harness='omp' WHERE rowid=?", (first_id,))
+            db.execute("UPDATE write_log SET harness='pi' WHERE rowid=?", (last_id,))
+        both_omp = log.undo_plan(self.engine.store, self.vault, key, client='omp')
+        self.assertEqual([(n['source'], n['action'], n['writes']) for n in both_omp['notes']],
+                         [('notes/omp-note.md', 'candidate', 2)])
+        both_auto = log.undo_plan(self.engine.store, self.vault, key, client=None)
+        self.assertEqual(both_auto['client'], 'omp')
+        self.assertEqual([(n['source'], n['action'], n['writes']) for n in both_auto['notes']],
+                         [('notes/omp-note.md', 'candidate', 2)])
+
+        # Case 3: 'pi' does not claim 'omp' rows; mixed 'claude' + 'pi' still requires --client.
+        pi_plan = log.undo_plan(self.engine.store, self.vault, key, client='pi')
+        self.assertEqual([(n['source'], n['action'], n['writes']) for n in pi_plan['notes']],
+                         [('notes/omp-note.md', 'candidate', 1)])
+        with self.log() as db, db:
+            db.execute("UPDATE write_log SET harness='claude' WHERE rowid=?", (first_id,))
+        with self.assertRaisesRegex(ValueError, 'several clients'):
+            log.undo_plan(self.engine.store, self.vault, key, client=None)
+
 
 class ReceiptEvidenceTest(LogCase):
     """Receipt evidence from the write log (#967, part 5): derived at read time, never stored."""
