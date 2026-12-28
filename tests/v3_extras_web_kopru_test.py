@@ -479,6 +479,27 @@ class PrivacyGateTest(WebKopruCase):
                 self.assertEqual("MAKBUZ_KANARYA" in text, shown)
                 self.assertEqual("receipt_source_blocked" in reasons(info).values(), not shown)
 
+    def test_a_page_of_receipts_stays_out_while_it_shows_one_that_may_not_leave(self):
+        note, outcomes = "knowledge/Karar.md", "knowledge/v3/outcomes.md"
+        self.write(note, "Karar.\n")
+        engine = SyncEngine(self.vault, self.state)
+        engine.sync()
+        engine.receipt("olay-1", "MAKBUZ_KANARYA karari verildi.", [note], "claude")
+        engine.sync()
+        pages = [outcomes, next((self.vault / "daily/v3").glob("*.md")).relative_to(self.vault).as_posix()]
+        for front, rule, sync, leaves, shown in (
+                ("", None, False, True, True), ("remote_allowed: false", None, True, False, False),
+                ("", {"local_only_files": [note]}, True, False, False), ("visibility: private", None, False, False, False),
+                ("visibility: private", None, True, True, False)):  # sync has withheld the summary in the page itself
+            with self.subTest(front=front, rule=rule, sync=sync):
+                self.write(note, f"---\n{front}\n---\nKarar.\n" if front else "Karar.\n")
+                self.write(".beyin-remote.json", json.dumps(rule or {}))
+                if sync:
+                    engine.sync()
+                info, text = self.ozet("--state", self.state, notes=pages)
+                self.assertEqual("MAKBUZ_KANARYA" in text, shown)
+                self.assertEqual(reasons(info), {} if leaves else dict.fromkeys(pages, "receipt_source_blocked"))
+
     def test_a_receipt_checks_non_note_sources_too(self):
         (self.state / "index.json").write_text(json.dumps({"excluded_dirs": ["arsiv"]}), encoding="utf-8")
         self.write(".beyin-remote.json", json.dumps({"local_only_folders": ["private"]}))
