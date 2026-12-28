@@ -110,6 +110,58 @@ class SearchTest(unittest.TestCase):
                 self.write("yeni.md", later, updated_at=updated_at, **extra)
                 self.assertEqual(self.ids("ketenim logosu ne karar konuştuk"), expected)
 
+    def test_a_weaker_match_does_not_hide_an_explicit_change_of_the_same_subject(self):
+        query = "Orkide atölyesi pazar kargo dağıtımı için aracı kim alacak"
+        change = "Çınar vardiyaya geçti. Orkide pazar sevkiyatını bundan böyle Yelken üstlenecek."
+        for text, fields, expected in (
+                (change, {}, ["haber", "plan"]),
+                ("Orkide pazar sevkiyatı 01.03.2026 itibarıyla artık akşam.", {}, ["plan", "haber"]),
+                (change, dict(updated_at="2026-01-10"), ["plan"]),
+                (change, dict(visibility="private"), ["plan"]),
+                (change, dict(trust="untrusted"), ["plan"]),
+                ("Orkide pazar gezisi iptal… Artık sergi cuma olacak.", {}, ["plan"]),
+                ("Orkide pazar duyurusu: Artık sergi cuma olacak.", {}, ["plan"]),
+                ("Orkide sergisi artık cuma açılıyor.", {}, ["plan"])):
+            with self.subTest(text=text, fields=fields):
+                self.setUp()
+                self.write("plan.md", "Orkide atölyesi pazar kargo dağıtımı için aracı Çınar alacak. "
+                                      "Dağıtım bitince aracı bırakacak.", updated_at="2026-02-01")
+                self.write("takvim.md", "Orkide atölyesi pazar kargo vardiyası için kutular hazır.", updated_at="2025-12-01")
+                self.write("haber.md", text, **{"updated_at": "2026-03-01", **fields})
+                self.assertEqual(self.ids(query), expected)
+                self.assertEqual(self.ids(query, limit=1), ["plan"])
+                self.assertEqual(self.ids("İlk " + query)[0], "plan")
+                self.assertEqual(self.ids("Başlangıçta " + query)[0], "plan")
+
+    def test_a_change_of_hours_or_branch_does_not_displace_the_price(self):
+        query = "Atlas kargo Ankara şubesi teslimat ücreti için ne kararlaştırmıştık?"
+        for new in ("Atlas kargo İzmir şubesi artık paket başına 250 lira.",
+                    "Atlas kargo Ankara şubesi artık pazar günleri paket kabul etmiyor."):
+            with self.subTest(new=new):
+                self.setUp()
+                self.write("eski.md", "Atlas kargo Ankara şubesi teslimat ücreti için paket başına 100 lira kararlaştırmıştık.",
+                           updated_at="2026-03-01")
+                self.write("son.md", new, updated_at="2026-03-02")
+                self.assertEqual(self.ids(query, budget_chars=400)[0], "eski")
+
+    def test_another_branch_is_not_an_update_to_the_branch_asked_for(self):
+        self.write("eski.md", "Atlas kargo Ankara şubesi teslimat ücreti için paket başına 100 lira kararlaştırmıştık.",
+                   updated_at="2026-03-01")
+        self.write("son.md", "Atlas kargo İzmir şubesi artık paket başına 250 lira.", updated_at="2026-03-02")
+        self.assertEqual(self.ids("Sadece Atlas kargo Ankara şubesi teslimat ücreti için ne kararlaştırmıştık?"), ["eski"])
+
+    def test_a_second_weaker_note_can_change_a_decision_too(self):
+        question = "Atlas kargo teslimat bölgesi haftalık dağıtım rotası için ne kararlaştırmıştık?"
+        for count, day in ((1, 13), (7, 7)):
+            with self.subTest(count=count):
+                self.setUp()
+                self.write("plan.md", "Atlas kargo teslimat bölgesi için haftalık dağıtım rotası cuma olarak belirlendi.",
+                           updated_at="2026-12-10")
+                for i in range(count):
+                    self.write(f"ara{i}.md", "Atlas kargo teslimat bölgesi haritası çizildi.", updated_at=f"2026-12-{day:02}")
+                self.write("son.md", "Atlas kargo artık perşembe.", updated_at="2026-12-15")
+                self.assertIn("son", self.ids(question))
+
     def test_a_later_day_of_the_diary_stands_behind_the_note_and_never_alone(self):
         question, changed = "ketenim bez torba logosu kaç cm olacak", "Ketenim torba logosu 5 santime indi, film parası almadı."
         old, day = ("eski.md", "Bez torbalara Ketenim logosu 8 cm eninde, tam ortaya."), "daily/2026-04-03.md"

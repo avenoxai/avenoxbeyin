@@ -127,6 +127,7 @@ Varsayılan kapalıdır; Claude Code ve Codex'te yalnız son receipt, `off` seç
 - `kira ne kadar`, `nişan ne zaman` gibi sorular yalnız adında o kelime geçen notu getirir; `dolar ne kadar` dünyayla ilgilidir.
 - Kısa bir istekteki tek ad da (`MQTT'yi kısaca açıklar mısın?`) yalnız bir notun başlığında geçiyorsa o notu getirir.
 - Eski bir karar notu gelirken aynı soruya daha zayıf uyan ama daha yeni tarihli bir not varsa o da gelir; karar değişmiş olabilir. Tarih `updated_at` ya da `updated` alanından, yoksa dosya adının başından (`2026-05-03.md`), birinde o da yoksa iki dosyanın değişme gününden okunur.
+- Daha kısa bir değişiklik notu da gelebilir. Örneğin “Orkide pazar sevkiyatını bundan böyle Yelken üstlenecek” cümlesinde eski notla ve soruyla ortak iki konu sözcüğü var. Yeni not, bitişik bir cümlede eski karardan soruda geçmeyen bir ayrıntıyı da tekrarlıyorsa öne geçebilir. Bu bir tahmindir. Bir kararın kesin olarak diğerinin yerini aldığını belirtmek için `supersedes` kullan.
 - Yeni karar yalnız günlükteyse `daily/` altındaki en çok bir gün aynı kuralla gelir: hep başka bir notun arkasından, yalnız eşleşen satırlarıyla (yaklaşık 300 karakter). İstemiyorsan `retrieval.json` içindeki `strict_exclude` listesine `daily/` yaz.
 - Yapıştırılan bağlantıda sayfa yolu ile `v` ve `id` değerleri aranır. Yanında en az iki konu kelimesi yazarsan soru metni öne geçer.
 - `api.fxtwitter.com` gibi noktalı adlar eşleşen notu öne taşır, tek başına yeni aday getirmez.

@@ -567,6 +567,46 @@ def _later(store, record, other):
     return days[0] > days[1]
 
 
+_CHANGE = re.compile(r"\b(?:artik|bundan (?:boyle|sonra)|from now on|no longer)\b")
+_PAST = re.compile(r"\b(?:ilk\w*|baslangic\w*|basta|eski\w*|once\w*|gecen|gecmis\w*|original\w*|previous\w*|before|old)\b|\d")
+
+
+def _changed_decision(store, chosen, others, topic, query):
+    """Keep a short, explicit update alongside the stronger match. A later date alone says nothing about the subject."""
+    def passage(row):
+        start, end = passages(row[1])[row[2]]
+        return row[1]["text"][start:end]
+
+    if len(topic) < 2 or _is_task(chosen[0][1]):
+        return
+    old = _counts(passage(chosen[0])).keys() - STOPWORDS - _LIGHT
+    shared = old & topic
+    if len(shared) < 2:
+        return
+    # Keep the names that distinguish e.g. two branches of the same firm.
+    names = shared & _tokens(" ".join(re.findall(r"\b[A-ZÇĞİÖŞÜ]\w+", query)))
+    for row in chosen[1:] + others:
+        if _is_task(row[1]) or row[2] == row[3]:  # a diary entry always stays last
+            continue
+        text = passage(row)
+        lines = re.split(r"[!?;…\n]|(?<!\d)[.:]|[.:](?!\d)", text)
+        change = next((i for i, line in enumerate(lines) if _CHANGE.search(_fold(line))
+                       and len(shared & _counts(line).keys()) >= 2), None)
+        if change is None or not names.issubset(_tokens(lines[change])) or not _later(store, row[1], chosen[0][1]):
+            continue
+        # A price for another branch can share the subject and the unit of the old price. To lead, the update
+        # needs a separate reference to the old decision (e.g. the previous assignee), outside the change itself.
+        beside = " ".join(lines[max(0, change - 1):change] + lines[change + 1:change + 2])
+        detail = (old & _counts(beside).keys()) - _counts(query).keys()
+        if not _PAST.search(_fold(query)) and any(word.isalpha() and len(word) >= 4 for word in detail):
+            if row in chosen:
+                chosen.remove(row)
+            chosen.insert(0, row)
+        elif row not in chosen:
+            chosen.insert(-1 if chosen[-1][2] == chosen[-1][3] else len(chosen), row)
+        return
+
+
 def _find(store, db, wordings, project, audience, statuses, automatic, limit, gone, today=None, diary=False, plenty=None):
     """([[score, record, passage number, second one, its wording]], [{word: spellings} of each wording], notes changed
     since the sync, how many were not read), best first: fresh, visible and of the statuses asked for; `limit` of them, or
@@ -610,7 +650,7 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
     dotted, chosen, stale, days = _compile_dotted_patterns(tuple(names)), [], 0, {}
     left_out = tuple(map(_path_key, config["exclude"][2:]))  # by the user, behind the two defaults
 
-    def read(rows):
+    def read(rows, collect_days=True):
         """{id: record} of those of these rows that may be delivered."""
         nonlocal stale
         records = []
@@ -623,8 +663,9 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         if automatic:
             seen, fresh = fresh, pool(store, fresh, statuses, config["exclude"], superseded=(), strict_keep=config.get("strict_keep", ()))
             kept = {r["id"] for r in fresh}
-            days.update((r["id"], r) for r in seen if diary and r["id"] not in kept and (key := _path_key(r["source"])).startswith("daily/")
-                        and not key.startswith(left_out) and _status_allowed(r, allowed))
+            if diary and collect_days:
+                days.update((r["id"], r) for r in seen if r["id"] not in kept and (key := _path_key(r["source"])).startswith("daily/")
+                            and not key.startswith(left_out) and _status_allowed(r, allowed))
         return {r["id"]: r for r in fresh if _status_allowed(r, allowed)}
     name = note_name(query)
     if not name and not automatic and not words and not found and _tokens(query) <= STOPWORDS:
@@ -651,6 +692,7 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
     wanted = set().union(*(forms for word in _tokens(alone or "") & words.keys()
                            for forms in (*words[word], fixes.get(word, ()))))
     size, at, named, held, later = 24 if dotted or doubts or asked else 8, 0, set(), 0, []
+    updates = []
     while at < len(found) and (limit is None or len(chosen) < limit):
         _check_deadline()
         if (plenty and at >= 2 * size and project is None and statuses is None and found[at][0] < found[at - 1][0]
@@ -675,6 +717,16 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
                     later = [[score, fresh[id], number, second, wording]]
                 if id in named:
                     continue
+                if not alone and 0 < held < 9 and score >= NAMED * ratio and limit and len(chosen) + len(later) < limit:
+                    # Only look beyond this batch for a change word among the first 24 matches.
+                    extra = [row for row in found[at:24] if row[0] >= NAMED * ratio and row[5] and db.execute(
+                        "SELECT 1 FROM postings WHERE word IN ('artik','bundan','from','longer') AND passage = "
+                        "(SELECT note FROM notes WHERE id=?) << ? | ?", (row[1], BITS, row[3])).fetchone()]
+                    if extra:
+                        fresh.update(read(extra, collect_days=False))
+                    seen = {item[1]["id"] for item in chosen + later}
+                    updates = [[s, fresh[k], n, other, w] for s, k, _, n, other, hit, *_, w in part + extra
+                               if s >= NAMED * ratio and hit and k in fresh and k not in seen]
                 at = len(found)
                 break
             if share < 9 and score < line and (share < enough or score < NAMED * ratio or called and id not in named):
@@ -705,6 +757,9 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         if id in days and share >= held / 2 and (not alone or _stands(alone, wanted, days[id])) and _later(store, days[id], chosen[0][1]):
             chosen[limit - 1:] = [[score, days[id], number, number, wording]]
             break
+    if (automatic and limit and chosen and (updates or len(chosen) > 1) and 0 < held < 9
+            and not alone and chosen[0][1]["id"] not in named):
+        _changed_decision(store, chosen, updates if len(chosen) < limit else [], words.keys() - light - aside, query)
     return chosen, spelled, stale, max(0, len(found) - at)
 
 
