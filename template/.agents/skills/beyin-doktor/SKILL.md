@@ -17,7 +17,7 @@ Kasa kökünde `python3 beyin.py doctor` çalıştır (Windows'ta `py -3`). Sür
 - Kasa klasöründe açılmış olmalı ve dosyası durmalı: Kiro `.kiro/hooks/beyin-v3.json`, OpenCode `.opencode/plugins/beyin-v3.js`, OMP `.omp/hooks/pre/beyin-v3.ts`, Pi `.pi/extensions/beyin-v3.ts` (ayrıca proje güveni ve yeni oturum; dış projede yalnız açık `--beyin-project-root` köprüsü, [Pi rehberi](https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/PI.md)).
 - OpenBot: deneme notuyla `context --harness openbot`; yerel köprüde ajan klasöründeki `AGENTS.md` bloğu ve iki yönetilen beceri ([OpenBot rehberi](https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/OPENBOT.md)).
 
-`hook_paths.missing` silinmiş hook kayıtlarını gösterir, hafıza o olaylarda çalışmaz. Dosyayı ve olayı söyle, `python3 beyin.py hook-reconcile` öner; bilerek kaldırdıysa `.beyin-parts.json` içinde `hooks/claude` ya da `hooks/codex` için `off` yaz.
+`hook_paths.missing` silinmiş hook kayıtlarını gösterir, hafıza o olaylarda çalışmaz. Dosyayı ve olayı söyle, `python3 beyin.py hook-reconcile` öner; bilerek kaldırdıysa kasa kökündeki `.beyin-parts.json` dosyasına `{"parts": {"hooks/claude": "off"}}` yaz (Codex için `hooks/codex`; dosya varsa yalnız `parts` bölümüne ekle).
 
 ## Onarım
 
