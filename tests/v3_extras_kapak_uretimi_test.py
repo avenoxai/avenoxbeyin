@@ -184,7 +184,7 @@ class FakeApi:
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
-                self.wfile.write(data)
+                self.wfile.write(data[:-20] if payload.get("cut") else data)
 
         self.server = QuickServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_port}/v1"
@@ -504,6 +504,13 @@ class ApiPathTest(Base):
                     self.assertEqual(manifest_rows(self.out)["v03"]["durum"], "atlandi")
                     self.assertIn("v03: kopya", run_main(["denetle", str(self.out)])[1])
 
+    def test_the_same_command_does_not_pay_twice_while_the_first_run_is_going(self):
+        self.out.mkdir()
+        with FakeApi() as api:
+            with uret.klasor_kilidi(self.out):  # the first run
+                self.assertIn("başka bir koşu sürüyor", self.rerun(api, 2, 0))
+            self.rerun(api, 0, 3)
+
     def test_empty_partial_and_garbage_files_of_the_script_are_made_again(self):
         whole = png_bytes(64, 36)
         self.put({"v01.png": b"", "v02.png": whole[:-20], "v03.png": bytes(4096)})  # left by a killed run
@@ -584,6 +591,19 @@ class ApiPathTest(Base):
             self.assertNotIn(key[:4], error, cut)
         self.assertEqual(uret.temizle("saved /tmp/desk-photos-2026/v01.png"), "saved /tmp/desk-photos-2026/v01.png")
         self.assertEqual(uret.temizle("key s" + "k-proj-abc123456 bad"), "key [gizli] bad")
+
+    def test_a_paid_answer_cut_off_on_the_way_is_not_bought_again(self):
+        with FakeApi() as api:
+            api.script["side view"] = [(503, {"error": {"message": "busy"}, "cut": True}), (200, {"data": [], "cut": True})]
+            self.assertIn("yanıt yolda kesildi", self.rerun(api, 1, 4))  # the 503 is asked again, the 200 is not
+            self.rerun(api, 0, 5)
+
+    def test_a_run_that_waited_keeps_the_rows_of_the_run_before_it(self):
+        with FakeApi() as api:
+            late = uret.Cikti(self.out, "api")
+            self.rerun(api, 0, 3)
+            uret.calistir([], late, "api", 1, False, None, {})
+        self.assertEqual(sorted(manifest_rows(self.out)), ["v01", "v02", "v03"])
 
     def test_stop_ends_retries_without_sending_more_requests(self):
         with FakeApi() as api, mock.patch.object(uret, "BACKOFF", (30, 30, 30)):

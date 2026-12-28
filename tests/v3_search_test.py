@@ -304,6 +304,12 @@ class SearchTest(unittest.TestCase):
         found = self.store.context_for("claude", "Kumrular sigortası", explicit=True)
         self.assertEqual([r["id"] for r in found["records"]], ["s"])
         self.assertNotIn("Hunter2", str(found))
+        self.write("t.md", "Çınaraltı aidatı ödenecek.", kind="task", title="Aidat password: Hunter2SuperGizli99")
+        for way in ({"explicit": True}, {"strict": True}):
+            found = self.store.context_for("claude", "Çınaraltı aidatı", **way)
+            self.assertIn("Aidat", found["records"][0]["title"])
+            self.assertNotIn("Hunter2", str(found) + runtime.render_context(found, 8000)[0])
+        self.assertEqual(self.ids("Hunter2SuperGizli99", strict=False), [])
 
     def test_task_screen_spillover_does_not_leak_unscreened_more_records(self):
         (self.vault / ".beyin-preferences.json").write_text('{"secret_filter": true}', encoding="utf-8")

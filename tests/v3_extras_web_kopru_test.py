@@ -421,10 +421,15 @@ class PrivacyGateTest(WebKopruCase):
             self.write(rel, text)
         self.write("knowledge/concepts/renk.md", "Mor.\n")
         self.write(".beyin-remote.json", json.dumps({"local_only_folders": ["Klinik"]}))
-        rows = ("| [[renk]] | Fener mor | [[tahlil]] |", "- [Site](https://example.com/doktor.md) adresi", "- [[henüz yok]] notu")
+        rows = ("| [[renk]] | Fener mor | [[tahlil]] |", "- [Site](https://example.com/doktor.md) adresi", "- [[henüz yok]] notu", "- [Renk][r] | mor", "- [x] bitti",
+                "- [Fener](obsidian://open?vault=Kasa&file=knowledge%2Fconcepts%2Frenk) mor")
         self.write("knowledge/index.md", "\n".join((
             "# Bilgi dizini", *rows, unicodedata.normalize("NFD", "| [[concepts/özel gün\\|Gün]] | KANARYA |"),
-            "- [[knowledge/concepts/tahlil#Sonuç]]: KANARYA", "- [Doktor](../Klinik/doktor.md) KANARYA", "- [[doktor]] KANARYA",
+            "- [[knowledge/concepts/tahlil#Sonuç]]: KANARYA", "- [Doktor](../Klinik/doktor.md) KANARYA", "- [Gün][g] KANARYA",
+            "- [tahlil][] KANARYA", "- [Tahlil] KANARYA", "- [Renk][r] [[tahlil]] KANARYA",
+            "- [Gün](obsidian://open?vault=Kasa&file=knowledge%2Fconcepts%2F%C3%96zel%20g%C3%BCn%23KANARYA) KANARYA",
+            "- obsidian://open?file=Klinik%2Fdoktor.md&vault=Kasa KANARYA", "[g]: <concepts/Özel gün.md> \"KANARYA\"",
+            "[Tahlil]: concepts/tahlil.md 'KANARYA'", "[r]: concepts/renk.md", "- [[doktor]] KANARYA",
             "  KANARYA ikinci satır", "", "  KANARYA ikinci paragraf", "", "- Kendi satırım", "", "  devamı")))
         info, text = self.ozet()
         self.assertNotIn("KANARYA", text)

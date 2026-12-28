@@ -321,8 +321,7 @@ def create(engine, request):
     if not isinstance(request, dict) or set(request) - {'source', 'expected_sha256', 'title', 'project', 'selections'}:
         raise ValueError('homepage-create requires source, expected_sha256, title/project, and selections')
     require_utf8_values(request, 'homepage-create')
-    page = request.get('source')
-    source_path(engine, page)
+    page = source_path(engine, request.get('source')).relative_to(engine.root).as_posix()
     if 'expected_sha256' not in request:
         raise ValueError('expected_sha256 is required; use note-read first')
     expected = request['expected_sha256']
@@ -338,15 +337,15 @@ def create(engine, request):
         if key in request and not (key == 'project' and request[key] is None) and (
                 not isinstance(request[key], str) or not request[key].strip() or any(c in request[key] for c in '\r\n')):
             raise ValueError(key + ' must be one nonempty line')
-    keys = set()
+    keys, stored = set(), []
     for selection in selections:
         if not isinstance(selection, dict) or set(selection) != {'source', 'fields'}:
             raise ValueError('each selection needs source and fields')
-        source = selection['source']
-        source_path(engine, source)
+        source = source_path(engine, selection['source']).relative_to(engine.root).as_posix()
         if source == page:
             raise ValueError('selected source must differ from homepage')
         fields = selection['fields']
+        stored.append({'source': source, 'fields': fields})
         if not isinstance(fields, list) or not fields:
             raise ValueError('select at least one fact from each source')
         for selected in fields:
@@ -372,7 +371,7 @@ def create(engine, request):
     finally:
         engine._homepage_busy = previous
     with locked(engine):
-        return _create_locked(engine, request, expected, selections)
+        return _create_locked(engine, request, expected, stored)
 
 
 def _indexed_ids(engine):

@@ -884,12 +884,6 @@ def rejected_dependents(records):
     superseded = resolve_supersedes(records)[0]
     by_id, by_path, by_name = _link_index(records)
 
-    def matches_for(key):
-        folded = _link_fold(key)
-        if not folded:
-            return []
-        return by_path.get(folded) or by_name.get(folded.rsplit("/", 1)[-1], [])
-
     dependents, ambiguous = {}, {}
     for record in records:
         if (_rejected_inference(record) or _status_word(record) in RETIRED_STATUSES or
@@ -901,7 +895,7 @@ def rejected_dependents(records):
             if len(found) == 1:
                 replaced.add(id(found[0]))
         for raw, key in _link_keys(record):
-            matches = matches_for(key)
+            matches = _supersedes_matches(key, {}, by_path, by_name, record.get("source", ""))
             rejected = [match for match in matches if _rejected_inference(match) and match is not record]
             if not rejected:
                 continue
@@ -2009,7 +2003,7 @@ class MemoryStore:
                 return record
             # Hand-edited Markdown can carry unscreened metadata in an existing index.
             record = dict(record)
-            for key in TASK_SEARCH_FIELDS:
+            for key in ("title", *TASK_SEARCH_FIELDS):
                 if redact is None:
                     record.pop(key, None)
                 elif isinstance(record.get(key), str):

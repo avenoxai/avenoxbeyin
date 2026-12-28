@@ -42,6 +42,7 @@ from __future__ import annotations
 import argparse
 import base64
 import concurrent.futures as cf
+import contextlib
 import hashlib
 import html
 import http.client
@@ -561,9 +562,11 @@ class Cikti:
         self.out = Path(out).expanduser()
         self.yol = yol
         self.lock = threading.Lock()
-        self.rows = {}
-        self.runs = []
         self.elle = {}  # --yeniden başlarken duran, elle konmuş ya da düzenlenmiş dosyaların md5'i
+        self.oku()
+
+    def oku(self):
+        self.rows, self.runs = {}, []
         path = self.out / 'manifest.json'
         if path.exists():
             try:
@@ -717,12 +720,38 @@ def bitir_satir(cikti, row, png, started):
     return row
 
 
-def calistir(jobs, cikti, yol, paralel, force, worker, run_info):
-    """Ortak koşu döngüsü: atlama, paralellik, anında kayıt, kopya denetimi, galeri."""
+@contextlib.contextmanager
+def klasor_kilidi(out):
+    """Bir klasörde tek koşu: ikincisi sürmekte olan işleri bir daha (ücretle) üretir, manifest'i ezerdi.
+    İşletim sistemi kilididir, süreç ölünce kendiliğinden kalkar."""
+    with open(out / '.kosu.kilit', 'ab') as handle:
+        try:
+            if os.name == 'nt':
+                import msvcrt
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except (BlockingIOError, PermissionError):
+            die(f'{out} klasöründe başka bir koşu sürüyor; bitmesini bekle ya da yeni bir --out ver')
+        except OSError:  # kilit tutmayan dosya sistemi (bazı ağ sürücüleri): kilitsiz sürer
+            pass
+        yield
+
+
+def calistir(jobs, cikti, *kosu):
     out = cikti.out
     if (out / 'manifest.json').is_dir():
         die(f"{out / 'manifest.json'} bir dosya değil, klasör; başka yere taşı ya da yeni bir --out ver")
     out.mkdir(parents=True, exist_ok=True)
+    with klasor_kilidi(out):
+        cikti.oku()  # kilidi beklerken biten koşunun kayıtları silinmesin
+        return _kosu(jobs, cikti, *kosu)
+
+
+def _kosu(jobs, cikti, yol, paralel, force, worker, run_info):
+    """Ortak koşu döngüsü: atlama, paralellik, anında kayıt, kopya denetimi, galeri."""
+    out = cikti.out
     (out / 'istek').mkdir(exist_ok=True)
     todo = []
     for job in jobs:
@@ -887,11 +916,16 @@ def api_call(job, key, base, timeout, durdur):
                                      headers={'Authorization': 'Bearer ' + key, 'Content-Type': kind})
         try:
             with ac(req, timeout) as resp:
-                return json.loads(resp.read()), None
+                try:
+                    data = resp.read()
+                except (OSError, http.client.HTTPException) as exc:  # görsel üretildi: kendiliğinden ikinci kez istenmez
+                    return None, (f'yanıt yolda kesildi ({type(exc).__name__}); görsel ücretlendirilmiş olabilir. '
+                                  'Aynı komut onu yeniden üretir ve yeniden ücret yazılabilir')
+                return json.loads(data), None
         except urllib.error.HTTPError as exc:
             try:
                 err = json.loads(exc.read()).get('error')
-            except (ValueError, AttributeError, OSError):
+            except (ValueError, AttributeError, OSError, http.client.HTTPException):
                 err = {}
             finally:
                 exc.close()
@@ -908,7 +942,7 @@ def api_call(job, key, base, timeout, durdur):
                 return None, last
             if exc.code not in RETRY_STATUS:
                 return None, last
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, http.client.HTTPException) as exc:
             last = f'bağlantı hatası ({type(exc).__name__})'
         if attempt < len(BACKOFF) and KESILDI.wait(BACKOFF[attempt]):
             return None, 'gönderilmedi: koşu durduruldu (Ctrl-C)'
