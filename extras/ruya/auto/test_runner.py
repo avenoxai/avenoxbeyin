@@ -73,6 +73,17 @@ class Flow(unittest.TestCase):
                     scope=r.inputs("weekly",self.now.date(),self.now)[-1]
                 self.assertEqual(scope["chat_status"],type(cause or ValueError()).__name__)
 
+    def test_a_week_above_the_manual_limit_keeps_its_chat(self):
+        project=self.dest/"-Bahce"
+        project.mkdir()
+        (project/"demo.jsonl").write_text(json.dumps(dict(type="user",timestamp=self.now.isoformat(),
+                                                          message=dict(content="Vana ölçümü pazartesi.")))+"\n",encoding="utf8")
+        with patch.object(r,"PROJECT",project),patch.object(r.weekly,"LIMIT",1),patch.object(r.ozet,"motor",return_value=None), \
+             patch.object(r.notes_auto,"filter_messages",side_effect=lambda v,s,p,rows:rows), \
+             patch.object(r.notes_auto,"collect",return_value=([],{},{})):
+            scope=r.inputs("weekly",self.now.date(),self.now)[-1]
+        self.assertEqual((scope["chat_status"],scope["messages_seen"]),("ok",1))
+
     def test_a_too_deep_trace_keeps_its_cause(self):
         project,state=self.dest/"p",self.dest/"h"
         project.mkdir()
@@ -267,7 +278,7 @@ class Flow(unittest.TestCase):
                     return dict(candidates=[dict(kind="learning",topic="Ölçüm günü",action="Takvimde göster.",
                                 reason="Günü kesinleşti.",source_ids=["msg1"],confidence="high")],audit=[])
                 reader.ask.side_effect=ask
-                with patch.object(r,"PROJECT",project),patch.object(r.ozet,"motor",return_value=None), \
+                with patch.object(r,"PROJECT",project),patch.object(r.ozet,"motor",return_value=None),patch.object(r.weekly,"LIMIT",1), \
                      patch.object(r.notes_auto,"collect",return_value=([],{},dict(eligible_passages=0,undated_documents=0,source_read_errors=0))), \
                      patch.object(r.notes_auto,"filter_messages",side_effect=lambda v,s,p,rows:[dict(m) for m in rows]), \
                      patch.object(r.notes_auto,"guard",return_value=True),patch.object(r.weekly,"preview",side_effect=preview), \
@@ -279,7 +290,7 @@ class Flow(unittest.TestCase):
                     self.assertEqual((self.dest/"REPORT.md").exists(),kept)
                     if kept:  # the packet can still be closed, and what came later is left for the next week
                         saved=r.load(self.dest/"packet.json")
-                        self.assertEqual(real(project,self.dest/"history",enabled=True,now=self.now)["batch"],saved["batch"])
+                        self.assertEqual(real(project,self.dest/"history",enabled=True,now=self.now,allow_large=True)["batch"],saved["batch"])
 
     def test_a_changed_batch_stays_refused_after_an_optional_reader_swallowed_the_first_refusal(self):
         # The Jev meter turns a refusal into "stopped" and the run goes on to its last look at the sources.

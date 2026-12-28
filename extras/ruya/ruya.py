@@ -254,6 +254,7 @@ def run(a):
         return dict(view, **{key: _printable(view[key], shown) for key in ("rejected","accepted","pending")})
     packet = load(a.input)
     if "automation" in packet:
+        opts["allow_large"] = True  # the packet holds only what fitted into the prompt
         cutoff = _scanned(a,packet["automation"]["at"])
         def validate(snapshot):
             return _automatic(a,packet,snapshot)
