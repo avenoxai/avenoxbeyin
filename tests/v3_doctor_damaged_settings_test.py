@@ -56,8 +56,9 @@ class DamagedSettingsDiagnosticsTest(InstalledCase):
         with patch.object(Path, 'open', denied):
             report = self.doctor()
             self.assertEqual(report['status'], 'needs_attention')
-            self.assertEqual([item['file'] for item in report.get('damaged_files', [])], [])
-            self.assertCountEqual(report['state_files_access_denied'], [manifest.name, updates.name])
+            for path in before:
+                self.assertNotIn('başka bir yere taşıyın', self.damaged(report, path.name)['repair'])
+            self.assertNotIn(self.state.parent.name, json.dumps(report['damaged_files']))
             human = self.human_doctor()
             for path in before:
                 self.assertIn(path.name, human)
@@ -66,7 +67,7 @@ class DamagedSettingsDiagnosticsTest(InstalledCase):
             self.assertNotIn(self.state.parent.name, human)
 
         self.assertEqual({path: path.read_bytes() for path in before}, before)
-        self.assertNotIn('state_files_access_denied', self.doctor())
+        self.assertNotIn('damaged_files', self.doctor())
 
     def test_damaged_release_preferences_are_readable_and_reported(self):
         path = self.state / 'release-preferences.json'

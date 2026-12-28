@@ -582,8 +582,6 @@ Runtime klasörünün yolunu `python3 beyin.py doctor --json` çıktısındaki `
 
 Bozuk dosya sessizce ezilmez. Geçersiz bir değer verirsen komut hiçbir şey kaydetmez.
 
-`doctor --json` çıktısında `state_files_access_denied` altında bir dosya adı görürsen Beyin o dosyayı okuyamamıştır. Örneğin `release-preferences.json` için bu uyarıyı alırsan dosyayı silme veya taşıma. İzinleri genişletmeden normal bir terminalde `doctor` komutunu yeniden dene.
-
 - **`.beyin-preferences.json`:** otomatik kasa bağlamı durur ve nedeni söylenir; `doctor` onarım adımını `damaged_files` altında gösterir. Dosyayı düzelt ya da `preferences --profile normal` çalıştır: eskisi `.beyin-preferences.json.invalid-<zaman>` adıyla saklanır. Eski sır süzgeci seçimi okunamazsa açık yazılır. Düzelene kadar not ve receipt yazılabilir, sır süzgeci açık sayılır.
 - **Kasadaki öbür dosyalar:** ilgisiz bir ayarı değiştirmeyi engellemezler, `settings_notices` ya da `exclusion_notice` altında adları yazılır; bozuk `.beyin-parts.json` dosyasını yalnız `doctor` gösterir (`damaged_files`). O ayarın kendisini değiştirmek için dosyayı düzelt ya da sil.
 - **`parallel-sessions.json`, `context-dedupe.json`, `project-context.json`, `hermes-platforms.json`:** ayarı yeniden vermek onarır; bozuk dosya `.invalid-<zaman>` adıyla saklanır. Hermes'te eski listeler geri gelmez.

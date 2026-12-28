@@ -780,15 +780,14 @@ def doctor_sync_status(result):
 
 
 def damaged_file_lines(result):
-    """One doctor line per unreadable or damaged file."""
-    lines = ['State klasöründeki ' + plain_text(name) + ' dosyasına erişim sağlanamadı. '
-             'İzinleri genişletmeden normal bir terminalde doctor komutunu yeniden deneyin.'
-             for name in result.get('state_files_access_denied') or [] if isinstance(name, str)]
+    """One doctor line per damaged settings or state file: which file, why, and the way out."""
+    lines = []
     for item in result.get('damaged_files') or []:
         if isinstance(item, dict) and isinstance(item.get('file'), str):
             where = 'state klasöründeki ' if item.get('location') == 'state' else ''
-            lines.append('Bozuk dosya: ' + where + plain_text(item['file']) + ' okunamadı (' +
-                         plain_text(str(item.get('reason') or 'bilinmeyen hata')) + '). ' +
+            reason = plain_text(str(item.get('reason') or 'bilinmeyen hata'))
+            lines.append(('Okunamayan dosya: ' if reason.startswith('PermissionError') else 'Bozuk dosya: ') + where +
+                         plain_text(item['file']) + ' okunamadı (' + reason + '). ' +
                          plain_text(str(item.get('repair') or '')))
     return lines
 
