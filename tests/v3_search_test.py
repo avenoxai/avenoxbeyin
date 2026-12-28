@@ -59,31 +59,30 @@ class SearchTest(unittest.TestCase):
             self.assertEqual(self.ids(prompt), [])
 
     def test_a_request_not_to_use_my_notes_applies_only_to_this_automatic_turn(self):
+        from beyin_v3_hook_main import prompt_context
         self.write("sergi.md", "Mavi Çınar sergisi cuma günü. Mavi Çınar sergisi daveti için baskı ücreti 2300 lira.")
-        ask = "Mavi Çınar sergisi için hayali bir davet yaz."
-        for prompt in (ask + " Notlarımı kullanma.", "Notlarımı kullanma\r\n" + ask,
-                       "NOTLARIMA BAKMA! " + ask, ask + "\nKayıtlarımdan bilgi alma",
-                       ask + " Geçmiş çalışmalarımızdan veya kayıtlarımdan bilgi alma. İsimleri uydur.",
-                       "Lütfen bu kez notlarımı kullanma. " + ask, "Kişisel kayıtlarımı kullanma. " + ask):
+        self.ids("sergi")  # brings the index up to date
+        store = runtime.MemoryStore(self.store.state_dir, self.vault, read_only=True)
+        self.addCleanup(store.close)
+        ask = "Mavi Çınar sergisi daveti yaz"
+        for prompt, notes in (
+                *((prompt, False) for prompt in (
+                    ask + ". Notlarımı kullanma.", "Notlarımı kullanma\r\n" + ask, "NOTLARIMA BAKMA! " + ask,
+                    ask + "\nKayıtlarımdan bilgi alma", "Lütfen bu kez notlarımı kullanma. " + ask,
+                    ask + ". Geçmiş çalışmalarımızdan veya kayıtlarımdan bilgi alma. İsimleri uydur.",
+                    "Kişisel kayıtlarımı kullanma. " + ask, ask + ", notlarımı kullanma", "notlarımı kullanma, " + ask,
+                    ask + " lütfen notlarıma bakma", ask + " (hiç notlarımdan yararlanma)", ask + "\n- kısa\n- notlarımı kullanma\n")),
+                *((ask + ". " + rest, True) for rest in (
+                    "Notlarımı kullan.", "Notlarımdan bilgi alma yöntemini anlat.", "“Notlarımı kullanma.” ifadesini de ekle.",
+                    "Notlarıma bakma demedim.", "“Kısa yaz. Notlarımı kullanma. Sonra özetle.” metnini çevir.",
+                    "Notlarımı kullanma hakkım var mı?", "Kayıtlarımdan bilgi al.", "Notlarımı kullanmadan önce yedekle.",
+                    "Bu notları kullanma, şunları kullan.", "Eski notlarımı kullanma. Yenilere bak.", "Toplantı notlarımı kullanma.",
+                    "Yalnız notlarımı kullanma, internete de bak.", "Notlarıma bakmadan cevap verme.",
+                    "Notlarımı kullanma, yedekleme ve arama adımlarını yaz.", "```\nNotlarımı kullanma.\n```\ndosyasını düzelt"))):
             with self.subTest(prompt=prompt):
-                self.assertEqual(self.ids(prompt), [])
-                self.assertIn("sergi", self.ids(prompt, strict=False))
-        self.assertEqual(self.ids(ask), ["sergi"])
-
-    def test_a_turn_without_notes_does_not_ask_the_advisor_or_inherit_notes(self):
-        from beyin_v3_hook_main import _prompt_lookup
-        query = "Kombi bakımı için bir örnek yaz. Notlarımı kullanma."
-        lookup = _prompt_lookup(self.store, "claude", {"prompt": query}, query, None, 5000, "notice", cache=False)
-        self.assertEqual(lookup, ("notice", {"records": []}, False, False))
-
-    def test_talking_about_not_using_notes_is_not_an_opt_out(self):
-        self.write("sergi.md", "Mavi Çınar sergisi cuma günü. Mavi Çınar sergisi daveti için baskı ücreti 2300 lira.")
-        for example in ("Notlarımı kullan.", "Notlarımdan bilgi alma yöntemini anlat.",
-                        "“Notlarımı kullanma.” ifadesini de ekle.", "Notlarıma bakma demedim.",
-                        "“Kısa yaz. Notlarımı kullanma. Sonra özetle.” metnini çevir.",
-                        "Notlarımı kullanma hakkım var mı?", "Kayıtlarımdan bilgi al."):
-            with self.subTest(example=example):
-                self.assertIn("sergi", self.ids("Mavi Çınar sergisi daveti ne durumda? " + example))
+                self.assertIn("sergi", self.ids(prompt, strict=False))  # a command searches anyway
+                turn = prompt_context(store, "claude", {"prompt": prompt}, 5000)
+                self.assertEqual([r["id"] for r in turn.delivered["records"]], ["sergi"] if notes else [])
 
     def test_a_passage_with_its_place_in_the_note(self):
         found = self.store.context_for("claude", "yedek anahtar komşu kimde", strict=True)

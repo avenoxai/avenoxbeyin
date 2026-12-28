@@ -2,7 +2,7 @@
 
 Beyin'in ne sıklıkta kontrol yapacağını, ajana ne kadar not vereceğini ve hangi klasörleri arayacağını buradan ayarlarsın. Hiçbirini değiştirmek zorunda değilsin.
 
-Tek bir mesajda otomatik aramanın not eklememesi için ayrı bir cümleyle “Notlarımı kullanma.” veya “Kayıtlarımdan bilgi alma.” yazabilirsin. Bu, elle aramayı ve kayıt ayarlarını değiştirmez. Sohbete daha önce eklenen bilgileri kaldırmaz.
+Tek bir mesaja kendiliğinden not eklenmesin istiyorsan o mesaja “notlarımı kullanma” yaz. Elle arama ve kayıt ayarları değişmez, sohbete daha önce gelen notlar da kalır.
 
 | Komut | Ne yapar |
 | --- | --- |

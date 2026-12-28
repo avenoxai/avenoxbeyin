@@ -743,23 +743,6 @@ def _ask(store, seconds, write, ask):
         return ask(db, _step(db, seconds))
 
 
-# Only a direct instruction about the user's own notes. "Notlarımdan bilgi alma yöntemi" is a topic.
-_WITHOUT_NOTES = re.compile(
-    r"(?:^|[.!?;])[ \t]*(?:lütfen[ ,\t]+)?(?:bu (?:kez|sefer|mesajda|yanıtta) +)?"
-    r"(?:(?:geçmiş|önceki|eski|kişisel) +)?(?:\w+ +(?:veya|ve|ya da) +)?"
-    r"(?:(?:notlarımı|kayıtlarımı) +kullanma|(?:notlarıma|kayıtlarıma) +bakma|"
-    r"(?:notlarımdan|kayıtlarımdan) +(?:bilgi alma|yararlanma))"
-    r"(?: +lütfen)?[ \t]*(?:[.!]+(?=\s|$)|\r?$)", re.I | re.M)
-
-
-def _without_notes(query):
-    if not _WITHOUT_NOTES.search(query):
-        return False
-    # A sentence inside an example, including a multi-line quotation, is not an instruction.
-    plain = re.sub(r'"[^"]*"|“[^“”]*”|‘[^‘’]*’|«[^«»]*»|`[^`]*`|' + r"(?<!\w)'[^']*'(?!\w)", "…", query)
-    return bool(_WITHOUT_NOTES.search(plain))
-
-
 def search(store, query, project=None, audience="internal", statuses=None, limit=5, strict=False, today=None, also=None,
            write=True, every=False, diary=False):
     """([[score, record, passage number, second one, its wording]], [{word: spellings} of each wording], notes changed
@@ -770,8 +753,6 @@ def search(store, query, project=None, audience="internal", statuses=None, limit
     if audience not in LEVELS or not isinstance(query, str) or type(limit) is not int or limit < 0:
         raise ValueError("invalid query, audience or limit")
     statuses = [statuses] if isinstance(statuses, str) else statuses
-    if strict and _without_notes(query):
-        return [], [], 0, 0, False
     wordings = [query] if also is None or also == query else [query, also]
 
     def ask(db, waiting):

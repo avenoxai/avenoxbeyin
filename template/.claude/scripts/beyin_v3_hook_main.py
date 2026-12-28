@@ -415,6 +415,21 @@ def _retrieval_query(harness, payload):
     return query or '\n'.join(selections)
 
 
+_QUOTED = _pattern(r""""[^"]*"|“[^“”]*”|‘[^‘’]*’|«[^«»]*»|`[^`]*`|(?<!\w)'[^']*'(?!\w)""")
+# "Notlarımı kullanma" as a request of its own. "Notlarımı kullanma, yedekleme ve arama" and "Toplantı notlarımı" are topics.
+_NO_NOTES = _pattern(
+    r"(?:^[ \t]*[-*•]?|[.!?;,(]|\blutfen)[ \t]*"
+    r"(?:(?:hic|sakin|gecmis|kisisel|bu (?:kez|sefer|mesajda|yanitta)|\w+ (?:veya|ve|ya da))[ \t,]+){0,3}"
+    r"(?:not|kayit)larim(?:i kullan|a bak|dan (?:bilgi al|yararlan|faydalan))ma"
+    r"(?: lutfen)?[ \t\r]*(?:$|[.!;)](?!\w)|,(?! \w+m[ae]\b))", re.M)
+
+
+def _unless_declined(query):
+    """The query, or none when the user asks not to use the notes: then nothing is looked up for this turn."""
+    from beyin_v3 import _fold
+    return '' if _NO_NOTES.search(_QUOTED.sub('…', _fold(query))) else query
+
+
 def goal_context(vault, state, harness, event, payload):
     if (harness not in ('claude', 'codex', 'pi') or event not in ('SessionStart', 'UserPromptSubmit')
             or not (state / 'session-goal.enabled').is_file() or is_synthetic_prompt(payload)):
@@ -1528,9 +1543,6 @@ def _opening_parts(vault, state, harness, session):
 
 
 def _prompt_lookup(store, harness, payload, query, project, limit, notice, *, cache, deadline=None, warnings=None):
-    from beyin_v3_search import _without_notes
-    if query and _without_notes(query):
-        return notice, {"records": []}, False, False
     vault, state = store.vault_root, store.state_dir
     topic_session = payload.get('session_id', 'unknown')
     if query and project is None:
@@ -1624,7 +1636,7 @@ def prompt_context(store, harness, payload, limit, *, lookup=None, warning='', s
     from beyin_v3_companion import client_header, client_rebudget
     state = store.state_dir
     if query is None:
-        query = _retrieval_query(harness, payload)
+        query = _unless_declined(_retrieval_query(harness, payload))
     topic_session = payload.get('session_id', 'unknown')
     if lookup is None:
         if not store.read_only:
@@ -2244,6 +2256,7 @@ def main(*, grant_origin=None, gate=None):
         # Copilot also submits a prompt event. Use the initial question only for lookup.
         if copilot and opening and isinstance(payload.get('initial_prompt'), str):
             query = payload['initial_prompt']
+        query = _unless_declined(query)
         project = payload.get('project')
         project = project if isinstance(project, str) and project.strip() else None
         topic_session = payload.get('session_id', 'unknown')
