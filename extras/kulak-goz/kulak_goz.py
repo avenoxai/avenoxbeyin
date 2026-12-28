@@ -1431,7 +1431,8 @@ def incele(komut, args):
         yol = sonuc_kok / f"{ad}.json"
         if yol.is_dir():  # çağrı yapıldıktan sonra cevap yazılamazdı
             raise dosya_hatasi("Kayıtlı cevap", yol, None)
-        if yol.is_file() and not args.yeniden:
+        eski = okunan = None
+        if yol.is_file():
             try:
                 eski = _kayit_oku("Kayıtlı cevap", yol)
                 okunan = bulgulari_cikar(eski, dilim, plan["saatli"]) if eski.get("durum") == "tamam" else None
@@ -1440,20 +1441,30 @@ def incele(komut, args):
                     for alan in ("input_tokens", "output_tokens"):
                         int(kullanim.get(alan) or 0)
                     [a.get("ad") for a in eski.get("ihlal") or []]
-                    return dilim, eski, okunan
+                    if not args.yeniden:
+                        return dilim, eski, okunan
+                else:
+                    okunan = None
             except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
-                raise Hata(f"Kayıtlı cevap okunamadı: {yol}: beklenen biçimde değil. Dosyayı başka yere taşıyıp yeniden "
-                           "çalıştır; yalnız o dilim yeniden sorulur.") from None
-        if dur.is_set():
-            return dilim, {"durum": "atlandi", "hata": "kota dolduğu için çağrılmadı"}, None
-        istem = istem_kur(govde, dilim["dosya"], plan, dilim, args.dil, tarz, motor)
-        kayit = tek_cagri(program, model, istem, klasor, dilim["dosya"], sonuc_kok,
-                          ad, args.zaman_asimi, **ek)
-        if kayit.get("kota"):
-            dur.set()
-        yol.write_text(json.dumps(kayit, ensure_ascii=False, indent=1), encoding="utf-8")
-        with kilit:
-            print(f"  dilim {dilim['no']}: {kayit['durum']}" + (" (IHLAL)" if kayit["ihlal"] else ""), flush=True)
+                okunan = None
+                if not args.yeniden:
+                    raise Hata(f"Kayıtlı cevap okunamadı: {yol}: beklenen biçimde değil. Dosyayı başka yere taşıyıp "
+                               "yeniden çalıştır; yalnız o dilim yeniden sorulur.") from None
+        kayit = {"durum": "atlandi", "hata": "kota dolduğu için çağrılmadı"}
+        if not dur.is_set():
+            istem = istem_kur(govde, dilim["dosya"], plan, dilim, args.dil, tarz, motor)
+            kayit = tek_cagri(program, model, istem, klasor, dilim["dosya"], sonuc_kok,
+                              ad, args.zaman_asimi, **ek)
+            if kayit.get("kota"):
+                dur.set()
+            if okunan and kayit["durum"] == "tamam" and bulgulari_cikar(kayit, dilim, plan["saatli"])[0] is None:
+                kayit.update(durum="cevap_okunamadi", hata="yeni cevap okunamadı")
+            if kayit["durum"] == "tamam" or not okunan:
+                yol.write_text(json.dumps(kayit, ensure_ascii=False, indent=1), encoding="utf-8")
+            with kilit:
+                print(f"  dilim {dilim['no']}: {kayit['durum']}" + (" (IHLAL)" if kayit["ihlal"] else ""), flush=True)
+        if okunan and kayit["durum"] != "tamam":  # başarısız --yeniden eldeki cevabı silmez
+            return dilim, {**eski, "durum": "yenilenemedi", "hata": f"{kayit['hata']}; eski cevap kullanıldı"}, okunan
         return dilim, kayit, None
 
     with _caffeinate(), ThreadPoolExecutor(max(1, args.paralel)) as havuz:
@@ -1469,7 +1480,7 @@ def incele(komut, args):
             satir["hata"] = kayit["hata"]
         kullanim = kayit.get("kullanim") or {}
         token += int(kullanim.get("input_tokens") or 0) + int(kullanim.get("output_tokens") or 0)
-        if satir["durum"] == "tamam":
+        if okunan or satir["durum"] == "tamam":
             bulgular, ozet = okunan or bulgulari_cikar(kayit, dilim, plan["saatli"])
             if bulgular is None:
                 satir["durum"] = "cevap_okunamadi"
