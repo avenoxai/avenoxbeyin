@@ -227,6 +227,29 @@ class MemoryAuditorTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertNotIn('zzgizli', json.dumps(result))
 
+    def test_index_excluded_target_is_refused_without_printing_its_terms(self):
+        import beyin_v3_index
+        self._public_twin()
+        for rel, marker in (
+            ('client-x/secret-deal.md', 'zzexcludedcanary'),
+            ('projects/client-x/nested-secret.md', 'zznestedcanary'),
+            ('tmp/draft.md', 'zzrootexcludedcanary'),
+            ('projects/tmp/allowed.md', 'zzallowedterm'),
+        ):
+            path = self.vault / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"---\nupdated_at: 2026-10-01\n---\n{self.SHARED}{marker}\n", encoding='utf-8')
+        beyin_v3_index.save(self.state, self.vault, add=('client-x',), root_add=('tmp',))
+        for target in ('client-x/secret-deal.md', 'projects/client-x/nested-secret.md', 'tmp/draft.md'):
+            with self.subTest(target=target), self.assertRaises(ValueError) as caught:
+                self.audit(target_file=target, min_shared=3)
+            self.assertNotIn('zz', str(caught.exception))
+        result, code = self._cli_result(['audit', 'client-x/secret-deal.md', '--min-shared', '3'])
+        self.assertEqual(code, 1)
+        self.assertNotIn('zzexcludedcanary', json.dumps(result))
+        allowed = self.audit(target_file='projects/tmp/allowed.md', min_shared=3)
+        self.assertEqual(allowed['target'], 'projects/tmp/allowed.md')
+
     def test_symlinked_note_is_not_read(self):
         self._public_twin()
         kasa = self.vault / 'Kasa'

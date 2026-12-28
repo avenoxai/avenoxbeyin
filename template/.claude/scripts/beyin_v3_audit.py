@@ -614,6 +614,9 @@ def audit_memory(
         if target_candidate is None:
             # A folder the scan skips by name (daily/, archive/) may still be audited on request,
             # but never a note the context itself would not show.
+            is_index_excluded = _index_excluded_predicate(state, vault)
+            if any(is_index_excluded(part, at_root=(i == 0)) for i, part in enumerate(target_rel.split('/')[:-1])):
+                raise ValueError("audit target is in an index-excluded folder")
             checked = _auditable(given, target_rel)
             if checked is None:
                 raise ValueError("audit target is private, untrusted, retired, generated, a symlink or unreadable")
