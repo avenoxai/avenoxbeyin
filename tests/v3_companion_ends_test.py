@@ -399,6 +399,7 @@ class ContinuityQuestionTest(unittest.TestCase):
             'Paketlerin nerede kaldiklarini bul', 'Misafirler nerede kalacaklar?', 'Kargonun son durumu ne?',
             'Siparişin son durumu nedir', 'Bu fonksiyon ne yapıyor?', 'Neden olmuştu bu hata, logu aç', 'Ne yapalım?',
             'Kargoyu nerede bırakmışlar?', 'Bu satır nerede bırakılıyor?', 'add the item we left off the list',
+            'Yedek anahtarı nerede bıraktım?', 'arabayı nerde bırakmıştım',
             'kişi listesi', 'Make a catchy title', 'what does this do', 'where is the config',
         ):
             with self.subTest(query=query):
