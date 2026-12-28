@@ -330,6 +330,14 @@ class ResolverTest(Base):
         with patch.object(kapi, 'fs_id', return_value=None), self.assertRaises(kapi.KapiError):
             kapi.link(self.vault, self.state, self.app, confirm=no_window)
 
+    def test_windows_volume_serial_of_another_python_keeps_the_link(self):
+        short, full, inode = 0x9E8F1234, 0x5A1C77E09E8F1234, 281474976710700
+        for saved, now, same in ((short, full, True), (full, short, True), (short, full + 1, False)):
+            with self.subTest(saved=saved, now=now), patch.object(kapi, 'os', wraps=os) as windows:
+                windows.name = 'nt'
+                self.assertIs(kapi._same_identity(self.app, {'fs_id': [saved, inode]}, [now, inode]), same)
+                self.assertFalse(kapi._same_identity(self.app, {'fs_id': [saved, inode]}, [now, inode + 1]))
+
     def test_case_spellings_follow_the_file_system(self):
         links = [self.entry(self.app, 'app')]
         alias = self.code / 'örnek APP'
@@ -581,6 +589,18 @@ class LinkTest(InstalledBase):
             with patch.object(kapi, 'fs_id', return_value=[device + 1, inode]):
                 self.assertEqual(kapi.match(self.app, [entry]), (entry, 'linked'))
                 self.assertEqual(kapi.link(self.vault, self.state, self.app, confirm=no_window)['status'], 'already')
+
+    @unittest.skipIf(os.name == 'nt', 'Windows compares the volume serial')
+    def test_a_linux_link_outlives_the_device_number_but_not_the_disk(self):
+        with patch.object(kapi, '_linux_fsid', return_value=77), patch.object(kapi, '_darwin_volume_uuid', return_value=None):
+            self.link(self.app)
+        entry, = kapi.read_links(self.state)
+        self.assertEqual(entry['volume_fsid'], 77)
+        device, inode = entry['fs_id']
+        for fsid, node, expected in ((77, inode, 'linked'), (78, inode, 'stale'), (77, inode + 1, 'stale')):
+            with self.subTest(fsid=fsid, inode=node), patch.object(kapi, 'fs_id', return_value=[device ^ 1, node]), \
+                    patch.object(kapi, '_linux_fsid', return_value=fsid):
+                self.assertEqual(kapi.match(self.app, [entry])[1], expected)
 
     def test_unlink_from_a_subfolder_or_by_the_path_of_a_folder_that_is_gone(self):
         self.assertEqual(kapi.unlink(self.state, self.app, self.vault)['status'], 'not_linked')
