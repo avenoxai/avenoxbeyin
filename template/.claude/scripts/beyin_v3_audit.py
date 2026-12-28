@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import functools
+import heapq
 from itertools import count
 import os
 from pathlib import Path
@@ -632,7 +633,7 @@ def audit_memory(
         raise ValueError("audit target is retired by supersedes")
     _resolve_links(pool)
 
-    findings = []
+    findings_total = 0
     pairs_compared = 0
     linked_pairs_skipped = 0
     template_pairs_skipped = 0
@@ -642,25 +643,33 @@ def audit_memory(
         batches = [(len(pairs), pairs)]
     else:
         batches = _overlapping(candidates, threshold, min_shared)
-    for compared, pairs in batches:
-        pairs_compared += compared
-        for a, b in pairs:
-            f = _evaluate_pair(a, b, threshold=threshold, min_shared=min_shared)
-            if f is _LINKED_PAIR:
-                linked_pairs_skipped += 1
-            elif f is _TEMPLATE_PAIR:
-                template_pairs_skipped += 1
-            elif f:
-                findings.append(f)
+
+    def matches():
+        nonlocal pairs_compared, linked_pairs_skipped, template_pairs_skipped, findings_total
+        for compared, pairs in batches:
+            pairs_compared += compared
+            for a, b in pairs:
+                f = _evaluate_pair(a, b, threshold=threshold, min_shared=min_shared)
+                if f is _LINKED_PAIR:
+                    linked_pairs_skipped += 1
+                elif f is _TEMPLATE_PAIR:
+                    template_pairs_skipped += 1
+                elif f:
+                    findings_total += 1
+                    yield f
 
     # Sort findings: status contradictions first, then highest overlap. A short note inside
     # a long one also overlaps fully, so jaccard puts real copies ahead of it. Pairs come out of set
     # order, which changes between runs, so equal findings go by path: the limit keeps the same ones.
     type_priority = {'status_contradiction': 0, 'near_duplicate': 1, 'substantial_overlap': 2}
-    findings.sort(key=lambda item: (type_priority.get(item['type'], 3), -item['overlap'], -item['jaccard'],
-                                    item['older_note'], item['newer_note']))
-    findings_total = len(findings)
-    findings = findings[:limit]
+    def priority(item):
+        return (type_priority.get(item['type'], 3), -item['overlap'], -item['jaccard'],
+                item['older_note'], item['newer_note'])
+
+    # nsmallest(0) would skip the scan. Even a count-only report needs all the counters.
+    findings = heapq.nsmallest(limit or 1, matches(), key=priority)
+    if not limit:
+        findings.clear()
 
     return {
         'schema': 1,
