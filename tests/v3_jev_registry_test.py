@@ -294,6 +294,32 @@ class RegistryTest(unittest.TestCase):
                      'nvapi-short', 'sbp_short', 'model-ornek-2026'):
             client._refuse_credential(safe)
 
+    def test_off_works_when_a_saved_setting_holds_a_key(self):
+        # `jev off` works on any file: a key-shaped saved setting is still refused, not shown, not sent.
+        key = 'sk-' + 'abcdefghijklmnopqrstuvwxyz'
+        name = 'openai-compatible'
+        saved_files = [
+            dict(mode='on', provider='anthropic', anthropic=dict(model=key)),
+            dict(mode='shadow', provider=name, **{name: dict(base_url='https://gateway.invalid/v1', model='org/' + key)}),
+            dict(mode='shadow', provider=name, **{name: dict(base_url='https://gateway.invalid/' + key + '/v1', model='org/test')}),
+            dict(mode='on', provider='vercel', vercel={}, model=key),
+        ]
+        for saved in saved_files:
+            with self.subTest(saved=saved), patch.dict(os.environ, self.OWN_ENV):
+                self.save(saved)
+                self.assertEqual(client.set_mode(self.state, 'off')['mode'], 'off')
+                self.assertEqual(self.saved(), dict(saved, mode='off'))
+                status = client.status(self.state)
+                self.assertEqual((status['mode'], status['config_issue']), ('off', 'credential_in_setting'))
+                self.assertNotIn(key[3:], json.dumps(status))
+                calls, result = self.sent()
+                self.assertEqual((calls, result['diagnostics'], result['network_requests']),
+                                 ([], ['credential_in_setting'], 0))
+                # Choosing a provider or turning it on still refuses the key-shaped setting.
+                with self.assertRaisesRegex(ValueError, '^credential_in_setting$'):
+                    client.set_mode(self.state, 'on')
+                self.assertEqual(self.saved(), dict(saved, mode='off'))
+
     def test_a_key_in_the_address_or_model_is_neither_saved_nor_shown_nor_sent(self):
         key = 'sk-' + 'abcdefghijklmnopqrstuvwxyz'
         name = 'openai-compatible'

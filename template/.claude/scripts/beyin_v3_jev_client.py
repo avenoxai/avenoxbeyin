@@ -371,7 +371,7 @@ def _effective(config, vault, kill):
     return config
 
 
-def _validated(config):
+def _validated(config, credentials=True):
     if config['mode'] not in ('off', 'shadow', 'on'):
         raise ValueError('config_invalid')
     features = config['features']
@@ -393,26 +393,26 @@ def _validated(config):
         config['laya'] = laya.validate(config.get('laya', {}))
     if 'vercel' in config:
         if config['vercel'] != {}: raise ValueError('config_invalid')
-        if config['provider'] == 'vercel': _refuse_credential(config['model'])  # status prints it
+        if config['provider'] == 'vercel' and credentials: _refuse_credential(config['model'])  # status prints it
     if _unchosen(config) and config['mode'] != 'off':
         raise ValueError('config_invalid')
     for spec in PROVIDER_SPECS.values():
         if (spec.default_model or spec.custom_base) and (
                 spec.name in config or config['provider'] == spec.name and not _unchosen(config)):
-            config[spec.name] = _model_block(spec, config.get(spec.name, {}))
+            config[spec.name] = _model_block(spec, config.get(spec.name, {}), credentials)
     return config
 
 
-def _model_block(spec, block):
+def _model_block(spec, block, credentials=True):
     allowed = {'model', 'base_url'} if spec.custom_base else {'model'}
     if not isinstance(block, dict) or set(block) - allowed:
         raise ValueError('config_invalid')
     model = block.get('model', spec.default_model)
     if not isinstance(model, str) or not spec.model_pattern.fullmatch(model):
         raise ValueError('config_invalid')
-    if spec.shadow_only: _refuse_credential(model)  # the other patterns name one model family
+    if spec.shadow_only and credentials: _refuse_credential(model)  # the other patterns name one model family
     if spec.custom_base:
-        return dict(model=model, base_url=_service_address(block.get('base_url')))
+        return dict(model=model, base_url=_service_address(block.get('base_url'), credentials))
     return dict(model=model)
 
 
@@ -471,7 +471,7 @@ def _reported_name(value, pattern, key, config):
     return value
 
 
-def _service_address(base):
+def _service_address(base, credentials=True):
     """Reject hosts that URL decoding or Unicode normalization could redirect."""
     if not isinstance(base, str) or any(c.isspace() or ord(c) < 32 or c in '@?#\\' for c in base):
         raise ValueError('endpoint_invalid')
@@ -479,7 +479,7 @@ def _service_address(base):
     host = urllib.parse.urlsplit(base).netloc
     if '%' in host or not host.isascii():
         raise ValueError('endpoint_invalid')
-    _refuse_credential(base)
+    if credentials: _refuse_credential(base)
     return base.rstrip('/')
 
 
@@ -1409,13 +1409,15 @@ def set_mode(vault, mode=None, enable=(), disable=(), provider=None, laya=None):
     unchosen = provider is None and _unchosen(dict(supplied, provider=name))
     if unchosen and (options or supplied.get('mode', DEFAULTS['mode']) != 'off'):
         raise ValueError('provider_not_chosen')
+    # Only turning Jev off may pass a file whose saved setting holds a key; a new choice refuses it.
+    disabling = provider is None and not options and supplied.get('mode', DEFAULTS['mode']) == 'off'
     if (spec.default_model or spec.custom_base) and not unchosen:
         if not spec.custom_base and set(options) - {'model'}:
             raise ValueError('laya_option_requires_laya_provider')
         if not isinstance(supplied.get(name, {}), dict):
             _damaged_block(vault)
         try:
-            supplied[name] = _model_block(spec, dict(supplied.get(name, {}), **options))
+            supplied[name] = _model_block(spec, dict(supplied.get(name, {}), **options), not disabling)
         except ValueError as exc:
             if str(exc) == 'credential_in_setting': raise
             raise ValueError(name + '_model_invalid' if set(options) == {'model'} else 'config_invalid') from None
@@ -1435,7 +1437,7 @@ def set_mode(vault, mode=None, enable=(), disable=(), provider=None, laya=None):
         if name not in FEATURES: raise ValueError('feature_unknown')
     features=[f for f in FEATURES if (f in features or f in enable) and f not in disable]
     if enable or disable or 'features' in supplied: supplied['features']=features
-    checked=_validated(dict(DEFAULTS,**supplied))
+    checked=_validated(dict(DEFAULTS,**supplied), not disabling)
     if (provider is not None or laya) and _holds_known_key(checked, *_shown_settings(checked)):
         raise ValueError('credential_in_setting')  # `jev off` must work on any file
     folder=Path(vault); folder.mkdir(parents=True,exist_ok=True)
