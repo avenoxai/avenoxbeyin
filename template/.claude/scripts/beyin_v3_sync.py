@@ -596,13 +596,36 @@ def _parse_header(text):
     metadata, changed = _typed_fields(metadata)
     normalized, warnings, conflict = normalize_privacy_metadata(metadata, pairs=top_pairs)
     normalized, trust_warnings = normalize_trust_metadata(normalized, pairs=top_pairs)
-    if wish := _unread_privacy_wish(normalized):
+    if wish := _unread_privacy_wish(normalized) or _status_wish(normalized):
         warnings = [*warnings, f"'{wish}' does not keep this note private - write 'visibility: private' for that"]
     if properties is None and changed:
         properties = [(key, False, False, (), None) for key in metadata]
     if properties:
         _refuse_unclear(normalized, metadata, properties, changed)
     return normalized, body, warnings + trust_warnings, conflict
+
+
+def _status_wish(metadata):
+    """A status that only says private. For the warning alone: a status hides nothing and refuses no note."""
+    if any(_fold_privacy_token(key) == 'visibility' for key in metadata):
+        return None
+    return next((key for key, value in metadata.items() if _privacy_name(key) in ('status', 'durum')
+                 and _fold_privacy_token(value) in ('private', 'gizli', 'özel', 'ozel', 'secret', 'confidential')), None)
+
+
+def _captured_files(directory):
+    """Yakala's `dosyalar/`: the copy of a captured file is as private as its card. In an inbox with another
+    name, the .gitignore that Yakala writes there tells it from the person's own folder."""
+    parent, name = os.path.split(directory)
+    if name.casefold() != 'dosyalar':
+        return False
+    if os.path.basename(parent).casefold() == 'yakala':
+        return True
+    try:
+        with open(os.path.join(directory, '.gitignore'), 'rb') as mark:
+            return mark.read(16).strip() == b'*'
+    except OSError:
+        return False
 
 
 def _past_gap(lines, index):
@@ -1617,7 +1640,7 @@ class SyncEngine:
             unreadable_dirs.append(('' if relative == '.' else relative, type(error).__name__))
 
         for directory, dirs, files in os.walk(self.root, followlinks=False, onerror=unlisted):
-            if Path(directory) != self.root and ('.git' in dirs or '.git' in files):
+            if Path(directory) != self.root and ('.git' in dirs or '.git' in files or _captured_files(directory)):
                 dirs.clear()
                 continue
             dirs[:] = sorted(d for d in dirs if not scan_skips_dir(d, sensitive_excluded) and not (Path(directory) / d).is_symlink())

@@ -676,7 +676,7 @@ def boundary(vault):
                 code.append(name if relative_dir == '.' else relative_dir + '/' + name)
         # A code tree is the finding itself: walking a node_modules would only cost the doctor time.
         folders[:] = [name for name in folders if not name.startswith('.') and name not in CODE_DIRS
-                      and relative_dir.count('/') < 6]
+                      and not sensitive_excluded(name) and relative_dir.count('/') < 6]
     code.sort()
     nested.sort()
     if code:

@@ -60,9 +60,15 @@ TOKENS = (
     'GOCSPX-' + 'a1B2c3D4'*3 + 'e5F6', 'whsec_' + 'g7H8i9J0'*4, 'whsec_' + 'K1l2M3n4'*5 + 'o5+/p6Q7r8S9t0=',
     'sb_secret_' + 'u1V2w3X4'*3 + 'y5Z6_-a', 'gsk_' + 'a1B2c3D4'*6 + 'e5F6', 'xai-' + 'g7H8i9J0'*9 + 'k1L2_m3N',
     'r8_' + 'o4P5q6R7'*4 + 's8T-_', 'nvapi-' + 'u9V0w1X2'*7 + 'y3Z4_-a5', 'dckr_pat_' + 'b6C7d8E9'*3 + 'f0-',
+    *(f'cf{kind}_' + 'aB3d'*10 + 'c0ffee12' for kind in ('ut', 'at', 'k', 'ast')),
+    *(f'vc{kind}_' + 'aB3d'*14 for kind in 'aikpr'), 'tvly-' + 'aB3d'*8, 'tvly-dev-' + 'aB3d'*8,
+    'figd_' + 'aB3_-'*8, 'sk_' + 'c0ffee12'*6, 're_' + 'aB3d'*2 + '_' + 'eF4g'*6, 'pcsk_aB3dE_' + 'aB3'*21,
+    'csk-' + 'ab3d'*12, 'napi_' + 'ab3d'*16, 'phx_' + 'aB3d'*10 + 'eF4', 'lsv2_pt_' + 'c0ffee12'*4 + '_' + 'a1'*5,
+    'pat' + 'aB3d'*3 + 'eF.' + 'c0ffee12'*8, 'tskey-auth-k' + 'aB3d'*3 + 'CNTRL-' + 'eF4g'*8, 'ABSK' + 'aB3+'*27 + 'x=',
     'sbp_' + 'c0ffee12'*5, 'ya29.' + 'a0AfH6SM'*12 + '_-x9',
     *(f'dp.{kind}.' + 'Ab3' * 14 + 'x' for kind in ('pt', 'st', 'sa', 'ct', 'scim', 'audit')),
     'hf_' + 'aB3' * 11 + 'z',
+    'ghs_1234567_eyJ' + 'aB3' * 11 + '.eyJ' + 'cD4_' * 45 + '.' + 'eF5-' * 85 + 'gH', 'AQ.Ab8RN6' + 'aB3_' * 10 + 'cD5-',
 )
 PNG = ('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk'
        'YPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==')
@@ -88,11 +94,16 @@ TOKEN_TEXT = (
     'sb_secret_ anahtarı', 'GOCSPX-short', 'whsec_short1', 'sb_secret_short',
     'gsk_ önekli Groq anahtarı', 'xai- ile başlayan anahtar', 'r8_ Replicate jetonu',
     'nvapi- anahtarı', 'dckr_pat_ erişim jetonu', 'sbp_ jetonu', 'ya29. erişim jetonu',
+    'ghs_ önekli kurulum jetonu', 'ghs_token_helper_function.module_name_here.py', 'AQ.Ab ile başlayan anahtar',
     'gsk_short1', 'xai-short1', 'r8_short1', 'nvapi-short1', 'dckr_pat_short1', 'sbp_short1', 'ya29.short',
     'Model xai-grok-4 ve xai-grok-3-mini-fast-beta denendi; xai-org/grok-1 deposu açık.',
     'pip install xai-sdk sonra xai-sdk-python örneği', 'ya29.example adresi bir jeton değil',
     # A Supabase publishable key is meant for the browser.
     'sb_publishable_' + 'u1V2w3X4'*3 + 'y5Z6_-a', 'whsec_test', 'whsec_test_value',
+    'cfut_ önekli Cloudflare jetonu', 'cfk_' + 'a'*40, 'vcp_' + 'a'*30, 'vcr_test_cassette_recorder_for_the_http_client',
+    'fc-cache -fv', 'fc-' + 'c0ffee12'*4 + '.log', 'phx_live_view_form_component_for_the_account_page',
+    'vcr_' + 'test_cassette_recorder_for_'*2 + 'it', 'figd_' + 'session-token-store-config-module-index', 'figd_ jetonu', 'sk_buff_head_init_and_queue_the_next_packet', 're_compile_pattern_with_flags',
+    'napi_create_reference_and_threadsafe_function', 'phx_new komutu', 'patchlevel-2026.' + 'a'*64, 'tskey-auth- önekli anahtar',
     'sbp_init_project_config', 'sbp_' + 'c0ffee12'*5 + 'x',
     'Bugün Şifre ekranını düzelttik; Müşteri Arşiv klasörü yerinde kaldı.',
     'We shipped the release notes and moved the sk_live rotation doc to the wiki.',

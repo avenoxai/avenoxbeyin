@@ -1545,6 +1545,16 @@ class BridgeTest(BridgeFixture):
         # A receipt that cites a private source is skipped, not the whole block.
         self.assertIn('Son kayit: OLDER_PUBLIC_RECEIPT', text)
 
+    def test_project_context_masks_task_secrets_when_the_filter_is_on(self):
+        bridge.save_project_context(self.state, True)
+        (self.vault / '.beyin-preferences.json').write_text('{"secret_filter": true}', encoding='utf-8')
+        key = 'sk-ant-api03-' + 'Ab3dE5fG7h' * 4
+        self.write_manual_context_task('panel', title='Panel ' + key, next_action='Log in with ' + key)
+        SyncEngine(self.vault, self.state).sync()
+        text = self.invoke()['hookSpecificOutput']['additionalContext']
+        self.assertIn('- Panel [REDACTED]: Log in with [REDACTED]', text)
+        self.assertNotIn(key[:20], text)
+
     def test_project_context_failure_keeps_the_startup_instructions(self):
         bridge.save_project_context(self.state, True)
         baseline = self.invoke(dict(self.payload, event_id='before'))['hookSpecificOutput']['additionalContext']

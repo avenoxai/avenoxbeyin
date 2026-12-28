@@ -103,9 +103,13 @@ def _receipt_source(engine, path, name, ident, payload):
     raw = path.read_bytes()
     event = engine._receipt_event('receipts/' + name, (payload or {}).get('summary'), raw=raw)
     canonical = render_receipt(event)
+    # Hiding a receipt by hand is the one edit that adds no text of the user.
+    # Without an indexed row to compare with (sync drops a private one), a second line may be theirs.
+    unhidden = raw if payload is None and '\n' in event['summary'].strip() else raw.replace(
+        b'\n  "visibility": "private"', b'\n  "visibility": "internal"', 1)
     if ((ident is not None and event['event_id'] != ident)
             or (payload is not None and _receipt_lf(render_receipt(payload)) != _receipt_lf(canonical))
-            or _receipt_lf(raw) != _receipt_lf(canonical.encode('utf-8'))):
+            or _receipt_lf(canonical.encode('utf-8')) not in (_receipt_lf(raw), _receipt_lf(unhidden))):
         raise PreviewError('Receipt was edited; source preserved')
     return hashlib.sha256(raw).digest()
 

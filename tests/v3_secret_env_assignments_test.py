@@ -44,6 +44,15 @@ OTHER_NAMES = (
 
 # (text, the text after redaction)
 MASKED = (
+    # A default beside the variable, or a value that only looks like one.
+    (f'password: ${{DB_PASSWORD:-{VALUE}}}', '[REDACTED]'), (f'password=${{X}}{VALUE}', '[REDACTED]'),
+    (f'apiKey: process.env.API_KEY||"{VALUE}"', '[REDACTED]'), ('password=$ecretPw99x', '[REDACTED]'),
+    (f'token = os.getenv("TOKEN") or "{VALUE}"', f'[REDACTED] or "{VALUE}"'),
+    (f'token = os.getenv("TOKEN", "{VALUE}")', f'[REDACTED], "{VALUE}")'),
+    (f'token = os.environ["TOKEN"] if ci else "{VALUE}"', f'[REDACTED] if ci else "{VALUE}"'),
+    (f'token = os.environ["TOKEN"] + "{VALUE}"', f'[REDACTED] + "{VALUE}"'),
+    (f'password: ${{DB_PASSWORD}} | default("{VALUE}")', f'[REDACTED] | default("{VALUE}")'),
+    ('password=$UMMER2026', '[REDACTED]'), ('Şifre: $ABCDEFGH1', '[REDACTED]'),
     (f"Authorization: Token {VALUE}", "[REDACTED]"), (f"glpat-{VALUE}", "[REDACTED]"),
     (f"API_KEY=`{VALUE}`", "[REDACTED]"), (f"API_KEY: `{VALUE}` sonra", "[REDACTED] sonra"),
     (f"export API_KEY=`{VALUE}`", "export [REDACTED]"),
@@ -128,6 +137,11 @@ KEPT = (
     'TYPESAFE_API_KEY is the variable name.', 'OPENAI_API_KEY=short', 'MY_SECRET="short"',
     'export DB_PASSWORD=""', 'PUBLIC_API_URL=https://example.com/docs',
     'npm_config_registry=https://registry.npmjs.org/',
+    # A value that only names a variable: a compose file, a workflow, a shell and the code that reads it.
+    'POSTGRES_PASSWORD: ${DB_PASSWORD}', 'password: "$DB_PASSWORD"', '$apiKey = $env:OPENAI_API_KEY',
+    'token: ${env:GITHUB_TOKEN}', 'DB_PASSWORD=$(DB_PASSWORD)', 'password = os.environ["DB_PASSWORD"]',
+    "api_key = os.environ.get('OPENAI_API_KEY')", 'Client(api_key=os.getenv("OPENAI_API_KEY"))',
+    'const apiKey = process.env.OPENAI_API_KEY;\nconst client = 1;', 'Şifre: $DB_PASSWORD (sunucuda)',
     "Use `SECRET_KEY=` in the example.", "token: `kisa`", "secret = `abc def ghi jkl`",
     "Use `SECRET_KEY` or `API_KEY=` in the example.", "`SECRET_KEY=`\n`NEXT_SETTING_NAME`",
     "Set `API_KEY=`, `TOKEN=` ve `SECRET=` adlari.",

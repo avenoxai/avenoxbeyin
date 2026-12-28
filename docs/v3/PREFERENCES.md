@@ -184,7 +184,7 @@ Varsayılan kapalıdır, profil değiştirmek etkilemez. Açıkken tanınan anah
 | `receipt` özeti; `note-create`, `task-create` gövdesi; bunların ve `task-update`'in başlık, özet, etiket, takma ad, sahip, `facts` ve kendi eklediğin alanları | Maskeler |
 | Kimlik, proje, bağlantı, tarih ve gizlilik alanları, alan adları, receipt'in event id ve bağlantıları | Olduğu gibi yazar |
 | `note-edit`, `homepage-create`, `chat-trace write`, `checkpoint`'in kart, Threads ve sohbet izi adımları | Sonuçta sır varsa yazmayı reddeder |
-| `mutation-queue` | `--enqueue` olduğu gibi kuyruğa alır, `--replay` yukarıdaki kurallarla yazar |
+| `mutation-queue` | `--enqueue` olduğu gibi kuyruğa alır, `--replay` yukarıdaki kurallarla yazar; notta zaten duran bir sırrı yeniden yazacak güncellemeyi reddeder |
 | `learn` adayı | Süzgeç kapalıyken de maskeler |
 | Yakala, `ingest-server`, `workspace provision`, `ingest` | **Süzmez** |
 
@@ -194,8 +194,8 @@ Varsayılan kapalıdır, profil değiştirmek etkilemez. Açıkken tanınan anah
 
 ### Neyi tanır
 
-- Bilinen sağlayıcı anahtarları (`ghp_...`, Groq, xAI, Replicate, NVIDIA, Docker Hub, Supabase, `ya29.` ve benzeri), nerede geçerse geçsin.
-- Sonu sır adı olan atamalar: `OPENAI_API_KEY=...`, `DB_PASSWORD: ...`, `DbPassword = "..."`, `export`, `set`, `$env:`, `setx`, fish `set -x`. `API_KEY_COUNT`, `SSH_PRIVATE_KEY_PATH` ve `pad_token` gibi adlar sır sayılmaz.
+- Bilinen sağlayıcı anahtarları (`ghp_...`, Groq, xAI, Replicate, NVIDIA, Docker Hub, Supabase, Cloudflare, Vercel, `ya29.` ve benzeri), nerede geçerse geçsin.
+- Sonu sır adı olan atamalar: `OPENAI_API_KEY=...`, `DB_PASSWORD: ...`, `DbPassword = "..."`, `export`, `set`, `$env:`, `setx`, fish `set -x`. `API_KEY_COUNT`, `SSH_PRIVATE_KEY_PATH` ve `pad_token` gibi adlar sır sayılmaz. Yalnız değişkenin adını yazan değer de kalır: `${DB_PASSWORD}`, `os.environ["DB_PASSWORD"]`.
 - `wp-config.php` içindeki `define('DB_PASSWORD', '...')` ve SQL'de `CREATE` ya da `ALTER` ile başlayan kullanıcı komutunun tırnaklı parolası.
 - `Authorization` başlığı, `<password>...</password>` gibi XML öğeleri (değer ayrı satırda ya da CDATA içinde olsa da), `curl -u kullanici:parola` ve `--proxy-user` (aynı seçenek üç kez yazılırsa üçüncüsü kalır).
 - `sshpass -p`, bitişik `mysql -pPAROLA`, `docker login -p`, `redis-cli -a`, `sqlcmd`, `osql` ve `bcp -P`. Başka komutların `-p` bayrağı metin kalır.

@@ -723,6 +723,30 @@ class NoteUpdateTest(Base):
                     self.assertNotIn(secret, self.path.read_text(encoding='utf-8'))
                     self.assertNotIn('sausage', self.path.read_text(encoding='utf-8'))
 
+    def test_update_refuses_a_text_that_repeats_a_secret_the_note_already_holds(self):
+        save(self.vault, {'secret_filter': True})
+        own, brought = ('ghp_' + letter * 36 for letter in 'BC')
+        for text, outcome in ((f'# Ev\n\nanahtar {own}\n\nSalı.\n', 'failed'),  # the whole body, one word changed
+                              ('# Ev\n\nSalı.\n', 'applied'), (f'# Ev\n\nyeni {brought}\n', 'applied')):
+            with self.subTest(text=text):
+                self.path.write_bytes(f'# Ev\n\nanahtar {own}\n\nCuma.\n'.encode('utf-8'))
+                before = self.path.read_bytes()
+                self.update('notes/plan.md', text, before)
+                result = self.replay(**{outcome: 1})
+                if outcome == 'failed':
+                    self.assertEqual(self.path.read_bytes(), before)
+                    self.assertIn('secret_filter rejected', result['mutations'][0]['error'])
+                else:
+                    self.assertEqual(self.path.read_text(encoding='utf-8'), text.replace(brought, '[REDACTED]'))
+
+    def test_a_secret_whose_words_also_stand_elsewhere_in_the_note_is_seen_too(self):
+        save(self.vault, {'secret_filter': True})
+        note = '# Ev\n\nparola: ornek-deger-123\nparola: yok\nEskisi ornek-deger-123 idi.\n\nCuma.\n'
+        self.path.write_bytes(note.encode('utf-8'))
+        self.update('notes/plan.md', note.replace('Cuma', 'Salı'), note.encode('utf-8'))
+        self.replay(failed=1)
+        self.assertEqual(self.path.read_text(encoding='utf-8'), note)
+
     def test_update_and_conflict_redact_secrets_and_keep_distinct_copies(self):
         save(self.vault, {'secret_filter': True})
         token = 'sk-' + 'SyntheticOnly' * 3

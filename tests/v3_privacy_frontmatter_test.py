@@ -160,7 +160,7 @@ class PrivacyFrontmatterTest(unittest.TestCase):
             'is-camel.md': 'isPrivate: evet', 'note.md': 'gizli-not: evet',
             'json.md': '{"is_private": true}', 'json-level.md': '{"title": "Not", "Gizlilik": "gizli"}',
             'hassas.md': 'hassas: evet', 'kisisel.md': 'Kişisel: true', 'secret.md': 'secret: true',
-            'sensitive.md': 'sensitive: yes',
+            'sensitive.md': 'sensitive: yes', 'status.md': 'status: Private', 'durum.md': 'durum: gizli',
             # Another warning about the same header does not replace it.
             'remote.md': 'remote-allowed: true\nis_private: true', 'trust.md': 'Trusted: no\ngizlilik: gizli',
             'json-remote.md': '{"Remote_Allowed": false, "is_private": true}',
@@ -170,6 +170,7 @@ class PrivacyFrontmatterTest(unittest.TestCase):
             'equity.md': 'tags: private equity', 'stated.md': 'visibility: internal\nis_private: true', 'plain.md': 'title: Not',
             'json-no.md': '{"is_private": false, "privacy": {"level": 1}}', 'hassas-no.md': 'hassas: hayır',
             'etiket-ev.md': 'etiketler: [ev, özel gün]', 'secret-no.md': 'secret: false',
+            'durum-no.md': 'durum: gizli değil', 'status-no.md': 'status: active',
         }
         # Kept private by an alias: saying that it is not would be wrong.
         hidden = {'alias.md': 'private: true\nis_private: true', 'json-alias.md': '{"gizli": true, "is_private": true}',
@@ -184,6 +185,12 @@ class PrivacyFrontmatterTest(unittest.TestCase):
         self.assertEqual(found, {'notes/' + name for name in {**hinted, **silent}} - {'notes/trust.md'})
         said = {w['source'] for w in result['warnings'] if 'does not keep this note private' in w['reason']}
         self.assertEqual(said, {'notes/' + name for name in hinted})
+
+    def test_a_status_word_only_warns_and_never_counts_as_a_mark_of_privacy(self):
+        for line in ('status: private', 'durum: gizli'):
+            with self.subTest(line=line):
+                self.assertTrue(beyin_v3_sync._parse_frontmatter(f'---\n{line}\n---\nx\n')[2])
+                self.assertFalse(beyin_v3_sync._hides(line))
 
     def test_remote_allowed_with_another_separator_stays_local(self):
         from beyin_v3_jev import remote_allowed

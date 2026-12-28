@@ -1,12 +1,14 @@
 """devices: the opt-in staged multi-device layout (solo and phone levels)."""
 import json, os
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
-import shutil, subprocess, sys, tempfile, unicodedata
+import shutil, subprocess, sys, tempfile, threading, unicodedata
 import unittest
 from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "template/.claude/scripts"))
 import beyin_v3_devices as devices
+from local_server import ThreadingHTTPServer
 from v3_package_helpers import inherited_env
 from v3_in_process import run_here
 from v3_entry_test import load_entry
@@ -521,6 +523,32 @@ class ComputersSyncTest(Base):
         git(vault_b, "reset", "-q", "--hard")
         self.assertEqual((vault_b / "local.md").read_text(encoding="utf-8"), "from B\n")
         self.assertTrue(devices._run_sync_once(vault_b, state_b, push=False, sync_callback=None)['rebased'])
+
+    def test_a_failed_fetch_does_not_print_the_login_in_the_remote_address(self):
+        class Refusing(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(401)
+                self.send_header("WWW-Authenticate", 'Basic realm="notes"')
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            def log_message(self, *args):
+                pass
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Refusing)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        vault, state, _ = self.repository()
+        devices.apply(vault, state, {"level": "computers"})
+        git(vault, "config", "http.proxy", "")
+        host = f"127.0.0.1:{server.server_port}"
+        for login in ("SYNTHETICTOKEN", "user:SYNTHETICTOKEN"):
+            with self.subTest(login=login):
+                git(vault, "remote", "set-url", "origin", f"http://{login}@{host}/me/notes.git")
+                code, out, err = self.run_cli(vault, state, "devices", "--sync-once")
+                self.assertEqual(code, 1)
+                self.assertNotIn("SYNTHETICTOKEN", out + err)
+                self.assertIn("git fetch failed: ", err)
+                self.assertIn("http://" + host, err)
 
     def test_a_note_edited_during_the_fetch_is_never_told_to_be_reset(self):
         _, (vault_a, _), (vault_b, state_b) = self.setup_bare_pair()
