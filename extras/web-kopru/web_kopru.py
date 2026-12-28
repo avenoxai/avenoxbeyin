@@ -19,6 +19,7 @@ import unicodedata
 from datetime import datetime
 from pathlib import Path
 from types import ModuleType
+from urllib.parse import unquote
 
 sys.dont_write_bytecode = True
 
@@ -652,6 +653,29 @@ def _trim_heading(text: str, pattern: re.Pattern[str]) -> str:
     return text[: m.start()].strip() if m else text.strip()
 
 
+def _shareable_rows(sources: _Sources, text: str, skipped: list[dict[str, str]]) -> str:
+    """A row of knowledge/index.md repeats the title and the summary of the note it links first."""
+    def fold(value):
+        return unicodedata.normalize("NFC", value).casefold().removesuffix(".md")
+
+    notes: dict[str, list[str]] = {}
+    for path in sources.vault.rglob("*.md"):
+        rel = "/" + path.relative_to(sources.vault).as_posix()
+        if "/." not in rel:
+            notes.setdefault(fold(path.name), []).append(rel)
+    kept = []
+    for line in text.splitlines():
+        link = re.search(r"\[\[([^]|#\\]+)|\]\(<?([^)>#]+)", line)
+        target = "/" + fold(unquote(link[1] or link[2]).strip().lstrip("./")) if link else ""
+        blocked = next((rel[1:] for rel in notes.get(target.rpartition("/")[2], ())
+                        if fold(rel).endswith(target) and sources.reference(sources.vault / rel[1:]) is None), None)
+        if blocked is None:
+            kept.append(line)
+        else:
+            skipped.append({"source": blocked, "reason": "index_row_blocked"})
+    return "\n".join(kept)
+
+
 def _retired_sources(vault: Path, core: dict[str, ModuleType], state_dir: Path) -> frozenset[str]:
     """Notes another note replaces with `supersedes`, as `recap` leaves them out. Only the index knows them."""
     try:
@@ -811,6 +835,8 @@ def cmd_ozet(args: argparse.Namespace) -> int:
                 last_txt = _trim_heading(last_txt, PREVIOUS_SESSIONS_RE)
 
         index_txt = read_body(vault / "knowledge" / "index.md")
+        if index_txt:
+            index_txt = _shareable_rows(sources, index_txt, skipped)
         open_tasks = _collect_open_tasks(sources, included, skipped, budget, retired)
 
         extra_blocks: list[str] = []

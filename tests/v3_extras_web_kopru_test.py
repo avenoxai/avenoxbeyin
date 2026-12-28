@@ -412,6 +412,22 @@ class PrivacyGateTest(WebKopruCase):
         self.assertNotIn("KANARYA", text)
         self.assertEqual(reasons(info)["Şifreler/ek.md"], "sensitive_source")
 
+    def test_an_index_row_stays_here_with_the_note_it_describes(self):
+        hidden = {"knowledge/concepts/Özel gün.md": "---\nvisibility: private\n---\nx\n",
+                  "knowledge/concepts/tahlil.md": "---\nremote_allowed: false\n---\nx\n", "Klinik/doktor.md": "# Doktor\n"}
+        for rel, text in hidden.items():
+            self.write(rel, text)
+        self.write("knowledge/concepts/renk.md", "Mor.\n")
+        self.write(".beyin-remote.json", json.dumps({"local_only_folders": ["Klinik"]}))
+        rows = ("| [[renk]] | Fener mor | [[tahlil]] |", "- [Site](https://example.com/doktor.md) adresi", "- [[henüz yok]] notu")
+        self.write("knowledge/index.md", "\n".join((
+            "# Bilgi dizini", *rows, unicodedata.normalize("NFD", "| [[concepts/özel gün\\|Gün]] | KANARYA |"),
+            "- [[knowledge/concepts/tahlil#Sonuç]]: KANARYA", "- [Doktor](../Klinik/doktor.md) KANARYA", "- [[doktor]] KANARYA")))
+        info, text = self.ozet()
+        self.assertNotIn("KANARYA", text)
+        self.assertLessEqual({"# Bilgi dizini", *rows}, set(text.splitlines()))
+        self.assertEqual(reasons(info), dict.fromkeys(hidden, "index_row_blocked"))
+
     @mock.patch("beyin_v3_sync.RACY_WINDOW_NS", 0)  # exercise cached sources even on fast in-process runs
     def test_homepage_is_left_out_when_a_source_of_its_values_is_not_shareable(self):
         source, home = "projects/acme/maas.md", "projects/acme/Home.md"
