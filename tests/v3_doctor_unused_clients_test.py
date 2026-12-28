@@ -26,6 +26,8 @@ class DoctorUnusedClientsUnitTest(unittest.TestCase):
         self.assertIn('codex: henüz oturum gözlenmedi (kanca dosyası okunamadı)', lines)
         self.assertIn('claude: olay görüldü', lines)
         self.assertIn('kiro: henüz oturum gözlenmedi (kanca yolu eski)', lines)
+        self.assertIn('Kanca (hook) dosyası okunamadı: .codex/hooks.json. ', text)
+        self.assertIn('işaret ediyor (2 eski yol)', text)
         self.assertIn('Henüz oturum gözlenmeyen istemciler: antigravity, hermes, opencode, omp, pi (5)', lines)
     def test_never_seen_client_with_bridge_omp_or_hermes_warning_is_kept_visible(self):
         text = self.render({'status': 'needs_attention', 'pending_events': 0,
@@ -71,6 +73,7 @@ class DoctorUnusedClientsEndToEndTest(InstalledCase):
         if broken:
             self.assertEqual(data['hook_paths']['status'], 'stale')
             self.assertIn('codex: henüz oturum gözlenmedi (kanca dosyası okunamadı)', lines)
+            self.assertNotIn('başka bir kuruluma işaret ediyor', text)  # hook-reconcile cannot repair a typing error
         else:
             self.assertNotIn('henüz oturum gözlenmedi', text)
         unused = [n for n in ALL_CLIENTS if n not in observed and not (broken and n == 'codex')]
