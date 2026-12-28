@@ -884,6 +884,12 @@ def _run_sync_once(vault, state, *, push, sync_callback):
             ])
         rebased = True
 
+    # The device lock cannot prevent another terminal from committing during indexing.
+    if push:
+        indexed_tip = _probe(vault, 'rev-parse', '--verify', 'HEAD^{commit}')
+        if not re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})', indexed_tip):
+            raise DevicesError('cannot resolve the local commit before indexing')
+
     local = dict(before, rebased=rebased, pushed=False)
     try:
         sync_out = sync_callback() if sync_callback is not None else None
@@ -915,7 +921,14 @@ def _run_sync_once(vault, state, *, push, sync_callback):
         branches = target.stdout.splitlines()
         if target.returncode or len(branches) != 1 or not branches[0].startswith('refs/heads/'):
             raise DevicesError('the upstream must be a single remote branch')
-        pushed_proc = _git(vault, 'push', '--', remote, 'HEAD:' + branches[0], timeout=TRANSFER_TIMEOUT)
+        if (_probe(vault, 'symbolic-ref', '--quiet', 'HEAD') != 'refs/heads/' + comp['branch']
+                or _probe(vault, 'rev-parse', '--verify', 'HEAD^{commit}') != indexed_tip):
+            return _write_last_sync(state, {
+                **progress, 'status': 'busy', 'sync': sync_summary,
+                'message': 'The local branch changed during sync. Review the pending commits before retrying.',
+            })
+        # Pin the source even if HEAD moves between the check and Git reading the refspec.
+        pushed_proc = _git(vault, 'push', '--', remote, indexed_tip + ':' + branches[0], timeout=TRANSFER_TIMEOUT)
         if pushed_proc.returncode != 0:
             # A push cut at the limit was not refused, and the transfer it started can still finish.
             timed_out = pushed_proc.returncode == TIMED_OUT
