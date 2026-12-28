@@ -132,6 +132,16 @@ class ReceiptForgetTest(InstalledReceipts):
         self.forget('--hash', '0' * 64, failure=True)
         self.assertFalse((self.source.parent / ('0' * 64 + '.forgotten')).exists())
 
+    def test_a_receipt_the_user_made_private_can_be_forgotten(self):
+        private = self.source.read_bytes().replace(b'"visibility": "internal"', b'"visibility": "private"')
+        self.source.write_bytes(private + b'added\n')
+        self.forget(failure=True)
+        self.assertEqual(self.source.read_bytes(), private + b'added\n')
+        self.source.write_bytes(private)
+        self.command('sync')
+        self.assertEqual(self.forget()['source_removed'], True)
+        self.assertEqual((self.source.exists(), self.marker.exists()), (False, True))
+
     def test_record_local_preserves_previous_digests_with_utf8_bom(self):
         previous = 'a' * 64
         record = self.state / 'receipt-forget-local.json'
