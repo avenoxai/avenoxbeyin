@@ -11,7 +11,8 @@ istediğiniz satıra aşağıdaki işareti ekleyin. Kanca yalnız işareti okur.
 - `git-destructive` zorla göndermeyi (`-f`, `--force-with-lease`, `--mirror` ve `+dal` dahil),
   `reset --hard`, `clean -f`, `filter-branch` ve `filter-repo` komutlarını durdurur.
 - `no-code-in-vault` kasaya kod yazılmasını durdurur. Dosya araçları, yönlendirme, `tee`, `touch`,
-  `sed -i`, `curl -o`, `wget -O`, `dd of=` ve PowerShell yazma komutlarına (`New-Item` ve `Invoke-WebRequest -OutFile` dahil) bakar.
+  `sed -i`, `curl -o`, `wget -O`, `dd of=` ve PowerShell yazma komutlarına
+  (`New-Item` ve `Invoke-WebRequest -OutFile` dahil) bakar.
   Noktayla başlayan klasörler, kökteki `beyin.py` ve `.cmd` dosyaları serbesttir.
   İzin vermek istediğiniz her klasör için komuta `--serbest Klasor` ekleyin.
 
@@ -47,7 +48,8 @@ işaretleri ve yazım hatalarını gösterir. Kurulumu doğrulamaz. Kaldırmak i
 ## Sınırlar
 
 - **Güvenlik sınırı değildir.** Ajan işareti silebilir. Kanca arızalanırsa veya süresi dolarsa araç çalışır.
-- `rm` ve `git branch -D` gibi silmeleri, betik içini, MCP'yi, Git takma adlarını, `eval`, `ssh`,
+- `rm` ve `git branch -D` gibi silmeleri, betik içini, MCP'yi, Git takma adlarını, `git reset --har`
+  gibi kısaltılmış seçenekleri, bitişik `curl -oa.py` yazımını, `eval`, `ssh`,
   `docker exec`, `find -exec` ve Codex'te açık kabuğa sonradan yazılanları görmez.
 - `cd` izlenir ama değişkenli hedefler, `cp`, `mv`, `curl -O` ve `Copy-Item` ile yazma gözden kaçabilir.
   PowerShell'de çalışmayan bir bloktaki komutu da durdurabilir. Bloktaki `cd` sonrasında da geçerli sayılır.

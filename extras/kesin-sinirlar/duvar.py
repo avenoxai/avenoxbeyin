@@ -40,14 +40,12 @@ SARMAL = {'sudo': '-u -g -h -p -C -D -R -T -U', 'doas': '-u -C', 'env': '-u -C -
 KABUK = {'bash', 'sh', 'zsh', 'dash', 'pwsh', 'powershell'}
 ITEN, GERI = {'pushd', 'push-location'}, {'popd', 'pop-location'}
 CD = {'cd', 'chdir', 'set-location', 'sl'} | ITEN
-YAZAN = {'out-file', 'set-content', 'sc', 'add-content', 'ac', 'tee-object'}  # tee, PowerShell'de Tee-Object'tir
-WEB = {'invoke-webrequest', 'iwr', 'invoke-restmethod', 'irm', 'curl', 'wget'}  # PowerShell 5.1'de curl ve wget de Invoke-WebRequest'tir
-PS_YOL = dict.fromkeys(('-filepath', '-path', '-literalpath', '-pspath', '-lp'), 'yol')
-PS_ANAHTAR = ('-append', '-asbytestream', '-confirm', '-force', '-noclobber', '-nonewline', '-passthru')  # değer almaz
+PS_INDIREN = {'invoke-webrequest', 'iwr', 'invoke-restmethod', 'irm'}  # adsız argümanı adrestir, dosya değil
+# tee, PowerShell'de Tee-Object'tir
+YAZAN = {'out-file', 'set-content', 'sc', 'add-content', 'ac', 'tee-object', 'new-item', 'ni'} | PS_INDIREN
+PS_YOL = ('-filepath', '-path', '-literalpath', '-outfile')
+PS_ANAHTAR = {'-append', '-asbytestream', '-confirm', '-force', '-noclobber', '-nonewline', '-passthru', '-usebasicparsing'}  # değer almaz
 GIT_DEGERLI = {'-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env'}
-# Aranan uzun seçenekler ve onlarla aynı başlayanlar
-GIT_UZUN = {'push': ('--force', '--force-with-lease', '--force-if-includes', '--follow-tags', '--mirror', '--dry-run', '--delete'),
-            'reset': ('--hard',), 'clean': ('--force', '--dry-run')}
 # Sonlandırıcı her sözcük olabilir (<<\EOF, <<'SON-NOT'). Kapanış satırı ona eşittir; yalnız <<- baştaki sekmeleri atar.
 HEREDOC = re.compile(r"""^(?P<bas>[^\n]*?)(?<!<)<<(?!<)(?P<sekme>-)?[ \t]*"""
                      r"""(?:(?P<tirnak>['"])(?P<son>[^\n]{1,80}?)(?P=tirnak)|\\?(?P<yalin>[^\s'"\\`;|&<>()]+))"""
@@ -141,8 +139,6 @@ def parcala(komut, powershell=False):
             tirnak, sozcuk = h, sozcuk or ''
         elif h == kacis and i + 1 < n:
             i += 1
-            if powershell and komut.startswith('\r\n', i):  # ` Windows satır sonunda da satırı sürdürür
-                i += 1
             if komut[i] not in '\r\n':
                 sozcuk = (sozcuk or '') + komut[i]
         elif h == '#' and sozcuk is None:
@@ -158,7 +154,6 @@ def parcala(komut, powershell=False):
                 i += 1
             if i + 1 < n and komut[i + 1] == '&':  # 2>&1
                 i += 1
-                yaz = not re.match(r'[ \t]*[\d-]', komut[i + 1:i + 9])  # >&a.py, &> ile aynıdır: iki akış da dosyaya
                 while i + 1 < n and (komut[i + 1].isdigit() or komut[i + 1] == '-'):
                     i += 1
             else:
@@ -234,13 +229,6 @@ def _secenek_sonu(argumanlar, i=0, degerli=()):
     return i
 
 
-def git_uzun(alt, sozcuk):
-    """git, uzun seçeneğin başka seçenekle karışmayan kısaltmasını da kabul eder: reset --har, push --force-w."""
-    ad, esit, deger = sozcuk.partition('=')
-    uyan = [a for a in GIT_UZUN.get(alt, ()) if len(ad) > 2 and a.startswith(ad)]
-    return (uyan[0] if len(uyan) == 1 else ad) + esit + deger  # --force tam addır, --force-with-lease ile karışsa da değişmez
-
-
 def git_nedeni(argumanlar):
     """git'ten sonraki sözcükler geri alınamaz bir işse adı, değilse None."""
     i = _secenek_sonu(argumanlar, degerli=GIT_DEGERLI)
@@ -249,7 +237,6 @@ def git_nedeni(argumanlar):
     alt, kalan = argumanlar[i], argumanlar[i + 1:]
     if '--' in kalan and alt != 'push':  # sonrası dosya adıdır; push'ta '+dal' yine zorlar
         kalan = kalan[:kalan.index('--')]
-    kalan = [git_uzun(alt, a) for a in kalan]
     # clean -e<desen> ve push -o<değer> kümesinin kalanı seçenek harfi değildir
     kisa = ''.join(a[1:].partition('e' if alt == 'clean' else 'o')[0] for a in kalan if re.match(r'-[a-zA-Z]', a))
     if 'n' in kisa and alt in ('push', 'clean') or '--dry-run' in kalan:
@@ -297,25 +284,21 @@ def kasada_kod(yol, kasa, serbest=()):
     return not any(parcalar[:len(k)] == k for k in klasorler)
 
 
-def ps_ayir(argumanlar, adlar):
-    """PowerShell argümanları: adlar'daki parametrelerin değerleri ve parametresiz sözcükler.
-
-    Parametre adı kısalabilir (-Lit), değeri iki noktayla bitişebilir (-Path:a.py). Tireyle başlayan sözcük değer değildir."""
-    degerler, konumlu, i = {}, [], 0
+def ps_ayir(argumanlar):
+    """PowerShell argümanları: {parametre: değer} ve adsız sözcükler. Değer -Path a.py ya da -Path:a.py diye yazılır."""
+    degerler, adsiz, i = {}, [], 0
     while i < len(argumanlar):
-        ad, _, deger = argumanlar[i].partition(':')
+        ad, bitisik, deger = argumanlar[i].partition(':')
         i += 1
         if not ad.startswith('-'):
-            konumlu.append(argumanlar[i - 1])
+            adsiz.append(argumanlar[i - 1])
             continue
-        ad = ad.lower()
-        tam = next((a for a in adlar if len(ad) > 1 and a.startswith(ad)), None)
-        if not deger and (tam or not any(a.startswith(ad) for a in PS_ANAHTAR)) and not ''.join(argumanlar[i:i + 1]).startswith('-'):
-            deger = ''.join(argumanlar[i:i + 1])
+        sonraki = ''.join(argumanlar[i:i + 1])
+        if not bitisik and ad.lower() not in PS_ANAHTAR and not re.match('-[a-zA-Z]', sonraki):  # '- madde' değerdir
+            deger = sonraki
             i += 1
-        if tam:
-            degerler.setdefault(adlar[tam], deger)
-    return degerler, konumlu
+        degerler[ad.lower()] = deger
+    return degerler, adsiz
 
 
 def yazma_hedefleri(ad, argumanlar):
@@ -342,35 +325,23 @@ def yazma_hedefleri(ad, argumanlar):
         if not yerinde:
             return []
         return hedefler if ifadeler else hedefler[1:]
-    if ad in WEB:
-        indirilen = ps_ayir(argumanlar, {'-outfile': 'yol'})[0].get('yol')
-        if indirilen or ad not in ('curl', 'wget'):
-            return [indirilen or '']
-        # Dosya adı harfe bitişebilir (-oa.py). Önünde yalnız değer almayan harfler durabilir: -dfoo.py veridir, -o değil
-        uzun, kisa = (('--output', r'-[#:0-6aBfgGiIjJklLMnNOpqRsSvZ]*o(.*)') if ad == 'curl' else
-                      ('--output-document', r'-[46bcdEFHkKLmnNpqrSvx]*O(.*)'))
+    if ad in ('curl', 'wget'):
+        uzun, kisa = ('--output', r'-[A-Za-z]*o') if ad == 'curl' else ('--output-document', r'-[A-Za-z]*O')
         hedefler = []
         kalan = iter(argumanlar)
         for a in kalan:
-            bitisik = re.fullmatch(kisa, a)
-            if bitisik and bitisik[1]:
-                hedefler.append(bitisik[1])
-            elif bitisik or a == uzun:
+            if a == uzun or re.fullmatch(kisa, a) or a.lower() == '-outfile':  # PowerShell 5.1'de Invoke-WebRequest'tir
                 hedefler.extend(islice(kalan, 1))
             elif a.startswith(uzun + '='):
                 hedefler.append(a.split('=', 1)[1])
         return hedefler
-    if ad in ('new-item', 'ni') and '-whatif' not in map(str.lower, argumanlar):
-        degerler, konumlu = ps_ayir(argumanlar, {'-path': 'yol', '-name': 'ad', '-itemtype': 'tur', '-type': 'tur'})
-        if not 'file'.startswith(degerler.get('tur', '').lower()):  # klasör ya da bağlantı
-            return []
-        yollar = degerler.get('yol', ''.join(konumlu[:1])).split(',')
-        return [os.path.join(y, degerler['ad']) for y in yollar] if 'ad' in degerler else yollar
     if ad in YAZAN:
-        if '-whatif' in map(str.lower, argumanlar):
+        degerler, adsiz = ps_ayir(argumanlar)
+        tur = degerler.get('-itemtype') or degerler.get('-type') or 'file'
+        if '-whatif' in degerler or tur.lower() != 'file':  # New-Item ile klasör ya da bağlantı
             return []
-        degerler, konumlu = ps_ayir(argumanlar, PS_YOL)
-        return degerler.get('yol', ''.join(konumlu[:1])).split(',')
+        yol = next((degerler[p] for p in PS_YOL if p in degerler), '' if ad in PS_INDIREN else ''.join(adsiz[:1]))
+        return [os.path.join(y, degerler['-name']) if '-name' in degerler else y for y in yol.split(',')]
     return []
 
 
@@ -407,7 +378,7 @@ def kabuga_gider(m):
 def kabuk_nedeni(komut, cwd, acik, kasa, serbest=(), powershell=False, derinlik=0):
     """Komut bir sınıra takılıyorsa (guard adı, ne olduğu), yoksa None."""
     if powershell:
-        komut = PS_METIN.sub("''", komut)
+        komut = PS_METIN.sub("''", komut.replace('\r\n', '\n'))  # ` Windows satır sonunda da satırı sürdürür
     elif '\n' in komut:  # tek satırda heredoc olmaz; uzun satırda aramak iç komutla birlikte kancanın süresini aşar
         # Kabuğa verilmeyen heredoc gövdesi komut değil metindir.
         komut = HEREDOC.sub(lambda m: m.group(0) if kabuga_gider(m) else m.group('bas') + m.group('kalan'), komut)
