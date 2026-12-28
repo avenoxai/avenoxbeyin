@@ -599,6 +599,7 @@ class DailySummaryTest(InstalledVault):
         self.seed(COMPANION + '/Threads.md', '## Active Threads\n### İŞ TAKİBİ\n**Next:** IŞIĞI AÇ\n'
                                              '### iş takibi\n**Next:** ışığı aç\n')
         self.task('BODY CLOSED MARKER', body='Status: BİTTİ')
+        self.task('BODY CLOSED MARKER 2', body='**Durum:** Tamamlandı (24.12.2026)')
         self.task('RETIRED MARKER', status='superseded')
         self.task('KAPALI ISARETI', status='kapalı')
         for name, indent in (('three', '    '), ('four', '\t')):

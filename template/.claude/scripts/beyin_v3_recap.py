@@ -318,7 +318,7 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
         from beyin_v3_hygiene import fold
         from beyin_v3_index import turkish_order
         from beyin_v3_lint import is_moc
-        from beyin_v3_triage import _heading_title, _unfenced_thread_lines
+        from beyin_v3_triage import _closed_by_body, _heading_title
         superseded = store._superseded_ids()
         rows = db.execute('SELECT payload FROM records ORDER BY id').fetchall()
     except Exception:
@@ -354,11 +354,8 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
             continue
         if status in closed_statuses:
             continue
-        # An indented code example is not task metadata; triage reads it the same way.
         lines = body_text.splitlines()
-        if any((match := re.match(r'(?i)^status:\s*(\S.*)', line.strip()))
-               and _status_word({'status': match[1]}) in closed_statuses
-               for line in _unfenced_thread_lines(lines) if not re.match(r'^(?: {4}| {0,3}\t)', line)):
+        if _closed_by_body(lines, closed_statuses):
             continue
 
         title = str(record.get('title') or '').strip() or _heading_title(lines) or Path(source).stem
