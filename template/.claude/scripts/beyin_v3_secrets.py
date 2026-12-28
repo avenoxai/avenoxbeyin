@@ -732,7 +732,7 @@ BUILTIN_PATTERNS = (
     _TABLE_ROW,
     _BELOW_LABEL,
 )
-for _rule in (_LOGIN_PAIR, _ASSIGNMENT, _XML_SECRET, _MARKED_ASSIGNMENT, _APP_PASSWORD, _TABLE_ROW):
+for _rule in (_LOGIN_PAIR, _ASSIGNMENT, _XML_SECRET, _MARKED_ASSIGNMENT, _APP_PASSWORD, _TABLE_ROW, _BELOW_LABEL):
     _needs(_SECRET_WORDS, _rule)  # an app password counts only behind its label
 _needs(_SECRET_WORDS + " dent", _STATEMENT_PASSWORD)  # identified by
 _needs("curl", _CURL_USER)
