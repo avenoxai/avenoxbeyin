@@ -2202,8 +2202,17 @@ class MemoryStore:
         try:
             raw = (self.vault_root / self._source(source)).read_bytes()
         except (ValueError, OSError):
-            return False  # deleted: the audit trail stays
+            return self._in_sensitive_folder(source)  # moved there; a deleted note keeps its audit trail
         return raw_header_hides(raw, allowed, trust=True) or _marks_private(note_text(raw))
+
+    def _in_sensitive_folder(self, source):
+        from beyin_v3_source_paths import EXCLUDED_DIRS
+        name = posixpath.basename(source)
+        for folder, folders, files in os.walk(self.vault_root):
+            folders[:] = [f for f in folders if not f.startswith(".") and f.casefold() not in EXCLUDED_DIRS]
+            if name in files and sensitive_source(os.path.join(os.path.relpath(folder, self.vault_root), name)):
+                return True
+        return False
 
     def submit_receipt(self, event_id, summary, refs, harness, links=None):
         self._require_writable()
