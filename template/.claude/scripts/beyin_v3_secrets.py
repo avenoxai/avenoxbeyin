@@ -431,6 +431,7 @@ def _prefixed(prefix, rest):
     return re.compile(prefix + r"(?<![A-Za-z0-9_]" + prefix + ")" + rest)
 
 
+_MIXED = r"(?=[A-Za-z_-]*[0-9])(?=[a-z0-9_-]*[A-Z])"
 _PRIVATE_KEY_LABEL = r"(?:[A-Z0-9]|" + _SPACE + r")*(?:PRIVATE" + _SPACE + r"KEY(?:" + _SPACE + r"BLOCK)?|SECRET" + _SPACE + r"KEY" + _SPACE + r"BLOCK)"
 _URL_PASSWORD_RUN = r"(?:(?!/@|[;,][A-Za-z_][A-Za-z0-9_.+-]*[=:])[^\s\x22\x27])"
 
@@ -687,19 +688,19 @@ BUILTIN_PATTERNS = (
     _prefixed(r"GOCSPX-", r"[A-Za-z0-9_-]{28}(?![A-Za-z0-9_-])"),
     _prefixed(r"whsec_", r"[A-Za-z0-9+/]{24,100}={0,2}(?![A-Za-z0-9+/=])"),
     _prefixed(r"sb_secret_", r"[A-Za-z0-9_-]{20,100}(?![A-Za-z0-9_-])"),
-    # Cloudflare, Vercel, Tavily, Firecrawl, Figma, ElevenLabs, Resend, Pinecone, Cerebras, Neon, PostHog, LangSmith,
-    # Airtable, Tailscale and Amazon Bedrock, shaped as in Cloudflare's documentation and the betterleaks rules.
+    # Cloudflare, Vercel, Tavily, Figma, ElevenLabs, Resend, Pinecone, Cerebras, Neon, PostHog, LangSmith, Airtable,
+    # Tailscale and Amazon Bedrock, shaped as in Cloudflare's documentation and the betterleaks rules. Where a key may
+    # hold _ and - it needs a digit and a capital too: vcr_, phx_ and figd_ also open long names in code.
     _prefixed(r"cf", r"(?:ut|at|k|ast)_[A-Za-z0-9]{40}[a-f0-9]{8}(?![A-Za-z0-9])"),
-    _prefixed(r"vc", r"[aikpr]_[A-Za-z0-9_-]{56}(?![A-Za-z0-9_-])"),
+    _prefixed(r"vc", r"[aikpr]_" + _MIXED + r"[A-Za-z0-9_-]{56}(?![A-Za-z0-9_-])"),
     _prefixed(r"tvly-", r"(?:[A-Za-z0-9]{3,6}-)?[A-Za-z0-9]{32,42}(?![A-Za-z0-9])"),
-    _prefixed(r"fc-", r"[a-f0-9]{32}(?![A-Za-z0-9])"),
-    _prefixed(r"figd_", r"[A-Za-z0-9_-]{38,42}(?![A-Za-z0-9_-])"),
+    _prefixed(r"figd_", _MIXED + r"[A-Za-z0-9_-]{38,42}(?![A-Za-z0-9_-])"),
     _prefixed(r"sk_", r"[a-f0-9]{48}(?![A-Za-z0-9_])"),
     _prefixed(r"re_", r"[1-9A-HJ-NP-Za-km-z]{8}_[1-9A-HJ-NP-Za-km-z]{24}(?![A-Za-z0-9_])"),
     _prefixed(r"pcsk_", r"[A-Za-z0-9]{5,6}_[A-Za-z0-9]{63}(?![A-Za-z0-9])"),
     _prefixed(r"csk-", r"[a-z0-9]{48}(?![A-Za-z0-9])"),
     _prefixed(r"napi_", r"[A-Za-z0-9]{64}(?![A-Za-z0-9])"),
-    _prefixed(r"phx_", r"[A-Za-z0-9_-]{41,49}(?![A-Za-z0-9_-])"),
+    _prefixed(r"phx_", _MIXED + r"[A-Za-z0-9_-]{41,49}(?![A-Za-z0-9_-])"),
     _prefixed(r"lsv2_", r"(?:pt|sk)_[a-f0-9]{32}_[a-f0-9]{10}(?![A-Za-z0-9_])"),
     _prefixed(r"pat", r"[A-Za-z0-9]{14}\.[a-f0-9]{64}(?![A-Za-z0-9])"),
     _prefixed(r"tskey-", r"(?:[a-z]+-)?k[A-Za-z0-9]{4,16}CNTRL-[A-Za-z0-9]{20,40}(?![A-Za-z0-9])"),

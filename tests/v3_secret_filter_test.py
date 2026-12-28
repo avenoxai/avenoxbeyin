@@ -61,7 +61,7 @@ TOKENS = (
     'sb_secret_' + 'u1V2w3X4'*3 + 'y5Z6_-a', 'gsk_' + 'a1B2c3D4'*6 + 'e5F6', 'xai-' + 'g7H8i9J0'*9 + 'k1L2_m3N',
     'r8_' + 'o4P5q6R7'*4 + 's8T-_', 'nvapi-' + 'u9V0w1X2'*7 + 'y3Z4_-a5', 'dckr_pat_' + 'b6C7d8E9'*3 + 'f0-',
     *(f'cf{kind}_' + 'aB3d'*10 + 'c0ffee12' for kind in ('ut', 'at', 'k', 'ast')),
-    *(f'vc{kind}_' + 'aB3d'*14 for kind in 'aikpr'), 'tvly-' + 'aB3d'*8, 'tvly-dev-' + 'aB3d'*8, 'fc-' + 'c0ffee12'*4,
+    *(f'vc{kind}_' + 'aB3d'*14 for kind in 'aikpr'), 'tvly-' + 'aB3d'*8, 'tvly-dev-' + 'aB3d'*8,
     'figd_' + 'aB3_-'*8, 'sk_' + 'c0ffee12'*6, 're_' + 'aB3d'*2 + '_' + 'eF4g'*6, 'pcsk_aB3dE_' + 'aB3'*21,
     'csk-' + 'ab3d'*12, 'napi_' + 'ab3d'*16, 'phx_' + 'aB3d'*10 + 'eF4', 'lsv2_pt_' + 'c0ffee12'*4 + '_' + 'a1'*5,
     'pat' + 'aB3d'*3 + 'eF.' + 'c0ffee12'*8, 'tskey-auth-k' + 'aB3d'*3 + 'CNTRL-' + 'eF4g'*8, 'ABSK' + 'aB3+'*27 + 'x=',
@@ -101,7 +101,8 @@ TOKEN_TEXT = (
     # A Supabase publishable key is meant for the browser.
     'sb_publishable_' + 'u1V2w3X4'*3 + 'y5Z6_-a', 'whsec_test', 'whsec_test_value',
     'cfut_ önekli Cloudflare jetonu', 'cfk_' + 'a'*40, 'vcp_' + 'a'*30, 'vcr_test_cassette_recorder_for_the_http_client',
-    'fc-cache -fv', 'fc-' + 'g'*32, 'figd_ jetonu', 'sk_buff_head_init_and_queue_the_next_packet', 're_compile_pattern_with_flags',
+    'fc-cache -fv', 'fc-' + 'c0ffee12'*4 + '.log', 'phx_live_view_form_component_for_the_account_page',
+    'vcr_' + 'test_cassette_recorder_for_'*2 + 'it', 'figd_' + 'session-token-store-config-module-index', 'figd_ jetonu', 'sk_buff_head_init_and_queue_the_next_packet', 're_compile_pattern_with_flags',
     'napi_create_reference_and_threadsafe_function', 'phx_new komutu', 'patchlevel-2026.' + 'a'*64, 'tskey-auth- önekli anahtar',
     'sbp_init_project_config', 'sbp_' + 'c0ffee12'*5 + 'x',
     'Bugün Şifre ekranını düzelttik; Müşteri Arşiv klasörü yerinde kaldı.',
