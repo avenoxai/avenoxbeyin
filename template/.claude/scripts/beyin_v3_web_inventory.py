@@ -218,18 +218,18 @@ def inventory(vault, state):
                             detail = 'Etkin' if value is True else 'Kapalı'
                         add(category, label, name, path, detail)
 
-    if client == Path.home() / '.claude':
-        path = Path.home() / '.claude.json'  # user-scoped MCP servers
-        data = configuration(Path.home(), path)
-        projects = data.get('projects')
-        # Windows keys use forward slashes (D:/notes/vault); Path equality also ignores case there.
-        project = next((value for key, value in projects.items() if Path(key) == Path(vault)),
-                       {}) if isinstance(projects, dict) else {}
-        for label, config in (('Claude Code', data), ('Kasa', project)):
-            servers = config.get('mcpServers') if isinstance(config, dict) else {}
-            if isinstance(servers, dict):
-                for name in sorted(servers):
-                    add('MCP', label, name, path, 'mcpServers')
+    # User-scoped MCP servers; CLAUDE_CONFIG_DIR moves this file into that folder as well.
+    path = (client if os.environ.get('CLAUDE_CONFIG_DIR') else Path.home()) / '.claude.json'
+    data = configuration(path.parent, path)
+    projects = data.get('projects')
+    # Windows keys use forward slashes (D:/notes/vault); Path equality also ignores case there.
+    project = next((value for key, value in projects.items() if Path(key) == Path(vault)),
+                   {}) if isinstance(projects, dict) else {}
+    for label, config in (('Claude Code', data), ('Kasa', project)):
+        servers = config.get('mcpServers') if isinstance(config, dict) else {}
+        if isinstance(servers, dict):
+            for name in sorted(servers):
+                add('MCP', label, name, path, 'mcpServers')
 
     home = Path.home()
     if sys.platform == 'darwin':
