@@ -1,5 +1,6 @@
 """Managed-file comparisons shared by the incoming installer and read-only doctor."""
 import base64
+from contextlib import closing, suppress
 from difflib import SequenceMatcher
 import hashlib
 import json
@@ -16,14 +17,8 @@ except ImportError:  # this file alone, or an update that is not finished
     _pattern = re.compile
 
 START, END = "<!-- beyin-v3:start -->", "<!-- beyin-v3:end -->"
-# The installer writes each marker on a line of its own, so only a start marker that begins a line
-# and an end marker that ends one delimit the block: prose that names a marker inside a sentence
-# stays the user's text, and so does a line that both begins with the start marker and ends with
-# the end marker (Beyin never writes a one-line block). (A block re-wrapped by an editor can carry
-# text after the start marker or before the end marker on the same line; it is still found.)
-# A block runs from such a start marker to the first such end marker after it, so an end marker
-# that closes no open block is never part of one. The installer, uninstall and the drift check
-# share these, and trust them only when the start markers pair up (unpaired_marker_line).
+# Markers in prose and single-line pairs belong to the user. Trust a found block only when
+# unpaired_marker_line is None.
 _START_MARKER = (r"(?:^|(?<=\A\ufeff))" + re.escape(START)
                  + r"(?![^\n]*" + re.escape(END) + r"[ \t]*\r?$)")
 _END_MARKER = re.escape(END) + r"[ \t]*(?=\r?$)"
@@ -36,39 +31,20 @@ def _line_number(text, match):
 
 
 def unpaired_marker_line(text, appending=False):
-    """Line number (1-based) of a start marker that would make AGENTS_BLOCK take lines that are not
-    Beyin's; None when the block it finds can be trusted.
-
-    A second start marker before the end marker means one of the two is someone's prose, and the
-    block would run from the first one over every line between them. The line returned is that
-    first one: whichever of the two is Beyin's, rewording or removing it can only leave lines
-    outside a block, never put the lines above the second marker into one. With appending, the
-    caller is about to put a new block after the text, so a start marker that no end marker
-    follows would pair with the new block's end; without it, nothing can pair with that marker and
-    it stays the user's text. An end marker that closes no open block is the user's text in every
-    case (the matcher never starts a block there)."""
+    """First start that overlaps another block, including the one about to be appended."""
     opened = None
     for match in _MARKER_LINE.finditer(text):
-        if match.group(1) is None:
-            opened = None
-        elif opened is None:
-            opened = match
-        else:
+        if match[1] and opened:
             return _line_number(text, opened)
-    if opened is not None and appending:
+        opened = match if match[1] else None
+    if appending and opened:
         return _line_number(text, opened)
-    return None
 
 
 def within(path, root):
-    """Whether path is root or lies under it, by spelling or by file identity.
-
-    On macOS resolve() keeps the caller's letter case and Unicode form, so on a case- or
-    normalization-insensitive volume another spelling of the vault compares as a different path.
-    Each existing ancestor of path is compared with root by device and file number; a lookup that
-    fails proves nothing."""
+    """Check spelling and file identity. macOS can retain aliases after resolve()."""
     path, root = Path(path), Path(root)
-    if path == root or root in path.parents:
+    if path.is_relative_to(root):
         return True
     try:
         target = os.stat(root)
@@ -77,27 +53,24 @@ def within(path, root):
     if not target.st_ino:
         return False  # a file system without file numbers cannot prove identity
     for candidate in (path, *path.parents):
-        try:
+        with suppress(OSError, ValueError):
             if os.path.samestat(os.stat(candidate), target):
                 return True
-        except (OSError, ValueError):
-            continue
     return False
 
 
 def recorded_vault(state):
-    """The vault root this state's index is bound to (#593); None without an index or binding.
-
-    Read-only, like every check before the transaction: plan and update preflights call it too."""
+    """Read the index binding without creating a database."""
+    try:
+        from beyin_v3_files import sqlite_uri
+    except ImportError:  # an older one or none beside this file (interrupted update, rollback)
+        sqlite_uri = lambda file, mode='ro': file.as_uri() + '?mode=' + mode
     database = state / "memory.sqlite3"
     try:
         if database.is_symlink() or not database.is_file():
             return None  # the runtime reports a linked database itself
-        connection = sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
-        try:
+        with closing(sqlite3.connect(sqlite_uri(database.resolve()), uri=True, timeout=5)) as connection:
             row = connection.execute("SELECT value FROM metadata WHERE key='vault_root'").fetchone()
-        finally:
-            connection.close()
     except sqlite3.OperationalError as exc:
         if "locked" in str(exc) or "busy" in str(exc):
             raise ValueError("runtime/updater busy; retry after active work finishes") from exc
@@ -108,9 +81,7 @@ def recorded_vault(state):
 
 
 def installed_vault(state, vault):
-    """The vault folder this state was last installed for: the index binding, or, before the first scan
-    has made an index, the folder the last install or update recorded, unless the hooks were already
-    pointed at `vault` since (hook-reconcile). None when nothing says."""
+    """Prefer the index binding. Before first sync, account for hooks repointed since install."""
     bound = recorded_vault(state)
     if bound is not None:
         return bound
@@ -131,11 +102,7 @@ def installed_vault(state, vault):
 
 
 def remove_kapi(vault, state):
-    """Take Kapı's hooks and skill out of the clients with its own uninstall; None when it is not installed.
-
-    For an uninstall and for a rollback that removes Beyin, after every conflict check and before the
-    first vault file changes: a refusal by Kapı still leaves everything as it was. "kept" names the
-    files it could not prove its own, which stay."""
+    """Let Kapı refuse before any vault edits. Report only surviving paths."""
     if not (Path(state) / "kapi-kur.json").is_file():
         return None
     directory = str(Path(__file__).resolve().parent)
@@ -158,8 +125,7 @@ def same_directory(first, second):
 
 
 def same_spelling(bound, vault):
-    """The recorded vault is this folder, spelled with another letter case or Unicode form on a
-    volume that does not tell them apart (the runtime's same_vault_spelling rule)."""
+    """Require both normalized spelling and file identity."""
     def key(text):
         return unicodedata.normalize("NFD", unicodedata.normalize("NFD", text).casefold())
     return "\0" not in bound and key(bound) == key(str(vault)) and same_directory(bound, vault)
@@ -176,54 +142,42 @@ def gone(path):
     return False
 
 
-# By default Claude Code skips AGENTS.md whenever a CLAUDE.md exists; an import keeps it loaded once (#84).
+# By default Claude Code skips AGENTS.md whenever a CLAUDE.md exists; an import keeps it loaded once.
 AGENTS_IMPORT = _pattern(r"(?m)(?:\A\ufeff|^)@(?:\./)?AGENTS\.md\s*$")
 CLAUDE_IMPORT = b"@AGENTS.md\n"
 SKILL_ROOTS = (".agents", ".claude", ".kiro")
-# The files among USER_REGION_FILES that carry Beyin's hook registration.
-HOOK_DECLARATIONS = (".claude/settings.local.json", ".codex/hooks.json", ".agents/hooks.json")
+_CLIENT_HOOKS = (("claude", (".claude/settings.local.json", ".claude/settings.json"), "hooks/claude"),
+                 ("codex", (".codex/hooks.json",), "hooks/codex"),
+                 ("antigravity", (".agents/hooks.json",), "harnesses/antigravity"))
+# Claude merges both settings files. The installer writes only the first file per client.
+HOOK_DECLARATIONS = tuple(names[0] for _, names, _ in _CLIENT_HOOKS)
+OTHER_HOOK_FILES = {name: client for client, names, _ in _CLIENT_HOOKS for name in names}
+# The managed part is a region inside user content: the planner rebuilds these from the file on disk.
+USER_REGION_FILES = ("AGENTS.md", "CLAUDE.md", *OTHER_HOOK_FILES, ".codex/config.toml")
 
-# Files whose managed part is a region inside user content: the planner rebuilds them from the
-# file on disk, so a reinstall or update records text the user added there as installed content.
-USER_REGION_FILES = ("AGENTS.md", "CLAUDE.md", ".claude/settings.local.json", ".claude/settings.json",
-                     ".codex/hooks.json", ".agents/hooks.json", ".codex/config.toml")
-
-
-# Vault paths of the file components. Names are validated against
-# beyin_v3_exclusions.EXCLUDABLE_COMPONENTS; core files and the Claude/Codex hook entries are
-# not excludable. agents_block and harnesses/antigravity edit shared files and are handled
-# where those files are planned.
 COMPONENT_PATHS = {
-    "skills": (".agents/skills/", ".claude/skills/", ".kiro/skills/"),
+    "skills": tuple(f"{root}/skills/" for root in SKILL_ROOTS),
     "launchers": ("Beyni Guncelle", "Beyni Güncelle"),
     "adapters/hermes": (".claude/hermes-plugin/", ".claude/hermes-compat/",
                        ".claude/scripts/beyin_v3_hermes_compat.py"),
     "adapters/opencode": (".opencode/plugins/",),
     "adapters/omp": (".omp/hooks/",),
     "adapters/kiro": (".kiro/hooks/beyin-v3.json",),
-    # Not an excludable name of its own (see beyin_v3_exclusions); reached only through "adapters".
+    # Not excludable by its own name (EXCLUDABLE_COMPONENTS in beyin_v3_exclusions says why).
     "adapters/pi": (".pi/extensions/beyin-v3.ts",),
 }
+COMPONENT_PATHS["adapters"] = tuple(path for name, paths in COMPONENT_PATHS.items() if name.startswith("adapters/")
+                                    for path in paths)
 
 
 def is_component_excluded(target, excluded):
-    for name in excluded:
-        if name.startswith("skills/"):
-            skill = name.split("/", 1)[1]
-            prefixes = tuple(f"{root}/skills/{skill}/" for root in SKILL_ROOTS)
-        elif name == "adapters":
-            prefixes = (COMPONENT_PATHS["adapters/hermes"] + COMPONENT_PATHS["adapters/opencode"] +
-                        COMPONENT_PATHS["adapters/omp"] + COMPONENT_PATHS["adapters/kiro"] +
-                        COMPONENT_PATHS["adapters/pi"])
-        else:
-            prefixes = COMPONENT_PATHS.get(name, ())
-        if prefixes and target.startswith(prefixes):
-            return True
-    return False
+    """A name without paths of its own is one skill, `skills/<name>`, or no file at all."""
+    return any(target.startswith(COMPONENT_PATHS.get(name) or tuple(f"{root}/{name}/" for root in SKILL_ROOTS))
+               for name in excluded)
 
 
 def line_endings_only(baseline, current):
-    """Managed files are UTF-8 text, so a CRLF rewrite by git autocrlf or an editor is not an edit."""
+    """A CRLF rewrite by git autocrlf or an editor is not an edit."""
     if baseline is None or current is None: return False
     return baseline.replace(b"\r\n", b"\n") == current.replace(b"\r\n", b"\n")
 
@@ -233,69 +187,58 @@ def _leading_bom_import(text):
 
 
 def owned_text_unchanged(name, baseline, current, user_excluded):
-    """Compare normalized router text or the machine-local state pin."""
     try:
-        if name in ("AGENTS.md", "CLAUDE.md"):
-            current_text = current.decode("utf-8")
-            if unpaired_marker_line(current_text) is not None:
-                return False
-            blocks = AGENTS_BLOCK.findall(current_text)
-            if "agents_block" in user_excluded and not blocks:
-                return True
-            imports = name == "CLAUDE.md" and (
-                AGENTS_IMPORT.search(current_text) is not None or _leading_bom_import(current_text)
-            )
-            # An importing CLAUDE.md already receives the block through AGENTS.md.
-            if imports and not blocks: return True
-            baseline_text = baseline.decode("utf-8")
-            baseline_blocks = AGENTS_BLOCK.findall(baseline_text)
-            # Protect the stock import and the import recognized directly after a leading BOM.
-            if name == "CLAUDE.md" and not baseline_blocks and not imports:
-                if baseline == CLAUDE_IMPORT:
-                    return False
-                if _leading_bom_import(baseline_text):
-                    # The planner reads with universal newlines. The retained import may omit the BOM.
-                    return (not blocks and "\r" in current_text
-                            and AGENTS_IMPORT.search(current_text.replace("\r", "\n")) is not None)
-            return baseline_blocks == blocks
         if name == ".beyin-runtime.json":
-            # The installer pins a resolved absolute path. A pin that is not absolute here was
-            # written by another OS through a synced vault (#249); it cannot name this machine's
-            # state, so the reinstall replaces it. Standard default state layouts (.../beyin-v3/<key>)
-            # and package-redirected paths are also reconciled across moves without conflicting.
-            data, before = json.loads(current), json.loads(baseline)
-            if not isinstance(data, dict) or not isinstance(before, dict) or not isinstance(data.get("state"), str) or not isinstance(before.get("state"), str):
-                return False
-            if dict(data, state=None) != dict(before, state=None):
-                return False
-            cur_state, bef_state = data["state"], before["state"]
-            if cur_state == bef_state:
-                return True
-            try:
-                if not Path(cur_state).expanduser().is_absolute() and Path(bef_state).expanduser().is_absolute():
-                    return True
-            except (RuntimeError, ValueError):
-                return False
-            def _is_default_layout(s):
-                portable = str(s).replace("\\", "/").rstrip("/")
-                return bool(re.search(r"/beyin-v3/[0-9a-fA-F]{16}$", portable))
-            if _is_default_layout(cur_state) and _is_default_layout(bef_state):
-                return True
-            try:
-                p_cur = Path(cur_state).expanduser().resolve()
-                p_bef = Path(bef_state).expanduser().resolve()
-                if p_cur == p_bef or (p_cur.exists() and p_bef.exists() and os.path.samefile(p_cur, p_bef)):
-                    return True
-            except (RuntimeError, ValueError, OSError):
-                pass
+            return _same_pin(json.loads(current), json.loads(baseline))
+        if name not in ("AGENTS.md", "CLAUDE.md"):
             return False
-    except (ValueError, UnicodeError, TypeError):
-        pass
-    return False
+        text = current.decode("utf-8")
+        if unpaired_marker_line(text) is not None:
+            return False
+        blocks = AGENTS_BLOCK.findall(text)
+        if not blocks:
+            if "agents_block" in user_excluded:
+                return True
+            if name == "CLAUDE.md" and (AGENTS_IMPORT.search(text) or _leading_bom_import(text)):
+                return True  # the block comes through AGENTS.md
+        prior = baseline.decode("utf-8")
+        if blocks != AGENTS_BLOCK.findall(prior):
+            return False
+        if name != "CLAUDE.md" or blocks:
+            return True
+        if baseline == CLAUDE_IMPORT:
+            return False
+        # The planner accepts an import after a BOM and reads with universal newlines.
+        return (not _leading_bom_import(prior) or
+                "\r" in text and AGENTS_IMPORT.search(text.replace("\r", "\n")) is not None)
+    except (ValueError, TypeError):
+        return False
+
+
+def _same_pin(current, prior):
+    if not all(isinstance(item, dict) and isinstance(item.get("state"), str) for item in (current, prior)):
+        return False
+    a, b = current.pop("state"), prior.pop("state")
+    if current != prior:
+        return False
+    if a == b:
+        return True
+    try:
+        # Another OS may have synced its pin, or both may use the default layout.
+        path = Path(a).expanduser()
+        if not path.is_absolute() and Path(b).expanduser().is_absolute():
+            return True
+        if all(re.search(r"/beyin-v3/[0-9a-fA-F]{16}$", value.replace("\\", "/").rstrip("/"))
+               for value in (a, b)):
+            return True
+        left, right = path.resolve(), Path(b).expanduser().resolve()
+        return left == right or same_directory(left, right)
+    except (RuntimeError, ValueError, OSError):
+        return False
 
 
 def _changed_block_lines(baseline, current):
-    """Line numbers of the file where its Beyin block differs from the installed one, as "12, 15-17"."""
+    """Changed lines in the current Beyin block, e.g. "12, 15-17"."""
     old, new = AGENTS_BLOCK.search(baseline), AGENTS_BLOCK.search(current)
     if old is None or new is None:
         return ""
@@ -313,8 +256,7 @@ def _changed_block_lines(baseline, current):
 
 def _file_change(vault, name, item, excluded):
     path = vault / name
-    # Manifest names are already resolved at install time. Never inspect an external
-    # target or open a pipe in place of a managed file.
+    # Do not read external targets or special files.
     if not path.resolve().is_relative_to(vault):
         return {"reason": "unreadable"}
     if not path.is_file():
@@ -363,8 +305,7 @@ def changed_files(vault, files, excluded):
     for name, item in sorted(files.items()):
         deleted_hooks = False
         if name in USER_REGION_FILES and name not in ("AGENTS.md", "CLAUDE.md"):
-            # The user's own lines live here, so an edit is theirs. A missing hook file is not:
-            # that client no longer starts Beyin at all.
+            # Only missing registrations matter in shared settings files.
             deleted_hooks = (name in HOOK_DECLARATIONS and name not in own_hooks
                              and not os.path.lexists(vault / name)
                              and not (name == ".agents/hooks.json" and "harnesses/antigravity" in excluded))
@@ -373,11 +314,7 @@ def changed_files(vault, files, excluded):
         if is_component_excluded(name, excluded):
             continue
         try:
-            # The installer plans writes at the resolved canonical skill, so the
-            # old per-mirror baseline can lag after a physical mirror becomes a
-            # symlink. Only a direct mirror of the same managed skill is an alias.
-            # Compare it with the canonical baseline; leave copies and retargeted
-            # links on their own baseline and never follow an external target.
+            # A symlinked mirror can have an older baseline than its canonical skill.
             parts = Path(name).parts
             if (len(parts) == 4 and parts[0] in (".claude", ".kiro")
                     and parts[1] == "skills" and parts[3] == "SKILL.md"):
@@ -428,8 +365,6 @@ def blank(text):
 
 
 def unpaired_block_refusal(name, text, appending=False):
-    """Refuse, before anything is written, a router where the block would take lines that are not
-    Beyin's (see unpaired_marker_line); the message names the line to change."""
     line = unpaired_marker_line(text, appending)
     if line is not None:
         raise ValueError(name + " line " + str(line) + ": this line begins with the Beyin block start marker, but "
@@ -439,7 +374,7 @@ def unpaired_block_refusal(name, text, appending=False):
 
 
 def without_block(text, name="AGENTS.md"):
-    """Router text outside the managed block. A block between two user paragraphs leaves one blank line."""
+    """Leave one blank line between user paragraphs separated by a managed block."""
     unpaired_block_refusal(name, text)
     def unblock(match):
         if blank(text[:match.start()]) or blank(text[match.end():]): return ""
@@ -450,22 +385,20 @@ def without_block(text, name="AGENTS.md"):
     return outside
 
 
-# The root [features] header in each legal spelling (spaces in the brackets, a quoted key, a
-# trailing comment), any table header, and the dotted form of the switch.
-FEATURES_HEADER = re.compile(r"""(?m)^[ \t]*\[[ \t]*(?:features|"features"|'features')[ \t]*\][ \t]*(?:#[^\r\n]*)?\r?$""")
-TABLE_HEADER = re.compile(r"""(?m)^[ \t]*\[\[?[ \t]*[\w"'-][^\r\n\]]*\]\]?[ \t]*(?:#[^\r\n]*)?\r?$""")
-DOTTED_HOOKS = re.compile(r"""(?m)^[ \t]*(?:features|"features")[ \t]*\.[ \t]*hooks[ \t]*=[^\r\n]*(?:\r?\n|$)""")
-DOTTED_HOOKS_ON = re.compile(r"""(?m)^[ \t]*(?:features|"features")[ \t]*\.[ \t]*hooks[ \t]*=[ \t]*true[ \t]*(?:\r?\n|$)""")
+FEATURES_HEADER = _pattern(r"""(?m)^[ \t]*\[[ \t]*(?:features|"features"|'features')[ \t]*\][ \t]*(?:#[^\r\n]*)?\r?$""")
+TABLE_HEADER = _pattern(r"""(?m)^[ \t]*\[\[?[ \t]*[\w"'-][^\r\n\]]*\]\]?[ \t]*(?:#[^\r\n]*)?\r?$""")
+HOOKS_LINE = _pattern(r"(?m)^hooks\s*=.*(?:\r?\n|$)")
+HOOKS_ON = _pattern(r"(?m)^hooks\s*=\s*true[ \t]*(#[^\r\n]*)?(?:\r?\n|$)")
+DOTTED_HOOKS = _pattern(r"""(?m)^[ \t]*(?:features|"features")[ \t]*\.[ \t]*hooks[ \t]*=[^\r\n]*(?:\r?\n|$)""")
+DOTTED_HOOKS_ON = _pattern(r"""(?m)^[ \t]*(?:features|"features")[ \t]*\.[ \t]*hooks[ \t]*=[ \t]*true[ \t]*(?:\r?\n|$)""")
 
 
 FEATURES_ADDED = "\n[features]\nhooks = true\n"
-# The same lines in a file saved since, with nothing but comments or other tables after them.
-ADDED_TABLE = re.compile(r"\r?\n\[features\]\r?\nhooks = true(?:\r?\n|\Z)"
+ADDED_TABLE = _pattern(r"\r?\n\[features\]\r?\nhooks = true(?:\r?\n|\Z)"
                          r"(?=(?:[ \t]*(?:#[^\r\n]*)?\r?\n)*[ \t]*(?:\[|(?:#[^\r\n]*)?\Z))")
 
 
 def toml_loads(text):
-    """The parsed TOML; None when it does not parse (or before Python 3.11, which has no reader)."""
     try:
         import tomllib
         return tomllib.loads(text)
@@ -474,8 +407,7 @@ def toml_loads(text):
 
 
 def with_lines_apart(head, tail, taken):
-    """head + tail after the text `taken` between them went: its line break stays when head has none,
-    or the next header would join the user's last line (`x = true # note[mcp_servers.demo]`)."""
+    """Keep a line break if removing a table would join two user lines."""
     if not head or not tail or head.endswith("\n"):
         return head + tail
     return head + ("\r\n" if "\r\n" in taken else "\n") + tail
@@ -487,12 +419,9 @@ def hooks_already_on(config):
 
 
 def without_bom(text):
-    """(BOM or "", config.toml text after it, whether a second [features] table was taken out).
+    """Return BOM, body and whether a duplicate [features] table was safely removed.
 
-    Codex reads past a BOM, but tomllib and the line patterns above do not. Installs that missed a
-    table behind one, under a header or in dotted keys, appended a second [features], and Codex does
-    not start on that file. The table goes only when the file does not parse with it and the rest
-    parses to exactly the values the file has beside it, read with that one table renamed."""
+    Codex reads past a BOM and tomllib does not, so older installs added a second table and Codex did not start."""
     if not text.startswith("\ufeff"):
         return "", text, False
     text = text[1:]
@@ -507,7 +436,7 @@ def without_bom(text):
 
 
 def features_table(text):
-    """(header match, end of the table) of the root [features] table; None without a header."""
+    """Return the header and end offset of the root features table, if any."""
     section = FEATURES_HEADER.search(text)
     if section is None:
         return None
@@ -517,13 +446,9 @@ def features_table(text):
 
 def unmanaged_toml(text, original):
     """config.toml with the installer's `hooks = true` undone in place; None when that line is gone."""
-    found = features_table(text)
-    line = None
-    if found:
-        section, stop = found
-        body = text[section.end():stop]
-        line = re.search(r"(?m)^hooks\s*=\s*true[ \t]*(?:\r?\n|$)", body)
-    if line is None:
+    table, before = features_table(text), features_table(original)
+    line = table and HOOKS_ON.search(text, table[0].end(), table[1])
+    if not line:
         # The dotted form, written where the table has no header: the original's own line comes back.
         dotted = DOTTED_HOOKS_ON.search(text)
         if dotted is None:
@@ -531,23 +456,20 @@ def unmanaged_toml(text, original):
         prior = DOTTED_HOOKS.search(original)
         return with_lines_apart(text[:dotted.start()] + (prior.group(0) if prior else ""), text[dotted.end():],
                                 dotted.group(0))
-    before_found = features_table(original)
-    before = before_found[0] if before_found else None
-    prior = ""
-    if before:
-        found = re.search(r"(?m)^hooks\s*=.*(?:\r?\n|$)", original[before.end():before_found[1]])
-        if found:
-            # The original's own value comes back; keep the line break the following text relies on.
-            prior = found.group(0) if found.group(0).endswith("\n") else found.group(0) + line.group(0)[len(line.group(0).rstrip("\r\n")):]
-    body = body[:line.start()] + prior + body[line.end():]
+    section, stop = table
+    found = before and HOOKS_LINE.search(original, before[0].end(), before[1])
+    prior = found[0] if found else ""
+    if prior and not prior.endswith("\n"):
+        prior += line[0][len(line[0].rstrip("\r\n")):]  # the line break the following text relies on
+    comment = text[line.start(1):line.end()] if line[1] else ""  # the user's, on a line of its own
+    body = text[section.end():line.start()] + prior + comment + text[line.end():stop]
     if before is None and not body.strip():
         return text[:section.start()] + text[stop:]
     return text[:section.end()] + body + text[stop:]
 
 
 def hooks_undone(text, reverted, original):
-    """Whether reverted holds the values of text with only features.hooks back to the original's. True
-    when one of them did not parse before the edit either: there is nothing to compare then."""
+    """If both inputs parse, require only features.hooks to revert."""
     values, before = toml_loads(text), toml_loads(original)
     if values is None or before is None:
         return True
@@ -563,12 +485,10 @@ def hooks_undone(text, reverted, original):
 
 
 def text_without_beyin(name, current, original, installed=None):
-    """AGENTS.md, CLAUDE.md or .codex/config.toml without Beyin's part: `original` (None: no file) when
-    the user added nothing, otherwise the file as it is with only that part taken out. `installed` is
-    what the install wrote, when the caller knows it."""
+    """Remove only the installed region. Return original bytes when the user added nothing."""
+    if line_endings_only(original, current):
+        return original  # nothing of V3's in it, whatever marker lines it carried before install
     if name in ("AGENTS.md", "CLAUDE.md"):
-        if line_endings_only(original, current):
-            return original  # nothing of V3's in it, whatever marker lines it carried before install
         outside = without_block(current.decode("utf-8"), name)
         if original is not None:
             same = comparable(outside) == comparable(without_block(original.decode("utf-8", errors="replace"), name))
@@ -577,11 +497,9 @@ def text_without_beyin(name, current, original, installed=None):
         if blank(outside) or (name == "CLAUDE.md" and outside.replace("\ufeff", "").strip() == "@AGENTS.md"):
             return None
         return outside.encode("utf-8")
-    if original is not None and line_endings_only(original, current):
-        return original
     prior = original.decode("utf-8") if original is not None else ""
     already_on = hooks_already_on(toml_loads(prior.removeprefix("\ufeff")))
-    if already_on and installed is not None and line_endings_only(original, installed):
+    if already_on and line_endings_only(original, installed):
         return current  # install added nothing (older versions rewrote the line), so all of it is the user's
     bom, text, doubled = without_bom(current.decode("utf-8"))
     reverted = text if doubled else unmanaged_toml(text, prior.removeprefix("\ufeff"))
@@ -595,34 +513,30 @@ def text_without_beyin(name, current, original, installed=None):
 
 
 def reverted_text(name, installed, current, target):
-    """What going back from an update leaves of a router or config.toml the user edited since: Beyin's
-    part is the one `target` (the bytes before the update; None: no file) holds, the user's additions
-    stay. The uninstall rule, for a release that may have had its own block. ValueError when Beyin's
-    part itself was changed."""
+    """Restore the previous block while preserving user edits outside it."""
     if name == ".codex/config.toml":
         return text_without_beyin(name, current, target)
     plain = lambda raw: raw.replace(b"\r\n", b"\n")
     if not owned_text_unchanged(name, plain(installed), plain(current), ()):
         raise ValueError("managed block changed")
-    if target is not None and comparable(without_block(plain(installed).decode("utf-8"), name)) != \
-            comparable(without_block(plain(target).decode("utf-8", "replace"), name)):
+    if target is None:
+        return text_without_beyin(name, current, None)
+    newer, older = plain(installed).decode("utf-8"), plain(target).decode("utf-8")
+    if comparable(without_block(newer, name)) != comparable(without_block(older, name)):
         raise ValueError("the update changed more than the block")
-    text = current.decode("utf-8")
-    older = AGENTS_BLOCK.findall(plain(target).decode("utf-8")) if target is not None else []
-    if not older:
-        return text_without_beyin(name, current, target)
-    if len(older) != 1 or AGENTS_BLOCK.search(text) is None:
+    old_blocks, new_blocks, now = (AGENTS_BLOCK.findall(text) for text in (older, newer, plain(current).decode("utf-8")))
+    if old_blocks and (now != new_blocks or len(old_blocks) != len(now)):
         raise ValueError("managed block changed")
-    block = older[0].replace("\n", "\r\n") if "\r\n" in AGENTS_BLOCK.search(text).group(0) else older[0]
-    return AGENTS_BLOCK.sub(lambda _: block, text).encode("utf-8")
+    if old_blocks == new_blocks:
+        return current
+    if not old_blocks:
+        return text_without_beyin(name, current, target)
+    blocks = iter(old_blocks)
+    return AGENTS_BLOCK.sub(lambda match: next(blocks).replace("\n", "\r\n" if "\r\n" in match.group(0) else "\n"),
+                            current.decode("utf-8")).encode("utf-8")
 
 
-# Hook files whose handlers run beside Beyin's on the same events, with the client that reads them.
-# Claude Code merges the checked-in settings.json with settings.local.json, where Beyin writes.
-OTHER_HOOK_FILES = {".claude/settings.local.json": "claude", ".claude/settings.json": "claude",
-                    ".codex/hooks.json": "codex", ".agents/hooks.json": "antigravity"}
-# Antigravity keys whose handlers are Beyin's: the current one and the one install retires.
-BEYIN_HOOK_KEYS = ("beyin-v3", "avenox-beyin")
+BEYIN_HOOK_KEYS = ("beyin-v3", "avenox-beyin")  # in Antigravity: the current one and the one install retires
 _V3_RUNNERS = (".claude/scripts/beyin_v3_hook.py", ".claude/scripts/beyin_v3_kiro.py")
 _ASSIGNMENT = _pattern(r"[A-Za-z_][A-Za-z0-9_]*=")
 _LABEL = _pattern(r"[\w.+@-]{1,64}")
@@ -636,30 +550,66 @@ OTHER_HOOKS_NOTE = (
     "Beyin'in kancasını harnesses/antigravity bileşenini hariç tutarak kapatmak.")
 
 
-def _command_words(text):
-    """Words of a hook command, slashes normalized; a Windows -EncodedCommand is decoded first
-    and a quoted shell snippet (sh -c "...") adds its own words."""
-    text = str(text)
-    match = re.search(r"-EncodedCommand\s+([A-Za-z0-9+/=]+)", text, re.I)
-    if match:
-        try:
-            script = base64.b64decode(match.group(1), validate=True).decode("utf-16le")
-        except (ValueError, UnicodeError):
-            return []
-        quoted = re.findall(r"'((?:[^']|'')*)'", script)
-        return [word.replace("''", "'").replace("\\", "/") for word in quoted] or script.replace("\\", "/").split()
-    text = text.replace("\\", "/")
+def _shell_words(text):
+    text = str(text).replace("\\", "/")
     try:
-        words = shlex.split(text)
+        return shlex.split(text)
     except ValueError:
-        words = text.split()
+        return text.split()
+
+
+def hook_words(text):
+    words = _shell_words(text)
     for word in list(words):
         if any(character.isspace() for character in word):
-            try:
-                words.extend(shlex.split(word))
-            except ValueError:
-                words.extend(word.split())
+            words.extend(_shell_words(word))
     return words
+
+
+def encoded_script(command):
+    """The PowerShell text inside a Windows -EncodedCommand hook, "" if it cannot be read; None for any other command."""
+    match = re.search(r"-EncodedCommand\s+([A-Za-z0-9+/=]+)", str(command), re.I)
+    try:
+        return match and base64.b64decode(match[1], validate=True).decode("utf-16le")
+    except (ValueError, UnicodeError):
+        return ""
+
+
+def _command_words(text):
+    """Handle PowerShell EncodedCommand before normalizing slashes."""
+    script = encoded_script(text)
+    if script is None:
+        return hook_words(text)
+    quoted = re.findall(r"'((?:[^']|'')*)'", script)
+    return [word.replace("''", "'").replace("\\", "/") for word in quoted] or script.replace("\\", "/").split()
+
+
+def hook_commands(argv, guard=False):
+    """Guard missing scripts for clients that block prompts on exit 2. Codex pins the plain command."""
+    if any(any(c in str(value) for c in "\n\r\x00") for value in argv):
+        raise ValueError("Newlines or NUL in command paths are unsupported")
+    portable_argv = [str(value).replace("\\", "/") if os.name == "nt" else str(value) for value in argv]
+    posix = shlex.join(portable_argv)
+    if guard:
+        posix = "test -f " + shlex.quote(portable_argv[1]) + " && exec " + posix + " ; exit 0"
+    # EncodedCommand keeps cmd.exe from evaluating metacharacters in paths. PowerShell also treats
+    # typographic quotes as delimiters.
+    quote_map = str.maketrans({quote: quote * 2 for quote in "'‘’‚‛"})
+    script = "& " + " ".join("'" + str(value).translate(quote_map) + "'" for value in argv)
+    script += "; exit $LASTEXITCODE"
+    if guard:
+        # Not Test-Path: a cmdlet loads its module first, and this runs before every message.
+        script = "if (-not [IO.File]::Exists('" + str(argv[1]).translate(quote_map) + "')) { exit 0 }; " + script
+    encoded = base64.b64encode(script.encode("utf-16le")).decode()
+    launcher = "powershell.exe"
+    if os.name == "nt":
+        import subprocess
+        windows_root = os.environ.get("SYSTEMROOT") or os.environ.get("WINDIR") or r"C:\Windows"
+        # Forward slashes survive Git Bash too.
+        launcher_path = str(Path(windows_root) / "System32/WindowsPowerShell/v1.0/powershell.exe").replace("\\", "/")
+        launcher = subprocess.list2cmdline([launcher_path])
+    windows = launcher + " -NoProfile -NonInteractive -EncodedCommand " + encoded
+    return posix, windows
 
 
 def _handler_texts(handler):
@@ -671,8 +621,6 @@ def _handler_texts(handler):
 
 
 def _beyin_handler(handler, commands, kept):
-    """A handler Beyin wrote (its recorded command, or its V3 runner wherever it lives) or a
-    legacy runner the user chose to keep next to V3 (kept_legacy)."""
     texts = _handler_texts(handler)
     if any(text in commands for text in texts):
         return True
@@ -682,13 +630,7 @@ def _beyin_handler(handler, commands, kept):
 
 
 def hook_label(handler):
-    """A short name for a hook handler that never carries its arguments or environment.
-
-    Read only from positions that name what runs: the program, or the script (or `-m` module)
-    an interpreter is told to run, or the program of a shell's `-c` snippet. An argument is never
-    taken for the handler, even one that looks like a script (`othermem --token gizli.py` is
-    `othermem`): a flag this function does not know may take the next word as its value, so the
-    interpreter's own name is shown instead. "komut" when the name looks unsafe."""
+    """Show only a program or script name. An unknown option can take a secret argument."""
     kind = handler.get("type", "command")
     if kind != "command":
         return kind if isinstance(kind, str) and re.fullmatch(r"[A-Za-z][\w-]{0,19}", kind) else "hook"
@@ -703,13 +645,6 @@ def hook_label(handler):
     policies = {"bypass", "remotesigned", "unrestricted", "allsigned", "restricted", "undefined", "default"}
     wrappers = {"env", "exec", "command", "nohup", "time"}
     guards = {"test", "[", "true", ":", "cd", "exit", "set"}
-
-    def words_of(text):
-        text = str(text).replace("\\", "/")
-        try:
-            return shlex.split(text)
-        except ValueError:
-            return text.split()
 
     def base(word):
         return word.rstrip("/").rsplit("/", 1)[-1]
@@ -747,7 +682,7 @@ def hook_label(handler):
                         rest[index + 1].casefold() in policies:
                     index += 2
                 elif name in shells and word == "-c":
-                    return label(words_of(rest[index + 1]), depth + 1) if depth < 2 and index + 1 < len(rest) else program
+                    return label(_shell_words(rest[index + 1]), depth + 1) if depth < 2 and index + 1 < len(rest) else program
                 elif ((python and word == "-m") or (powershell and folded == "-file")) and index + 1 < len(rest):
                     return base(rest[index + 1])
                 elif word.startswith("-"):
@@ -757,12 +692,11 @@ def hook_label(handler):
             return program
         return None
 
-    result = label(words_of(texts[0]), 0) if texts else None
+    result = label(_shell_words(texts[0]), 0) if texts else None
     return result if result and _LABEL.fullmatch(result) else "komut"
 
 
 def _hook_entries(name, data):
-    """(beyin_key, event, handler) for every handler of a parsed hook file."""
     if name == ".agents/hooks.json":
         sets = [(key, value) for key, value in data.items() if isinstance(value, dict)]
     else:
@@ -777,89 +711,67 @@ def _hook_entries(name, data):
                         yield key in BEYIN_HOOK_KEYS, event, handler
 
 
-def other_hooks(files, commands=(), kept=()):
-    """Handlers of other tools registered on an event where Beyin's own handler runs too, in the
-    same client. files maps a hook file name (OTHER_HOOK_FILES) to its parsed JSON. Each row names
-    the file, the event and a shortened handler name (hook_label); never the command line, which
-    can carry tokens in its arguments or environment. Information only: nothing is changed."""
-    commands = [command for command in commands if isinstance(command, str)]
-    kept = [path for path in kept if isinstance(path, str)]
-    beyin_events, found = {}, []
-    for name, data in files.items():
-        client = OTHER_HOOK_FILES.get(name)
-        if client is None or not isinstance(data, dict):
-            continue
-        for beyin_key, event, handler in _hook_entries(name, data):
-            if beyin_key or _beyin_handler(handler, commands, kept):
-                beyin_events.setdefault(client, set()).add(event)
-            else:
-                found.append((client, name, event, handler))
-    rows = []
-    for client, name, event, handler in found:
-        row = {"file": name, "event": event, "handler": hook_label(handler)}
-        if event in beyin_events.get(client, ()) and row not in rows:
-            rows.append(row)
-    return rows
+def _recorded_commands(record):
+    commands = record.get("commands") if isinstance(record, dict) else None
+    return commands if isinstance(commands, list) else []
 
 
-def other_hooks_in(vault, record):
-    """other_hooks for an installed vault: reads its hook files and this machine's install record."""
-    files = {}
-    for name in OTHER_HOOK_FILES:
-        path = vault / name
-        try:
-            if path.is_file():
-                files[name] = json.loads(path.read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError, UnicodeError):
-            continue  # an unreadable hook file is hook_paths' finding
-    commands = record.get("commands") if isinstance(record.get("commands"), list) else []
-    kept = record.get("kept_legacy") if isinstance(record.get("kept_legacy"), list) else []
-    return other_hooks(files, commands, kept)
-
-
-def beyin_registrations(files, commands=()):
-    """Beyin's own handlers still registered in parsed Claude Code and Codex hook files
-    ({name: data}): [{"file", "events"}]. A recorded command or the V3 runner wherever it lives
-    counts; a legacy runner the user kept is theirs. Used where Beyin leaves a hook file to the
-    user (`replaced`, held, or an `off` it could not verify): a registration there still runs."""
-    commands = [command for command in commands if isinstance(command, str)]
-    rows = []
-    for name, data in files.items():
-        if OTHER_HOOK_FILES.get(name) not in ("claude", "codex") or not isinstance(data, dict):
-            continue
-        events = []
-        for _key, event, handler in _hook_entries(name, data):
-            if event not in events and _beyin_handler(handler, commands, ()):
-                events.append(event)
-        if events:
-            rows.append({"file": name, "events": events})
-    return rows
-
-
-def beyin_registrations_in(vault, names, record):
-    """beyin_registrations for the named hook files of a vault, with this machine's record."""
+def _read_hook_files(vault, names, *, required=None):
+    """Skip unreadable settings except the file whose missing hooks would be restored."""
     files = {}
     for name in names:
         path = Path(vault) / name
         try:
             if path.is_file():
                 files[name] = json.loads(path.read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError, UnicodeError):
-            continue  # an unreadable hook file is hook_paths' finding
-    commands = record.get("commands") if isinstance(record, dict) and isinstance(record.get("commands"), list) else []
-    return beyin_registrations(files, commands)
+        except (OSError, ValueError):
+            if path == required:
+                raise
+    return files
 
 
-# The per-client hook files Beyin shares with the user, and the part that switches each off. A file that is
-# Beyin's alone (.kiro/hooks, the adapters) is changed_files' finding when it goes missing.
-_CLIENT_HOOKS = (("claude", (".claude/settings.local.json", ".claude/settings.json"), "hooks/claude"),
-                 ("codex", (".codex/hooks.json",), "hooks/codex"),
-                 ("antigravity", (".agents/hooks.json",), "harnesses/antigravity"))
+def other_hooks(files, commands=(), kept=()):
+    """Label other handlers on shared events without exposing command arguments."""
+    kept = [path for path in kept if isinstance(path, str)]
+    entries = [(name, event, handler, beyin_key or _beyin_handler(handler, commands, kept))
+               for name, data in files.items() if name in OTHER_HOOK_FILES and isinstance(data, dict)
+               for beyin_key, event, handler in _hook_entries(name, data)]
+    shared = {(OTHER_HOOK_FILES[name], event) for name, event, _, beyin in entries if beyin}
+    rows = []
+    for name, event, handler, beyin in entries:
+        if beyin or (OTHER_HOOK_FILES[name], event) not in shared:
+            continue
+        row = {"file": name, "event": event, "handler": hook_label(handler)}
+        if row not in rows:
+            rows.append(row)
+    return rows
+
+
+def other_hooks_in(vault, record):
+    kept = record.get("kept_legacy") if isinstance(record.get("kept_legacy"), list) else []
+    return other_hooks(_read_hook_files(vault, OTHER_HOOK_FILES), _recorded_commands(record), kept)
+
+
+def beyin_registrations(files, commands=()):
+    """Current Claude and Codex registrations. Kept legacy runners belong to the user."""
+    commands = [command for command in commands if isinstance(command, str)]
+    rows = []
+    for name, data in files.items():
+        if OTHER_HOOK_FILES.get(name) not in ("claude", "codex") or not isinstance(data, dict):
+            continue
+        events = dict.fromkeys(event for _key, event, handler in _hook_entries(name, data)
+                               if _beyin_handler(handler, commands, ()))
+        if events:
+            rows.append({"file": name, "events": list(events)})
+    return rows
+
+
+def beyin_registrations_in(vault, names, record):
+    return beyin_registrations(_read_hook_files(vault, names), _recorded_commands(record))
 
 
 def _globally_registered(client, vault, unreadable=True):
-    """True when the client's own settings in the home folder start Beyin for this vault (a hook the user
-    moved there), and `unreadable` when they cannot be read. The bridge never serves the vault."""
+    """Count direct registrations for this vault, excluding the global bridge."""
     from beyin_v3_bridge import global_hook_path, hook_arguments
     try:
         path = global_hook_path(client)
@@ -878,34 +790,19 @@ def _globally_registered(client, vault, unreadable=True):
 
 
 def registered_elsewhere(vault, record):
-    """Deleted hook files whose client another settings file still starts Beyin for: nothing is missing."""
-    vault, found = Path(vault).resolve(), set()
-    commands = record.get("commands") if isinstance(record.get("commands"), list) else []
-    for client, names, _part in _CLIENT_HOOKS:
-        if os.path.lexists(vault / names[0]):
-            continue
-        try:
-            here = any(_beyin_handler(handler, commands, ())
-                       for name in names[1:] if os.path.lexists(vault / name)
-                       for _key, _event, handler in _hook_entries(
-                           name, json.loads((vault / name).read_text(encoding="utf-8-sig"))))
-        except (OSError, ValueError, AttributeError, TypeError):
-            here = False
-        if here or _globally_registered(client, vault, unreadable=False):
-            found.add(names[0])
-    return found
+    """Only a confirmed local or global registration clears a deleted-file warning."""
+    vault = Path(vault).resolve()
+    return {names[0] for client, names, _ in _CLIENT_HOOKS
+            if not os.path.lexists(vault / names[0])
+            and (beyin_registrations_in(vault, names[1:], record)
+                 or _globally_registered(client, vault, unreadable=False))}
 
 
 def missing_registrations(vault, record, lifecycle, excluded):
-    """Clients whose hook registration this machine installed and that is gone from the vault, so
-    their sessions run without Beyin: [{"client", "file", "part", "reason"}].
-
-    Silent for a client that never sent an event here (the installer registers every client), one
-    switched off, excluded, held or taken over (`replaced`), and one registered in the home folder.
-    An unreadable hook file is hook_paths' finding."""
+    """Report only active clients with a readable configuration and no remaining registration."""
     from beyin_v3_parts import unmanaged_hooks
     vault = Path(vault).resolve()
-    commands = record.get("commands") if isinstance(record.get("commands"), list) else []
+    commands = _recorded_commands(record)
     installed = record.get("files") if isinstance(record.get("files"), dict) else {}
     skipped, rows = unmanaged_hooks(vault), []
     for client, names, part in _CLIENT_HOOKS:
@@ -927,28 +824,19 @@ def missing_registrations(vault, record, lifecycle, excluded):
 
 
 def lost_registrations_in(vault, record, skipped=()):
-    """Beyin's groups the install wrote for Claude Code and Codex on events where that client has no
-    Beyin handler any more: {file: {event: [group, ...]}}.
-
-    These files hold the user's settings too, so changed_files leaves them out, and a file without
-    our entries has no path that hook_paths could find stale. The person may have deleted the file
-    to reset permissions, or another tool rewrote it. An event registered in another settings file
-    of the same client is not lost. skipped names the files .beyin-parts.json leaves to the user."""
-    commands = record.get("commands") if isinstance(record.get("commands"), list) else []
-    commands = [command for command in commands if isinstance(command, str)]
-    found = {}
-    for name in (".claude/settings.local.json", ".codex/hooks.json"):
+    """Installed groups for events missing across all settings files of the same client."""
+    commands, found = _recorded_commands(record), {}
+    for _client, names, _part in _CLIENT_HOOKS[:2]:
+        name = names[0]
         item = record.get("files", {}).get(name)
         if name in skipped or not isinstance(item, dict) or not item.get("installed_content"):
             continue
         try:
             installed = json.loads(base64.b64decode(item["installed_content"]))
-            if (vault / name).is_file():
-                json.loads((vault / name).read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError, UnicodeError):
-            continue  # an unreadable hook file is hook_paths' finding
-        same_client = [other for other, client in OTHER_HOOK_FILES.items() if client == OTHER_HOOK_FILES[name]]
-        present = {event for row in beyin_registrations_in(vault, same_client, record) for event in row["events"]}
+            files = _read_hook_files(vault, names, required=vault / name)
+        except (OSError, ValueError):
+            continue
+        present = {event for row in beyin_registrations(files, commands) for event in row["events"]}
         lost = {}
         for event, groups in (installed.get("hooks") or {}).items():
             for group in groups if event not in present else ():

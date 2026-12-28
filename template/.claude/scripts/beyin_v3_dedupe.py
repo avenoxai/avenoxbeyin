@@ -1,38 +1,13 @@
-"""Session-scoped context deduplication (#363): prevent re-injecting already delivered records.
+"""Remember hashes of delivered note windows per harness and session until compaction or exit (#363, #83).
 
-Each session tracks delivered records under `<state>/session-delivery/`, named by the hash
-of harness and session id. The file holds only `{version, harness, at, records: {id: {sha, windows}}, receipt, notice, learning}`;
-the raw session id is not stored. A record is a duplicate only if its id, its source_sha256 and its
-text window match a delivery earlier in the active session. If the source file was edited on disk, its
-sha256 changes and the note is delivered again.
-
-The latest receipt block that a turn appends after its records is a session fact as well: `receipt`
-is the sha256 of the receipt text last delivered, so the same receipt is said once per session and
-again only when a new receipt (or an edited one) changes that text, or after the ledger is cleared.
-The receipt coverage notice (`Prior checkpoints may lack structured receipts ...`) is also tracked
-under `notice`, independently of the `context-dedupe` toggle (#960): the session hears it once and
-not again on later turns even when its count changes, until the ledger is cleared on compaction or
-session end. A separate boolean marks a learning review hint that reached this session, without
-saving the source or claim. Older releases ignore these keys and still read the records.
-
-Turn context is passage based (#83): one long note answers different prompts with different windows
-under the same id and sha. A window is keyed by the hash of its first WINDOW_PREFIX characters, which
-budget clipping never touches (the smallest excerpt keeps 150), so another section of a note already
-seen is still delivered while the same window, clipped or not, is held back. A note delivered in full
-is marked WHOLE instead: every section of that revision is already in the session. Not so for a client
-in SILENT_COMPACTION, whose ledger outlives what the session still holds.
-A note may leave in another form than the search had it (less room, another start), so a section is also
-kept by the hash of its whole text: what the final text would repeat word for word is held back as well.
-The ledger keeps at most MAX_RECORDS ids and MAX_WINDOWS windows per id (oldest dropped first), so it
-never outgrows MAX_FILE_BYTES and silently resets; session files older than MAX_AGE_SECONDS are pruned
-on write.
-
-The toggle lives in `<state>/context-dedupe.json` (default off), never in `.beyin-preferences.json`:
-an older release rejects unknown preference keys, so a rollback would break its doctor and hooks.
-Every function here fails open: any error in reading or writing the ledger returns all records as novel
-and the receipt as new.
-The session ledger is cleared on compaction (PreCompact or SessionStart with source: compact) and on SessionEnd.
+A clipped passage keeps its prefix. A whole revision also covers other passages unless
+the client compacts silently. Exact hashes catch repeats after the final render.
+An unreadable ledger suppresses nothing. Notices are independent of the note toggle (#960).
+The toggle has its own file: an older release rejects an unknown key in .beyin-preferences.json, so a
+rollback would break its doctor and hooks.
 """
+from contextlib import suppress
+from copy import copy
 import hashlib
 import json
 import os
@@ -51,8 +26,8 @@ DELIVERY_DIR = 'session-delivery'
 MAX_SESSIONS = 128
 MAX_AGE_SECONDS = 24 * 3600
 MAX_FILE_BYTES = 262144
-MAX_RECORDS = 512    # ~140 bytes per id with one window: far below MAX_FILE_BYTES
-MAX_WINDOWS = 16     # keys remembered per id, two for each section delivered, one more for a joined passage
+MAX_RECORDS = 256    # up to ~750 bytes per id: below MAX_FILE_BYTES
+MAX_WINDOWS = 32     # keys remembered per id: one for each passage a turn showed and one for its whole text
 WHOLE = '*'          # stands for every window of a revision delivered in full
 SILENT_COMPACTION = frozenset(('hermes', 'kiro'))  # they compact without sending any event
 WINDOW_PREFIX = 150  # beyin_v3.MIN_CONTEXT_TEXT: clipping keeps at least this much of a window
@@ -94,176 +69,134 @@ def read_settings(state):
 
 
 def read_file(state):
-    """read_settings without the environment variable: what the file itself says."""
     path = Path(state) / SETTINGS_FILE
-    if not path.exists() and not path.is_symlink():
-        return False, True
     try:
-        if path.is_symlink():
-            raise ValueError('symlink')
-        data = json.loads(path.read_text(encoding='utf-8-sig'))
-        if not isinstance(data, dict) or set(data) - {'schema', 'enabled'} or data.get('schema', 1) != 1 \
-                or type(data.get('enabled')) is not bool:
-            raise ValueError('shape')
-        return data['enabled'], True
+        data = None if path.is_symlink() else json.loads(path.read_text(encoding='utf-8-sig'))
+    except FileNotFoundError:
+        return False, True
     except (ValueError, OSError):
         return False, False
+    valid = (isinstance(data, dict) and not set(data) - {'schema', 'enabled'} and data.get('schema', 1) == 1
+             and type(data.get('enabled')) is bool)
+    return valid and data['enabled'], valid
 
 
 def save_settings(state, enabled):
-    """Atomically persist enabled setting."""
     if type(enabled) is not bool:
         raise ValueError('enabled must be boolean')
     path = Path(state) / SETTINGS_FILE
-    folder = path.parent
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     write_file(path, (json.dumps({'schema': 1, 'enabled': enabled}) + '\n').encode('utf-8'), mode=0o600)
 
 
 def is_enabled(state):
-    """Convenience predicate for hook fastpath."""
-    enabled, _ = read_settings(state)
-    return enabled
+    return read_settings(state)[0]
+
+
+def receipt_once(state, harness):
+    """A rewind keeps the opening of these clients and a compaction repeats it. Notes need the toggle: no hook
+    says that a rewind took one out."""
+    return is_enabled(state) or _default_receipt(state, harness)
+
+
+def _default_receipt(state, harness):
+    return harness in ('claude', 'codex') and not os.path.lexists(Path(state) / SETTINGS_FILE)
 
 
 def _window(record):
     text = record.get('text')
     text = text if isinstance(text, str) else ''
-    return hashlib.sha256(text[:WINDOW_PREFIX].encode('utf-8')).hexdigest()[:16]
+    return receipt_key(text[:WINDOW_PREFIX])[:16]
 
 
 def _exact(record):
-    return '=' + hashlib.sha256(str(record.get('text')).encode('utf-8')).hexdigest()[:16]
+    return '=' + receipt_key(str(record.get('text')))[:16]
 
 
 def _holds(record, passage):
-    """Whether the delivered text carries this passage; its heading may be shared, so only the body counts."""
-    text = str(passage.get('text'))
-    return (text.partition('\n\n')[2] or text) in str(record.get('text'))
+    """A shared heading alone does not count as a delivered passage."""
+    from beyin_v3 import CONTEXT_MARKER
+    text, shown = str(passage.get('text')), str(record.get('text'))
+    return (text.partition('\n\n')[2] or text) in shown or bool(shown) and shown.removesuffix(CONTEXT_MARKER) in text
 
 
 def receipt_key(receipt):
-    """Stable key of a rendered receipt block: its text names the receipt source and carries its body."""
     return hashlib.sha256(receipt.encode('utf-8')).hexdigest()
 
 
 def _read_ledger(path, now=None):
-    """Records, receipt key, coverage key and learning notice flag for this session."""
+    """Return revision windows and independently delivered markers."""
+    empty = {}, {}
+    if path is None:
+        return empty
     try:
-        if path is None:
-            return {}, None, None, False
         info = os.lstat(path)
-        if (stat.S_ISLNK(info.st_mode) or getattr(info, 'st_reparse_tag', 0)
-                or not stat.S_ISREG(info.st_mode) or info.st_size > MAX_FILE_BYTES):
-            return {}, None, None, False
+        if not stat.S_ISREG(info.st_mode) or getattr(info, 'st_reparse_tag', 0) or info.st_size > MAX_FILE_BYTES:
+            return empty
         now = time.time() if now is None else now
         with open(path, 'rb') as handle:
             opened = os.fstat(handle.fileno())
             if (not stat.S_ISREG(opened.st_mode) or not os.path.samestat(info, opened)
                     or opened.st_size > MAX_FILE_BYTES):
-                return {}, None, None, False
+                return empty
             raw = handle.read(MAX_FILE_BYTES + 1)
         if len(raw) > MAX_FILE_BYTES:
-            return {}, None, None, False
+            return empty
         value = json.loads(raw.decode('utf-8-sig'))
         if not isinstance(value, dict) or value.get('version') != 1:
-            return {}, None, None, False
-        at = value.get('at')
-        if type(at) not in (int, float) or not 0 <= now - at < MAX_AGE_SECONDS:
-            return {}, None, None, False
-        records = value.get('records')
-        if not isinstance(records, dict):
-            return {}, None, None, False
-        receipt = value.get('receipt')
-        notice = value.get('notice')
-        return ({rid: entry for rid, entry in records.items()
-                 if isinstance(entry, dict) and isinstance(entry.get('sha'), str)
-                 and isinstance(entry.get('windows'), list)},
-                receipt if isinstance(receipt, str) else None,
-                notice if isinstance(notice, str) else None, value.get('learning') is True)
+            return empty
+        at, records = value.get('at'), value.get('records')
+        if type(at) not in (int, float) or not 0 <= now - at < MAX_AGE_SECONDS or not isinstance(records, dict):
+            return empty
+        markers = {key: value[key] for key in ('receipt', 'notice') if isinstance(value.get(key), str)}
+        if value.get('learning') is True:
+            markers['learning'] = True
+        return {rid: entry for rid, entry in records.items()
+                if isinstance(entry, dict) and isinstance(entry.get('sha'), str)
+                and isinstance(entry.get('windows'), list)}, markers
     except (OSError, ValueError):
-        return {}, None, None, False
-
-
-def filter_novel(state, harness, session, records, now=None):
-    """Separate records into (novel, duplicates).
-
-    A record is a duplicate only if both its id and its source_sha256 were already recorded
-    in this session's delivery ledger. Fail open: on any error, all records are novel.
-    """
-    if not records:
-        return [], []
-    if not is_enabled(state):
-        return list(records), []
-    path = _session_file(state, harness, session)
-    if path is None:
-        return list(records), []
-    delivered = _read_ledger(path, now=now)[0]
-    if not delivered:
-        return list(records), []
-    novel, duplicates = [], []
-    for r in records:
-        if not isinstance(r, dict):
-            novel.append(r)
-            continue
-        rid = r.get('id')
-        sha = r.get('source_sha256')
-        entry = delivered.get(rid) if rid and sha else None
-        if entry is not None and entry['sha'] == sha and (WHOLE in entry['windows'] or _window(r) in entry['windows']):
-            duplicates.append(r)
-        else:
-            novel.append(r)
-    return novel, duplicates
+        return empty
 
 
 def drop_delivered(state, harness, session, context, now=None):
-    """Return (context without held-back records, duplicates).
-
-    The returned context keeps the same type, unclipped `sources`, and the `wider`, `extensions`
-    and `evidence` attributes of kept records (beyin_v3.PackedContext), so render_context repacks
-    them from the originals and hands the budget of the held-back records to the new ones instead
-    of re-clipping earlier clips.
-
-    A record that joins two passages opens with the earlier one in the note, so a session that
-    was given only that one would lose the other without a word. The one it lacks goes alone.
-    """
-    duplicates = filter_novel(state, harness, session, list(context.get('records') or []), now=now)[1]
-    passages = passages_of(context) if duplicates else {}
-    if passages:
-        delivered = _read_ledger(_session_file(state, harness, session), now=now)[0]
-        unseen = {}
-        for r in duplicates:
-            windows = delivered[r['id']]['windows']
-            missing = [p for p in passages.get(r['id'], ()) if _window(p) not in windows]
-            if missing and WHOLE not in windows and (_exact(r) not in windows or not _holds(r, missing[0])):
-                unseen[r['id']] = missing[0]
-        if unseen:
-            context = _swapped(context, unseen)
-            duplicates = [r for r in duplicates if r['id'] not in unseen]
+    """Use one ledger snapshot for both notes and passages. Prefer a missing match to dropping a note."""
+    records = list(context.get('records') or [])
+    enabled = is_enabled(state)
+    delivered = _read_ledger(_session_file(state, harness, session), now)[0] if enabled and records else {}
+    passages = passages_of(context) if enabled else {}
+    duplicates, unseen, wider = [], {}, dict(getattr(context, 'wider', {}))
+    for r in records:
+        rid = r.get('id')
+        entry = delivered.get(rid)
+        if not entry or entry['sha'] != r.get('source_sha256'):
+            continue
+        windows = entry['windows']
+        given = []
+        if rid in passages and WHOLE not in windows:
+            exact = _exact(r) in windows
+            given = [p for p in passages[rid] if _window(p) in windows or exact and _holds(r, p)]
+        if given:
+            missing = [p for p in context.matching[rid] if p not in given]
+            if missing:
+                unseen[rid] = missing[0]
+                wider[rid] = [w for w in wider.get(rid, ()) if not any(_holds(w, p) for p in given)]
+                continue
+        if given or rid and entry['sha'] and (WHOLE in windows or _window(r) in windows):
+            duplicates.append(r)
+    if unseen:
+        context = copy(context)
+        context['records'] = [unseen.get(r.get('id'), r) for r in records]
+        context.sources = tuple(unseen.get(s['id'], s) for s in getattr(context, 'sources', ()))
+        context.wider = wider
     return _without(context, duplicates)
 
 
 def passages_of(context):
-    """id -> (best passage, second passage), each a record of its own, for the records that have both."""
-    seconds = getattr(context, 'seconds', None) or {}
-    return {s['id']: (s, seconds[s['id']]) for s in getattr(context, 'sources', ()) if s.get('id') in seconds}
-
-
-def _swapped(context, replacements):
-    """The context with these records (id -> record) in place of its own, in the same rank order."""
-    swapped = type(context)(context)
-    swapped.__dict__.update(context.__dict__)
-    swapped['records'] = [replacements.get(r.get('id'), r) if isinstance(r, dict) else r
-                          for r in context['records']]
-    swapped.sources = tuple(replacements.get(s['id'], s) for s in getattr(context, 'sources', ()))
-    for name in ('wider', 'extensions'):  # both lead with the passage the session already has
-        setattr(swapped, name, {key: value for key, value in getattr(context, name, {}).items()
-                                if key not in replacements})
-    return swapped
+    beside = getattr(context, 'beside', {})
+    return {key: [*found, *beside.get(key, ())] for key, found in getattr(context, 'matching', {}).items()}
 
 
 def drop_repeated(state, harness, session, context, shown, now=None):
-    """drop_delivered for the records as rendered: the ones this session was given word for word before."""
     delivered = _read_ledger(_session_file(state, harness, session), now=now)[0] if is_enabled(state) else {}
     held = {r['id'] for r in shown if (entry := delivered.get(r.get('id')))
             and entry['sha'] == r.get('source_sha256') and _exact(r) in entry['windows']}
@@ -275,74 +208,54 @@ def _without(context, duplicates):
         return context, []
     records = list(context.get('records') or [])
     held = {id(r) for r in duplicates}
-    novel = [r for r in records if id(r) not in held]
-    kept = type(context)(context)
-    kept['records'] = novel
-    sources = getattr(context, 'sources', ())
-    if len(sources) == len(records):
-        kept.sources = tuple(s for s, r in zip(sources, records) if id(r) not in held)
-    kept_ids = {r.get('id') for r in novel if isinstance(r, dict)}
-    # Every per-record attribute travels with its kept record (#530, #574): the
-    # final envelope repacks from these, so a dropped record must not take a
-    # retained record's second passage, extensions or evidence ranges with it.
-    for name in ('wider', 'seconds', 'extensions', 'evidence', 'local_feedback'):
-        value = getattr(context, name, None)
+    kept = copy(context)
+    kept['records'] = [r for r in records if id(r) not in held]
+    ids = {r.get('id') for r in kept['records']}
+    # Every per-record attribute travels with its kept record (#530, #574): the final envelope repacks from these.
+    for name, value in getattr(context, '__dict__', {}).items():
         if isinstance(value, dict):
-            setattr(kept, name, {key: item for key, item in value.items() if key in kept_ids})
+            setattr(kept, name, {key: item for key, item in value.items() if key in ids})
+        elif name in ('sources', 'scores') and value is not None:
+            fits = len(value) == len(records)
+            setattr(kept, name, tuple(item for item, r in zip(value, records) if id(r) not in held) if fits
+                    else getattr(type(context), name))
     return kept, duplicates
 
 
 def receipt_delivered(state, harness, session, receipt, now=None):
-    """True only if this exact receipt text was already delivered in the session. Fail open: False."""
-    if not isinstance(receipt, str) or not receipt or not is_enabled(state):
-        return False
-    path = _session_file(state, harness, session)
-    if path is None:
-        return False
-    return _read_ledger(path, now=now)[1] == receipt_key(receipt)
+    return (isinstance(receipt, str) and bool(receipt) and receipt_once(state, harness)
+            and _read_ledger(_session_file(state, harness, session), now)[1].get('receipt') == receipt_key(receipt))
 
 
 def notice_delivered(state, harness, session, notice, now=None):
-    """True only if this notice key was already delivered in the session.
-
-    Applies regardless of the context-dedupe toggle (#960). Fail open: False.
-    """
-    if not isinstance(notice, str) or not notice:
-        return False
-    path = _session_file(state, harness, session)
-    if path is None:
-        return False
-    return _read_ledger(path, now=now)[2] == receipt_key(notice)
+    return (isinstance(notice, str) and bool(notice)
+            and _read_ledger(_session_file(state, harness, session), now)[1].get('notice') == receipt_key(notice))
 
 
 def learning_delivered(state, harness, session, now=None):
-    """Learning and receipt coverage notices must not clear each other."""
-    return _read_ledger(_session_file(state, harness, session), now=now)[3]
+    return 'learning' in _read_ledger(_session_file(state, harness, session), now)[1]
 
 
 def record_delivered(state, harness, session, records, now=None, receipt=None, notice=None, *, learning=False, passages=None):
-    """Update the session delivery ledger with newly delivered records and, when the turn
-    showed them, the receipt and notice keys. `passages` (passages_of) names the passages a
-    delivered record may join, so each one it holds counts as given.
-
-    Records and receipts are recorded only when context-dedupe is enabled; session notices
-    are always recorded so they stay once-per-session even when dedupe is off (#960). Fail open.
-    """
-    if not is_enabled(state):
-        records, receipt = [], None
-    receipt = receipt_key(receipt) if isinstance(receipt, str) and receipt else None
-    notice = receipt_key(notice) if isinstance(notice, str) and notice else None
-    if not records and receipt is None and notice is None and not learning:
+    enabled = is_enabled(state)
+    if not enabled:
+        records = []
+    added = {}
+    if isinstance(receipt, str) and receipt and (enabled or _default_receipt(state, harness)):
+        added['receipt'] = receipt_key(receipt)
+    if isinstance(notice, str) and notice:
+        added['notice'] = receipt_key(notice)
+    if learning:
+        added['learning'] = True
+    if not records and not added:
         return
     now = time.time() if now is None else now
     path = _session_file(state, harness, session, create=True)
     if path is None:
         return
-    existing, delivered_receipt, delivered_notice, delivered_learning = _read_ledger(path, now=now)
-    changed = ((receipt is not None and receipt != delivered_receipt)
-               or (notice is not None and notice != delivered_notice) or (learning and not delivered_learning))
-    receipt = receipt or delivered_receipt
-    notice = notice or delivered_notice
+    existing, markers = _read_ledger(path, now)
+    changed = any(markers.get(k) != v for k, v in added.items())
+    markers.update(added)
     for r in records:
         if not (isinstance(r, dict) and r.get('id') and isinstance(r.get('source_sha256'), str)):
             continue
@@ -356,66 +269,44 @@ def record_delivered(state, harness, session, records, now=None, receipt=None, n
         changed = True
     if not changed:
         return
-    for rid in list(existing)[:max(0, len(existing) - MAX_RECORDS)]:
+    for rid in list(existing)[:-MAX_RECORDS]:
         del existing[rid]
-    payload = {
-        'version': 1,
-        'harness': harness,
-        'at': now,
-        'records': existing,
-    }
-    if receipt is not None:
-        payload['receipt'] = receipt
-    if notice is not None:
-        payload['notice'] = notice
-    if learning or delivered_learning:
-        payload['learning'] = True
-    try:
-        parent = path.parent
+    payload = {'version': 1, 'harness': harness, 'at': now, 'records': existing}
+    payload.update((k, markers[k]) for k in ('receipt', 'notice', 'learning') if k in markers)
+    with suppress(OSError, ValueError):
         files = []
-        for candidate in parent.glob('*.json'):
-            if candidate == path or _is_link_or_reparse(candidate):
+        for candidate in path.parent.glob('*.json'):
+            if candidate == path:
                 continue
             try:
-                info = os.lstat(candidate)
-                if not stat.S_ISREG(info.st_mode):
-                    continue
-                mtime = info.st_mtime
+                info = candidate.lstat()
             except OSError:
                 continue  # another hook removed it meanwhile
-            if now - mtime >= MAX_AGE_SECONDS:
+            if not stat.S_ISREG(info.st_mode) or getattr(info, 'st_reparse_tag', 0):
+                continue
+            if now - info.st_mtime >= MAX_AGE_SECONDS:
                 candidate.unlink(missing_ok=True)
             else:
-                files.append((mtime, candidate))
+                files.append((info.st_mtime, candidate))
         files.sort(key=lambda item: item[0], reverse=True)
         for _, candidate in files[MAX_SESSIONS - 1:]:
             candidate.unlink(missing_ok=True)
         write_file(path, (json.dumps(payload) + '\n').encode('utf-8'), mode=0o600, durable=False)
-    except (OSError, ValueError):
-        pass
 
 
 def reset_session(state, harness, session):
-    """Remove the delivery ledger for a session (e.g. on compaction or session end)."""
-    try:
+    with suppress(OSError, ValueError):
         path = _session_file(state, harness, session)
         if path is not None and stat.S_ISREG(os.lstat(path).st_mode):
             path.unlink(missing_ok=True)
-    except (OSError, ValueError):
-        pass
 
 
 def doctor(state):
-    """Read-only: status of the dedupe toggle and number of cached session delivery ledgers."""
     value, valid = read_settings(state)
     result = {'enabled': value, 'valid': valid, 'sessions': 0}
     folder = Path(state) / DELIVERY_DIR
     if folder.is_dir() and not _is_link_or_reparse(folder):
-        try:
-            with os.scandir(folder) as listing:
-                result['sessions'] = sum(
-                    1 for e in listing if e.name.endswith('.json') and not _is_link_or_reparse(e.path)
-                )
-        except OSError:
-            pass
+        with suppress(OSError), os.scandir(folder) as listing:
+            result['sessions'] = sum(1 for e in listing
+                                     if e.name.endswith('.json') and not _is_link_or_reparse(e.path))
     return result

@@ -1,10 +1,5 @@
-"""One table of queued messages for every reader that says "the person wrote this".
-
-The transcript readers of Rüya (daily and weekly), chat backfill and the deletion gate ship apart, so each
-keeps its own copy of the rule. The gate is the reference: it lets a quoted sentence delete files.
-"""
+"""Queued authorship must agree across daily, weekly, backfill and the deletion gate."""
 from datetime import datetime, timezone
-import importlib.util
 import json
 from pathlib import Path
 import sys
@@ -12,19 +7,16 @@ import tempfile
 import unittest
 from unittest import mock
 
+from v3_product_test import load_script
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3_chat_backfill as backfill  # noqa: E402
 
-
 def load(path, **needs):
     """An optional pack's module under its own name; no bytecode, the packs are compared file by file."""
-    spec = importlib.util.spec_from_file_location('authorship_' + path.stem, path)
-    module = importlib.util.module_from_spec(spec)
     with mock.patch.dict(sys.modules, needs), mock.patch.object(sys, 'dont_write_bytecode', True):
-        spec.loader.exec_module(module)
-    return module
-
+        return load_script(path)
 
 ozet = load(ROOT / 'extras/ruya/ozet.py')
 weekly = load(ROOT / 'extras/ruya/weekly.py', ozet=ozet)
@@ -32,36 +24,26 @@ kapi = load(ROOT / 'extras/silme-kapisi/kapi.py', kabuk=load(ROOT / 'extras/silm
 
 SAID = 'Devam et'
 PHONE = {'textNotTyped': True, 'mayNotBeTyped': True}
-MARKS = [  # marks on one level, a person typed it
-    ({}, True),
-    (PHONE, True),
-    ({'textNotTyped': False, 'mayNotBeTyped': False}, True),
-    ({'textNotTyped': True}, False),
-    ({'mayNotBeTyped': True}, False),
-    ({'textNotTyped': True, 'mayNotBeTyped': 'false'}, False),
-    ({'textNotTyped': 1, 'mayNotBeTyped': 1}, False),
-    ({'hostSaysNotTyped': True}, False),
-    ({'hostSaysNotTyped': True, **PHONE}, False),
-    *(({flag: True}, False) for flag in ('isMeta', 'isSynthetic', 'isCompactSummary', 'isSidechain')),
-    *(({flag: True, **PHONE}, False) for flag in ('isMeta', 'isSynthetic', 'isCompactSummary', 'isSidechain')),
+MARKS = [
+    ({}, True), (PHONE, True), ({'textNotTyped': False, 'mayNotBeTyped': False}, True),
+    ({'textNotTyped': True}, False), ({'mayNotBeTyped': True}, False),
+    ({'textNotTyped': True, 'mayNotBeTyped': 'false'}, False), ({'textNotTyped': 1, 'mayNotBeTyped': 1}, False),
+    *(({flag: True, **extra}, False) for extra in ({}, PHONE)
+      for flag in ('hostSaysNotTyped', 'isMeta', 'isSynthetic', 'isCompactSummary', 'isSidechain')),
 ]
-
 
 def row(kind, second, **fields):
     return {'type': kind, 'timestamp': f'2026-12-23T12:00:{second:02}Z', 'sessionId': 's', 'cwd': '/v',
             'uuid': f'{kind}-{second}', **fields}
 
-
 def said(text, second, role='user', **extra):
     return row(role, second, message={'role': role, 'content': text}, **extra)
-
 
 def queued(text=SAID, second=5, origin='human', on_attachment=(), on_row=()):
     attachment = {'type': 'queued_command', 'prompt': text, **dict(on_attachment)}
     if origin:
         attachment['origin'] = {'kind': origin}
     return row('attachment', second, attachment=attachment, **dict(on_row))
-
 
 class QueuedAuthorshipTest(unittest.TestCase):
     def read(self, rows):
@@ -104,7 +86,6 @@ class QueuedAuthorshipTest(unittest.TestCase):
         machine = [queued(mark, origin=origin) for origin in ('agent', 'task', 'task-notification', 'peer', 'coordinator')]
         machine += [queued(mark, **{level: {flag: True}}) for level in ('on_attachment', 'on_row')
                     for flag in ('isMeta', 'isSynthetic', 'isCompactSummary', 'isSidechain')]
-        # Whoever wrote these, it can be the person: a false alarm costs a summary, a miss a promise.
         unsure = [queued(mark, origin=origin) for origin in ('human', 'channel', None)]
         unsure += [queued(mark, on_attachment=marks) for marks in ({'textNotTyped': True}, {'mayNotBeTyped': True}, PHONE)]
         for record in machine + unsure:
@@ -126,7 +107,6 @@ class QueuedAuthorshipTest(unittest.TestCase):
                                                    said('Rica ederim', 21, 'assistant')])
                     self.assertEqual((texts['daily'], texts['weekly']), (['Kule çiz', 'Teşekkürler'],) * 2)
                     self.assertEqual(replies, dict.fromkeys(replies, ['Rica ederim']))
-        # Without a mark before it, an added message and the rest of the answer stay in.
         texts, _, replies = self.read([said('Kule çiz', 0), said('Çiziyorum', 3, 'assistant'), added, said('Çizdim', 8, 'assistant')])
         self.assertEqual((texts['daily'], texts['weekly']), (['Kule çiz', 'bir de saat ekle'],) * 2)
         self.assertEqual(replies, dict.fromkeys(replies, ['Çiziyorum', 'Çizdim']))
@@ -159,7 +139,6 @@ class QueuedAuthorshipTest(unittest.TestCase):
                 texts, left_out, replies = self.read(rows)
                 self.assertEqual((texts['daily'], texts['weekly'], left_out), (own, own, not kept))
                 self.assertEqual(replies, dict.fromkeys(replies, kept))
-
 
 if __name__ == '__main__':
     unittest.main()

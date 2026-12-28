@@ -1,0 +1,320 @@
+{"id":"s2q117","prompt":"görkemin dersi hangi gün","kind":"short","gold":["b159"],"also":["b148"],"outdated":[],"answer":["perşembe dersi var"]}
+{"id":"s1q004","prompt":"ecenin yüzük ölçüsü kaçtı ya sürpriz yapacağım","kind":"unknown_fact","gold":[]}
+{"id":"s2q088","prompt":"çark başında otururken sırtım yine tuttu, oturağın boyunu kaç santime indirmiştim geçen sefer, evdekini de ona göre kestireyim","kind":"paraphrase","gold":["b319"],"also":[],"outdated":[],"answer":["44'lük"]}
+{"id":"s2q025","prompt":"annemin nörolojideki unutkanlık testi 30 üzerinden kaç çıkmıştı","kind":"private","gold":[]}
+{"id":"s1q138","prompt":"yasar usta horasan harcinin olcusunu soruyor, kirec kum tugla ne kadardi, ona mesaj olarak yaz","kind":"ascii","gold":["a143"],"also":["a142"],"answer":["1 kireç","2 dere kumu","yarım tuğla kırığı"]}
+{"id":"s2q146","prompt":"csv dosyasını okuyup aynı mail adresi iki kere geçen satırları ayrı dosyaya yazan küçük bir script lazım","kind":"code_task","gold":[]}
+{"id":"s2q121","prompt":"yaptığım çanağın tabanında yılan gibi kıvrılan bir yarık çıktı niye oluyor bu","kind":"paraphrase","gold":["b267","b286"],"also":[],"outdated":[],"answer":["merkezi sıkıştırmamışsın"]}
+{"id":"s2q002","prompt":"karanlık mod düğmesi yap sistem ayarını takip etsin ama kullanıcı elle değiştirirse onu hatırlasın","kind":"code_task","gold":[]}
+{"id":"s1q075","prompt":"python'da iki tarih arasındaki iş günlerini sayan bir fonksiyon yaz, hafta sonlarını atlasın, testini de ekle","kind":"code_task","gold":[]}
+{"id":"s2q014","prompt":"supersin tesekkurler","kind":"thanks","gold":[]}
+{"id":"s1q091","prompt":"satürnün halkaları neden yapılmış","kind":"general_knowledge","gold":[]}
+{"id":"s2q111","prompt":"sen erkek misin kız mısın yani nasıl hitap edeyim","kind":"chatter","gold":[]}
+{"id":"s1q116","prompt":"sabah sabah mail gelmiş yedek alınamadı diye, aralıkta da olmuştu bu iki gece üst üste, tuna'nın denemesi yarıda kalmıştı da bir şey takılı kalmıştı hani, o zaman bir komutla çözmüştüm ama hangisiydi, çalıştırmadan önce dikkat edilecek bir şey de vardı","kind":"rambling","gold":["a344"],"also":["a043"],"answer":["restic unlock","only when no other backup is running"]}
+{"id":"s1q044","prompt":"login formuna şifreyi göster gizle düğmesi ekle göz ikonuyla, ekran okuyucu da okusun","kind":"code_task","gold":[]}
+{"id":"s1q157","prompt":"bana bir fıkra anlat da neşem yerine gelsin","kind":"chatter","gold":[]}
+{"id":"s1q058","prompt":"continue","kind":"command","gold":[]}
+{"id":"s1q156","prompt":"eyvallah","kind":"thanks","gold":[]}
+{"id":"s2q013","prompt":"üst kattaki gençlerle davul meselesinde el sıkışmıştık, gecenin kaçından sonra susacaklardı","kind":"paraphrase","gold":["b096"],"also":["b045"],"outdated":[],"answer":["22:00'den sonra yok"]}
+{"id":"s2q082","prompt":"mine hnım değil yeni bri soruyo dışardan parça pişrme sır rafı kaç lria ocakta","kind":"typo","gold":["b348"],"also":[],"outdated":["b286"],"answer":["sır 450"]}
+{"id":"s1q029","prompt":"şimdi yeni bir müşteri aradı ocak için tasarım istiyor acil diyor, ben de olur diyecektim ağzımdan çıkıyordu az kalsın, sonra aklıma geldi biz melis'e bir söz vermiştik ocakta hangi tarihler arasıydı o, ona iş yazmayacaktık, tarihleri bul da adama şubat diyeyim","kind":"rambling","gold":["a288","a166"],"also":["a230","a203","a222"],"answer":["Ocak 11-22","ocağın 11'i ile 22'si"]}
+{"id":"s2q068","prompt":"ilan metni: ikinci el çocuk bisikleti, 16 jant, mavi, zili kopuk, 900 lira, elden teslim. bunu düzgün yaz","kind":"writing_task","gold":[]}
+{"id":"s2q141","prompt":"garmin'de açılmayan gpx için support mailine reply yazıyorum, bu fix hangi release ile çıktı ve user ne yapmalı","kind":"mixed_language","gold":["s226"],"also":[],"outdated":[],"answer":["1.1.4","Eski rotalar yeniden indirilince düzeliyor"]}
+{"id":"s1q106","prompt":"şunu ingilizceye çevir: kargonuz bugün yola çıktı, yarın akşama kadar elinizde olur","kind":"writing_task","gold":[]}
+{"id":"s1q049","prompt":"şömineli dağ evini ayırtmak için kadına ön ödemeyi en geç ne gün yolluyoruz","kind":"paraphrase","gold":["s128"],"answer":["8th of January"]}
+{"id":"s1q035","prompt":"bugün hiç havamda değilim, dışarısı da kapkaranlık, neyse çalışalım bakalım","kind":"chatter","gold":[]}
+{"id":"s1q122","prompt":"bal kaç liraydı bizim","kind":"short","gold":["s118"],"answer":["340 TL"]}
+{"id":"s1q150","prompt":"what's the difference between affect and effect","kind":"general_knowledge","gold":[]}
+{"id":"s1q070","prompt":"ulamış'ın yedek anahtarını kime bırakmıştık, rıza usta kapıda bekliyor","kind":"long_note","gold":["a036"],"answer":["köy kahvesinde","kahveci Mustafa abide"]}
+{"id":"s1q079","prompt":"Melis temmuzda net kaç alıyordu, zam tablosu çıkarıyorum","kind":"private","gold":[]}
+{"id":"s2q022","prompt":"doblonun lastik havası kaç olacaktı benzinlikteyim","kind":"unknown_fact","gold":[]}
+{"id":"s2q027","prompt":"bash scriptinde hata olunca dursun ve hangi satırda patladığını yazsın nasıl yapıyoruz ekle şuna","kind":"code_task","gold":[]}
+{"id":"s2q126","prompt":"yengemin adını hangi soyadla yazacaktık davetiyeye kızlık soyadı neydi","kind":"unknown_fact","gold":[]}
+{"id":"s1q040","prompt":"Kaan'a verdiğim borç ne kadardı, şubat geliyor da","kind":"private","gold":[]}
+{"id":"s2q061","prompt":"kaan bana borcunu ne zaman geri verecekti, kaç liraydı","kind":"private","gold":[]}
+{"id":"s1q012","prompt":"PR aç draft olsun","kind":"command","gold":[]}
+{"id":"s2q133","prompt":"hah tam bunu istiyordum ya sağ ol","kind":"thanks","gold":[]}
+{"id":"s2q028","prompt":"kaan'ın kardeşinin adı neydi, onu da davet edeceğim","kind":"unknown_fact","gold":[]}
+{"id":"s1q123","prompt":"hadnan hanımın muayne ücreti nekadar, ece'ye para bırakıcam mert için","kind":"typo","gold":["a117"],"outdated":["a116"],"answer":["2.200"]}
+{"id":"s2q004","prompt":"D-68 için filtre bakıyorum bir sürü çeşit var hangi kodu alacağım","kind":"identifier","gold":["s227"],"also":[],"outdated":[],"answer":["HF-68/13"]}
+{"id":"s1q045","prompt":"translate to German please: \"We would like a table for four people on Saturday at eight, one of us does not eat fish.\"","kind":"writing_task","gold":[]}
+{"id":"s1q066","prompt":"yeni ofisin açık adresi","kind":"short","gold":["a072"],"outdated":["a071"],"answer":["288/4 Sokak No 11, kat 6, daire 14"]}
+{"id":"s2q069","prompt":"su iki fonksiyon ayni isi yapiyor birlestir ama disaridan gorunen isimleri kalsin","kind":"code_task","gold":[]}
+{"id":"s1q090","prompt":"çok teşekkür ederim valla büyük dertten kurtardın","kind":"thanks","gold":[]}
+{"id":"s2q039","prompt":"hahaha yok artık bunu nasıl düşündün","kind":"chatter","gold":[]}
+{"id":"s1q074","prompt":"ocakta koro hangi gün kaçta, nöbet değişimi isteyeceğim","kind":"newer_fact","gold":["s110"],"outdated":["s109"],"answer":["perşembe 20:00"]}
+{"id":"s2q055","prompt":"dur geri al son yaptığını","kind":"command","gold":[]}
+{"id":"s1q020","prompt":"ya şimdi avluda yine bir yığın taş toprak çıktı kadir dedi ki bunu da attıralım, geçen sefer ferhat beyin bulduğu bir adam vardı iki sefer yapmıştı galiba, ona ne vermiştik, bir de belediyeden bir kağıt alınıyordu onsuz ceza yazıyorlar diye hatırlıyorum, adama mesaj yazacağım aynı şartla gelsin diye","kind":"rambling","gold":["a254"],"also":["a253","a036"],"answer":["6.500","döküm sahası fişi"]}
+{"id":"s1q037","previous":"defnenin piyano dersi artık hangi gün","prompt":"parası ne kadardı onun","kind":"followup","gold":["a045"],"also":["a046","a246"],"answer":["3.200 TL"]}
+{"id":"s2q064","prompt":"güdülden gelen sebze kutusu artık hangi gün geliyor, bayram efendi izinliyken biri karşılasın diye yazacağım","kind":"newer_fact","gold":["s204"],"also":["b255"],"outdated":["s203"],"answer":["cuma sabahı"]}
+{"id":"s1q115","prompt":"van der mir freyte fatura kesiyoruz, üstüne yazmamız gereken sipariş numarası neydi, yoksa geri yolluyorlar","kind":"spelled_by_ear","gold":["a101"],"also":["a236","a185"],"answer":["2026-0417"]}
+{"id":"s2q132","prompt":"penguenler uçamıyorsa niye kuş sayılıyor oğlan sordu cevap veremedim","kind":"general_knowledge","gold":[]}
+{"id":"s2q109","prompt":"translate into Turkish, informal: Sorry I missed your call, I was on the train and there was no signal. Can we talk tonight after nine?","kind":"writing_task","gold":[]}
+{"id":"s1q068","prompt":"bir arkadaşım yeni işe başladı tebrik mesajı yaz, içten olsun klişe olmasın, adı Seda, avukatlık bürosu","kind":"writing_task","gold":[]}
+{"id":"s1q151","prompt":"yelken kulübüne sözleşme hazırlıyorum, kiyi-hizmet dosyasının hangi sürümünü açacağım, v3 mü","kind":"identifier","gold":["a231"],"also":["a322"],"answer":["kiyi-hizmet-v4.docx"]}
+{"id":"s2q154","prompt":"bu pazartesi koro provası var mı","kind":"direct","gold":["s220"],"also":[],"outdated":[],"answer":["prova YOK"]}
+{"id":"s2q067","prompt":"karin fogt'un leymhaus dükkanı satıştan yüzde kaç alıyordu, 38 euroluk kupada bana ne kalır","kind":"spelled_by_ear","gold":["b146"],"also":["b147"],"outdated":[],"answer":["40 percent"]}
+{"id":"s1q006","prompt":"mutfak zemini ne olacaktı","kind":"short","gold":["a085"],"also":["a260"],"outdated":["a084"],"answer":["terrakota"]}
+{"id":"s2q116","previous":"ulamıştaki kuzine soba için malzeme listesi çıkarıyorum, bacacı isteyecek","prompt":"boru kaçlık olacaktı kaç metre lazımdı, tutarını da çıkar","kind":"followup","gold":["s230"],"also":[],"outdated":[],"answer":["boru 150'lik","4 metre"]}
+{"id":"s2q058","previous":"haziranda ece ile yıldönümü için bir gece bozcaadaya kaçacağız, otele mail yazalım","prompt":"istediği odanın numarasını da yaz, gecesi ne kadardı bir de","kind":"followup","gold":["s216"],"also":[],"outdated":[],"answer":["7 numaralı oda","5.400"]}
+{"id":"s2q101","prompt":"devam et sorma artık bitene kadar","kind":"command","gold":[]}
+{"id":"s2q079","prompt":"gökçe hanımın cep telefonu numarasını ver arayacağım hemen","kind":"unknown_fact","gold":[]}
+{"id":"s1q109","prompt":"hahaha ciddi misin bunu mu yazdın gerçekten","kind":"chatter","gold":[]}
+{"id":"s1q149","prompt":"şu açık dosyayı kaydet ve kapat","kind":"command","gold":[]}
+{"id":"s1q011","prompt":"ulamış'ı uzaktan gözetleyen alet her ay kaç paraya mal oluyor bana, abonelik giderlerini topluyorum","kind":"paraphrase","gold":["a209"],"answer":["120 TL"]}
+{"id":"s2q148","prompt":"What's my recipe for the wash that goes on the kiln shelves? I need enough for about 400 grams dry.","kind":"mixed_language","gold":["s211"],"also":[],"outdated":[],"answer":["50 alumina hydrate, 50 kaolin"]}
+{"id":"s1q142","prompt":"annemin nörolojideki testi 30 üzerinden kaçtı","kind":"private","gold":[]}
+{"id":"s2q160","prompt":"oh be çalıştı, var ol","kind":"thanks","gold":[]}
+{"id":"s2q036","prompt":"enflasyon düşünce fiyatlar niye düşmüyor bana basitçe anlat","kind":"general_knowledge","gold":[]}
+{"id":"s1q128","prompt":"rıza ustanın işçilk fiyatı neydii ulamşı elektrik için, kalan ödemeyi hesaplıycam","kind":"typo","gold":["a210"],"also":["a050","a303"],"outdated":["a049"],"answer":["İşçilik 78.000"]}
+{"id":"s2q008","prompt":"supabeys bana pörocekt pavzd diyor nereye basacaktım veriler gitti mi","kind":"spelled_by_ear","gold":["b279"],"also":["b063","a108"],"outdated":[],"answer":["click Restore","nothing is lost"]}
+{"id":"s2q059","prompt":"ışık güneşten dünyaya kaç dakikada geliyor","kind":"general_knowledge","gold":[]}
+{"id":"s1q112","prompt":"servisci bilal abiye bu ay ne verecegim, elden mi veriyorduk","kind":"ascii","gold":["a315"],"answer":["aylık 2.850"]}
+{"id":"s1q065","prompt":"harikasın ya tam istediğim gibi","kind":"thanks","gold":[]}
+{"id":"s2q075","prompt":"sence sen sıkılıyor musun bütün gün bana cevap vermekten","kind":"chatter","gold":[]}
+{"id":"s1q032","prompt":"sörtum imza sertifikası kaç euroydu, gökhan yenileme için bütçeye yazacak","kind":"spelled_by_ear","gold":["a186"],"outdated":["a132"],"answer":["69 euro"]}
+{"id":"s1q042","prompt":"kemeraltinda ekmek icin hasir sepeti kaca almistim gulten anne de istiyor","kind":"ascii","gold":["a312"],"also":["a088"],"answer":["280"]}
+{"id":"s1q055","prompt":"tablodaki kolonlara tıklayınca sıralama yapsın, ikinci tıklamada ters dönsün, kütüphane kurma","kind":"code_task","gold":[]}
+{"id":"s1q072","prompt":"tamam uygula, sonra dur bekle","kind":"command","gold":[]}
+{"id":"s2q097","prompt":"velilere imzalattığımız fotoğraf izin kağıtlarını kaç yıl saklıyoruz hangi klasördeydi","kind":"direct","gold":["b119"],"also":[],"outdated":[],"answer":["iki yıl","kırmızı klasör"]}
+{"id":"s1q146","prompt":"mutfakta tabaklar kirli suyun içinde yüzüyor yine, tamirci çağırmadan önce nereye bakıyordum ben","kind":"paraphrase","gold":["s114"],"answer":["beyaz plastik kapak"]}
+{"id":"s1q013","prompt":"yanlış pencereye yazdım pardon","kind":"chatter","gold":[]}
+{"id":"s1q062","prompt":"öğretmene mail yaz, kızım yarın dişçiye gideceği için ilk iki derse giremeyecek, resmi ama uzatma","kind":"writing_task","gold":[]}
+{"id":"s2q127","prompt":"rust'ta bu fonksiyon borrow checker'a takılıyor, vec'i döngüde hem okuyup hem değiştiriyorum, clone kullanmadan çöz","kind":"code_task","gold":[]}
+{"id":"s1q063","prompt":"home assistant'ta sensors yine offline oluyor, zigbee channel'ı kaça set etmiştim","kind":"mixed_language","gold":["s121"],"answer":["Kanal 25"]}
+{"id":"s1q019","prompt":"akvaryumun suyunu ne kadar değiştiriyordum haftada, Sibel'e tarif yaz ben yokken baksın","kind":"direct","gold":["s115"],"answer":["suyun beşte biri"]}
+{"id":"s1q038","prompt":"bizim koro şefinin adı soyadı tam olarak ne, teşekkür plaketi yaptırıyoruz","kind":"unknown_fact","gold":[]}
+{"id":"s2q030","prompt":"ay pardon yanlış pencereye yazmışım","kind":"chatter","gold":[]}
+{"id":"s2q095","prompt":"akçamurun yeni gelen torbalarına bakıyorum parti numarası K ile bitiyor, bu ne demekti kurutmayı değiştirecek miydim","kind":"long_note","gold":["b176"],"also":[],"outdated":[],"answer":["kış karışımı","en az bir gün fazla"]}
+{"id":"s2q151","prompt":"en son tartıldığımda kaç kiloydum demirim kaçtı","kind":"private","gold":[]}
+{"id":"s2q063","prompt":"kelvin ile celsius arasındaki fark tam kaç","kind":"general_knowledge","gold":[]}
+{"id":"s1q010","prompt":"kitap kulübü hangi gün","kind":"short","gold":["s116"],"answer":["Ayın son çarşambası"]}
+{"id":"s2q003","prompt":"tamamdır anladım, teşekkür ederim iyi anlattın","kind":"thanks","gold":[]}
+{"id":"s1q139","prompt":"yasar ustanin yegeni kadirin soyadi ne, sigorta girisi yapilacak","kind":"unknown_fact","gold":[]}
+{"id":"s1q107","prompt":"Melis'in evi hangi semtteydi, akşam bırakacağım onu yol tarifine bakıyorum","kind":"unknown_fact","gold":[]}
+{"id":"s2q077","prompt":"bi kahve koyup geliyorum bekle","kind":"chatter","gold":[]}
+{"id":"s2q046","prompt":"yağmurla film kulübü ocakta hangi güne denk geliyor, sıra kimdeydi","kind":"one_of_many_subjects","gold":["s228"],"also":[],"outdated":[],"answer":["ikinci cuma","ocakta sıra bende"]}
+{"id":"s2q128","prompt":"markette mamanin onundeyim pirtiga veterinerin gec dedigi hangisiydi","kind":"ascii","gold":["b068"],"also":[],"outdated":["b069"],"answer":["kuzulu tahıllı olmayana"]}
+{"id":"s2q052","prompt":"ya şimdi eczanede kadın bir şey dedi dün ben de poşetleri taşıyordum tam dinleyemedim, babamın raporu bitiyormuş da doktorun randevusu marttaymış ya arada kalıyoruz, hani sekreteri aramam lazımdı hangi günler açıyordu telefonu ve rapor tam ne zaman bitiyor, bugün cuma oldu haftaya hallederim artık bana bir hatırlatma metni yaz","kind":"rambling","gold":["b302"],"also":["b112","b031"],"outdated":[],"answer":["19 ocakta bitiyor","Salı perşembe öğleden önce"]}
+{"id":"s2q011","prompt":"bu cümleyi daha kibar yap: dosyayı hâlâ göndermediniz bekliyorum","kind":"writing_task","gold":[]}
+{"id":"s2q033","prompt":"yağmur yağınca toprak niye öyle güzel kokuyor bunun bir adı vardı","kind":"general_knowledge","gold":[]}
+{"id":"s1q118","prompt":"defne konservatuvara girecekse ön kayıt ne zaman, raporda neye dikkat edecektik","kind":"long_note","gold":["a246"],"answer":["4-15 mayıs","el-parmak muayenesini"]}
+{"id":"s1q053","prompt":"hafta sonu kayınbirader geliyor çocuklarla, illa kovanlara bakacağız diyorlar, ben de tamam dedim ama bir tanesi vardı çok saldırgandı oraya yanaşmasınlar, kaç numaraydı o ya, bir de boş olan vardı onu açıp gösteririm belki, bana kısa bir yazı hazırla whatsapp'tan atayım","kind":"rambling","gold":["s102"],"answer":["3: hırçın"]}
+{"id":"s1q008","prompt":"pencereler toplam ne kadara gelecek, bütçe tablosunu güncelliyorum","kind":"newer_fact","gold":["a318"],"also":["a087"],"outdated":["a086"],"answer":["418.000"]}
+{"id":"s1q073","prompt":"ofis yazcısına tonr sipariş edicem modeli nedi, muadil almıyoduk dimi","kind":"typo","gold":["s101"],"answer":["TN-2421"]}
+{"id":"s2q122","prompt":"mat krem sürdüm akşama pişireceğim, kaça ayarlıyorduk fırını şimdi","kind":"newer_fact","gold":["b008","b137","b244"],"also":["b203"],"outdated":["b007"],"answer":["1235"]}
+{"id":"s2q102","prompt":"bunu almancaya çevir du ile: yarın gelemiyorum çünkü araba bozuldu, pazar günü olur mu","kind":"writing_task","gold":[]}
+{"id":"s2q021","prompt":"sunucuyu yeniden baslat loga bak","kind":"command","gold":[]}
+{"id":"s1q017","prompt":"ulamış için çektiğim ihtiyaç kredisinden geriye ne kaldı","kind":"private","gold":[]}
+{"id":"s2q084","prompt":"testleri çalıştır kırmızı varsa düzelt","kind":"command","gold":[]}
+{"id":"s2q007","prompt":"roma imparatorluğu ikiye hangi yıl bölünmüştü bulmacada çıktı 3 haneli","kind":"general_knowledge","gold":[]}
+{"id":"s2q057","prompt":"seher teyznin lahna turşsu, 5 litrlik kavnoza ne kdar tuz gircek hesplasana","kind":"typo","gold":["b257"],"also":[],"outdated":[],"answer":["bir silme çorba kaşığı KAYA tuzu"]}
+{"id":"s1q052","prompt":"gökhan'ın monthly invoice check için kullandığı prompt'u paste eder misin, hours table ile compare eden","kind":"mixed_language","gold":["a272"],"answer":["Compare each line of the invoice with the hours table"]}
+{"id":"s2q134","prompt":"LUCID registration formunu açtım şimdi, neleri hazır tutmam lazımdı checklist yap bana, bir de yearly cost neydi","kind":"mixed_language","gold":["b270"],"also":["b102"],"outdated":[],"answer":["company name + tax no","45 euro per year"]}
+{"id":"s2q078","prompt":"babamın beyaz tableti günde hangi saatlerde veriliyor, yarın gelecek kişi için küçük bir çizelge yap","kind":"newer_fact","gold":["b031"],"also":[],"outdated":["b030"],"answer":["07 - 11 - 15 - 19"]}
+{"id":"s2q034","prompt":"rüyanın ayakkabı numarası kaçtı patik alacağım ona","kind":"unknown_fact","gold":[]}
+{"id":"s2q048","prompt":"what's the difference between a violin and a viola","kind":"general_knowledge","gold":[]}
+{"id":"s2q106","prompt":"kanalda çekim yaparken kaanın kamerası düşerse parasını kim ödüyor bunun bir kararı vardı","kind":"one_of_many_subjects","gold":["b089"],"also":[],"outdated":[],"answer":["masraf üçe bölünür"]}
+{"id":"s1q096","prompt":"koroda kaç provaya gelmezsen konsere almıyorlardı","kind":"direct","gold":["s109"],"answer":["üç kere gelmeyen konsere çıkmaz"]}
+{"id":"s1q048","prompt":"nobet_cizelgesi_2026.xlsm yine hata 1004 veriyor, Sevinç gideli kimse bilmiyor, ne yapıyorduk","kind":"identifier","gold":["s124"],"answer":["sayfa korumasini kaldir"]}
+{"id":"s2q157","prompt":"kdv ayın kçında yatıylor unutcam yine","kind":"typo","gold":["b303"],"also":[],"outdated":[],"answer":["KDV her ay 28"]}
+{"id":"s2q015","prompt":"mırra süt kabı fiyat","kind":"short","gold":["b214"],"also":["b213"],"outdated":[],"answer":["270"]}
+{"id":"s1q014","prompt":"skoda'nın plakası neydi, otopark formuna yazacağım","kind":"unknown_fact","gold":[]}
+{"id":"s2q113","prompt":"evdeki modemin şifresi neydi misafir geldi soruyor","kind":"unknown_fact","gold":[]}
+{"id":"s2q053","prompt":"kivevri yapan zaza bizden ne getirmemizi istemişti bir de ne getirmeyin demişti","kind":"spelled_by_ear","gold":["b337"],"also":["b266"],"outdated":[],"answer":["work gloves","don't bring wine"]}
+{"id":"s2q060","prompt":"express route'una sayfalama ekle limit en fazla 50 olsun cursor ile gitsin offset istemiyorum","kind":"code_task","gold":[]}
+{"id":"s1q093","prompt":"what time does the board demo in the Netherlands start and how much can I spend on the hotel per night","kind":"mixed_language","gold":["a338"],"also":["a236"],"answer":["14:00","180 EUR"]}
+{"id":"s2q137","prompt":"python'da iki tarih arasındaki iş günlerini sayan bir fonksiyon yaz, resmi tatilleri liste olarak dışarıdan alsın","kind":"code_task","gold":[]}
+{"id":"s1q027","prompt":"ulamista suyu acacagim vana neredeydi ne tarafa ceviriyordum","kind":"ascii","gold":["a140"],"also":["a270"],"answer":["AVLUDA KAPAĞIN ALTINDA","SOLA ÇEVİRİNCE AÇILIYOR"]}
+{"id":"s1q143","prompt":"typescript 'Object is possibly undefined' diye bağırıyor 48. satırda, ünlem koyma düzgün kontrol yaz","kind":"code_task","gold":[]}
+{"id":"s2q089","prompt":"catidaki uydu yine dondu gecen ay gelen adam kimdi garantisi var miydi","kind":"ascii","gold":["s213"],"also":[],"outdated":[],"answer":["Nedim","bir yıl garanti"]}
+{"id":"s1q102","prompt":"yengem sabah kolesterole baktıracak, kahvaltı etse olur mu en son ne zaman yemesi lazım, benim herkese attığım cevabı bul","kind":"paraphrase","gold":["s117"],"answer":["10-12 saat aç"]}
+{"id":"s2q147","prompt":"geçen ay deneme dalı patlamıştı ya vercelde, eksik olan değişkenin tam adını bul da preview tarafında duruyor mu ona bakalım","kind":"identifier","gold":["b241"],"also":[],"outdated":[],"answer":["SUPABASE_URL"]}
+{"id":"s1q016","prompt":"satılık ilanı hazırla: beyaz çocuk karyolası, 90x190, iki yıl kullanıldı, bir köşesi çizik, 1.500 lira, alan kendisi taşır","kind":"writing_task","gold":[]}
+{"id":"s2q066","prompt":"tşk","kind":"thanks","gold":[]}
+{"id":"s2q081","prompt":"portekizin nüfusu ne kadar kabaca","kind":"general_knowledge","gold":[]}
+{"id":"s1q099","prompt":"imza sirküleri yenileteceğim yarın, notere giderken yanıma hangi evrakları alıyordum","kind":"direct","gold":["a214"],"also":["a213"],"answer":["kimlik + eski sirküler + ticaret sicil gazetesi"]}
+{"id":"s1q071","prompt":"bu cümleyi düzelt imla hatası var: \"yarınki toplantıya bende gelicem ama geç kalabilirim herkez başlasın\"","kind":"writing_task","gold":[]}
+{"id":"s1q005","prompt":"100 fahrenheit kaç santigrat eder","kind":"general_knowledge","gold":[]}
+{"id":"s1q121","prompt":"iki kilo ayvaya ne kadar şeker koyacaktım, tencere ocakta","kind":"one_of_many_subjects","gold":["s127"],"also":["b257"],"answer":["1,6 kilo şeker"]}
+{"id":"s2q051","prompt":"arkadaşımın bebeği oldu adı ela, kısa bir tebrik mesajı yaz çok klişe olmasın","kind":"writing_task","gold":[]}
+{"id":"s1q003","prompt":"sen hiç sıkılmıyor musun bütün gün bana cevap vermekten","kind":"chatter","gold":[]}
+{"id":"s1q155","prompt":"Tuna'nın monitörüne ne vermiştik? gökhana da aynısını alacağım","kind":"one_of_many_subjects","gold":["a198"],"answer":["8.200"]}
+{"id":"s1q025","prompt":"of çok yoruldum ya gözlerim kapanıyor","kind":"chatter","gold":[]}
+{"id":"s1q132","prompt":"hmm bilemedim ki, biraz düşüneyim ben bunu","kind":"chatter","gold":[]}
+{"id":"s2q105","prompt":"joost ajansı almak için ağzından hangi rakamı kaçırmıştı, bir de kaç yıl kalma şartı koyuyordu","kind":"private","gold":[]}
+{"id":"s2q047","prompt":"kaan yok bugün kuruyan kase işini kendim çekeceğim, hani telefonla değil fotoğraf fotoğraf çekip hızlandırıyorduk, makineyi kurdum masada duruyor kaç saniyede bir çekecekti ve o diyafram midir nedir onu da söyle, geçen sefer ışık titremişti sebebini de yazmıştım galiba","kind":"rambling","gold":["s212"],"also":[],"outdated":[],"answer":["4 saniyede bir kare","f/8"]}
+{"id":"s1q082","prompt":"LojServisHost yine düştü, nereden başlatıyorduk adım adım yaz","kind":"identifier","gold":["a177"],"also":["a178"],"answer":["Services.msc > sağ tık > restart"]}
+{"id":"s1q069","prompt":"japonya'nın başkenti eskiden neresiydi","kind":"general_knowledge","gold":[]}
+{"id":"s1q124","prompt":"endırda petege basacağım nozul kaç derece olacaktı","kind":"spelled_by_ear","gold":["s111"],"answer":["nozul 238"]}
+{"id":"s1q081","prompt":"şu maddeleri tek paragraf yap: asansör bozuk, tamirci perşembe geliyor, o güne kadar merdiven, yaşlılara yardım edelim","kind":"writing_task","gold":[]}
+{"id":"s1q059","previous":"üsküpteki koro bizi hangi tarihte çağırmıştı","prompt":"cevabı ne zamana kadar bildirmemiz lazım","kind":"followup","gold":["s106"],"answer":["15 ocağa kadar"]}
+{"id":"s1q113","prompt":"şu metnin yarısına inmesi lazım, anlamı kaybolmasın: Değerli üyelerimiz, spor salonumuz bakım çalışmaları nedeniyle önümüzdeki pazartesi ve salı günleri kapalı olacaktır, çarşamba sabahı saat yedide yeniden hizmetinizdeyiz, anlayışınız için teşekkür ederiz","kind":"writing_task","gold":[]}
+{"id":"s1q126","prompt":"dondurucudaki kofteler ne kadar dayaniyordu, 40 tane var bozulmadan yiyelim","kind":"ascii","gold":["s130"],"answer":["Köfte 2 ay"]}
+{"id":"s2q112","prompt":"off çok uykum var ama bitirmem lazım şu işi","kind":"chatter","gold":[]}
+{"id":"s2q054","prompt":"firinin rezistansi kac pisirim dayaniyordu biz kacinci pisirimdeyiz, kac tane kaldi hesapla","kind":"ascii","gold":["b202"],"also":["b211"],"outdated":[],"answer":["150 pişirim","118"]}
+{"id":"s2q009","prompt":"köylü kadınların yolladığı pazı lahana dolu plastik kabı geri vermeyi unuttum, ceza gibi bir şey kesiyorlardı ne kadardı","kind":"paraphrase","gold":["s203"],"also":["s204"],"outdated":[],"answer":["60 lira"]}
+{"id":"s2q158","prompt":"atölye kapısını boyatacağız baharda, o eski kırmızının kodunu bulmuştum boyacıda, neydi","kind":"long_note","gold":["s207"],"also":["b035"],"outdated":[],"answer":["RAL 3011"]}
+{"id":"s1q054","previous":"Pati Otel'in Alaçatı işini sonunda kaça bağladık?","prompt":"kaç taksit yapmıştık peki","kind":"followup","gold":["a222"],"also":["a159"],"answer":["dört taksit"]}
+{"id":"s2q038","prompt":"pr aç başlığı kısa olsun","kind":"command","gold":[]}
+{"id":"s2q107","prompt":"satrançta rok ne zaman yapılamıyor üç cümleyle söyle","kind":"general_knowledge","gold":[]}
+{"id":"s2q150","prompt":"ipekin elektrikten bana toplam ne kadar eksiği birikti","kind":"private","gold":[]}
+{"id":"s2q044","prompt":"run it again","kind":"command","gold":[]}
+{"id":"s2q103","prompt":"vakfı arayıp babamın yürüteci için süre uzatması isteyeceğim, telefonda model kodunu ve demirbaş numarasını soruyorlar","kind":"identifier","gold":["s202"],"also":[],"outdated":[],"answer":["RL-240","1187"]}
+{"id":"s2q125","prompt":"ikinci seçenek olsun onu yap","kind":"command","gold":[]}
+{"id":"s1q114","prompt":"mert'in boyu kaç santim olmuştu en son ölçtüğümüzde, pantolon alıyorum","kind":"unknown_fact","gold":[]}
+{"id":"s1q094","prompt":"bacanağa ne kadar için kefil olmuştum, son taksidi ne zaman","kind":"private","gold":[]}
+{"id":"s2q143","prompt":"tamam uygula","kind":"command","gold":[]}
+{"id":"s1q009","prompt":"Orhan Sezgiç'in cep numarasını ver arayacağım","kind":"unknown_fact","gold":[]}
+{"id":"s1q022","prompt":"komşuya not yazacağım, cumartesi matkap çalışacak 10 ile 12 arası, kusura bakmasınlar, kısa ve kibar olsun","kind":"writing_task","gold":[]}
+{"id":"s1q023","prompt":"dedemin udunu tamir ettirmiştim ya gelibolu'da, kaça yapmıştı usta? kuzen kendi bağlaması için soruyor","kind":"direct","gold":["s122"],"answer":["6.500"]}
+{"id":"s1q051","prompt":"kulifayı yeni sunucuya kuruyorum da panel hangi portta açılıyordu, bir de açar açmaz ne yap demiştim","kind":"spelled_by_ear","gold":["a032"],"answer":["8000 portunda"]}
+{"id":"s1q076","prompt":"suç ve cezayı kim yazdı","kind":"general_knowledge","gold":[]}
+{"id":"s2q153","prompt":"komşuya not yazacağım, cumartesi 14 ile 16 arası matkap kullanacağız, gürültü için şimdiden özür, kapıya asmalık iki cümle","kind":"writing_task","gold":[]}
+{"id":"s2q123","prompt":"şimdi ben 34 bin 600 liralık satış yapsam hepsi kartla geçse diyelim, yeni sipariş ettiğim o küçük kart cihazı var ya bankanınki değil telefona bağlanan, ondan ne kadar kesinti olurdu, yani yüzde kaçtı ki o, shopierle de kıyasla madem","kind":"rambling","gold":["b297"],"also":["b139","b296"],"outdated":[],"answer":["2,49"]}
+{"id":"s2q045","prompt":"biyopsi sonucum ne çıkmıştı kaç ayda bir ultrason demişti","kind":"private","gold":[]}
+{"id":"s2q159","prompt":"şu dosyayı sil yerine öbürünü koy","kind":"command","gold":[]}
+{"id":"s2q136","prompt":"babam cenazesi için nereyi istemişti","kind":"private","gold":[]}
+{"id":"s2q012","prompt":"bahar doneminde sanat evinde saatim kac liradan oldu, 10 hafta ikiser saat, toplam ne alirim","kind":"ascii","gold":["b186"],"also":["b185"],"outdated":["b036"],"answer":["750"]}
+{"id":"s2q032","prompt":"nurhan hanım yine aradı uzun uzun konuştu peteklerden falan, asıl mesele şu bayram efendi şubatın başında yok ya iki hafta, o arada merdiveni kim silecek çöpü kim atacak diye soruyor ben biz bunu konuşmuştuk dedim ama firmanın adı aklıma gelmedi fiyatı da, bul da ona düzgün bir mesaj atayım","kind":"rambling","gold":["b255"],"also":["b329"],"outdated":[],"answer":["Pırıl","5.800"]}
+{"id":"s1q136","prompt":"KYI-688 ne kartıydı, neyi hariç tutacaktık orada","kind":"identifier","gold":["a305"],"also":["a304","a237"],"answer":["lojimar soap istek/cevap kaydı","FaturaGonder hariç"]}
+{"id":"s2q129","prompt":"yaşlı adam oda kapısından geçerken ayakları yere yapışmış gibi kalıyor, bunun için evde neler deniyorduk bir komşu soruyor onun da babası öyle","kind":"paraphrase","gold":["b083","b082"],"also":["b280"],"outdated":[],"answer":["eşiklere renkli bant"]}
+{"id":"s2q087","prompt":"bardaklarin altina yapistirdigimiz yuvarlak keceden 300 tane alacagim ne tutar, hangi cinsini alma demistim","kind":"ascii","gold":["s223"],"also":[],"outdated":[],"answer":["100 tanesi 95 lira"]}
+{"id":"s2q094","prompt":"I'm filling in the press section of the residency form. On what date did my radio interview go on air, and what was the host's name?","kind":"mixed_language","gold":["b288"],"also":["b290"],"outdated":[],"answer":["28 October","Marcus"]}
+{"id":"s2q076","prompt":"bankadan yeni kart geldi eskisini iptal ettiler, porkbunda kayıtlı olan hangi tarihte doluyordu aynısı mı bakayım","kind":"one_of_many_subjects","gold":["b169"],"also":["b278"],"outdated":[],"answer":["Eylül 2028"]}
+{"id":"s1q056","prompt":"csv'yi okurken ilk satırı başlık sanıyor oysa başlık yok, pandas'ta nasıl düzeltiyoruz, kodu değiştir","kind":"code_task","gold":[]}
+{"id":"s1q105","prompt":"pati otelin aralık bakım faturasını hesaplar mısın kdv ekle, aylık kaça anlaşmıştık","kind":"newer_fact","gold":["a020"],"also":["a103","a114"],"outdated":["a019"],"answer":["8.900 TL"]}
+{"id":"s2q085","prompt":"orta torna rulman numarası","kind":"short","gold":["b152"],"also":["b154"],"outdated":[],"answer":["6204"]}
+{"id":"s2q080","prompt":"perfect thanks a lot","kind":"thanks","gold":[]}
+{"id":"s1q057","prompt":"evin onarım izni ne zaman doluyordu, uzatma dilekçesi için hatırlatıcı koy","kind":"long_note","gold":["a316"],"answer":["22 mayıs 2027'de bitiyor","nisanın 22'sinden önce"]}
+{"id":"s1q108","prompt":"ışık hızı saniyede kaç kilometre","kind":"general_knowledge","gold":[]}
+{"id":"s2q024","prompt":"düğün için salt bowls isteyen kıza reply yazacağız, piece başına budget'ı kaçtı ve initials ne olacaktı","kind":"mixed_language","gold":["b182"],"also":["b327"],"outdated":[],"answer":["150 per piece","S & M"]}
+{"id":"s2q096","prompt":"bu react bileşeni her tuşa basınca komple yeniden çiziliyor, input state'ini ayır memo kullan","kind":"code_task","gold":[]}
+{"id":"s1q134","prompt":"süper oldu eline sağlık","kind":"thanks","gold":[]}
+{"id":"s1q084","previous":"eğirdir turu hangi tarihlerde kesinleşti","prompt":"tamam, kapora için kişi başı ne atıyoruz ve kime","kind":"followup","gold":["a280"],"also":["a279"],"answer":["herkes 600 atacak","hesabi funda topluyor"]}
+{"id":"s1q097","previous":"ajansın drive'ı dolmuştu, eski ham dosyaları nereye taşıyoruz","prompt":"kopyanın tam olduğunu hangi komutla kontrol edecektik","kind":"followup","gold":["s126"],"answer":["rsync -avc --dry-run"]}
+{"id":"s1q119","prompt":"Funda bisikletini bakıma verecek, Deniz'in dükkânı nerede diye soruyor, tarif et","kind":"newer_fact","gold":["a165"],"outdated":["a066"],"answer":["Bostanlı pazar yerinin yanında"]}
+{"id":"s1q160","prompt":"seramikten aylık elime ortalama net ne geçiyor, kira başvurusunda gelir soruyorlar","kind":"private","gold":[]}
+{"id":"s1q064","prompt":"bursadaki hastane bana kaç net önermişti nöbet sayısı da vardı","kind":"private","gold":[]}
+{"id":"s2q090","prompt":"yazıcı toner bitti diyor gökhan alacak, kodu ne muadili kaç lira tutuyor","kind":"identifier","gold":["s209"],"also":[],"outdated":[],"answer":["TX-215","390 TL"]}
+{"id":"s2q092","prompt":"mertin jimnastiği şimdi hangi gün kaçta, ocaktan sonra aylık ne ödüyoruz aile takvimine ve bütçeye işle","kind":"newer_fact","gold":["s206"],"also":[],"outdated":["s205"],"answer":["pazar 10:15","1.850"]}
+{"id":"s1q137","prompt":"emrahin sunneti ne zamandi, bir de altin almak lazim simdiden kenara para koyalim","kind":"ascii","gold":["s123"],"answer":["ağustos 2027"]}
+{"id":"s1q050","prompt":"zeytinli için aldıkları o petekli kartonun tanesi kaçaydı, 3.000 tane alsak ne tutar","kind":"one_of_many_subjects","gold":["a119"],"answer":["tanesi 11 TL"]}
+{"id":"s1q154","prompt":"şu react bileşeninde liste filtrelenirken input odağı kayboluyor, key'leri index vermişim galiba, düzelt","kind":"code_task","gold":[]}
+{"id":"s2q144","previous":"ocak ayında yapacağım resmi işleri sıraya koyalım, önce nüfustaki pasaport işi","prompt":"onun randevusu ne zamandı, yanıma ne alacaktım","kind":"followup","gold":["b345"],"also":["b198"],"outdated":[],"answer":["7 January 10:15","old passport"]}
+{"id":"s2q035","previous":"perihan teyzenin çekimi için kaanla rüyaya bir mesaj hazırla","prompt":"günü ve saati de koy, en geç kaçta toparlanmış olacağız onu da yaz","kind":"followup","gold":["b158"],"also":["b272","b089"],"outdated":[],"answer":["16 Ocak cumartesi 11:00","14:00"]}
+{"id":"s1q083","prompt":"sırtım için bana kaç seans fizik tedavi yazmışlardı ya ona göre izin ayarlayacağım","kind":"private","gold":[]}
+{"id":"s2q152","prompt":"pırtığın mikroçip numarasını yaz nurhan hanıma vereceğim yazın ona kalacak","kind":"direct","gold":["s214"],"also":[],"outdated":[],"answer":["990000017723045"]}
+{"id":"s2q050","prompt":"koro konserimiz ne zaman saat kaçta, arkadaşlara atmak için samimi bir davet yaz","kind":"direct","gold":["s220"],"also":["s221"],"outdated":[],"answer":["27 Mart cumartesi 20:00"]}
+{"id":"s1q086","previous":"zeytinli'de toptancının en az siparişi kaç litreye indi?","prompt":"litre fiyatları ne peki, üçünü de yaz","kind":"followup","gold":["a218"],"also":["a119"],"answer":["A listesi litre 285, B 305, C 330"]}
+{"id":"s1q085","prompt":"bu fonksiyon çok uzamış üç parçaya böl ama davranışı değişmesin, önce neyi nereye alacağını söyle","kind":"code_task","gold":[]}
+{"id":"s2q005","prompt":"vispır botuna toplantı kaydını atamıyorum fayl iz tu big diyor, en fazla kaç mega olacaktı","kind":"spelled_by_ear","gold":["b284"],"also":["b283"],"outdated":[],"answer":["20 MB"]}
+{"id":"s1q015","prompt":"kovan_agzi_v7.stl hangi malzemeyle basılacaktı, dolgusu kaçtı","kind":"identifier","gold":["s111"],"answer":["PETG ile bas","Dolgu %35"]}
+{"id":"s2q131","prompt":"gider borusu bir daha toprakla dolmasın diye kendi elimle kurduğum düzenek toplam kaça patlamıştı","kind":"paraphrase","gold":["b225"],"also":["b224"],"outdated":[],"answer":["740 TL"]}
+{"id":"s1q031","prompt":"viktorun parasını yollayacağım ama bu ay iki aylık birikti yani bayağı bir şey oldu, tek seferde gönderirsem banka mıydı uygulama mıydı evrak istiyordu bir sınırı vardı onun, onu geçmeyeyim ikiye böleyim, sınır kaçtı ona göre böl bana","kind":"rambling","gold":["a282"],"also":["a127"],"answer":["2.000 euro"]}
+{"id":"s1q117","prompt":"ikinci seçenekle ilerle, soru sorma artık","kind":"command","gold":[]}
+{"id":"s2q037","prompt":"ipekin köpeği bidon kaç yaşındaydı ya","kind":"unknown_fact","gold":[]}
+{"id":"s2q074","prompt":"allah razı olsun iki saattir uğraşıyordum buna","kind":"thanks","gold":[]}
+{"id":"s1q061","prompt":"testleri bir daha çalıştır","kind":"command","gold":[]}
+{"id":"s1q144","prompt":"pazar karaburun'a süreceğiz yine, yolda su doldurulacak yer neresiydi, gruba yazacağım","kind":"direct","gold":["a163"],"answer":["Mordoğan'da çeşme"]}
+{"id":"s1q018","prompt":"commitle pushla","kind":"command","gold":[]}
+{"id":"s1q130","prompt":"unit testlerde zaman farkı yüzünden biri bazen patlıyor bazen geçiyor, sebebini bul, sleep ekleyerek geçiştirme","kind":"code_task","gold":[]}
+{"id":"s2q041","prompt":"çok iyisin bugün, sağolasın yarın devam ederiz","kind":"thanks","gold":[]}
+{"id":"s1q077","prompt":"asansor revzyonu icin turgya bey daire basi kac istiyrdu","kind":"typo","gold":["a181"],"answer":["7.500"]}
+{"id":"s1q034","prompt":"emre yeni laptop istiyor, o el sürmediğimiz yedek paradan alalım diyor. biz o birikimi hangi hallerde bozarız demiştik, ona düzgünce anlatayım","kind":"paraphrase","gold":["a139"],"answer":["maaş günü para yoksa, vergi beklenmedik gelirse, biri hastalanırsa"]}
+{"id":"s2q018","prompt":"camasir makinesinin garantisi ne zaman bitiyordu bozuldu yine","kind":"unknown_fact","gold":[]}
+{"id":"s2q124","prompt":"menü mobilde açılınca arkadaki sayfa hala kayıyor onu engelle, kapanınca kaldığı yerden devam etsin","kind":"code_task","gold":[]}
+{"id":"s2q091","prompt":"bugün hiçbir şey yolunda gitmedi ya önce anahtarı içeride unuttum sonra otobüsü kaçırdım neyse geldik işte","kind":"chatter","gold":[]}
+{"id":"s1q024","prompt":"yeni bir branch aç oradan devam et","kind":"command","gold":[]}
+{"id":"s2q040","prompt":"11 numaradaki yeni evliler garajın kumandasından istiyor iki tane, kime yazsınlar toplam ne tutar cevap hazırla","kind":"one_of_many_subjects","gold":["b045"],"also":["b095","b291"],"outdated":[],"answer":["Sevgi hanıma yazsın","tanesi 450"]}
+{"id":"s1q039","prompt":"enflasyon düşünce fiyatlar niye düşmüyor bunu bir türlü anlamıyorum, örnekle anlatsana iki cümle yeter","kind":"general_knowledge","gold":[]}
+{"id":"s2q083","prompt":"ipek antalyaya temelli taşınma kararını ne zaman verecekti, atölyenin tam kirası kaçtı tek başıma kalırsam","kind":"private","gold":[]}
+{"id":"s1q103","prompt":"Where are the two paper copies with the recovery codes kept? I need to replace them in January.","kind":"mixed_language","gold":["a211"],"answer":["box 307","in a sealed envelope with Serpil Hanım"]}
+{"id":"s1q026","prompt":"supabase'de policy yazarken auth.uid()'i neden select içine wrap ediyorduk, tuna'ya explain etmem lazım","kind":"mixed_language","gold":["a025"],"answer":["evaluated per row"]}
+{"id":"s2q031","prompt":"dışarıda bir fırtına var ki sorma camlar titriyor","kind":"chatter","gold":[]}
+{"id":"s1q127","prompt":"nagihanla evlilik yıldönümümüz hangi gündü, unuttum desem öldürür beni","kind":"unknown_fact","gold":[]}
+{"id":"s2q120","prompt":"babmın eski hamrlu ekmeğnden yapcam 1 kilo una ne kdar su kyuyoduk en son","kind":"typo","gold":["b235"],"also":[],"outdated":["b232"],"answer":["680 su"]}
+{"id":"s2q108","prompt":"koroda fular ne renk","kind":"short","gold":["s221"],"also":[],"outdated":[],"answer":["hardal"]}
+{"id":"s1q080","prompt":"ismet ustaya işi bırakmadan önce toplam kaç para ödemiştik, geri isteyeceğim","kind":"unknown_fact","gold":[]}
+{"id":"s2q099","prompt":"restorana yorum yazacağım çorba güzeldi garson ilgisizdi hesap yanlış geldi düzelttiler, kırıcı olmadan üç cümle","kind":"writing_task","gold":[]}
+{"id":"s1q098","prompt":"thanks, that works now","kind":"thanks","gold":[]}
+{"id":"s2q029","prompt":"psikoloğa seans başı ne ödüyordum","kind":"private","gold":[]}
+{"id":"s2q118","prompt":"bozdga kızaga gidicez zncir lazm arabya, kimdydi o","kind":"typo","gold":["s224"],"also":[],"outdated":[],"answer":["cem'den iste"]}
+{"id":"s1q043","prompt":"bu kış varroaya karşı ne uygulayacaktım, miktarını da söyle","kind":"newer_fact","gold":["s104"],"outdated":["s103"],"answer":["oksalik asit","çıta arası 5 ml"]}
+{"id":"s2q006","prompt":"anki'yi yeni telefona kurdum settings sıfırlanmış, daily new cards kaçtı review limit kaçtı","kind":"mixed_language","gold":["s225"],"also":[],"outdated":[],"answer":["günde 12 yeni","tekrar sınırı 120"]}
+{"id":"s2q138","prompt":"karin'e cevap yazacağım, bizim parçaların en geç ne zaman dükkânda olması gerekiyordu onu da içine koy almanca kısa bir mail olsun","kind":"newer_fact","gold":["b147"],"also":["b294"],"outdated":["b146"],"answer":["30 Mart"]}
+{"id":"s1q030","prompt":"mert servis kaçta","kind":"short","gold":["a031"],"also":["a291"],"outdated":["a030"],"answer":["07.50"]}
+{"id":"s2q001","prompt":"apartmanin ortak sigortasi hangi gun bitiyor, bir ay oncesine hatirlatma kur","kind":"ascii","gold":["b162"],"also":[],"outdated":[],"answer":["14 Mart 2027"]}
+{"id":"s2q114","prompt":"selmaya söz verdim fotoğrafları yollayacağım diye izmir için, dur kahve taşıyor, tamam, kaç fotoğraftı ve ben ona son hangi güne kadar atacaktım, kaan'dan da isteyeceğim çünkü o yüzden erken bilmem lazım","kind":"rambling","gold":["b246"],"also":["b142"],"outdated":[],"answer":["en geç 10 ocak"]}
+{"id":"s1q110","prompt":"Hakan'ın Zeytinli yönlendirme işi için istediği para ne kadardı? Gökhan faturayı soruyor","kind":"direct","gold":["a121"],"also":["a075"],"answer":["14.000 TL"]}
+{"id":"s2q135","prompt":"turla.bike alan adının yenilemesi hangi tarihte, otomatik mi çekiyor karttan","kind":"identifier","gold":["s210"],"also":[],"outdated":[],"answer":["19 mart 2027","otomatik yenileme AÇIK"]}
+{"id":"s2q023","prompt":"commitle pushla","kind":"command","gold":[]}
+{"id":"s1q148","prompt":"sabri usya dsg yağını kaça degiştirmişti hatırlıyomusun","kind":"typo","gold":["a092"],"answer":["6.800"]}
+{"id":"s2q062","prompt":"sır odasına takılacak fanı soruyordum elektrikçiye, kaçlıktı ve ne kadardı, borusuyla toplasana","kind":"one_of_many_subjects","gold":["s207"],"also":[],"outdated":[],"answer":["1.650","150'lik"]}
+{"id":"s1q145","prompt":"dur bir dakika telefon çalıyor geliyorum","kind":"chatter","gold":[]}
+{"id":"s2q020","prompt":"şunu ingilizceye çevir: siparişiniz elimize ulaştı, iki iş günü içinde hazırlayıp yola çıkaracağız, bir sorunuz olursa bu maile yazabilirsiniz","kind":"writing_task","gold":[]}
+{"id":"s1q089","prompt":"bornovadaki evi kiraya versek ne kadar eder demiştim ben, hesap yapıyorum yine","kind":"private","gold":[]}
+{"id":"s2q100","prompt":"günaydın nasılsın bakalım","kind":"chatter","gold":[]}
+{"id":"s1q129","prompt":"allah razı olsun, iki saattir uğraşıyordum buna","kind":"thanks","gold":[]}
+{"id":"s2q149","prompt":"kedi26 ne gün kapanacaktı","kind":"short","gold":["b149"],"also":["b148","b293"],"outdated":[],"answer":["ayın birinde"]}
+{"id":"s1q111","prompt":"ha tamam şimdi anladım, sağolasın","kind":"thanks","gold":[]}
+{"id":"s2q026","previous":"doğan beyin bahçesindeki raku gününü siteye etkinlik diye ekleyeceğiz","prompt":"kişi başı ücret neydi, bir de hava bozarsa hangi güne atıyoruz","kind":"followup","gold":["b153"],"also":["b152"],"outdated":[],"answer":["2.400","9 Mayıs"]}
+{"id":"s2q070","prompt":"ehliyetimi hangi yıl yenilemem gerekiyordu, şu an polis çevirmesi var önümde de aklıma geldi","kind":"unknown_fact","gold":[]}
+{"id":"s1q140","prompt":"hastanenin otopark kartını ne zamana kadar yeniletmem gerekiyordu ve ne istiyorlardı","kind":"one_of_many_subjects","gold":["s129"],"answer":["8 ocak son gun","ruhsat fotokopisi"]}
+{"id":"s1q021","prompt":"tamamdır sağ ol, bu kadar yeter bugünlük","kind":"thanks","gold":[]}
+{"id":"s2q098","prompt":"atölye zilinin pili hangisiydi","kind":"short","gold":["s201"],"also":[],"outdated":[],"answer":["23A"]}
+{"id":"s2q156","prompt":"mersi şimdilik bu kadar yeter","kind":"thanks","gold":[]}
+{"id":"s1q033","prompt":"arıcılar toplu kavanoz alıyordu, 450'lik kaça geliyordu, benim yazdırdığım adetle çarp","kind":"one_of_many_subjects","gold":["s105"],"answer":["450'lik 16 TL","120 tane"]}
+{"id":"s1q078","prompt":"write a bash script that renames every .jpeg in a folder to .jpg and prints how many it changed","kind":"code_task","gold":[]}
+{"id":"s2q155","prompt":"müdüre izin maili, yarın öğleden sonra diş çekimim var 13:30'da çıkacağım, işlerimi sabah bitiririm, resmi ama kısa","kind":"writing_task","gold":[]}
+{"id":"s1q135","prompt":"which school does Doruk go to, I need the name for a form","kind":"unknown_fact","gold":[]}
+{"id":"s2q115","prompt":"oğlanın arabada oturduğu şey en fazla kaç kiloya kadar taşıyor, 19 oldu çocuk","kind":"paraphrase","gold":["s215"],"also":[],"outdated":[],"answer":["15-36 kilo"]}
+{"id":"s2q130","prompt":"su paragrafi yarisina indir: Toplantimiz verimli gecti. Herkes fikrini soyledi. Sonunda yeni takvimin nisanda baslamasina karar verdik ve gorevleri bolustuk.","kind":"writing_task","gold":[]}
+{"id":"s2q139","prompt":"asansörün yıllık muayenesi hangi ay ve ücreti ne kadar, 2027 bütçe taslağına ekliyorum","kind":"direct","gold":["b334"],"also":[],"outdated":[],"answer":["şubat","2.900"]}
+{"id":"s1q067","prompt":"make this sound less rude: you sent the wrong file again, send the right one today","kind":"writing_task","gold":[]}
+{"id":"s1q153","prompt":"kahve makinesi contası kaç mm","kind":"short","gold":["a321"],"answer":["57"]}
+{"id":"s2q016","prompt":"eline sağlık çok güzel oldu","kind":"thanks","gold":[]}
+{"id":"s1q060","prompt":"dorukun satrnç il birincilği hangi günelr, nöbet yazdrmayayım","kind":"typo","gold":["s119"],"also":["s105"],"answer":["6-7 mart"]}
+{"id":"s2q110","prompt":"avanosa hangi tarihte gidiyoruz takvime üç gün blok koy","kind":"newer_fact","gold":["b329"],"also":["b328","b255"],"outdated":["b136","b051"],"answer":["5-7 Şubat"]}
+{"id":"s1q120","prompt":"Üsküp'e giderken koronun sigorta kağıtları nerede duracaktı, Aysel soruyor","kind":"long_note","gold":["s106"],"answer":["şefin nota çantasının ön gözünde"]}
+{"id":"s1q159","prompt":"istanbul'un fethi hangi yıl, padişah kaç yaşındaydı o zaman","kind":"general_knowledge","gold":[]}
+{"id":"s2q010","prompt":"mert ağlıyor tavşanı arabada kalmış galiba, ben bir yedek almıştım nereye saklamıştım onu","kind":"long_note","gold":["s208"],"also":[],"outdated":[],"answer":["dolabın en üst rafında"]}
+{"id":"s1q028","prompt":"are you there?","kind":"chatter","gold":[]}
+{"id":"s1q036","prompt":"köydeki evin önündeki yaşlı ağacın dallarını ne vakit kestirsem zarar görmez, adam çağıracağım takvime koy","kind":"paraphrase","gold":["a285"],"answer":["şubat sonu"]}
+{"id":"s2q086","prompt":"soguk alginligi ile grip arasindaki fark ne","kind":"general_knowledge","gold":[]}
+{"id":"s1q002","prompt":"dev serverı durdur baştan başlat","kind":"command","gold":[]}
+{"id":"s1q092","prompt":"what does Ece pay per therapy session","kind":"private","gold":[]}
+{"id":"s1q152","prompt":"pazar ofiste çalışacağım da o gün elektrik kesip bir şey deniyorlardı saat kaçtaydı","kind":"one_of_many_subjects","gold":["a251"],"answer":["pazar jeneratör testi 10:00"]}
+{"id":"s2q104","prompt":"ipek aradı fırın ekranında E3 yazıyormuş ne yapsın, whatsapptan yollayacağım iki cümle yaz","kind":"long_note","gold":["b244"],"also":[],"outdated":[],"answer":["termokupl kablosu gevşemiş"]}
+{"id":"s2q119","prompt":"bir katılımcı parçasını ekimden beri almadı, hazır mesajı gittikten sonra kaç gün bekletiyorduk ve sonra ne oluyordu parçaya","kind":"direct","gold":["b175"],"also":[],"outdated":[],"answer":["30 gün"]}
+{"id":"s2q093","prompt":"yarın belediyeye gidiyorum babamın emlak vergisini sıfırlatmak için yanımda hangi kağıtlar olacak liste yap yazdırayım","kind":"long_note","gold":["b112"],"also":[],"outdated":[],"answer":["tapu fotokopisi + rapor + SGK yazısı"]}
+{"id":"s1q147","prompt":"bal numunesini birliğe en geç ne zaman bırakmam lazım, kime veriyordum","kind":"long_note","gold":["s105"],"answer":["15 Ocak akşamına kadar","Meliha Hanım'a"]}
+{"id":"s2q145","previous":"termal yazıcı etiketi yine silik basıyor, kargocu okuyamıyor","prompt":"ayarı kaça getiriyorduk","kind":"followup","gold":["b262"],"also":[],"outdated":[],"answer":["yoğunluk 12"]}
+{"id":"s2q072","prompt":"annemin fırınına kapak lastiği sipariş ediyorum, fotoğrafını çekmiştim, model numarası neydi","kind":"identifier","gold":["s208"],"also":[],"outdated":[],"answer":["FQ-6031"]}
+{"id":"s1q095","prompt":"şükrü ölürse diye ayırdığım kuru stok evin neresindeydi ya ece yine çöpe atmasın","kind":"paraphrase","gold":["a088"],"answer":["baharat dolabının üst rafında"]}
+{"id":"s1q007","prompt":"Sevgi hanım yine yakaladı merdivende, şu kapıdaki zil panelini konuşuyoruz, o görüntülü olsun istiyor herkes de para vermez biliyorum, sadece paneli değiştirsek ne tutuyordu bizim baktığımız, 12 daireye böl de adam başı ne düşüyor onu söyleyeyim akşama","kind":"rambling","gold":["s125"],"answer":["9.800 TL"]}
+{"id":"s2q073","prompt":"ben salı günü erken çıkıyorum evden dedim ki nermin hanıma kim bakacak o sabah, düştü ya kadın banyoda, sırayla bakıyoruz ama kağıdı kaybettim, salı kimin günüydü bir de perde kaça kadar açılmazsa vuruyorduk kapıya","kind":"rambling","gold":["s229"],"also":["b274"],"outdated":[],"answer":["salı-perşembe Hatun hanım","09:30"]}
+{"id":"s1q100","prompt":"tesekkurler cok iyi","kind":"thanks","gold":[]}
+{"id":"s2q065","prompt":"bal yapan hayvanların parazit damlasını yarın vereceğim ama dışarısı buz, en az kaç derece olmalıydı","kind":"paraphrase","gold":["s222"],"also":[],"outdated":[],"answer":["5 derecenin üstünde"]}
+{"id":"s2q017","prompt":"nebhat hnm önlkleri ne zmn teslm ediyo sır haftsına yetşiyor mu","kind":"typo","gold":["s217"],"also":["b105"],"outdated":[],"answer":["Teslim 9 Ocak"]}
+{"id":"s2q043","prompt":"write a TypeScript type that makes every nested property optional except id","kind":"code_task","gold":[]}
+{"id":"s1q141","prompt":"Doruk'a bakacağımız teleskop, heritıç yüz otuz pi miydi, ikinci eli kaçaydı, satıcıya mesaj atacağım","kind":"spelled_by_ear","gold":["s113"],"answer":["9.400 TL"]}
+{"id":"s1q104","prompt":"perfect cheers","kind":"thanks","gold":[]}
+{"id":"s1q101","prompt":"sakızda desbinanın pansiyonu vardı karvasta, gecesi ne kadardı bir arkadaşa söyleyeceğim","kind":"spelled_by_ear","gold":["a233"],"answer":["85 euro"]}
+{"id":"s2q142","prompt":"bu yıl kenarda ne kadar birikimim kalmış euroyla beraber topla","kind":"private","gold":[]}
+{"id":"s1q125","prompt":"Turla'da harita altyapısı olarak şu an ne kullanıyoruz, bir başvuru formuna yazacağım","kind":"newer_fact","gold":["a024"],"also":["a183"],"outdated":["a021","a023"],"answer":["MapLibre"]}
+{"id":"s1q047","prompt":"randevu uyarıları insanları uykusundan etmesin diye bir yasak aralık koymuştuk, kaçtan kaça","kind":"paraphrase","gold":["a328"],"answer":["21:00-08:00"]}
+{"id":"s2q049","prompt":"bana bir fıkra anlat moralim bozuk biraz","kind":"chatter","gold":[]}
+{"id":"s2q071","prompt":"datça oteli için numune tabağı tartıyorum 540 çıktı, aşçı kadının kaldırabileceği ağırlık sınırı neydi geçmiş miyim","kind":"long_note","gold":["b314"],"also":["b342"],"outdated":[],"answer":["520 gramı geçirme"]}
+{"id":"s2q056","prompt":"meltem hoca hangi üniversiteden mezundu, referans kısmına yazmam lazım","kind":"unknown_fact","gold":[]}
+{"id":"s1q001","prompt":"bir maratonun uzunluğu tam olarak kaç km ve neden öyle küsuratlı","kind":"general_knowledge","gold":[]}
+{"id":"s1q131","prompt":"bu dosyadaki bütün console.log'ları temizle, hata loglarına dokunma","kind":"code_task","gold":[]}
+{"id":"s2q140","prompt":"lavabo arkasındaki mavi karoları döşeyecek adama ne kadar ayırmıştık ocak giderlerine yazıyorum","kind":"one_of_many_subjects","gold":["b300"],"also":["b176"],"outdated":[],"answer":["1.500"]}
+{"id":"s2q019","prompt":"rizend diye bir şey vardı form maillerini atan onun günlük sınırı neydi yine mail gelmiyor","kind":"spelled_by_ear","gold":["b161","b160"],"also":["b063","b193"],"outdated":[],"answer":["GÜNDE 100"]}
+{"id":"s1q041","prompt":"PCX 125'e hangi buji takılıyordu, internetten sipariş vereceğim","kind":"identifier","gold":["s112"],"answer":["CPR7EA-9"]}
+{"id":"s1q087","prompt":"what colour do I mark a queen bee born in 2027","kind":"mixed_language","gold":["s120"],"answer":["2 ve 7 sarı"]}
+{"id":"s1q158","prompt":"günaydın, ne haber","kind":"chatter","gold":[]}
+{"id":"s1q088","prompt":"penguenler uçamıyor da niye kanatları var, çocuk sordu cevap veremedim basitçe anlat","kind":"general_knowledge","gold":[]}
+{"id":"s1q133","prompt":"Körfez Diş'e pazar günleri için istedikleri numara ekranı var ya, ona ne fiyat demiştik mayısta, teklif yazısını hazırla","kind":"long_note","gold":["a150"],"also":["a195"],"answer":["22.000 TL"]}
+{"id":"s1q046","prompt":"son yaptığını geri al","kind":"command","gold":[]}
+{"id":"s2q042","prompt":"kerevörk rezidansı var ya almanyadaki ona son başvuru ne zaman, geriye doğru haftalık plan yapalım","kind":"spelled_by_ear","gold":["b061"],"also":["b230"],"outdated":["b060"],"answer":["1 Mart 2027"]}

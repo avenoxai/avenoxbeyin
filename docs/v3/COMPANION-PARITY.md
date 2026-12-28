@@ -93,9 +93,8 @@ python3 "KASA_YOLU/beyin.py" doctor --human --query "örnek soru"
 | `python3 beyin.py companion-compact` | Eski kayıtları arşive taşır |
 
 Hiçbir metin silinmez ve model çağrılmaz. Arka planda kendiliğinden çalışmaz, ama uyarıyı gören ajan
-çalıştırabilir. Aynı kasada başka oturum sürüyorsa onlar
-bitene kadar bekle. Komut yalnız ana companion klasöründe çalışır; uyarı bir proje klasöründeki dosyayı gösteriyorsa eski
-kayıtları silmeden ayrı bir arşiv notuna taşı.
+çalıştırabilir. Süren oturumların ve son iki saatin kartları yerinde kalır. Komut yalnız ana companion klasöründe
+çalışır; uyarı bir proje klasöründeki dosyayı gösteriyorsa eski kayıtları silmeden ayrı bir arşiv notuna taşı.
 
 - Eski kayıtlar olduğu gibi companion klasöründeki `Arşiv/<Dosya>-YYYY-AA.md` dosyasına gider (yalnız `../` ve `./` ile
   başlayan bağlantılar yeni yere göre düzeltilir). Klasörün adı `Arsiv` veya `Archive` ise o kullanılır.
@@ -118,7 +117,7 @@ Komutun sonucu:
 | `within_limit`, `compacted`, `off` (sınır kapalı) | Bir şey yapma |
 | `dry_run`, `planned` | Yalnız önizleme, hiçbir şey yazılmadı |
 | `needs_rewrite` | Taşınacak eski kayıt yok ya da yetmedi. Çıktıda `"backup": "written"` veya `"exists"` varsa tam metin arşivdedir, dosyayı sınır içinde yeniden yaz. `"planned"` ise yedek henüz yoktur; önce komutu `--dry-run` olmadan çalıştır |
-| `deferred_active_sessions` | Kartlar çalışan oturumlara ait, taşınmadı ve yedeklenmedi. Oturumlar kapanınca yeniden çalıştır |
+| `deferred_active_sessions` | Kartlar süren oturumlara ait ya da son iki saatte yazılmış; taşınmadı ve yedeklenmedi. Sonra yeniden çalıştır |
 | `conflict` | Dosya o sırada değişti. Yeniden çalıştır |
 | `needs_attention` | Yazılamayan ya da okunamayan bir şey var, kart yerinde kaldı; öbür dosya yine işlenir. Dosya başka bir programda açık olabilir ya da çözülmemiş Git çakışması taşıyabilir. Çıktıdaki nedeni düzelt, yeniden çalıştır |
 

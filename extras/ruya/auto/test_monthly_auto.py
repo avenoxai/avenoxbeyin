@@ -44,9 +44,7 @@ def answer(prompt, schema):
 
 class Monthly(TestCase):
     def setUp(self):
-        mock = patch.object(auto.weekly.ozet,"motor",return_value=None)
-        mock.start()
-        self.addCleanup(mock.stop)
+        self.enterContext(patch.object(auto.weekly.ozet, "motor", return_value=None))
 
     def test_strategy(self):
         diagnostics = {}

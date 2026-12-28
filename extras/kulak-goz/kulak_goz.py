@@ -1,26 +1,5 @@
 #!/usr/bin/env python3
-"""Kulak ve göz: ses ve video dosyalarını Antigravity CLI (`agy`) ile bir Gemini modeline ya da
-`--motor codex` ile Codex CLI üzerinden GPT Astra'ya dinletir ve izletir, cevabı zaman damgalı
-bulgu listesine çevirir.
-
-Alt komutlar:
-    kontrol [--json]                       ffmpeg, ffprobe, agy, oturum, kota ve model kontrolü
-    istekler                               hazır istek metinlerini listeler
-    hazirla <dosya> [--is K] [--tur ses|video]
-                                           modelin okuyabileceği küçük dilim kopyaları ve plan.json
-    dinle <dosya> [--istek ad | --soru "..."]
-                                           sesi saatli videoya sarıp dilim dilim dinletir
-    izle <dosya> [--istek ad | --soru "..."]
-                                           videonun küçük kopyasını dilim dilim izletir
-    sor <dosya> "soru"                     kısa bir dosyaya tek serbest soru, tek çağrı
-    kare <video> [an ...] [--bulgular dosya]
-                                           kaynak videodan tam çözünürlüklü kare çıkarır
-    sinav [--hizli]                        cevabı bilinen sentetik malzemeyle bu makinede ölçer
-
-Yalnız Python standart kütüphanesi kullanır. ffmpeg, ffprobe ve seçilen motor (agy ya da codex) dış
-araçtır; eksikse komut açık bir Türkçe hatayla durur, yarım iş yapmaz. Gizli değer okumaz ve yazmaz:
-agy ve codex kendi oturumlarını kullanır.
-"""
+"""Ses ve videodan agy veya Codex ile zaman damgalı bulgular çıkarır."""
 from __future__ import annotations
 
 import argparse
@@ -42,6 +21,7 @@ import threading
 import time
 import wave
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, suppress
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
@@ -55,18 +35,13 @@ MOTORLAR = ("agy", "codex")
 MOTOR_ORTAM = "KULAK_GOZ_MOTOR"
 CODEX_MODEL = "gpt-6.3-astra"
 CODEX_MODEL_ORTAM = "KULAK_GOZ_CODEX_MODEL"
-# Codex dosyayı bu uygulamanın araçlarıyla açar: get_metadata dosyayı yükler, video_view kare ve ses verir.
 CODEX_UYGULAMA = "connector_openai_video_tool"
 CODEX_YUKLE = "codex_apps.video_understanding.get_metadata"
 CODEX_BAK = "codex_apps.video_understanding.video_view"
-# Codex araçları bir JavaScript sarmalının içinden çağırır; 0.180 sarmalı da ayrı olay olarak, argümansız yazar.
-# İçindeki MCP çağrıları ayrıca yazılır ve denetlenir ama her araç için bu garanti değil. Asıl koruma araçların
-# kapalı (CODEX_KAPALI) ve kum havuzunun salt okunur olmasıdır; olay denetimi ikinci kattır.
+# Sarmalın içindeki her çağrı günlüğe düşmeyebilir. Asıl koruma CODEX_KAPALI ve salt okunur kum havuzudur.
 CODEX_SARMAL = {"exec", "wait"}
-# Modelin gördüğü tek uygulama video aracı olsun: hesaba bağlı e-posta, takvim, dosya uygulamaları kapalı.
 CODEX_UYGULAMA_AYARI = ["-c", "apps._default.enabled=false", "-c", f"apps.{CODEX_UYGULAMA}.enabled=true"]
-# Bu işte gerekmeyen Codex araçları; video aracı eklentiler kapalıyken de gelir. Kurulu Codex'te olmayan
-# ad verilmez: bilinmeyen ad hatadır. view_image: 0.177 yerel görsel açmayı olaylara yazmıyor, ihlal görünmezdi.
+# Yerel görsel açma günlükte görünmeyebilir. Kurulu sürümün tanıdığı araçları kapat.
 CODEX_KAPALI = ("shell_tool", "view_image", "plugins", "remote_plugin", "browser_use", "browser_use_external",
                 "in_app_browser", "computer_use", "image_generation", "multi_agent", "multi_agent_v2", "goals",
                 "hooks", "memories")
@@ -76,21 +51,17 @@ EN_AZ_KAPSAM = 0.95
 # agy 100 MB üstü dosyayı okumuyor (ölçüm 2026-12-02); pay bırakılır.
 BOYUT_SINIRI = 95 * 1000 * 1000
 DOGRUDAN_UZANTI = {".wav", ".mp3", ".m4a", ".mp4"}
-# Modelin dosyayı okumak için kullandığı araç adları. Başka her araç çağrısı ihlaldir.
 OKUMA_ARACLARI = {"read_file", "view_file"}
 VARSAYILAN_ZAMAN_ASIMI = 900
 VARSAYILAN_ISTEK = {"dinle": "dinle-icerik", "izle": "izle-taslak"}
 AYAR_SES = {"dilim": 600, "ortusme": 15, "en": 480, "boy": 270}
 AYAR_VIDEO = {"dilim": 240, "ortusme": 15, "yukseklik": 360, "fps": 4, "crf": 28, "saat": False}
-# ffmpeg'in başka dosya ya da adres açan okuyucuları (çalma listesi, betik, dosya dizisi). Böyle bir
-# "medya" kullanıcının seçmediği bir kaydı dilime çekebilir; kaynak olarak kabul edilmez.
+# Başka kayıtları da açabilen liste, betik ve dosya dizilerini reddet.
 LISTE_BICIMLERI = {"concat", "hls", "applehttp", "dash", "imf", "ffmetadata", "image2", "image2pipe", "sdp",
                    "rtsp", "rtp", "tee", "lavfi", "avisynth", "vapoursynth"}
-# Kaynağı okuyan her ffmpeg ve ffprobe çağrısı yalnız yerel dosya açabilir.
 DOSYA_PROTOKOLU = ["-protocol_whitelist", "file"]
 # Süreyi kesin yazmayan ham ses biçimleri: ffprobe süreyi ilk karelerin bit hızından tahmin edebilir.
 TAHMINI_SURE_BICIMLERI = {"mp3", "aac"}
-# Kapsayıcının bildirdiği süre dosyanın kendi beyanıdır; bir gün ve bin dilim üstü işlenmez.
 EN_UZUN_SURE = 24 * 3600
 EN_COK_DILIM = 1000
 
@@ -110,7 +81,6 @@ GUVEN_SIRA = {"yuksek": 3, "orta": 2, "dusuk": 1, "belirsiz": 0}
 
 
 def dosya_hatasi(ne, yol, hata):
-    """Hangi dosyanın nesi bozuk ve tek sonraki adım; dosyanın içeriği yazılmaz."""
     if os.path.isdir(yol):
         neden = "bir dosya değil, klasör. Klasörü taşı ya da doğru dosyayı ver."
     elif os.path.islink(yol) and not os.path.exists(yol):
@@ -149,7 +119,7 @@ class Hata(Exception):
 
 def sure_metni(saniye, uzun=False):
     """192.7 -> '3:12'; uzun=True ya da bir saatten uzunsa '0:03:12' biçimi."""
-    s = max(0, int(math.floor(float(saniye) + 1e-6)))
+    s = max(0, math.floor(float(saniye) + 1e-6))
     saat, kalan = divmod(s, 3600)
     dakika, sn = divmod(kalan, 60)
     if uzun or saat:
@@ -159,32 +129,28 @@ def sure_metni(saniye, uzun=False):
 
 def zaman_oku(deger):
     """'3:12', '1:02:03', '3:12.5', '3:12,5', '~0:30', '192', 192.5 -> saniye. Okunamazsa None."""
-    if isinstance(deger, bool) or deger is None:
+    if isinstance(deger, bool):
         return None
     if isinstance(deger, (int, float)):
         return float(deger) if math.isfinite(deger) and deger >= 0 else None
     if not isinstance(deger, str):
         return None
     metin = deger.strip().lower().lstrip("~").rstrip("?").strip().rstrip("s").strip().replace(",", ".")
-    if not metin:
-        return None
     parcalar = metin.split(":")
     if len(parcalar) > 3:
         return None
+    toplam = 0.0
     try:
-        degerler = [float(p) for p in parcalar]
+        for d in map(float, parcalar):
+            if not math.isfinite(d) or d < 0:
+                return None
+            toplam = toplam * 60 + d
     except ValueError:
         return None
-    if any(not math.isfinite(d) or d < 0 for d in degerler):
-        return None
-    toplam = 0.0
-    for d in degerler:
-        toplam = toplam * 60 + d
     return toplam
 
 
 def sayi_metni(deger, basamak=1):
-    """Türkçe ondalık: 0.25 -> '0,3'."""
     return f"{deger:.{basamak}f}".replace(".", ",")
 
 
@@ -192,9 +158,7 @@ def cmd_guvenli(metin):
     """Windows'ta agy bir .cmd sarmalayıcıysa cmd.exe bazı karakterleri yorumlar ve satır
     sonunda komutu keser. Bu durumda istek metni tek satıra ve güvenli karakterlere indirilir."""
     degis = {'"': "'", "%": " percent", "&": " and ", "|": "/", "<": "(", ">": ")", "^": ""}
-    for eski, yeni in degis.items():
-        metin = metin.replace(eski, yeni)
-    return " ".join(metin.split())
+    return " ".join(metin.translate(str.maketrans(degis)).split())
 
 
 # ---------------------------------------------------------------- piksel yazı
@@ -223,7 +187,12 @@ _GLIF = {
     "T": "11111 00100 00100 00100 00100 00100 00100",
     "X": "10001 10001 01010 00100 01010 10001 10001",
 }
-HARFLER = {k: v.split() for k, v in _GLIF.items()}
+# Aynı satırda yan yana gelen pikseller tek kutu olarak çizilir.
+HARFLER = {
+    harf: [(grup.start(), y, len(grup[0])) for y, satir in enumerate(glif.split())
+           for grup in re.finditer("1+", satir)]
+    for harf, glif in _GLIF.items()
+}
 KOD_HARFLERI = "AEHKMPRTX"
 
 
@@ -254,16 +223,8 @@ class Tuval:
             if glif is None:
                 raise ValueError(f"çizilemeyen karakter: {harf!r}")
             ox = x + k * 6 * olcek
-            for sy, satir in enumerate(glif):
-                sx = 0
-                while sx < 5:
-                    if satir[sx] == "1":
-                        bas = sx
-                        while sx < 5 and satir[sx] == "1":
-                            sx += 1
-                        self.kutu(ox + bas * olcek, y + sy * olcek, (sx - bas) * olcek, olcek, renk)
-                    else:
-                        sx += 1
+            for sx, sy, en in glif:
+                self.kutu(ox + sx * olcek, y + sy * olcek, en * olcek, olcek, renk)
 
     def ortala(self, metin, olcek, renk):
         self.yazi(metin, (self.en - yazi_eni(metin, olcek)) // 2, (self.boy - 7 * olcek) // 2, olcek, renk)
@@ -279,7 +240,7 @@ SAAT_YAZI = (245, 245, 245)
 def saat_kareleri(en, boy, baslangic, adet, uzun):
     """Kaynağın mutlak zamanını gösteren saat kareleri (saniyede bir kare)."""
     ornek = sure_metni(0, uzun)
-    olcek = max(1, min(14, (en - 24) // (len(ornek) * 6 - 1), (boy - 12) // 7))
+    olcek = max(1, min(14, (en - 24) // yazi_eni(ornek, 1), (boy - 12) // 7))
     taban = Tuval(en, boy, SAAT_ZEMIN).bytes()
     for i in range(adet):
         tuval = Tuval(en, boy, taban=taban)
@@ -290,14 +251,8 @@ def saat_kareleri(en, boy, baslangic, adet, uzun):
 # ---------------------------------------------------------------- dış araçlar
 
 def arac(ad):
-    """`ad` programının PATH'teki mutlak yolu ya da None.
-
-    shutil.which Windows'ta önce bulunduğun klasöre bakar (çoğu zaman not kasası) ve göreli PATH
-    girdilerini her yerde izler; oraya bırakılmış bir ffmpeg.exe ya da agy.cmd çalışırdı. Burada
-    yalnız mutlak PATH girdileri taranır, bulunduğun klasörü gösteren girdi de atlanır."""
-    yol_listesi = os.environ.get("PATH")
-    if yol_listesi is None:
-        yol_listesi = os.defpath
+    """Windows önce çalışma klasörüne bakabilir. O klasörü ve göreli PATH girdilerini atla."""
+    yol_listesi = os.environ.get("PATH", os.defpath)
     try:
         burasi = os.path.normcase(os.path.realpath(os.getcwd()))
     except (OSError, ValueError):
@@ -330,10 +285,7 @@ def mutlak_girdi(girdi):
 
 
 def cocuk_ortami():
-    """Alt sürecin ortamı. npm'in agy sarmalayıcısı çıplak `node` başlatır: Windows'ta cmd.exe onu
-    önce bulunduğu klasörde (not kasası ya da iş klasörü) arar, her yerde göreli PATH girdisi de
-    o klasörü gösterir. Çocuğun PATH'inden göreli girdiler çıkar, Windows'ta
-    NoDefaultCurrentDirectoryInExePath bu aramayı kapatır."""
+    """npm sarmalayıcısı node programını çalışma klasöründen başlatmasın."""
     ortam = dict(os.environ)
     if "PATH" in ortam:
         ortam["PATH"] = os.pathsep.join(g for g in ortam["PATH"].split(os.pathsep) if mutlak_girdi(g))
@@ -367,22 +319,13 @@ def ffmpeg_gerekli():
     return ffmpeg, ffprobe
 
 
-def agy_gerekli():
-    yol = arac("agy")
-    if not yol:
-        raise Hata("agy (Antigravity CLI) bulunamadı. " + AGY_IPUCU)
-    return yol
-
-
-def codex_gerekli():
-    yol = arac("codex")
-    if not yol:
-        raise Hata("codex (Codex CLI) bulunamadı. " + CODEX_IPUCU)
-    return yol
-
-
 def motor_gerekli(motor):
-    return codex_gerekli() if motor == "codex" else agy_gerekli()
+    yol = arac("codex" if motor == "codex" else "agy")
+    if yol:
+        return yol
+    if motor == "codex":
+        raise Hata("codex (Codex CLI) bulunamadı. " + CODEX_IPUCU)
+    raise Hata("agy (Antigravity CLI) bulunamadı. " + AGY_IPUCU)
 
 
 def _paket_sonu(ffprobe, kaynak, bicim):
@@ -403,8 +346,9 @@ def _paket_sonu(ffprobe, kaynak, bicim):
     return None
 
 
-def kaynak_bilgisi(yol):
-    _, ffprobe = ffmpeg_gerekli()
+def kaynak_bilgisi(yol, ffprobe=None):
+    if ffprobe is None:
+        _, ffprobe = ffmpeg_gerekli()
     kod, cikti = calistir([ffprobe, "-v", "error", *DOSYA_PROTOKOLU, "-show_entries",
                            "format=format_name,duration,start_time:stream=codec_type,start_time,duration"
                            ":stream_disposition=attached_pic:stream_tags=DURATION",
@@ -425,12 +369,13 @@ def kaynak_bilgisi(yol):
         raise Hata(f"Dosyanın biçimi okunamadı: {yol}")
     if not math.isfinite(sure) or sure <= 0:
         raise Hata(f"Dosyanın süresi okunamadı: {yol}")
-    video = ses = False
+    ses = False
+    videolar = []
     for akis in veri.get("streams", []):
         if akis.get("codec_type") == "audio":
             ses = True
         if akis.get("codec_type") == "video" and not (akis.get("disposition") or {}).get("attached_pic"):
-            video = True
+            videolar.append(akis)
     try:
         baslangic = float(veri["format"].get("start_time") or 0)
     except (TypeError, ValueError):
@@ -444,11 +389,9 @@ def kaynak_bilgisi(yol):
             tahmini = True
         elif abs(son - baslangic - sure) > 0.1:
             sure, duzeltildi = son - baslangic, True
-    sonlar = [son for son in (_akis_sonu(akis) for akis in veri.get("streams", [])
-                              if akis.get("codec_type") == "video"
-                              and not (akis.get("disposition") or {}).get("attached_pic")) if son is not None]
+    sonlar = [son for son in map(_akis_sonu, videolar) if son is not None]
     return {"sure": sure, "sure_duzeltildi": duzeltildi, "sure_tahmini": tahmini,
-            "video": video, "ses": ses, "bicim": bicimler[0], "baslangic": baslangic,
+            "video": bool(videolar), "ses": ses, "bicim": bicimler[0], "baslangic": baslangic,
             "goruntu_sonu": max(0.0, min(sonlar) - baslangic) if sonlar else None}
 
 
@@ -485,10 +428,8 @@ def ffmpeg_boru(komut, kareler, gunluk, zaman_asimi=600):
             except (OSError, ValueError):
                 pass  # ffmpeg erken bitti ya da durduruldu; kodu aşağıda okunur
             finally:
-                try:
+                with suppress(OSError):
                     surec.stdin.close()
-                except OSError:
-                    pass
 
         yazici = threading.Thread(target=yaz, daemon=True)
         yazici.start()
@@ -522,8 +463,7 @@ def dilim_plani(sure, dilim, ortusme):
     sure = float(sure)
     if not math.isfinite(sure) or sure <= 0:
         raise Hata("Kaynağın süresi geçersiz; dilimlenemez.")
-    # Kısa bir kuyruk için ayrı çağrı yapılmaz: son dilim en çok `ek` saniye uzar (ör. 240,6 sn'lik
-    # kaynak tek dilimdir, neredeyse tamamı örtüşme olan ikinci bir dilim üretilmez).
+    # Kısa kuyruk için ayrı bir çağrı yapma, son dilimi uzat.
     ek = max(ortusme, min(30, dilim // 8))
     if sure <= dilim + ek:
         return [(0.0, float(sure))]
@@ -532,13 +472,11 @@ def dilim_plani(sure, dilim, ortusme):
         raise Hata(f"Bu süre {EN_COK_DILIM} dilimden fazlasına bölünür; her dilim bir agy çağrısıdır. "
                    "Dosyayı parçalara böl ya da `--dilim` süresini uzat.")
     plan, bas = [], 0
-    while True:
-        bitis = bas + dilim
-        if sure - bitis <= ek:
-            plan.append((float(bas), float(sure)))
-            return plan
-        plan.append((float(bas), float(bitis)))
+    while sure - (bas + dilim) > ek:
+        plan.append((float(bas), float(bas + dilim)))
         bas += adim
+    plan.append((float(bas), float(sure)))
+    return plan
 
 
 def varsayilan_is_klasoru(kaynak):
@@ -572,8 +510,7 @@ def _video_dilim_komutu(ffmpeg, kaynak, bas, uzunluk, ayar, cikti, saat=None, bi
 
 
 def _ses_dilim_komutu(ffmpeg, saat, kaynak, bas, uzunluk, cikti, bicim=None):
-    # İki dosya girdisi, boru yok. ffmpeg 9.1'in AAC kodlayıcısı 24 kHz monoda 96k ile bazı içerikte
-    # sonsuz döngüye girdi (2026-12-08); ses bu yüzden 48 kHz'e çevrilir.
+    # AAC kodlayıcısı 24 kHz mono seste takılabildiği için 48 kHz kullan.
     return [ffmpeg, "-v", "error", "-y", "-i", str(saat),
             "-ss", f"{bas:.3f}", "-t", f"{uzunluk:.3f}", *kaynak_girdisi(kaynak, bicim),
             "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-b:a", "96k", "-ar", "48000", "-ac", "1",
@@ -581,8 +518,7 @@ def _ses_dilim_komutu(ffmpeg, saat, kaynak, bas, uzunluk, cikti, bicim=None):
 
 
 def _ffmpeg(komut, gunluk, zaman_asimi):
-    """Boru kullanmayan ffmpeg çağrısı; takılırsa zaman aşımında durdurulur. Takılma olursa
-    ses kodlayıcıyı başka bit hızıyla bir kez daha dener (AAC kodlayıcı döngüsüne karşı)."""
+    """AAC takılırsa bir kez başka bit hızıyla dene."""
     def bir_kez(k):
         with open(gunluk, "ab") as hata_dosyasi:
             try:
@@ -644,17 +580,13 @@ def _kaynakta_paket_var(ffprobe, kaynak, bicim, akis, esik, zaman_asimi=120):
                     continue
                 if math.isfinite(t) and t >= esik:
                     bulundu = True
-                    break
-            if bulundu:
-                break
+                    return True
     finally:
         zamanlayici.cancel()
         if bulundu:
             surec.kill()
         surec.stdout.close()
         kod = surec.wait()
-    if bulundu:
-        return True
     return False if kod == 0 else None
 
 
@@ -670,13 +602,22 @@ def _kaynak_bitti_mi(ffprobe, kaynak, bilgi, tur, bas):
     return None if None in sonuclar else True
 
 
+def _kayit_oku(ne, yol):
+    """Yarım kalan JSON yeniden üretilir. Disk hatasında dosyanın üstüne yazılmaz."""
+    try:
+        return json.loads(yol.read_text(encoding="utf-8"))
+    except ValueError:
+        return {}
+    except OSError as hata:
+        raise dosya_hatasi(ne, yol, hata) from None
+
+
 def hazirla(kaynak, is_klasoru=None, tur=None, ayar=None, sessiz=False):
-    """Modelin okuyabileceği dilim kopyalarını üretir, plan sözlüğünü döndürür."""
     kaynak = Path(kaynak).expanduser().resolve()
     if not kaynak.is_file():
         raise Hata(f"Dosya bulunamadı: {kaynak}")
     ffmpeg, ffprobe = ffmpeg_gerekli()
-    bilgi = kaynak_bilgisi(kaynak)
+    bilgi = kaynak_bilgisi(kaynak, ffprobe)
     if tur is None:
         tur = "video" if bilgi["video"] else "ses"
     if tur == "ses" and not bilgi["ses"]:
@@ -700,18 +641,13 @@ def hazirla(kaynak, is_klasoru=None, tur=None, ayar=None, sessiz=False):
     plan_yolu = klasor / "plan.json"
     if plan_yolu.is_file():
         try:
-            eski = json.loads(plan_yolu.read_text(encoding="utf-8"))
-        except ValueError:
-            eski = {}
-        except (OSError, RecursionError) as hata:
-            raise dosya_hatasi("Dilim planı", plan_yolu, hata) from None
-        try:
+            eski = _kayit_oku("Dilim planı", plan_yolu)
             ayni = eski.get("imza") == imza and eski.get("dilimler") and all(
                 (klasor / d["dosya"]).is_file() and (klasor / d["dosya"]).stat().st_size == d.get("boyut")
                 for d in eski["dilimler"])
             if ayni:
                 eski["tur"], eski["sure"] + 0, [d["bitis"] - d["baslangic"] + d["boyut"] for d in eski["dilimler"]]
-        except (AttributeError, KeyError, TypeError) as hata:
+        except (AttributeError, KeyError, TypeError, RecursionError) as hata:
             raise dosya_hatasi("Dilim planı", plan_yolu, hata) from None
         if ayni:
             eski["klasor"] = str(klasor)
@@ -732,7 +668,7 @@ def hazirla(kaynak, is_klasoru=None, tur=None, ayar=None, sessiz=False):
         dosya = f"dilim-{no:02d}.mp4"
         cikti = klasor / dosya
         uzunluk = bitis - bas
-        adet = int(math.ceil(uzunluk)) + 1
+        adet = math.ceil(uzunluk) + 1
         gunluk = klasor / f"dilim-{no:02d}.ffmpeg.log"
         zaman_asimi = 120 + int(uzunluk) * 2
         saat = klasor / f"saat-{no:02d}.mp4"
@@ -755,8 +691,6 @@ def hazirla(kaynak, is_klasoru=None, tur=None, ayar=None, sessiz=False):
         if kod != 0 or not cikti.is_file():
             raise Hata(f"ffmpeg dilim {no} için hata verdi:\n{gunluk_kuyrugu(gunluk)}")
         if no > 1 and _dilim_bos(ffprobe, cikti, tur):
-            # Boş dilim modele gitmez (boşa bir agy çağrısı olurdu). Kaynak bildirdiği süreden önce
-            # gerçekten bittiyse dilimleme durur; kayıtta yalnız bir boşluk varsa sonraki dilimlere geçilir.
             cikti.unlink(missing_ok=True)
             gunluk.unlink(missing_ok=True)
             # Kuyruk bir kez okunamadıysa yeniden denenmez: her boş dilimde zaman aşımı beklenmesin.
@@ -764,7 +698,7 @@ def hazirla(kaynak, is_klasoru=None, tur=None, ayar=None, sessiz=False):
             if bitti:
                 erken_bitti = True
                 break
-            kuyruk_okunmuyor = kuyruk_okunmuyor or bitti is None
+            kuyruk_okunmuyor = bitti is None
             bos_dilim += 1
             continue
         boyut_bayt = cikti.stat().st_size
@@ -777,7 +711,6 @@ def hazirla(kaynak, is_klasoru=None, tur=None, ayar=None, sessiz=False):
                          "ortusme_sonra": float(ayar["ortusme"]) if no < len(araliklar) else 0.0,
                          "boyut": boyut_bayt})
     if dilimler[-1]["no"] != len(araliklar):
-        # Son planlanan dilim boş çıktı: içerik son tutulan dilimde biter.
         dilimler[-1]["ortusme_sonra"] = 0.0
         sure = dilimler[-1]["bitis"]
     if not sessiz and erken_bitti:
@@ -878,7 +811,7 @@ def sureci_bitir(surec):
     """npm kurulumunda codex bir sarmalayıcıdır; yüklemeyi yapan ve kotayı harcayan süreç onun çocuğudur. SIGKILL
     çocuğa geçmez, SIGTERM'i sarmalayıcı iletir. Windows'ta taskkill ağacın tamamını kapatır."""
     if surec.poll() is None:
-        try:
+        with suppress(OSError, subprocess.TimeoutExpired):
             if os.name == "nt":
                 # Tam yol: çıplak ad önce bulunduğun klasörde (not kasası) aranır.
                 taskkill = os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", "System32", "taskkill.exe")
@@ -886,14 +819,11 @@ def sureci_bitir(surec):
             else:
                 surec.terminate()
             surec.wait(5)
-        except (OSError, subprocess.TimeoutExpired):
-            pass
     surec.kill()
     surec.wait()
 
 
 def agy_cagir(komut, cwd, log, err, zaman_asimi, girdi=None):
-    """Tek agy ya da codex süreci. Testler bu fonksiyonu sahtesiyle değiştirir."""
     with open(log, "wb") as lf, open(err, "wb") as ef:
         try:
             surec = subprocess.Popen(komut, cwd=cwd, stdin=subprocess.DEVNULL if girdi is None else subprocess.PIPE,
@@ -931,21 +861,27 @@ def _dizeler(deger):
             yield from _dizeler(v)
 
 
-def akis_oku(log):
-    """stream-json günlüğünden araç çağrılarını ve son sonucu çıkarır."""
-    araclar, gorulen, sonuc = [], set(), {}
+def _olay(satir):
+    try:
+        veri = json.loads(satir)
+    except ValueError:
+        return None
+    return veri if isinstance(veri, dict) else None
+
+
+def _olaylar(log):
     try:
         # splitlines() JSON metnindeki U+2028 ve U+0085'te de böler; kaydı yalnız \n bitirir.
         satirlar = Path(log).read_text(encoding="utf-8", errors="replace").split("\n")
     except OSError:
-        satirlar = []
-    for satir in satirlar:
-        try:
-            olay = json.loads(satir)
-        except ValueError:
-            continue
-        if not isinstance(olay, dict):
-            continue
+        return None
+    return (olay for olay in map(_olay, satirlar) if olay is not None)
+
+
+def akis_oku(log):
+    """stream-json günlüğünden araç çağrılarını ve son sonucu çıkarır."""
+    araclar, gorulen, sonuc = [], set(), {}
+    for olay in _olaylar(log) or ():
         adim = olay.get("step_update") or {}
         if isinstance(adim, dict) and adim.get("step_type") == "tool":
             parametre = (adim.get("tool_info") or {}).get("parameters")
@@ -959,21 +895,18 @@ def akis_oku(log):
 
 
 def _yol(metin, cwd):
-    """Araç parametresindeki bir dizeyi karşılaştırılabilir mutlak yola çevirir."""
     if metin.startswith("file://"):
         metin = url2pathname(urlparse(metin).path)
     return os.path.normcase(os.path.realpath(os.path.join(cwd, metin)))
 
 
 def okuma_var(araclar, beklenen, cwd):
-    """Model verilen dosyayı okuma aracıyla açtı mı."""
     hedef = os.path.normcase(os.path.realpath(beklenen))
     return any(a.get("ad") in OKUMA_ARACLARI and hedef in {_yol(d, cwd) for d in _dizeler(a.get("parametre")) if d}
                for a in araclar)
 
 
 def ihlal_bul(araclar, beklenen, cwd):
-    """Verilen dosyayı okuma dışındaki her araç çağrısı ihlaldir."""
     return [a for a in araclar if not okuma_var([a], beklenen, cwd)]
 
 
@@ -985,7 +918,6 @@ def kota_mesaji(metin):
 
 
 def tek_cagri(agy, model, istem, cwd, dosya, cikti_kok, ad, zaman_asimi, motor="agy", **codex_istegi):
-    """Bir model çağrısı yapar, kaydı döndürür (yanıt, araçlar, ihlal, kullanım, durum)."""
     if motor == "codex":
         return codex_cagrisi(agy, model, istem, cwd, dosya, cikti_kok, ad, zaman_asimi, **codex_istegi)
     log, err = cikti_kok / f"{ad}.jsonl", cikti_kok / f"{ad}.err"
@@ -1083,20 +1015,12 @@ def _codex_verisi(oge):
 
 
 def codex_akis_oku(log):
-    """`codex exec --json` günlüğünden araç çağrılarını ve son sonucu çıkarır. Günlükteki kare ve ses verisi
-    (dilim başına onlarca MB) silinir, olaylar kalır."""
+    """Günlükte olayları tut, ses ve kareleri sil."""
     araclar, sonuc, hatalar, kucuk = [], {}, [], []
-    try:
-        satirlar = Path(log).read_text(encoding="utf-8", errors="replace").split("\n")
-    except OSError:
+    olaylar = _olaylar(log)
+    if olaylar is None:
         return araclar, sonuc
-    for satir in satirlar:
-        try:
-            olay = json.loads(satir)
-        except ValueError:
-            continue
-        if not isinstance(olay, dict):
-            continue
+    for olay in olaylar:
         tur, oge = olay.get("type"), olay.get("item")
         if tur == "item.completed" and isinstance(oge, dict):
             cesit = oge.get("type")
@@ -1245,28 +1169,20 @@ def codex_sunucu_sor(codex, istekler, zaman_asimi=30):
         surec.stdin.flush()
         son = time.monotonic() + zaman_asimi
         while bekleyen and time.monotonic() < son:
-            try:
-                satir = satirlar.get(timeout=max(0.05, son - time.monotonic()))
-            except queue.Empty:
-                break
+            satir = satirlar.get(timeout=max(0.05, son - time.monotonic()))
             if satir is None:
                 break
-            try:
-                mesaj = json.loads(satir)
-            except ValueError:
-                continue
-            if isinstance(mesaj, dict) and "method" not in mesaj and mesaj.get("id") in bekleyen:
+            mesaj = _olay(satir)
+            if mesaj and "method" not in mesaj and mesaj.get("id") in bekleyen:
                 yontem = bekleyen.pop(mesaj["id"])
                 if isinstance(mesaj.get("result"), dict):
                     sonuclar[yontem] = mesaj["result"]
-    except OSError:
+    except (OSError, queue.Empty):
         pass
     finally:
         for bitir in (surec.stdin.close, lambda: sureci_bitir(surec), lambda: okuyucu.join(5), surec.stdout.close):
-            try:
+            with suppress(OSError):
                 bitir()
-            except OSError:
-                pass  # ölen sürece yazılamayan son baytlar
     return sonuclar
 
 
@@ -1274,20 +1190,14 @@ def codex_sunucu_sor(codex, istekler, zaman_asimi=30):
 
 def json_ayikla(metin):
     """Yanıttaki ilk JSON nesnesi: önce kod çitleri, sonra düzyazı içindeki ilk çözülebilen '{'."""
-    if not isinstance(metin, str) or not metin.strip():
+    if not isinstance(metin, str):
         return None
     cozucu = json.JSONDecoder()
     adaylar = re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", metin, re.S) + [metin]
     for aday in adaylar:
-        konum = aday.find("{")
-        while konum != -1:
-            try:
-                veri, _ = cozucu.raw_decode(aday, konum)
-            except ValueError:
-                veri = None
-            if isinstance(veri, dict):
-                return veri
-            konum = aday.find("{", konum + 1)
+        for bas in re.finditer(r"\{", aday):
+            with suppress(ValueError):
+                return cozucu.raw_decode(aday, bas.start())[0]
     return None
 
 
@@ -1348,7 +1258,6 @@ def bulgulari_cikar(kayit, dilim, saatli):
 
 
 def birlestir(bulgular, pay=3.0):
-    """Örtüşme bölgesinde iki dilimin bildirdiği aynı bulguyu teke indirir."""
     sirali = sorted(bulgular, key=lambda b: (b["an_sn"] is None, b["an_sn"] or 0))
     sonuc = []
     for b in sirali:
@@ -1364,6 +1273,8 @@ def birlestir(bulgular, pay=3.0):
             sonuc.append(dict(b))
             continue
         es["dilim"] = sorted(set(es["dilim"]) | set(b["dilim"]))
+        if b.get("ihlal"):
+            es["ihlal"] = True
         if GUVEN_SIRA[b["guven"]] > GUVEN_SIRA[es["guven"]]:
             es["guven"] = b["guven"]
         farkli = (bool(b.get("alinti") and es.get("alinti") and b["alinti"] != es["alinti"])
@@ -1426,16 +1337,20 @@ def bulgular_md(rapor):
 
 # ---------------------------------------------------------------- dinle / izle
 
+@contextmanager
 def _caffeinate():
     """macOS'ta uzun iş sürerken uykuyu engeller; yalnız bu süreç yaşadıkça."""
     yol = arac("caffeinate") if sys.platform == "darwin" else None
-    if not yol:
-        return None
+    uyku = None
+    if yol:
+        with suppress(OSError):
+            uyku = subprocess.Popen([yol, "-i", "-w", str(os.getpid())], stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        return subprocess.Popen([yol, "-i", "-w", str(os.getpid())], stdin=subprocess.DEVNULL,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except OSError:
-        return None
+        yield
+    finally:
+        if uyku:
+            uyku.terminate()
 
 
 def motor_sec(arg):
@@ -1456,7 +1371,6 @@ def gonderim_notu(motor):
 
 
 def incele(komut, args):
-    """dinle ve izle'nin ortak akışı. Çıkış kodu döndürür."""
     tur = "ses" if komut == "dinle" else "video"
     if args.soru and args.istek:
         raise Hata("--istek ve --soru birlikte verilmez; birini seç.")
@@ -1493,7 +1407,6 @@ def incele(komut, args):
         plan["saatli"], plan["kaynak"], [f"{d['no']:02d}" for d in plan["dilimler"]]
     except (KeyError, TypeError, ValueError) as hata:  # yeniden kullanılan plan; suç kayıtlı cevaplara kalmasın
         raise dosya_hatasi("Dilim planı", klasor / "plan.json", hata) from None
-    # Kaynak ya da ayar değişirse eski cevaplar yeniden kullanılmaz.
     kimlik = hashlib.sha256(json.dumps([govde, model, args.dil, tarz, plan.get("imza")], ensure_ascii=False,
                                        sort_keys=True, default=str).encode()).hexdigest()[:6]
     guvenli_ad = re.sub(r"[^\w.-]+", "-", istek_adi)
@@ -1510,51 +1423,42 @@ def incele(komut, args):
     kilit = threading.Lock()
 
     def is_yap(dilim):
-        yol = sonuc_kok / f"cevap-{dilim['no']:02d}.json"
+        ad = f"cevap-{dilim['no']:02d}"
+        yol = sonuc_kok / f"{ad}.json"
         if yol.is_dir():  # çağrı yapıldıktan sonra cevap yazılamazdı
             raise dosya_hatasi("Kayıtlı cevap", yol, None)
         if yol.is_file() and not args.yeniden:
             try:
-                eski = json.loads(yol.read_text(encoding="utf-8"))
-                # Okunamayan cevap bitmiş sayılmaz; yeniden çalıştırınca tekrar sorulur.
-                if eski.get("durum") == "tamam" and bulgulari_cikar(eski, dilim, plan["saatli"])[0] is not None:
-                    try:  # özet bu alanları int() ile toplar; "5" geçerlidir
-                        [int((eski.get("kullanim") or {}).get(a) or 0) for a in ("input_tokens", "output_tokens")]
-                    except ValueError:
-                        raise TypeError from None  # cevap duruyor, kendiliğinden yeniden sorulmasın
+                eski = _kayit_oku("Kayıtlı cevap", yol)
+                okunan = bulgulari_cikar(eski, dilim, plan["saatli"]) if eski.get("durum") == "tamam" else None
+                if okunan and okunan[0] is not None:  # Boş bulgu listesi de geçerli bir cevaptır.
+                    kullanim = eski.get("kullanim") or {}
+                    for alan in ("input_tokens", "output_tokens"):
+                        int(kullanim.get(alan) or 0)
                     [a.get("ad") for a in eski.get("ihlal") or []]
-                    return dilim, eski, True
-            except ValueError:
-                pass
-            except OSError as hata:
-                raise dosya_hatasi("Kayıtlı cevap", yol, hata) from None
-            except (AttributeError, KeyError, TypeError, RecursionError):
+                    return dilim, eski, okunan
+            except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
                 raise Hata(f"Kayıtlı cevap okunamadı: {yol}: beklenen biçimde değil. Dosyayı başka yere taşıyıp yeniden "
                            "çalıştır; yalnız o dilim yeniden sorulur.") from None
         if dur.is_set():
-            return dilim, {"durum": "atlandi", "hata": "kota dolduğu için çağrılmadı"}, False
+            return dilim, {"durum": "atlandi", "hata": "kota dolduğu için çağrılmadı"}, None
         istem = istem_kur(govde, dilim["dosya"], plan, dilim, args.dil, tarz, motor)
         kayit = tek_cagri(program, model, istem, klasor, dilim["dosya"], sonuc_kok,
-                          f"cevap-{dilim['no']:02d}", args.zaman_asimi, **ek)
+                          ad, args.zaman_asimi, **ek)
         if kayit.get("kota"):
             dur.set()
         yol.write_text(json.dumps(kayit, ensure_ascii=False, indent=1), encoding="utf-8")
         with kilit:
             print(f"  dilim {dilim['no']}: {kayit['durum']}" + (" (IHLAL)" if kayit["ihlal"] else ""), flush=True)
-        return dilim, kayit, False
+        return dilim, kayit, None
 
-    uyku = _caffeinate()
-    try:
-        with ThreadPoolExecutor(max(1, args.paralel)) as havuz:
-            sonuclar = list(havuz.map(is_yap, dilimler))
-    finally:
-        if uyku:
-            uyku.terminate()
+    with _caffeinate(), ThreadPoolExecutor(max(1, args.paralel)) as havuz:
+        sonuclar = list(havuz.map(is_yap, dilimler))
     tum, dilim_raporu, token = [], [], 0
-    for dilim, kayit, atlandi in sonuclar:
+    for dilim, kayit, okunan in sonuclar:
         aralik = f"{sure_metni(dilim['baslangic'])}-{sure_metni(dilim['bitis'])}"
         satir = {"no": dilim["no"], "aralik": aralik, "durum": kayit.get("durum", "hata"),
-                 "onbellek": atlandi}
+                 "onbellek": okunan is not None}
         if kayit.get("ihlal"):
             satir["ihlal"] = ", ".join(sorted({str(a.get("ad")) for a in kayit["ihlal"]}))
         if kayit.get("hata"):
@@ -1562,7 +1466,7 @@ def incele(komut, args):
         kullanim = kayit.get("kullanim") or {}
         token += int(kullanim.get("input_tokens") or 0) + int(kullanim.get("output_tokens") or 0)
         if satir["durum"] == "tamam":
-            bulgular, ozet = bulgulari_cikar(kayit, dilim, plan["saatli"])
+            bulgular, ozet = okunan or bulgulari_cikar(kayit, dilim, plan["saatli"])
             if bulgular is None:
                 satir["durum"] = "cevap_okunamadi"
                 satir["ham_yanit"] = kayit.get("yanit")
@@ -1635,7 +1539,6 @@ def komut_sor(args):
     if kayit["ihlal"]:
         kayit["yanit"] = None
         if kayit["durum"] == "tamam":
-            # Okumadan başka araç çağrısı yapan modelin cevabı temiz değildir; uyarı değil hata sayılır.
             kayit["durum"] = "ihlal"
             kayit["hata"] = "model verilen dosyayı okumak dışında araç kullandı; cevap gösterilmedi."
     if args.json:
@@ -1654,11 +1557,11 @@ def komut_sor(args):
 # ---------------------------------------------------------------- kare
 
 def kare_cikar(video, anlar, hedef, cevre=0.0):
-    ffmpeg, _ = ffmpeg_gerekli()
+    ffmpeg, ffprobe = ffmpeg_gerekli()
     video = Path(video).expanduser().resolve()
     if not video.is_file():
         raise Hata(f"Video bulunamadı: {video}")
-    bilgi = kaynak_bilgisi(video)
+    bilgi = kaynak_bilgisi(video, ffprobe)
     if not bilgi["video"]:
         raise Hata("Bu dosyada görüntü yok; kare çıkarılamaz.")
     hedef = Path(hedef).expanduser()  # `--is=~/x`: kabuk açmaz, bulunulan klasörde `~` klasörü doğardı
@@ -1673,9 +1576,7 @@ def kare_cikar(video, anlar, hedef, cevre=0.0):
                 yol.unlink(missing_ok=True)  # önceki çalışmanın karesi yeni sonuç sayılmasın
             except OSError as hata:
                 raise Hata(f"Eski kare silinemedi: {yol} ({hata.strerror})") from None
-            # Ses görüntüden uzunsa t son kareden sonraya düşer: ffmpeg 0 döner ama dosya yazmaz.
-            # Oynatıcı orada son kareyi gösterir; görüntünün sonundan biraz geriden okunup
-            # son yazılan kare alınır. Ekran kaydının donuk sonunda son kare 5 saniyeden de eski olabilir.
+            # Sesten kısa görüntüde ffmpeg dosya yazmadan başarılı dönebilir. Son kareyi geriye doğru ara.
             son = t if bilgi["goruntu_sonu"] is None else min(t, bilgi["goruntu_sonu"])
             for bas, secim in ((t, ("-frames:v", "1")), *((son - geri, ("-update", "1")) for geri in (1, 5, 60))):
                 kod, cikti = calistir([ffmpeg, "-v", "error", "-y", "-ss", f"{max(0.0, bas):.3f}",
@@ -1742,17 +1643,14 @@ def _kota_oku(agy):
             parca = satir.split("\t")
             if len(parca) >= 4 and "gemini" in parca[0].lower() and parca[2].endswith("%"):
                 pencere = "weekly" if "week" in parca[1].lower() else "5h"
-                try:
+                with suppress(ValueError):
                     kovalar[pencere] = (float(parca[2].rstrip("%")) / 100, parca[3].strip())
-                except ValueError:
-                    continue
         if kovalar:
             return kovalar, None
     return None, (cikti.strip().splitlines() or [""])[-1][:200]
 
 
 def codex_kontrolu(model):
-    """Codex motorunun satırları: kurulum, oturum ve kota, video aracı, model. Model çağırmaz, kota harcamaz."""
     codex = arac("codex")
     if not codex:
         return [{"ad": "codex", "durum": "eksik", "zorunlu": True, "ayrinti": "bulunamadı", "cozum": CODEX_IPUCU}]
@@ -1877,7 +1775,6 @@ def komut_istekler(args):
 # ---------------------------------------------------------------- sınav malzemesi
 
 def rastgele_anlar(rng, adet, sure, bosluk, kenar=4.0):
-    """Aralarında en az `bosluk` saniye olan `adet` rastgele an."""
     dilim = (sure - 2 * kenar) / adet
     if dilim < bosluk:
         raise ValueError("bu kadar olay bu süreye sığmaz")
@@ -1892,26 +1789,22 @@ def wav_yaz(yol, sure, bipler, rng, ornekleme=16000):
     bip_basi = {int(t * ornekleme) for t in bipler}
     ornekler = bytearray()
     paket = struct.Struct("<h")
-    i = 0
-    bip_kalan = 0
-    bip_i = 0
-    while i < n:
+    bip_i = bip_uzunluk
+    for i in range(n):
         if i in bip_basi:
-            bip_kalan, bip_i = bip_uzunluk, 0
+            bip_i = 0
         deger = 0.02 * (rng.random() - 0.5) + 0.03 * math.sin(2 * math.pi * 120 * i / ornekleme)
         deger += 0.015 * math.sin(2 * math.pi * 330 * i / ornekleme) * (0.5 + 0.5 * math.sin(i / ornekleme))
-        if bip_kalan:
+        if bip_i < bip_uzunluk:
             zarf = min(1.0, bip_i / rampa, (bip_uzunluk - bip_i) / rampa)
             deger += 0.3 * zarf * math.sin(2 * math.pi * 1000 * bip_i / ornekleme)
             bip_i += 1
-            bip_kalan -= 1
         ornekler += paket.pack(int(max(-1.0, min(1.0, deger)) * 32767))
-        i += 1
     with wave.open(str(yol), "wb") as w:
         w.setnchannels(1)
         w.setsampwidth(2)
         w.setframerate(ornekleme)
-        w.writeframes(bytes(ornekler))
+        w.writeframes(ornekler)
 
 
 def kod_uret(rng):
@@ -1964,43 +1857,36 @@ SINAV_GOZ = ("Task: at several moments a full screen yellow card shows a code su
              "one key cards holding a list of objects with keys t and code.")
 
 
-def esle(gercek, bulunan, tolerans):
-    """Açgözlü eşleme: (eşleşen [(g, b)], kaçan g, fazla b)."""
-    kalan, eslesen = list(bulunan), []
-    for g in gercek:
-        adaylar = [b for b in kalan if abs(b - g) <= tolerans]
-        if adaylar:
-            b = min(adaylar, key=lambda x: abs(x - g))
-            kalan.remove(b)
-            eslesen.append((g, b))
-    kacan = [g for g in gercek if g not in {e[0] for e in eslesen}]
-    return eslesen, kacan, kalan
-
-
 def puanla_kulak(yanit, bipler, tolerans=1.5):
     veri = json_ayikla(yanit) or {}
     ham = veri.get("beeps") if isinstance(veri.get("beeps"), list) else []
-    bulunan = [t for t in (zaman_oku(x if not isinstance(x, dict) else x.get("t")) for x in ham) if t is not None]
-    eslesen, _, fazla = esle(bipler, bulunan, tolerans)
-    hata = sum(abs(g - b) for g, b in eslesen) / len(eslesen) if eslesen else None
-    return {"toplam": len(bipler), "bulunan": len(eslesen), "ortalama_hata": hata, "yanlis_alarm": len(fazla),
+    kalan = [t for t in (zaman_oku(x if not isinstance(x, dict) else x.get("t")) for x in ham) if t is not None]
+    hatalar = []
+    for an in bipler:
+        adaylar = [t for t in kalan if abs(t - an) <= tolerans]
+        if adaylar:
+            bulunan = min(adaylar, key=lambda t: abs(t - an))
+            kalan.remove(bulunan)
+            hatalar.append(abs(an - bulunan))
+    hata = sum(hatalar) / len(hatalar) if hatalar else None
+    return {"toplam": len(bipler), "bulunan": len(hatalar), "ortalama_hata": hata, "yanlis_alarm": len(kalan),
             "okunabildi": bool(veri)}
 
 
 def puanla_goz(yanit, kartlar, tolerans=2.0):
     veri = json_ayikla(yanit) or {}
     ham = veri.get("cards") if isinstance(veri.get("cards"), list) else []
-    bulunan = []
+    kalan = []
     for x in ham:
         if isinstance(x, dict):
             t = zaman_oku(x.get("t"))
             kod = re.sub(r"\s+", "", str(x.get("code") or "")).upper()
             if t is not None:
-                bulunan.append((t, kod))
+                kalan.append((t, kod))
     def uzaklik(t, an):  # kart [an, an+2] aralığında ekranda; aralığın içi sıfır hata
         return max(0.0, an - t, t - (an + 2.0))
 
-    dogru, yanlis_okuma, hatalar, kalan = 0, 0, [], list(bulunan)
+    yanlis_okuma, hatalar = 0, []
     for an, kod in kartlar:
         adaylar = [b for b in kalan if uzaklik(b[0], an) <= tolerans]
         if not adaylar:
@@ -2008,11 +1894,10 @@ def puanla_goz(yanit, kartlar, tolerans=2.0):
         b = next((a for a in adaylar if a[1] == kod), None) or min(adaylar, key=lambda a: uzaklik(a[0], an))
         kalan.remove(b)
         if b[1] == kod:
-            dogru += 1
             hatalar.append(uzaklik(b[0], an))
         else:
             yanlis_okuma += 1
-    return {"toplam": len(kartlar), "dogru": dogru, "yanlis_okuma": yanlis_okuma, "uydurma": len(kalan),
+    return {"toplam": len(kartlar), "dogru": len(hatalar), "yanlis_okuma": yanlis_okuma, "uydurma": len(kalan),
             "ortalama_hata": sum(hatalar) / len(hatalar) if hatalar else None, "okunabildi": bool(veri)}
 
 
@@ -2057,8 +1942,7 @@ def komut_sinav(args):
             print(f"\n--- {ad}: {klasor / dosya} ---\n{on_soz(dosya, motor)}\n\n{gorev}")
         return 0
     satirlar, kayitlar = [], {}
-    uyku = _caffeinate()
-    try:
+    with _caffeinate():
         for no, (ad, tur, klasor, dosya, gorev, sure) in enumerate(isler, 1):
             istem = on_soz(dosya, motor) + "\n\n" + gorev
             print(f"  {ad} soruluyor...", flush=True)
@@ -2087,9 +1971,6 @@ def komut_sinav(args):
             if kayit["ihlal"]:
                 sonuc += " (araç ihlali)"
             satirlar.append((ad, sure, sonuc, hata, fazla, token))
-    finally:
-        if uyku:
-            uyku.terminate()
     (kok / "sinav-sonuc.json").write_text(json.dumps(
         {"tarih": datetime.now().isoformat(timespec="seconds"), "motor": motor, "model": model, "tohum": tohum,
          "hizli": bool(args.hizli), "anahtar": {"bipler": bipler, "kartlar": kartlar},
@@ -2104,7 +1985,7 @@ def komut_sinav(args):
             print("  ".join("-" * g for g in genislik))
     print("\nBu sonuç bu makinede, bu modelle ve tek denemeyle ölçüldü; kaba bir işarettir. "
           f"Ayrıntı: {kok / 'sinav-sonuc.json'}")
-    return 0 if all(k["durum"] == "tamam" for k in kayitlar.values()) and len(kayitlar) == len(isler) else 2
+    return 0 if all(k["durum"] == "tamam" for k in kayitlar.values()) else 2
 
 
 # ---------------------------------------------------------------- giriş
@@ -2182,13 +2063,11 @@ def ayristirici():
 
 def main(argv=None):
     for akis in (sys.stdout, sys.stderr):
-        try:
+        with suppress(AttributeError, ValueError):
             if akis.isatty():
                 akis.reconfigure(errors="replace")  # Türkçe karakter eski konsolda çökertmesin
             else:
                 akis.reconfigure(encoding="utf-8", errors="replace")  # boruyu ajan UTF-8 okur
-        except (AttributeError, ValueError):
-            pass
     args = ayristirici().parse_args(argv)
     try:
         if args.komut == "kontrol":

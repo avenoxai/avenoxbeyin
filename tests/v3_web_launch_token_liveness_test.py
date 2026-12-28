@@ -1,16 +1,4 @@
-"""Web view and usage panel: the launch token never rides on a process command line, and a
-running record is believed only when its listener proves it holds the record's token.
-
-- `web ac` / `panel.py ac` open the browser on a private 0600 redirect file under the state
-  folder, never on `?token=` (a launcher's argv is readable by other local users on Linux).
-- A record whose writer is gone, or whose port now belongs to another program, is stale: no
-  bearer token is sent to that listener and its answers never reach the browser.
-- A live server that resets a status probe (a full listen backlog on macOS) is busy, not dead.
-- A server left behind by an update or rollback is not running: its proof probe stops it, so
-  `web ac` starts the new code instead of opening a page that shuts down on its first request.
-- On Linux the human output names the manual path, since a confined browser (snap) cannot read
-  a file under a hidden folder and a Windows browser under WSL cannot reach file:///home.
-"""
+"""Launch links stay off command lines. Only a listener proving possession may receive a token."""
 import contextlib
 import errno
 from http.server import BaseHTTPRequestHandler
@@ -24,9 +12,7 @@ import socket
 import struct
 import subprocess
 import sys
-import tempfile
 import threading
-import time
 import unittest
 import urllib.parse
 import urllib.request
@@ -34,54 +20,25 @@ from unittest.mock import patch
 
 from local_server import HTTPServer
 
-ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = ROOT / 'template/.claude/scripts'
-PACK = ROOT / 'extras' / 'kullanim-paneli'
-sys.path.insert(0, str(SCRIPTS))
-sys.path.insert(0, str(PACK))
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import beyin_v3_web as web  # noqa: E402
-import panel  # noqa: E402
-from v3_package_helpers import clean_environ, inherited_env  # noqa: E402
+from v3_web_test import CLI, ROOT, SCRIPTS, WebCase, dead_pid, exchange, web, wait_for
+from v3_package_helpers import inherited_env
 
-CLI = web.load_cli()
+PACK = ROOT / 'extras' / 'kullanim-paneli'
+sys.path.insert(0, str(PACK))
+import panel
+
 NAVIGATION = {'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document'}
 
 
 def request(port, method, path, headers=None, body=None):
-    connection = http.client.HTTPConnection('127.0.0.1', port, timeout=15)
-    try:
-        sent = {'Host': f'127.0.0.1:{port}'}
-        sent.update(headers or {})
-        if method == 'POST':
-            sent.setdefault('Content-Length', str(len(body or b'')))
-        connection.request(method, path, body=body, headers=sent)
-        response = connection.getresponse()
-        return response.status, dict(response.getheaders()), response.read()
-    finally:
-        connection.close()
-
-
-def wait_for(predicate, seconds=60):
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        value = predicate()
-        if value:
-            return value
-        time.sleep(0.05)
-    raise AssertionError('timed out')
-
-
-def dead_pid():
-    child = subprocess.run([sys.executable, '-c', 'import os; print(os.getpid())'], capture_output=True,
-                           text=True, check=True, env=inherited_env())
-    return int(child.stdout)
+    response, data = exchange(port, method, path, headers, body, timeout=15)
+    return response.status, dict(response.getheaders()), data
 
 
 class Impostor:
-    """Another program on a recorded port: answers 200 and a token to everything."""
+    """The process on the saved port either returns its own token or resets each connection."""
 
-    def __init__(self):
+    def __init__(self, reset=False):
         seen = self.seen = []
 
         class Handler(BaseHTTPRequestHandler):
@@ -101,7 +58,15 @@ class Impostor:
 
             do_GET = do_POST = reply
 
-        self.server = HTTPServer(('127.0.0.1', 0), Handler)
+        class ResetServer(HTTPServer):
+            def process_request(self, request, client_address):
+                # Close without shutdown so the client sees a reset, like a full macOS backlog.
+                linger = struct.pack('hh' if os.name == 'nt' else 'ii', 1, 0)
+                request.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, linger)
+                self.close_request(request)
+
+        server = ResetServer if reset else HTTPServer
+        self.server = server(('127.0.0.1', 0), Handler)
         self.port = self.server.server_address[1]
         self.thread = threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True)
         self.thread.start()
@@ -115,49 +80,9 @@ class Impostor:
         return [auth for _, _, auth in self.seen if auth]
 
 
-class Resetter:
-    """A listener that takes each connection and resets it, as macOS does when a backlog is full."""
-
-    def __init__(self):
-        self.sock = socket.socket()
-        self.sock.bind(('127.0.0.1', 0))
-        self.sock.listen(16)
-        self.port = self.sock.getsockname()[1]
-        self.stopped = False
-        self.thread = threading.Thread(target=self.run, daemon=True)
-        self.thread.start()
-
-    def run(self):
-        linger = struct.pack('hh' if os.name == 'nt' else 'ii', 1, 0)
-        while not self.stopped:
-            try:
-                connection, _ = self.sock.accept()
-            except OSError:
-                return
-            connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, linger)
-            connection.close()
-
-    def close(self):
-        self.stopped = True
-        self.sock.close()
-        self.thread.join(10)
-
-
-class Base(unittest.TestCase):
-    def setUp(self):
-        environment = clean_environ()
-        environment.start()
-        self.addCleanup(environment.stop)
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name).resolve()
-        self.vault, self.state = self.root / 'vault', self.root / 'state'
-        self.vault.mkdir()
-        self.state.mkdir()
-
-    def follow_launch_file(self, opened, folder, port, scoped=False):
-        """What a browser does with the file the CLI opened: load it, follow its refresh.
-        scoped: the session cookie is bound to a random app path instead of the root (panel)."""
+class Base(WebCase):
+    def follow_launch_file(self, opened, folder, port):
+        """What a browser does with the file the CLI opened: load it, follow its refresh."""
         self.assertTrue(opened.startswith('file:'), opened)
         self.assertNotIn('token=', opened)
         path = Path(urllib.request.url2pathname(urllib.parse.urlsplit(opened).path))
@@ -177,11 +102,8 @@ class Base(unittest.TestCase):
         self.assertIn('SameSite=Strict', cookie)
         # The next hop starts from the server's own page, so the Strict cookie goes with it.
         hop = re.search(rb'http-equiv="refresh" content="0;url=([^"]+)"', body).group(1).decode()
-        if scoped:  # cookies are not split by port, so the panel's cookie never covers the root
-            self.assertRegex(hop, r'^/s/[A-Za-z0-9_-]{16,}/$')
-            self.assertIn('Path=' + hop, cookie)
-        else:
-            self.assertEqual(hop, '/')
+        self.assertRegex(hop, r'^/s/[A-Za-z0-9_-]{16,}/$')
+        self.assertIn('Path=' + hop, cookie)
         status, _, page = request(port, 'GET', hop, {'Cookie': cookie.split(';')[0], 'Sec-Fetch-Site': 'same-origin',
                                                      **NAVIGATION})
         self.assertEqual(status, 200)
@@ -194,36 +116,30 @@ class Base(unittest.TestCase):
 
 
 class WebLaunchTokenTest(Base):
-    def start(self, *argv):
-        output = io.StringIO()
-        with patch.object(web.webbrowser, 'open') as opened, patch('sys.stdout', output):
-            thread = threading.Thread(target=web.main, args=(['--json', 'ac', *argv],),
-                                      kwargs={'vault': self.vault, 'state': self.state, 'cli': CLI}, daemon=True)
-            thread.start()
-            wait_for(lambda: output.getvalue().strip() and (opened.called or '--no-browser' in argv))
-        self.addCleanup(thread.join, 20)
-        self.addCleanup(lambda: web.read_running(self.state) and web.stop(self.state))
-        return web.read_running(self.state), opened, output
+    def test_web_and_panel_open_private_redirect_files(self):
+        for module, folder, marker in ((web, 'web', b'beyin-csrf'), (panel, 'kullanim-paneli', b'panel-csrf')):
+            with self.subTest(folder=folder):
+                running, opened, output = self.start(module=module)
+                address = json.loads(output.getvalue().splitlines()[0])['adres']
+                token = urllib.parse.parse_qs(urllib.parse.urlsplit(address).query)['token'][0]
+                (url,), _ = opened.call_args
+                self.assertNotIn(token, url)
+                path = Path(urllib.request.url2pathname(urllib.parse.urlsplit(url).path))
+                self.assertIn(token, path.read_text('utf-8'))
+                page = self.follow_launch_file(url, self.state / folder, running['port'])
+                self.assertIn(marker, page)
+                if module is web:
+                    self.reopen(running)
+                self.assertEqual(module.stop(self.state)['durum'], 'durduruldu')
+                self.assertEqual(list((self.state / folder).glob('ac-*.html')), [])
 
-    def test_the_browser_gets_a_private_redirect_file_never_the_token(self):
-        running, opened, output = self.start()
-        started = json.loads(output.getvalue().splitlines()[0])
-        token = urllib.parse.parse_qs(urllib.parse.urlsplit(started['adres']).query)['token'][0]
-        (url,), _ = opened.call_args
-        self.assertNotIn(token, url)
-        self.assertIn(token, Path(urllib.request.url2pathname(urllib.parse.urlsplit(url).path)).read_text('utf-8'))
-        self.assertIn(b'beyin-csrf', self.follow_launch_file(url, self.state / 'web', running['port']))
-        # Reopening a running server mints a new link and hands it over the same way.
-        code, lines = 0, None
+    def reopen(self, running):
         stream = io.StringIO()
         with patch.object(web.webbrowser, 'open') as reopened, contextlib.redirect_stdout(stream):
             code = web.main(['--json', 'ac'], vault=self.vault, state=self.state, cli=CLI)
-        lines = [json.loads(line) for line in stream.getvalue().splitlines()]
-        self.assertEqual((code, lines[0]['durum']), (0, 'zaten_calisiyor'))
+        self.assertEqual((code, json.loads(stream.getvalue())['durum']), (0, 'zaten_calisiyor'))
         (url,), _ = reopened.call_args
         self.follow_launch_file(url, self.state / 'web', running['port'])
-        self.assertEqual(web.stop(self.state)['durum'], 'durduruldu')
-        self.assertEqual(list((self.state / 'web').glob('ac-*.html')), [])
 
     @unittest.skipIf(os.name == 'nt', 'Windows does not show another user the command line; '
                                       'the in-process test covers the redirect file there')
@@ -260,13 +176,6 @@ class WebLivenessTest(Base):
         (self.state / 'web' / web.RUNNING).write_text(json.dumps(data), encoding='utf-8')
         return data
 
-    def call(self, *argv):
-        output = io.StringIO()
-        with contextlib.redirect_stdout(output), patch.object(web.webbrowser, 'open') as opened:
-            code = web.main(['--json', *argv], vault=self.vault, state=self.state, cli=CLI)
-        opened.assert_not_called()
-        return code, [json.loads(line) for line in output.getvalue().splitlines() if line.strip()]
-
     def test_a_listener_that_cannot_prove_the_token_is_never_the_server(self):
         impostor = Impostor()
         self.addCleanup(impostor.close)
@@ -280,25 +189,16 @@ class WebLivenessTest(Base):
         self.assertEqual(impostor.bearers(), [])
         # `web ac` over a stale record starts the real view instead of opening the other program.
         self.record(impostor.port, dead_pid())
-        output = io.StringIO()
-        with patch('sys.stdout', output):
-            serving = threading.Thread(target=web.main, args=(['--json', 'ac', '--no-browser'],),
-                                       kwargs={'vault': self.vault, 'state': self.state, 'cli': CLI}, daemon=True)
-            serving.start()
-            self.addCleanup(serving.join, 20)
-            # serve() writes the running record before it prints the JSON line; wait for both so a
-            # slow thread cannot leave the captured output empty when the record already points to it.
-            running = wait_for(lambda: output.getvalue().strip()
-                               and (web.read_running(self.state) or {}).get('port') not in (None, impostor.port)
-                               and web.read_running(self.state))
+        running, _, output = self.start('--no-browser')
+        self.assertNotEqual(running['port'], impostor.port)
         self.assertNotIn('IMPOSTOR', output.getvalue())
         self.assertEqual(json.loads(output.getvalue().splitlines()[0])['durum'], 'basladi')
-        self.assertTrue(web.alive(running))
+        self.assertEqual(web.server_state(running), 'running')
         self.assertEqual(web.stop(self.state)['durum'], 'durduruldu')
         self.assertEqual(impostor.bearers(), [])
 
     def test_a_live_owner_that_resets_the_probe_is_busy_and_keeps_its_record(self):
-        resetter = Resetter()
+        resetter = Impostor(reset=True)
         self.addCleanup(resetter.close)
         record = self.record(resetter.port, os.getpid())
         self.assertEqual(web.server_state(record), 'busy')
@@ -318,16 +218,9 @@ class WebLivenessTest(Base):
 
 class WebRuntimeChangeTest(Base):
     def serve(self):
-        output = io.StringIO()
-        with patch('sys.stdout', output):
-            serving = threading.Thread(target=web.main, args=(['--json', 'ac', '--no-browser'],),
-                                       kwargs={'vault': self.vault, 'state': self.state, 'cli': CLI}, daemon=True)
-            serving.start()
-            running = wait_for(lambda: output.getvalue().strip() and web.read_running(self.state))
-        self.addCleanup(serving.join, 20)
-        self.addCleanup(lambda: web.read_running(self.state) and web.stop(self.state))
+        running, _, output = self.start('--no-browser')
         self.assertEqual(json.loads(output.getvalue().splitlines()[0])['durum'], 'basladi')
-        return running, serving
+        return running, self.serving
 
     def test_a_server_left_behind_by_an_update_is_not_running(self):
         running, serving = self.serve()
@@ -337,10 +230,7 @@ class WebRuntimeChangeTest(Base):
         serving.join(30)
         self.assertFalse(serving.is_alive())  # the probe stopped it, as any request from the old code does
         self.assertIsNone(web.read_running(self.state))
-        output = io.StringIO()
-        with contextlib.redirect_stdout(output):
-            self.assertEqual(web.main(['--json', 'durum'], vault=self.vault, state=self.state, cli=CLI), 0)
-        self.assertEqual(json.loads(output.getvalue())['durum'], 'calismiyor')
+        self.assertEqual(self.call('durum')[1][0]['durum'], 'calismiyor')
         # `web ac` then starts the new code; a bearer may not mint a launch link on a stale server.
         fresh, serving = self.serve()
         (self.vault / '.beyin-version').write_text('9.9.10\n', encoding='utf-8')
@@ -353,64 +243,24 @@ class WebRuntimeChangeTest(Base):
 
 
 class ConfinedBrowserHintTest(Base):
-    """A snap browser (Ubuntu's default) reads no hidden folder under $HOME, and the state folder
-    is ~/.local/state on Linux; the human output names the manual path there."""
-
-    def human(self, main, args, module):
-        output = io.StringIO()
-        self.enterContext(patch('sys.stdout', output))
-        opened = self.enterContext(patch.object(module.webbrowser, 'open'))
-        thread = threading.Thread(target=main, args=(args,), kwargs=self.kwargs, daemon=True)
-        thread.start()
-        self.addCleanup(thread.join, 20)
-        self.addCleanup(lambda: module.read_running(self.state) and module.stop(self.state))
-        wait_for(lambda: opened.called and module.read_running(self.state))
-        return output.getvalue()
-
-    def test_linux_names_the_manual_path_for_a_browser_that_cannot_read_the_file(self):
+    def test_linux_names_manual_route_for_confined_browsers(self):
         for linux in (True, False):
-            for module, main, args, kwargs in (
-                    (web, web.main, ['ac'], {'vault': self.vault, 'state': self.state, 'cli': CLI}),
-                    (panel, panel.main, ['ac', '--vault', str(self.vault), '--state', str(self.state),
-                                         '--projects-dir', str(self.root / 'projects')], {})):
-                with self.subTest(linux=linux, module=module.__name__):
-                    self.kwargs, expected = kwargs, linux
-                    with patch.object(module, 'LINUX', linux):
-                        text = self.human(main, args, module)
-                        self.assertNotIn('token=', text)
-                        self.assertEqual('--no-browser --json' in text, expected, text)
-                        if module is web:  # reopening a running view hands over a file the same way
-                            reopen = io.StringIO()
-                            with patch.object(web.webbrowser, 'open') as opened, contextlib.redirect_stdout(reopen):
-                                web.main(['ac'], vault=self.vault, state=self.state, cli=CLI)
-                            opened.assert_called_once()
-                            self.assertEqual('--no-browser --json' in reopen.getvalue(), expected, reopen.getvalue())
+            for module in (web, panel):
+                with self.subTest(linux=linux, module=module.__name__), patch.object(module, 'LINUX', linux):
+                    _, _, output = self.start(module=module, human=True)
+                    self.assertNotIn('token=', output.getvalue())
+                    self.assertEqual('--no-browser --json' in output.getvalue(), linux)
+                    if module is web:
+                        stream = io.StringIO()
+                        with patch.object(web.webbrowser, 'open') as opened, contextlib.redirect_stdout(stream):
+                            web.main(['ac'], vault=self.vault, state=self.state, cli=CLI)
+                        opened.assert_called_once()
+                        self.assertEqual('--no-browser --json' in stream.getvalue(), linux)
                     self.assertEqual(module.stop(self.state)['durum'], 'durduruldu')
+                    self.serving.join(20)
 
 
 class PanelLaunchTokenTest(Base):
-    def start(self, *argv):
-        output = io.StringIO()
-        args = ['ac', '--json', '--vault', str(self.vault), '--state', str(self.state),
-                '--projects-dir', str(self.root / 'projects'), *argv]
-        with patch.object(panel.webbrowser, 'open') as opened, patch('sys.stdout', output):
-            thread = threading.Thread(target=panel.main, args=(args,), daemon=True)
-            thread.start()
-            wait_for(lambda: output.getvalue().strip() and (opened.called or '--no-browser' in argv))
-        self.addCleanup(thread.join, 20)
-        self.addCleanup(lambda: panel.read_running(self.state) and panel.stop(self.state))
-        return panel.read_running(self.state), opened, output
-
-    def test_the_browser_gets_a_private_redirect_file_never_the_token(self):
-        running, opened, output = self.start()
-        started = json.loads(output.getvalue().splitlines()[0])
-        token = urllib.parse.parse_qs(urllib.parse.urlsplit(started['adres']).query)['token'][0]
-        (url,), _ = opened.call_args
-        self.assertNotIn(token, url)
-        self.assertIn(b'panel-csrf', self.follow_launch_file(url, self.state / 'kullanim-paneli', running['port'], scoped=True))
-        self.assertEqual(panel.stop(self.state)['durum'], 'durduruldu')
-        self.assertEqual(list((self.state / 'kullanim-paneli').glob('ac-*.html')), [])
-
     def test_a_listener_that_cannot_prove_the_token_is_never_the_panel(self):
         impostor = Impostor()
         self.addCleanup(impostor.close)
@@ -420,7 +270,7 @@ class PanelLaunchTokenTest(Base):
                                                         'token': 'STALE-BEARER', 'started_at': 1}), encoding='utf-8')
         self.assertFalse(panel.alive(panel.read_running(self.state)))
         self.assertEqual(panel.status(self.state), {'durum': 'calismiyor', 'eski_kayit': True})
-        running, _, output = self.start('--no-browser')
+        running, _, output = self.start('--no-browser', module=panel)
         self.assertNotEqual(running['port'], impostor.port)
         self.assertEqual(json.loads(output.getvalue().splitlines()[0])['durum'], 'basladi')
         self.assertTrue(panel.alive(running))

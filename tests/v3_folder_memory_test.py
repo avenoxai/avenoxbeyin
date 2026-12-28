@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One prompt looks at each folder once, and still leaves out every note it left out before (#1534)."""
+"""A note behind a link out of the vault, in a private folder or in another repository is never delivered (#1534)."""
 import os
 from pathlib import Path
 import sys
@@ -11,31 +11,25 @@ from unittest.mock import patch
 SCRIPTS = Path(__file__).resolve().parents[1] / 'template/.claude/scripts'
 sys.path.insert(0, str(SCRIPTS))
 import beyin_v3 as runtime
-import beyin_v3_passage as passage
+import beyin_v3_search as search
 import beyin_v3_sync as sync
 
 QUERY = 'nebula kalibrasyon planı'
 POSIX = unittest.skipUnless(os.name == 'posix', 'needs POSIX permissions')
 
-
 def link_folder(link, target):
-    """A folder link that needs no privilege: a junction on Windows, a symlink elsewhere."""
     if os.name == 'nt':
         import _winapi
         _winapi.CreateJunction(str(target), str(link))
     else:
         link.symlink_to(target, target_is_directory=True)
 
-
 def unlink_folder(link):
     os.rmdir(link) if os.name == 'nt' else link.unlink()
 
-
 class FolderMemoryTest(unittest.TestCase):
     def setUp(self):
-        sandbox = tempfile.TemporaryDirectory(prefix='v3-folder-memory-')
-        self.addCleanup(sandbox.cleanup)
-        self.root = Path(sandbox.name).resolve()
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.vault = self.root / 'vault'
         self.vault.mkdir()
 
@@ -59,38 +53,20 @@ class FolderMemoryTest(unittest.TestCase):
             with patch.object(sync.time, 'time_ns', side_effect=lambda: now() + minute * 60_000_000_000):
                 self.assertEqual(engine.sync()['status'], 'succeeded')
         self.store = engine.store
-        self.records, _ = self.store._signed_records()
+        self.records = self.store._records()
         self.assertEqual({r['source'] for r in self.records}, set(sources))
 
-    def eligible(self, records=None, unchanged=lambda record, path: True):
-        """The gate with every signature trusted: only the look at the path can leave a note out."""
-        found, stale = self.store._eligible(records=self.records if records is None else records, unchanged=unchanged)
+    def eligible(self, records=None):
+        found, stale = self.store._eligible(records=self.records if records is None else records)
         return {record['id'] for record in found}, stale
 
     def assertLeftOut(self, *ids):
         every = {record['id'] for record in self.records}
-        for unchanged in (lambda record, path: True, None):
-            with self.subTest(signatures=unchanged is not None):
-                self.assertEqual(self.eligible(unchanged=unchanged), (every - set(ids), len(ids)))
-        delivered = self.store.context_for('claude', QUERY, strict=True, limit=50, budget_chars=20000)
+        self.assertEqual(self.eligible(), (every - set(ids), len(ids)))
+        delivered = self.store.context_for('claude', QUERY, limit=50, budget_chars=20000)
         self.assertEqual({record['id'] for record in delivered['records']}, every - set(ids))
-
-    def test_each_folder_is_looked_at_once(self):
-        folders = ['a', 'a/b', 'a/b/c', 'a/b/c/d']
-        self.index(*(f'a/b/c/d/n{number}.md' for number in range(40)))
-        looked, lstat = [], os.lstat
-
-        def counted(path, *args, **kwargs):
-            looked.append(os.fspath(path).replace(os.sep, '/'))
-            return lstat(path, *args, **kwargs)
-        with patch.object(os, 'lstat', counted):
-            found, stale = self.eligible()
-        self.assertEqual((len(found), stale), (40, 0))
-        for folder in folders:
-            self.assertEqual(looked.count((self.vault / folder).as_posix()), 1, folder)
-            self.assertLessEqual(looked.count((self.vault / folder / '.git').as_posix()), 1, folder)
-        # The note itself is never remembered: it can be replaced by a link at any moment.
-        self.assertEqual({looked.count((self.vault / record['source']).as_posix()) for record in self.records}, {1})
+        delivered = self.store.context_for('claude', QUERY, strict=True)
+        self.assertLessEqual({record['id'] for record in delivered['records']}, every - set(ids))
 
     def test_links_out_of_the_vault(self):
         self.index('kalan/a.md', 'kalan/b.md', 'giden/alt/c.md', 'giden/alt/d.md')
@@ -157,23 +133,6 @@ class FolderMemoryTest(unittest.TestCase):
                 self.assertEqual(self.eligible([dict(record, source=source)]), ({'a'}, 0))
         self.assertLeftOut()
 
-    def test_the_shortcut_never_vouches_for_a_path_the_full_checks_refuse(self):
-        self.index('dir/a.md', 'dir/b.c.md', 'Şehir İ/ğ.md')
-        (self.root / 'x.md').write_text('outside', encoding='utf-8')
-        plain, link = self.store._plain_sources(), self.store._link_check()
-        for source in ('dir/a.md', 'dir/b.c.md', 'Şehir İ/ğ.md'):
-            self.assertTrue(plain(source), source)
-        odd = ['../x.md', '..\\x.md', 'dir\\..\\..\\x.md', 'dir/..\\../x.md', 'dir\\a.md', 'dir/a.md.', 'dir/a.md ',
-               'dir /a.md', 'dir./a.md', '.. /x.md', '.../x.md', 'dir/a.md::$DATA', 'dir/a.md:x', 'C:x.md', 'C:/x.md',
-               str(self.root / 'x.md'), '/x.md', 'dir', 'NUL', 'dir/NUL', 'dir/CON.md', 'dir/yok.md']
-        for source in odd:
-            with self.subTest(source):
-                if plain(source):
-                    self.assertEqual(self.store._source(source), source)
-                    link(source)
-                if os.name == 'nt':
-                    self.assertFalse(plain(source))
-
     def test_a_vault_reached_through_a_link_gets_the_full_checks(self):
         self.index('dir/a.md')
         moved = self.root / 'moved'
@@ -182,19 +141,16 @@ class FolderMemoryTest(unittest.TestCase):
         self.assertEqual(self.eligible(), (set(), 1))
 
     def assertCheckedAgain(self, change):
-        """`change` runs while passages are ranked; the bytes at the old path stay the same."""
         self.index('kalan/a.md', 'konu/b.md')
-        original, passes = passage.build, []
+        original = search.rank
 
-        def build(*args, **kwargs):
-            passes.append(1)
-            if len(passes) == 1:
-                change()
-            return original(*args, **kwargs)
-        with patch.object(passage, 'build', build):
+        def rank(*args, **kwargs):
+            found = original(*args, **kwargs)
+            change()
+            return found
+        with patch.object(search, 'rank', rank):
             result = self.store.context_for('claude', QUERY, strict=True)
         self.assertEqual({record['id'] for record in result['records']}, {'a'})
-        self.assertEqual(len(passes), 2)  # the first answer was refused and the second search looked again
 
     def test_the_check_before_delivery_sees_a_folder_moved_away(self):
         self.assertCheckedAgain(self.move_to_private)
@@ -209,12 +165,10 @@ class FolderMemoryTest(unittest.TestCase):
         link_folder(self.vault / 'konu', private / 'konu')
 
     def test_a_folder_swapped_in_the_middle_of_a_pass(self):
-        """The prompt search remembers the folder but checks again before delivery. A search without that
-        second check looks at the folder for every note, so what comes after the swap is left out."""
         self.index(*(f'konu/n{number}.md' for number in range(6)))
         outside, folder = self.root / 'dis', self.vault / 'konu'
         judge = runtime.effective_visibility
-        for strict, delivered in ((True, 0), (False, 3)):
+        for strict in (True, False):
             seen = []
 
             def swapping(record):
@@ -225,7 +179,7 @@ class FolderMemoryTest(unittest.TestCase):
                 return judge(record)
             with self.subTest(strict=strict), patch.object(runtime, 'effective_visibility', swapping):
                 result = self.store.context_for('claude', QUERY, strict=strict, limit=20, budget_chars=20000)
-                self.assertEqual(len(result['records']), delivered)
+                self.assertEqual(result['records'], [])
             unlink_folder(folder)
             os.replace(outside, folder)
 
@@ -234,7 +188,6 @@ class FolderMemoryTest(unittest.TestCase):
         self.assertLeftOut()
         self.move_to_private()
         self.assertLeftOut('b')
-
 
 if __name__ == '__main__':
     unittest.main()

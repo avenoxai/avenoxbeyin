@@ -1,4 +1,5 @@
-"""Every engine module the package copies into a vault has a caller in the product (#1255)."""
+"""Every engine module the package copies into a vault has a caller in the product, and an update takes out a
+module the release no longer ships unless the user made something of it (#1255, #1831)."""
 import hashlib
 import json
 import os
@@ -8,9 +9,11 @@ import tempfile
 import unittest
 import zipfile
 
-from v3_package_helpers import INSTALLER, build_package, isolated_env, rewrite_zip, run_python
+from v3_in_process import beyin_here, run_here
+from v3_line_endings_test import remember_conversions
+from v3_package_helpers import INSTALLER, ROOT, build_package, isolated_env, rewrite_zip
+from v3_update_test import PreparedFolder
 
-ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
 GONE = '.claude/scripts/beyin_v3_eski.py'
 SOURCE = b'"""A module an older release shipped."""\n'
@@ -30,145 +33,143 @@ class ShippedModulesTest(unittest.TestCase):
         self.assertGreater(len(modules), 20)
         texts = {path: path.read_text(encoding='utf-8')
                  for path in [*modules, *(ROOT / 'scripts').glob('*.py'), *(ROOT / 'extras').rglob('*.py')]}
+        words = {path: set(re.findall(r'\w+', text)) for path, text in texts.items()}
         unused = [module.name for module in modules
-                  if not any(re.search(r'\b' + module.stem + r'\b', text)
-                             for path, text in texts.items() if path != module)]
+                  if not any(module.stem in found for path, found in words.items() if path != module)]
         self.assertEqual(unused, [])
 
-    def test_an_update_takes_out_a_module_the_release_no_longer_ships(self):
-        with tempfile.TemporaryDirectory(prefix='v3-withdrawn-') as directory:
-            base = Path(directory).resolve()
-            (base / 'home').mkdir()
-            env = isolated_env(base / 'home')
-            old = build_package(base / 'old.zip', '3.0.0', env)
-            with zipfile.ZipFile(rewrite_zip(old, base / 'older.zip', add_module)) as archive:
-                archive.extractall(base / 'older')
-            new = build_package(base / 'new.zip', '3.0.1', env)
-            for case, edit in (('untouched', None), ('edited', lambda path: path.write_bytes(SOURCE + b'# mine\n')),
-                               ('deleted', Path.unlink)):
-                with self.subTest(case):
-                    vault, state = base / case / 'Kasa', base / case / 'state'
-                    vault.mkdir(parents=True)
 
-                    def run(script, *args):
-                        result = run_python(script, args, vault, env)
-                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                        return json.loads(result.stdout)
-
-                    def managed():
-                        return GONE in json.loads((state / 'v3-install.json').read_text(encoding='utf-8'))['files']
-                    run(base / 'older/scripts/install_v3.py', '--vault', vault, '--state', state)
-                    module = vault / GONE
-                    self.assertEqual(module.read_bytes(), SOURCE)
-                    if edit:
-                        edit(module)
-                    before = module.read_bytes() if module.exists() else None
-                    result = run(vault / 'beyin.py', 'update', '--package', new)
-                    self.assertEqual(result.get('removed', []), [GONE] if case == 'untouched' else [])
-                    self.assertEqual(result.get('preserved_excluded', []), [GONE] if case == 'edited' else [])
-                    self.assertEqual(module.read_bytes() if module.exists() else None, before if case == 'edited' else None)
-                    self.assertFalse(managed())
-                    self.assertTrue((vault / '.claude/scripts/beyin_v3_hook.py').is_file())
-                    run(vault / 'beyin.py', 'rollback')
-                    self.assertEqual(module.read_bytes() if module.exists() else None, before)
-                    self.assertTrue(managed())
-                    run(vault / 'beyin.py', 'update', '--package', new)
-                    run(INSTALLER, '--vault', vault, '--state', state, '--uninstall')  # its own change stops nothing
-                    self.assertEqual(module.exists(), case == 'edited')
-
-
-class ReplacedModuleTest(unittest.TestCase):
-    """The user put a link or a folder where an older release had its module (review of #1831)."""
+class WithdrawnModuleTest(unittest.TestCase):
+    """A vault whose release shipped GONE meets a release that does not."""
 
     @classmethod
     def setUpClass(cls):
-        folder = tempfile.TemporaryDirectory(prefix='v3-replaced-module-')
-        cls.addClassCleanup(folder.cleanup)
-        cls.base = Path(folder.name).resolve()
+        remember_conversions(cls.addClassCleanup)
+        cls.base = Path(cls.enterClassContext(tempfile.TemporaryDirectory(prefix='v3-withdrawn-'))).resolve()
         cls.env = isolated_env(cls.base / 'home')
         old = build_package(cls.base / 'old.zip', '3.0.0', cls.env)
         with zipfile.ZipFile(rewrite_zip(old, cls.base / 'older.zip', add_module)) as archive:
             archive.extractall(cls.base / 'older')
         cls.new = build_package(cls.base / 'new.zip', '3.0.1', cls.env)
+        cls.prepared = None
 
     def setUp(self):
-        self.root = Path(tempfile.mkdtemp(dir=self.base))
+        self.root = self.base / 'case'
         self.vault, self.state = self.root / 'Kasa', self.root / 'state'
-        self.vault.mkdir()
-        self.run_cli(self.base / 'older/scripts/install_v3.py', '--vault', self.vault, '--state', self.state)
+        self.module = self.vault / GONE
 
-    def run_cli(self, script, *args):
-        result = run_python(script, args, self.vault, self.env)
+    def installed(self):
+        """The vault as the older release installed it, for every case in the same place."""
+        if self.prepared is None:
+            self.vault.mkdir(parents=True)
+            self.install_older()
+            type(self).prepared = PreparedFolder(self.root)
+        self.prepared.restore()
+
+    def install_older(self):
+        self.answer(run_here(self.base / 'older/scripts/install_v3.py', ['--vault', self.vault, '--state', self.state],
+                             self.vault, self.env))
+
+    def answer(self, result):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse((self.state / 'update-journal.json').exists())
         return json.loads(result.stdout)
 
-    def update_and_back(self, kept, untouched):
+    def beyin(self, *args):
+        return self.answer(beyin_here(self.vault, self.env, *args))
+
+    def record(self):
+        return json.loads((self.state / 'v3-install.json').read_text(encoding='utf-8'))['files']
+
+    def update_and_back(self, untouched, kept=(), removed=()):
         """update, rollback, update, uninstall: each ends whole, and `untouched()` holds after each."""
         for step in ('update', 'rollback', 'update'):
-            result = self.run_cli(self.vault / 'beyin.py', step, *(('--package', self.new) if step == 'update' else ()))
+            result = self.beyin(step, *(('--package', str(self.new)) if step == 'update' else ()))
             if step == 'update':
-                self.assertEqual(result.get('preserved_excluded', []), kept)
-            self.assertTrue(untouched(), step)
-            self.run_cli(self.vault / 'beyin.py', 'doctor')
-        self.run_cli(INSTALLER, '--vault', self.vault, '--state', self.state, '--uninstall')
-        return untouched()
+                self.assertEqual(result.get('preserved_excluded', []), list(kept))
+                self.assertEqual(result.get('removed', []), list(removed))
+                self.assertNotIn(GONE, self.record())
+                self.assertTrue((self.vault / '.claude/scripts/beyin_v3_hook.py').is_file())
+            else:
+                self.assertIn(GONE, self.record())
+            self.assertTrue(untouched(step), step)
+            self.beyin('doctor')
+        self.answer(run_here(INSTALLER, ['--vault', self.vault, '--state', self.state, '--uninstall'],
+                             self.vault, self.env))
+        self.assertTrue(untouched('uninstall'))
+
+    def test_an_update_takes_out_the_module_unless_the_user_edited_it(self):
+        for case in ('untouched', 'edited', 'deleted'):
+            with self.subTest(case):
+                self.installed()
+                self.assertEqual(self.module.read_bytes(), SOURCE)
+                if case == 'edited':
+                    self.module.write_bytes(SOURCE + b'# mine\n')
+                elif case == 'deleted':
+                    self.module.unlink()
+                before = self.module.read_bytes() if self.module.exists() else None
+
+                def as_expected(step):
+                    expected = before if step == 'rollback' or case == 'edited' else None
+                    return (self.module.read_bytes() if self.module.exists() else None) == expected
+                self.update_and_back(as_expected, kept=[GONE] if case == 'edited' else [],
+                                     removed=[GONE] if case == 'untouched' else [])
 
     @unittest.skipIf(os.name == 'nt', 'file links need a privilege on Windows')
     def test_a_link_in_the_place_of_a_withdrawn_module_is_the_users(self):
         # Out of the vault, the update stopped half way: the transaction refuses the target after the first writes.
         for name in ('elsewhere/m.py', 'Kasa/ortak/m.py', None):
             with self.subTest(name):
-                self.setUp()
-                path = self.vault / GONE
+                self.installed()
                 target = self.root / (name or 'missing.py')
                 if name:
                     target.parent.mkdir()
-                    path.rename(target)
+                    self.module.rename(target)
                 else:
-                    path.unlink()
-                path.symlink_to(target)
-                self.assertTrue(self.update_and_back([GONE], lambda: path.is_symlink() and (
-                    target.read_bytes() == SOURCE if name else not target.exists())))
+                    self.module.unlink()
+                self.module.symlink_to(target)
+                self.update_and_back(lambda step: self.module.is_symlink() and (
+                    target.read_bytes() == SOURCE if name else not target.exists()), kept=[GONE])
+
+    def test_a_folder_in_the_place_of_a_withdrawn_module_is_the_users(self):
+        for linked in (False, True):
+            with self.subTest(linked=linked):
+                self.installed()
+                self.module.unlink()
+                folder = self.root / 'elsewhere' if linked else self.module
+                folder.mkdir()
+                (folder / 'mine.txt').write_text('mine', encoding='utf-8')
+                if linked and os.name == 'nt':
+                    import _winapi
+                    _winapi.CreateJunction(str(folder), str(self.module))
+                elif linked:
+                    self.module.symlink_to(folder, target_is_directory=True)
+                self.update_and_back(lambda step: (self.module / 'mine.txt').is_file(), kept=[GONE])
 
     @unittest.skipIf(os.name == 'nt', 'file links need a privilege on Windows')
     def test_a_linked_module_the_release_still_ships_is_not_withdrawn(self):
         # The plan names it by the link's target, so it looked withdrawn: the update deleted the link.
+        self.installed()
         path = self.vault / '.claude/scripts/beyin_v3_exclusions.py'
         target = self.vault / 'ortak/exclusions.py'
         target.parent.mkdir()
         path.rename(target)
         path.symlink_to(target)
-        self.update_and_back([], lambda: path.is_symlink() and target.is_file())
-
-    def test_a_folder_in_the_place_of_a_withdrawn_module_is_the_users(self):
-        for linked in (False, True):
-            with self.subTest(linked=linked):
-                self.setUp()
-                path = self.vault / GONE
-                path.unlink()
-                folder = self.root / 'elsewhere' if linked else path
-                folder.mkdir()
-                (folder / 'mine.txt').write_text('mine', encoding='utf-8')
-                if linked and os.name == 'nt':
-                    import _winapi
-                    _winapi.CreateJunction(str(folder), str(path))
-                elif linked:
-                    path.symlink_to(folder, target_is_directory=True)
-                self.assertTrue(self.update_and_back([GONE], lambda: (path / 'mine.txt').is_file()))
+        self.update_and_back(lambda step: step == 'uninstall' or path.is_symlink() and target.is_file(), removed=[GONE])
 
     def test_a_second_machine_of_a_synced_vault_removes_the_module_too(self):
         # Its install found the synced module in the vault and recorded those bytes as the user's own file.
-        self.vault, self.state = self.root / 'second/Kasa', self.root / 'second/state'
-        path = self.vault / GONE
-        path.parent.mkdir(parents=True)
-        path.write_bytes(SOURCE.replace(b'\n', b'\r\n'))
-        self.run_cli(self.base / 'older/scripts/install_v3.py', '--vault', self.vault, '--state', self.state)
-        self.assertIsNotNone(json.loads((self.state / 'v3-install.json').read_text(encoding='utf-8'))['files'][GONE]['original'])
-        result = self.run_cli(self.vault / 'beyin.py', 'update', '--package', self.new)
-        self.assertEqual((result['removed'], path.exists()), ([GONE], False))
-        self.run_cli(self.vault / 'beyin.py', 'rollback')
-        self.assertEqual(path.read_bytes(), SOURCE)
+        self.root = self.base / 'second'
+        self.vault, self.state = self.root / 'Kasa', self.root / 'state'
+        self.module = self.vault / GONE
+        self.module.parent.mkdir(parents=True)
+        self.module.write_bytes(SOURCE.replace(b'\n', b'\r\n'))
+        self.install_older()
+        self.assertIsNotNone(self.record()[GONE]['original'])
+        result = self.beyin('update', '--package', str(self.new))
+        self.assertEqual((result['removed'], self.module.exists()), ([GONE], False))
+        self.beyin('rollback')
+        self.assertEqual(self.module.read_bytes(), SOURCE)
 
 
 if __name__ == '__main__':

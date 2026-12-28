@@ -1,6 +1,6 @@
 """User-scoped command that opens a native client inside the selected vault."""
 import errno
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import hashlib
 import importlib.util
 import io
@@ -17,7 +17,7 @@ from types import SimpleNamespace
 try:
     from beyin_v3_files import about, explain
 except ImportError:  # not beside this module: an interrupted update, or a load by path
-    from contextlib import nullcontext as about
+    about = nullcontext
 
     def explain(_exc):
         return {}
@@ -78,10 +78,7 @@ def update_path(directory, data, config, remove=False):
     current = path.read_bytes() if path.exists() else b''
     if remove:
         if current.count(block) == 1:
-            # The block publishes the whole folder, which other installers (pipx, uv, native agent
-            # CLIs) share and may rely on instead of adding their own line. While the folder holds
-            # anything besides Beyin's command and temp files, the block (and a profile Beyin
-            # created) stays and becomes the user's. An unreadable folder counts as shared.
+            # Keep shared bins on PATH even when their other users have no profile entry.
             try:
                 shared = any(name != 'beyin' and name != '.DS_Store' and not name.startswith('.beyin-launcher-')
                              for name in os.listdir(directory))
@@ -94,15 +91,13 @@ def update_path(directory, data, config, remove=False):
                       'Gerekmiyorsa ' + str(path) + ' içindeki "# Beyin user launcher" bloğunu silebilirsiniz.',
                       file=sys.stderr)
                 return 'shared'
-            # The block's leading newline may end the user's last line; a line added after the
-            # block then needs it back. Nothing after the block: the profile returns byte for byte.
+            # The block's leading newline may end the user's last line; text after the block needs it back.
             head, tail = current.split(block)
             remaining = head + (b'\n' if head and tail and not head.endswith(b'\n') else b'') + tail
             if not remaining and data.get('created_profile'):
                 _files().remove_file(path)
             else:
-                # One rename: an interrupted removal leaves the profile as it was, block included,
-                # and a rerun finishes it. A symlinked profile keeps its link and its mode.
+                # A symlinked profile keeps its link and its mode.
                 target = path.resolve()
                 write_file(target, remaining, mode=target.stat().st_mode & 0o7777)
     elif block not in current:
@@ -116,41 +111,18 @@ def update_path(directory, data, config, remove=False):
 
 
 def runnable(path):
-    """True for an executable file; a candidate the user cannot look at is simply not one.
-
-    Python 3.11's pathlib raises PermissionError for a file inside an untraversable PATH entry
-    (another user's bin folder, a folder macOS privacy settings deny); shutil.which skips it."""
+    """A file the user cannot look at is not runnable; 3.11's pathlib would raise."""
     try:
         return os.path.isfile(path) and os.access(path, os.X_OK)
     except (OSError, ValueError):
         return False
 
 
-def native(client, suffixes=None):
-    # Only absolute PATH entries. On Windows shutil.which may implicitly search cwd.
+def _on_path(name, suffixes, skip_cwd=False):
+    """Search only absolute PATH entries. Windows which() can also search the vault."""
     for item in os.get_exec_path():
         folder = Path(item.strip().strip('"'))
-        if not folder.is_absolute() or folder == Path.cwd():
-            continue
-        for suffix in suffixes or (('.exe', '.cmd', '.bat') if os.name == 'nt' else ('',)):
-            path = folder / (client + suffix)
-            if runnable(path):
-                return path
-    raise ValueError(f'{client} PATH üzerinde bulunamadı')
-
-
-def path_command(name):
-    """A `name` command a shell would run from an absolute PATH entry, or None.
-
-    shutil.which also looks in the current folder on Windows, and launcher install runs from
-    the vault, whose own beyin.py would count as a command when PATHEXT lists .PY."""
-    suffixes = ('',)
-    if os.name == 'nt':
-        pathext = [ext.strip() for ext in (os.environ.get('PATHEXT') or '.COM;.EXE;.BAT;.CMD').split(';')]
-        suffixes = tuple(dict.fromkeys([ext for ext in pathext if ext] + ['.ps1']))
-    for item in os.get_exec_path():
-        folder = Path(item.strip().strip('"'))
-        if not folder.is_absolute():
+        if not folder.is_absolute() or skip_cwd and folder == Path.cwd():
             continue
         for suffix in suffixes:
             path = folder / (name + suffix)
@@ -159,11 +131,23 @@ def path_command(name):
     return None
 
 
-def client_environment():
-    """The client's environment: on Windows no bare command name resolves from the vault.
+def native(client, suffixes=None):
+    path = _on_path(client, suffixes or (('.exe', '.cmd', '.bat') if os.name == 'nt' else ('',)), skip_cwd=True)
+    if path is None:
+        raise ValueError(f'{client} PATH üzerinde bulunamadı')
+    return path
 
-    The client runs with the vault as current folder. cmd.exe running a .cmd shim, and Windows
-    process lookups in the client's own children, would otherwise try that folder first."""
+
+def path_command(name):
+    suffixes = ('',)
+    if os.name == 'nt':
+        pathext = [ext.strip() for ext in (os.environ.get('PATHEXT') or '.COM;.EXE;.BAT;.CMD').split(';')]
+        suffixes = tuple(dict.fromkeys([ext for ext in pathext if ext] + ['.ps1']))
+    return _on_path(name, suffixes)
+
+
+def client_environment():
+    """On Windows, keep bare commands from searching the vault first."""
     if os.name != 'nt':
         return None
     env = {key: value for key, value in os.environ.items() if key.upper() != 'NODEFAULTCURRENTDIRECTORYINEXEPATH'}
@@ -179,25 +163,25 @@ _NPM_NODE = [r'if exist "%dp0%\node.exe" (', r'set "_prog=%dp0%\node.exe"', ') e
 _NPM_PATHEXT = 'set pathext=%pathext:;.js;=;%'
 _NPM_NODE_EXEC = 'endlocal & goto #_undefined_# 2>nul || title %comspec% & '
 # (lines before the last, start of the last line). npm 12 moved PATHEXT from the block to the last line.
-_NPM_NODE_FORMS = ((_NPM_HEADER + _NPM_NODE + [_NPM_PATHEXT, ')'], _NPM_NODE_EXEC + '"%_prog%"'),
-                   (_NPM_HEADER + _NPM_NODE + [')'], _NPM_NODE_EXEC + _NPM_PATHEXT + ' & "%_prog%"'))
+_NPM_FORMS = ((_NPM_HEADER, None),
+              (_NPM_HEADER + _NPM_NODE + [_NPM_PATHEXT, ')'], _NPM_NODE_EXEC + '"%_prog%"'),
+              (_NPM_HEADER + _NPM_NODE + [')'], _NPM_NODE_EXEC + _NPM_PATHEXT + ' & "%_prog%"'))
 
 
 def npm_program(shim):
-    """Return the executable argv prefix for a recognized npm shim and matching package bin."""
     if shim.suffix.lower() != '.cmd' or shim.stat().st_size > 8192:
         return None
     try:
         body = shim.read_bytes().decode('utf-8-sig')
     except UnicodeDecodeError:
         return None
-    lines = [line.strip().lower() for line in body.splitlines() if line.strip()]
-    node_exec = next((start for before, start in _NPM_NODE_FORMS if lines[:-1] == before), None)
-    uses_node = node_exec is not None
-    if not uses_node and lines[:-1] != _NPM_HEADER:
+    *head, last = [line.strip() for line in body.splitlines() if line.strip()] or ['']
+    head = [line.lower() for line in head]
+    form = next((form for form in _NPM_FORMS if form[0] == head), None)
+    if form is None:
         return None
-    last = [line.strip() for line in body.splitlines() if line.strip()][-1]
-    prefix = re.escape(node_exec) + r'\s+' if uses_node else ''
+    uses_node = form[1] is not None
+    prefix = re.escape(form[1]) + r'\s+' if uses_node else ''
     target = re.fullmatch(prefix + r'"%dp0%\\(node_modules\\[^"]+)"\s+%\*', last, re.I)
     if not target:
         return None
@@ -231,7 +215,7 @@ def wrapper(vault):
     if os.name != 'nt':
         import shlex
         return ('#!/bin/sh\nexec ' + shlex.join(args) + ' "$@"\n').encode()
-    # The console stub shipped with CPython's bundled pip accepts argv without cmd.exe.
+    # The console stub in CPython's bundled pip accepts argv without cmd.exe.
     import platform
     import sysconfig
     import zipfile
@@ -258,7 +242,6 @@ def wrapper(vault):
 
 
 def _files():
-    """beyin_v3_files, also where this module was loaded by its path, without its folder on sys.path."""
     def load(name):
         try:
             return importlib.import_module(name)
@@ -313,8 +296,7 @@ def settings_lock(directory):
 
 
 def vault_gone(path):
-    """True only when nothing is at the recorded vault path any more: it was renamed, moved or deleted.
-    A path that cannot be checked (another disk, no permission) proves nothing."""
+    """An inaccessible disk or directory is not evidence of a move."""
     try:
         os.lstat(path)
     except (FileNotFoundError, NotADirectoryError):
@@ -325,8 +307,6 @@ def vault_gone(path):
 
 
 def same_vault(path, vault):
-    """The recorded path is this folder: spelled the same, in another letter case or Unicode form on a
-    volume that does not tell them apart, or through a link left at the old name."""
     try:
         return path == str(vault) or os.path.samefile(path, vault)
     except (OSError, ValueError, TypeError):
@@ -334,7 +314,6 @@ def same_vault(path, vault):
 
 
 def bound_vault():
-    """The vault path the user command opens; None without one or with settings that cannot be read."""
     _, config = directories()
     if not config.is_file() or config.is_symlink():
         return None
@@ -346,14 +325,12 @@ def bound_vault():
 
 
 def uninstall_bound(vault, moved_from=None):
-    """moved_from: the path this vault had when it was installed, once nothing is there any more."""
     bound = bound_vault()
     if same_vault(bound, vault) or (moved_from is not None and bound == moved_from and vault_gone(bound)):
         manage(vault, ['uninstall'])
 
 
 def renew_bound(vault, moved_from):
-    """Point the command of a vault that moved at its new path; None when it opens another vault."""
     if bound_vault() != moved_from or not vault_gone(moved_from):
         return None
     return manage(vault, ['repair'], report=False)
@@ -369,9 +346,8 @@ def manage(vault, argv, report=True):
     parser.add_argument('--permission', help='inherit, codex: read-only/workspace-write, claude: default/plan')
     opt = parser.parse_args(argv)
     directory, config = directories()
-    if opt.action == 'status':
-        return manage_locked(vault, opt, directory, config, report)
-    with settings_lock(config.parent):
+    lock = nullcontext() if opt.action == 'status' else settings_lock(config.parent)
+    with lock:
         return manage_locked(vault, opt, directory, config, report)
 
 
@@ -384,8 +360,7 @@ def manage_locked(vault, opt, directory, config, report):
         data = json.loads(config.read_text(encoding='utf-8-sig')) if exists else {}
         if not isinstance(data, dict):
             raise ValueError('Kullanıcı ayarı okunamadı: ' + str(config))
-    # A vault that is gone from its recorded path cannot be opened by the command any more, so the
-    # settings are free for the vault the user stands in: the same one renamed, or another one.
+    # Settings of a vault that is gone from its recorded path are free for this vault.
     moved = exists and not same_vault(data.get('vault'), vault)
     if moved and not vault_gone(data.get('vault')):
         raise ValueError('Mevcut kullanıcı ayarı başka bir kasaya ait: ' + str(data.get('vault')) + ' (' + str(config) + ')')
@@ -453,7 +428,7 @@ def manage_locked(vault, opt, directory, config, report):
     try:
         native(data['default'])
     except ValueError:
-        # Said before the shell profile changes, so the user can still stop and pick another client.
+        # Said before the shell profile changes, so the user can still pick another client.
         missing = (data['default'] + ' bu terminalin PATH ayarında bulunamadı. beyin komutu, bu istemci kurulup yeni bir '
                    'terminal açılınca çalışır. Başka istemci seçmek için: beyin.py launcher configure --default <istemci>')
         print(missing, file=sys.stderr, flush=True)

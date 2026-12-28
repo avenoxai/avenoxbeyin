@@ -8,11 +8,11 @@ import sys
 import tempfile
 import threading
 import time
-import unicodedata
 from collections import defaultdict
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from urllib.parse import urlsplit
 
+from corpus import canonical, path_link
 from embedding import EmbeddingError
 from ruya_settings import cleared
 
@@ -27,8 +27,7 @@ DAILY_TIMEOUT_SECONDS = 5.0
 
 
 def _link_key(value):
-    raw = str(value).split("|", 1)[0].split("#", 1)[0].strip().removeprefix("[[").removesuffix("]]")
-    return unicodedata.normalize("NFC", PurePosixPath(raw.replace("\\", "/")).stem).casefold() if raw else ""
+    return canonical(value.replace("\\", "/")).rstrip("/").removesuffix(".md").lstrip("./")
 
 
 def _query(chunk):
@@ -52,15 +51,14 @@ def _local(corpus, embedding, focus_ids, retry_ids):
     path_docs, docs, links = defaultdict(set), defaultdict(list), {}
     for chunk in chunks.values():
         docs[chunk.doc_id].append(chunk)
-        for name in (chunk.title, chunk.path):
-            path_docs[_link_key(name)].add(chunk.doc_id)
+    # Every note counts, also one without passages. A link may name the note alone or with its last folders.
+    for ident, title, path in corpus.db.execute("SELECT id, title, path FROM docs"):
+        parts = _link_key(path).split("/")
+        for name in (_link_key(title), *("/".join(parts[i:]) for i in range(len(parts)))):
+            path_docs[name].add(ident)
     for chunk in chunks.values():
-        resolved = set()
-        for target in chunk.links:
-            doc_ids = path_docs.get(_link_key(target), set())
-            if len(doc_ids) == 1:
-                resolved.update(doc_ids)
-        links[chunk.id] = resolved
+        found = (path_docs.get(_link_key(path), ()) for target in chunk.links if (path := path_link(target)))
+        links[chunk.id] = {ident for idents in found if len(idents) == 1 for ident in idents}
 
     width = max(8, min(24, round(len(chunks) ** .30)))
     queries = [_query(shown[chunk.id]) for chunk in anchors]

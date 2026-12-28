@@ -2,6 +2,8 @@
 
 Beyin'in ne sıklıkta kontrol yapacağını, ajana ne kadar not vereceğini ve hangi klasörleri arayacağını buradan ayarlarsın. Hiçbirini değiştirmek zorunda değilsin.
 
+Tek bir mesaja kendiliğinden not eklenmesin istiyorsan o mesaja “notlarımı kullanma” yaz. Elle arama ve kayıt ayarları değişmez, sohbete daha önce gelen notlar da kalır.
+
 | Komut | Ne yapar |
 | --- | --- |
 | `python3 beyin.py preferences --human` | Ayarları gösterir, hiçbir şeyi değiştirmez |
@@ -65,6 +67,8 @@ Oturum başında ve (`--context-mode turn` iken) "nerede kaldık" gibi sorularda
 
 **Codex'te kimlik için ek alan (isteğe bağlı).** `.codex/hooks.json` içinde Beyin'in `SessionStart` komutuna, `command` ile aynı düzeye `"additionalContextLimit": 4500` ekle. Sonra Codex CLI'da `/hooks` ile yeniden onayla; onaylanana kadar Codex komutu atlayabilir. `Core.md` (yoksa tek kimlik `Soul.md`) ek alana sığarsa normal bütçeden çıkar ve bütün gelir. 2501-4500 arası değer geçerlidir; ek alan en çok `min(6000, 4 × (limit − 2500))` bayttır ve açılış token'ını artırabilir. Yeniden kurulum ayarı korur, kaldırmak için alanı silip yeniden onayla. Ayrılan boyut `doctor` çıktısında `companion_opening.codex_identity.separate_block_bytes` alanındadır; `0` ek blok yok demektir.
 
+**Claude Code'da çok skill kuruluysa.** Skill açıklamaları da açılışta yer tutar, Beyin'in ayarları onları küçültmez. Az kullandığın skill'i `/skills` menüsünde seçip Boşluk tuşuyla `name-only` yap, Esc ile kaydet: yalnız adı listelenir ([Claude Code belgesi](https://code.claude.com/docs/en/skills#override-skill-visibility-from-settings)). Model böyle bir skill'i kendiliğinden daha az seçebilir.
+
 ## Hafıza dosyası sınırları
 
 ```bash
@@ -83,7 +87,7 @@ Varsayılan `Last-Session.md` için 3.000, `Threads.md` için 8.000 karakterdir.
 python3 beyin.py preferences --context-dedupe on
 ```
 
-Varsayılan kapalıdır. Açıkken bir oturumda verilmiş not parçası, son receipt dahil, yeniden verilmez; boşalan yer yeni kayıtlara kalır. Yeni bir şey yoksa bağlam eklenmez. "Nerede kalmıştık?" sorusuna gelen devir kartı ve konular her seferinde yeniden gelir.
+Varsayılan kapalıdır; Claude Code ve Codex'te yalnız son receipt, `off` seçilmedikçe, oturumda bir kez gelir. Açıkken bir oturumda verilmiş not parçası, son receipt dahil, yeniden verilmez; boşalan yer yeni kayıtlara kalır. Yeni bir şey yoksa bağlam eklenmez. "Nerede kalmıştık?" sorusuna gelen devir kartı ve konular her seferinde yeniden gelir.
 
 - Not ya da receipt değişirse yeniden gelir. Uzun notun henüz verilmemiş bölümü yeni sayılır.
 - Bağlam sıkıştırılınca ve oturum bitince defter sıfırlanır. Antigravity'de sıkıştırma, kayıttaki yeni `CHECKPOINT` adımından anlaşılır. Hermes ve Kiro sıkıştırmayı bildirmez; orada yalnız aynı parça tekrar sayılır.
@@ -100,31 +104,38 @@ Varsayılan kapalıdır. Açıkken bir oturumda verilmiş not parçası, son rec
 | `python3 beyin.py preferences --context-share balanced` | Bu makinede varsayılan |
 | `python3 beyin.py context "konu" --list --limit 30` | Yalnız aday listesi |
 
-- `top` (varsayılan) bütçenin büyük payını ilk kayda verir. `balanced` kayıtlar arasında eşit paylaştırır; doğru not sık sık 2-5. sıradaysa işe yarar. İlk kaydın puanı ikincinin en az iki katıysa ya da kırpılan kayda 1.000 karakterden az düşecekse yine `top` gibi davranır.
+- `top` (varsayılan) bütçenin büyük payını ilk kayda verir. `balanced` kayıtlar arasında eşit paylaştırır; doğru not sık sık 2-5. sıradaysa işe yarar. İlk kaydın puanı ikincinin en az bir buçuk katıysa ya da kırpılan kayda 1.000 karakterden az düşecekse yine `top` gibi davranır.
 - Ayar yalnız `context` komutunu etkiler, kanca bağlamını değiştirmez. Komuttaki `--share` ayardan önce gelir; `--jev` ve `--list` ile birlikte verilemez.
 - `--list` her aday için kaynak, başlık, puan ve en çok 150 karakterlik parça verir. Varsayılan 20 adaydır, sığmayanların sayısı `omitted_count` alanındadır. Gizlilik ve kapsam kuralları normal aramayla aynıdır. Seçtiğin notu `note-read` ile aç.
 
-## Tur başı bağlam: pasaj düzeyinde strict arama
+<a id="tur-başı-bağlam-pasaj-düzeyinde-strict-arama"></a>
+## Mesaj yazınca ne zaman not gelir?
 
-`--context-mode turn` iken her mesajda notun tamamı değil, soruyla en iyi eşleşen bölümü başlığıyla gelir. Ayarlanacak bir şey yoktur; eşik ve klasörler için [`retrieval.json`](#retrievaljson).
+`--context-mode turn` iken mesajla çok iyi eşleşen en çok üç not gelir: kısa not bütün, uzun notun eşleşen bölümü çevresiyle. Ayarlanacak bir şey yoktur; eşik ve klasörler için [`retrieval.json`](#retrievaljson).
 
 **Ne zaman not gelmez:**
 
-- Mesaj yalnız onaysa (`tamam, devam`) ya da soru kalıbıysa (`ne var`).
-- Çok kelimeli soru ile not en az iki kelime paylaşmıyorsa ya da puan eşiğin altındaysa. `ADR-0007` gibi tam bir kimlik tek başına yeter; `utf-8`, `gpt-4` kimlik sayılmaz.
-- Not `daily/` ya da `receipts/` altındaysa, özel, güvenilmeyen, eskimiş ya da başka notla değiştirilmişse.
-- Arama 3,8 saniyede bitmezse ([süre sınırı ve önbellek](RUNTIME.md#pasaj-önbelleği-ve-süre-sınırı)). Kanca eşitlemeyi en çok 1,5 saniye bekler; bitmezse eşitleme arkada sürer, son indeks kullanılır.
+- Mesaj yalnız selam, onay ya da tek kelimelik komutsa (`merhaba`, `tamam, devam`, `kaydet`) ya da soru kalıbıysa (`ne var`).
+- Arama yeterince emin değilse. Az notta geçen kelime çok, her konuşmada geçen kelime (`bugün`, `yaz`, `dosya`) az sayılır. Geçmişte konuşulan bir şeyi soran cümle (`neydi`, `kaça anlaşmıştık`) daha kolay, kod isteği ve uzun mesaj daha zor not getirir. `ADR-0007`, `D68`, `2026/481` gibi tam bir kod tek başına yeter; `utf-8`, `gpt-4` kod sayılmaz.
+- Büyük bir kasada arama dizini ilk kez kurulurken.
+- Not `receipts/` altındaysa ya da `daily/` altında ve tek başınaysa, özel, güvenilmeyen, eskimiş ya da başka notla değiştirilmişse.
+- Arama 3,8 saniyede bitmezse ([süre sınırı ve dizin](RUNTIME.md#arama-dizini-ve-süre-sınırı)). Kanca eşitlemeyi en çok 1,5 saniye bekler; bitmezse eşitleme arkada sürer, son indeks kullanılır.
 
 **Bilmen yararlı olanlar:**
 
 - `Telegram hakkında ne var` sorusunda konu `Telegram` sayılır; dolgu sözcükleri aranmaz.
-- Kısa bir istekte geçen tek ad (`MQTT'yi kısaca açıklar mısın?`), yalnız bir notun hem başlığında hem getirilecek bölümünde geçiyorsa o notu getirebilir.
+- Notu adıyla isteyebilirsin: `KVKK notunu göster`, `Web sitesi notumu aç`. Adı `İş` ya da `Su` olan notu da böyle iste, tek başına yazılan "iş" not getirmez. Aynı adda iki not varsa hiçbiri gelmez.
+- Kişiyi unvanıyla sorabilirsin: `Türkan Hanım kim`, `Necdet Bey'in numarası`. Unvanın ve sorulan şeyin notta geçmesi gerekmez.
+- `kira ne kadar`, `nişan ne zaman` gibi sorular yalnız adında o kelime geçen notu getirir; `dolar ne kadar` dünyayla ilgilidir.
+- Kısa bir istekteki tek ad da (`MQTT'yi kısaca açıklar mısın?`) yalnız bir notun başlığında geçiyorsa o notu getirir.
+- Eski bir karar notu gelirken aynı soruya daha zayıf uyan ama daha yeni tarihli bir not varsa o da gelir; karar değişmiş olabilir. Tarih `updated_at` ya da `updated` alanından, yoksa dosya adının başından (`2026-05-03.md`), birinde o da yoksa iki dosyanın değişme gününden okunur.
+- Yeni karar yalnız günlükteyse `daily/` altındaki en çok bir gün aynı kuralla gelir: hep başka bir notun arkasından, yalnız eşleşen satırlarıyla (yaklaşık 300 karakter). İstemiyorsan `retrieval.json` içindeki `strict_exclude` listesine `daily/` yaz.
 - Yapıştırılan bağlantıda sayfa yolu ile `v` ve `id` değerleri aranır. Yanında en az iki konu kelimesi yazarsan soru metni öne geçer.
 - `api.fxtwitter.com` gibi noktalı adlar eşleşen notu öne taşır, tek başına yeni aday getirmez.
 - 1.500 karakteri ya da 120 kelimeyi aşan mesaj yapıştırılmış metin sayılır: en nadir 12 kelimeye bakılır ve bölüm bunlardan dördünü paylaşmalıdır.
 - Bölümler yaklaşık 900 karakterdir. Başlık, takma ad ve `facts` da aranır; öbür üst bilgi alanları aranmaz.
 
-Yanlış ya da eksik not geliyorsa `beyin.py doctor` çalıştır. Sorun bildirirken sürümleri ve uyarının ilk mesajda mı sonra mı çıktığını yaz; not, istem ve ham günlük paylaşma.
+Not gelmediyse içinde geçen bir sözcükle [kendin ara](RUNTIME.md#açık-arama). Yanlış ya da eksik not gelmeye devam ederse `python3 beyin.py doctor` çalıştır. Sorun bildirirken sürümleri ve uyarının ilk mesajda mı sonra mı çıktığını yaz; not, istem ve ham günlük paylaşma.
 
 <a id="eşleşmeyen-terimler-ve-isteğe-bağlı-çekimserlik-909"></a>
 
@@ -149,57 +160,16 @@ Runtime klasöründe elle yazılan, isteğe bağlı ve makineye özel dosyadır 
 | Alan | Değer | Etkisi |
 |---|---|---|
 | `strict_floor` | 0-2, varsayılan 0,20 | Yükseltmek ilgisiz notu da doğru notu da azaltır. |
-| `strict_exclude` | en çok 64 yol başlangıcı | Mesaj bağlamına girmez; `context` ile yine bulunur, indekste kalır. `daily/` ve `receipts/` zaten dışarıdadır. Oturum başını etkilemez. |
+| `strict_exclude` | en çok 64 yol başlangıcı | Mesaj bağlamına girmez; `context` ile yine bulunur, indekste kalır. `receipts/` zaten dışarıdadır; `daily/` yazarsan günlük hiç gelmez. Oturum başını etkilemez. |
 | `strict_keep` | en çok 64 dosya ya da klasör | `strict_exclude` ve Jev puan elemesinden korur. `receipts/` yine girmez; gizlilik, proje, eşik ve bütçe kuralları sürer. |
-| `unscoped_min_shared` | 1 (varsayılan) ya da 2 | Aşağıda. |
-| `unscoped_dominant_weight` | 0'dan büyük, en çok 1 (varsayılan 1) | Aşağıda. |
 
 Yollar kasa köküne göredir; büyük/küçük harf ve Unicode yazımı fark etmez. Bozuk dosyada ya da geçersiz değerde varsayılan kullanılır. Dosyayı BOM'suz UTF-8 kaydet; BOM'lu `retrieval.json` yok sayılır (öbür ayar dosyalarında BOM sorun olmaz). Klasörü her aramadan çıkarmak için [`--index-exclude-dir`](#indeks-dışı-klasörler) kullan.
 
-### Vadenin arama sırasına etkisi
-
-Vadesi gelen görev aramada yalnız puanlar eşitse öne geçer; yalnız `next_action` ya da `completion_criterion` alanından eşleşen görev bu önceliği almaz. En az üç konu kelimeli aramada, tümünü içeren sonuç varsa iki veya daha çok kelimeyi kaçıran genel bir başlık adı yüzünden öne geçmez. Açılış özetinde ve yalnız proje adıyla alınan listede vade önceliklidir.
-
-### Projesiz açık arama: iki isteğe bağlı kural (#532)
-
-Notlarının çoğu tek bir projedeyse `--project` vermeden yaptığın `context` aramalarını o proje doldurabilir. Şunu `retrieval.json` içine yaz ve kendi sorularınla önce/sonra karşılaştır:
-
-```json
-{"unscoped_min_shared": 2, "unscoped_dominant_weight": 0.25}
-```
-
-- `unscoped_min_shared: 2`: çok kelimeli soruda not en az iki kelime paylaşmalıdır; kalan olmazsa sonuç boş döner. Tam ad ya da notun kendi projesinin adı tek başına yeter.
-- `unscoped_dominant_weight`: uygun kayıtların yarısından fazlası tek projedeyse (en az 20 kayıt) o projenin puanını düşürür, kaydı silmez. Soruda projenin adı geçiyorsa uygulanmaz.
-- `--project` aramasını, mesaj ve oturum başı bağlamını ve `--jev` aramasını etkilemezler.
-
-İkisi de doğru not kaybettirebildiği için kapalıdır. Depodaki sentetik ölçümlerde iki kelime kuralı gürültüyü 15 gündelik mesajda 12'den 5'e indirdi, ama karar sorularında beklenen 22 nottan bulunanı 19'dan 18'e düşürdü. Baskın proje kuralı, yanıtlar o projedeyken 42 kısa soruda bulunanı 41'den 24'e (notların %71'i) ya da 10'a (%80'i) indirdi. Baskın projeyi sık soruyorsan ikincisini açma.
-
 ### Ölçüm ve varsayılan `strict_floor`
 
-| Komut | Ne yapar |
-| --- | --- |
-| `python3 scripts/evaluate_v3_passages.py` | Hazır örnekte ölçer |
-| `python3 scripts/evaluate_v3_passages.py --vault DIR --questions FILE` | Kendi kasanda ölçer, salt okunur |
+`strict_floor` otomatik bağlamın emin olma eşiğini aynı oranda taşır: 0,25 eşiği dörtte bir yükseltir, 0,15 dörtte bir indirir. İlgisiz not çok geliyorsa 0,25 dene.
 
-Betik depo klasöründedir. `answerable` yanıt cümlesinin bağlamda birebir geldiği soruların payı, `noise` karşılığı olmayan mesaja not eklenen payıdır. Sentetik korpusta (152 not, 42 soru, eşik 0,20) yanıt gelen soru sayısı:
-
-| | bütün not, 2000 | bölüm, 2000 | bütün not, 5000 | bölüm, 5000 |
-|---|---|---|---|---|
-| kısa soru | 32/42 | 33/42 | 32/42 | 34/42 |
-| uzun sohbet mesajı | 24/42 | 29/42 | 24/42 | 31/42 |
-
-Gürültü iki bütçede de aynıdır: gündelik mesajda 0/15; ajan komutunda bütün not 0/15, bölüm 1/15; kasanın sık kelimelerinden kurulmuş mesajda 8/10 ve 10/10.
-
-Varsayılan 0,20, 1.285 notluk Türkçe ağırlıklı tek bir gerçek kasada eski bir sürümle yapılan ölçümden seçildi: gündelik ve ajan komutu gürültüsünü bütün not aramasının üstüne çıkarmayan en düşük eşikti.
-
-| 5000 bütçe | bütün not | 0,15 | 0,20 | 0,25 |
-|---|---|---|---|---|
-| yanıt gelen | 60/264 | 178/264 | 160/264 | 147/264 |
-| gündelik gürültü | 4/20 | 5/20 | 1/20 | 0/20 |
-| ajan komutu gürültüsü | 16/40 | 23/40 | 13/40 | 8/40 |
-| sık kelime gürültüsü | 0/20 | 19/20 | 16/20 | 5/20 |
-
-İlgisiz not çok geliyorsa 0,25 dene.
+Varsayılan eşik, depodaki `bench/search_eval.py` ile ölçülerek seçildi: iki ayrı grup insanın elle yazdığı 760 dağınık not ve 577 gündelik mesaj, yarıya yakını hiç not istemiyor. Seçim kuralı, not gerekmeyen mesajların en çok beşte birinde not getirmekti. Kendi kasanda ölçmek için `beyin.py selftest` kullan.
 
 ## Opt-in sır süzgeci
 
@@ -212,7 +182,7 @@ Varsayılan kapalıdır, profil değiştirmek etkilemez. Açıkken tanınan anah
 | Komut | Süzgeç açıkken |
 |---|---|
 | `receipt` özeti; `note-create`, `task-create` gövdesi; bunların ve `task-update`'in başlık, özet, etiket, takma ad, sahip, `facts` ve kendi eklediğin alanları | Maskeler |
-| Kimlik, proje, bağlantı, tarih ve gizlilik alanları, alan adları, receipt'in event id ve bağlantıları, sayı olarak yazılmış değer | Olduğu gibi yazar |
+| Kimlik, proje, bağlantı, tarih ve gizlilik alanları, alan adları, receipt'in event id ve bağlantıları | Olduğu gibi yazar |
 | `note-edit`, `homepage-create`, `chat-trace write`, `checkpoint`'in kart, Threads ve sohbet izi adımları | Sonuçta sır varsa yazmayı reddeder |
 | `mutation-queue` | `--enqueue` olduğu gibi kuyruğa alır, `--replay` yukarıdaki kurallarla yazar |
 | `learn` adayı | Süzgeç kapalıyken de maskeler |
@@ -225,12 +195,13 @@ Varsayılan kapalıdır, profil değiştirmek etkilemez. Açıkken tanınan anah
 ### Neyi tanır
 
 - Bilinen sağlayıcı anahtarları (`ghp_...`, Groq, xAI, Replicate, NVIDIA, Docker Hub, Supabase, `ya29.` ve benzeri), nerede geçerse geçsin.
-- Sonu sır adı olan atamalar: `OPENAI_API_KEY=...`, `DB_PASSWORD: ...`, `export`, `set`, `$env:`, `setx`, fish `set -x`. `API_KEY_COUNT`, `SSH_PRIVATE_KEY_PATH` ve `pad_token` gibi adlar sır sayılmaz.
+- Sonu sır adı olan atamalar: `OPENAI_API_KEY=...`, `DB_PASSWORD: ...`, `DbPassword = "..."`, `export`, `set`, `$env:`, `setx`, fish `set -x`. `API_KEY_COUNT`, `SSH_PRIVATE_KEY_PATH` ve `pad_token` gibi adlar sır sayılmaz.
 - `wp-config.php` içindeki `define('DB_PASSWORD', '...')` ve SQL'de `CREATE` ya da `ALTER` ile başlayan kullanıcı komutunun tırnaklı parolası.
 - `Authorization` başlığı, `<password>...</password>` gibi XML öğeleri (değer ayrı satırda ya da CDATA içinde olsa da), `curl -u kullanici:parola` ve `--proxy-user` (aynı seçenek üç kez yazılırsa üçüncüsü kalır).
 - `sshpass -p`, bitişik `mysql -pPAROLA`, `docker login -p`, `redis-cli -a`, `sqlcmd`, `osql` ve `bcp -P`. Başka komutların `-p` bayrağı metin kalır.
 - `şifre`, `parola` ve ekli biçimleri (`Wi-Fi şifresi:`, `Parolam:`), Markdown etiketleri (`**şifre:** ...`), Dataview alanı (`şifre:: ...`) ve tablo satırı (`| api_key | ... |`).
 - Kısa ek almış etiketler: `Wi-Fi şifresi (misafir): ...`, `Şifre 2: ...`, `AWS Secret Access Key [None]: ...`.
+- Etiketin altındaki satıra tek başına yazılan değer: `Şifre:` altında liste maddesi, `## Şifre` başlığının altında düz satır ya da madde.
 - Tek etikette kullanıcı adı ve parola (`Kullanıcı adı / şifre: ahmet@ornek.com / ...`): parola maskelenir, e-posta ya da düz sözcük olan ad kalır.
 - Etiketin yanında boşluklu yazılmış Google uygulama şifresi (dörder küçük harflik dört grup).
 
@@ -238,8 +209,9 @@ Varsayılan kapalıdır, profil değiştirmek etkilemez. Açıkken tanınan anah
 
 - Tırnak içindeki boşluklu değer, Google uygulama şifresi dışında maskelenmez (`password: "must be rotated every month"`). Böyle bir parolayı `secret-patterns.txt` dosyasına yaz.
 - `token: sözcük`, `Şifreler: ...`, Markdown etiketinden sonra 16 harften kısa ve yalnız harften oluşan değer (`**parola:** kisaparola`) metin kalır. Ek almış etikette ve kullanıcı adıyla birlikte yazılan kısa, yalnız küçük harfli parola da kalır.
+- `DbPassword`, `ResetPassword` gibi büyük harfle başlayan birleşik adda yalnız harfle rakamı birlikte taşıyan, sözcüklerden oluşmayan değer maskelenir. Bunlar ekran ve bileşen adı da olur: `ResetPassword: ekranı bitti` metin kalır.
 - `Toplam token: 12.500.000` gibi binlik noktalı sayı kalır; noktasız sayı (`Token: 48213907`) maskelenir.
-- Tabloda `mavi-kapi-2026` gibi sözcüklü parola, boşluklu hücre ve etiketi sütun başlığında duran değer tanınmaz.
+- Tabloda `mavi-kapi-2026` gibi sözcüklü parola, boşluklu hücre ve etiketi sütun başlığında duran değer tanınmaz. Etiketin altındaki satırda da sözcüklü parola, sıradan sözcüğe benzeyen ya da yalnız rakam olan değer ve ilkinden sonraki maddeler kalır.
 - Kendi satırındaki `Şifre: değiştirilmedi.` ve `Parola: yenilenecek.` gibi durum cümleleri korunur; parola gerçekten böyle bir sözcükse süzgeç ayırt edemez. `parola: zorbalikxq.` maskelenir. Yanlış maskelenen durumu `Şifre değiştirilmedi.` diye yazabilirsin.
 
 ### Cüzdan kurtarma kelimeleri
@@ -415,7 +387,7 @@ Hepsi varsayılan olarak kapalıdır, dosya taşımaz ve bölmez; `off` ile kapa
 - **`--folder-questions`:** oturum başında, 14 gündür sessiz en çok üç üst klasör için "yazmaya değer bir not var mı" diye sorar. Yalnız klasöre ve ilk düzeyine bakar. Klasör yeniden hareketlenene kadar bir kez sorulur.
 - **`--promotion`:** düzenlenen notların yolunu makinedeki `touch-log.tsv` dosyasına yazar; `doctor` son 30 günün sıcak ve soğuk klasörlerini gösterir.
 
-Companion, hassas adlı, arşiv ve nokta klasörleri üçünden de muaftır. Klasör soruları ve sıcak/soğuk raporu ayrıca şu üst klasörleri atlar: `notes`, `knowledge` (`🧠 500-Knowledge` dahil), `daily`, `tasks`, `receipts`, `raw`, `docs`, gelen kutusu, şablon, ek, `scripts`, `tests`. `src` gibi başka kod klasörleri atlanmaz.
+Companion, hassas adlı, arşiv, indeks dışı ve nokta klasörleri üçünden de muaftır. Klasör soruları ve sıcak/soğuk raporu ayrıca şu üst klasörleri atlar: `notes`, `knowledge` (`🧠 500-Knowledge` dahil), `daily`, `tasks`, `receipts`, `raw`, `docs`, gelen kutusu, şablon, ek, `scripts`, `tests`. `src` gibi başka kod klasörleri atlanmaz.
 
 ### Gelen kutusu raporu
 
@@ -438,7 +410,7 @@ Yaş notun `created` tarihinden, yoksa dosya zamanından alınır; klonlama ve e
 | `python3 beyin.py scheduled-check` | `sync`, sonra `doctor` çalıştırır |
 | `python3 beyin.py scheduled-check --notify` | Sonuç değişince masaüstü bildirimi de gösterir |
 
-Otomatik kontroller istemci açılınca çalışır. İstemciler kapalıyken de denetim istersen bu komutu işletim sisteminin zamanlayıcısına sen eklersin; Beyin zamanlayıcı kurmaz. Komut model çağırmaz ve sorun onarmaz. `sync` olağan eşitlemesini yapar.
+Otomatik kontroller istemci açılınca çalışır. İstemciler kapalıyken de denetim istersen bu komutu işletim sisteminin zamanlayıcısına sen eklersin; Beyin zamanlayıcı kurmaz. Komut model çağırmaz. `sync` olağan eşitlemesini yapar, okuyamadığı bozuk bir arama dizinini de notlardan yeniden kurar; başka sorunu onarmaz.
 
 | Çıkış kodu | Anlamı |
 |---|---|
@@ -452,7 +424,7 @@ Otomatik kontroller istemci açılınca çalışır. İstemciler kapalıyken de 
 - Sorun bulununca bir sonraki ajan oturumunun başında bir kez söylenir, `--notify` olmasa da. Düzelirse söylenmemiş satır geri alınır.
 - `--notify` sorun çıkınca ve düzelince bir kez, sürerse 7 günde bir bildirir. Sorun sürerken yeni türde bir sorun eklenirse onu da bir kez söyler; sayının artması yeni sayılmaz. Metinde yalnız tür ve sayı vardır, not adı ve yol yoktur. Bildirimin görüldüğü bilinemez (Odak modu, tam ekran video); oturum satırı bu yüzden ayrıca çıkar.
 - 14 gündür yeni tarih almayan `Threads.md` konuları varsa haftada en çok bir kez sayısı söylenir. Bu çıkış kodunu değiştirmez ve masaüstü bildirimi göndermez; ayrıntı `beyin.py triage`.
-- Bozuk ayar dosyası ve bozuk yerel indeks de `4` verir; dosyanın adı ve onarım adımı `doctor` çıktısındadır.
+- Bozuk ayar dosyası da `4` verir; dosyanın adı ve onarım adımı `doctor` çıktısındadır. Arama dizini yeniden kurulduysa o denetim de bir kez `4` verir.
 - Kayıtlar runtime klasöründedir; her makine kendi sağlığını bildirir.
 
 Aşağıdaki örneklerde yolları değiştir. Beyin Python 3.11 ve üstünü ister. Bildirim yalnız kullanıcı oturumunda çalışan zamanlayıcıdan ekrana gelir.
@@ -521,6 +493,8 @@ Bildirim gerçek masaüstünde yalnız Windows 11'de denendi; macOS ve Linux yal
 
 Ajan kasada bir not düzenleyip o oturuma receipt yazmadan durursa Stop kancası onu durdurup receipt ister. Claude Code, Codex, Pi ve Antigravity'de çalışır. Her düzenleme dönemi için bir kez hatırlatır; receipt'ten sonraki yeni düzenleme yeni bir dönem açar. Ajan aynı cevapta receipt'ten sonra yalnız oturum kartını, `knowledge/` notunu ya da Claude'un kendi hafızasını yazdıysa yeni receipt istenmez.
 
+Claude Code arka planda çalışan bir alt ajanı ya da iş akışını beklerken Beyin receipt istemez; bunu iş bittikten sonraki ilk duruşta yapar. Bu sırada receipt yazıldıysa ve sonrasında yeni düzenleme olmadıysa hiç istemez.
+
 **Kapatmak ya da ertelemek:**
 
 | Ne istiyorsun | Yap |
@@ -528,10 +502,12 @@ Ajan kasada bir not düzenleyip o oturuma receipt yazmadan durursa Stop kancası
 | Yalnız bu oturumda | Mesajına `[kaydetme]` yaz |
 | Hep kapalı | `BEYIN_V3_NO_RECEIPT_REMINDER=1` ortam değişkeni |
 | Bu kasada kapalı | [`.beyin-parts.json`](PARTS.md#receipt-kapısını-devretmek) içinde `jobs/receipt-gate` |
-| Durdurma, sonraki mesajımda söyle (kasada, yalnız Claude Code) | `BEYIN_V3_RECEIPT_REMINDER=context` |
+| Receipt ve [bağlam doluluğu](#bağlam-doluluğu-hatırlatması) uyarılarını sonraki mesajıma ertele (kasada, yalnız Claude Code) | `BEYIN_V3_RECEIPT_REMINDER=context` |
 | Aynısını kasa dışında | [Köprüde ertelenmiş hatırlatma](GLOBAL-BRIDGE.md#ertelenmiş-hatırlatma-isteğe-bağlı) |
 
 Manuel profilde (`auto_sync` kapalı) hatırlatma yoktur. Ertelenen uyarı başka oturuma taşınmaz.
+
+`--context-fill on` ile ertelemeyi birlikte seçersen doluluk uyarısı Stop kancasını engellemez. Uyarı aynı oturumdaki bir sonraki mesajında bir kez gelir. Arada bağlam sıkıştırılırsa bu uyarı silinir. Uyarı kaydedilemezse Stop kancası eskisi gibi `block` döndürür.
 
 **Receipt'in sayılması için** hatırlatmadaki `session` değeri verilmelidir: `python3 beyin.py receipt --harness claude --session DEĞER --event-id ... --summary ... --ref ...`. JSON dosyasında aynı değer `session` alanına yazılır. Antigravity'nin kendi kabuğunda `--session` gerekmez.
 
@@ -570,11 +546,11 @@ Son görünür receipt bir ders bildirip kavram notu göstermiyorsa yeni oturumd
 
 ### Sürüm bildirimi
 
-`preferences --update-notifications off`. Varsayılan açıktır: günde en çok bir kez GitHub'dan sürüm bilgisi okunur. Not gönderilmez, kendiliğinden güncelleme kurulmaz. `BEYIN_UPDATES_OFF=1` ortam değişkeni de kapatır.
+`python3 beyin.py preferences --update-notifications off`. Varsayılan açıktır: günde en çok bir kez GitHub'dan sürüm bilgisi okunur. Not gönderilmez, kendiliğinden güncelleme kurulmaz. `BEYIN_UPDATES_OFF=1` ortam değişkeni de kapatır.
 
 ### Not dili
 
-`preferences --note-language en`. Notlarının dilini kaydeder; yerel aramada sonuç çıkmazsa ajana sorguyu bu dilde denemesi hatırlatılır. `--note-language=` temizler. Notları çevirmez.
+`python3 beyin.py preferences --note-language en`. Notlarının dilini kaydeder; yerel aramada sonuç çıkmazsa ajana sorguyu bu dilde denemesi hatırlatılır. `--note-language=` temizler. Notları çevirmez.
 
 ### Oturum hedefi ve düzenleme sayısı
 

@@ -1,29 +1,5 @@
-"""devices: opt-in, staged multi-device layout for one vault. Off by default.
-
-Beyin stays local-first: nothing here runs unless the user asks for it, and the default
-installation is unchanged. Three staged levels are supported without a central server or
-background daemon:
-
-- `solo`       one computer. The default; nothing is configured.
-- `phone`      one computer plus phones/tablets through a file sync service the user already
-               has (iCloud Drive, Obsidian Sync, or another service).
-- `computers`  multiple computers sharing one Git remote; bounded `--sync-once` runs one
-               fetch/rebase + local index sync turn without silently committing dirty files,
-               overwriting rebase conflicts or landing links, launch files and local-only paths
-               from the remote.
-
-Rules this module keeps:
-
-- `--detect` and `--plan` write nothing and make no network call. `--apply` writes only the
-  settings file in the machine-local runtime state; it never writes into the vault.
-- Git is taken from absolute PATH entries only, never from the vault or the current folder. The
-  `--detect`/`--plan` probes read refs, config and the index without refreshing it, so they run
-  no program the repository's own configuration names (fsmonitor, filters).
-- Settings live in the runtime state, never in the vault, so they are not synchronised to a
-  device they do not describe and a rollback to an older engine ignores them.
-- Standard library only.
-"""
-from contextlib import contextmanager
+"""Device setup is local. Only sync-once may contact the vault's Git remote."""
+from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 import errno
 import json
@@ -57,11 +33,7 @@ TRANSFER_TIMEOUT = 600  # fetch and push move attachments over the user's own li
 TIMED_OUT = 124
 DOC = 'docs/v3/DEVICES.md'
 
-_UNION_RULES = (
-    '**/Last-Session.md merge=union',
-    '**/Journal.md merge=union',
-    '**/Kararlar.md merge=union',
-)
+_UNION_PATTERNS = ('**/Last-Session.md', '**/Journal.md', '**/Kararlar.md')
 _SERVICES = (
     ('Library/Mobile Documents/iCloud~md~obsidian/', 'icloud', True),
     ('Library/Mobile Documents/', 'icloud', False),
@@ -96,10 +68,8 @@ def _sync_lock(state):
     lock_path = Path(state) / SYNC_LOCK_FILE
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open('a+b') as handle:
-        handle.seek(0, os.SEEK_END)
-        if handle.tell() == 0:
-            handle.write(b'0')
-            handle.flush()
+        # Windows can lock byte zero beyond EOF. Do not write a sentinel before
+        # acquisition: another handle may already own that byte of an empty file.
         handle.seek(0)
         try:
             if os.name == 'nt':
@@ -109,7 +79,7 @@ def _sync_lock(state):
                 import fcntl
                 fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
-            if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK, 13, 36):
+            if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
                 raise _BusyLockError('another devices --sync-once is running on this machine') from exc
             raise
         try:
@@ -133,45 +103,34 @@ def default_settings():
     return {'schema': 1, 'level': 'solo', 'phone_sync': None}
 
 
-def _valid(data):
-    if not isinstance(data, dict) or data.get('schema') != 1:
-        return False
-    if data.get('level') not in LEVELS or data.get('phone_sync') not in (None, *PHONE_SYNCS):
-        return False
-    return (data['level'] == 'phone') == (data['phone_sync'] is not None)
-
-
 def read_settings(state):
-    """Return (settings, valid). A missing file is the valid default; a broken file reads as
-    the default with valid False and is never overwritten silently."""
-    path = Path(state) / SETTINGS_FILE
+    """Missing means solo. A broken file needs an explicit reset."""
     try:
-        data = json.loads(path.read_text(encoding='utf-8-sig'))
+        data = json.loads((Path(state) / SETTINGS_FILE).read_text(encoding='utf-8-sig'))
     except FileNotFoundError:
         return default_settings(), True
-    except (OSError, ValueError):  # ValueError covers UnicodeDecodeError and broken JSON
+    except (OSError, ValueError):
         return default_settings(), False
-    merged = {**default_settings(), **data} if isinstance(data, dict) else data
-    if not _valid(merged):
-        return default_settings(), False
-    return merged, True
+    if isinstance(data, dict):
+        settings = {**default_settings(), **data}
+        level, phone = settings['level'], settings['phone_sync']
+        if settings['schema'] == 1 and level in LEVELS and phone in (None, *PHONE_SYNCS):
+            if (level == 'phone') == (phone is not None):
+                return settings, True
+    return default_settings(), False
 
 
 def _local_sync_failure():
     # Never relay arbitrary recovery text from a callback or a stored record.
-    return {
-        'phase': 'local_sync',
-        'recovery_steps': [
-            'Run `beyin.py sync` to inspect and resolve local vault sync errors before pushing.',
-        ],
-    }
+    step = 'Run `beyin.py sync` to inspect and resolve local vault sync errors before pushing.'
+    return {'phase': 'local_sync', 'recovery_steps': [step]}
 
 
 def _read_last_sync(state):
     path = Path(state) / LAST_SYNC_FILE
     try:
         data = json.loads(path.read_text(encoding='utf-8-sig'))
-    except (FileNotFoundError, OSError, ValueError):
+    except (OSError, ValueError):
         return None
     if not isinstance(data, dict) or 'status' not in data:
         return None
@@ -195,49 +154,47 @@ def _write_last_sync(state, result):
     if result.get('error_type'):
         summary['error_type'] = result['error_type']
     _atomic(Path(state) / LAST_SYNC_FILE, json.dumps(summary, ensure_ascii=False, indent=2) + '\n')
+    return result
 
 
 def status(vault, state):
     settings, valid = read_settings(state)
     result = {'valid': valid, 'enabled': settings['level'] != 'solo', **settings}
     if settings['level'] == 'computers':
-        last_sync = _read_last_sync(state)
-        if last_sync is not None:
-            result['last_sync'] = last_sync
-        stash_count = _stash_count(vault)
-        if stash_count > 0:
-            result['stash_count'] = stash_count
-            result['warnings'] = [_stash_warning(stash_count)]
+        _computer_status(result, state, vault)
     return result
 
 
 def doctor(state, vault=None):
-    """Read-only line for doctor: only the switch while the feature is off."""
     settings, valid = read_settings(state)
-    if valid and settings['level'] == 'solo':
+    level = settings['level']
+    if valid and level == 'solo':
         return {'enabled': False}
-    result = {'enabled': settings['level'] != 'solo', 'valid': valid, 'level': settings['level'],
-              'phone_sync': settings['phone_sync']}
-    if settings['level'] == 'computers':
-        last_sync = _read_last_sync(state)
-        if last_sync is not None:
-            result['last_sync'] = last_sync
-        if vault is not None:
-            attrs = _gitattributes_summary(vault)
-            result['gitattributes'] = attrs
-            if attrs['archive_union_conflict']:
-                result.setdefault('warnings', []).append(_archive_union_warning())
-            stash_count = _stash_count(vault)
-            if stash_count > 0:
-                result['stash_count'] = stash_count
-                result.setdefault('warnings', []).append(_stash_warning(stash_count))
+    result = {'enabled': level != 'solo', 'valid': valid, 'level': level, 'phone_sync': settings['phone_sync']}
+    if level == 'computers':
+        _computer_status(result, state, vault, check_attributes=True)
     return result
 
 
-# ---------------------------------------------------------------- git operations
+def _computer_status(result, state, vault, *, check_attributes=False):
+    last_sync = _read_last_sync(state)
+    if last_sync is not None:
+        result['last_sync'] = last_sync
+    warnings = []
+    if check_attributes:
+        if vault is None:
+            return
+        result['gitattributes'] = _gitattributes_summary(vault)
+        if result['gitattributes']['archive_union_conflict']:
+            warnings.append(_ARCHIVE_WARNING)
+            result['warnings'] = warnings
+    count = _stash_count(vault)
+    if count:
+        warnings.append(_stash_warning(count))
+        result.update(stash_count=count, warnings=warnings)
 
-# Repository-scoped settings inherited from a parent Git process must not override -C.
-# Keep transport, credential and global configuration for the selected vault.
+
+# Keep transport settings. Repository variables inherited from a parent must not override -C.
 _GIT_REPO_ENV = frozenset({
     "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS",
     "GIT_CONFIG_COUNT", "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE",
@@ -247,33 +204,18 @@ _GIT_REPO_ENV = frozenset({
 })
 
 
-# Repository settings that make an index read start a program or keep a cache the read would
-# rewrite. Every probe passes these; a probe that must not run filters also avoids commands that
-# compare work tree content (status, diff against the work tree), since filter names are open-ended.
+# Local probes also avoid status and diff, which can run repository filters.
 HARDENED_GIT_CONFIG = ('-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false')
 
 
-def _inside(path, folder):
-    try:
-        return path == folder or folder in path.parents
-    except (TypeError, ValueError):
-        return False
-
-
 def find_executable(name, vault=None):
-    """Absolute path of `name` from the absolute PATH entries only, or None.
-
-    shutil.which looks in the current directory first on Windows and follows relative PATH
-    entries everywhere; the current directory is usually the vault. Here a relative entry is
-    skipped, and so is a result in the current directory or inside the vault."""
-    try:
+    """Skip relative PATH entries, the current directory and vault executables even on Windows."""
+    cwd = root = None
+    with suppress(OSError):
         cwd = Path.cwd().resolve()
-    except OSError:
-        cwd = None
-    try:
-        root = Path(vault).resolve() if vault is not None else None
-    except (OSError, RuntimeError):
-        root = None
+    if vault is not None:
+        with suppress(OSError, RuntimeError):
+            root = Path(vault).resolve()
     names = [name]
     if os.name == 'nt':
         exts = [ext for ext in os.environ.get('PATHEXT', '.COM;.EXE;.BAT;.CMD').split(os.pathsep) if ext.strip()]
@@ -292,14 +234,13 @@ def find_executable(name, vault=None):
                 folder = Path(entry).resolve()
             except (OSError, RuntimeError, ValueError):
                 continue
-            if (cwd is not None and folder == cwd) or (root is not None and (_inside(real, root) or _inside(folder, root))):
+            if folder == cwd or (root is not None and (real.is_relative_to(root) or folder.is_relative_to(root))):
                 continue
             return full
     return None
 
 
 def find_git(vault=None):
-    """The git to run for `vault`: from absolute PATH entries, never the vault or current folder."""
     return find_executable('git', vault)
 
 
@@ -322,26 +263,26 @@ def _git(vault, *args, timeout=GIT_TIMEOUT, local_only=False, stdin=None):
         return subprocess.CompletedProcess(args, TIMED_OUT, '', 'timeout after ' + str(timeout) + 's')
 
 
+def _probe(vault, *args, timeout=GIT_TIMEOUT):
+    done = _git(vault, *args, timeout=timeout, local_only=True)
+    return done.stdout.strip() if done.returncode == 0 else ''
+
+
 def _git_facts(vault, *, timeout=GIT_TIMEOUT):
-    """Whether the vault is a git work tree and where its git directory lives. Local commands
-    only; remotes are not read."""
     vault = Path(vault).resolve()
     top = _git(vault, 'rev-parse', '--show-toplevel', timeout=timeout, local_only=True)
     try:
         root = Path(top.stdout.strip()).resolve()
-        # Git answers in the disk's spelling, the vault path may be typed in another letter case or
-        # Unicode form. A repository above the vault has a shorter path and is not the vault's own.
+        # Git may return a different case or Unicode form. Reject a repo above the vault.
         if top.returncode != 0 or (root != vault and (len(root.parts) != len(vault.parts)
                                                       or not os.path.samefile(root, vault))):
             return {'repository': False}
     except OSError:
         return {'repository': False}
     vault = root  # the git directory below is spelled like this too
-    done = _git(vault, 'rev-parse', '--absolute-git-dir', timeout=timeout, local_only=True)
-    git_dir = Path(done.stdout.strip()).resolve() if done.returncode == 0 and done.stdout.strip() else None
+    git_dir = _probe(vault, 'rev-parse', '--absolute-git-dir', timeout=timeout)
     return {'repository': True,
-            'git_dir_inside_vault': bool(git_dir and (git_dir == vault / '.git' or vault in git_dir.parents)),
-            # `git init --separate-git-dir` leaves a .git file holding this machine's absolute path.
+            'git_dir_inside_vault': bool(git_dir and vault in Path(git_dir).resolve().parents),
             'git_file_in_vault': (vault / '.git').is_file()}
 
 
@@ -373,11 +314,10 @@ def _gitattributes_summary(vault):
         text, exists = '', False
     except OSError:
         text, exists, unavailable = '', True, True
-    receipts_no_text = archive_no_text = archive_union_conflict = False
+    receipts_no_text = archive_no_text = False
     archive_pattern = '**/Arşiv/*.md'
     quoted_archive = '"' + archive_pattern + '"'
-    union_patterns = {rule.split(' ', 1)[0]: rule for rule in _UNION_RULES}
-    union_rules = set()
+    union = dict.fromkeys((*_UNION_PATTERNS, archive_pattern), False)
     for line in text.split('\n'):
         # Git ends a line at LF and treats CR, tabs and spaces as token separators.
         line = re.sub(r'[ \t\r]+', ' ', line).strip(' ')
@@ -391,43 +331,43 @@ def _gitattributes_summary(vault):
         else:
             pattern, _, values = line.partition(' ')
         attributes = values.split(' ')
-        # In Git the last merge attribute counts, and `binary` also switches merging off.
-        merge = [item for item in attributes if item.lstrip('-!').partition('=')[0] in ('merge', 'binary')]
-        if pattern in union_patterns and merge:
-            (union_rules.add if merge[-1] == 'merge=union' else union_rules.discard)(union_patterns[pattern])
         if pattern == 'receipts/**':
             receipts_no_text = receipts_no_text or '-text' in attributes or 'eol=lf' in attributes
-        elif pattern == archive_pattern:
+        if pattern == archive_pattern:
             archive_no_text = archive_no_text or '-text' in attributes
-            archive_union_conflict = archive_union_conflict or 'merge=union' in attributes
-    missing_union = [rule for rule in _UNION_RULES if rule not in union_rules]
+        # In Git the last merge attribute counts, and `binary` also switches merging off.
+        if pattern in union:
+            for item in attributes:
+                if item.lstrip('-!').partition('=')[0] in ('merge', 'binary'):
+                    union[pattern] = item == 'merge=union'
     return {
         'exists': exists,
         **({'unavailable': True} if unavailable else {}),
         'receipts_no_text': receipts_no_text,
         'archive_no_text': archive_no_text,
-        'archive_union_conflict': archive_union_conflict,
-        'missing_union_rules': missing_union,
+        'archive_union_conflict': union[archive_pattern],
+        'missing_union_rules': [pattern + ' merge=union' for pattern in _UNION_PATTERNS if not union[pattern]],
     }
 
 
 def _unmerged_files(vault):
     # The index alone lists unmerged paths; a work tree diff would run the repository's filters.
-    listed = _git(vault, 'ls-files', '--unmerged', local_only=True)
-    if listed.returncode != 0:
-        return []
-    names = (line.partition('\t')[2].strip() for line in listed.stdout.splitlines())
+    lines = _probe(vault, 'ls-files', '--unmerged').splitlines()
+    names = (line.partition('\t')[2].strip() for line in lines)
     return list(dict.fromkeys(name for name in names if name))
 
 
+def _stopped_command(vault):
+    git_dir = _probe(vault, 'rev-parse', '--absolute-git-dir')
+    for marker, command in (('rebase-merge', 'rebase'), ('rebase-apply', 'rebase'), ('MERGE_HEAD', 'merge'),
+                            ('CHERRY_PICK_HEAD', 'cherry-pick'), ('REVERT_HEAD', 'revert')):
+        if git_dir and (Path(git_dir) / marker).exists():
+            return command
+    return None
+
+
 def _in_progress_conflict(vault):
-    done = _git(vault, 'rev-parse', '--absolute-git-dir', local_only=True)
-    if done.returncode == 0 and done.stdout.strip():
-        git_dir = Path(done.stdout.strip())
-        if any((git_dir / marker).exists() for marker in (
-                'rebase-merge', 'rebase-apply', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD')):
-            return True
-    return bool(_unmerged_files(vault))
+    return bool(_stopped_command(vault) or _unmerged_files(vault))
 
 
 _CONTINUE_REBASE = ('Run: git add <resolved-files> && git rebase --continue (a note saved since the stop has to be '
@@ -437,18 +377,15 @@ _ABORT_REBASE = ('git rebase --abort to cancel the interrupted rebase. It also e
 
 
 def _conflict_steps(vault):
-    """How to finish what is open. A merge (a plain `git pull`) has no rebase to continue."""
-    done = _git(vault, 'rev-parse', '--absolute-git-dir', local_only=True)
-    git_dir = Path(done.stdout.strip())
-    if any((git_dir / marker).exists() for marker in ('rebase-merge', 'rebase-apply')):
+    command = _stopped_command(vault)
+    if command == 'rebase':
         return [_CONTINUE_REBASE, 'Or run ' + _ABORT_REBASE]
-    if (git_dir / 'MERGE_HEAD').exists():
+    if command == 'merge':
         return ['Run: git add <resolved-files> && git commit --no-edit',
                 'Or run git merge --abort to cancel the interrupted merge.']
-    for marker, command in (('CHERRY_PICK_HEAD', 'cherry-pick'), ('REVERT_HEAD', 'revert')):
-        if (git_dir / marker).exists():
-            return [f'Run: git add <resolved-files> && git {command} --continue',
-                    f'Or run git {command} --abort to cancel the interrupted {command}.']
+    if command:
+        return [f'Run: git add <resolved-files> && git {command} --continue',
+                f'Or run git {command} --abort to cancel the interrupted {command}.']
     # Unmerged paths without either, for example after `git stash pop`.
     return ['Run: git add <resolved-files> && git commit -m "Resolve conflict" (there is no rebase or merge to continue).']
 
@@ -459,60 +396,43 @@ def _stash_warning(count):
 
 
 def _stash_count(vault, *, known_repo=False):
-    """Count pending Git stash entries in this vault without reading stash messages or paths."""
     try:
         if not known_repo and not _git_facts(vault, timeout=STASH_PROBE_TIMEOUT).get('repository'):
+            # An unavailable Git probe must not prevent reporting the sync result.
             return 0
-        out = _git(vault, 'stash', 'list', '--format=%H', '--no-show-signature',
-                   timeout=STASH_PROBE_TIMEOUT, local_only=True)
+        return len(_probe(vault, 'stash', 'list', '--format=%H', '--no-show-signature',
+                          timeout=STASH_PROBE_TIMEOUT).splitlines())
     except OSError:
-        # An unavailable Git probe must not prevent reporting the sync result.
         return 0
-    if out.returncode != 0:
-        return 0
-    return sum(1 for line in out.stdout.splitlines() if line.strip())
 
 
-def _computers_readiness(vault):
-    """Local read-only Git readiness inspection for `computers` level; makes no network call."""
-    git_available = find_git(vault) is not None
-    facts = _git_facts(vault) if git_available else {'repository': False}
+def _computers_readiness(vault, facts=None):
+    available = find_git(vault) is not None
+    if available and facts is None:
+        facts = _git_facts(vault)
+    repo = available and facts['repository']
     attrs = _gitattributes_summary(vault)
-    if not facts.get('repository'):
-        return {
-            'git_available': git_available,
-            'repository': False,
-            'branch': None,
-            'remotes': [],
-            'upstream': None,
-            'gitattributes': attrs,
-            'in_progress_conflict': False,
-        }
-    # No `git status` here: it compares work tree content and so runs the repository's filters.
-    # Uncommitted changes are checked only by --sync-once, which the user asked to run Git.
-    branch_out = _git(vault, 'symbolic-ref', '--short', 'HEAD', local_only=True)
-    branch = branch_out.stdout.strip() if branch_out.returncode == 0 and branch_out.stdout.strip() else None
-    remote_out = _git(vault, 'remote', local_only=True)
-    remotes = [line.strip() for line in remote_out.stdout.splitlines() if line.strip()] if remote_out.returncode == 0 else []
-    upstream_out = _git(vault, 'rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}', local_only=True)
-    upstream = upstream_out.stdout.strip() if upstream_out.returncode == 0 and upstream_out.stdout.strip() else None
-    in_progress = _in_progress_conflict(vault)
-    return {
-        'git_available': git_available,
-        'repository': True,
-        'branch': branch,
-        'remotes': remotes,
-        'upstream': upstream,
-        # A stopped rebase detaches HEAD: a checkout now would leave the resolved text behind.
-        'upstream_command': None if upstream or in_progress else _upstream_command(vault, branch, remotes),
-        'gitattributes': attrs,
-        'in_progress_conflict': in_progress,
-    }
+    branch = upstream = None
+    remotes = []
+    stopped = False
+    if repo:
+        # No `git status` here: it compares work tree content and so runs the repository's filters.
+        branch = _probe(vault, 'symbolic-ref', '--short', 'HEAD') or None
+        remotes = [line.strip() for line in _probe(vault, 'remote').splitlines() if line.strip()]
+        upstream = _probe(vault, 'rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}') or None
+        stopped = _in_progress_conflict(vault)
+    result = {'git_available': available, 'repository': repo, 'branch': branch,
+              'remotes': remotes, 'upstream': upstream}
+    if repo:
+        # Never suggest a checkout during a stopped rebase.
+        result['upstream_command'] = None if upstream or stopped else _upstream_command(vault, branch, remotes)
+    result.update(gitattributes=attrs, in_progress_conflict=stopped)
+    return result
 
 
 def _upstream_command(vault, branch, remotes):
-    """The command that gives `branch` an upstream. --set-upstream-to fails for a branch the remote
-    does not have yet (a first setup, a new local branch); that one has to be pushed."""
+    """The command that gives `branch` an upstream. --set-upstream-to fails for a branch the remote does not
+    have yet (a first setup, a new local branch); that one has to be pushed."""
     if not branch:
         return 'git checkout <branch>'  # a detached HEAD has nothing to track yet
     configured = _git(vault, 'config', '--get', 'branch.%s.remote' % branch, local_only=True).stdout.strip()
@@ -534,10 +454,7 @@ def _upstream_step(command):
     return command + ' (this uploads your notes: first check with `git remote -v` that the repository is private)'
 
 
-# ---------------------------------------------------------------- detection
-
 def sync_location(path):
-    """Which file sync service, if any, owns this path. Pure path inspection: no file is read."""
     text = Path(path).as_posix() + '/'
     fold = os.name == 'nt' or sys.platform == 'darwin'
     haystack = text.casefold() if fold else text
@@ -555,16 +472,15 @@ def _obsidian(vault):
         plugins = json.loads((folder / 'core-plugins.json').read_text(encoding='utf-8-sig'))
     except (OSError, ValueError):
         return result
-    # Older Obsidian wrote a list of enabled ids, newer versions a {id: bool} object.
     result['sync_plugin'] = ('sync' in plugins if isinstance(plugins, list)
                              else bool(plugins.get('sync')) if isinstance(plugins, dict) else False)
     return result
 
 
 def detect(vault, state):
-    """Describe this machine for level selection. Writes nothing; makes no network call."""
     vault, state = Path(vault), Path(state)
     location = sync_location(vault)
+    facts = _git_facts(vault)
     result = {
         'platform': 'macos' if sys.platform == 'darwin' else 'windows' if sys.platform.startswith('win') else 'linux',
         'python': '.'.join(map(str, sys.version_info[:3])),
@@ -572,16 +488,18 @@ def detect(vault, state):
         'vault_in_obsidian_ios_folder': location['obsidian_ios_folder'],
         'state_sync_service': sync_location(state)['service'],
         'obsidian': _obsidian(vault),
-        'git': _git_facts(vault),
-        'computers': _computers_readiness(vault),
+        'git': facts,
+        'computers': _computers_readiness(vault, facts),
     }
     result['levels'] = _eligibility(result)
-    result['current_fit'] = _current_fit(result)
+    phone = ('icloud' if location['obsidian_ios_folder'] else
+             'other' if location['service'] or result['obsidian']['syncthing'] else None)
+    level = 'phone' if phone else 'computers' if result['computers']['remotes'] else 'solo'
+    result['current_fit'] = {'level': level, 'phone_sync': phone}
     return result
 
 
 def _eligibility(found):
-    """What each option still needs on this machine."""
     phone = {'icloud': [], 'obsidian-sync': [], 'other': []}
     if found['platform'] != 'macos':
         phone['icloud'].append('a Mac that keeps the vault in the Obsidian iCloud folder')
@@ -595,21 +513,20 @@ def _eligibility(found):
         phone['obsidian-sync'].append('an Obsidian Sync subscription (the Sync core plugin is on; '
                                       'Beyin cannot see whether a subscription is active)')
 
-    comp = found.get('computers') or {}
+    comp = found['computers']
     computers_needs = []
-    if not comp.get('git_available', True):
+    if not comp['git_available']:
         computers_needs.append('install git and ensure it is on PATH')
-    elif not comp.get('repository'):
+    elif not comp['repository']:
         computers_needs.append('initialize or clone a git repository in this vault')
-    else:
-        if not comp.get('remotes'):
-            computers_needs.append('add a shared git remote (e.g. git remote add origin <url>)')
-        elif comp.get('in_progress_conflict'):
-            computers_needs.append('finish the merge or rebase that stopped (devices --sync-once says how)')
-        elif not comp.get('branch'):
-            computers_needs.append('checkout a branch before setting an upstream (HEAD is detached)')
-        elif not comp.get('upstream'):
-            computers_needs.append('set an upstream tracking branch: ' + _upstream_step(comp['upstream_command']))
+    elif not comp['remotes']:
+        computers_needs.append('add a shared git remote (e.g. git remote add origin <url>)')
+    elif comp['in_progress_conflict']:
+        computers_needs.append('finish the merge or rebase that stopped (devices --sync-once says how)')
+    elif not comp['branch']:
+        computers_needs.append('checkout a branch before setting an upstream (HEAD is detached)')
+    elif not comp['upstream']:
+        computers_needs.append('set an upstream tracking branch: ' + _upstream_step(comp['upstream_command']))
     return {
         'solo': {'needs': []},
         'phone': {'needs_per_option': phone},
@@ -617,32 +534,15 @@ def _eligibility(found):
     }
 
 
-def _current_fit(found):
-    """What the environment already looks like, as a starting suggestion and nothing more.
-
-    The Sync core plugin flag alone does not pick obsidian-sync: it is not proof of a subscription
-    (see _eligibility), so it stays a need to confirm instead of a suggestion."""
-    phone = ('icloud' if found['vault_in_obsidian_ios_folder'] else
-             'other' if found['vault_sync_service'] or found['obsidian']['syncthing'] else None)
-    if phone:
-        return {'level': 'phone', 'phone_sync': phone}
-    comp = found.get('computers') or {}
-    if comp.get('repository') and comp.get('remotes'):
-        return {'level': 'computers', 'phone_sync': None}
-    return {'level': 'solo', 'phone_sync': None}
-
-
-# ---------------------------------------------------------------- options, plan, apply
-
 def normalize(options, state):
-    """Validate CLI options against the stored settings; raise DevicesError with a plain reason."""
-    stored, valid = read_settings(state)
-    if not valid:
-        # An explicit --level solo is the way back, also from a file this version cannot read.
-        if options.get('level') != 'solo':
-            raise DevicesError(SETTINGS_FILE + ' in the runtime state is invalid or from a newer version; '
-                               'fix or remove it, or reset with --apply --level solo')
-        stored = default_settings()
+    return _normalize(options, *read_settings(state))
+
+
+def _normalize(options, stored, valid):
+    # An explicit --level solo is the way back, also from a file this version cannot read.
+    if not valid and options.get('level') != 'solo':
+        raise DevicesError(SETTINGS_FILE + ' in the runtime state is invalid or from a newer version; '
+                           'fix or remove it, or reset with --apply --level solo')
     level = options.get('level') or stored['level']
     if level not in LEVELS:
         raise DevicesError('--level must be one of: ' + ', '.join(LEVELS))
@@ -658,15 +558,11 @@ def normalize(options, state):
     return {**stored, 'schema': 1, 'level': level, 'phone_sync': phone_sync}
 
 
-def _archive_union_scope():
-    return ('This check looks for rule lines in the root .gitattributes file. Verify the attributes Git applies '
-            'to a particular archive file with `git check-attr text merge -- <archive-file>`.')
-
-
-def _archive_union_warning():
-    return ('Remove `**/Arşiv/*.md merge=union` from .gitattributes and use `**/Arşiv/*.md -text` instead: '
-            'union merge deduplicates `<!-- /beyin-compact-v1 -->` closers and breaks archive verification '
-            '(see docs/v3/MULTI-MACHINE.md). ' + _archive_union_scope())
+_ARCHIVE_SCOPE = ('This check looks for rule lines in the root .gitattributes file. Verify the attributes Git applies '
+                  'to a particular archive file with `git check-attr text merge -- <archive-file>`.')
+_ARCHIVE_WARNING = ('Remove `**/Arşiv/*.md merge=union` from .gitattributes and use `**/Arşiv/*.md -text` instead: '
+                    'union merge deduplicates `<!-- /beyin-compact-v1 -->` closers and breaks archive verification '
+                    '(see docs/v3/MULTI-MACHINE.md). ' + _ARCHIVE_SCOPE)
 
 
 def _plan_computers(vault, location, manual, warnings):
@@ -681,21 +577,19 @@ def _plan_computers(vault, location, manual, warnings):
     else:
         if not comp['remotes']:
             manual.append('Add a shared remote: git remote add origin <url>')
-        if comp['in_progress_conflict']:
-            pass  # a stopped merge or rebase has its own warning below
-        elif not comp['branch']:
-            manual.append('HEAD is detached; checkout a branch before setting an upstream (e.g. git checkout main).')
-        elif not comp['upstream']:
-            manual.append('Track your remote branch: ' + _upstream_step(comp['upstream_command']))
+        if not comp['in_progress_conflict']:
+            if not comp['branch']:
+                manual.append('HEAD is detached; checkout a branch before setting an upstream (e.g. git checkout main).')
+            elif not comp['upstream']:
+                manual.append('Track your remote branch: ' + _upstream_step(comp['upstream_command']))
     attrs = comp['gitattributes']
-    scope = _archive_union_scope()
     if attrs['archive_union_conflict']:
-        warnings.append(_archive_union_warning())
+        warnings.append(_ARCHIVE_WARNING)
     if attrs.get('unavailable'):
         warnings.append('Cannot inspect .gitattributes. Check access and use a regular file no larger than 1 MiB.')
     elif not attrs['receipts_no_text'] or not attrs['archive_no_text'] or attrs['missing_union_rules']:
         manual.append('Add the recommended rules to .gitattributes (receipts/** -text, **/Arşiv/*.md -text, and '
-                      'merge=union for Last-Session.md, Journal.md, Kararlar.md; see docs/v3/MULTI-MACHINE.md). ' + scope)
+                      'merge=union for Last-Session.md, Journal.md, Kararlar.md; see docs/v3/MULTI-MACHINE.md). ' + _ARCHIVE_SCOPE)
     if comp['in_progress_conflict']:
         warnings.append('An unresolved merge or rebase is currently in progress in this vault; resolve it before syncing.')
     stash_count = _stash_count(vault, known_repo=True) if comp['repository'] else 0
@@ -708,8 +602,8 @@ def _plan_computers(vault, location, manual, warnings):
 def plan(vault, state, options):
     """What `--apply` would store and what is left for the user. Writes nothing."""
     vault, state = Path(vault), Path(state)
-    settings = normalize(options, state)
     stored, valid = read_settings(state)
+    settings = _normalize(options, stored, valid)
     manual, warnings = [], []
     stash_count = 0
     location = sync_location(vault)
@@ -758,12 +652,10 @@ def plan(vault, state, options):
 
 
 def public_plan(result):
-    """The plan as shown to a person."""
     return {key: value for key, value in result.items() if key != 'settings'}
 
 
 def apply(vault, state, options):
-    """Store the chosen level in the runtime state. Nothing in the vault is written."""
     planned = plan(vault, state, options)
     if planned['changes_settings']:
         _atomic(Path(state) / SETTINGS_FILE, json.dumps(planned['settings'], ensure_ascii=False, indent=2) + '\n')
@@ -771,8 +663,6 @@ def apply(vault, state, options):
         remove_file(Path(state) / LAST_SYNC_FILE)
     return {**public_plan(planned), 'status': 'applied' if planned['changes_settings'] else 'unchanged'}
 
-
-# ---------------------------------------------------------------- bounded computers sync
 
 def _rev_counts(vault):
     counts = _git(vault, 'rev-list', '--left-right', '--count', 'HEAD...@{u}')
@@ -801,11 +691,8 @@ def _sync_summary(sync_out):
     }
 
 
-# What the remote brings is checked before the rebase writes it into the work tree. A note edit
-# never produces these entries; each is something a later step on this machine follows or runs.
 _ENTRY_MODES = {'120000': 'link', '160000': 'submodule'}
-# At the vault root `beyin.py` puts the folder on Python's import path, and yt-dlp and npm read
-# their configuration from the folder they start in.
+# Launchers may import code or load configuration from the vault root.
 _ROOT_LAUNCH_FILES = ('yt-dlp.conf', '.npmrc', 'package.json')
 _BYTECODE_SUFFIXES = ('.pyc', '.pyo')
 _ROOT_MODULE_SUFFIXES = ('.py', '.pyw', '.so', '.pyd') + _BYTECODE_SUFFIXES
@@ -813,8 +700,6 @@ UNSAFE_LIST_LIMIT = 30
 
 
 def _incoming_reason(path, added):
-    """Why one incoming path may not land, or None. Names compare without letter case, as on a
-    case-insensitive disk they land in the same place."""
     parts = path.casefold().split('/')
     # Yakala keeps raw text (`.ham`) and captured files (`<inbox>/Yakala/dosyalar`) on this machine.
     if '.ham' in parts or any(a == 'yakala' and b == 'dosyalar' for a, b in zip(parts, parts[1:])):
@@ -822,27 +707,22 @@ def _incoming_reason(path, added):
     if added and ('node_modules' in parts or '__pycache__' in parts or parts[-1].endswith(_BYTECODE_SUFFIXES)
                   or (len(parts) == 1 and (parts[0].endswith(_ROOT_MODULE_SUFFIXES) or parts[0] in _ROOT_LAUNCH_FILES))
                   or (len(parts) == 2 and parts[1].startswith('__init__.'))):
-        # Python started in the vault imports a root module in any of its forms (source, bytecode,
-        # extension, package), and runs cached bytecode in place of a script next to it.
         return 'launch_file'
     return None
 
 
 def _incoming_unsafe(vault, target):
-    """Paths the upstream commit `target` brings since the merge base that sync-once will not land.
+    def inspect(*args, no_match=0, stdin=None):
+        done = _git(vault, *args, stdin=stdin, timeout=SYNC_TIMEOUT)
+        if done.returncode not in (0, no_match):
+            raise DevicesError('cannot inspect incoming changes: ' + _short_err(done))
+        return done.stdout
 
-    Reads only trees and this machine's ignore rules; nothing in the work tree changes."""
-    base = _git(vault, 'merge-base', 'HEAD', target, timeout=SYNC_TIMEOUT)
-    if base.returncode == 1 and not base.stdout.strip():
-        # Unrelated histories: everything the upstream holds is incoming.
-        base = _git(vault, 'hash-object', '-t', 'tree', '--stdin', stdin='', timeout=SYNC_TIMEOUT)
-    if base.returncode != 0 or not base.stdout.strip():
-        raise DevicesError('cannot inspect incoming changes: ' + _short_err(base))
-    diff = _git(vault, 'diff', '--raw', '-z', '--no-renames', '--no-ext-diff', '--no-textconv',
-                '--ignore-submodules=none', base.stdout.strip(), target, '--', timeout=SYNC_TIMEOUT)
-    if diff.returncode != 0:
-        raise DevicesError('cannot inspect incoming changes: ' + _short_err(diff))
-    fields = diff.stdout.split('\0')
+    # Unrelated histories have no merge base: everything the upstream holds is incoming to an empty tree.
+    base = (inspect('merge-base', 'HEAD', target, no_match=1).strip()
+            or inspect('hash-object', '-t', 'tree', '--stdin', stdin='').strip())
+    fields = inspect('diff', '--raw', '-z', '--no-renames', '--no-ext-diff', '--no-textconv',
+                     '--ignore-submodules=none', base, target, '--').split('\0')
     unsafe, landing, added, removed = {}, [], [], set()
     for header, path in zip(fields[0::2], fields[1::2]):
         meta = header.lstrip(':').split()
@@ -860,36 +740,26 @@ def _incoming_unsafe(vault, target):
         else:
             landing.append(path)
     if added and _git(vault, 'config', '--bool', 'core.ignorecase').stdout.strip() == 'true':
-        # Two names that differ only in letter case are one file on this disk: the rebase would
-        # write one note over the other and leave the work tree dirty.
-        # Local commits count too: the rebase replays each one, also a name renamed away later.
-        tracked = _git(vault, 'ls-files', '-z', timeout=SYNC_TIMEOUT)
-        replayed = _git(vault, 'log', '--format=', '--name-only', '--no-renames', '-z', target + '..HEAD', '--',
-                        timeout=SYNC_TIMEOUT)
-        for listed in (tracked, replayed):
-            if listed.returncode != 0:
-                raise DevicesError('cannot inspect incoming changes: ' + _short_err(listed))
-        names = (tracked.stdout + '\0' + replayed.stdout).split('\0')
-        spelled = {name.lower(): name for name in (item.lstrip('\n') for item in names) if name not in removed}
+        # Rebase replays every local commit, so even a name renamed away later can collide.
+        tracked = inspect('ls-files', '-z')
+        replayed = inspect('log', '--format=', '--name-only', '--no-renames', '-z', target + '..HEAD', '--')
+        names = {name.lstrip('\n') for name in (tracked + '\0' + replayed).split('\0')} - removed
+        spelled = {}
+        for name in names.union(added):
+            spelled.setdefault(name.lower(), []).append(name)
         for path in added:
-            if spelled.setdefault(path.lower(), path) != path:
+            if len(spelled[path.lower()]) > 1:
                 unsafe.setdefault(path, 'case_clash')
     if landing:
-        # A path this machine ignores and does not track (check-ignore skips tracked paths) would
-        # replace or remove a local-only file, for example this machine's installation or its local
-        # settings. That holds for a modified path too, when this machine stopped tracking it.
-        ignored = _git(vault, 'check-ignore', '-z', '--stdin', stdin='\0'.join(landing) + '\0',
-                       timeout=SYNC_TIMEOUT)
-        if ignored.returncode not in (0, 1):
-            raise DevicesError('cannot inspect incoming changes: ' + _short_err(ignored))
-        for path in ignored.stdout.split('\0'):
+        # Git may replace an ignored local file, even on a path this machine stopped tracking.
+        ignored = inspect('check-ignore', '-z', '--stdin', stdin='\0'.join(landing) + '\0', no_match=1)
+        for path in ignored.split('\0'):
             if path:
                 unsafe.setdefault(path, 'ignored_here')
     return [{'path': path, 'reason': reason} for path, reason in sorted(unsafe.items())]
 
 
 def sync_once(vault, state, *, push=False, sync_callback=None):
-    """Run one bounded Git fetch/rebase + local index sync turn for `computers` level."""
     vault, state = Path(vault), Path(state)
     settings, valid = read_settings(state)
     if not valid or settings['level'] != 'computers':
@@ -908,25 +778,23 @@ def sync_once(vault, state, *, push=False, sync_callback=None):
     return result
 
 
-def _dirty_result(vault, state):
-    """The refusal when the work tree holds uncommitted changes, else None."""
+def _stopped_sync(state, details, steps, message=None):
+    details.update(pushed=False, rebased=False)
+    if message:
+        details['message'] = message
+    details['recovery_steps'] = steps
+    return _write_last_sync(state, details)
+
+
+def _dirty_files(vault):
     status_out = _git(vault, 'status', '--porcelain')
+    if status_out.stdout.strip() and _git(vault, 'diff', '--quiet').returncode == 0:
+        # Refresh false modifications from LF/CRLF conversion only when Git sees no diff.
+        _git(vault, 'add', '-u')
+        status_out = _git(vault, 'status', '--porcelain')
     if status_out.returncode != 0:
         raise DevicesError(_short_err(status_out))
-    dirty_lines = [line.strip() for line in status_out.stdout.splitlines() if line.strip()]
-    if dirty_lines:
-        result = {
-            'status': 'dirty_worktree',
-            'dirty_files': dirty_lines[:30],
-            'pushed': False,
-            'rebased': False,
-            'recovery_steps': [
-                'Commit or stash local changes before running devices --sync-once.',
-            ],
-        }
-        _write_last_sync(state, result)
-        return result
-    return None
+    return [line.strip() for line in status_out.stdout.splitlines() if line.strip()]
 
 
 def _run_sync_once(vault, state, *, push, sync_callback):
@@ -936,31 +804,24 @@ def _run_sync_once(vault, state, *, push, sync_callback):
     if not comp['repository']:
         raise DevicesError('vault is not a git repository')
     if comp['in_progress_conflict']:
-        conflicts = _unmerged_files(vault)
-        result = {
-            'status': 'conflict',
-            'phase': 'preflight',
-            'conflicts': conflicts,
-            'pushed': False,
-            'rebased': False,
-            'recovery_steps': [
-                'Resolve the in-progress merge or rebase conflicts before running devices --sync-once.',
-                *_conflict_steps(vault),
-            ],
-        }
-        _write_last_sync(state, result)
-        return result
+        conflict = {'status': 'conflict', 'phase': 'preflight', 'conflicts': _unmerged_files(vault)}
+        return _stopped_sync(state, conflict, [
+            'Resolve the in-progress merge or rebase conflicts before running devices --sync-once.',
+            *_conflict_steps(vault),
+        ])
     if not comp['branch']:
         raise DevicesError('HEAD is detached; checkout a branch before running devices --sync-once')
     if not comp['upstream']:
         raise DevicesError('current branch has no upstream; run: ' + _upstream_step(comp['upstream_command']))
 
-    dirty = _dirty_result(vault, state)
+    dirty = _dirty_files(vault)
     if dirty:
-        return dirty
+        return _stopped_sync(state, {'status': 'dirty_worktree', 'dirty_files': dirty[:30]}, [
+            'Commit or stash local changes before running devices --sync-once.',
+        ])
 
-    remote_cfg = _git(vault, 'config', '--get', 'branch.' + comp['branch'] + '.remote')
-    remote = remote_cfg.stdout.strip() if remote_cfg.returncode == 0 and remote_cfg.stdout.strip() else comp['upstream'].split('/', 1)[0]
+    remote = (_probe(vault, 'config', '--get', 'branch.' + comp['branch'] + '.remote')
+              or comp['upstream'].split('/', 1)[0])
     fetched = _git(vault, 'fetch', '--prune', '--', remote, timeout=TRANSFER_TIMEOUT)
     if fetched.returncode == TIMED_OUT:
         # Nothing of a cut fetch is kept, so repeating this command alone would start over each time.
@@ -970,6 +831,7 @@ def _run_sync_once(vault, state, *, push, sync_callback):
         raise DevicesError('git fetch failed: ' + _short_err(fetched))
 
     ahead_before, behind_before = _rev_counts(vault)
+    before = {'ahead_before': ahead_before, 'behind_before': behind_before}
     rebased = False
     if behind_before > 0:
         # One resolved commit for the check and the rebase, so a fetch in between cannot slip past it.
@@ -979,44 +841,31 @@ def _run_sync_once(vault, state, *, push, sync_callback):
             raise DevicesError('cannot resolve the upstream commit: ' + _short_err(target_proc))
         unsafe = _incoming_unsafe(vault, target)
         if unsafe:
-            result = {
-                'status': 'unsafe_incoming',
-                'ahead_before': ahead_before,
-                'behind_before': behind_before,
-                'unsafe_paths': unsafe[:UNSAFE_LIST_LIMIT],
-                'unsafe_count': len(unsafe),
-                'pushed': False,
-                'rebased': False,
-                'message': ('The remote brings links, submodules, launch files, paths this machine keeps out of '
-                            'Git or names that differ only in letter case; nothing was changed.'),
-                'recovery_steps': [
-                    'Inspect the incoming commits: git log --stat HEAD..@{u}',
-                    'If the listed paths were not added on purpose, remove them on the device that pushed them.',
-                    ('case_clash: do not delete the note. On the device that pushed it (or another that has it), git mv '
-                     'it to a name that differs by more than letter case, commit and push.'),
-                    ('Keep installation files, Python caches (__pycache__/, *.pyc) and Yakala .ham/ dosyalar/ '
-                     'folders out of Git (docs/v3/MULTI-MACHINE.md).'),
-                ],
-            }
-            _write_last_sync(state, result)
-            return result
+            details = {'status': 'unsafe_incoming', **before,
+                       'unsafe_paths': unsafe[:UNSAFE_LIST_LIMIT], 'unsafe_count': len(unsafe)}
+            message = ('The remote brings links, submodules, launch files, paths this machine keeps out of '
+                       'Git or names that differ only in letter case; nothing was changed.')
+            return _stopped_sync(state, details, [
+                'Inspect the incoming commits: git log --stat HEAD..@{u}',
+                'If the listed paths were not added on purpose, remove them on the device that pushed them.',
+                ('case_clash: do not delete the note. On the device that pushed it (or another that has it), git mv '
+                 'it to a name that differs by more than letter case, commit and push.'),
+                ('Keep installation files, Python caches (__pycache__/, *.pyc) and Yakala .ham/ dosyalar/ '
+                 'folders out of Git (docs/v3/MULTI-MACHINE.md).'),
+            ], message)
         rebased_proc = _git(vault, 'rebase', target, timeout=SYNC_TIMEOUT)
         if rebased_proc.returncode != 0:
             conflicts = _unmerged_files(vault)
             if not conflicts and not _in_progress_conflict(vault):
-                # Git never started the rebase (a leftover index.lock, a file it cannot replace):
-                # there is nothing to resolve or continue, so give Git's own reason.
+                # Git never started the rebase. Show its reason instead of suggesting --continue.
                 lines = [line.strip() for line in rebased_proc.stderr.splitlines()]
                 reason = next((line[:400] for line in lines if line.startswith(('error:', 'fatal:'))),
                               _short_err(rebased_proc))
-                try:
+                with suppress(OSError):  # A full disk must not hide Git's reason.
                     _write_last_sync(state, {'status': 'rebase_failed'})
-                except OSError:
-                    pass  # a full disk must not hide the reason below
                 if (re.search(r'error: unable to (?:unlink|create|write)', rebased_proc.stderr)
                         and _git(vault, 'status', '--porcelain', local_only=True).stdout.strip()):
-                    # Git replaced some files, then met one that is in use. A commit now would delete notes
-                    # on every device. (A note edited during the fetch is refused before anything changes.)
+                    # Committing a partial checkout would delete notes on every device.
                     raise DevicesError(
                         'git stopped halfway and left files half changed. Do not commit them: that would delete '
                         'notes on your other devices. Close the program that uses the file, or free some disk space if the disk is full. Copy any note you '
@@ -1026,60 +875,42 @@ def _run_sync_once(vault, state, *, push, sync_callback):
                 if 'index.lock' in reason:
                     reason += ' Close other Git programs; if none is running, delete that file.'
                 raise DevicesError('git rebase did not start: ' + reason)
-            result = {
-                'status': 'conflict',
-                'phase': 'rebase',
-                'ahead_before': ahead_before,
-                'behind_before': behind_before,
-                'conflicts': conflicts,
-                'pushed': False,
-                'rebased': False,
-                'recovery_steps': [
-                    'Resolve the listed conflict files manually without discarding either device record.',
-                    _CONTINUE_REBASE,
-                    'Re-run: beyin.py devices --sync-once',
-                    'Or run ' + _ABORT_REBASE,
-                ],
-            }
-            _write_last_sync(state, result)
-            return result
+            conflict = {'status': 'conflict', 'phase': 'rebase', **before, 'conflicts': conflicts}
+            return _stopped_sync(state, conflict, [
+                'Resolve the listed conflict files manually without discarding either device record.',
+                _CONTINUE_REBASE,
+                'Re-run: beyin.py devices --sync-once',
+                'Or run ' + _ABORT_REBASE,
+            ])
         rebased = True
 
+    local = dict(before, rebased=rebased, pushed=False)
     try:
         sync_out = sync_callback() if sync_callback is not None else None
     except Exception as exc:
-        result = {
+        return _write_last_sync(state, {
             'status': 'sync_degraded',
             **_local_sync_failure(),
-            'ahead_before': ahead_before,
-            'behind_before': behind_before,
-            'rebased': rebased,
-            'pushed': False,
+            **local,
             'error_type': type(exc).__name__,
             # The error can contain private note contents and local paths.
             'message': 'Local index sync failed.',
-        }
-        _write_last_sync(state, result)
-        return result
+        })
     sync_summary = _sync_summary(sync_out)
     if isinstance(sync_out, dict) and (sync_out.get('status') in ('conflict', 'degraded') or sync_out.get('conflicts')):
-        result = {
+        return _write_last_sync(state, {
             'status': 'sync_degraded',
-            'ahead_before': ahead_before,
-            'behind_before': behind_before,
-            'rebased': rebased,
-            'pushed': False,
+            **local,
             'sync': sync_summary,
             'recovery_steps': [
                 'Run `beyin.py sync` to inspect and resolve local vault sync conflicts/warnings before pushing.',
             ],
-        }
-        _write_last_sync(state, result)
-        return result
+        })
 
-    ahead_after, behind_after = _rev_counts(vault)
-    pushed = False
-    if push and ahead_after > 0:
+    progress = before.copy()
+    progress['ahead_after'], progress['behind_after'] = _rev_counts(vault)
+    progress.update(rebased=rebased, pushed=False)
+    if push and progress['ahead_after'] > 0:
         target = _git(vault, 'config', '--get-all', 'branch.' + comp['branch'] + '.merge')
         branches = target.stdout.splitlines()
         if target.returncode or len(branches) != 1 or not branches[0].startswith('refs/heads/'):
@@ -1088,14 +919,9 @@ def _run_sync_once(vault, state, *, push, sync_callback):
         if pushed_proc.returncode != 0:
             # A push cut at the limit was not refused, and the transfer it started can still finish.
             timed_out = pushed_proc.returncode == TIMED_OUT
-            result = {
+            return _write_last_sync(state, {
                 'status': 'push_timeout' if timed_out else 'push_rejected',
-                'ahead_before': ahead_before,
-                'behind_before': behind_before,
-                'ahead_after': ahead_after,
-                'behind_after': behind_after,
-                'rebased': rebased,
-                'pushed': False,
+                **progress,
                 'sync': sync_summary,
                 'message': _short_err(pushed_proc),
                 'recovery_steps': [
@@ -1105,25 +931,12 @@ def _run_sync_once(vault, state, *, push, sync_callback):
                 ] if timed_out else [
                     'Re-run `beyin.py devices --sync-once --push` to fetch and rebase newer remote commits.',
                 ],
-            }
-            _write_last_sync(state, result)
-            return result
-        pushed = True
-        ahead_after, behind_after = _rev_counts(vault)
+            })
+        progress['pushed'] = True
+        progress['ahead_after'], progress['behind_after'] = _rev_counts(vault)
 
-    final_status = 'synced' if (rebased or pushed) else 'up_to_date'
-    result = {
-        'status': final_status,
-        'branch': comp['branch'],
-        'upstream': comp['upstream'],
-        'ahead_before': ahead_before,
-        'behind_before': behind_before,
-        'ahead_after': ahead_after,
-        'behind_after': behind_after,
-        'rebased': rebased,
-        'pushed': pushed,
-    }
+    outcome = 'synced' if rebased or progress['pushed'] else 'up_to_date'
+    result = {'status': outcome, 'branch': comp['branch'], 'upstream': comp['upstream'], **progress}
     if sync_summary is not None:
         result['sync'] = sync_summary
-    _write_last_sync(state, result)
-    return result
+    return _write_last_sync(state, result)

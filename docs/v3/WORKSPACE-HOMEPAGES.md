@@ -2,7 +2,7 @@
 
 `homepage-create`, notlarındaki seçtiğin `facts` değerlerini tek bir Markdown sayfasında toplar. Sayfada değiştirdiğin değer `sync` ile esas nota, esas notta değiştirdiğin değer sayfaya geçer. İsteğe bağlıdır; ek servis veya model çağrısı yoktur. Görsel kurucusu yoktur, isteği çoğunlukla ajan hazırlar.
 
-[Adım adım kurmaca örnekler](examples/workspace-homepages/README.md) aynı akışı gerçek çıktılarla gösterir. Kendin çalıştırmak için: `python3 scripts/example_workspace_homepages.py --output /tmp/workspace-homepage-examples`.
+[Adım adım kurmaca örnekler](examples/workspace-homepages/README.md) aynı akışı görsellerle anlatır. Kendin çalıştırmak için: `python3 scripts/example_workspace_homepages.py --output /tmp/workspace-homepage-examples`.
 
 ## Sayfayı oluşturma
 

@@ -1,31 +1,23 @@
-"""Every reader of .beyin-runtime.json reads it the same tolerant, bounded way.
-
-The installer writes a small regular UTF-8 file. A hand edit on Windows (Notepad, PowerShell 5)
-adds a BOM, which the installer and the hook reconciler accept; the CLI, the web view, the usage
-panel, Yakala and the OpenCode, OMP and Pi adapters must accept it too, and land in the same
-state. A pipe, device or oversized file at that name is treated as unreadable: no reader may
-block on it or buffer it without end, least of all the adapters, which run inside the client.
-"""
-import importlib.util
+"""All pin readers accept a Windows BOM and reject unsafe files without hanging."""
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
 import textwrap
 import unittest
-from unittest.mock import patch
 
 from v3_package_helpers import ScratchDirectory, inherited_env, run_installer
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
-INSTALLER = ROOT / 'scripts/install_v3.py'
-PANEL = ROOT / 'extras/kullanim-paneli'
 RUNTIMES = [path for path in (shutil.which('node'), shutil.which('bun')) if path]
 POSIX_FIFO = hasattr(os, 'mkfifo') and sys.platform != 'win32'
 BOM = b'\xef\xbb\xbf'
+
+NESTED = b'{"state": ' + b'[' * 30000 + b']' * 30000 + b'}'  # below 64 KiB
 
 # Loads every Python reader of the pin and prints the state each one picks, as JSON.
 PY_READERS = textwrap.dedent(r'''
@@ -60,33 +52,22 @@ PY_READERS = textwrap.dedent(r'''
 # Loads each generated adapter the way its host does: import, then call the factory.
 JS_DRIVER = r'''
 import { pathToFileURL } from "node:url"
-const [kind, plugin] = process.argv.slice(2)
-const mod = await import(pathToFileURL(plugin).href)
-let keys
-if (kind === "opencode") keys = Object.keys(await mod.BeyinV3({}))
-else {
+const result = {}
+for (const [kind, file] of Object.entries(JSON.parse(process.argv[2]))) {
+  const mod = await import(pathToFileURL(file).href)
   const seen = {}
-  mod.default({ on: (name) => { seen[name] = 1 }, registerFlag() {}, getFlag() {}, events: { emit() {}, on() {} } })
-  keys = Object.keys(seen)
+  if (kind === "opencode") Object.assign(seen, await mod.BeyinV3({}))
+  else mod.default({ on: name => { seen[name] = 1 }, registerFlag() {}, getFlag() {}, events: { emit() {}, on() {} } })
+  result[kind] = Object.keys(seen).length > 0
 }
-console.log(JSON.stringify({ kind, keys }))
+console.log(JSON.stringify(result))
 process.exit(0)
 '''
 
 
-def _load(name, path):
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    with patch.object(sys, 'path', [str(SCRIPTS), *sys.path]):
-        spec.loader.exec_module(module)
-    return module
-
-
 class RuntimePinReaderTest(unittest.TestCase):
     def setUp(self):
-        temporary = ScratchDirectory(prefix='beyin-runtime-pin-')
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name).resolve()
+        self.root = Path(self.enterContext(ScratchDirectory(prefix='beyin-runtime-pin-'))).resolve()
         self.vault = self.root / 'vault'
         self.home = self.root / 'home'
         self.state = self.root / 'ozel-state'
@@ -100,16 +81,19 @@ class RuntimePinReaderTest(unittest.TestCase):
                                  BEYIN_V3_INTERNAL='1', PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8',
                                  BROWSER=os.devnull)
 
-    def write_pin(self, data=None, bom=False):
-        raw = json.dumps({'state': str(self.state), 'schema': 1} if data is None else data).encode('utf-8')
-        self.pin.write_bytes((BOM if bom else b'') + raw)
-
-    def make_fifo(self):
-        os.mkfifo(self.pin)
-
-    def make_oversized(self):
-        # Valid JSON naming the custom state, behind 1 MiB of whitespace: never the installer's file.
-        self.pin.write_bytes(b' ' * (1024 * 1024) + json.dumps({'state': str(self.state)}).encode('utf-8'))
+    def pins(self, nested=False):
+        valid = json.dumps({'state': str(self.state), 'schema': 1}).encode()
+        if nested:
+            self.pin.write_bytes(NESTED)
+            yield 'nested'
+        self.pin.write_bytes(BOM + valid)
+        yield 'bom'
+        self.pin.write_bytes(b' ' * (1024 * 1024) + valid)
+        yield 'oversized'
+        if POSIX_FIFO:
+            self.pin.unlink()
+            os.mkfifo(self.pin)
+            yield 'pipe'
 
     def python_readers(self):
         try:
@@ -121,127 +105,65 @@ class RuntimePinReaderTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr[-3000:])
         return json.loads(result.stdout)
 
-    def test_cli_accepts_a_bom_pin_like_the_installer(self):
+    def test_installed_cli_handles_bom_and_deep_nesting(self):
         result = run_installer(self.vault, self.state, self.env, cwd=self.root, timeout=600, text=True)
         self.assertEqual(result.returncode, 0, result.stderr[-3000:])
-        self.pin.write_bytes(BOM + self.pin.read_bytes())
-        for command in (['doctor'], ['context', 'x']):
-            with self.subTest(command=command[0]):
-                result = subprocess.run([sys.executable, 'beyin.py', '--json', *command], cwd=self.vault,
-                                        env=self.env, capture_output=True, text=True, encoding='utf-8', timeout=600)
-                self.assertEqual(result.returncode, 0, (result.stdout + result.stderr)[-3000:])
-                self.assertNotIn('Kurulum ayari okunamadi', result.stdout + result.stderr)
-                if command[0] == 'doctor':
-                    location = json.loads(result.stdout)['state_location']
-                    self.assertEqual(location['pin_status'], 'present')
-                    self.assertEqual(Path(location['effective_state']).resolve(), self.state.resolve())
+        for kind, data in [('bom', BOM + self.pin.read_bytes()), ('nested', NESTED)]:
+            self.pin.write_bytes(data)
+            for command in (['doctor'], ['context', 'x']):
+                with self.subTest(kind=kind, command=command):
+                    result = subprocess.run([sys.executable, 'beyin.py', '--json', *command], cwd=self.vault,
+                                            env=self.env, capture_output=True, text=True, encoding='utf-8', timeout=600)
+                    output = result.stdout + result.stderr
+                    self.assertNotIn('RecursionError', output)
+                    if kind == 'nested':
+                        # A decoder that can read it falls back to the default. Otherwise identify the file.
+                        if result.returncode:
+                            self.assertIn('Kurulum ayarı okunamadı: .beyin-runtime.json', output)
+                        elif command[0] == 'doctor':
+                            self.assertNotEqual(json.loads(result.stdout)['state_location']['pin_status'], 'present')
+                    else:
+                        self.assertEqual(result.returncode, 0, output[-3000:])
+                        self.assertNotIn('Kurulum ayarı okunamadı', output)
+                        if command[0] == 'doctor':
+                            location = json.loads(result.stdout)['state_location']
+                            self.assertEqual(location['pin_status'], 'present')
+                            self.assertEqual(Path(location['effective_state']).resolve(), self.state.resolve())
 
-    def test_python_readers_take_the_pinned_state_from_a_bom_pin(self):
-        self.write_pin(bom=True)
-        picked = self.python_readers()
-        for reader in ('web', 'panel', 'yakala', 'notice'):
-            with self.subTest(reader=reader):
-                self.assertEqual(Path(picked[reader]).resolve(), self.state.resolve())
-        self.assertEqual(picked['doctor_pin'], 'present')
-
-    def test_python_readers_ignore_an_oversized_pin(self):
-        self.make_oversized()
-        picked = self.python_readers()
-        for reader in ('web', 'panel', 'yakala', 'notice'):
-            with self.subTest(reader=reader):
-                self.assertEqual(Path(picked[reader]).resolve(), Path(picked['default']).resolve())
-
-    def make_deeply_nested(self):
-        # Under the size cap, nested past the json decoder's limit (RecursionError on python3.11),
-        # the case beyin_v3.load_json turns into malformed JSON for every other vault file.
-        depth = 30000
-        self.pin.write_bytes(b'{"state": ' + b'[' * depth + b']' * depth + b'}')
-        self.assertLessEqual(self.pin.stat().st_size, 64 * 1024)
-
-    def test_python_readers_treat_a_deeply_nested_pin_as_malformed(self):
-        self.make_deeply_nested()
-        picked = self.python_readers()
-        for reader in ('web', 'panel', 'yakala', 'notice'):
-            with self.subTest(reader=reader):
-                self.assertEqual(Path(picked[reader]).resolve(), Path(picked['default']).resolve())
-        self.assertEqual(picked['doctor_pin'], 'unreadable')
-
-    def test_cli_names_a_deeply_nested_pin_instead_of_crashing(self):
-        result = run_installer(self.vault, self.state, self.env, cwd=self.root, timeout=600, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr[-3000:])
-        self.make_deeply_nested()
-        for command in (['doctor'], ['context', 'x']):
-            with self.subTest(command=command[0]):
-                result = subprocess.run([sys.executable, 'beyin.py', '--json', *command], cwd=self.vault,
-                                        env=self.env, capture_output=True, text=True, encoding='utf-8', timeout=600)
-                output = result.stdout + result.stderr
-                self.assertNotIn('RecursionError', output)
-                # python3.11 cannot decode it: the named-file error. A newer decoder reads a list,
-                # which is no state path, so the local default is used and the command succeeds.
-                if result.returncode:
-                    self.assertIn('Kurulum ayari okunamadi: .beyin-runtime.json', output)
-
-    @unittest.skipUnless(POSIX_FIFO, 'named pipes at a vault path exist only on POSIX')
-    def test_python_readers_do_not_block_on_a_pipe(self):
-        self.make_fifo()
-        picked = self.python_readers()
-        for reader in ('web', 'panel', 'yakala', 'notice'):
-            with self.subTest(reader=reader):
-                self.assertEqual(Path(picked[reader]).resolve(), Path(picked['default']).resolve())
+    def test_python_readers_agree(self):
+        for kind in self.pins(nested=True):
+            with self.subTest(kind=kind):
+                picked = self.python_readers()
+                expected = self.state if kind == 'bom' else Path(picked['default'])
+                for reader in ('web', 'panel', 'yakala', 'notice'):
+                    self.assertEqual(Path(picked[reader]).resolve(), expected.resolve(), reader)
+                if kind in ('nested', 'bom'):
+                    self.assertEqual(picked['doctor_pin'], 'present' if kind == 'bom' else 'unreadable')
 
     def adapters(self):
         plugins = {}
         for kind, name in (('opencode', 'beyin_v3_opencode'), ('omp', 'beyin_v3_omp'), ('pi', 'beyin_v3_pi')):
-            module = _load('runtime_pin_' + name, SCRIPTS / (name + '.py'))
-            for relative, data in module.plan_plugin(self.vault, None).items():
+            plan = runpy.run_path(str(SCRIPTS / (name + '.py')))['plan_plugin']
+            for relative, data in plan(self.vault, None).items():
                 path = self.vault / relative
                 path.parent.mkdir(parents=True, exist_ok=True)
                 if path.suffix == '.ts':  # the same bytes; Node needs a module extension
                     path = path.with_suffix('.mjs')
                 path.write_bytes(data)
-                plugins[kind] = path
+                plugins[kind] = str(path)
         driver = self.root / 'driver.mjs'
         driver.write_text(JS_DRIVER, encoding='utf-8')
         return driver, plugins
 
-    def load_adapters(self, driver, plugins):
+    @unittest.skipUnless(RUNTIMES, 'node or bun is required to load the generated adapters')
+    def test_only_bom_pin_registers_handlers(self):
+        driver, plugins = self.adapters()
         env = dict(self.env, BEYIN_PYTHON=str(self.root / 'no-python'))
-        loaded = {}
-        for runtime in RUNTIMES:
-            for kind, plugin in plugins.items():
-                try:
-                    result = subprocess.run([runtime, str(driver), kind, str(plugin)], cwd=self.root, env=env,
+        for pin in self.pins():
+            for runtime in RUNTIMES:
+                with self.subTest(pin=pin, runtime=runtime):
+                    result = subprocess.run([runtime, str(driver), json.dumps(plugins)], cwd=self.root, env=env,
                                             capture_output=True, text=True, encoding='utf-8', timeout=30)
-                except subprocess.TimeoutExpired:
-                    self.fail(f'{Path(runtime).name}: the {kind} adapter blocked while loading the runtime pin')
-                self.assertEqual(result.returncode, 0, result.stderr[-2000:])
-                loaded[(Path(runtime).name, kind)] = json.loads(result.stdout.strip().splitlines()[-1])['keys']
-        return loaded
-
-    @unittest.skipUnless(RUNTIMES, 'node or bun is required to load the generated adapters')
-    def test_adapters_accept_a_bom_pin(self):
-        driver, plugins = self.adapters()
-        self.write_pin(bom=True)
-        for (runtime, kind), keys in self.load_adapters(driver, plugins).items():
-            with self.subTest(runtime=runtime, kind=kind):
-                self.assertTrue(keys, 'a BOM pin must register the lifecycle handlers')
-
-    @unittest.skipUnless(RUNTIMES, 'node or bun is required to load the generated adapters')
-    def test_adapters_ignore_an_oversized_pin(self):
-        driver, plugins = self.adapters()
-        self.make_oversized()
-        for (runtime, kind), keys in self.load_adapters(driver, plugins).items():
-            with self.subTest(runtime=runtime, kind=kind):
-                self.assertEqual(keys, [])
-
-    @unittest.skipUnless(RUNTIMES and POSIX_FIFO, 'node or bun and POSIX named pipes are required')
-    def test_adapters_do_not_block_the_client_on_a_pipe(self):
-        driver, plugins = self.adapters()
-        self.make_fifo()
-        for (runtime, kind), keys in self.load_adapters(driver, plugins).items():
-            with self.subTest(runtime=runtime, kind=kind):
-                self.assertEqual(keys, [])
-
-
-if __name__ == '__main__':
-    unittest.main()
+                    self.assertEqual(result.returncode, 0, result.stderr[-2000:])
+                    self.assertEqual(json.loads(result.stdout.strip().splitlines()[-1]),
+                                     dict.fromkeys(('opencode', 'omp', 'pi'), pin == 'bom'))

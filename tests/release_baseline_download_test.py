@@ -30,7 +30,7 @@ class ReleaseBaselineDownloadTest(unittest.TestCase):
             partials = 0
 
             def do_GET(self):
-                if self.path == FAILED_ASSET and (persistent_failure or not self.failures):
+                if self.path == FAILED_ASSET and (persistent_failure or (not corrupt and not self.failures)):
                     type(self).failures += 1
                     self.send_error(500, 'synthetic Release Assets failure')
                     return
@@ -54,7 +54,7 @@ class ReleaseBaselineDownloadTest(unittest.TestCase):
                 pass
 
         server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
         thread.start()
         try:
             with tempfile.TemporaryDirectory() as tmp:
@@ -69,10 +69,10 @@ class ReleaseBaselineDownloadTest(unittest.TestCase):
             thread.join()
             server.server_close()
 
-    def test_transient_http_500_downloads_both_versions(self):
-        result, files, failures, _partials = self.run_download()
+    def test_retries_http_500_and_truncated_200_and_checks_both_versions(self):
+        result, files, failures, partials = self.run_download(partial_failure=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(failures, 1)
+        self.assertEqual((failures, partials), (1, 1))
         self.assertEqual(files, [
             'beyin-v3-3.0.2.zip', 'beyin-v3-3.0.2.zip.sha256',
             'beyin-v3-3.1.0.zip', 'beyin-v3-3.1.0.zip.sha256',
@@ -87,12 +87,6 @@ class ReleaseBaselineDownloadTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(failures, 4)
         self.assertNotIn('beyin-v3-3.0.2.zip.sha256', files)
-
-    def test_truncated_200_retries_and_verifies_complete_zip(self):
-        result, files, _failures, partials = self.run_download(partial_failure=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(partials, 1)
-        self.assertIn('beyin-v3-3.1.0.zip', files)
 
 
 if __name__ == '__main__':

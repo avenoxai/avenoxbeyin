@@ -17,16 +17,7 @@ def _time(value):
 
 
 def assess_memory(store, proposal, *, project, transport=None):
-    """Assess support, commitment, kind and prior relationships in ONE typed request.
-
-    The route only advises the active agent to inspect sources or consider a
-    candidate. Even a unanimous high-confidence result cannot approve, save,
-    supersede a record, create a task, or mark a task completed.
-
-    A claim that restates a rejected inference or preference is never a candidate,
-    whatever the advisor said and whether or not it ran. Only the rejected record
-    ids are reported; the rejected text never enters the advisor request.
-    """
+    """Advise only. Rejected claims stay out of candidates even when the advisor is off."""
     result = _assess(store, proposal, project=project, transport=transport)
     rejected = rejected_matches(store, proposal['claim'], project)
     if rejected:
@@ -69,25 +60,20 @@ def _assess(store, proposal, *, project, transport):
                   dimensions={}, prior_relations=[], diagnostics=[])
     mode = client.inspect_config(store.state_dir)
     if not mode['valid'] or mode['mode'] == 'off' or 'review' not in mode.get('features', []):
-        result['diagnostics'] = ['semantic_off' if mode['valid'] else 'config_invalid']
-        return result
+        return dict(result, diagnostics=['semantic_off' if mode['valid'] else 'config_invalid'])
     all_records = refs + priors
     try:
         allowed = advisor_gate(store)
     except ValueError:
-        result['diagnostics'] = ['remote_policy_invalid']
-        return result
+        return dict(result, diagnostics=['remote_policy_invalid'])
     if not all(allowed(r) for r in all_records):
-        result['diagnostics'] = ['source_local_only']
-        return result
-    # A long source is NOT silently summarized/truncated into seemingly complete evidence.
+        return dict(result, diagnostics=['source_local_only'])
+    # Never truncate a long source into seemingly complete evidence.
     detail = context_size_detail(all_records, context_limit(mode))
     if detail['oversized_records']:
-        result['diagnostics'] = ['source_context_incomplete']
-        result.update(context_limit=detail['context_limit'],
-                      oversized_records=detail['oversized_records'],
-                      oversized_record_chars=detail['oversized_record_chars'])
-        return result
+        return dict(result, diagnostics=['source_context_incomplete'], context_limit=detail['context_limit'],
+                    oversized_records=detail['oversized_records'],
+                    oversized_record_chars=detail['oversized_record_chars'])
     item = dict(claim=proposal['claim'], project=project, evidence=[
         dict(quote=e['quote'], context=source_context(r), updated_at=r.get('updated_at', ''))
         for e, r in zip(evidence, refs)], prior=[
@@ -95,8 +81,7 @@ def _assess(store, proposal, *, project, transport):
     try:
         _safe(store, item)
     except (ValueError, OSError):
-        result['diagnostics'] = ['advisor_sensitive_or_invalid_input']
-        return result
+        return dict(result, diagnostics=['advisor_sensitive_or_invalid_input'])
     before = _signature(all_records)
     advice = client.evaluate(store.state_dir, '', [item], purpose='memory_assessment',
                              scope='project:' + project, source_versions=before, transport=transport,
@@ -110,8 +95,7 @@ def _assess(store, proposal, *, project, transport):
         result['jev'] = dict(mode=mode['mode'], degraded=True, diagnostics=result['diagnostics'])
         return result
     if advice['degraded']:
-        result['diagnostics'] = advice['diagnostics']
-        return result
+        return dict(result, diagnostics=advice['diagnostics'])
     if advice['mode'] != 'on':
         result['diagnostics'] = ['shadow_not_applied']
         return _calibration(result, mode, [advice])
@@ -125,10 +109,12 @@ def _assess(store, proposal, *, project, transport):
     conflict = any(relation['choice'] == 'contradiction' for relation in result['prior_relations'])
     if conflict:
         result['diagnostics'].append('prior_conflict')
+    dates = None
     for record, relation in zip(priors, result['prior_relations']):
         if relation['choice'] == 'changed_decision':
+            if dates is None:
+                dates = [_time(r.get('updated_at')) for r in refs]
             old = _time(record.get('updated_at'))
-            dates = [_time(r.get('updated_at')) for r in refs]
             if old is None or any(date is None or date < old for date in dates):
                 uncertain = True
                 result['diagnostics'].append('temporal_order_unverified')

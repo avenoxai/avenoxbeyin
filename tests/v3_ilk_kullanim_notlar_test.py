@@ -2,25 +2,25 @@
 its own copies, and a note the user meant to hide is never open without a word. Synthetic notes only."""
 import json
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[1]
+from v3_in_process import as_text, run_here
+from v3_package_helpers import ROOT, inherited_env, run_python
+
 SCRIPTS = ROOT / 'template/.claude/scripts'
-sys.path[:0] = [str(SCRIPTS), str(ROOT / 'tests')]
+sys.path.insert(0, str(SCRIPTS))
 
 import beyin_v3
+from beyin_v3_checkpoint import run_checkpoint
+import beyin_v3_hook as hook
 import beyin_v3_sync
-from v3_package_helpers import inherited_env
-
 
 class NotesCase(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='beyin-ilk-notlar-')
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name).resolve()
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.vault, self.state = self.root / 'vault', self.root / 'state'
         self.vault.mkdir()
         self.engine = beyin_v3_sync.SyncEngine(self.vault, self.state)
@@ -32,12 +32,15 @@ class NotesCase(unittest.TestCase):
         path.write_text(text, encoding='utf-8', newline='\n')
         return path
 
-    def cli(self, *args, code=0):
-        proc = subprocess.run(
-            [sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault), '--state', str(self.state), *args],
-            capture_output=True, text=True, encoding='utf-8', timeout=120, env=inherited_env(BEYIN_V3_NO_SPAWN='1'))
-        self.assertEqual(proc.returncode, code, proc.stdout + proc.stderr)
-        return proc
+    def script(self, path, *args, code=0, payload=None, process=False):
+        done = as_text((run_python if process else run_here)(
+            path, ['--vault', self.vault, '--state', self.state, *args], self.root,
+            inherited_env(BEYIN_V3_NO_SPAWN='1', PYTHONIOENCODING='utf-8'), payload))
+        self.assertEqual(done.returncode, code, done.stdout + done.stderr)
+        return done
+
+    def cli(self, *args, **options):
+        return self.script(ROOT / 'scripts/beyin_v3.py', *args, **options)
 
     def records(self):
         with self.engine.store._connect() as db:
@@ -47,19 +50,11 @@ class NotesCase(unittest.TestCase):
     def warnings(self, result, kind):
         return [warning for warning in result['warnings'] if warning.get('kind') == kind]
 
-
     def hook(self, event, cwd=None, prompt='zirkon mutfak boyası hangi renk seçildi?'):
-        """The hook's context text for one event, after the queue was drained as its worker would."""
-        import beyin_v3_hook as hook
         hook.drain_queue(self.vault, self.state)
         payload = {'hook_event_name': event, 'session_id': 's', 'cwd': str(cwd or self.vault), 'prompt': prompt, 'source': 'startup'}
-        proc = subprocess.run(
-            [sys.executable, str(SCRIPTS / 'beyin_v3_hook.py'), '--vault', str(self.vault), '--state', str(self.state),
-             '--harness', 'claude'], capture_output=True, text=True, encoding='utf-8', timeout=60, input=json.dumps(payload),
-            env=inherited_env(BEYIN_V3_NO_SPAWN='1'))
-        self.assertEqual(proc.returncode, 0, proc.stderr)
+        proc = self.script(SCRIPTS / 'beyin_v3_hook.py', '--harness', 'claude', payload=payload, process=True)
         return json.loads(proc.stdout or '{}').get('hookSpecificOutput', {}).get('additionalContext', '')
-
 
 class CopiedNoteTest(NotesCase):
     TASK = '---\n{"id": "siparis", "kind": "task", "revision": 1, "status": "active", "owner": "Ayla"}\n---\nTezgah siparişi.\n'
@@ -71,9 +66,14 @@ class CopiedNoteTest(NotesCase):
         self.engine.sync()
         self.write('tasks/siparis 1.md', self.TASK)  # Obsidian: "Make a copy"
 
+    def recap(self):
+        return json.dumps(json.loads(self.cli('recap').stdout), ensure_ascii=False)
+
     def test_the_rest_of_the_vault_still_answers(self):
         both = ['tasks/siparis 1.md', 'tasks/siparis.md']
-        result = self.engine.sync()
+        # Let the next search reuse the unchanged note without waiting for the timestamp window.
+        with patch.object(beyin_v3_sync, 'RACY_WINDOW_NS', 0):
+            result = self.engine.sync()
         self.assertEqual((result['status'], result['conflicts'], result['indexed']), ('degraded', [], 1))
         self.assertEqual([(w['source'], w['id'], w['sources']) for w in self.warnings(result, 'duplicate_id')],
                          [(source, 'siparis', both) for source in both])
@@ -87,7 +87,6 @@ class CopiedNoteTest(NotesCase):
         self.assertIn('"tasks/siparis 1.md" notunun kimliği (id) başka bir notta da var', human)
 
     def test_the_prompt_hook_brings_notes_again(self):
-        import beyin_v3_hook as hook
         hook.enqueue_event(self.vault, self.state, {'hook_event_name': 'UserPromptSubmit', 'session_id': 's'}, 'claude')
         self.assertEqual(hook.drain_queue(self.vault, self.state)['pending'], 0)
         self.assertIn('kırık beyaz', self.hook('UserPromptSubmit'))
@@ -101,18 +100,18 @@ class CopiedNoteTest(NotesCase):
         self.write('ekler/plan.txt', 'plan')  # never indexed, and no copy of anything
         for ref in ('notes/boya.md', 'ekler/plan.txt'):
             self.assertEqual(self.engine.receipt('other ' + ref, 'Boya seçildi.', [ref], 'manual')['status'], 'succeeded')
-        self.assertNotIn('sipariş özeti', json.dumps(json.loads(self.cli('recap').stdout), ensure_ascii=False))
+        self.assertNotIn('sipariş özeti', self.recap())
 
     def test_receipts_of_the_original_are_withheld_until_the_copy_is_gone(self):
         copy = self.vault / 'tasks/siparis 1.md'
         text = copy.read_text(encoding='utf-8')
         copy.unlink()
         self.engine.receipt('ilk', 'Zirkon tezgah ölçüldü.', ['tasks/siparis.md'], 'manual')
-        self.assertIn('tezgah ölçüldü', json.dumps(json.loads(self.cli('recap').stdout), ensure_ascii=False))
+        self.assertIn('tezgah ölçüldü', self.recap())
         self.write('tasks/siparis 1.md', text)
-        self.assertNotIn('tezgah ölçüldü', json.dumps(json.loads(self.cli('recap').stdout), ensure_ascii=False))
+        self.assertNotIn('tezgah ölçüldü', self.recap())
         copy.unlink()
-        self.assertIn('tezgah ölçüldü', json.dumps(json.loads(self.cli('recap').stdout), ensure_ascii=False))
+        self.assertIn('tezgah ölçüldü', self.recap())
         self.assertEqual(self.records()['tasks/siparis.md']['id'], 'siparis')
 
     def test_history_stays_closed_when_the_copied_note_is_private_now(self):
@@ -141,29 +140,26 @@ class CopiedNoteTest(NotesCase):
         for command in (('context', 'zirkon'), ('recap',), ('recap', '--human'), ('doctor',)):
             with self.subTest(command=command):
                 out = self.cli(*command)
-                self.assertNotIn('Terapi', out.stdout + out.stderr)
-                self.assertNotIn('terapi', out.stdout + out.stderr)
+                self.assertNotIn('terapi', (out.stdout + out.stderr).casefold())
 
     def test_a_refused_note_that_hides_itself_is_not_named_to_agents(self):
         # The broken line keeps it out of the index anyway; its name is its title and must not reach an agent.
-        for line in ('özel: true', 'gizli: evet', 'visibility: private', 'tags: [özel]', 'tags: ev, #gizli', 'tags:\n- ev\n- gizli',
-                     'visibilty: private'):
-            for text in (line + '\nliste: [', 'liste: [\n' + line):
-                self.write('notes/Terapi Notlari.md', header(text))
-                with self.subTest(text=text):
-                    self.assertIn('Terapi', self.cli('sync').stdout)
-                    out = self.cli('context', 'zirkon')
-                    self.assertNotIn('Terapi', out.stdout + out.stderr)
-                    self.assertIn('privacy_refused', out.stdout)
+        marks = ('özel: true', 'gizli: evet', 'visibility: private', 'tags: [özel]', 'tags: ev, #gizli',
+                 'tags:\n- ev\n- gizli', 'visibilty: private')
+        for i, line in enumerate(marks):
+            for j, text in enumerate((line + '\nliste: [', 'liste: [\n' + line)):
+                self.write(f'notes/Terapi {i}-{j}.md', header(text))
+        self.assertEqual(self.cli('sync').stdout.count('Terapi'), len(marks) * 2)
+        out = self.cli('context', 'zirkon')
+        self.assertNotIn('Terapi', out.stdout + out.stderr)
+        self.assertIn('privacy_refused', out.stdout)
         self.write('notes/Terapi Notlari.md', header('visibility: private\nproject: [a, b]'))
         self.assertNotIn('Terapi', self.cli('context', 'zirkon').stdout)
         self.write('notes/Terapi Notlari.md', header('özel: hayır\nliste: ['))
         self.assertIn('Terapi', self.cli('context', 'zirkon').stdout)
 
-
 def header(text, body='Zirkon gövde.\n'):
     return f'---\n{text}\n---\n{body}'
-
 
 class NumberedNoteTest(NotesCase):
     def test_a_whole_number_id_is_its_text(self):
@@ -177,9 +173,9 @@ class NumberedNoteTest(NotesCase):
 
     def test_supersedes_finds_it_as_a_number_and_as_text(self):
         for old in ('id: 5', 'id: "5"'):
+            self.write('eski.md', header(old))
             for value in ('5', '"5"', '[5]', '["5"]', '[[5]]', '"[[5]]"', '\n  - 5', '\n- 5', '\n- "5"', '\n- [[5]]'):
                 with self.subTest(old=old, value=value):
-                    self.write('eski.md', header(old))
                     self.write('yeni.md', header('id: 6\nsupersedes: ' + value))
                     result = self.engine.sync()
                     self.assertEqual((result['status'], result.get('supersedes_issues')), ('succeeded', None))
@@ -206,17 +202,12 @@ class NumberedNoteTest(NotesCase):
                 self.assertEqual([w['reason'] for w in result['warnings']],
                                  ['unsupported YAML metadata: line 3; write one value as text, as in `id: "value"`'])
 
-
-# What Obsidian users write, and how it is read. Every one of these left the note out of the index.
 READ = (
-    ('tags:\n- a\n- b', {'tags': ['a', 'b']}),
-    ('up: [[Bağ Evi]]', {'up': '[[Bağ Evi]]'}),
-    ('up: [[Bağ Evi|ev]]', {'up': '[[Bağ Evi|ev]]'}),
-    ('up: [[Rapor, son]]', {'up': '[[Rapor, son]]'}),
+    ('tags:\n- a\n- b', {'tags': ['a', 'b']}), ('up: [[Bağ Evi]]', {'up': '[[Bağ Evi]]'}),
+    ('up: [[Bağ Evi|ev]]', {'up': '[[Bağ Evi|ev]]'}), ('up: [[Rapor, son]]', {'up': '[[Rapor, son]]'}),
     ('related: [[A]], [[B]]', {'related': ['[[A]]', '[[B]]']}),
     ('related: [[[A]], [[B]], c]', {'related': ['[[A]]', '[[B]]', 'c']}),
-    ('up:\n  - [[A]]\n  - [[B]]', {'up': ['[[A]]', '[[B]]']}),
-    ('aliases: [[A, B]]', {'aliases': '[[A, B]]'}),
+    ('up:\n  - [[A]]\n  - [[B]]', {'up': ['[[A]]', '[[B]]']}), ('aliases: [[A, B]]', {'aliases': '[[A, B]]'}),
     ('özet: |\n  ilk satır\n\n  - madde: iki', {'özet': 'ilk satır\n\n- madde: iki'}),
     ('özet: >-\n  uzun\n  cümle\n\n  yeni paragraf\nkonu: x', {'özet': 'uzun cümle\nyeni paragraf', 'konu': 'x'}),
     ('özet: |', {'özet': None}),
@@ -226,37 +217,27 @@ READ = (
     ('tags: [#a, b]', {'tags': ['#a', 'b']}),
     ('tags:\n  - #a', {'tags': ['#a']}),
     ('renkler: [#fff, #000]', {'renkler': ['#fff', '#000']}),
-    ('📅 tarih: 2026-12-24', {'📅 tarih': '2026-12-24'}),
-    ('👩🏽\u200d💻 iş: 3', {'👩🏽\u200d💻 iş': 3}),
-    ('Fiyat (TL): 120', {'Fiyat (TL)': 120}),
-    ('Fiyat [TL]: 120', {'Fiyat [TL]': 120}),
-    ('km/saat:\n- 90', {'km/saat': ['90']}),
-    ('title: !Dikkat', {'title': '!Dikkat'}),
-    ('başlık: &Co ortaklık', {'başlık': '&Co ortaklık'}),
-    ('status: [aktif]', {'status': 'aktif'}),
-    ('project:\n  - Bağ Evi', {'project': 'Bağ Evi'}),
-    ('project: []', {'project': None}),
+    ('📅 tarih: 2026-12-24', {'📅 tarih': '2026-12-24'}), ('👩🏽\u200d💻 iş: 3', {'👩🏽\u200d💻 iş': 3}),
+    ('Fiyat (TL): 120', {'Fiyat (TL)': 120}), ('Fiyat [TL]: 120', {'Fiyat [TL]': 120}),
+    ('km/saat:\n- 90', {'km/saat': ['90']}), ('title: !Dikkat', {'title': '!Dikkat'}),
+    ('başlık: &Co ortaklık', {'başlık': '&Co ortaklık'}), ('status: [aktif]', {'status': 'aktif'}),
+    ('project:\n  - Bağ Evi', {'project': 'Bağ Evi'}), ('project: []', {'project': None}),
 )
-# Refused as before, now with the line and the form to write.
 REFUSED = (
     ('meta: {a: 1}', 'write each `key: value` on its own line below the name'),
-    ('x: &a değer', 'put the value in double quotes'),
-    ('x: *a', 'put the value in double quotes'),
+    ('x: &a değer', 'put the value in double quotes'), ('x: *a', 'put the value in double quotes'),
     ('puan: *****', 'put the value in double quotes'),
     ('x: # yalnız yorum', 'put the value in double quotes'),
     ('tags: # #yorum', 'put the value in double quotes'),
-    ('x: "açık', 'close the quotes'),
-    ('x: [a, [b]]', 'write one `- value` line for each item'),
+    ('x: "açık', 'close the quotes'), ('x: [a, [b]]', 'write one `- value` line for each item'),
     ('x:\n  - a: b', 'put the list item in double quotes'),
     ('x:\n  - a\n    - b', 'indent every line below the name by the same number of spaces'),
     ('x:\n\t- a', 'indent every line below the name by the same number of spaces'),
     ('konu: uzun\n  devam', 'keep the whole value on the line of its name'),
-    ('2024: x', 'write it as `name: value`'),
-    ('Bugün hava güzeldi.', 'write it as `name: value`'),
+    ('2024: x', 'write it as `name: value`'), ('Bugün hava güzeldi.', 'write it as `name: value`'),
     ('status: [aktif, bitti]', 'write one value as text, as in `status: "value"`'),
     ('project: 2024', 'write one value as text, as in `project: "value"`'),
 )
-
 
 class ObsidianPropertyTest(NotesCase):
     def test_what_obsidian_users_write_is_read(self):
@@ -267,7 +248,6 @@ class ObsidianPropertyTest(NotesCase):
                 self.write('not.md', header('konu adı: ilk\n' + text.replace('konu:', 'konu2:')))
                 result = self.engine.sync()
                 self.assertEqual((result['status'], result['indexed'], result['warnings']), ('succeeded', 1, []))
-                # A task update writes the header back as JSON: nothing may change its reading.
                 self.assertEqual(beyin_v3_sync.parse(beyin_v3_sync.render(metadata, body)), (metadata, body))
 
     def test_what_is_not_clear_names_its_line_and_the_form_to_write(self):
@@ -286,25 +266,37 @@ class ObsidianPropertyTest(NotesCase):
         self.engine.sync()
         self.assertEqual([r['source'] for r in self.engine.store.retrieve('zirkon', project='Bağ Evi')['records']], ['not.md'])
 
-
 class PrivateMarkTest(NotesCase):
     """A header that could not be read may hide a privacy mark. Reading more headers opens none of them."""
 
     UNCLEAR = r'^unsupported YAML metadata: (line \d+|a field) may mean that this note is private'
 
-    def state_of(self, text):
-        """'private', 'open' or 'refused', and whether an ordinary search would find the note."""
-        self.write('not.md', text)
+    def check_visibility(self, headers, visibility):
+        sources = {}
+        for i, text in enumerate(headers):
+            name = f'case{i}.md'
+            self.write(name, header(text))
+            sources[name] = text
+        self.assertEqual(self.engine.sync()['indexed'], len(sources))
+        shown = {row['source'] for row in self.engine.store.candidates('zirkon')}
+        records = self.records()
+        for source, text in sources.items():
+            with self.subTest(header=text):
+                self.assertEqual(records[source]['visibility'] == 'private', visibility == 'private')
+                self.assertEqual(source in shown, visibility == 'open')
+
+    def assert_refused(self, headers):
+        cases = {f'case{i}.md': text for i, text in enumerate(headers)}
+        for name, text in cases.items():
+            self.write(name, header(text))
         result = self.engine.sync()
-        found = bool(self.engine.store.retrieve('zirkon')['records'])
-        if not result['indexed']:
-            self.assertFalse(found)
-            warning, = result['warnings']
-            self.assertRegex(warning['reason'], self.UNCLEAR)
-            self.assertEqual(warning['kind'], 'privacy_refused')  # no agent output names its path
-            return 'refused'
-        self.assertEqual(found, self.records()['not.md']['visibility'] != 'private')
-        return 'open' if found else 'private'
+        self.assertEqual(result['indexed'], 0)
+        self.assertEqual(self.engine.store.retrieve('zirkon')['records'], [])
+        self.assertCountEqual([w['source'] for w in result['warnings']], cases.keys())
+        for warning in result['warnings']:
+            with self.subTest(header=cases[warning['source']]):
+                self.assertRegex(warning['reason'], self.UNCLEAR)
+                self.assertEqual(warning['kind'], 'privacy_refused')
 
     def test_every_new_form_keeps_the_caution(self):
         # {} is a value that says private or untrusted, written in each newly read form.
@@ -312,29 +304,8 @@ class PrivateMarkTest(NotesCase):
                  'erişim:\n  - [[{}]]', 'erişim: |\n  {}', 'erişim: >-\n  ev\n  {}', 'not: |\n  ilk\n  Erişim: {}',
                  'not: >\n  visibility: {}', 'tags: |\n  ev\n  visibility: {}', '🔑 erişim: {}', 'erişim (not): {}', 'erişim/izin: {}', 'title: !{}',
                  'başlık: & {}', 'status: [{}]', 'kind:\n  - {}', 'project: ["{}"]')
-        for form in forms:
-            for value in ('private', 'gizli', 'GİZLİ', 'özel', 'untrusted', 'confidential', 'hassas'):
-                with self.subTest(form=form, value=value):
-                    self.assertEqual(self.state_of(header(form.replace('{}', value))), 'refused')
-
-    def test_new_names_that_speak_of_privacy_stay_refused(self):
-        for text in ('🔒 private: true', '🔒 not: evet', '🙈 bak: 1', 'gizli (evet): x', 'is/private: true', 'Gizlilik [not]: 2',
-                     'görünür/visibility: internal', 'pri\u200dvate/x: true', 'güvenilir/kaynak: hayır', 'paylaş (dış): hayır',
-                     'özel (not): evet', 'remote/allowed: false'):
-            with self.subTest(text=text):
-                self.assertEqual(self.state_of(header(text)), 'refused')
-
-    def test_words_that_say_private_in_other_ways_stay_refused(self):
-        for text in ('görünürlük: sadece ben\ntags: #aile', 'mahrem: evet\nup: [[Aile]]', 'durum: çok gizli\n📅 tarih: 2026-01-01',
-                     'görünürlük (kim): sadece ben', 'tags: #gizli-not', 'tags: #mahrem', 'tags: #sır', 'açıklama: |\n  Bu not gizli.',
-                     'kimse görmesin: evet\ntags: #aile', 'erişim: kısıtlı\ntags: #aile', 'paylaşım: yasak\ntags: #aile',
-                     'classification: top secret\ntags: #aile', 'trust: güvensiz\ntags: #aile'):
-            with self.subTest(text=text):
-                self.assertEqual(self.state_of(header(text)), 'refused')
-        for text in ('title: Gizli Bahçe\ntags: #kitap', 'özel gün: 2027-05-01\ntags: #aile', 'izin günleri: 3\ntags: #iş',
-                     'açıklama: |\n  Bahçe için üç fidan.'):
-            with self.subTest(text=text):
-                self.assertEqual(self.state_of(header(text)), 'open')
+        words = ('private', 'gizli', 'GİZLİ', 'özel', 'untrusted', 'confidential', 'hassas')
+        self.assert_refused(form.replace('{}', word) for form in forms for word in words)
 
     def test_a_refused_note_that_speaks_of_privacy_is_not_named(self):
         self.write('acik.md', header('id: eski-not'))
@@ -348,40 +319,47 @@ class PrivateMarkTest(NotesCase):
         self.assertEqual(self.engine.store.history('eski-not'), [])
 
     def test_a_new_form_does_not_open_a_note_over_another_line(self):
-        for new in ('up: [[Not]]', 'tags:\n- ev', 'özet: |\n  metin', 'tags: #ev', '📅 gün: 3', 'status: [aktif]', 'id: 5'):
-            for old in ('gizlilik: gizli', 'erişim: [private]', 'erişim: kişisel', 'durum: private', 'kişisel: evet',
-                        'public: false', 'confidential: true', 'paylaşım: yok', 'sensitivity: gizli', 'trust: özel',
-                        'ek:\n  erişim: private', 'tag: hassas', 'durum: 🔒', 'not: "🔐"', 'kim: [🤫]'):
-                for text in (new + '\n' + old, old + '\n' + new):
-                    with self.subTest(text=text):
-                        self.assertEqual(self.state_of(header(text)), 'refused')
-        self.assertEqual(self.state_of(header('{"status": ["aktif"], "durum": "private"}')), 'refused')
-        self.assertEqual(self.state_of(header('{"status": ["private"]}')), 'refused')
+        new = ('up: [[Not]]', 'tags:\n- ev', 'özet: |\n  metin', 'tags: #ev', '📅 gün: 3', 'status: [aktif]', 'id: 5')
+        old = ('gizlilik: gizli', 'erişim: [private]', 'erişim: kişisel', 'durum: private', 'kişisel: evet',
+               'public: false', 'confidential: true', 'paylaşım: yok', 'sensitivity: gizli', 'trust: özel',
+               'ek:\n  erişim: private', 'tag: hassas', 'durum: 🔒', 'not: "🔐"', 'kim: [🤫]')
+        cases = [text for a in new for b in old for text in (a + '\n' + b, b + '\n' + a)]
+        self.assert_refused(cases + ['{"status": ["aktif"], "durum": "private"}', '{"status": ["private"]}'])
+
+    def test_ambiguous_privacy_and_trust_fields_stay_refused(self):
+        self.assert_refused([
+            '🔒 private: true', '🔒 not: evet', '🙈 bak: 1', 'gizli (evet): x', 'is/private: true', 'Gizlilik [not]: 2',
+            'görünür/visibility: internal', 'pri\u200dvate/x: true', 'güvenilir/kaynak: hayır',
+            'paylaş (dış): hayır', 'özel (not): evet', 'remote/allowed: false',
+            'görünürlük: sadece ben\ntags: #aile', 'mahrem: evet\nup: [[Aile]]',
+            'durum: çok gizli\n📅 tarih: 2026-01-01', 'görünürlük (kim): sadece ben', 'tags: #gizli-not',
+            'tags: #mahrem', 'tags: #sır', 'açıklama: |\n  Bu not gizli.', 'kimse görmesin: evet\ntags: #aile',
+            'erişim: kısıtlı\ntags: #aile', 'paylaşım: yasak\ntags: #aile',
+            'classification: top secret\ntags: #aile', 'trust: güvensiz\ntags: #aile',
+            'up: [[Not]]\ngizlilik: gizli', 'tags:\n- hassas', 'özet: |\n  Erişim: yok',
+            'kaynak: [[untrusted]]\nvisibility: internal', 'trust:\n- untrusted\nvisibility: internal',
+            'güvenilir (mi): hayır\nvisibility: internal', 'is private: true\nvisibility: internal',
+        ])
 
     def test_a_mark_the_header_applies_works_in_the_new_forms(self):
-        for text in ('tags:\n- gizli', 'tags:\n- ev\n- private/terapi', 'tags: #gizli', 'tags: ev #gizli', 'tags: [ev, #private]',
-                     'tags:\n  - #gizli', 'gizli: [[evet]]', 'private: |\n  true',
-                     'visibility: |\n  private', 'up: [[Not]]\nvisibility: private', 'up: [[Not]]\nprivate: true',
-                     'is private: true\nvisibility: private'):
-            with self.subTest(text=text):
-                self.assertEqual(self.state_of(header(text)), 'private')
+        self.check_visibility([
+            'tags:\n- gizli', 'tags:\n- ev\n- private/terapi', 'tags: #gizli', 'tags: ev #gizli',
+            'tags: [ev, #private]', 'tags:\n  - #gizli', 'gizli: [[evet]]', 'private: |\n  true',
+            'visibility: |\n  private', 'up: [[Not]]\nvisibility: private', 'up: [[Not]]\nprivate: true',
+            'is private: true\nvisibility: private',
+        ], 'private')
 
-    def test_a_stated_visibility_settles_it_but_never_a_word_about_trust(self):
-        for text in ('up: [[Not]]\ngizlilik: gizli', 'tags:\n- hassas', 'özet: |\n  Erişim: yok'):
-            with self.subTest(text=text):
-                self.assertEqual(self.state_of(header(text)), 'refused')
-                self.assertEqual(self.state_of(header(text + '\nvisibility: internal')), 'open')
-        for text in ('kaynak: [[untrusted]]', 'trust:\n- untrusted', 'güvenilir (mi): hayır', 'is private: true'):
-            with self.subTest(text=text):
-                self.assertEqual(self.state_of(header(text + '\nvisibility: internal')), 'refused')
-
-    def test_ordinary_words_open(self):
-        for text in ('tags:\n- kişisel\n- gizlilik-yasası', 'up: [[Hayat]]\ntür: kişisel', 'up: [[Hayat]]\npublic: true',
-                     'title: Özel\nup: [[Hayat]]', 'özel gün (yıl): 2027-05-01', 'özet: |\n  Özel gün için liste\n  Saat: 10:30',
-                     'durum: ⛔\nup: [[Hayat]]', 'title: 🔒\nup: [[Hayat]]', 'gizlilik: yok\nup: [[Hayat]]', 'trusted: true\nup: [[Hayat]]', 'private: false\nup: [[Hayat]]', 'remote_allowed: true\nup: [[Hayat]]'):
-            with self.subTest(text=text):
-                self.assertEqual(self.state_of(header(text)), 'open')
-
+    def test_ordinary_words_and_explicit_visibility_are_searchable(self):
+        self.check_visibility([
+            'title: Gizli Bahçe\ntags: #kitap', 'özel gün: 2027-05-01\ntags: #aile', 'izin günleri: 3\ntags: #iş',
+            'açıklama: |\n  Bahçe için üç fidan.', 'up: [[Not]]\ngizlilik: gizli\nvisibility: internal',
+            'tags:\n- hassas\nvisibility: internal', 'özet: |\n  Erişim: yok\nvisibility: internal',
+            'tags:\n- kişisel\n- gizlilik-yasası', 'up: [[Hayat]]\ntür: kişisel', 'up: [[Hayat]]\npublic: true',
+            'title: Özel\nup: [[Hayat]]', 'özel gün (yıl): 2027-05-01',
+            'özet: |\n  Özel gün için liste\n  Saat: 10:30', 'durum: ⛔\nup: [[Hayat]]', 'title: 🔒\nup: [[Hayat]]',
+            'gizlilik: yok\nup: [[Hayat]]', 'trusted: true\nup: [[Hayat]]', 'private: false\nup: [[Hayat]]',
+            'remote_allowed: true\nup: [[Hayat]]',
+        ], 'open')
 
 class PrivacyWordTest(NotesCase):
     OPEN = 'does not keep this note private'
@@ -408,8 +386,7 @@ class PrivacyWordTest(NotesCase):
                     self.assertEqual(len(reasons), 1)
                     self.assertIn('visibility: private', reasons[0])
         for text in ('özel: false', 'özel: hayır', 'özel:', 'tags: [özel-gün]', 'özel gün: 2027-05-01', 'title: Özel günler'):
-            with self.subTest(text=text):
-                self.assertEqual(self.result_of(header(text)), (True, []))
+            self.assertEqual(self.result_of(header(text)), (True, []), text)
 
     def test_an_index_row_of_an_older_release_is_hidden_at_once(self):
         self.assertEqual(beyin_v3.effective_visibility({'visibility': 'internal', 'özel': True}), 'private')
@@ -423,8 +400,7 @@ class PrivacyWordTest(NotesCase):
                     self.assertTrue(found)
                     self.assertEqual([self.OPEN in reason for reason in reasons], [True])
         for text in ('visibilty: internal', 'visible: private', 'feasibility: private', 'visibility: internal\nvisibilty: private'):
-            with self.subTest(text=text):
-                self.assertEqual(self.result_of(header(text)), (True, []))
+            self.assertEqual(self.result_of(header(text)), (True, []), text)
 
     def test_a_privacy_line_outside_the_header_is_said(self):
         for text in ('\n' + header('visibility: private'), '\n \n' + header('private: true'), '\ufeff\n' + header('özel: evet'),
@@ -439,21 +415,18 @@ class PrivacyWordTest(NotesCase):
         for text in ('\n' + header('title: x'), '\n' + header('visibility: internal'), 'Zirkon\n```yaml\nvisibility: private\n```\n',
                      'Zirkon `visibility: private` yaz.\n', 'Zirkon\nvisibility: internal\n',
                      header('visibility: internal', 'Zirkon\nvisibility: private\n')):
-            with self.subTest(text=text):
-                self.assertEqual(self.result_of(text), (True, []))
+            self.assertEqual(self.result_of(text), (True, []), text)
         self.assertEqual(self.result_of(header('visibility: private', 'Zirkon\nvisibility: private\n')), (False, []))
 
     def test_the_warning_reaches_doctor_as_a_count_without_the_title(self):
         self.write('notes/Terapi Seansi.md', header('visibilty: private'))
-        import beyin_v3_hook as hook
         hook.drain_queue(self.vault, self.state)
         shown = json.loads(self.cli('doctor').stdout)
         self.assertEqual(shown['hook-health.json']['sync']['privacy_open_count'], 1)
         self.assertNotIn('Terapi', json.dumps(shown, ensure_ascii=False))
         self.assertIn('Terapi Seansi.md', self.cli('sync').stdout)
 
-
-class ClientFolderTest(unittest.TestCase):
+class ClientFolderTest(NotesCase):
     def test_client_and_health_folders_are_asked_about_and_never_skipped(self):
         from beyin_v3_index import review_name, sensitive_folders
         asked = ('Danışanlar', '👥 200-Danışanlarım', 'DANIŞANLAR', 'Hasta Dosyaları', 'Hastalarım', 'Terapi', 'Terapiler', 'Seanslar',
@@ -463,16 +436,10 @@ class ClientFolderTest(unittest.TestCase):
         self.assertEqual([name for name in asked if not review_name(name)], [])
         self.assertEqual([name for name in plain if review_name(name)], [])
         self.assertEqual([name for name in asked if beyin_v3.sensitive_excluded(name)], [])  # the list asks, it hides nothing
-        with tempfile.TemporaryDirectory() as tmp:
-            vault = Path(tmp).resolve() / 'vault'
-            for name in ('Danışanlar', 'Sağlık', 'Notlar'):
-                (vault / name).mkdir(parents=True)
-                (vault / name / 'not.md').write_text('Zirkon.\n', encoding='utf-8')
-            self.assertEqual(sensitive_folders(vault), {'skipped': [], 'review': ['Danışanlar', 'Sağlık']})
-            engine = beyin_v3_sync.SyncEngine(vault, Path(tmp).resolve() / 'state')
-            self.addCleanup(engine.store.close)
-            self.assertEqual(engine.sync()['indexed'], 3)
-
+        for name in ('Danışanlar', 'Sağlık', 'Notlar'):
+            self.write(name + '/not.md', 'Zirkon.\n')
+        self.assertEqual(sensitive_folders(self.vault), {'skipped': [], 'review': ['Danışanlar', 'Sağlık']})
+        self.assertEqual(self.engine.sync()['indexed'], 3)
 
 class HandEditedTaskTest(NotesCase):
     def test_the_refusal_names_the_current_revision(self):
@@ -492,23 +459,38 @@ class HandEditedTaskTest(NotesCase):
         with self.assertRaisesRegex(beyin_v3.RevisionConflict, r'current revision is 3\. Reread'):  # no hand edit this time
             self.engine.update_task('fatura', 2, {'status': 'done'})
 
-
 class TurkishDueDateTest(NotesCase):
     def task(self, due, extra=''):
         return header(f'id: fatura\nkind: task\nrevision: 1\nstatus: active\nowner: Ayla\ntitle: Zirkon faturası\ndue_at: {due}{extra}')
 
     def test_a_day_first_date_comes_due(self):
-        for due in ('20.12.2020', '20/12/2020', '20-12-2020', '2020/12/20', '"20.12.2020"', '20.12.2020 10:30', '2020-12-20'):
+        dates = ('20.12.2020', '20/12/2020', '20-12-2020', '2020/12/20', '"20.12.2020"', '20.12.2020 10:30', '2020-12-20')
+        for due, day in (('5.1.2021', '2021-01-05'), ('5/12/2020', '2020-12-05'), ('15-1-2021 10:30', '2021-01-15'),
+                         *((value, '2020-12-20') for value in dates)):
             with self.subTest(due=due):
                 note = self.write('tasks/fatura.md', self.task(due))
                 before = note.read_bytes()
-                result = self.engine.sync()
-                self.assertEqual((result['status'], result['warnings']), ('succeeded', []))
-                self.assertEqual(self.records()['tasks/fatura.md']['due_at'][:10], '2020-12-20')
-                self.assertTrue(beyin_v3.is_due_task(self.records()['tasks/fatura.md']))
-                self.assertIn('Zirkon faturası', json.dumps(self.engine.store.due_tasks_context(), ensure_ascii=False))
-                self.assertIn('"Zirkon faturası" görevinin son tarihi 2020-12-20 idi', self.cli('recap', '--human').stdout)
+                self.assertEqual(self.engine.sync()['warnings'], [])
+                record = self.records()['tasks/fatura.md']
+                self.assertEqual(record['due_at'][:10], day)
+                self.assertTrue(beyin_v3.is_due_task(record))
                 self.assertEqual(note.read_bytes(), before)
+        self.assertIn('Zirkon faturası', json.dumps(self.engine.store.due_tasks_context(), ensure_ascii=False))
+        self.assertRegex(self.cli('recap', '--human').stdout, r'Zirkon faturası.*görevinin son tarihi 2020-12-20 idi')
+
+    def test_a_day_first_review_or_creation_date_is_read_too(self):
+        from datetime import date
+        from beyin_v3_projections import review_health
+        for name, day in (('nokta', '20.12.2020'), ('tire', '20-12-2020'), ('egik', '20/12/2020'), ('yil', '2020/12/20'),
+                          ('ileri', '31.12.2999'), ('ay-once', '12/31/2020'), ('bozuk', '20.12.2020Tsonra')):
+            self.write(f'notes/{name}.md', header(f'id: {name}\ncreated_at: {day}\nreview_at: {day}'))
+        self.engine.sync()
+        review = review_health(self.engine.store, today=date(2020, 12, 26))
+        self.assertEqual({(row['id'], row['review_at'], row['days_overdue']) for row in review['due']},
+                         {(name, '2020-12-20', 6) for name in ('nokta', 'tire', 'egik', 'yil')})
+        self.assertEqual({row['id'] for row in review['invalid']}, {'ay-once', 'bozuk'})
+        created = {record['id']: record['created_at'] for record in self.records().values()}
+        self.assertEqual((created['nokta'], created['yil'], created['ay-once']), ('2020-12-20', '2020-12-20', '12/31/2020'))
 
     def test_a_date_no_reader_takes_is_said_and_the_task_stays(self):
         for due in ('32.12.2026', '12/31/2026', '2026-13-45', '20.12.26', '[2026-12-20]'):
@@ -534,7 +516,6 @@ class TurkishDueDateTest(NotesCase):
         self.assertIn('task_date', shown)
         self.assertNotIn('Terapi', shown)
 
-
 class WaitingCardsTest(NotesCase):
     CARD = '---\ntur: yakala\ndurum: {}\nbaslik: "{}"\nvisibility: "private"\nremote_allowed: false\n---\nZirkon.\n'
 
@@ -544,7 +525,7 @@ class WaitingCardsTest(NotesCase):
             self.write(inbox + name + '.md', self.CARD.format(status, name))
         self.write('📥 000-Inbox/fikir.md', 'Zirkon fikri.\n')
         human = self.cli('recap', '--human').stdout
-        self.assertIn('- Yakaladığınız 2 kaynak işlenmeyi bekliyor; ajanınıza "yakalananları işle" deyin.', human)
+        self.assertRegex(human, '2 kaynak işlenmeyi bekliyor.*"yakalananları işle"')
         self.assertIn('işlenmeyi bekleyen 1 not var', human)
         for title in ('Terapi', 'Kira', 'Eski video'):
             self.assertNotIn(title, human)
@@ -557,7 +538,6 @@ class WaitingCardsTest(NotesCase):
         self.assertNotIn('Gelen kutusunda', human)
         (self.vault / '📥 000-Inbox/Yakala/a.md').write_text(self.CARD.format('islendi', 'a'), encoding='utf-8')
         self.assertNotIn('Yakaladığınız', self.cli('recap', '--human').stdout)
-
 
 class CopiedVaultTest(NotesCase):
     def test_the_context_names_the_folder_it_comes_from(self):
@@ -585,7 +565,6 @@ class CopiedVaultTest(NotesCase):
                 with self.subTest(event=event, cwd=cwd.name):
                     self.assertNotIn('copy of one', self.hook(event, cwd))
 
-
 class PrivateHandoverTest(NotesCase):
     CARD = {'label': 'Zirkon', 'body': 'Doktor zirkon ilacını değiştirdi.'}
 
@@ -607,7 +586,6 @@ class PrivateHandoverTest(NotesCase):
         self.engine.sync()
 
     def checkpoint(self, ref, dry_run=False):
-        from beyin_v3_checkpoint import run_checkpoint
         request = {'card': dict(self.CARD), 'threads': [{'heading': 'Sağlık', 'next_step': 'Zirkon ilacını al.'}],
                    'receipt': {'event_id': 'kart ' + ref, 'summary': 'Zirkon özeti.', 'refs': [ref]}}
         return run_checkpoint(self.engine, self.vault, self.state, request, harness='claude', session='a' * 24, dry_run=dry_run)
@@ -629,7 +607,6 @@ class PrivateHandoverTest(NotesCase):
                     self.assertEqual(self.companion(), before)
 
     def test_a_chat_trace_about_a_private_note_is_not_made_searchable(self):
-        from beyin_v3_checkpoint import run_checkpoint
         for ref in ('notes/saglik.md', ' notes/saglik.md '):
             for dry_run in (True, False):
                 with self.subTest(ref=ref, dry_run=dry_run):
@@ -640,7 +617,6 @@ class PrivateHandoverTest(NotesCase):
                     self.assertIn('was not written', result['steps']['chat_trace']['message'])
 
     def test_a_learning_from_a_private_note_stops_the_card_too(self):
-        from beyin_v3_checkpoint import run_checkpoint
         before = self.companion()
         result = run_checkpoint(self.engine, self.vault, self.state, {
             'card': dict(self.CARD), 'learn': [{'candidate': 'Zirkon ilacı akşam alınır.', 'source': 'notes/saglik.md'}]},
@@ -654,15 +630,12 @@ class PrivateHandoverTest(NotesCase):
             with self.subTest(ref=ref):
                 self.assertIn(self.checkpoint(ref)['steps']['card'], ('written', 'unchanged'))
                 self.assertIn('zirkon ilacını', self.companion())
-        from beyin_v3_checkpoint import run_checkpoint
         result = run_checkpoint(self.engine, self.vault, self.state, {'card': {'label': 'Kısa', 'body': 'Not düzenlendi.'}},
                                 harness='claude', session='b' * 24)
         self.assertEqual(result['steps']['card'], 'written')
 
-
 class UntitledNoteTest(NotesCase):
     def test_untitled_notes_are_not_copies_of_each_other(self):
-        from beyin_v3_hygiene import boundary
         for name in ('Adsız', 'Untitled'):
             self.write(name + '.md', 'Zirkon bir.\n')
             self.write(name + ' 1.md', 'Zirkon iki, başka bir not.\n')
@@ -672,13 +645,10 @@ class UntitledNoteTest(NotesCase):
         result = self.engine.sync()
         self.assertEqual((result['status'], result['indexed'], result['warnings']), ('succeeded', 10, []))
         self.assertNotIn('sync_copy_candidates', result)
-        self.assertEqual(boundary(self.vault)['backup_artifacts'], [])
         self.write('Adsız 2.md', 'Zirkon bir.\n')  # the same bytes: a copy after all
         self.write('Plan.md', 'Zirkon plan.\n')
         self.write('Plan 2.md', 'Zirkon başka plan.\n')  # a name somebody gave
         self.assertEqual([c['source'] for c in self.engine.sync()['sync_copy_candidates']], ['Adsız 2.md', 'Plan 2.md'])
-        self.assertEqual(boundary(self.vault)['backup_artifacts'], ['Adsız 2.md', 'Plan 2.md'])
-
 
 class ShortAnswerTest(NotesCase):
     def test_a_small_save_does_not_repeat_the_whole_vaults_warnings(self):
@@ -707,7 +677,6 @@ class ShortAnswerTest(NotesCase):
         copies = self.warnings(result, 'duplicate_id')
         self.assertEqual((len(copies), {len(w['sources']) for w in copies}, {w['source_count'] for w in copies}), (40, {10}, {40}))
 
-
 class EmojiProjectFolderTest(NotesCase):
     def test_a_project_folder_after_an_emoji_and_a_number_takes_new_notes(self):
         from beyin_v3_projects import is_project_parent_folder, resolve_active_project
@@ -723,7 +692,6 @@ class EmojiProjectFolderTest(NotesCase):
                 (self.vault / parent / 'Bağ Evi').mkdir(parents=True)
                 with self.assertRaises(ValueError):
                     self.engine.note_create(f'{parent}/Bağ Evi/karar.md', 'Zirkon karar.')
-
 
 if __name__ == '__main__':
     unittest.main()

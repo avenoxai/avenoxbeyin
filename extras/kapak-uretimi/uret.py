@@ -67,9 +67,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-# ---------------------------------------------------------------------------------------------
 # Tek yer: model adları, fiyatlar ve ölçümler eskir. Değiştirirken tarihini de güncelle.
-# ---------------------------------------------------------------------------------------------
 API_TABAN = 'https://api.openai.com/v1'
 API_MODELLER = {  # takma ad -> tam ad (3 Aralık 2026)
     'sunburst': 'gpt-image-2.6-sunburst',  # sahne mantığı daha sağlam, varsayılan
@@ -113,9 +111,8 @@ KIRP_DESEN = re.compile(r'(?<![A-Za-z0-9])s[k]-[A-Za-z0-9_*\-]{6,}')  # hata met
 
 # Ctrl-C ile durdurulunca kurulur: yeni API isteği ya da yeni codex süreci başlatılmaz.
 KESILDI = threading.Event()
-# Sinyal işleyicisi için kilitsiz işaret: KESILDI.set() kendi kilidini alır, işleyici onun ortasına
-# gelirse aynı kilidi ikinci kez isteyip takılırdı. sinyal: alınan ilk durdurma sinyali. ertele: koşu döngüsü
-# sürerken işleyici yükseltmez, yalnız işaret bırakır (calistir'a bak).
+# Sinyal işleyicisi için kilitsiz işaret: KESILDI.set() kilit alır, işleyici onun ortasına gelirse takılırdı.
+# sinyal: alınan ilk durdurma sinyali. ertele: koşu döngüsü sürerken işleyici yükseltmez (calistir'a bak).
 DURDURMA = {'basladi': False, 'ertele': False, 'sinyal': None}
 
 
@@ -205,9 +202,6 @@ def temizle(text, key=''):
     return KIRP_DESEN.sub('[gizli]', text)
 
 
-# ---------------------------------------------------------------------------------------------
-# Görsel başlığı (PNG ve JPEG), stdlib ile
-# ---------------------------------------------------------------------------------------------
 PNG_IMZA = b'\x89PNG\r\n\x1a\n'
 JPEG_SOF = set(range(0xC0, 0xD0)) - {0xC4, 0xC8, 0xCC}
 
@@ -263,19 +257,10 @@ def gorsel_bilgi(path):
     raise ValueError('WebP, PNG değil' if gorsel_turu(data) == 'image/webp' else 'PNG ya da JPEG değil')
 
 
-# ---------------------------------------------------------------------------------------------
-# JPG dönüştürücü: sırayla ffmpeg, (macOS) sips; ikisi de yoksa açıkça söyler
-# ---------------------------------------------------------------------------------------------
 def yoldan_bul(ad):
-    """`ad` programının PATH'teki mutlak yolu ya da None.
-
-    shutil.which Windows'ta önce bulunduğun klasöre bakar (çoğu zaman not kasası ya da bu skill'in
-    klasörü) ve göreli PATH girdilerini her yerde izler; oraya bırakılmış bir ffmpeg.exe ya da
-    codex.cmd çalışırdı. Burada yalnız mutlak PATH girdileri taranır, bulunduğun klasörü gösteren
-    girdi de atlanır."""
-    yol_listesi = os.environ.get('PATH')
-    if yol_listesi is None:
-        yol_listesi = os.defpath
+    """Yalnız mutlak PATH girdilerinde ara. Kasaya bırakılmış bir programı çalıştırmamak için
+    bulunduğun klasörü atla. shutil.which Windows'ta önce bu klasöre bakabilir."""
+    yol_listesi = os.environ.get('PATH', os.defpath)
     try:
         burasi = os.path.normcase(os.path.realpath(os.getcwd()))
     except (OSError, ValueError):
@@ -286,9 +271,9 @@ def yoldan_bul(ad):
         if not any(ad.lower().endswith(u.lower()) for u in uzantilar):
             adlar = [ad + u for u in uzantilar]
     for girdi in yol_listesi.split(os.pathsep):
-        girdi = girdi.strip().strip('"')
-        if not girdi or not os.path.isabs(girdi) or (os.name == 'nt' and not os.path.splitdrive(girdi)[0]):
+        if not mutlak_girdi(girdi):
             continue
+        girdi = girdi.strip().strip('"')
         try:
             if burasi is not None and os.path.normcase(os.path.realpath(girdi)) == burasi:
                 continue
@@ -344,17 +329,15 @@ def jpg_yap(src, dst, width, height, alpha, kirp=False, zemin='0a0a0a', sinir=No
         return False, ('görselde saydamlık (alfa) var; sips bunu düzleştiremez ve gri leke bırakabilir. '
                        'ffmpeg kur, sonra yeniden dene')
     for quality in (88, 75, 60, 45):
+        sw, sh = width, height
         if kirp:
             info = gorsel_bilgi(src)
             scale = max(width / info['genislik'], height / info['yukseklik'])
             sw, sh = math.ceil(info['genislik'] * scale), math.ceil(info['yukseklik'] * scale)
-            ok, err = _kos([binary, '-s', 'format', 'jpeg', '-s', 'formatOptions', str(quality),
-                            '-z', str(sh), str(sw), str(src), '--out', str(dst)])
-            if ok:
-                ok, err = _kos([binary, '-c', str(height), str(width), str(dst), '--out', str(dst)])
-        else:
-            ok, err = _kos([binary, '-s', 'format', 'jpeg', '-s', 'formatOptions', str(quality),
-                            '-z', str(height), str(width), str(src), '--out', str(dst)])
+        ok, err = _kos([binary, '-s', 'format', 'jpeg', '-s', 'formatOptions', str(quality),
+                        '-z', str(sh), str(sw), str(src), '--out', str(dst)])
+        if ok and kirp:
+            ok, err = _kos([binary, '-c', str(height), str(width), str(dst), '--out', str(dst)])
         if not ok:
             return False, 'sips hatası: ' + err
         if not sinir or dst.stat().st_size <= sinir:
@@ -362,9 +345,6 @@ def jpg_yap(src, dst, width, height, alpha, kirp=False, zemin='0a0a0a', sinir=No
     return False, f'JPG {sinir // 1024} KB sınırının altına inmedi'
 
 
-# ---------------------------------------------------------------------------------------------
-# İş tanımı
-# ---------------------------------------------------------------------------------------------
 def okuma_nedeni(path, exc):
     """Dosya neden okunamadı ve ne yapmalı; içeriği yazılmaz."""
     if os.path.isdir(path):
@@ -564,9 +544,17 @@ def kaynak_satirlari(job):
     return lines
 
 
-# ---------------------------------------------------------------------------------------------
-# Ortak çıktı: manifest, galeri, önizleme, atlama kuralı
-# ---------------------------------------------------------------------------------------------
+def _kuru_liste(jobs, referanslar=True):
+    for job in jobs:
+        print(f"  {job['id']}: {len(job['prompt'])} karakter"
+              + (f", {len(job['refs'])} referans" if referanslar else '')
+              + (f" | {job['variation'][:90]}" if job.get('variation') else ''))
+        for line in kaynak_satirlari(job):
+            print(line)
+    print('Hiçbir şey üretilmedi (--kuru).')
+    return 0
+
+
 class Cikti:
     def __init__(self, out, yol):
         self.out = Path(out).expanduser()
@@ -598,25 +586,15 @@ class Cikti:
         return hashlib.md5(data).hexdigest()
 
     def bitti_mi(self, job):
-        """Bu iş yeniden çalıştırmada atlanır mı? Yalnız dosya var VE kaydı başarılıysa ya da dosyayı bu
-        betik koymadıysa."""
-        md5 = self.dosya_md5(job['id'])
-        if md5 is None:
-            return False
-        row = self.rows.get(job['id'])
-        if row is None:
-            return True  # elle konmuş dosya: üstüne yazma
-        # Bitmiş bir işin dosyası sonradan değiştiyse (elle düzeltme) yine atlanır: üstüne yazmak hem
-        # düzeltmeyi siler hem yeniden ücret çıkarır. calistir() bunu uyarı olarak basar. Hatalı ya da kopya
-        # işin yerine sonradan konan dosya da (md5'i kayıttakinden farklı) elle konmuş sayılır.
-        return row.get('durum') in DURUM_BITTI or row.get('md5') != md5
+        return self.korunan_md5(job['id']) is not None
 
-    def elle_degismis(self, job):
-        """Bitmiş işin dosyası manifest'teki md5'ten farklı mı (üretimden sonra elle değiştirilmiş)?"""
-        row = self.rows.get(job['id'])
-        if not row or row.get('durum') not in DURUM_BITTI or not row.get('md5'):
-            return False
-        return self.dosya_md5(job['id']) not in (None, row['md5'])
+    def korunan_md5(self, rid):
+        """Bitmiş veya elle konmuş dosyanın özeti. Hatalı ya da kopya işin yerine konan da korunur."""
+        md5 = self.dosya_md5(rid)
+        row = self.rows.get(rid)
+        if row and row.get('durum') not in DURUM_BITTI and row.get('md5') == md5:
+            return None
+        return md5
 
     def kaydet(self, row=None):
         if row is not None and row.get('durum') == 'hata':
@@ -646,34 +624,17 @@ class Cikti:
             for row in self.rows.values():
                 if row.get('md5') and row.get('durum') in ('tamam', 'kopya'):
                     groups.setdefault(row['md5'], []).append(row['id'])
-            dups = set()
-            for ids in groups.values():
-                if len(ids) > 1:
-                    dups.update(ids)
+            dups = {rid: ids for ids in groups.values() if len(ids) > 1 for rid in ids}
             for rid, row in self.rows.items():
                 if rid in dups:
                     row['durum'] = 'kopya'
                     row['hata'] = 'aynı görsel birden çok işte (md5 aynı): ' + ', '.join(sorted(
-                        i for i in dups if self.rows[i].get('md5') == row['md5'] and i != rid))
+                        i for i in dups[rid] if self.rows[i].get('md5') == row['md5'] and i != rid))
                 elif row.get('durum') == 'kopya':
                     row['durum'] = 'tamam'
                     row.pop('hata', None)
             self._yaz()
             return sorted(dups)
-
-    def onizleme(self, row, png):
-        """1280 genişlikte opak önizleme JPG'si; dönüştürücü yoksa not düşer."""
-        try:
-            info = gorsel_bilgi(png)
-        except (OSError, ValueError):
-            return
-        height = max(2, int(round(info['yukseklik'] * 1280 / info['genislik'] / 2)) * 2)
-        ok, why = jpg_yap(png, self.out / 'onizleme' / f"{row['id']}.jpg", 1280, height, info['alfa'])
-        if ok:
-            row['onizleme'] = f"onizleme/{row['id']}.jpg"
-        else:
-            row.pop('onizleme', None)
-            row.setdefault('notlar', []).append('önizleme yok: ' + why)
 
     def galeri(self):
         cards = []
@@ -694,14 +655,16 @@ class Cikti:
             cards.append(f'<figure class="{html.escape(row.get("durum", ""))}">{body}'
                          f'<figcaption><b>{label}</b><br><small>{meta}</small></figcaption></figure>')
         title = html.escape(self.out.name)
-        (self.out / 'index.html').write_text(
+        gallery = (
             '<!doctype html><meta charset="utf-8"><title>' + title + '</title>'
             '<style>body{background:#111;color:#eee;font:14px system-ui,sans-serif;margin:24px}'
             'main{display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:18px}'
             'figure{margin:0}img{width:100%;border-radius:6px;display:block}'
             'figcaption{padding:6px 2px;opacity:.85}.hata img,.kopya img{outline:3px solid #c33}'
             '.yok{aspect-ratio:16/9;display:grid;place-items:center;background:#222;border-radius:6px}</style>'
-            f'<h1>{title}</h1><main>' + ''.join(cards) + '</main>\n', encoding='utf-8')
+            f'<h1>{title}</h1><main>' + ''.join(cards) + '</main>\n'
+        )
+        yerine_yaz(self.out / 'index.html', gallery.encode('utf-8'))
 
 
 def satir(job, yol):
@@ -713,17 +676,22 @@ def satir(job, yol):
             'varyasyon': job.get('variation')}
 
 
+def _hata(row, message, started=None):
+    row.update(durum='hata', hata=message)
+    if started is not None:
+        row['sure_sn'] = round(time.monotonic() - started, 1)
+    return row
+
+
 def bitir_satir(cikti, row, png, started):
     """Kaydedilmiş PNG'yi ölç, satıra yaz. Geçersizse hata döndürür."""
     row['sure_sn'] = round(time.monotonic() - started, 1)
     try:
         info = gorsel_bilgi(png)
     except (OSError, ValueError) as exc:
-        row.update(durum='hata', hata=f'geçerli görsel değil: {exc}')
-        return row
+        return _hata(row, f'geçerli görsel değil: {exc}')
     if info['bicim'] != 'png':
-        row.update(durum='hata', hata=f"dosya PNG değil ({info['bicim']})")
-        return row
+        return _hata(row, f"dosya PNG değil ({info['bicim']})")
     row.update(durum='tamam', gercek_boyut=[info['genislik'], info['yukseklik']], alfa=info['alfa'],
                bayt=info['bayt'], md5=info['md5'])
     row.pop('hata', None)
@@ -735,7 +703,14 @@ def bitir_satir(cikti, row, png, started):
     if info['bayt'] < KUCUK_PNG:
         notes.append(f"çok küçük dosya ({info['bayt'] // 1024} KB): görsel aracı yerine kodla çizilmiş olabilir, aç ve bak")
     row['notlar'] = notes
-    cikti.onizleme(row, png)
+    preview = f"onizleme/{row['id']}.jpg"
+    height = max(2, round(info['yukseklik'] * 1280 / info['genislik'] / 2) * 2)
+    ok, why = jpg_yap(png, cikti.out / preview, 1280, height, info['alfa'])
+    if ok:
+        row['onizleme'] = preview
+    else:
+        row.pop('onizleme', None)
+        notes.append('önizleme yok: ' + why)
     return row
 
 
@@ -746,17 +721,19 @@ def calistir(jobs, cikti, yol, paralel, force, worker, run_info):
         die(f"{out / 'manifest.json'} bir dosya değil, klasör; başka yere taşı ya da yeni bir --out ver")
     out.mkdir(parents=True, exist_ok=True)
     (out / 'istek').mkdir(exist_ok=True)
-    todo, rows_done = [], 0
+    todo = []
     for job in jobs:
-        if not force and cikti.bitti_mi(job):
+        md5 = None if force else cikti.korunan_md5(job['id'])
+        if md5 is not None:
             old = cikti.rows.get(job['id'])
             if old and old.get('istek_sha256') and old['istek_sha256'] != satir(job, yol)['istek_sha256']:
                 print(f"  uyarı {job['id']}: istek değişmiş ama görsel var, atlandı (yeni tur için yeni --out "
                       f"ya da --yeniden)", file=sys.stderr)
-            if cikti.elle_degismis(job):
+            finished = old and old.get('durum') in DURUM_BITTI
+            if finished and old.get('md5') and old['md5'] != md5:
                 print(f"  uyarı {job['id']}: dosya üretimden sonra değişmiş, üstüne yazılmadı (yeniden üretmek "
                       f"için --yeniden)", file=sys.stderr)
-            if old is None or old.get('durum') not in DURUM_BITTI:
+            if not finished:
                 row = satir(job, yol)
                 bitir_satir(cikti, row, out / row['dosya'], time.monotonic())
                 notlar = [row.pop('hata')] if row['durum'] == 'hata' else []  # PNG değil
@@ -765,7 +742,7 @@ def calistir(jobs, cikti, yol, paralel, force, worker, run_info):
                 if notlar or old:
                     print(f"  uyarı {job['id']}: {', '.join(['elle konmuş görünen dosya var', *notlar])}, üstüne yazılmadı "
                           f"(yeniden üretmek için dosyayı başka yere taşı)", file=sys.stderr)
-                row.update(durum='atlandi', md5=cikti.dosya_md5(job['id']))
+                row.update(durum='atlandi', md5=md5)
                 cikti.kaydet(row)
             continue
         todo.append(job)
@@ -781,21 +758,16 @@ def calistir(jobs, cikti, yol, paralel, force, worker, run_info):
         try:
             return worker(job)
         except Exception as exc:  # noqa: BLE001 (koşunun geri kalanı sürmeli)
-            row = satir(job, yol)
-            row.update(durum='hata', hata=f'beklenmeyen hata ({type(exc).__name__})')
-            return row
+            return _hata(satir(job, yol), f'beklenmeyen hata ({type(exc).__name__})')
 
     pool = cf.ThreadPoolExecutor(max_workers=max(1, paralel))
-    futures, eski_isleyiciler = {}, {}
-    # Koşu sürerken gelen durdurma (SIGTERM, SIGHUP, Ctrl-C) işleyicide ajanları hemen durdurur ama istisna
-    # yükseltmez: işareti bırakır, döngü onu kilit tutmadığı bir yerde görüp Sonlandirildi'yi kendisi yükseltir.
-    # İşleyiciden yükselen istisna ana iş parçacığını standart kütüphanenin bir kilidini aldığı anda yakalayabilir
-    # (havuzun semaforu, bir future'ın koşulu, Event): kilit bırakılmaz, işi biten iş parçacığı o kilitte takılır,
-    # havuz onu sonsuza dek bekler ve durdurulan koşu hiç bitmez.
+    futures, eski_isleyiciler = [], {}
+    # İşleyici ajanları hemen durdurur. Havuzun kilidi eldeyken istisna yükseltmek kilidi
+    # bırakmadan çıkabileceği için Sonlandirildi'yi havuz kapandıktan sonra yükselt.
     DURDURMA['ertele'] = True
     try:
         eski_isleyiciler = _sonlandirmayi_yakala()
-        futures = {pool.submit(guvenli, job): job for job in todo}
+        futures = [pool.submit(guvenli, job) for job in todo]
         bekleyen = set(futures)
         while bekleyen and DURDURMA['sinyal'] is None:
             biten, bekleyen = cf.wait(bekleyen, timeout=0.2, return_when=cf.FIRST_COMPLETED)
@@ -803,10 +775,9 @@ def calistir(jobs, cikti, yol, paralel, force, worker, run_info):
                 row = future.result()
                 cikti.kaydet(row)
                 results.append(row)
-                rows_done += 1
                 tail = row.get('hata') or f"{row.get('sure_sn', 0)} sn" + (
                     f", {row['usd']} $" if row.get('usd') is not None else '')
-                print(f"  [{rows_done}/{len(todo)}] {row['id']}: {row['durum']} {temizle(tail)}", flush=True)
+                print(f"  [{len(results)}/{len(todo)}] {row['id']}: {row['durum']} {temizle(tail)}", flush=True)
     except KeyboardInterrupt:  # işleyici kurulamadıysa Python'un kendi Ctrl-C'si
         durdur_hepsi()
         raise
@@ -818,9 +789,7 @@ def calistir(jobs, cikti, yol, paralel, force, worker, run_info):
                           'kaydedilir, aynı komutla kalanlar üretilir', file=sys.stderr)
                 except (OSError, ValueError):
                     pass
-            # Bu bekleyişi ilk durdurma kesmez (ajanlar durduruldu, yolda olan API isteği biter); bir hatadan
-            # sonra (kapanan stdout, dolu disk) işler beklenirken gelen durdurma da ajanları durdurur ve
-            # aşağıda bildirilir. İkinci durdurma beklemeden çıkar (_hemen_cik).
+            # İlk durdurmada yoldaki API isteğini bekle. İkincisi hemen çıkar.
             pool.shutdown(wait=True, cancel_futures=True)
             kayitli = {id(r) for r in results}
             for future in futures:  # durdurma sırasında biten işler de manifest'e girsin
@@ -836,7 +805,6 @@ def calistir(jobs, cikti, yol, paralel, force, worker, run_info):
         finally:
             _isleyicileri_geri_koy(eski_isleyiciler)
             DURDURMA['ertele'] = False
-            # Durdurma nereye denk gelirse gelsin (başka bir hatadan sonra da) çıkış kodu 128+n olur.
             if DURDURMA['sinyal'] is not None:
                 raise Sonlandirildi(DURDURMA['sinyal'])
     made = sum(r['durum'] == 'tamam' for r in results)
@@ -853,14 +821,10 @@ def calistir(jobs, cikti, yol, paralel, force, worker, run_info):
     return 1 if failed or duplicates else 0
 
 
-# ---------------------------------------------------------------------------------------------
 # API yolu
-# ---------------------------------------------------------------------------------------------
 def api_url_dogrula(base):
     parsed = urllib.parse.urlparse(base)
-    # Plain http only to this machine: a literal loopback address, or the name localhost, which
-    # yerel_baglan dials as 127.0.0.1 / [::1] without resolving it (it may resolve elsewhere, and
-    # the key would go to whoever holds that address).
+    # Düz http yalnız bu makineye: yerel_baglan localhost adını DNS'e sormaz, anahtar başka adrese gidemez.
     local = parsed.hostname in YEREL_ADRESLER or localhost_mu(parsed.hostname)
     if parsed.scheme == 'https' or (parsed.scheme == 'http' and local):
         return base.rstrip('/')
@@ -901,7 +865,6 @@ def api_call(job, key, base, timeout, durdur):
         url = base + '/images/edits'
     else:
         body, kind, url = json.dumps(dict(fields)).encode('utf-8'), 'application/json', base + '/images/generations'
-    last = 'bilinmeyen hata'
     for attempt in range(len(BACKOFF) + 1):
         if KESILDI.is_set():
             return None, 'gönderilmedi: koşu durduruldu (Ctrl-C)'
@@ -914,7 +877,7 @@ def api_call(job, key, base, timeout, durdur):
                 return json.loads(resp.read()), None
         except urllib.error.HTTPError as exc:
             try:
-                err = json.loads(exc.read()).get('error') or {}
+                err = json.loads(exc.read()).get('error')
             except (ValueError, AttributeError, OSError):
                 err = {}
             finally:
@@ -922,7 +885,7 @@ def api_call(job, key, base, timeout, durdur):
             if not isinstance(err, dict):
                 err = {}
             code = str(err.get('code') or err.get('type') or '')
-            detail = temizle(str(err.get('message') or ''), key)[:200]  # önce temizle, sonra kısalt
+            detail = temizle(err.get('message'), key)[:200]  # önce temizle, sonra kısalt
             last = (f"HTTP {exc.code} {HTTP_ACIKLAMA.get(exc.code, '')}{' (' + code + ')' if code else ''}".strip()
                     + (': ' + detail if detail else ''))
             if exc.code == 401 or code == 'insufficient_quota':
@@ -932,7 +895,7 @@ def api_call(job, key, base, timeout, durdur):
                 return None, last
             if exc.code not in RETRY_STATUS:
                 return None, last
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        except (OSError, ValueError) as exc:
             last = f'bağlantı hatası ({type(exc).__name__})'
         if attempt < len(BACKOFF) and KESILDI.wait(BACKOFF[attempt]):
             return None, 'gönderilmedi: koşu durduruldu (Ctrl-C)'
@@ -975,13 +938,7 @@ def cmd_api(args):
         print(f"Kaba tahmin: {len(todo)} x {TAHMIN_USD} $ = ~{len(todo) * TAHMIN_USD:.2f} $. Dayanak: tek ölçüm "
               f"({OLCUM['tarih']}), 2048x1152, high, 4 referans görsel başı ~{OLCUM['gorsel_basi_usd']} $. "
               'Boyut, kalite ve referans sayısı değişince tutar değişir; fiyatı kendi hesabından doğrula.')
-        for job in jobs:
-            print(f"  {job['id']}: {len(job['prompt'])} karakter, {len(job['refs'])} referans"
-                  + (f" | {job['variation'][:90]}" if job.get('variation') else ''))
-            for line in kaynak_satirlari(job):
-                print(line)
-        print('Hiçbir şey üretilmedi (--kuru).')
-        return 0
+        return _kuru_liste(jobs)
     key = api_key()
     base = api_url_dogrula(args.api_url)
     durdur = threading.Event()
@@ -993,13 +950,11 @@ def cmd_api(args):
         started = time.monotonic()
         resp, error = api_call(job, key, base, args.zaman_asimi, durdur)
         if error:
-            row.update(durum='hata', hata=temizle(error, key), sure_sn=round(time.monotonic() - started, 1))
-            return row
+            return _hata(row, temizle(error, key), started)
         try:
-            png.write_bytes(base64.b64decode(resp['data'][0]['b64_json']))
+            yerine_yaz(png, base64.b64decode(resp['data'][0]['b64_json']))
         except (KeyError, IndexError, TypeError, ValueError):
-            row.update(durum='hata', hata='yanıtta görsel yok')
-            return row
+            return _hata(row, 'yanıtta görsel yok')
         row.update(kullanim=resp.get('usage'), usd=cost(resp.get('usage')), donen_boyut=resp.get('size'))
         return bitir_satir(cikti, row, png, started)
 
@@ -1007,9 +962,7 @@ def cmd_api(args):
                     {'model': jobs[0]['model'], 'paralel': paralel})
 
 
-# ---------------------------------------------------------------------------------------------
 # Codex yolu
-# ---------------------------------------------------------------------------------------------
 CANLI = set()
 # Yeniden girilebilir: ön denetimde ana iş parçacığı kilidi tutarken gelen sinyalin işleyicisi de alabilsin.
 CANLI_KILIT = threading.RLock()
@@ -1027,7 +980,7 @@ def surec_oldur(proc):
             subprocess.run([taskkill, '/F', '/T', '/PID', str(proc.pid)], capture_output=True, check=False)
         else:
             os.killpg(proc.pid, signal.SIGKILL)
-    except (OSError, ProcessLookupError):
+    except OSError:
         try:
             proc.kill()
         except OSError:
@@ -1059,25 +1012,18 @@ def _hemen_cik(signum):
 
 
 def _sonlandirmayi_yakala():
-    """SIGTERM ve SIGHUP'u (Windows'ta SIGBREAK) Ctrl-C gibi ele al: alt süreçler kendi oturumlarında
-    çalıştığı için betiğin grubuna giden sinyal onlara ulaşmaz; temizlenmezlerse sahipsiz kalırlar.
-    Ctrl-C de aynı işleyiciden geçer: durdurma sürerken gelen ikinci sinyal, hangisi olursa olsun, beklemeden
-    çıkar (yoksa çıkışta yolda olan istek beklenirdi). Eski işleyicileri döndürür. Yok sayılan bir sinyale
-    (nohup, arka plan) dokunmaz."""
+    """Ayrı oturumdaki ajanlara betiğin sinyali ulaşmaz. İlk sinyalde onları durdur, ikincide hemen çık.
+    Yok sayılan sinyallere dokunmadan eski işleyicileri döndür."""
     if threading.current_thread() is not threading.main_thread():
         return {}
 
     def isleyici(signum, frame):
         if DURDURMA['basladi'] or KESILDI.is_set():
-            _hemen_cik(signum)  # durdurma zaten sürüyor ve yine isteniyor: yolda olanı bekleme
-        # Ajanları burada durdur: sinyal ana iş parçacığını hangi satırda yakalarsa yakalasın (bir hatadan
-        # sonra işler beklenirken de) çocuklar sahipsiz kalmaz. durdur_hepsi kilit almadan önce işareti kurar.
-        DURDURMA['sinyal'] = signum  # istisna yutulsa da (aşağıda) main çıkış kodunu buradan bilir
+            _hemen_cik(signum)
+        DURDURMA['sinyal'] = signum  # Python istisnayı yutsa da main çıkış kodunu buradan bilir
         durdur_hepsi()
         if DURDURMA['ertele']:  # koşu döngüsü: istisnayı kilit tutmayan bir yerde calistir yükseltir
             return
-        # Döngü dışında (ön denetim) yükselt: bekleyen alt süreç beklemesini keser. Python bu istisnayı bir
-        # sonlandırıcının (weakref geri çağrısı, __del__) içine denk gelirse yutar; main yine 128+n döndürür.
         raise Sonlandirildi(signum)
     eski = {}
     for ad in ('SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'):
@@ -1105,6 +1051,26 @@ def _ayri_grup():
     """Alt süreci kendi grubunda başlat: zaman aşımında bütün ağacı durdurabilmek için."""
     return ({'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == 'nt'
             else {'start_new_session': True})
+
+
+def _ajan_bekle(proc, row, started, zaman_asimi, prompt=None):
+    """Codex isteği stdin'den alır. agy kendi süresini izler. Zaman aşımında satıra hatayı yazıp None döndür."""
+    with CANLI_KILIT:
+        CANLI.add(proc)
+        if KESILDI.is_set():  # durdurma Popen ile bu satır arasına denk geldiyse
+            surec_oldur(proc)
+    try:
+        if prompt is None:
+            return proc.communicate(timeout=zaman_asimi + AGY_PAYI)
+        return proc.communicate(prompt.encode('utf-8'), timeout=zaman_asimi)
+    except subprocess.TimeoutExpired:
+        surec_oldur(proc)
+        proc.wait()
+        _hata(row, f'zaman aşımı ({zaman_asimi:g} sn), süreç durduruldu', started)
+        return None
+    finally:
+        with CANLI_KILIT:
+            CANLI.discard(proc)
 
 
 def mutlak_girdi(girdi):
@@ -1185,7 +1151,7 @@ CMD_OZEL = '&|<>^%!"'  # cmd.exe komut satırında böler, yönlendirir ya da de
 def cmd_sorunu(command):
     """codex bir .cmd/.bat sarmalayıcısıysa (Windows'ta npm kurulumu) komut satırını cmd.exe ayrıştırır
     ve subprocess bu karakterleri kaçışlamaz. Böyle bir argüman varsa Türkçe neden, yoksa ''."""
-    if Path(command[0]).suffix.lower() not in ('.cmd', '.bat'):
+    if not cmd_mi(command[0]):
         return ''
     for arg in command:
         bad = sorted({c for c in arg if c in CMD_OZEL or ord(c) < 32})
@@ -1196,10 +1162,7 @@ def cmd_sorunu(command):
     return ''
 
 
-# Dar kipte kapatılan Codex özellikleri: uygulama bağlayıcıları, eklentiler (paketli olanlar tarayıcı ve
-# bilgisayar kullanımı getirir), tarayıcı, alt ajanlar (0.174'te araçlar yine sunuluyor; aynı sandbox ve onay
-# kuralı geçerli), hedefler. Kapak bunları kullanmaz; görsel aracı
-# (image_generation) ve kopyalama için kabuk açık kalır. Bu Codex'te olmayan ad verilmez: bilinmeyen ad hata.
+# Yalnız kurulu Codex'in tanıdığı özellikleri kapat. Görsel aracı ve kopyalama için kabuk açık kalır.
 KAPALI_OZELLIKLER = ('apps', 'plugins', 'remote_plugin', 'computer_use', 'browser_use', 'browser_use_external',
                      'in_app_browser', 'multi_agent', 'multi_agent_v2', 'goals')
 
@@ -1380,7 +1343,7 @@ def yerine_yaz(path, data):
     """Aynı klasörde yeni, tahmin edilemeyen adlı bir dosyaya yaz, sonra yerine taşı: hedefte duran bir
     bağlantı izlenmez (bağlantının kendisi değişir), yarım dosya kalmaz."""
     path = Path(path)
-    tmp = path.with_name(f'.{path.name}.{uuid.uuid4().hex[:12]}.tmp')
+    tmp = path.with_name(f'.{uuid.uuid4().hex[:12]}.tmp')
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
     fd = os.open(tmp, flags, 0o666)
     try:
@@ -1406,17 +1369,11 @@ def cmd_codex(args):
     print(f"Codex yolu: {len(jobs)} iş, üretilecek {len(todo)}, ajan modeli {args.model}, "
           f"istenen {jobs[0]['size']}, paralel {paralel} -> {cikti.out}")
     if args.kuru:
-        dalga = math.ceil(len(todo) / paralel) if todo else 0
+        dalga = math.ceil(len(todo) / paralel)
         print(f"Para harcamaz, Codex üyeliğinin kotasından düşer. Süre kaba tahmini: {dalga} dalga x "
               f"~{OLCUM['codex_sn'] // 60} dk (tek ölçüm, {OLCUM['tarih']}: iş başı ~2 dk). Codex isteği "
               f"yeniden yazar ve boyutu kendisi seçebilir (ölçümde {OLCUM['codex_donen_boyut']} döndü).")
-        for job in jobs:
-            print(f"  {job['id']}: {len(job['prompt'])} karakter, {len(job['refs'])} referans"
-                  + (f" | {job['variation'][:90]}" if job.get('variation') else ''))
-            for line in kaynak_satirlari(job):
-                print(line)
-        print('Hiçbir şey üretilmedi (--kuru).')
-        return 0
+        return _kuru_liste(jobs)
     binary = codex_bul(args.codex_bin)
     if not binary:
         die('codex bulunamadı. Kurulum: https://developers.openai.com/codex (sonra: codex login). '
@@ -1426,10 +1383,8 @@ def cmd_codex(args):
               'çıkabilir. İstek ya da referans görseller dışarıdan geldiyse (paket, paylaşılan not, başkasının '
               'görseli) kullanma.', file=sys.stderr)
     (cikti.out / 'kayit').mkdir(parents=True, exist_ok=True)
-    # Koşunun geçici kökü: referans kopyaları (ref/) ve her işin ajan klasörü (is-*). Ajanın kabuk komutları
-    # yalnız kendi iş klasörüne yazabilir: geçici klasör ve /tmp yazılabilir kökler arasından çıkarılır. Betiğin
-    # sonradan yazdığı hiçbir dosya (manifest, istek, kayıt, önizleme, galeri, görsel, referans kopyası) bir
-    # ajanın yazabildiği yerde durmaz; ajanın oraya koyduğu bir bağlantı betiği dışarı yazdıramaz.
+    # Ajanın bağlantı koyabildiği iş klasöründe betik hiçbir dosya yazmamalı.
+    # Referans kopyaları ve çıktı klasörü de ajanın yazabildiği alanın dışında kalır.
     kosu, kisitlar, ref_kopyalari, ref_hatalari = [], [], {}, {}
     # Ön denetim de alt süreç başlatır: ona gelen durdurma da çocukları durdursun, geçici kopyaları silsin.
     eski_isleyiciler = _sonlandirmayi_yakala()
@@ -1444,9 +1399,7 @@ def cmd_codex(args):
                     die(f'Codex\'in sandbox dışında çalışan araçları bu koşu için kapatılamadı: {exc}. Ajan '
                         'başlatılmadı. `codex mcp list` ve `codex features list` çıktısına bak; Codex\'i güncellemek '
                         'çoğu zaman çözer. İsteğe ve referanslara güveniyorsan --sandbox danger-full-access')
-            # Referanslar hiçbir ajan başlamadan kopyalanır, üretilmiş adlarla: paketin seçtiği dosya adı komut
-            # satırına çıkmaz (Windows'ta codex.cmd'nin satırını cmd.exe ayrıştırır) ve ajanlar başladıktan
-            # sonra bu klasöre hiç yazılmaz.
+            # Ajanlar başlamadan kopyala. Paketin seçtiği ad cmd.exe komut satırına çıkmasın.
             ref_klasoru = kosu[0] / 'ref'
             ref_klasoru.mkdir()
             for job in todo:
@@ -1480,13 +1433,9 @@ def cmd_codex(args):
             log_path = cikti.out / 'kayit' / f"{job['id']}.log"
             started = time.monotonic()
             if KESILDI.is_set():
-                row.update(durum='hata', hata='başlatılmadı: koşu durduruldu (Ctrl-C)')
-                return row
-            # Varsayılan workspace-write: ajanın kabuk komutları yalnız kendi iş klasörüne (cwd) yazar, ağa
-            # çıkamaz. İstek ve referanslar dışarıdan gelebilir. --ignore-rules: kullanıcının Codex "allow"
-            # kuralına uyan bir komut sandbox dışında, sorusuz çalışır; dar kipte kullanıcının kuralları
-            # uygulanmaz. kisitlar: sandbox dışında çalışan yükseltme, MCP sunucuları ve eklentiler kapalı.
-            # danger-full-access'te aşılacak bir sandbox yok: orada kullanıcının yasak kuralları geçerli kalır.
+                return _hata(row, 'başlatılmadı: koşu durduruldu (Ctrl-C)')
+            # Bir "allow" kuralı komutu sandbox dışında çalıştırabilir. Yalnız dar kipte kuralları
+            # yok say ki tam erişimde kullanıcının yasakları geçerli kalsın.
             command = [binary, 'exec', '--skip-git-repo-check', '--ephemeral', '-s', args.sandbox]
             if args.sandbox == 'workspace-write':
                 command += ['--ignore-rules', '-c', 'sandbox_workspace_write.network_access=false',
@@ -1496,41 +1445,23 @@ def cmd_codex(args):
                         'fast_default_opt_out=true', '--color', 'never']
             for ref in job['refs']:
                 if ref not in ref_kopyalari:
-                    row.update(durum='hata', hata=f"referans görsel kopyalanamadı ({ref_hatalari.get(ref, 'yok')})")
-                    return row
+                    return _hata(row, f"referans görsel kopyalanamadı ({ref_hatalari.get(ref, 'yok')})")
                 command += ['-i', ref_kopyalari[ref]]
             command += ['--', '-']  # istek stdin'den: Windows .cmd tırnaklama sorunu ve uzunluk sınırı yok
             sorun = cmd_sorunu(command)
             if sorun:
-                row.update(durum='hata', hata=sorun)
-                return row
+                return _hata(row, sorun)
             try:
                 with log_path.open('wb') as log:
                     proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT,
                                             cwd=str(klasor), env=cocuk_ortami(), **_ayri_grup())
-                    with CANLI_KILIT:
-                        CANLI.add(proc)
-                        if KESILDI.is_set():  # durdurma Popen ile bu satır arasına denk geldiyse
-                            surec_oldur(proc)
-                    try:
-                        proc.communicate(prompt.encode('utf-8'), timeout=args.zaman_asimi)
-                    except subprocess.TimeoutExpired:
-                        surec_oldur(proc)
-                        proc.wait()
-                        row.update(durum='hata', hata=f'zaman aşımı ({args.zaman_asimi:g} sn), süreç durduruldu',
-                                   sure_sn=round(time.monotonic() - started, 1))
+                    if _ajan_bekle(proc, row, started, args.zaman_asimi, prompt) is None:
                         return row
-                    finally:
-                        with CANLI_KILIT:
-                            CANLI.discard(proc)
             except OSError as exc:
-                row.update(durum='hata', hata=f'codex başlatılamadı ({type(exc).__name__})')
-                return row
+                return _hata(row, f'codex başlatılamadı ({type(exc).__name__})')
             if proc.returncode != 0:
                 tail = log_path.read_text(encoding='utf-8', errors='replace').strip().splitlines()[-3:]
-                row.update(durum='hata', hata=f'codex çıkış kodu {proc.returncode}: ' + temizle(' | '.join(tail))[:300],
-                           sure_sn=round(time.monotonic() - started, 1))
-                return row
+                return _hata(row, f'codex çıkış kodu {proc.returncode}: ' + temizle(' | '.join(tail))[:300], started)
             data, neden = ajan_ciktisi(hedef)
             if data is None:
                 if neden == 'yok':
@@ -1539,14 +1470,11 @@ def cmd_codex(args):
                     hata = f'Codex hedef dosyayı yazmadı (kayit/ içindeki loga bak{ipucu})'
                 else:
                     hata = f'Codex\'in hedefe koyduğu alınmadı: {neden}'
-                row.update(durum='hata', hata=hata, sure_sn=round(time.monotonic() - started, 1))
-                return row
+                return _hata(row, hata, started)
             try:
                 yerine_yaz(png, data)
             except OSError as exc:
-                row.update(durum='hata', hata=f'görsel çıktı klasörüne yazılamadı ({type(exc).__name__})',
-                           sure_sn=round(time.monotonic() - started, 1))
-                return row
+                return _hata(row, f'görsel çıktı klasörüne yazılamadı ({type(exc).__name__})', started)
             return bitir_satir(cikti, row, png, started)
 
         return calistir(jobs, cikti, 'codex', paralel, args.yeniden, worker,
@@ -1560,9 +1488,7 @@ def cmd_codex(args):
         _isleyicileri_geri_koy(eski_isleyiciler)
 
 
-# ---------------------------------------------------------------------------------------------
 # agy (Antigravity CLI) yolu
-# ---------------------------------------------------------------------------------------------
 def agy_brain():
     """agy'nin ürettiği görselleri konuşma klasörüne yazdığı yer (hedef yola kendisi kopyalamaz)."""
     return Path(os.environ.get(ORTAM_AGY_BRAIN) or Path.home() / '.gemini' / 'antigravity-cli' / 'brain')
@@ -1630,10 +1556,7 @@ def son_json(out):
     raise ValueError('JSON yok')
 
 
-# Bu koşunun agy ayarı (--settings: yalnız bu oturum için, kaydedilmez). agy başsız (-p) koşuda kullanıcının
-# kayıtlı ayarlarını uygular; orada `always-proceed` ya da "hep izin ver" kuralları varsa istekteki bir cümle
-# komut, MCP aracı ya da sayfa okuması çalıştırabilirdi. `strict` her araç çağrısını onaya bağlar, başsız koşuda
-# onay verecek kimse olmadığı için çağrı reddedilir ve JSON'daki denied_actions'a yazılır.
+# Yalnız bu oturumda kayıtlı otomatik izinleri kapat. Başsız koşuda onay isteyen işlemler reddedilir.
 AGY_OTURUM_AYARI = {'toolPermission': 'strict'}
 
 
@@ -1678,7 +1601,7 @@ def png_yap(src, dst):
     with src.open('rb') as f:
         png = f.read(len(PNG_IMZA)) == PNG_IMZA  # uzantı yanıltabilir: .png adlı JPG de çevrilmeli
     if png:
-        shutil.copyfile(src, dst)
+        yerine_yaz(dst, src.read_bytes())
         return True, ''
     tool, binary = donusturucu()
     if tool == 'ffmpeg':
@@ -1703,17 +1626,11 @@ def cmd_agy(args):
     print(f"agy yolu: {len(jobs)} iş, üretilecek {len(todo)}, ajan modeli {args.model}, "
           f"istenen oran {jobs[0]['size']}, paralel {paralel} -> {cikti.out}")
     if args.kuru:
-        dalga = math.ceil(len(todo) / paralel) if todo else 0
+        dalga = math.ceil(len(todo) / paralel)
         print(f"Para harcamaz, Antigravity kotasından düşer. Süre kaba tahmini: {dalga} dalga x "
               f"~{AGY_OLCUM['sn'] // 60 + 1} dk (tek ölçüm, {AGY_OLCUM['tarih']}). agy boyutu kendisi seçer "
               f"(ölçümde {AGY_OLCUM['donen_boyut']} döndü); teslimde istenen boyuta ölçeklenir.")
-        for job in jobs:
-            print(f"  {job['id']}: {len(job['prompt'])} karakter"
-                  + (f" | {job['variation'][:90]}" if job.get('variation') else ''))
-            for line in kaynak_satirlari(job):
-                print(line)
-        print('Hiçbir şey üretilmedi (--kuru).')
-        return 0
+        return _kuru_liste(jobs, referanslar=False)
     binary = agy_bul(args.agy_bin)
     if not binary:
         die('agy bulunamadı. Kurulum: https://antigravity.google (sonra terminalde bir kez `agy` çalıştırıp '
@@ -1745,57 +1662,39 @@ def cmd_agy(args):
         log_path = cikti.out / 'kayit' / f"{job['id']}.log"
         started, wall = time.monotonic(), time.time()
         if KESILDI.is_set():
-            row.update(durum='hata', hata='başlatılmadı: koşu durduruldu (Ctrl-C)')
-            return row
+            return _hata(row, 'başlatılmadı: koşu durduruldu (Ctrl-C)')
         try:
             with log_path.open('wb') as log:
                 proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=log,
                                         cwd=str(klasor), env=agy_ortami(), **_ayri_grup())
-                with CANLI_KILIT:
-                    CANLI.add(proc)
-                    if KESILDI.is_set():
-                        surec_oldur(proc)
-                try:
-                    out, _ = proc.communicate(timeout=args.zaman_asimi + AGY_PAYI)
-                except subprocess.TimeoutExpired:
-                    surec_oldur(proc)
-                    proc.wait()
-                    row.update(durum='hata', hata=f'zaman aşımı ({args.zaman_asimi:g} sn), süreç durduruldu',
-                               sure_sn=round(time.monotonic() - started, 1))
+                yanit = _ajan_bekle(proc, row, started, args.zaman_asimi)
+                if yanit is None:
                     return row
-                finally:
-                    with CANLI_KILIT:
-                        CANLI.discard(proc)
+                out, _ = yanit
         except OSError as exc:
-            row.update(durum='hata', hata=f'agy başlatılamadı ({type(exc).__name__})')
-            return row
+            return _hata(row, f'agy başlatılamadı ({type(exc).__name__})')
         row['sure_sn'] = round(time.monotonic() - started, 1)
         (cikti.out / 'kayit' / f"{job['id']}.json").write_bytes(out)
         try:
             result = son_json(out)
         except ValueError:
             tail = log_path.read_text(encoding='utf-8', errors='replace').strip().splitlines()[-3:]
-            row.update(durum='hata', hata=f'agy çıkış kodu {proc.returncode}, çıktı JSON değil: '
-                       + temizle(' | '.join(tail))[:300])
-            return row
+            return _hata(row, f'agy çıkış kodu {proc.returncode}, çıktı JSON değil: '
+                         + temizle(' | '.join(tail))[:300])
         reddedilen = reddedilenler(result)
         if reddedilen:  # ajan istekten fazlasını denedi; agy reddetti ama iş güvenilir sayılmaz
-            row.update(durum='hata', hata=f'agy ajanı izin verilmeyen bir işlem denedi, agy reddetti ({reddedilen}). '
-                       f"Görsel alınmadı; istekte ajana komut veren bir cümle olabilir, {row['istek_dosyasi']} "
-                       'dosyasına bak')
-            return row
+            return _hata(row, f'agy ajanı izin verilmeyen bir işlem denedi, agy reddetti ({reddedilen}). '
+                         f"Görsel alınmadı; istekte ajana komut veren bir cümle olabilir, {row['istek_dosyasi']} "
+                         'dosyasına bak')
         if result.get('status') != 'SUCCESS':
-            row.update(durum='hata', hata=f"agy durumu {result.get('status')}: "
-                       + temizle(str(result.get('error') or result.get('response') or ''))[:300])
-            return row
+            return _hata(row, f"agy durumu {result.get('status')}: "
+                         + temizle(result.get('error') or result.get('response'))[:300])
         src = agy_gorseli(brain, result.get('conversation_id'), wall)
         if not src:
-            row.update(durum='hata', hata='agy görsel üretmedi (kayit/ içindeki loga ve .json dosyasına bak)')
-            return row
+            return _hata(row, 'agy görsel üretmedi (kayit/ içindeki loga ve .json dosyasına bak)')
         ok, why = png_yap(src, png)
         if not ok:
-            row.update(durum='hata', hata=f'görsel PNG yapılamadı: {why}')
-            return row
+            return _hata(row, f'görsel PNG yapılamadı: {why}')
         return bitir_satir(cikti, row, png, started)
 
     try:
@@ -1807,9 +1706,6 @@ def cmd_agy(args):
             GECICI_KLASORLER.remove(kosu)
 
 
-# ---------------------------------------------------------------------------------------------
-# kontrol
-# ---------------------------------------------------------------------------------------------
 def _ilk_satir(text):
     for line in (text or '').splitlines():
         if line.strip():
@@ -1822,34 +1718,15 @@ def kontrol_codex(explicit, timeout):
     if not binary:
         return {'name': 'codex', 'status': 'missing', 'detail': 'bulunamadı',
                 'fix': 'Codex CLI kur (https://developers.openai.com/codex), sonra `codex login`.'}
-    try:
-        returncode, text = kos_agac([binary, '--version'], timeout)
-    except subprocess.TimeoutExpired:
-        fix = 'codex yanıt vermiyor, Codex yolu şimdilik kullanılamaz. '
-        if platform.system() == 'Darwin':
-            fix += ('macOS yeni indirilen bir programı ilk açılışta denetler; bu denetim arka planda takılıp kalmış '
+    takildi = 'codex yanıt vermiyor, Codex yolu şimdilik kullanılamaz. '
+    if platform.system() == 'Darwin':
+        takildi += ('macOS yeni indirilen bir programı ilk açılışta denetler; bu denetim arka planda takılıp kalmış '
                     'olabilir. `xattr -l "$(which codex)"` çıktısında com.apple.quarantine görüyorsan codex\'i bir '
                     'kez Terminal\'den elle aç ve çıkan uyarıyı onayla. ')
-        fix += ('Başka bir Codex kurulumun varsa `--codex-bin <yol>` ile onu göster. Bu arada API yolu ya da '
+    takildi += ('Başka bir Codex kurulumun varsa `--codex-bin <yol>` ile onu göster. Bu arada API yolu ya da '
                 'ajanın kendi görsel aracı kullanılabilir.')
-        return {'name': 'codex', 'status': 'hang', 'detail': f'{binary}: --version {timeout:g} sn içinde dönmedi',
-                'fix': fix}
-    except OSError as exc:
-        return {'name': 'codex', 'status': 'error', 'detail': f'{binary}: çalıştırılamadı ({type(exc).__name__})',
-                'fix': 'Codex kurulumunu onar.'}
-    version = _ilk_satir(text)
-    if returncode != 0:
-        return {'name': 'codex', 'status': 'error', 'detail': f'--version çıkış kodu {returncode}',
-                'fix': 'Codex kurulumunu onar.'}
-    try:
-        logged = kos_agac([binary, 'login', 'status'], timeout)[0] == 0
-    except (subprocess.TimeoutExpired, OSError):
-        logged = None
-    if logged is False:
-        return {'name': 'codex', 'status': 'error', 'detail': f'{version}, oturum açık değil',
-                'fix': 'Terminalde `codex login` çalıştır.'}
-    detail = version + (', oturum açık' if logged else ', oturum durumu okunamadı')
-    return {'name': 'codex', 'status': 'ok', 'detail': detail, 'fix': ''}
+    return _ajan_kontrol('codex', binary, timeout, 'Codex kurulumunu onar.', takildi, ['login', 'status'],
+                         'oturum açık değil', 'Terminalde `codex login` çalıştır.')
 
 
 def kontrol_agy(explicit, timeout):
@@ -1861,28 +1738,33 @@ def kontrol_agy(explicit, timeout):
     if cmd_mi(binary):
         return {'name': 'agy', 'status': 'error', 'detail': f'{binary}: .cmd/.bat sarmalayıcı',
                 'fix': '`uret.py agy` bunu reddeder (cmd.exe kapak yazısını bozar): agy.exe yolunu `--agy-bin` ile ver.'}
+    # `agy usage` kota sorgusudur; yalnız oturum açıkken yanıtlar.
+    return _ajan_kontrol('agy', binary, timeout, 'agy kurulumunu onar.',
+                         'agy yanıt vermiyor, agy yolu şimdilik kullanılamaz. Başka bir kurulumun varsa '
+                         '`--agy-bin <yol>` ile göster.', ['usage'], '`agy usage` başarısız',
+                         'Oturum açık değil ya da ağ yok: terminalde `agy` çalıştırıp giriş yap.')
+
+
+def _ajan_kontrol(ad, binary, timeout, onar, takildi, oturum_komutu, oturum_yok, giris):
+    """Sürümü ve oturumu sor. onar, takildi, giris: o durumda kullanıcıya verilecek çare."""
+    def sonuc(status, detail, fix):
+        return {'name': ad, 'status': status, 'detail': detail, 'fix': fix}
     try:
         returncode, text = kos_agac([binary, '--version'], timeout)
     except subprocess.TimeoutExpired:
-        return {'name': 'agy', 'status': 'hang', 'detail': f'{binary}: --version {timeout:g} sn içinde dönmedi',
-                'fix': 'agy yanıt vermiyor, agy yolu şimdilik kullanılamaz. Başka bir kurulumun varsa '
-                       '`--agy-bin <yol>` ile göster.'}
+        return sonuc('hang', f'{binary}: --version {timeout:g} sn içinde dönmedi', takildi)
     except OSError as exc:
-        return {'name': 'agy', 'status': 'error', 'detail': f'{binary}: çalıştırılamadı ({type(exc).__name__})',
-                'fix': 'agy kurulumunu onar.'}
-    version = _ilk_satir(text)
+        return sonuc('error', f'{binary}: çalıştırılamadı ({type(exc).__name__})', onar)
     if returncode != 0:
-        return {'name': 'agy', 'status': 'error', 'detail': f'--version çıkış kodu {returncode}',
-                'fix': 'agy kurulumunu onar.'}
+        return sonuc('error', f'--version çıkış kodu {returncode}', onar)
+    version = _ilk_satir(text)
     try:
-        logged = kos_agac([binary, 'usage'], timeout)[0] == 0  # kota sorgusu; yalnız oturum açıkken yanıtlar
+        logged = kos_agac([binary, *oturum_komutu], timeout)[0] == 0
     except (subprocess.TimeoutExpired, OSError):
-        logged = None
-    if logged is False:
-        return {'name': 'agy', 'status': 'error', 'detail': f'{version}, `agy usage` başarısız',
-                'fix': 'Oturum açık değil ya da ağ yok: terminalde `agy` çalıştırıp giriş yap.'}
-    return {'name': 'agy', 'status': 'ok',
-            'detail': version + (', oturum açık' if logged else ', oturum durumu okunamadı'), 'fix': ''}
+        return sonuc('ok', version + ', oturum durumu okunamadı', '')
+    if not logged:
+        return sonuc('error', f'{version}, {oturum_yok}', giris)
+    return sonuc('ok', version + ', oturum açık', '')
 
 
 def kontrol_api(dene, base, timeout):
@@ -1905,7 +1787,7 @@ def kontrol_api(dene, base, timeout):
         return {'name': 'OPENAI_API_KEY', 'status': 'error',
                 'detail': f"ortamda var ama API reddetti: HTTP {exc.code} {HTTP_ACIKLAMA.get(exc.code, '')}".strip(),
                 'fix': 'Anahtarı hesabından kontrol et ya da yenile.'}
-    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+    except (OSError, ValueError) as exc:
         return {'name': 'OPENAI_API_KEY', 'status': 'error', 'detail': f'API\'ye ulaşılamadı ({type(exc).__name__})',
                 'fix': 'İnternet bağlantısını kontrol et.'}
     return {'name': 'OPENAI_API_KEY', 'status': 'ok', 'detail': 'ortamda var, API kabul etti (değeri gösterilmez)',
@@ -1939,9 +1821,6 @@ def cmd_kontrol(args):
     return 0 if ready else 1
 
 
-# ---------------------------------------------------------------------------------------------
-# denetle
-# ---------------------------------------------------------------------------------------------
 def oran_coz(text):
     try:
         a, b = (float(x) for x in re.split(r'[:x]', str(text)))
@@ -2052,9 +1931,6 @@ def cmd_denetle(args):
     return 1 if errors else 0
 
 
-# ---------------------------------------------------------------------------------------------
-# teslim
-# ---------------------------------------------------------------------------------------------
 def cmd_teslim(args):
     folder = Path(args.klasor).expanduser()
     if not folder.is_dir():
@@ -2111,9 +1987,6 @@ def cmd_teslim(args):
     return 1 if failed else 0
 
 
-# ---------------------------------------------------------------------------------------------
-# CLI
-# ---------------------------------------------------------------------------------------------
 def is_argumanlari(sub, varsayilan_paralel):
     sub.add_argument('--prompts', nargs='+', help='istek klasörü ya da .txt dosyaları (her biri bir iş)')
     sub.add_argument('--temel', help='ortak sahne tarifi (.txt)')

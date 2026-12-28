@@ -1,23 +1,8 @@
-"""Optional local Laya backend for the advisor. Standard library only.
-
-Laya (https://github.com/NandhaKishorM/laya, Apache-2.0) is an open-weights System One
-decision model. Its `laya-serve` server speaks the same POST /v1/systemone protocol as Jev.
-Beyin never imports its Python package or torch: the server is a separate local process,
-reached only over a loopback address.
-
-Laya encodes every question as its own row and keeps only the first 512 (english) or 1024
-(multilingual) tokens of that row, cutting the rest without an error. A Jev body that keys
-several candidates inside one state would hide the later ones. This adapter therefore:
-
-- splits each Jev-shaped body into requests of one candidate and one question (plan),
-- checks every request against a per-checkpoint size cap before the first call,
-- discards any answer whose row reached the token limit, since it may have been cut,
-- pins one checkpoint and rejects answers routed to another,
-- reports choice confidence as max(probabilities), Laya's calibrated answer_confidence,
-- merges the answers back into the exact Jev response shape for the unchanged validators.
-
-Nothing here writes files or reads credentials; the client passes LAYA_API_KEY if set.
+"""Loopback adapter for laya-serve. Each question needs a separate state because
+the server silently cuts long rows. Validate every size before sending any row.
+Laya (Apache-2.0) runs separately. See https://github.com/NandhaKishorM/laya.
 """
+from functools import cache
 import hashlib
 import http.client
 import json
@@ -31,43 +16,24 @@ import urllib.parse
 import urllib.request
 
 CONTRACT = 'laya-adapter-v1'
-# The checkpoints this adapter pins. typed-decisions is left out on purpose: it is fine-tuned
-# on unrelated workflows, and a server that has not loaded it downloads 843 MB on first use.
+# Never request typed-decisions. The server could download it on first use.
 CHECKPOINTS = ('multilingual', 'english')
 KNOWN_CHECKPOINTS = CHECKPOINTS + ('typed-decisions',)
-# 8765 rather than laya-serve's own 8000 default, a common development server port: if Laya is
-# down, another local app on that port must not receive note text. Start the server with
-# LAYA_HOST=127.0.0.1 LAYA_PORT=8765.
+# Avoid port 8000, where another development server might receive notes.
 DEFAULTS = dict(base_url='http://127.0.0.1:8765', model='multilingual', timeout=8.0)
 # Literal addresses only: localhost is refused so a hosts file cannot point it elsewhere.
 LOOPBACK = ('127.0.0.1', '::1')
-# Tokens per question row (max_len in each checkpoint's rl_agent_config.json).
 MAX_TOKENS = dict(multilingual=1024, english=512)
-# Size caps for one request state, in size_units() of its JSON. Measured 2026-09-24 with the
-# checkpoint tokenizers (laya 0.3.20, snapshot 55cf4c4). The templates below take 39 to 102
-# tokens of instruction and options, which leaves at least 918 (multilingual) or 403 (english)
-# tokens for the state. On 600 to 2,400 character JSON samples of Turkish docs, ASCII Turkish,
-# English prose, 493 real Markdown notes and Python code, tokens per unit peaked at 0.52
-# (multilingual) and 0.50 (english); real auto_context note requests used at most 47% of the
-# room. Dense adversarial text (base64, punctuation runs, timestamps) reached 0.61 and 0.70, and
-# longer wording shrinks the room: both are caught after the call, because a row that reaches
-# MAX_TOKENS is discarded, never judged. Re-measure after lengthening QUESTIONS.
+# Tokenizer estimates for laya 0.3.20. Recheck after changing QUESTIONS.
+# Dense text can exceed the estimate, so _answer rejects rows at MAX_TOKENS.
 STATE_UNITS = dict(multilingual=1700, english=760)
-# Per-claim source context for answer_check and memory_assessment, in characters, so one long
-# source degrades only its own claim (source_context_incomplete) instead of the whole batch.
-# The claim, quotes and JSON escaping take the rest of STATE_UNITS.
+# Leave room for the claim, quotes and JSON escaping.
 CONTEXT_CHARS = dict(multilingual=1200, english=400)
-# auto_context note requests carry at least this much of the prompt, or the note is too large.
 MIN_PROMPT_UNITS = 60
 MAX_REQUESTS = 48
 RESPONSE_LIMIT = 1000000
 
-# The only wording Laya sees, in ONE table so a benchmark can replace it. Short and question
-# first: Laya fits the instruction and every option into 192 (english) or 256 (multilingual)
-# tokens. Measured probes (2026-09-24) separated Turkish negation only with English
-# statement-form yes/no rows, so noul rows are English statements. Option texts (criteria)
-# stay exactly Jev's, so validation and thresholds read the same keys. Each request carries
-# one candidate and one question, so no instruction needs to address a JSON path.
+# Keep the instructions short and in English. The smaller checkpoint fits 192 instruction tokens.
 QUESTIONS = {
     'topical': ('noul', 'The request names a concrete subject that stored notes could help with. '
                         'It is not a greeting, thanks or a short confirmation.'),
@@ -95,7 +61,6 @@ class AnswersInvalid(ValueError):
 
 
 def validate(block):
-    """The `laya` block of jev.json, with defaults applied. Any unknown key is invalid."""
     if not isinstance(block, dict) or set(block) - set(DEFAULTS):
         raise ValueError('config_invalid')
     config = dict(DEFAULTS, **block)
@@ -130,12 +95,7 @@ def endpoint(base_url):
 
 
 def size_units(text):
-    """Conservative size of serialized text, in the units STATE_UNITS is measured in.
-
-    One per character, plus one per digit, plus the UTF-8 length of every character above
-    U+024F: digits, CJK and emoji cost the Laya tokenizers far more tokens per character
-    than Turkish or English prose. Turkish letters stay one unit.
-    """
+    """Charge extra for digits and characters above U+024F, including CJK and emoji."""
     return len(text) + sum(1 for c in text if c.isdigit()) + sum(len(c.encode('utf-8')) for c in text if ord(c) > 0x24F)
 
 
@@ -143,25 +103,8 @@ def _units(value):
     return size_units(json.dumps(value, ensure_ascii=False))
 
 
-def _share(text, budget):
-    """Longest prefix of the prompt whose serialized size fits the budget. The only trimming."""
-    low, high = 0, len(text)
-    while low < high:
-        middle = (low + high + 1) // 2
-        if _units(text[:middle]) - 2 <= budget:
-            low = middle
-        else:
-            high = middle - 1
-    return text[:low]
-
-
 def plan(purpose, body, model):
-    """Split one Jev-shaped body into (request, outer question id) pairs. No I/O.
-
-    Raises before any request: budget_exceeded when there would be more than MAX_REQUESTS,
-    laya_state_too_large when any state is over its cap. Text is never cut to fit, except
-    the auto_context prompt share, which is already a bounded head of the prompt.
-    """
+    """One (request, original id) pair per question. Only the prompt may be shortened."""
     if model not in CHECKPOINTS:
         raise ValueError('config_invalid')
     state, questions, cap = body['state'], body['questions'], STATE_UNITS[model]
@@ -176,12 +119,27 @@ def plan(purpose, body, model):
 
     if purpose == 'auto_context':
         prompt = state['request']
-        ask(dict(request=_share(prompt, cap - _units(dict(request='')))), 'topical', 'topical')
+
+        @cache
+        def size(end):
+            return _units(prompt[:end]) - 2  # JSON quotes are already in the empty request
+
+        def share(room):
+            low, high = 0, len(prompt)
+            while low < high:
+                middle = (low + high + 1) // 2
+                if size(middle) <= room:
+                    low = middle
+                else:
+                    high = middle - 1
+            return prompt[:low]
+
+        ask(dict(request=share(cap - _units(dict(request='')))), 'topical', 'topical')
         for key, note in state['notes'].items():
             room = cap - _units(dict(request='', note=note))
             if room < MIN_PROMPT_UNITS:
                 raise ValueError('laya_state_too_large')
-            ask(dict(request=_share(prompt, room), note=note), 'note', key)
+            ask(dict(request=share(room), note=note), 'note', key)
     elif purpose == 'answer_check':
         for key, item in state['items'].items():
             ask(dict(claim=item['claim'], evidence=item['evidence']), 'relation', key, questions[key]['criteria'])
@@ -249,8 +207,6 @@ def _answer(raw, model):
         raise ValueError('laya_checkpoint_mismatch')
     usage = raw.get('usage')
     used = usage.get('input_tokens') if isinstance(usage, dict) else None
-    # One question per request, so input_tokens is that row's length. A row at the limit may
-    # have lost the end of its state: never judge on it.
     if type(used) is not int or not 0 <= used < MAX_TOKENS[model]:
         raise ValueError('laya_state_truncated')
     answers = raw.get('answers')
@@ -262,8 +218,7 @@ def _answer(raw, model):
     if isinstance(answer, dict) and answer.get('type') == 'choice':
         answer = dict(answer)
         values = answer.get('probabilities')
-        # Laya's own `confidence` on a choice is normalized entropy, a different scale; its
-        # calibrated answer_confidence is max(p). Recompute it rather than trust either field.
+        # Laya reports entropy in confidence. Its calibrated choice confidence is max(p).
         if (isinstance(values, dict) and values and
                 all(type(v) in (int, float) and math.isfinite(v) for v in values.values())):
             answer['confidence'] = max(values.values())
@@ -271,12 +226,7 @@ def _answer(raw, model):
 
 
 def call(url, body, key, timeout, *, requests, model, sent, guard=None, send=None):
-    """Send the planned requests one at a time inside one deadline; merge into the Jev shape.
-
-    laya-serve runs one inference at a time, so parallel requests would only queue. Any failure
-    discards every answer. `sent` records each wire request for telemetry; `guard` stops the
-    fan-out when the configuration changes. The outer `body` itself is never sent.
-    """
+    """A single deadline covers all rows. Discard the batch on any failure."""
     deadline = time.monotonic() + timeout
     send = send or post
     answers, input_tokens = {}, 0
@@ -326,12 +276,7 @@ def _within(timeout, function, *args):
 
 
 def health(base_url, timeout=1.0):
-    """One GET /health on the configured loopback server. Returns only bounded fields.
-
-    `timeout` is the total deadline for connecting, the headers and the body. A reply nested
-    too deeply to parse, or one that is not valid HTTP, is response_invalid like any other
-    malformed reply.
-    """
+    """GET /health with a total deadline and a bounded response."""
     started = time.monotonic()
     result = dict(reachable=False)
     try:
@@ -357,8 +302,7 @@ def health(base_url, timeout=1.0):
             result['code'] = 'response_invalid' if result['reachable'] else 'request_failed'
         return result
     except http.client.HTTPException:
-        # The peer answered, but not with HTTP: a bad status line, oversized or too many header
-        # lines, a broken chunk. A peer that closed without answering is an OSError above.
+        # Malformed HTTP still proves that the peer answered.
         result.update(reachable=True, code='response_invalid')
         return result
     status, device, loaded = data.get('status'), data.get('device'), data.get('loaded')

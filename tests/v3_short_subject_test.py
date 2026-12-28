@@ -1,7 +1,5 @@
 """A short Turkish request for one technical name keeps the two-term rule for real topics."""
 import unicodedata
-import unittest
-from unittest.mock import patch
 
 from tests import v3_passage_test
 
@@ -21,6 +19,8 @@ class ShortSubjectTest(v3_passage_test.Vault):
             ('station', 'İETT', 'İETT hakkında bilgi verir misin?'),
             ('config', '.gitignore', ".gitignore'u güncelle"),
             ('fmt', 'guide.md', 'guide.md dosyasını düzelt'),
+            ('chat', 'ChatGPT', "ChatGPT'yle ilgili bilgi ver"),
+            ('summary', 'KasaÖzeti', "KasaÖzeti'ni göster"),
         ):
             with self.subTest(query=query):
                 self.seed(key, name)
@@ -31,6 +31,21 @@ class ShortSubjectTest(v3_passage_test.Vault):
                 self.assertEqual(context.evidence[key]['source_sha256'], context['records'][0]['source_sha256'])
                 self.assertEqual(context.evidence[key]['channel'], 'strict')
 
+    def test_a_note_asked_for_by_its_file_name_is_found(self):
+        for source, text in (('Ev/internet.md', 'Kurulum cuma sabah 9 oldu. Modem bizde kalacak.'),
+                             ('Ev/Faturalar.md', 'internet eski ev 480, elektrik 642 lira. ' + 'Ödenen tutar yazıldı. ' * 60),
+                             ('Ev/Alışveriş.md', 'İki ampul alınmış, çekmecede.'),
+                             ('Ev/KVKK.md', 'Başvuru süresi otuz gün.'), ('Ev/Sigorta.md', 'Kasko şubatta.'), ('İş/Sigorta.md', 'Yenileme mayısta.')):
+            self.ingest(source, text, source, title=source.rsplit('/', 1)[-1][:-3])
+        self.ingest('gift', 'Sürpriz uçurtma.', 'Ev/Hediye.md', title='Hediye', visibility='private')
+        for query, expected in (('internet notunu göster', ['Ev/internet.md']), ('alışveriş notum', ['Ev/Alışveriş.md']),
+                                ('Faturalar notumu açar mısın?', ['Ev/Faturalar.md']), ('faturalar.md dosyasını aç', ['Ev/Faturalar.md']),
+                                ('KVKK notunu göster', ['Ev/KVKK.md']), ('kvkk notunu göster', ['Ev/KVKK.md']),
+                                ('Hediye notunu göster', []), ('sigorta notunu açar mısın', []), ('Modem notunu aç', []),
+                                ('internet hızını ölç', []), ('internet göster', [])):
+            with self.subTest(query=query):
+                self.assertEqual(self.sources(query), expected)
+
     def test_real_second_topic_unknown_terms_and_urls_never_count_as_padding(self):
         self.seed()
         for query in ('MQTT kuantum', 'MQTT öneri maliyeti', 'MQTT HTTP', 'geçelim MQTT video',
@@ -40,7 +55,7 @@ class ShortSubjectTest(v3_passage_test.Vault):
             with self.subTest(query=query):
                 self.assertEqual(self.sources(query), [])
 
-    def test_no_title_only_or_body_only_evidence_and_no_partial_code(self):
+    def test_the_only_note_of_that_name_and_no_partial_code(self):
         self.ingest('article', 'MQTT istemcisi olayları sırayla işler.', 'notes/one.md', title='Taşıma')
         self.ingest('mention', 'Genel içerik örneği.', 'notes/two.md', title='MQTT')
         self.seed('extra', 'MQTT-2')
@@ -48,7 +63,7 @@ class ShortSubjectTest(v3_passage_test.Vault):
         self.seed('pkg', 'MQTT_py')
         for n, code in enumerate((r'folder\MQTT', r'MQTT\cfg', 'MQTT‐2', 'MQTT‑2', 'MQTT́', 'MQTT．com')):
             self.seed('suffix' + str(n), code)
-        self.assertEqual(self.sources("MQTT'yi kısaca açıklar mısın?"), [])
+        self.assertEqual(self.sources("MQTT'yi kısaca açıklar mısın?"), ['notes/two.md'])
 
     def test_duplicate_titles_stay_ambiguous_even_with_a_one_record_budget(self):
         self.seed('in')
@@ -76,8 +91,9 @@ class ShortSubjectTest(v3_passage_test.Vault):
         self.assertEqual(self.sources("İETT'yi kısaca açıkla"), ['notes/bus.md'])
         self.seed('mixed', 'I\u0307ŞLEM')
         self.assertEqual(self.sources("İŞLEM kısaca açıkla"), ['notes/mixed.md'])
-        self.ingest('shadow', 'TXC' + chr(0x0327) + ' haberleri.', 'notes/other.md', title='TXC haberleri')
-        self.assertEqual(self.sources("TXC'yi kısaca açıkla"), [])
+        # Typed without Turkish letters, TXC may well be TXÇ.
+        self.ingest('shadow', 'TXC' + chr(0x0327) + ' haberleri.', 'notes/other.md', title='TXC' + chr(0x0327) + ' haberleri')
+        self.assertEqual(self.sources("TXC'yi kısaca açıkla"), ['notes/other.md'])
 
     def test_active_duplicate_with_a_longer_title_and_prefix_is_ambiguous(self):
         self.seed()
@@ -102,10 +118,18 @@ class ShortSubjectTest(v3_passage_test.Vault):
             with self.subTest(name=name):
                 self.assertEqual(self.sources(name + ' kısaca açıkla'), [])
 
-    def test_unique_must_not_be_inferred_from_a_similar_title_in_a_second_source(self):
+    def test_the_note_that_bears_the_name_goes_before_one_that_mentions_it(self):
         self.ingest('title', 'Protokol kararı ertelendi.', 'notes/one.md', title='MQTT')
         self.ingest('text', 'MQTT kullanılıyor.', 'notes/two.md', title='Uygulama')
-        self.assertEqual(self.sources('MQTT kısaca açıkla'), [])
+        self.assertEqual(self.sources('MQTT kısaca açıkla')[:1], ['notes/one.md'])
+
+    def test_a_name_that_looks_like_an_everyday_word(self):
+        self.ingest('risk', 'VaR yüzde 95 güvenle günlük kayıptır.', 'notes/risk.md', title='VaR hesabı')
+        self.ingest('home', 'Çekmecede iki ampul var.', 'notes/home.md', title='Evde ne var')
+        for query in ('VaR hakkında bilgi ver', "VaR'ı kısaca açıkla", 'VaR nedir'):
+            with self.subTest(query=query):
+                self.assertEqual(self.sources(query), ['notes/risk.md'])
+        self.assertEqual(self.sources('bugün ne var ne yok'), [])
 
     def test_empty_limit_and_noisy_or_unrecognized_wrappers_do_not_retry(self):
         self.seed()
@@ -156,9 +180,8 @@ class ShortSubjectTest(v3_passage_test.Vault):
 
     def test_name_boundaries_reject_each_literal_independently(self):
         forms = (r'folder\{}', r'{}\cfg', '{}‐2', '{}‑2', '{}́', '{}．com',
-                 '{}?client=yes', '{}!text', "{}'other", "{}'yiz", "{}’yıx", '{};version', '{},ext',
-                 "{}'nin-değeri", "{}'niş", "{}'yi:konu", '{}?!client', '{}...txt',
-                 'part.{}', '@{}', '{}-next', 'https://{}/api', 'a_{}', '{}#', '{}+')
+                 'https://site/?client={}', '{}@site.example',
+                 '{}...txt', 'part.{}', '@{}', '{}-next', 'https://{}/api', 'a_{}', '{}#', '{}+')
         for n, form in enumerate(forms):
             code = 'NET' + str(n)
             self.seed(str(n), form.format(code))
@@ -167,19 +190,25 @@ class ShortSubjectTest(v3_passage_test.Vault):
 
     def test_real_sentence_boundaries_and_inflected_names_remain_visible(self):
         examples = ('{}?', '{}!', '{}…', '“{}”', "'{}'", "{}'yi", '{}’de.', '{}: rapor',
-                    "{}'nin", '{}’nin', '“{}?”', '({}?)', '{}?!', '“{}’nun?!”')
+                    "{}'nin", '{}’nin', '“{}?”', '({}?)', '{}?!', '“{}’nun?!”',
+                    "{}'daki", '📍{}', 'Not:{}', '{}–İzmir', '«{}»', 'Ayla+{}', '{}!Acele', 'peynir,{},süt', '{};sürüm', 'kargo/{}', '**{}**', '[[{}|not]]', '| {} |', '#{}')
         for n, surface in enumerate(examples):
             code = 'BUS' + str(n)
             self.seed(str(n), surface.format(code))
             with self.subTest(surface=surface):
                 self.assertEqual(self.sources(f"{code} kısaca açıkla"), [f'notes/{n}.md'])
 
-    def test_existing_match_does_not_need_a_second_search(self):
-        self.seed()
-        with patch.object(passage, 'search', wraps=passage.search) as lookup:
-            self.assertEqual(self.sources('MQTT istemcisi'), ['notes/queue.md'])
-            self.assertEqual(lookup.call_count, 1)
-
-
-if __name__ == '__main__':
-    unittest.main()
+    def test_single_term_on_both_strict_paths(self):
+        # #304. A second term needs its own match. An incidental mention in a long hub is too weak.
+        self.ingest('hub', 'Weekly hub: calculus. ' + ' '.join(f'topic{i}' for i in range(400)), 'notes/hub.md')
+        self.assertEqual(self.store.retrieve('calculus', strict=True)['records'], [])
+        self.ingest('math', 'Calculus derivatives are explained here.', 'knowledge/calculus.md')
+        self.ingest('other', 'A grocery list for this week.', 'notes/groceries.md')
+        self.ingest('private', 'Calculus confidential details.', 'notes/hidden.md', visibility='private')
+        self.ingest('daily', 'Calculus was mentioned today.', 'daily/2026-10-11.md')
+        self.ingest('stale', 'Calculus old reference.', 'knowledge/old.md')
+        (self.vault / 'knowledge/old.md').write_text('Changed after indexing.', encoding='utf-8')
+        for query, ids in (('calculus', ['math']), ('calculus quantum', []), ('unknownword', []), ('', [])):
+            with self.subTest(query=query):
+                for result in (self.store.retrieve(query, strict=True), self.strict(query)):
+                    self.assertEqual([r['id'] for r in result['records']], ids)

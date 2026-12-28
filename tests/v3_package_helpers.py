@@ -173,6 +173,9 @@ import beyin_v3_jev as advisor
 hook.HOOK_BUDGET = hook.SYNC_WAIT = 60
 auto_context = advisor.auto_context
 advisor.auto_context = lambda *args, **kwargs: auto_context(*args, **dict(kwargs, timeout_cap=60))
+# The provider's own limit (8 s for Laya) also runs while the hook checks its sources, before anything is sent.
+load_config = advisor.client.load_config
+advisor.client.load_config = lambda *args, **kwargs: dict(load_config(*args, **kwargs), timeout=60.0)
 sys.argv[0] = {str(hook)!r}
 hook.run_installed()
 ''', encoding='utf-8')
@@ -263,7 +266,10 @@ def _tree(root):
     for folder, names, files in os.walk(root):
         for name in names + files:
             path = os.path.join(folder, name)
-            info = os.lstat(path)
+            try:
+                info = os.lstat(path)
+            except FileNotFoundError:  # Git's background maintenance removed its lock since the listing
+                continue
             kind = 'link' if stat.S_ISLNK(info.st_mode) else 'folder' if stat.S_ISDIR(info.st_mode) else 'file'
             found[path] = (kind, info.st_mtime_ns, info.st_mode,
                            os.readlink(path) if kind == 'link' else info.st_size if kind == 'file' else None)
@@ -472,6 +478,19 @@ def build_package(path, version, env):
         raise AssertionError('Offline package build failed: ' + result.stderr.decode('utf-8', errors='replace'))
     _PACKAGES[version] = path.read_bytes()
     return path
+
+
+def released_skills():
+    """{name: text} of the skills that ride inside the installer of a built release package."""
+    with ScratchDirectory() as folder:
+        package = build_package(Path(folder) / 'release.zip', '3.99.0', inherited_env())
+        with zipfile.ZipFile(package) as archive:
+            archive.extractall(Path(folder) / 'release')
+        script = Path(folder) / 'release/scripts/install_v3.py'
+        spec = importlib.util.spec_from_file_location('beyin_released_installer', script)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return dict(module.EMBEDDED_SKILLS)
 
 
 def snapshot(root):

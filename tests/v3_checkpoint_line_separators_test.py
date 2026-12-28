@@ -1,44 +1,14 @@
-"""A checkpoint write never lands in the middle of a line at a pseudo-heading.
-
-`headings()` also breaks lines at U+2028, form feed and the other `str.splitlines()` separators,
-while the opening and Markdown read `\\n` lines. A Threads.md next step or a new Last-Session card
-must not be inserted at such an offset: that would cut the line and turn its tail into a real
-heading (for example a second `## Closed Threads` that hides active topics). Synthetic data only.
-"""
-from pathlib import Path
-import shutil
-import sys
-import tempfile
+"""A checkpoint must not cut a line at a pseudo-heading."""
 import unittest
+from v3_checkpoint_test import CheckpointFixture, excerpt
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "template" / ".claude" / "scripts"))
-
-from beyin_v3_checkpoint import run_checkpoint  # noqa: E402
-from beyin_v3_companion import excerpt  # noqa: E402
-from beyin_v3_sync import SyncEngine  # noqa: E402
-
-SEP = " "
-SESSION = "123456789012345678901234"
+SEP = "\u2028"
 
 
-class CheckpointLineSeparatorTest(unittest.TestCase):
-    def setUp(self):
-        self.test_dir = tempfile.mkdtemp(prefix="checkpoint-sep-")
-        self.addCleanup(shutil.rmtree, self.test_dir, True)
-        self.vault = Path(self.test_dir) / "vault"
-        self.state = Path(self.test_dir) / "state"
-        self.state.mkdir()
-        self.comp = self.vault / "🔮 850-Companion"
-        self.comp.mkdir(parents=True)
-        self.last = self.comp / "Last-Session.md"
-        self.threads = self.comp / "Threads.md"
-        self.last.write_bytes("# Son oturum\n\n## 2026-11-01 10:00 · eski oturum · 12345678\nEski kart\n".encode())
-        self.threads.write_bytes("# Threads\n\n## Active Threads\n### Konu\n- adım\n\n## Closed Threads\n".encode())
-
+class CheckpointLineSeparatorTest(CheckpointFixture):
     def run_request(self, request):
-        sync = SyncEngine(self.vault, self.state)
-        sync.sync()
-        return run_checkpoint(sync, self.vault, self.state, request, harness="claude", session=SESSION)
+        self.sync.sync()
+        return self.save(request, harness="claude", session="123456789012345678901234")
 
     def test_next_step_does_not_promote_a_pseudo_closed_heading(self):
         self.threads.write_bytes(("# Threads\n\n## Active Threads\n### Konu\n- eski adım" + SEP

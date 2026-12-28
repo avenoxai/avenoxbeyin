@@ -1,44 +1,37 @@
 # Windows'ta kurulum
 
-En kısa yol [README'deki kurulum mesajı](README.md#kurulum): ajan bu adımları senin yerine yapar. Kendin kurmak istersen sırayla:
+[Ajanla kurulum](README.md#kurulum) için terminal gerekmez. Elle kuracaksan PowerShell'i **yönetici olarak açma**. Aksi halde uygulama klasöre erişemeyebilir (`WinError 5`).
 
-1. **Python'u kur.** [python.org](https://www.python.org/downloads/) adresinden 3.11 veya üstünü kur, yeni bir PowerShell penceresi aç ve dene:
+1. **Python'u kur.** [python.org](https://www.python.org/downloads/) adresinden 3.11 veya üstünü kur, yeni bir PowerShell penceresi aç ve sürümü kontrol et.
 
    ```powershell
    py -3 --version
    ```
 
-2. **Pencere normal olsun.** PowerShell'i yönetici olarak açma. O pencerede kurulan klasörü istemcin sonradan açamayabilir (`WinError 5`).
-3. **Not klasörünü hazırla.** Zaten bir not klasörün varsa bu adımı atla. Yoksa kısa bir yol seç ve oluştur, kurucu klasörü kendisi açmaz:
+   `py` bulunamazsa `python --version` yaz. 3.11 veya üstünü görürsen bu sayfadaki `py -3` yerine `python` yaz.
 
-   ```powershell
-   mkdir C:\Notlar\Beynim
-   ```
-
-4. **İndir ve doğrula.** [Son sürümden](https://github.com/avenoxai/avenoxbeyin/releases/latest) `beyin-v3-X.Y.Z.zip` ile yanındaki `.sha256` dosyasını indir. İndirdiğin klasörde iki değeri karşılaştır; büyük küçük harf farkı önemsiz:
+2. Not klasörünü oluştur. Var olan bir klasör kullanacaksan [yedek al](docs/v3/BACKUP.md).
+3. [Son sürümden](https://github.com/avenoxai/avenoxbeyin/releases/latest) ZIP'i ve `.sha256` dosyasını indir. İndirdiğin klasörde `X.Y.Z` yerine sürümü yaz.
 
    ```powershell
    Get-FileHash beyin-v3-X.Y.Z.zip
    Get-Content beyin-v3-X.Y.Z.zip.sha256
    ```
 
-   Değerler farklıysa ZIP'i açma, yeniden indir.
-5. **Plana bak.** ZIP'i aç, açılan klasörde terminal başlat. `C:\Notlar\Beynim` yerine **kendi not klasörünün yolunu yaz**. Bu komut hiçbir şey yazmaz:
+   Büyük küçük harf farkı dışında özetler farklıysa ZIP'i açma.
+4. ZIP'i not klasörünün dışında aç. Paket klasöründe PowerShell aç. `C:\Notlar\Beynim` yerine **kendi not klasörünün yolunu yaz**.
 
    ```powershell
    py -3 scripts/install_v3.py --vault "C:\Notlar\Beynim" --plan
    ```
 
    Sondaki `index_scope` içinde `skipped` aranmayacak, `review` adı özel görünen ama aranacak klasörlerdir. Türkçe harfler kodlu çıkar: `M\u00fc\u015fteriler`, `Müşteriler` demektir. Alan yoksa bu listelere giren klasör yoktur; boş klasörde böyledir. Listeler her özel adı tanımaz; `Aile`, `Günlük` gibi klasörlere kendin de bak ([gizlilik](README.md#gizlilik)).
-6. **Kur.** Aranmasını istemediğin her klasör için komutun sonuna `--index-exclude-dir "Danışanlar"` ekle:
+5. **Kur.** Aranmasını istemediğin her klasör adı için komutun sonuna `--index-exclude-dir "Danışanlar"` gibi bir seçenek ekle.
 
    ```powershell
    py -3 scripts/install_v3.py --vault "C:\Notlar\Beynim"
    ```
 
-7. **İstemcide aç.** Not klasörünü AI istemcinde aç, güven sorusunu onayla ve yeni oturum başlat. Codex'te `/hooks` ekranındaki Beyin tanımlarını incele; onaya kadar otomatik hafıza çalışmaz.
-8. **Dene.** Not klasöründe `py -3 beyin.py doctor` çalıştır, sonra [ilk 5 dakika](README.md#ilk-5-dakika) adımlarına geç.
+6. Not klasöründe `py -3 beyin.py doctor` çalıştır. [Uygulamanı aç](README.md#istemciler) ve [örnek notu dene](README.md#ilk-5-dakika).
 
-**Ajanına not:** Bir komuta JSON verecekse onu UTF-8 bir dosyaya yazıp `--file DOSYA` ile versin. Windows PowerShell 5.1, borudan geçirilen Türkçe harfleri bozabilir.
-
-[Günlük komutlar](docs/v3/KOMUTLAR.md) · [Güncelleme ve kaldırma](docs/v3/UPDATE.md) · [Eski V2 Windows rehberi](docs/SETUP-WINDOWS-V2.md)
+[Güncelleme ve kaldırma](docs/v3/UPDATE.md) · [V2'den geçiş](docs/v3/MIGRATION.md)

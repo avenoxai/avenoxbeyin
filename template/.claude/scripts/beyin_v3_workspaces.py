@@ -1,17 +1,12 @@
-"""Unified Workspace Registry (RFC #368 P0-C, P0-D).
+"""Workspace registry and provisioning.
 
-Workspace metadata (name, kind, lifecycle, rules file, note roots, provisioning
-state) lives in its own vault-local file, ``.beyin-workspaces.json``. Folder
-bindings stay in the existing ``.beyin-projects.json`` ``folders`` map, whose
-format does not change: an older release reads that file exactly as before and
-ignores the registry, so an update rollback keeps every explicit-project gate
-working. A workspace's sources are always derived from that map, so a later
-``project-scope add/remove`` (from this or an older release) can never leave
-the registry pointing at a stale binding. Pure stdlib, zero added dependencies.
+Workspace metadata lives in ``.beyin-workspaces.json``. The folder bindings live only in the
+``folders`` map of ``.beyin-projects.json``, and a workspace's sources are always derived from it:
+a ``project-scope add/remove``, also by an older release, can never leave a stale binding here.
 """
+from contextlib import nullcontext, suppress
 from datetime import datetime, timezone
-from functools import wraps
-from inspect import signature
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -19,6 +14,8 @@ import re
 import unicodedata
 import uuid
 
+from beyin_v3 import _scope_folder_exists, _scope_key, _scope_path
+import beyin_v3_projects as projects
 try:
     from beyin_v3 import load_json
 except ImportError:  # a 3.25.0 beyin_v3.py beside this file (interrupted update, rollback)
@@ -27,11 +24,6 @@ except ImportError:  # a 3.25.0 beyin_v3.py beside this file (interrupted update
             return json.loads(text, **kwargs)
         except RecursionError:
             raise json.JSONDecodeError('JSON nested too deeply', '', 0) from None
-try:
-    from beyin_v3_preferences import read_settings_bytes
-except ImportError:  # a 3.25.1 beyin_v3_preferences.py beside this file (interrupted update, rollback)
-    def read_settings_bytes(path):
-        return Path(path).read_bytes()
 try:
     from beyin_v3_files import names_file, remove_file, write_file
 except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
@@ -44,31 +36,11 @@ except ImportError:  # no beyin_v3_files.py beside this file (interrupted update
 
     def names_file(_name):
         return lambda read: read
-from beyin_v3_projects import (
-    PROJECT_SCOPES_FILE,
-    _save_project_scopes,
-    read_project_scopes,
-    _scope_entry_label,
-    _scope_folder_exists,
-    _scope_key,
-    _scope_path,
-)
 
 WORKSPACES_FILE = ".beyin-workspaces.json"
 REGISTRY_SCHEMA_VERSION = 1
 
-WORKSPACE_KINDS = (
-    "software",
-    "learning",
-    "career",
-    "research",
-    "personal",
-    "general",
-    "custom",
-)
-
-
-
+WORKSPACE_KINDS = ("software", "learning", "career", "research", "personal", "general", "custom")
 # A record left by an interrupted or failed provisioning; `workspace provision <id>` resumes it.
 RESUMABLE_PROVISION_STATES = ("pending", "failed")
 
@@ -89,38 +61,20 @@ def _source_key(value):
     return _scope_key(_scope_path(value))
 
 
-def _serialized_write(function):
-    call_signature = signature(function)
-
-    @wraps(function)
-    def wrapped(vault_root, *args, **kwargs):
-        from types import SimpleNamespace
-        from beyin_v3_notes import locked
-        if call_signature.bind(vault_root, *args, **kwargs).arguments.get('dry_run'):
-            return function(vault_root, *args, **kwargs)
-        with locked(SimpleNamespace(root=Path(vault_root).resolve())):
-            return function(vault_root, *args, **kwargs)
-    return wrapped
+def _locked(vault_root):
+    from beyin_v3_notes import vault_locked  # only a write needs it; the prompt hook reads
+    return vault_locked(vault_root)
 
 
-def _validate_id(workspace_id):
+def _required_id(workspace_id, *, new=False, kind="general"):
     if not isinstance(workspace_id, str) or not workspace_id.strip():
-        raise ValueError("workspace ID must be a non-empty string")
+        raise ValueError("workspace ID must be a non-empty string" if new else "workspace ID required")
     workspace_id = workspace_id.strip()
-    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", workspace_id):
+    if new and not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", workspace_id):
         raise ValueError("workspace ID must be 1-64 characters alphanumeric, hyphen or underscore")
-    return workspace_id
-
-
-def _validate_kind(kind):
-    if kind not in WORKSPACE_KINDS:
+    if new and kind not in WORKSPACE_KINDS:
         raise ValueError(f"invalid workspace kind: {kind}. Expected one of: {', '.join(WORKSPACE_KINDS)}")
-
-
-def _required_id(workspace_id):
-    if not isinstance(workspace_id, str) or not workspace_id.strip():
-        raise ValueError("workspace ID required")
-    return workspace_id.strip()
+    return workspace_id
 
 
 @names_file(WORKSPACES_FILE)
@@ -132,7 +86,7 @@ def _read_registry(vault_root):
     if not path.exists():
         return {"schema_version": REGISTRY_SCHEMA_VERSION, "workspaces": {}}, False
     try:
-        raw = read_settings_bytes(path)  # a pipe or device here raises ValueError naming the file, never waits
+        raw = projects.read_settings_bytes(path)  # a pipe or device here raises ValueError, never waits
     except OSError as exc:
         raise ValueError(f"invalid workspace registry {WORKSPACES_FILE}; expected JSON") from exc
     try:
@@ -142,7 +96,7 @@ def _read_registry(vault_root):
     if not isinstance(data, dict) or not isinstance(data.get("workspaces"), dict):
         raise ValueError(f"{WORKSPACES_FILE} must be an object with a workspaces object")
     version = data.get("schema_version")
-    if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+    if type(version) is not int or version < 1:
         raise ValueError(f"{WORKSPACES_FILE} schema_version must be a positive integer")
     for workspace_id, entry in data["workspaces"].items():
         if not isinstance(entry, dict):
@@ -173,140 +127,115 @@ def _save_registry(vault_root, registry):
     write_file(path, content, keep_edits=True)
 
 
-def _read_scopes(vault_root):
-    """The raw scope file after the runtime's own fail-closed validation; None when absent."""
-    if read_project_scopes(vault_root) is None:
-        return None
-    path = Path(vault_root) / PROJECT_SCOPES_FILE
+def _read_scopes(vault_root, *, write=False):
+    """(the raw scope file, {project: its folders}) after the runtime's own fail-closed validation.
+
+    The groups hold only the entries the scope reader uses; it already warned about each skipped one.
+    With write=True a skipped entry is an error that names it: never edit past one."""
+    if projects.read_project_scopes(vault_root) is None:
+        return {"folders": {}}, {}
+    path = Path(vault_root) / projects.PROJECT_SCOPES_FILE
     try:
-        data = load_json(read_settings_bytes(path).decode("utf-8-sig"))
+        data = load_json(projects.read_settings_bytes(path).decode("utf-8-sig"))
     except (ValueError, OSError) as exc:
         raise ValueError("invalid project scopes file; expected JSON in .beyin-projects.json") from exc
     if (not isinstance(data, dict) or set(data) - {"folders", "shared_unscoped"}
             or not isinstance(data.get("folders", {}), dict)
             or not isinstance(data.get("shared_unscoped", False), bool)):
         raise ValueError("project scopes changed while reading; retry")
-    return data
+
+    sources = {}
+    for folder, project in data.setdefault("folders", {}).items():
+        try:
+            source = _scope_path(folder)
+            if not isinstance(project, str) or not project.strip():
+                raise ValueError("project scope names must be non-empty strings")
+            sources.setdefault(project, []).append(source)
+        except ValueError as exc:
+            if write:
+                label = projects._scope_entry_label(folder)
+                raise ValueError(f"{exc}: {label} in {projects.PROJECT_SCOPES_FILE}; "
+                                 "fix it or run project-scope prune") from None
+    return data, sources
 
 
-def _folders(scopes):
-    return dict((scopes or {}).get("folders", {}))
-
-
-def _binding_problem(folder, project):
-    """Why the scope reader skips this raw entry (#419), or None when it uses it."""
-    try:
-        _scope_path(folder)
-    except ValueError as exc:
-        return str(exc)
-    if not isinstance(project, str) or not project.strip():
-        return "project scope names must be non-empty strings"
-    return None
-
-
-def _bindings(folders):
-    """Only the entries the scope reader uses; it already warned about each skipped one."""
-    return {folder: project for folder, project in folders.items() if _binding_problem(folder, project) is None}
-
-
-def _writable_folders(scopes):
-    """The raw folders map for a write; refuses, naming the entry, while one is skipped (#419)."""
-    folders = _folders(scopes)
-    for folder, project in folders.items():
-        problem = _binding_problem(folder, project)
-        if problem is not None:
-            raise ValueError(f"{problem}: {_scope_entry_label(folder)} in {PROJECT_SCOPES_FILE}; "
-                             "fix it or run project-scope prune")
-    return folders
-
-
-def _owner(folders, folder):
+def _owner(folders, folder, required=None):
     """(stored spelling, project) of the binding for this folder, or (None, None)."""
     key = _source_key(folder)
-    return next(((name, project) for name, project in folders.items() if _source_key(name) == key),
-                (None, None))
+    for name, owner in folders.items():
+        if _source_key(name) == key:
+            if required is not None and owner != required:
+                raise ValueError(f"source folder {folder} is already assigned to workspace {owner}")
+            return name, owner
+    return None, None
 
 
-def _bind(vault_root, workspace_id, sources):
-    """Bind folders in .beyin-projects.json; returns the folders this call added."""
-    scopes = _read_scopes(vault_root)
-    data = dict(scopes) if scopes is not None else {"folders": {}, "shared_unscoped": False}
-    folders = _writable_folders(data)
-    added = []
+def _edit_bindings(vault_root, workspace_id, sources, *, remove):
+    """Bind or unbind folders in .beyin-projects.json; returns the folders this call changed.
+
+    Only a binding that still names this workspace is removed; a folder another `project-scope add`
+    reassigned keeps its new owner."""
+    data, _ = _read_scopes(vault_root, write=True)
+    folders = data["folders"]
+    changed = []
     for folder in sources:
-        _, owner = _owner(folders, folder)
-        if owner == workspace_id:
-            continue
-        if owner is not None:
-            raise ValueError(f"source folder {folder} is already assigned to workspace {owner}")
-        folders[folder] = workspace_id
-        added.append(folder)
-    if added:
-        data["folders"] = folders
-        data.setdefault("shared_unscoped", False)
-        _save_project_scopes(vault_root, data)
-    return added
-
-
-def _unbind(vault_root, workspace_id, sources):
-    """Remove only bindings that still name this workspace; returns the folders removed."""
-    scopes = _read_scopes(vault_root)
-    if scopes is None:
-        return []
-    data = dict(scopes)
-    folders = _writable_folders(data)
-    removed = []
-    for folder in sources:
-        name, owner = _owner(folders, folder)
-        if name is not None and owner == workspace_id:
+        name, owner = _owner(folders, folder, required=None if remove else workspace_id)
+        if remove:
+            if owner != workspace_id:
+                continue
             del folders[name]
-            removed.append(folder)
-    if removed:
-        data["folders"] = folders
-        _save_project_scopes(vault_root, data)
-    return removed
+        elif owner == workspace_id:
+            continue
+        else:
+            folders[folder] = workspace_id
+        changed.append(folder)
+    if changed:
+        if not remove:
+            data.setdefault("shared_unscoped", False)
+        projects._save_project_scopes(vault_root, data)
+    return changed
+
+
+_bind = partial(_edit_bindings, remove=False)
+_unbind = partial(_edit_bindings, remove=True)
 
 
 def _project_parent(vault_root):
-    """The vault's own project folder ('🏰 300-Projects' in the official template), else projects.
-
-    Rule discovery already looks there; a second top-level projects/ tree would split one
-    project across two folders.
-    """
-    from beyin_v3_projects import candidate_project_folders
+    """The vault's own project folder ('🏰 300-Projects' in the official template), else projects."""
     try:
         with os.scandir(vault_root) as entries:
             folders = {_scope_key(entry.name): entry.name for entry in entries
                        if entry.is_dir(follow_symlinks=False)}
     except OSError:
         return "projects"
-    for name in candidate_project_folders(vault_root):
+    for name in projects.candidate_project_folders(vault_root):
         if _scope_key(name) in folders:
             return folders[_scope_key(name)]
     return "projects"
 
 
-def _legacy_entry(project, parent="projects"):
+def _entry(project, vault_root, rules_file=None, *, parent=None):
+    if not isinstance(rules_file, str) or not rules_file.strip():
+        rules_file = f"{parent or _project_parent(vault_root)}/{project}/Kurallar.md"
     return {
         "id": project,
         "name": project,
         "kind": "general",
         "lifecycle": "active",
-        "rules_file": f"{parent}/{project}/Kurallar.md",
+        "rules_file": rules_file,
         "note_roots": [f"notes/{project}"],
         "memory_policy": "selective",
     }
 
 
-def _view(workspace_id, entry, folders, registered):
+def _view(workspace_id, entry, sources, registered):
     view = dict(entry)
     view["id"] = workspace_id
     view.setdefault("name", workspace_id)
     view.setdefault("kind", "general")
     view.setdefault("lifecycle", "active")
     view.setdefault("note_roots", [])
-    view["sources"] = [_scope_path(folder) for folder, project in _bindings(folders).items()
-                       if project == workspace_id]
+    view["sources"] = sources.get(workspace_id, [])
     view["registered"] = registered
     if isinstance(view.get("provision"), dict):
         view["provision"] = {key: value for key, value in view["provision"].items() if key not in ("token", "plan")}
@@ -316,19 +245,15 @@ def _view(workspace_id, entry, folders, registered):
 def read_workspaces(vault_root):
     """Registered workspaces plus every project the scope file names without a registry entry."""
     registry, _ = _read_registry(vault_root)
-    folders = _bindings(_folders(_read_scopes(vault_root)))
-    result = {workspace_id: _view(workspace_id, entry, folders, True)
+    _, sources = _read_scopes(vault_root)
+    result = {workspace_id: _view(workspace_id, entry, sources, True)
               for workspace_id, entry in registry["workspaces"].items()}
     parent = None
-    for project in folders.values():
+    for project in sources:
         if project not in result:
             parent = parent or _project_parent(vault_root)
-            result[project] = _view(project, _legacy_entry(project, parent), folders, False)
+            result[project] = _view(project, _entry(project, vault_root, parent=parent), sources, False)
     return result
-
-
-def _plain_i(key):
-    return key.replace("i\u0307", "i").replace("ı", "i")
 
 
 def _spellings(text):
@@ -339,35 +264,27 @@ def _spellings(text):
     return _scope_key(text), _scope_key(turkish)
 
 
-def _names(key, query):
-    return re.search(r"(?<![\w-])" + re.escape(key) + r"(?![\w-])", query)
-
-
 def matching_workspace_ids(vault_root, query):
-    """Active Workspace IDs explicitly named in a natural-language query.
-
-    The caller decides whether zero matches means ordinary global lookup or
-    multiple matches are ambiguous. Matching names never grants record access.
-    """
+    """Active workspace IDs explicitly named in a natural-language query. A match never grants record
+    access; the caller decides what zero or several matches mean."""
     if not isinstance(query, str) or not query.strip():
         return []
     queries = _spellings(query)
-    folded = queries[0]
     matches, exact, similar = set(), set(), []
     for workspace_id, workspace in read_workspaces(vault_root).items():
         if workspace.get("lifecycle") != "active":
             continue
-        for name in (workspace_id, workspace.get("name")):
-            if not isinstance(name, str):
-                continue
-            key = _scope_key(name.strip())
+        for name in (workspace_id, workspace["name"]):
+            spellings = _spellings(name.strip())
+            key = spellings[0]
             if not key:
                 continue
-            plain = _plain_i(key)
-            if _names(key, folded):
+            plain = key.replace("i\u0307", "i").replace("ı", "i")
+            patterns = [re.compile(r"(?<![\w-])" + re.escape(s) + r"(?![\w-])") for s in spellings]
+            if patterns[0].search(queries[0]):
                 matches.add(workspace_id)
                 exact.add(plain)
-            elif any(_names(spelling, text) for spelling in _spellings(name.strip()) for text in queries):
+            elif any(pattern.search(text) for pattern in patterns for text in queries):
                 similar.append((workspace_id, plain))
     # "kır" written exactly names that workspace, not its twin "kir" as well.
     matches.update(workspace_id for workspace_id, plain in similar if plain not in exact)
@@ -377,163 +294,120 @@ def matching_workspace_ids(vault_root, query):
 def _workspace_view(vault_root, workspace_id):
     view = read_workspaces(vault_root).get(workspace_id)
     # A legacy project whose last folder was just disconnected has no record left.
-    return view if view is not None else _view(workspace_id, _legacy_entry(workspace_id, _project_parent(vault_root)),
-                                                {}, False)
+    if view is None:
+        return _view(workspace_id, _entry(workspace_id, vault_root), {}, False)
+    return view
 
 
 def list_workspaces(vault_root, include_archived=False, kind=None):
-    """Return list of workspace objects sorted by ID."""
-    workspaces = read_workspaces(vault_root)
-    result = []
-    for wid in sorted(workspaces):
-        ws = workspaces[wid]
-        if not include_archived and ws.get("lifecycle") == "archived":
-            continue
-        if kind and ws.get("kind") != kind:
-            continue
-        result.append(ws)
-    return result
+    return [ws for _, ws in sorted(read_workspaces(vault_root).items())
+            if (include_archived or ws["lifecycle"] != "archived") and (not kind or ws["kind"] == kind)]
 
 
 def inspect_workspace(vault_root, workspace_id):
-    """Inspect detailed status and source resolution for a specific workspace."""
     workspace_id = _required_id(workspace_id)
-    workspaces = read_workspaces(vault_root)
-    if workspace_id not in workspaces:
+    ws = read_workspaces(vault_root).get(workspace_id)
+    if ws is None:
         raise ValueError(f"workspace not found: {workspace_id}")
-    ws = dict(workspaces[workspace_id])
     ws["sources_detail"] = [{"folder": src, "exists": _scope_folder_exists(vault_root, src)}
-                            for src in ws.get("sources", [])]
-    rules_exist = False
-    if isinstance(ws.get("rules_file"), str):
-        try:
-            rules_exist = (Path(vault_root) / _scope_path(ws["rules_file"])).is_file()
-        except ValueError:
-            rules_exist = False
-    ws["rules_exist"] = rules_exist
+                            for src in ws["sources"]]
+    try:
+        ws["rules_exist"] = (Path(vault_root) / _scope_path(ws.get("rules_file"))).is_file()
+    except ValueError:
+        ws["rules_exist"] = False
     return ws
 
 
-def _validated_sources(vault_root, folders, workspace_id, sources):
-    if isinstance(sources, str):
-        sources = [sources]
-    validated = []
-    for source in sources or []:
-        folder = _workspace_path(vault_root, source, {})
-        if not _scope_folder_exists(vault_root, folder):
-            raise ValueError(f"source folder not found in vault: {folder}")
-        _, owner = _owner(folders, folder)
-        if owner is not None and owner != workspace_id:
-            raise ValueError(f"source folder {folder} is already assigned to workspace {owner}")
-        if not any(_source_key(item) == _source_key(folder) for item in validated):
-            validated.append(folder)
-    return validated
-
-
-@_serialized_write
 def create_workspace(vault_root, workspace_id, name=None, kind="general", sources=None, rules_file=None, note_roots=None):
     """Register a new workspace and bind its initial source folders."""
-    workspace_id = _validate_id(workspace_id)
-    _validate_kind(kind)
-    registry = _writable_registry(vault_root)
-    folders = _writable_folders(_read_scopes(vault_root))
-    if workspace_id in registry["workspaces"] or workspace_id in folders.values():
-        raise ValueError(f"workspace already exists: {workspace_id}")
-    validated = _validated_sources(vault_root, folders, workspace_id, sources)
+    with _locked(vault_root):
+        workspace_id = _required_id(workspace_id, new=True, kind=kind)
+        registry = _writable_registry(vault_root)
+        scopes, existing = _read_scopes(vault_root, write=True)
+        if workspace_id in registry["workspaces"] or workspace_id in existing:
+            raise ValueError(f"workspace already exists: {workspace_id}")
+        if isinstance(sources, str):
+            sources = [sources]
+        validated = []
+        for source in sources or ():
+            folder = _workspace_path(vault_root, source, existing=True)
+            _owner(scopes["folders"], folder, required=workspace_id)
+            validated.append(folder)
 
-    now = _now()
-    entry = {
-        "id": workspace_id,
-        "name": (name.strip() if isinstance(name, str) and name.strip() else workspace_id),
-        "kind": kind,
-        "lifecycle": "active",
-        "rules_file": (rules_file if isinstance(rules_file, str) and rules_file.strip()
-                       else f"{_project_parent(vault_root)}/{workspace_id}/Kurallar.md"),
-        "note_roots": (list(note_roots) if isinstance(note_roots, list) else [f"notes/{workspace_id}"]),
-        "memory_policy": "selective",
-        "created_at": now,
-        "updated_at": now,
-    }
-    registry["workspaces"][workspace_id] = entry
-    added = _bind(vault_root, workspace_id, validated) if validated else []
-    try:
-        _save_registry(vault_root, registry)
-    except Exception:
-        if added:
-            _unbind(vault_root, workspace_id, added)
-        raise
-    return _workspace_view(vault_root, workspace_id)
+        now = _now()
+        entry = _entry(workspace_id, vault_root, rules_file)
+        entry.update(kind=kind, created_at=now, updated_at=now)
+        if isinstance(name, str) and name.strip():
+            entry["name"] = name.strip()
+        if isinstance(note_roots, list):
+            entry["note_roots"] = list(note_roots)
+        registry["workspaces"][workspace_id] = entry
+        added = _bind(vault_root, workspace_id, validated) if validated else []
+        try:
+            _save_registry(vault_root, registry)
+        except Exception:
+            if added:
+                _unbind(vault_root, workspace_id, added)
+            raise
+        return _workspace_view(vault_root, workspace_id)
 
 
-@_serialized_write
+def _change_source(vault_root, workspace_id, folder, *, remove=False):
+    with _locked(vault_root):
+        workspace_id = _required_id(workspace_id)
+        if not folder:
+            raise ValueError("source folder required")
+        source = _scope_path(folder) if remove else _workspace_path(vault_root, folder, existing=True)
+        if workspace_id not in read_workspaces(vault_root):
+            raise ValueError(f"workspace not found: {workspace_id}")
+        changed = _edit_bindings(vault_root, workspace_id, [source], remove=remove)
+        if remove and not changed:
+            raise ValueError(f"source folder {source} is not connected to workspace {workspace_id}")
+        return _workspace_view(vault_root, workspace_id)
+
+
 def connect_source(vault_root, workspace_id, folder):
     """Connect an existing vault-relative folder to a workspace."""
-    workspace_id = _required_id(workspace_id)
-    if not folder:
-        raise ValueError("source folder required")
-    norm_src = _workspace_path(vault_root, folder, {})
-    if not _scope_folder_exists(vault_root, norm_src):
-        raise ValueError(f"source folder not found in vault: {norm_src}")
-    if workspace_id not in read_workspaces(vault_root):
-        raise ValueError(f"workspace not found: {workspace_id}")
-    _bind(vault_root, workspace_id, [norm_src])
-    return _workspace_view(vault_root, workspace_id)
+    return _change_source(vault_root, workspace_id, folder)
 
 
-@_serialized_write
 def disconnect_source(vault_root, workspace_id, folder):
     """Disconnect a source folder from a workspace. Never deletes the folder from disk."""
-    workspace_id = _required_id(workspace_id)
-    if not folder:
-        raise ValueError("source folder required")
-    norm_src = _scope_path(folder)
-    if workspace_id not in read_workspaces(vault_root):
-        raise ValueError(f"workspace not found: {workspace_id}")
-    # Only a binding that still names this workspace is removed; a folder another
-    # project-scope add reassigned keeps its new owner.
-    if not _unbind(vault_root, workspace_id, [norm_src]):
-        raise ValueError(f"source folder {norm_src} is not connected to workspace {workspace_id}")
-    return _workspace_view(vault_root, workspace_id)
+    return _change_source(vault_root, workspace_id, folder, remove=True)
 
 
 def _set_lifecycle(vault_root, workspace_id, lifecycle):
-    workspace_id = _required_id(workspace_id)
-    registry = _writable_registry(vault_root)
-    folders = _bindings(_folders(_read_scopes(vault_root)))
-    entry = registry["workspaces"].get(workspace_id)
-    now = _now()
-    if entry is None:
-        if workspace_id not in folders.values():
-            raise ValueError(f"workspace not found: {workspace_id}")
-        # A legacy project gets a registry record the first time its metadata changes.
-        entry = _legacy_entry(workspace_id, _project_parent(vault_root))
-        entry["created_at"] = now
-    entry["lifecycle"] = lifecycle
-    entry["updated_at"] = now
-    registry["workspaces"][workspace_id] = entry
-    _save_registry(vault_root, registry)
-    return _view(workspace_id, entry, folders, True)
+    with _locked(vault_root):
+        workspace_id = _required_id(workspace_id)
+        registry = _writable_registry(vault_root)
+        _, sources = _read_scopes(vault_root)
+        entry = registry["workspaces"].get(workspace_id)
+        now = _now()
+        if entry is None:
+            if workspace_id not in sources:
+                raise ValueError(f"workspace not found: {workspace_id}")
+            # A legacy project gets a registry record the first time its metadata changes.
+            entry = _entry(workspace_id, vault_root)
+            entry["created_at"] = now
+        entry["lifecycle"] = lifecycle
+        entry["updated_at"] = now
+        registry["workspaces"][workspace_id] = entry
+        _save_registry(vault_root, registry)
+        return _view(workspace_id, entry, sources, True)
 
 
-@_serialized_write
 def archive_workspace(vault_root, workspace_id):
     """Mark a workspace as archived; its sources, scope bindings and files stay intact."""
     return _set_lifecycle(vault_root, workspace_id, "archived")
 
 
-@_serialized_write
 def unarchive_workspace(vault_root, workspace_id):
-    """Restore an archived workspace to active lifecycle."""
     return _set_lifecycle(vault_root, workspace_id, "active")
 
 
-def plan_workspace(vault_root, workspace_id, kind="general", name=None, description=None, sources=None, rules=None):
-    """Generate a verifiable provisioning plan for a workspace without disk mutation (RFC #368 P0-D)."""
-    return _plan(vault_root, workspace_id, kind, name, description, sources, rules)
-
-
-def _workspace_path(vault_root, relative, planned):
+def _workspace_path(vault_root, relative, planned=None, *, existing=False):
     """Use the unique on-disk spelling for each component of a case-folded binding."""
+    planned = {} if planned is None else planned
     current = Path(vault_root)
     parts = []
     for requested in Path(_scope_path(relative)).parts:
@@ -552,12 +426,16 @@ def _workspace_path(vault_root, relative, planned):
         if current.is_symlink():
             raise ValueError("workspace paths must remain inside the vault without symbolic links")
         parts.append(name)
-    return "/".join(parts)
+    folder = "/".join(parts)
+    if existing and not _scope_folder_exists(vault_root, folder):
+        raise ValueError(f"source folder not found in vault: {folder}")
+    return folder
 
 
-def _plan(vault_root, workspace_id, kind="general", name=None, description=None, sources=None, rules=None, resume=False, project_parent=None):
-    workspace_id = _validate_id(workspace_id)
-    _validate_kind(kind)
+def plan_workspace(vault_root, workspace_id, kind="general", name=None, description=None, sources=None, rules=None,
+                   *, resume=False, project_parent=None):
+    """What provisioning would create and bind; writes nothing."""
+    workspace_id = _required_id(workspace_id, new=True, kind=kind)
 
     if not resume and workspace_id in read_workspaces(vault_root):
         raise ValueError(f"workspace already exists: {workspace_id}")
@@ -565,30 +443,17 @@ def _plan(vault_root, workspace_id, kind="general", name=None, description=None,
     display_name = name.strip() if isinstance(name, str) and name.strip() else workspace_id.replace("-", " ").title()
     desc = description.strip() if isinstance(description, str) and description.strip() else f"{display_name} çalışma alanı"
 
-    # Default folders
     parent = _scope_path(project_parent) if project_parent is not None else _project_parent(vault_root)
     planned = {}
     default_project_dir = _workspace_path(vault_root, f"{parent}/{workspace_id}", planned)
     default_note_dir = _workspace_path(vault_root, f"notes/{workspace_id}", planned)
 
-    source_list = []
-    if sources:
-        if isinstance(sources, str):
-            sources = [s.strip() for s in sources.split(",") if s.strip()]
-        for s in sources:
-            norm = _workspace_path(vault_root, s, planned)
-            if norm not in source_list:
-                source_list.append(norm)
-    if not source_list:
-        source_list = [default_project_dir]
+    if isinstance(sources, str):
+        sources = [s.strip() for s in sources.split(",") if s.strip()]
+    source_list = (list(dict.fromkeys(_workspace_path(vault_root, s, planned) for s in sources or []))
+                   or [default_project_dir])
+    directories = [default_project_dir, default_note_dir] + source_list
 
-    dirs_to_create = []
-    for d in [default_project_dir, default_note_dir] + source_list:
-        norm_d = _scope_path(d)
-        if norm_d not in dirs_to_create:
-            dirs_to_create.append(norm_d)
-
-    # Scaffolding templates
     rules_file_path = _workspace_path(vault_root, f"{default_project_dir}/Kurallar.md", planned)
     rules_body = rules.strip() if isinstance(rules, str) and rules.strip() else "- Bu çalışma alanına ait kararlar ve tercihler yerinde tutulur.\n- Genel vault kuralları geçerlidir."
 
@@ -624,12 +489,10 @@ def _plan(vault_root, workspace_id, kind="general", name=None, description=None,
         {"path": moc_file_path, "content": moc_content, "purpose": "navigation"},
     ]
 
-    # The folder holding the rules and MOC is always bound too: the rules carry the user's
-    # own text and must stay inside this workspace's scope even with --source elsewhere.
-    bindings = []
+    # Rules can contain user text. Keep them scoped even with --source elsewhere.
+    bindings = {}
     for folder in source_list + [default_project_dir, default_note_dir]:
-        if not any(_source_key(item) == _source_key(folder) for item in bindings):
-            bindings.append(folder)
+        bindings.setdefault(_source_key(folder), folder)
 
     return {
         "workspace_id": workspace_id,
@@ -640,17 +503,17 @@ def _plan(vault_root, workspace_id, kind="general", name=None, description=None,
         "rules_file": rules_file_path,
         "note_roots": [default_note_dir],
         "memory_policy": "selective",
-        "directories": dirs_to_create,
+        "directories": list(dict.fromkeys(map(_scope_path, directories))),
         "files": files_to_create,
-        "bindings": bindings,
+        "bindings": list(bindings.values()),
     }
 
 
 def _outside_scope(root, workspace_id, files):
     """Files retrieval would not keep inside this workspace (beyin_v3.record_scope)."""
-    from beyin_v3 import read_project_scopes as runtime_scopes, record_scope
+    from beyin_v3 import record_scope
     from beyin_v3_sync import parse
-    scopes = runtime_scopes(root) or {"folders": [], "shared_unscoped": False}
+    scopes = projects.read_project_scopes(root) or {"folders": [], "shared_unscoped": False}
     outside = []
     for relative in files:
         try:
@@ -664,16 +527,13 @@ def _outside_scope(root, workspace_id, files):
 
 def _make_dirs(path, created):
     missing = []
-    current = path
-    while not current.exists():
-        missing.append(current)
-        current = current.parent
+    while not path.exists():
+        missing.append(path)
+        path = path.parent
     for directory in reversed(missing):
-        try:
+        with suppress(FileExistsError):
             directory.mkdir()
-        except FileExistsError:
-            continue
-        created.append(directory)
+            created.append(directory)
 
 
 def _finish_provision(vault_root, workspace_id, token):
@@ -709,8 +569,7 @@ def _compensate(root, workspace_id, token, resumed, created_dirs, created_files,
             if path.is_symlink() or not path.is_file():
                 continue
             current = path.read_bytes()
-            # Only the bytes this attempt wrote (or a prefix left by a failed write) are ours.
-            if current == item["content"] or (not item["complete"] and item["content"].startswith(current)):
+            if current == item["content"]:  # only the bytes this attempt wrote are ours
                 def ours():
                     if path.read_bytes() != current:
                         raise OSError("changed meanwhile")
@@ -731,13 +590,13 @@ def _compensate(root, workspace_id, token, resumed, created_dirs, created_files,
     try:
         report["unbound_folders"] = _unbind(root, workspace_id, bound)
     except Exception as exc:
-        report["errors"].append(f"{PROJECT_SCOPES_FILE}: {type(exc).__name__}")
+        report["errors"].append(f"{projects.PROJECT_SCOPES_FILE}: {type(exc).__name__}")
     try:
-        folders = _folders(_read_scopes(root))
+        folders = _read_scopes(root)[0]["folders"]
         report["kept_bindings"] = [folder for folder in bound if _owner(folders, folder)[1] == workspace_id]
     except Exception as exc:
         report["kept_bindings"] = list(bound)
-        report["errors"].append(f"{PROJECT_SCOPES_FILE}: {type(exc).__name__}")
+        report["errors"].append(f"{projects.PROJECT_SCOPES_FILE}: {type(exc).__name__}")
 
     try:
         registry = _writable_registry(root)
@@ -769,231 +628,179 @@ def _compensate(root, workspace_id, token, resumed, created_dirs, created_files,
     return report
 
 
-@_serialized_write
 def provision_workspace(vault_root, workspace_id, kind=None, name=None, description=None, sources=None, rules=None, dry_run=False):
-    """Provision a workspace with compensating rollback, template scaffolding and verification (RFC #368 P0-D).
+    """Create a workspace's folders, templates and bindings, verify them, or undo this attempt.
 
-    A registry record marked ``provision.status: pending`` is written before the first
-    file, so an interrupted run stays visible. On failure only this attempt's own changes
-    are undone (unchanged files it created, empty directories it created, bindings that
-    still name the workspace, its own pending record); concurrent changes by others are
-    kept. Anything left behind is reported in ``workspace_reconciliation`` and the record
-    stays ``failed``. The validated planner inputs survive both states, so the ID-only
-    recovery command resumes the original request; conflicting options fail before writing.
-    Older interrupted records without saved inputs fail closed because their original
-    source folders and custom rules cannot be recovered reliably.
+    A registry record marked ``provision.status: pending`` is written before the first file, so an
+    interrupted run stays visible. On failure only this attempt's own changes are undone. Anything left
+    behind is reported in ``workspace_reconciliation`` and the record stays ``failed``. The planner
+    inputs are saved in the record, so the ID alone resumes the original request.
     """
-    vault_root = Path(vault_root)
-    workspace_id = _validate_id(workspace_id)
-    previous = _read_registry(vault_root)[0]["workspaces"].get(workspace_id)
-    resume = (isinstance(previous, dict)
-              and (previous.get("provision") or {}).get("status") in RESUMABLE_PROVISION_STATES)
-    requested = dict(kind=kind, name=name, description=description, sources=sources, rules=rules)
-    if resume:
-        # Persist planner inputs, never arbitrary output paths/content instructions. Rebuild
-        # through the same validation used by a fresh request, including containment below.
-        saved = previous["provision"].get("plan")
-        fields = {"kind", "name", "description", "sources", "rules", "project_parent"}
-        if (not isinstance(saved, dict) or set(saved) != fields
-                or not all(isinstance(saved[key], str) for key in fields - {"sources", "rules"})
-                or (saved["rules"] is not None and not isinstance(saved["rules"], str))
-                or not isinstance(saved["sources"], list) or not saved["sources"]
-                or not all(isinstance(source, str) for source in saved["sources"])):
-            raise ValueError("workspace provision cannot resume without a valid saved plan; inspect the workspace registry")
-        plan = _plan(vault_root, workspace_id, **saved, resume=True)
-        candidate = dict(saved)
-        candidate.update({key: value for key, value in requested.items() if value is not None})
-        if _plan(vault_root, workspace_id, **candidate, resume=True) != plan:
-            raise ValueError("workspace provision options conflict with the saved plan; resume with the workspace ID only")
-    else:
-        plan = _plan(vault_root, workspace_id, **dict(requested, kind=kind if kind is not None else "general"))
-        saved = {
-            "kind": plan["kind"], "name": plan["name"], "description": plan["description"],
-            "sources": plan["sources"], "rules": rules if isinstance(rules, str) else None,
-            "project_parent": Path(plan["rules_file"]).parent.parent.as_posix(),
-        }
-    if dry_run:
-        result = {"status": "dry_run", "action": "provision", "plan": plan}
+    with nullcontext() if dry_run else _locked(vault_root):
+        vault_root = Path(vault_root)
+        workspace_id = _required_id(workspace_id, new=True)
+        previous = _read_registry(vault_root)[0]["workspaces"].get(workspace_id)
+        resume = (isinstance(previous, dict)
+                  and (previous.get("provision") or {}).get("status") in RESUMABLE_PROVISION_STATES)
+        requested = dict(kind=kind, name=name, description=description, sources=sources, rules=rules)
         if resume:
-            result["resume"] = True
-        return result
-
-    root = vault_root.resolve()
-
-    def checked_path(relative):
-        if _workspace_path(root, relative, {}) != relative:
-            raise ValueError(f"workspace path spelling changed: {relative}")
-        path = root / relative
-        if not path.resolve().is_relative_to(root):
-            raise ValueError("workspace output must remain inside the vault")
-        return path
-
-    # Validate the complete plan before the first directory, file or record is written.
-    for relative in plan['directories'] + [item['path'] for item in plan['files']]:
-        checked_path(relative)
-    bind_sources = plan["bindings"]
-    folders = _writable_folders(_read_scopes(root))
-    for folder in bind_sources:
-        _, owner = _owner(folders, folder)
-        if owner is not None and owner != workspace_id:
-            raise ValueError(f"source folder {folder} is already assigned to workspace {owner}")
-
-    registry = _writable_registry(root)
-    token = uuid.uuid4().hex
-    now = _now()
-    entry = dict(previous) if resume else {"id": workspace_id, "lifecycle": "active", "created_at": now}
-    entry.update({
-        "id": workspace_id,
-        "name": plan["name"],
-        "kind": plan["kind"],
-        "rules_file": plan["rules_file"],
-        "note_roots": plan["note_roots"],
-        "memory_policy": plan["memory_policy"],
-        "updated_at": now,
-        "provision": {"status": "pending", "token": token, "started_at": now, "plan": saved},
-    })
-    registry["workspaces"][workspace_id] = entry
-    _save_registry(root, registry)
-
-    created_dirs = []
-    created_files = []
-    bound = []
-    try:
-        for d in plan["directories"]:
-            _make_dirs(checked_path(d), created_dirs)
-
-        from beyin_v3_note_metadata import create_note
-        # Template files: exclusive create, an existing or concurrently created user file is kept.
-        written_files = []
-        for fspec in plan["files"]:
-            file_path = checked_path(fspec["path"])
-            _make_dirs(file_path.parent, created_dirs)
-            content = fspec["content"].encode("utf-8")
-            try:
-                create_note(file_path, fspec["content"])
-                created_files.append({"path": file_path, "content": content, "complete": True})
-            except FileExistsError:
-                written_files.append({"path": fspec["path"], "status": "preserved"})
-            else:
-                written_files.append({"path": fspec["path"], "status": "created"})
-
-        bound = _bind(root, workspace_id, bind_sources)
-
-        verification = inspect_workspace(root, workspace_id)
-        if not verification.get("rules_exist"):
-            raise RuntimeError(f"verification failed: rules file missing at {plan['rules_file']}")
-        for template in plan["files"]:
-            if not checked_path(template["path"]).is_file():
-                raise RuntimeError(f"verification failed: expected a template file at {template['path']}")
-        if not all(s.get("exists") for s in verification.get("sources_detail", [])):
-            raise RuntimeError("verification failed: one or more source folders not found after creation")
-        bound_keys = {_source_key(source) for source in verification.get("sources", [])}
-        unbound = [folder for folder in bind_sources if _source_key(folder) not in bound_keys]
-        if unbound:
-            raise RuntimeError("verification failed: source folders not bound: " + ", ".join(unbound))
-        outside = _outside_scope(root, workspace_id, [item["path"] for item in plan["files"]])
-        if outside:
-            raise RuntimeError("verification failed: workspace files outside the workspace scope: "
-                               + ", ".join(outside))
-
-        _finish_provision(root, workspace_id, token)
-        result = {
-            "status": "provisioned",
-            "action": "provision",
-            "workspace": _workspace_view(root, workspace_id),
-            "created_directories": [p.relative_to(root).as_posix() for p in created_dirs],
-            "files": written_files,
-            "verified": True,
-        }
-        if resume:
-            result["resumed"] = True
-        return result
-
-    except Exception as exc:
-        report = _compensate(root, workspace_id, token, resume, created_dirs, created_files, bound, exc)
-        if report["rollback"] == "complete" and report["registry"] in ("removed", "absent"):
-            message = f"workspace provision failed and was rolled back: {exc}"
+            # Only planner inputs are saved, never output paths or content: the plan is rebuilt
+            # through the validation of a fresh request, including containment below.
+            saved = previous["provision"].get("plan")
+            fields = {"kind", "name", "description", "sources", "rules", "project_parent"}
+            if (not isinstance(saved, dict) or set(saved) != fields
+                    or not all(isinstance(saved[key], str) for key in fields - {"sources", "rules"})
+                    or (saved["rules"] is not None and not isinstance(saved["rules"], str))
+                    or not isinstance(saved["sources"], list) or not saved["sources"]
+                    or not all(isinstance(source, str) for source in saved["sources"])):
+                raise ValueError("workspace provision cannot resume without a valid saved plan; inspect the workspace registry")
+            plan = plan_workspace(vault_root, workspace_id, **saved, resume=True)
+            changes = {key: value for key, value in requested.items() if value is not None}
+            if changes and plan_workspace(vault_root, workspace_id, **(saved | changes), resume=True) != plan:
+                raise ValueError("workspace provision options conflict with the saved plan; resume with the workspace ID only")
         else:
-            message = (f"workspace provision failed: {exc}; rollback {report['rollback']}, workspace record "
-                       f"{report['registry']}. Inspect with: beyin.py workspace inspect {workspace_id}; "
-                       f"resume with: beyin.py workspace provision {workspace_id}")
-        raise WorkspaceProvisionError(message, report) from exc
+            if kind is None:
+                requested["kind"] = "general"
+            plan = plan_workspace(vault_root, workspace_id, **requested)
+            saved = {key: plan[key] for key in ("kind", "name", "description", "sources")}
+            saved["rules"] = rules if isinstance(rules, str) else None
+            saved["project_parent"] = Path(plan["rules_file"]).parent.parent.as_posix()
+        if dry_run:
+            result = {"status": "dry_run", "action": "provision", "plan": plan}
+            if resume:
+                result["resume"] = True
+            return result
+
+        root = vault_root.resolve()
+
+        def checked_path(relative):
+            if _workspace_path(root, relative) != relative:
+                raise ValueError(f"workspace path spelling changed: {relative}")
+            path = root / relative
+            if not path.resolve().is_relative_to(root):
+                raise ValueError("workspace output must remain inside the vault")
+            return path
+
+        # Validate the complete plan before the first directory, file or record is written.
+        for relative in plan['directories'] + [item['path'] for item in plan['files']]:
+            checked_path(relative)
+        bind_sources = plan["bindings"]
+        scopes, _ = _read_scopes(root, write=True)
+        for folder in bind_sources:
+            _owner(scopes["folders"], folder, required=workspace_id)
+
+        registry = _writable_registry(root)
+        token = uuid.uuid4().hex
+        now = _now()
+        entry = dict(previous) if resume else {"id": workspace_id, "lifecycle": "active", "created_at": now}
+        entry["id"] = workspace_id
+        for field in ("name", "kind", "rules_file", "note_roots", "memory_policy"):
+            entry[field] = plan[field]
+        entry["updated_at"] = now
+        entry["provision"] = {"status": "pending", "token": token, "started_at": now, "plan": saved}
+        registry["workspaces"][workspace_id] = entry
+        _save_registry(root, registry)
+
+        created_dirs = []
+        created_files = []
+        bound = []
+        try:
+            for d in plan["directories"]:
+                _make_dirs(checked_path(d), created_dirs)
+
+            from beyin_v3_note_metadata import create_note
+            # Template files: exclusive create, an existing or concurrently created user file is kept.
+            written_files = []
+            for fspec in plan["files"]:
+                file_path = checked_path(fspec["path"])
+                _make_dirs(file_path.parent, created_dirs)
+                content = fspec["content"].encode("utf-8")
+                try:
+                    create_note(file_path, fspec["content"])
+                    created_files.append({"path": file_path, "content": content})
+                except FileExistsError:
+                    written_files.append({"path": fspec["path"], "status": "preserved"})
+                else:
+                    written_files.append({"path": fspec["path"], "status": "created"})
+
+            bound = _bind(root, workspace_id, bind_sources)
+
+            verification = inspect_workspace(root, workspace_id)
+            if not verification.get("rules_exist"):
+                raise RuntimeError(f"verification failed: rules file missing at {plan['rules_file']}")
+            for template in plan["files"]:
+                if not checked_path(template["path"]).is_file():
+                    raise RuntimeError(f"verification failed: expected a template file at {template['path']}")
+            if not all(s.get("exists") for s in verification.get("sources_detail", [])):
+                raise RuntimeError("verification failed: one or more source folders not found after creation")
+            bound_keys = {_source_key(source) for source in verification.get("sources", [])}
+            unbound = [folder for folder in bind_sources if _source_key(folder) not in bound_keys]
+            if unbound:
+                raise RuntimeError("verification failed: source folders not bound: " + ", ".join(unbound))
+            outside = _outside_scope(root, workspace_id, [item["path"] for item in plan["files"]])
+            if outside:
+                raise RuntimeError("verification failed: workspace files outside the workspace scope: "
+                                   + ", ".join(outside))
+
+            _finish_provision(root, workspace_id, token)
+            result = {
+                "status": "provisioned",
+                "action": "provision",
+                "workspace": _workspace_view(root, workspace_id),
+                "created_directories": [p.relative_to(root).as_posix() for p in created_dirs],
+                "files": written_files,
+                "verified": True,
+            }
+            if resume:
+                result["resumed"] = True
+            return result
+
+        except Exception as exc:
+            report = _compensate(root, workspace_id, token, resume, created_dirs, created_files, bound, exc)
+            if report["rollback"] == "complete" and report["registry"] in ("removed", "absent"):
+                message = f"workspace provision failed and was rolled back: {exc}"
+            else:
+                message = (f"workspace provision failed: {exc}; rollback {report['rollback']}, workspace record "
+                           f"{report['registry']}. Inspect with: beyin.py workspace inspect {workspace_id}; "
+                           f"resume with: beyin.py workspace provision {workspace_id}")
+            raise WorkspaceProvisionError(message, report) from exc
 
 
-def manage(
-    vault_root,
-    action,
-    workspace_id=None,
-    name=None,
-    kind=None,
-    description=None,
-    rules=None,
-    source=None,
-    dry_run=False,
-    include_archived=False,
-):
-    """Unified CLI dispatcher for beyin.py workspace actions."""
+def manage(vault_root, action, workspace_id=None, name=None, kind=None, description=None,
+           rules=None, source=None, dry_run=False, include_archived=False):
+    """Dispatcher for beyin.py workspace actions."""
     vault_root = Path(vault_root)
     if action == "list":
         workspaces = list_workspaces(vault_root, include_archived=include_archived, kind=kind)
         return {"status": "ok", "action": "list", "workspaces": workspaces, "count": len(workspaces)}
-    elif action == "inspect":
-        if not workspace_id:
-            raise ValueError("workspace inspect requires workspace ID")
-        return inspect_workspace(vault_root, workspace_id)
-    elif action == "create":
-        if not workspace_id:
-            raise ValueError("workspace create requires workspace ID")
-        sources = [source] if source else []
-        ws = create_workspace(vault_root, workspace_id, name=name, kind=(kind or "general"), sources=sources)
-        return {"status": "created", "action": "create", "workspace": ws}
-    elif action == "connect":
-        if not workspace_id or not source:
-            raise ValueError("workspace connect requires workspace ID and --source")
-        ws = connect_source(vault_root, workspace_id, source)
-        return {"status": "connected", "action": "connect", "workspace": ws, "source": source}
-    elif action == "disconnect":
-        if not workspace_id or not source:
-            raise ValueError("workspace disconnect requires workspace ID and --source")
-        ws = disconnect_source(vault_root, workspace_id, source)
-        return {"status": "disconnected", "action": "disconnect", "workspace": ws, "source": source}
-    elif action == "archive":
-        if not workspace_id:
-            raise ValueError("workspace archive requires workspace ID")
-        ws = archive_workspace(vault_root, workspace_id)
-        return {"status": "archived", "action": "archive", "workspace": ws}
-    elif action == "unarchive":
-        if not workspace_id:
-            raise ValueError("workspace unarchive requires workspace ID")
-        ws = unarchive_workspace(vault_root, workspace_id)
-        return {"status": "unarchived", "action": "unarchive", "workspace": ws}
-    elif action == "plan":
-        if not workspace_id:
-            raise ValueError("workspace plan requires workspace ID")
-        sources = [source] if source else None
-        plan = plan_workspace(
-            vault_root,
-            workspace_id,
-            kind=(kind or "general"),
-            name=name,
-            description=description,
-            sources=sources,
-            rules=rules,
-        )
-        return {"status": "ok", "action": "plan", "plan": plan}
-    elif action == "provision":
-        if not workspace_id:
-            raise ValueError("workspace provision requires workspace ID")
-        sources = [source] if source else None
-        return provision_workspace(
-            vault_root,
-            workspace_id,
-            kind=kind,
-            name=name,
-            description=description,
-            sources=sources,
-            rules=rules,
-            dry_run=dry_run,
-        )
-    else:
+    if action not in ("inspect", "create", "connect", "disconnect", "archive", "unarchive", "plan", "provision"):
         raise ValueError(f"unknown workspace action: {action}")
+    needs_source = action in ("connect", "disconnect")
+    if not workspace_id or needs_source and not source:
+        raise ValueError(f"workspace {action} requires workspace ID" + (" and --source" if needs_source else ""))
+
+    sources = [source] if source else None
+    if action == "inspect":
+        return inspect_workspace(vault_root, workspace_id)
+    if action == "plan":
+        plan = plan_workspace(vault_root, workspace_id, kind=kind or "general", name=name,
+                              description=description, sources=sources, rules=rules)
+        return {"status": "ok", "action": "plan", "plan": plan}
+    if action == "provision":
+        return provision_workspace(vault_root, workspace_id, kind=kind, name=name, description=description,
+                                   sources=sources, rules=rules, dry_run=dry_run)
+    if action == "create":
+        status = "created"
+        workspace = create_workspace(vault_root, workspace_id, name=name, kind=kind or "general", sources=sources)
+    elif action == "connect":
+        status, workspace = "connected", connect_source(vault_root, workspace_id, source)
+    elif action == "disconnect":
+        status, workspace = "disconnected", disconnect_source(vault_root, workspace_id, source)
+    elif action == "archive":
+        status, workspace = "archived", archive_workspace(vault_root, workspace_id)
+    else:
+        status, workspace = "unarchived", unarchive_workspace(vault_root, workspace_id)
+    result = {"status": status, "action": action, "workspace": workspace}
+    if needs_source:
+        result["source"] = source
+    return result

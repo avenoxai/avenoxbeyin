@@ -1,12 +1,6 @@
-#!/usr/bin/env python3
-"""A directory the scan cannot list must not pass for deleted notes (#1367); synthetic fixtures only.
-
-os.walk passes over a directory it cannot open. Sync then removed every record under it with
-status "succeeded" and no warning, and a private note there stopped withholding the receipts
-that describe it: the stored unreadable list held only files the walk had listed. Real install,
-real database rows. The directory is closed with its mode bits where the process honours them,
-and through os.walk's own onerror call everywhere else (Windows, root).
-"""
+"""#1367. An unlistable directory keeps its private receipts withheld across syncs."""
+from contextlib import closing
+from v3_in_process import run_here
 import errno
 import hashlib
 import json
@@ -18,7 +12,7 @@ import sys
 import unittest
 from unittest import mock
 
-from v3_package_helpers import ScratchDirectory, inherited_env, install
+from v3_package_helpers import ScratchDirectory, isolated_env, install
 from v3_receipt_unreadable_source_test import PRIVATE_NOTE, RECEIPT_READER
 from v3_sync_test import load_module
 
@@ -30,15 +24,10 @@ class UnreadableDirectoryTest(unittest.TestCase):
     FOLDER, SOURCE = 'notlar', 'notlar/gizli.md'
 
     def setUp(self):
-        tmp = ScratchDirectory(prefix='beyin-unreadable-dir-')
-        self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name).resolve()
+        root = Path(self.enterContext(ScratchDirectory(prefix='beyin-unreadable-dir-'))).resolve()
         self.vault, self.state, home = root / 'vault', root / 'state', root / 'home'
         self.vault.mkdir()
-        home.mkdir()
-        self.env = inherited_env(HOME=str(home), USERPROFILE=str(home), APPDATA=str(home / 'appdata'),
-                                 LOCALAPPDATA=str(home / 'localappdata'), BEYIN_V3_NO_SPAWN='1',
-                                 PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8')
+        self.env = isolated_env(home)
         for relative, text in (('genel/genel.md', 'Genel not.\n'), (self.SOURCE, PRIVATE_NOTE)):
             path = self.vault / relative
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -47,17 +36,13 @@ class UnreadableDirectoryTest(unittest.TestCase):
         self.assertEqual(installed.returncode, 0, installed.stderr)
 
     def beyin(self, *arguments):
-        done = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), *arguments, '--json'], cwd=self.vault,
-                              env=self.env, capture_output=True, timeout=120)
-        self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
-        return json.loads(done.stdout.decode('utf-8'))
+        done = run_here(self.vault / 'beyin.py', [*arguments, '--json'], self.vault, self.env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
 
     def rows(self, query):
-        db = sqlite3.connect(str(self.state / 'memory.sqlite3'))
-        try:
+        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
             return [row[0] for row in db.execute(query)]
-        finally:
-            db.close()
 
     def assert_withheld(self, reason):
         # Read-only and without a sync first, the way the SessionStart hook reads receipts.
@@ -71,7 +56,6 @@ class UnreadableDirectoryTest(unittest.TestCase):
         self.assertNotIn(self.PRIVATE, json.dumps(reader), reason)
 
     def walk_refusing(self, folder):
-        """os.walk as it behaves when `folder` cannot be listed: onerror is told, nothing under it is yielded."""
         real_walk, closed = os.walk, self.vault / folder
 
         def walk(top, **kwargs):
@@ -90,11 +74,10 @@ class UnreadableDirectoryTest(unittest.TestCase):
             with mock.patch.object(module.os, 'walk', self.walk_refusing(folder)):
                 return engine.sync()
         finally:
-            getattr(engine.store, 'close', lambda: None)()
+            engine.store.close()
 
     def check_closed_directory(self, sync_closed):
         self.beyin('sync')
-        # The private receipt is the newest one, so only the gate keeps it out of a session.
         self.beyin('receipt', '--event-id', 'synthetic-general', '--summary', self.GENERAL, '--ref', 'genel/genel.md')
         self.beyin('receipt', '--event-id', 'synthetic-private', '--summary', self.PRIVATE, '--ref', self.SOURCE)
         self.assert_withheld('the indexed private record withholds its receipt')

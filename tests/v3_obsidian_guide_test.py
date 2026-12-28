@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import re
+import shlex
 import tempfile
 import unittest
 
@@ -32,22 +33,32 @@ class ObsidianGuideTest(unittest.TestCase):
             env = inherited_env(BEYIN_V3_NO_SPAWN='1', PYTHONDONTWRITEBYTECODE='1',
                                 PYTHONIOENCODING='utf-8')
 
-            def call(command, data):
+            def run(*args, data=None):
                 return run_python(ROOT / 'scripts/beyin_v3.py',
-                                  ['--vault', vault, '--state', root / 'state',
-                                   command, '--file', '-'], vault, env, data)
+                                  ['--vault', vault, '--state', root / 'state', *args], vault, env, data)
+
+            def call(command, data):
+                return run(command, '--file', '-', data=data)
 
             task = vault / create['source']
 
             def metadata():
                 return json.loads(task.read_text(encoding='utf-8').split('---', 2)[1])
 
-            result = call('task-create', create)
+            # Follow the example in reading order, using the files a reader saves.
+            for name, data in [('is.json', create), ('degisiklik.json', update)]:
+                (vault / name).write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
+            first, check, update_task = map(shlex.split, re.findall(r'`python3 beyin\.py ([^`]+)`', guide))
+            result = run(*first)
             self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(task.is_file(), first)
             self.assertEqual(metadata()['kind'], 'task')
             self.assertEqual(metadata()['id'], update['id'])
             self.assertEqual(metadata()['revision'], update['expected_revision'])
-            result = call('task-update', update)
+            history = run(*check)
+            self.assertEqual(history.returncode, 0, history.stderr)
+            self.assertEqual(json.loads(history.stdout)[-1]['revision'], update['expected_revision'])
+            result = run(*update_task)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(metadata()['status'], 'waiting')
             self.assertEqual(metadata()['revision'], 2)
@@ -57,9 +68,7 @@ class ObsidianGuideTest(unittest.TestCase):
             self.assertEqual(task.read_bytes(), before)
             # An Obsidian edit advances the effective revision without touching metadata.
             task.write_bytes(before + b'\nManual edit\n')
-            history = run_python(ROOT / 'scripts/beyin_v3.py',
-                                 ['--vault', vault, '--state', root / 'state',
-                                  'history', update['id']], vault, env)
+            history = run(*check)
             self.assertEqual(history.returncode, 0, history.stderr)
             latest = json.loads(history.stdout)[-1]
             self.assertEqual(latest['record_id'], update['id'])

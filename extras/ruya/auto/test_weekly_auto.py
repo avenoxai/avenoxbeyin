@@ -32,9 +32,7 @@ class WeeklyAuto(unittest.TestCase):
     def setUp(self):
         self.view=dict(project="private_project",batch="private_batch",accepted=[],pending=[],rejected=[],
                        messages=[msg("m1","Kule sarı olmalı."),msg("m2","Kuleyi sarıya boyayın.","s_two")])
-        p=patch.object(w.weekly.ozet,"motor",return_value=None)
-        p.start()
-        self.addCleanup(p.stop)
+        self.enterContext(patch.object(w.weekly.ozet, "motor", return_value=None))
 
     def test_review_no_state_or_metadata_disclosure(self):
         self.view["rejected"]=[dict(topic="unshared_topic",reason="sensitive_reason")]
@@ -83,29 +81,27 @@ class WeeklyAuto(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"weekly_review_failed"):
                 w.build(view,[],Mock(return_value=answer(candidate())))
 
-    def test_no_usable_payload(self):
-        self.view["messages"]=[msg("m1","password=mock_key"),msg("m2","[private] veri")]
-        with patch.object(w.weekly,"close",side_effect=AssertionError("no close")):
-            _,out=w.build(self.view,[note("n","remote_allowed: false")],Mock(side_effect=AssertionError("no call")))
-        self.assertTrue(out["coverage"]["partial"])
-        self.assertEqual(out["coverage"]["attempts"],0)
-        self.assertEqual(out["coverage"]["messages_used"],0)
-
-    def test_assistant_only_has_no_evidence_or_model_call(self):
-        self.view["messages"]=[dict(msg("m1","Kule bitti."),role="assistant")]
-        ask=Mock(side_effect=AssertionError("no call"))
-        _,out=w.build(self.view,[],ask)
-        self.assertEqual(out["coverage"]["messages_used"],0)
-        self.assertEqual(out["coverage"]["skipped"],{"messages_assistant_only":1})
-        self.assertEqual(out["coverage"]["evidence_dates"],{})
-        ask.assert_not_called()
-
-    def test_empty_week_keeps_the_state_of_the_measurement(self):
-        self.view["messages"]=[]
-        meter=Mock()
-        meter.measure.return_value="empty"
-        _,out=w.build(self.view,[],Mock(side_effect=AssertionError("no call")),jev=meter)
-        self.assertEqual(out["coverage"]["jev"]["status"],"empty")
+    def test_no_model_or_closure_without_usable_evidence(self):
+        filtered = [msg("m1", "password=mock_key"), msg("m2", "[private] veri")]
+        assistant = [dict(msg("m1", "Kule bitti."), role="assistant")]
+        for messages, notes, skipped in [
+            (filtered, [note("n", "remote_allowed: false")], dict(messages_filtered=2, notes_filtered=1)),
+            (assistant, [], dict(messages_assistant_only=1)),
+            ([], [], {}),
+        ]:
+            ask = Mock(side_effect=AssertionError("no call"))
+            meter = Mock()
+            meter.measure.return_value = "empty"
+            with self.subTest(skipped=skipped), patch.object(w.weekly, "close", side_effect=AssertionError):
+                _, out = w.build(dict(self.view, messages=messages), notes, ask, jev=meter)
+                coverage = out["coverage"]
+                self.assertEqual(coverage["attempts"], 0)
+                self.assertEqual(coverage["messages_used"], 0)
+                self.assertEqual(coverage["skipped"], skipped)
+                self.assertEqual(coverage["partial"], bool(skipped))
+                self.assertEqual(coverage["evidence_dates"], {})
+                self.assertEqual(coverage["jev"]["status"], "empty")
+                ask.assert_not_called()
 
     def test_partial_chat_reports_gap_without_sending_excluded_data(self):
         self.view["messages"]=[msg("m1","password=mock_key")]
@@ -130,6 +126,8 @@ class WeeklyAuto(unittest.TestCase):
         with self.assertRaises(ValueError):
             w.build(self.view,[note("m1","Deneme")],ask)
         self.assertFalse(ask.called)
+        rows=[note("n1","- [ ] Fenerleri say\n\t- [ ] Kırık olanı ayır"),note("n2","Fener \x1b say")]
+        self.assertEqual(w._select(self.view,rows)[3]["skipped"],{"notes_filtered":1})
         notes=[dict(note("n1","deneme"),date="date-unknown")]
         _,out=w.build(self.view,notes,ask)
         self.assertEqual(out["coverage"]["skipped"],{"notes_invalid":1})

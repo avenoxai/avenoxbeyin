@@ -16,7 +16,7 @@ proje dosyalarını atlar.
 
 Vault'a özel veri içermeyen bir deneme notu yaz, `python3 beyin.py sync` çalıştır (Windows'ta
 `py -3 beyin.py sync`) ve yeni Pi oturumunda bilgiyi dosya okumadan sor. Yanıt gelmezse
-`python3 beyin.py doctor` ve `python3 beyin.py context "<konu>" --harness pi` çıktısına bak.
+`python3 beyin.py doctor --human` ve `python3 beyin.py context "<konu>" --harness pi` çıktısına bak.
 
 Extension bir oturumda bağlam vermesin ve oturum olayı kaydetmesin istersen `pi --beyin-no-memory` ile aç.
 Ajanın kendisinin çalıştırdığı `beyin.py` komutları yine kayıt yazar.
@@ -101,8 +101,7 @@ Extension'ı çalıştıran testler Bun ister, yoksa atlanır; CI Bun kurmaz. Bu
 `PI_TEST_PACKAGE=/tam/yol/node_modules/@earendil-works/pi-coding-agent` verilirse kurulu Pi paketinin
 gerçek yükleyicisi de model çağırmadan denenir (1.3.0 ve 1.11.0 ile geçti).
 
-Gerçek oturumlar Pi 1.3.0 ile denendi: Linux'ta gerçek modelle RPC
-([kayıt](evidence/pi-live-linux.json)), macOS'ta yerel test sunucusuyla TUI ve `-p`. Pi 1.11.0 Linux'ta sahte
+Gerçek oturumlar Pi 1.3.0 ile denendi: Linux'ta gerçek modelle RPC, macOS'ta yerel test sunucusuyla TUI ve `-p`. Pi 1.11.0 Linux'ta sahte
 modelle denendi ([canlı denemeler](LIVE-CLIENTS.md)). Windows'ta hiç denenmedi; Linux'ta TUI denenmedi.
 
 Pi belgeleri: [extensions](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/extensions.md),

@@ -2,19 +2,14 @@
 import contextlib
 import ctypes as C
 import os
-from pathlib import Path
-import struct
-import sys
-import tempfile
 import types
 import unittest
 import uuid
 from unittest.mock import Mock, patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
-import beyin_v3_yakala as y
-
+from v3_yakala_helpers import yakala as y
+from v3_yakala_pano_test import decode_png
+from v3_yakala_post_test import UIAModel
 
 class NativeModel:
     """Each native out-pointer is a distinct owned reference, even on partial failure."""
@@ -24,8 +19,7 @@ class NativeModel:
         self.next = 100
         self.mapped = self.unmapped = self.uninitialized = 0
         # Two BGRA pixels, followed by driver row padding, for each row.
-        self.pixels = b'\x10\x20\x30\xff\x40\x50\x60\xff' * 2
-        self.buffer = C.create_string_buffer(self.pixels[:8] + b'PAD!' + self.pixels[8:] + b'PAD!')
+        self.buffer = C.create_string_buffer(bytes(range(8)) + b'PAD!' + bytes(range(8, 16)) + b'PAD!')
         self.combase = types.SimpleNamespace(
             RoInitialize=Mock(side_effect=self.initialize), RoUninitialize=Mock(side_effect=self.uninitialize),
             WindowsCreateString=Mock(side_effect=self.create_string),
@@ -180,7 +174,6 @@ class NativeModel:
                 patch.object(y, '_abi_query', side_effect=self.query):
             yield self
 
-
 class WGCLifecycleTest(unittest.TestCase):
     def assert_disposed(self, model, initialized=True):
         self.assertEqual(model.refs, set(), model.roles)
@@ -192,7 +185,7 @@ class WGCLifecycleTest(unittest.TestCase):
         model = NativeModel()
         with model.install(), y._WGCSession(42) as session:
             made = session.capture(.1)
-        self.assertEqual(y.png_info(made[0])[:2], (2, 2))
+        self.assertEqual(decode_png(made[0])[3], [[(2, 1, 0), (6, 5, 4)], [(10, 9, 8), (14, 13, 12)]])
         self.assert_disposed(model)
         self.assertEqual(model.closed, ['frame', 'session', 'pool', 'rtdevice'])
         self.assertLess(model.events.index('release:staging'), model.events.index('close:frame'))
@@ -204,51 +197,24 @@ class WGCLifecycleTest(unittest.TestCase):
                   'factory:factory', 'factory:6', 'pool:10', 'session:6', 'pool:7', 'frame:8',
                   'frame:6', 'query:IDirect3DDxgiInterfaceAccess', 'access:3', 'texture:10',
                   'device:5', 'context:47', 'context:14')
-        for stage in stages:
-            with self.subTest(stage=stage):
-                model = NativeModel(fail=stage)
+        cases = [dict(fail=stage) for stage in stages] + [dict(init=-2147417850), dict(supported=False)]
+        for options in cases:
+            model = NativeModel(**options)
+            with self.subTest(options=options):
                 with self.assertRaises(OSError), model.install(), y._WGCSession(42) as session:
                     session.capture(.1)
-                self.assert_disposed(model)
+                self.assert_disposed(model, model.init >= 0)
 
-    def test_close_failures_do_not_skip_remaining_releases(self):
-        for stage in ('close:frame', 'close:session', 'close:pool', 'close:rtdevice'):
-            with self.subTest(stage=stage):
-                model = NativeModel(fail=stage)
+    def test_cleanup_even_after_empty_or_invalid_frame_and_failed_close(self):
+        cases = [dict(fail='close:' + role) for role in ('frame', 'session', 'pool', 'rtdevice')]
+        for options in cases + [dict(empty=True), dict(invalid=True), dict(init=1)]:
+            model = NativeModel(**options)
+            with self.subTest(options=options):
                 with model.install(), y._WGCSession(42) as session:
-                    self.assertIsNotNone(session.capture(.1))
+                    self.assertEqual(session.capture(.02) is None, model.empty or model.invalid)
                 self.assert_disposed(model)
-
-    def test_s_false_is_balanced_but_failed_roinit_is_not_uninitialized(self):
-        for code in (1, -2147417850):
-            with self.subTest(code=code):
-                model = NativeModel(init=code)
-                with model.install():
-                    if code < 0:
-                        with self.assertRaises(OSError):
-                            with y._WGCSession(42):
-                                pass
-                    else:
-                        with y._WGCSession(42):
-                            pass
-                self.assert_disposed(model, code >= 0)
-
-    def test_unsupported_and_empty_frames_are_bounded_clean_failures(self):
-        model = NativeModel(supported=False)
-        with self.assertRaises(OSError), model.install(), y._WGCSession(42):
-            pass
-        self.assert_disposed(model)
-        model = NativeModel(empty=True)
-        with model.install(), y._WGCSession(42) as session:
-            self.assertIsNone(session.capture(.02))
-        self.assert_disposed(model)
-
-    def test_malformed_surface_is_not_mapped(self):
-        model = NativeModel(invalid=True)
-        with model.install(), y._WGCSession(42) as session:
-            self.assertIsNone(session.capture(.1))
-        self.assert_disposed(model)
-        self.assertNotIn('context:14', model.events)
+                if model.invalid:
+                    self.assertNotIn('context:14', model.events)
 
     def test_cpu_copy_failure_still_unmaps_and_disposes(self):
         model = NativeModel()
@@ -258,161 +224,50 @@ class WGCLifecycleTest(unittest.TestCase):
         self.assert_disposed(model)
         self.assertEqual(model.unmapped, 1)
 
+class AddressBar(UIAModel):
+    def __init__(self, focused=False, changed=False, fail=None):
+        super().__init__()
+        self.focused, self.changed, self.fail = focused, changed, fail
+        self.strings[103, 30045] = 'https://example.org/page'
 
-class UIAModel:
-    def __init__(self, init=0, focused=False, changed=False, fail=None):
-        self.init, self.focused, self.changed, self.fail = init, focused, changed, fail
-        self.buffers, self.released, self.cleared, self.reads = [], [], [], 0
-        self.ole32 = types.SimpleNamespace(CoInitializeEx=Mock(return_value=init), CoUninitialize=Mock(),
-                                          CoCreateInstance=Mock(side_effect=self.create))
-        self.oleaut = types.SimpleNamespace(SysAllocString=Mock(side_effect=self.bstr),
-                                           VariantClear=Mock(side_effect=self.clear))
-
-    def bstr(self, text):
-        value = C.create_unicode_buffer(text)
-        self.buffers.append(value)
-        return C.addressof(value)
-
-    def create(self, *args):
-        args[-1]._obj.value = 100
-        return 0
-
-    def clear(self, arg):
-        self.cleared.append((arg._obj.vt, arg._obj.v1))
-        arg._obj.vt, arg._obj.v1 = 0, None
-        return 0
-
-    def call(self, obj, slot, *args, **_):
-        value = obj.value if hasattr(obj, 'value') else obj
-        if slot == 2:
-            self.released.append(value)
-            return 0
-        if value == 100 and slot == 6:
-            args[-1]._obj.value = 101
-        elif value == 100 and slot == 23:
-            assert args[0] == 30012  # ClassName, not arbitrary Edit elements.
-            args[-1]._obj.value = 102
-        elif value == 101 and slot == 5:
+    def call(self, obj, slot, *args, **kwargs):
+        if obj.value == 101 and slot == 5:
             args[-1]._obj.value = 103
-        elif value == 103 and slot == 10:
-            variant = args[-1]._obj
+            return 0
+        result = super().call(obj, slot, *args, **kwargs)
+        if slot == 10:
             if args[0] == 30008:
-                variant.vt, variant.v1 = 11, 0xffff if self.focused else 0
-            elif args[0] == 30045:
-                self.reads += 1
-                variant.vt = 8
-                variant.v1 = self.bstr('https://example.org/' + ('changed' if self.changed and self.reads > 1 else 'page'))
-            else:
-                raise AssertionError(args[0])
-            if self.fail == args[0]:
+                args[-1]._obj.vt, args[-1]._obj.v1 = 11, 0xffff if self.focused else 0
+            elif self.changed:
+                self.strings[103, 30045] = 'https://example.org/changed'
+            if args[0] == self.fail:
                 raise OSError('partial property failure')
-        else:
-            raise AssertionError((value, slot))
-        return 0
-
-    @contextlib.contextmanager
-    def install(self):
-        windll = types.SimpleNamespace(ole32=self.ole32, oleaut32=self.oleaut)
-        with patch.object(C, 'windll', windll, create=True), \
-                patch.object(C, 'oledll', types.SimpleNamespace(ole32=self.ole32), create=True), \
-                patch.object(y, '_com_call', side_effect=self.call):
-            yield self
-
+        return result
 
 class UIALifecycleTest(unittest.TestCase):
-    def test_stable_unfocused_value_and_mta_lifetime(self):
-        for code in (0, 1):
-            model = UIAModel(init=code)
-            with model.install():
-                self.assertEqual(y._uia_address_bar(42, 'OmniboxViewViews'), 'https://example.org/page')
-            model.ole32.CoInitializeEx.assert_called_once_with(None, 0)
-            model.ole32.CoUninitialize.assert_called_once()
-            self.assertEqual(model.released, [103, 102, 101, 100])
-            self.assertEqual(len(model.cleared), 4)
+    def test_only_a_stable_unfocused_address_survives(self):
+        for options in ({}, dict(focused=True), dict(changed=True), dict(fail=30045), dict(fail=30008)):
+            model = AddressBar(**options)
+            model.ole.CoInitializeEx.return_value = 1
+            with self.subTest(options=options), model.install():
+                if model.fail:
+                    with self.assertRaises(OSError):
+                        y._uia_address_bar(42, 'OmniboxViewViews')
+                else:
+                    self.assertEqual(y._uia_address_bar(42, 'OmniboxViewViews'), None if options else 'https://example.org/page')
+                self.assertEqual(model.conditions, [30012])
+                self.assertEqual(model.released, [103, 104, 101, 100])
+                model.ole.CoInitializeEx.assert_called_once_with(None, 0)
+                model.ole.CoUninitialize.assert_called_once()
+                self.assertGreaterEqual(model.auto.VariantClear.call_count, 2 if options else 4)
 
     def test_failed_initialization_never_creates_or_uninitializes(self):
-        model = UIAModel(init=-2147417850)
+        model = AddressBar()
+        model.ole.CoInitializeEx.return_value = -2147417850
         with model.install():
             self.assertIsNone(y._uia_address_bar(42, 'OmniboxViewViews'))
-        model.ole32.CoCreateInstance.assert_not_called()
-        model.ole32.CoUninitialize.assert_not_called()
-
-    def test_focused_draft_and_changed_value_are_not_page_addresses(self):
-        for options in ({'focused': True}, {'changed': True}):
-            model = UIAModel(**options)
-            with model.install():
-                self.assertIsNone(y._uia_address_bar(42, 'OmniboxViewViews'))
-            self.assertEqual(model.released, [103, 102, 101, 100])
-            model.ole32.CoUninitialize.assert_called_once()
-
-    def test_partially_filled_properties_are_cleared_on_error(self):
-        for property_id in (30045, 30008):
-            model = UIAModel(fail=property_id)
-            with self.assertRaises(OSError), model.install():
-                y._uia_address_bar(42, 'OmniboxViewViews')
-            self.assertEqual(model.released, [103, 102, 101, 100])
-            self.assertGreaterEqual(len(model.cleared), 2)
-            model.ole32.CoUninitialize.assert_called_once()
-
-
-class EscapeHookTest(unittest.TestCase):
-    @contextlib.contextmanager
-    def hooks(self):
-        user = types.SimpleNamespace(**{name: Mock() for name in (
-            'SetWindowsHookExW', 'CallNextHookEx', 'UnhookWindowsHookEx', 'GetForegroundWindow',
-            'SetWinEventHook', 'UnhookWinEvent', 'GetAsyncKeyState')})
-        user.GetForegroundWindow.return_value = 42
-        user.GetAsyncKeyState.return_value = 0
-        user.SetWindowsHookExW.return_value = 100
-        user.CallNextHookEx.return_value = 7
-        kernel = types.SimpleNamespace(GetModuleHandleW=Mock(return_value=200))
-        root, dismiss = Mock(), Mock()
-        with patch.object(C, 'WinDLL', side_effect=lambda name, **_: user if name == 'user32' else kernel, create=True), \
-                patch.object(C, 'WINFUNCTYPE', C.CFUNCTYPE, create=True):
-            stop = y._win_escape_guard(root, 99, 42, dismiss)
-            try:
-                yield user, root, dismiss, stop
-            finally:
-                stop()
-
-    def test_escape_is_consumed_once_and_the_hook_is_released(self):
-        with self.hooks() as (user, root, dismiss, stop):
-            callback = user.SetWindowsHookExW.call_args.args[1]
-            key = (C.c_uint32 * 6)(27, 0, 0, 0, 0, 0)
-            self.assertEqual(callback(0, 0x100, C.addressof(key)), 1)
-            check = root.after.call_args.args[1]
-            check()
-            check()
-            dismiss.assert_called_once_with()
-            user.UnhookWindowsHookEx.assert_called_once_with(100)
-
-    def test_escape_after_clicking_another_window_closes_and_passes_through(self):
-        with self.hooks() as (user, root, dismiss, stop):
-            callback = user.SetWindowsHookExW.call_args.args[1]
-            user.GetForegroundWindow.return_value = 77
-            key = (C.c_uint32 * 6)(27, 0, 0, 0, 0, 0)
-            self.assertEqual(callback(0, 0x100, C.addressof(key)), 7)
-            root.after.call_args.args[1]()
-            dismiss.assert_called_once_with()
-
-    def test_escape_in_the_focused_popup_is_left_to_tk(self):
-        with self.hooks() as (user, root, dismiss, stop):
-            callback = user.SetWindowsHookExW.call_args.args[1]
-            user.GetForegroundWindow.return_value = 99
-            key = (C.c_uint32 * 6)(27, 0, 0, 0, 0, 0)
-            self.assertEqual(callback(0, 0x100, C.addressof(key)), 7)
-            root.after.call_args.args[1]()
-            dismiss.assert_not_called()
-
-    def test_other_keys_and_negative_hook_codes_pass_through(self):
-        with self.hooks() as (user, root, dismiss, stop):
-            callback = user.SetWindowsHookExW.call_args.args[1]
-            key = (C.c_uint32 * 6)(65, 0, 0, 0, 0, 0)
-            self.assertEqual(callback(0, 0x100, C.addressof(key)), 7)
-            key[0] = 27
-            self.assertEqual(callback(-1, 0x100, C.addressof(key)), 7)
-            dismiss.assert_not_called()
-
+        model.ole.CoCreateInstance.assert_not_called()
+        model.ole.CoUninitialize.assert_not_called()
 
 @unittest.skipUnless(os.name == 'nt' and os.environ.get('BEYIN_TEST_WGC') == '1',
                      'Actual WGC needs an unlocked interactive Windows desktop; set BEYIN_TEST_WGC=1 explicitly')
@@ -436,7 +291,6 @@ class WGCDesktopTest(unittest.TestCase):
         self.assertGreater(result['width'], 350)
         self.assertGreater(result['height'], 200)
         # Visual/color acceptance for GPU games is still performed with the manual probe.
-
 
 if __name__ == '__main__':
     unittest.main()

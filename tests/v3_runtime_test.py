@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Reliability gates with real temp directories/SQLite and synthetic records."""
-import importlib.util
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -11,23 +11,18 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location('v3_runtime_evaluator', ROOT / 'scripts/evaluate_v3.py')
-evaluator = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(evaluator)
+sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
+import beyin_v3 as runtime
 
 
 class RuntimeContractTest(unittest.TestCase):
     def setUp(self):
-        self.module = evaluator.load_runtime()
-        self.assertIsNotNone(self.module, 'Runtime not implemented')
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-runtime-test-')
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='v3-runtime-test-')))
         self.vault = self.root / 'vault'
         self.vault.mkdir()
         self.state = self.root / 'runtime'
-        self.store = self.module.MemoryStore(self.state, self.vault)
-        self.addCleanup(lambda: evaluator.close_store(self.store))
+        self.store = runtime.MemoryStore(self.state, self.vault)
+        self.addCleanup(lambda: self.store.close())
 
     def record(self, id='record', **changes):
         record = {'id': id, 'project': 'synthetic', 'kind': 'task', 'status': 'active',
@@ -45,25 +40,19 @@ class RuntimeContractTest(unittest.TestCase):
 
     def test_persists_through_sqlite_reopen(self):
         self.store.ingest(self.record())
-        evaluator.close_store(self.store)
-        self.store = self.module.MemoryStore(self.state, self.vault)
+        self.store.close()
+        self.store = runtime.MemoryStore(self.state, self.vault)
         result = self.retrieve()
         self.assertEqual([r['id'] for r in result['records']], ['record'])
         self.assertEqual(result['records'][0]['facts']['owner'], 'Synthetic Reviewer')
-        databases = [p for p in self.state.rglob('*') if p.is_file() and p.read_bytes()[:16] == b'SQLite format 3\x00']
-        self.assertTrue(databases, 'Real SQLite persistence is required')
-        for database in databases:
-            connection = sqlite3.connect(database)
-            try:
-                self.assertEqual(connection.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
-            finally:
-                connection.close()
+        with closing(sqlite3.connect(self.store.database)) as db:
+            self.assertEqual(db.execute('PRAGMA integrity_check').fetchone(), ('ok',))
 
     def test_read_only_reopen_retrieves_and_rejects_writes(self):
         record = self.store.ingest(self.record())
-        evaluator.close_store(self.store)
-        read_only = self.module.MemoryStore(self.state, self.vault, read_only=True)
-        self.addCleanup(lambda: evaluator.close_store(read_only))
+        self.store.close()
+        read_only = runtime.MemoryStore(self.state, self.vault, read_only=True)
+        self.addCleanup(read_only.close)
         self.assertEqual([r['id'] for r in read_only.retrieve('Quartz observatory calibration')['records']], ['record'])
         with self.assertRaisesRegex(ValueError, 'read-only runtime'):
             read_only.ingest(record)
@@ -75,19 +64,24 @@ class RuntimeContractTest(unittest.TestCase):
     def test_read_only_reopen_requires_existing_initialized_runtime(self):
         missing = self.root / 'missing-runtime'
         with self.assertRaisesRegex(ValueError, 'not initialized'):
-            self.module.MemoryStore(missing, self.vault, read_only=True)
+            runtime.MemoryStore(missing, self.vault, read_only=True)
         self.assertFalse(missing.exists())
 
     def test_read_only_reopen_rejects_wrong_and_unbound_vault(self):
-        other_vault = self.root / 'another-vault'
-        other_vault.mkdir()
-        with self.assertRaisesRegex(ValueError, 'another vault'):
-            self.module.MemoryStore(self.state, other_vault, read_only=True)
+        other = self.root / 'different-vault'
+        other.mkdir()
+        self.store.ingest(self.record())
+        self.store.close()
+        for read_only in (True, False):
+            with self.subTest(read_only=read_only), self.assertRaisesRegex(ValueError, 'another vault'):
+                runtime.MemoryStore(self.state, other, read_only=read_only)
+        self.store = runtime.MemoryStore(self.state, self.vault)
+        self.assertTrue(self.retrieve()['records'])
         with self.store._connect() as db:
             db.execute("DELETE FROM metadata WHERE key='vault_root'")
         before = self.store.database.read_bytes()
         with self.assertRaisesRegex(ValueError, 'not bound'):
-            self.module.MemoryStore(self.state, self.vault, read_only=True)
+            runtime.MemoryStore(self.state, self.vault, read_only=True)
         self.assertEqual(self.store.database.read_bytes(), before)
 
     @unittest.skipIf(os.name == 'nt', 'POSIX permission contract')
@@ -96,7 +90,7 @@ class RuntimeContractTest(unittest.TestCase):
         self.store.database.chmod(0o400)
         self.state.chmod(0o500)
         try:
-            read_only = self.module.MemoryStore(self.state, self.vault, read_only=True)
+            read_only = runtime.MemoryStore(self.state, self.vault, read_only=True)
             self.assertEqual(len(read_only.retrieve('Quartz observatory calibration')['records']), 1)
             self.assertEqual(self.store.database.stat().st_mode & 0o777, 0o400)
             self.assertEqual(self.state.stat().st_mode & 0o777, 0o500)
@@ -111,8 +105,8 @@ class RuntimeContractTest(unittest.TestCase):
         self.assertEqual(first, second)
         with self.assertRaises(ValueError):
             self.store.submit_receipt('synthetic-event', 'Different content.', [rec['source']], 'codex')
-        evaluator.close_store(self.store)
-        self.store = self.module.MemoryStore(self.state, self.vault)
+        self.store.close()
+        self.store = runtime.MemoryStore(self.state, self.vault)
         self.assertEqual(first, self.store.submit_receipt('synthetic-event', 'Calibration reviewed.', [rec['source']], 'codex'))
 
     def test_task_revision_conflict_preserves_winner(self):
@@ -125,18 +119,6 @@ class RuntimeContractTest(unittest.TestCase):
         self.assertEqual(current['status'], 'waiting')
         self.assertEqual(current['facts']['owner'], 'New Reviewer')
         self.assertEqual(current['revision'], 2)
-
-    def test_concurrent_task_updates_have_one_winner(self):
-        self.store.ingest(self.record())
-        def update(status):
-            try:
-                return self.store.update_task('record', 1, {'status': status})
-            except ValueError:
-                return None
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            outcomes = list(pool.map(update, ['waiting', 'done']))
-        self.assertEqual(sum(r is not None for r in outcomes), 1)
-        self.assertEqual(self.retrieve()['records'][0]['revision'], 2)
 
     def test_invalid_source_and_receipt_refs_rejected(self):
         record = self.record()
@@ -160,14 +142,14 @@ class RuntimeContractTest(unittest.TestCase):
     def test_state_cannot_be_inside_vault_or_symlink_inside(self):
         for state in [self.vault, self.vault / '.runtime']:
             with self.assertRaises(ValueError):
-                self.module.MemoryStore(state, self.vault)
+                runtime.MemoryStore(state, self.vault)
         (self.vault / 'nested').mkdir()
         try:
             (self.root / 'alias').symlink_to(self.vault / 'nested', target_is_directory=True)
         except OSError:
             self.skipTest('symlinks unavailable on this host')
         with self.assertRaises(ValueError):
-            self.module.MemoryStore(self.root / 'alias', self.vault)
+            runtime.MemoryStore(self.root / 'alias', self.vault)
 
     def test_private_untrusted_public_boundaries(self):
         for id, metadata in [('private', {'visibility': 'private'}), ('untrusted', {'kind': 'untrusted'}),
@@ -293,31 +275,20 @@ class RuntimeContractTest(unittest.TestCase):
             db.execute('DELETE FROM records WHERE id=?', ('orphan',))
         self.assertEqual(self.store.history('orphan'), [])
 
-    def test_deleted_source_not_retrieved_as_verified_fact(self):
-        self.store.ingest(self.record())
-        (self.vault / 'notes/record.md').unlink()
-        response = self.retrieve()
-        self.assertEqual(response['records'], [])
-        self.assertTrue(response['abstained'])
-
-    def test_runtime_state_is_bound_to_original_vault(self):
-        self.store.ingest(self.record())
-        other = self.root / 'different-vault'
-        other.mkdir()
-        evaluator.close_store(self.store)
-        with self.assertRaises(ValueError):
-            self.module.MemoryStore(self.state, other)
-        self.store = self.module.MemoryStore(self.state, self.vault)
-        self.assertTrue(self.retrieve()['records'])
-
     def test_changed_source_hash_is_stale_not_verified(self):
         self.store.ingest(self.record())
-        (self.vault / 'notes/record.md').write_text('Quartz calibration cancelled. Synthetic correction.', encoding='utf-8')
-        response = self.retrieve()
-        self.assertEqual(response['records'], [])
-        self.assertTrue(response['abstained'])
-        self.assertEqual(response['stale_count'], 1)
-        self.assertNotIn('Synthetic Reviewer', json.dumps(response))
+        source = self.vault / 'notes/record.md'
+        for contents in (None, 'Quartz calibration cancelled. Synthetic correction.'):
+            with self.subTest(contents=contents):
+                if contents is None:
+                    source.unlink()
+                else:
+                    source.write_text(contents, encoding='utf-8')
+                response = self.retrieve()
+                self.assertEqual(response['records'], [])
+                self.assertTrue(response['abstained'])
+                self.assertEqual(response['stale_count'], 1)
+                self.assertNotIn('Synthetic Reviewer', json.dumps(response))
 
     def test_history_ordered_ingest_and_update_snapshots(self):
         initial = self.store.ingest(self.record())
@@ -369,8 +340,8 @@ class RuntimeContractTest(unittest.TestCase):
         before = self.store.history('record')
         self.assertEqual(len(before), 2)
         self.assertEqual(len(self.store.history('other')), 1)
-        evaluator.close_store(self.store)
-        self.store = self.module.MemoryStore(self.state, self.vault)
+        self.store.close()
+        self.store = runtime.MemoryStore(self.state, self.vault)
         self.assertEqual(self.store.history('record'), before)
         current = {r['id']: r for r in self.retrieve()['records']}['record']
         self.assertEqual(current, before[-1]['record'])
@@ -380,13 +351,9 @@ class RuntimeContractTest(unittest.TestCase):
         before = self.store.history('record')
         # Inject a real SQLite failure at the append boundary. Projection must
         # not commit if its matching durable event cannot be appended.
-        database = next(p for p in self.state.rglob('*') if p.is_file() and p.read_bytes()[:16] == b'SQLite format 3\x00')
-        connection = sqlite3.connect(database)
-        try:
-            connection.execute("CREATE TRIGGER synthetic_event_failure BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'synthetic event write failure'); END")
-            connection.commit()
-        finally:
-            connection.close()
+        with closing(sqlite3.connect(self.store.database)) as db, db:
+            db.execute("CREATE TRIGGER synthetic_event_failure BEFORE INSERT ON events "
+                       "BEGIN SELECT RAISE(ABORT, 'synthetic event write failure'); END")
         with self.assertRaises(sqlite3.DatabaseError):
             self.store.update_task('record', 1, {'status': 'done'})
         with self.assertRaises(sqlite3.DatabaseError):
@@ -408,22 +375,6 @@ class RuntimeContractTest(unittest.TestCase):
             outcomes = list(pool.map(update, ['waiting', 'done']))
         self.assertEqual(sum(r is not None for r in outcomes), 1)
         history = self.store.history('record')
-        self.assertEqual(len(history), 2)
         self.assertEqual([e['revision'] for e in history], [1, 2])
         self.assertEqual(history[-1]['record'], next(r for r in outcomes if r is not None))
         self.assertEqual(self.retrieve()['records'][0], history[-1]['record'])
-
-    def test_disabled_optional_provider_does_not_execute_factory(self):
-        def forbidden():
-            self.fail('Disabled provider factory executed')
-        if hasattr(self.module, 'optional_provider'):
-            self.assertIsNone(self.module.optional_provider(enabled=False, factory=forbidden))
-        self.store.ingest(self.record())
-        self.assertTrue(self.retrieve()['records'])
-
-    def test_load_runtime_ensures_runtime_parent_in_sys_path(self):
-        self.assertIn(str(evaluator.RUNTIME.parent), sys.path)
-
-
-if __name__ == '__main__':
-    unittest.main()
