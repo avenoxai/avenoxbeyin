@@ -223,6 +223,12 @@ def _waiting(db):
     return list(dict.fromkeys([*changed, *(id for id, in lost)]))
 
 
+def _payload_digest(payload):
+    """SQLite returns JSON as str for TEXT and bytes for BLOB. Hash the same bytes in both paths."""
+    data = payload.encode("utf-8", "surrogatepass") if isinstance(payload, str) else payload
+    return hashlib.sha256(data).digest()
+
+
 def _step(db, seconds, rebuild=False):
     """One write of at most about `seconds`. Returns how many notes still wait."""
     until = time.monotonic() + seconds
@@ -237,7 +243,7 @@ def _step(db, seconds, rebuild=False):
     waiting, rows, done, edges = _waiting(db), [], 0, 0
     for done, id in enumerate(waiting, 1):
         payload = (db.execute("SELECT payload FROM vault.records WHERE id=?", (id,)).fetchone() or (None,))[0]
-        digest = hashlib.sha256(payload.encode("utf-8", "surrogatepass")).digest() if payload is not None else None
+        digest = _payload_digest(payload) if payload is not None else None
         old = db.execute("SELECT note, digest, replaces, words FROM notes WHERE id=?", (id,)).fetchone()
         if old and old[1] == digest:
             continue
@@ -657,7 +663,7 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         records = []
         for _, id, digest, *_ in rows:
             payload = (db.execute("SELECT payload FROM vault.records WHERE id=?", (id,)).fetchone() or (None,))[0]
-            if payload and id not in gone and hashlib.sha256(payload.encode("utf-8", "surrogatepass")).digest() == digest:
+            if payload and id not in gone and _payload_digest(payload) == digest:
                 records.append(stored_record(payload))
         fresh, old = store._eligible(audience, project, records=records)
         stale += old

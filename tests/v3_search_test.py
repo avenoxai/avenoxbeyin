@@ -263,6 +263,23 @@ class SearchTest(unittest.TestCase):
     def test_one_letter_wrong_in_the_explicit_search(self):
         self.assertEqual(self.ids("bisklet zinciri", False)[0], "b")
 
+    def test_existing_index_checks_blob_payload_before_delivery(self):
+        self.assertEqual(self.ids("kombi bakımı"), ["a"])
+        with self.store._connect() as db:
+            db.execute("UPDATE records SET payload=CAST(payload AS BLOB) WHERE id='a'")
+        self.assertEqual(self.ids("kombi bakımı"), ["a"])
+        with self.store._connect() as db:
+            db.execute("UPDATE records SET payload=? WHERE id='a'", (b'{}',))
+        self.assertEqual(self.ids("kombi bakımı"), [])
+
+    def test_blob_payload_does_not_break_search(self):
+        # SQLite can return a JSON row as bytes, also accepted by stored_record.
+        with self.store._connect() as db:
+            db.execute("UPDATE records SET payload=CAST(payload AS BLOB) WHERE id='a'")
+        self.assertEqual(self.ids("bisiklet zinciri"), ["b"])
+        self.assertEqual(self.ids("kombi bakımı", False), ["a"])
+        self.assertFalse(core.missing(self.store))
+
     def test_a_damaged_file_never_reaches_the_notes(self):
         wanted, index = self.ids("kombi bakımı ne zamandı"), self.store.state_dir / core.INDEX
         size = index.stat().st_size
