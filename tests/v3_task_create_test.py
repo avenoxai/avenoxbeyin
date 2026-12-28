@@ -299,6 +299,27 @@ class UpdateTest(Base):
 
 
 class DateTest(Base):
+    def test_clearing_a_due_alias_applies_to_recap_and_web(self):
+        from beyin_v3_recap import _collect_tasks
+        from beyin_v3_web import task_view
+
+        self.write('legacy', 'title: Legacy\nstatus: active\ndue: 24.12.2020\n')
+        self.engine.sync()
+        for revision, expected in ((1, '2020-12-24'), (2, None), (3, '2027-05-01')):
+            with self.subTest(revision=revision):
+                if revision > 1:
+                    self.update(revision - 1, task='legacy', due_at=expected)
+                with self.engine.store._connect() as db:
+                    record = json.loads(db.execute('SELECT payload FROM records WHERE id=?', ('legacy',)).fetchone()[0])
+                    pending, late, incomplete = _collect_tasks(
+                        self.engine.store, db, datetime(2026, 1, 1).date(), lambda source: True)
+                self.assertFalse(incomplete)
+                with self.subTest(view='recap'):
+                    self.assertEqual([row['due_date'] for row in pending + late], [expected])
+                    self.assertEqual(len(late), int(revision == 1))
+                with self.subTest(view='web'):
+                    self.assertEqual(task_view(record)['bitis'], expected)
+
     def counted(self):
         with self.engine.store._connect() as db:
             result = collect_journey(self.vault, self.state, self.engine.store, db)
