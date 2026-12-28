@@ -137,6 +137,8 @@ def parcala(komut, powershell=False):
             tirnak, sozcuk = h, sozcuk or ''
         elif h == kacis and i + 1 < n:
             i += 1
+            if powershell and komut.startswith('\r\n', i):  # ` Windows satır sonunda da satırı sürdürür
+                i += 1
             if komut[i] not in '\r\n':
                 sozcuk = (sozcuk or '') + komut[i]
         elif h == '#' and sozcuk is None:

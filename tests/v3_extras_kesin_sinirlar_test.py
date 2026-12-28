@@ -210,6 +210,13 @@ class KesinSinirlarTest(unittest.TestCase):
             f'pushd {yer}; (pushd src; ls); popd; echo x > a.py', 'popd; echo x > a.py'))
         self.hepsi(None, (f'pushd {yer}; pushd src; popd; echo x > a.py', f'cd {yer}; popd; echo x > a.py'))
 
+    def test_backtick_continues_a_windows_line(self):
+        self.hepsi('git-destructive', ('git push `\r\n  --force', 'git `\r\n  reset `\r\n  --hard', 'pwsh -c "git push `\r\n -f"'),
+                   arac='PowerShell')
+        self.hepsi('no-code-in-vault', ('Set-Content `\r\n  -Path a.py `\r\n  -Value x',), arac='PowerShell')
+        self.hepsi(None, ('git push\r\n--force', 'git push `\r\n  origin main\r\necho -f'), arac='PowerShell')
+        self.assertIsNone(self.bak('git push \\\r\n --force'))  # Bash'te \ yalnız \r'yi kaçırır, komut satır sonunda biter
+
     def test_braces_are_ordinary_characters_in_cmd(self):
         for arac in ('Bash', 'PowerShell'):
             self.hepsi('git-destructive', (
