@@ -994,11 +994,14 @@ def _installation_plan(stage, vault, state, manifest, **options):
     for name in HOOK_FILES:
         if name in plan['planned']:
             path = vault / name
-            before = json.loads(path.read_bytes()) if path.exists() else {}
             planned = plan['planned'][name]
             after = json.loads(planned) if planned is not None else {}
             key = 'beyin-v3' if name == '.agents/hooks.json' else 'hooks'
-            if before.get(key) != after.get(key):
+            try:
+                before = json.loads(path.read_bytes()) if path.exists() else {}
+            except (ValueError, UnicodeDecodeError):
+                before = None
+            if not isinstance(before, dict) or before.get(key) != after.get(key):
                 trust_review.append(name)
     return plan, trust_review
 
