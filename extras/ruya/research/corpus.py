@@ -26,7 +26,7 @@ from delivery import _ruya3_headings, _ruya3_loose
 
 
 SCHEMA = 1
-INDEX_POLICY = 14
+INDEX_POLICY = 15
 NOTE_SUFFIXES = {".md", ".markdown", ".txt", ".canvas"}
 FILE_SUFFIX = re.compile(r"\.(?:[a-z][a-z0-9]{1,3}|markdown|canvas)")  # ".pdf", but not the ".12 toplantısı" of a date
 LINK_RE = re.compile(r"!?\[\[([^\]\n]+)\]\]|\[[^\]\n]*\]\(([^)\n]+)\)")
@@ -140,8 +140,13 @@ def area_for(rel):
     return "template" if "templates" in top else "other"
 
 
+def composed(text):
+    """The filters are written with composed letters. A Mac file name or text from a PDF can hold "ş" as two characters."""
+    return unicodedata.normalize("NFC", text)
+
+
 def physical_lines(raw):
-    return raw.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    return composed(raw.decode("utf-8-sig")).replace("\r\n", "\n").replace("\r", "\n").split("\n")
 
 
 def public_evidence(evidence):
@@ -1280,7 +1285,7 @@ class Corpus(Permissions):
                 return "metadata_scope_or_remote_policy"
         if not metadata and raw_text.startswith("---"):
             return "ambiguous_metadata"
-        topic = " ".join((rel, str(metadata.get("title", "")), str(metadata.get("tags", ""))))
+        topic = composed(" ".join((rel, str(metadata.get("title", "")), str(metadata.get("tags", "")))))
         if OPT_OUT.search(raw_text) or PERSONAL.search(rel) or PERSONAL_TOPIC.search(topic):
             return "inline_opt_out_or_personal_path"
         return ""
@@ -1328,8 +1333,8 @@ class Corpus(Permissions):
             derived = bool(combined.get("generated") or combined.get("chat_trace")
                            or "ruya" in self.policy.sensitive_fold(Path(rel).stem) and
                            area == "project" or synthetic)
-        title = str(combined.get("title") or combined.get("baslik") or
-                    next((name for _, _, name in _ruya3_headings(lines) if name), Path(rel).stem))
+        title = composed(str(combined.get("title") or combined.get("baslik") or
+                             next((name for _, _, name in _ruya3_headings(lines) if name), Path(rel).stem)))
         kind = str(combined.get("kind") or combined.get("type") or area)
         stamp = next((str(combined[key]) for key in ("modified", "updated_at", "created", "created_at", "date")
                       if combined.get(key)), "")

@@ -306,6 +306,17 @@ class TestCorpus(VaultFixture):
         derivative = self.key("privatecanaryderived")
         self.assertEqual(tools.call("read", {"doc_id": derivative.doc_id}), {"error": "unavailable"})
 
+    def test_names_and_personal_words_with_split_letters_are_withheld(self):
+        from unicodedata import normalize
+        (self.base / "remote-identities.json").write_text('{"hard":["Ayşe"],"aliases":["Gülşen"]}', encoding="utf-8")
+        self.note(normalize("NFD", "knowledge/Ayşe görüşmesi.md"), normalize("NFD", (
+            "Ayşe kanaryabir.\n\nGülşen fide getirdi.\n\nSağlık kayıtları kanaryaiki.\n\ndoğum tarihim: kanaryaüç")))
+        self.note(normalize("NFD", "knowledge/Aile bilgileri/doğum belgesi.md"), "kanaryadört")
+        sent = normalize("NFC", self.packets())
+        self.assertIn("[operator] fide getirdi.", sent)
+        for word in ("Ayşe", "Gülşen", "kanarya"):
+            self.assertNotIn(word, sent)
+
     def remote_text(self):
         self.corpus.refresh()
         return " ".join(chunk.text for chunk in self.corpus.chunks(remote=True))
