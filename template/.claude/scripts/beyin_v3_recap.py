@@ -367,8 +367,9 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
             continue
 
         title = str(record.get('title') or '').strip() or _heading_title(lines) or Path(source).stem
-        # The index holds `due_at` as ISO text; a day-first `due: 24.12.2026` is read here.
-        due_date = _parse_iso_day(record.get('due_at')) or _parse_iso_day(iso_date_text(record.get('due')))
+        # A task-update can clear the date with due_at: null while preserving a handwritten due.
+        raw_due = record.get('due_at', record.get('due'))
+        due_date = _parse_iso_day(iso_date_text(raw_due))
         task = {
             'title': plain_text(title),
             'source': plain_text(source),
@@ -379,7 +380,7 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
             continue
         unreadable = None
         if due_date is None:
-            unreadable = _unreadable_day(record.get('due_at')) or _unreadable_day(record.get('due'))
+            unreadable = _unreadable_day(raw_due)
         open_tasks[source] = dict(task, due_today=due_date == local_today, status=status, due_unreadable=unreadable)
 
     def ordered(tasks):
