@@ -2097,6 +2097,15 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
     if project_record:
         sections.append((f"\n[{one_line(project_record['source'])}]\n", project_record['text'], 'Kurallar.md'))
     all_persons = person_sources(store.vault_root, target=target)
+    person_redact, person_facts_ok = None, True
+    try:
+        from beyin_v3_preferences import read as read_preferences
+        if read_preferences(store.vault_root)['secret_filter']:
+            from beyin_v3_secrets import redact as _redact_secrets
+            _redact_secrets('', store.state_dir)  # fail closed if secret-patterns.txt is damaged
+            person_redact = _redact_secrets
+    except (ImportError, OSError, ValueError):
+        person_facts_ok = False
     person_limit = len(sections) + 5
     for p_file in all_persons:
         if len(sections) >= person_limit:
@@ -2110,14 +2119,24 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                 # A person note is not a companion source: its lines never read as a label.
                 body = inert_labels(record['text']).strip()
                 if body:
-                    with suppress(Exception):
-                        from beyin_v3_sync import parse
-                        # In the note's own order, from the bytes the gate checked: the file may be private by now.
-                        facts = parse(p_snapshot.sources[record['source']].decode('utf-8', 'replace'))[0].get('facts')
-                        if isinstance(facts, dict):
-                            fact_items = [one_line(f'{k}: {v}') for k, v in facts.items() if v and isinstance(v, (str, int))]
-                            if fact_items:
-                                body = f'{body}\n[Bilgiler: {" · ".join(fact_items)}]'
+                    if person_facts_ok:
+                        with suppress(Exception):
+                            from beyin_v3_sync import parse
+                            # In the note's own order, from the bytes the gate checked: the file may be private by now.
+                            facts = parse(p_snapshot.sources[record['source']].decode('utf-8', 'replace'))[0].get('facts')
+                            if isinstance(facts, dict):
+                                fact_items = []
+                                for k, v in facts.items():
+                                    if v and isinstance(v, (str, int)) and not isinstance(v, bool):
+                                        item = one_line(f'{k}: {v}')
+                                        if person_redact:
+                                            item = person_redact(item, store.state_dir, preserve_status=True)[0]
+                                        fact_items.append(item)
+                                if fact_items:
+                                    facts_line = f'[Bilgiler: {" · ".join(fact_items)}]'
+                                    if person_redact:
+                                        facts_line = person_redact(facts_line, store.state_dir, preserve_status=True)[0]
+                                    body = f'{body}\n{facts_line}'
                     sections.append((f"\n[{one_line(record['source'])}]\n", clip(body, 400), 'Kisi.md'))
 
     def no_room(header):
