@@ -616,6 +616,10 @@ class DailySummaryTest(InstalledVault):
         for closed in ('BODY CLOSED MARKER', 'HAND WRITTEN DONE', 'RETIRED MARKER', 'KAPALI ISARETI'):
             self.assertNotIn(closed, text)
 
+    def test_a_fence_behind_a_line_separator_hides_no_topic(self):
+        pending = self.pending('## Active Threads\n### Pompa\n- vana\u2028```\n\n### Kira\n**Next:** dekontu gönder\n')
+        self.assertIn('"Kira" için sıradaki adım: dekontu gönder', pending)
+
     def test_open_work_lines_reach_the_summary(self):
         pending = self.pending('## Active Threads\n'
             '### Düz satır\nAçık: faturayı gönder\nAçık: ikinci satır\n'

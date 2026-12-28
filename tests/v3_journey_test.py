@@ -211,6 +211,15 @@ class CountsTest(JourneyCase):
         self.assertEqual(self.months(payload, 'closed_threads'), {'2026-10': 4})
         self.assertEqual(payload['omitted']['undated']['closed_threads'], 1)
 
+    def test_a_fence_behind_a_line_separator_hides_no_closed_topic_and_no_entry(self):
+        self.threads.write_text('# Threads\n\n## Active Threads\n### Pompa\n- vana\u2028```\n\n## Closed Threads\n'
+                                '### Kira\n**Status:** closed (2026-08-29)\n', encoding='utf-8')
+        self.threads.with_name('Journal.md').write_text('# Journal\n\n## 2026-08-01\nNot\u2028```\n\n## 2026-08-02\nİki.\n',
+                                                        encoding='utf-8')
+        payload = self.run_json('journey', '--json')
+        self.assertEqual(self.months(payload, 'closed_threads'), {'2026-08': 1})
+        self.assertEqual(self.months(payload, 'journal_entries'), {'2026-08': 2})
+
     def test_personal_daily_notes_count_but_a_receipt_index_never_does(self):
         def counts():
             self.output('sync')

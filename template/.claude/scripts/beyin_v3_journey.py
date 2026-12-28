@@ -137,7 +137,7 @@ def _companion_lines(path, vault, allowed):
     except (OSError, ValueError, TypeError):
         return
     if effective_visibility(meta) in ('public', 'internal') and _trusted_record(meta):
-        lines = text.splitlines()
+        lines = text.split('\n')  # as the opening: no reader sees a code block that starts behind U+2028
         yield from _unfenced_thread_lines(lines[_frontmatter_end(lines):])
 
 
