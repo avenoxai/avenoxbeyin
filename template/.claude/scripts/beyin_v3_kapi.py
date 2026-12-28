@@ -847,6 +847,12 @@ def skill_path(harness):
     return (own.get(harness) or _config_home(harness)) / 'skills' / SKILL / 'SKILL.md'
 
 
+def _own_skills(skills):
+    """Older records keep the config folder as the user spelled it (a link, ".."): key them by today's path."""
+    here = {_real(path.parent): str(path) for path in map(skill_path, HARNESSES)}
+    return {here.get(_real(os.path.dirname(key)), key): digest for key, digest in skills.items()}
+
+
 def skill_text(vault):
     """Only the body of the skill, loaded on demand, may name the vault."""
     cli = command_hint(vault)
@@ -925,6 +931,7 @@ def install(vault, state, harnesses=None):
         owner_guard(vault, state)  # a copied vault must not take over the original's Kapı
         record = _read_record(state) or {'hooks': {}, 'profiles': {}, 'skills': {}}
         record['vault'] = str(vault)
+        record['skills'] = _own_skills(record['skills'])
         for harness in chosen:
             row = {'harness': harness}
             results.append(row)
@@ -1026,7 +1033,7 @@ def uninstall(state, vault=None):
                 continue
             bridge.uninstall_bridge(harness, state=state)
             results['hooks'].append(harness)
-        for key, digest in record.get('skills', {}).items():
+        for key, digest in _own_skills(record.get('skills', {})).items():
             if key not in active_skills:
                 pending_skills[key] = digest
                 results['kept'].append({'skill': key, 'reason': 'other_config', 'file': key})

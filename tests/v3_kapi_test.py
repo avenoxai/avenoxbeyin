@@ -1288,6 +1288,30 @@ class BridgeKapiTest(InstalledBase):
         self.assertFalse(skill_file.exists())
         self.assertFalse((self.state / kapi.RECORD).exists())
 
+    def test_a_skill_recorded_under_a_linked_config_folder_is_still_ours(self):
+        # Until 3.42.4 the record kept the folder as the user spelled it.
+        real, link = self.root / 'dotfiles claude', self.root / 'bağ claude'
+        real.mkdir()
+        try:
+            link.symlink_to(real, target_is_directory=True)
+        except OSError:
+            self.skipTest('no symlinks here')
+        own, record = {'CLAUDE_CONFIG_DIR': str(link)}, self.state / kapi.RECORD
+        skill = real / 'skills' / kapi.SKILL / 'SKILL.md'
+        self.kur('claude', env=own)
+        for again in (True, False):
+            with self.subTest(again=again):
+                skill.write_text('eski sürümün metni', encoding='utf-8')
+                data = json.loads(record.read_text(encoding='utf-8'))
+                data['skills'] = {str(link / 'skills' / kapi.SKILL / 'SKILL.md'): kapi._sha(skill.read_bytes())}
+                record.write_text(json.dumps(data), encoding='utf-8')
+                if again:
+                    self.assertEqual(self.kur_json('claude', env=own)['clients'][0]['skill'], 'written')
+                    self.assertEqual(len(json.loads(record.read_text(encoding='utf-8'))['skills']), 1)
+        self.cli('kapi', 'kaldir', env=own)
+        self.assertFalse(skill.exists())
+        self.assertFalse(record.exists())
+
     def test_unreadable_client_settings_stay_recorded(self):
         self.kur('claude')
         settings = bridge.global_hook_path('claude')
