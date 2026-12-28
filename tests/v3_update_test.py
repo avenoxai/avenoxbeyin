@@ -790,6 +790,38 @@ class OfflineUpdateTest(InstalledUpdate):
         self.assertEqual(json.loads((self.vault / name).read_bytes()),
                          {'hooks': {'SessionStart': [group('kept'), group('new')], 'Stop': [group('mine')]}})
 
+    def test_rollback_reordered_user_hook_is_not_deleted_when_managed_hook_edited(self):
+        def group(command, **fields):
+            return {'hooks': [dict(type='command', command=command, **fields)]}
+        name = '.claude/settings.local.json'
+        old = {'SessionStart': [group('beyin-old'), group('my-tool')]}
+        new = {'SessionStart': [group('my-tool'), group('beyin-new')]}
+        texts = [json.dumps({'hooks': hooks}).encode() for hooks in (old, new)]
+        operation = dict(scope='vault', name=name, old=self.module.encode(texts[0]), new=self.module.encode(texts[1]))
+        self.backup.write_text(json.dumps(
+            dict(schema=1, vault=str(self.vault.resolve()), direction='update', operations=[operation])), encoding='utf-8')
+        # Case A: user removed beyin-new while keeping my-tool; rollback must keep my-tool and not resurrect beyin-old.
+        (self.vault / name).write_text(json.dumps({'hooks': {'SessionStart': [group('my-tool')]}}), encoding='utf-8')
+        self.rollback()
+        self.assertEqual(json.loads((self.vault / name).read_bytes()),
+                         {'hooks': {'SessionStart': [group('my-tool')]}})
+        # Case B: user edited beyin-new -> beyin-custom while keeping my-tool; rollback must keep both.
+        self.backup.write_text(json.dumps(
+            dict(schema=1, vault=str(self.vault.resolve()), direction='update', operations=[operation])), encoding='utf-8')
+        (self.vault / name).write_text(json.dumps(
+            {'hooks': {'SessionStart': [group('my-tool'), group('beyin-custom')]}}), encoding='utf-8')
+        self.rollback()
+        self.assertEqual(json.loads((self.vault / name).read_bytes()),
+                         {'hooks': {'SessionStart': [group('my-tool'), group('beyin-custom')]}})
+        # Case C: user kept beyin-new and added extra-tool; rollback restores beyin-old and keeps both user hooks.
+        self.backup.write_text(json.dumps(
+            dict(schema=1, vault=str(self.vault.resolve()), direction='update', operations=[operation])), encoding='utf-8')
+        (self.vault / name).write_text(json.dumps(
+            {'hooks': {'SessionStart': [group('my-tool'), group('beyin-new'), group('extra-tool')]}}), encoding='utf-8')
+        self.rollback()
+        self.assertEqual(json.loads((self.vault / name).read_bytes()),
+                         {'hooks': {'SessionStart': [group('beyin-old'), group('my-tool'), group('extra-tool')]}})
+
     def test_rollback_restores_the_old_block_around_the_users_router_text(self):
         start, end = b'<!-- beyin-v3:start -->', b'<!-- beyin-v3:end -->'
         before = b'ust\n\n' + start + b'\neski\n' + end + b'\n'
