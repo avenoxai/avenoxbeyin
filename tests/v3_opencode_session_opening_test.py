@@ -33,7 +33,8 @@ let failures = Number(fail)
 childProcess.execFile = (file, args, options, callback) => {
   const failed = failures > 0
   if (failed) failures -= 1
-  const child = realExecFile(file, args, failed ? { ...options, timeout: 1 } : options, callback)
+  // The plugin's own few seconds would measure a busy runner here, not the opening.
+  const child = realExecFile(file, args, { ...options, timeout: failed ? 1 : 120000 }, callback)
   const end = child.stdin.end.bind(child.stdin)
   child.stdin.end = (data) => {
     const payload = JSON.parse(String(data))
