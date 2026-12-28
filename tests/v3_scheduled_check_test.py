@@ -412,13 +412,7 @@ class NotifierTest(unittest.TestCase):
         script = base64.b64decode(argv[4]).decode('utf-16le')
         self.assertIn('ToastNotificationManager', script)
         self.assertTrue(script.startswith("$ErrorActionPreference = 'Stop'\n& {\n"), script)
-        self.assertTrue(
-            script.endswith(
-                "} 'Avenox Beyin' 'Beyin: sync cakismasi (2)'\n"
-                "if ($LASTEXITCODE) { exit $LASTEXITCODE }\nif (-not $?) { exit 1 }"
-            ),
-            script,
-        )
+        self.assertTrue(script.endswith("} 'Avenox Beyin' 'Beyin: sync cakismasi (2)'\nexit $LASTEXITCODE"), script)
         self.assertEqual(script.count('sync cakismasi'), 1, 'the text is only the argument literal')
 
     def test_text_outside_printable_ascii_never_reaches_powershell(self):
