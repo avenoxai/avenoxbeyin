@@ -44,6 +44,7 @@ import argparse
 import base64
 from contextlib import contextmanager, nullcontext
 import errno
+import functools
 import hashlib
 import importlib.util
 import json
@@ -3625,6 +3626,8 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 'warnings': [{'source': w.get('source'), 'reason': w.get('reason')} for w in raw_sync_warnings[:20]],
                 'truncated': sync_warning_count > 20,
             }
+            if store is not None:
+                store._records = functools.cache(store._records)  # one read of the index for the reports below
             # Information only: a rejection on a plain note, notes that link to a rejected inference, a supersedes
             # link that retires nothing (#206), and a note's own review_at date.
             for key, empty in (
