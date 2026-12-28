@@ -47,6 +47,7 @@ class CheckpointLineSeparatorTest(CheckpointFixture):
         self.assertIn("satir" + SEP + "```python\n", text)
         self.assertNotIn("\n```\n", text)
         self.assertEqual(len(headings(text, 2, lf_only=True)), 3)
+        self.assertEqual(len(headings(text, 2)), 3)
         shown = excerpt("Last-Session.md", text)
         self.assertIn("Eski kart", shown)
         # excerpt() strips "## Önceki oturumlar" when the heading is visible (not swallowed by a fence).
@@ -60,6 +61,21 @@ class CheckpointLineSeparatorTest(CheckpointFixture):
         self.assertIn("threads", result["steps"])
         text = self.threads.read_bytes().decode("utf-8")
         self.assertIn("- yeni adım\n", text)
+
+    def test_a_fence_behind_a_line_separator_does_not_hide_the_topics_below_it(self):
+        for newline in ("\n", "\r\n"):
+            for sep in (SEP, "\x0c", "\x85"):
+                with self.subTest(newline=newline, sep=sep):
+                    self.threads.write_bytes(("# Threads\n\n## Active Threads\n### Konu\n- not" + sep + "```python\n\n"
+                                              "### Alt\n- alt iş\n\n## Closed Threads\n### Bitti\n- biten iş\n")
+                                             .replace("\n", newline).encode())
+                    self.run_request({"threads": [{"heading": "Konu", "next_step": "bir adım"},
+                                                  {"heading": "Alt", "next_step": "iki adım"}]})
+                    text = self.threads.read_bytes().decode("utf-8")
+                    self.assertIn(f"```python{newline}- bir adım{newline}", text)
+                    self.assertEqual(text.count("### Alt"), 1)
+                    self.assertLess(text.index("- iki adım"), text.index("## Closed Threads"))
+                    self.assertNotIn("biten iş", excerpt("Threads.md", text))
 
 
 if __name__ == "__main__":
