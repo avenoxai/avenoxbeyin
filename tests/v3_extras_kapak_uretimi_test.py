@@ -436,6 +436,7 @@ class ApiPathTest(Base):
     def test_what_a_forced_run_left_undone_is_made_without_paying_for_the_rest_again(self):
         def stop(usage):  # Ctrl-C while the first image comes back
             signal.raise_signal(signal.SIGINT)
+            uret.KESILDI.wait(HANG_GUARD)  # the main thread takes the signal before the next job starts
             return 0
         # A background shell job starts with SIGINT ignored.
         self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
@@ -447,6 +448,12 @@ class ApiPathTest(Base):
             with mock.patch.object(uret, "cost", side_effect=stop):
                 self.assertIn("--yeniden olmadan çalıştır", self.rerun(api, 130, 8, "--yeniden", "--paralel", "1"))
             self.rerun(api, 0, 10)
+            edited = {"v02.png": png_bytes(64, 36, rgba=(10, 20, 30, 255))}
+            self.put(edited)
+            with mock.patch.object(uret, "cost", side_effect=stop):
+                self.rerun(api, 130, 11, "--yeniden", "--paralel", "1")
+            self.assertIn("üstüne yazılmadı", self.rerun(api, 0, 12))  # v03 only
+            self.assert_kept(edited)
 
     def test_untracked_images_survive_repeated_runs_until_forced(self):
         for ext, first in (("jpeg", jpeg_header(1280, 720)), ("webp", WEBP), ("png", png_bytes(8, 8))):

@@ -563,6 +563,7 @@ class Cikti:
         self.lock = threading.Lock()
         self.rows = {}
         self.runs = []
+        self.elle = {}  # --yeniden başlarken duran, elle konmuş ya da düzenlenmiş dosyaların md5'i
         path = self.out / 'manifest.json'
         if path.exists():
             try:
@@ -599,7 +600,8 @@ class Cikti:
 
     def kaydet(self, row=None):
         if row is not None and row.get('durum') == 'hata':
-            row['md5'] = self.dosya_md5(row['id'])  # hata anında duran dosya; sonradan konan bundan ayrılsın
+            md5 = self.dosya_md5(row['id'])  # hata anında duran dosya; sonradan konan bundan ayrılsın
+            row['md5'] = None if md5 == self.elle.get(row['id']) else md5  # kişinin dosyası: korunan_md5 yine korusun
         with self.lock:
             if row is not None:
                 self.rows[row['id']] = row
@@ -747,6 +749,10 @@ def calistir(jobs, cikti, yol, paralel, force, worker, run_info):
                 row.update(durum='atlandi', md5=md5)
                 cikti.kaydet(row)
             continue
+        if force:
+            md5, old = cikti.korunan_md5(job['id']), cikti.rows.get(job['id'], {})
+            if md5 and (old.get('durum'), old.get('md5')) != ('tamam', md5):
+                cikti.elle[job['id']] = md5
         todo.append(job)
     started = time.monotonic()
     run = {'yol': yol, 'baslangic': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'is_sayisi': len(jobs),
