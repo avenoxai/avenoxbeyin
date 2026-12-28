@@ -259,6 +259,35 @@ class MemoryAuditorTest(unittest.TestCase):
         allowed = self.audit(target_file='projects/tmp/allowed.md', min_shared=3)
         self.assertEqual(allowed['target'], 'projects/tmp/allowed.md')
 
+    def test_hidden_and_non_markdown_targets_are_refused_without_leaking_terms(self):
+        self._public_twin()
+        for rel, content in (
+            ('projects/app/.env', self.SHARED + "zzenvsecretcanary\n"),
+            ('projects/app/.hidden.md', "---\nupdated_at: 2026-10-01\n---\n" + self.SHARED + "zzhiddencanary\n"),
+            ('.claude/settings.local.json', self.SHARED + "zzsettingsjsoncanary\n"),
+            ('.hidden/secret.md', "---\nupdated_at: 2026-10-01\n---\n" + self.SHARED + "zzdotdircanary\n"),
+            ('notes/data.json', self.SHARED + "zznonmdcanary\n"),
+            ('daily/2026-10-01.md', "---\nupdated_at: 2026-10-01\n---\n" + self.SHARED + "zzdailyallowed\n"),
+        ):
+            path = self.vault / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding='utf-8')
+        for target in (
+            'projects/app/.env',
+            'projects/app/.hidden.md',
+            '.claude/settings.local.json',
+            '.hidden/secret.md',
+            'notes/data.json',
+        ):
+            with self.subTest(target=target), self.assertRaises(ValueError) as caught:
+                self.audit(target_file=target, min_shared=3)
+            self.assertNotIn('zz', str(caught.exception))
+        result, code = self._cli_result(['audit', 'projects/app/.env', '--min-shared', '3'])
+        self.assertEqual(code, 1)
+        self.assertNotIn('zzenvsecretcanary', json.dumps(result))
+        allowed = self.audit(target_file='daily/2026-10-01.md', min_shared=3)
+        self.assertEqual(allowed['target'], 'daily/2026-10-01.md')
+
     def test_symlinked_note_is_not_read(self):
         self._public_twin()
         kasa = self.vault / 'Kasa'

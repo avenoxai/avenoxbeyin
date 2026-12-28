@@ -1045,7 +1045,7 @@ def excerpt(name, text, project=None):
         if previous is not None:
             text, tail = text[:previous], text[previous:]
             pointers = []
-            for line in thread_prose(tail, lf_only=True).split('\n'):
+            for line in thread_prose(tail).split('\n'):
                 line = line.removesuffix('\r')
                 archive = re.match(r'(?i)(?:Arşiv(?:lenen metin)?|Archive(?:d text)?):', line.strip())
                 is_heading = history.match(line.strip())
@@ -1633,14 +1633,16 @@ def clip(text, budget, tail=False, both=False, *, rules_report=None, repeated=No
 
 
 def headings(text, level, *, lf_only=False):
-    """Offsets of real Markdown headings, excluding examples inside code blocks; after a leading BOM."""
-    lines = list(io.StringIO(text)) if lf_only else text.splitlines(keepends=True)
+    """Offsets of real Markdown headings, excluding examples inside code blocks; after a leading BOM.
+
+    A code block opens and closes only at a real line break: no Markdown reader sees a fence behind U+2028."""
     bom = text.startswith('\ufeff')
     found, offset = [], int(bom)
-    for line, code in code_lines(lines, bom):
-        if not code and re.match(r'^#{' + str(level) + r'} [^\n]+', line):
-            found.append(offset)
-        offset += len(line)
+    for line, code in code_lines(list(io.StringIO(text)), bom):
+        for part in [line] if lf_only else line.splitlines(keepends=True):
+            if not code and re.match(r'^#{' + str(level) + r'} [^\n]+', part):
+                found.append(offset)
+            offset += len(part)
     return found
 
 
@@ -1765,8 +1767,8 @@ def thread_view(text, budget, brief=False):
     return prefix + '\n\n'.join(chosen) + ('\n' if whole else THREAD_OVERVIEW_MARKER)
 
 
-def thread_prose(text, *, lf_only=False):
-    lines = list(io.StringIO(text)) if lf_only else text.splitlines(keepends=True)
+def thread_prose(text):
+    lines = list(io.StringIO(text))
     # The line break left for an example keeps the paragraphs on its two sides apart.
     return ''.join('\n' if code else line for line, code in code_lines(lines) if code != 'inside')
 
