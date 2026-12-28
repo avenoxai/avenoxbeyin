@@ -103,6 +103,9 @@ class SearchTest(unittest.TestCase):
                 self.assertEqual(self.ids(query, False)[:1], [first])
         self.assertEqual(self.ids("Kerem"), [])
         self.assertNotIn("Kale", self.ids("kalem", False))
+        self.write("Ek.md", "Sözleşmenin eki.")
+        self.write("daily/2026-10-02.md", "Ekim planı yapıldı.")
+        self.assertEqual((self.ids("ekim"), self.ids("ekim", False)), ([], ["daily/2026-10-02"]))
 
     def test_private_notes_need_the_private_audience(self):
         for strict in (True, False):

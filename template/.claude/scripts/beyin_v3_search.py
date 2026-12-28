@@ -444,10 +444,13 @@ def rank(db, words, level, long=False, light=frozenset(), meant={}, aside=frozen
     return list(best.values()), fixes, weights
 
 
+_ROOTS_IN_M = ("kalem", "ekim", "ilim")  # a pen is not my castle
+
+
 def _without_my(stem, name=False):
     """kiram, kiran and kiramın are kira to a note, evimiz is ev; _stem peels what follows a longer consonant root."""
     stem = re.sub("(?<=..[mn])[iu]z$", "", stem)
-    if len(stem) < 4 or stem in _ROOTS_IN_N or not re.search("[aeiou][mn]$", stem):
+    if len(stem) < 4 or stem in _ROOTS_IN_N or stem in _ROOTS_IN_M or not re.search("[aeiou][mn]$", stem):
         return None
     root = stem[:-2] if len(stem) == 4 and stem[2] in "iu" else stem[:-1]
     return _whole(root) if name else _stem(root)
