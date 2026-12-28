@@ -1270,6 +1270,24 @@ class BridgeKapiTest(InstalledBase):
         self.assertEqual(bridge_commands(settings), [])
         self.assertFalse((self.state / kapi.RECORD).exists())
 
+    def test_non_canonical_config_dir_spelling_uninstalls_skill_cleanly(self):
+        profile = self.root / 'OzelClaude'
+        sibling = self.root / 'yan'
+        profile.mkdir()
+        sibling.mkdir()
+        non_canonical = str(sibling / '..' / 'OzelClaude')
+        canonical = str(profile.resolve())
+        self.kur('claude', env={'CLAUDE_CONFIG_DIR': non_canonical})
+        skill_file = profile / 'skills' / kapi.SKILL / 'SKILL.md'
+        self.assertTrue(skill_file.is_file())
+        result = json.loads(self.cli('kapi', 'kaldir', '--json', env={'CLAUDE_CONFIG_DIR': canonical}).stdout)
+        self.assertEqual(result['status'], 'uninstalled')
+        self.assertEqual(result['hooks'], ['claude'])
+        self.assertEqual(len(result['skills']), 1)
+        self.assertEqual(result['kept'], [])
+        self.assertFalse(skill_file.exists())
+        self.assertFalse((self.state / kapi.RECORD).exists())
+
     def test_unreadable_client_settings_stay_recorded(self):
         self.kur('claude')
         settings = bridge.global_hook_path('claude')
