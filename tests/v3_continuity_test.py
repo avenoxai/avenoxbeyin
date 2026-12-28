@@ -282,6 +282,11 @@ class FollowUpTopicTest(ContinuityCase):
                 self.assertInherits(query)
         # A new topic word still vetoes inheritance.
         self.assertFalse(self.resolve('bunu özetle kobalt')[1])
+        # So does a noun of the same stem, or a plain adjective: these name a note.
+        for query in ('basit çeviri göster', 'çeviri özeti', 'çeviri nasıl olur', 'özete bak', 'Çeviri', 'genel özet',
+                      'kısa liste göster', 'düzeltme listesi', 'çeviriyi özetle', 'sade tasarım aç'):
+            with self.subTest(query=query):
+                self.assertFalse(self.resolve(query)[1])
 
     def test_reference_missing_saved_project_is_not_an_unscoped_anchor(self):
         path = self.saved_turn()
