@@ -137,8 +137,10 @@ def check(vault, cfg, *, encode=False):
         if cfg[key] != expected[key]:
             raise ValueError(key)
     if cfg["weekly"]:
+        sys.path.insert(0, str(HERE))
+        from ozet import varsayilan_kok
         project = Path(cfg["project"])
-        if not project.is_dir() or project.resolve().parent != Path.home()/".claude/projects":
+        if not project.is_dir() or project.resolve().parent != varsayilan_kok().resolve():
             raise ValueError("Tek bir Claude proje dizini seçin")
     for key in ("trial", "private"):
         if not Path(cfg[key]).is_dir() or (Path(cfg[key])/"DUR").exists():

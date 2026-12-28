@@ -16,6 +16,7 @@ class Setup(unittest.TestCase):
     def setUp(self):
         self.base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(patch.object(Path, "home", return_value=self.base))
+        self.enterContext(patch.dict(kur.os.environ, CLAUDE_CONFIG_DIR=""))
         self.vault = self.base/"testing vault"
         self.vault.mkdir()
         self.state = self.base/"state"
@@ -176,6 +177,15 @@ class Setup(unittest.TestCase):
                     check()
                 file.unlink(missing_ok=True) if name == "DUR" else file.write_text('{"hard":[],"aliases":[]}')
         check()
+
+    def test_the_project_is_looked_up_where_claude_keeps_it(self):
+        cfg = dict(self.ready(), weekly_jev=False, research_jev=False)
+        moved = self.base/"is/projects/tek"
+        moved.mkdir(parents=True)
+        with patch.dict(kur.os.environ, CLAUDE_CONFIG_DIR=str(self.base/"is")):
+            kur.check(self.vault, dict(cfg, project=str(moved)))
+            with self.assertRaisesRegex(ValueError, "Claude proje dizini"):
+                kur.check(self.vault, cfg)
 
     def test_start_needs_apply_both_grants_and_a_new_trial(self):
         home, calls = self.base/"trial", []
