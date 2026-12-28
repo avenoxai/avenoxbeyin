@@ -144,6 +144,17 @@ class TopicTest(CompanionCase):
         self.assertEqual(self.open_counts(mixed), (1, 1))
         self.assertEqual(self.dated(self.topics()), [('Heading thread 2020-01-01', '2020-01-01')])
 
+    def test_the_heading_that_compaction_adds_leaves_the_bullet_topics(self):
+        carried = ("### Last-Session'dan taşınan açık işler\n- Açık: Teklifi gönder. (kart: 2026-09-05 10:00 · a; "
+                   'arşiv: `Arşiv/Last-Session-2026-09.md`)\n- Açık: Faturayı kes. (kart: 2026-09-05 10:00 · a; arşiv: `x`)\n')
+        for form in ('NFC', 'NFD'):
+            with self.subTest(form=form):
+                text = '# Threads\n## Aktif\n- Vergi 2026-09-01\n- Kombi 2026-09-02\n\n' + carried + '\n## Kapanan\n- Eski\n'
+                report = self.topics(unicodedata.normalize(form, text))
+                self.assertEqual([date for _, date in self.dated(report)], ['2026-09-01', '2026-09-02', '2026-09-05'])
+                self.assertEqual((report['open_count'], self.summary()['active_threads']), (3, 3))
+        self.assertEqual(self.open_counts('# Threads\n## Aktif\n- Not\n### Vergi\n' + carried), (2, 2))
+
     def test_a_completed_bullet_does_not_refresh_the_open_topic_before_it(self):
         for marker in ('-', '*', '+', '1.', '2)'):
             for checked in ('x', 'X'):

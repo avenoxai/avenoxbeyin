@@ -470,14 +470,19 @@ def _active_sections(lines):
     yield section
 
 
+def _carried(title):
+    """companion-compact adds this heading itself: it does not turn a list of topics into a file of headings."""
+    from beyin_v3_compact import OPEN_HEADING
+    return unicodedata.normalize('NFC', title) == OPEN_HEADING.lstrip('# ')
+
+
 def _thread_topics(text):
     """Active ### topics, falling back to top-level list items."""
     from beyin_v3_compact import _frontmatter_end
     lines = text.splitlines()
-    sections = list(_active_sections(_unfenced_thread_lines(lines[_frontmatter_end(lines):])))
-    topics = []
-    for section in sections:
-        body = None
+    topics, bullets = [], []
+    for section in _active_sections(_unfenced_thread_lines(lines[_frontmatter_end(lines):])):
+        body, above = None, []
         for line, heading in section:
             if heading and heading[0] == 3 and (heading[1] or re.fullmatch(r'###[ \t]{2,}', line)):
                 body = [heading[1]] if heading[1] else None
@@ -485,12 +490,13 @@ def _thread_topics(text):
                     topics.append(body)
             elif body:
                 body.append(line)
-    if topics:
-        for body in topics:
-            yield body[0], '\n'.join(body)
-    else:
-        for section in sections:
-            yield from _bullet_topics(line for line, heading in section if not heading)
+            elif not heading:
+                above.append(line)
+        bullets += _bullet_topics(above)
+    if all(_carried(body[0]) for body in topics):
+        yield from bullets
+    for body in topics:
+        yield body[0], '\n'.join(body)
 
 
 def scan_stale_threads(vault: Path, now: float, stale_days: int = 14, state: Path | None = None) -> dict:
@@ -583,12 +589,11 @@ def _active_thread_count(lines):
         end = next((index for index, word in enumerate(words)
                     if word and word.startswith(('closed', 'kapan', 'kapal', 'onceki', 'arsiv'))), len(lines))
         active, labelled = lines[:end], lines
-    from beyin_v3_compact import _frontmatter_end
-    return (len(re.findall(r'(?m)^###[ \t]+\S', '\n'.join(active)))
-            or len(re.findall(r'(?i)\*\*(?:status|durum):\*\*[ \t]*(?:[^\w\n]*)[ \t]*(?:active|aktif)',
-                              '\n'.join(labelled)))
-            or sum(1 for section in _active_sections(lines[_frontmatter_end(lines):])
-                   for _ in _bullet_topics(line for line, heading in section if not heading)))
+    titles = re.findall(r'(?m)^###[ \t]+(\S.*?)[ \t]*$', '\n'.join(active))
+    if not all(map(_carried, titles)):
+        return len(titles)
+    labels = len(re.findall(r'(?i)\*\*(?:status|durum):\*\*[ \t]*(?:[^\w\n]*)[ \t]*(?:active|aktif)', '\n'.join(labelled)))
+    return labels + len(titles) if labels else sum(1 for _ in _thread_topics('\n'.join(lines)))
 
 
 def scan_companion(vault: Path, state: Path | None = None, now: float | None = None) -> dict:
