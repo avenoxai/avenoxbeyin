@@ -545,6 +545,33 @@ class StateRetentionTest(unittest.TestCase):
         self.assertEqual((result['status'], result['vacuum'], result['events_removed']), ('busy', 'skipped', 0))
         self.assertEqual(len(self.sequences('hot')), 10)
 
+    def test_compact_handles_exclusive_lock_during_final_sizes_and_dry_run(self):
+        self.note('hot', revisions=12)
+        store = runtime.MemoryStore(self.state, self.vault, busy_timeout=0.05)
+        holder = sqlite3.connect(self.store.database, isolation_level=None)
+        self.addCleanup(holder.close)
+
+        def lock_exclusively(*args):
+            holder.execute('BEGIN EXCLUSIVE')
+            return 0
+
+        with patch.object(retention, 'sweep_temp_files', side_effect=lock_exclusively):
+            result = retention.compact(store, now=T0)
+        holder.execute('ROLLBACK')
+        self.assertEqual((result['status'], result['vacuum']), ('busy', 'busy'))
+
+        real_sizes = retention._sizes
+
+        def sizes_then_lock(path):
+            sizes = real_sizes(path)
+            holder.execute('BEGIN EXCLUSIVE')
+            return sizes
+
+        with patch.object(retention, '_sizes', side_effect=sizes_then_lock):
+            result = retention.compact(store, dry_run=True, now=T0)
+        holder.execute('ROLLBACK')
+        self.assertEqual(result, {'status': 'busy', 'vacuum': 'skipped'})
+
     def test_storage_report_reads_only(self):
         self.note('hot', revisions=12)
         retention.maintain(self.store, now=T0)
