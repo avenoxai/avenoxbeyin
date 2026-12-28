@@ -188,17 +188,24 @@ def repo_root(cwd, roots):
 
 def bridge_roots(harness, state, vault, home=None):
     """The --project-root folders of this state's own installed global bridge (read only, never executed)."""
-    if harness not in ('claude', 'codex'):
+    if harness not in ('claude', 'codex', 'opencode'):
         return []
     try:
-        _, settings = _settings_snapshot(global_hook_path(harness, home=home))
+        _, settings = _settings_snapshot(_settings_path(harness, home))
         want = (Path(state).resolve(), Path(vault).resolve())
         roots = []
-        for _, handler in _handlers(settings.get('hooks')):
-            for command in filter(None, _bridge_commands(handler)):
-                arguments = hook_arguments(command)
-                if _owner_binding(arguments) == want:
-                    roots += [Path(value) for flag, value in zip(arguments, arguments[1:]) if flag == '--project-root']
+        if harness == 'opencode':
+            if settings.get('managed_by') == OPENCODE_MANAGED:
+                arguments = settings.get('command')
+                if isinstance(arguments, list) and _owner_binding(arguments) == want:
+                    roots = [Path(value) for flag, value in zip(arguments, arguments[1:])
+                             if flag == '--project-root' and isinstance(value, str)]
+        else:
+            for _, handler in _handlers(settings.get('hooks')):
+                for command in filter(None, _bridge_commands(handler)):
+                    arguments = hook_arguments(command)
+                    if _owner_binding(arguments) == want:
+                        roots += [Path(value) for flag, value in zip(arguments, arguments[1:]) if flag == '--project-root']
         return list(dict.fromkeys(root.resolve() for root in roots if root.is_absolute() and root.is_dir()))
     except (OSError, ValueError, RuntimeError):
         return []
