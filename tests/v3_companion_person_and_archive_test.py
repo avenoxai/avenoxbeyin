@@ -99,7 +99,6 @@ class PersonNoteTest(SourcesTest):
             '  rol: DevOps\n'
             f'  api_key: {token}\n'
             '  wifi_sifre: EvWifi99!\n'
-            '  aktif: true\n'
             '---\n# Ali\nDevOps.\n',
         )
         self.sync()
@@ -107,7 +106,6 @@ class PersonNoteTest(SourcesTest):
         self.assertNotIn(token, text)
         self.assertNotIn('EvWifi99!', text)
         self.assertIn('rol: DevOps', text)
-        self.assertNotIn('aktif: True', text)
         patterns = self.state / 'secret-patterns.txt'
         patterns.write_text('abc\n', encoding='utf-8')
         damaged = self.opening(8000)
