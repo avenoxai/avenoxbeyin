@@ -360,7 +360,9 @@ def _sync_private_refs(engine, db, events, names, warnings, persist):
     present = {hashlib.sha256(event['event_id'].encode()).hexdigest() for event in events}
     unseen = present.difference(origins)
     markers = {(match[1], int(match[2])) for name in names if (match := _PRIVATE_MARKER.fullmatch(name))}
-    _index_private_refs(db, events, origins, imported=unseen, markers=markers)
+    # A receipt's refs never change, so only a new receipt or a note read again can bind another private one.
+    if unseen or getattr(engine, 'records_changed', True):
+        _index_private_refs(db, events, origins, imported=unseen, markers=markers)
     if unseen:
         db.executemany('INSERT OR IGNORE INTO receipt_ref_origins VALUES (?,?)',
                        ((digest, '{}') for digest in unseen))

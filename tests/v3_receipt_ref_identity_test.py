@@ -109,6 +109,29 @@ class ReceiptIdentityFixture(unittest.TestCase):
         self.assertNotRegex(self.views(), f'{SUMMARY}|{IDENT}')
 
 class ReceiptIdentityTest(ReceiptIdentityFixture):
+    def test_an_unchanged_vault_does_not_check_every_ref_again(self):
+        self.write('internal')
+        self.submit()
+
+        def bound():
+            with self.engine.store._connect() as db:
+                return db.execute('SELECT digest,position FROM receipt_private_refs').fetchall()
+
+        with patch.object(sync, 'RACY_WINDOW_NS', 0), \
+                patch.object(projections, '_index_private_refs', wraps=projections._index_private_refs) as check:
+            for _ in range(3):
+                self.engine.sync()
+            for change, expected in ((self.engine.sync, []), (self.write, [(DIGEST, 1)])):
+                check.reset_mock()
+                change()
+                self.engine.sync()
+                self.assertEqual((check.called, bound()), (bool(expected), expected))
+            check.reset_mock()
+            self.engine.receipt('second', SUMMARY, [REF], 'codex', session='synthetic')
+            self.assertTrue(check.called)
+        self.assertEqual(len(bound()), 2)
+        self.assert_hidden()
+
     def test_same_path_does_not_release_old_claims_or_hide_new_ones(self):
         self.private_receipt()
         original = self.source.read_bytes()

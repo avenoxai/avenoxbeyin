@@ -2290,6 +2290,7 @@ class SyncEngine:
                     db.execute('INSERT INTO receipt_view_aliases VALUES (?,?)',
                                (source, _json({'identity': self._source_identity(resolved),
                                                'sha256': _hash(resolved.read_bytes())})))
+            self.records_changed = bool(deleted) or any(record is not None for record in records.values())
             provenance_durable = quarantine_receipt_view_history(self, db, self.receipt_view_sources, warnings, persist=not index_only)
             if layout_issue:
                 warnings.append(layout_issue)
