@@ -160,8 +160,9 @@ def _same_identity(path, entry, current):
     if 'volume_uuid' in entry:
         return _darwin_volume_uuid(path, current) == entry['volume_uuid']
     if os.name == 'nt':  # Python 3.11 gives the low 32 bits of the volume serial, 3.12 and later all 64
-        return (current[0] ^ entry['fs_id'][0]) & 0xffffffff == 0
-    return current == entry['fs_id'] or 'volume_fsid' in entry and entry['volume_fsid'] == _linux_fsid(path)
+        short, full = sorted((current[0], entry['fs_id'][0]))
+        return short in (full, full & 0xffffffff)
+    return current == entry['fs_id'] or entry.get('volume_fsid', 0) == _linux_fsid(path) != 0
 
 
 def _valid_fs_id(value):
@@ -629,15 +630,15 @@ def link(vault, state, target=None, name=None, confirm=ask_window):
             return {'status': 'already', 'root': root, 'project': existing['project']}
     # A worktree the grant already serves is that project: a second grant would split its memory.
     served, resolution = match(root, links)
-    main = _worktree_main(root) if served else None
-    if main and _same_place(main, served['root']):
+    main = _worktree_main(root)
+    if served and main and _same_place(main, served['root']):
         return {'status': 'already', 'root': served['root'], 'project': served['project'], 'worktree': root}
     for other in links:
         if _same_place(other['root'], root):
             continue
-        if _covers(other['root'], root):
+        # An older grant does not serve its worktree outside the folder, but a second grant would split the project.
+        if _covers(other['root'], root) or resolution == 'worktree' and main and _same_place(main, other['root']):
             unlink_first = command_hint(vault, 'ayir', other['root'])
-            main = _worktree_main(root)
             unserved = ''
             if not _same_identity(other['root'], other, fs_id(other['root'])):
                 unserved = ('içinde, ama o yolda artık başka bir klasör var; bu bağdan bir şey almaz. Önce eski bağı '
@@ -678,16 +679,6 @@ def link(vault, state, target=None, name=None, confirm=ask_window):
     notes = []
     if any(_same_place(other['root'], root) for other in links):
         notes.append('Bu yol daha önce başka bir klasöre bağlıydı; o bağ bu klasörle değiştirilir.')
-    # An external worktree of an old grant is not covered by it, yet linking it alone would split the project.
-    if resolution == 'worktree':
-        main = _worktree_main(root)
-        other = next((link for link in links if main and _same_place(main, link['root']) and
-                      _same_identity(main, link, fs_id(main))), None)
-        if other is not None:
-            raise KapiError('nested', 'Bu klasör "' + other['project'] + '" projesinin (' + other['root'] + ') '
-                            'git worktree\'si, ama bağ onaylanırken worktree\'ler yoktu; bu bağdan bir şey almaz. '
-                            'Onları da kapsaması için projeyi ayır, sonra projenin klasöründe bagla çalıştır:\n  ' +
-                            command_hint(vault, 'ayir', other['root']))
     answer = confirm(window_text(candidate, notes))
     if answer == 'unavailable':
         raise KapiError('unavailable', 'Onay penceresi açılamadı (ajan sandbox\'ı, uzak bağlantı ya da tkinter yok). '

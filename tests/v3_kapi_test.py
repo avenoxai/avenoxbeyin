@@ -214,7 +214,7 @@ class ResolverTest(Base):
         self.assertEqual(shown, [])
         self.assertIn('bu bağdan bir şey almaz', str(caught.exception))
         self.assertIn(self.app.name, str(caught.exception))
-        self.assertIn(kapi.command_hint(self.vault, 'ayir', self.app), str(caught.exception))
+        self.assertIn(kapi.command_hint(self.vault, 'ayir', os.path.realpath(self.app)), str(caught.exception))
         self.assertEqual([link['project'] for link in kapi.read_links(self.state)], [self.app.name])
 
     def test_a_worktree_with_relative_pointers_is_the_same_project(self):
@@ -332,7 +332,8 @@ class ResolverTest(Base):
 
     def test_windows_volume_serial_of_another_python_keeps_the_link(self):
         short, full, inode = 0x9E8F1234, 0x5A1C77E09E8F1234, 281474976710700
-        for saved, now, same in ((short, full, True), (full, short, True), (short, full + 1, False)):
+        for saved, now, same in ((short, full, True), (full, short, True), (short, full + 1, False),
+                                 (full, full ^ 1 << 40, False)):
             with self.subTest(saved=saved, now=now), patch.object(kapi, 'os', wraps=os) as windows:
                 windows.name = 'nt'
                 self.assertIs(kapi._same_identity(self.app, {'fs_id': [saved, inode]}, [now, inode]), same)
