@@ -123,6 +123,21 @@ async function test() {
   assert.doesNotMatch(tasks, /Row 20\./);
   assert.match(tasks, /… ve 1 kayıt daha/);
   assert.match(get('gozden-tarihsiz-konular').text(), /Tarihsiz: 1 .*Row 0\./);
+
+  // A task's review chip uses the same Turkish status word as the board.
+  navigate('#arama');
+  navigate('#gozden-gecir');
+  respond(next(route), {
+    gorevler: { open_count: 2, stale_count: 1, undated_count: 1,
+      stale_tasks: [{ path: 'tasks/bayat.md', title: 'Bayat görev', status: 'active', age_days: 20 }],
+      undated_tasks: [{ path: 'tasks/tarihsiz.md', title: 'Tarihsiz görev', status: 'inbox', age_days: null }] },
+  });
+  await flush();
+  const chips = get('gozden-gorevler').text();
+  assert.match(chips, /Aktif/);
+  assert.match(chips, /Gelen/);
+  assert.doesNotMatch(chips, /\bactive\b/);
+  assert.doesNotMatch(chips, /\binbox\b/);
 }
 
 test().catch(error => { console.error(error); process.exitCode = 1; });
