@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 from v3_line_endings_test import module
 from v3_in_process import run_here
-from v3_package_helpers import ROOT, ScratchDirectory, install, isolated_env, run_python, snapshot
+from v3_package_helpers import ROOT, ScratchDirectory, install, isolated_env, py_launcher, run_python, snapshot
 
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3 as engine
@@ -28,6 +28,9 @@ ROOTED = os.name == 'nt' or (hasattr(os, 'geteuid') and os.geteuid() == 0)
 
 entry = module(ROOT / 'scripts/beyin_entry.py', 'ilk_kullanim_entry')
 cli = module(ROOT / 'scripts/beyin_v3.py', 'ilk_kullanim_cli')
+
+def setUpModule():
+    unittest.enterModuleContext(py_launcher())
 
 class InstalledCase(unittest.TestCase):
     def setUp(self):
