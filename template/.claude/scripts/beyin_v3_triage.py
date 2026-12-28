@@ -297,6 +297,7 @@ def _closed_by_body(lines, closed):
     """One `status: done` line closes a task. `Durum:` may also head a section or a sentence ("Durum: eski vana
     sızdırıyor"), so it does only when every such line is a closed word, alone or with a date or an emoji."""
     from beyin_v3 import _marker, _status_word
+    from beyin_v3_compact import DATE
     durum = []
     for line in _unfenced_thread_lines(lines):  # four spaces or a tab: a code example, not task metadata
         if not (match := re.match(r'(?i) {0,3}\**(status|durum)\**:\**\s*(\S.*)', line)):
@@ -305,7 +306,7 @@ def _closed_by_body(lines, closed):
             if _status_word({'status': match[2]}) in closed:
                 return True
         else:
-            words = re.findall(r'[^\W\d_]+', _marker(match[2]))
+            words = re.findall(r'[^\W\d_]+', _marker(DATE.sub(' ', match[2])))  # the month is no second word
             durum.append(len(words) == 1 and words[0] in closed)
     return bool(durum) and all(durum)
 
