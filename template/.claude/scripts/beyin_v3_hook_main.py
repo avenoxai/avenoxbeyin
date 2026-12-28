@@ -171,7 +171,7 @@ BRIDGE_RECEIPT_REMINDER = (
     + RECEIPT_LEARNING_GUIDANCE
     + " If the edits left nothing worth keeping or the user asked for no memory, nothing more is needed."
 )
-# `claude -p` and `codex exec` show only the last message, so the answer has to be in it.
+# `claude -p`, `codex exec` and `pi -p` show only the last message, so the answer has to be in it.
 ONE_SHOT_CLOSING = (
     " This check is not from the user: end with your full answer to their message. If the check made you create or "
     "change a note, name it there in one short line; otherwise do not mention the check."
