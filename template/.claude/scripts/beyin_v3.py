@@ -1993,17 +1993,17 @@ class MemoryStore:
 
     def task_screen(self):
         """A function that takes secrets out of the fields of a task before an explicit search shows them."""
-        redact = None
+        redact, withheld = None, ()
         try:
             from beyin_v3_preferences import read as read_preferences
             if not read_preferences(self.vault_root)["secret_filter"]:
                 return lambda record: record
         except (ImportError, OSError, ValueError):
-            pass  # settings that cannot be read count as a filter that is on
+            withheld = TASK_SEARCH_FIELDS  # invalid settings cannot safely expose these; the title is masked, it names the task
         try:
             from beyin_v3_secrets import redact
         except (ImportError, OSError, ValueError):
-            pass  # standalone readers cannot safely expose these fields
+            pass  # standalone readers cannot safely expose the title either
 
         def screen(record):
             if not _is_task(record):
@@ -2011,7 +2011,7 @@ class MemoryStore:
             # Hand-edited Markdown can carry unscreened metadata in an existing index.
             record = dict(record)
             for key in ("title", *TASK_SEARCH_FIELDS):
-                if redact is None:
+                if redact is None or key in withheld:
                     record.pop(key, None)
                 elif isinstance(record.get(key), str):
                     record[key] = redact(record[key], self.state_dir, preserve_status=True)[0]
