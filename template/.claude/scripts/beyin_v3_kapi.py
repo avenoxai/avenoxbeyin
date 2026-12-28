@@ -644,9 +644,10 @@ def link(vault, state, target=None, name=None, confirm=ask_window):
         if _covers(root, other['root']):
             raise KapiError('nested', 'Bu klasörün içinde bağlı bir klasör var: "' + other['project'] + '" (' +
                             other['root'] + '). Önce onu ayır ya da onu kullan.')
+    by_hand = command_hint(vault, 'bagla', folder, *(('--ad', name) if name else ()))
     if not _state_writable(state):
         raise KapiError('unavailable', 'Beyin bu oturumdan kendi durum klasörüne yazamıyor (ajan sandbox\'ı olabilir). '
-                        'Kendi terminalinde çalıştır:\n  ' + command_hint(vault, 'bagla', folder))
+                        'Kendi terminalinde çalıştır:\n  ' + by_hand)
     import beyin_v3_bridge as bridge
     taken = {_name_key(other['project']) for other in links if not _same_place(other['root'], root)}
     project = base = _name(name if name else os.path.basename(root))
@@ -666,7 +667,7 @@ def link(vault, state, target=None, name=None, confirm=ask_window):
     answer = confirm(window_text(candidate, notes))
     if answer == 'unavailable':
         raise KapiError('unavailable', 'Onay penceresi açılamadı (ajan sandbox\'ı, uzak bağlantı ya da tkinter yok). '
-                        'Kendi terminalinde çalıştır:\n  ' + command_hint(vault, 'bagla', folder))
+                        'Kendi terminalinde çalıştır:\n  ' + by_hand)
     if answer != 'yes':
         return {'status': 'declined', 'root': root, 'project': project}
     seen = sorted(other['id'] for other in links if _same_place(other['root'], root))
