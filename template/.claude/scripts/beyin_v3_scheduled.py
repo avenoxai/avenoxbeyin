@@ -169,7 +169,8 @@ def _encoded(script, *arguments):
     if any(not value.isascii() or not value.isprintable() for value in arguments):
         raise ValueError('notification text must be printable ASCII')
     literals = ' '.join("'" + value.replace("'", "''") + "'" for value in arguments)
-    command = '& {\n' + script + '} ' + literals + '\nexit $LASTEXITCODE'
+    command = ("$ErrorActionPreference = 'Stop'\n& {\n" + script + "} " + literals
+               + "\nif ($LASTEXITCODE) { exit $LASTEXITCODE }\nif (-not $?) { exit 1 }")
     return base64.b64encode(command.encode('utf-16le')).decode('ascii')
 
 
