@@ -211,7 +211,8 @@ class JournalExcerptTest(unittest.TestCase):
         journals = [[noon, morning, ancient], [ancient, morning, noon], timed, timed[::-1],
                     [('2026-09-17', NEW), ('2020-01-01', OLD)], [('2020-01-01', OLD), ('2026-09-17', NEW)]]
         for new, old in (('25 Aralık 2026', '9 Aralık 2026'), ('25.12.2026', '09.12.2026'),
-                         ('2026-12-25', '9 December 2026')):
+                         ('2026-12-25', '9 December 2026'), ('Cuma, 25 Aralık 2026', 'Çarşamba, 9 Aralık 2026'),
+                         ('📅 25 Aralık 2026', '📅 9 Aralık 2026'), ('Friday 25 December 2026', 'Wednesday 9 December 2026')):
             entries = [(new + ' · bugün', NEW), (old + ' · eski', OLD)]
             journals += [entries, entries[::-1]]
         # One date, or none, gives no direction: the bottom is the newest (#163).
