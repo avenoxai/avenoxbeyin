@@ -337,7 +337,7 @@ def create(engine, request):
         if key in request and not (key == 'project' and request[key] is None) and (
                 not isinstance(request[key], str) or not request[key].strip() or any(c in request[key] for c in '\r\n')):
             raise ValueError(key + ' must be one nonempty line')
-    keys = set()
+    keys, stored = set(), []
     for selection in selections:
         if not isinstance(selection, dict) or set(selection) != {'source', 'fields'}:
             raise ValueError('each selection needs source and fields')
@@ -345,6 +345,7 @@ def create(engine, request):
         if source == page:
             raise ValueError('selected source must differ from homepage')
         fields = selection['fields']
+        stored.append({'source': source, 'fields': fields})
         if not isinstance(fields, list) or not fields:
             raise ValueError('select at least one fact from each source')
         for selected in fields:
@@ -370,7 +371,7 @@ def create(engine, request):
     finally:
         engine._homepage_busy = previous
     with locked(engine):
-        return _create_locked(engine, request, expected, selections)
+        return _create_locked(engine, request, expected, stored)
 
 
 def _indexed_ids(engine):
@@ -393,15 +394,8 @@ def _create_locked(engine, request, expected, selections):
     # The fingerprint uses the requested spelling. Selection keys use the stored spelling.
     target = engine.note_read(request['source'])
     page = target['source']
-    stored = {}
-
-    def stored_source(source):
-        if source not in stored:
-            stored[source] = source_path(engine, source).relative_to(engine.root).as_posix()
-        return stored[source]
 
     def selected_note(source, error):
-        source = stored_source(source)
         if source == page or source not in indexed:
             if error is NoteConflict:
                 raise error('selected source is no longer indexed')
@@ -411,7 +405,7 @@ def _create_locked(engine, request, expected, selections):
             raise error('selected source is missing')
         metadata, body = parse(current['content'])
         _check_source(home, metadata, body, page, source, indexed[source], superseded, scopes, error)
-        return source, metadata, body
+        return metadata, body
 
     if target['exists'] and (matches := CREATION.findall(target['content'])):
         if matches != [fingerprint]:
@@ -420,7 +414,7 @@ def _create_locked(engine, request, expected, selections):
         if (home.get('workspace_homepage') is not True or not _writable(home) or
                 ('project' in request and home.get('project') != request['project'])):
             raise NoteConflict('homepage configuration changed')
-        expected_cells = {(stored_source(part['source']), field['field'], field['editable'])
+        expected_cells = {(part['source'], field['field'], field['editable'])
                           for part in selections for field in part['fields']}
         actual_cells = list(CELL.finditer(target['content']))
         cells = {}
@@ -432,7 +426,7 @@ def _create_locked(engine, request, expected, selections):
             raise NoteConflict('homepage selections changed')
         for source, field, editable in expected_cells:
             binding, shown = cells[(source, field, editable)]
-            _, metadata, _ = selected_note(source, NoteConflict)
+            metadata, _ = selected_note(source, NoteConflict)
             if binding.get('record_id') != indexed[source]:
                 raise NoteConflict('selected source identity or scope changed')
             value = _fact(metadata, field)
@@ -470,7 +464,8 @@ def _create_locked(engine, request, expected, selections):
     groups = {}
     cells = {}
     for selection in selections:
-        source, metadata, source_body = selected_note(selection['source'], ValueError)
+        source = selection['source']
+        metadata, source_body = selected_note(source, ValueError)
         record_id = indexed[source]
         if source not in groups:
             relative = posixpath.relpath(source, posixpath.dirname(page) or '.')
