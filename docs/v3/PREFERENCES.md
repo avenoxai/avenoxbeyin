@@ -384,7 +384,7 @@ python3 beyin.py preferences --promotion on
 
 Hepsi varsayılan olarak kapalıdır, dosya taşımaz ve bölmez; `off` ile kapanır.
 
-- **`--word-cap-warning`:** ajan uzun bir not yazınca bölmeyi önerir; `doctor` da sınırı aşanları listeler (özel notların yalnız sayısını). Sınır 10-100.000 kelimedir, varsayılan 500. Uyarı Claude Code, Codex, Pi ve Antigravity'de çıkar (Antigravity'de bir sonraki adımda); OpenCode, OMP ve Hermes'te çıkmaz. Arşivlenmiş ya da kapanmış (`done`, `bitti`) notlar ile `daily`, `knowledge`, `receipts`, `raw`, `tasks` ve indeks dışı klasörler ölçülmez. Şablon klasörleri ölçülür. Companion dışındaki `Threads.md` ve `Last-Session.md` için bölme yerine kapanan bölümleri `Arsiv/` altına taşıma önerilir.
+- **`--word-cap-warning`:** ajan uzun bir not yazınca bölmeyi önerir; `doctor` da sınırı aşanları listeler (özel notların yalnız sayısını). Sınır 10-100.000 kelimedir, varsayılan 500. Uyarı Claude Code, Codex, Pi ve Antigravity'de çıkar (Antigravity'de bir sonraki adımda); OpenCode, OMP ve Hermes'te çıkmaz. Arşivlenmiş ya da kapanmış (`done`, `bitti`) notlar, `AGENTS.md` gibi talimat dosyaları, `moc` haritaları ile `daily`, `knowledge`, `receipts`, `raw`, `tasks` ve indeks dışı klasörler ölçülmez. Şablon klasörleri ölçülür. Companion dışındaki `Threads.md` ve `Last-Session.md` için bölme yerine kapanan bölümleri `Arsiv/` altına taşıma önerilir.
 - **`--folder-questions`:** oturum başında, 14 gündür sessiz en çok üç üst klasör için "yazmaya değer bir not var mı" diye sorar. Yalnız klasöre ve ilk düzeyine bakar. Klasör yeniden hareketlenene kadar bir kez sorulur.
 - **`--promotion`:** düzenlenen notların yolunu makinedeki `touch-log.tsv` dosyasına yazar; `doctor` son 30 günün sıcak ve soğuk klasörlerini gösterir.
 

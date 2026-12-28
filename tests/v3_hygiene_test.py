@@ -206,6 +206,15 @@ class HygieneTest(HygieneCase):
         closed = hygiene.closed_tasks(self.vault)
         self.assertEqual((closed['closed_count'], [entry['source'] for entry in closed['closed']]), (1, ['tasks/eski.md']))
 
+    def test_instruction_files_and_folder_maps_are_no_long_notes(self):
+        text = 'kelime ' * 900
+        marked = '# Harita\n<!-- beyin-moc:start -->\n' + text + '\n<!-- beyin-moc:end -->\n'
+        for name, body in (('AGENTS.md', text), ('projeler/web/CLAUDE.md', text), ('tarifler/MOC.md', text),
+                           ('tarifler/Harita.md', marked)):
+            self.assertIsNone(hygiene.file_over_cap(self.vault, self.note(name, body)), name)
+        self.note('tarifler/uzun.md', text)
+        self.assertEqual([entry['file'] for entry in hygiene.cap_scan(self.vault)['over']], ['tarifler/uzun.md'])
+
     def test_archive_markers_are_read_from_frontmatter_only(self):
         closed = ('type: gecmis', '{"durum": "Arşiv"}', 'status: archived', 'status: superseded', 'status: arşiv',
                   'status: tamamlandı', 'durum: bitti', 'durum: archived', 'durum: eski')
@@ -356,6 +365,14 @@ class InboxReportTest(HygieneCase):
         rows = {r['folder']: r for r in self.cli('doctor')['inbox']['folders']}
         for row in (self.inbox(), rows['Inbox']):
             self.assertEqual((row['notes'], row['oldest_days'], row['attention']), (1, 20, True))
+
+    def test_the_folders_own_index_note_is_not_waiting(self):
+        for name in ('Gelen Kutusu', '📥 Gelen-Kutusu', '000-Inbox', 'INBOX'):
+            self.note(f'Gelen Kutusu/{name}.md', days=60)
+        for name in ('Inbox temizliği', 'Inbox 2', '2026-09-01 Inbox'):
+            self.note(f'Gelen Kutusu/{name}.md')
+        row = self.inbox('Gelen Kutusu')
+        self.assertEqual((row['notes'], row['oldest_days'], row['attention']), (4, 0, False))
 
     def test_skips_nested_sensitive_subfolders(self):
         self.note('000-Inbox/normal.md')

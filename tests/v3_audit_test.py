@@ -174,6 +174,15 @@ class MemoryAuditorTest(unittest.TestCase):
         self.assertEqual((report['notes_scanned'], report['findings']), (1, []))
         self.assertNotIn('CANARY', json.dumps(report))
 
+    def test_maps_of_folders_are_no_notes_to_merge(self):
+        from beyin_v3_lint import generate_moc
+        for folder in ('ev', 'is'):
+            for title in ('Kombi bakım takvimi', 'Fatura ödeme planı', 'Kurallar ve kararlar'):
+                self._write_card(f'notes/{folder}/{title} {folder}.md', f'# {title}\n{folder}\n')
+            generate_moc(self.vault, f'notes/{folder}', 'MOC.md' if folder == 'ev' else 'Harita.md')
+        report = self.audit(threshold=.9)
+        self.assertEqual((report['notes_scanned'], report['findings']), (6, []))
+
     def test_cli_audit_json_and_human(self):
         self._public_twin()
         self._write_card('knowledge/other.md', self.SHARED)
