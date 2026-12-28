@@ -1560,6 +1560,19 @@ def komut_sor(args):
 
 # ---------------------------------------------------------------- kare
 
+def _ekrandaki_kare(ffprobe, video, bilgi, t):
+    """t anında ekranda duran karenin başladığı an; okunamazsa t. ffmpeg `-ss` sonraki kareyi verir: yalnız ekran
+    değişince kare yazan kayıtta bu, saniyeler sonrasının görüntüsüdür."""
+    bas = bilgi.get("baslangic", 0.0)
+    # B kareleri dosyada sıra dışı durur: t geçildikten sonra 16 paket daha okunur.
+    _, cikti = calistir([ffprobe, "-v", "quiet", "-select_streams", "v:0", "-read_intervals",
+                         f"{bas + t:.3f}%{bas + t + 0.1:.3f},%+#16", "-show_entries", "packet=pts_time",
+                         "-of", "csv=p=0", *kaynak_girdisi(video, bilgi.get("bicim"))], zaman_asimi=120)
+    kareler = [float(an) - bas for an in re.findall(r"^-?\d+\.\d+", cikti, re.M)]
+    # Komuttaki zaman milisaniyeye yuvarlanır; bir milisaniye pay kareyi atlatmaz.
+    return max((an - 0.001 for an in kareler if an <= t + 0.001), default=t)
+
+
 def kare_cikar(video, anlar, hedef, cevre=0.0):
     ffmpeg, ffprobe = ffmpeg_gerekli()
     video = Path(video).expanduser().resolve()
@@ -1582,7 +1595,8 @@ def kare_cikar(video, anlar, hedef, cevre=0.0):
                 raise Hata(f"Eski kare silinemedi: {yol} ({hata.strerror})") from None
             # Sesten kısa görüntüde ffmpeg dosya yazmadan başarılı dönebilir. Son kareyi geriye doğru ara.
             son = t if bilgi["goruntu_sonu"] is None else min(t, bilgi["goruntu_sonu"])
-            for bas, secim in ((t, ("-frames:v", "1")), *((son - geri, ("-update", "1")) for geri in (1, 5, 60))):
+            ilk = _ekrandaki_kare(ffprobe, video, bilgi, t)
+            for bas, secim in ((ilk, ("-frames:v", "1")), *((son - geri, ("-update", "1")) for geri in (1, 5, 60))):
                 kod, cikti = calistir([ffmpeg, "-v", "error", "-y", "-ss", f"{max(0.0, bas):.3f}",
                                        *kaynak_girdisi(video, bilgi.get("bicim")), *secim, str(yol)],
                                       zaman_asimi=120)
