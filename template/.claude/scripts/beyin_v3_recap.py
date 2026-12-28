@@ -313,12 +313,12 @@ def _unreadable_day(raw) -> str | None:
 def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], list[dict], bool]:
     """Split trusted open tasks by due date."""
     try:
-        from beyin_v3 import (CLOSED_TASK_STATUSES, RETIRED_STATUSES, _status_word, _trusted_record,
+        from beyin_v3 import (CLOSED_TASK_STATUSES, RETIRED_STATUSES, _marker, _status_word, _trusted_record,
                               effective_visibility, iso_date_text)
         from beyin_v3_hygiene import fold
         from beyin_v3_index import turkish_order
         from beyin_v3_lint import is_moc
-        from beyin_v3_triage import _closed_by_body, _heading_title
+        from beyin_v3_triage import _heading_title, _unfenced_thread_lines
         superseded = store._superseded_ids()
         rows = db.execute('SELECT payload FROM records ORDER BY id').fetchall()
     except Exception:
@@ -355,7 +355,15 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
         if status in closed_statuses:
             continue
         lines = body_text.splitlines()
-        if _closed_by_body(lines, closed_statuses):
+        # An indented code example is not task metadata; triage reads it the same way.
+        said = [match for line in _unfenced_thread_lines(lines)
+                if (match := re.match(r'(?i) {0,3}\**(status|durum)\**:\**\s*(\S.*)', line))]
+        if any(match[1].lower() == 'status' and _status_word({'status': match[2]}) in closed_statuses for match in said):
+            continue
+        # `Durum:` also opens a sentence or a section, and a reopened task may keep its old line.
+        said = [re.findall(r'[^\W\d_]+', _marker(match[2])) for match in said if match[1].lower() == 'durum']
+        if _status_word(dict(record, kind='task')) in ('', 'open') and said and all(
+                len(words) == 1 and words[0] in closed_statuses for words in said):
             continue
 
         title = str(record.get('title') or '').strip() or _heading_title(lines) or Path(source).stem
