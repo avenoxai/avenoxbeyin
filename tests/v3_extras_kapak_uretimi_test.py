@@ -468,6 +468,43 @@ class ApiPathTest(Base):
             self.assertIn("üstüne yazılmadı", self.rerun(api, 0, 12))  # v03 only
             self.assert_kept(edited)
 
+    def assert_unsent_kept(self, *unsent):
+        manifest = json.loads((self.out / "manifest.json").read_text(encoding="utf-8"))
+        rows = {r["id"]: r for r in manifest["isler"]}
+        self.assertEqual([(rows[rid].get("usd"), rows[rid].get("gercek_boyut")) for rid in unsent],
+                         [(0.0305, [64, 36])] * len(unsent))
+        self.assertTrue(all("gönderilmedi" in rows[rid]["hata"] for rid in unsent), rows)
+        self.assertEqual(manifest["kosular"][-1]["usd"], 0)  # the old price is not a cost of this run
+
+    def test_a_forced_run_stopped_while_it_waits_to_retry_keeps_the_old_records(self):
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
+        with FakeApi() as api:
+            self.rerun(api, 0, 3)
+            api.posted.clear()
+            api.script["desk"] = [(503, {"error": {"message": "busy"}})] * 9
+
+            def stop():
+                if api.posted.wait(HANG_GUARD):
+                    signal.raise_signal(signal.SIGINT)
+            stopper = threading.Thread(target=stop, daemon=True)
+            stopper.start()
+            with mock.patch.object(uret, "BACKOFF", (HANG_GUARD,) * 3):
+                self.rerun(api, 130, 4, "--yeniden", "--paralel", "1")
+            stopper.join()
+            self.assert_unsent_kept("v01", "v02", "v03")
+            self.assertNotIn("görsel yok", (self.out / "index.html").read_text(encoding="utf-8"))
+            api.script.clear()
+            self.rerun(api, 0, 7)  # still not taken for finished
+
+    def test_a_forced_run_ended_by_the_quota_keeps_the_records_of_what_it_did_not_send(self):
+        with FakeApi() as api:
+            self.rerun(api, 0, 3)
+            api.script["desk"] = [(429, {"error": {"code": "insufficient_quota", "message": "no credit"}})]
+            output = self.rerun(api, 1, 4, "--yeniden", "--paralel", "1")
+            self.assertIn("v01, v02, v03", output)  # all three are listed as left to do
+            self.assert_unsent_kept("v02", "v03")
+            self.rerun(api, 0, 7)
+
     def test_untracked_images_survive_repeated_runs_until_forced(self):
         for ext, first in (("jpeg", jpeg_header(1280, 720)), ("webp", WEBP), ("png", png_bytes(8, 8))):
             with self.subTest(ext=ext), FakeApi() as api:

@@ -682,6 +682,10 @@ def satir(job, yol):
             'varyasyon': job.get('variation')}
 
 
+class Gonderilmedi(Exception):
+    """İş gönderilmeden ya da yeniden denemeyi beklerken bırakıldı (durdurma, anahtar ya da kota hatası)."""
+
+
 def _hata(row, message, started=None):
     row.update(durum='hata', hata=message)
     if started is not None:
@@ -788,12 +792,22 @@ def _kosu(jobs, cikti, yol, paralel, force, worker, run_info):
            'uretilecek': len(todo), 'usd': 0, **run_info}
     cikti.runs.append(run)
     cikti.kaydet()
-    results = []
+    results, gonderilmeyen = [], set()
+
+    def gonderilmedi(job, neden):
+        """Eski görsel yerinde: ölçüsü ve ödenen tutar kayıtta kalsın, ama sonraki koşu işi bitmiş saymasın."""
+        gonderilmeyen.add(job['id'])
+        row = dict(cikti.rows.get(job['id']) or satir(job, yol))
+        if job['id'] in cikti.elle:
+            row.pop('onizleme', None)
+        return _hata(row, neden)
 
     def guvenli(job):
         """Beklenmeyen bir hata tek işi düşürür, bütün koşuyu değil."""
         try:
             return worker(job)
+        except Gonderilmedi as exc:
+            return gonderilmedi(job, str(exc))
         except Exception as exc:  # noqa: BLE001 (koşunun geri kalanı sürmeli)
             return _hata(satir(job, yol), f'beklenmeyen hata ({type(exc).__name__})')
 
@@ -834,18 +848,15 @@ def _kosu(jobs, cikti, yol, paralel, force, worker, run_info):
             kayitli = {id(r) for r in results}
             for job, future in zip(todo, futures):  # durdurma sırasında biten işler de manifest'e girsin
                 if future.cancelled():
-                    if force:  # eski görsel duruyor: sonraki koşu bu işi bitmiş saymasın
-                        row = dict(cikti.rows.get(job['id']) or satir(job, yol))  # ölçüsü ve ödenen tutar kalsın
-                        if job['id'] in cikti.elle:
-                            row.pop('onizleme', None)
-                        cikti.kaydet(_hata(row, 'gönderilmedi: koşu durduruldu'))
+                    if force:
+                        cikti.kaydet(gonderilmedi(job, 'gönderilmedi: koşu durduruldu'))
                 elif future.done():
                     row = future.result()
                     if id(row) not in kayitli:
                         cikti.kaydet(row)
                         results.append(row)
             run['sure_sn'] = round(time.monotonic() - started, 1)
-            run['usd'] = round(sum(r.get('usd') or 0 for r in results), 4)
+            run['usd'] = round(sum(r.get('usd') or 0 for r in results if r['id'] not in gonderilmeyen), 4)
             duplicates = cikti.kopyalari_isaretle()
             cikti.galeri()
         finally:
@@ -999,6 +1010,8 @@ def cmd_api(args):
         (cikti.out / row['istek_dosyasi']).write_text(job['prompt'] + '\n', encoding='utf-8')
         started = time.monotonic()
         resp, error = api_call(job, key, base, args.zaman_asimi, durdur)
+        if error and error.startswith('gönderilmedi'):
+            raise Gonderilmedi(error)
         if error:
             return _hata(row, temizle(error, key), started)
         try:
@@ -1483,7 +1496,7 @@ def cmd_codex(args):
             log_path = cikti.out / 'kayit' / f"{job['id']}.log"
             started = time.monotonic()
             if KESILDI.is_set():
-                return _hata(row, 'başlatılmadı: koşu durduruldu (Ctrl-C)')
+                raise Gonderilmedi('başlatılmadı: koşu durduruldu (Ctrl-C)')
             # Bir "allow" kuralı komutu sandbox dışında çalıştırabilir. Yalnız dar kipte kuralları
             # yok say ki tam erişimde kullanıcının yasakları geçerli kalsın.
             command = [binary, 'exec', '--skip-git-repo-check', '--ephemeral', '-s', args.sandbox]
@@ -1712,7 +1725,7 @@ def cmd_agy(args):
         log_path = cikti.out / 'kayit' / f"{job['id']}.log"
         started, wall = time.monotonic(), time.time()
         if KESILDI.is_set():
-            return _hata(row, 'başlatılmadı: koşu durduruldu (Ctrl-C)')
+            raise Gonderilmedi('başlatılmadı: koşu durduruldu (Ctrl-C)')
         try:
             with log_path.open('wb') as log:
                 proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=log,
