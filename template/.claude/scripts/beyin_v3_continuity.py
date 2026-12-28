@@ -24,12 +24,13 @@ MAX_REFS = 3
 MAX_RANGES = 8
 # Word classes, not a list of prompts. A new content word vetoes inheritance: a miss is safer than a wrong project.
 ACTIONS = _tokens('yap et incele araştır kurcala takıl dene test anlat raporla göster uygula '
-                  'kaydır geri al devam kontrol bak aç detaylandır değiştir do inspect test '
+                  'kaydır geri al devam kontrol bak aç detaylandır değiştir özetle düzelt listele '
+                  'çevir kısalt sadeleştir do inspect test '
                   'check investigate explain report continue apply move undo try')
 DEICTIC = _tokens('onu bunu şunu aynı şekilde bizimkinde bizimkini biraz birlikte beraber '
                  'bunun onun bunları onları orada böyle sonra şimdi daha da peki it that '
                  'this those same together further then more')
-GENERIC = _tokens('genel fayda faydaları faydalarını sonuç sonucu detay ayrıntı nasıl olur '
+GENERIC = _tokens('genel fayda faydaları faydalarını sonuç sonucu detay ayrıntı kısaca kısa basit sade nasıl olur '
                  'eder misin yapar mısın acaba lütfen general benefits result details please')
 FAREWELL = _tokens('teşekkür teşekkürler sağol görüşürüz teşekkür ederim thanks goodbye bye')
 SHIFT = _tokens('başka farklı konu instead unrelated')
@@ -38,7 +39,7 @@ NON_TOPIC = ACTIONS | DEICTIC | GENERIC
 
 # Keep exact spelling to distinguish şunu from Sunu and onu from ONU.
 _OBJECTS = frozenset('bunu onu şunu bunları onları şunları buna ona şuna bunlara onlara şunlara'.split())
-_MODIFIERS = frozenset('da de bir biraz daha tekrar ayrıca şimdi lütfen peki tamam evet'.split())
+_MODIFIERS = frozenset('da de bir biraz daha tekrar ayrıca şimdi lütfen peki tamam evet kısaca kısa basit sade'.split())
 _ACTIONS = frozenset({
     'yap', 'yapalım', 'yapar mısın', 'yapabilir misin', 'uygula', 'uygular mısın',
     'bak', 'bakar mısın', 'kontrol et', 'test et', 'test eder misin', 'incele', 'dene', 'dener misin',
@@ -47,6 +48,10 @@ _ACTIONS = frozenset({
     'bakabilir misin', 'açabilir misin', 'anlatabilir misin', 'açıklayabilir misin',
     'detaylandırabilir misin', 'inceleyebilir misin', 'uygulayabilir misin',
     'deneyebilir misin', 'gösterebilir misin', 'kontrol eder misin', 'kontrol edebilir misin',
+    'özetle', 'özetler misin', 'özetleyebilir misin', 'düzelt', 'düzeltir misin', 'düzeltebilir misin',
+    'tamamla', 'tamamlar mısın', 'tamamlayabilir misin', 'listele', 'listeler misin', 'listeleyebilir misin',
+    'çevir', 'çevirir misin', 'çevirebilir misin', 'kısalt', 'kısaltır mısın', 'kısaltabilir misin',
+    'sadeleştir', 'sadeleştirir misin', 'sadeleştirebilir misin',
 })
 
 
