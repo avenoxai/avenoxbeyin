@@ -831,6 +831,24 @@ class Delivery(DeliveryFixture):
         self.card.update(action='Metal kilidi kapat')
         self.assertTrue(self.publish()['ids'])
 
+    def test_different_skill_steps_survive_even_when_the_summary_is_identical(self):
+        self.card['skill']=dict(self.card['skill'],steps=['Merceği denetle'])
+        ids=self.publish()['ids']
+        self.assertEqual(len(ids),1)
+        second=ids[0]
+        self.assertNotEqual(second,self.k)
+        for key,step in ((self.k,'Kabloyu denetle'),(second,'Merceği denetle')):
+            with self.subTest(key=key):
+                self.assertIn(step,(self.h/'taslak'/key/'SKILL.md').read_text('utf8'))
+                self.card['skill']=dict(self.card['skill'],steps=[step])
+                self.assertFalse(self.publish()['ids'])
+        self.assertEqual(self.c.execute("SELECT count(*) FROM cards WHERE state='ready'").fetchone()[0],2)
+
+    def test_different_skill_steps_do_not_reopen_a_rejected_proposal(self):
+        self.answer('reddet')
+        self.card['skill']=dict(self.card['skill'],steps=['Merceği denetle'])
+        self.assertFalse(self.publish()['ids'])
+
     def test_open_card_repeat_needs_the_same_objects_and_skill(self):
         self.card.update(kind='link',target='Kulübe kilidi',action='Kule çatı kapı metal kilidi kontrol et')
         self.assertTrue(self.publish()['ids'])

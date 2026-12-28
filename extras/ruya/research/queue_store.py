@@ -220,17 +220,23 @@ def publish(c,vault,home,run,approved,refs,*,defer_display=False,baseline=None):
         if disposition=='duplicate':
             log(c,'suppressed',id=prior,run=run,reason='feedback')
             continue
-        old=c.execute('SELECT id,state,shown,due FROM cards WHERE topic=? ORDER BY created DESC LIMIT 1',(topic,)).fetchone()
+        # A new draft may share its summary and evidence with a different open
+        # draft. Match the full skill here just as repeat_review.relation does.
+        previous=c.execute('SELECT id,state,shown,due,body,snapshot FROM cards WHERE topic=? ORDER BY created DESC',(topic,))
+        old=next((row for row in previous if item['kind']!='skill' or row[1] not in ('ready','small')
+                  or json.loads(row[4]).get('skill')==item['skill']),None)
         if old and (old[1] in ('rejected','accepted','edited','closed') or (old[2] and old[1]!='hold')):
             log(c,'suppressed',id=old[0],run=run);continue
-        ident=digest(enc([topic,[r['source_hash'] for r in item['refs']],snapshot,str(run)]))[:16]
+        identity=[topic,[r['source_hash'] for r in item['refs']],snapshot,str(run)]
+        if item['kind']=='skill':identity.append(item['skill'])
+        ident=digest(enc(identity))[:16]
         status='ready' if item['important'] else 'small'
         if disposition=='review':
             item['related']=prior
             status='small'
         if old:
             if old[0]==ident:continue
-            oldbody,oldsnap=c.execute('SELECT body,snapshot FROM cards WHERE id=?',(old[0],)).fetchone()
+            oldbody,oldsnap=old[4],old[5]
             if old[1] in OPEN and check(json.loads(oldbody),oldsnap):continue
             keep_hold=(old[1]=='hold' or (old[1]=='stale' and old[3] is not None))
             if keep_hold:status='hold'
