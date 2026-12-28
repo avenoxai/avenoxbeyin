@@ -109,6 +109,8 @@ class NoteBoundary(unittest.TestCase):
         for sunday,expected in (("2026-12-20",["2026-12-19"]),("2026-12-27",["2026-12-20"]),("2027-01-03",[])):
             with self.subTest(sunday):  # every note is news in exactly one report
                 self.assertEqual([r["date"] for r in n.collect(*self.args,sunday,"weekly")[0]],expected)
+        both=n.collect(*self.args,"2026-12-27","weekly",days=14)[0]  # the report of the 20th failed
+        self.assertEqual(sorted(r["date"] for r in both),["2026-12-19","2026-12-20"])
 
     def test_a_private_tag_keeps_a_chat_message_here_too(self):
         import corpus
