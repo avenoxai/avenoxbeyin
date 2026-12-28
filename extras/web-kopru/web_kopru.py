@@ -551,6 +551,13 @@ def _receipt_sources_allowed(sources: _Sources, record: dict[str, object]) -> bo
     return True
 
 
+def _receipt_view_allowed(sources: _Sources, text: str) -> bool:
+    """daily/v3 and knowledge/v3/outcomes.md repeat receipt summaries; an entry the core withheld shows none."""
+    withheld = importlib.import_module("beyin_v3_projections").WITHHELD_SUMMARY  # loaded by the core
+    text = re.sub(r"(?m)^(?:- [\d-]+: )?" + re.escape(withheld) + r"\s+Source: \[\[[^]|]+\]\]$", "", text)
+    return _receipt_sources_allowed(sources, {"refs": re.findall(r"receipts/[0-9a-f]{64}\.md", text)})
+
+
 def _load_excluded_dirs(sources: _Sources) -> tuple[tuple[frozenset[str], frozenset[str]], str | None]:
     core = sources.core
     index, nothing = core["beyin_v3_index"], (frozenset(), frozenset())
@@ -794,6 +801,9 @@ def cmd_ozet(args: argparse.Namespace) -> int:
         text, record = _read_vault_note(sources, path, included, skipped, budget)
         if record is not None and (included[-1] in retired or not core["beyin_v3"]._status_allowed(record, None)):
             skipped.append({"source": included.pop(), "reason": "retired"})
+            return None
+        if record is not None and record.get("kind") == "receipt-index" and not _receipt_view_allowed(sources, text):
+            skipped.append({"source": included.pop(), "reason": "receipt_source_blocked"})
             return None
         return text
 
