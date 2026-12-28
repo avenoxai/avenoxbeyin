@@ -545,6 +545,33 @@ class StateRetentionTest(unittest.TestCase):
         self.assertEqual((result['status'], result['vacuum'], result['events_removed']), ('busy', 'skipped', 0))
         self.assertEqual(len(self.sequences('hot')), 10)
 
+    def test_compact_handles_exclusive_lock_during_final_sizes_and_dry_run(self):
+        self.note('hot', revisions=12)
+        store = runtime.MemoryStore(self.state, self.vault, busy_timeout=0.05)
+        holder = sqlite3.connect(self.store.database, isolation_level=None)
+        self.addCleanup(holder.close)
+
+        def lock_exclusively(*args):
+            holder.execute('BEGIN EXCLUSIVE')
+            return 0
+
+        with patch.object(retention, 'sweep_temp_files', side_effect=lock_exclusively):
+            result = retention.compact(store, now=T0)
+        holder.execute('ROLLBACK')
+        self.assertEqual((result['status'], result['vacuum']), ('busy', 'busy'))
+
+        real_sizes = retention._sizes
+
+        def sizes_then_lock(path):
+            sizes = real_sizes(path)
+            holder.execute('BEGIN EXCLUSIVE')
+            return sizes
+
+        with patch.object(retention, '_sizes', side_effect=sizes_then_lock):
+            result = retention.compact(store, dry_run=True, now=T0)
+        holder.execute('ROLLBACK')
+        self.assertEqual(result, {'status': 'busy', 'vacuum': 'skipped'})
+
     def test_storage_report_reads_only(self):
         self.note('hot', revisions=12)
         retention.maintain(self.store, now=T0)
@@ -586,6 +613,37 @@ class StateRetentionTest(unittest.TestCase):
         real = retention.compact(self.store, dry_run=False, now=T0)
         self.assertEqual(plan['write_log_prunable'], real['write_log_removed'])
         self.assertEqual(plan['write_log_prunable'], 0)
+
+    def test_compact_write_log_jump_guard_protects_receipt_write_context(self):
+        import beyin_v3_writelog as writelog
+        old_at = T0 - (retention.LOG_JUMP_SECONDS + 40 * 86400)
+        new_at = T0 - 10
+        with writelog.connect_log(self.store, write=True) as log:
+            log.execute('CREATE TABLE IF NOT EXISTS write_log '
+                        '(session TEXT, harness TEXT, at REAL, kind TEXT, source TEXT, '
+                        'before_sha256 TEXT, after_sha256 TEXT)')
+            log.execute('CREATE TABLE IF NOT EXISTS receipt_write_context '
+                        '(fingerprint TEXT PRIMARY KEY, session TEXT NOT NULL, cutoff REAL NOT NULL)')
+            log.execute("INSERT INTO write_log VALUES ('s1','claude',?,'cli','a','','b')", (old_at,))
+            log.execute("INSERT INTO write_log VALUES ('s2','claude',?,'cli','c','','d')", (new_at,))
+            log.execute("INSERT INTO receipt_write_context VALUES ('fp1','s1',?)", (old_at,))
+            log.execute("INSERT INTO receipt_write_context VALUES ('fp2','s2',?)", (new_at,))
+        plan = retention.compact(self.store, dry_run=True, now=T0)
+        real = retention.compact(self.store, dry_run=False, now=T0)
+        self.assertEqual(plan['write_log_prunable'], 0)
+        self.assertEqual(real['write_log_removed'], 0)
+        with writelog.connect_log(self.store) as log:
+            self.assertEqual([r[0] for r in log.execute('SELECT fingerprint FROM receipt_write_context ORDER BY fingerprint')],
+                             ['fp1', 'fp2'])
+            self.assertEqual([r[0] for r in log.execute('SELECT session FROM write_log ORDER BY session')],
+                             ['s1', 's2'])
+        # Once the new date has held for a day, both old rows age out together.
+        later = T0 + 86401
+        self.assertEqual(retention.compact(self.store, dry_run=True, now=later)['write_log_prunable'], 2)
+        self.assertEqual(retention.compact(self.store, dry_run=False, now=later)['write_log_removed'], 2)
+        with writelog.connect_log(self.store) as log:
+            self.assertEqual([r[0] for r in log.execute('SELECT fingerprint FROM receipt_write_context')], ['fp2'])
+            self.assertEqual([r[0] for r in log.execute('SELECT session FROM write_log')], ['s2'])
 
 
 class WorkerMaintenanceTest(unittest.TestCase):

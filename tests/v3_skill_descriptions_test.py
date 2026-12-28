@@ -84,5 +84,16 @@ class SkillDescriptionTest(unittest.TestCase):
                         self.assertIn('varsa', group, description)
 
 
+    def test_the_tour_of_beyin_names_every_extra_and_only_real_commands(self):
+        text = (STARTER_ROOT / 'beyin-neler/SKILL.md').read_text(encoding='utf-8')
+        packs = text.partition('Ek paketler kurulu gelmez.')[2]
+        self.assertEqual(set(re.findall(r'`([a-z0-9-]+)`', packs)), {p.name for p in (ROOT / 'extras').iterdir() if p.is_dir()})
+        entry = (ROOT / 'scripts/beyin_entry.py').read_text(encoding='utf-8')
+        commands = set(re.findall(r'`python3 beyin\.py ([a-z-]+)', text))
+        self.assertEqual(commands, {'recap', 'yakala', 'web', 'kapi'})
+        for command in commands:
+            self.assertRegex(entry, "'" + command + "'")
+        self.assertLess(len(text), 2500)  # it is read whole each time somebody asks
+
 if __name__ == '__main__':
     unittest.main()

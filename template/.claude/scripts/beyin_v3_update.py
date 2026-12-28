@@ -31,7 +31,7 @@ MAX_PACKAGE = 32 * 1024 * 1024
 # Managed hook definitions whose change asks the client for a trust review (beyin_entry.TRUST_REVIEW).
 HOOK_FILES = ('.claude/settings.local.json', '.codex/hooks.json', '.agents/hooks.json', '.kiro/hooks/beyin-v3.json')
 MANAGED_SKILL_PATHS = frozenset(root + '/skills/' + name + '/SKILL.md' for root in ('.agents', '.claude', '.kiro')
-                                for name in ('beyin', 'beyin-doktor', 'beyin-guncelle', 'beyin-kontrol', 'veri-cek'))
+                                for name in ('beyin', 'beyin-doktor', 'beyin-guncelle', 'beyin-kontrol', 'beyin-neler', 'veri-cek'))
 
 
 # beyin_entry.update_conflict_text knows this text by its first words.
@@ -521,9 +521,9 @@ def _bound_homepage(source):
 
 def _homepage_rollback_guard(vault, operations):
     """Refuse to restore an older reader if a page could expose private source text."""
-    name = '.claude/scripts/beyin_v3_homepages.py'
+    # Match by basename because the scripts folder may itself be a symlink inside the vault.
     target = next((decode(item['new']) for item in operations
-                   if item.get('scope') == 'vault' and item['name'] == name), None)
+                   if item.get('scope') == 'vault' and Path(item['name']).name == 'beyin_v3_homepages.py'), None)
     if target is not None and b'HOMEPAGE_ROLLBACK_POLICY = 1' in target:
         return
     def shown(path):
@@ -1184,14 +1184,14 @@ def _with_old_commands(base, current, target):
     data, edited = json.loads(base), json.loads(current)
     new = sorted(((event, handler['command']) for event, handler in handlers(data)), key=lambda place: place[0])
     old = sorted(((event, handler['command']) for event, handler in handlers(json.loads(target))), key=lambda place: place[0])
-    kept = {command for _, command in new} & {command for _, command in old}
-    back = dict(zip(new, old))
-    if ([event for event, _ in new] != [event for event, _ in old]  # more than the commands changed
-            or any(back[place] != then for place, then in zip(new, old))):
+    # A command on both sides is the user's own, or ours unchanged: only the rest was rewritten, in this order.
+    changed, before = [place for place in new if place not in old], [place for place in old if place not in new]
+    back = dict(zip(changed, before))
+    if ([event for event, _ in changed] != [event for event, _ in before]  # more than the commands changed
+            or any(back[place] != then for place, then in zip(changed, before))):
         return base, current
     for event, handler in handlers(data) + handlers(edited):
-        if handler['command'] not in kept:
-            handler['command'] = back.get((event, handler['command']), (event, handler['command']))[1]
+        handler['command'] = back.get((event, handler['command']), (event, handler['command']))[1]
     return jbytes(data), jbytes(edited)
 
 

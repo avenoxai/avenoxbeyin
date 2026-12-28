@@ -242,7 +242,7 @@ def _write_log_retention(store, now, limit=None, dry_run=False):
             if log.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='receipt_write_context'").fetchone():
                 removed += log.execute('DELETE FROM receipt_write_context WHERE rowid IN (SELECT rowid FROM '
                                        'receipt_write_context WHERE cutoff < ? LIMIT ?)',
-                                       (now - WINDOW_SECONDS, -1 if limit is None else int(limit))).rowcount
+                                       (window_start(log, 'receipt_write_context', 'cutoff', now), -1 if limit is None else int(limit))).rowcount
             return removed
     except (sqlite3.Error, OSError, ValueError):
         return 0
@@ -250,10 +250,10 @@ def _write_log_retention(store, now, limit=None, dry_run=False):
 
 def prunable_write_log(db, now):
     tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    cutoff = now - WINDOW_SECONDS
     rows = db.execute('SELECT COUNT(*) FROM write_log WHERE at < ?', (window_start(db, 'write_log', 'at', now),)).fetchone()[0] if 'write_log' in tables else 0
     if 'receipt_write_context' in tables:
-        rows += db.execute('SELECT COUNT(*) FROM receipt_write_context WHERE cutoff < ?', (cutoff,)).fetchone()[0]
+        rows += db.execute('SELECT COUNT(*) FROM receipt_write_context WHERE cutoff < ?',
+                           (window_start(db, 'receipt_write_context', 'cutoff', now),)).fetchone()[0]
     return rows
 
 
@@ -588,9 +588,14 @@ def compact(store, dry_run=False, now=None):
             raise
         return {'status': 'busy', 'vacuum': 'skipped'}
     if dry_run:
-        with store._connect() as db:
-            due = _due(db, now)[1]
-            count, size = prunable_events(db, due)
+        try:
+            with store._connect() as db:
+                due = _due(db, now)[1]
+                count, size = prunable_events(db, due)
+        except sqlite3.OperationalError as exc:
+            if not _busy(exc):
+                raise
+            return {'status': 'busy', 'vacuum': 'skipped'}
         write_log_prunable = _write_log_retention(store, due, dry_run=True)
         return dict(before, status='planned', events_prunable=count, event_bytes_prunable=size,
                     write_log_prunable=write_log_prunable,
@@ -639,9 +644,16 @@ def compact(store, dry_run=False, now=None):
         except sqlite3.OperationalError as exc:
             result['status'] = 'busy' if _busy(exc) else 'needs_attention'
             result['vacuum'] = 'busy' if _busy(exc) else 'failed: ' + str(exc)
-    after = _sizes(store.database)
-    result.update(database_bytes_after=after['database_bytes'], free_bytes=after['free_bytes'],
-                  auto_vacuum=after['auto_vacuum'])
+    try:
+        after = _sizes(store.database)
+    except sqlite3.OperationalError as exc:
+        if not _busy(exc):
+            raise
+        if result['status'] == 'compacted':
+            result['status'] = 'busy'
+    else:
+        result.update(database_bytes_after=after['database_bytes'], free_bytes=after['free_bytes'],
+                      auto_vacuum=after['auto_vacuum'])
     return result
 
 

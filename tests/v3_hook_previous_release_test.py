@@ -19,10 +19,11 @@ PREVIOUS = 'v3.26.0'
 COMPARED = (CLAUDE, CODEX, SHARED, CONFIG, '.agents/hooks.json', '.kiro/hooks/beyin-v3.json', 'AGENTS.md', 'CLAUDE.md')
 # Plan fields the previous release did not have. Each is documented in PARTS.md.
 NEW_PLAN_FIELDS = {'hook_ownership', 'diger_hooklar', 'diger_hooklar_notu'}
-# Runtime modules added since; every plan writes them.
+# Runtime modules and skills added since; every plan writes them.
 NEW_MODULES = {'.claude/scripts/beyin_v3_search.py', '.claude/scripts/beyin_v3_rehber.py',
                '.claude/scripts/beyin_v3_files.py', '.claude/scripts/beyin_v3_hook_main.py',
-               '.claude/scripts/beyin_v3_patterns.py', '.claude/scripts/beyin_v3_http.py'}
+               '.claude/scripts/beyin_v3_patterns.py', '.claude/scripts/beyin_v3_http.py',
+               *(f'{home}/skills/beyin-neler/SKILL.md' for home in ('.agents', '.claude', '.kiro'))}
 GONE_MODULES = {'.claude/scripts/beyin_v3_codex_sources.py'}  # #1255
 
 

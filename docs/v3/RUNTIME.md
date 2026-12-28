@@ -380,7 +380,7 @@ Kurulum ve güncelleme şu dosyaları yönetir:
 
 - Giriş ve üst veri: `beyin.py`, `.beyin-runtime.json`, `.beyin-version`
 - Motor: `.claude/scripts/beyin_v3*.py`
-- Hazır skill'ler: `.agents/skills/`, `.claude/skills/` ve `.kiro/skills/` altında `beyin`, `beyin-doktor`, `beyin-guncelle`, `beyin-kontrol`, `veri-cek`. Aynı adda kendi `beyin-kontrol` ya da `veri-cek` skill'in varsa olduğu gibi kalır; öteki üç adda ilk kurulum [çakışma bildirip durur](PARTS.md#birlikte-yaşama-kuralları).
+- Hazır skill'ler: `.agents/skills/`, `.claude/skills/` ve `.kiro/skills/` altında `beyin`, `beyin-doktor`, `beyin-guncelle`, `beyin-kontrol`, `beyin-neler`, `veri-cek`. Aynı adda kendi `beyin-kontrol`, `beyin-neler` ya da `veri-cek` skill'in varsa olduğu gibi kalır; öteki üç adda ilk kurulum [çakışma bildirip durur](PARTS.md#birlikte-yaşama-kuralları).
 - Güncelleme başlatıcısı (sisteme göre): `Beyni Guncelle.cmd`, `Beyni Güncelle.sh`, `Beyni Güncelle.command`, `Beyni Güncelle.desktop`
 - İstemci uyarlayıcıları: `.claude/hermes-plugin/`, `.claude/hermes-compat/`, `.opencode/plugins/beyin-v3.js`, `.omp/hooks/pre/beyin-v3.ts`, `.pi/extensions/beyin-v3.ts`
 - Kanca kayıtları: `.claude/settings.local.json`, `.codex/hooks.json`, `.codex/config.toml`, `.agents/hooks.json`, `.kiro/hooks/beyin-v3.json`

@@ -1,53 +1,75 @@
-# İkinci Beyin
+<p align="right"><b>Türkçe</b> · <a href="README.en.md">English</a></p>
 
-![İkinci Beyin: farklı ajanlar aynı Markdown notlarına bağlanır.](docs/assets/readme/cover.png)
+<p align="center"><img src="docs/assets/readme/kapak-tr.webp" alt="İkinci Beyin. Ajanın unutur, notların unutmaz." width="100%"></p>
 
-**AI istemcin değişse de notların, kararların ve görevlerin aynı yerde kalsın.**
+<p align="center">
+  <a href="https://github.com/avenoxai/avenoxbeyin/stargazers"><img src="https://img.shields.io/github/stars/avenoxai/avenoxbeyin?style=flat-square&amp;label=y%C4%B1ld%C4%B1z&amp;labelColor=1F1813&amp;color=F5C518" alt="yıldız"></a>
+  <a href="https://github.com/avenoxai/avenoxbeyin/releases/latest"><img src="https://img.shields.io/github/v/release/avenoxai/avenoxbeyin?style=flat-square&amp;label=s%C3%BCr%C3%BCm&amp;labelColor=1F1813&amp;color=E8B23A" alt="sürüm"></a>
+  <a href="docs/v3/PLATFORM-TESTS.md"><img src="https://img.shields.io/badge/macOS_%C2%B7_Windows_%C2%B7_Linux-1F1813?style=flat-square" alt="macOS, Windows, Linux"></a>
+  <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/Python-3.11+-E8B23A?style=flat-square&amp;labelColor=1F1813" alt="Python 3.11+"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/lisans-MIT-E8B23A?style=flat-square&amp;labelColor=1F1813" alt="MIT"></a>
+</p>
 
-AvenoxBeyin, AI ajanlarınla kullanabileceğin yerel bir hafıza sistemi. Önemli bilgiyi Markdown dosyalarına kaydettirir, sonraki oturumda kaynağıyla bulursun. Klasörünü Obsidian'da veya istediğin metin editöründe açabilirsin.
+<p align="center">
+  <b>Claude Code, Codex ve diğer AI ajanların için yerel hafıza.</b><br>
+  Kararların, görevlerin ve notların kendi bilgisayarında, düz Markdown dosyalarında durur.<br>
+  Ajan değişir, sohbet kapanır, hafıza kalır.
+</p>
 
-**[Kurulum](#kurulum)** · [Gizlilik](#gizlilik) · [Günlük komutlar](docs/v3/KOMUTLAR.md) · [Kaldırma](#kaldırma) · [Görsel kurulum rehberi](https://avenox.io/ikincibeyin) · [Belgeler](#belgeler)
+<p align="center">
+  <a href="#kurulum"><b>Üç adımda kur</b></a> ·
+  <a href="#ilk-5-dakika">İlk 5 dakika</a> ·
+  <a href="#gizlilik">Gizlilik</a> ·
+  <a href="docs/v3/KOMUTLAR.md">Komutlar</a> ·
+  <a href="https://avenox.io/ikincibeyin">Görsel rehber</a> ·
+  <a href="#belgeler">Belgeler</a>
+</p>
 
-macOS · Windows · Linux &nbsp; | &nbsp; Python 3.11+ &nbsp; | &nbsp; [MIT lisansı](LICENSE)
+<p align="center"><img src="docs/assets/readme/demo-tr.webp" alt="Claude Code'a söylenen kutu kararı nota yazılıyor. Yeni bir oturumda Codex aynı notu bulup rengi ve nedenini söylüyor." width="100%"></p>
 
-## Ne işe yarar?
+<p align="center"><sub>Cevaplar gerçek: kararı Claude Code kaydetti, yeni bir oturumda Codex buldu. Fırın uydurma.</sub></p>
 
-| İstediğin | Beyin ile yapabileceğin |
-| --- | --- |
-| Yeni oturumda kaldığın yerden devam etmek | Son işin sonucunu, açık konuları ve sonraki adımı kaynak notlara kaydetmek |
-| Daha önce verdiğin kararı bulmak | Notlarda aramak, kararın geçtiği dosyayı açmak |
-| Bir kaynağı kaybetmemek | Video, makale veya dosyayı **Yakala** ile gelen kutuna almak |
-| Claude'dan Codex'e geçmek | Aynı klasördeki not ve görevleri başka bir desteklenen istemciyle kullanmak |
+## Neden Beyin?
 
-Kasanın ayrı bir kopyasını sakla: [Git bilmeden veya özel Git deposuyla yedekleme](docs/v3/BACKUP.md).
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/assets/readme/kaynak.webp" alt="Limon elindeki kartı ve kartın çıktığı çekmeceyi gösteriyor." width="100%">
+      <h3>Cevap kaynağıyla gelir</h3>
+      <p>“Kutuda hangi rengi seçmiştik?” diye sorarsın, rengi, nedenini ve hangi dosyadan geldiğini görürsün. İnanmak zorunda değilsin, notu açıp bakarsın.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/assets/readme/ajan.webp" alt="Üç farklı bilgisayar aynı not çekmecesine bağlı." width="100%">
+      <h3>Ajan değişir, notlar kalır</h3>
+      <p>Pazartesi Claude Code, salı Codex. İkisi de aynı klasörü okur, kaldığın yeri bilir. Geçmişin bir uygulamanın içinde kilitli kalmaz.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/assets/readme/sessiz.webp" alt="Limon kapalı çekmecelerin önünde sessizce çay içiyor." width="100%">
+      <h3>Söyleyecek şey yoksa susar</h3>
+      <p>Beyin her mesaja not yapıştırmaz. Emin olduğu notu getirir, gerisini ajan gerekince kendisi arar. Sohbetin bağlamla dolmaz.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/assets/readme/yerel.webp" alt="Limon kart dolabını anahtarla kilitliyor." width="100%">
+      <h3>Notların sende durur</h3>
+      <p>Bulut hesabı yok, sürekli çalışan servis yok. Klasörünü Obsidian'da ya da istediğin metin editöründe açabilirsin. <a href="#gizlilik">Neyin nereye gittiği</a> aşağıda yazıyor.</p>
+    </td>
+  </tr>
+</table>
 
-### Nasıl çalışır?
-
-```mermaid
-flowchart TB
-    A["Sen ve AI ajanın"] -->|"Bilgiyi kaydet"| B["Yerel Markdown notları"]
-    B -->|"Yerel arama"| C["İlgili notlar ve kaynakları"]
-    C -->|"Sonraki oturumda bağlam"| A
-```
-
-Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
-
-> **V3.42.4** Görev başlığındaki anahtar maskeleniyor, `#gizli` paragraf Rüya araştırmasına gitmiyor, "bunu özetle" deyince konu kaybolmuyor. 3.42 ile "Lab 4" diye sorunca lab 4 geliyor ve büyük kasada mesajlar hızlandı. [Sürüm notu](docs/v3/releases/3.42.4.md) · [Önceki sürüm](docs/v3/releases/3.42.3.md).
+> **V3.43.0** Ajanına “beyinle neler yapabilirim?” diye sor: kendi işinden en çok üç örnek versin. 3.42 ile “Lab 4” diye sorunca lab 4 geliyor ve büyük kasada mesajlar hızlandı. [Sürüm notu](docs/v3/releases/3.43.0.md) · [Önceki sürüm](docs/v3/releases/3.42.4.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum
 
-Terminale bir şey yazman gerekmez. Bilgisayarında **Claude Code** veya **Codex** kurulu, hesabın açık olsun. [Başka uygulamalar](#istemciler) da olur. Beyin'in çalışması için Python 3.11 veya üstü gerekir, yoksa ajan kurmak için senden izin ister.
+Terminale bir şey yazman gerekmez. **Claude Code** veya **Codex** kurulu, hesabın açık olsun. [Başka uygulamalar](#istemciler) da olur. Python 3.11 veya üstü gerekir, yoksa ajan kurmak için senden izin ister.
 
-### 1. Bir klasör seç
+**1. Bir klasör seç.** Yeni başlıyorsan `Beynim` adında boş bir klasör oluştur. Zaten notların varsa (örneğin Obsidian'da) onların klasörünü kullan. Hiçbir dosyayı taşıman gerekmez, ama önce [bir yedek al](docs/v3/BACKUP.md).
 
-Notların bu klasörde duracak. Yeni başlıyorsan bilgisayarında `Beynim` adında boş bir klasör oluştur. Zaten notların varsa (örneğin Obsidian'da) onların klasörünü kullan. Hiçbir dosyayı taşıman gerekmez, ama önce [bir yedek al](docs/v3/BACKUP.md).
+**2. Klasörü uygulamanda aç.** Uygulamanda **klasör aç** ya da **proje ekle** seçeneğini bul. Klasöre güvenip güvenmediğini sorarsa adını kontrol et, doğruysa onayla.
 
-### 2. Klasörü uygulamanda aç
-
-Uygulamanda **klasör aç** ya da **proje ekle** seçeneğini bul ve bu klasörü seç. Klasöre güvenip güvenmediğini sorarsa adını kontrol et, doğruysa onayla.
-
-### 3. Bu mesajı sohbete yapıştır
+**3. Bu mesajı sohbete yapıştır:**
 
 ```text
 https://avenox.io/beyin.md adresini oku. Bu klasöre ikinci beynimi kur.
@@ -60,7 +82,7 @@ Ajan resmi paketi indirir, bozulmadan indiğini kontrol eder ve kurar. İndirme,
 
 **Oldu mu?** Aynı sohbette örnek sorunun cevabını ve altında dosyanın adını görürsün, örneğin `notes/ornek-piknik.md`. Görmezsen şunu yaz: “Beyin'i kontrol et. Örnek notu yeniden yazmadan ara, bulamazsan söyle.” Örnek dosyayı sonra silebilirsin.
 
-**Sonraki sohbetler:** Hep aynı klasörü aç, Beyin yeni sohbette ilgili notlarını kendisi getirir. Codex'te bunun için bir kez terminalde `/hooks` yaz ya da masaüstünde `Settings > Hooks` bölümünü aç ve listedeki Beyin komutlarını onayla.
+**Sonraki sohbetler:** Hep aynı klasörü aç, Beyin ilgili notlarını kendisi getirir. Codex'te bunun için bir kez terminalde `/hooks` yaz ya da masaüstünde `Settings > Hooks` bölümünü aç ve listedeki Beyin komutlarını onayla.
 
 <details>
 <summary><strong>Terminalden kendim kurmak istiyorum</strong></summary>
@@ -105,11 +127,12 @@ Kurulumdan sonra ajanına şunları söyle. Bunlar örnek mesajlar; kendi bilgil
 | **Kaydet** | “Çınar Fırını için mavi kutu seçtik, çünkü rafta kolay görünüyor. Bunu karar notu olarak kaydet.” |
 | **Geri bul** | Yeni bir sohbet aç: “Çınar Fırını için hangi kutuyu seçtik, neden? Kaynak notu göster.” |
 | **Görev oluştur** | “Çınar Fırını kutularının siparişi için bir görev oluştur.” |
+| **Keşfet** | “Beyinle neler yapabilirim?” |
 
-Üçüncü adımda cevabı ve notun dosya adını görürsen yeni sohbet notlarına ulaşıyor demektir. Beyin her mesajda not göstermez, yalnız emin olunca gösterir. Cevap gelmezse “Beyin'de ‘Çınar Fırını’ diye ara ve dosya adını göster” de. [Not bulunamıyorsa](docs/v3/KOMUTLAR.md#bir-not-bulunamıyorsa)
+Üçüncü adımda cevabı ve notun dosya adını görürsen yeni sohbet notlarına ulaşıyor demektir. Cevap gelmezse “Beyin'de ‘Çınar Fırını’ diye ara ve dosya adını göster” de. [Not bulunamıyorsa](docs/v3/KOMUTLAR.md#bir-not-bulunamıyorsa)
 
 <details>
-<summary><strong>Kurulan beş skill ve isteğe bağlı paketler</strong></summary>
+<summary><strong>Kurulan altı skill ve isteğe bağlı paketler</strong></summary>
 
 | Skill | Kullanım |
 | --- | --- |
@@ -117,6 +140,7 @@ Kurulumdan sonra ajanına şunları söyle. Bunlar örnek mesajlar; kendi bilgil
 | **beyin-doktor** | Bağlantı, kayıt ve kurulum sorunlarını kontrol etme |
 | **beyin-guncelle** | Güncelleme, sürüm kontrolü ve geri alma |
 | **beyin-kontrol** | Hafızadaki bilgi hala doğru mu; yalnız sen isteyince çalışır, onaysız yazmaz |
+| **beyin-neler** | “Beyinle neler yapabilirim?” diye sorunca kendi işinden en çok üç örnek verir |
 | **veri-cek** | ChatGPT, Claude ya da Gemini'nin senin hakkında bildiklerini beyne taşıma; yalnız sen isteyince çalışır |
 
 Kendi skill'lerin sessizce ezilmez. **İsteğe bağlı paketleri** kurucu getirmez, her birinin kurulumu kendi sayfasında:
@@ -127,8 +151,19 @@ Kendi skill'lerin sessizce ezilmez. **İsteğe bağlı paketleri** kurucu getirm
 
 </details>
 
+## Ölçtük
+
+<p align="center"><img src="docs/assets/readme/sayilar-tr.webp" alt="60 sorunun 60'ı doğru, Beyin olmadan 57. Soru başına 1,6 araç çağrısı, Beyin olmadan 4,8. 20.000 notluk kasada mesaj başına arama 148 milisaniye." width="100%"></p>
+
+<p align="center"><sub>Doğru cevap ve araç çağrısı: gerçek ajan (Sonnet 5.6), 760 uydurma not, 60 soru, <a href="docs/v3/releases/3.41.0.md">3.41.0</a>. Arama süresi: <a href="docs/v3/releases/3.40.0.md">3.40.0</a>, bir Mac'te ortanca.</sub></p>
+
 <a id="istemciler"></a>
 ## Hangi istemcilerle kullanılır?
+
+<p align="center"><img src="docs/assets/readme/istemciler-tr.webp" alt="Claude Code, Codex, Cursor, Antigravity, Kiro, OpenCode ve beş istemci daha." width="100%"></p>
+
+<details>
+<summary><strong>Her istemcide kurulumdan sonra ne yapılır?</strong></summary>
 
 | İstemci | Kurulum sonrası |
 | --- | --- |
@@ -148,11 +183,13 @@ Kendi skill'lerin sessizce ezilmez. **İsteğe bağlı paketleri** kurucu getirm
 
 Başka proje klasörlerinde çalışırken merkezi beynine erişmek için [isteğe bağlı genel köprü](docs/v3/GLOBAL-BRIDGE.md) var. Bir projeyi tek cümleyle bağlamak için bir kez `beyin.py kapi kur`, sonra proje klasöründe ajana "hafızamı burada kullan" de: [Kapı](docs/v3/KAPI.md). Birden çok bağımsız Git deposuyla çalışıyorsan her depoyu kendi yerinde bağlayıp son oturum özetini klasör yoluyla seçebilirsin. [İki depolu örnek](docs/v3/KAPI.md#birden-çok-git-deposuyla-çalışma)
 
-## Bir kaynağı tek tuşla yakala
+</details>
 
-Video, tweet, makale, mail veya dosyayı gelen kutuna al. Sonra ajanına **“yakalananları işle”** de; metni çıkarıp notlarına bağlasın.
+## Biraz daha fazlası
 
-**Bir kez, vault klasöründe:**
+### Bir kaynağı tek tuşla yakala
+
+Video, tweet, makale, mail veya dosyayı gelen kutuna al. Sonra ajanına **“yakalananları işle”** de; metni çıkarıp notlarına bağlasın. Bir kez, **vault klasöründe** kur:
 
 ```sh
 python3 beyin.py yakala kur
@@ -164,19 +201,39 @@ python3 beyin.py yakala kur
 
 Varsayılan **Enter** yalnız kartı kaydeder. İstersen Claude Code veya Codex ajan modunu ayrıca açıp **Ctrl+Enter** ile o kartı ajana gönderebilirsin. Word (.docx) belgeleri desteklenir; YouTube sesini yazıya çevirme gibi ek işler ayrı araçlar gerektirebilir. [Yakala rehberi](docs/v3/YAKALA.md).
 
-## Beynine tarayıcıdan bak
+### Beynine tarayıcıdan bak
 
-Görevlerini, son iş sonuçlarını ve doktor özetini tek ekranda gör. İsteğe bağlı web görünümünü **vault klasöründe** aç:
+Görevlerini, son iş sonuçlarını ve doktor özetini tek ekranda gör. **Vault klasöründe** aç:
 
 ```sh
 python3 beyin.py web ac
 ```
 
-![Örnek verilerle gerçek Beyin web arayüzünün görev görünümü.](docs/assets/readme/web-tasks.png)
+<img src="docs/assets/readme/web.webp" alt="Örnek verilerle gerçek Beyin web arayüzünün görev görünümü." width="100%">
 
-*Gerçek arayüz, örnek not ve görevlerle, salt okunur modda görüntülendi. Kişisel veri içermez.*
+<sub>Gerçek arayüz, uydurma görevler. Yalnız bu bilgisayarda açılır, 30 dakika kullanılmazsa kapanır. Sadece bakmak için `web ac --read-only` kullan. [Web rehberi](docs/v3/WEB.md)</sub>
 
-Yalnız bu bilgisayarda açılır; 30 dakika kullanılmazsa kapanır. Kurulum sırasında kendiliğinden başlamaz. Sadece görüntülemek için `web ac --read-only` kullan. [Web rehberi](docs/v3/WEB.md).
+### Başka proje klasörlerinde de hatırlasın
+
+Bir kez vault klasöründe `beyin.py kapi kur`, sonra proje klasöründe ajanına **“hafızamı burada kullan”** de. [Kapı rehberi](docs/v3/KAPI.md)
+
+## Gizlilik
+
+Notların ve arama indeksi bu bilgisayarda durur. Ajanın bulduğu notlar, kullandığın AI istemcisinin sağlayıcısına gider.
+
+**Bir notu gizlemek için** en üstüne şu üç satırı koy (not zaten `---` ile başlıyorsa yalnız ortadaki satırı o bloğa ekle). Not aramada ve otomatik bağlamda görünmez:
+
+```text
+---
+visibility: private
+---
+```
+
+- Adı `Müşteriler`, `Finans`, `Fatura`, `Özel` gibi olan klasörler **hiç aranmaz**.
+- `Danışanlar` ya da `Sağlık` gibi klasörler **aranır**. İstemiyorsan vault klasöründe `python3 beyin.py preferences --index-exclude-dir Danışanlar`, ardından `python3 beyin.py sync` çalıştır.
+- `remote_allowed: false` notu, metni dışarı çıkaran isteğe bağlı parçalardan (Jev, web köprüsü gibi) saklar. AI istemcin notu yine görür.
+
+Bunlar Beyin'in süzgeçleridir. Klasöre erişim verdiğin ajan dosyayı kendisi açabilir. [Korumaların karşılaştırması](docs/v3/PREFERENCES.md#hassas-klasörlerin-korunması)
 
 ## Güncelleme ve yardım
 
@@ -209,24 +266,6 @@ Notların yerinde kalır. **Vault klasöründe** `python3 beyin.py kaldir` çal�
    ```
 
 Vault dışındaki state klasörü de kalır, içinde notlarının bir kopyası vardır. Komut yolunu yazar; istemiyorsan sil. Ayrıntılar: [Tam kaldırma](docs/v3/UPDATE.md#tam-kaldırma-kalan-bileşenleri-kontrol-et).
-
-## Gizlilik
-
-Notların ve arama indeksi bu bilgisayarda durur. Ajanın bulduğu notlar, kullandığın AI istemcisinin sağlayıcısına gider.
-
-**Bir notu gizlemek için** en üstüne şu üç satırı koy (not zaten `---` ile başlıyorsa yalnız ortadaki satırı o bloğa ekle). Not aramada ve otomatik bağlamda görünmez:
-
-```text
----
-visibility: private
----
-```
-
-- Adı `Müşteriler`, `Finans`, `Fatura`, `Özel` gibi olan klasörler **hiç aranmaz**.
-- `Danışanlar` ya da `Sağlık` gibi klasörler **aranır**. İstemiyorsan vault klasöründe `python3 beyin.py preferences --index-exclude-dir Danışanlar`, ardından `python3 beyin.py sync` çalıştır.
-- `remote_allowed: false` notu, metni dışarı çıkaran isteğe bağlı parçalardan (Jev, web köprüsü gibi) saklar. AI istemcin notu yine görür.
-
-Bunlar Beyin'in süzgeçleridir. Klasöre erişim verdiğin ajan dosyayı kendisi açabilir. [Korumaların karşılaştırması](docs/v3/PREFERENCES.md#hassas-klasörlerin-korunması)
 
 ## Merak edilenler
 
@@ -281,4 +320,16 @@ Vault'u taşımak ve birden çok makinede kullanmak ayrı adımlar gerektirir; �
 | Bir hata veya katkı | [Issue aç](https://github.com/avenoxai/avenoxbeyin/issues) · [Katkı rehberi](CONTRIBUTING.md) |
 | Soru, fikir ve sürüm duyuruları | [Discussions](https://github.com/avenoxai/avenoxbeyin/discussions) |
 
-Avenox'un günlük ikinci beyin iş akışlarından geliştirildi. Katkı veren herkese teşekkürler. V2 bilgi derleme fikri için [Karpathy'nin bilgi tabanı deseninden](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f) yararlanıldı.
+Avenox'un günlük ikinci beyin iş akışlarından geliştirildi. V2 bilgi derleme fikri için [Karpathy'nin bilgi tabanı deseninden](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f) yararlanıldı.
+
+### Katkı verenler
+
+Hata bulan, düzelten ve deneyen herkese teşekkürler.
+
+<a href="https://github.com/avenoxai/avenoxbeyin/graphs/contributors"><img src="https://contrib.rocks/image?repo=avenoxai/avenoxbeyin&amp;max=60&amp;columns=15" alt="Katkı verenlerin profil resimleri"></a>
+
+### Yıldız geçmişi
+
+<a href="https://github.com/avenoxai/avenoxbeyin/stargazers"><img src="docs/assets/readme/yildiz-tr.webp" alt="Temmuz'dan Aralık 2026'ya GitHub yıldızlarının artışı." width="100%"></a>
+
+<p align="center"><sub>İşine yaradıysa bir yıldız bırak, başkalarının bulmasını kolaylaştırır. <a href="LICENSE">MIT lisansı</a></sub></p>

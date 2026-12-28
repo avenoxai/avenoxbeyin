@@ -395,7 +395,7 @@ class LocalTextTest(VaultTest):
                 self.assertNotIn('.agents/skills-local/', ' '.join(self.manifest()['files']))
 
     def test_five_managed_skills_point_every_client_to_the_same_addition(self):
-        for name in ('beyin', 'beyin-doktor', 'beyin-guncelle', 'beyin-kontrol', 'veri-cek'):
+        for name in ('beyin', 'beyin-doktor', 'beyin-guncelle', 'beyin-kontrol', 'beyin-neler', 'veri-cek'):
             for root in ('.agents', '.claude', '.kiro'):
                 skill = self.vault / root / 'skills' / name / 'SKILL.md'
                 body = skill.read_text(encoding='utf-8').split('\n---\n', 1)[1]

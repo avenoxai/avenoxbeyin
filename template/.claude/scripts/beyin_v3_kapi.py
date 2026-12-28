@@ -809,7 +809,7 @@ def status(vault, state, target=None, everything=False):
         current = fs_id(entry['root'])
         rows.append(dict(entry, state='ok' if _same_identity(entry['root'], entry, current) else
                          ('missing' if not os.path.isdir(entry['root']) else 'changed')))
-    snapshots = {h: _client(h, state) for h in HARNESSES}
+    snapshots = {h: _client(h, state, vault) for h in HARNESSES}
     here = {'folder': folder}
     if bridge.vault_owned(Path(folder), Path(_real(vault))):
         here['state'] = 'vault'
@@ -834,16 +834,23 @@ def status(vault, state, target=None, everything=False):
 
 
 def _config_home(harness):
-    home = Path.home()
+    home = Path.home().resolve()
     if harness == 'opencode':
-        return Path(os.environ.get('XDG_CONFIG_HOME') or (home / '.config')) / 'opencode'
+        return Path(os.environ.get('XDG_CONFIG_HOME') or (home / '.config')).resolve() / 'opencode'
     custom = {'claude': os.environ.get('CLAUDE_CONFIG_DIR'), 'codex': os.environ.get('CODEX_HOME')}.get(harness)
-    return Path(custom) if custom else home / {'claude': '.claude', 'codex': '.codex', 'antigravity': '.gemini'}[harness]
+    return Path(custom).resolve() if custom else home / {'claude': '.claude', 'codex': '.codex', 'antigravity': '.gemini'}[harness]
 
 
 def skill_path(harness):
-    own = {'codex': Path.home() / '.agents', 'antigravity': Path.home() / '.gemini' / 'config'}
+    home = Path.home().resolve()
+    own = {'codex': home / '.agents', 'antigravity': home / '.gemini' / 'config'}
     return (own.get(harness) or _config_home(harness)) / 'skills' / SKILL / 'SKILL.md'
+
+
+def _own_skills(skills):
+    """Older records keep the config folder as the user spelled it (a link, ".."): key them by today's path."""
+    here = {_real(path.parent): str(path) for path in map(skill_path, HARNESSES)}
+    return {here.get(_real(os.path.dirname(key)), key): digest for key, digest in skills.items()}
 
 
 def skill_text(vault):
@@ -924,6 +931,7 @@ def install(vault, state, harnesses=None):
         owner_guard(vault, state)  # a copied vault must not take over the original's Kapı
         record = _read_record(state) or {'hooks': {}, 'profiles': {}, 'skills': {}}
         record['vault'] = str(vault)
+        record['skills'] = _own_skills(record['skills'])
         for harness in chosen:
             row = {'harness': harness}
             results.append(row)
@@ -1025,7 +1033,7 @@ def uninstall(state, vault=None):
                 continue
             bridge.uninstall_bridge(harness, state=state)
             results['hooks'].append(harness)
-        for key, digest in record.get('skills', {}).items():
+        for key, digest in _own_skills(record.get('skills', {})).items():
             if key not in active_skills:
                 pending_skills[key] = digest
                 results['kept'].append({'skill': key, 'reason': 'other_config', 'file': key})

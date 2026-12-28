@@ -690,6 +690,29 @@ class SecretFilterTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(redact(text, self.state), (text, 0))
 
+    def test_a_value_alone_in_a_code_block_below_its_label_is_masked(self):
+        for text in (
+                'Şifre:\n```\n%s\n```', 'Password:\n\n```text\n%s\n```\nsonraki satır', '## Şifre\n```\n%s\n```',
+                '## **API key**\r\n\r\n````\r\n%s\r\n````', '> Şifre:\n> ```\n> %s\n> ```', '- Wi-Fi şifresi:\n  ~~~\n  %s\n  ~~~'):
+            self.assert_flag_value_masked(text % VALUE, VALUE, text.partition('%s')[2])
+            for value in (VALUE, 'kT9#vQ2"mLx7!pR'):
+                self.assertEqual(redact(text % value, self.state), (text % '[REDACTED]', 1))
+        # A value glued to the fence is no language name.
+        for text in ('## Şifre\n```%s\nahmet.yilmaz\n```', '## Şifre\n~~~%s\nabQ7cdef9xK\n~~~'):
+            with self.subTest(text=text):
+                self.assertNotIn('kT9vQ2mLx7', redact(text % 'kT9vQ2mLx7', self.state)[0])
+        # The value never runs over the end of its JSON string, at any depth.
+        text = {'a': {'x': 'Şifre:\n```\nabc12'}, 'b': 'xyz\n```'}
+        for _ in range(3):
+            text = json.dumps(text, ensure_ascii=False, separators=(',', ':'))
+            self.assert_kept((text,))
+        for text in (
+                '## Şifre\n```\n%s\nikinci satır\n```', 'Şifre:\n```\n%s', '## Şifre\n````\n%s\n```', 'Şifre:\n```\necho %s\n```',
+                '## Şifre politikası\n```\n%s\n```'):
+            self.assert_kept((text % VALUE, json.dumps(text % VALUE, ensure_ascii=False)))
+        for value in ('npm run build2', '${API_KEY_2}', 'config/keys2.yaml', 'beyin_v3_search.py', 'https://example.com/kasa1'):
+            self.assert_kept(('API key:\n```bash\n%s\n```' % value, '## API key\n```\n%s\n```' % value))
+
     def test_configuration_lines_alone_and_as_one_note(self):  # #907, #910, #1025
         rows = LINES + (('\n'.join(row[0] for row in LINES), '\n'.join(row[1] for row in LINES)),)
         for text, expected in rows:
@@ -926,6 +949,8 @@ class SecretFilterTest(unittest.TestCase):
                 'redis-cli -h a ' * 4000, 'sqlcmd -S a ' * 4000, 'bcp a out b -c ' * 3000,
                 ('<password><![CDATA[' + 'a' * 50) * 2000, 'password:[REDACTED]\\n' * 6000,
                 'password:' + '\n' * 25000, 'password:\n- ' * 8000, 'password:\n- ' + 'a1' * 12500, '## ' + 'a ' * 12500,
+                'password:\n```\n' * 8000, '## password\n```\n' + 'a1' * 12500, 'password:\n```' + ' ' * 25000 + 'x',
+                'password:\n```\nabcdefg1\n' * 5000, 'password:\\n```\\nabcdefg1' + '\\"' * 12500,
                 '## password\n' * 8000, '#' * 25000, '> ' * 12500 + '## password'):
             with self.subTest(text=text[:12], length=len(text)):
                 for attempt in range(3):

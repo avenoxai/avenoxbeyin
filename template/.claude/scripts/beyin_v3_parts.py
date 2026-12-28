@@ -22,7 +22,7 @@ GROUPS = ('adapters', 'skills')
 PERSON_TEMPLATE = '📋 Templates/Kisi.md'
 COMPANION_DIRECTORY = '🔮 850-Companion'
 COMPANION_STARTERS = ('Core.md', 'Kurallar.md', 'Kurallar-Detay.md', 'Last-Session.md', 'Threads.md', 'Journal.md')
-SKILLS = ('beyin', 'beyin-doktor', 'beyin-guncelle', 'beyin-kontrol', 'veri-cek')
+SKILLS = ('beyin', 'beyin-doktor', 'beyin-guncelle', 'beyin-kontrol', 'beyin-neler', 'veri-cek')
 # beyin_v3_launchers.plan_launchers names, one per platform; each starts with a launchers prefix.
 LAUNCHERS = ('Beyni Guncelle.cmd', 'Beyni Güncelle.command', 'Beyni Güncelle.sh', 'Beyni Güncelle.desktop')
 # install_v3.LEGACY_RUNNERS: V2 runners a migration rewrites as retired stubs.

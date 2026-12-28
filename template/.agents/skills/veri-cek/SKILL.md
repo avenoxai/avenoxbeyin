@@ -1,6 +1,6 @@
 ---
 name: veri-cek
-description: ChatGPT, Gemini gibi başka bir uygulamanın kullanıcı hakkında bildiklerini soru cevapla beyne taşır. "verilerimi çek", "öbür yapay zekadaki hafızamı al". Yalnız kullanıcı açıkça istediğinde kullan, kendiliğinden başlatma. Dışa aktarım dosyası için değil.
+description: ChatGPT gibi başka bir uygulamanın kullanıcı hakkında bildiklerini beyne taşır. "verilerimi çek", "öbür yapay zekadaki hafızamı al". Yalnız istenince, kendiliğinden başlatma.
 ---
 
 # Veri çek

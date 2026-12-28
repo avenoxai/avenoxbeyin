@@ -193,6 +193,12 @@ class CountsTest(JourneyCase):
         self.assertEqual(payload['omitted']['undated']['closed_threads'], 0)
         self.assertEqual(payload['opened_threads'], {'2026-04': 1})
 
+    def test_a_space_before_the_colon_does_not_hide_the_opening_date(self):
+        self.threads.write_text(
+            '# Threads\n\n## Active Threads\n### Konu\n**Opened:** 2026-03-03\n\n'
+            '### Başka konu\n**Opened :** 2026-03-04\n\n## Closed Threads\n', encoding='utf-8')
+        self.assertEqual(self.run_json('journey', '--details')['opened_threads'], {'2026-03': 2})
+
     def test_dividers_and_comments_in_the_closed_section_are_not_threads(self):
         dividers = ('  <!-- not -->', '<!-- not -->', '  <!--\n  iki satır\n  -->', '  ---')
         topics = ''.join(f'- Konu {i}\n{inside}\n  **Status:** ✅ Closed: 2026-10-14\n' for i, inside in enumerate(dividers))
