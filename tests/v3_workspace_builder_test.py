@@ -229,6 +229,14 @@ class WorkspaceBuilderTest(WorkspaceCase):
         self.assertFalse((self.vault / workspaces.WORKSPACES_FILE).exists())
         self.assertFalse((self.vault / 'notes').exists())
 
+    def test_a_workspace_that_search_would_never_read_is_refused_before_writing(self):
+        for name in ('finans', 'musteriler', 'Ozel-isler'):
+            for run in (workspaces.plan_workspace, workspaces.provision_workspace):
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'excluded from the memory index'):
+                    run(self.vault, name)
+        self.assertEqual(list(self.vault.glob('[!.]*')), [])
+        self.assertTrue(self.provision(name='Finans')['verified'])
+
     def test_provisioned_moc_carries_the_block_moc_may_regenerate(self):
         import beyin_v3_lint as linter
         self.provision(name='Alfa')
