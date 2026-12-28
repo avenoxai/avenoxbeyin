@@ -53,7 +53,8 @@ Geçici SQLite dosyasındaki işlem ve `/tmp` altında tam yolla verilen Git ça
   Döküm biçimi değişirse alıntı doğrulanamayabilir. İsteği ana oturumda düz mesaj olarak yazın.
 - `claude -p` isteminde yazar bilgisi yoktur. `claude --bg` ilk istemini ajan yazsa da sizden gelmiş görünebilir.
 - Commit mesajı ve `grep` deseni geçer, `echo "rm x" | bash` durur. Tanınmayan programa yazı olarak
-  verilen komut da durabilir. Betik içini, MCP'yi, `unlink`, `rsync --delete` ve `wsl` gibi yolları görmez.
+  verilen komut da durabilir. Betik içini, MCP'yi, `unlink`, `rsync --delete`, `wsl` ve `git reset --har`
+  gibi kısaltılmış seçenekleri görmez.
 - `gtimeout`, `caffeinate`, `lxc exec`, `adb shell`, `docker run`, `truncate` ve `>` ile boşaltma
   kapsam dışındadır. `git checkout klasor` sonunda `/` yoksa geçebilir. `/tmp` altına taşınan
   eski dosya da geçici sayılır.

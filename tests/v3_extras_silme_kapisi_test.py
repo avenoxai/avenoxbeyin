@@ -284,6 +284,15 @@ class SilmeKapisiTest(unittest.TestCase):
             'touch .kilit; make; rm -f .kilit', "cat > g.json <<'E'\n{}\nE\npython3 b.py g.json; rm g.json",
             'cp /tmp/z.ts tests/; npx t tests/z.ts; rm -f tests/z.ts'], False)
 
+    def test_winpty_runs_the_command_after_it(self):
+        self.hepsi(('winpty rm -r a', 'winpty git push -f', 'winpty -Xallow-non-tty rm a', "winpty bash -c 'rm a'"), True)
+        self.hepsi(('winpty', 'winpty rm /tmp/a', 'winpty git push', 'winpty python3 a.py --note "rm a"'), False)
+
+    def test_windows_program_names_ignore_case(self):
+        self.hepsi(('CMD /C DEL a.txt', 'CMD.EXE /c rd /s /q data', '/c/Windows/System32/CMD.exe /c "if exist a rd /s /q a"',
+                    'PowerShell -c "ri a"', 'POWERSHELL.EXE -Command "ri a"', 'Pwsh -c "ri a"', 'Remove-Item a'), True)
+        self.hepsi(('CMD /C dir', 'PowerShell -c "ri a -WhatIf"', 'PowerShell -Command "Get-Content del.txt"'), False)
+
     def test_dd_only_stops_for_devices(self):
         self.hepsi([
             'dd if=/dev/zero of=/dev/sda bs=1M', 'dd if=/dev/zero of=/dev/nvme0n1',

@@ -48,7 +48,7 @@ SARMAL = {ad: set(secenekler.split()) for ad, secenekler in {
     'timeout': '-k -s --signal --kill-after', 'nice': '-n --adjustment', 'ionice': '-c -n -p', 'stdbuf': '-i -o -e', 'exec': '-a',
     'xargs': '-I -n -P -L -s -d -E -a --max-args --max-procs --replace --delimiter --arg-file', 'parallel': '-j --jobs -a --colsep',
     'watch': '-n --interval', 'flock': '-w -E', 'systemd-run': '-p -u -E -M -H --unit --property --setenv', 'chroot': '', 'command': '',
-    'builtin': '', 'sshpass': '-p -f -d', 'runuser': '-u -g -G', 'time': '-f -o', 'nohup': '', 'setsid': '', 'busybox': ''}.items()}
+    'builtin': '', 'sshpass': '-p -f -d', 'runuser': '-u -g -G', 'time': '-f -o', 'nohup': '', 'setsid': '', 'busybox': '', 'winpty': ''}.items()}
 ONCE_ARGUMAN = {'timeout', 'flock', 'chroot'}  # komuttan önce bir argüman alır
 SSH_DEGERLI = {'-' + h for h in 'BbcDEeFIiJLlmOoPpQRSWw'}
 KAP_DEGERLI = {'-u', '-w', '-e', '-n', '-c', '-H', '--user', '--workdir', '--env', '--env-file', '--index', '--namespace', '--container', '--context'}
@@ -362,6 +362,8 @@ def komutu_denetle(sozler, d, giris):
     if re.search(r'\s', program.yazi):
         yaziyi_denetle(program.yazi, d)
     ad = posixpath.basename(program.yazi).removesuffix('.exe')
+    if (kucuk := ad.lower().removesuffix('.exe')) in WINDOWS:
+        ad = kucuk
     if re.fullmatch(r'python[\d.]*|py', ad):
         if ad == 'py' and args and re.match(r'-(?:\d|V:)', args[0].yazi):  # Windows: py -3.12 beyin.py
             args = args[1:]
@@ -370,7 +372,7 @@ def komutu_denetle(sozler, d, giris):
             ad, args = args[1].yazi if len(args) > 1 else '', args[2:]
         elif kalan and kalan[0].yazi.endswith('.py'):
             ad, args = posixpath.basename(kalan[0].yazi), kalan[1:]
-    kural = KOMUTLAR.get(ad) or (ps_silme if ad.lower() == 'remove-item' else None)
+    kural = KOMUTLAR.get(ad)
     if kural:
         if dis is not d and kural in (oku, cd, popd, bildir):  # IFS= read -r f
             kural(args, dis, giris)
@@ -824,7 +826,8 @@ def cmd(args, d, giris):
     giris.calissin(d, govde=False)
 
 
-KOMUTLAR.update({'powershell': powershell, 'pwsh': powershell, 'cmd': cmd})
+WINDOWS = {'powershell': powershell, 'pwsh': powershell, 'cmd': cmd, 'remove-item': ps_silme}  # büyük-küçük harf fark etmez
+KOMUTLAR.update(WINDOWS)
 
 
 def neden(komut, cwd=None):
