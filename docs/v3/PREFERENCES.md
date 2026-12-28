@@ -91,6 +91,7 @@ Varsayılan kapalıdır; Claude Code ve Codex'te yalnız son receipt, `off` seç
 
 - Not ya da receipt değişirse yeniden gelir. Uzun notun henüz verilmemiş bölümü yeni sayılır.
 - Bağlam sıkıştırılınca ve oturum bitince defter sıfırlanır. Antigravity'de sıkıştırma, kayıttaki yeni `CHECKPOINT` adımından anlaşılır. Hermes ve Kiro sıkıştırmayı bildirmez; orada yalnız aynı parça tekrar sayılır.
+- OpenCode'da ayar bir şey değiştirmez: eklentisi modele yalnız açılışı ve son mesajın bağlamını gönderir, önceki mesajda gelen not sonraki istekte yoktur.
 - Defter runtime klasöründe `session-delivery/` altındadır. Oturum kimliği ve metin yerine özetleri (hash) tutulur, 24 saatten eskiler silinir.
 - `BEYIN_V3_CONTEXT_DEDUPE=1` ortam değişkeni aynı özelliği dosyaya yazmadan açar.
 
