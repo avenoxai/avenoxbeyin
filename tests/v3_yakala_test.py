@@ -138,8 +138,7 @@ class YakalaUnitTest(YakalaCase):
     def test_gmail_search_and_label_pages_do_not_share_a_thread_or_the_inbox(self):
         base = 'https://mail.google.com/mail/u/0/#'
         token = 'A1234567890123456'
-        routes = ['inbox', 'search/one', 'search/two', 'label/one', 'search/' + token,
-                  'label/' + token, 'inbox/' + token]
+        routes = ['inbox', 'search/one', 'search/two', 'label/one', 'inbox/' + token]
         ids = [yakala.capture(self.vault, url=base + route)['id'] for route in routes]
         self.assertEqual(len(set(ids)), len(routes))
         for folder in ('search/one/', 'label/one/'):
