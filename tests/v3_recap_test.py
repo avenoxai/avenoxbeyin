@@ -627,6 +627,19 @@ class DailySummaryTest(InstalledVault):
         for text in ('ikinci satır', 'gölgede kalan', 'Bitmiş', 'Benzer sözcük', 'kapalı konu'):
             self.assertNotIn(text, pending)
 
+    def test_plural_and_checkbox_step_labels_reach_the_summary(self):
+        pending = self.pending('## Active Threads\n### Liste\n**Sonraki adımlar:**\n- Vanayı ölç\n- Depoya sor\n'
+            '### Tek satır\nSıradaki adımlar: teklifi oku\n### İngilizce\n**Next steps:** call the bank\n'
+            '### Kutulu\n- [ ] **Sonraki adım:** formu gönder\n### Bitmiş kutu\n- [x] Sonraki adım: eski iş\n'
+            '### Kutulu açık\n- [ ] Açık: kapıyı boya\n'
+            '### Benzer\nSonraki adımlardan söz eden cümle: iş değil\n')
+        for topic, step in (('Liste', 'Vanayı ölç'), ('Tek satır', 'teklifi oku'), ('İngilizce', 'call the bank'),
+                            ('Kutulu', 'formu gönder')):
+            self.assertIn(f'"{topic}" için sıradaki adım: {step}.', pending)
+        self.assertIn('"Kutulu açık" için açık kalan iş: kapıyı boya.', pending)
+        for text in ('eski iş', 'iş değil'):
+            self.assertNotIn(text, pending)
+
     def test_a_topic_under_a_decorated_active_heading_reaches_the_summary(self):
         pending = self.pending('# Threads\n## 🟢 Aktif Konular\n### Taşınma\n**Next:** kolileri say\n'
                                 '## 🔒 Kapalı Konular\n### Eski\n**Next:** kapalı konu\n')
@@ -656,6 +669,24 @@ class DailySummaryTest(InstalledVault):
                        'gerçek iş', 'formu düzelt'):
             self.assertIn(wanted, pending)
         for text in ('*', 'Biten madde', 'Komşu', 'Yalnız etiket', 'Başka etiket', 'Başka bölüm', 'kapalı adım'):
+            self.assertNotIn(text, pending)
+
+    def test_the_step_checkpoint_wrote_reaches_the_summary(self):
+        self.seed(COMPANION + '/Threads.md', '# Threads\n\n## Active Threads\n### Pompa\n- Vana sipariş edildi\n\n'
+                  '### Yeni üstte\n- 2026-12-20: basınç ölçüldü\n- **12.12.2026:** vana söküldü\n- 1 Aralık 2026: arandı\n\n'
+                  '### Etiketli\n**Next:** faturayı öde\n- Kapıda not var\n\n'
+                  '### Yalnız kayıt\n- (yok)\n- 2026-12-01: ilk kayıt\n- [x] Biten madde\n- **Kaynak:** a.md\n'
+                  '- ~~Eski iş~~\n- ✅ Arandı\n- [-] Vazgeçildi\n* * *\n')
+        request = self.root / 'kontrol.json'
+        request.write_text(json.dumps({'threads': [
+            {'heading': 'Pompa', 'next_step': 'Vana değişsin'}, {'heading': 'Yeni üstte', 'next_step': 'Yeniden ölç'},
+            {'heading': 'Kazan', 'next_step': 'Teklifi iste'}]}), encoding='utf-8')
+        self.output('checkpoint', '--file', str(request), '--harness', 'claude', '--session', 'recap')
+        pending = self.section(self.human(), PENDING)
+        for topic, step in (('Pompa', 'Vana değişsin'), ('Yeni üstte', 'Yeniden ölç'), ('Kazan', 'Teklifi iste')):
+            self.assertIn(f'- Açık konu "{topic}" için son madde: {step}.', pending)
+        self.assertIn('"Etiketli" için sıradaki adım: faturayı öde.', pending)
+        for text in ('sipariş', 'ölçüldü', 'arandı', 'Kapıda', 'Yalnız kayıt'):
             self.assertNotIn(text, pending)
 
     def test_every_item_companion_compact_carried_is_listed(self):
