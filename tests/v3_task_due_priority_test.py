@@ -35,6 +35,7 @@ class TaskDuePriorityTest(SearchCase):
                 (True, {'status': 'waiting', 'due_at': '2026-10-21T09:00:00+03:00'}),
                 (True, {'status': 'inbox', 'due_at': TODAY}),
                 (True, {'durum': 'active', 'due_at': '2026-10-20'}),
+                (True, {'durum': '🟢 aktif', 'due_at': '2026-10-20'}),
                 (False, {'status': 'active', 'due_at': '2026-10-22'}),
                 (False, {'status': 'active', 'due_at': 'not-a-date'}),
                 (False, {'status': 'done', 'due_at': '2026-10-20'}),

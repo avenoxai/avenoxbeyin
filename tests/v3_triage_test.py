@@ -130,7 +130,9 @@ class TaskTest(TriageCase):
                 ('waiting', 'status: waiting\nupdated_at: 2026-09-24', 'Bekleyen Gorev', 1),
                 ('undated', 'status: open', 'Tarihsiz Gorev', 1),  # no age is made up from the file time
                 ('done', 'status: completed', 'Biten Gorev', 25),
-                ('kapandi', 'status: kapandi', 'Kapanan Gorev', 30)):
+                ('kapandi', 'status: kapandi', 'Kapanan Gorev', 30),
+                *((word, f'status: {word}\ndue_at: 2026-09-01', word, 30)
+                  for word in ('Yapıldı', 'tamam', 'Kapatıldı', 'complete', 'Finished'))):
             self.note(f'tasks/{name}.md', f'---\n{header}\n---\n# {title}\n- [ ] Is\n', file_days)
         report = self.tasks()
         self.assertEqual((report['open_count'], report['stale_count'], report['undated_count']), (4, 2, 1))
@@ -158,7 +160,7 @@ class TaskTest(TriageCase):
 
     def test_triage_closes_a_task_by_the_core_status_word(self):
         # #761 One task file, two surfaces: triage must call a task closed exactly when the core does.
-        statuses = {'t_emoji.md': 'done ✅', 't_dated.md': 'Done (2026-09-20)',
+        statuses = {'t_emoji.md': 'done ✅', 't_emoji_first.md': '✅ Bitti', 't_dated.md': 'Done (2026-09-20)',
                     't_turkish.md': 'Tamamlandı - teslim edildi', 't_plain.md': 'done', 't_active.md': 'active',
                     't_kapali.md': 'kapalı', 't_bitti.md': 'bitti', 't_cozuldu.md': 'cozuldu',
                     't_resolved.md': 'resolved', 't_canceled.md': 'canceled'}
