@@ -151,6 +151,22 @@ class RehberTest(unittest.TestCase):
         written = ''.join(path.read_text(encoding='utf-8') for path in (self.vault / 'daily').rglob('*.md'))
         self.assertRegex(written, r'(?m)^\W*Öğrenilen: ')
 
+    def test_closing_a_job_sends_a_reading_of_the_person_to_the_ledger(self):
+        # Only SKILL.md named the ledger, so a closing session never opened it (discussion #3368).
+        self.install()
+        for off in (False, True):
+            if off:
+                self.switch_identity_off()
+            text = self.guide.sections(self.vault)['kapanis'][1]
+            command = re.search(r'`python3 beyin\.py (observation add [^`]+)`', text)
+            self.assertIsNotNone(command, 'the closing guide does not name the ledger')
+            self.assertLess(command.start(), text.index('beyin.py receipt'))
+        sample = command[1].replace('SESSION', 'oturum-1').replace('tendency|reaction|correction', 'tendency')
+        done = beyin_here(self.vault, self.env, *shlex.split(sample))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        listed = json.loads(beyin_here(self.vault, self.env, 'observation', 'list').stdout)['observations']
+        self.assertEqual([item['text'] for item in listed], ['<okuman>'])
+
     def test_switched_off_identity_protocol_is_not_handed_out(self):
         self.switch_identity_off()
         self.install()
