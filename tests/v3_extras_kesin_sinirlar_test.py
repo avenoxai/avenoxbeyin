@@ -209,6 +209,16 @@ class KesinSinirlarTest(unittest.TestCase):
             'Set-Content -Encoding:utf8 a.md b.py', "'x' | Tee-Object -Variable:a.py", 'Set-Content -Path:a.py x -WhatIf'),
             arac='PowerShell')
 
+    def test_powershell_new_item_and_aliases(self):
+        self.hepsi('no-code-in-vault', (
+            'sc a.py x', "'x' | ac notlar/a.ps1", 'New-Item a.py', 'ni a.py -Value x', 'New-Item -ItemType File -Path a.py',
+            'New-Item -Path notlar -Name a.py -ItemType File', 'New-Item -Name a.py -Value b.md', 'New-Item -Force -Type file a.md,b.py',
+            f'New-Item -Path {self.kasa.as_posix()} -Name a.py'), arac='PowerShell')
+        self.hepsi(None, (
+            'sc a.md b.py', 'New-Item a.md -Value b.py', 'New-Item -ItemType Directory a.py', 'mkdir a.py', 'New-Item', 'ni a.py -WhatIf',
+            'New-Item -Path ../proje -Name a.py', 'New-Item -Path .claude/scripts -Name a.py', 'New-Item -Name notlar -ItemType Directory',
+            'sc.exe query a.py'), arac='PowerShell')
+
     def test_directory_is_followed_back(self):
         yer = self.proje.as_posix()
         self.hepsi('no-code-in-vault', (f'cd {yer} && cd - && echo x > a.py', f'pushd {yer}; ls; popd; echo x > a.py'))

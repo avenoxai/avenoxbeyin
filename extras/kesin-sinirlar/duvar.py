@@ -40,7 +40,7 @@ SARMAL = {'sudo': '-u -g -h -p -C -D -R -T -U', 'doas': '-u -C', 'env': '-u -C -
 KABUK = {'bash', 'sh', 'zsh', 'dash', 'pwsh', 'powershell'}
 ITEN, GERI = {'pushd', 'push-location'}, {'popd', 'pop-location'}
 CD = {'cd', 'chdir', 'set-location', 'sl'} | ITEN
-YAZAN = {'out-file', 'set-content', 'add-content', 'tee-object'}  # tee, PowerShell'de Tee-Object'tir
+YAZAN = {'out-file', 'set-content', 'sc', 'add-content', 'ac', 'tee-object'}  # tee, PowerShell'de Tee-Object'tir
 PS_YOL = dict.fromkeys(('-filepath', '-path', '-literalpath', '-pspath', '-lp'), 'yol')
 PS_ANAHTAR = ('-append', '-asbytestream', '-confirm', '-force', '-noclobber', '-nonewline', '-passthru')  # değer almaz
 GIT_DEGERLI = {'-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env'}
@@ -337,6 +337,12 @@ def yazma_hedefleri(ad, argumanlar):
             elif a.startswith(uzun + '='):
                 hedefler.append(a.split('=', 1)[1])
         return hedefler
+    if ad in ('new-item', 'ni') and '-whatif' not in map(str.lower, argumanlar):
+        degerler, konumlu = ps_ayir(argumanlar, {'-path': 'yol', '-name': 'ad', '-itemtype': 'tur', '-type': 'tur'})
+        if not 'file'.startswith(degerler.get('tur', '').lower()):  # klasör ya da bağlantı
+            return []
+        yollar = degerler.get('yol', ''.join(konumlu[:1])).split(',')
+        return [os.path.join(y, degerler['ad']) for y in yollar] if 'ad' in degerler else yollar
     if ad in YAZAN:
         if '-whatif' in map(str.lower, argumanlar):
             return []
