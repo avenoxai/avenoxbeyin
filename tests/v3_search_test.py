@@ -787,6 +787,65 @@ class SearchTest(unittest.TestCase):
         core.fill(self.store)
         self.assertNotIn(b"zorblatul", index.read_bytes())
 
+    def test_deleting_8192_passage_chat_trace_leaves_no_ghost_postings_or_neighbor_loss(self):
+        def make_store(label):
+            root = Path(self.tmp.name) / label
+            vault, state = root / "vault", root / "state"
+            vault.mkdir(parents=True)
+            store = runtime.MemoryStore(state, vault)
+            self.addCleanup(store.close)
+            return vault, state, store
+
+        def drain(store):
+            while core.fill(store) > 0:
+                pass
+
+        # Odd rowid (note=1): deleting an 8192-passage chat_trace must remove passages 1..8191.
+        vault1, state1, store1 = make_store("odd-rowid")
+        paras = ["p"] * (1 << core.BITS)
+        paras[500] = "gizlikelime500"
+        big_text = "\n\n".join(paras)
+        (vault1 / "trace.md").write_text(big_text, encoding="utf-8")
+        store1.ingest({"id": "trace", "source": "trace.md", "text": big_text, "facts": {}, "kind": "note",
+                       "chat_trace": True, "status": "active", "updated_at": "2026-10-11T10:00:00Z",
+                       "visibility": "private"})
+        drain(store1)
+        index1 = state1 / core.INDEX
+        self.assertIn(b"gizlikelime500", index1.read_bytes())
+        with closing(sqlite3.connect(store1.database)) as db, db:
+            db.execute("DELETE FROM records WHERE id='trace'")
+        drain(store1)
+        self.assertNotIn(b"gizlikelime500", index1.read_bytes())
+        (vault1 / "ic.md").write_text("Tek paragraf not.", encoding="utf-8")
+        store1.ingest({"id": "ic", "source": "ic.md", "text": "Tek paragraf not.", "facts": {}, "kind": "note",
+                       "status": "active", "updated_at": "2026-10-11T10:00:00Z", "visibility": "internal"})
+        drain(store1)
+        self.assertEqual(store1.context_for("claude", "gizlikelime500", explicit=True)["records"], [])
+        self.assertEqual(store1.context_for("claude", "gizlikelime500", strict=True)["records"], [])
+
+        # Even rowid (note=2): deleting an 8192-passage chat_trace must not delete note=3 passage 0.
+        vault2, state2, store2 = make_store("even-rowid")
+        paras2 = ["p"] * (1 << core.BITS)
+        paras2[0] = "ortakkelime999"
+        big_text2 = "\n\n".join(paras2)
+        for name, text, extra in (
+            ("n1.md", "ilk not", {}),
+            ("n2.md", big_text2, {"chat_trace": True}),
+            ("n3.md", "ortakkelime999 ucuncu notta", {}),
+        ):
+            (vault2 / name).write_text(text, encoding="utf-8")
+            store2.ingest({"id": name[:-3], "source": name, "text": text, "facts": {}, "kind": "note",
+                           "status": "active", "updated_at": "2026-10-11T10:00:00Z",
+                           "visibility": "internal", **extra})
+        drain(store2)
+        self.assertEqual(sorted(r["id"] for r in store2.context_for("claude", "ortakkelime999", explicit=True)["records"]),
+                         ["n2", "n3"])
+        with closing(sqlite3.connect(store2.database)) as db, db:
+            db.execute("DELETE FROM records WHERE id='n2'")
+        drain(store2)
+        self.assertEqual([r["id"] for r in store2.context_for("claude", "ortakkelime999", explicit=True)["records"]],
+                         ["n3"])
+
 
 if __name__ == "__main__":
     unittest.main()
