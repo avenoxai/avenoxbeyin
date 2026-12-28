@@ -399,6 +399,112 @@ class HookWiringTest(StoreCase):
         self.assertIn(marker, follow)
         self.assertEqual('Unrelated background.' in first, 'Unrelated background.' in follow)
 
+class SyncedRecheckTest(StoreCase):
+    """The check after the answer reads only the selected notes when sync certified the index."""
+    NOTES = dict(deploy='Quartz deploy steps: push to main, the site server pulls.',
+                 pricing='Quartz site pricing: deploy the yearly plan at ninety dollars.')
+
+    def setUp(self):
+        super().setUp()
+        self.answers.update(deploy=0.9, pricing=0.05, newer=0.05)
+        self.config()
+
+    def note(self, ident, text, **fields):
+        fields = dict(dict(id=ident, title=ident, project='alpha'), **fields)
+        head = ''.join(f'{k}: {v}\n' for k, v in fields.items())
+        (self.vault / (ident + '.md')).write_text(f'---\n{head}---\n{text}\n', encoding='utf-8')
+
+    def sync(self):
+        from beyin_v3_sync import SyncEngine
+        self.assertEqual(SyncEngine(self.vault, self.state).sync()['status'], 'succeeded')
+
+    def seed(self):
+        for ident, text in self.NOTES.items():
+            self.note(ident, text)
+        self.sync()
+
+    def run_auto(self, change=lambda: None):
+        """The delivered context and how many full index reads followed the answer."""
+        reads, answered = [], []
+        full = self.store._records
+
+        def counted():
+            reads.extend(answered)
+            return full()
+
+        def answer(*args):
+            change()
+            answered.append(True)
+            return self.transport(*args)
+
+        context = self.store.context_for('claude', QUERY, project='alpha', strict=True, budget_chars=6000)
+        self.assertIn('deploy', self.ids(context))
+        with patch.object(self.store, '_records', counted):
+            result = advisor.auto_context(self.store, 'claude', QUERY, context, project='alpha',
+                                          budget_chars=6000, transport=answer)
+        self.assertTrue(answered)
+        return result, len(reads)
+
+    def test_no_full_read_after_the_answer(self):
+        self.seed()
+        result, reads = self.run_auto()
+        self.assertEqual(self.ids(result), ['deploy'])
+        self.assertEqual(reads, 0)
+        for ids in (set(), {'deploy', 'pricing', 'gone'}):
+            self.assertEqual(advisor._eligible(self.store, 'alpha', ids),
+                             advisor._eligible(self.store, 'alpha', ids, self.store._records()))
+
+    def test_a_supersedes_edge_keeps_the_full_read_and_the_same_result(self):
+        self.note('old', 'Retired wording.')
+        self.note('newer', 'Unrelated replacement.', supersedes='["old"]')
+        self.seed()
+        result, reads = self.run_auto()
+        self.assertEqual(self.ids(result), ['deploy'])
+        self.assertEqual(reads, 1)
+
+    def rewrite_row(self, **fields):
+        with self.store._connect() as db:
+            payload, = db.execute("SELECT payload FROM records WHERE id='deploy'").fetchone()
+            db.execute("UPDATE records SET payload=? WHERE id='deploy'", (json.dumps(dict(json.loads(payload), **fields)),))
+
+    def delete_row(self):
+        with self.store._connect() as db:
+            db.execute("DELETE FROM records WHERE id='deploy'")
+
+    def supersede(self):
+        self.record('newer', 'Unrelated replacement.', project='alpha', supersedes=['deploy'])
+
+    def test_a_note_withdrawn_in_the_index_during_the_call_is_not_delivered(self):
+        # The file stays as it was, so only the second read of the index can tell.
+        for name, change in [('private', lambda: self.rewrite_row(visibility='private')),
+                             ('moved', lambda: self.rewrite_row(project='beta')),
+                             ('deleted', self.delete_row), ('superseded', self.supersede)]:
+            with self.subTest(name):
+                self.setUp()
+                self.seed()
+                result, _reads = self.run_auto(change)
+                self.assertNotIn('deploy', self.ids(result))
+
+    def test_the_selected_rows_alone_withdraw_a_note_that_a_sync_changed(self):
+        def rewrite(**fields):
+            self.note('deploy', self.NOTES['deploy'], **fields)
+            self.sync()
+
+        def delete():
+            (self.vault / 'deploy.md').unlink()
+            self.sync()
+
+        for name, change in [('private', lambda: rewrite(visibility='private')),
+                             ('moved', lambda: rewrite(project='beta')), ('deleted', delete)]:
+            with self.subTest(name):
+                self.setUp()
+                self.seed()
+                # The file check would catch these too; hold it open so the index read decides.
+                with patch.object(advisor, '_fresh', return_value=True):
+                    result, reads = self.run_auto(change)
+                self.assertNotIn('deploy', self.ids(result))
+                self.assertEqual(reads, 0)
+
 class AuditLogTest(DeploymentCase):
     def test_audit_logs_each_note_without_text_once_it_is_enabled(self):
         self.config()
