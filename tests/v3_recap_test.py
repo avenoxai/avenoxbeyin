@@ -590,16 +590,24 @@ class DailySummaryTest(InstalledVault):
         self.seed('notes/guvensiz-bozuk.md', '---\ntrusted: false\ntitle: "kapanmamis\n---\nGüvensiz.\n')
         self.seed('Kasa/kasa-bozuk.md', '---\ntitle: "kapanmamis\n---\nKasa.\n')
         self.seed('notes/normal-gizli.md', '---\nvisibility: private\n---\nGizli normal.\n')
+        self.seed('notes/gizli-kapanmamis.md', '---\ntitle: "kapanmamis\ntags:\n- gizli\nGizli.\n')
+        for encoding in ('utf-16', 'cp1254'):
+            for name, mark in (('okunmaz', 'konu: şğı'), ('gizli', 'görünürlük: gizli'), ('guvensiz', 'konu: ş\ntrust: untrusted')):
+                (self.vault / f'notes/{name}-{encoding}.md').write_bytes(f'---\n{mark}\ntitle: "x\n---\nG\n'.encode(encoding))
         text = self.human()
         attention = self.section(text, ATTENTION)
+        for encoding in ('utf-16', 'cp1254'):
+            self.assertIn(f'"notes/okunmaz-{encoding}.md" dosyası bozuk metin kodlaması', attention)
+            self.assertNotIn(f'gizli-{encoding}', text)
+            self.assertNotIn(f'guvensiz-{encoding}', text)
         for source in ('notes/bozuk-yaml.md', 'notes/kapanmamis.md'):
             self.assertIn(f'- "{source}" notunun üst bilgi bölümü okunamadı; dosyayı açıp başındaki "---" alanını düzeltin.', attention)
-        for hidden in ('gizli-bozuk.md', 'guvensiz-bozuk.md', 'kasa-bozuk.md', 'normal-gizli.md'):
+        for hidden in ('gizli-kapanmamis.md', 'gizli-bozuk.md', 'guvensiz-bozuk.md', 'kasa-bozuk.md', 'normal-gizli.md'):
             self.assertNotIn(hidden, text)
         allowed = recap.source_filter(self.vault, self.state)
-        check = getattr(allowed, 'unreadable', allowed)
         for hidden_source in ('notes/gizli-bozuk.md', 'notes/guvensiz-bozuk.md', 'Kasa/kasa-bozuk.md'):
-            self.assertFalse(check(hidden_source), hidden_source)
+            self.assertFalse(allowed(hidden_source, broken=True), hidden_source)
+        self.assertFalse(allowed('notes/bozuk-yaml.md'))  # its text stays out, only its name is shown
 
     def test_recap_keeps_harness_sessions_distinct_and_labels_receipt_claims(self):
         self.seed('notes/visible.md', '# Visible\n')
