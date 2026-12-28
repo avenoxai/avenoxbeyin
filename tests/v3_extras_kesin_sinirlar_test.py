@@ -238,6 +238,11 @@ class KesinSinirlarTest(unittest.TestCase):
             'curl -do.py https://example.com', 'curl -uoya:o.py https://example.com', 'curl -HX-Foo:o.py https://example.com',
             'wget -O- https://example.com/a.py', 'wget -PO.py https://example.com/a', 'wget -oO.py https://example.com/a.md'))
 
+    def test_both_streams_into_a_file(self):
+        self.hepsi('no-code-in-vault', ('echo x >&a.py', 'echo x >& a.py', 'python a.py >&notlar/b.sh; ls'))
+        self.hepsi(None, ('python a.py >&2', 'python a.py 2>&1 | tee a.md', 'python a.py >&- b.py', 'python a.py 1>& 2 b.py',
+                          'echo x >&a.md', 'echo x >&../proje/a.py', 'python a.py >&$fd'))
+
     def test_directory_is_followed_back(self):
         yer = self.proje.as_posix()
         self.hepsi('no-code-in-vault', (f'cd {yer} && cd - && echo x > a.py', f'pushd {yer}; ls; popd; echo x > a.py'))

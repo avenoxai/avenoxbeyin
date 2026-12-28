@@ -153,6 +153,7 @@ def parcala(komut, powershell=False):
                 i += 1
             if i + 1 < n and komut[i + 1] == '&':  # 2>&1
                 i += 1
+                yaz = not re.match(r'[ \t]*[\d-]', komut[i + 1:i + 9])  # >&a.py, &> ile aynıdır: iki akış da dosyaya
                 while i + 1 < n and (komut[i + 1].isdigit() or komut[i + 1] == '-'):
                     i += 1
             else:
