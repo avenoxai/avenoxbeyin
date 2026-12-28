@@ -1222,6 +1222,11 @@ def cmd_kontrol(args: argparse.Namespace) -> int:
     policy_status = "unknown"
     policy_ok = False
     mesajlar: list[str] = []
+    # Kapatılmış kimlik klasörü eksik değildir; `ozet` onsuz da çıkar.
+    companion_ok = core is not None and (companion is not None or not core["beyin_v3_companion"].enabled(vault))
+    if core is not None and not companion_ok:
+        mesajlar.append("Kimlik klasörü seçilemedi: hiç yok, birden çok aday var ya da bir bağlantı. "
+                        f"Kasada tek bir '{core['beyin_v3_companion'].DEFAULT_DIRECTORY}' klasörü bırak.")
     if core is not None:
         try:
             pol = core["beyin_v3_jev"].read_remote_policy(vault)
@@ -1237,7 +1242,7 @@ def cmd_kontrol(args: argparse.Namespace) -> int:
     if cfg_err:
         mesajlar.append(_dosya_mesaji(config_path, CONFIG_BICIM))
 
-    ok = companion is not None and policy_ok and cfg_err is None
+    ok = companion_ok and policy_ok and cfg_err is None
     result = {
         "status": "ok" if ok else "needs_attention",
         "vault_ok": vault_ok,

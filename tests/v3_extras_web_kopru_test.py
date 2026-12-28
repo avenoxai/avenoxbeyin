@@ -167,6 +167,8 @@ class OzetTest(WebKopruCase):
                                                "--json").stdout)
                 check = json.loads(self.run_cli("kontrol", "--vault", vault, "--json").stdout)
                 self.assertEqual(check["companion_found"], expected in folders)
+                fine = expected in folders or label == "switched off"
+                self.assertEqual((check["status"], "mesajlar" in check), ("ok" if fine else "needs_attention", not fine))
                 if expected == "ambiguous_companion":
                     self.assertEqual(info.get("error"), expected)
                 else:
