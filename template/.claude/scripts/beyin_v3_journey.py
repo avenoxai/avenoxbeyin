@@ -95,10 +95,14 @@ def _first_day(record, keys):
     return next((day.isoformat() for day in days if day), None)
 
 
+def _written_month(token: str) -> int:
+    return _MONTH_NAMES.get(token.replace('İ', 'i').lower()) or (int(token) if token.isascii() and token.isdigit() else 0)
+
+
 def _first_inline_date(text: str) -> date | None:
     text = unicodedata.normalize('NFC', text)
     found = [(match.start(), match[1], match[2], match[3]) for match in _INLINE_ISO_DAY_RE.finditer(text)]
-    found += [(match.start(), match[3], _MONTH_NAMES.get(match[2].replace('İ', 'i').lower(), 0), match[1])
+    found += [(match.start(), match[3], _written_month(match[2]), match[1])
               for match in _WRITTEN_DATE_RE.finditer(text) if match[1]]
     found += [(match.start(), match[4], match[3], match[1]) for match in _DAY_FIRST_RE.finditer(text)]
     for _, year, month, day in sorted(found, key=lambda item: item[0]):
@@ -164,7 +168,7 @@ _FIELD_PREFIX = re.compile(r'^(?:(?:[-*+]|\d+[.)])[ \t]+)?(?:\[[ xX]\][ \t]*)?')
 
 
 def _closing_date(value: str) -> date | None:
-    value = value.strip()
+    value = unicodedata.normalize('NFC', value.strip())
     if value.startswith('(') and value.endswith(')'):
         value = value[1:-1].strip()
     return _verifiable_date(value) or (_first_inline_date(value) if _WRITTEN_DATE_RE.fullmatch(value) else None)
