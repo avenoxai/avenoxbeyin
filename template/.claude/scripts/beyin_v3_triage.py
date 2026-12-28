@@ -498,8 +498,17 @@ def _carried(title):
     return unicodedata.normalize('NFC', title) == OPEN_HEADING.lstrip('# ')
 
 
+def _says_closed(topic):
+    """A topic left in the active section after its own status said "✅ Kapandı 2026-12-20", as journey counts it."""
+    from beyin_v3 import CLOSED_TASK_STATUSES
+    own = re.split(r'(?m)^####', topic)[0].split('\n')[1:]  # what follows a #### is a part of the topic
+    # Both labels as Durum: "Status: closed circuit pump" is open work.
+    return _closed_by_body([re.sub(r'(?i)^(?:[-*+][ \t]+| {0,3})(\**)(?:status|durum)\b', r'\1durum', line) for line in own],
+                           CLOSED_TASK_STATUSES)
+
+
 def _thread_topics(text):
-    """Active ### topics, falling back to top-level list items."""
+    """Active ### topics, falling back to top-level list items. A topic whose own status is closed is none."""
     from beyin_v3_compact import _frontmatter_end
     lines = re.split(r'\r\n?|\n', text)  # as the opening: no reader sees a code block that starts behind U+2028
     topics, bullets = [], []
@@ -515,10 +524,10 @@ def _thread_topics(text):
             elif not heading:
                 above.append(line)
         bullets += _bullet_topics(above)
-    if all(_carried(body[0]) for body in topics):
-        yield from bullets
-    for body in topics:
-        yield body[0], '\n'.join(body)
+    found = [(body[0], '\n'.join(body)) for body in topics]
+    if all(_carried(title) for title, _ in found):
+        found = bullets + found
+    yield from (topic for topic in found if not _says_closed(topic[1]))
 
 
 def scan_stale_threads(vault: Path, now: float, stale_days: int = 14, state: Path | None = None) -> dict:
@@ -611,7 +620,8 @@ def _active_thread_count(lines):
     active_text = '\n'.join(active)
     titles = re.findall(r'(?m)^###[ \t]+(\S.*?)[ \t]*$', active_text)
     if not all(map(_carried, titles)):
-        return len(titles)
+        cards = re.split(r'(?m)^(?=###[ \t]+\S)', active_text)[1:]
+        return sum(not _says_closed(card) for card in cards)
     labels = len(re.findall(r'(?i)\*\*(?:status|durum):\*\*[ \t]*(?:[^\w\n]*)[ \t]*(?:active|aktif)', active_text))
     return labels + len(titles) if labels else sum(1 for _ in _thread_topics('\n'.join(lines)))
 
