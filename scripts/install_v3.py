@@ -1079,10 +1079,14 @@ def _reject_windows_drive_state(state):
 def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", legacy_hashes=None,
              legacy_skill_hashes=None, migration=None, migration_plan=None, accept_customized=(),
              keep_customized=(), exclude_components=(), include_components=(), rebind_state=False,
-             restore_changed=False, restore_deleted=False):
+             restore_changed=False, restore_deleted=False, index_exclude_dirs=(), index_exclude_root_dirs=()):
     vault, state = vault.resolve(), state.resolve()
     if not vault.is_dir() or inside_root(state, vault):
         raise ValueError("Existing vault and state outside vault required")
+    if (index_exclude_dirs or index_exclude_root_dirs) and not (uninstall or plan_only):
+        with runtime_modules():
+            import beyin_v3_index as index_settings
+            index_settings.plan_lists(state, vault, index_exclude_dirs, (), index_exclude_root_dirs)
     if not (uninstall or plan_only):
         # A Windows redirect may appear only after mkdir. Pin and check the final location.
         state.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -1835,6 +1839,14 @@ Before cloning, installing or building code check that the target is outside the
         if moved:
             raise ValueError('Installation changed while this install was planned (' + ', '.join(moved[:3]) +
                              '); nothing was changed. Run the installer again.')
+        saved_exclusions = None
+        if index_exclude_dirs or index_exclude_root_dirs:
+            # Save exclusions before hooks can start the first scan, after ownership, lock, and conflict checks pass.
+            try:
+                saved_exclusions = save_index_exclusions(vault, state, index_exclude_dirs, index_exclude_root_dirs)
+            except OSError as exc:
+                raise ValueError('The index exclusion list was not written (' + type(exc).__name__ +
+                                 '); nothing was installed') from exc
         # First of all: once a hidden file is back, a run after a stop no longer sees that they were lost.
         if lost_parts and not os.path.lexists(vault / ".beyin-parts.json"):
             updater.atomic(vault / ".beyin-parts.json", jbytes({"version": 1, "parts": lost_parts}))
@@ -1876,7 +1888,7 @@ Before cloning, installing or building code check that the target is outside the
     notes = {'removed_bytecode': sorted(path.relative_to(vault).as_posix() for path in stale_bytecode),
              'restored_changed': restored_changed, 'restored_deleted': sorted(restored),
              'settings_notice': settings_notice, 'rebound': rebound, 'rebound_next': steps, 'launcher': launcher,
-             'rebind_repaired': repaired,
+             'rebind_repaired': repaired, 'index_exclusions': saved_exclusions,
              # V2 flush runs that died: what they were summarizing most likely never reached daily/.
              'orphaned_legacy_state': migrated.get('orphaned_legacy_state'),
              'stale_legacy_locks': migrated.get('stale_legacy_locks'), 'retired_foreign_hooks': retired_foreign}
@@ -2033,7 +2045,7 @@ def _finish_resumed_install(vault, state, exclusions, options):
 def install(vault, state, uninstall=False, plan_only=False, version=None, legacy_hashes=None,
             legacy_skill_hashes=None, accept_customized=(), keep_customized=(),
             exclude_components=(), include_components=(), rebind_state=False, restore_changed=False,
-            restore_deleted=False):
+            restore_deleted=False, index_exclude_dirs=(), index_exclude_root_dirs=()):
     """restore_changed: where the user changed Beyin's own text (its block in AGENTS.md, a managed skill),
     keep a copy of their version in the state folder and put the installed text back instead of stopping.
     restore_deleted: write a managed file again that somebody removed."""
@@ -2056,7 +2068,8 @@ def install(vault, state, uninstall=False, plan_only=False, version=None, legacy
     options = dict(version=version, legacy_hashes=legacy_hashes, legacy_skill_hashes=legacy_skill_hashes,
                    accept_customized=accept_customized, keep_customized=keep_customized,
                    exclude_components=exclude_components, include_components=include_components,
-                   rebind_state=rebind_state, restore_changed=restore_changed, restore_deleted=restore_deleted)
+                   rebind_state=rebind_state, restore_changed=restore_changed, restore_deleted=restore_deleted,
+                   index_exclude_dirs=index_exclude_dirs, index_exclude_root_dirs=index_exclude_root_dirs)
     if plan_only or uninstall:
         return _install(vault, state, uninstall, plan_only, **options)
     if (Path(state).resolve() / 'update-journal.json').exists():
@@ -2067,6 +2080,11 @@ def install(vault, state, uninstall=False, plan_only=False, version=None, legacy
             exclusions = load_module('beyin_install_exclusions', ENGINE / 'beyin_v3_exclusions.py')
             # A misspelt component stops the rerun before the journal is touched, as it stops an install.
             exclusions.validate_exclusions([*exclude_components, *include_components])
+            if index_exclude_dirs or index_exclude_root_dirs:
+                with runtime_modules():
+                    import beyin_v3_index as index_settings
+                    index_settings.plan_lists(Path(state).resolve(), Path(vault).resolve(),
+                                              index_exclude_dirs, (), index_exclude_root_dirs)
         # recover refuses a file edited since a rollback stopped; rollback finishes its own journal and keeps it.
         finish = updater.rollback if pending.get('direction') == 'rollback' else updater.recover
         result = finish(vault, state)
@@ -2074,6 +2092,13 @@ def install(vault, state, uninstall=False, plan_only=False, version=None, legacy
             result = dict(result, install_resumed=True)
             if exclusions is not None:
                 result.update(_finish_resumed_install(vault, state, exclusions, options))
+                if index_exclude_dirs or index_exclude_root_dirs:
+                    try:
+                        result['index_exclusions'] = save_index_exclusions(
+                            vault, state, index_exclude_dirs, index_exclude_root_dirs)
+                    except OSError as exc:
+                        raise ValueError('The index exclusion list was not written (' + type(exc).__name__ +
+                                         '); nothing was installed') from exc
             return result
         # A stopped uninstall is finished first; the install that was asked for runs below.
     with runtime_modules():
@@ -2330,23 +2355,13 @@ def main():
                                                  args.uninstall)
         if not (args.uninstall or args.rebind_state):
             stop_moved_vault(args.vault.resolve(), Path(selected_state).resolve())
-        saved = None
-        if (args.index_exclude_dir or args.index_exclude_root_dir) and not args.plan:
-            # Save exclusions before hooks can start the first scan, even if installation then fails.
-            try:
-                saved = save_index_exclusions(args.vault, selected_state, args.index_exclude_dir,
-                                              args.index_exclude_root_dir)
-            except OSError as exc:
-                raise ValueError('The index exclusion list was not written (' + type(exc).__name__ +
-                                 '); nothing was installed') from exc
         result = install(args.vault, selected_state, args.uninstall,
                          version=args.version,
                          plan_only=args.plan, accept_customized=accepted, keep_customized=kept,
                          exclude_components=args.exclude_component, include_components=args.include_component,
                          # Only a full install restores missing files by default.
-                         rebind_state=args.rebind_state, restore_changed=args.restore_changed, restore_deleted=True)
-        if saved is not None:
-            result['index_exclusions'] = saved
+                         rebind_state=args.rebind_state, restore_changed=args.restore_changed, restore_deleted=True,
+                         index_exclude_dirs=args.index_exclude_dir, index_exclude_root_dirs=args.index_exclude_root_dir)
         if args.launcher_default:
             options = ['install', '--default', args.launcher_default]
             if args.launcher_add_path:
