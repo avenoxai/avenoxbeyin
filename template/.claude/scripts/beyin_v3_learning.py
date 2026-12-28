@@ -41,12 +41,12 @@ _LEARNING_LABEL = _pattern(
 _INLINE_LABEL = _pattern(
     r"(?<=[.!?…;)\]\"”»`*])[ \t]+(?=[*_]{0,3}(?=[ÖOKL])"
     r"(?i:(?:[öo][ğg]renilen|kalici[ \t]+[öo][ğg]renim)(?:ler)?|(?:lessons?[ \t]+)?learned)[*_]{0,3}:)")
-# "yok, rutin iş" ends the answer, "yok, ama ..." and "No. 5" do not.
+# "yok, rutin iş" and "yok çünkü rutin" end the answer, "yok, ama ..." and "No. 5" do not.
 _NO_LEARNING = _pattern(
-    r"(?:(?:kalici\s+)?(?:öğrenim|ogrenim|ders)(?:ler)?\s+)?"
-    r"(?:yok(?:tur)?|hi[çc]\s+yok|hi[çc]biri|bulunmuyor|bulunmadi|none|nothing|no(?!\.\s+\d)|n/?a|-+)"
+    r"(?:(?:(?:kalici|yeni(?:\s+bir)?)\s+)?(?:öğrenim|ogrenim|ders|[şs]ey)(?:ler)?\s+)?"
+    r"(?:yok(?:tur)?|hi[çc]\s+yok|hi[çc]biri|bulunmuyor|bulunmadi|none|nothing|no(?!\.\s+\d)|n/?a|[-\u2013\u2014]+)"
     r"[*_`]*(?:\s*\((?P<reason>[^()]*)\))?"
-    r"(?:\s*(?P<end>[.!,;]|\s[-\u2013\u2014])\s++"
+    r"(?:\s*(?P<end>[.!,;]|\s[-\u2013\u2014]|(?=\s(?:[çc]ünk[üu]|because)\b))\s++"
     r"(?!(?:ama|ancak|fakat|lakin|yine\s+de|yaln[ıi]z(?:ca)?|but|except|however)\b).*)?", re.I)
 _REVIEW_LIMIT = 10
 _REVIEW_RECEIPT_CHARS = 16 * 1024
