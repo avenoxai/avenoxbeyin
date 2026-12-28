@@ -809,7 +809,7 @@ def status(vault, state, target=None, everything=False):
         current = fs_id(entry['root'])
         rows.append(dict(entry, state='ok' if _same_identity(entry['root'], entry, current) else
                          ('missing' if not os.path.isdir(entry['root']) else 'changed')))
-    snapshots = {h: _client(h, state) for h in HARNESSES}
+    snapshots = {h: _client(h, state, vault) for h in HARNESSES}
     here = {'folder': folder}
     if bridge.vault_owned(Path(folder), Path(_real(vault))):
         here['state'] = 'vault'

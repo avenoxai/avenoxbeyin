@@ -1291,6 +1291,11 @@ class BridgeKapiTest(InstalledBase):
         before = [path.read_bytes() for path in files]
         copy = self.root / 'Kopya Kasa'
         shutil.copytree(self.vault, copy, symlinks=True)
+        copied_status = json.loads(self.cli('durum', '--json', vault=copy, code=None).stdout)
+        self.assertEqual(copied_status['status'], 'other_vault')
+        self.assertEqual(copied_status['clients']['claude'], 'other')
+        copied_human = self.cli('durum', vault=copy, code=None).stdout
+        self.assertNotIn('bridge --install ile bu kasadan yeniden kur', copied_human)
         for arguments in (('kapi', 'kur', '--istemci', 'claude'), ('kapi', 'kaldir'), ('ayir',)):
             result = self.cli(*arguments, vault=copy, code=1)
             self.assertIn('başka bir kasaya ait', result.stderr)
