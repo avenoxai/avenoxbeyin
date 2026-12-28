@@ -62,6 +62,12 @@ METIN_PROGRAM = {'notify-send', 'gh', 'test', '[', '[[', 'pytest', 'beyin.py', '
 METIN_SECENEK = re.compile(r'--(?:not|notes?|neden|body|title|message|msg|metin|mesaj|aciklama|description|desc|subject|konu|baslik'
                            r'|ders|kanit|text|yorum|ozet|summary|reason|comment|karar|cevap|soru|dene)$')
 GIT_DEGERLI = {'-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env'}
+# Bakılan uzun seçenekler ve onlarla aynı başlayanlar; git, tek seçeneğe uyan kısaltmayı kabul eder (reset --har)
+GIT_UZUN = {alt: secenekler.split() for alt, secenekler in {
+    'push': '--force --force-with-lease --force-if-includes --follow-tags --mirror --dry-run --delete --no-dry-run --no-delete',
+    'reset': '--hard', 'clean': '--force --dry-run --no-dry-run', 'branch': '--delete --force --format', 'worktree': '--force',
+    'checkout': '--force --ours --theirs --track --orphan --overlay --overwrite-ignore', 'switch': '--force --force-create --discard-changes --detach',
+    'restore': '--staged --source --worktree', 'rm': '--cached --dry-run'}.items()}
 YEREL_KAYNAK = re.compile(r'HEAD\b|@(?:$|[~^])')
 GIT_METIN = {'commit', 'tag', 'notes', 'log', 'grep', 'merge', 'show'}
 
@@ -605,6 +611,12 @@ def crontab(args, d, giris):
         raise Durdu('crontab -r')
 
 
+def git_uzun(alt, sozcuk):
+    ad = sozcuk.split('=')[0]
+    uyan = [a for a in GIT_UZUN.get(alt, ()) if a.startswith(ad)]
+    return uyan[0] if len(uyan) == 1 else ad
+
+
 def git(args, d, giris):
     secenekler, args = ayir(args, GIT_DEGERLI)
     if not args:
@@ -622,7 +634,7 @@ def git(args, d, giris):
     son = next((i for i, s in enumerate(kalan) if s.yazi == '--'), None)
     sonrasi = [] if son is None else [s.yazi for s in kalan[son + 1:]]
     once = kalan if son is None else kalan[:son]
-    uzun = {s.yazi.split('=')[0] for s in once if s.yazi.startswith('--')}
+    uzun = {git_uzun(alt, s.yazi) for s in once if s.yazi.startswith('--')}
     kisa = harfler(once, {'clean': 'e', 'push': 'o', 'checkout': 'bB', 'switch': 'cC', 'restore': 's'}.get(alt, ''))
     adlar = [s.yazi for s in once if not s.yazi.startswith('-')]
     deneme = ('--dry-run' in uzun or 'n' in kisa) and '--no-dry-run' not in uzun  # --no-dry-run denemeyi kapatır

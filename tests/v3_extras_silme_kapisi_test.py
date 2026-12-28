@@ -284,6 +284,14 @@ class SilmeKapisiTest(unittest.TestCase):
             'touch .kilit; make; rm -f .kilit', "cat > g.json <<'E'\n{}\nE\npython3 b.py g.json; rm g.json",
             'cp /tmp/z.ts tests/; npx t tests/z.ts; rm -f tests/z.ts'], False)
 
+    def test_abbreviated_git_options(self):
+        self.hepsi(('git reset --har', 'git push --force-w', 'git push --force-w=a:b', 'git push --mir', 'git push --del origin a',
+                    'git clean --forc', 'git clean --dry --no-dry --f', 'git branch --del --force a', 'git worktree remove --f ../a',
+                    'git checkout --forc a', 'git switch --disc a', 'git restore --st --work a'), True)
+        self.hepsi(('git push --force-i origin a', 'git push --dry --force', 'git clean --dr -f', 'git rm --cach a', 'git restore --stag a',
+                    'git push --forc', 'git switch --forc a',  # git de "ambiguous option" der, çalıştırmaz
+                    'git checkout --our a.py', 'git push --follow origin a'), False)
+
     def test_dd_only_stops_for_devices(self):
         self.hepsi([
             'dd if=/dev/zero of=/dev/sda bs=1M', 'dd if=/dev/zero of=/dev/nvme0n1',
