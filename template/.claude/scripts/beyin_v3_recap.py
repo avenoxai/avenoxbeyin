@@ -313,6 +313,7 @@ def _unreadable_day(raw) -> str | None:
 def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], list[dict], bool]:
     """Split trusted open tasks by due date."""
     try:
+        import beyin_v3
         from beyin_v3 import (CLOSED_TASK_STATUSES, RETIRED_STATUSES, _marker, _status_word, _trusted_record,
                               effective_visibility, iso_date_text)
         from beyin_v3_hygiene import fold
@@ -327,6 +328,7 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
     closed_statuses = CLOSED_TASK_STATUSES | RETIRED_STATUSES
     open_tasks, overdue_tasks = {}, {}
     incomplete = False
+    is_form = getattr(beyin_v3, 'is_task_form', lambda record: False)  # an older core
     for (payload,) in rows:
         try:
             record = json.loads(payload)
@@ -335,7 +337,7 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
         if not isinstance(record, dict):
             incomplete = True
             continue
-        if (record.get('id') in superseded or not _trusted_record(record)
+        if (record.get('id') in superseded or is_form(record) or not _trusted_record(record)
                 or effective_visibility(record) not in ('public', 'internal')):
             continue
 
