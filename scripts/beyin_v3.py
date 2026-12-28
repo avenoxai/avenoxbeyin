@@ -1010,17 +1010,24 @@ def damaged_entry(name, location, exc, path=None):
     return {'file': name, 'location': location, 'reason': reason[:240], 'repair': repair}
 
 
-def doctor_state_json(path, damaged):
-    """A state JSON object for doctor, or None when absent. A damaged one is added to damaged."""
+def doctor_state_json(path, damaged, refused_files, read=None):
+    """Keep a refused read separate from evidence of damage."""
     try:
-        if not os.path.lexists(path):
+        try:
+            path.lstat()  # lexists also returns False on access denied
+        except FileNotFoundError:
             return None
-        value = json.loads(Path(path).read_bytes().decode('utf-8-sig'))
+        if read is not None:
+            return read()
+        value = json.loads(path.read_bytes().decode('utf-8-sig'))
         if not isinstance(value, dict):
             raise ValueError('expected a JSON object, found ' + type(value).__name__)
         return value
     except (OSError, ValueError, RecursionError) as exc:
-        damaged.append(damaged_entry(Path(path).name, 'state', exc))
+        if isinstance(exc, PermissionError) and not os.path.isdir(path):  # Windows also refuses to open a folder
+            refused_files.append(path.name)
+        else:
+            damaged.append(damaged_entry(path.name, 'state', exc, path if read else None))
         return None
 
 
@@ -3236,7 +3243,7 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
         elif args.command == "doctor":
             from beyin_v3_hook_done import summary as hook_done_summary
             # A damaged file is named with its repair and the rest of doctor still runs.
-            damaged = []
+            damaged, refused_files = [], []
             done = {'acknowledged_events': 0, 'lifecycle': {}}  # unknown while the index is damaged
             if doctor_index_damage is None:
                 try:
@@ -3288,7 +3295,7 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 if not gate and filename == 'receipt-gaps.json':
                     result[filename] = None
                     continue
-                result[filename] = doctor_state_json(state / filename, damaged)
+                result[filename] = doctor_state_json(state / filename, damaged, refused_files)
             # Doctor output reaches agents: only the count of such notes (#963), `sync` names the path.
             health = result["hook-health.json"] or {}
             hook_sync = health.get("sync") if isinstance(health.get("sync"), dict) else None
@@ -3380,12 +3387,12 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                     result['repeated_rules'] = []
             result['tracked_machine_files'] = tracked_machine_files(vault)
             result['state_location'] = _report(lambda: state_location(vault, state), warnings=[])
-            manifest_data = doctor_state_json(state / 'v3-install.json', damaged) or {}
+            manifest_data = doctor_state_json(state / 'v3-install.json', damaged, refused_files) or {}
             if not isinstance(manifest_data.get('files', {}), dict):
                 damaged.append(damaged_entry('v3-install.json', 'state', ValueError('"files" is not a JSON object')))
                 manifest_data = {}
             # Only its one optional list is read on every sync; a damaged marker leaves receipt views as they are.
-            doctor_state_json(state / 'v2-migration.json', damaged)
+            doctor_state_json(state / 'v2-migration.json', damaged, refused_files)
             result['kept_legacy_runners'] = manifest_data.get('kept_legacy', [])
             result['excluded_components'] = manifest_data.get('excluded_components', [])
             SyncEngine = load_sync()
@@ -3460,11 +3467,8 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                                  'Enable with: beyin.py preferences --secret-filter on']}
             import beyin_v3_releases as releases
             result['updates'] = releases.status(vault, state)
-            try:
-                releases.preferences(state)
-            except (ValueError, OSError, RecursionError) as exc:
-                name = 'release-preferences.json'
-                damaged.append(damaged_entry(name, 'state', exc, state / name))
+            doctor_state_json(state / 'release-preferences.json', damaged, refused_files,
+                              lambda: releases.preferences(state))
 
             from beyin_v3_secrets import health as secret_filter_health
             result['secret_filter'] = secret_filter_health(state)
@@ -3706,12 +3710,14 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 or result['validity']['ignored_rejection_count'] or result['validity'].get('error')
                 or result['project_scopes'].get('status') in ('error', 'warning')
                 or result['updates'].get('status') == 'recovery_required' or result['katman']['degisen_yonetilen']
-                or result.get('hook_registrations_missing') or damaged or result.get('parts_held')
+                or result.get('hook_registrations_missing') or damaged or refused_files or result.get('parts_held')
                 or result.get('exclusions_error'))  # update and install stop until that file is fixed
             result['status'] = ('needs_attention' if attention else 'pending' if result['pending_events'] else
                                 'observed_metadata' if result['acknowledged_events'] else 'never_seen')
             if damaged:  # absent on a healthy install, so its JSON stays as before
                 result['damaged_files'] = damaged
+            if refused_files:
+                result['state_files_access_denied'] = refused_files
 
             def omp_copy():
                 """A leftover global OMP hook that differs from this vault's: the installer never updates or removes
