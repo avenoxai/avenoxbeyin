@@ -2230,7 +2230,8 @@ def human_result(result, command, installed_version=None, *, brief=False):
             if moved or not gone:
                 commands = ', '.join('bridge --harness ' + harness + ' ... --install' for harness in sorted(moved))
                 lines.append('Genel köprü yolları eski kuruluma işaret ediyor (bilgi): ' + commands +
-                             '. Yeni kasa içinden önceki --project-root, --event ve --context-chars seçimlerini koruyarak '
+                             '. Yeni kasa içinden, Kapı ile kurduysanız ' + py_cmd + ' beyin.py kapi kur çalıştırın, proje köküyle '
+                             'kurduysanız önceki --project-root, --event ve --context-chars seçimlerini koruyarak '
                              'yeniden kurun. Genel ayarlar değiştirilmedi.')
         pointer = result.get('antigravity_pointer') or {}
         owner = pointer.get('owner')

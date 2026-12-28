@@ -1121,7 +1121,8 @@ def _lines(command, result):
         stale = [LABELS[h] for h, owner in result['clients'].items() if owner == 'other_script']
         if stale:
             lines.append('Bağlı klasörleri okumayan eski bir köprü komutu: ' + ', '.join(stale) +
-                         ' (bridge --install ile bu kasadan yeniden kur). Kapı orada çalışmaz.')
+                         '. Kapı orada çalışmaz. Kapı ile kurduysan beyin.py kapi kur, proje köküyle kurduysan önceki '
+                         'seçimlerle bridge --install çalıştır.')
         gone = [LABELS[h] for h, owner in result['clients'].items() if owner == 'python_missing']
         if gone:
             lines.append('Köprü komutundaki Python artık yok: ' + ', '.join(gone) + '. Beyin orada çalışmaz. Kapı ile '

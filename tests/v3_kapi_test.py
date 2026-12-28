@@ -1337,7 +1337,7 @@ class BridgeKapiTest(InstalledBase):
         self.assertEqual(copied_status['status'], 'other_vault')
         self.assertEqual(copied_status['clients']['claude'], 'other')
         copied_human = self.cli('durum', vault=copy, code=None).stdout
-        self.assertNotIn('bridge --install ile bu kasadan yeniden kur', copied_human)
+        self.assertNotIn('bridge --install', copied_human)
         for arguments in (('kapi', 'kur', '--istemci', 'claude'), ('kapi', 'kaldir'), ('ayir',)):
             result = self.cli(*arguments, vault=copy, code=1)
             self.assertIn('başka bir kasaya ait', result.stderr)
@@ -1347,6 +1347,7 @@ class BridgeKapiTest(InstalledBase):
         self.assertEqual([path.read_bytes() for path in files], before)
         # A move (the original folder is gone) refreshes the hooks and the skill.
         shutil.rmtree(self.vault)
+        self.assertIn('Kapı ile kurduysan beyin.py kapi kur', self.cli('durum', vault=copy, code=None).stdout)
         self.kur('claude', vault=copy)
         self.assertIn(str(copy / 'beyin.py'), kapi.skill_path('claude').read_text(encoding='utf-8'))
         self.assertIn(str(copy), decoded(bridge.global_hook_path('claude')))
