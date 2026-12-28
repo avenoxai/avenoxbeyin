@@ -385,6 +385,16 @@ class ResolveTest(LintVault):
                 report = self.lint({'notes/a.md': text, 'notes/b.md': '[[a]]\n', 'notes/Toplantı (eski).md': '[[a]]\n'})
                 self.assertEqual([link['target'] for link in report['broken_links']], broken)
 
+    def test_image_without_alt_text_is_checked_like_a_named_image(self):
+        report = self.lint({
+            'notes/Plan.md': '# Plan\n![](Şema.png)\n![](<Ekran görüntüsü.png>)\n'
+                             '![Önce](eski.png)\n`![](örnek.png)`\n'
+                             '![](https://example.org/resim.png)\n![] (taslak.png)\n',
+            'notes/Ekran görüntüsü.png': b'picture'})
+        self.assertEqual(report['total_links_count'], 3)
+        self.assertEqual([(item['line'], item['target'], item['type']) for item in report['broken_links']],
+                         [(2, 'Şema.png', 'embed'), (4, 'eski.png', 'embed')])
+
     def test_inline_markdown_link_requires_an_adjacent_open_parenthesis(self):
         report = self.lint({
             'notes/a.md': '# A\n- Esneme [YORUM] ([[b]])\n- Etiket [KAYNAK] (not-a-link.md)\n'

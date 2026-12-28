@@ -259,6 +259,21 @@ class SearchTest(unittest.TestCase):
                                  "03.12.2026 tarihinde kime söz vermiştik"):
                     self.assertEqual(self.ids(question), [source[:-3]], question)
 
+    def test_day_after_a_hyphen_in_the_file_name(self):
+        self.write("Toplantı-2026-12-03.md", "Korkuluklar takılacak.")
+        self.write("Rapor-04.12.2026.md", "Korkuluklar takılacak.")
+        self.write("Sürüm-3.12.md", "Deneme yayını.")
+        for day, expected in (("3 Aralık", "Toplantı-2026-12-03"), ("4 Aralık", "Rapor-04.12.2026")):
+            with self.subTest(day=day):
+                self.assertEqual(self.ids(day, strict=False)[:1], [expected])
+                self.assertEqual(self.ids(day + "ta korkuluklar"), [expected])
+
+    def test_a_hyphen_after_a_number_begins_no_day_and_a_second_note_of_a_day_keeps_it(self):
+        self.write("Parça 88-2026-12-03.md", "Korkuluklar takılacak.")
+        self.assertEqual(self.ids("3 Aralıkta korkuluklar"), [])
+        self.write("2026-12-03.2.md", "Korkuluklar takılacak.")
+        self.assertEqual(self.ids("3 Aralıkta korkuluklar"), ["2026-12-03.2"])
+
     def test_codes_names_and_grouped_numbers(self):
         self.write("2026-12-01-GÖREV-42.md", "Cuma günü kapandı.")
         self.write("karar.md", "D-68: vitrin mavi kalıyor.")
@@ -538,6 +553,31 @@ class SearchTest(unittest.TestCase):
         # No note of that number: the rest of the question still counts, but never the note of another case.
         found = self.ids("2025/734 dilekçesi, limon ağacı", False)
         self.assertEqual((found[0], "hukuk" in found, "istinaf" in found), ("Fikirler", True, False))
+
+    def test_an_automatic_question_with_only_weak_matches_does_not_open_them_all(self):
+        question = "zirkon panjur süpürge baklava mandalina fatura klima balkon portakal çikolata pergola iskonto"
+        for i, word in enumerate(question.split()):
+            self.write(f"parça{i}.md", word)
+        self.assertEqual(core.fill(self.store), 0)
+        with patch.object(self.store, "_source", wraps=self.store._source) as source:
+            self.assertEqual(self.ids(question), [])
+            self.assertEqual(source.call_count, 0)
+        self.assertTrue(self.ids(question, strict=False))
+        self.write("birlikte.md", question)
+        self.assertEqual(self.ids(question), ["birlikte"])
+
+    def test_a_missing_dotted_name_does_not_send_the_reader_through_the_whole_vault(self):
+        question = "fatura palmiye baklava gazoz çikolata mandalina lamba süpürge otopark balkon"
+        for i, word in enumerate(question.split() * 6):
+            self.write(f"parça{i}.md", word)
+        self.assertEqual(core.fill(self.store), 0)
+        with patch.object(self.store, "_source", wraps=self.store._source) as source:
+            self.assertEqual(self.ids(question + " safir.com"), [])
+            self.assertLess(source.call_count, 60)
+
+    def test_a_dotted_name_can_lift_a_weak_match(self):
+        self.write("adres.md", "Müşteri paneli zirkon.com adresinde.")
+        self.assertEqual(self.ids("zirkon.com faturası"), ["adres"])
 
     def test_a_very_long_prompt_is_read_once(self):
         # One word of 300,000 letters and a log full of numbers each took minutes, and the opening of the session with them.
