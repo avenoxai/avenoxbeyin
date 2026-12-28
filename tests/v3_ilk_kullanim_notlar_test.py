@@ -478,6 +478,16 @@ class TurkishDueDateTest(NotesCase):
         self.assertIn('Zirkon faturası', json.dumps(self.engine.store.due_tasks_context(), ensure_ascii=False))
         self.assertRegex(self.cli('recap', '--human').stdout, r'Zirkon faturası.*görevinin son tarihi 2020-12-20 idi')
 
+    def test_a_date_under_due_comes_due_as_in_recap_and_the_panel(self):
+        for due, day in (('2020-12-20', '2020-12-20'), ('5.1.2021', '2021-01-05'), ('yakında', None),
+                         ('2020-12-20\ndue_at: 2999-01-01', None), ('2020-12-20\ndue_at: null', None)):
+            with self.subTest(due=due):
+                self.write('tasks/fatura.md', self.task('').replace('due_at: ', 'due: ' + due))
+                warned = [row['kind'] for row in self.engine.sync()['warnings']]
+                self.assertEqual(warned, ['task_date'] if due == 'yakında' else [])
+                shown = self.engine.store.due_tasks_context()['records']
+                self.assertEqual([record['due_at'] for record in shown], [day] if day else [])
+
     def test_a_day_first_review_or_creation_date_is_read_too(self):
         from datetime import date
         from beyin_v3_projections import review_health
