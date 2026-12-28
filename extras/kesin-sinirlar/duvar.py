@@ -44,6 +44,9 @@ YAZAN = {'out-file', 'set-content', 'add-content', 'tee-object'}  # tee, PowerSh
 PS_YOL = {'-filepath', '-path', '-literalpath'}
 PS_ANAHTAR = {'-append', '-asbytestream', '-confirm', '-force', '-noclobber', '-nonewline', '-passthru'}  # değer almaz
 GIT_DEGERLI = {'-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env'}
+# Aranan uzun seçenekler ve onlarla aynı başlayanlar
+GIT_UZUN = {'push': ('--force', '--force-with-lease', '--force-if-includes', '--follow-tags', '--mirror', '--dry-run', '--delete'),
+            'reset': ('--hard',), 'clean': ('--force', '--dry-run')}
 # Sonlandırıcı her sözcük olabilir (<<\EOF, <<'SON-NOT'). Kapanış satırı ona eşittir; yalnız <<- baştaki sekmeleri atar.
 HEREDOC = re.compile(r"""^(?P<bas>[^\n]*?)(?<!<)<<(?!<)(?P<sekme>-)?[ \t]*"""
                      r"""(?:(?P<tirnak>['"])(?P<son>[^\n]{1,80}?)(?P=tirnak)|\\?(?P<yalin>[^\s'"\\`;|&<>()]+))"""
@@ -229,6 +232,13 @@ def _secenek_sonu(argumanlar, i=0, degerli=()):
     return i
 
 
+def git_uzun(alt, sozcuk):
+    """git, uzun seçeneğin başka seçenekle karışmayan kısaltmasını da kabul eder: reset --har, push --force-w."""
+    ad, esit, deger = sozcuk.partition('=')
+    uyan = [a for a in GIT_UZUN.get(alt, ()) if len(ad) > 2 and a.startswith(ad)]
+    return (uyan[0] if len(uyan) == 1 else ad) + esit + deger  # --force tam addır, --force-with-lease ile karışsa da değişmez
+
+
 def git_nedeni(argumanlar):
     """git'ten sonraki sözcükler geri alınamaz bir işse adı, değilse None."""
     i = _secenek_sonu(argumanlar, degerli=GIT_DEGERLI)
@@ -237,6 +247,7 @@ def git_nedeni(argumanlar):
     alt, kalan = argumanlar[i], argumanlar[i + 1:]
     if '--' in kalan and alt != 'push':  # sonrası dosya adıdır; push'ta '+dal' yine zorlar
         kalan = kalan[:kalan.index('--')]
+    kalan = [git_uzun(alt, a) for a in kalan]
     # clean -e<desen> ve push -o<değer> kümesinin kalanı seçenek harfi değildir
     kisa = ''.join(a[1:].partition('e' if alt == 'clean' else 'o')[0] for a in kalan if re.match(r'-[a-zA-Z]', a))
     if 'n' in kisa and alt in ('push', 'clean') or '--dry-run' in kalan:

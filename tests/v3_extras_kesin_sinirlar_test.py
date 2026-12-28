@@ -217,6 +217,15 @@ class KesinSinirlarTest(unittest.TestCase):
         self.hepsi(None, ('git push\r\n--force', 'git push `\r\n  origin main\r\necho -f'), arac='PowerShell')
         self.assertIsNone(self.bak('git push \\\r\n --force'))  # Bash'te \ yalnız \r'yi kaçırır, komut satır sonunda biter
 
+    def test_abbreviated_git_options(self):
+        self.hepsi('git-destructive', (
+            'git reset --har', 'git reset --h HEAD~1', 'git push --force-w', 'git push --force-w=main:abc', 'git push --mir',
+            'git clean --forc', 'git clean -d --f'))
+        self.hepsi(None, (
+            'git push --force-i origin main', 'git push --follow', 'git push --dry --force', 'git clean --dr --force',
+            'git push --forc',  # git de "ambiguous option" der, çalıştırmaz
+            'git clean -n --f', 'git reset --soft', 'git reset -- --har'))
+
     def test_braces_are_ordinary_characters_in_cmd(self):
         for arac in ('Bash', 'PowerShell'):
             self.hepsi('git-destructive', (
