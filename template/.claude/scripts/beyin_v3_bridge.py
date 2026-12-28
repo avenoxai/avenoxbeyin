@@ -1804,6 +1804,15 @@ def main(argv=None):
                 if len(prefix + note + suffix + recall + block) <= args.context_chars:
                     suffix += recall
                     break
+        if project:
+            with contextlib.suppress(Exception):
+                # Only the path: the rules stay in the vault and are read like any other visible note.
+                from beyin_v3 import MemoryStore
+                from beyin_v3_companion import project_rule_record
+                rules = project_rule_record(MemoryStore(state, vault, read_only=True, busy_timeout=0.5), project)
+                named = rules and f'\nProject rules of the user, read them first: note-read {shlex.quote(rules["source"])}.'
+                if named and len(prefix + note + suffix + named + block) <= args.context_chars:
+                    suffix += named
         text = prefix + note + suffix + block
         if not link and read_project_context(state):
             with contextlib.suppress(Exception):

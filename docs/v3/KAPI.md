@@ -65,7 +65,7 @@ Bu ayar bütün bilgisayar için geçerlidir: `bridge --install` ile verdiğin k
 
 | Yön | Ne |
 | --- | --- |
-| Beyin'den oturuma | Beyin komutu (kasanın bu bilgisayardaki yeriyle), proje adı, kısa kayıt talimatı, tarihi gelmiş gözden geçirmelerin sayısı ve en eskisinin tarihi. Bağ içeriyorsa son oturum özeti |
+| Beyin'den oturuma | Beyin komutu (kasanın bu bilgisayardaki yeriyle), proje adı, kısa kayıt talimatı, tarihi gelmiş gözden geçirmelerin sayısı ve en eskisinin tarihi. Kasada aynı adlı projenin `Kurallar.md` dosyası varsa yolu (`private` ise yazılmaz). Bağ içeriyorsa son oturum özeti |
 | Ajan isterse | **Bütün Beyin'de arama**, yalnız bu projede değil (`visibility: private` notlar aramada çıkmaz). Yolunu bildiği notu, `private` olsa da, `note-read` ile okuyabilir |
 | Oturumdan Beyin'e | Oturum özetleri (makbuz) ve ajanın kaydettiği notlar |
 | Proje klasörüne | Hiçbir şey |

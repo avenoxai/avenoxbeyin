@@ -649,6 +649,22 @@ class BridgeKapiTest(InstalledBase):
         result = self.run_hook(self.hook_command(), payload, folder)
         return result['hookSpecificOutput']['additionalContext'] if result else ''
 
+    def test_a_session_is_told_where_the_rules_of_its_project_are(self):
+        # A rule saved for a project outside the vault reached no session of that project (#1516).
+        self.kur('claude')
+        self.link(self.app, name='Mavi Çizgi')
+        rules = self.vault / '🏰 300-Projects/Mavi Çizgi/Kurallar.md'
+        rules.parent.mkdir(parents=True)
+        for header, told in (('', True), ('---\nvisibility: private\n---\n', False)):
+            with self.subTest(header=header):
+                rules.write_text(header + '- Fener mor olacak.\n', encoding='utf-8', newline='\n')
+                self.cli('sync')
+                text = self.start_text(self.app, 'kural' + str(told))
+                self.assertIn('Beyin bridge active', text)
+                self.assertEqual("note-read '🏰 300-Projects/Mavi Çizgi/Kurallar.md'" in text, told, text)
+                self.assertNotIn('Fener mor', text)
+        self.assertIn('Kurallar.md', self.shown[0])
+
     def receipt_in(self, folder, session_text, summary):
         session = session_text.split('Receipt session=')[1][:24]
         source = 'knowledge/concepts/' + summary[:6] + '.md'
