@@ -12,6 +12,7 @@ import re
 import unicodedata
 
 from beyin_v3 import CLOSED_TASK_STATUSES, _status_word, _trusted_record, effective_visibility
+from beyin_v3_companion import SECTION_MARK
 from beyin_v3_compact import DATE as _WRITTEN_DATE_RE, MONTHS as _MONTH_NAMES, _frontmatter_end, archive_directory
 from beyin_v3_hygiene import companion_names, fold
 from beyin_v3_projections import (
@@ -37,7 +38,7 @@ _COMPANION_STRUCTURAL_FILES = frozenset({
     'Core.md', 'Soul.md', 'Kurallar.md', 'Kurallar-Detay.md', 'Last-Session.md', 'Threads.md', 'Journal.md', 'Kararlar.md',
 })
 _NON_CONTENT_NOTES = frozenset({'knowledge/index.md', 'knowledge/log.md'})
-_CLOSED_THREADS_HEADING = re.compile(r'(?im)^##[ \t]+(?:Closed|Kapan(?!ma\w|aca)|Kapal[ıi])')
+_CLOSED_THREADS_HEADING = re.compile(r'(?im)^##[ \t]+' + SECTION_MARK + r'(?:Closed|Kapan(?!ma\w|aca)|Kapal[ıi])')
 _PLACEHOLDER_ENTRIES = frozenset({'', '-', '—', '(none)', 'none', '(yok)', 'yok'})
 # A Markdown divider or a whole-line HTML comment is layout or an example, never a thread.
 _THEMATIC_BREAK = re.compile(r'[ \t]{0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*')

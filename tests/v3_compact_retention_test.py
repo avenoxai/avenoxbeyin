@@ -570,6 +570,14 @@ class TopicFieldTest(unittest.TestCase):
                 self.assertIn(last + ' SON_HAL', result['live'])
                 self.assertIn(old + ' ARA_01', result['archive'])
 
+    def test_a_closed_section_with_a_decorated_heading_moves(self):
+        for title in ('🔒 Kapalı Konular', '**Kapanan konular**', '2. Closed Threads'):
+            with self.subTest(title):
+                result = moved(topic([], '').replace('## Closed Threads', f'## {title}\n### Biten iş\nESKI_KONU'), 50)
+                self.assertTrue(result['moved_history'])
+                self.assertIn('ESKI_KONU', result['archive'])
+                self.assertEqual(result['live'].count('\n## '), 2)
+
     def test_a_field_that_belongs_to_an_update_moves_with_it(self):
         step = '**Sonraki adım:** ESKI_ADIM\n'
         paragraphs = [f'2026-12-{day:02}: Güncelleme. {DETAIL}\n\n**Sonraki adım:** ADIM_{day:02}\n\n'

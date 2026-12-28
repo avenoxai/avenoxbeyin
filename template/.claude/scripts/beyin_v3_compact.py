@@ -17,7 +17,7 @@ import time
 import unicodedata
 from urllib.parse import unquote
 
-from beyin_v3_companion import (LIMITS, PARKED_THREADS, STARTERS, THREAD_CHECKPOINT_MARKER, THREAD_FIELD, _columns, companion_chars,
+from beyin_v3_companion import (LIMITS, PARKED_THREADS, SECTION_MARK, STARTERS, THREAD_CHECKPOINT_MARKER, THREAD_FIELD, _columns, companion_chars,
                                  directory, headings, item_line_fence, one_line, parked_sections, read_limits,
                                  thread_section, without_parked)
 from beyin_v3_note_metadata import NoteReplacementRefused, atomic_note as _write, staged_note
@@ -55,8 +55,8 @@ DATE = re.compile(r'(?<!\d)' + _DATE, re.IGNORECASE)
 CLOCK = re.compile(r'(?<!\d)([01]?\d|2[0-3])[:.]([0-5]\d)(?!\.?\d)')
 ITEM = re.compile(r'(?:[-*+]|\d{1,3}[.)])[ \t]')
 LEADING = re.compile(r'(?:(?:[-*+>]|\d{1,3}[.)])[ \t]+)?[*_`\[(]*' + _DATE, re.IGNORECASE)
-HISTORY = {'Last-Session.md': re.compile(r'(?i)## (?:Previous|Önceki)'),
-           'Threads.md': re.compile(r'(?i)## (?:Closed|Kapan(?!ma\w|aca)|Kapalı)')}
+HISTORY = {'Last-Session.md': re.compile('(?i)## ' + SECTION_MARK + '(?:Previous|Önceki)'),
+           'Threads.md': re.compile('(?i)## ' + SECTION_MARK + r'(?:Closed|Kapan(?!ma\w|aca)|Kapalı)')}
 # At or above this heading level a date names a container, never an entry.
 CONTAINER = {'Last-Session.md': 1, 'Threads.md': 3}
 # A dated line directly under Active may be an entire thread. Only updates inside topics move.

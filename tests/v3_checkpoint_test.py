@@ -999,6 +999,20 @@ class CheckpointTest(CheckpointFixture):
             self.assertIn("Sonraki adımı bitir", excerpt("Threads.md", written))
             self.assertIn(closed + "## Active Threads\n\n### Deneme konusu\n", written)
 
+    def test_a_decorated_section_heading_is_that_section(self):
+        # Triage and recap read these headings the same way: a new topic must not land among the closed ones.
+        for active, closed, parked in (('🟢 Aktif Konular', '🔒 Kapalı Konular', '⏸️ Beklemede'),
+                                       ('**Açık**', '**Kapanan konular**', '**Beklemede**'),
+                                       ('1. Açık Konular', '2. Closed', '3. On hold'), ('1️⃣ Active', '2️⃣ Closed', '⏳ Beklemede')):
+            for below in (closed, parked):
+                with self.subTest(active=active, below=below):
+                    rest = f'## {below}\n### Eski iş\n- Bitti.\n'
+                    written = self.add_step(f'# Threads\n## {active}\n### Açık konu\n- açık adım\n\n' + rest)
+                    self.assertLess(written.index('### Deneme konusu'), written.index(rest))
+                    opening = excerpt('Threads.md', written)
+                    self.assertIn('- Sonraki adımı bitir', opening)
+                    self.assertNotIn('Eski iş', opening)
+
     def test_new_thread_preserves_fenced_example(self):
         example = "```text\nHenüz açık bir konu kaydedilmedi.\n## Closed Threads\n```\n"
         initial = "# Threads\n## Active Threads\n" + example + "\n## Closed Threads\nEski adım\n"
