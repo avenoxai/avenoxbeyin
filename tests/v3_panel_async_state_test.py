@@ -98,6 +98,15 @@ async function main() {
   const totals = taze => ({...data.usage, toplam: {...data.usage.toplam, taze}});
   await race(usage, refresh(usage, 'api/usage?'), refresh(usage, 'api/usage?'), totals, 222, 999);
 
+  // A year of days must fit the drawing: what lies past the viewBox, the newest days first, is not shown.
+  const gunluk = Array.from({length: 365}, (_, i) => ({...data.usage.gunluk[0], day: 'gun-' + i}));
+  await respond(refresh(usage, 'api/usage?'), {...data.usage, gunluk});
+  const chart = usage.all().find(n => n.attrs['aria-label'] === 'Günlük token');
+  const days = chart.children.filter(n => n.attrs.class === 'alan');
+  const width = Number(chart.attrs.viewBox.split(' ')[2]);
+  assert.equal(days.length, 365);
+  assert.ok(days.every(n => Number(n.attrs.x) + Number(n.attrs.width) <= width), 'The last days lie outside the chart');
+
   const rows = usage.all().filter(n => n.tag === 'tr' && n.className === 'tik');
   assert.ok(rows.length >= 2);
   rows[0].click();
