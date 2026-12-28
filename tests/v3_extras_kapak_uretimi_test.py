@@ -477,6 +477,13 @@ class ApiPathTest(Base):
                     self.assertEqual(manifest_rows(self.out)["v03"]["durum"], "atlandi")
                     self.assertIn("v03: kopya", run_main(["denetle", str(self.out)])[1])
 
+    def test_the_same_command_does_not_pay_twice_while_the_first_run_is_going(self):
+        self.out.mkdir()
+        with FakeApi() as api:
+            with uret.klasor_kilidi(self.out):  # the first run
+                self.assertIn("başka bir koşu sürüyor", self.rerun(api, 2, 0))
+            self.rerun(api, 0, 3)
+
     def test_empty_partial_and_garbage_files_of_the_script_are_made_again(self):
         whole = png_bytes(64, 36)
         self.put({"v01.png": b"", "v02.png": whole[:-20], "v03.png": bytes(4096)})  # left by a killed run
