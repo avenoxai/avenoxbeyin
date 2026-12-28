@@ -416,6 +416,17 @@ class CheckpointTest(CheckpointFixture):
         self.assertNotIn("Ayşe", message)
         self.assertLess(len(message), 300)
 
+    def test_a_misspelled_receipt_field_is_refused_before_anything_is_written(self):
+        (self.vault / "notes").mkdir(exist_ok=True)
+        (self.vault / "notes/pompa.md").write_text("# Pompa\n", encoding="utf-8")
+        receipt = {"event_id": "pompa-1", "summary": "Vana takıldı.", "refs": ["notes/pompa.md"]}
+        before = self.last.read_bytes()
+        with self.assertRaisesRegex(ValueError, "receipt has unknown field: link "):
+            self.save({"card": {"body": "Kart"}, "receipt": dict(receipt, link=["https://example.org/pr/1"])}, "claude", "s1")
+        self.assertEqual((self.last.read_bytes(), (self.vault / "receipts").exists()), (before, False))
+        receipt.update(links=["https://example.org/pr/1"], session="s1", harness="claude")  # as `receipt --file` takes it
+        self.assertEqual(self.save({"receipt": receipt}, "claude", "s1")["steps"]["receipt"], "succeeded")
+
     def test_manual_edits_stay_below_the_new_card_through_replay_and_replacement(self):
         original = self.last.read_bytes()
         note = "Ayşe Hanım indirim istedi."
