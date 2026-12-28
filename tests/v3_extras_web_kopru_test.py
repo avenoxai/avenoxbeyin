@@ -726,16 +726,17 @@ class AyristirTest(WebKopruCase):
         (gelen / "d-bom.md").write_bytes(block.encode("utf-8-sig"))
         for name in ("e-karar.docx", "f-karar.gdoc", "desktop.ini", ".DS_Store"):
             (gelen / name).write_text("{}", encoding="utf-8")
+        (gelen / "g-duz.md").write_text("Vana kararı: B teklifi seçildi.\n", encoding="utf-8")  # saved without the block
         (gelen / "Islendi").mkdir()
         args = ("ayristir", "--dir", gelen, "--vault", self.vault)
-        self.assertIn("3 atlandı", self.run_cli(*args).stdout)
+        self.assertIn("4 atlandı", self.run_cli(*args).stdout)
         result = self.run_cli(*args, "--json", process=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         info = json.loads(result.stdout)
         self.assertEqual((info["status"], info["count"], info["secrets_redacted"]), ("ok", 3, 1))
         self.assertEqual({item["file"]: item["reason"] for item in info["skipped_files"]},
                          {"c-ansi.md": "invalid_utf8", "e-karar.docx": "unsupported_type",
-                          "f-karar.gdoc": "unsupported_type"})
+                          "f-karar.gdoc": "unsupported_type", "g-duz.md": "no_block"})
         first, second, third = info["notes"]
         self.assertEqual((first["proje"], first["baslik"], first["ozet"], first["trust"]),
                          ("Demo", "Yeni proje: Beyin v4", ["Ilk madde devam satiri", "Ikinci madde"], "untrusted"))

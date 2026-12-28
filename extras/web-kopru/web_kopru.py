@@ -1212,6 +1212,8 @@ def cmd_ayristir(args: argparse.Namespace) -> int:
             parsed, red_c = parse_beyin_notu_blocks(
                 text, source_name=p.name, secrets_mod=secrets_mod, state_dir=state_dir, rejected=skipped_files
             )
+            if not parsed and all(item["file"] != p.name for item in skipped_files):
+                skipped_files.append({"file": p.name, "reason": "no_block"})
             redacted_total += red_c
             all_notes.extend(parsed)
     except (ValueError, OSError) as exc:
