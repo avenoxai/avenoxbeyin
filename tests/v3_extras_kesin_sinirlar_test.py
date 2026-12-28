@@ -198,6 +198,17 @@ class KesinSinirlarTest(unittest.TestCase):
             f"sed -i -e's/eski.py/yeni.py/' {not_}", f"sed -e'i\\\\baslik' {kod}",
             f'dd if=/dev/zero of={dis} count=1', f'touch {not_}', f'touch {dis}'))
 
+    def test_powershell_parameter_spellings(self):
+        self.hepsi('no-code-in-vault', (
+            'Set-Content -Path:a.py -Value x', 'Set-Content -Path: a.py -Value x', 'Set-Content -Lit a.py x',
+            'Set-Content -PSPath a.py x', 'Set-Content -LP a.py x', 'Add-Content -Value:x -Pat a.py', 'Set-Content -Fo a.py x',
+            'Set-Content -Encoding:utf8 a.py x', "'x' | Out-File -File a.py", "'x' | Tee-Object -FilePath:a.py",
+            'Set-Content -Path:a.md,b.py -Value x'), arac='PowerShell')
+        self.hepsi(None, (
+            'Set-Content -Path:a.md -Value b.py', 'Set-Content -Value:b.py a.md', 'Set-Content -Lit a.md b.py', 'Set-Content -Path:',
+            'Set-Content -Encoding:utf8 a.md b.py', "'x' | Tee-Object -Variable:a.py", 'Set-Content -Path:a.py x -WhatIf'),
+            arac='PowerShell')
+
     def test_directory_is_followed_back(self):
         yer = self.proje.as_posix()
         self.hepsi('no-code-in-vault', (f'cd {yer} && cd - && echo x > a.py', f'pushd {yer}; ls; popd; echo x > a.py'))

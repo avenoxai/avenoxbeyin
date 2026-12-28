@@ -41,8 +41,8 @@ KABUK = {'bash', 'sh', 'zsh', 'dash', 'pwsh', 'powershell'}
 ITEN, GERI = {'pushd', 'push-location'}, {'popd', 'pop-location'}
 CD = {'cd', 'chdir', 'set-location', 'sl'} | ITEN
 YAZAN = {'out-file', 'set-content', 'add-content', 'tee-object'}  # tee, PowerShell'de Tee-Object'tir
-PS_YOL = {'-filepath', '-path', '-literalpath'}
-PS_ANAHTAR = {'-append', '-asbytestream', '-confirm', '-force', '-noclobber', '-nonewline', '-passthru'}  # değer almaz
+PS_YOL = dict.fromkeys(('-filepath', '-path', '-literalpath', '-pspath', '-lp'), 'yol')
+PS_ANAHTAR = ('-append', '-asbytestream', '-confirm', '-force', '-noclobber', '-nonewline', '-passthru')  # değer almaz
 GIT_DEGERLI = {'-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env'}
 # Sonlandırıcı her sözcük olabilir (<<\EOF, <<'SON-NOT'). Kapanış satırı ona eşittir; yalnız <<- baştaki sekmeleri atar.
 HEREDOC = re.compile(r"""^(?P<bas>[^\n]*?)(?<!<)<<(?!<)(?P<sekme>-)?[ \t]*"""
@@ -282,6 +282,27 @@ def kasada_kod(yol, kasa, serbest=()):
     return not any(parcalar[:len(k)] == k for k in klasorler)
 
 
+def ps_ayir(argumanlar, adlar):
+    """PowerShell argümanları: adlar'daki parametrelerin değerleri ve parametresiz sözcükler.
+
+    Parametre adı kısalabilir (-Lit), değeri iki noktayla bitişebilir (-Path:a.py). Tireyle başlayan sözcük değer değildir."""
+    degerler, konumlu, i = {}, [], 0
+    while i < len(argumanlar):
+        ad, _, deger = argumanlar[i].partition(':')
+        i += 1
+        if not ad.startswith('-'):
+            konumlu.append(argumanlar[i - 1])
+            continue
+        ad = ad.lower()
+        tam = next((a for a in adlar if len(ad) > 1 and a.startswith(ad)), None)
+        if not deger and (tam or not any(a.startswith(ad) for a in PS_ANAHTAR)) and not ''.join(argumanlar[i:i + 1]).startswith('-'):
+            deger = ''.join(argumanlar[i:i + 1])
+            i += 1
+        if tam:
+            degerler.setdefault(adlar[tam], deger)
+    return degerler, konumlu
+
+
 def yazma_hedefleri(ad, argumanlar):
     if ad in ('tee', 'touch'):
         return [a for a in argumanlar if not a.startswith('-')]
@@ -317,20 +338,10 @@ def yazma_hedefleri(ad, argumanlar):
                 hedefler.append(a.split('=', 1)[1])
         return hedefler
     if ad in YAZAN:
-        kucuk = [a.lower() for a in argumanlar]
-        if '-whatif' in kucuk:
+        if '-whatif' in map(str.lower, argumanlar):
             return []
-        i, hedef = 0, None
-        while i < len(argumanlar):
-            if kucuk[i] in PS_YOL:
-                hedef = ''.join(argumanlar[i + 1:i + 2])
-                break
-            if kucuk[i].startswith('-'):
-                i += kucuk[i] not in PS_ANAHTAR
-            elif hedef is None:
-                hedef = argumanlar[i]
-            i += 1
-        return (hedef or '').split(',')
+        degerler, konumlu = ps_ayir(argumanlar, PS_YOL)
+        return degerler.get('yol', ''.join(konumlu[:1])).split(',')
     return []
 
 
