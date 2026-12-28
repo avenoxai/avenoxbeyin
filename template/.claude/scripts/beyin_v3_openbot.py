@@ -203,8 +203,11 @@ def _agents_bytes(original, owner, remove, replace):
             index = pos - (len(eol) if existed else 0)
             if index >= 0 and content.startswith(frame, index):
                 _check_owner(found, owner, replace)
+                before, after = content[:index], content[index + len(frame):]
                 replacement = b"" if remove else _block(owner, existed, eol)
-                updated = content[:index] + replacement + content[index + len(frame):]
+                if remove and before and after and not before.endswith(b"\n") and not after.startswith((b"\n", b"\r\n")):
+                    replacement = eol  # the block's newline also separated a rule the user added below it
+                updated = before + replacement + after
                 return updated if updated or existed else None
     raise ValueError("Unrecognized or edited OpenBot block; inspect AGENTS.md manually")
 
