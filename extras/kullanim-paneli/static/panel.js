@@ -244,7 +244,7 @@
       seri = gunler.map(function (g) { return { tur: 'tarih', anahtar: g.day, etiket: g.day.slice(5), veri: g, baslik: g.day }; });
     }
     if (!seri.length || !gunler.length) { kutu.append(el('p', { class: 'bos', text: 'Bu dönemde veri yok.' })); return kutu; }
-    const W = 900, H = 220, P = 40, bw = Math.max(4, (W - P - 10) / seri.length - 3);
+    const W = 900, H = 220, P = 40, adim = (W - P - 10) / seri.length, bw = Math.max(1, adim - 3);
     const deger = function (g) { return ((g.inp || 0) + (g.cc5 || 0) + (g.cc1h || 0) + (g.out || 0) + (ayar.cr ? (g.cr || 0) : 0)) / bolen; };
     const max = Math.max.apply(null, seri.map(function (s) { return deger(s.veri); }).concat([1]));
     const s = svg('svg', { viewBox: '0 0 ' + W + ' ' + (H + 24), role: 'img', 'aria-label': saatlik ? 'Saatlik ortalama token' : 'Günlük token' });
@@ -254,7 +254,7 @@
       const tx = svg('text', { x: 0, y: y + 3 }); tx.textContent = kisa(max * f); s.append(tx);
     });
     seri.forEach(function (sut, i) {
-      const g = sut.veri, x = P + 4 + i * (bw + 3);
+      const g = sut.veri, x = P + 4 + i * adim;
       let y = H;
       [['inp', g.inp], ['cc', (g.cc5 || 0) + (g.cc1h || 0)], ['out', g.out]].concat(ayar.cr ? [['cr', g.cr]] : []).forEach(function (p) {
         const h = (p[1] || 0) / bolen / max * (H - 10);
