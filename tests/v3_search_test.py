@@ -739,6 +739,16 @@ class SearchTest(unittest.TestCase):
             with self.subTest(strict=strict):
                 self.assertEqual(self.ids(query, strict), ["hearing"])
 
+    def test_code_match_survives_a_higher_scoring_alternate_wording(self):
+        self.write("hearing.md", "Dosya 2026/481.\n" + LONG + "\nzirkon kristal duruşma tutanak.")
+        terms = "zirkon kristal duruşma tutanak"
+        for query, also in (("2026/481", terms), (terms, "2026/481")):
+            for mode in ({"list_mode": True}, {"budget_chars": 900}):
+                with self.subTest(query=query, mode=mode):
+                    result = self.store.retrieve(query, explicit=True, also=also, **mode)
+                    self.assertEqual([r["id"] for r in result["records"]], ["hearing"])
+                    self.assertIn("2026/481", result["records"][0]["text"])
+
     def test_file_numbers_with_hyphen_or_underscore_stay_isolated(self):
         self.write("dava.md", "Dosya 2026/481: zirkon kristal duruşma 4 Mart.")
         self.write("dava2.md", "Dosya 2026/512: zirkon kristal duruşma 9 Mart.")
