@@ -28,7 +28,7 @@ ETIKET = re.compile(r"<(ide_[a-z_]+|command-[a-z-]+|local-command-[a-z]+)>.*?</\
 # Etiketler notlardaki corpus.LOCAL_TAGS ile aynı.
 KAYDETME = re.compile(r"(?i)\[(?:nosave|kaydetme|private|local.only|gizli|personal)\]|"
                       r"(?<!\w)#(?:[\w-]+/)*(?:gizli|[oö]zel|aile|mahrem|hassas|embargo|ki[sş]isel|s[ıi]r|yay[ıi]nlama|kaydetme|"
-                      r"nosave|private|personal|sensitive|confidential|local[-_]only|remote_disabled)(?![\w-])")
+                      r"nosave|private|personal|sensitive|confidential|local[-_]only|remote[-_]disabled)(?![\w-])")
 HOOK_ONEK = ("stop hook", "pretooluse", "posttooluse", "userpromptsubmit", "sessionstart", "notification hook",
              # İstemcinin kullanıcı satırı olarak yazdığı, kullanıcının yazmadığı metin (sohbet geri doldurması da saymaz).
              "another claude session sent a message:", "[request interrupted by user")
