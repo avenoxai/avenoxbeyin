@@ -1229,7 +1229,9 @@ def filter_scoped_rules(text, active_project=None):
     """With an active project, drop other projects’ rules together with their examples."""
     if not active_project or not isinstance(active_project, str):
         return text
-    active = scope_key(active_project)
+    # The folder lale-bahce is the project a person calls Lale Bahçe.
+    plain = lambda name: re.sub(r'[\s_-]+', ' ', scope_key(name))
+    active = plain(active_project)
     lines = text.split('\n')
     in_item = item_line_fence(lines)
     fence_end = -1
@@ -1241,7 +1243,7 @@ def filter_scoped_rules(text, active_project=None):
             # Masked as one item, so a fence is seen whole; a tag still ends with its line.
             masked = _masked_item('\n'.join(current_rule)).split('\n')
             scopes = set().union(*map(rule_scopes, masked))
-            if not scopes or active in scopes:
+            if not scopes or active in map(plain, scopes):
                 filtered_lines.extend(current_rule)
             current_rule.clear()
 
