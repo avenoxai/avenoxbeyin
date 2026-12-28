@@ -1406,6 +1406,10 @@ class HivemindPackTest(Hives, unittest.TestCase):
         for wrong, reason in ((self.base / "uzka.git", "ulaşılamadı"), (project, "bir kovan değil")):
             result = self.hive(fresh, "kur", "--ad", "cem", "--adres", str(wrong), ok=False)
             self.assertIn(reason, result.stderr)
+        self.assertTrue(self.git(fresh, "for-each-ref").stdout)  # the tip of the wrong repository
+        unreachable = str(self.base / "yok.git")
+        self.hive(fresh, "kur", "--ad", "cem", "--adres", unreachable, ok=False)
+        self.assertFalse(self.git(fresh, "for-each-ref").stdout)
         self.hive(fresh, "kur", "--ad", "cem", "--adres", str(self.remote))
         self.assertIn("Hat: henüz mesaj yok", self.hive(fresh, "durum").stdout)
 

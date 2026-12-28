@@ -1537,9 +1537,11 @@ def komut_kur(a):
             if ayar(kovan, "hivemind.ad"):
                 raise Hata("bu kovan başka bir adrese bağlı; başka bir depo için yeni bir klasör ver")
             # Ad en son yazılır: o adresle kurulum hiç bitmedi (yanlış yazılmış olabilir), düzeltilen adres geçer.
+            # Önce eski depodan kalanlar gider, adres en son yazılır: yarıda kesilirse aynı komut baştan yapar.
+            git(kovan, "config", "--local", "--unset-all", "hivemind.dal", izin=True)
+            git(kovan, "update-ref", "-d", UZAK)
             git(kovan, "config", "--local", "remote.origin.url", adres)
             git(kovan, "config", "--local", "hivemind.adres", adres)
-            git(kovan, "config", "--local", "--unset-all", "hivemind.dal", izin=True)
         if ayar(kovan, "hivemind.ad") not in ("", a.ad):
             raise Hata("bu kovanda adın zaten kayıtlı ve değiştirilemez; eski mesajların o adı taşıyor")
     kovan = kovan.resolve()
