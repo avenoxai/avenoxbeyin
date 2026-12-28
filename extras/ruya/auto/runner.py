@@ -230,10 +230,14 @@ def run_review(mode,end,now,dest,*,probe=False):
         reader=modelio.Session(mode,None)
         reader.guard=guard
         reader.permitted=permitted
-        with reader:
-            result=reader.ask(prompt,schema)
-            elapsed.extend([{k:s.get(k) for k in ("seconds","input_tokens","cached_input_tokens","output_tokens")} for s in reader.stats])
-            return result
+        try:
+            with reader:
+                result=reader.ask(prompt,schema)
+                elapsed.extend([{k:s.get(k) for k in ("seconds","input_tokens","cached_input_tokens","output_tokens")} for s in reader.stats])
+                return result
+        except Exception as exc:
+            exc.unsent=not (elapsed or reader.sent)
+            raise
     commit_packet=None
     if mode=="weekly":
         meter=weekly_jev.Meter(VAULT,STATE,guard,enabled=lambda:permitted("weekly_jev"))
@@ -362,6 +366,8 @@ def execute(mode,action,now,*,local_compare=False):
             details=run_review(mode,end,now,dest)
             out=dict(**base,status="ok",counts=details,report=str(dest/"REPORT.md"))
         except Exception as e:
+            # Out of quota, signed out or a CLI that updated itself: nothing was sent, so no try is used up.
+            base["attempt"]-=getattr(e,"unsent",False)
             out=dict(**base,status="failed",**problem(e))
         atom(status,out)
         # The paid job is committed. A view failure can only retry the projection.
