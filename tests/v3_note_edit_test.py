@@ -1717,6 +1717,14 @@ with locked(engine):
 
 
 
+    def test_a_captured_file_outside_the_index_is_edited_without_a_false_failure(self):
+        copy = self.write('Yakala/dosyalar/rapor.md', 'Eski satır.\n'.encode())
+        request = dict(self.request('Eski', 'Yeni', 'Yakala/dosyalar/rapor.md'), idempotency_key='rapor-1')
+        self.assertEqual(self.engine.note_edit(request)['status'], 'written')
+        self.assertTrue(self.engine.note_edit(request)['idempotent'])
+        self.assertEqual(copy.read_bytes(), 'Yeni satır.\n'.encode())
+        self.assertEqual(self.engine.sync()['indexed'], 0)
+
     def run_raw(self, *args, data=None):
         return subprocess.run(self.command(*args), input=data, capture_output=True,
                               timeout=30, env=inherited_env())
