@@ -609,7 +609,7 @@ def _kaynak_bitti_mi(ffprobe, kaynak, bilgi, tur, bas):
 def _kayit_oku(ne, yol):
     """Yarım kalan JSON yeniden üretilir. Disk hatasında dosyanın üstüne yazılmaz."""
     try:
-        return json.loads(yol.read_text(encoding="utf-8"))
+        return json.loads(yol.read_text(encoding="utf-8-sig"))
     except ValueError:
         return {}
     except OSError as hata:
@@ -1481,7 +1481,14 @@ def incele(komut, args):
     rapor = {"surum": 1, "kaynak": plan["kaynak"], "tur": tur, "istek": istek_adi, "model": model,
              "motor": motor, "dil": args.dil, "tarz": bool(tarz), "olusturma": datetime.now().isoformat(timespec="seconds"),
              "token": token, "dilimler": dilim_raporu, "bulgular": birlestir(tum)}
-    (sonuc_kok / "bulgular.json").write_text(json.dumps(rapor, ensure_ascii=False, indent=1), encoding="utf-8")
+    rapor_yolu = sonuc_kok / "bulgular.json"
+    if rapor_yolu.is_file():
+        with suppress(AttributeError, TypeError):  # denetlenen bulgunun `dogru` / `yanlis` işareti silinmesin
+            isaretler = {(b.get("an_sn"), b.get("tur"), b.get("not")): b.get("dogrulama")
+                         for b in _kayit_oku("Bulgu raporu", rapor_yolu).get("bulgular", [])}
+            for b in rapor["bulgular"]:
+                b["dogrulama"] = isaretler.get((b["an_sn"], b["tur"], b["not"])) or b["dogrulama"]
+    rapor_yolu.write_text(json.dumps(rapor, ensure_ascii=False, indent=1), encoding="utf-8")
     (sonuc_kok / "bulgular.md").write_text(bulgular_md(rapor), encoding="utf-8")
     basarisiz = [d for d in dilim_raporu if d["durum"] != "tamam"]
     print(f"{len(rapor['bulgular'])} bulgu, yaklaşık {token} token. Rapor: {sonuc_kok / 'bulgular.md'}")

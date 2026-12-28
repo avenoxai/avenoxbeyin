@@ -271,6 +271,18 @@ class FlowWithoutFfmpegTest(Base):
         self.plan["imza"] = {"kaynak": "a.wav", "boyut": 2}  # the source changed: its old answers are not used
         self.assertEqual(self.run_inspect(respond, istek="dinle-tekrar")[2], self.BOTH)
 
+    def test_a_checked_finding_stays_checked_when_the_rest_is_asked(self):
+        findings = {"dilim-01.mp4": answer(finding("0:10", note="ilk")), "dilim-02.mp4": answer(finding("1:20", note="son"))}
+        code, _, _ = self.run_inspect(lambda name: findings[name] if name == "dilim-01.mp4" else "yarım", istek="izle-soguk")
+        self.assertEqual(code, 2)
+        path = next(self.folder.glob("izle-soguk-*/bulgular.json"))
+        report = json.loads(path.read_text(encoding="utf-8"))
+        report["bulgular"][0]["dogrulama"] = "yanlis"
+        path.write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8-sig")  # Windows editors add a BOM
+        self.assertEqual(self.run_inspect(findings.get, istek="izle-soguk")[::2], (0, ["dilim-02.mp4"]))
+        found = json.loads(path.read_text(encoding="utf-8"))["bulgular"]
+        self.assertEqual([(b["not"], b["dogrulama"]) for b in found], [("ilk", "yanlis"), ("son", "bekliyor")])
+
     def test_style_file_with_a_bom_reaches_the_prompt_without_it(self):
         style = self.root / "tarz.txt"
         style.write_bytes("Sade kurgu.\n".encode("utf-8-sig"))
