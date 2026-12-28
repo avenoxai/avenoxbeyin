@@ -432,6 +432,12 @@ class ReportTest(LintVault):
         self.assertEqual((link['target'], link['source'], link['line']), ('broken-target', 'knowledge/note-b.md', 2))
         self.assertEqual((report['orphans'], report['unlinked']), (['knowledge/orphan.md'], ['knowledge/unlinked.md']))
 
+    def test_a_link_to_the_note_itself_is_no_link_from_or_to_another(self):
+        report = self.lint({'yalniz.md': '# Rehber\n[[#Kurulum]] [[yalniz#Kurulum]] [k](yalniz.md#kurulum)\n## Kurulum\n',
+                            'giden.md': '# G\n[[#G]] [[hedef]]\n', 'hedef.md': '# H\n[[#Yok]]\n'})
+        self.assertEqual((report['orphans'], report['unlinked']), (['yalniz.md'], ['giden.md']))
+        self.assertEqual([link['raw'] for link in report['broken_links']], ['[[#Yok]]'])
+
     def test_lists_are_bounded_but_counts_are_complete(self):
         count = LIMIT + 5
         result = self.lint({f'n{index:03}.md': f'# {index}\n[[{"y" * 400}{index}]]\n' for index in range(count)})
