@@ -627,6 +627,19 @@ class SearchTest(unittest.TestCase):
             self.ids("merhaba " + pasted)
             self.assertLess(time.process_time() - started, 10)
 
+    def test_a_long_note_is_cut_around_the_form_that_was_found(self):
+        filler = "\n\n".join(f"Balkon saksısı {n}: toprak, gübre, sulama takvimi." for n in range(300))
+        for name, said, *asked in (("ev", "Kira 24.900 TL.", "kiram ne kadar", "24900"), ("aile", "Anne telefonu 555 12 34.", "annemin"),
+                                   ("tasinma", "Yeni adres Moda.", "adresi"), ("gunluk", "2026-12-03: bütçe konuşuldu.", "3 aralıkta"),
+                                   ("cati", "3 Aralık toplantısı: çatı onarılacak.", "3 aralıkta çatı ne oldu")):
+            header = "Oluşturma: 2026-12-03, sürüm 3" if name == "cati" else ""
+            self.write(name + ".md", f"{header}\n\n{filler}\n\n{said}\n\n{filler}")
+            for question in asked:
+                for listed in (False, True):
+                    with self.subTest(question=question, listed=listed):
+                        found = self.store.context_for("claude", question, explicit=True, list_mode=listed)["records"][0]
+                        self.assertEqual((found["id"], said in found["text"]), (name, True))
+
     def test_a_number_alone_finds_notes_in_the_command(self):
         self.write("kat.md", "Depo 3 numarada.")
         self.assertEqual(self.ids("3", False)[:1], ["kat"])
