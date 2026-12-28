@@ -264,7 +264,8 @@ def denetle(kural, istek_zamani, yanit, durum):
 
 
 def stop(olay, kurallar_yolu, durum):
-    if not isinstance(olay, dict):
+    # Claude Code, bir kancanın geri çevirdiği turda stop_hook_active verir: tur ikinci kez sayılmaz, engellenmez.
+    if not isinstance(olay, dict) or olay.get('stop_hook_active'):
         return {}
     dokum_yolu = olay.get('transcript_path')
     if not isinstance(dokum_yolu, str) or not dokum_yolu:
@@ -295,8 +296,7 @@ def stop(olay, kurallar_yolu, durum):
         else:
             engel.append(f"{kural['ad']}: şu parçalar sonuç vermedi ama yanıtta anılmadı: "
                          + ', '.join(anilmayan) + '. Eksikten yokluk çıkarma; kullanıcıya söyle.')
-    # Claude Code, kancanın geri çevirdiği turda stop_hook_active verir: ikinci kez engellenmez.
-    if engel and not olay.get('stop_hook_active'):
+    if engel:
         return {'decision': 'block', 'reason': ' '.join(engel)}
     return {}
 
