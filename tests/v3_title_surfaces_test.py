@@ -50,6 +50,10 @@ class _Store:
     def _superseded_ids():
         return frozenset()
 
+    @staticmethod
+    def task_screen():
+        return lambda record: record
+
 
 class TitleSurfacesTest(unittest.TestCase):
     def titles(self, note):
