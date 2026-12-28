@@ -226,6 +226,11 @@ class KesinSinirlarTest(unittest.TestCase):
             'git push --forc',  # git de "ambiguous option" der, çalıştırmaz
             'git clean -n --f', 'git reset --soft', 'git reset -- --har'))
 
+    def test_winpty_runs_the_command_after_it(self):
+        self.hepsi('git-destructive', ('winpty git push -f', 'winpty -Xallow-non-tty git reset --hard', "winpty bash -c 'git clean -fd'",
+                                       '/usr/bin/winpty.exe git.exe push --force'))
+        self.hepsi(None, ('winpty git push', 'winpty', 'winpty python a.py'))
+
     def test_braces_are_ordinary_characters_in_cmd(self):
         for arac in ('Bash', 'PowerShell'):
             self.hepsi('git-destructive', (

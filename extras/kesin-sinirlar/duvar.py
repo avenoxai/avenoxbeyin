@@ -34,7 +34,7 @@ KOD = frozenset('.py .pyw .js .mjs .cjs .ts .tsx .jsx .ps1 .psm1 .sh .bash .bat 
 # Sarmalayıcı ve değerini ayrı sözcükte alan seçenekleri (sudo -u kişi, timeout -k 5, env -u AD)
 SARMAL = {'sudo': '-u -g -h -p -C -D -R -T -U', 'doas': '-u -C', 'env': '-u -C -S', 'timeout': '-k -s', 'nice': '-n',
           'ionice': '-c -n -p', 'stdbuf': '-i -o -e', 'xargs': '-I -n -P -L -s -d -E -a', 'exec': '-a',
-          'runuser': '-u -g -G', 'flock': '-w -E', 'systemd-run': '-p -u -E -M -H --unit --property --setenv', 'busybox': '',
+          'runuser': '-u -g -G', 'flock': '-w -E', 'systemd-run': '-p -u -E -M -H --unit --property --setenv', 'busybox': '', 'winpty': '',
           **dict.fromkeys(('command', 'builtin', 'time', 'nohup', 'setsid', 'then', 'do', 'else', 'elif', 'if', 'while',
                            'until', '!', '{'), '')}
 KABUK = {'bash', 'sh', 'zsh', 'dash', 'pwsh', 'powershell'}
