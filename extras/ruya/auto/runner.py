@@ -92,17 +92,23 @@ def problem(exc):
 
 
 @contextmanager
-def lock(folder):
+def lock(folder, tries=1):
     path = folder / "runner.lock"
     if path.is_symlink() or (path.exists() and path.stat().st_nlink>1): raise ValueError("lock")
     with path.open("a+b") as f:
         f.seek(0)
-        if os.name=="nt":
-            import msvcrt
-            msvcrt.locking(f.fileno(),msvcrt.LK_NBLCK,1)
-        else:
-            import fcntl
-            fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        for left in reversed(range(tries)):
+            try:
+                if os.name=="nt":
+                    import msvcrt
+                    msvcrt.locking(f.fileno(),msvcrt.LK_NBLCK,1)
+                else:
+                    import fcntl
+                    fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                break
+            except OSError:
+                if not left: raise
+                sleep(10)
         yield
 
 
@@ -333,7 +339,8 @@ def execute(mode,action,now,*,local_compare=False):
     if action=="status":
         return load(status) if status.exists() else dict(**base,status="missing")
     if action!="run": raise ValueError
-    with lock(PRIVATE):
+    # The weekly task has one start a week. The monthly one or a refreshed center may be at work right then.
+    with lock(PRIVATE,240):
         if status.exists():
             previous=load(status)
             if any(not isinstance(previous.get(k),t) for k,t in (("status",str),("attempt",int),("start",str))):

@@ -110,6 +110,17 @@ class Flow(unittest.TestCase):
             self.assertEqual(first["status"],"ok")
             self.assertEqual(fn.call_count,1)
 
+    def test_a_run_waits_for_the_task_at_work_and_a_view_does_not(self):
+        other=r.lock(self.dest)
+        other.__enter__()
+        with patch.object(r,"run_review",return_value={}), \
+             patch.object(r,"sleep",side_effect=lambda _:other.__exit__(None,None,None)) as pause:
+            with self.assertRaises(OSError):
+                r.execute("view","view",self.now)
+            pause.assert_not_called()
+            self.assertEqual(r.execute("weekly","run",self.now)["status"],"ok")
+            pause.assert_called_once()
+
     def test_view_retry_does_not_repeat_paid_job(self):
         with patch.object(r,"run_review",return_value={}) as job, \
              patch.object(r.config,"allowed",return_value=True), \
