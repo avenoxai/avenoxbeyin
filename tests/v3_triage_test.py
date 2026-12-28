@@ -115,6 +115,14 @@ class FrontmatterTest(TriageCase):
 
 
 class TaskTest(TriageCase):
+    def test_sync_conflict_does_not_reopen_a_finished_task(self):
+        self.note('tasks/Kira.md', '---\nstatus: done\n---\n# Kira')
+        self.note('tasks/Kira.sync-conflict-20261006-ABCDEF7.md', '# Kira')
+        self.note('tasks/Fatura.md', '# Fatura')
+        report = self.tasks()
+        self.assertEqual(report['open_count'], 1)
+        self.assertEqual([t['title'] for t in report['undated_tasks']], ['Fatura'])
+
     def test_age_comes_from_the_frontmatter_and_waiting_tasks_count(self):
         for name, header, title, file_days in (
                 ('fresh', 'status: active\nupdated_at: 2026-10-09', 'Taze Gorev', 3),
@@ -401,6 +409,12 @@ class ScanErrorTest(TriageCase):
 
 
 class DigestTest(TriageCase):
+    def test_sync_conflict_is_not_a_second_new_note(self):
+        self.note('knowledge/Plan.md', '# Plan', days=1)
+        self.note('knowledge/Plan (çakışan kopya).md', '# Eski plan', days=1)
+        self.note('knowledge/Plan (taslak).md', '# Taslak', days=1)
+        self.assertEqual(self.digest_titles(), ['Plan', 'Taslak'])
+
     def test_new_notes_and_outcomes_are_listed(self):
         self.note('🧠 500-Knowledge/concepts/sqlite-caching.md',
                   '---\ntitle: SQLite Onbellek\nupdated_at: 2026-10-10\n---\nDetaylar...\n', 2)
