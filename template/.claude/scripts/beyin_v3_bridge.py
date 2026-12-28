@@ -960,6 +960,7 @@ def python_gone(python):
 def global_bridge_paths(vault: Path, state: Path, only_harness=None, home=None) -> dict | None:
     """Read only: whether the global bridges bound to this state still run this vault. Another vault may
     legitimately own the user's bridge, so other commands and unreadable settings are passed over."""
+    from beyin_v3_kapi import _same_place
     here, owner = vault.resolve(), state.resolve()
     expected = (here / '.claude/scripts/beyin_v3_bridge.py').resolve()
     stale, checked = [], 0
@@ -970,8 +971,8 @@ def global_bridge_paths(vault: Path, state: Path, only_harness=None, home=None) 
         if (bound_state is None or bound_vault is None or not Path(bound_state).is_absolute()
                 or Path(bound_state).resolve() != owner):
             return
-        same_vault = Path(bound_vault).resolve() == here
-        same_script = Path(script).resolve() == expected and (harness != 'opencode' or expected.is_file())
+        same_vault = _same_place(Path(bound_vault).resolve(), here)
+        same_script = _same_place(Path(script).resolve(), expected) and (harness != 'opencode' or expected.is_file())
         checked += 1
         for reason, same in (('other_vault', same_vault), ('other_script', same_script),
                              ('python_missing', not python_gone(python))):

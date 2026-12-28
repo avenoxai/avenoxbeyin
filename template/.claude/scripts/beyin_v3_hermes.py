@@ -442,7 +442,9 @@ def make_hooks(vault, state=None, python=None, session_cwd=None, submission_cwd=
                     if not isinstance(raw, str) or not Path(raw).is_absolute():
                         return None
                     directory = Path(raw).resolve(strict=True)
-                    if not directory.is_dir() or not directory.is_relative_to(vault):
+                    # The folders, not their names: macOS getcwd() can spell the vault another way than the install.
+                    if not directory.is_dir() or not any(
+                            os.path.samefile(folder, vault) for folder in (directory, *directory.parents)):
                         return None
                 elif viewer is not False:
                     return None
