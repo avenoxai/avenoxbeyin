@@ -173,6 +173,26 @@ class CountsTest(JourneyCase):
         self.assertEqual(self.months(payload, 'closed_threads'), {'2026-08': 1, '2026-10': 1})
         self.assertEqual(payload['totals']['notes'], 0)
 
+    def test_single_digit_dotted_and_nfd_thread_dates_are_counted(self):
+        self.threads.with_name('Journal.md').write_text(
+            '# Journal\n\n## 5.4.2026\nNisan bir.\n\n## 12.4.2026\nNisan iki.\n\n'
+            '## 5.05.2026\nMayıs.\n\n## 3.1.12.2026 Sürüm notu\nTarih değil.\n', encoding='utf-8')
+        subat_nfd = unicodedata.normalize('NFD', '12 Şubat 2026')
+        agustos_nfd = unicodedata.normalize('NFD', '5 Ağustos 2026')
+        self.threads.write_text(
+            '# Threads\n\n## Active Threads\n'
+            '### Konu A\nOpened: 5.4.2026\n**Status:** active\n\n'
+            f'### Konu B\n**Status:** kapalı ({subat_nfd})\n\n'
+            '## Closed Threads\n'
+            f'- **Konu D** ({agustos_nfd}): Tamamlandı.\n\n'
+            '### Konu C\n- Tamamlandı: 12.4.2026\n', encoding='utf-8')
+        payload = self.run_json('journey', '--details')
+        self.assertEqual(self.months(payload, 'journal_entries'), {'2026-04': 2, '2026-05': 1})
+        self.assertEqual(payload['omitted']['undated']['journal_entries'], 1)
+        self.assertEqual(self.months(payload, 'closed_threads'), {'2026-02': 1, '2026-04': 1, '2026-08': 1})
+        self.assertEqual(payload['omitted']['undated']['closed_threads'], 0)
+        self.assertEqual(payload['opened_threads'], {'2026-04': 1})
+
     def test_dividers_and_comments_in_the_closed_section_are_not_threads(self):
         dividers = ('  <!-- not -->', '<!-- not -->', '  <!--\n  iki satır\n  -->', '  ---')
         topics = ''.join(f'- Konu {i}\n{inside}\n  **Status:** ✅ Closed: 2026-10-14\n' for i, inside in enumerate(dividers))
@@ -396,6 +416,23 @@ class CollectTest(unittest.TestCase):
                     folders = {unicodedata.normalize(folder_form, 'kasa-Şule')}
                     source = unicodedata.normalize(form, 'kasa-Şule/' + name)
                     self.assertEqual(journey._is_companion_structural(source, folders), structural)
+
+    def test_single_digit_dotted_dates_and_nfd_month_names_parse(self):
+        self.assertEqual(journey._first_inline_date('5.4.2026'), date(2026, 4, 5))
+        self.assertEqual(journey._first_inline_date('12.4.2026'), date(2026, 4, 12))
+        self.assertEqual(journey._first_inline_date('5.04.2026'), date(2026, 4, 5))
+        for version in ('9.1.2141', '1.2.2026.5', '3.1.12.2026'):
+            with self.subTest(version=version):
+                self.assertIsNone(journey._first_inline_date(version))
+        self.assertEqual(journey._closing_date('5.4.2026'), date(2026, 4, 5))
+        self.assertEqual(journey._closing_date('(12.4.2026)'), date(2026, 4, 12))
+        for text, expected in (
+            ('12 Şubat 2026', date(2026, 2, 12)),
+            ('(5 Ağustos 2026)', date(2026, 8, 5)),
+            ('3 Eylül 2026', date(2026, 9, 3)),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(journey._closing_date(unicodedata.normalize('NFD', text)), expected)
 
 
 if __name__ == '__main__':
