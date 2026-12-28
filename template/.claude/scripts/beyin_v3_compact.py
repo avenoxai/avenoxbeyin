@@ -527,7 +527,9 @@ def _topic_fields(lines, start):
         elif field := THREAD_FIELD.match(bare):
             kind = 'status' if field[1].lower() in ('status', 'durum') else 'next'
             own = boundary and (bare.startswith('**') or bare[0].isalpha())
-            found.setdefault((topic, kind), []).append(index if own else None)
+            # Counted apart, `**Durum**:` in an update never takes the topic's own `**Durum:**` to the archive.
+            other = bool(re.search(r'(?i)\*[ \t]*:|steps|ad[ıi]mlar', field[0]))
+            found.setdefault((topic, kind, other), []).append(index if own else None)
         boundary = not bare.strip() or bool(heading)
     return {rows[0] for rows in found.values() if len(rows) == 1 and rows[0] is not None}
 

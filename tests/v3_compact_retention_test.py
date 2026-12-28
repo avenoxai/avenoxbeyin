@@ -562,6 +562,14 @@ class TopicFieldTest(unittest.TestCase):
             for state in (text, moved(text)['live']):
                 self.assertIn('KDV testi', companion.thread_cards(state)[1][0][1])
 
+    def test_a_field_of_an_update_in_another_spelling_leaves_the_last_one_live(self):
+        for old, last in (('**Durum**:', '**Durum:**'), ('**Sonraki adımlar:**', '**Sonraki adım:**')):
+            with self.subTest(old=old):
+                updates = [f'2026-12-{day:02}: Güncelleme. {DETAIL}\n\n{old} ARA_{day:02}\n\n' for day in range(20, 0, -1)]
+                result = moved(topic(updates, last + ' SON_HAL\n').replace('**Durum:** sürüyor\n', ''))
+                self.assertIn(last + ' SON_HAL', result['live'])
+                self.assertIn(old + ' ARA_01', result['archive'])
+
     def test_a_field_that_belongs_to_an_update_moves_with_it(self):
         step = '**Sonraki adım:** ESKI_ADIM\n'
         paragraphs = [f'2026-12-{day:02}: Güncelleme. {DETAIL}\n\n**Sonraki adım:** ADIM_{day:02}\n\n'
