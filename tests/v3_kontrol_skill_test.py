@@ -306,5 +306,18 @@ class SkillInstallTest(unittest.TestCase):
         self.assertIn("Unmanaged file conflict .kiro/hooks/beyin-v3.json", result.stderr)
         self.assertEqual(self.hook.read_bytes(), original)
 
+    def test_update_restore_changed_repairs_damaged_or_non_object_kiro_hook(self):
+        self.install()
+        for index, damaged in enumerate((b'{corrupted', b'[]', b'\xff\xfe')):
+            with self.subTest(damaged=damaged):
+                self.hook.write_bytes(damaged)
+                package = build_package(self.base / f"kiro-repair-{index}.zip", f"3.99.{index}", self.env)
+                planned = self.beyin("update", "--package", package, "--plan", "--restore-changed")
+                self.assertIn(".kiro/hooks/beyin-v3.json", planned["trust_review_files"])
+                updated = self.beyin("update", "--package", package, "--restore-changed")
+                self.assertEqual(updated["status"], "updated")
+                self.assertIn(".kiro/hooks/beyin-v3.json", updated["trust_review_files"])
+                self.assertIsInstance(json.loads(self.hook.read_bytes()), dict)
+
 if __name__ == '__main__':
     unittest.main()
