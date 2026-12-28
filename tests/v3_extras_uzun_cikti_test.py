@@ -90,7 +90,9 @@ class UzunCikti(unittest.TestCase):
     def test_error_lines_in_the_middle_stay_visible(self):
         for hata in ('src/a.c:3: error: x', 'Traceback (most recent call last):', 'ValueError: x', '2 FAILED', 'npm ERR! x',
                      'npm \x1b[31mERR!\x1b[39m x', '\x1b[31mHata\x1b[0m: yazılamadı',
-                     'bash: foo: command not found', 'HATA: yazılamadı', 'İŞLEM BAŞARISIZ', 'Killed', 'thread main panicked'):
+                     'bash: foo: command not found', 'HATA: yazılamadı', 'İŞLEM BAŞARISIZ', 'Killed', 'thread main panicked',
+                     "cp: 'a' açılamıyor: Böyle bir dosya ya da dizin yok", 'bash: ./a: Erişim engellendi', 'Bağlantı reddedildi',
+                     'chmod: İşleme izin verilmedi', 'Bağlantıda zaman aşımı', 'curl: Connection timed out', 'Aygıt üzerinde boş yer yok'):
             with self.subTest(hata):
                 gorunen = self.kanca(yanit(UZUN[:9000] + '\n' + hata + '\nsonraki satır\n' + UZUN[9000:]))
                 self.assertIn(hata, gorunen)
