@@ -298,8 +298,9 @@ def donusturucu():
 
 def _kos(command, timeout=120):
     try:
-        result = subprocess.run(command, capture_output=True, encoding='utf-8', errors='replace',
-                                timeout=timeout, check=False)
+        # ffmpeg açık stdin'i okur: döngüdeki listeyi yer, aynı anda çalışan birkaçı terminali yankısız bırakır.
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, encoding='utf-8',
+                                errors='replace', timeout=timeout, check=False)
     except (OSError, subprocess.SubprocessError) as exc:
         return False, type(exc).__name__
     return result.returncode == 0, (result.stderr or result.stdout or '').strip()[-300:]
