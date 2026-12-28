@@ -163,6 +163,27 @@ class Flow(unittest.TestCase):
                 self.assertNotIn("Sensitive",str(result))
             self.assertEqual(fn.call_count,2)
 
+    def test_a_run_that_sent_nothing_uses_up_no_retry(self):
+        # A CLI that updated itself, a signed out account, no network or no quota stops the job before its request.
+        notes=[dict(id="n1",date="2026-12-10",project="p1",text="Bahçenin ilk bölümünde vana denetimi tamamlandı.")]
+        scope=dict(notes_scan=dict(eligible_passages=1,undated_documents=0,source_read_errors=0))
+        self.now=datetime(2027,1,1,12,30,tzinfo=r.TZ)
+        blocked=RuntimeError("Canlı Codex kotası bilinmiyor")
+        def run(**session):
+            with patch.object(r,"inputs",return_value=(notes,{"n1":{"path":"x.md"}},None,[],None,scope)), \
+                 patch.object(r.notes_auto,"guard",return_value=True),self.session({"monthly","astra"}), \
+                 patch.multiple(r.modelio,**session):
+                result=r.execute("monthly","run",self.now)
+                return result["status"],result["attempt"]
+        lost=MagicMock(side_effect=RuntimeError("Codex stopped or timed out"))
+        for _ in range(3):
+            self.assertEqual(run(remaining=MagicMock(side_effect=blocked)),("failed",0))
+        self.assertEqual(run(_ask=lost),("failed",1))
+        self.assertEqual(run(remaining=lambda:None),("failed",1))
+        self.assertEqual(run(_ask=lost),("failed",2))
+        self.assertEqual(run(_ask=lost),("failed",2))
+        self.assertEqual(lost.call_count,2)
+
     def test_stop(self):
         (self.dest/"DUR").touch()
         self.assertEqual(r.execute("weekly","run",self.now)["status"],"stopped")
