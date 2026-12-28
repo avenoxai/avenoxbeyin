@@ -28,7 +28,7 @@ import threading
 import time
 import unicodedata
 import urllib.parse
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from itertools import groupby
 from pathlib import Path
@@ -2389,6 +2389,36 @@ def gunluk(metin):
     sys.stdout.flush()
 
 
+class Cogalt:
+    """Yazılanı verilen akışların hepsine yazar; pythonw ile çalışan süreçte sys.stdout ve sys.stderr yoktur."""
+
+    def __init__(self, *akislar):
+        self.akislar = [akis for akis in akislar if akis]
+
+    def write(self, metin):
+        for akis in self.akislar:
+            akis.write(metin)
+
+    def flush(self):
+        for akis in self.akislar:
+            akis.flush()
+
+
+@contextmanager
+def gunluge_de_yaz(kovan):
+    """Nöbetçinin çıktısı günlük dosyasına da gider. launchd bunu kendisi yapar, başka servis yöneticisi yapmaz."""
+    eski, bagli = (sys.stdout, sys.stderr), False
+    with open(kovan / NOBET_GUNLUGU, "a", encoding="utf-8", buffering=1) as dosya:
+        with suppress(AttributeError, OSError, ValueError):  # dosya numarası olmayan akış günlük değildir
+            bagli = os.path.samestat(os.fstat(sys.stdout.fileno()), os.fstat(dosya.fileno()))
+        if not bagli:
+            sys.stdout, sys.stderr = (Cogalt(akis, dosya) for akis in eski)
+        try:
+            yield
+        finally:
+            sys.stdout, sys.stderr = eski
+
+
 def oturum_izi(kovan):
     """Oturumdaki ajanın şu an okuduğunu nöbetçiye bildirir."""
     with suppress(OSError):
@@ -2651,7 +2681,8 @@ def komut_servis(a):
             git(kovan, "config", "--local", "--unset-all", "hivemind.kimlik", izin=True)
             yaz_satir("Kimlik metni silindi.")
     if a.calis:
-        return nobet(kovan, ben, a)
+        with gunluge_de_yaz(kovan):
+            return nobet(kovan, ben, a)
     if a.kur or a.kaldir:
         if sys.platform != "darwin":
             raise Hata("kalıcı servis bu sürümde yalnız macOS'ta (launchd) kurulur. Başka sistemde "
