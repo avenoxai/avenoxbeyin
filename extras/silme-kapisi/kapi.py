@@ -611,7 +611,7 @@ def git(args, d, giris):
         return
     taban = d.taban
     for a, b in zip(secenekler, secenekler[1:]):
-        if a.yazi == '-C':  # git -C depo checkout a.py: yol depoya göredir
+        if a.yazi == '-C' and '$' not in b.yazi:  # git -C depo checkout a.py: yol depoya göredir
             taban = tam_yol(b.yazi, taban) or taban
     alt, kalan = args[0].yazi, args[1:]
     if alt in GIT_METIN:
@@ -648,9 +648,9 @@ def git(args, d, giris):
         # git checkout dal -- yol başka bir daldan dosya alır; HEAD ya da dalsız biçim yerel değişikliği atar
         kaynak_yerel = not adlar or YEREL_KAYNAK.match(adlar[0])
         # git checkout a.py de dalsız biçimdir. Klasör adı dal adı olabilir; yalnız / ile bitiyorsa yol sayılır. --ours çakışma çözer
-        # Dal adında * ? [ olamaz. İlk ad yolsa kalanlar da yoldur
+        # Dal adında * ? [ olamaz (?dongu, for değişkenidir). İlk ad yolsa kalanlar da yoldur
         ilk = adlar[0] if adlar and not d.uzak and not uzun & {'--ours', '--theirs'} else ''
-        dosya = ilk and (re.search(r'[*?[]', ilk) or (os.path.isdir if ilk.endswith('/') else os.path.isfile)(tam_yol(ilk, taban) or ''))
+        dosya = ilk and (re.search(r'[*[]|\?(?!dongu)', ilk) or (os.path.isdir if ilk.endswith('/') else os.path.isfile)(tam_yol(ilk, taban) or ''))
         if zorla or dosya or adlar and posixpath.normpath(adlar[0]) in ('.', ':/', ':') or kaynak_yerel and (son is not None or len(adlar) > 1):
             raise Durdu('git değişiklik atma')
     elif alt == 'switch' and (zorla or '--discard-changes' in uzun):

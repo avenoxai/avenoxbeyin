@@ -379,6 +379,7 @@ class SilmeKapisiTest(unittest.TestCase):
                                ('git checkout belge/', True), ('cd belge && git checkout b.md && ls', True), (f'cd {depo}; git checkout a.py', True),
                                ('git checkout *.py', True), ('git checkout "belge/*.md"', True), ('git checkout a.py silinmis.py', True),
                                (f'cd /; git -C "{depo}" checkout a.py', True), ('git -C belge checkout b.md', True), ('git -C .. -C depo checkout a.py', True),
+                               ('git -C $DEPO checkout a.py', True), ('for b in main dev; do git checkout $b; done', False),
                                ('git -C belge checkout a.py', False), ('git -C belge checkout main', False), ('git checkout main *.py', False),
                                # klasörle aynı adlı dal günlük iştir; git tek başına yazılan adı önce dal sayar
                                ('git checkout belge', False), ('git checkout main', False), ('git checkout main a.py', False),
