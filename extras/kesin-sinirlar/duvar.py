@@ -41,6 +41,7 @@ KABUK = {'bash', 'sh', 'zsh', 'dash', 'pwsh', 'powershell'}
 ITEN, GERI = {'pushd', 'push-location'}, {'popd', 'pop-location'}
 CD = {'cd', 'chdir', 'set-location', 'sl'} | ITEN
 YAZAN = {'out-file', 'set-content', 'sc', 'add-content', 'ac', 'tee-object'}  # tee, PowerShell'de Tee-Object'tir
+WEB = {'invoke-webrequest', 'iwr', 'invoke-restmethod', 'irm', 'curl', 'wget'}  # PowerShell 5.1'de curl ve wget de Invoke-WebRequest'tir
 PS_YOL = dict.fromkeys(('-filepath', '-path', '-literalpath', '-pspath', '-lp'), 'yol')
 PS_ANAHTAR = ('-append', '-asbytestream', '-confirm', '-force', '-noclobber', '-nonewline', '-passthru')  # değer almaz
 GIT_DEGERLI = {'-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env'}
@@ -327,7 +328,10 @@ def yazma_hedefleri(ad, argumanlar):
         if not yerinde:
             return []
         return hedefler if ifadeler else hedefler[1:]
-    if ad in ('curl', 'wget'):
+    if ad in WEB:
+        indirilen = ps_ayir(argumanlar, {'-outfile': 'yol'})[0].get('yol')
+        if indirilen or ad not in ('curl', 'wget'):
+            return [indirilen or '']
         uzun, kisa = ('--output', r'-[A-Za-z]*o') if ad == 'curl' else ('--output-document', r'-[A-Za-z]*O')
         hedefler = []
         kalan = iter(argumanlar)

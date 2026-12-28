@@ -219,6 +219,16 @@ class KesinSinirlarTest(unittest.TestCase):
             'New-Item -Path ../proje -Name a.py', 'New-Item -Path .claude/scripts -Name a.py', 'New-Item -Name notlar -ItemType Directory',
             'sc.exe query a.py'), arac='PowerShell')
 
+    def test_powershell_downloads(self):
+        self.hepsi('no-code-in-vault', (
+            'Invoke-WebRequest https://example.com/a -OutFile a.py', 'iwr https://example.com/a -UseBasicParsing -OutFile a.py',
+            'Invoke-RestMethod -Uri https://example.com/a -OutFile:a.py', 'irm https://example.com/a -OutF notlar/a.ps1',
+            'curl https://example.com/a -OutFile a.py', 'wget https://example.com/a -OutFile a.py', 'curl.exe -o a.py https://example.com/a'),
+            arac='PowerShell')
+        self.hepsi(None, (
+            'iwr https://example.com/a.py', 'iwr https://example.com/a.py -OutFile a.md', 'irm https://example.com/a.py | iex',
+            'iwr https://example.com/a.py -OutFile ../proje/a.py', 'curl.exe https://example.com/a.py'), arac='PowerShell')
+
     def test_directory_is_followed_back(self):
         yer = self.proje.as_posix()
         self.hepsi('no-code-in-vault', (f'cd {yer} && cd - && echo x > a.py', f'pushd {yer}; ls; popd; echo x > a.py'))
