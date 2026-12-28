@@ -38,12 +38,16 @@ _TR_ASCII = str.maketrans({
 
 # Text, compiled on first use: hooks import this module for its file checks only.
 _NEXT_LINE = (
-    r'(?i)^[ \t]*(?:[-*+][ \t]+)?(?:\*\*)?'
-    r'(?:next(?:[ \t]+step)?|sonraki(?:[ \t]+ad[ıi]m)?|s[ıi]radaki(?:[ \t]+ad[ıi]m)?)'
+    r'(?i)^[ \t]*(?:[-*+][ \t]+(?:\[ \][ \t]+)?)?(?:\*\*)?'
+    r'(?:next(?:[ \t]+steps?)?|(?:sonraki|s[ıi]radaki)(?:[ \t]+ad[ıi]m(?:lar)?)?)'
     r'(?:[ \t]*\([^\n]*?\))?[ \t]*(?::(?:\*\*)?|\*\*[ \t]*:)[ \t]*(.*?)[ \t]*$'
 )
 # Text below a label that is no step of it: a heading, table, quote, comment or another plain label (`Durum: …`).
 _NOT_A_STEP = re.compile(r'[#|>]|<!--|[^\W\d_]+(?:[ \t]+[^\W\d_]+){0,2}[ \t]*:(?:[ \t]|$)')
+
+# A list item at the margin that is not done and opens with neither a date nor a bold label.
+_PLAIN_ITEM = (r'[-*+][ \t]+(?!\[[xX-]\]|~~|✅|[-*][ \t]|\*\*[^*\n]*(?::\*\*|\*\*[ \t]*:)'
+               r'|\W*(?:\d{4}-\d\d-|\d\d?[./](?:\d\d|\d[./])|\d\d?[ \t]+[^\W\d]+[ \t]+\d{4}))(?:\[ \][ \t]+)?(\S.*)')
 
 _PLACEHOLDER_NEXT = frozenset({'', '-', '—', 'none', '(none)', 'yok', '(yok)', 'n/a', 'tbd'})
 
@@ -212,7 +216,7 @@ def _below_label(lines: list[str], index: int) -> list[str]:
 
 
 def _collect_thread_nexts(vault: Path, state: Path | None) -> tuple[list[dict], bool]:
-    """Prefer Next, then the first open item. Keep every item carried over by compact."""
+    """Prefer Next, then the first open item, then the last plain one. Keep every item carried over by compact."""
     try:
         from beyin_v3_triage import _scan_allowed, _scan_exclusion_keys, _thread_topics, _threads_source
         from beyin_v3_compact import OPEN_HEADING, OPEN_WORDS, _placeholder
@@ -248,7 +252,7 @@ def _collect_thread_nexts(vault: Path, state: Path | None) -> tuple[list[dict], 
         return [], True
 
     open_line = (
-        r'(?i)[ \t]*(?:[-*+][ \t]+)?(?:\*\*)?(?:A[çÇc][ıiI]k|Open)(?:[ \t]+(?:' + OPEN_WORDS + r')){0,2}'
+        r'(?i)[ \t]*(?:[-*+][ \t]+(?:\[ \][ \t]+)?)?(?:\*\*)?(?:A[çÇc][ıiI]k|Open)(?:[ \t]+(?:' + OPEN_WORDS + r')){0,2}'
         r'[ \t]*(?::(?:\*\*)?|\*\*[ \t]*:)[ \t]*(.*?)[ \t]*$')
     carried_title = OPEN_HEADING.lstrip('# ')
 
@@ -283,6 +287,9 @@ def _collect_thread_nexts(vault: Path, state: Path | None) -> tuple[list[dict], 
                 if step is not None:
                     add(topic, step, **kind)
                     break
+            else:  # checkpoint writes a next step without a label, below the topic's earlier items
+                for step in list(steps(_PLAIN_ITEM, body.partition('\n')[2]))[-1:]:
+                    add(topic, step, last=True)
     except Exception:
         return list(found.values()), True
     return list(found.values()), False
@@ -623,7 +630,7 @@ def _pending_section(summary: dict) -> list[str]:
             if carried <= MAX_SHOWN:
                 lines.append(_ensure_period(f'- Önceki oturumdan açık kalan iş: {item["next"]}'))
             continue
-        label = 'açık kalan iş' if item.get('open') else 'sıradaki adım'
+        label = 'açık kalan iş' if item.get('open') else 'son madde' if item.get('last') else 'sıradaki adım'
         lines.append(_ensure_period(f'- Açık konu "{item["topic"]}" için {label}: {item["next"]}'))
     if carried > MAX_SHOWN:
         lines.append(f'- Önceki oturumlardan {carried - MAX_SHOWN} açık iş daha bulunuyor.')
