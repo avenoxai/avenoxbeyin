@@ -122,7 +122,7 @@ TEMIZLENEN = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTOR
 
 # Kovana yazılan her şeyi karşı taraf ve depo sağlayıcısı okur. Liste tam değildir.
 # Yanındaki değer yalnız binlik sayı ya da tarihse token harcama sayısıdır: **Token:** 1.250.000, token: 2026-12-03'te
-GIZLI_ETIKET = (r"(?:api[_-]?key|secret|passw(?:or)?d|parola|şifre|sifre"
+GIZLI_ETIKET = (r"(?:api[ _-]?key|(?:api|erişim|gizli|özel)[ _-]?anahtar|secret|passw(?:or)?d|parola|şifre|sifre"
                 r"|token(?!\w*\W*(?:\d{1,3}(?:[.,]\d{2,3})+(?:[-/]\d{1,3}(?:[.,]\d{2,3})+)?|\d{4}-\d\d-\d\d)"
                 r"(?:['’/][^\W\d]+)?[^\w\s]*(?!\S)))\w*[\"'`*_~]{0,6}\s*")
 GIZLI = (
@@ -132,6 +132,12 @@ GIZLI = (
         r"|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|hf_[A-Za-z0-9]{20,}|npm_[A-Za-z0-9]{20,}"
         r"|ya29\.[A-Za-z0-9_-]{10,}|AIza[0-9A-Za-z_-]{30,}|AKIA[0-9A-Z]{16}|xox[abpr]-[A-Za-z0-9-]{10,}"
         r"|hooks\.slack\.com/services/|(?<!\d)\d{8,10}:[A-Za-z0-9_-]{30,}|SG\.[A-Za-z0-9_-]{16,}\."
+        # Çekirdekteki biçimlerle: Google (AI Studio, OAuth), Slack, Groq, xAI, Supabase, Linear, Cloudflare, Vercel,
+        # DigitalOcean, Docker Hub
+        r"|\bAQ\.Ab[A-Za-z0-9_-]{40,}|\bGOCSPX-[A-Za-z0-9_-]{28}|\bxapp-\d+-[A-Za-z0-9-]{20,}|\bgsk_[A-Za-z0-9]{52}"
+        r"|\bxai-[A-Za-z0-9_]{80}|\bsb_secret_[A-Za-z0-9_-]{20,}|\blin_api_[A-Za-z0-9]{40}"
+        r"|\bcf(?:ut|at|k|ast)_[A-Za-z0-9]{48}|\bvc[aikpr]_(?=[A-Za-z_-]*\d)[A-Za-z0-9_-]{56}"
+        r"|\bdo[opr]_v1_[a-f0-9]{64}|\bdckr_pat_[A-Za-z0-9_-]{27}"
         r"|Bearer\s+[A-Za-z0-9._~+/=-]{20,}"
         r"|eyJ[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\.")),
     ("özel anahtar bloğu", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY")),
