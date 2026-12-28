@@ -169,6 +169,7 @@ def inputs(mode, end, now):
             scope.update(chat_status="ok",messages_seen=len(view["messages"]),
                          skipped_private=view["skipped_private"],skipped_links=view["skipped_links"],
                          sessions=view["sessions"])
+            view["scanned"]=review.sessions(view["messages"])
             raw=notes_auto.filter_messages(VAULT,STATE,PRIVATE,view["messages"])
             if any(not re.fullmatch("[a-f0-9]{64}",r["id"]) for r in raw): raise ValueError("message ID")
             scope["eligible_messages"]=len(raw)
@@ -202,7 +203,8 @@ def run_review(mode,end,now,dest,*,probe=False):
                 and config.allowed("expanded_astra") is notes_auto.EXPANDED)
     def same_chat():
         # The user may keep writing while the answer is on its way. A message later than the scan waits for the
-        # next week and must not discard the paid report. A change in the scanned batch still stops the run.
+        # next week and must not discard the paid report. A change in the scanned batch still stops the run,
+        # unless Claude Code deleted an old transcript of which nothing was sent.
         nonlocal stamp
         for wait in (0,1,1,1,1): # the reader refuses a transcript that grows while it is read
             sleep(wait)
@@ -210,7 +212,11 @@ def run_review(mode,end,now,dest,*,probe=False):
             if stamp==current: return True
             try: found=weekly.preview(PROJECT,PRIVATE/"history",enabled=True,now=now,allow_large=True)
             except (OSError,ValueError,ozet.Hata): continue
-            if found["batch"]!=view["batch"]: return False # the stamp stays old, so every later look refuses too
+            if found["batch"]!=view["batch"]:
+                sent={m["id"] for m in weekly_auto._select(view,notes)[0]}
+                sent={r["session"] for r in view["messages"] if r["id"] in sent}
+                if not (review.same_chat(found,view["scanned"]) and sent<={m["session"] for m in found["messages"]}):
+                    return False # the stamp stays old, so every later look refuses too
             # Rows that land during this scan are later than the batch too. The next look scans them.
             stamp=current
             return True
@@ -257,7 +263,7 @@ def run_review(mode,end,now,dest,*,probe=False):
             if not guard(): raise PermissionError("source changed")
             selected = [mid for alias,mid in aliases.items() if alias in scope["evidence_dates"]]
             packet["automation"] = dict(
-                version=config.VERSION, at=now.isoformat(), messages=selected,
+                version=config.VERSION, at=now.isoformat(), messages=selected, sessions=view.get("scanned",{}),
                 notes=[n for n in notes if n["id"] in packet["notes"]],
                 mapping={k:mapping[k] for k in packet["notes"]},
                 settings=review.settings_digest(config.SETTINGS), expanded_astra=notes_auto.EXPANDED,

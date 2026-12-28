@@ -22,6 +22,19 @@ def note_key(key, text):
     return digest(["local-note", key, text])
 
 
+def sessions(messages):
+    """One digest for each scanned transcript. Claude Code deletes the old ones, about 30 days after their last row."""
+    ids = {}
+    for m in messages:
+        ids.setdefault(m["session"], []).append(m["id"])
+    return {key: digest(rows) for key, rows in ids.items()}
+
+
+def same_chat(view, scanned):
+    """Whether the live chat holds nothing the scan did not. A transcript may be gone, a new or changed one may not."""
+    return sessions(view["messages"]).items() <= scanned.items()
+
+
 def provenance(private, seen, load):
     """What each evidence ID of the automatic weekly packets stands for: a place in a note, or a chat message.
 
@@ -132,7 +145,8 @@ def bind_automatic(view, packet, validator, vault, state, private):
     meta = packet["automation"]
     ids = meta["messages"]
     wanted = set(ids)
-    if (view["batch"] != packet["batch"] or not isinstance(ids,list)
+    # Older packets do not name their transcripts.
+    if ((view["batch"] != packet["batch"] and not same_chat(view, meta.get("sessions", {}))) or not isinstance(ids,list)
             or len(ids) != len(wanted) or not all(weekly.ID.fullmatch(k) for k in ids)):
         raise ValueError("Changed automatic review")
     validator.renew(vault,state,private,meta["mapping"])
@@ -144,7 +158,7 @@ def bind_automatic(view, packet, validator, vault, state, private):
             or set(mapping) != set(packet["notes"])
             or not validator.guard(vault,state,private,notes,mapping,filtered)):
         raise PermissionError("Evidence no longer available")
-    return dict(view, messages=filtered, chars=sum(len(m["text"]) for m in filtered),
+    return dict(view, batch=packet["batch"], messages=filtered, chars=sum(len(m["text"]) for m in filtered),
                 sessions=len({m["session"] for m in filtered}), checked_packet=digest(packet))
 
 
