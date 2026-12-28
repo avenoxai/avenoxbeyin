@@ -530,8 +530,9 @@ def lint_vault(vault_root, folder=None, *, state=None):
                 # Receipts count as present without ever reading their bodies.
                 if (not link["heading"] or _norm_key(resolved) in receipts
                         or has_heading(resolved, link["heading"], markdown)):
-                    outgoing.add(source)
-                    incoming.add(resolved)
+                    if resolved != source:  # a table of contents ([[#Heading]]) links the note to no other
+                        outgoing.add(source)
+                        incoming.add(resolved)
                     continue
             elif selected:
                 # A visible dotted note wins over attachments. Hidden targets count but never create edges.
