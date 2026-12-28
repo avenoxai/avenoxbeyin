@@ -664,19 +664,6 @@ def _reinstall_backup(record, journal):
     return record
 
 
-def follow_reconcile(state, renewed):
-    """hook-reconcile rewrote Beyin's own files ({name: (old, new)}). The backup has to know, or a rollback
-    takes them for the user's edits. A file that was edited does not match and stays a conflict."""
-    path = state / 'last-update.json'
-    if not path.exists(): return
-    record = _read_journal(path)
-    for item in record['operations']:
-        old, new = renewed.get(item['name'], (None, None))
-        if old and unchanged(decode(item['new']), old):
-            item['new'] = encode(new)
-    atomic(path, jbytes(record))
-
-
 def _apply(vault, state, journal, migration=None):
     finalized_bytes = None
     previous = None

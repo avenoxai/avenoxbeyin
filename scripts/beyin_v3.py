@@ -1846,8 +1846,16 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                                     "beyin.py hook-reconcile --force" if kept else
                                     "nothing changed; fix the cause, then run beyin.py hook-reconcile again")) from exc
             renewed["v3-install.json"] = recorded, manifest_path.read_bytes()
-            _load_script_module("beyin_v3_update.py", "beyin_reconcile_backup").follow_reconcile(state, renewed)
-        except (OSError, ValueError, UnicodeError):
+            backup = state / "last-update.json"
+            if backup.is_file():  # or a rollback takes Beyin's own rewrite for the user's edit
+                updater = _load_script_module("beyin_v3_update.py", "beyin_reconcile_backup")
+                record = updater._read_journal(backup)
+                for item in record["operations"]:
+                    old, new = renewed.get(item["name"], (None, None))
+                    if old and updater.unchanged(updater.decode(item["new"]), old):  # not a file the user edited
+                        item["new"] = updater.encode(new)
+                updater.atomic(backup, updater.jbytes(record))
+        except (OSError, ValueError, UnicodeError, ImportError, AttributeError):  # or an older updater beside this CLI
             pass
 
     done = restored + reconciled_files
