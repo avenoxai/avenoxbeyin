@@ -1690,9 +1690,14 @@ class SyncEngine:
                     relative_directory = Path(directory).relative_to(self.root)
                     prefix = relative_directory.as_posix() + '/' if relative_directory.parts else ''
                 if stamped_copy(name):
-                    warnings.append(_source_warning(_printable_source(relative_directory, name),
-                                                    'file sync conflict copy; merge both versions into the original, '
-                                                    'then move the copy out of the vault', Path(directory) / name))
+                    warning = _source_warning(_printable_source(relative_directory, name),
+                                              'file sync conflict copy; merge both versions into the original, '
+                                              'then move the copy out of the vault', Path(directory) / name)
+                    # The copy can be older than the private mark: also ask the note whose name it carries.
+                    if any(_nfc(name).startswith(tuple(_nfc(other)[:-3] + stamp for stamp in (' (', '.sync-', '_conflict-')))
+                           and self._name_hidden(Path(directory), other) for other in files if other.endswith('.md')):
+                        warning['hidden'] = True
+                    warnings.append(warning)
                     continue
                 if not _utf8_name(name):
                     warnings.append({'source': _printable_source(relative_directory, name),
