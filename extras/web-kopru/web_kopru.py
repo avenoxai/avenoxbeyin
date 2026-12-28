@@ -41,6 +41,10 @@ NOTE_FIELDS = (
     "ilgili_not",
 )
 
+# A bullet written as "•" is the same list item as one written as "-" or "*".
+DOT_BULLET_RE = re.compile(r"(?m)^([ \t]*)•[ \t]+")
+LIST_MARK_RE = re.compile(r"^[\-\*•][ \t]+")
+
 MAX_NOTE_BYTES = 2 * 1024 * 1024
 MAX_TOTAL_BYTES = 16 * 1024 * 1024
 MAX_CONFIG_BYTES = 64 * 1024
@@ -936,6 +940,7 @@ def _unescape_docs_block(text: str) -> str:
 
 
 def _parse_multiline_block(block: str) -> tuple[dict[str, object] | None, str]:
+    block = DOT_BULLET_RE.sub(r"\1- ", block)  # "•" is a bullet like "-" and "*", in every spelling
     marker_re = re.compile(r"^([-*][ \t]+)?(?:" + "|".join(NOTE_FIELDS) + r")[ \t]*:", re.IGNORECASE | re.MULTILINE)
     # A Markdown export may write bullets as `*`. They mark fields only in a block that opens with one and has
     # more of them than `-` fields; elsewhere `* Proje: ...` is a list item.
@@ -971,7 +976,7 @@ def _parse_multiline_block(block: str) -> tuple[dict[str, object] | None, str]:
             if len(inline_hits) >= 2:
                 inline_field_lines.append(inline_hits)
             if key in ("ozet", "kararlar"):
-                parsed[key] = [re.sub(r"^[\-\*][ \t]+", "", val)] if val else []
+                parsed[key] = [LIST_MARK_RE.sub("", val)] if val else []
             else:
                 parsed[key] = val
             continue
@@ -1059,7 +1064,7 @@ def _in_place(names: list[str]) -> list[bool]:
 
 def _parse_spelled_lines(block: str) -> dict[str, object] | None:
     """Fields such as `Özet:` or `**Tarih:**` on lines of their own, from the first line on."""
-    lines = [re.sub(r"^([ \t]*)• ", r"\1- ", line) for line in block.split("\n")]
+    lines = [DOT_BULLET_RE.sub(r"\1- ", line) for line in block.split("\n")]
     found = [None if line.startswith(("  ", "\t")) else SPELLED_FIELD.match(line.strip()) for line in lines]
     if not found[0]:
         return None
