@@ -74,7 +74,8 @@ DECISIONS = 'Kararlar.md'
 DECISION = re.compile(r'[ \t]*(?:[-*+][ \t]+(?:\[[ xX]\][ \t]+)?)?\*\*(?:Karar(?:[ \t]+\d+)?(?:[ \t]+\([^*\n)]{1,40}\))?|Decision)(?::[ \t]*\*\*|\*\*:)', re.I)
 DECISION_KEY = re.compile(r'<!-- beyin-decision: ([0-9a-f]{64}) -->')
 # Only known words extend the label. “Açık kaynak” describes a license.
-OPEN_WORDS = r'iş|işler|is|isler|kalan|items?|work|tasks?|görevler|gorevler|maddeler'
+OPEN_WORDS = (r'iş|işler|is|isler|(?:kalan|konu|sorun?|ad[ıi]m)(?:lar)?|(?:g[öo]rev|madde)(?:ler)?'
+              r'|work|(?:item|task|topic|question|step)s?')
 OPEN_ITEM = re.compile(r'[ \t]*(?:[-*+][ \t]+(?:\[ \][ \t]+)?)?\*\*(?:A[çÇc][ıiI]k|Open)(?:[ \t]+(?:' + OPEN_WORDS + r')){0,2}'
                        r'(?![^\W\d_])'
                        r'(?::\*\*|\*\*:)[ \t]*(?:(\S[^\n]*?)[ \t]*)?$', re.I)
@@ -922,7 +923,19 @@ def open_items(text, moved_lines, now):
                         start += 1
                     found.extend((heading, below) for below in _following_open_list(lines, start, moved, above) if '[ ]' in below)
             else:
-                found.extend((heading, item) for item in _following_open_list(lines, index + 1, moved, above))
+                below, start = [], index + 1
+                while above < 1 and start in moved and _wraps(',', lines[start].rstrip('\r\n')):
+                    below.append(lines[start].strip())
+                    start += 1
+                if below and _placeholder(below[0]):
+                    continue
+                # A paragraph is open work itself, unless it only introduces the list below it.
+                intro = below and below[-1][-1] == ':'
+                items = (_following_open_list(lines, start, moved, above)
+                         if not below or intro or lines[start:] and lines[start].strip() else [])
+                if below and not (intro and items):
+                    items.insert(0, ' '.join(below))
+                found.extend((heading, item) for item in items)
     found = [(heading, one_line(item).strip()) for heading, item in found]
     return [(heading, item) for heading, item in found if not _placeholder(item) and not _done(item)]
 
