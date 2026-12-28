@@ -570,6 +570,7 @@ class GrafKontrolTest(unittest.TestCase):
             ("3-space closing fence", "```md\n[[sahte]]\n   ```\n[[gercek]]\n", ["gercek"]),
             ("list-owned list-prefixed fence", "- ```md\n  - ```\n  [[sahte]]\n  ```\n[[gercek]]\n", ["gercek"]),
             ("list-owned over-indented fence", "- ```md\n      ```\n  [[sahte]]\n  ```\n[[gercek]]\n", ["gercek"]),
+            ("list-owned fence closed two deeper", "- oge\n  ```js\n  [[sahte]]\n    ```\n[[gercek]]\n", ["gercek"]),
             ("nested 4-space continuation fence", "- oge\n\n    ```md\n        ```\n    [[sahte]]\n    ```\n[[gercek]]\n", ["gercek"]),
         ]
         for label, text, expected in cases:
