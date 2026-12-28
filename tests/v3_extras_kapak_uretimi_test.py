@@ -413,6 +413,14 @@ class ApiPathTest(Base):
         if self.real_converter()[0]:
             self.assertEqual(uret.gorsel_bilgi(out / "onizleme/v01.jpg")["bicim"], "jpeg")
 
+    def test_the_total_cost_includes_the_image_that_was_made_again(self):
+        with FakeApi() as api:
+            self.rerun(api, 0, 3)
+            (self.out / "v01.png").rename(self.tmp / "v01-eski.png")
+            self.rerun(api, 0, 4)
+        manifest = json.loads((self.out / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual((manifest["usd_toplam"], [k["usd"] for k in manifest["kosular"]]), (0.122, [0.0915, 0.0305]))
+
     def test_rerun_keeps_a_finished_image_that_was_edited_by_hand(self):
         edited = {"v02.png": png_bytes(64, 36, rgba=(10, 20, 30, 255))}
         with FakeApi() as api:
