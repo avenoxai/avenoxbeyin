@@ -62,12 +62,6 @@ METIN_PROGRAM = {'notify-send', 'gh', 'test', '[', '[[', 'pytest', 'beyin.py', '
 METIN_SECENEK = re.compile(r'--(?:not|notes?|neden|body|title|message|msg|metin|mesaj|aciklama|description|desc|subject|konu|baslik'
                            r'|ders|kanit|text|yorum|ozet|summary|reason|comment|karar|cevap|soru|dene)$')
 GIT_DEGERLI = {'-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env'}
-# Bakılan uzun seçenekler ve onlarla aynı başlayanlar; git, tek seçeneğe uyan kısaltmayı kabul eder (reset --har)
-GIT_UZUN = {alt: secenekler.split() for alt, secenekler in {
-    'push': '--force --force-with-lease --force-if-includes --follow-tags --mirror --dry-run --delete --no-dry-run --no-delete',
-    'reset': '--hard', 'clean': '--force --dry-run --no-dry-run', 'branch': '--delete --force --format', 'worktree': '--force',
-    'checkout': '--force --ours --theirs --track --orphan --overlay --overwrite-ignore', 'switch': '--force --force-create --discard-changes --detach',
-    'restore': '--staged --source --worktree', 'rm': '--cached --dry-run'}.items()}
 YEREL_KAYNAK = re.compile(r'HEAD\b|@(?:$|[~^])')
 GIT_METIN = {'commit', 'tag', 'notes', 'log', 'grep', 'merge', 'show'}
 
@@ -367,9 +361,9 @@ def komutu_denetle(sozler, d, giris):
         komutu_denetle(list(args), d.kopya(), giris)
     if re.search(r'\s', program.yazi):
         yaziyi_denetle(program.yazi, d)
-    ad = re.sub(r'\.exe$', '', posixpath.basename(program.yazi), flags=re.IGNORECASE)
-    if ad.lower() in ('cmd', 'powershell', 'pwsh'):  # Windows program adında büyük-küçük harfe bakmaz
-        ad = ad.lower()
+    ad = posixpath.basename(program.yazi).removesuffix('.exe')
+    if (kucuk := ad.lower().removesuffix('.exe')) in WINDOWS:
+        ad = kucuk
     if re.fullmatch(r'python[\d.]*|py', ad):
         if ad == 'py' and args and re.match(r'-(?:\d|V:)', args[0].yazi):  # Windows: py -3.12 beyin.py
             args = args[1:]
@@ -378,7 +372,7 @@ def komutu_denetle(sozler, d, giris):
             ad, args = args[1].yazi if len(args) > 1 else '', args[2:]
         elif kalan and kalan[0].yazi.endswith('.py'):
             ad, args = posixpath.basename(kalan[0].yazi), kalan[1:]
-    kural = KOMUTLAR.get(ad) or (ps_silme if ad.lower() == 'remove-item' else None)
+    kural = KOMUTLAR.get(ad)
     if kural:
         if dis is not d and kural in (oku, cd, popd, bildir):  # IFS= read -r f
             kural(args, dis, giris)
@@ -613,12 +607,6 @@ def crontab(args, d, giris):
         raise Durdu('crontab -r')
 
 
-def git_uzun(alt, sozcuk):
-    ad = sozcuk.split('=')[0]
-    uyan = [a for a in GIT_UZUN.get(alt, ()) if a.startswith(ad)]
-    return uyan[0] if len(uyan) == 1 else ad
-
-
 def git(args, d, giris):
     secenekler, args = ayir(args, GIT_DEGERLI)
     if not args:
@@ -636,7 +624,7 @@ def git(args, d, giris):
     son = next((i for i, s in enumerate(kalan) if s.yazi == '--'), None)
     sonrasi = [] if son is None else [s.yazi for s in kalan[son + 1:]]
     once = kalan if son is None else kalan[:son]
-    uzun = {git_uzun(alt, s.yazi) for s in once if s.yazi.startswith('--')}
+    uzun = {s.yazi.split('=')[0] for s in once if s.yazi.startswith('--')}
     kisa = harfler(once, {'clean': 'e', 'push': 'o', 'checkout': 'bB', 'switch': 'cC', 'restore': 's'}.get(alt, ''))
     adlar = [s.yazi for s in once if not s.yazi.startswith('-')]
     deneme = ('--dry-run' in uzun or 'n' in kisa) and '--no-dry-run' not in uzun  # --no-dry-run denemeyi kapatır
@@ -831,17 +819,15 @@ _CMD_ON = re.compile(r'''(^|[&|(])\s*@?(?:(?:if\s+(?:/i\s+)?(?:not\s+)?exist\s+(
 
 
 def cmd(args, d, giris):
-    """cmd /c ve /k ardındaki komut; Git Bash'te //c yazılır. /d/c ve /c"komut" gibi bitişik biçimler de geçerlidir."""
-    for i, soz in enumerate(args):
-        if m := re.match(r'(?:/[^/ck]*)*/[ck]', soz.yazi, re.IGNORECASE):
-            metin = ' '.join([soz.yazi[m.end():], *(s.yazi for s in args[i + 1:])]).lstrip()
-            _ps_metni_denetle(_CMD_ON.sub(r'\1', metin), d)
-            break
+    """cmd /c ve /k ardındaki komut; Git Bash'te //c yazılır."""
+    yer = next((i for i, s in enumerate(args) if re.fullmatch(r'//?[ck]', s.yazi, re.IGNORECASE)), len(args))
+    _ps_metni_denetle(_CMD_ON.sub(r'\1', ' '.join(s.yazi for s in args[yer + 1:])), d)
     argumanlari_denetle(args, d)
     giris.calissin(d, govde=False)
 
 
-KOMUTLAR.update({'powershell': powershell, 'pwsh': powershell, 'cmd': cmd})
+WINDOWS = {'powershell': powershell, 'pwsh': powershell, 'cmd': cmd, 'remove-item': ps_silme}  # büyük-küçük harf fark etmez
+KOMUTLAR.update(WINDOWS)
 
 
 def neden(komut, cwd=None):

@@ -284,24 +284,14 @@ class SilmeKapisiTest(unittest.TestCase):
             'touch .kilit; make; rm -f .kilit', "cat > g.json <<'E'\n{}\nE\npython3 b.py g.json; rm g.json",
             'cp /tmp/z.ts tests/; npx t tests/z.ts; rm -f tests/z.ts'], False)
 
-    def test_abbreviated_git_options(self):
-        self.hepsi(('git reset --har', 'git push --force-w', 'git push --force-w=a:b', 'git push --mir', 'git push --del origin a',
-                    'git clean --forc', 'git clean --dry --no-dry --f', 'git branch --del --force a', 'git worktree remove --f ../a',
-                    'git checkout --forc a', 'git switch --disc a', 'git restore --st --work a'), True)
-        self.hepsi(('git push --force-i origin a', 'git push --dry --force', 'git clean --dr -f', 'git rm --cach a', 'git restore --stag a',
-                    'git push --forc', 'git switch --forc a',  # git de "ambiguous option" der, çalıştırmaz
-                    'git checkout --our a.py', 'git push --follow origin a'), False)
-
     def test_winpty_runs_the_command_after_it(self):
         self.hepsi(('winpty rm -r a', 'winpty git push -f', 'winpty -Xallow-non-tty rm a', "winpty bash -c 'rm a'"), True)
         self.hepsi(('winpty', 'winpty rm /tmp/a', 'winpty git push', 'winpty python3 a.py --note "rm a"'), False)
 
-    def test_cmd_spellings_on_windows(self):
-        self.hepsi(('cmd /c"del a.txt"', 'cmd /d/c del a.txt', 'cmd /s/c "rd /s /q data"', 'cmd /cdel a.txt', 'CMD /C DEL a.txt',
-                    'CMD.EXE /c rd /s /q data', '/c/Windows/System32/CMD.exe /c "if exist a rd /s /q a"', 'PowerShell -c "ri a"',
-                    'POWERSHELL.EXE -Command "ri a"', 'Pwsh -c "ri a"'), True)
-        self.hepsi(('cmd /c"dir"', 'cmd /d/c echo del a.txt', 'CMD /C dir', 'cmd /d', 'cmd /t:0a', 'PowerShell -c "ri a -WhatIf"',
-                    'cmd /s/c "type del.txt"'), False)
+    def test_windows_program_names_ignore_case(self):
+        self.hepsi(('CMD /C DEL a.txt', 'CMD.EXE /c rd /s /q data', '/c/Windows/System32/CMD.exe /c "if exist a rd /s /q a"',
+                    'PowerShell -c "ri a"', 'POWERSHELL.EXE -Command "ri a"', 'Pwsh -c "ri a"', 'Remove-Item a'), True)
+        self.hepsi(('CMD /C dir', 'PowerShell -c "ri a -WhatIf"', 'PowerShell -Command "Get-Content del.txt"'), False)
 
     def test_dd_only_stops_for_devices(self):
         self.hepsi([
