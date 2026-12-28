@@ -174,13 +174,14 @@ def resolve(store, harness, session, query, local, *, budget_chars, project=None
     if not records:
         return local, False
     selected, evidence = [], {}
+    screen = store.task_screen()
     unknown = terms - NON_TOPIC
     for record, ref in zip(records, saved['refs']):
         restored = _restore(record, ref)
         if restored is None:
             return local, False
         excerpt, proof = restored
-        selected.append(excerpt)
+        selected.append(screen(excerpt))
         evidence[record['id']] = proof
         # Only words in a delivered excerpt or its title can explain a new term.
         title = excerpt.get('title')
