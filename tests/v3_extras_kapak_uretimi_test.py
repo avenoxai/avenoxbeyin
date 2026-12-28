@@ -183,7 +183,7 @@ class FakeApi:
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
-                self.wfile.write(data)
+                self.wfile.write(data[:-20] if payload.get("cut") else data)
 
         self.server = QuickServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_port}/v1"
@@ -564,6 +564,13 @@ class ApiPathTest(Base):
             self.assertNotIn(key[:4], error, cut)
         self.assertEqual(uret.temizle("saved /tmp/desk-photos-2026/v01.png"), "saved /tmp/desk-photos-2026/v01.png")
         self.assertEqual(uret.temizle("key s" + "k-proj-abc123456 bad"), "key [gizli] bad")
+
+    def test_an_answer_cut_off_on_the_way_is_asked_again(self):
+        with FakeApi() as api:
+            api.script["side view"] = [(200, {"data": [], "cut": True}), (503, {"error": {"message": "busy"}, "cut": True})]
+            self.rerun(api, 0, 5)
+            api.script["side view"] = [(200, {"data": [], "cut": True})] * 4
+            self.assertIn("bağlantı hatası (IncompleteRead)", self.rerun(api, 1, 11, "--yeniden"))
 
     def test_stop_ends_retries_without_sending_more_requests(self):
         with FakeApi() as api, mock.patch.object(uret, "BACKOFF", (30, 30, 30)):

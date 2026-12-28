@@ -904,7 +904,7 @@ def api_call(job, key, base, timeout, durdur):
         except urllib.error.HTTPError as exc:
             try:
                 err = json.loads(exc.read()).get('error')
-            except (ValueError, AttributeError, OSError):
+            except (ValueError, AttributeError, OSError, http.client.HTTPException):
                 err = {}
             finally:
                 exc.close()
@@ -921,7 +921,7 @@ def api_call(job, key, base, timeout, durdur):
                 return None, last
             if exc.code not in RETRY_STATUS:
                 return None, last
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, http.client.HTTPException) as exc:  # HTTPException: yarıda kesilen yanıt
             last = f'bağlantı hatası ({type(exc).__name__})'
         if attempt < len(BACKOFF) and KESILDI.wait(BACKOFF[attempt]):
             return None, 'gönderilmedi: koşu durduruldu (Ctrl-C)'
