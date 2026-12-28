@@ -560,6 +560,7 @@ def _learning_source(sync, source):
 _REQUEST_FIELDS = ("card", "threads", "learn", "receipt", "chat_trace", "now")
 _CARD_FIELDS = ("label", "title", "body", "include_goal")
 _THREAD_FIELDS = ("heading", "old", "new", "next_step")
+_RECEIPT_FIELDS = ("event_id", "summary", "refs", "links", "evidence", "reason")
 
 
 def _known_fields(value, known, where, state):
@@ -669,6 +670,7 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
         raise ValueError("checkpoint request must be an object")
     _known_fields(request, _REQUEST_FIELDS, "request", state)
     _known_fields(request.get("card"), _CARD_FIELDS, "card", state)
+    _known_fields(request.get("receipt"), (*_RECEIPT_FIELDS, "session", "harness"), "receipt", state)
     for item in request.get("threads") if isinstance(request.get("threads"), list) else ():
         _known_fields(item, _THREAD_FIELDS, "threads item", state)
 
@@ -826,8 +828,7 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
                     # A raw ID the receipt cannot store (#1415) takes the card's key, the hook's
                     # `Receipt session=`. Accepted IDs are passed on unchanged, as before.
                     sess_id = receipt_session(sess_id)
-                fields = ("event_id", "summary", "refs", "links", "evidence", "reason")
-                receipt = sync.receipt(**{name: data.get(name) for name in fields},
+                receipt = sync.receipt(**{name: data.get(name) for name in _RECEIPT_FIELDS},
                                        harness=harness or "manual", session=sess_id, write_session=log_key)
                 steps[step] = receipt.get("status", "succeeded")
                 evidence = receipt_evidence_for(sync, vault, receipt.get("source"))
