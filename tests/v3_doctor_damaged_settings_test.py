@@ -41,6 +41,34 @@ class DamagedSettingsDiagnosticsTest(InstalledCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout).get('hookSpecificOutput', {}).get('additionalContext', '')
 
+    def test_access_denied_is_not_damage(self):
+        manifest = self.state / 'v3-install.json'
+        updates = self.state / 'release-preferences.json'
+        updates.write_bytes(b'{"schema":1,"notifications":false}')
+        before = {path: path.read_bytes() for path in (manifest, updates)}
+        read = Path.open
+
+        def denied(path, *args, **kwargs):
+            if path in before:
+                raise PermissionError(13, 'Access is denied', str(path), 5)
+            return read(path, *args, **kwargs)
+
+        with patch.object(Path, 'open', denied):
+            report = self.doctor()
+            self.assertEqual(report['status'], 'needs_attention')
+            for path in before:
+                self.assertNotIn('başka bir yere taşıyın', self.damaged(report, path.name)['repair'])
+            self.assertNotIn(self.state.parent.name, json.dumps(report['damaged_files']))
+            human = self.human_doctor()
+            for path in before:
+                self.assertIn(path.name, human)
+            self.assertIn('erişim', human.lower())
+            self.assertNotIn('Bozuk dosya', human)
+            self.assertNotIn(self.state.parent.name, human)
+
+        self.assertEqual({path: path.read_bytes() for path in before}, before)
+        self.assertNotIn('damaged_files', self.doctor())
+
     def test_damaged_release_preferences_are_readable_and_reported(self):
         path = self.state / 'release-preferences.json'
         path.write_bytes(b'{broken')

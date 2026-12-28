@@ -999,6 +999,11 @@ def _has_conflict_markers(path):
 def damaged_entry(name, location, exc, path=None):
     """One doctor item for a damaged file: its name, the reader's message (a parse position, never
     the file's content) and the repair step."""
+    if isinstance(exc, PermissionError) and not (path and os.path.isdir(path)):  # Windows also refuses to open a folder
+        return {'file': name, 'location': location, 'reason': 'PermissionError: erişim reddedildi',
+                'repair': 'Dosyanın bozuk olduğunu göstermez: silmeyin, taşımayın. İzinleri genişletmeden normal bir terminalde '
+                          'yeniden deneyin: ' + python_command() + ' beyin.py doctor. Orada da açılmıyorsa dosya başka bir '
+                          'kullanıcıya ait olabilir.'}
     reason = type(exc).__name__ + ': ' + str(exc)
     if isinstance(exc, RecursionError):
         reason = 'RecursionError: ' + name + ' is not valid JSON: nesting is too deep'
@@ -1020,7 +1025,7 @@ def doctor_state_json(path, damaged):
             raise ValueError('expected a JSON object, found ' + type(value).__name__)
         return value
     except (OSError, ValueError, RecursionError) as exc:
-        damaged.append(damaged_entry(Path(path).name, 'state', exc))
+        damaged.append(damaged_entry(Path(path).name, 'state', exc, path))
         return None
 
 

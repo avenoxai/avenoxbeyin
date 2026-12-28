@@ -330,6 +330,22 @@ class MemoryAuditorTest(unittest.TestCase):
         (broken / 'memory.sqlite3').write_bytes(b'not a database' * 100)
         self.assertEqual(len(audit_module.audit_memory(self.vault, state=broken, min_shared=3)['findings']), 1)
 
+    def test_limited_audit_does_not_retain_every_finding(self):
+        count = 120
+        notes = [audit_module._candidate(Path(f'n{i}.md'), f'n{i}.md', {}, self.SHARED) for i in range(count)]
+        with mock.patch.object(audit_module, 'scan_audit_candidates', return_value=notes):
+            for limit in (20, 0):
+                with self.subTest(limit=limit):
+                    tracemalloc.start()
+                    try:
+                        report = self.audit(limit=limit)
+                        peak = tracemalloc.get_traced_memory()[1]
+                    finally:
+                        tracemalloc.stop()
+                    self.assertEqual(report['findings_total'], count * (count - 1) // 2)
+                    self.assertEqual(len(report['findings']), limit)
+                    self.assertLess(peak, 3_000_000)
+
     def test_report_says_when_the_limit_cut_findings(self):
         self._public_twin()
         for name in ('ikiz-a', 'ikiz-b', 'ikiz-c'):

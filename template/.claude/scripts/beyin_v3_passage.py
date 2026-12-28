@@ -57,8 +57,8 @@ _MONTHS = "oca sub mar nis may haz tem agu eyl eki kas ara".split()
 # 7 Ağustos is not 17 Ağustos. The month may carry an ending: 3 aralıkta, 3 Aralık'taki, 3 aralığın.
 _DAY = re.compile(r"(?<![0-9.,:/])0?([1-9]|[12][0-9]|3[01]) (oca[kg]|subat|mart|nisan|mayis|haziran|temmuz|agustos|eylul|ekim|kasim|arali[kg])"
                   r"(?=(?:['’]?(?:[dt][ae](?:n|ki)?|y?[ae]|[iu]n))?\b)")
-# The same day in a note or a file name: 2026-12-03, 03.12.2026. Never without the year: 3.12 is a version.
-_DATED = re.compile(r"(?<![0-9.-])(?:(?:19|20)[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])(?![0-9])"
+# The same day in a note or a file name: 2026-12-03, 03.12.2026, plan-2026-12-03. Never without the year: 3.12 is a version.
+_DATED = re.compile(r"(?<![0-9.])(?<![0-9]-)(?:(?:19|20)[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])(?![0-9])"
                     r"|(0?[1-9]|[12][0-9]|3[01])\.(0?[1-9]|1[0-2])\.(?:19|20)[0-9]{2}(?![0-9]|\.[0-9]))")
 _GROUPED = re.compile(r"(?<![\w.,])[1-9]\d{0,2}(?:\.\d{3})+(?!\w|\.\d)")  # 18.500
 # Lab 4 is not Lab 3, nor 4. hafta 3. hafta. But "4 hafta" is how long, 3.2 a version and 4/12 a date.

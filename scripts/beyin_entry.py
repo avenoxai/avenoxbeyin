@@ -785,8 +785,9 @@ def damaged_file_lines(result):
     for item in result.get('damaged_files') or []:
         if isinstance(item, dict) and isinstance(item.get('file'), str):
             where = 'state klasöründeki ' if item.get('location') == 'state' else ''
-            lines.append('Bozuk dosya: ' + where + plain_text(item['file']) + ' okunamadı (' +
-                         plain_text(str(item.get('reason') or 'bilinmeyen hata')) + '). ' +
+            reason = plain_text(str(item.get('reason') or 'bilinmeyen hata'))
+            lines.append(('Okunamayan dosya: ' if reason.startswith('PermissionError') else 'Bozuk dosya: ') + where +
+                         plain_text(item['file']) + ' okunamadı (' + reason + '). ' +
                          plain_text(str(item.get('repair') or '')))
     return lines
 

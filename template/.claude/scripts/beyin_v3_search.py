@@ -104,7 +104,7 @@ _REMEMBERED = re.compile(r"\b(?!(?:artik|plastik|klasik|otomatik|grafik|pratik|e
 INDEX = "search.sqlite3"
 # Another way to read words is another index: the version holds what this release makes of a few. Not the Unicode
 # version: with two Pythons on one computer each would build the index of the other again.
-_PROBE = "Kütüphanesindeki notlarımızı güncellediler, kutudakini; running tests İstanbul ŞEHİR 2026 kurulmalı D-68 2026_481 2026-12-03 3 ocakta lab 4"
+_PROBE = "Kütüphanesindeki notlarımızı güncellediler, kutudakini; running tests İstanbul ŞEHİR 2026 kurulmalı D-68 2026_481 2026-12-03 3 ocakta lab 4 plan-2026-11-04"
 PASSAGE = 900  # characters
 TEXT_CHARS = 3_600_000  # leading text of a note that is searched
 BITS = 13  # a passage is note << BITS | its number
@@ -452,7 +452,7 @@ def _question(query, project, automatic):
     for part, name in joined.items():  # claude-mem is also claudemem, and no more than its two words
         words.setdefault(part, [{part}])[0].add(name)
     for label in _folded_identifiers(_fold(query)):
-        if ":" in label and (word := label.partition(":")[0]) in words:
+        for word in {label.partition(":")[0], label.replace(":", "")} & words.keys():  # lab 4, or lab4 as one word
             words[word][0].add(label)
     # The project was chosen by its name: all its notes hold that, so it says nothing about any of them.
     return {word: words[word] for word in words if word not in own}, own & terms, set(_link_topic(query, terms)[1]), second
@@ -642,6 +642,10 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
     ratio = config["floor"] / FLOOR  # strict_floor of the user's settings moves the lines in the same proportion
     line = certain = _needed(query, words) * ratio if automatic and words else 0
     enough = WHOLE if about else 1 if person or words.keys().isdisjoint(light - aside) else 9
+    # Below both thresholds only a dotted name can gain enough on reading. A project or a request
+    # by name can still use the fallback and its later diary entry.
+    weak = (automatic and all(row[0] < line and row[5] < enough for row in found)
+            and not (own or _requested_name(query)))
     # "dolar ne kadar" is about the world, unless a note is called so; and Kerem is kere (kiram is kira) only by name.
     called = not about and not person and not aside.isdisjoint(light) or automatic and any(
         words[word][0].isdisjoint(weights) and _without_my(word) in weights for word in words)
@@ -655,6 +659,8 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         _check_deadline()
         if (plenty and at >= 2 * size and project is None and statuses is None and found[at][0] < found[at - 1][0]
                 and sum(not _is_closed_task(row[1]) for row in chosen) >= plenty):
+            break
+        if weak and not chosen and (not dotted or at >= 2 * size):
             break
         part, at = found[at:at + size], at + size
         fresh = read(part)
