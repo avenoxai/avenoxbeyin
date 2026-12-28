@@ -75,6 +75,7 @@ class Durum:
 
     def __init__(self, taban):
         self.taban, self.degisken, self.akis, self.yaratilan = taban, {}, {}, set()
+        self.kok = taban  # komutun başladığı klasör
         self.uzak, self.derinlik = False, 0
         self.kosullu = False  # && || if döngü işlev: bu bölüm hiç çalışmayabilir
 
@@ -82,7 +83,7 @@ class Durum:
         yeni = Durum(bilinmeyen_klasor() if uzak else self.taban)
         yeni.degisken, yeni.akis = dict(self.degisken), dict(self.akis)
         yeni.yaratilan = set() if uzak else self.yaratilan  # dosya alt kabuktan sonra da durur
-        yeni.uzak, yeni.derinlik, yeni.kosullu = self.uzak or uzak, self.derinlik, self.kosullu
+        yeni.uzak, yeni.derinlik, yeni.kosullu, yeni.kok = self.uzak or uzak, self.derinlik, self.kosullu, self.kok
         return yeni
 
 
@@ -611,7 +612,8 @@ def git(args, d, giris):
     secenekler, args = ayir(args, GIT_DEGERLI)
     if not args:
         return
-    taban = d.taban
+    # cd "$DEPO" && git checkout a.py: nereye gidildiği bilinmiyorsa yol, komutun başladığı klasörde aranır
+    taban = re.sub(re.escape(BILINMEYEN_KLASOR) + r'\d+', lambda _: d.kok, d.taban)
     for a, b in zip(secenekler, secenekler[1:]):
         if a.yazi == '-C' and '$' not in b.yazi:  # git -C depo checkout a.py: yol depoya göredir
             taban = tam_yol(b.yazi, taban) or taban
@@ -651,8 +653,9 @@ def git(args, d, giris):
         kaynak_yerel = not adlar or YEREL_KAYNAK.match(adlar[0])
         # git checkout a.py de dalsız biçimdir. Klasör adı dal adı olabilir; yalnız / ile bitiyorsa yol sayılır. --ours çakışma çözer
         # Dal adında * ? [ olamaz (?dongu, for değişkenidir). İlk ad yolsa kalanlar da yoldur
-        ilk = adlar[0] if adlar and not d.uzak and not uzun & {'--ours', '--theirs'} else ''
-        dosya = ilk and (re.search(r'[*[]|\?(?!dongu)', ilk) or (os.path.isdir if ilk.endswith('/') else os.path.isfile)(tam_yol(ilk, taban) or ''))
+        ilk = [y for s in once if s.yazi in adlar[:1] for y in (s.yazi, *s.akis.yazilar)]  # for f in a.py b.py: değerler akıştadır
+        dosya = not d.uzak and not uzun & {'--ours', '--theirs'} and any(
+            re.search(r'[*[]|\?(?!dongu)', y) or (os.path.isdir if y.endswith('/') else os.path.isfile)(tam_yol(y, taban) or '') for y in ilk)
         if zorla or dosya or adlar and posixpath.normpath(adlar[0]) in ('.', ':/', ':') or kaynak_yerel and (son is not None or len(adlar) > 1):
             raise Durdu('git değişiklik atma')
     elif alt == 'switch' and (zorla or '--discard-changes' in uzun):
