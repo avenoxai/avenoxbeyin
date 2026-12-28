@@ -240,9 +240,23 @@ class Weekly(Project):
                 self.add("yeni")
                 os.utime(self.path, (NOW.timestamp(), NOW.timestamp()))
             return read(row, previous)
-        with patch.object(w.ozet, "sohbet_kaydi", resumed), self.assertRaisesRegex(ValueError, "güncelleniyor"):
-            self.view()
-        self.assertEqual([m["text"] for m in self.view()["messages"]], ["yeni"])
+        with patch.object(w.ozet, "sohbet_kaydi", resumed), patch("time.sleep"):
+            self.assertEqual([m["text"] for m in self.view()["messages"]], ["yeni"])
+
+    def test_a_session_written_during_the_scan_is_read_again(self):
+        self.add("vana kararı")
+        read, writes = w.ozet.sohbet_kaydi, iter((1, 2))
+
+        def busy(row, previous):
+            if row["message"]["content"] == "vana kararı" and next(writes, None):  # once per reading
+                self.add("sonradan", age=-1)
+            return read(row, previous)
+        with patch.object(w.ozet, "sohbet_kaydi", busy), patch("time.sleep") as pause:
+            self.assertEqual([m["text"] for m in self.view()["messages"]], ["vana kararı"])
+            self.assertTrue(pause.called)
+            writes = iter(range(1, 99))  # never quiet: refused as before
+            with self.assertRaisesRegex(ValueError, "güncelleniyor"):
+                self.view()
 
     def test_bad_evidence_and_rule_need_two_user_sessions(self):
         self.add()

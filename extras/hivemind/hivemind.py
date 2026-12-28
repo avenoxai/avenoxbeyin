@@ -588,8 +588,11 @@ def uc(kovan):
 def cek(kovan):
     """Uzak depodaki son durumu indirir, hiçbir şey göndermez; (uç commit ya da None, uyarılar)."""
     eski, uyarilar = uc(kovan), []
-    sonuc = git(kovan, "fetch", "-q", "--no-tags", "--no-recurse-submodules", "origin",
-                "+refs/heads/%s:%s" % (dal(kovan), UZAK), izin=True)
+    for _ in range(DENEME):
+        sonuc = git(kovan, "fetch", "-q", "--no-tags", "--no-recurse-submodules", "origin",
+                    "+refs/heads/%s:%s" % (dal(kovan), UZAK), izin=True)
+        if "cannot lock ref" not in sonuc.stderr:  # başka bir hivemind komutu (nöbetçi, bekleyen 'oku') aynı anda indirdi
+            break
     if sonuc.returncode:
         if "couldn't find remote ref" not in sonuc.stderr:
             raise git_hatasi("kovan indirilemedi", sonuc)

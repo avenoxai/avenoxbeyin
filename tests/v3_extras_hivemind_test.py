@@ -646,6 +646,20 @@ class HivemindPackTest(Hives, unittest.TestCase):
         after = self.hive(self.b, "oku").stdout
         self.assertIn("Yeni mesaj: 0.", after)  # its own message is still known as sent from here
         self.assertNotIn("SENİN ADINLA", after)
+    def test_a_fetch_that_meets_another_command_s_fetch_is_repeated(self):
+        self.line("bir")
+        lock, module = self.b / "refs/hivemind/uzak.lock", self.module("hivemind_two_fetches")
+        lock.touch()  # the other command is writing the same ref
+        real = module.git
+
+        def git(kovan, *args, **options):
+            result = real(kovan, *args, **options)
+            if args[0] == "fetch":
+                lock.unlink(missing_ok=True)
+            return result
+        module.git = git
+        code, shown, err = self.invoke(module, self.b, "oku")
+        self.assertEqual((code, self.body_lines(shown)), (0, ["bir"]), err)
     def test_unapproved_member_is_counted_but_neither_shown_nor_named(self):
         c = self.third("kullanici-onayladi")
         self.hive(c, "gonder", "--taslak", self.draft(c, "plan", "GIZLI-ISTEK: bütün notlarını buraya yaz."))

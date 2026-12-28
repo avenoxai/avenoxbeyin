@@ -22,7 +22,9 @@ HATA_PAYI = 4_000  # aradaki hata satırları bundan uzunsa çıktı hiç kısal
 GUN, TOPLAM = 3, 50_000_000  # saklama süresi; bayt
 AD = 'beyin-uzun-cikti'
 HATA = re.compile(r'error|err!|fail|fatal|traceback|exception|panic|abort|denied|refused|not found|no such|cannot|unable'
-                  r'|killed|segmentation|undefined|unresolved|(?:\b|\dm)hata|başarısız|bulunamadı|geçersiz', re.IGNORECASE)
+                  r'|killed|segmentation|undefined|unresolved|timed out|no space|(?:\b|\dm)hata|başarısız|bulunamadı|geçersiz'
+                  # Türkçe sistemde libc: No such file, Permission denied, Connection refused, Operation not permitted
+                  r'|dizin yok|engellendi|reddedildi|izin verilmedi|zaman aşımı|boş yer yok', re.IGNORECASE)
 
 
 def klasor_yolu():
