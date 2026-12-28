@@ -899,7 +899,7 @@ def rejected_dependents(records):
             if not matches and not re.match(r"\[\[|[^\]]*\]\(\s*<?\.{0,2}/", raw):
                 # Obsidian also writes [Karar](Karar.md) for a note elsewhere and paths from the vault root.
                 written = _link_fold(key.removeprefix(posixpath.dirname(str(record.get("source", "")).replace("\\", "/")) + "/"))
-                matches = by_path.get(written) or by_name.get(written, [])  # by_name holds no paths
+                matches = _supersedes_matches(written, {}, by_path, by_name)
             rejected = [match for match in matches if _rejected_inference(match) and match is not record]
             if not rejected:
                 continue

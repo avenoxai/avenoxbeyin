@@ -118,6 +118,8 @@ class SupersedesReportTest(Vault):
             self.assertEqual(cited(link), [[link], []], link)
         for link in ('[Karar](./Karar.md)', '[Karar](../notlar/Karar.md)', '[Karar](eski/Karar.md)'):
             self.assertEqual(cited(link), [[], []], link)
+        rejected['source'] = 'proje/kararlar/Karar.md'  # the end of the path, as in [[kararlar/Karar]]
+        self.assertEqual(cited('[Karar](kararlar/Karar.md)'), [['[Karar](kararlar/Karar.md)'], []])
         # The note beside the citing one is the target, two notes of that name elsewhere are ambiguous.
         beside, other = ({'id': name, 'source': f'{name}/Karar.md', 'text': 'Current'} for name in ('notlar', 'eski'))
         self.assertEqual(cited('[Karar](Karar.md)', beside), [[], []])
