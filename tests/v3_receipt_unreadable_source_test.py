@@ -6,6 +6,7 @@ from unittest.mock import patch
 import hashlib
 import json
 import os
+import re
 import unittest
 
 from v3_product_test import VaultCase
@@ -213,6 +214,27 @@ class MissingFileTest(ReceiptVault):  # #899
             self.assertNotIn(text, views)
         self.assertIn(projections.WITHHELD_SUMMARY, views)
         self.assertIn(f'`{source}` (file missing on disk)', views)
+
+    def test_the_warning_names_the_command_that_ends_it(self):
+        def warned():
+            return [item['reason'] for item in self.beyin('sync')['warnings'] if item.get('kind') == 'missing_receipt_source']
+
+        kept, removed = (self.receipt(event, 'Sentetik is.') for event in ('kept-receipt', 'removed-receipt'))
+        (self.vault / removed).unlink()
+        reason, = warned()
+        self.assertRegex(reason, 'Restore it .*deleted on purpose')  # a lost file is not advised away first
+        command = re.search(r'`(?:python3|py -3) beyin\.py (receipt-forget --hash [0-9a-f]{64})`', reason)
+        self.assertIsNotNone(command, reason)
+        arguments = command[1].split()
+        self.assertEqual(arguments[-1], Path(removed).stem)
+        # As printed the command only previews: nothing is dropped and the warning stays.
+        self.assertEqual(self.beyin(*arguments)['indexed_rows'], 1)
+        self.assertEqual(warned(), [reason])
+        self.assertEqual(self.beyin(*arguments, '--apply')['status'], 'forgotten')
+        self.assertEqual(warned(), [])
+        views = self.views()
+        self.assertNotIn(removed, views)
+        self.assertIn(f'[[{kept}|kept-receipt]]', views)
 
     def test_unclosed_tags_are_literal_in_both_views_only(self):
         summaries = {

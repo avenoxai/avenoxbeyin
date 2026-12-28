@@ -1325,6 +1325,15 @@ def _receipt_link(source, event_id, *, missing=False):
     return f'[[{source}|{alias}]]' if alias else f'[[{source}]]'
 
 
+def _missing_receipt_reason(digest):
+    """This warning comes back on every sync, so it names both ways to end it. Restoring comes first: a missing
+    file is more often a lost one. The command as printed only previews."""
+    from beyin_v3_hook import _local_cli
+    return ('receipt source file missing on disk; rendered without wikilink. Restore it from a backup, Git or another '
+            'device. Only if it was deleted on purpose: `' + _local_cli('python3 beyin.py receipt-forget --hash ') +
+            digest + '` previews the removal; adding --apply ends this warning')
+
+
 def _present_receipt_names(engine):
     """Receipt file names on disk for live views; None when the directory cannot be listed.
 
@@ -1461,7 +1470,7 @@ def _receipt_view_contents(engine, db, warnings=None, *, include_human_daily=Fal
             if missing and warnings is not None and source not in missing_warned:
                 missing_warned.add(source)
                 warnings.append({'source': source, 'kind': 'missing_receipt_source',
-                                 'reason': 'receipt source file missing on disk; rendered without wikilink'})
+                                 'reason': _missing_receipt_reason(source[len('receipts/'):-len('.md')])})
             # The stamp exactly as the receipt holds it: every release renders the same bytes, so a synced
             # vault or a rollback never takes this view for a manual edit (#1546).
             close = (lambda entry: entry) if released_format else _close_fence
