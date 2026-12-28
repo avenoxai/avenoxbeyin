@@ -58,7 +58,7 @@
   </tr>
 </table>
 
-> **V3.43.0** Ajanına “beyinle neler yapabilirim?” diye sor: kendi işinden en çok üç örnek versin. 3.42 ile “Lab 4” diye sorunca lab 4 geliyor ve büyük kasada mesajlar hızlandı. [Sürüm notu](docs/v3/releases/3.43.0.md) · [Önceki sürüm](docs/v3/releases/3.42.4.md).
+> **V3.43.1** İş kaydı hatırlatmasından sonra ajan aynı cevabı baştan yazmıyor. 3.43 ile ajanına “beyinle neler yapabilirim?” diye sorabilirsin: kendi işinden en çok üç örnek verir. [Sürüm notu](docs/v3/releases/3.43.1.md) · [Önceki sürüm](docs/v3/releases/3.43.0.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum
