@@ -1184,18 +1184,14 @@ def _with_old_commands(base, current, target):
     data, edited = json.loads(base), json.loads(current)
     new = sorted(((event, handler['command']) for event, handler in handlers(data)), key=lambda place: place[0])
     old = sorted(((event, handler['command']) for event, handler in handlers(json.loads(target))), key=lambda place: place[0])
-    kept = set(new) & set(old)
-    changed_new = [place for place in new if place not in kept]
-    changed_old = [place for place in old if place not in kept]
-    back = dict(zip(changed_new, changed_old))
-    if ([event for event, _ in new] != [event for event, _ in old]  # more than the commands changed
-            or [event for event, _ in changed_new] != [event for event, _ in changed_old]
-            or any(back[place] != then for place, then in zip(changed_new, changed_old))):
+    # A command on both sides is the user's own, or ours unchanged: only the rest was rewritten, in this order.
+    changed, before = [place for place in new if place not in old], [place for place in old if place not in new]
+    back = dict(zip(changed, before))
+    if ([event for event, _ in changed] != [event for event, _ in before]  # more than the commands changed
+            or any(back[place] != then for place, then in zip(changed, before))):
         return base, current
     for event, handler in handlers(data) + handlers(edited):
-        place = (event, handler['command'])
-        if place not in kept and place in back:
-            handler['command'] = back[place][1]
+        handler['command'] = back.get((event, handler['command']), (event, handler['command']))[1]
     return jbytes(data), jbytes(edited)
 
 
