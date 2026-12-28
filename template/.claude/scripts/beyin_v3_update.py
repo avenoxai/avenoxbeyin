@@ -31,7 +31,7 @@ MAX_PACKAGE = 32 * 1024 * 1024
 # Managed hook definitions whose change asks the client for a trust review (beyin_entry.TRUST_REVIEW).
 HOOK_FILES = ('.claude/settings.local.json', '.codex/hooks.json', '.agents/hooks.json', '.kiro/hooks/beyin-v3.json')
 MANAGED_SKILL_PATHS = frozenset(root + '/skills/' + name + '/SKILL.md' for root in ('.agents', '.claude', '.kiro')
-                                for name in ('beyin', 'beyin-doktor', 'beyin-guncelle', 'beyin-kontrol', 'veri-cek'))
+                                for name in ('beyin', 'beyin-doktor', 'beyin-guncelle', 'beyin-kontrol', 'beyin-neler', 'veri-cek'))
 
 
 # beyin_entry.update_conflict_text knows this text by its first words.

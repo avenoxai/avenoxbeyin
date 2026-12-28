@@ -40,6 +40,7 @@ daha yeni bir sürüme güncellerken uygulanır; o zamana kadar bekleyen farkı 
 | `skills/beyin-doktor` | files | üç skill kökünde `beyin-doktor/` | hariç tutma: skills/beyin-doktor (ya da skills) |
 | `skills/beyin-guncelle` | files | üç skill kökünde `beyin-guncelle/` | hariç tutma: skills/beyin-guncelle (ya da skills) |
 | `skills/beyin-kontrol` | files | üç skill kökünde `beyin-kontrol/` | hariç tutma: yalnız skills grubuyla |
+| `skills/beyin-neler` | files | üç skill kökünde `beyin-neler/` | hariç tutma: yalnız skills grubuyla |
 | `skills/veri-cek` | files | üç skill kökünde `veri-cek/` | hariç tutma: yalnız skills grubuyla |
 | `seed/person-template` | seed | `📋 Templates/Kisi.md` | .beyin-parts.json ve preferences --person-template |
 | `seed/companion` | seed | `🔮 850-Companion/` altında altı başlangıç notu | .beyin-parts.json |
@@ -284,7 +285,7 @@ python3 beyin.py sync --passages
 - **Kural dosyaları.** `agents_block` kapalıyken Beyin `AGENTS.md` ve `CLAUDE.md` dosyalarına blok
   eklemez; var olan bloğu bir kez kaldırır.
   Oturum bağlamı yine de bu bloğa atıf yapabilir (bilinen eksik).
-- **Aynı adlı skill.** Kendi `beyin-kontrol` ya da `veri-cek` skill'iniz korunur. `beyin`,
+- **Aynı adlı skill.** Kendi `beyin-kontrol`, `beyin-neler` ya da `veri-cek` skill'iniz korunur. `beyin`,
   `beyin-doktor` ya da `beyin-guncelle` yerinde sizin dosyanız varsa ilk kurulum çakışma bildirir ve
   hiçbir şey yazmadan durur.
 

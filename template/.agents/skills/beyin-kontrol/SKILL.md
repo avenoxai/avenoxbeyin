@@ -1,6 +1,6 @@
 ---
 name: beyin-kontrol
-description: Hafızada yazılanların hala doğru olup olmadığını denetler. "beyin kontrol", "hafızayı denetle". Yalnız kullanıcı açıkça istediğinde kullan, kendiliğinden çalıştırma.
+description: Hafızada yazılanların hala doğru olup olmadığını denetler. "beyin kontrol", "hafızayı denetle". Yalnız kullanıcı açıkça isterse, kendiliğinden çalıştırma.
 ---
 
 # Beyin kontrol

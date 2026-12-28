@@ -316,7 +316,7 @@ Receipt dosyasının adı (`receipts/<hash>.md`) kimliğidir. Yeniden adlandırm
 Adlar: `agents_block`, `adapters`, `adapters/hermes`, `adapters/kiro`, `adapters/omp`, `adapters/opencode`, `harnesses/antigravity`, `launchers`, `skills`, `skills/beyin`, `skills/beyin-doktor`, `skills/beyin-guncelle`.
 
 - Seçim **daha yeni bir sürüme güncellenince ya da kurucu yeniden çalıştırılınca** uygulanır; o zamana kadar `doctor` farkı `pending_exclusions` altında gösterir. Değiştirmediğin dosyalar kaldırılır, değiştirdiklerin kalır.
-- `adapters` Pi eklentisini, `skills` `beyin-kontrol` ve `veri-cek` dahil beş skill'i de kapsar; bu üçünün ayrı adı yoktur. Grup kapalıyken tek üyeyi açamazsın.
+- `adapters` Pi eklentisini, `skills` altı skill'in hepsini kapsar; Pi eklentisinin, `beyin-kontrol`, `beyin-neler` ve `veri-cek` skill'lerinin ayrı adı yoktur. Grup kapalıyken tek üyeyi açamazsın.
 - Seçim kasa kökündeki `.beyin-exclusions.json` dosyasındadır ve [öbür makinelere de geçer](MULTI-MACHINE.md#ne-eşitlenir).
 - Kişi şablonunu, companion'ı, skill eşitlemeyi, receipt hatırlatmasını ve Claude ile Codex kancalarını [`.beyin-parts.json`](PARTS.md#beyin-partsjson) kapatır.
 

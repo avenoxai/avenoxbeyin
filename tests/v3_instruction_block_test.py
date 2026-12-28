@@ -134,6 +134,7 @@ class BlockTextTest(InstalledCase):
         asked = named.partition('Only when the user asks: ')[2]
         self.assertIn('`beyin-kontrol` checks whether', asked)
         self.assertIn('`veri-cek` brings over', asked)
+        self.assertIn('`beyin-neler` shows what', asked)
 
     def test_block_carries_no_machine_path(self):
         # #112: AGENTS.md may be synced between machines; the block must read the same on each.
