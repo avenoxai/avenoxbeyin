@@ -1991,7 +1991,7 @@ class MemoryStore:
     def _context_for(self, harness, query, *, write_passages=True, **kwargs):
         return _search_module().context_for(self, harness, query, write=write_passages, **kwargs)
 
-    def task_screen(self, fields=TASK_SEARCH_FIELDS):
+    def task_screen(self):
         """A function that takes secrets out of the fields of a task before an explicit search shows them."""
         redact = None
         try:
@@ -2007,7 +2007,7 @@ class MemoryStore:
                 return record
             # Hand-edited Markdown can carry unscreened metadata in an existing index.
             record = dict(record)
-            for key in fields:
+            for key in TASK_SEARCH_FIELDS:
                 if redact is None:
                     record.pop(key, None)
                 elif isinstance(record.get(key), str):
