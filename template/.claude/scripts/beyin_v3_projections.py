@@ -1470,7 +1470,9 @@ def _receipt_view_contents(engine, db, warnings=None, *, include_human_daily=Fal
             if missing and warnings is not None and source not in missing_warned:
                 missing_warned.add(source)
                 warnings.append({'source': source, 'kind': 'missing_receipt_source',
-                                 'reason': _missing_receipt_reason(source[len('receipts/'):-len('.md')])})
+                                 'reason': _missing_receipt_reason(source[len('receipts/'):-len('.md')])
+                                 if len(missing_warned) == 1 else  # the advice once, however many are gone
+                                 'receipt source file missing on disk; rendered without wikilink'})
             # The stamp exactly as the receipt holds it: every release renders the same bytes, so a synced
             # vault or a rollback never takes this view for a manual edit (#1546).
             close = (lambda entry: entry) if released_format else _close_fence
