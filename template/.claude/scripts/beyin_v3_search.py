@@ -43,7 +43,7 @@ try:
     from beyin_v3 import stored_record
 except ImportError:  # an older core reads rows as they are
     stored_record = json.loads
-from beyin_v3_passage import (ACK_WORDS, FLOOR, LONG_CHARS, LONG_TERMS, META_CHARS, _CASE_SUFFIX, _CODE,
+from beyin_v3_passage import (ACK_WORDS, FLOOR, LONG_CHARS, LONG_TERMS, META_CHARS, _CASE_SUFFIX, _CODE, _DATED,
                               _compile_dotted_patterns, _dotted_match_score, _folded_identifiers, _path_key, _query_dotted_names,
                               _query_terms, _requested_name, note_name, pool, second_stems, settings, split_blocks,
                               written_names)
@@ -830,10 +830,16 @@ def context_for(store, harness, query, project=None, audience="internal", status
     wording, records = {row[1]["id"]: row[4] for row in chosen}, [row[1] for row in chosen]
     # A note without the word that was typed is cut around the one that brought it.
     around, other = dict(wording), dict(zip((query, also), fixes))
-    for record in records:
-        if found := other[wording[record["id"]]]:
-            lost = found.keys() - _counts(record["text"]).keys()
-            around[record["id"]] += "".join(" " + form for word in sorted(lost) for form in sorted(found[word]))
+    asked = {words: _question(words, project, False)[0] for words in set(wording.values())}
+    for _, record, number, _, words in chosen:
+        text = record["text"][slice(*passages(record)[number])]
+        held = _counts(text).keys()
+        for word, spellings in sorted(asked[words].items()):
+            forms = () if word in held else held & set().union(*spellings) or other[words].get(word, ())  # kiram: kira
+            if re.fullmatch(r"\d+\.[a-z]{3}", word):  # 3 Aralık stands there as 2026-12-03
+                days = _DATED.finditer(text if word in held else record["text"])
+                forms = [day[0] for day in days if word in _folded_identifiers(day[0])][:1]
+            around[record["id"]] += "".join(" " + form for form in sorted(forms))
     if list_mode:
         result = pack_list_context([dict(row[1], score=round(row[0], 3)) for row in chosen], limit, budget_chars, stale, around, project)
     else:
