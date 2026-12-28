@@ -1,6 +1,7 @@
 """A checkpoint must not cut a line at a pseudo-heading."""
 import unittest
 from v3_checkpoint_test import CheckpointFixture, excerpt
+from beyin_v3_companion import headings
 
 SEP = "\u2028"
 
@@ -37,6 +38,28 @@ class CheckpointLineSeparatorTest(CheckpointFixture):
         self.assertIn("önsöz" + SEP + "## Sahte başlık\n", text)
         self.assertNotIn("\n## Sahte", text)
         self.assertLess(text.index("Yeni gövde."), text.index("Eski kart"))
+
+    def test_card_with_unicode_line_separator_before_fence_does_not_inject_unclosed_fence(self):
+        self.last.write_bytes(("# Son oturum\n\n## 2026-11-01 10:00 · eski oturum · 12345678\n"
+                               "Eski kart\n\n## Önceki oturumlar\n- ozet\n").encode())
+        self.run_request({"card": {"label": "yeni oturum", "body": "satir" + SEP + "```python"}})
+        text = self.last.read_bytes().decode("utf-8")
+        self.assertIn("satir" + SEP + "```python\n", text)
+        self.assertNotIn("\n```\n", text)
+        self.assertEqual(len(headings(text, 2, lf_only=True)), 3)
+        shown = excerpt("Last-Session.md", text)
+        self.assertIn("Eski kart", shown)
+        # excerpt() strips "## Önceki oturumlar" when the heading is visible (not swallowed by a fence).
+        self.assertNotIn("## Önceki oturumlar", shown)
+        self.assertIn("## Önceki oturumlar", text)
+
+    def test_threads_with_unicode_line_separator_before_fence_is_not_refused(self):
+        self.threads.write_bytes(("# Threads\n\n## Active Threads\n### Konu\n- not" + SEP
+                                  + "```python\n\n## Closed Threads\n").encode())
+        result = self.run_request({"threads": [{"heading": "Konu", "next_step": "yeni adım"}]})
+        self.assertIn("threads", result["steps"])
+        text = self.threads.read_bytes().decode("utf-8")
+        self.assertIn("- yeni adım\n", text)
 
 
 if __name__ == "__main__":

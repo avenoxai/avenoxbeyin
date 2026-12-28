@@ -2,6 +2,7 @@
 from contextlib import suppress
 from datetime import datetime, timezone
 import hashlib
+import io
 import json
 import os
 import re
@@ -172,7 +173,7 @@ def _line_headings(content, level):
 
 def _left_open(text):
     """The code fence, with its indent, that text opens and never closes, as headings() reads it."""
-    opened, lines = None, text.splitlines()
+    opened, lines = None, [line.rstrip("\r\n") for line in io.StringIO(text)]
     in_item = item_line_fence(lines)
     for index, line in enumerate(lines):
         mark = FENCE.match(line)
