@@ -83,6 +83,13 @@ class GecistirmeDenetcisiTest(unittest.TestCase):
             with self.subTest(ad):
                 self.assertEqual(self.calistir(**secenek), '')
                 self.assertEqual(self.olaylar(), [])
+    def test_ekli_hata_sozcugu_de_sorulur(self):
+        for mesaj in ('Lint hataları ana dalda da var.', 'Bu hatanın bizimle ilgisi yok.', 'Uygulama ana dalda da çöküyor.'):
+            with self.subTest(mesaj):
+                self.assertIn('block', self.calistir(last_assistant_message=mesaj))
+        for mesaj in ('Derleme hatasız bitti.', 'Hatay şubesi ve muhatap eklendi.'):
+            with self.subTest(mesaj):
+                self.assertEqual(self.calistir(last_assistant_message=mesaj), '')
     def test_ingilizce_ariza_da_sorulur(self):
         self.assertIn('block', self.calistir(last_assistant_message='Two tests failed, they also fail on main.'))
     def test_claude_yoksa_ya_da_yalniz_calisma_klasorundeyse_tur_biter(self):
