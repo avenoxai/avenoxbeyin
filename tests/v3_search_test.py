@@ -367,6 +367,18 @@ class SearchTest(unittest.TestCase):
         self.write("2026-12-03.2.md", "Korkuluklar takılacak.")
         self.assertEqual(self.ids("3 Aralıkta korkuluklar"), ["2026-12-03.2"])
 
+    def test_a_project_code_is_not_proof_of_a_case_number(self):
+        self.write("right.md", "Dosya 2026/481. Zirkon duruşma.")
+        self.write("other.md", "Dosya 2026/512. D-68 zirkon duruşma.")
+        self.write("general.md", "D-68 zirkon duruşma.")
+        for number, expected in (("2026/481", ["right"]), ("2026-999", [])):
+            with self.subTest(number=number, strict=True):
+                self.assertEqual(self.ids(number + " D-68"), expected)
+            for query, also in ((number + " D-68", None), (number, "D-68"), ("D-68", number)):
+                with self.subTest(query=query, also=also):
+                    self.assertEqual(self.ids(query, False, also=also), expected or ["general"])
+        self.assertEqual(set(self.ids("D-68")), {"other", "general"})
+
     def test_codes_names_and_grouped_numbers(self):
         self.write("2026-12-01-GÖREV-42.md", "Cuma günü kapandı.")
         self.write("karar.md", "D-68: vitrin mavi kalıyor.")
