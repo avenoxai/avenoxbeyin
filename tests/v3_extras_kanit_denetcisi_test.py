@@ -151,6 +151,8 @@ class KanitDenetcisiTest(unittest.TestCase):
         self.assertIn('Outlook', cikti['reason'])
         self.assertEqual(self.olaylar()[-1]['sonuc'], 'bildirilmedi')
         self.assertEqual(self.calistir(self.dokum(yanit="Gmail boş; outlook'a ulaşılamadı.")), {})
+        # Son yanıt döküme henüz yazılmamış
+        self.assertEqual(self.calistir({**self.dokum(yanit='Bakıyorum.'), 'last_assistant_message': "Outlook'a ulaşılamadı."}), {})
 
     def test_ayri_kaydedilen_parca_oncekinin_hatasini_gizlemez(self):
         self.yaz_kurallar('engelle')
