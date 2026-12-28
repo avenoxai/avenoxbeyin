@@ -1847,6 +1847,12 @@ Before cloning, installing or building code check that the target is outside the
         # First of all: once a hidden file is back, a run after a stop no longer sees that they were lost.
         if lost_parts and not os.path.lexists(vault / ".beyin-parts.json"):
             updater.atomic(vault / ".beyin-parts.json", jbytes({"version": 1, "parts": lost_parts}))
+        if not any(os.path.lexists(vault / name) for name in (".beyin-runtime.json", ".beyin-version")):
+            from beyin_v3_companion import directory
+            identity = directory(vault)
+            if identity is not None and not identity.exists():
+                # The vault was deleted and started over at the same path: its state says the notes were written.
+                file_errors.remove_file(state / "companion-bootstrap.json")
         restored_changed = keep_changed_copies(updater, state, changed_copies) if changed_copies else None
         for operation in operations:
             path = updater._destination(vault, state, operation)
