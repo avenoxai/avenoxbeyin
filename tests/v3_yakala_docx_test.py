@@ -200,6 +200,15 @@ class DocxContentTest(unittest.TestCase):
                 self.assertEqual(extract_docx(docx_bytes(body)),
                                  {'state': 'partial' if issues else 'ready', 'text': text, 'issues': issues})
 
+    def test_a_content_control_around_a_paragraph_or_a_table_keeps_its_text(self):
+        def controlled(content):
+            return f'<w:sdt><w:sdtPr/><w:sdtContent>{content}</w:sdtContent></w:sdt>'
+        body = (controlled(paragraph('Kontrol paragrafı')) + controlled(table(['Ürün', 'Ocak'], ['Elma', '30']))
+                + paragraph('Son paragraf'))
+        self.assertEqual(extract_docx(docx_bytes(body)),
+                         {'state': 'partial', 'text': 'Kontrol paragrafı\n\nÜrün | Ocak\nElma | 30\n\nSon paragraf',
+                          'issues': ['unsupported_content']})
+
 class CopiedCliDocxTest(CopiedCliCase):
     def capture_and_process(self):
         captured = self.command('ekle', self.file('müşteri-raporu.docx', docx_bytes(paragraph('Şifre değil, Müşteri özeti'))))
