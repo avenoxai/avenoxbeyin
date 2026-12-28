@@ -425,6 +425,17 @@ class HookTurnsTest(HookCase):
                 self.assertIn(proof, ask(session, 'garden', topic))
                 self.assertEqual(proof in ask(session, folder, 'Şuna da bak.', explicit), keep)
 
+    def test_a_followup_masks_the_same_task_secret_as_the_first_turn(self):
+        (self.vault / '.beyin-preferences.json').write_text('{"secret_filter": true}', encoding='utf-8')
+        key = 'sk-ant-api03-' + 'Ab3dE5fG7h' * 4
+        self.write({'tasks/panel.md': '---\ntitle: Panel\nkind: task\nstatus: active\n'
+                                      f'next_action: "Log in with {key}"\n---\n' + ROLLBACK + '\n'})
+        for prompt in ('Quartz amber rollback', 'devam et'):
+            with self.subTest(prompt):
+                shown = self.hook('UserPromptSubmit', prompt)
+                self.assertIn('Log in with [REDACTED]', shown)
+                self.assertNotIn(key, shown)
+
     def test_hook_followup_does_not_crash_when_anchored_note_has_empty_yaml_title(self):
         self.write({'guide.md': f'---\ntitle:\n---\n\n{ROLLBACK}\n', 'deploy.md': f'# Deploy\n\n{DEPLOYMENT}\n'})
         for prompt, wanted in (('quartz rollback switch', ROLLBACK), ('bunu detaylandır', ROLLBACK),

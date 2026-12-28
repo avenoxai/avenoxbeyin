@@ -335,6 +335,7 @@ def project_context(vault, state, project_id, project_name, budget=1200, today_i
             store = MemoryStore(state, vault, read_only=True, busy_timeout=0.5)
             superseded = store._superseded_ids(records)
             check_link = store._link_check()
+            screen = store.task_screen(('title', 'next_action'))
             for record in records:
                 if not _is_open_task(record) or record.get('id') in superseded or not _visible(record):
                     continue
@@ -350,6 +351,7 @@ def project_context(vault, state, project_id, project_name, budget=1200, today_i
                 else:
                     match = bool(wanted and _name_key(str(record.get('project') or '').strip()) == wanted)
                 if match:
+                    record = screen(record)
                     title = _one_line(record.get('title'), 160)
                     if title:
                         current.append((due, title, _one_line(record.get('next_action'), 200)))
