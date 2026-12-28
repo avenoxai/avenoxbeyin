@@ -117,6 +117,17 @@ def extract_docx(raw):
                     elif child.tag == W + name:
                         yield child
 
+            def body_blocks(node):  # a content control may also wrap a whole paragraph or table
+                for child in node:
+                    if child.tag == W + 'sdt':
+                        for part in child:
+                            if part.tag == W + 'sdtContent':
+                                yield from body_blocks(part)
+                    elif child.tag == W + 'sdtContent':
+                        yield from body_blocks(child)
+                    else:
+                        yield child
+
             def columns(node, path):
                 found = node.find(path)
                 value = found.get(W + 'val', '') if found is not None else ''
@@ -124,7 +135,7 @@ def extract_docx(raw):
 
             blocks = []
             size = 0
-            for block in body:
+            for block in body_blocks(body):
                 if block.tag == W + 'sectPr':
                     continue
                 if block.tag == W + 'p':
