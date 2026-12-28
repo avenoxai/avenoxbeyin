@@ -307,7 +307,7 @@ Katkıcılar için motor çağrıları:
 | `history(record_id, audience)` | Kaydın sürümleri, sıra numarasıyla. |
 | `optional_provider()` | Açıkça sağlayıcı verilmezse `None`. |
 
-`updated_at` boşsa `updated`, `modified`, `last_modified`, `date_modified` alanlarından okunabilen ilk tarih kullanılır (`20.12.2026` da olur). Dosya zamanı bu alana yazılmaz, çünkü eşitleme araçları onu değiştirir; yalnız tarihsiz iki nottan hangisinin yeni olduğuna bakarken kullanılır.
+`updated_at` boşsa `updated`, `modified`, `last_modified`, `date_modified` alanlarından okunabilen ilk tarih kullanılır (`20.12.2026` da olur). Dosya zamanı bu alana yazılmaz, çünkü eşitleme araçları onu değiştirir; yalnız arama iki nottan hangisinin yeni olduğuna bakarken ve birinde tarih yoksa kullanılır.
 
 ## Geçmiş ve saklama süresi
 
