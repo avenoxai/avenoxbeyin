@@ -6,7 +6,9 @@ import os
 from pathlib import Path
 import sqlite3
 import stat
+import subprocess
 import sys
+import types
 import unicodedata
 import unittest
 from unittest import mock
@@ -333,6 +335,42 @@ class HostileTreeTest(Base):
         self.assertEqual(codes, {'symlink'})
         self.assertEqual([item['path'] for item in result['files']], ['SKILL.md'])
         self.assertEqual(result['importable'], False)
+
+    def test_reparse_point_link_classification(self):
+        self.assertTrue(imports._is_link(types.SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_reparse_tag=0xA0000003)))
+        self.assertFalse(imports._is_link(types.SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_reparse_tag=0x9000001A)))
+        self.assertTrue(imports._is_link(types.SimpleNamespace(st_mode=stat.S_IFLNK | 0o777)))
+        self.assertFalse(imports._is_link(types.SimpleNamespace(st_mode=stat.S_IFDIR | 0o755)))
+        self.assertFalse(imports._is_link(None))
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows NTFS directory junctions')
+    def test_windows_junctions_are_not_followed_and_do_not_loop(self):
+        outside = write(self.base / 'disari', {'gizli.md': TEXT_MARK})
+        source = write(self.base / 'kavsak', {'SKILL.md': skill_md()})
+        for link_name, target in (('disari', outside), ('dongu', source)):
+            link_path = source / link_name
+            subprocess.run(['cmd', '/c', 'mklink', '/J', str(link_path), str(target)],
+                           check=True, capture_output=True)
+            self.addCleanup(lambda p=link_path: os.path.lexists(p) and os.rmdir(p))
+        result, codes = self.review(source)
+        self.assertEqual(codes, {'symlink'})
+        self.assertIn({'code': 'symlink', 'path': 'disari'}, result['findings'])
+        self.assertIn({'code': 'symlink', 'path': 'dongu'}, result['findings'])
+        self.assertEqual([item['path'] for item in result['files']], ['SKILL.md'])
+        self.assertIs(result['importable'], False)
+        self.assertIsNone(result['tree_sha256'])
+        self.assertNotIn(TEXT_MARK, json.dumps(result, ensure_ascii=False))
+
+        source2 = self.base / 'kavsak-skill'
+        source2.mkdir()
+        skill_link = source2 / 'SKILL.md'
+        subprocess.run(['cmd', '/c', 'mklink', '/J', str(skill_link), str(outside)],
+                       check=True, capture_output=True)
+        self.addCleanup(lambda p=skill_link: os.path.lexists(p) and os.rmdir(p))
+        result2, codes2 = self.review(source2)
+        self.assertEqual(codes2, {'symlink'})
+        self.assertEqual(result2['files'], [])
+        self.assertIs(result2['importable'], False)
 
     def test_display_names_never_become_destinations(self):
         source = write(self.base / 'ornek', {'SKILL.md': skill_md()})
