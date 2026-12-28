@@ -673,20 +673,31 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
             days.update((r["id"], r) for r in seen if diary and r["id"] not in kept and (key := _path_key(r["source"])).startswith("daily/")
                         and not key.startswith(left_out) and _status_allowed(r, allowed))
         return {r["id"]: r for r in fresh if _status_allowed(r, allowed)}
-    name = note_name(query)
-    if not name and not automatic and not words and not found and _tokens(query) <= STOPWORDS:
-        name = query.strip()
-    if name and len(wordings) == 1 and config["floor"] < 1:
+    exact = {}
+    for wording in wordings:
+        # A second wording may supply a name or a file number. Never bypass the number filter above.
+        if config["floor"] >= 1 or len(wordings) > 1 and numbered:
+            break
+        name = note_name(wording)
+        if not name and not automatic and (len(wordings) > 1 or not words and not found) and _tokens(wording) <= STOPWORDS:
+            name = wording.strip()
+        if not name:
+            continue
         rows = sorted(rank(db, {_whole(name): [{_whole(name)}]}, LEVELS[audience])[0], key=lambda row: -row[0])[:64]
         fresh = read(rows)
-        rows = [[*row, query] for row in rows
+        rows = [[*row, wording] for row in rows
                 if row[1] in fresh and _fold(name) in map(_fold, _name_candidates(fresh[row[1]]))]
         if automatic and rows:
             one = [[row[0], fresh[row[1]], row[3], row[4], query] for row in rows] if len(rows) == 1 else []
             return one[:limit], spelled, stale, 0 if limit is None else max(0, len(one) - limit)
         for row in rows:
-            row[0] += 2 * BY_NAME + max((other[0] for other in found), default=0)
-        found, stale = rows + [row for row in found if row[1] not in {named[1] for named in rows}], 0
+            exact.setdefault(row[1], row)
+        stale = 0
+    if exact:
+        bonus = 2 * BY_NAME + max((other[0] for other in found), default=0)
+        for row in exact.values():
+            row[0] += bonus
+        found = sorted(exact.values(), key=lambda row: -row[0]) + [row for row in found if row[1] not in exact]
     ratio = config["floor"] / FLOOR  # strict_floor of the user's settings moves the lines in the same proportion
     line = certain = _needed(query, words) * ratio if automatic and words else 0
     enough = WHOLE if about else 1 if person or words.keys().isdisjoint(light - aside) else 9

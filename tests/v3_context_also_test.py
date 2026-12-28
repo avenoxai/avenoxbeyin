@@ -219,6 +219,18 @@ class AlternateContextTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(result.stdout, b'')
 
+    def test_exact_alternate_titles_share_scope_limit_and_file_number_filter(self):
+        self.note('bill', 'Meter reading.', title='Su')
+        self.note('other', 'Workshop meter.', title='Su', project='workshop')
+        self.note('hidden', 'Invisible meter.', title='Su', visibility='private')
+        self.note('case', 'Dosya 2026/481.')
+        args = ('--also', 'Su', '--project', 'household', '--limit', '1')
+        for query, expected in (('missingterm', ['bill']), ('2026/481', ['case']), ('2026/999', [])):
+            with self.subTest(query=query):
+                result = self.search(query, *args, '--list')
+                self.assertEqual([r['id'] for r in result['records']], expected)
+                self.assertEqual(result['omitted_count'], 0)
+
     def test_secondary_wording_selects_its_own_excerpt_and_list_snippet(self):
         self.note('english', '# Ledger\n\n' + ('ordinary entry ' * 220) +
                   '\n\n## Maintenance\n\nboiler service happens in October.\n' +
