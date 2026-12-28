@@ -112,6 +112,29 @@ class KnowledgeDistillationTest(LintVault):
                 self.assertEqual(found['latest_source'], f'knowledge/concepts/{name}.md')
                 self.assertGreaterEqual(found['days_ago'], days)
 
+    def test_updated_at_and_modified_aliases_win_over_checkout_mtime(self):
+        now = utc(2026, 9, 25, 12)
+        self.engine.note_create('knowledge/concepts/created-by-v3.md', '# WAL\n',
+                                {'id': 'wal-v3', 'updated_at': '2026-06-10T08:00:00+00:00'})
+        v3_note = self.vault / 'knowledge/concepts/created-by-v3.md'
+        os.utime(v3_note, (now, now))
+        found = self.freshness(now)
+        self.assertEqual(found['latest_source'], 'knowledge/concepts/created-by-v3.md')
+        self.assertEqual(found['days_ago'], 107)
+        v3_note.unlink()
+        for name, header, days in (
+            ('updated-at', 'updated_at: 2026-06-12', 105),
+            ('last-modified', 'last_modified: 2026-06-15', 102),
+            ('date-modified', 'date_modified: 2026-06-20T09:00:00+00:00', 97),
+        ):
+            with self.subTest(name=name):
+                path = self.vault / f'knowledge/concepts/{name}.md'
+                self.write(f'knowledge/concepts/{name}.md', f'---\n{header}\n---\nx\n', now)
+                found = self.freshness(now)
+                self.assertEqual(found['latest_source'], f'knowledge/concepts/{name}.md')
+                self.assertGreaterEqual(found['days_ago'], days - 1)
+                path.unlink()
+
     def test_the_latest_note_in_a_sensitive_folder_is_dated_not_named(self):
         self.write('knowledge/Müşteriler/Veli Borcu.md', '# Veli\n')
         found = self.freshness()
