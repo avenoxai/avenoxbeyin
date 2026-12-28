@@ -1352,24 +1352,21 @@ class SyncEngine:
             record_redactions(self.state, count)
 
     @staticmethod
-    def _write_diagnostics(output, result, *, created=None):
-        if created is None and result.get('status') not in ('degraded', 'conflict'):
+    def _write_diagnostics(output, result, *, created=False):
+        if not created and result.get('status') not in ('degraded', 'conflict'):
             return output
         warnings, withheld = agent_sync_warnings(result.get('warnings', []))
-        conflicts = result.get('conflicts', [])
-        if created is None:
-            report = {'status': result['status'], 'warnings': warnings[:20], 'warning_count': len(warnings),
-                      'truncated': len(warnings) > 20 or len(conflicts) > 20}
-            if conflicts:
-                report.update(conflicts=conflicts[:20], conflict_count=len(conflicts))
-        else:
-            # A replacement that names no note leaves the old one in search: say it in the answer of the write.
-            own = [w for w in (*warnings, *result.get('supersedes_issues', ())) if w.get('source') == created]
-            rest = [w for w in warnings if w.get('source') != created]
+        conflicts, source = result.get('conflicts', []), output.get('source')
+        # A replacement that names no note leaves the old one in search: say it in the answer of the write.
+        dead = result.get('supersedes_issues', ()) if created else ()
+        own = [w for w in (*warnings, *dead) if w.get('source') == source]
+        rest = [w for w in warnings if w.get('source') != source]
+        if created:
             output.update(warnings=own, conflicts=[])
-            report = {'status': result['status'], 'warnings': own + rest[:5], 'warning_count': len(own + rest),
-                      'conflicts': conflicts[:5], 'conflict_count': len(conflicts),
-                      'truncated': len(rest) > 5 or len(conflicts) > 5}
+        report = {'status': result['status'], 'warnings': own + rest[:5], 'warning_count': len(own + rest),
+                  'truncated': len(rest) > 5 or len(conflicts) > 5}
+        if created or conflicts:
+            report.update(conflicts=conflicts[:5], conflict_count=len(conflicts))
         if withheld:
             report['privacy_frontmatter_count'] = withheld
         output['source_sync'] = report
@@ -2757,7 +2754,7 @@ class SyncEngine:
                 raise RevisionConflict('created note source readback mismatch')
             self._record_redactions(redacted)
             created_details = dict(journal, redacted=redacted, secrets_redacted=redacted)
-            self._write_diagnostics(created_details, result, created=source)
+            self._write_diagnostics(created_details, result, created=True)
             if idempotency_file:
                 _seal_idempotency(idempotency_file, journal, fingerprint, created_details)
             if refs:
@@ -2828,7 +2825,7 @@ class SyncEngine:
             raise RevisionConflict('created task metadata or source readback mismatch')
         self._record_redactions(redacted)
         record.update(redacted=redacted, secrets_redacted=redacted)
-        return self._write_diagnostics(record, result, created=source)
+        return self._write_diagnostics(record, result, created=True)
 
     def _links(self, links, stored=False):
         """Never fetch links. Reject credentials and secrets even with the secret filter off."""

@@ -1049,7 +1049,7 @@ class FinalSyncTest(Base):
             (self.vault / f'notes/unreadable-{index}.md').write_bytes(b'\xff')
         details = self.replay(applied=1)['source_sync']
         self.assertEqual((details['status'], details['warning_count'], len(details['warnings']), details['truncated']),
-                         ('degraded', 25, 20, True))
+                         ('degraded', 25, 5, True))
         self.assertNotIn('source_sync', self.queue.read_text())
 
         for index in range(25):
@@ -1064,7 +1064,7 @@ class FinalSyncTest(Base):
         self.written_note('notes/second.md')
         details = self.replay(applied=1)['source_sync']
         self.assertEqual((details['status'], details['warning_count'], details['conflict_count']), ('conflict', 50, 25))
-        self.assertEqual((len(details['conflicts']), details['truncated']), (20, True))
+        self.assertEqual((len(details['conflicts']), details['truncated']), (5, True))
 
     def test_replay_clean_sync_and_human_counts_stay_unchanged(self):
         self.written_note()
