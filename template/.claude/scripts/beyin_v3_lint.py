@@ -196,6 +196,14 @@ def _extract(text, *, wiki=True, markdown=True):
                                   display.strip() if alias else None))
 
         for match in MARKDOWN_LINK_PATTERN.finditer(line) if markdown else ():
+            start = match.start()
+            while start and line[start - 1] == "\\":
+                start -= 1
+            raw = match[0]
+            if (match.start() - start) % 2:
+                if not match[1]:
+                    continue  # Escaped opening bracket.
+                raw = raw[1:]  # An escaped exclamation mark leaves an ordinary link.
             if match.group(3) is not None:
                 target = match.group(3).strip()
             else:
@@ -214,7 +222,7 @@ def _extract(text, *, wiki=True, markdown=True):
             file_target = file_target.strip().partition("?")[0]
             if file_target:
                 anchor = urllib.parse.unquote(heading.strip()) if fragment else None
-                markdown_links.append(link(match[0], urllib.parse.unquote(file_target), anchor, match[2].strip()))
+                markdown_links.append(link(raw, urllib.parse.unquote(file_target), anchor, match[2].strip()))
     return wikilinks, markdown_links
 
 

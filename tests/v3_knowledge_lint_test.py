@@ -63,6 +63,13 @@ class LintVault(unittest.TestCase):
 
 
 class MarkdownOpenerTest(LintVault):
+    def test_escaped_brackets_are_literal_and_escaped_bang_leaves_a_link(self):
+        text = r'\[example](one.md) \\[real](two.md) \![plain](three.png) ![image](four.png)'
+        self.assertEqual([(item['raw'], item['is_embed']) for item in linter.extract_markdown_links(text)],
+                         [('[real](two.md)', False), ('[plain](three.png)', False), ('![image](four.png)', True)])
+        report = self.lint({'note.md': r'\[sample](demo.md) \\\[literal](gone.md) [real](missing.md)'})
+        self.assertEqual([row['target'] for row in report['broken_links']], ['missing.md'])
+
     def test_spaces_before_bracket_are_not_part_of_an_image_or_link(self):
         text = ' ! [link](one.png)   ![image](two.png)    [last](three.md)'
         self.assertEqual([(item['raw'], item['is_embed']) for item in linter.extract_markdown_links(text)],
