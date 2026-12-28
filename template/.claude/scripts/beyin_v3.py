@@ -2073,6 +2073,8 @@ class MemoryStore:
                     break
         elif (written := iso_date_text(current)) is not None:
             record["updated_at"] = written  # `20.12.2026` as text sorts before every ISO date
+        if record.get("due"):  # recap and the panel read it as well; `due_at: null` of a task-update takes the date away
+            record.setdefault("due_at", record["due"])
         for field in ("due_at", "created_at", "review_at"):
             if (written := iso_date_text(record.get(field))) is not None:
                 record[field] = written  # every reader of the index compares ISO text; the note keeps its own
