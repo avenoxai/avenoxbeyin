@@ -171,9 +171,16 @@ BRIDGE_RECEIPT_REMINDER = (
     + RECEIPT_LEARNING_GUIDANCE
     + " If the edits left nothing worth keeping or the user asked for no memory, nothing more is needed."
 )
-STOP_CLOSING = (
+# `claude -p` and `codex exec` show only the last message, so the answer has to be in it.
+ONE_SHOT_CLOSING = (
     " This check is not from the user: end with your full answer to their message. If the check made you create or "
     "change a note, name it there in one short line; otherwise do not mention the check."
+)
+# In a chat the first answer stays on the screen; asked for a full one, the agent wrote it a second time (#3503).
+CHAT_CLOSING = (
+    " This check is not from the user, and they can still read what you wrote before it. If you already answered their "
+    "message, do not write that answer again: end with one short line. Only if you have not answered yet, answer now. "
+    "If the check made you create or change a note, name it in one short line; otherwise do not mention the check."
 )
 HARNESS_SYNTHETIC_PROMPT_PREFIXES = (
     "<task-notification>",
@@ -754,7 +761,7 @@ def _defer_reminder(harness, bridge_cli=None):
     return harness == "claude" and (bridge_cli is not None or os.environ.get("BEYIN_V3_RECEIPT_REMINDER") == "context")
 
 
-def _receipt_reminder_result(marker, pending, event, deferred, reason, harness=None, window=None):
+def _receipt_reminder_result(marker, pending, event, deferred, reason, harness=None, window=None, payload=None):
     if deferred and event == "Stop":
         pending.touch(exist_ok=False)
         return None
@@ -767,7 +774,8 @@ def _receipt_reminder_result(marker, pending, event, deferred, reason, harness=N
     if deferred:
         remove_file(pending)
         return {"context": "Reminder from the previous turn: " + reason}
-    reason += STOP_CLOSING
+    from beyin_v3_corrections import _automated
+    reason += ONE_SHOT_CLOSING if _automated(harness, payload or {}) else CHAT_CLOSING
     decision = "continue" if harness == "antigravity" else "block"
     return {"decision": decision, "reason": reason}
 
@@ -885,7 +893,7 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
                 reason = (BRIDGE_RECEIPT_REMINDER.format(cli=_bridge_cli(bridge_cli), harness=harness, session=session)
                           if bridge_cli is not None else _local_cli(RECEIPT_REMINDER.format(harness=harness, session=session)))
                 result = _receipt_reminder_result(done, pending_receipt, event, deferred, reason, harness=harness,
-                                                  window=since)
+                                                  window=since, payload=payload)
                 if result and event == 'Stop' and harness in ('claude', 'codex') and bridge_cli is None:
                     from beyin_v3_preferences import receipt_notice
                     with suppress(OSError):
@@ -919,7 +927,7 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
                 else:
                     reason = _local_cli(reason)
                 result = _receipt_reminder_result(kdone, pending_knowledge, event, deferred, reason, harness=harness,
-                                                  window=since)
+                                                  window=since, payload=payload)
                 if deferred and next_prompt:
                     remove_file(edited)  # close the completed edit window once its deferred knowledge reminder runs
                 return result
