@@ -1,6 +1,7 @@
 """Explicit search can use the local term dictionary (#1353)."""
 from itertools import combinations
 import json
+import sqlite3
 import time
 import unittest
 from unittest import mock
@@ -27,6 +28,69 @@ class TermDictionaryTest(SearchCase):
 
     def ids(self, query, **kwargs):
         return [r['id'] for r in self.store.candidates(query, limit=32, **kwargs)]
+
+    def sync(self, text=None):
+        """A second store on the same files, filled by sync alone: only then is its source map certified."""
+        from beyin_v3_sync import SyncEngine
+        if text is not None:
+            (self.vault / 'knowledge/Sozluk.md').write_text(text, encoding='utf-8')
+        state = self.state.parent / 'synced'
+        SyncEngine(self.vault, state).sync()
+        self.store = runtime.MemoryStore(state, self.vault)
+        self.addCleanup(self.store.close)
+
+    def certified(self):
+        with self.store._connect() as db:
+            return bool(runtime._certified_map(db))
+
+    def sources(self, query):
+        return [r['source'] for r in self.store.candidates(query, limit=32)]
+
+    def test_a_synced_store_finds_the_dictionary_by_its_source(self):
+        import beyin_v3_search
+        self.sync(DICTIONARY)
+        self.sources('login')  # builds the search index
+        statements, connect = [], sqlite3.connect
+
+        def traced(*args, **kwargs):
+            db = connect(*args, **kwargs)
+            db.set_trace_callback(statements.append)
+            return db
+
+        with mock.patch.object(sqlite3, 'connect', traced):
+            self.assertIn('knowledge/kimlik.md', self.sources('login'))
+        lookups = [sql for sql in statements if 'knowledge/Sozluk.md' in sql]
+        self.assertTrue(lookups)
+        with beyin_v3_search._open(self.store, 'ro') as db:
+            for sql in lookups:
+                plan = [row[-1] for row in db.execute('EXPLAIN QUERY PLAN ' + sql)]
+                self.assertTrue(any('markdown_source_lookup' in step for step in plan), plan)
+                self.assertFalse([step for step in plan if step.startswith('SCAN')], plan)
+
+    def test_the_certified_lookup_and_the_full_read_agree(self):
+        replacement = '---\nsupersedes: ["knowledge/Sozluk.md"]\n---\nReplacement terms.\n'
+        for name, head, replaced, found in (('used', '', False, True),
+                                            ('private', '---\nvisibility: private\n---\n', False, False),
+                                            ('replaced', '', True, False)):
+            with self.subTest(name):
+                self.setUp()
+                if replaced:
+                    (self.vault / 'knowledge/newer.md').write_text(replacement, encoding='utf-8')
+                self.sync(head + DICTIONARY)
+                self.assertTrue(self.certified())
+                certified = self.sources('login')
+                self.assertEqual('knowledge/kimlik.md' in certified, found)
+                # A record that sync did not write ends the certificate.
+                self.ingest('other', 'Unrelated.', 'notes/other.md')
+                self.assertFalse(self.certified())
+                self.assertEqual(self.sources('login'), certified)
+
+    def test_an_ingested_dictionary_is_used_in_a_synced_store(self):
+        self.sync()
+        self.assertTrue(self.certified())
+        self.assertNotIn('knowledge/kimlik.md', self.sources('login'))
+        self.dictionary()
+        self.assertIn('knowledge/kimlik.md', self.sources('login'))
 
     def test_order_and_scope(self):
         self.ingest('d2', 'Auth auth auth tokens and auth gateway auth.')

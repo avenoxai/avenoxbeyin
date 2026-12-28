@@ -43,6 +43,10 @@ try:
     from beyin_v3 import stored_record
 except ImportError:  # an older core reads rows as they are
     stored_record = json.loads
+try:
+    from beyin_v3 import _certified_map
+except ImportError:  # an older core has no certificate for sync's source map
+    _certified_map = lambda db: None
 from beyin_v3_passage import (ACK_WORDS, FLOOR, LONG_CHARS, LONG_TERMS, META_CHARS, _CASE_SUFFIX, _CODE,
                               _compile_dotted_patterns, _dotted_match_score, _folded_identifiers, _path_key, _query_dotted_names,
                               _query_terms, _requested_name, note_name, pool, second_stems, settings, split_blocks,
@@ -466,11 +470,25 @@ def _needed(query, words):
     return line
 
 
+def _dictionary_payloads(store, db):
+    """The indexed, not retired records that may be the term dictionary."""
+    # A connection of its own: the certificate names its tables unqualified, which through `db` would be the index.
+    with store._connect() as own:
+        found = own.execute("SELECT id, payload FROM records WHERE id IN (SELECT id FROM markdown_sources WHERE source=?)",
+                            (TERM_DICTIONARY_SOURCE,)).fetchall() if _certified_map(own) else None
+    if found is not None:
+        return [payload for id, payload in found
+                if db.execute("SELECT 1 FROM notes WHERE id=? AND NOT retired", (id,)).fetchone()]
+    # Without that certificate a record may be missing from the map (never synced, ingested JSON): read them all.
+    return [payload for payload, in db.execute(
+        "SELECT payload FROM vault.records JOIN notes USING (id) WHERE NOT retired AND instr(payload, ?)",
+        (TERM_DICTIONARY_SOURCE,))]
+
+
 def _users_words(store, db, words, audience, project):
     """{word: the user's own words for it}, of knowledge/Sozluk.md, unless it is another project's, and the dictation aliases."""
-    rows = db.execute("SELECT payload FROM vault.records JOIN notes USING (id) WHERE NOT retired AND instr(payload, ?)",
-                      (TERM_DICTIONARY_SOURCE,)).fetchall()
-    records = [record for record in (json.loads(payload) for payload, in rows) if record["source"] == TERM_DICTIONARY_SOURCE
+    records = [record for record in map(json.loads, _dictionary_payloads(store, db))
+               if record["source"] == TERM_DICTIONARY_SOURCE
                and (project is None or (record.get("project") or project) == project)]
     meant = {}
     if records:
