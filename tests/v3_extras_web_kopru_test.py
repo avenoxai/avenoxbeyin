@@ -422,10 +422,11 @@ class PrivacyGateTest(WebKopruCase):
         rows = ("| [[renk]] | Fener mor | [[tahlil]] |", "- [Site](https://example.com/doktor.md) adresi", "- [[henüz yok]] notu")
         self.write("knowledge/index.md", "\n".join((
             "# Bilgi dizini", *rows, unicodedata.normalize("NFD", "| [[concepts/özel gün\\|Gün]] | KANARYA |"),
-            "- [[knowledge/concepts/tahlil#Sonuç]]: KANARYA", "- [Doktor](../Klinik/doktor.md) KANARYA", "- [[doktor]] KANARYA")))
+            "- [[knowledge/concepts/tahlil#Sonuç]]: KANARYA", "- [Doktor](../Klinik/doktor.md) KANARYA", "- [[doktor]] KANARYA",
+            "  KANARYA ikinci satır", "- Kendi satırım", "  devamı")))
         info, text = self.ozet()
         self.assertNotIn("KANARYA", text)
-        self.assertLessEqual({"# Bilgi dizini", *rows}, set(text.splitlines()))
+        self.assertLessEqual({"# Bilgi dizini", *rows, "- Kendi satırım", "  devamı"}, set(text.splitlines()))
         self.assertEqual(reasons(info), dict.fromkeys(hidden, "index_row_blocked"))
 
     @mock.patch("beyin_v3_sync.RACY_WINDOW_NS", 0)  # exercise cached sources even on fast in-process runs
