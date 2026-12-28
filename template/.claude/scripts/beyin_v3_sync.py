@@ -589,10 +589,10 @@ def _parse_header(text):
             top_pairs = pairs
             return dict(pairs)
         metadata = json.loads(header, object_pairs_hook=_capture_pairs, **_FINITE_NUMBERS)
-        _check_nested_json(metadata)
     else:
         offset = 1 + next((i for i in range(1, end) if lines[i].strip()), 1)
         metadata, properties = _yaml_header(header.splitlines(), offset)
+    _check_nested_json(metadata)
     metadata, changed = _typed_fields(metadata)
     normalized, warnings, conflict = normalize_privacy_metadata(metadata, pairs=top_pairs)
     normalized, trust_warnings = normalize_trust_metadata(normalized, pairs=top_pairs)

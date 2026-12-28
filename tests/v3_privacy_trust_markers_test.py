@@ -133,6 +133,33 @@ class PrivacyTest(VaultCase):
         report = self.sync()
         self.assertEqual(self.sources(), {'notes/nested.md'})
 
+    def test_yaml_inline_json_nested_gate_keys_are_refused(self):
+        cases = (
+            'meta: {"visibility": "private"}',
+            'meta: {"trust": "untrusted"}',
+            'meta: {"Remote_Allowed": false}',
+            'items: [{"visibility": "private"}]',
+            'meta:\n  sub: [{"trust": "untrusted"}]',
+        )
+        for header in cases:
+            text = f'---\n{header}\n---\nZirkon INLINE_NESTED_CANARY.\n'
+            with self.subTest(header=header):
+                with self.assertRaisesRegex(ValueError, r'nested .* is not applied'):
+                    beyin_v3_sync.parse(text)
+                self.assertTrue(beyin_v3_sync.header_hides(text, trust=True))
+                self.seed('notes/nested.md', text)
+                report = self.engine.sync()
+                self.assertEqual(report['status'], 'degraded', report)
+                self.assertEqual(report['indexed'], 0)
+                self.assertEqual(self.sources(), set())
+                ctx = self.engine.store.context_for('claude', 'Zirkon INLINE_NESTED_CANARY', strict=True)
+                self.assertEqual(ctx['records'], [])
+        for ok_header in ('meta: {"author": "ali", "count": 2}', 'facts:\n  status: Tamamlandı'):
+            with self.subTest(ok_header=ok_header):
+                self.seed('notes/nested.md', f'---\n{ok_header}\n---\nZirkon ok.\n')
+                self.sync()
+                self.assertEqual(self.sources(), {'notes/nested.md'})
+
     def test_threads_readers_agree_on_variant_spellings(self):
         body = ('# Threads\n\n## Active Threads\n### Zirkon plan\n**Status:** Aktif\n'
                 '**Next:** THREAD_CANARY step 2026-11-01\n')

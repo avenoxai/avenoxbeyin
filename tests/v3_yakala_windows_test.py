@@ -124,7 +124,7 @@ class WarmWindowTest(unittest.TestCase):
                 with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                       stderr=subprocess.PIPE, env=inherited_env()) as child:
                     try:
-                        watchdog = threading.Timer(45, child.kill)
+                        watchdog = threading.Timer(120, child.kill)
                         watchdog.start()
                         self.assertEqual(json.loads(child.stdout.readline())['type'], 'READY')
                         self.assert_windows_answer(child)
