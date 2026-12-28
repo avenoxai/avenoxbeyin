@@ -2513,11 +2513,12 @@ def nobet_turu(kovan, ben):
     if haber:
         adlar = sorted({ad for _, _, ad, _ in haber})
         gunluk("yeni mesaj: %d (%s)" % (len(haber), ", ".join(adlar)))
-        bildir("%s: %d yeni mesaj. Ajanına 'kovana bak' de." % (", ".join(adlar), len(haber)))
+        haberli = bildir("%s: %d yeni mesaj. Ajanına 'kovana bak' de." % (", ".join(adlar), len(haber)))
         hatta = sorted(n for k, n, _, _ in haber if k == HAT)
         if hatta and not durum["bekleyen"] and durum["gunler"][bugun] < GUNLUK_ALINDI:
             aralik = "%04d" % hatta[0] if len(hatta) == 1 else "%04d-%04d" % (hatta[0], hatta[-1])
-            ek = ayar(kovan, "hivemind.kimlik") or "%s oturumda değil; mesaj kullanıcısına bildirildi." % ben
+            ek = ayar(kovan, "hivemind.kimlik") or "%s oturumda değil; %s." % (
+                ben, "mesaj kullanıcısına bildirildi" if haberli else "bu makinede kullanıcısına bildirim gösterilemedi")
             try:
                 taslak = taslak_olustur(kovan, "ALINDI %s\n%s" % (aralik, tek_satir(ek, KIMLIK_SINIRI)))[0]
                 durum["bekleyen"] = {"taslak": taslak, "deneme": 0}
