@@ -3,7 +3,7 @@ from pathlib import Path
 from contextlib import contextmanager, nullcontext, redirect_stdout
 from io import StringIO
 from unittest.mock import MagicMock, patch
-import json, unittest, tempfile, sys
+import json, os, unittest, tempfile, sys
 sys.path.append(str(Path(__file__).resolve().parent))
 import runner as r
 from test_weekly_jev import FakeClient
@@ -120,6 +120,14 @@ class Flow(unittest.TestCase):
             pause.assert_not_called()
             self.assertEqual(r.execute("weekly","run",self.now)["status"],"ok")
             pause.assert_called_once()
+        with patch.object(r,"sleep") as pause:
+            with patch("msvcrt.locking" if os.name=="nt" else "fcntl.flock",side_effect=OSError("no locks here")):
+                with self.assertRaisesRegex(OSError,"no locks"):  # waiting would not help
+                    r.execute("weekly","run",self.now)
+            pause.assert_not_called()
+            with r.lock(self.dest),self.assertRaises(OSError):  # and the wait has an end
+                r.execute("weekly","run",self.now)
+            self.assertEqual(pause.call_count,239)
 
     def test_view_retry_does_not_repeat_paid_job(self):
         with patch.object(r,"run_review",return_value={}) as job, \

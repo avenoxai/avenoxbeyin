@@ -106,7 +106,7 @@ def lock(folder, tries=1):
                     import fcntl
                     fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
                 break
-            except OSError:
+            except (BlockingIOError,PermissionError): # held by another job, on Windows a PermissionError
                 if not left: raise
                 sleep(10)
         yield
@@ -295,7 +295,7 @@ def run_review(mode,end,now,dest,*,probe=False):
                f"Kapsam dışında kalan {scope['eligible_messages']-summary['selected_messages']}.\n")
         # Notes use the scheduled date. Conversation preview and revalidation
         # share the actual scan instant, even when the machine wakes up late.
-        text += "\nNotlar için dönem sonu " + end.isoformat() + "."
+        text += "\nNotlar için dönem sonu " + end.isoformat() + ". O gün yazılan sıradan notlar sonraki rapora kalır."
         if scope.get("chat_status") == "ok":
             cutoff = now.astimezone(TZ).isoformat(timespec="minutes")
             text += " Sohbet taraması " + cutoff + " anına kadar."

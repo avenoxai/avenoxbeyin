@@ -321,8 +321,9 @@ def collect(vault, state, work, as_of, mode, *, messages=()):
                 if msg.get("role") == "user":
                     focus.update(_terms(msg["text"]))
         areas = WEEKLY_AREAS if wk else MONTHLY_AREAS
-        # The weekly run starts on Sunday noon: what was written later that day waits for the next one.
-        recent = 7 if wk else end.day-1
+        # The weekly run starts on Sunday noon, before that day is over. A whole Sunday belongs to the next report,
+        # so no note falls between two of them and none is news in both.
+        recent = range(1,8) if wk else range(end.day)
         if index.expanded:
             areas = areas | EXTRA_AREAS | {"knowledge"}
         stats["excluded_documents"] = sum(row.get("excluded",0) for row in report["areas"].values())
@@ -356,7 +357,7 @@ def collect(vault, state, work, as_of, mode, *, messages=()):
                 if overlap:
                     stats["relevant_passages"] += 1
                 # Current events plus older tracked work, including stalled goals.
-                if age > recent and not (
+                if age not in recent and not (
                         (area in ("goals","project","task","command") or markers
                          or index.expanded and (area in EXTRA_AREAS or overlap))
                         and (signal or markers or overlap or area == "companion")
@@ -366,7 +367,7 @@ def collect(vault, state, work, as_of, mode, *, messages=()):
                 weight = (4 if area in ("task","project","goals","command") else 0)
                 if not wk and area in ("project", "task"):
                     weight += 8
-                weight += 6 if age <= recent else 0
+                weight += 6 if age in recent else 0
                 weight += (8 if wk else 3) if markers else 0
                 weight += 4 if signal else 0
                 weight += 6 * overlap
