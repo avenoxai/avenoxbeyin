@@ -314,6 +314,21 @@ class FlowWithoutFfmpegTest(Base):
         self.assertIn("okunmadi", output)
         self.assertEqual(self.run_inspect(answer(summary="ok"), soru="List the dogs.")[::2], (0, self.BOTH))
 
+    def test_a_failed_refresh_keeps_the_answers_already_paid_for(self):
+        def ask(response, **extra):
+            code, output, calls = self.run_inspect(response, istek="izle-soguk", paralel=1, **extra)
+            report = json.loads(next(self.folder.glob("izle-soguk-*/bulgular.json")).read_text(encoding="utf-8"))
+            return code, output, calls, [b["not"] for b in report["bulgular"]]
+        self.assertEqual(ask(answer(finding("0:50", note="eski")))[::3], (0, ["eski"]))
+        for response, sent in ((("quota reached. Resets in 2h.", "ERROR"), self.BOTH[:1]), (("offline", "ERROR"), self.BOTH),
+                               ("not JSON", self.BOTH)):
+            with self.subTest(response=response):
+                code, output, calls, notes = ask(response, yeniden=True)
+                self.assertEqual((code, calls, notes), (2, sent, ["eski"]))
+                self.assertIn("eski cevap kullanıldı", output)
+                self.assertEqual(ask("never asked")[::2], (0, []))
+        self.assertEqual(ask(answer(finding("0:50", note="yeni")), yeniden=True)[::3], (0, ["yeni"]))
+
 class CheckCommandTest(Base):
     def run_check(self, tools=("ffmpeg", "ffprobe", "agy"), signed_in=True, model="gemini-4-neon-high"):
         def run(command, zaman_asimi=60):
