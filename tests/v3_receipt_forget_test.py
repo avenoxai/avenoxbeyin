@@ -137,11 +137,17 @@ class ReceiptForgetTest(InstalledReceipts):
         self.source.write_bytes(private + b'added\n')
         self.forget(failure=True)
         self.assertEqual(self.source.read_bytes(), private + b'added\n')
-        self.command('sync')  # the row is gone now: nothing tells the added line from the summary
-        self.forget(failure=True)
-        self.assertEqual(self.source.read_bytes(), private + b'added\n')
-        self.source.write_bytes(private)
+        same_line = private.replace(SECRET.encode(), SECRET.encode() + b' My own sentence.')
+        self.assertNotEqual(same_line, private)
+        for edited in (private + b'added\n', same_line, private):
+            with self.subTest(edited=edited[-40:]):  # the row is gone after sync: nothing tells what was added
+                self.source.write_bytes(edited)
+                self.command('sync')
+                self.assertIn('set its visibility to internal', self.forget(failure=True)['message'])
+                self.assertEqual((self.source.read_bytes(), self.marker.exists()), (edited, False))
+        self.source.write_bytes(private.replace(b'"visibility": "private"', b'"visibility": "internal"'))
         self.command('sync')
+        self.source.write_bytes(private)  # hidden, and the index still knows its text
         self.assertEqual(self.forget()['source_removed'], True)
         self.assertEqual((self.source.exists(), self.marker.exists()), (False, True))
 
