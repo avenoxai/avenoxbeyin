@@ -384,7 +384,8 @@ class ContinuityQuestionTest(unittest.TestCase):
             'ne olmuştu', 'neler yaptık', 'what did we do', 'catch me up', 'hatirlat bana nerede kaldik',
             'Tatilden döndüm, özet geç', 'Son durumumuz nedir?', 'What did we work on yesterday?', 'where were we?',
             'kisiligim', 'kişiligim', 'NEREDEYDİK', 'KALDIĞIMIZ YER', 'NELER YAPMIŞTIK', 'where did we leave',
-            'kişiliğim',
+            'kişiliğim', 'Nerede bırakmıştık?', 'NERDE BIRAKTIK', 'en son nerede bıraktım', 'kaldığım yerden devam edelim',
+            'bıraktığımız yerden sürdürelim', 'continue where we left off',
         ):
             with self.subTest(query=query):
                 self.assertTrue(relevant(query))
@@ -397,6 +398,7 @@ class ContinuityQuestionTest(unittest.TestCase):
             'Paketin nerede kaldığı belli değil', 'nerde kaldı bu kargo', 'Kargoların nerede kaldıklarını kontrol et',
             'Paketlerin nerede kaldiklarini bul', 'Misafirler nerede kalacaklar?', 'Kargonun son durumu ne?',
             'Siparişin son durumu nedir', 'Bu fonksiyon ne yapıyor?', 'Neden olmuştu bu hata, logu aç', 'Ne yapalım?',
+            'Kargoyu nerede bırakmışlar?', 'Bu satır nerede bırakılıyor?', 'add the item we left off the list',
             'kişi listesi', 'Make a catchy title', 'what does this do', 'where is the config',
         ):
             with self.subTest(query=query):
