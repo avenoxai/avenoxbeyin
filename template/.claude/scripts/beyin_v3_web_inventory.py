@@ -25,6 +25,7 @@ LAYERS = {
 CLIENT_FIELD = re.compile(r'(?:description|when_to_use|argument-hint|compatibility|allowed-tools|tools|paths|globs|'
                           r'hooks|mcpServers):')
 NESTED_GATE = re.compile(r'[\s-]*["\']?(?:visibility|trust|trusted|untrusted|remote[_-]?allowed|private|gizli|gizlilik|[öo]zel|g[öo]r[üu]n[üu]rl[üu]k)["\']?\s*:', re.IGNORECASE)
+INCOMPLETE = 'Okunamayan klasör var, liste eksik'
 
 
 def safe_entry(root, path, directory=False):
@@ -78,19 +79,24 @@ def client_root():
     return Path(configured).expanduser().absolute() if configured else (Path.home() / '.claude').absolute()
 
 
-def nested_entries(root, folder):
-    """Claude Code also reads subfolders (`commands/git/commit.md`)."""
+def folder_entries(folder, unreadable):
+    """One unreadable folder does not empty the whole view; the caller says that something is missing."""
     try:
-        entries = sorted(folder.iterdir())
+        return sorted(folder.iterdir())
     except OSError:
-        return  # one unreadable folder does not empty the whole view
-    for item in entries:
+        unreadable.append(folder)
+        return []
+
+
+def nested_entries(root, folder, unreadable):
+    """Claude Code also reads subfolders (`commands/git/commit.md`)."""
+    for item in folder_entries(folder, unreadable):
         if not safe_entry(root, item, directory=True):
             yield item
             continue
         if item.name.startswith('.') or item.name == 'node_modules':
             continue  # a cloned collection's .git, .github and packages are no commands or agents
-        yield from nested_entries(root, item)
+        yield from nested_entries(root, item, unreadable)
 
 
 def markdown_paths(vault, state):
@@ -119,17 +125,13 @@ def markdown_paths(vault, state):
         for category, folder, skills in groups:
             if not safe_entry(root, folder, directory=True):
                 continue
-            if skills:
-                try:
-                    items = sorted(folder.iterdir())
-                except OSError:
-                    continue
-            else:
-                items = nested_entries(root, folder)
-            for item in items:
+            unreadable = []
+            for item in folder_entries(folder, unreadable) if skills else nested_entries(root, folder, unreadable):
                 path = item / 'SKILL.md' if skills else item
                 if path.suffix.lower() == '.md' and safe_entry(root, path):
                     yield root, category, label, item.relative_to(folder).as_posix(), path, None
+            if unreadable:  # never the subfolder's own name: it may be a private one
+                yield root, category, label, folder.name, folder, INCOMPLETE
 
 
 def read_header(text):
@@ -196,7 +198,10 @@ def inventory(vault, state):
         categories[category].append({'grup': group, 'ad': name, 'yol': str(path), 'bilgi': detail})
 
     paths = list(markdown_paths(vault, state))
-    withheld = {path for _, _, _, _, path, _ in paths}  # Kurallar.md appears twice
+    for _, category, label, name, path, detail in paths:
+        if detail == INCOMPLETE:
+            add(category, label, name, path, detail)
+    withheld = {path for *_, path, detail in paths if detail != INCOMPLETE}  # Kurallar.md appears twice
     for _, category, label, name, path, detail in _visible(vault, state, paths):
         add(category, label, name, path, detail)
         withheld.discard(path)
