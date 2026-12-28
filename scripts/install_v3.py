@@ -1842,11 +1842,7 @@ Before cloning, installing or building code check that the target is outside the
         saved_exclusions = None
         if index_exclude_dirs or index_exclude_root_dirs:
             # Save exclusions before hooks can start the first scan, after ownership, lock, and conflict checks pass.
-            try:
-                saved_exclusions = save_index_exclusions(vault, state, index_exclude_dirs, index_exclude_root_dirs)
-            except OSError as exc:
-                raise ValueError('The index exclusion list was not written (' + type(exc).__name__ +
-                                 '); nothing was installed') from exc
+            saved_exclusions = save_index_exclusions(vault, state, index_exclude_dirs, index_exclude_root_dirs)
         # First of all: once a hidden file is back, a run after a stop no longer sees that they were lost.
         if lost_parts and not os.path.lexists(vault / ".beyin-parts.json"):
             updater.atomic(vault / ".beyin-parts.json", jbytes({"version": 1, "parts": lost_parts}))
@@ -1963,7 +1959,11 @@ def save_index_exclusions(vault, state, add, root_add):
     with runtime_modules():
         import beyin_v3_index as index_settings
         vault, state = Path(vault).resolve(), Path(state).resolve()
-        saved = {'excluded_dirs': index_settings.save(state, vault, add, (), root_add)}
+        try:
+            saved = {'excluded_dirs': index_settings.save(state, vault, add, (), root_add)}
+        except OSError as exc:
+            raise ValueError('The index exclusion list was not written (' + type(exc).__name__ +
+                             '); nothing was installed') from exc
         root_names = index_settings.read_root(state, vault)[0]
     return {**saved, 'root_excluded_dirs': root_names} if root_names else saved
 
@@ -2080,25 +2080,20 @@ def install(vault, state, uninstall=False, plan_only=False, version=None, legacy
             exclusions = load_module('beyin_install_exclusions', ENGINE / 'beyin_v3_exclusions.py')
             # A misspelt component stops the rerun before the journal is touched, as it stops an install.
             exclusions.validate_exclusions([*exclude_components, *include_components])
-            if index_exclude_dirs or index_exclude_root_dirs:
-                with runtime_modules():
-                    import beyin_v3_index as index_settings
-                    index_settings.plan_lists(Path(state).resolve(), Path(vault).resolve(),
-                                              index_exclude_dirs, (), index_exclude_root_dirs)
+        saved_exclusions = None
+        if ((index_exclude_dirs or index_exclude_root_dirs) and pending.get('direction') != 'uninstall' and
+                updater._this_vault(pending.get('vault'), Path(vault).resolve())):
+            # Finishing the journal writes the hooks: the list has to be there first, as in a new install.
+            saved_exclusions = save_index_exclusions(vault, state, index_exclude_dirs, index_exclude_root_dirs)
         # recover refuses a file edited since a rollback stopped; rollback finishes its own journal and keeps it.
         finish = updater.rollback if pending.get('direction') == 'rollback' else updater.recover
         result = finish(vault, state)
         if pending.get('direction') != 'uninstall':
             result = dict(result, install_resumed=True)
+            if saved_exclusions is not None:
+                result['index_exclusions'] = saved_exclusions
             if exclusions is not None:
                 result.update(_finish_resumed_install(vault, state, exclusions, options))
-                if index_exclude_dirs or index_exclude_root_dirs:
-                    try:
-                        result['index_exclusions'] = save_index_exclusions(
-                            vault, state, index_exclude_dirs, index_exclude_root_dirs)
-                    except OSError as exc:
-                        raise ValueError('The index exclusion list was not written (' + type(exc).__name__ +
-                                         '); nothing was installed') from exc
             return result
         # A stopped uninstall is finished first; the install that was asked for runs below.
     with runtime_modules():
