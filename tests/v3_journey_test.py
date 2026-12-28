@@ -193,6 +193,19 @@ class CountsTest(JourneyCase):
         self.assertEqual(payload['omitted']['undated']['closed_threads'], 0)
         self.assertEqual(payload['opened_threads'], {'2026-04': 1})
 
+    def test_active_thread_status_handles_negation_and_decomposed_turkish(self):
+        resolved = unicodedata.normalize('NFD', 'Çözüldü')
+        self.threads.write_text(
+            '# Threads\n\n## Active Threads\n'
+            '### Taslak\nDurum: Tamam değil\n'
+            '### Hazırlık\nStatus: done_later\n'
+            '### İnceleme\n**Durum:** Kapalı DEĞİL\nKapanış tarihi: 2026-04-01\n'
+            f'### Onarım\n**Durum:** ✅ {resolved} (2026-05-02)\n'
+            '### Başvuru\nDurum: Tamam\n', encoding='utf-8')
+        payload = self.run_json('journey', '--json')
+        self.assertEqual(self.months(payload, 'closed_threads'), {'2026-05': 1})
+        self.assertEqual(payload['omitted']['undated']['closed_threads'], 1)
+
     def test_a_space_before_the_colon_does_not_hide_the_opening_date(self):
         self.threads.write_text(
             '# Threads\n\n## Active Threads\n### Konu\n**Opened:** 2026-03-03\n\n'
