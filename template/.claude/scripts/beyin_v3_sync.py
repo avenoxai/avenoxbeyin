@@ -509,10 +509,8 @@ def header_hides(text, allowed=('public', 'internal'), trust=False):
     found = hides(text)
     if found is not None or ('private' in allowed and not trust):
         return bool(found)
-    if _has_conflict_markers(text):
-        sides = _conflict_sides(text)
-        if sides:
-            return any(header_hides(side, allowed, trust) for side in sides)
+    if any(header_hides(side, allowed, trust) for side in _conflict_sides(text)):
+        return True
     lines = text.lstrip('\ufeff').splitlines()[1:]
     # Without a closing --- the rest of the note would count as header: a thousand lines of it are enough.
     lines = lines[:next((i for i, line in enumerate(lines) if line.rstrip() == '---'), 1000)]
@@ -866,10 +864,8 @@ _PRIVACY_WORD = _pattern(r'(?<!\w)(?:private|gizli)(?!\w)|'
 
 
 def _header_says_private(text):
-    if _has_conflict_markers(text):
-        sides = _conflict_sides(text)
-        if sides:
-            return any(_header_says_private(side) for side in sides)
+    if any(map(_marks_private, _conflict_sides(text))):
+        return True
     lines = text.splitlines()
     if not lines or lines[0].lstrip('\ufeff').strip() != '---':
         return False
@@ -914,10 +910,12 @@ def _note_says_private(path, refused=False):
     """Check the decoded header, including Windows encodings, before naming an unindexed file."""
     with open(path, 'rb') as handle:
         utf16 = handle.read(2) in (b'\xff\xfe', b'\xfe\xff')
-    heads = [read_head(path, 'utf-16' if utf16 else 'utf-8-sig')]
-    if '\ufffd' in heads[0]:
-        heads.append(read_head(path, 'cp1254'))
-    for head in heads:
+    heads = {(code := 'utf-16' if utf16 else 'utf-8-sig'): read_head(path, code)}
+    if '\ufffd' in heads[code]:
+        heads['cp1254'] = read_head(path, 'cp1254')
+    for code, head in heads.items():
+        if '<<<<<<<' in head:  # the other side of a git conflict can start far below
+            head = read_head(path, code, SOURCE_MAX_BYTES)
         try:
             metadata = parse(head)[0]
             private = effective_visibility(metadata) not in ('public', 'internal') or _marks_private(head, metadata)
@@ -1055,31 +1053,15 @@ def _has_conflict_markers(text):
 
 
 def _conflict_sides(text):
-    """Reconstruct each side of Git conflict blocks so header checks see frontmatter inside any arm."""
-    ours, base, theirs = [], [], []
-    state, has_base = None, False
-    for idx, line in enumerate(text.splitlines(keepends=True)):
-        bare = line.lstrip('\ufeff') if idx == 0 else line
-        if state is None and bare.startswith('<<<<<<<'):
-            state = 'ours'
-        elif state == 'ours' and bare.startswith('|||||||'):
-            state, has_base = 'base', True
-        elif state in ('ours', 'base') and bare.rstrip() == '=======':
-            state = 'theirs'
-        elif state == 'theirs' and bare.startswith('>>>>>>>'):
-            state = None
-        elif state == 'ours':
-            ours.append(line)
-        elif state == 'base':
-            base.append(line)
-        elif state == 'theirs':
-            theirs.append(line)
-        else:
-            ours.append(line)
-            base.append(line)
-            theirs.append(line)
-    candidates = [''.join(ours), ''.join(theirs)] + ([''.join(base)] if has_base else [])
-    return [side for side in candidates if not _has_conflict_markers(side)]
+    """The note as each side of its git conflicts has it, the common ancestor in the middle; none without a conflict."""
+    marks = {'<<<<<<<': (0,), '|||||||': (1,), '=======': (2,), '>>>>>>>': (0, 1, 2)}
+    sides, held = ([], [], []), (0, 1, 2)
+    for line in text.lstrip('\ufeff').splitlines(keepends=True) if _has_conflict_markers(text) else ():
+        mark = line.rstrip() if line[0] == '=' else line[:7]
+        held = marks.get(mark, held)
+        for side in held if mark not in marks else ():
+            sides[side].append(line)
+    return [''.join(side) for side in sides if side]
 
 
 _NOTE_LINK_TARGET = _pattern(r'(?<=\[\[)[^\[\]\r\n|]+(?=\||\]\])|(?<=\]\()(?![a-zA-Z][\w+.-]*:)(?:[^()\r\n]|\([^()\r\n]*\))+(?=\))')

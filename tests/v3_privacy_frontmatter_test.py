@@ -732,6 +732,26 @@ class PrivacyFrontmatterTest(unittest.TestCase):
         self.assertNotIn('gizlikonu', json.dumps(beyin_v3.agent_sync_warnings(res['warnings'])[0], ensure_ascii=False))
         self.assertEqual(self.engine.store.history('therapy-1', audience='internal'), [])
 
+    def test_git_conflict_hides_a_long_note_and_every_kind_of_mark(self):
+        from beyin_v3_triage import _scan_front_values
+        long = 'plain line\n' * 2000  # sync reads only the head of a note it refuses
+        private = '---\nid: therapy-1\nvisibility: private\n---\nSecret\n'
+        conflict = '<<<<<<< HEAD\n{}=======\n{}>>>>>>> main\n'.format
+        for name, text, hidden in (
+                ('long ours', conflict(private + long, 'Old\n'), True),
+                ('long theirs', conflict('Old\n' + long, private), True),
+                ('mark that hides nothing by itself', conflict(private.replace('visibility: private', 'gizlilik: gizli'), 'Old\n'), True),
+                ('header closed in one arm', '---\nid: therapy-1\n' + conflict('---\nNew\n', 'visibility: private\n---\nOld\n'), True),
+                ('public', conflict(private.replace('private', 'internal') + 'visibility: private\n' + long, 'Old\n'), False)):
+            with self.subTest(name):
+                self.write_note('notes/gizlikonu-therapy.md', '---\nid: therapy-1\n---\nOld\n')
+                self.engine.sync()
+                self.write_note('notes/gizlikonu-therapy.md', text)
+                warnings = beyin_v3.agent_sync_warnings(self.engine.sync()['warnings'])[0]
+                self.assertEqual('gizlikonu' in json.dumps(warnings), not hidden)
+                self.assertEqual(bool(self.engine.store.history('therapy-1')), not hidden)
+                self.assertEqual(_scan_front_values(self.vault / 'notes/gizlikonu-therapy.md', ('status',)) is None, hidden)
+
     def test_malformed_or_conflicted_untrusted_note_stays_hidden_from_private_history(self):
         variants = (
             ('conflict', '---\nid: unt-1\ntrust: untrusted\n---\n<<<<<<< HEAD\na\n=======\nb\n>>>>>>> main\n'),
