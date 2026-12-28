@@ -630,6 +630,14 @@ class WindowsNpmLauncherTest(unittest.TestCase):
                     ul.register_windows_path(reg_rm, target, {'had_registry_path': True}, cfg, remove=True)
                     self.assertEqual(reg_rm.value, r'C:\Windows\System32')
 
+            # Whatever else the user has in PATH keeps its bytes and its order, on the way in and out.
+            own = r'C:\b\;"C:\Program Files\a;b";%USERPROFILE%\bin;;C:\B; C:\Beyin\bin ;.;C:\Users\Test\AppData\Local\Beyin\bin2'
+            reg_own = FakeRegistry(own)
+            ul.register_windows_path(reg_own, target, {}, cfg)
+            self.assertEqual(reg_own.value, own + ';' + str(target))
+            ul.register_windows_path(reg_own, target, {'had_registry_path': True}, cfg, remove=True)
+            self.assertEqual(reg_own.value, own)
+
             # Empty segments must not match '.' or break removal
             reg_empty = FakeRegistry(r'C:\Windows\System32;;"C:\Users\Test\AppData\Local\Beyin\bin\"')
             ul.register_windows_path(reg_empty, target, {'had_registry_path': True}, cfg, remove=True)

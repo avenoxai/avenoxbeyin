@@ -34,10 +34,8 @@ def directories():
 
 
 def _norm_windows_path(entry):
-    cleaned = entry.strip().strip('"').strip()
-    if not cleaned:
-        return ''
-    return ntpath.normcase(ntpath.normpath(ntpath.expandvars(cleaned)))
+    """For comparison only: the user's own entries are always written back as they were."""
+    return ntpath.normcase(ntpath.normpath(ntpath.expandvars(entry.strip().strip('"').strip())))
 
 
 def register_windows_path(registry, directory, data, config, remove=False):
@@ -68,13 +66,9 @@ def register_windows_path(registry, directory, data, config, remove=False):
 
 
 def update_path(directory, data, config, remove=False):
-    if not remove and not data.get('path_setup'):
-        if os.name == 'nt':
-            target = _norm_windows_path(str(directory))
-            if any(_norm_windows_path(item) == target for item in os.get_exec_path()):
-                return
-        elif str(directory) in os.get_exec_path():
-            return
+    same = _norm_windows_path if os.name == 'nt' else str
+    if not remove and not data.get('path_setup') and same(str(directory)) in map(same, os.get_exec_path()):
+        return
     if os.name == 'nt':
         import winreg
         register_windows_path(winreg, directory, data, config, remove)
