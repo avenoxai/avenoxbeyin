@@ -279,6 +279,13 @@ class CheckpointTest(CheckpointFixture):
         self.assertEqual(text.count("### Fatura"), 1)
         self.assertIn("### Fatura\n- KDV\n- Fatura adımı\n", text)
 
+    def test_a_heading_and_step_copied_from_the_file_with_their_marks_find_the_topic(self):
+        self.threads.write_text("# Threads\n\n## Active Threads\n### Fatura\n- KDV\n\n## Closed Threads\n", encoding="utf-8")
+        for step in ("- Fatura adımı", "* [ ] Dekontu ekle", "#12 numaralı işi kapat"):
+            self.save({"threads": [{"heading": "### Fatura", "next_step": step}]}, "claude", "s1")
+        self.assertIn("### Fatura\n- KDV\n- Fatura adımı\n- [ ] Dekontu ekle\n- #12 numaralı işi kapat\n",
+                      self.threads.read_text(encoding="utf-8"))
+
     def test_a_closed_block_on_the_line_of_a_list_item_or_below_a_bom_takes_no_step_away(self):
         topic = "### Fatura\n- eski adım\n"
         for name, text in (
