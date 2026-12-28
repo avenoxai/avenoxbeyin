@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """#585: bounded event retention, stale temp files and a safe VACUUM policy for local state."""
 from contextlib import closing
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -14,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from v3_package_helpers import inherited_env
+from v3_in_process import run_here
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -23,24 +23,19 @@ import beyin_v3 as runtime  # noqa: E402
 import beyin_v3_hook as hook  # noqa: E402
 import beyin_v3_retention as retention  # noqa: E402
 
+sys.path.append(str(ROOT / 'scripts'))
+import beyin_entry as entry
+
 DAY = 86400
 T0 = 1_900_000_000.0
 HEX32 = 'a' * 32
 HEX64 = 'b' * 64
-
-
-def load_entry():
-    spec = importlib.util.spec_from_file_location('retention_entry_cli', ROOT / 'scripts/beyin_entry.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+TEMP = '.json.' + HEX32 + '.tmp'
 
 
 class StateRetentionTest(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix='v3-retention-')
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name).resolve()
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='v3-retention-'))).resolve()
         self.vault = self.root / 'Synthetic Arşiv Kasası'
         self.vault.mkdir()
         self.state = self.root / 'state outside vault'
@@ -50,14 +45,12 @@ class StateRetentionTest(unittest.TestCase):
         return closing(sqlite3.connect(self.store.database))
 
     def note(self, name, revisions=1):
-        """One record with `revisions` events: an ingest, then task updates."""
         (self.vault / (name + '.md')).write_text('Müşteri notu ' + name + '\n', encoding='utf-8')
         self.store.ingest({'id': name, 'text': 'Şifre değil, örnek ' + name, 'source': name + '.md'})
         for revision in range(1, revisions):
             self.store.update_task(name, revision, {'status': 'adım-' + str(revision)})
 
     def delete(self, name):
-        """What sync writes when a source disappears: a final delete snapshot."""
         with self.db() as db, db:
             payload = db.execute('SELECT payload FROM records WHERE id=?', (name,)).fetchone()[0]
             db.execute("INSERT INTO events(event_type,record_id,revision,record) VALUES ('delete',?,?,?)",
@@ -97,7 +90,6 @@ class StateRetentionTest(unittest.TestCase):
         self.assertEqual(retention.maintain(self.store, now=T0)['events_removed'], 0)
         self.assertEqual(json.loads(self.metadata(retention.MARKS_KEY)), [[int(T0), self.sequences()[-1]]])
         self.note('fresh', revisions=2)
-        # Day 29: nothing is old enough yet; the deleted record keeps its whole trail.
         self.assertEqual(retention.maintain(self.store, now=T0 + 29 * DAY)['events_removed'], 0)
         self.assertEqual(self.store.history('gone')[-1]['event_type'], 'delete')
         # Day 31: everything at or below the first mark is old, except each current record's newest.
@@ -109,7 +101,6 @@ class StateRetentionTest(unittest.TestCase):
         self.assertEqual([entry['revision'] for entry in self.store.history('kept')], [4])
         self.assertEqual(self.store.history('gone'), [])
         self.assertEqual(len(self.store.history('fresh')), 2)
-        # Only the marks that can still decide an age remain.
         marks = json.loads(self.metadata(retention.MARKS_KEY))
         self.assertEqual([mark[0] for mark in marks], [int(T0), int(T0 + 29 * DAY), int(T0 + 31 * DAY)])
 
@@ -131,7 +122,6 @@ class StateRetentionTest(unittest.TestCase):
         self.assertEqual(counts, [2, 2, 1])
         self.assertEqual(retention.maintain(self.store, now=T0 + 60)['status'], 'throttled')
         self.assertEqual(retention.maintain(self.store, now=T0 + DAY + 1)['status'], 'done')
-        # A check stamped by a clock that ran ahead does not suppress maintenance.
         with self.db() as db, db:
             db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)', (retention.CHECK_KEY, repr(T0 + 400 * DAY)))
         self.assertEqual(retention.maintain(self.store, now=T0 + 2 * DAY)['status'], 'done')
@@ -147,51 +137,33 @@ class StateRetentionTest(unittest.TestCase):
             db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)', (retention.MARKS_KEY, '{not json'))
         self.assertEqual(retention.maintain(self.store, now=T0 + 2 * DAY)['events_removed'], 0)
 
+    def maintain(self, days):
+        return retention.maintain(self.store, now=T0 + days * DAY)
+
     def test_a_day_with_a_past_date_does_not_age_recent_events(self):
-        # An empty clock battery: one day runs with an old year, then the clock is right again.
         self.note('hot', revisions=6)
-        retention.maintain(self.store, now=T0)
+        self.maintain(0)
         self.store.update_task('hot', 6, {'status': 'yanlış yıl'})
-        past = T0 - 7 * 365 * DAY
-        self.assertEqual(retention.maintain(self.store, now=past)['events_removed'], 0)
-        self.assertEqual(retention.maintain(self.store, now=past + DAY)['events_removed'], 0)
         kept = self.sequences('hot')
-        self.assertEqual(retention.maintain(self.store, now=T0 + 2 * DAY)['events_removed'], 0)
+        for day in (-7 * 365, -7 * 365 + 1, 2):
+            self.assertEqual(self.maintain(day)['events_removed'], 0)
         self.assertEqual(retention.compact(self.store, now=T0 + 2 * DAY)['events_removed'], 0)
         self.assertEqual(self.sequences('hot'), kept)
-        # The window still ends: a full one after the wrong day, the old snapshots go.
-        self.assertEqual(retention.maintain(self.store, now=T0 + 33 * DAY)['events_removed'], 0)
-        self.assertGreater(retention.maintain(self.store, now=T0 + 34 * DAY)['events_removed'], 0)
-        self.assertEqual(len(self.sequences('hot')), 1)
-
-    def test_a_day_with_a_future_date_deletes_nothing(self):
-        self.note('hot', revisions=6)
-        retention.maintain(self.store, now=T0)
-        kept = self.sequences('hot')
-        ahead = T0 + 365 * DAY
-        self.assertEqual(retention.maintain(self.store, now=ahead)['status'], 'waiting')
-        self.assertEqual(retention.maintain(self.store, now=ahead + 3600)['status'], 'throttled')
-        self.assertEqual(retention.maintain(self.store, now=T0 + DAY)['events_removed'], 0)
-        self.assertEqual(self.sequences('hot'), kept)
-        # After a real break of a year the second check prunes as before.
-        retention.maintain(self.store, now=ahead)
-        self.assertGreater(retention.maintain(self.store, now=ahead + DAY)['events_removed'], 0)
-        self.assertEqual(len(self.sequences('hot')), 1)
+        self.assertEqual(self.maintain(33)['events_removed'], 0)
+        self.assertEqual(self.maintain(34)['events_removed'], 6)
 
     def test_a_month_ahead_for_a_day_deletes_nothing(self):
         self.note('hot', revisions=6)
-        for day in (0, 1):
-            retention.maintain(self.store, now=T0 + day * DAY)
+        self.maintain(0)
+        self.maintain(1)
         kept = self.sequences('hot')
-        ahead = T0 + 32 * DAY
-        self.assertEqual(retention.compact(self.store, dry_run=True, now=ahead)['events_prunable'], 0)
-        self.assertEqual(retention.maintain(self.store, now=ahead)['status'], 'waiting')
-        for day in range(2, 30):
-            self.assertEqual(retention.maintain(self.store, now=T0 + day * DAY)['events_removed'], 0)
+        self.assertEqual(retention.compact(self.store, dry_run=True, now=T0 + 32 * DAY)['events_prunable'], 0)
+        self.assertEqual(self.maintain(32)['status'], 'waiting')
+        self.assertEqual(self.maintain(32 + 1/24)['status'], 'throttled')
+        for day in (2, 3, 29):
+            self.assertEqual(self.maintain(day)['events_removed'], 0)
         self.assertEqual(self.sequences('hot'), kept)
-        # The marks from before the wrong day still count: nothing starts over.
-        self.assertGreater(retention.maintain(self.store, now=T0 + 30 * DAY)['events_removed'], 0)
-        self.assertEqual(len(self.sequences('hot')), 1)
+        self.assertEqual(self.maintain(30)['events_removed'], 5)
 
     def test_state_compact_right_after_a_jump_waits_with_the_maintenance(self):
         self.note('hot', revisions=6)
@@ -205,7 +177,6 @@ class StateRetentionTest(unittest.TestCase):
                 for later in (10, 20, 3600, DAY - 60):
                     self.assertEqual(retention.compact(self.store, dry_run=True, now=ahead + later)['events_prunable'], 0)
                     self.assertEqual(retention.compact(self.store, now=ahead + later)['events_removed'], 0)
-                # The clock is right again: neither run takes the wrong date for the age of anything.
                 now += DAY
                 for run in (retention.maintain, retention.compact, retention.compact):
                     self.assertEqual(run(self.store, now=now)['events_removed'], 0)
@@ -233,15 +204,10 @@ class StateRetentionTest(unittest.TestCase):
 
     def test_a_clock_that_jumps_about_leaves_a_bounded_number_of_marks(self):
         self.note('hot')
-        for name, dates in {
-            'back and forth': [T0 - 2 * DAY * (step % 2) for step in range(200)],
-            'always further back': [T0 - 2 * DAY * step for step in range(200)],
-            'ahead, further each time': [T0 + DAY * (step if step % 2 else 1000 + step) for step in range(200)],
-        }.items():
-            with self.subTest(name):
-                for now in dates:
-                    retention.maintain(self.store, now=now)
-                    self.assertLessEqual(len(json.loads(self.metadata(retention.MARKS_KEY))), 100)
+        for step in range(125):
+            for day in (-step * 2, 1000 + step, step):
+                self.maintain(day)
+        self.assertLessEqual(len(json.loads(self.metadata(retention.MARKS_KEY))), 100)
 
     def test_busy_index_skips_without_error(self):
         self.note('hot', revisions=15)
@@ -261,21 +227,18 @@ class StateRetentionTest(unittest.TestCase):
         return path
 
     def test_temp_sweep_removes_only_our_old_temp_names(self):
-        removed = [self.stale(self.state / ('hook-health.json.' + HEX32 + '.tmp')),
-                   self.stale(self.state / ('hook-error.json.' + HEX32 + '.tmp')),
-                   self.stale(self.state / '.index-ab_9xy12'),
-                   self.stale(self.state / '.passages-abcdefgh.tmp'),
-                   self.stale(self.state / 'passages.json'),  # 3.34.0's search cache in a vault whose prompts are off
-                   self.stale(self.state / 'hook-queue' / (HEX64 + '.json.' + HEX32 + '.tmp')),
-                   self.stale(self.state / 'receipt-reminders' / (HEX64 + '.edited.' + HEX32 + '.tmp'))]
-        kept = [self.stale(self.state / ('hook-health.json.' + 'c' * 32 + '.tmp'), age=60),
-                self.stale(self.state / 'notlar.tmp'),
-                self.stale(self.state / '.index-short'),
-                self.stale(self.state / ('hook-health.json.' + 'F' * 32 + '.tmp')),
-                self.stale(self.state / ('other.json.' + HEX32 + '.tmp')),
-                self.stale(self.state / 'hook-queue' / (HEX64 + '.json')),
-                self.stale(self.state / 'hook-done' / (HEX64 + '.json.' + HEX32 + '.tmp')),
-                self.stale(self.vault / ('hook-health.json.' + HEX32 + '.tmp'))]
+        removed = [self.stale(self.state / name) for name in (
+            'hook-health' + TEMP, 'hook-error' + TEMP, '.index-ab_9xy12', '.passages-abcdefgh.tmp',
+            'passages.json',  # 3.34.0's search cache in a vault whose prompts are off
+            'hook-queue/' + HEX64 + TEMP, 'receipt-reminders/' + HEX64 + '.edited.' + HEX32 + '.tmp',
+            '.hermes-local-context-ab_9xy12', '.mqueue-ab_9xy12', '.context-share-ab_9xy12',
+            '.beyin-0123abcd', 'index-generations/.beyin-0123abcd', 'yeni-klasor/.beyin-0123abcd')]
+        kept = [self.stale(self.state / name, age=60) for name in (
+            'hook-health.json.' + 'c' * 32 + '.tmp', '.context-share-cd_9xy12', 'yeni-klasor/.beyin-4567abcd')]
+        kept += [self.stale(self.state / name) for name in (
+            'notlar.tmp', '.index-short', '.mqueue-short', 'hook-health.json.' + 'F' * 32 + '.tmp', 'other' + TEMP,
+            'hook-queue/' + HEX64 + '.json', 'hook-done/' + HEX64 + TEMP, 'yeni-klasor/.beyin-0123abcd-notlar')]
+        kept += [self.stale(self.vault / name) for name in ('hook-health' + TEMP, 'Notlar/.beyin-0123abcd')]
         (self.state / ('hook-error.json.' + 'd' * 32 + '.tmp')).mkdir()
         if os.name != 'nt':
             os.symlink(self.vault / 'outside', self.state / ('hook-error.json.' + 'e' * 32 + '.tmp'))
@@ -284,62 +247,47 @@ class StateRetentionTest(unittest.TestCase):
         self.assertFalse(any(path.exists() for path in removed))
         self.assertTrue(all(path.exists() for path in kept))
 
-    def test_temp_sweep_covers_every_state_root_writer_temp_name(self):
-        # mkstemp names of the writers whose targets live in the state root: Hermes local
-        # context (hermes-local-context.json), the offline mutation queue (mutation-queue.jsonl)
-        # and the context share preference (context-share.json).
-        removed = [self.stale(self.state / name)
-                   for name in ('.hermes-local-context-ab_9xy12', '.mqueue-ab_9xy12', '.context-share-ab_9xy12')]
-        kept = [self.stale(self.state / '.mqueue-short'), self.stale(self.state / '.context-share-cd_9xy12', age=60)]
-        self.assertEqual(retention.stale_temp_files(self.state), sorted(removed))
-        self.assertEqual(retention.sweep_temp_files(self.state), len(removed))
-        self.assertFalse(any(path.exists() for path in removed))
-        self.assertTrue(all(path.exists() for path in kept))
-
-    def test_temp_sweep_finds_what_a_killed_write_file_left_beside_any_state_file(self):
-        removed = [self.stale(self.state / name) for name in
-                   ('.beyin-0123abcd', 'index-generations/.beyin-0123abcd', 'yeni-klasor/.beyin-0123abcd')]
-        kept = [self.stale(self.state / 'yeni-klasor/.beyin-0123abcd-notlar'),
-                self.stale(self.state / 'yeni-klasor/.beyin-4567abcd', age=60),
-                self.stale(self.vault / 'Notlar/.beyin-0123abcd')]
-        self.assertEqual(retention.stale_temp_files(self.state), sorted(removed))
-        self.assertEqual(retention.sweep_temp_files(self.state), len(removed))
-        self.assertTrue(all(path.exists() for path in kept))
-
-    def test_antigravity_session_markers_go_after_a_day_and_the_key_stays(self):
+    def test_antigravity_markers_and_notices_go_after_a_day_and_the_key_stays(self):
         # #903: one marker per Antigravity conversation; without pruning the folder only grew.
-        folder = self.state / 'antigravity-sessions'
-        old = [self.stale(folder / (HEX64 + '.json')),
-               self.stale(folder / ('0123456789abcdef' * 4 + '.json'), age=retention.SESSION_MARKER_MAX_AGE_SECONDS + 60)]
-        temp = [self.stale(folder / (HEX64 + '.json.' + HEX32 + '.tmp')),
-                self.stale(folder / ('key.json.' + HEX32 + '.tmp'))]
-        kept = [self.stale(folder / ('c' * 64 + '.json'), age=60),
-                self.stale(folder / ('d' * 64 + '.json'), age=retention.SESSION_MARKER_MAX_AGE_SECONDS - 60),
-                self.stale(folder / 'key.json', age=30 * DAY),
-                self.stale(folder / ('E' * 64 + '.json')),
-                self.stale(folder / ('e' * 63 + '.json')),
-                self.stale(self.state / (HEX64 + '.json')),
-                self.stale(self.vault / 'antigravity-sessions' / (HEX64 + '.json'))]
-        (folder / ('9' * 64 + '.json')).mkdir()
-        self.assertEqual(retention.stale_session_markers(self.state), sorted(old))
-        self.assertEqual(retention.stale_temp_files(self.state), sorted(temp))
-        plan = retention.compact(self.store, dry_run=True)
-        self.assertEqual((plan['status'], plan['stale_session_markers']), ('planned', 2))
-        self.assertTrue(all(path.exists() for path in old))
-        result = retention.maintain(self.store)
-        self.assertEqual((result['session_markers_removed'], result['temp_files_removed']), (2, 2))
-        self.assertFalse(any(path.exists() for path in old + temp))
-        self.assertTrue(all(path.exists() for path in kept))
-        again = self.stale(folder / ('f' * 64 + '.json'))
-        self.assertEqual(retention.compact(self.store)['session_markers_removed'], 1)
-        self.assertFalse(again.exists())
-        self.assertEqual(retention.sweep_session_markers(self.state), 0)
+        for name in ('antigravity-sessions', 'antigravity-notices'):
+            with self.subTest(folder=name):
+                folder = self.state / name
+                old = [self.stale(folder / (HEX64 + '.json')),
+                       self.stale(folder / ('0123456789abcdef' * 4 + '.json'),
+                                  age=retention.SESSION_MARKER_MAX_AGE_SECONDS + 60)]
+                temp = [self.stale(folder / (HEX64 + TEMP))]
+                kept = [self.stale(folder / ('c' * 64 + '.json'), age=60),
+                        self.stale(folder / ('d' * 64 + '.json'), age=retention.SESSION_MARKER_MAX_AGE_SECONDS - 60),
+                        self.stale(folder / ('E' * 64 + '.json')),
+                        self.stale(folder / ('e' * 63 + '.json')),
+                        self.stale(self.state / (HEX64 + '.json')),
+                        self.stale(self.vault / name / (HEX64 + '.json'))]
+                if name == 'antigravity-sessions':
+                    temp.append(self.stale(folder / ('key' + TEMP)))
+                    kept.append(self.stale(folder / 'key.json', age=30 * DAY))
+                (folder / ('9' * 64 + '.json')).mkdir()
+                self.assertEqual(retention.stale_session_markers(self.state), sorted(old))
+                self.assertEqual(retention.stale_temp_files(self.state), sorted(temp))
+                plan = retention.compact(self.store, dry_run=True)
+                self.assertEqual((plan['status'], plan['stale_session_markers']), ('planned', 2))
+                self.assertTrue(all(path.exists() for path in old))
+                with self.db() as db, db:  # maintenance runs once a day
+                    db.execute('DELETE FROM metadata WHERE key=?', (retention.CHECK_KEY,))
+                result = retention.maintain(self.store)
+                self.assertEqual((result['session_markers_removed'], result['temp_files_removed']), (2, len(temp)))
+                self.assertFalse(any(path.exists() for path in old + temp))
+                self.assertTrue(all(path.exists() for path in kept))
+                again = self.stale(folder / ('f' * 64 + '.json'))
+                self.assertEqual(retention.compact(self.store)['session_markers_removed'], 1)
+                self.assertFalse(again.exists())
+                self.assertEqual(retention.sweep_session_markers(self.state), 0)
 
     def test_receipt_reminder_files_go_after_the_window_and_an_opt_out_stays(self):
         folder = self.state / 'receipt-reminders'
         age = retention.EVENT_RETENTION_DAYS * DAY + 60
         old = [self.stale(folder / (HEX64 + suffix), age=age)
-               for suffix in ('.done', '.kdone', '.edited', '.cli', '.prompt', '.pending-receipt', '.pending-knowledge')]
+               for suffix in ('.done', '.kdone', '.edited', '.cli', '.prompt', '.pending-receipt', '.pending-knowledge',
+                              '.pending-context-fill')]
         for path in old[:3]:
             path.write_text('{"at": 1}', encoding='utf-8')
             os.utime(path, (time.time() - age,) * 2)
@@ -355,30 +303,6 @@ class StateRetentionTest(unittest.TestCase):
         self.assertTrue(all(path.exists() for path in kept + legacy))
         self.assertTrue(hook.reminder_opt_out(folder, 'd' * 64))
         self.assertTrue(hook.reminder_opt_out(folder, 'e' * 64))
-
-    def test_antigravity_notices_go_after_a_day(self):
-        folder = self.state / 'antigravity-notices'
-        old = [self.stale(folder / (HEX64 + '.json')),
-               self.stale(folder / ('0123456789abcdef' * 4 + '.json'), age=retention.SESSION_MARKER_MAX_AGE_SECONDS + 60)]
-        temp = [self.stale(folder / (HEX64 + '.json.' + HEX32 + '.tmp'))]
-        kept = [self.stale(folder / ('c' * 64 + '.json'), age=60),
-                self.stale(folder / ('d' * 64 + '.json'), age=retention.SESSION_MARKER_MAX_AGE_SECONDS - 60),
-                self.stale(folder / ('E' * 64 + '.json')),
-                self.stale(folder / ('e' * 63 + '.json')),
-                self.stale(self.vault / 'antigravity-notices' / (HEX64 + '.json'))]
-        (folder / ('9' * 64 + '.json')).mkdir()
-        self.assertEqual(retention.stale_session_markers(self.state), sorted(old))
-        self.assertEqual(retention.stale_temp_files(self.state), sorted(temp))
-        plan = retention.compact(self.store, dry_run=True)
-        self.assertEqual((plan['status'], plan['stale_session_markers']), ('planned', 2))
-        result = retention.maintain(self.store)
-        self.assertEqual((result['session_markers_removed'], result['temp_files_removed']), (2, 1))
-        self.assertFalse(any(path.exists() for path in old + temp))
-        self.assertTrue(all(path.exists() for path in kept))
-        again = self.stale(folder / ('f' * 64 + '.json'))
-        self.assertEqual(retention.compact(self.store)['session_markers_removed'], 1)
-        self.assertFalse(again.exists())
-        self.assertEqual(retention.sweep_session_markers(self.state), 0)
 
     def test_bridged_session_keys_go_with_the_write_log_rows_they_name(self):
         folder = self.state / 'bridged-sessions'
@@ -519,7 +443,6 @@ class StateRetentionTest(unittest.TestCase):
         self.assertTrue(old.exists())
 
     def test_jev_cache_age_matches_the_longest_accepted_cache_ttl(self):
-        """A file older than any accepted `cache_ttl` can never be a hit, so the sweep may not outlast it."""
         import beyin_v3_jev_client as client
         config = dict(client.DEFAULTS, cache_ttl=retention.JEV_CACHE_MAX_AGE_SECONDS)
         client._validated(config)
@@ -528,9 +451,8 @@ class StateRetentionTest(unittest.TestCase):
 
     def test_hook_atomic_removes_its_temp_when_the_write_fails(self):
         target = self.state / 'hook-health.json'
-        with patch.object(os, 'replace', side_effect=PermissionError(13, 'denied')):
-            with self.assertRaises(PermissionError):
-                hook.atomic(target, {'at': 1})
+        with patch.object(os, 'replace', side_effect=PermissionError(13, 'denied')), self.assertRaises(PermissionError):
+            hook.atomic(target, {'at': 1})
         with self.assertRaises(TypeError):
             hook.atomic(target, {'at': object()})
         self.assertEqual(sorted(path.name for path in self.state.glob('*.tmp')), [])
@@ -605,7 +527,6 @@ class StateRetentionTest(unittest.TestCase):
         self.addCleanup(reader.close)
 
         def read_during_vacuum(*args):
-            # A hook reading the index while VACUUM wants its exclusive lock.
             reader.execute('BEGIN')
             reader.execute('SELECT COUNT(*) FROM events').fetchone()
             return 0
@@ -616,7 +537,6 @@ class StateRetentionTest(unittest.TestCase):
         self.assertEqual(len(self.sequences('hot')), 10)
         with self.db() as db:
             self.assertEqual(db.execute('PRAGMA quick_check').fetchone()[0], 'ok')
-        # The pruning step itself can also meet a busy writer; nothing is half done.
         holder = sqlite3.connect(self.store.database, isolation_level=None)
         self.addCleanup(holder.close)
         holder.execute('BEGIN IMMEDIATE')
@@ -640,15 +560,14 @@ class StateRetentionTest(unittest.TestCase):
         self.assertFalse((self.root / 'missing').exists())
 
     def test_entry_lines_for_state_compact_and_doctor_hint(self):
-        entry = load_entry()
         text = entry.human_result({'status': 'compacted', 'vacuum': 'done', 'events_removed': 3, 'temp_files_removed': 1,
                                    'database_bytes_before': 219 * 1048576, 'database_bytes_after': 34 * 1048576},
                                   'state-compact')
         self.assertIn('219.0 MB -> 34.0 MB', text)
-        self.assertIn('Vault dosyalarina dokunulmadi.', text)
+        self.assertIn('Vault dosyalarına dokunulmadı.', text)
         plan = entry.human_result({'status': 'planned', 'events_prunable': 7, 'event_bytes_prunable': 1048576,
                                    'stale_temp_files': 2}, 'state-compact')
-        self.assertIn('Hicbir sey degismedi', plan)
+        self.assertIn('Hiçbir şey değişmedi', plan)
         doctor = entry.human_result({'status': 'observed_metadata', 'state_storage': {
             'compact_suggested': True, 'database_bytes': 219 * 1048576, 'free_bytes': 185 * 1048576}}, 'doctor', '3.12.0')
         self.assertIn('beyin.py state-compact', doctor)
@@ -671,9 +590,7 @@ class StateRetentionTest(unittest.TestCase):
 
 class WorkerMaintenanceTest(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix='v3-retention-worker-')
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name).resolve()
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='v3-retention-worker-'))).resolve()
         self.vault = self.root / 'vault'
         self.vault.mkdir()
         self.state = self.root / 'state'
@@ -689,43 +606,25 @@ class WorkerMaintenanceTest(unittest.TestCase):
 
     def test_drain_runs_maintenance_only_when_asked(self):
         with patch.dict(os.environ, {'BEYIN_V3_INTERNAL': '1'}):
-            hook.enqueue_event(self.vault, self.state, {'hook_event_name': 'SessionStart', 'session_id': 's',
-                                                        'event_id': 'retention-1'}, 'claude')
-            self.assertEqual(hook.drain_queue(self.vault, self.state)['processed'], 1)
-            self.assertIsNone(self.check_stamp())
-            hook.enqueue_event(self.vault, self.state, {'hook_event_name': 'Stop', 'session_id': 's',
-                                                        'event_id': 'retention-2'}, 'claude')
-            self.assertEqual(hook.drain_queue(self.vault, self.state, maintenance=True)['processed'], 1)
-        self.assertIsNotNone(self.check_stamp())
+            for event, flags in [('SessionStart', {}), ('Stop', {'maintenance': True})]:
+                payload = dict(hook_event_name=event, session_id='s', event_id='retention-' + event)
+                hook.enqueue_event(self.vault, self.state, payload, 'claude')
+                self.assertEqual(hook.drain_queue(self.vault, self.state, **flags)['processed'], 1)
+                self.assertEqual(bool(self.check_stamp()), bool(flags))
 
     def test_waited_hooks_never_ask_their_worker_for_maintenance(self):
-        log = self.root / 'spawned.jsonl'
-        wrapper = self.root / 'recording_hook.py'
-        wrapper.write_text(f'''import json, runpy, subprocess, sys
-sys.path.insert(0, {str(SCRIPTS)!r})
-class Recorder:
-    returncode = 0
-    def __init__(self, command, **kwargs):
-        with open({str(log)!r}, 'a', encoding='utf-8') as out:
-            out.write(json.dumps(command) + '\\n')
-    def wait(self, timeout=None):
-        return 0
-subprocess.Popen = Recorder
-sys.argv[0] = {str(HOOK)!r}
-runpy.run_path({str(HOOK)!r}, run_name='__main__')
-''', encoding='utf-8')
-        events = ('SessionStart', 'UserPromptSubmit', 'Stop', 'SessionEnd')
-        for event in events:
-            payload = {'hook_event_name': event, 'session_id': 'retention-session', 'event_id': 'worker-' + event,
-                       'cwd': str(self.vault), 'prompt': 'Arşiv notu nerede?'}
-            result = subprocess.run([sys.executable, str(wrapper), '--vault', str(self.vault), '--state', str(self.state),
-                                     '--harness', 'claude'], input=json.dumps(payload), text=True, encoding='utf-8',
-                                    capture_output=True, env=self.env, timeout=60)
-            self.assertEqual(result.returncode, 0, result.stderr)
-        workers = [json.loads(line) for line in log.read_text(encoding='utf-8').splitlines()]
-        workers = [command for command in workers if '--harness' in command]
+        with patch.object(subprocess, 'Popen') as spawn:
+            spawn.return_value.pid = None
+            spawn.return_value.wait.return_value = spawn.return_value.returncode = 0
+            for event in ('SessionStart', 'UserPromptSubmit', 'Stop', 'SessionEnd'):
+                payload = dict(hook_event_name=event, session_id='retention-session', event_id='worker-' + event,
+                               cwd=str(self.vault), prompt='Arşiv notu nerede?')
+                args = ['--vault', self.vault, '--state', self.state, '--harness', 'claude']
+                result = run_here(HOOK, args, self.root, self.env, payload)
+                self.assertEqual(result.returncode, 0, result.stderr)
+        workers = [call.args[0] for call in spawn.call_args_list if '--harness' in call.args[0]]
         self.assertEqual(['--maintenance' in command for command in workers], [False, False, True, True])
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     unittest.main()

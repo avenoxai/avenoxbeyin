@@ -14,7 +14,8 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 from beyin_v3_sync import SyncEngine
-from v3_package_helpers import inherited_env
+from v3_package_helpers import inherited_env, run_python
+from v3_in_process import run_here
 
 
 def session_key(session):
@@ -41,26 +42,20 @@ log.apply_restore(engine, log.session_key(sys.argv[5]), 'claude', 'internal', No
 
 class SessionUndoRecoveryTest(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.vault = Path(temp.name) / 'vault'
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.vault = root / 'vault'
         self.vault.mkdir()
-        self.state = Path(temp.name) / 'state'
+        self.state = root / 'state'
         SyncEngine(self.vault, self.state).store.close()
 
-    def cli(self, *args, request=None, session=None, state=None, timeout=60):
+    def cli(self, *args, request=None, session=None, state=None, timeout=None):
         env = inherited_env()
-        for name in ('CLAUDE_CODE_SESSION_ID', 'PI_SESSION_ID', 'BEYIN_V3_NO_RECEIPT_REMINDER'):
-            env.pop(name, None)
         if session:
             env['CLAUDE_CODE_SESSION_ID'] = session
-        try:
-            done = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
-                                   '--state', str(state or self.state), *args],
-                                  input=None if request is None else json.dumps(request), text=True, encoding='utf-8',
-                                  capture_output=True, timeout=timeout, env=env, cwd=str(self.vault))
-        except subprocess.TimeoutExpired:
-            self.fail('beyin ' + ' '.join(args) + ' did not return within %d s' % timeout)
+        # A pipe needs a real timeout. Writes for a named client exercise process-level session discovery.
+        run = run_python if timeout or session else run_here
+        done = run(ROOT / 'scripts/beyin_v3.py', ['--vault', self.vault, '--state', state or self.state, *args],
+                   self.vault, env, request, timeout=timeout or 60)
         return done.returncode, json.loads(done.stdout or done.stderr or '{}')
 
     def ok(self, *args, **kwargs):
@@ -82,6 +77,66 @@ class SessionUndoRecoveryTest(unittest.TestCase):
                                str(state or self.state), token, session, str(after)],
                               cwd=self.vault, env=inherited_env(), capture_output=True, timeout=120)
         self.assertEqual(done.returncode, 71, done.stderr)
+
+    def interrupted_archive(self, *, linked=False):
+        """Stop after the undo journal is durable. Each test leaves the move at a different step."""
+        import beyin_v3_writelog as log
+        self.create('notes/new.md', 'günlük', 'cut')
+        token = self.ok('session-undo', '--session', 'cut')['plan_id']
+        engine = SyncEngine(self.vault, self.state)
+        self.addCleanup(engine.store.close)
+
+        def apply():
+            return log.apply_restore(engine, session_key('cut'), 'claude', 'internal', None, token)
+
+        with patch.object(log, '_move_without_replace', side_effect=KeyboardInterrupt) as move:
+            with self.assertRaises(KeyboardInterrupt):
+                apply()
+        path, archive, _ = move.call_args.args
+        if linked:
+            try:
+                os.link(path, archive)
+            except (AttributeError, OSError) as exc:
+                self.skipTest(f'hard links unavailable on this volume: {exc}')
+        return path, archive, engine, apply
+
+    def test_archive_recovery_before_move_keeps_a_later_edit_pending(self):
+        path, archive, _, retry = self.interrupted_archive()
+        path.write_bytes(b'later edit')
+        with self.assertRaisesRegex(ValueError, 'rollback preserved'):
+            retry()
+        self.assertEqual(path.read_bytes(), b'later edit')
+        self.assertFalse(archive.exists())
+
+    def test_archive_recovery_between_link_and_unlink_checks_both_names(self):
+        path, archive, _, retry = self.interrupted_archive(linked=True)
+        original = path.read_bytes()
+        path.write_bytes(b'later edit')
+        with self.assertRaisesRegex(ValueError, 'rollback preserved'):
+            retry()
+        self.assertEqual(path.read_bytes(), b'later edit')
+        self.assertTrue(path.samefile(archive))
+        path.write_bytes(original)
+        self.assertEqual(retry()['status'], 'rolled_back')
+        self.assertFalse(archive.exists())
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_archive_recovery_after_move_publishes_only_verified_bytes_and_reindexes(self):
+        path, archive, engine, retry = self.interrupted_archive(linked=True)
+        original = path.read_bytes()
+        path.unlink()
+        engine.sync()
+        archive.write_bytes(b'changed archive')
+        with self.assertRaisesRegex(ValueError, 'rollback preserved'):
+            retry()
+        self.assertFalse(path.exists())
+        self.assertEqual(archive.read_bytes(), b'changed archive')
+        archive.write_bytes(original)
+        self.assertEqual(retry()['status'], 'rolled_back')
+        self.assertFalse(archive.exists())
+        self.assertEqual(path.read_bytes(), original)
+        with engine.store._connect() as db:
+            self.assertEqual(db.execute('SELECT source FROM markdown_sources').fetchall(), [('notes/new.md',)])
 
     def test_the_documented_rerun_after_an_interrupted_apply_commits_the_reviewed_plan(self):
         notes = [f'notes/n{index}.md' for index in range(4)]

@@ -337,9 +337,14 @@ def execute(mode,action,now,*,local_compare=False):
             previous=load(status)
             if any(not isinstance(previous.get(k),t) for k,t in (("status",str),("attempt",int),("start",str))):
                 raise ozet.DosyaHatasi(f"{status} içinde status, attempt ya da start alanı eksik veya geçersiz. {STATUS_STEP}")
+            if previous["status"]=="running":
+                if now-datetime.fromisoformat(previous["start"])<timedelta(minutes=40):
+                    return previous
+                if previous["attempt"]>=2:
+                    # The retry was interrupted. Report it without starting a third paid run.
+                    previous.update(status="failed",error="InterruptedError")
+                    atom(status,previous)
             if previous["status"]=="ok" or previous["attempt"]>=2:
-                return previous
-            if previous["status"]=="running" and now-datetime.fromisoformat(previous["start"])<timedelta(minutes=40):
                 return previous
         if (HERE/"DUR").exists() or (PRIVATE/"DUR").exists(): return dict(**base,status="stopped")
         dest.mkdir(exist_ok=True)

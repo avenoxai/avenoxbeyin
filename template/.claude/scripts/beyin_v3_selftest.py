@@ -20,17 +20,12 @@ except ImportError:  # not beside this module: an interrupted update
 
     def explain(_exc):
         return {}
-try:
-    from beyin_v3_preferences import read_context_share
-except ImportError:
-    read_context_share = None
+from beyin_v3_preferences import read_context_share
 from beyin_v3_sync import atomic
 
 
-def _safe_vault_path(vault_root, path_arg, must_exist=True):
-    vault = Path(vault_root).expanduser().resolve()
-    raw = Path(path_arg)
-    resolved = raw if raw.is_absolute() else vault / raw
+def _safe_vault_path(vault, path_arg, must_exist=True):
+    resolved = vault / Path(path_arg)
     if not resolved.is_relative_to(vault) or ".." in resolved.parts:
         raise ValueError("path traversal or outside vault rejected")
     cursor = resolved
@@ -49,16 +44,10 @@ def _safe_vault_path(vault_root, path_arg, must_exist=True):
     return resolved
 
 
-def _normal(text):
-    return " ".join(str(text).split()).strip()
-
-
 def add_question(vault, questions_path, query, source, sentence=None):
     vault = Path(vault).expanduser().resolve()
     resolved = _safe_vault_path(vault, questions_path or "knowledge/v3/selftest.json", False)
-    # Validate source safely
-    src_resolved = _safe_vault_path(vault, source, must_exist=True)
-    rel_source = src_resolved.relative_to(vault).as_posix()
+    rel_source = _safe_vault_path(vault, source).relative_to(vault).as_posix()
 
     with vault_locked(vault):
         data = {"questions": [], "controls": []}
@@ -105,7 +94,8 @@ def run_selftest(vault, state, questions_path=None, limit=5, audience="internal"
 
     if not isinstance(data, dict) or not isinstance(data.get("questions"), list):
         return refused("invalid questions file")
-    for question in data["questions"]:
+    questions = data["questions"]
+    for question in questions:
         if not isinstance(question, dict) or not isinstance(question.get("query"), str):
             return refused("invalid question")
         source = question.get("source")
@@ -115,35 +105,23 @@ def run_selftest(vault, state, questions_path=None, limit=5, audience="internal"
                 or (source is not None and not isinstance(source, str))
                 or not (source or alternatives)):
             return refused("invalid question source")
-    questions = data.get("questions", [])
     controls = data.get("controls", [])
-    control_list = []
-    if isinstance(controls, list):
-        if not all(isinstance(item, str) and item.strip() for item in controls):
-            return {"status": "error", "message": "invalid control query"}
-        control_list = controls
-    elif isinstance(controls, dict):
-        for group_items in controls.values():
-            if not isinstance(group_items, list) or not all(isinstance(item, str) and item.strip() for item in group_items):
-                return {"status": "error", "message": "invalid controls"}
-            control_list.extend(group_items)
-    else:
+    if not isinstance(controls, (list, dict)):
         return {"status": "error", "message": "invalid controls"}
+    control_list = []
+    groups = controls.values() if isinstance(controls, dict) else [controls]
+    for group in groups:
+        if not isinstance(group, list) or not all(isinstance(item, str) and item.strip() for item in group):
+            message = "invalid controls" if isinstance(controls, dict) else "invalid control query"
+            return {"status": "error", "message": message}
+        control_list.extend(group)
 
     try:
         store = runtime.MemoryStore(state, vault, read_only=True)
     except Exception as exc:
         return {"status": "error", "message": f"failed to open read-only memory store: {exc}"}
 
-    total = len(questions)
-    passed = 0
-    missed = []
-
-    share = "top"
-    if mode == "context" and read_context_share is not None:
-        share_pref = state / "context-share.json"
-        if share_pref.exists() or share_pref.is_symlink():
-            share = read_context_share(state)[0]
+    share = read_context_share(state)[0] if mode == "context" else "top"
 
     def retrieve(query):
         if mode == "context":
@@ -151,62 +129,48 @@ def run_selftest(vault, state, questions_path=None, limit=5, audience="internal"
                                         audience=audience, limit=limit, budget_chars=budget,
                                         explicit=True, share=share, term_dictionary=True)
             return context["records"], context.sources
-        return store.candidates(query, audience=audience, limit=limit, due_tiebreak=True), ()
+        return store.candidates(query, audience=audience, limit=limit), ()
 
+    def normal(text):
+        return " ".join(str(text).split())
+
+    missed, ctrl_missed = [], []
     truncated = 0
-    for q in questions:
-        query = q["query"]
-        expected = set(q.get("sources", []))
-        if q.get("source"):
-            expected.add(q["source"])
-        sentence = _normal(q.get("sentence") or "")
+    try:
+        for q in questions:
+            candidates, originals = retrieve(q["query"])
+            expected = set(q.get("sources", []))
+            if q.get("source"):
+                expected.add(q["source"])
+            sentence = normal(q.get("sentence") or "")
 
-        try:
-            candidates, originals = retrieve(query)
-        except Exception as exc:
-            return {"status": "error", "message": f"retrieval failed: {exc}"}
+            def matches(record):
+                return record.get("source") in expected and sentence in normal(record.get("text", ""))
 
-        def matches(record):
-            return record.get("source") in expected and sentence in _normal(record.get("text", ""))
-
-        if any(matches(record) for record in candidates):
-            passed += 1
-        else:
-            miss = {
-                "query": query,
-                "expected_source": q.get("source") or q["sources"][0],
-                "got_sources": [record.get("source") for record in candidates]
-            }
+            if any(map(matches, candidates)):
+                continue
+            miss = {"query": q["query"], "expected_source": q.get("source") or q["sources"][0],
+                    "got_sources": [record.get("source") for record in candidates]}
             if q.get("sources"):
                 miss["expected_sources"] = sorted(expected)
-            if sentence and any(matches(record) for record in originals):
+            if sentence and any(map(matches, originals)):
                 miss["reason"] = "truncated"
                 truncated += 1
             missed.append(miss)
+        for query in control_list:  # a control should retrieve nothing
+            candidates, _ = retrieve(query)
+            if candidates:
+                ctrl_missed.append({"query": query, "got_sources": [record.get("source") for record in candidates]})
+    except Exception as exc:
+        return {"status": "error", "message": f"retrieval failed: {exc}"}
 
-    # Controls handling
-    ctrl_total = 0
-    ctrl_passed = 0
-    ctrl_missed = []
-
-    for ctrl_query in control_list:
-        ctrl_total += 1
-        try:
-            candidates, _ = retrieve(ctrl_query)
-        except Exception as exc:
-            return {"status": "error", "message": f"retrieval failed: {exc}"}
-        if not candidates:
-            ctrl_passed += 1
-        else:
-            ctrl_missed.append({
-                "query": ctrl_query,
-                "got_sources": [c.get("source") for c in candidates]
-            })
-
+    total, ctrl_total = len(questions), len(control_list)
+    passed = total - len(missed)
     summary = {
         "status": "ok", "questions_path": resolved_q.relative_to(vault).as_posix(),
         "total": total, "passed": passed, "missed": missed,
-        "controls_total": ctrl_total, "controls_passed": ctrl_passed, "controls_missed": ctrl_missed,
+        "controls_total": ctrl_total, "controls_passed": ctrl_total - len(ctrl_missed),
+        "controls_missed": ctrl_missed,
     }
     if mode == "context":
         return dict(summary, mode=mode, budget=budget, truncated=truncated)
@@ -224,16 +188,15 @@ def run_selftest(vault, state, questions_path=None, limit=5, audience="internal"
     if isinstance(previous_data, dict) and isinstance(previous_data.get("passed_queries"), list):
         previous_passed_queries = {query for query in previous_data["passed_queries"] if isinstance(query, str)}
 
-    passed_query_set = {q.get("query") for q in questions if q.get("query") not in [m["query"] for m in missed]}
+    # A repeated query passes only when all its expected answers did.
+    passed_queries = {q["query"] for q in questions} - {m["query"] for m in missed}
     regressed = [m for m in missed if m["query"] in previous_passed_queries]
-
     current_state_payload = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
-        "passed_queries": sorted(passed_query_set),
+        "passed_queries": sorted(passed_queries),
         "passed": passed,
         "total": total
     }
-
     try:
         atomic(last_file, json.dumps(current_state_payload, ensure_ascii=False, indent=2))
     except OSError:

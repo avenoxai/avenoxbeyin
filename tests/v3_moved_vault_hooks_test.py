@@ -1,12 +1,12 @@
 """A vault moved to another folder must stay usable: Claude Code and Kiro read exit code 2 as "block this prompt",
 and Python exits 2 when the hook script named by the old path is gone."""
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from v3_package_helpers import install, isolated_env, run_python
 
@@ -15,16 +15,6 @@ CLAUDE, KIRO, CODEX = '.claude/settings.local.json', '.kiro/hooks/beyin-v3.json'
 
 
 class MovedVaultHooksTest(unittest.TestCase):
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-moved-')
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name).resolve()
-        self.vault, self.state = self.root / "Defne'nin Beyni ş", self.root / 'state'
-        self.vault.mkdir()
-        self.env = dict(isolated_env(self.root / 'home'), BEYIN_V3_NO_SPAWN='1')
-        self.env.pop('BEYIN_V3_SKIP', None)
-        install(self.vault, self.state, self.env).check_returncode()
-
     def commands(self, vault):
         found = {}
         for event, groups in json.loads((vault / CLAUDE).read_text(encoding='utf-8'))['hooks'].items():
@@ -39,6 +29,12 @@ class MovedVaultHooksTest(unittest.TestCase):
                               env=self.env, timeout=120)
 
     def test_the_installed_commands_run_in_place_and_block_nothing_after_a_move(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.vault, self.state = self.root / "Defne'nin Beyni ş", self.root / 'state'
+        self.vault.mkdir()
+        self.env = isolated_env(self.root / 'home')
+        install(self.vault, self.state, self.env).check_returncode()
+        self.assert_repair_preserves_commands()
         commands = self.commands(self.vault)
         self.assertEqual(len(commands), 10)
         opened = self.run_command(commands['claude SessionStart'], 'SessionStart', self.vault)
@@ -54,8 +50,7 @@ class MovedVaultHooksTest(unittest.TestCase):
     def test_both_powershell_guards_are_read_back(self):
         """The bridge asks Test-Path, the hooks of the vault ask .NET: doctor and rollback know both as Beyin's own."""
         import base64
-        sys.path.insert(0, str(self.vault / '.claude/scripts'))
-        self.addCleanup(sys.path.remove, str(self.vault / '.claude/scripts'))
+        self.enterContext(patch.object(sys, 'path', [str(ROOT / 'template/.claude/scripts'), *sys.path]))
         import beyin_v3_bridge as bridge
         path = "C:/Defne''nin Beyni/.claude/scripts/beyin_v3_hook.py"
         for guard in (f"if (-not (Test-Path -LiteralPath '{path}' -PathType Leaf)) {{ exit 0 }}; ",
@@ -66,7 +61,7 @@ class MovedVaultHooksTest(unittest.TestCase):
                 self.assertEqual(bridge.hook_arguments(command),
                                  ['python.exe', path.replace("''", "'"), '--harness', 'claude'])
 
-    def test_repair_writes_the_same_commands_as_install(self):
+    def assert_repair_preserves_commands(self):
         """hook-reconcile must not take the guard away; Codex keeps its command, a change there asks for a new review."""
         files = (CLAUDE, KIRO, CODEX)
         before = {name: json.loads((self.vault / name).read_text(encoding='utf-8')) for name in files}

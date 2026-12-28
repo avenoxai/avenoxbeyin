@@ -38,8 +38,7 @@ saklanır ve sonraki düz `kur` da kısayol kurmaz; açmak için tuşu adıyla v
 
 **Güncellemeden sonra** `kur` komutunu bir kez yeniden çalıştır. Skill, şablon ve Mac/Windows
 dinleyicisi yenilenir; tuşun, klasör seçimin ve kendi yazdığın işaretsiz skill korunur. Linux'ta
-pencere vault'taki güncel betiği kendiliğinden kullanır. Eski kurulum için ayrıca:
-[güvenlik güncellemesi](YAKALA-GUVENLIK-299.md).
+pencere vault'taki güncel betiği kendiliğinden kullanır. Web Clipper kullanıyorsan yeni şablonu eklentiye de yeniden aktar.
 
 ## Yakala
 
@@ -130,7 +129,7 @@ python3 beyin.py yakala isle
 python3 beyin.py yakala bitti KART_ID --bilgi knowledge/concepts/ornek.md --ozet "Tek satır sonuç"
 ```
 
-`KART_ID`, kartın `.md` uzantısız dosya adıdır; `yakala liste --json` da gösterir.
+`KART_ID`, kartın `.md` uzantısız dosya adıdır; `yakala liste --json` da gösterir. `--bilgi` örneğinin yerine, karttan yararlanıp yazdığın notun yolunu ver.
 
 `isle` bekleyen kartların metnini çıkarır. Ajan dersleri `knowledge/` notlarına bağlar ve kartı `bitti`
 ile kapatır. Hatalı kartları ve sayfası alınamadığı için kısa Web Clipper metniyle kalanları yeniden denemek
@@ -353,6 +352,7 @@ Python Tk paketini kur; pencere uygunsa `/usr/bin/python3` ile açılır.
 | Firefox, Zen | Okunur, özel pencere hariç | Okunur | Okunur |
 | Yandex | Yalnız normal kurulum yolunda okunur | Okunur | Okunur |
 | Safari | Ürün yok | Okunur | Ürün yok |
+| Aside | Okunur | Okunmaz | Okunmaz |
 | Arc | Okunmaz | Okunur | Ürün yok |
 | Samsung Browser | Okunmaz | Ürün yok | Ürün yok |
 
@@ -441,7 +441,6 @@ Code **2.1.259** ya da Codex **0.155.1** gerekir.
 ```sh
 python3 beyin.py yakala ajan claude
 python3 beyin.py yakala ajan
-python3 beyin.py yakala ajan kapali
 ```
 
 `codex` de seçebilirsin. `otomatik`, kurulumu yapan ajanın CLI'sini, o belli değilse kurulu tek CLI'yi seçer;
@@ -467,7 +466,7 @@ python3 beyin.py yakala ajan-serbest KART_ID
 `onay-bekliyor` kartını normal `isle`/`bitti` akışına bırakır. Yeniden denemek için önce kısmi sonuçlara bak,
 sonra `ajan-gonder` ile yeni istek ver.
 
-`ajan kapali` `gizli` kipte çalışan işi de durdurur; `pencere` kipinde pencereyi sen kapatırsın. Oluşmuş dosyalar geri alınmaz. İstemciyi değiştirmek sıradaki işlerin
+Kapatmak için `python3 beyin.py yakala ajan kapali` yaz. `gizli` kipte iş durur, `pencere` kipinde pencereyi sen kapatırsın. Dosyalar kalır. İstemciyi değiştirmek sıradaki işlerin
 ayarını değiştirmez, ama `extra_args` ve `executable` değerlerini sıfırlar.
 
 ### Görünüm ve ağ
@@ -533,8 +532,8 @@ Genel kabuk ve dosya aracı yoktur. Ajan yalnız şu sekiz aracı kullanır:
 | `complete` | Sonucu bildirir; kartı ve günlüğü Yakala günceller |
 
 - `visibility: private`, `remote_allowed: false` ya da reddedilmiş kaynaklı notlar, `sensitivity` değeri `public`,
-  `internal`, `normal`, `ordinary`, `low`, `none`, `düşük` ya da `yok` dışında olan notlar, hassas klasörler, receipt'ler ve başka kartların ekleri ajana açılmaz. Yalnız kendi kartını, ham metnini, eklerini ve
-  sonuç notlarını okur.
+  `internal`, `normal`, `ordinary`, `low`, `none`, `düşük` ya da `yok` dışında olan notlar, hassas klasörler, receipt'ler ve başka kartların ekleri ajana açılmaz.
+- İşlediği kartı, ham metnini, eklerini ve sonuç notlarını özel olsalar da okur. Paylaşmak istemediğin kartı ajana verme.
 - Okuduğu notlar seçtiğin CLI'nin model hizmetine gider. Ad ve etiket süzgeci sıradan bir nota yazılmış sırrı
   bulamaz.
 - Silme, ödeme, giriş, mesaj gönderme ya da kabuk gerektiren iş `onay-bekliyor` ile biter.
@@ -700,66 +699,3 @@ değerlendirilir; `fec0::/10` yerel sayılır.
 - **Sınır.** Defuddle'ın YouTube, Reddit, X, Bilibili ve C2 wiki okuyucuları o sitelerin sabit adreslerine
   kendileri bağlanır; bu istekler koruma proxy'sinden geçmez. Proxy'nin kendi yönlendirmesini Yakala denetleyemez.
 - yt-dlp yalnız YouTube adresiyle çalışır; kartın `kaynak_turu` alanını değiştirmek bunu aşmaz.
-
-### Eşzamanlı kart yazımı
-
-Kart ve ham metin yalnız kart, çıkarım başladığından beri değişmediyse birlikte kaydedilir; geç sonuç yeni
-yakalamanın üzerine yazmaz. Mac ve Linux'ta kilit vault'ta değil yerel durum kökündedir ve klasörün aygıt/inode
-kimliğine bağlıdır; farklı `--state` seçimleri aynı kilidi kullanır. Windows adlandırılmış mutex kullanır. Kilit
-yalnız bu makinede bu modülle yazan süreçleri koordine eder: iki makine ya da başka bir editör kapsam dışıdır.
-
-### Arka plan ajanı
-
-Aşağıdaki sınırlar ayarla kaldırılamaz:
-
-| İstemci ve görünüm | Araç ve izin sınırı | Yerel dosyalar |
-|---|---|---|
-| Claude, `gizli` | `dontAsk`, `--permission-prompts none`, yalnız Yakala MCP'si, `--max-turns 24`, bütçe sınırı | `--tools ""`: yalnız Yakala köprüsü |
-| Claude, `pencere` (Windows) | Aynı araçlar; tur ve bütçe sınırı yok | Aynı |
-| Codex, `gizli`, Linux/macOS | `-a never`, `--strict-config`, `--ignore-rules`, 14 özellik ve kullanıcının MCP sunucuları bu iş için kapalı | Rastgele adlı `":root"="deny"` profili |
-| Codex, `gizli`, Windows | Aynı | `-s read-only` |
-| Codex, `pencere` (Windows) | Aynı özellik kapıları; `--ignore-rules` yok | `-s read-only` |
-
-- Açık ağda Claude'a `WebSearch`, Codex'e `web_search="live"` eklenir. Kullanıcının config dosyası değiştirilmez.
-  Ön kontrol özellik durumunu doğrulayamazsa iş başlamaz.
-- İş kaydı `<durum klasörü>/yakala/ajan/jobs/<iş-UUID>/`, toplu kayıt `batches/<toplu-UUID>.json` altındadır. Ek
-  kaynaklar (en fazla 63 adres, toplam 64 KiB) gönderim anında sabitlenir; ilk iş kaydı en fazla 96 KiB'dir.
-- `fetch_source` ve `download` çağrısı en fazla 10 saniye sürer. Sayaç istekten önce diske yazılır; yeniden
-  bağlanmak hakkı yenilemez.
-- `complete` yalnız sonucu teslim eder. Kartı `islendi` yapan, Yakala'nın sonuç notunu, receipt'i ve aylık
-  günlüğü doğrulamasıdır. `receipt` komutu `--file`, `--harness` ve `--json` desteklemeli; girdideki
-  `event_id`, `summary`, `refs`, `session` alanlarını almalı; aynı `event_id`, `status: succeeded` ve gerçek
-  `source` yolunu döndürmelidir.
-- Codex oturum kimliği `gizli` kipte `thread.started` olayından, `pencere` kipinde `CODEX_HOME/sessions` altındaki
-  tek eşleşen kayıttan alınır. Aynı vault'ta aynı anda açılan başka Codex oturumu eşleşmeyi bozarsa iş
-  `onay-bekliyor` olur.
-- `gizli` kipte çalışan ölürse, süre dolarsa ya da ajan kapatılırsa CLI de sonlandırılır. `pencere` kipinde süre
-  dolunca ya da ajan kapatılınca pencere açık kalır, iş `onay-bekliyor` olur. Kesilmiş iş kendiliğinden tekrarlanmaz.
-- Müzik araçları parametre almaz; adres, dosya yolu ve izin modelden gelmez. Sınırlar: sayfa 512 KiB, medya 32 MiB,
-  yt-dlp proxy'sinde 24 tünel ve 12 MiB, çağrı başına 50 saniye. Ham ses bellekte kalır.
-
-### Testler ve cihaz kabulü
-
-Depo kökünde:
-
-```sh
-python3 -m unittest discover -s tests -p "v3_yakala*_test.py"
-python3 tests/manual_browser_capture.py --delay 5 --expected-page https://example.com/
-```
-
-İkinci komut kart yazmaz; beş saniye içinde tarayıcıya geç. `--expected-hover TAM_URL` imleç bağlantısını,
-`--expect-empty` boş sonucu denetler. Beklenen adres verilmezse `checked_samples` 0 kalır ve çıkış kodu 0 doğru
-okuma anlamına gelmez. Windows adımları: [Windows yakalama rehberi](WINDOWS-CAPTURE-ABI.md); Codex dosya sınırı:
-[Codex testi](CODEX-APPLY-PATCH.md).
-
-Birim testleri gerçek model, AudD ya da masaüstü çalıştırmaz. Ajan koduna dokunduysan gerçek cihazda, zararsız
-notlarla şunları dene ve platform, CLI sürümü, görünüm ve ağ kipini kaydet:
-
-1. Ajan kapalıyken Enter kaydeder, Ctrl+Enter iş başlatmaz.
-2. Gönderilen iş, pencere ve dinleyici kapansa da biter; sonuç notu, receipt, günlük ve oturum kimliği doğrudur.
-3. Özel IP adresi, eksik CLI, ağ hatası ve kısa zaman sınırı kartı korur, başarı bildirimi vermez.
-4. İki istekten yalnız biri aynı anda çalışır. `ajan kapali`, `ajan-devam`, `ajan-serbest` ve toplu iptal yukarıdaki
-   gibi davranır.
-5. Gizli not, başka kartın eki, kabuk ve kısıtlı ağda web araması açılmaz; kullanıcı config'i değişmez.
-6. Dokuzuncu ağ çağrısı reddedilir, `complete` yine çalışır.
-7. NTFS dışındaki diskte (exFAT, ağ paylaşımı) indirme var olan dosyanın üzerine yazmaz.

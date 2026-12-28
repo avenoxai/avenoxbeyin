@@ -116,7 +116,29 @@ def _stamp(info):
             _file_attributes(info))
 
 
-class _DarwinAttributes:
+class _LibcAttributes:
+    """Bounded reads through libc; Darwin's calls take extra trailing arguments."""
+
+    def _size(self, function, args, tail=()):
+        import ctypes
+        size = function(*args, None, 0, *tail)
+        if size < 0:
+            raise OSError(ctypes.get_errno(), 'cannot read note extended attributes')
+        if size > 1024 * 1024:
+            raise OSError('note extended attribute exceeds the supported copy size')
+        return size
+
+    def _read(self, function, args, tail=()):
+        import ctypes
+        size = self._size(function, args, tail)
+        buffer = ctypes.create_string_buffer(size)
+        count = function(*args, buffer, size, *tail)
+        if count != size:
+            raise OSError('note extended attributes changed or could not be read')
+        return buffer.raw
+
+
+class _DarwinAttributes(_LibcAttributes):
     """Python does not expose Darwin's descriptor-based extended attribute API."""
 
     # macOS stamps this on a file for the application that created it and does
@@ -157,24 +179,6 @@ class _DarwinAttributes:
         if error != errno.ENOENT:  # Darwin reports no ACL on this open inode.
             raise OSError(error, 'cannot inspect note ACL')
 
-    def _size(self, function, args, tail):
-        import ctypes
-        size = function(*args, None, 0, *tail)
-        if size < 0:
-            raise OSError(ctypes.get_errno(), 'cannot read note extended attributes')
-        if size > 1024 * 1024:
-            raise OSError('note extended attribute exceeds the supported copy size')
-        return size
-
-    def _read(self, function, args, tail):
-        import ctypes
-        size = self._size(function, args, tail)
-        buffer = ctypes.create_string_buffer(size)
-        count = function(*args, buffer, size, *tail)
-        if count != size:
-            raise OSError('note extended attributes changed or could not be read')
-        return buffer.raw
-
     def names(self, fd):
         names = self._read(self.lib.flistxattr, (fd,), (0,))
         names = set(filter(None, names.split(b'\0')))
@@ -211,7 +215,7 @@ class _LinuxAttributes:
         os.setxattr(fd, name, value)
 
 
-class _BionicAttributes:
+class _BionicAttributes(_LibcAttributes):
     """Android's bionic libc has the descriptor-based xattr calls Python lacks.
 
     Termux runs CPython without os.listxattr/os.getxattr/os.setxattr, but bionic
@@ -245,24 +249,6 @@ class _BionicAttributes:
         self.lib.fgetxattr.argtypes = [ctypes.c_int, ctypes.c_char_p, pointer, size]
         self.lib.fsetxattr.argtypes = [ctypes.c_int, ctypes.c_char_p, pointer, size, ctypes.c_int]
         self.lib.flistxattr.restype = self.lib.fgetxattr.restype = ctypes.c_ssize_t
-
-    def _size(self, function, args):
-        import ctypes
-        size = function(*args, None, 0)
-        if size < 0:
-            raise OSError(ctypes.get_errno(), 'cannot read note extended attributes')
-        if size > 1024 * 1024:
-            raise OSError('note extended attribute exceeds the supported copy size')
-        return size
-
-    def _read(self, function, args):
-        import ctypes
-        size = self._size(function, args)
-        buffer = ctypes.create_string_buffer(size)
-        count = function(*args, buffer, size)
-        if count != size:
-            raise OSError('note extended attributes changed or could not be read')
-        return buffer.raw
 
     def names(self, fd):
         names = self._read(self.lib.flistxattr, (fd,))

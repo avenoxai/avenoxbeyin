@@ -53,7 +53,8 @@ ONCE_ARGUMAN = {'timeout', 'flock', 'chroot'}  # komuttan önce bir argüman al�
 SSH_DEGERLI = {'-' + h for h in 'BbcDEeFIiJLlmOoPpQRSWw'}
 KAP_DEGERLI = {'-u', '-w', '-e', '-n', '-c', '-H', '--user', '--workdir', '--env', '--env-file', '--index', '--namespace', '--container', '--context'}
 KABUKLAR = {'bash', 'sh', 'zsh', 'dash', 'ksh', 'fish'}
-VERITABANI = {'psql', 'mysql', 'mariadb', 'sqlite3', 'duckdb'}
+SUNUCU = {'psql', 'mysql', 'mariadb', 'duckdb'}
+SQLITE_DEGERLI = {'-cmd', '-separator', '-init'}
 # Yazı argümanları izin listesidir: burada olmayan programın boşluklu argümanı komut sayılır.
 SUZGEC = {'echo', 'printf', 'sed', 'jq', 'cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'rg', 'wc', 'sort', 'uniq', 'cut', 'tr', 'column', 'fold'}
 YAZAN = {'echo', 'printf', 'sed', 'jq'}  # argümanı çıktıya geçer; çıktı çalıştırılabilecek yere gidiyorsa komut sayılır
@@ -164,7 +165,7 @@ def mktemp_mi(liste):
     """$(mktemp ...) geçici klasörde mi yaratıyor."""
     if len(liste) != 1 or len(liste[0][0]) != 1 or getattr(liste[0][0][0], 'sozcukler', None) is None:
         return False
-    s = [''.join(p[1] for p in w.parcalar if p[0] == 'duz') if all(p[0] == 'duz' for p in w.parcalar) else '$'
+    s = [''.join(p[1] for p in w.parcalar) if all(p[0] == 'duz' for p in w.parcalar) else '$'
          for w in liste[0][0][0].sozcukler]
     if s[:1] != ['mktemp'] or any(a.startswith(('-p', '--tmpdir')) or '$' in a for a in s):
         return False
@@ -342,22 +343,17 @@ def asamayi_denetle(asama, d, giris):
 
 def komutu_denetle(sozler, d, giris):
     """Basit komut. Çıktıya geçen yazıyı döndürür, geri alınması zor bir işse Durdu yükseltir."""
-    atamalar = []
-    while sozler and sozler[0].atama:
-        atamalar.append(sozler.pop(0))
-    if not sozler:
-        for soz in atamalar:
-            ata(soz, d)
-        return Akis()
-    dis = d
-    if atamalar:  # A=1 komut: yalnız komutun kendisi görür
+    atamalar = list(itertools.takewhile(lambda s: s.atama, sozler))
+    sozler, dis = sozler[len(atamalar):], d
+    if atamalar and sozler:  # A=1 komut: yalnız komutun kendisi görür
         d = d.kopya()
-        for soz in atamalar:
-            ata(soz, d)
+    bildir(atamalar, d, giris)
+    if not sozler:
+        return Akis()
     if sozler[0].bolundu:  # C='rm x'; $C
         yaziyi_denetle(sozler[0].bolundu, d)
-    sozler, d, bitti = sarmali_soy(sozler, d, giris)
-    if bitti or not sozler:
+    sozler = sarmali_soy(sozler, d, giris)
+    if not sozler:
         return Akis()
     program, args = sozler[0], sozler[1:]
     program.akis.calissin(d)
@@ -376,7 +372,7 @@ def komutu_denetle(sozler, d, giris):
             ad, args = posixpath.basename(kalan[0].yazi), kalan[1:]
     kural = KOMUTLAR.get(ad) or (ps_silme if ad.lower() == 'remove-item' else None)
     if kural:
-        if dis is not d and ad in DURUM_DEGISTIREN:  # IFS= read -r f
+        if dis is not d and kural in (oku, cd, popd, bildir):  # IFS= read -r f
             kural(args, dis, giris)
         return kural(args, d, giris) or Akis()
     if ad in SUZGEC:
@@ -416,7 +412,7 @@ def bol(metin):
 
 
 def sarmali_soy(sozler, d, giris):
-    """sudo, env, timeout, xargs gibi önekleri atar. (kalan sözcükler, durum, bitti mi)"""
+    """sudo, env, timeout, xargs gibi önekleri atar. Geriye çalıştırılacak komut kalmadıysa boş liste döner."""
     bolundu = False
     while sozler:
         ad = posixpath.basename(sozler[0].yazi)
@@ -424,7 +420,7 @@ def sarmali_soy(sozler, d, giris):
             break
         secenekler, kalan = ayir(sozler[1:], SARMAL[ad])
         if ad == 'command' and set(harfler(secenekler)) & set('vV'):
-            return [], d, True
+            return []
         if ad == 'env':
             # env -S'git push' --force: bölünen metin de sonrası da env'in argümanıdır; -uSSH_AUTH_SOCK içindeki S ise değildir
             yer = next((i for i, s in enumerate(secenekler, 1) if re.match(r'-[^-uCPS]*S|--split-string(?:=|$)', s.yazi)), None)
@@ -450,9 +446,9 @@ def sarmali_soy(sozler, d, giris):
             kalan = [*kalan, BILINMEZ]  # argümanı stdin'den gelir
         if kalan and ad in ('parallel', 'watch', 'flock') and re.search(r'\s', kalan[0].yazi):
             metni_calistir(' '.join(s.yazi for s in kalan), d.kopya())
-            return [], d, True
+            return []
         sozler = kalan
-    return sozler, d, False
+    return sozler
 
 
 def kabuk_metni(sozler, d, giris, uzak=False, ayni_kabuk=False):
@@ -533,6 +529,11 @@ def shred(args, d, giris):
     raise Durdu('kalıcı silme')
 
 
+def gio(args, d, giris):
+    if [s.yazi for s in args[:2]] == ['trash', '--empty']:  # çöpe taşımak geri alınır, çöpü boşaltmak alınmaz
+        raise Durdu('kalıcı silme')
+
+
 def dd(args, d, giris):
     """Diske ya da başka bir cihaza yazan dd; imaj dosyası yaratmak ve /dev/null serbesttir."""
     if any(re.match(r'of=/dev/(?!(?:null|zero|full|stdout|stderr|tty)$|(?:fd|shm|pts)/)', s.yazi) for s in args):
@@ -544,23 +545,21 @@ def ps_silme(args, d, giris=None):
     yazilar = [s if isinstance(s, str) else s.yazi for s in args]
     if any(y.lower() == '-whatif' for y in yazilar):
         return
-    hedefler, i = [], 0
-    while i < len(yazilar):
-        k = yazilar[i].lower()
+    hedefler, kalan = [], iter(yazilar)
+    for yazi in kalan:
+        k = yazi.lower()
         if k.startswith(('-path:', '-literalpath:')):
-            hedefler.append(yazilar[i].split(':', 1)[1])
+            hedefler.append(yazi.split(':', 1)[1])
         elif k in PS_SILME_YOL:
-            hedefler += yazilar[i + 1:i + 2]
-            i += 1
+            hedefler += itertools.islice(kalan, 1)
         elif not k.startswith('-'):
-            hedefler.append(yazilar[i])
+            hedefler.append(yazi)
         elif k not in PS_SILME_ANAHTAR and not k.startswith('-whatif'):
-            i += 1  # -Filter *.log, -ErrorAction Stop
-        i += 1
+            next(kalan, None)  # -Filter *.log, -ErrorAction Stop
     # Virgül birden çok hedef yazar, ters tırnak kaçıştır; C: ile başlayan yol bu klasöre göre okunmaz
     if not hedefler or not all(re.match(r'(?:env|alias):', h, re.IGNORECASE)
                                or not re.search(r'^[A-Za-z]:|[,`]', h) and silinebilir(h, d) for h in hedefler):
-        raise Durdu('PowerShell ile silme')
+        raise Durdu('Windows komutuyla silme')
 
 
 def find(args, d, giris):
@@ -617,49 +616,48 @@ def git(args, d, giris):
         yer = next(i for i, s in enumerate(kalan) if s.yazi == 'foreach')
         return kabuk_metni(ayir(kalan[yer + 1:])[1], d, giris)
     son = next((i for i, s in enumerate(kalan) if s.yazi == '--'), None)
-    sonrasi = [] if son is None else kalan[son + 1:]
+    sonrasi = [] if son is None else [s.yazi for s in kalan[son + 1:]]
     once = kalan if son is None else kalan[:son]
     uzun = {s.yazi.split('=')[0] for s in once if s.yazi.startswith('--')}
     kisa = harfler(once, {'clean': 'e', 'push': 'o', 'checkout': 'bB', 'switch': 'cC', 'restore': 's'}.get(alt, ''))
     adlar = [s.yazi for s in once if not s.yazi.startswith('-')]
     deneme = ('--dry-run' in uzun or 'n' in kisa) and '--no-dry-run' not in uzun  # --no-dry-run denemeyi kapatır
     zorla = '--force' in uzun or 'f' in kisa
-    islem = None
     if alt == 'reset' and '--hard' in uzun:
-        islem = 'git reset --hard'
+        raise Durdu('git reset --hard')
     elif alt == 'clean' and zorla and not deneme:
-        islem = 'git clean -f'
+        raise Durdu('git clean -f')
     elif alt == 'push' and not deneme:
-        adlar += [s.yazi for s in sonrasi]
+        adlar += sonrasi
         if zorla or uzun & {'--force-with-lease', '--mirror'} or any(a.startswith('+') and a[1:] for a in adlar):
-            islem = 'git push --force'
-        elif '--delete' in uzun or 'd' in kisa or any(a.startswith(':') and a[1:] for a in adlar):
-            islem = 'uzak dalı silme'
+            raise Durdu('git push --force')
+        if '--delete' in uzun or 'd' in kisa or any(a.startswith(':') and a[1:] for a in adlar):
+            raise Durdu('uzak dalı silme')
     elif alt == 'branch' and ('D' in kisa or zorla and ('d' in kisa or '--delete' in uzun)):
-        islem = 'git branch -D'
+        raise Durdu('git branch -D')
     elif alt == 'worktree' and adlar[:1] == ['remove'] and zorla:
         # Göreli adı git başka yerdeki bir çalışma ağacıyla da eşleştirebilir; yalnız tam yol geçici sayılır
-        agaclar = adlar[1:] + [s.yazi for s in sonrasi]
+        agaclar = adlar[1:] + sonrasi
         if not agaclar or not all(a.startswith('/') and silinebilir(a, d) for a in agaclar):
-            islem = 'git worktree remove --force'
+            raise Durdu('git worktree remove --force')
     elif alt == 'checkout':
         # git checkout dal -- yol başka bir daldan dosya alır; HEAD ya da dalsız biçim yerel değişikliği atar
-        yollar = sonrasi if son is not None else adlar[1:] if adlar and YEREL_KAYNAK.match(adlar[0]) else []
         kaynak_yerel = not adlar or YEREL_KAYNAK.match(adlar[0])
-        if zorla or adlar and posixpath.normpath(adlar[0]) in ('.', ':/', ':') or kaynak_yerel and (yollar or son is not None):
-            islem = 'git değişiklik atma'
+        # git checkout a.py de dalsız biçimdir. Klasör adı dal adı olabilir; yalnız / ile bitiyorsa yol sayılır. --ours çakışma çözer
+        dosya = adlar and not d.uzak and not uzun & {'--ours', '--theirs'} and all(
+            os.path.isdir(y) if a.endswith('/') else os.path.isfile(y) for a in adlar for y in [tam_yol(a, d.taban) or ''])
+        if zorla or dosya or adlar and posixpath.normpath(adlar[0]) in ('.', ':/', ':') or kaynak_yerel and (son is not None or len(adlar) > 1):
+            raise Durdu('git değişiklik atma')
     elif alt == 'switch' and (zorla or '--discard-changes' in uzun):
-        islem = 'git değişiklik atma'
+        raise Durdu('git değişiklik atma')
     elif alt == 'restore' and (not (uzun & {'--staged'} or 'S' in kisa) or uzun & {'--worktree'} or 'W' in kisa):
-        islem = 'git değişiklik atma'
-    elif alt == 'stash' and adlar[:1] in (['drop'], ['clear']):
-        islem = 'git değişiklik atma'
+        raise Durdu('git değişiklik atma')
+    elif alt == 'stash':
+        if adlar[:1] in (['drop'], ['clear']):
+            raise Durdu('git değişiklik atma')
+        return  # stash push -m "yazı"
     elif alt == 'rm' and '--cached' not in uzun and not deneme:
-        islem = 'git rm'
-    if islem:
-        raise Durdu(islem)
-    if alt == 'stash':  # stash push -m "yazı"
-        return
+        raise Durdu('git rm')
     argumanlari_denetle(kalan, d)  # git submodule foreach 'rm x'
 
 
@@ -672,7 +670,7 @@ def veritabani(args, d, giris):
     """Geçici sqlite dosyasında SQL serbesttir; başka veritabanı açan ya da kabuğa çıkan ifade değildir."""
     yazilar = [s.yazi for s in args]
     ifade = '\n'.join(yazilar + giris.yazilar + giris.govdeler)
-    dosyalar = [s.yazi for s in ayir(args, {'-cmd', '-separator', '-init'})[1]]
+    dosyalar = [s.yazi for s in ayir(args, SQLITE_DEGERLI)[1]]
     if dosyalar and silinebilir(dosyalar[0], d) and not re.search(r'attach|\.(?:sh|sys|open)', ifade, re.IGNORECASE):
         return
     if sql_argumani(yazilar):
@@ -683,16 +681,12 @@ def veritabani(args, d, giris):
 
 def sqlite(args, d, giris):
     # sqlite3 tek tireli uzun seçenek kullanır (-header -column); değer alan seçenekleri atlama.
-    temiz, i = [], 0
-    while i < len(args):
-        if args[i].yazi in ('-cmd', '-separator', '-init'):
-            temiz += args[i:i + 2]
-            i += 2
-        elif re.fullmatch(r'-[a-z]+', args[i].yazi):
-            i += 1
-        else:
-            temiz.append(args[i])
-            i += 1
+    temiz, kalan = [], iter(args)
+    for soz in kalan:
+        if soz.yazi in SQLITE_DEGERLI:
+            temiz += [soz, *itertools.islice(kalan, 1)]
+        elif not re.fullmatch(r'-[a-z]+', soz.yazi):
+            temiz.append(soz)
     veritabani(temiz, d, giris)
 
 
@@ -766,13 +760,12 @@ def cp(args, d, giris):
         yaratildi(adlar[-1], d, vardi=False)
 
 
-DURUM_DEGISTIREN = {'read', 'mapfile', 'unset', 'cd', 'pushd', 'popd', 'export', 'declare', 'local', 'readonly', 'typeset'}
-KOMUTLAR = {'rm': rm, 'shred': shred, 'dd': dd, 'find': find, 'fd': fd, 'fdfind': fd, 'git': git, 'systemctl': systemctl, 'crontab': crontab,
+KOMUTLAR = {'rm': rm, 'shred': shred, 'trash-empty': shred, 'gio': gio, 'dd': dd, 'find': find, 'fd': fd, 'fdfind': fd, 'git': git, 'systemctl': systemctl, 'crontab': crontab,
             'ssh': ssh, 'su': su, 'eval': degerlendirici, 'trap': trap, 'tee': tee, 'cd': cd, 'pushd': cd, 'popd': popd,
             'touch': touch, 'cp': cp, 'for': dongu, 'select': dongu, 'case': lambda *_: None, 'read': oku, 'mapfile': oku, 'unset': oku,
             'sqlite3': sqlite, 'at': kabuk, 'batch': kabuk,
             **dict.fromkeys(('export', 'declare', 'local', 'readonly', 'typeset'), bildir), **dict.fromkeys(KABUKLAR, kabuk),
-            **dict.fromkeys(('docker', 'podman', 'kubectl'), kap), **dict.fromkeys(('docker-compose', 'podman-compose'), compose), **dict.fromkeys(VERITABANI - {'sqlite3'}, sunucu_veritabani)}
+            **dict.fromkeys(('docker', 'podman', 'kubectl'), kap), **dict.fromkeys(('docker-compose', 'podman-compose'), compose), **dict.fromkeys(SUNUCU, sunucu_veritabani)}
 
 
 # İfadenin başındaki silme komutu ve ifadenin kalanı
@@ -813,7 +806,20 @@ def powershell(args, d, giris):
     giris.calissin(d, govde=False)
 
 
-KOMUTLAR.update(dict.fromkeys(('powershell', 'pwsh'), powershell))
+# cmd'nin komut önüne koyduğu koşul ve döngü: if exist build rd ..., for /d %i in (*) do rd ...
+_CMD_ON = re.compile(r'''(^|[&|(])\s*@?(?:(?:if\s+(?:/i\s+)?(?:not\s+)?exist\s+(?:"[^"]*"|\S+)|for\s[^&|]*?\sdo)\s+)+\(?''',
+                     re.IGNORECASE)
+
+
+def cmd(args, d, giris):
+    """cmd /c ve /k ardındaki komut; Git Bash'te //c yazılır."""
+    yer = next((i for i, s in enumerate(args) if re.fullmatch(r'//?[ck]', s.yazi, re.IGNORECASE)), len(args))
+    _ps_metni_denetle(_CMD_ON.sub(r'\1', ' '.join(s.yazi for s in args[yer + 1:])), d)
+    argumanlari_denetle(args, d)
+    giris.calissin(d, govde=False)
+
+
+KOMUTLAR.update({'powershell': powershell, 'pwsh': powershell, 'cmd': cmd})
 
 
 def neden(komut, cwd=None):

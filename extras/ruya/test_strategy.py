@@ -33,9 +33,7 @@ def week(day, choice, project="P", topic="Deneme", **extra):
 
 class StrategyTests(unittest.TestCase):
     def setUp(self):
-        isolated = patch.object(strategy.weekly.ozet, "motor", return_value=None)
-        isolated.start()
-        self.addCleanup(isolated.stop)
+        self.enterContext(patch.object(strategy.weekly.ozet, "motor", return_value=None))
 
     def test_opt_in_before_access(self):
         for disabled in (False, None, 1, "yes"):
@@ -143,69 +141,61 @@ class StrategyTests(unittest.TestCase):
         self.assertEqual(metrics["accept_pct"], 100)
         self.assertEqual(metrics["defer"], 0)
 
+    def trial(self, now, events):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        with closing(sqlite3.connect(home/"trial.db")) as db, db:
+            db.executescript("""
+                CREATE TABLE meta(k TEXT PRIMARY KEY,v TEXT);
+                INSERT INTO meta VALUES ('version','"0.3.0"');
+                CREATE TABLE delivery_log(at REAL,kind TEXT,data TEXT);
+                CREATE TABLE cards(created REAL,body TEXT);
+            """)
+            db.execute("INSERT INTO cards VALUES (?, 'do-not-echo')", (now,))
+            for at, kind, key, choice in events:
+                detail = dict(id=key*16, choice=choice, note="do-not-echo")
+                db.execute("INSERT INTO delivery_log VALUES (?,?,?)", (at, kind, json.dumps(detail)))
+        return home
+
     def test_trial_read_only_aggregate(self):
-        with tempfile.TemporaryDirectory() as folder:
-            home = Path(folder).resolve()
-            path = home / "trial.db"
-            now = datetime(2026,12,11,12).timestamp()
-            with closing(sqlite3.connect(path)) as db, db:
-                db.executescript("""
-                    CREATE TABLE meta(k TEXT PRIMARY KEY,v TEXT);
-                    INSERT INTO meta VALUES ('version','"0.3.0"');
-                    CREATE TABLE delivery_log(at REAL,kind TEXT,data TEXT);
-                    CREATE TABLE cards(created REAL,body TEXT);
-                """)
-                db.execute("INSERT INTO cards VALUES (?, 'do-not-echo')",(now,))
-                for idx, (key, answer) in enumerate([("a","beklet"), ("b","reddet"), ("c","duzenle"),
-                                                      ("a","uygula"), ("d","beklet"), ("e","reddet")]):
-                    at = now + idx + (10*86400 if key == "e" else 0)
-                    detail = dict(id=key*16, choice=answer, note="do-not-echo")
-                    db.execute("INSERT INTO delivery_log VALUES (?, 'answer', ?)",(at,json.dumps(detail)))
-                for idx, choice in enumerate(("yanlis", "faydali", "uygulandi")):
-                    detail = dict(id="a"*16, choice=choice, note="do-not-echo")
-                    db.execute("INSERT INTO delivery_log VALUES (?, 'outcome', ?)",(now+idx,json.dumps(detail)))
-            snapshot = path.read_bytes()
-            result = report({}, trial_home=home)
-            metrics = result["memory"]["metrics"]["trial"]
-            self.assertEqual(metrics["created"], 1)
-            self.assertEqual(metrics["outcomes"], {"faydali": 1})
-            self.assertEqual(metrics["final"], 2)
-            self.assertEqual(metrics["accept_pct"], 50)
-            self.assertEqual(metrics["edit"], 1)
-            self.assertEqual(metrics["defer"], 1)
-            self.assertEqual(metrics["reject_with_reason"], 1)
-            self.assertNotIn("do-not-echo", json.dumps(result))
-            self.assertEqual(snapshot, path.read_bytes())
-            self.assertEqual(list(home.iterdir()), [path])
+        now = datetime(2026,12,11,12).timestamp()
+        answers = [("a","beklet"), ("b","reddet"), ("c","duzenle"), ("a","uygula"), ("d","beklet")]
+        events = [(now+i, "answer", key, choice) for i, (key, choice) in enumerate(answers)]
+        events.append((now+10*86400, "answer", "e", "reddet"))
+        for i, choice in enumerate(("yanlis", "faydali", "uygulandi")):
+            events.append((now+i, "outcome", "a", choice))
+        home = self.trial(now, events)
+        path = home/"trial.db"
+        snapshot = path.read_bytes()
+        result = report({}, trial_home=home)
+        metrics = result["memory"]["metrics"]["trial"]
+        self.assertEqual(metrics["created"], 1)
+        self.assertEqual(metrics["outcomes"], {"faydali": 1})
+        self.assertEqual(metrics["final"], 2)
+        self.assertEqual(metrics["accept_pct"], 50)
+        self.assertEqual(metrics["edit"], 1)
+        self.assertEqual(metrics["defer"], 1)
+        self.assertEqual(metrics["reject_with_reason"], 1)
+        self.assertNotIn("do-not-echo", json.dumps(result))
+        self.assertEqual(snapshot, path.read_bytes())
+        self.assertEqual(list(home.iterdir()), [path])
 
     def test_configured_timezone_decides_the_month(self):
         # 21:30 UTC on 30 November is already 1 December at UTC+3. No host timezone can match both.
         at = datetime(2026, 11, 30, 21, 30, tzinfo=timezone.utc)
         weeks = [dict(week("2026-11-30", "defer"), closed_at=at.isoformat())]
-        with tempfile.TemporaryDirectory() as folder:
-            home = Path(folder).resolve()
-            with closing(sqlite3.connect(home / "trial.db")) as db, db:
-                db.executescript("""
-                    CREATE TABLE meta(k TEXT PRIMARY KEY,v TEXT);
-                    INSERT INTO meta VALUES ('version','"0.3.0"');
-                    CREATE TABLE delivery_log(at REAL,kind TEXT,data TEXT);
-                    CREATE TABLE cards(created REAL,body TEXT);
-                """)
-                db.execute("INSERT INTO cards VALUES (?, '')", (at.timestamp(),))
-                for kind, choice in (("answer", "uygula"), ("outcome", "faydali")):
-                    db.execute("INSERT INTO delivery_log VALUES (?,?,?)",
-                               (at.timestamp(), kind, json.dumps(dict(id="a"*16, choice=choice, note="ok"))))
-            for hours, as_of, counted, day in ((3, "2026-12-16", 1, "2026-12-01"), (0, "2026-12-16", 0, "2026-11-30"),
-                                               (3, "2026-11-30", 0, None), (0, "2026-11-30", 1, "2026-11-30")):
-                with self.subTest(hours=hours, as_of=as_of):
-                    metrics = strategy.build_report(dict(weeks=weeks), enabled=True, as_of=as_of, trial_home=home,
-                                                    tz=timezone(timedelta(hours=hours)))["memory"]["metrics"]
-                    weekly, trial = metrics["weekly"], metrics["trial"]
-                    self.assertEqual([weekly["batches"], weekly["defer"]], [counted]*2)
-                    self.assertEqual(weekly["pending_earlier"], int(as_of > "2026-12" and not counted))
-                    self.assertEqual([trial["created"], trial["accept"], len(trial["outcomes"])], [counted]*3)
-                    self.assertEqual(weekly["refs"], ["weekly.history · " + day] if day else [])
-                    self.assertEqual("trial.db/delivery_log · " + str(day) in trial["refs"], bool(counted))
+        home = self.trial(at.timestamp(), [(at.timestamp(), "answer", "a", "uygula"),
+                                           (at.timestamp(), "outcome", "a", "faydali")])
+        for hours, as_of, counted, day in ((3, "2026-12-16", 1, "2026-12-01"), (0, "2026-12-16", 0, "2026-11-30"),
+                                           (3, "2026-11-30", 0, None), (0, "2026-11-30", 1, "2026-11-30")):
+            with self.subTest(hours=hours, as_of=as_of):
+                metrics = strategy.build_report(dict(weeks=weeks), enabled=True, as_of=as_of, trial_home=home,
+                                                tz=timezone(timedelta(hours=hours)))["memory"]["metrics"]
+                weekly, trial = metrics["weekly"], metrics["trial"]
+                self.assertEqual([weekly["batches"], weekly["defer"]], [counted]*2)
+                self.assertEqual(weekly["pending_earlier"], int(as_of > "2026-12" and not counted))
+                self.assertEqual([trial["created"], trial["accept"], len(trial["outcomes"])], [counted]*3)
+                self.assertEqual(weekly["refs"], ["weekly.history · " + day] if day else [])
+                self.assertEqual("trial.db/delivery_log · " + str(day) in trial["refs"], bool(counted))
 
     def test_today_follows_the_configured_timezone(self):
         # The two offsets are 26 hours apart, so their calendar days always differ.

@@ -1,23 +1,8 @@
-#!/usr/bin/env python3
-"""The V2 runbook launcher step must not run code from a shared temp path.
-
-SETUP.md PHASE 5 and docs/beyin-v2.md PHASE 7 write two Swift helpers and a PNG, then run the
-helpers with `swift`. Another local account can create names in a shared temp folder first, so the
-block has to use a private `mktemp -d` folder and skip the icon when any step fails. The FAST PATH
-clone in docs/beyin-v2.md has the same shape: a fixed temp folder an agent may reuse after the
-clone fails.
-
-The behavior tests run the real bash block from the docs with the system tools stubbed
-(`uname`, `osacompile`, `swift`, `lsregister`), so they need bash and run on macOS and Linux CI.
-"""
-
-from __future__ import annotations
-
+"""Run the launcher examples with stub tools and a synthetic shared temp folder."""
 import json
 import os
 import re
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
@@ -41,37 +26,22 @@ def _block_after(text: str, heading: str) -> str:
     return match.group(1)
 
 
-def setup_launcher_block() -> str:
-    text = (ROOT / "SETUP.md").read_text(encoding="utf-8")
-    return _block_after(text, "## PHASE 5: Desktop launcher")
-
-
-def entrypoint_launcher_block() -> str:
-    text = (ROOT / "docs" / "beyin-v2.md").read_text(encoding="utf-8")
-    return _block_after(text, "## PHASE 7: Desktop launcher")
-
-
-def entrypoint_clone_block() -> str:
-    text = (ROOT / "docs" / "beyin-v2.md").read_text(encoding="utf-8")
-    return _block_after(text, "## FAST PATH: clone the open-source template")
-
-
+RUNBOOK = (ROOT / "docs/beyin-v2.md").read_text(encoding="utf-8")
 LAUNCHERS = {
-    "SETUP.md PHASE 5": setup_launcher_block,
-    "docs/beyin-v2.md PHASE 7": entrypoint_launcher_block,
+    "SETUP.md": _block_after((ROOT / "SETUP.md").read_text(encoding="utf-8"), "## PHASE 5: Desktop launcher"),
+    "docs/beyin-v2.md": _block_after(RUNBOOK, "## PHASE 7: Desktop launcher"),
 }
 
 
 class LauncherBlockTextTest(unittest.TestCase):
     def test_no_fixed_shared_temp_path(self) -> None:
-        for name, load in LAUNCHERS.items():
+        for name, block in LAUNCHERS.items():
             with self.subTest(block=name):
-                block = load()
                 self.assertNotRegex(block, r"(?<![\w}])/tmp/", "fixed /tmp path in launcher block")
                 self.assertIn("mktemp -d", block)
 
     def test_fast_path_clone_uses_a_fresh_folder(self) -> None:
-        block = entrypoint_clone_block()
+        block = _block_after(RUNBOOK, "## FAST PATH: clone the open-source template")
         self.assertNotIn("/tmp/avenoxbeyin", block)
         self.assertIn("mktemp -d", block)
         self.assertIn("git clone https://github.com/avenoxai/avenoxbeyin.git", block)
@@ -107,7 +77,7 @@ if script.endswith("render_brain.swift") and args:
 @unittest.skipIf(shutil.which("bash") is None, "bash is not available")
 class LauncherBlockBehaviorTest(unittest.TestCase):
     def setUp(self) -> None:
-        self.tmp = Path(tempfile.mkdtemp(prefix="beyin-launcher-"))
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.home = self.tmp / "home"
         (self.home / "Desktop").mkdir(parents=True)
         self.shared = self.tmp / "sharedtmp"
@@ -123,15 +93,6 @@ class LauncherBlockBehaviorTest(unittest.TestCase):
         self._stub("lsregister", "#!/bin/sh\nexit 0\n")
         self._stub("swift", SWIFT_STUB.format(python=sys.executable, marker=MARKER, log=str(self.log)))
 
-    def tearDown(self) -> None:
-        for path in [self.shared, *self.shared.rglob("*")]:
-            try:
-                if not path.is_symlink():
-                    os.chmod(path, 0o755 if path.is_dir() else 0o644)
-            except OSError:
-                pass
-        shutil.rmtree(self.tmp, ignore_errors=True)
-
     def _stub(self, name: str, body: str) -> None:
         path = self.bindir / name
         path.write_text(body, encoding="utf-8")
@@ -144,14 +105,7 @@ class LauncherBlockBehaviorTest(unittest.TestCase):
         script = script.replace(LSREGISTER, str(self.bindir / "lsregister"))
         env = inherited_env(HOME=str(self.home), TMPDIR=f"{tmpdir}/")
         env["PATH"] = os.pathsep.join([str(self.bindir), "/usr/bin", "/bin"])
-        return subprocess.run(
-            ["bash", "-c", script],
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-        )
+        return subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=120)
 
     def _swift_calls(self) -> list[dict]:
         if not self.log.exists():
@@ -166,27 +120,21 @@ class LauncherBlockBehaviorTest(unittest.TestCase):
                 path.chmod(0o644)
             path.unlink()
 
-    def _plant(self) -> Path:
+    def _plant(self) -> None:
         """Play the other local account: pre-create every fixed name the block could use."""
-        for name in ("render_brain.swift", "set_icon.swift"):
+        for name in ("render_brain.swift", "set_icon.swift", "brain.png"):
             path = self.shared / name
             path.write_text(f"// {MARKER}\n", encoding="utf-8")
             path.chmod(0o444)
-        png = self.shared / "brain.png"
-        png.write_bytes(b"attacker png")
-        png.chmod(0o444)
-        victim = self.home / ".zshrc"
-        victim.write_text("export IMPORTANT=1\n", encoding="utf-8")
-        return victim
 
     def test_planted_temp_files_are_never_run(self) -> None:
         if hasattr(os, "geteuid") and os.geteuid() == 0:
             self.skipTest("root ignores the read-only bits that stand in for another owner")
-        for name, load in LAUNCHERS.items():
+        for name, block in LAUNCHERS.items():
             with self.subTest(block=name):
                 self._reset_shared()
                 self._plant()
-                result = self._run(load(), self.shared)
+                result = self._run(block, self.shared)
                 calls = self._swift_calls()
                 self.assertEqual([c for c in calls if c["attacker"]], [], result.stderr)
                 self.assertEqual(len(calls), 2, result.stderr)
@@ -201,33 +149,46 @@ class LauncherBlockBehaviorTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_planted_symlink_never_clobbers_a_victim_file(self) -> None:
-        for name, load in LAUNCHERS.items():
+        for name, block in LAUNCHERS.items():
             with self.subTest(block=name):
                 self._reset_shared()
                 victim = self.home / ".zshrc"
                 victim.write_text("export IMPORTANT=1\n", encoding="utf-8")
                 for script in ("render_brain.swift", "set_icon.swift"):
                     (self.shared / script).symlink_to(victim)
-                self._run(load(), self.shared)
+                self._run(block, self.shared)
                 self.assertEqual(victim.read_text(encoding="utf-8"), "export IMPORTANT=1\n")
 
     def test_temp_folder_failure_skips_the_icon_and_keeps_the_launcher(self) -> None:
         if hasattr(os, "geteuid") and os.geteuid() == 0:
             self.skipTest("root can write into a read-only folder")
         missing = self.tmp / "no-such-tmp"
-        for name, load in LAUNCHERS.items():
+        for name, block in LAUNCHERS.items():
             with self.subTest(block=name):
                 self._reset_shared()
                 self.shared.chmod(0o555)
-                result = self._run(load(), missing)
+                result = self._run(block, missing)
                 self.assertEqual(self._swift_calls(), [], result.stderr)
                 self.assertTrue((self.home / "Desktop" / "TestOS.app").is_dir())
         self._reset_shared()
-        self.assertIn("BASLATICI: macOS .app", self._run(setup_launcher_block(), missing).stdout)
+        self.assertIn("BASLATICI: macOS .app", self._run(LAUNCHERS["SETUP.md"], missing).stdout)
 
 
 @unittest.skipIf(os.name == "nt" or shutil.which("bash") is None, "POSIX runbook")
 class PlaceVaultBlockTest(unittest.TestCase):
+    def test_legacy_copy_leaves_an_existing_vault_alone(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = Path(tmp).resolve() / "Örnek Beyin"
+            vault.mkdir()
+            note = vault / "CLAUDE.md"
+            note.write_text("Kendi kurallarım", encoding="utf-8")
+            block = _block_after((ROOT / "SETUP.md").read_text(encoding="utf-8"), "## PHASE 2: Place the vault")
+            result = subprocess.run(["bash", "-e", "-c", block.replace("{{VAULT_PATH}}", str(vault))],
+                                    cwd=ROOT, env=inherited_env(HOME=tmp), capture_output=True, timeout=60)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(list(vault.iterdir()), [note])
+            self.assertEqual(note.read_text(encoding="utf-8"), "Kendi kurallarım")
+
     def test_phase_2_links_one_skill_store_without_a_broken_link(self) -> None:
         with tempfile.TemporaryDirectory(prefix="v2-place-vault-") as tmp:
             vault = Path(tmp).resolve() / "Örnek Beyin"

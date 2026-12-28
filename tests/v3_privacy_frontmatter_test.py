@@ -107,6 +107,31 @@ class PrivacyFrontmatterTest(unittest.TestCase):
                 self.assertEqual(self.records(), [])
                 self.assertEqual('HISTORY_CANARY' in json.dumps(self.engine.store.history('dava')), shown)
 
+    def test_history_of_refused_notes_and_their_filenames(self):
+        # A sync while typing can see an unfinished list beside the only privacy mark.
+        for text, shown in (('---\nkişiye özel:\n etiket: [ev,\n izin: yok\n---\n', False),
+                            ('---\nek:\n  kişiye özel: evet\n  tags: [ev,\n---\n', False),
+                            ('---\nkişiye özel:\n  - evet\n  - [\n---\n', False),
+                            (unicodedata.normalize('NFD', '---\nözet: x\nkilitli: evet\ntags: [ev,\n---\n'), False),
+                            ('---\ntags: [work\n---\n', True),
+                            ('---\nvisibility: public\nproject: [a, b]\n---\nZirkon.\n', True),
+                            ('<<<<<<< HEAD\na\n=======\nb\n>>>>>>> other\n', True)):
+            with self.subTest(text=text):
+                self.write_note('notes/Dava.md', '---\nid: dava\n---\nZirkon HISTORY_CANARY.\n')
+                self.engine.sync()
+                self.assertTrue(self.engine.store.history('dava'))
+                self.write_note('notes/Dava.md', text)
+                warnings = self.engine.sync()['warnings']
+                self.assertIn('notes/Dava.md', [w['source'] for w in warnings])
+                agent, _ = beyin_v3.agent_sync_warnings(warnings)
+                self.assertEqual('Dava.md' in json.dumps(agent), shown)
+                self.assertEqual('HISTORY_CANARY' in json.dumps(self.engine.store.history('dava')), shown)
+
+    def test_an_unfinished_header_at_the_read_limit_is_not_named(self):
+        self.write_note('notes/Dava.md', '---\n'.ljust(beyin_v3_sync.FRONT_LIMIT, '#'))
+        warnings, _ = beyin_v3.agent_sync_warnings(self.engine.sync()['warnings'])
+        self.assertEqual([w.get('source') for w in warnings], [None])
+
     def test_a_private_note_sync_reads_no_text_from_is_not_named_or_served(self):
         forms = {'utf-16': lambda text: text.encode('utf-16'),
                  'latin-5': lambda text: text.encode('iso-8859-9'), 'too large': lambda text: text.encode() + b'x' * (16 * 1024 * 1024)}
@@ -120,14 +145,22 @@ class PrivacyFrontmatterTest(unittest.TestCase):
                     self.assertEqual(warning.get('kind') != 'privacy_refused', shown)
                     self.assertEqual('HISTORY_CANARY' in json.dumps(self.engine.store.history('dava')), shown)
 
+    def test_a_quoted_privacy_hashtag_before_plain_words_still_warns_or_withholds(self):
+        self.write_note('notes/aile.md', '---\ntags: "#ÖZEL aile"\nup: [[Aile]]\n---\nZirkon piknik.\n')
+        self.write_note('notes/gezi.md', '---\ntags: "#gizli gezi"\n---\nZirkon yürüyüş.\n')
+        warnings = self.engine.sync()['warnings']
+        self.assertEqual([r['source'] for r in self.records()], ['notes/gezi.md'])
+        self.assertEqual({w['source']: w.get('kind') for w in warnings},
+                         {'notes/aile.md': 'privacy_refused', 'notes/gezi.md': 'privacy_frontmatter'})
+
     def test_private_looking_property_that_hides_nothing_is_said(self):
         hinted = {
             'level.md': 'gizlilik: gizli', 'level-tr.md': 'Gizlilik: Özel', 'view.md': 'GÖRÜNÜRLÜK: GİZLİ',
             'privacy.md': 'privacy: private', 'access.md': 'access: private', 'is.md': 'is_private: true',
-            'is-camel.md': 'isPrivate: evet', 'note.md': 'gizli-not: evet', 'tags.md': 'tags: "#ev #gizli"',
+            'is-camel.md': 'isPrivate: evet', 'note.md': 'gizli-not: evet',
             'json.md': '{"is_private": true}', 'json-level.md': '{"title": "Not", "Gizlilik": "gizli"}',
             'hassas.md': 'hassas: evet', 'kisisel.md': 'Kişisel: true', 'secret.md': 'secret: true',
-            'sensitive.md': 'sensitive: yes', 'etiket.md': 'etiketler: [ev, özel]', 'etiket-tek.md': 'Etiket: "#gizli/aile"',
+            'sensitive.md': 'sensitive: yes',
             # Another warning about the same header does not replace it.
             'remote.md': 'remote-allowed: true\nis_private: true', 'trust.md': 'Trusted: no\ngizlilik: gizli',
             'json-remote.md': '{"Remote_Allowed": false, "is_private": true}',
@@ -139,7 +172,8 @@ class PrivacyFrontmatterTest(unittest.TestCase):
             'etiket-ev.md': 'etiketler: [ev, özel gün]', 'secret-no.md': 'secret: false',
         }
         # Kept private by an alias: saying that it is not would be wrong.
-        hidden = {'alias.md': 'private: true\nis_private: true', 'json-alias.md': '{"gizli": true, "is_private": true}'}
+        hidden = {'alias.md': 'private: true\nis_private: true', 'json-alias.md': '{"gizli": true, "is_private": true}',
+                  'tags.md': 'tags: "#ev #gizli"', 'etiket.md': 'etiketler: [ev, özel]', 'etiket-tek.md': 'Etiket: "#gizli/aile"'}
         for name, line in {**hinted, **silent, **hidden}.items():
             self.write_note('notes/' + name, f'---\n{line}\n---\nZirkon kaydı {name}.\n')
         result = self.engine.sync()
@@ -258,11 +292,21 @@ class PrivacyFrontmatterTest(unittest.TestCase):
         # Warm sync retains the warnings too.
         self.assertEqual({w['source'] for w in self.engine.sync()['warnings']}, {rel for rel, _ in private_tag_cases})
 
+    def test_single_quoted_words_after_each_other_never_open_a_note(self):
+        fronts = ("tags: 'private', 'finans'", "tags: 'ev' 'gizli'", "tags: 'ev', iş, 'gizli'", "tags: 'ev'; 'gizli'", "trust: 'untrusted', 'web'")
+        for number, front in enumerate(fronts):
+            self.write_note(f'notes/{number}.md', f'---\ntitle: Terapi\n{front}\n---\nZirkon.\n')
+        self.write_note('notes/liste.md', "---\ntitle: 'Ali'nin listesi'\ntags: 'ev'\n---\nZirkon.\n")
+        report = self.engine.sync()
+        self.assertEqual({w['source'] for w in report['warnings']}, {f'notes/{number}.md' for number in range(len(fronts))})
+        self.assertEqual({r['source'] for r in self.records(audience='internal')}, {'notes/liste.md'})
+
     def test_conflicting_visibility_keys_fail_safe_to_private_with_warning(self):
         cases = [
             ('notes/conflict-yaml.md', '---\nvisibility: internal\nVisibility: private\n---\nZirkon CONFLICT_YAML_CANARY.\n'),
             ('notes/conflict-pub-int.md', '---\nvisibility: public\nVISIBILITY: internal\n---\nZirkon CONFLICT_PI_CANARY.\n'),
             ('notes/conflict-invalid.md', '---\nvisibility: internal\nVisibility: secret\n---\nZirkon CONFLICT_INV_CANARY.\n'),
+            ('notes/conflict-alias.md', '---\nvisibility: internal\nVisibility: private\nözel: true\n---\nZirkon.\n'),
             ('notes/conflict-json-case.md', '---\n{"visibility": "internal", "Visibility": "private"}\n---\nZirkon CONFLICT_JC_CANARY.\n'),
             ('notes/conflict-json-dup.md', '---\n{"visibility": "private", "visibility": "internal"}\n---\nZirkon CONFLICT_JD_CANARY.\n'),
         ]
@@ -716,6 +760,15 @@ class PrivacyNormalizationInvariantTest(unittest.TestCase):
         metadata, _ = beyin_v3_sync.parse('---\ntitle: X\nVisibility: Private\nstatus: active\n---\nb\n')
         self.assertEqual(list(metadata.items()), [('title', 'X'), ('visibility', 'private'), ('status', 'active')])
 
+    def test_agreeing_visibility_keys_keep_the_value_and_first_position(self):
+        for value in ('private', 'public'):
+            text = f'---\ntitle: A\nVisibility: {value.upper()}\nproject: X\nvisibility: {value}\n---\nZirkon.\n'
+            metadata, _, warnings, conflict = beyin_v3_sync._parse_frontmatter(text)
+            self.assertFalse(conflict)
+            self.assertEqual(list(metadata.items()), [('title', 'A'), ('visibility', value), ('project', 'X')])
+            self.assertEqual(len(warnings), 1)
+            self.assertIn('duplicate visibility', warnings[0])
+
     def test_any_privacy_signal_makes_the_note_private_with_a_warning(self):
         count = 0
         for neutral in self.neutral_grid():
@@ -882,10 +935,11 @@ class PrivacyAliasBackgroundAndReplayTest(unittest.TestCase):
         create(engine, {'source': 'notes/Sayfam.md', 'expected_sha256': None, 'title': 'Sayfam', 'project': None,
                         'selections': [{'source': 'notes/seans.md', 'fields': [
                             {'field': 'facts.tarih', 'label': 'Tarih', 'editable': False}]}]})
-        self.write('notes/seans.md', '---\n' + front % '"visibility": "private", ' + '\n---\nZirkon\n')
         self.write('notes/acik.md', 'Zirkon açık\n')
-        found = yakala._agent_note_search(self.vault, 'Zirkon', state=self.state)
-        self.assertEqual([m['path'] for m in found['matches']], ['notes/acik.md'])
+        for marker in ('"visibility": "private", ', '"etiketler": "#ev #özel", '):
+            self.write('notes/seans.md', '---\n' + front % marker + '\n---\nZirkon\n')
+            found = yakala._agent_note_search(self.vault, 'Zirkon', state=self.state)
+            self.assertEqual([m['path'] for m in found['matches']], ['notes/acik.md'], marker)
 
     def test_yakala_background_job_does_not_read_alias_private_notes(self):
         import beyin_v3_yakala as yakala
@@ -1011,7 +1065,7 @@ class PrivacyAliasAgentOutputTest(unittest.TestCase):
     """Only `sync` names a note kept private by a non-standard spelling; every output an agent reads
     carries the count, as it never names a `visibility: private` note (#963)."""
 
-    TITLES = ('Saglik Raporu', 'Terapi Seansi', 'Banka Sifresi')
+    TITLES = ('Saglik Raporu', 'Terapi Seansi', 'Banka Sifresi', 'Etiketcanary')
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='beyin-privacy-alias-output-')
@@ -1022,6 +1076,7 @@ class PrivacyAliasAgentOutputTest(unittest.TestCase):
             'notes/Saglik Raporu.md': '---\nprivate: true\n---\nZirkon kan degerleri.\n',
             'notes/Terapi Seansi.md': '---\ntags: [gizli]\n---\nZirkon seans.\n',
             'notes/Banka Sifresi.md': '---\nVisibility: private\n---\nZirkon banka.\n',
+            'notes/Etiketcanary.md': '---\netiketler: "#ev #özel/Konucanary"\n---\nZirkon Metincanary.\n',
             # An unknown visibility value is still refused and named, so every sync is degraded.
             'notes/broken.md': '---\nvisibility: secret\n---\nZirkon kirik.\n',
             'notes/open.md': 'Zirkon acik not.\n',
@@ -1043,9 +1098,9 @@ class PrivacyAliasAgentOutputTest(unittest.TestCase):
         return str(path)
 
     def assert_count_only(self, label, proc, source_sync):
-        for title in self.TITLES:
+        for title in (*self.TITLES, 'Konucanary', 'Metincanary'):
             self.assertNotIn(title, proc.stdout + proc.stderr, label)
-        self.assertEqual(source_sync.get('privacy_frontmatter_count'), 3, (label, source_sync))
+        self.assertEqual(source_sync.get('privacy_frontmatter_count'), len(self.TITLES), (label, source_sync))
         # The refused unknown visibility value stays counted and actionable, without its path:
         # the user probably meant to hide that note, and its path is its title.
         self.assertEqual([(w.get('source'), w.get('kind')) for w in source_sync['warnings']],
@@ -1143,7 +1198,7 @@ class PrivacyAliasAgentOutputTest(unittest.TestCase):
         synced = json.loads(self.cli('sync').stdout)
         self.assertEqual(synced['status'], 'degraded')
         self.assertEqual(sorted(w['source'] for w in synced['warnings'] if w.get('kind') == 'privacy_frontmatter'),
-                         ['notes/Banka Sifresi.md', 'notes/Saglik Raporu.md', 'notes/Terapi Seansi.md'])
+                         sorted(f'notes/{name}.md' for name in self.TITLES))
 
         proc = self.cli('note-create', '--file', self.request('nc.json', {'source': 'notes/new.md', 'text': 'Zirkon yeni.'}))
         created = json.loads(proc.stdout)

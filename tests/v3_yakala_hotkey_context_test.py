@@ -1,10 +1,3 @@
-"""The macOS hotkey hands the page context to the capture window without putting it on argv.
-
-Any local account reads every process's arguments with `ps`, and the window process lives as
-long as the user is typing. The page URL (with tokens in its query), title and Finder paths
-must reach the window over a pipe. Carbon, the AX reader and the window are stubbed: no hotkey is
-registered and no window opens.
-"""
 import ctypes
 import io
 import json
@@ -12,24 +5,16 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import threading
-import unittest
 from unittest.mock import MagicMock, patch
 
-from v3_package_helpers import isolate_user_state
-
-ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = ROOT / 'template/.claude/scripts'
-sys.path.insert(0, str(SCRIPTS))
-import beyin_v3_yakala as yakala  # noqa: E402
-isolate_user_state(yakala)
+from v3_yakala_helpers import SCRIPTS, YakalaCase, yakala
+from v3_yakala_window_helpers import dialog_prompt
 
 SECRET = 'HOTKEYCANARY7731'
 CONTEXT = {'uygulama': 'Safari', 'bundle': 'com.apple.Safari', 'schema': 2,
            'url': 'https://accounts.example.com/reset?token=' + SECRET,
            'baslik': 'Sifre sifirla ' + SECRET, 'dosyalar': ['/Users/kisi/Gizli/' + SECRET + '.pdf']}
-
 
 class FakeProcess:
     def __init__(self):
@@ -43,22 +28,12 @@ class FakeProcess:
         for stream in (self.stdin, self.output):
             stream.close()
 
-
-class HotkeyContextTest(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.vault = Path(self.tmp.name) / 'vault'
-        self.vault.mkdir()
-        self.state = Path(self.tmp.name) / 'state'
-
+class HotkeyContextTest(YakalaCase):
     def press(self):
-        """Runs the real listener once: the stubbed Carbon loop fires the hotkey callback."""
         carbon, spawned = MagicMock(), []
         carbon.InstallEventHandler.return_value = carbon.RegisterEventHotKey.return_value = 0
         carbon.InstallEventHandler.side_effect = lambda target, callback, *rest: setattr(carbon, 'callback', callback) or 0
         carbon.RunApplicationEventLoop.side_effect = lambda: carbon.callback(None, None, None)
-
         def popen(argv, **options):
             process = FakeProcess()
             self.addCleanup(process.close)
@@ -96,7 +71,6 @@ class HotkeyContextTest(unittest.TestCase):
         sent = process.received()
         self.assertLessEqual(len(sent), yakala.WIN_MESSAGE_LIMIT)
         self.assertEqual(json.loads(sent), CONTEXT)
-        # The window started exactly as the listener starts it receives the same context.
         environ = {key: value for key, value in (options.get('env') or {}).items() if key not in os.environ}
         self.assertEqual(self.open_window(argv[2:], environ, sent), CONTEXT)
 
@@ -117,22 +91,11 @@ class HotkeyContextTest(unittest.TestCase):
             with self.subTest(size=len(payload)):
                 self.assertEqual(self.open_window(argv[2:], environ, payload), {'okundu': 'pencerede'})
 
-
-class NoTkinterDialogTest(unittest.TestCase):
-    """Without tkinter the window asks through an osascript dialog that stays open while the user
-    types; the page it shows must not be on that process's argv either."""
-
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.vault = Path(self.tmp.name) / 'vault'
-        self.vault.mkdir()
-        self.state = Path(self.tmp.name) / 'state'
-
+class NoTkinterDialogTest(YakalaCase):
     def open_window(self, context, answer=b'', code=1):
-        """The real `pencere`, started the way the listener starts it, on a Python without tkinter."""
+        """The real `pencere`, started the way the listener starts it, on a Python without tkinter
+        -> (the dialog's options, the prompt it shows, the capture mock)."""
         calls = []
-
         def run(argv, **options):
             calls.append((list(argv), options))
             return subprocess.CompletedProcess(argv, code, answer, b'')
@@ -146,43 +109,20 @@ class NoTkinterDialogTest(unittest.TestCase):
             yakala.main(['pencere', '--vault', str(self.vault)], vault=self.vault, state=self.state)
         dialogs = [call for call in calls if call[0][:1] == ['/usr/bin/osascript']]
         self.assertEqual(len(dialogs), 1, 'the no-tkinter window must ask through one dialog')
-        return dialogs[0], save
-
-    @staticmethod
-    def shown(script):
-        """The prompt as AppleScript reads it back from the one string literal the script starts with."""
-        head = 'set argv to {"'
-        assert script.startswith(head), script[:80]
-        text, index = [], len(head)
-        while script[index] != '"':
-            if script[index] == '\\':
-                index += 1
-            text.append(script[index])
-            index += 1
-        assert script[index:index + 2] == '"}', script[index:index + 20]
-        return ''.join(text), script[index + 2:]
+        argv, options = dialogs[0]
+        self.assertEqual(argv, ['/usr/bin/osascript', '-'])  # so the page is not on it
+        prompt, rest = dialog_prompt(options['input'].decode('utf-8'))
+        self.assertEqual(rest, '"}\n' + yakala._MAC_FALLBACK_SCRIPT)
+        return options, prompt, save
 
     def test_page_shown_by_the_dialog_is_not_on_its_argv(self):
-        (argv, options), save = self.open_window(CONTEXT)
-        for part in argv:
-            self.assertNotIn(SECRET, str(part))
-        self.assertEqual(argv, ['/usr/bin/osascript', '-'])
+        options, prompt, save = self.open_window(CONTEXT)
         self.assertEqual(options['timeout'], 300)
-        prompt, rest = self.shown(options['input'].decode('utf-8'))
         self.assertEqual(prompt.splitlines()[:2], ['Kaydedilecek sayfa:', CONTEXT['url']])
-        self.assertEqual(rest, '\n' + yakala._MAC_FALLBACK_SCRIPT)
         save.assert_not_called()  # Cancel still saves nothing
 
     def test_dialog_answer_still_saves_and_hostile_names_stay_inside_the_literal(self):
         hostile = '/Users/kisi/Belgeler/a"} & (do shell script "id") & {"\\b ' + SECRET + '.pdf'
-        (argv, options), save = self.open_window({'uygulama': 'Finder', 'dosyalar': [hostile]}, b'bir neden\n', 0)
-        self.assertEqual(argv, ['/usr/bin/osascript', '-'])
-        prompt, rest = self.shown(options['input'].decode('utf-8'))
+        _, prompt, save = self.open_window({'uygulama': 'Finder', 'dosyalar': [hostile]}, b'bir neden\n', 0)
         self.assertEqual(prompt, 'Neden kaydediyorsun?\n' + Path(hostile).name)
-        self.assertEqual(rest, '\n' + yakala._MAC_FALLBACK_SCRIPT)
-        self.assertEqual(save.call_args.kwargs['files'], [hostile])
-        self.assertEqual(save.call_args.kwargs['why'], 'bir neden')
-
-
-if __name__ == '__main__':
-    unittest.main()
+        self.assertEqual((save.call_args.kwargs['files'], save.call_args.kwargs['why']), ([hostile], 'bir neden'))

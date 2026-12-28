@@ -22,8 +22,6 @@ import beyin_v3_yakala
 
 
 class BrieflyLockedTargetTest(unittest.TestCase):
-    """Cards, settings and the installer wait out a short Windows lock like sync and update do."""
-
     def writers(self, root):
         state = root / 'state'
         state.mkdir()

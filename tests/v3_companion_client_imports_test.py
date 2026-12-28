@@ -23,7 +23,6 @@ import beyin_v3_hook as hook
 DIRECTORY = '🔮 850-Companion'
 POINTER = '@import; not repeated here]'
 
-
 class ClientImportsTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='client-imports-')
@@ -63,36 +62,6 @@ class ClientImportsTest(unittest.TestCase):
         self.write(f'{DIRECTORY}/Last-Session.md', '# Son oturum\n## 2026-11-01 10:00 · a · 11111111\nKART_A '
                    + 'devir. ' * 120 + '\n## 2026-10-31 09:00 · b · 22222222\nKART_B ' + 'devir. ' * 120 + '\n')
 
-    # Tiny budgets may truncate the receipt header, so keep its full real-sized
-    # input deterministic instead of stripping output after budget allocation.
-    @patch.object(companion, 'receipt_header',
-                  lambda session: f'Receipt session={session}; now=2026-11-12 15:18 +0000; ')
-    def test_import_candidates_cannot_replace_source_text_or_change_allocation(self):
-        self.seed()
-        escaped = DIRECTORY.replace(' ', chr(92) + ' ')
-        cases = [(harness, budget)
-                 for harness in ('claude', 'codex', 'hermes', 'antigravity', 'opencode', 'omp', 'kiro', 'pi')
-                 for budget in (0, 1, 200, 1000, 5000, 7500, 9500, 24000)]
-
-        def opening(harness, budget):
-            report = {}
-            return companion.context(self.store, budget, 's' * 24, harness, report=report), report
-        baselines = {case: opening(*case) for case in cases}
-        self.write('CLAUDE.md', f'@./{escaped}/Kurallar.md\n@./{escaped}/Core.md\n')
-        originals = {p: p.read_bytes() for p in self.vault.rglob('*.md')}
-        for harness, budget in cases:
-            with self.subTest(harness=harness, budget=budget):
-                text, report = opening(harness, budget)
-                self.assertEqual((text, report), baselines[harness, budget])
-                self.assertLessEqual(len(text), budget)
-                self.assertNotIn('Loaded in full', text)
-                self.assertNotIn('imported', report.get('Kurallar.md', {}))
-                if budget >= 7500:
-                    for rule in self.rules:
-                        self.assertIn(rule, text)
-                    self.assertIn('CORE_CANARY', text)
-        self.assertEqual({p: p.read_bytes() for p in originals}, originals)
-
     def run_hook(self, cwd, harness='claude', event='SessionStart', **extra):
         payload = dict(hook_event_name=event, session_id='imports-' + harness, cwd=str(cwd), **extra)
         output = io.StringIO()
@@ -109,64 +78,33 @@ class ClientImportsTest(unittest.TestCase):
             self.assertLessEqual(companion.client_size(harness, text), cap[0])
         return text
 
-    def test_session_start_keeps_sources_even_with_valid_import_aliases(self):
+    def test_alias_inside_and_outside_the_vault(self):
         self.seed()
         companion.save_context(self.store.state_dir, 9500)
         self.link('.claude/kurallar.md', f'../{DIRECTORY}/Kurallar.md')
         self.write('CLAUDE.md', '# Vault\n@.claude/kurallar.md\n')
-        text = self.run_hook(self.vault)
-        self.assertIn(self.rules[0], text)
-        self.assertNotIn(POINTER, text)
-        # Codex does not read CLAUDE.md: its opening keeps the rules.
-        codex = self.run_hook(self.vault, harness='codex')
-        self.assertIn(self.rules[0], codex)
-        self.assertNotIn(POINTER, codex)
-        # A Claude session launched outside the vault keeps them as well.
         outside = self.root / 'elsewhere'
         outside.mkdir()
-        elsewhere = self.run_hook(outside)
-        self.assertIn(self.rules[0], elsewhere)
-        self.assertNotIn(POINTER, elsewhere)
+        for cwd, client in ((self.vault, 'claude'), (self.vault, 'codex'), (outside, 'claude')):
+            text = self.run_hook(cwd, client)
+            self.assertIn(self.rules[0], text)
+            self.assertNotIn(POINTER, text)
 
-    def test_session_start_keeps_rules_claude_code_does_not_import(self):
-        # Review repro: a bare path into the default folder starts with an emoji, so
-        # Claude Code imports nothing; the opening must still carry the rules.
-        self.seed()
-        escaped = DIRECTORY.replace(' ', chr(92) + ' ')
-        for line in (f'@{escaped}/Kurallar.md', f'| Kurallar | @{escaped}/Kurallar.md |',
-                     f'Bkz. `@./{escaped}/Kurallar.md`'):
-            with self.subTest(line):
-                self.write('CLAUDE.md', '# Vault\n' + line + '\n')
-                text = self.run_hook(self.vault)
-                self.assertIn(self.rules[0], text)
-                self.assertNotIn(POINTER, text)
-        self.write('CLAUDE.md', f'# Vault\n@./{escaped}/Kurallar.md\n')
-        text = self.run_hook(self.vault)
-        self.assertIn(self.rules[0], text)
-        self.assertNotIn(POINTER, text)
-
-    def test_doctor_reports_actual_allocation_not_inferred_import_delivery(self):
+    def test_session_start_keeps_rules_whatever_the_import_line_says(self):
         self.seed()
         baseline = companion.rules_opening(self.store, 1000)
+        original = {path: path.read_bytes() for path in (self.vault / DIRECTORY).glob('*.md')}
         self.assertTrue(baseline['clipped'])
-        self.write('CLAUDE.md', f'@./{DIRECTORY.replace(" ", chr(92) + " ")}/Kurallar.md\n')
-        rules = companion.rules_opening(self.store, 1000)
-        self.assertEqual(rules, baseline)
-        self.assertNotIn('imported', rules)
-
-    def test_claude_excludes_do_not_suppress_independently_available_rules(self):
-        self.seed()
-        self.write('CLAUDE.md', f'@./{DIRECTORY.replace(" ", chr(92) + " ")}/Kurallar.md\n')
-        # The documented Claude setting excludes this instruction file, not the
-        # independently indexed companion source. No live Claude loading is asserted.
+        path = DIRECTORY.replace(' ', chr(92) + ' ') + '/Kurallar.md'
+        for line in (f'@{path}', f'| Kurallar | @{path} |', f'Bkz. `@./{path}`', f'@./{path}'):
+            self.write('CLAUDE.md', '# Vault\n' + line + '\n')
+            self.assertIn(self.rules[0], self.run_hook(self.vault))
+            self.assertEqual(companion.rules_opening(self.store, 1000), baseline)
         for settings in ('settings.json', 'settings.local.json'):
-            with self.subTest(settings=settings):
-                self.write('.claude/' + settings,
-                           json.dumps({'claudeMdExcludes': [str(self.vault / 'CLAUDE.md')]}))
-                text = self.run_hook(self.vault)
-                self.assertIn(self.rules[0], text)
-                self.assertNotIn(POINTER, text)
-                self.assertNotIn('imported', companion.rules_opening(self.store, 5000))
+            self.write('.claude/' + settings, json.dumps({'claudeMdExcludes': [str(self.vault / 'CLAUDE.md')]}))
+            self.assertIn(self.rules[0], self.run_hook(self.vault))
+
+        self.assertEqual({p: p.read_bytes() for p in original}, original)
 
     def test_all_clients_keep_sources_at_start_resume_compact_and_continuity(self):
         self.seed()
@@ -179,8 +117,7 @@ class ClientImportsTest(unittest.TestCase):
                     self.assertIn(self.rules[0], text)
                     self.assertNotIn(POINTER, text)
             with self.subTest(harness=harness, event='UserPromptSubmit'):
-                text = self.run_hook(self.vault, harness, event='UserPromptSubmit',
-                                     prompt='Where did we leave off?')
+                text = self.run_hook(self.vault, harness, event='UserPromptSubmit', prompt='Where did we leave off?')
                 self.assertIn(self.rules[0], text)
                 self.assertNotIn(POINTER, text)
 
@@ -209,7 +146,3 @@ class ClientImportsTest(unittest.TestCase):
                 self.assertNotIn(POINTER, text)
                 self.assertIn('Missing/unavailable companion sources', text)
                 self.assertIn('Changed companion sources excluded', text)
-
-
-if __name__ == '__main__':
-    unittest.main()

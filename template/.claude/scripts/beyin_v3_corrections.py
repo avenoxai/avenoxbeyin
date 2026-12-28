@@ -45,7 +45,7 @@ _FILE = _pattern(r'([a-z]+)-([0-9a-f]{24})\.json')
 CUES = _pattern(
     r"^\W*hayir\b|\byanlis (anladin|yaptin|oldu|olmus|yazdin|soyledin)|\boyle degil\b|\bbundan sonra\b"
     r"|\bher zaman\b|\btercih ediyorum\b|\btercihim\b|\bistemiyorum\b|\bdemistim\b|\bsoylemistim\b"
-    r"|^\W*no[,.!]|\bthat['’]?s wrong\b|\byou got it wrong\b|\bfrom now on\b|\bi prefer\b|\bi told you\b")
+    r"|^\W*(?:no[,.!]|that is wrong\b)|\bthat['’]?s wrong\b|\byou got it wrong\b|\bfrom now on\b|\bi prefer\b|\bi told you\b")
 MAX_PROMPT_CHARS = 500
 
 
@@ -195,26 +195,22 @@ def unsaved_sessions(vault, state, current=None, now=None):
     folder = Path(state) / FOLDER
     try:
         _unlinked(folder)
-        if not folder.is_dir():
-            return []
-        with os.scandir(folder) as listing:
-            entries = list(listing)
+        names = set(os.listdir(folder))
     except (OSError, ValueError):
         return []
     now = time.time() if now is None else now
-    names = {entry.name for entry in entries}
     rules = ledger = None
     found = []
-    for entry in entries:
-        match = _FILE.fullmatch(entry.name)
-        if not match or match.groups() == current or entry.name[:-5] + '.optout' in names:
+    for name in names:
+        match = _FILE.fullmatch(name)
+        if not match or match.groups() == current or name[:-5] + '.optout' in names:
             continue
         harness, session = match.groups()
         try:
-            info = os.lstat(entry.path)  # entry.stat() also has a cloud file's tag
+            info = os.lstat(folder / name)
             if not stat.S_ISREG(info.st_mode) or _is_link_or_reparse(info):
                 continue
-            value = _read(entry.path)
+            value = _read(folder / name)
             last = value.get('last') if isinstance(value, dict) else None
             if (type(last) not in (int, float) or not math.isfinite(last) or not isinstance(value.get('rules'), str)
                     or not 0 <= now - last <= CUE_WINDOW_DAYS * 86400):

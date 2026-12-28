@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 import posixpath
 import re
 import sys
@@ -11,13 +12,7 @@ import unicodedata
 from urllib.parse import unquote
 
 
-# --- AYAR ---------------------------------------------------------------------
-ATLA_KLASOR = {
-    ".git",
-    ".claude",
-    ".obsidian",
-    "node_modules",
-}
+ATLA_KLASOR = {".git", ".claude", ".obsidian", "node_modules"}
 # Arsiv taranmaz ama oradaki dosyalar baglanti hedefidir: Obsidian onlari bulur.
 YALNIZ_HEDEF_KLASOR = {"📦 900-Archive"}
 YETIM_MUAF_KLASOR = {"📋 Templates", "daily", "knowledge"}
@@ -36,7 +31,6 @@ YETIM_MUAF_YOL = {
     "🔮 850-Companion/Last-Session.md",
     "🔮 850-Companion/Core.md",
 }
-# ------------------------------------------------------------------------------
 
 # A nested "[" starts the next candidate, so a long run of brackets is scanned in linear time.
 WIKILINK = re.compile(r"\[\[([^\[\]]+)\]\]")
@@ -51,105 +45,55 @@ def _anahtar(value: str) -> str:
     return value.casefold()
 
 
-def _atlanir(path: Path, kok: Path) -> bool:
-    try:
-        parts = path.relative_to(kok).parts
-    except ValueError:
-        return True
-    return any(part in ATLA_KLASOR for part in parts)
-
-
 def _strip_inline_code(line: str) -> str:
     """Strip same-line code spans while respecting escaped opening backticks."""
     if "`" not in line:
         return line
-
-    # An unmatched opener must not rescan the rest of a long line.
-    last_run_ends = {
-        match.end() - match.start(): match.end() for match in re.finditer(r"`+", line)
-    }
-    out: list[str] = []
-    index = 0
-    length = len(line)
-    while index < length:
-        character = line[index]
-        if character == "\\" and index + 1 < length and line[index + 1] in ("\\", "`"):
-            out.append(line[index : index + 2])
-            index += 2
+    ticks = re.compile(r"`+")
+    # Where the last run of each length ends: an unmatched opener must not rescan the rest of a long line.
+    last = {len(run[0]): run.end() for run in ticks.finditer(line)}
+    kept, cursor = [], 0
+    for opener in re.finditer(r"\\[\\`]|`+", line):
+        if opener.start() < cursor or opener[0].startswith("\\"):
             continue
-        if character == "`":
-            run = 1
-            while index + run < length and line[index + run] == "`":
-                run += 1
-            cursor = index + run
-            matched_end: int | None = None
-            last_possible_end = last_run_ends.get(run, cursor)
-            while cursor < last_possible_end:
-                if line[cursor] == "`":
-                    close_run = 1
-                    while cursor + close_run < length and line[cursor + close_run] == "`":
-                        close_run += 1
-                    if close_run == run:
-                        matched_end = cursor + close_run
-                        break
-                    cursor += close_run
-                else:
-                    cursor += 1
-            if matched_end is not None:
-                # Keep brackets separated when a code span lies between them.
-                if (
-                    out
-                    and matched_end < length
-                    and out[-1] + line[matched_end] in ("[[", "]]")
-                ):
-                    out.append(" ")
-                index = matched_end
-                continue
-            out.append(line[index : index + run])
-            index += run
+        size = len(opener[0])
+        if last.get(size, 0) <= opener.end():
             continue
-        out.append(character)
-        index += 1
-    return "".join(out)
+        close = next(run for run in ticks.finditer(line, opener.end()) if len(run[0]) == size)
+        kept.append(line[cursor:opener.start()])
+        cursor = close.end()
+        if kept[-1][-1:] + line[cursor:cursor + 1] in ("[[", "]]"):
+            kept.append(" ")  # keep brackets separated when a code span lies between them
+    return "".join(kept) + line[cursor:]
 
 
 def _wikilink_metni(text: str) -> str:
     """Remove regions where Obsidian does not create graph edges."""
     kept: list[str] = []
-    fence_character: str | None = None
-    fence_length = 0
+    fence = ""
     quoted = False
     column = 0  # where the text of the list item that holds the fence starts
     blank = False
     # read_text normalizes CR and CRLF. Other separators cannot end a fence line.
     for line in text.split("\n"):
         if quoted and not line.lstrip().startswith(">"):
-            fence_character, quoted = None, False  # the callout is over, and its code with it
+            fence, quoted = "", False  # the callout is over, and its code with it
         if column and blank and line.strip() and not line[:column].isspace():
             if not re.match(r"[ \t]*[`~]{3,}[ \t]*$", line):
-                fence_character, column = None, 0  # the same for a list item
+                fence, column = "", 0  # the same for a list item
         blank = not line.strip()
         match = OPEN_FENCE.match(line)
         if match:
             prefix, marker, trailing = match.groups()
-            character = marker[0]
-            if fence_character is None:
-                if character == "~" or "`" not in trailing:
-                    fence_character = character
-                    fence_length = len(marker)
-                    quoted = ">" in prefix
-                    column = len(prefix) if prefix.strip(" \t") and not quoted else 0
+            if fence:
+                if marker.startswith(fence) and quoted == (">" in prefix) and not trailing.strip(" \t"):
+                    fence = ""
                     continue
-            elif (
-                character == fence_character
-                and len(marker) >= fence_length
-                and quoted == (">" in prefix)
-                and not trailing.strip(" \t")
-            ):
-                fence_character = None
-                fence_length = 0
-                continue
-        if fence_character is None:
+            elif marker.startswith("~") or "`" not in trailing:
+                fence = marker
+                quoted = ">" in prefix
+                column = len(prefix) if prefix.strip(" \t") and not quoted else 0
+        if not fence:
             kept.append(line)
     # Comments last: a mermaid "%%" line or a "%%" in inline code opens none.
     text = "\n".join(_strip_inline_code(line) for line in "\n".join(kept).splitlines())
@@ -168,107 +112,59 @@ def _hedef(raw: str) -> str:
     return unquote(target)
 
 
-def _dosyalari_bul(kok: Path) -> tuple[list[Path], list[Path]]:
-    all_files: list[Path] = []
-    notes: list[Path] = []
+def _hedef_haritasi(kok: Path):
+    """({key: files}, notes): every file under each suffix of its path, a note also without .md."""
+    by_path: dict[str, set[Path]] = {}
+    notes = []
     for path in kok.rglob("*"):
-        if _atlanir(path, kok):
+        relative = path.relative_to(kok)
+        if not ATLA_KLASOR.isdisjoint(relative.parts):
             continue
         try:
-            is_file = path.is_file()
+            if not path.is_file():
+                continue
         except OSError:
             continue
-        if not is_file:
-            continue
-        all_files.append(path)
-        if path.suffix.casefold() == ".md" and YALNIZ_HEDEF_KLASOR.isdisjoint(
-            path.relative_to(kok).parts
-        ):
-            notes.append(path)
-    return all_files, notes
-
-
-def _hedef_haritasi(
-    kok: Path,
-    all_files: list[Path],
-) -> dict[str, set[Path]]:
-    by_path: dict[str, set[Path]] = {}
-
-    def add(key: str, path: Path) -> None:
-        by_path.setdefault(_anahtar(key), set()).add(path)
-
-    for path in all_files:
-        relative = path.relative_to(kok)
-        for start in range(len(relative.parts)):
-            add(Path(*relative.parts[start:]).as_posix(), path)
+        forms = [relative]
         if path.suffix.casefold() == ".md":
-            without_suffix = relative.with_suffix("")
-            for start in range(len(without_suffix.parts)):
-                add(Path(*without_suffix.parts[start:]).as_posix(), path)
-    return by_path
-
-
-def _cozumle(
-    kok: Path,
-    kaynak: Path,
-    target: str,
-    by_path: dict[str, set[Path]],
-) -> set[Path]:
-    key = _anahtar(target)
-    candidates = set(by_path.get(key, set()))
-    if not candidates and ("/" in target or target.startswith(".")):
-        source_parent = kaynak.relative_to(kok).parent.as_posix()
-        relative_key = _anahtar(posixpath.normpath(f"{source_parent}/{target}"))
-        candidates.update(by_path.get(relative_key, set()))
-    return candidates
+            forms.append(relative.with_suffix(""))
+            if YALNIZ_HEDEF_KLASOR.isdisjoint(relative.parts):
+                notes.append(relative)
+        for form in forms:
+            for start in range(len(form.parts)):
+                key = "/".join(form.parts[start:])
+                by_path.setdefault(_anahtar(key), set()).add(relative)
+    return by_path, notes
 
 
 def tara(kok: Path):
     """Return (scanned Markdown count, broken links, orphan notes)."""
     kok = kok.resolve()
-    all_files, notes = _dosyalari_bul(kok)
-    by_path = _hedef_haritasi(kok, all_files)
-    note_set = set(notes)
-    gelen = {path: 0 for path in notes}
-    kirik: list[tuple[Path, str]] = []
-
+    by_path, notes = _hedef_haritasi(kok)
+    incoming, broken = set(), []
     for path in notes:
         try:
-            text = path.read_text(encoding="utf-8-sig")
+            text = (kok / path).read_text(encoding="utf-8-sig")
         except (OSError, UnicodeDecodeError):
             continue
         for raw in WIKILINK.findall(_wikilink_metni(text)):
             target = _hedef(raw)
-            if (
-                not target
-                or target.endswith("/")
-                or target.startswith(("http://", "https://"))
-            ):
+            if not target or target.endswith("/") or target.startswith(("http://", "https://")):
                 continue
-            candidates = _cozumle(kok, path, target, by_path)
-            if not candidates:
-                kirik.append((path.relative_to(kok), target))
-                continue
-            # A basename may map to more than one note. Obsidian resolves that
-            # by source proximity. Counting every candidate is conservative:
-            # the advisory orphan report must not invent a false broken chain.
-            for destination in candidates & note_set:
-                if destination != path:
-                    gelen[destination] += 1
+            matches = by_path.get(_anahtar(target))
+            if not matches and ("/" in target or target.startswith(".")):
+                relative = posixpath.normpath(f"{path.parent.as_posix()}/{target}")
+                matches = by_path.get(_anahtar(relative))
+            if matches:
+                # A basename may map to more than one note. Obsidian resolves that by source proximity;
+                # counting every candidate keeps the advisory orphan report from inventing a broken chain.
+                incoming.update(matches - {path})
+            else:
+                broken.append((path, target))
 
-    yetim = [
-        path.relative_to(kok)
-        for path, incoming in gelen.items()
-        if incoming == 0
-        and not any(
-            part in YETIM_MUAF_KLASOR
-            for part in path.relative_to(kok).parts
-        )
-        and path.relative_to(kok).as_posix() not in YETIM_MUAF_YOL
-    ]
-    return len(notes), kirik, sorted(
-        yetim, key=lambda item: str(item).casefold()
-    )
+    orphans = [path for path in notes if path not in incoming and YETIM_MUAF_KLASOR.isdisjoint(path.parts)
+               and path.as_posix() not in YETIM_MUAF_YOL]
+    return len(notes), broken, sorted(orphans, key=lambda path: str(path).casefold())
 
 
 def main() -> None:
@@ -285,28 +181,19 @@ def main() -> None:
         for source, target in shown:
             print(f"  {source} -> [[{target}]]")
         if len(broken) > len(shown):
-            print(
-                f"  ... +{len(broken) - len(shown)} tane daha "
-                "(--tam ile hepsi)"
-            )
+            print(f"  ... +{len(broken) - len(shown)} tane daha (--tam ile hepsi)")
 
-    if orphans:
-        print("\nYETIM NOTLAR (hicbir not buraya baglanmiyor):")
-        if full:
-            for orphan in orphans:
-                print(f"  {orphan}")
-        else:
-            counts: dict[str, int] = {}
-            for orphan in orphans:
-                directory = (
-                    orphan.parts[0] if len(orphan.parts) > 1 else "(kok)"
-                )
-                counts[directory] = counts.get(directory, 0) + 1
-            for directory, count in sorted(
-                counts.items(), key=lambda item: (-item[1], item[0].casefold())
-            ):
-                print(f"  {count:3d}  {directory}")
-            print("  (--tam ile dosya listesi)")
+    if not orphans:
+        return
+    print("\nYETIM NOTLAR (hicbir not buraya baglanmiyor):")
+    if full:
+        for orphan in orphans:
+            print(f"  {orphan}")
+        return
+    counts = Counter(p.parts[0] if len(p.parts) > 1 else "(kok)" for p in orphans)
+    for directory, count in sorted(counts.items(), key=lambda item: (-item[1], item[0].casefold())):
+        print(f"  {count:3d}  {directory}")
+    print("  (--tam ile dosya listesi)")
 
 
 def _selftest() -> None:
@@ -314,21 +201,13 @@ def _selftest() -> None:
 
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
-        (root / "a.md").write_text(
-            "[[b]] ve [[yok-boyle]] ve `[[kod-ornegi]]`",
-            encoding="utf-8",
-        )
+        (root / "a.md").write_text("[[b]] ve [[yok-boyle]] ve `[[kod-ornegi]]`", encoding="utf-8")
         (root / "b.md").write_text("govde", encoding="utf-8")
-        (root / "c.md").write_text(
-            "kimse bana baglanmiyor", encoding="utf-8"
-        )
+        (root / "c.md").write_text("kimse bana baglanmiyor", encoding="utf-8")
         total, broken, orphans = tara(root)
         assert total == 3, total
         assert [target for _, target in broken] == ["yok-boyle"], broken
-        assert [str(orphan) for orphan in orphans] == [
-            "a.md",
-            "c.md",
-        ], orphans
+        assert [str(orphan) for orphan in orphans] == ["a.md", "c.md"], orphans
     print("selftest: gecti")
 
 

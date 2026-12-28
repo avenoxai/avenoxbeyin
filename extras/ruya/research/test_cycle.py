@@ -1,11 +1,7 @@
 """Offline daily rehearsal with synthetic notes and scripted service replies."""
 from contextlib import closing
-from hashlib import sha256
-from pathlib import Path
 import json
 import re
-import sqlite3
-import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -17,11 +13,10 @@ import queue_store
 import research
 import trial
 from corpus import Corpus
-from test_research import _candidate, _skill, _tool_req, _verdict, _revision
+from test_corpus import VaultFixture, ENGINE as RUNTIME
+from test_research import _candidate, _skill, _tool_req, _verdict, _revision, reply
 
 
-import os
-RUNTIME = Path(os.environ["BEYIN_ENGINE_ROOT"])
 PRIVATE = "yalnizyerelcanary"
 COUNTER = "tuzlulukcanary"
 
@@ -62,28 +57,15 @@ def payload(prompt, label):
     )[1])
 
 
-def reply(field, values=(), requests=()):
-    return dict(decision="tool_call" if requests else "finalize", summary="Kurgu deneme",
-                tool_requests=list(requests), **{field: list(values)})
-
-
-class DailyCycle(unittest.TestCase):
+class DailyCycle(VaultFixture):
     def setUp(self):
-        work = tempfile.TemporaryDirectory(prefix="ruya-cycle-")
-        self.addCleanup(work.cleanup)
-        base = Path(work.name).resolve()
-        self.vault, self.state, self.home = (base / name for name in ("vault", "state", "trial"))
-        self.vault.mkdir()
-        self.state.mkdir()
-        self.memory = self.state / "memory.sqlite3"
-        with closing(sqlite3.connect(self.memory)) as db, db:
-            for table in ("records", "receipts"):
-                db.execute(f"CREATE TABLE {table}(id TEXT PRIMARY KEY, payload TEXT)")
+        super().setUp()
+        self.home = self.base / "trial"
         self.note("KirmiziSera", "# Kırmızı sera\n\nKırmızı serada tatlı su ve düşük basınçla sabah sulaması yaprak yanığını durdurdu.")
         self.note("MaviSera", "# Mavi sera\n\nMavi serada tatlı su ile sabah düşük basınç uygulandı. Bir hafta yeni yanık görülmedi.")
         self.note("KuyuSuyu", f"# Kuyu suyu\n\n{COUNTER} Tuzlu kuyu suyuyla bu yöntem başarısız oldu ve yapraklarda tuz birikti.")
         self.note("Private", PRIVATE, remote_allowed=False)
-        self.patches = [
+        for mock in (
             patch.object(engine.settings, 'allowed',return_value=True),
             patch.object(engine.settings, 'path', side_effect=dict(vault=self.vault, state=self.state, trial=self.home).__getitem__),
             patch.object(delivery, "_ENGINE", RUNTIME),
@@ -100,15 +82,14 @@ class DailyCycle(unittest.TestCase):
             patch.object(modelio.subprocess, "Popen", side_effect=lambda *a, **kw: MagicMock()),
             patch.object(modelio, "_connect", side_effect=self.connect),
             patch.object(modelio, "_ask", side_effect=self.ask),
-        ]
-        for mock in self.patches:
-            mock.start()
-            self.addCleanup(mock.stop)
+        ):
+            self.enterContext(mock)
         trial.init(self.home)
         (self.home/'remote-identities.json').write_text('{}',encoding='utf-8')
         with closing(trial.db(self.home)) as db:
             trial.begin(db, self.home)
         self.scenario = "success"
+        StubEmbedding.seen.clear()
         self.model_calls = []
         self.opened = []
         self.jev_calls = []
@@ -116,14 +97,7 @@ class DailyCycle(unittest.TestCase):
         self.counter_id = None
 
     def note(self, name, body, **metadata):
-        relative = "knowledge/" + name + ".md"
-        file = self.vault / relative
-        file.parent.mkdir(exist_ok=True)
-        file.write_text(body, encoding="utf-8")
-        record = dict(source=relative, source_sha256=sha256(file.read_bytes()).hexdigest(),
-                      kind="note", visibility="internal", **metadata)
-        with closing(sqlite3.connect(self.memory)) as db, db:
-            db.execute("INSERT INTO records VALUES(?,?)", (name, json.dumps(record)))
+        return super().note(f"knowledge/{name}.md", body, record_id=name, **metadata)
 
     def jev(self):
         client = MagicMock()
@@ -151,6 +125,10 @@ class DailyCycle(unittest.TestCase):
         self.opened.append(thread)
         return thread, None, None
 
+    def unfinished(self, field, thread, *provisional):
+        request = _tool_req("search", "Araştırma sürüyor", query=COUNTER)
+        return reply(field, provisional, [request]), {}, thread
+
     def ask(self, thread, call, events, turn, prompt, schema):
         self.assertNotIn(PRIVATE, prompt)
         self.model_calls.append((thread, schema, prompt))
@@ -160,7 +138,7 @@ class DailyCycle(unittest.TestCase):
         if self.scenario == "malformed":
             return {"bogus": True}, {}, thread
         if self.scenario == "unfinished_independent":
-            return reply("candidates", requests=[_tool_req("search", "Araştırma sürüyor", query=COUNTER)]), {}, thread
+            return self.unfinished("candidates", thread)
         if self.scenario in {"quiet", "interrupt"}:
             return reply("candidates"), {}, thread
         if schema is research.RESEARCH_TURN_SCHEMA:
@@ -178,8 +156,7 @@ class DailyCycle(unittest.TestCase):
         elif schema is research.REVIEW_TURN_SCHEMA:
             self.assertEqual(thread, "second")
             if self.scenario == "unfinished_review":
-                return reply("verdicts", [_verdict("researcher_a:dar", "approve", "Geçici görüş")],
-                             [_tool_req("search", "Denetim sürüyor", query=COUNTER)]), {}, thread
+                return self.unfinished("verdicts", thread, _verdict("researcher_a:dar", "approve", "Geçici görüş"))
             if step == 2:
                 candidates = payload(prompt, "AKRAN_ADAYLARI")["candidates"]
                 self.assertEqual(len(candidates), 2)
@@ -203,8 +180,7 @@ class DailyCycle(unittest.TestCase):
                 ])
         elif schema is research.REVISION_TURN_SCHEMA:
             if self.scenario == "unfinished_revision":
-                return reply("revisions", [_revision("researcher_a:genel", "withdraw", "Geçici görüş")],
-                             [_tool_req("search", "Güncelleme sürüyor", query=COUNTER)]), {}, thread
+                return self.unfinished("revisions", thread, _revision("researcher_a:genel", "withdraw", "Geçici görüş"))
             revisions = [_revision("researcher_a:genel", "withdraw", "Tuzlu kuyu suyu istisnası doğrulandı.")]
             if self.scenario == "revised":
                 revisions.append(_revision("researcher_a:dar", "update", "Kapsamı değiştir.",
@@ -237,17 +213,19 @@ class DailyCycle(unittest.TestCase):
         return json.loads((self.home / summary["run"] / (name + ".json")).read_text("utf-8"))
 
     def assert_empty_queue(self):
-        self.assertEqual(self.rows("SELECT count(*) FROM cards"), [(0,)])
-        self.assertEqual(self.rows("SELECT count(*) FROM decisions"), [(0,)])
-        self.assertEqual(self.rows("SELECT count(*) FROM delivery_log"), [(0,)])
+        for table in ("cards", "decisions", "delivery_log"):
+            self.assertEqual(self.rows(f"SELECT count(*) FROM {table}"), [(0,)], table)
         self.assertFalse(delivery.take(self.vault, self.state, self.home, "codex"))
         self.assertEqual(list(self.home.glob("taslak/*/SKILL.md")), [])
 
-    def test_a_withdrawn_continuous_grant_ends_research_after_the_first_week(self):
+    def second_week(self):
         with closing(trial.db(self.home)) as db, db:
             begin = trial.get(db, "start") - 8 * 86400
             for key, value in dict(start=begin, end=begin + trial.WEEK, continuous=True).items():
                 trial.put(db, key, value)
+
+    def test_a_withdrawn_continuous_grant_ends_research_after_the_first_week(self):
+        self.second_week()
         withdrawn = patch.object(engine.settings, "allowed", side_effect=lambda key: key != "continuous")
         with withdrawn:
             self.assertFalse(engine.remote_active())
@@ -258,10 +236,7 @@ class DailyCycle(unittest.TestCase):
         self.assertEqual(engine.cycle()["status"], "ok")
 
     def test_a_grant_withdrawn_during_a_cycle_stops_the_next_model_turn(self):
-        with closing(trial.db(self.home)) as db, db:
-            begin = trial.get(db, "start") - 8 * 86400
-            for key, value in dict(start=begin, end=begin + trial.WEEK, continuous=True).items():
-                trial.put(db, key, value)
+        self.second_week()
         for grant in ("astra", "research", "continuous"):
             with self.subTest(grant=grant):
                 self.model_calls, self.opened = [], []
@@ -289,23 +264,13 @@ class DailyCycle(unittest.TestCase):
             self.assertEqual(engine.cycle()["status"], "blocked")
         self.assertEqual((len(checks), self.model_calls), (2, []))
 
-    def test_private_text_does_not_reach_the_local_embedding_worker(self):
-        StubEmbedding.seen.clear()
-        self.assertEqual(engine.cycle()["status"], "ok")
-        self.assertEqual(len(StubEmbedding.seen), 1)
-        self.assertIn(COUNTER, StubEmbedding.seen[0])
-        self.assertNotIn(PRIVATE, StubEmbedding.seen[0])
-
     def test_the_embedding_worker_reads_only_what_a_prompt_could_show(self):
         phone, copied = "Bekçinin telefonu 0532 111 22 33 olarak yazıldı.", "Kiralama bedeli iki katına çıkarıldı."
         self.note("Ozel", "---\nvisibility: private\n---\n" + copied, title="x")
         for name in ("KirmiziSera", "MaviSera", "KuyuSuyu"):
             file = self.vault / "knowledge" / (name + ".md")
             text = file.read_text("utf-8") + "\n" + phone + "\n" + copied + "\n"
-            with closing(sqlite3.connect(self.memory)) as db, db:
-                db.execute("DELETE FROM records WHERE id=?", (name,))
             self.note(name, text)
-        StubEmbedding.seen.clear()
         self.scenario = "quiet"
         queries = []
         with patch.object(StubEmbedding, "search_batch", lambda worker, asked, limit: queries.extend(asked) or [[] for _ in asked]):
@@ -314,6 +279,16 @@ class DailyCycle(unittest.TestCase):
             self.assertIn(own, read)
             self.assertNotIn("0532", read)
             self.assertNotIn("Kiralama", read)
+
+    def score_packet(self, client, config, change, active=lambda: True):
+        class Tools:
+            def fresh_packet(self, ids):
+                change()  # User action during the last source scan.
+                return [dict(id=ident) for ident in ids]
+
+        versions = {key: ranking._digest(dict(id=key)) for key in "ab"}
+        return ranking._score_packet(client, self.state, self.home, Tools(), config, active,
+                                     "q", [dict(id="c0")], {"c0": "b"}, versions, "a", 5)
 
     def test_the_jev_request_asks_every_grant_of_its_cycle_last(self):
         for gone in ("research", "astra", "research_jev", "DUR"):
@@ -335,34 +310,17 @@ class DailyCycle(unittest.TestCase):
             return dict(http_requests=0)
         client.evaluate.side_effect = evaluate
 
-        class Tools:
-            def fresh_packet(self, ids):
-                asked.append("sources")
-                return [dict(id=ident) for ident in ids]
-        versions = {key: ranking._digest(dict(id=key)) for key in "ab"}
-        packet, cancelled, _ = ranking._score_packet(client, self.state, self.home, Tools(), {"valid": True}, active,
-                                                     "q", [dict(id="c0")], {"c0": "b"}, versions, "a", 5)
+        packet, cancelled, _ = self.score_packet(client, {"valid": True}, lambda: asked.append("sources"), active)
         self.assertTrue(cancelled)
         self.assertEqual(packet["http_requests"], 0)
         self.assertEqual(asked[-3:], ["grants", "switch", "grants"])
 
     def test_research_runs_without_jev_when_only_jev_is_off(self):
-        for grant in ("research", "research_jev"):
-            with patch.object(engine.settings, "allowed", side_effect=lambda key: key != grant):
-                self.assertFalse(engine.remote_active())
         with patch.object(engine.settings, "allowed", side_effect=lambda key: key != "research_jev"):
             self.assertEqual(engine.cycle()["status"], "ok")
         self.assertEqual(self.jev_calls, [])
 
     def test_jev_settings_are_read_again_right_before_the_request_leaves(self):
-        class Tools:
-            def __init__(self, change):
-                self.change = change
-
-            def fresh_packet(self, ids):  # The last source scan. The user acts while it runs.
-                self.change()
-                return [dict(id=ident) for ident in ids]
-
         def attempt(change):
             client = self.jev()
             client._transport.side_effect = lambda *a: self.wire.append(a) or {}
@@ -374,12 +332,9 @@ class DailyCycle(unittest.TestCase):
                     transport("https://api.typesafe.ai/v1/systemone", {}, "key", 3)
                 return dict(http_requests=0)
             client.evaluate.side_effect = evaluate
-            row = ranking._digest(dict(id="a")), ranking._digest(dict(id="b"))
             self.context, self.killed, self.wire = True, False, []
             try:
-                packet, _, _ = ranking._score_packet(
-                    client, self.state, self.home, Tools(change), dict(valid=True, context=True), lambda: True, "q",
-                    [dict(id="c0")], {"c0": "b"}, {"a": row[0], "b": row[1]}, "a", 5)
+                packet, _, _ = self.score_packet(client, dict(valid=True, context=True), change)
                 self.assertEqual(packet["http_requests"], len(self.wire))
             except ValueError as error:
                 self.assertEqual(str(error), "configuration_changed")
@@ -396,6 +351,9 @@ class DailyCycle(unittest.TestCase):
         summary = engine.cycle()
         self.assertEqual((summary.get("status"), summary.get("published")), ("ok", 1), summary)
         self.assertEqual((summary["candidates"], summary["rejected"], summary["tools"]), (2, 1, 2))
+        self.assertEqual(len(StubEmbedding.seen), 1)
+        self.assertIn(COUNTER, StubEmbedding.seen[0])
+        self.assertNotIn(PRIVATE, StubEmbedding.seen[0])
         self.assertTrue(self.jev_calls)
         self.assertGreater(summary["jev_scored"], 0)
         self.assertGreater(summary["blind"], 0)

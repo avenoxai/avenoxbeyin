@@ -1,14 +1,7 @@
-"""Keep the installed scripts folder from acting as a general import location.
+"""Serve only Beyin imports from vault script folders, including aliases.
 
-The entry points live in the vault, a folder that other tools, synced devices and shared vaults
-can write to. Python searches a script's own folder for every import, so a stray `msvcrt.py` or
-`json.py` there would run inside every hook and CLI call: the standard library itself tries names
-that the running OS or Python build does not provide (subprocess tries msvcrt on POSIX and fcntl
-on Windows). `protect` keeps the folder on sys.path, so sibling Beyin modules still import by name,
-but the folder then serves only `beyin_v3` and `beyin_v3_*` modules; every other name skips it.
-
-An entry point first moves its folder to the end of sys.path, then imports this module and calls
-`protect`, before any other import. This module may therefore use only `sys` and `os`.
+Entry points call protect before other imports, so only sys and os are safe here.
+A stray json.py or msvcrt.py must never run as part of a standard library import.
 """
 import os
 import sys
@@ -31,7 +24,6 @@ def _own(fullname):
 
 
 def _key(path):
-    """Directory identity: (device, inode) when the file system has one, else the real path."""
     try:
         info = os.stat(path)
     except (OSError, ValueError):
@@ -45,8 +37,6 @@ def _key(path):
 
 
 class _OwnModulesOnly:
-    """Path-entry finder: Beyin's own modules from this folder, nothing else."""
-
     def __init__(self, finder):
         self._finder = finder
 
@@ -65,7 +55,6 @@ class _OwnModulesOnly:
 
 
 def _use_cache(spec):
-    """Fetch this module's code through the cache folder outside the vault (_cached_code)."""
     plain = type(spec.loader)
     if plain.__name__ != 'SourceFileLoader':
         return
@@ -78,7 +67,6 @@ def _use_cache(spec):
 
 
 def code_of(path):
-    """The code of one Beyin file that is run rather than imported, from the cache when it is on."""
     with open(path, 'rb') as stream:
         source = stream.read()
 
@@ -88,12 +76,9 @@ def code_of(path):
 
 
 def _cached_code(source_path, source, source_to_code):
-    """The compiled source, read from the cache folder or compiled and stored there.
+    """Bind exact source and compiled body together. Recompile any damaged entry.
 
-    Python's own .pyc is not used: it checks only the source's time and size, and a file cut short
-    by a full disk would fail every later import. Here one hash covers the source and the stored code
-    together, so an old body under a new header fails too; whatever does not match is compiled again
-    and replaced."""
+    Python's own .pyc checks only time and size: one cut short by a full disk would fail every later import."""
     try:
         import hashlib
         import marshal
@@ -117,14 +102,12 @@ def _cached_code(source_path, source, source_to_code):
 
 
 def _seal(key, body):
-    """The one digest a cache file starts with: which source, and exactly which compiled body."""
     seal = key.copy()
     seal.update(body)
     return seal.digest()
 
 
 def _store(path, key, marshal, code):
-    """Replace one cache file atomically; a failure only means compiling again next time."""
     part = path + '.' + str(os.getpid()) + '.tmp'
     try:
         body = marshal.dumps(code)
@@ -175,7 +158,7 @@ def _make_folder(folder):
 
 
 def _default_base():
-    """The folder that holds `beyin-v3/<vault key>` for this user: default_state in beyin_v3.py, without its imports."""
+    """As default_state in beyin_v3.py, without its imports."""
     if sys.platform == 'win32':
         return os.environ.get('LOCALAPPDATA', os.path.expanduser('~/AppData/Local'))
     if sys.platform == 'darwin':
@@ -184,19 +167,12 @@ def _default_base():
 
 
 def cache_in(state, *vaults):
-    """Keep compiled modules in `beyin-v3-modules`, next to the default state root; returns whether it applies.
+    """Use only our marked cache beside the default state root, outside every vault.
 
-    Nothing a client may write to can decide where compiled code is read from. A sandboxed client may
-    write to the state (docs/v3/DIS-ICERIK-GUVENLIGI.md) while hooks run outside that sandbox: it could
-    move `beyin-v3` to a folder it owns and leave a link, and a reinstall or the hook's own worker then
-    names the state by its new, resolved path. So the state path only switches the cache on, when it is
-    written as <default base>/beyin-v3/<vault key>; the folder is always the same one. For any other state
-    (a custom --state, a deeper path) every process compiles its modules, as before.
-
-    Every prompt starts a new process and the vault gets no bytecode, so without this each one
-    compiles the same modules again. Cached code runs, so the folder must be the user's own and
-    outside the vault, which other devices and tools write to. A folder of that name that this
-    module did not make is left alone."""
+    A sandboxed client can move or redirect the state. Its path can only switch on
+    caching for the default layout, never select where compiled code comes from.
+    Without a cache every prompt compiles the same modules again.
+    """
     _CACHE[0] = None
     if not state or sys.flags.dont_write_bytecode:  # python -B or PYTHONDONTWRITEBYTECODE
         return False
@@ -229,8 +205,7 @@ def cache_in(state, *vaults):
 
 
 def _guard_hooks():
-    """This module's path hooks, including one left by an earlier copy of the module (a test that
-    restores sys.modules imports it again in the same process)."""
+    """Including hooks of an earlier copy of this module in the same process."""
     return [hook for hook in sys.path_hooks if getattr(hook, 'beyin_v3_protected', None) is not None]
 
 

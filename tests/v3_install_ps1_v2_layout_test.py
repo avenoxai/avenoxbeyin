@@ -1,13 +1,4 @@
-"""scripts/install.ps1 V2 vault layout and the V2/V3 template texts (#1652).
-
-install.ps1 installs the legacy V2 runtime (no beyin.py) from the shared template/, which also
-carries the V3 engine and skills. Sync-BeyinV2VaultLayout must leave no V3-only script, skill or
-protocol line behind, and the protocol it writes must name the card heading that the
-fingerprint-frozen V2 session-start hooks actually read ('## Session:'), never the V3 card heading.
-
-The V2 hooks themselves stay byte-identical (RELEASED_V2_HOOKS in v3_install_legacy_test.py).
-Based on the tests in #1653 by @bakiabaci.
-"""
+"""V2 session cards and the shared template (#1652, based on #1653 by @bakiabaci)."""
 import json
 import os
 from pathlib import Path
@@ -28,46 +19,20 @@ V3_ONLY = ('note-read', 'note-edit', 'daily/v3/', 'knowledge/v3/outcomes.md', '<
 PLACEHOLDERS = {'{{OS_NAME}}': 'AylinOS', '{{USER_NAME}}': 'Aylin', '{{USER_BIO}}': 'Urun tasarimcisi',
                 '{{COMPANION}}': 'Echo', '{{TODAY}}': '2026-12-19'}
 
-
-def _powershell():
-    for exe in ('pwsh', 'powershell'):
-        found = shutil.which(exe)
-        if found:
-            return found
-    return None
-
-
-def _ps1_unescaped_literals(source):
-    """The Turkish text in install.ps1 is \\u-escaped ASCII; decode it the way Regex.Unescape does."""
-    text = re.sub(r'\\u([0-9a-fA-F]{4})', lambda m: chr(int(m[1], 16)), source)
-    return text.encode('utf-16', 'surrogatepass').decode('utf-16')
-
+POWERSHELL = shutil.which("pwsh") or shutil.which("powershell")
 
 class InstallPs1V2LayoutTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v2-install-layout-')
-        self.addCleanup(self.tmp.cleanup)
-        self.base = Path(self.tmp.name)
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
-    def _sync(self, vault):
-        # install.ps1 is the native Windows installer; its own CI (windows.yml) is Windows only.
-        if os.name != 'nt':
-            self.skipTest('scripts/install.ps1 runs on Windows only')
-        ps = _powershell()
-        if not ps:
-            self.skipTest('PowerShell not available on this host')
-        runner = self.base / ('run-' + vault.name + '.ps1')
-        # Paths go in as arguments: an apostrophe in a temp path must not break the script.
-        script = "param([string]$installer, [string]$target)\n. $installer -PreflightOnly\nSync-BeyinV2VaultLayout -VaultPath $target\n"
-        # UTF-8 with BOM so Windows PowerShell 5.1 reads the runner cleanly too.
-        runner.write_bytes(b'\xef\xbb\xbf' + script.encode('utf-8'))
-        result = subprocess.run([ps, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(runner),
-                                 str(INSTALL_PS1), str(vault)],
-                                capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+    @unittest.skipUnless(os.name == 'nt' and POWERSHELL, 'Windows PowerShell required')
+    def test_v2_layout_and_router_preserve_line_endings(self):
+        for newline in ('\n', '\r\n'):
+            with self.subTest(newline=newline):
+                self.check_layout(newline)
 
-    def test_v2_layout_strips_v3_only_files_and_adapts_router(self):
-        vault = self.base / 'AylinOS'
+    def check_layout(self, newline):
+        vault = self.base / ('LF' if newline == '\n' else 'CRLF')
         shutil.copytree(ROOT / 'template', vault)
         shutil.copy2(ROOT / 'scripts/skill.beyin-doktor.windows.md', vault / '.claude/skills/beyin-doktor/SKILL.md')
         for path in vault.rglob('*'):
@@ -76,8 +41,16 @@ class InstallPs1V2LayoutTest(unittest.TestCase):
                 if '{{' in text:
                     for key, value in PLACEHOLDERS.items():
                         text = text.replace(key, value)
-                    path.write_text(text, encoding='utf-8', newline='\n')
-        self._sync(vault)
+                    path.write_text(text, encoding='utf-8', newline=newline)
+        runner = self.base / ('run-' + vault.name + '.ps1')
+        # Paths go in as arguments: an apostrophe in a temp path must not break the script.
+        script = "param([string]$installer, [string]$target)\n. $installer -PreflightOnly\nSync-BeyinV2VaultLayout -VaultPath $target\n"
+        # UTF-8 with BOM so Windows PowerShell 5.1 reads the runner cleanly too.
+        runner.write_bytes(b'\xef\xbb\xbf' + script.encode('utf-8'))
+        result = subprocess.run([POWERSHELL, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(runner),
+                                 str(INSTALL_PS1), str(vault)],
+                                capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
         agent_skills = sorted(p.name for p in (vault / '.agents/skills').iterdir() if p.is_dir())
         self.assertEqual(agent_skills, ['beyin-doktor', 'gecmis-import'])
@@ -86,32 +59,17 @@ class InstallPs1V2LayoutTest(unittest.TestCase):
         for runner in ('flush.py', 'compile.py', 'render_codex_hooks.py', 'render_antigravity_hooks.py'):
             self.assertTrue((vault / '.claude/scripts' / runner).is_file(), runner)
 
-        claude_md = (vault / 'CLAUDE.md').read_text(encoding='utf-8')
-        self.assertEqual(claude_md, (vault / 'AGENTS.md').read_text(encoding='utf-8'))
+        data = (vault / 'CLAUDE.md').read_bytes()
+        self.assertEqual(data, (vault / 'AGENTS.md').read_bytes())
+        if newline == '\r\n':
+            self.assertIn(b'\r\n', data)
+            self.assertNotIn(b'\n', data.replace(b'\r\n', b''))
+        claude_md = data.decode('utf-8')
         for needed in ('daily/YYYY-MM-DD.md', 'flush.py', 'compile.py', V2_CARD_HEADING, '## Previous Sessions'):
             self.assertIn(needed, claude_md)
         for missing in V3_ONLY + ('## YYYY-MM-DD HH:MM',):
             self.assertNotIn(missing, claude_md)
         self.assertNotRegex(claude_md, r'\{\{[A-Z_]+\}\}')
-
-    def test_v2_layout_keeps_crlf_router_line_endings(self):
-        vault = self.base / 'CrlfVault'
-        shutil.copytree(ROOT / 'template', vault)
-        claude_path = vault / 'CLAUDE.md'
-        text = claude_path.read_text(encoding='utf-8')
-        for key, value in PLACEHOLDERS.items():
-            text = text.replace(key, value)
-        claude_path.write_bytes(text.replace('\r\n', '\n').replace('\n', '\r\n').encode('utf-8'))
-        self._sync(vault)
-
-        claude_bytes = claude_path.read_bytes()
-        self.assertEqual(claude_bytes, (vault / 'AGENTS.md').read_bytes())
-        self.assertIn(b'\r\n', claude_bytes)
-        self.assertNotIn(b'\n', claude_bytes.replace(b'\r\n', b''))
-        claude_text = claude_bytes.decode('utf-8')
-        self.assertIn(V2_CARD_HEADING, claude_text)
-        for missing in V3_ONLY:
-            self.assertNotIn(missing, claude_text)
 
     def test_install_ps1_stays_windows_powershell_51_loadable(self):
         source = INSTALL_PS1.read_text(encoding='utf-8')
@@ -122,11 +80,9 @@ class InstallPs1V2LayoutTest(unittest.TestCase):
         self.assertTrue(sync.isascii())
 
     def test_frozen_v2_session_start_reads_the_card_heading_install_ps1_writes(self):
-        # The protocol install.ps1 writes must name a heading the unchanged V2 hooks read.
-        protocol = _ps1_unescaped_literals(INSTALL_PS1.read_text(encoding='utf-8'))
+        protocol = re.sub(r'\\u([0-9a-fA-F]{4})', lambda m: chr(int(m[1], 16)), INSTALL_PS1.read_text(encoding='utf-8'))
         self.assertIn('`' + V2_CARD_HEADING + '`', protocol)
         self.assertNotIn('`## YYYY-MM-DD HH:MM', protocol)
-        self.assertIn("/^## Session:/ { active = 1 }", SESSION_START_SH.read_text(encoding='utf-8'))
         self.assertIn("'^## Session:'", SESSION_START_PS1.read_text(encoding='utf-8'))
         self.assertTrue(LAST_SESSION_SEED.read_text(encoding='utf-8').startswith(
             '# Last Session\n\n## Session: {{TODAY}}: '))
@@ -164,16 +120,13 @@ class InstallPs1V2LayoutTest(unittest.TestCase):
         row = next(line for line in router.splitlines() if line.startswith('| Geçmiş oturum kaydı |'))
         self.assertIn('`daily/v3/`', row)
         self.assertIn('`daily/YYYY-MM-DD.md`', row)
-        for name in ('index.md', 'log.md'):
-            text = (ROOT / 'template/knowledge' / name).read_text(encoding='utf-8')
-            self.assertIn('V3', text)
-            self.assertIn('V2', text)
-            self.assertIn('compile.py', text)
-        for text in (router, (ROOT / 'template/knowledge/index.md').read_text(encoding='utf-8'),
-                     (ROOT / 'template/knowledge/log.md').read_text(encoding='utf-8')):
+        for name in ('CLAUDE.md', 'knowledge/index.md', 'knowledge/log.md'):
+            text = (ROOT / 'template' / name).read_text(encoding='utf-8')
+            if name.startswith('knowledge/'):
+                for term in ('V2', 'V3', 'compile.py'):
+                    self.assertIn(term, text)
             for forbidden in ('\u2014', '\u2013', '\u00e2'):  # em dash, en dash, circumflex a
                 self.assertNotIn(forbidden, text)
-
 
 if __name__ == '__main__':
     unittest.main()

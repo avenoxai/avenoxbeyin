@@ -3,49 +3,28 @@
 Every client settings file lives in an isolated home; nothing touches the user's own settings."""
 import json
 import os
-from pathlib import Path
 import shutil
 import stat
 import subprocess
 import sys
-import tempfile
 import unittest
 
-from v3_package_helpers import inherited_env
-
-ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = ROOT / 'template/.claude/scripts'
-sys.path.insert(0, str(SCRIPTS))
-import beyin_v3_bridge as bridge
+from v3_bridge_test import BridgeFixture, SCRIPTS, bridge
+from v3_in_process import run_here
 
 
-class GlobalBridgeWritersTest(unittest.TestCase):
+class GlobalBridgeWritersTest(BridgeFixture):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name).resolve()
-        self.vault = self.root / 'Brain Space'
-        self.state = self.root / 'state'
-        self.project = self.root / 'Projects' / 'Örnek'
-        self.project.mkdir(parents=True)
+        super().setUp()
         self.elsewhere = self.root / 'elsewhere'
         self.elsewhere.mkdir()
-        self.home = self.root / 'home'
-        self.home.mkdir()
-        self.env = inherited_env(HOME=str(self.home), USERPROFILE=str(self.home),
-                                 XDG_CONFIG_HOME=str(self.home / '.config'), BEYIN_V3_NO_SPAWN='1',
-                                 PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8')
-        for key in ('CLAUDE_CONFIG_DIR', 'CODEX_HOME'):
-            self.env.pop(key, None)
 
     def install_from_vault(self, harness):
-        """`bridge --install` run from the vault's own installed engine, as the CLI does."""
         script = self.vault / '.claude/scripts/beyin_v3_bridge.py'
-        result = subprocess.run([sys.executable, str(script), '--vault', str(self.vault), '--state', str(self.state),
-                                 '--harness', harness, '--project-root', str(self.project), '--install'],
-                                capture_output=True, text=True, encoding='utf-8', env=self.env, timeout=120)
+        args = ['--vault', self.vault, '--state', self.state, '--harness', harness,
+                '--project-root', self.project, '--install']
+        result = run_here(script, args, self.root, self.env)
         self.assertEqual(result.returncode, 0, result.stderr)
-        return json.loads(result.stdout)
 
     def bridge_commands(self, harness):
         data = json.loads(bridge.global_hook_path(harness, home=self.home).read_text(encoding='utf-8'))
@@ -83,21 +62,19 @@ class GlobalBridgeWritersTest(unittest.TestCase):
             if harness != 'antigravity':
                 self.assertEqual(bridge.bridge_roots(harness, self.state, self.vault, home=self.home),
                                  [self.project.resolve()])
-            # While the vault is installed the hook runs the bridge, which stays quiet outside its root.
-            for event, command in commands[harness]:
-                result = self.run_hook(command, payloads[harness])
-                self.assertEqual(result.returncode, 0, (harness, event, result.stderr))
-                self.assertTrue(result.stdout.strip().startswith('{'), (harness, event, result.stdout))
-
-        # The vault adapter is removed (uninstall, rollback to an uninstalled state, a deleted
-        # or moved vault) while the global handlers stay in the client settings.
-        shutil.rmtree(self.vault / '.claude/scripts')
-        for harness, found in commands.items():
-            for event, command in found:
-                result = self.run_hook(command, payloads[harness])
-                self.assertEqual(result.returncode, 0, (harness, event, result.stderr))
-                self.assertNotIn(str(self.vault), result.stderr, (harness, event))
-                self.assertEqual(result.stdout.strip(), '', (harness, event))
+        for installed in (True, False):
+            if not installed:
+                shutil.rmtree(self.vault / '.claude/scripts')
+            for harness, found in commands.items():
+                for event, command in found:
+                    with self.subTest(installed=installed, client=harness, event=event):
+                        result = self.run_hook(command, payloads[harness])
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        if installed:
+                            self.assertIsInstance(json.loads(result.stdout), dict)
+                        else:
+                            self.assertNotIn(str(self.vault), result.stderr)
+                            self.assertFalse(result.stdout.strip())
 
     def test_hook_arguments_read_the_guarded_command_as_its_bridge_argv(self):
         argv = [sys.executable, str(self.vault / ".claude/scripts/O'Brien ‘x’/beyin_v3_bridge.py"),
@@ -113,7 +90,6 @@ class GlobalBridgeWritersTest(unittest.TestCase):
     @unittest.skipIf(os.name == 'nt', 'RLIMIT_FSIZE is POSIX only; the staged write is shared with Windows')
     def test_a_failed_gemini_md_write_leaves_the_users_file_whole(self):
         import resource
-        self.vault.mkdir()
         target = self.gemini_files()
         user = ('# My global Gemini rules\n\n' + ''.join(f'- personal rule {i}: keep this\n' for i in range(4000)))
         target.write_text(user, encoding='utf-8')

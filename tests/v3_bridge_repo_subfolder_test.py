@@ -2,85 +2,55 @@
 import hashlib
 import json
 import os
-import subprocess
-import sys
-import tempfile
+from v3_in_process import run_here
 import unicodedata
 import unittest
 import unittest.mock
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = ROOT / 'template/.claude/scripts'
-sys.path.insert(0, str(SCRIPTS))
-import beyin_v3_bridge as bridge
+from v3_bridge_test import BridgeFixture, SCRIPTS, bridge
 import beyin_v3_kapi as kapi
 import beyin_v3_writelog as writelog
-from v3_package_helpers import inherited_env
-
 
 def ident(path):
     return hashlib.sha256(str(path).encode()).hexdigest()[:24]
 
 
-class RepoSubfolderTest(unittest.TestCase):
+class RepoSubfolderTest(BridgeFixture):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name).resolve()
-        self.vault = self.root / 'vault'; self.vault.mkdir()
-        self.state = self.root / 'state'
-        self.home = self.root / 'home'; self.home.mkdir()
+        super().setUp()
         self.repo = self.root / 'work' / 'repo'; (self.repo / '.git').mkdir(parents=True)
         (self.repo / 'src').mkdir()
         (self.repo / 'vendor' / 'inner' / '.git').mkdir(parents=True)
         self.plain = self.root / 'work' / 'plain'; (self.plain / 'sub').mkdir(parents=True)
-        self.env = inherited_env(HOME=str(self.home), USERPROFILE=str(self.home), BEYIN_V3_NO_SPAWN='1',
-                                 PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8')
 
-    def event(self, cwd, roots, sid='s-1', name='Stop'):
-        command = [sys.executable, str(SCRIPTS / 'beyin_v3_bridge.py'), '--vault', str(self.vault),
-                   '--state', str(self.state), '--harness', 'claude']
+    def event(self, cwd, roots, name, sid):
+        args = ['--vault', self.vault, '--state', self.state, '--harness', 'claude']
         for root in roots:
-            command += ['--project-root', str(root)]
+            args.extend(['--project-root', root])
         payload = dict(hook_event_name=name, session_id=sid, event_id=name + str(cwd), cwd=str(cwd))
-        result = subprocess.run(command, input=json.dumps(payload), text=True, encoding='utf-8',
-                                capture_output=True, env=self.env, cwd=self.root, timeout=30)
+        result = run_here(SCRIPTS / 'beyin_v3_bridge.py', args, self.root, self.env, payload)
         self.assertEqual(result.returncode, 0, result.stderr)
-        queue = self.state / 'hook-queue'
-        found = [json.loads(p.read_text(encoding='utf-8')) for p in queue.glob('*.json')] if queue.is_dir() else []
-        return [(e['project_id'], e['session']) for e in found if e.get('event') == name]
+        return json.loads(result.stdout)
 
     def keys(self, cwd, roots):
-        for p in (self.state / 'hook-queue').glob('*.json') if (self.state / 'hook-queue').is_dir() else ():
+        queue = self.state / 'hook-queue'
+        for p in queue.glob('*.json'):
             p.unlink()
-        rows = self.event(cwd, roots)
-        self.assertTrue(rows)
-        return rows[-1]
+        self.event(cwd, roots, 'Stop', 's-1')
+        event, = [row for p in queue.glob('*.json') if (row := json.loads(p.read_bytes())).get('event') == 'Stop']
+        return event['project_id'], event['session']
 
     def start_context(self, cwd, roots):
-        command = [sys.executable, str(SCRIPTS / 'beyin_v3_bridge.py'), '--vault', str(self.vault),
-                   '--state', str(self.state), '--harness', 'claude']
-        for root in roots:
-            command += ['--project-root', str(root)]
-        payload = dict(hook_event_name='SessionStart', session_id='s-lookup', cwd=str(cwd))
-        result = subprocess.run(command, input=json.dumps(payload), text=True, encoding='utf-8',
-                                capture_output=True, env=self.env, cwd=self.root, timeout=30)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        return json.loads(result.stdout)['hookSpecificOutput']['additionalContext']
+        return self.event(cwd, roots, 'SessionStart', 's-lookup')['hookSpecificOutput']['additionalContext']
 
     def test_git_root_and_subfolder_share_project_and_session(self):
-        self.assertEqual(self.keys(self.repo / 'src', [self.repo]), self.keys(self.repo, [self.repo]))
-        self.assertEqual(self.keys(self.repo, [self.repo])[0], ident(self.repo))
-
-    def test_plain_folder_root_keeps_per_folder_identity(self):
-        self.assertEqual(self.keys(self.plain / 'sub', [self.plain])[0], ident(self.plain / 'sub'))
-
-    def test_nested_repo_and_container_keep_their_boundary(self):
-        inner = self.repo / 'vendor' / 'inner'
-        self.assertEqual(self.keys(inner, [self.repo])[0], ident(inner))
-        container = self.root / 'work'
-        self.assertEqual(self.keys(self.repo / 'src', [container])[0], ident(self.repo / 'src'))
+        root = self.keys(self.repo, [self.repo])
+        self.assertEqual(self.keys(self.repo / 'src', [self.repo]), root)
+        self.assertEqual(root[0], ident(self.repo))
+        for cwd, allowed in ((self.plain / 'sub', self.plain), (self.repo / 'vendor/inner', self.repo),
+                             (self.repo / 'src', self.root / 'work')):
+            self.assertEqual(self.keys(cwd, [allowed])[0], ident(cwd))
 
     def test_longest_root_wins(self):
         roots = [self.repo, self.repo / 'src']

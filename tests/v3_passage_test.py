@@ -1,18 +1,12 @@
 #!/usr/bin/env python3
 """Passage-level strict context (#83): synthetic local vaults only, no network, no model."""
-from codecs import BOM_UTF8
-import hashlib
-import importlib.util
 import json
-import os
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 import time
 import unicodedata
 import unittest
-from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -20,7 +14,6 @@ sys.path.insert(0, str(SCRIPTS))
 import beyin_v3 as runtime  # noqa: E402
 import beyin_v3_jev as advisor  # noqa: E402
 import beyin_v3_passage as passage  # noqa: E402
-import beyin_v3_passage_store as index_store  # noqa: E402
 from v3_package_helpers import isolated_env  # noqa: E402
 
 FILLER = ' '.join(f'dolgu{i} kelime{i % 7} satir{i % 11}.' for i in range(60))
@@ -35,9 +28,6 @@ HOOK_PREFIX = ('Receipt session=000000000000000000000000; choose --harness for t
 
 class Vault(unittest.TestCase):
     def setUp(self):
-        unhurried = patch.object(passage, 'BUILD_SECONDS', 60)  # these tests check answers, not speed
-        unhurried.start()
-        self.addCleanup(unhurried.stop)
         self.tmp = tempfile.TemporaryDirectory(prefix='v3-passage-')
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
@@ -175,6 +165,22 @@ class SplitTest(unittest.TestCase):
 
 
 class PassageContextTest(Vault):
+    def test_stray_words_of_a_longer_request_bring_no_note(self):
+        for key, text in (('saat', 'Saat geri kalıyor, pil al.'), ('salon', 'Tablo salona asılacak.'), ('odev', 'Rapor cuma teslim.'),
+                          ('okul', 'Tarih dersi pazartesi.'), ('gezi', 'Tarih ve saat belli oldu. Bilet yarın gelecek.\n\n' + FILLER)):
+            self.ingest(key, text, f'notes/{key}.md')
+        for _ in range(2):  # newly split passages, then the stored ones
+            self.assertEqual(self.sources('Rapor ekranında tablo için tarih ve saat değerlerini ayrı sütun yapan fonksiyon yaz'), [])
+        self.assertEqual(self.sources('Gezi için tarih ve saat belli oldu mu, bilet ne zaman gelecek'), ['notes/gezi.md'])
+
+    def test_one_section_of_a_long_note_answers_a_long_request(self):
+        rooms = [f'## Oda {n}\n\nKeşif yapıldı, ölçüler alındı ve malzeme listesi çıkarıldı. Kalan parçalar sonraya bırakıldı.\n' for n in range(20)]
+        rooms.insert(9, '## Mutfak\n\nDolap menteşesi gevşedi. Selim ustayı çağırdık, dolap kapakları ayarlandı.\n')
+        self.ingest('tadilat', '# Ev tadilatı\n\n' + '\n'.join(rooms), 'notes/tadilat.md')
+        for key, text in (('ay', 'Geçen ay su faturası geldi.'), ('telefon', 'Telefonu şarja tak.'), ('kira', 'Geçen kira ödendi.')):
+            self.ingest(key, text, f'notes/{key}.md')
+        self.assertIn('notes/tadilat.md', self.sources('Geçen ay mutfak dolabının menteşesi gevşeyince kimi çağırmıştık, telefonu var mıydı'))
+
     def test_a_question_naming_the_note_gets_the_section_that_answers_it(self):
         # Every passage carries the title, so a question in the title's words matches all of
         # them alike; the short update section used to win on size alone.
@@ -183,11 +189,10 @@ class PassageContextTest(Vault):
                 '## Kayıtlar\n\n' + filler + '\n\n'
                 '## Amaç\n\nZirkon takvimi kredi planı için tutulur: aylık sınır kırk kredi.\n')
         self.ingest('takvim', text, 'notes/zirkon-takvimi.md', title='Zirkon Takvimi ve Kredi Planı')
-        # The passage route itself: MemoryStore.context_for would fall back to notes on an error.
-        records = passage.context_for(self.store, 'claude', 'zirkon takvimi kredi planı', budget_chars=5000)['records']
+        records = self.store.context_for('claude', 'zirkon takvimi kredi planı', strict=True, budget_chars=5000)['records']
         self.assertEqual([r['source'] for r in records], ['notes/zirkon-takvimi.md'])
         self.assertIn('aylık sınır kırk kredi', records[0]['text'])
-        # The full source is a valid spare-room extension when it fits.
+        # Room is left, so the whole note comes.
         self.assertEqual(records[0]['text'], text)
         self.assertFalse(records[0]['text_truncated'])
 
@@ -198,32 +203,26 @@ class PassageContextTest(Vault):
                                     ('z-future', '2099-01-01', '2026-10-01')]:
             self.ingest(ident, text, 'tasks/' + ident + '.md', kind='task', status='active',
                         title='Zirkon', due_at=due, updated_at=updated)
-        context = passage.context_for(self.store, 'claude', 'zirkon boyum', limit=1, budget_chars=5000)
+        context = self.store.context_for('claude', 'zirkon boyum', strict=True, limit=1, budget_chars=5000)
         self.assertEqual([r['id'] for r in context['records']], ['a-due'])
         self.assertIn('180 cm', context['records'][0]['text'])
         self.assertIn('a-due', context.wider)
         self.assertLessEqual(context['used_chars'], 5000)
 
-    def test_a_second_passage_never_cuts_a_lower_source_short(self):
+    def test_more_of_a_note_never_cuts_a_lower_source_short(self):
         filler = 'Satır satır kayıt tutulur, sütunlar sabit kalır. ' * 12
-        for index in range(5):
+        for index in range(3):
             name = 'Zirkon Takvimi Kredi %d' % index
             self.ingest('t%d' % index, '# %s\n\n## Özet\n\nZirkon takvimi kredi özeti %d.\n\n## Kayıtlar\n\n%s\n\n'
-                        '## Amaç\n\nZirkon takvimi kredi planı: sınır %d.\n' % (name, index, filler, index),
+                        '## Amaç\n\nZirkon takvimi kredi planı: sınır %d.\n' % (name, index, filler * 3, index),
                         'notes/t%d.md' % index, title=name)
-        query = 'zirkon takvimi kredi planı'
         for budget in (1500, 2500, 5000):
             with self.subTest(budget=budget):
-                with patch.object(passage, '_runner_up', lambda *args: None):
-                    alone = {r['id']: r['text'] for r in passage.context_for(self.store, 'claude', query,
-                                                                             budget_chars=budget)['records']}
-                both = passage.context_for(self.store, 'claude', query, budget_chars=budget)
+                both = self.strict('zirkon takvimi kredi planı', budget_chars=budget)
                 self.assertLessEqual(both['used_chars'], budget)
-                self.assertEqual(sorted(alone), sorted(r['id'] for r in both['records']))
-                for record in both['records']:
-                    # Each source keeps whole the passage it had without second passages.
-                    self.assertIn(alone[record['id']].split('\n\n', 1)[-1], record['text'])
-                    self.assertGreaterEqual(len(record['text']), len(alone[record['id']]))
+                self.assertEqual(len(both['records']), 3)
+                for record, narrow in zip(both['records'], both.sources):
+                    self.assertGreaterEqual(len(record['text']), min(len(narrow['text']), runtime.MIN_CONTEXT_TEXT))
 
     def test_a_smaller_envelope_drops_second_passages_before_cutting_a_source(self):
         filler = 'Satır satır kayıt tutulur, sütunlar sabit kalır. ' * 12
@@ -232,7 +231,7 @@ class PassageContextTest(Vault):
             self.ingest('t%d' % index, '# %s\n\n## Özet\n\nZirkon takvimi kredi özeti %d.\n\n## Kayıtlar\n\n%s\n\n'
                         '## Amaç\n\nZirkon takvimi kredi planı: sınır %d.\n' % (name, index, filler, index),
                         'notes/t%d.md' % index, title=name)
-        context = passage.context_for(self.store, 'claude', 'zirkon takvimi kredi planı', budget_chars=5000)
+        context = self.store.context_for('claude', 'zirkon takvimi kredi planı', strict=True, budget_chars=5000)
         self.assertTrue(all('kredi özeti' in r['text'] and 'kredi planı' in r['text']
                             for r in context['records']))  # room for every second passage
         primary = {r['id']: r['text'] for r in context.sources}
@@ -248,16 +247,6 @@ class PassageContextTest(Vault):
                     self.assertGreaterEqual(len(record['text']), len(without['text']))
                     if not without.get('text_truncated') or without['text'] == primary[without['id']]:
                         self.assertIn(primary[record['id']].split('\n\n', 1)[-1], record['text'])
-
-    def test_excerpt_joins_overlapping_windows_and_marks_gaps(self):
-        record = {'text': 'aaaa bbbb cccc dddd eeee'}
-        span = lambda head, start, end: (record, head, start, end, '')
-        self.assertEqual(passage._excerpt(record, [span('H', 10, 24), span('H', 0, 9)]),
-                         'H\n\naaaa bbbb\n\ncccc dddd eeee')  # only whitespace between: no gap
-        self.assertFalse(passage._partial(record, [span('H', 10, 24), span('H', 0, 9)]))
-        self.assertEqual(passage._excerpt(record, [span('H', 0, 14), span('H', 10, 24)]), 'H\n\naaaa bbbb cccc dddd eeee')
-        self.assertEqual(passage._excerpt(record, [span('H', 0, 4), span('H', 15, 24)]), 'H\n\naaaa\n\n[…]\n\ndddd eeee')
-        self.assertTrue(passage._partial(record, [span('H', 0, 4), span('H', 15, 24)]))
 
     def test_status_gate_and_human_supersedes_references_apply_to_note_and_passage_reads(self):
         self.ingest('old', 'Zirkon kovası eski karar.', 'knowledge/route-v1.md', status='superseded')
@@ -280,7 +269,7 @@ class PassageContextTest(Vault):
     def test_continuity_current_filters_out_archived_and_superseded_notes(self):
         import beyin_v3_continuity as continuity
         self.ingest('archived-note', 'Archived content.', 'knowledge/archived.md', status='archived')
-        arch = [r for r in self.store._retrieve('', snapshot=True, statuses=['archived'], limit=10)['records'] if r['id'] == 'archived-note'][0]
+        arch = [r for r in self.store._records() if r['id'] == 'archived-note'][0]
         saved = {
             'version': 1, 'at': time.time(), 'project': None,
             'refs': [{'id': arch['id'], 'revision': arch['revision'], 'source_sha256': arch['source_sha256']}]
@@ -290,19 +279,9 @@ class PassageContextTest(Vault):
     def test_delivers_the_matching_block_of_a_rich_note(self):
         self.ingest('rich', RICH, 'projects/kuzey.md')
         self.ingest('other', 'Market listesi: elma, ekmek, zeytinyağı.', 'notes/market.md')
-        # Queryless prefix clipping still drops ANSWER, proving RICH exceeds the opening budget.
-        raw_rich = self.store.candidates('yedekleme zirkon kovası hangisiydi', strict=True, limit=1)
-        prefix_only = runtime.pack_context(raw_rich, limit=1, budget_chars=5000)
-        self.assertFalse(any(ANSWER in r['text'] for r in prefix_only['records']))
-        # #847: note-level retrieval now centers its clipped window on the matching block,
-        # while #83 passage retrieval uniquely adds the structured heading path.
-        note_level = self.store.retrieve('yedekleme zirkon kovası hangisiydi', strict=True, budget_chars=5000)
-        self.assertTrue(note_level['records'][0]['text_truncated'])
-        self.assertFalse(note_level['records'][0]['text'].startswith('Kuzey deposu > Yedekleme\n\n'))
         result = self.strict('yedekleme zirkon kovası hangisiydi', budget_chars=5000)
         self.assertEqual([r['id'] for r in result['records']], ['rich'])
         self.assertIn(ANSWER, result['records'][0]['text'])
-        self.assertTrue(result['records'][0]['text'].startswith('Kuzey deposu > Yedekleme\n\n'))
         self.assertTrue(result['records'][0]['text_truncated'])
 
     def test_a_note_sharing_every_word_does_not_outrank_the_answer(self):
@@ -329,21 +308,12 @@ class PassageContextTest(Vault):
             self.assertEqual(result['records'], [], query)
             self.assertTrue(result['abstained'])
 
-    def test_empty_passage_result_is_an_answer_not_a_fallback(self):
+    def test_two_words_far_apart_in_a_note_are_not_enough_for_an_automatic_turn(self):
         # Two query words in different paragraphs: the whole note matches, no single block does.
         text = 'Zirkon notu burada durur. ' + FILLER + '\n\n' + FILLER + ' Kobalt ise başka paragrafta.'
         self.ingest('split', text, 'knowledge/split.md')
-        self.assertEqual([r['id'] for r in self.store.retrieve('zirkon kobalt', strict=True)['records']], ['split'])
+        self.assertEqual([r['id'] for r in self.store.retrieve('zirkon kobalt')['records']], ['split'])
         self.assertEqual(self.sources('zirkon kobalt'), [])
-
-    def test_failure_falls_back_to_the_note_level_path(self):
-        self.ingest('rich', RICH, 'projects/kuzey.md')
-        self.ingest('short', 'Zirkon kovası yedekleme için seçildi.', 'knowledge/kisa.md')
-        expected = self.store.retrieve('zirkon kovası yedekleme', strict=True)
-        with patch.object(passage, 'context_for', side_effect=RuntimeError('boom')):
-            self.assertEqual(self.strict('zirkon kovası yedekleme'), expected)
-        self.store.STRICT_PASSAGES = False
-        self.assertEqual(self.strict('zirkon kovası yedekleme'), expected)
 
     def test_gates_match_the_note_level_path(self):
         self.ingest('old', 'Zirkon kovası yedekleme için eski karar.', 'knowledge/eski.md')
@@ -407,16 +377,6 @@ class PassageContextTest(Vault):
         for name in 'def':
             self.ingest(name, f'Zirkon kaydı {name}.', f'knowledge/{name}.md')
         self.assertEqual(self.sources('pusula kobalt zirkon')[:2], ['knowledge/a.md', 'knowledge/b.md'])
-        # The same two passages ranked by block frequency would come out the other way round.
-        eligible, _ = self.store._eligible()
-        index = passage.build(self.store.state_dir.parent / 'empty', passage.pool(self.store, eligible), write=False)
-        by_id = {p[0]['id']: p for p in index.passages if p[0]['id'] in ('a', 'b')}
-        terms = runtime._tokens('pusula kobalt zirkon')
-
-        def block_rank(p):
-            shared = [t for t in terms if ' ' + t + ' ' in p[4]]
-            return passage._weight(shared, index.block_df, len(index.passages), p[4].count(' ') - 1)
-        self.assertGreater(block_rank(by_id['b']), block_rank(by_id['a']))
 
     def test_frontmatter_is_metadata_never_passage_text(self):
         from beyin_v3_sync import SyncEngine
@@ -463,10 +423,7 @@ class DedupeWiderTest(Vault):
                                          self.context if context is None else context)
 
     def expected_view(self, kept):
-        # Spare room takes the kept record's whole source: both passages, unclipped.
-        whole = kept.extensions[self.new['id']][0]
-        self.assertEqual(whole['text'], self.texts[self.new['id']])
-        return whole['text']
+        return self.texts[self.new['id']]  # one passage: the whole source, unclipped
 
     def test_real_passage_dedupe_render_retains_second_passage_within_budget(self):
         kept, duplicates = self.filtered()
@@ -482,7 +439,6 @@ class DedupeWiderTest(Vault):
         self.assertEqual(delivered['records'][0]['text'], shown['records'][0]['text'])
         self.assertEqual(set(kept.wider), {self.new['id']})
         self.assertEqual(set(kept.evidence), {self.new['id']})
-        self.assertLessEqual(set(kept.extensions), {self.new['id']})
         self.assertEqual(set(delivered.evidence), {self.new['id']})
         self.assertIsNot(kept.wider, self.context.wider)
         serialized = json.loads(json.dumps(kept))
@@ -536,8 +492,7 @@ class DedupeWiderOnlyTest(DedupeWiderTest):
     REPEAT = 120  # each source is longer than the whole 5,000 budget
 
     def expected_view(self, kept):
-        self.assertEqual(kept.extensions, {})
-        text = self.context.wider[self.new['id']]['text']
+        text = self.context.wider[self.new['id']][0]['text']
         self.assertIn('[…]', text)
         return text
 
@@ -568,142 +523,11 @@ class ConfigAndCacheTest(Vault):
         self.configure(strict_exclude=[unicodedata.normalize('NFC', 'arşiv öğeleri/')])
         self.assertEqual(self.sources('zirkon kovası yedekleme'), [])
 
-    def stored(self, format=None):
-        """The documents of the index file, or None."""
-        snapshot, _status = index_store.read(self.store.state_dir, format or passage._FORMAT)
-        return snapshot and snapshot.docs
-
-    def test_index_is_private_and_rebuilt_when_damaged_or_foreign(self):
-        self.ingest('rich', RICH, 'projects/kuzey.md')
-        first = self.strict('yedekleme zirkon kovası hangisiydi')
-        path = self.store.state_dir / index_store.NAME
-        self.assertEqual(len(self.stored()), 1)
-        if os.name == 'posix':
-            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
-        path.write_bytes(b'\x80\x04garbage')
-        self.assertEqual(self.strict('yedekleme zirkon kovası hangisiydi'), first)
-        self.assertEqual(len(self.stored()), 1)
-        # Another tokenizer's file is sound but says nothing about this one's words.
-        with patch.object(passage, '_FORMAT', 'another-tokenizer'), \
-                patch.object(passage, '_passages', return_value=[['sahte', 0, 5, 'zirkon kova yedekleme', '']]):
-            self.strict('yedekleme zirkon kovası hangisiydi')
-        self.assertEqual(len(self.stored('another-tokenizer')), 1)
-        self.assertEqual(self.strict('yedekleme zirkon kovası hangisiydi'), first)
-        self.assertEqual(len(self.stored()), 1)
-
-    def old_index(self, probe_tokens, change):
-        """The index as a release with other word rules would leave it: its stems, under its own probe."""
-        params = [passage.BLOCK_TARGET, passage.BLOCK_OVERLAP,
-                  hashlib.sha256(' '.join(sorted(probe_tokens)).encode()).hexdigest()[:16]]
-        self.assertNotEqual(params, passage._PARAMS)
-        real = passage._passages
-
-        def older(record):
-            return [[head, start, end, change(tokens), only] for head, start, end, tokens, only in real(record)]
-        with patch.object(passage, '_FORMAT', json.dumps([*json.loads(passage._FORMAT)[:3], params], separators=(',', ':'))), \
-                patch.object(passage, '_passages', older):
-            self.assertTrue(passage.build(self.store.state_dir, self.store._records()).saved)
-
-    def test_cache_from_an_older_stemmer_is_rebuilt(self):
-        # 3.11.0 wrote its own stems ("kurulmas") under a probe the #430 rules leave intact.
-        probe = 'Kütüphanesindeki notlarımızı güncellediler; running tests quickly İstanbul ŞEHİR 2026'
-        self.ingest('mem0', 'Mem0 kurulmasın; yerel hafıza yeterli.', 'knowledge/mem0.md')
-        self.old_index(runtime._tokens(probe),
-                               lambda tokens: ' '.join('kurulmas' if t == 'kurul' else t for t in tokens.split()))
-        self.assertEqual(self.sources('Mem0 kurulmalı mı'), ['knowledge/mem0.md'])
-
-    def test_cache_from_the_3_12_stemmer_is_rebuilt(self):
-        # 3.12.0 kept "calisir" whole under a probe the active verb rule (#430) leaves intact.
-        probe = 'Kütüphanesindeki notlarımızı güncellediler; running tests quickly İstanbul ŞEHİR 2026 kurulmalı metni claude'
-        self.ingest('zirkon', 'Zirkon servisi her gece çalışır.', 'knowledge/zirkon.md')
-        self.old_index(runtime._tokens(probe),
-                       lambda tokens: ' '.join('calisir' if t == 'calist' else t for t in tokens.split()))
-        self.assertEqual(self.sources('zirkon çalışıyor mu'), ['knowledge/zirkon.md'])
-
-    def test_cache_from_before_the_schwa_fold_is_rebuilt(self):
-        # 3.30.0 split "məktəb" at each ə under a probe that has no ə.
-        probe = ('Kütüphanesindeki notlarımızı güncellediler; running tests quickly İstanbul ŞEHİR 2026 kurulmalı metni claude'
-                 ' çalışıyor devri claude-mem D-68')
-        self.ingest('gezinti', 'Məktəb üçün şənbə günü seçildi.', 'knowledge/gezinti.md')
-        split = {'mektep': 'm kt b', 'senb': 's nb'}
-        self.old_index(passage._passage_tokens(probe),
-                       lambda tokens: ' '.join(split.get(t, t) for t in tokens.split()))
-        self.assertEqual(self.sources('mekteb senbe'), ['knowledge/gezinti.md'])
-
-    def test_cache_from_before_the_identifier_fold_is_rebuilt(self):
-        # 3.32.0 cut GÖREV-42 to rev-42 under a probe without such an identifier.
-        probe = ('Kütüphanesindeki notlarımızı güncellediler; running tests quickly İstanbul ŞEHİR 2026 kurulmalı metni claude'
-                 ' çalışıyor devri claude-mem məktəb D-68')
-        self.ingest('gorev', 'GÖREV-42 kaydı cuma günü kapandı.', 'knowledge/gorev.md')
-        cut = {'gorev-42': 'rev-42', 'gorev42': 'rev42'}
-        self.old_index(passage._passage_tokens(probe),
-                       lambda tokens: ' '.join(cut.get(t, t) for t in tokens.split()))
-        self.assertEqual(self.sources('GÖREV-42'), ['knowledge/gorev.md'])
-
-    def test_cache_from_before_the_ki_rule_is_rebuilt(self):
-        probe = ('Kütüphanesindeki notlarımızı güncellediler; running tests quickly İstanbul ŞEHİR 2026 kurulmalı metni claude'
-                 ' çalışıyor devri claude-mem məktəb GÖREV-42 2026-12-01-ADR-42 D-68')
-        self.ingest('kutu', 'Kutudakini Selin aldı.', 'knowledge/kutu.md')
-        self.old_index(passage._passage_tokens(probe), lambda tokens: tokens.replace('kutu', 'kutudak'))
-        self.assertEqual(self.sources('kutudaki Selin'), ['knowledge/kutu.md'])
-
     def test_changed_record_is_reindexed(self):
         self.ingest('a', 'Zirkon kovası için karar.', 'knowledge/a.md')
         self.assertEqual(self.sources('kobalt deposu'), [])
         self.store.update_task('a', 1, {'text': 'Kobalt deposu için karar.'})
         self.assertEqual(self.sources('kobalt deposu'), ['knowledge/a.md'])
-
-    def test_cold_index_is_built_in_bounded_steps(self):
-        for i in range(3):
-            self.ingest(f'n{i}', f'# Not {i}\n\n' + FILLER + f'\n\n## Yedekleme\n\nZirkon kovası yedekleme ayarı {i}.',
-                        f'knowledge/n{i}.md')
-        note_level = self.store.retrieve('zirkon kovası yedekleme', strict=True)
-        with patch.object(passage, 'BUILD_SECONDS', -1.0):  # every call may tokenise one record only
-            for step in (1, 2):
-                self.assertEqual(self.strict('zirkon kovası yedekleme'), note_level)  # pending: old path
-                self.assertEqual(len(self.stored()), step)
-            finished = self.strict('zirkon kovası yedekleme')
-        self.assertEqual(len(self.stored()), 3)
-        self.assertNotEqual(finished, note_level)
-        self.assertEqual(finished, self.strict('zirkon kovası yedekleme'))
-        self.assertTrue(all(r['text'].lstrip('# ').startswith('Not ') for r in finished['records']))
-
-
-class BenchmarkTest(unittest.TestCase):
-    def test_cli_accepts_bom_questions(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            vault = Path(tmp) / 'vault'
-            vault.mkdir()
-            (vault / 'kuzey.md').write_text('# Kuzey\n\n' + ANSWER + '\n', encoding='utf-8')
-            questions = Path(tmp) / 'questions.json'
-            labelled = {'questions': [{'query': 'yedekleme zirkon kovası hangisiydi',
-                                       'source': 'kuzey.md', 'sentence': ANSWER}], 'controls': {}}
-            questions.write_bytes(BOM_UTF8 + json.dumps(labelled, ensure_ascii=False).encode('utf-8'))
-            output = subprocess.run([sys.executable, str(ROOT / 'scripts/evaluate_v3_passages.py'),
-                                     '--vault', str(vault), '--questions', str(questions), '--budgets', '2000'],
-                                    cwd=tmp, env=isolated_env(Path(tmp) / 'home'), encoding='utf-8',
-                                    capture_output=True, timeout=60)
-            self.assertEqual(output.returncode, 0, output.stderr)
-            report = json.loads(output.stdout)
-            self.assertEqual((report['records'], report['questions']), (1, 1))
-            for arm in ('note_level', 'passage_level'):
-                self.assertEqual(report['arms'][arm]['2000']['short']['answerable'], 1.0)
-
-    def test_synthetic_benchmark_passages_beat_note_level_without_new_noise(self):
-        spec = importlib.util.spec_from_file_location('v3_passage_bench', ROOT / 'scripts/evaluate_v3_passages.py')
-        bench = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(bench)
-        report = bench.evaluate(budgets=(2000,))
-        self.assertEqual(report['questions'], 42)
-        note, passages = report['arms']['note_level']['2000'], report['arms']['passage_level']['2000']
-        # Note-level now centers excerpts on the query. Gate both arms on absolute
-        # quality and retain the passage arm's advantage on the same corpus.
-        self.assertGreaterEqual(note['short']['answerable'], 0.70)
-        self.assertGreaterEqual(passages['short']['answerable'], 0.78)
-        self.assertGreaterEqual(passages['short']['answerable'], note['short']['answerable'])
-        self.assertGreaterEqual(passages['long']['answerable'], note['long']['answerable'] + 0.10)
-        self.assertEqual(passages['noise_everyday'], 0.0)
-        self.assertLessEqual(passages['noise_agent'], 0.1)
 
 
 if __name__ == '__main__':

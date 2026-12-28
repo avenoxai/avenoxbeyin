@@ -58,8 +58,8 @@ def anchors(lines):
 
 def anchor(lines, start, end):
     index, reverse = anchors(lines)
-    return [index.get(start), index.get(end)] if all(
-        len(reverse.get(index.get(n), ())) == 1 for n in (start,end)) else None
+    found = [index[n] for n in range(start, end + 1) if n in index]  # a quote may begin or end with a blank line
+    return [found[0], found[-1]] if found and all(len(reverse[key]) == 1 for key in (found[0],found[-1])) else None
 
 
 def _only_reference(parts):

@@ -80,7 +80,7 @@ kökü `.agents/skills/`, `.claude/skills/` ve `.kiro/skills/` klasörleridir.
   Kaldırma (`--uninstall`) bu kullanıcı kararlarını yerinde bırakır. `core/note-lock` dizinini yalnız içinde
   kilitten başka bir şey yoksa siler; not yedeği varsa ya da o anda bir not yazılıyorsa dizin kalır.
 
-**Yol nasıl eşleşir** (`beyin_v3_parts.owners`). Kayıt girdisi ya tam dosya adıdır, ya `/` ile biten
+**Yol nasıl eşleşir** (`tests/parts_area.py` bunu gerçek kurulumla sınar). Kayıt girdisi ya tam dosya adıdır, ya `/` ile biten
 klasördür ya da `*` içeren desendir (`*` tek adın içinde kalır). Dosya girdisi önek değildir:
 `AGENTS.md.bak` kullanıcınındır. Birden çok girdi uyarsa en uzunu kazanır:
 `.claude/scripts/beyin_v3_hermes_compat.py` çekirdeğin değil Hermes adaptörünündür. Hiçbirine uymayan
@@ -209,7 +209,7 @@ Yeniden kurulum gerekmez. Beyin öbür motorun kayıtlarını aramaz, yorumlamaz
 | --- | --- |
 | Kancalar ve global köprü | Düzenleme işareti açılmaz. Stop receipt ya da öğrenim için durdurmaz, bekleyen hatırlatma teslim edilmez. |
 | Bildirimler | Receipt bildirimi ve tur sayacı, receipt isteyen bağlam doluluk uyarısı, Hermes'in 15 mesajlık hatırlatması ve açılıştaki bağlantısız öğrenim uyarısı susar. |
-| İşçi ve eşitleme | Kontrol noktası, `receipt-gaps.json`, günlük receipt görünümü (`flat` düzeninde de) ve `knowledge/v3/outcomes.md` üretilmez; mevcut görünümler kalır. Kapalı dönemin olayları yeniden açınca da sayılmaz. |
+| İşçi ve eşitleme | Yalnız son mesajın zamanı tutulur, `companion-compact` süren oturumun kartını taşımasın diye. Kontrol noktası, `receipt-gaps.json`, günlük receipt görünümü (`flat` düzeninde de) ve `knowledge/v3/outcomes.md` üretilmez; mevcut görünümler kalır. Kapalı dönemin olayları yeniden açınca da sayılmaz. |
 | Doctor | Kapalı parçayı bilgi olarak yazar. `potential_missing_receipts` ve `receipt_coverage` `null` olur. |
 | Ajan talimatları | Oturum açılışı ajana ürün receipt adımlarını atlamasını söyler. Yönetilen AGENTS.md bloğu bir sonraki kurulum ya da güncellemede aynı cümleyi taşır. Skill metinleri değişmez: kanca devralınmış ve `agents_block` kapalıysa hala receipt isteyebilirler. |
 
@@ -254,30 +254,19 @@ isteğe bağlıdır. Yanıt örneği (süre bitmiş):
 - **Yan etki yok:** kasaya ve durum klasörüne yazmaz, eşitlemez, işçi başlatmaz, Jev çağırmaz, receipt
   hatırlatmaz. Oturum özeti, teslim kaydı ve istemciye özel yanıt zarfı da yoktur.
 
-### Pasaj önbelleğini ve indeksi güncel tutmak
+### Arama dizinini güncel tutmak
 
-Bütün istemcilerin kancaları `replaced` ya da `off` iken pasaj önbelleğini (durum klasöründe
-`passages.sqlite3`) kimse kurmaz; `hook run prompt-context` indeksi de güncellemez. Önbellek yokken büyük kasada istem bağlamı süreye sığmaz ve her çağrıda boş döner.
-Arka planda şunu çalıştırın:
+<a id="pasaj-önbelleğini-ve-indeksi-güncel-tutmak"></a>
+
+Bütün istemcilerin kancaları `replaced` ya da `off` iken kimse eşitleme yapmaz; `hook run prompt-context` de hiçbir şey yazmaz. Kurulum ve güncellemeden sonra bir kez, sonra notlar değiştikçe arka planda şunu çalıştırın:
 
 ```sh
 python3 beyin.py sync --passages
 ```
 
-- **Ne zaman:** kurulum ve güncellemeden sonra bir kez, sonra notlar değiştikçe. Önce düz `sync` gibi
-  indeksi günceller, sonra önbelleği tamamlar.
-- **Düz `sync` önbelleğe dokunmaz.** Değişen notların pasajları bir sonraki `--passages` çalışmasına
-  kadar her istemde yeniden hesaplanır; değişiklik çoksa iş yine boş dönebilir.
-- **Maliyet:** yalnız değişen notların satırlarını yazar, boyut sınırı yoktur. 8.000 notluk sentetik bir
-  kasada ilk çalışma yaklaşık 20 saniye, değişmemiş kasada 2 saniye sürdü. Hazır önbellekle istem işi
-  yaklaşık 0,9 saniye sürdü; 800 ms bütçe yetmedi. Kısa bütçe için indeks kapsamını daraltın
-  ([PREFERENCES.md](PREFERENCES.md), `index.json`).
-- **Kesilirse** ilerleme beş saniyelik adımlarla kayıtlıdır, sonraki çalışma kaldığı yerden sürer.
-- **Sonuç:** `passages.status` `complete` ise hazırdır. `pending` önbelleğin tamamlanamadığını bildirir:
-  durum klasörü yazılamıyor, disk dolu, başka bir süreç dosyayı kullanıyor ya da bir güncelleme yarım
-  kalmış. Nedeni giderip biraz sonra yeniden deneyin. `error` beklenmeyen hatadır; indeks yine günceldir.
-- **Kapsam:** önbellek `project` vermeyen istemler için tamamlanır. `project` veren istemler aynı
-  pasajları kullanır, kelime sıklıklarını her çağrıda yeniden sayar.
+- Önce indeksi günceller, sonra arama dizinini (`search.sqlite3`) süre sınırı olmadan tamamlar. Düz `sync` da dizini günceller, ama ona en çok üç saniye ayırır.
+- **Kesilirse** ilerleme kayıtlıdır, sonraki çalışma kaldığı yerden sürer.
+- **Sonuç:** `passages.status` `complete` ise hazırdır. `pending` dizinin tamamlanamadığını bildirir: durum klasörü yazılamıyor, disk dolu ya da başka bir süreç dosyayı kullanıyor. Nedeni giderip yeniden deneyin.
 
 ## Birlikte yaşama kuralları
 
@@ -355,9 +344,3 @@ Katkıcılar için. Kasaya yazan her değişiklik bu kurallara uyar. Numaraları
     uygulama ya tamamlanır ya da geri alınır. Sembolik bağ üzerinden yazılmaz.
 11. **Kancaya ölçülmemiş iş eklenmez (hedef).** Parça durumunu kancada okumak gecikmesi ölçülmeden
     girmez; okunamayan ayar dosyası kancayı durdurmaz.
-
-## Yol haritası
-
-Henüz yok: parça kararını kurulum beklemeden uygulamak; kasaya yazmayan kanca işlerine ayrı anahtar;
-doctor'da parça bölümü; kayıt, görev ve görünüm depoları için parça ve yer ayarı; companion klasörünü elle
-seçmek; kurulu bir "yalnız bağlan" profili.

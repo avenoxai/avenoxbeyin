@@ -1,168 +1,135 @@
-"""Regression tests for ~ (expanduser) handling in extras/web-kopru/web_kopru.py."""
-
+"""Run web-kopru with a different working directory and home."""
 import json
-import os
-import subprocess
-import sys
-import tempfile
 import unittest
-from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parents[1] / "extras" / "web-kopru" / "web_kopru.py"
+from v3_in_process import run_here
+from v3_package_helpers import ROOT, isolated_env
+from v3_update_test import load
+from v3_verify_release_tilde_test import HomeCase
 
-
-class WebKopruTildeTest(unittest.TestCase):
-    def _env_with_home(self, home: Path) -> dict[str, str]:
-        env = os.environ.copy()
-        env["HOME"] = str(home)
-        env["USERPROFILE"] = str(home)
-        env["APPDATA"] = str(home / "AppData" / "Roaming")
-        env["PYTHONUTF8"] = "1"
-        return env
-
-    def _run(self, args: list[str], cwd: Path, home: Path) -> subprocess.CompletedProcess:
-        return subprocess.run(
-            [sys.executable, str(SCRIPT), *args],
-            cwd=str(cwd),
-            env=self._env_with_home(home),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=20,
-        )
-
-    def test_kontrol_expands_tilde_vault_and_config(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            home = root / "home"
-            work = root / "work"
-            vault = home / "kasa-Şule"
-            (vault / ".claude" / "scripts").mkdir(parents=True)
-            work.mkdir()
-            cfg = home / "kopru-config.json"
-            cfg.write_text("{}", encoding="utf-8")
-
-            proc = self._run(
-                ["kontrol", "--vault", "~/kasa-Şule", "--config", "~/kopru-config.json", "--json"],
-                cwd=work,
-                home=home,
-            )
-            data = json.loads(proc.stdout)
-            self.assertTrue(data["vault_ok"], f"stdout={proc.stdout} stderr={proc.stderr}")
-            self.assertEqual(data["config"], "valid", f"stdout={proc.stdout} stderr={proc.stderr}")
-
-    def test_unknown_user_home_is_still_answered_as_json(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            proc = self._run(["ozet", "--vault", "~yokboylebiri/kasa", "--dry-run", "--json"],
-                             cwd=Path(tmp), home=Path(tmp))
-            self.assertEqual(json.loads(proc.stdout), {"status": "error", "error": "invalid_vault"}, proc.stderr)
-
-    def test_ozet_expands_tilde_vault_and_fails_past_invalid_vault(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            home = root / "home"
-            work = root / "work"
-            vault = home / "kasa-Şule"
-            vault.mkdir(parents=True)
-            work.mkdir()
-
-            proc = self._run(
-                ["ozet", "--vault", "~/kasa-Şule", "--dry-run", "--json"],
-                cwd=work,
-                home=home,
-            )
-            data = json.loads(proc.stdout)
-            self.assertNotEqual(
-                data.get("error"),
-                "invalid_vault",
-                f"~ vault was not expanded: stdout={proc.stdout} stderr={proc.stderr}",
-            )
-
-    def test_ayristir_expands_tilde_file_and_dir(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            home = root / "home"
-            work = root / "work"
-            inbox = home / "gelen notlar"
-            inbox.mkdir(parents=True)
-            work.mkdir()
-            note = inbox / "not.md"
-            note.write_text("icerik", encoding="utf-8")
-
-            proc_file = self._run(
-                ["ayristir", "--file", "~/gelen notlar/not.md", "--json"],
-                cwd=work,
-                home=home,
-            )
-            data_file = json.loads(proc_file.stdout)
-            self.assertNotEqual(
-                data_file.get("error"),
-                "file_not_found",
-                f"~ file was not expanded: stdout={proc_file.stdout}",
-            )
-
-            proc_dir = self._run(
-                ["ayristir", "--dir", "~/gelen notlar", "--json"],
-                cwd=work,
-                home=home,
-            )
-            data_dir = json.loads(proc_dir.stdout)
-            self.assertNotEqual(
-                data_dir.get("error"),
-                "invalid_dir",
-                f"~ dir was not expanded: stdout={proc_dir.stdout}",
-            )
-
-    def test_ozet_out_and_state_expand_tilde(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            home = root / "home"
-            work = root / "work"
-            vault = home / "kasa-Şule"
-            state = home / "state-dir"
-            scripts_dir = vault / ".claude" / "scripts"
-            scripts_dir.mkdir(parents=True)
-            state.mkdir(parents=True)
-            work.mkdir()
-
-            # Minimal stub core modules so ozet reaches _resolve_state_dir and --out.
-            (scripts_dir / "beyin_v3.py").write_text(
-                "def default_state(v):\n    return str(v / '.state')\n",
-                encoding="utf-8",
-            )
-            (scripts_dir / "beyin_v3_jev.py").write_text(
-                "def read_remote_policy(v):\n    return {'allow_remote': True}\n",
-                encoding="utf-8",
-            )
-            (scripts_dir / "beyin_v3_secrets.py").write_text(
-                "def redact_text(text, state_dir=None):\n    return text, 0\n"
-                "def load_custom_patterns(state_dir=None):\n    return []\n",
-                encoding="utf-8",
-            )
-            (vault / "Core.md").write_text("# Core\nMerhaba\n", encoding="utf-8")
-
-            proc = self._run(
-                [
-                    "ozet",
-                    "--vault", "~/kasa-Şule",
-                    "--state", "~/state-dir",
-                    "--out", "~/cikti/ozet.md",
-                    "--json",
-                ],
-                cwd=work,
-                home=home,
-            )
-            self.assertNotEqual(
-                json.loads(proc.stdout).get("error"),
-                "state_dir_not_found",
-                f"~ state was not expanded: stdout={proc.stdout} stderr={proc.stderr}",
-            )
-            self.assertNotEqual(
-                json.loads(proc.stdout).get("error"),
-                "invalid_vault",
-                f"~ vault was not expanded: stdout={proc.stdout} stderr={proc.stderr}",
-            )
+SCRIPT = ROOT / 'extras/web-kopru/web_kopru.py'
 
 
-if __name__ == "__main__":
+class WebKopruTest(HomeCase):
+    def setUp(self):
+        super().setUp()
+        self.vault, self.state = self.home / 'kasa-Şule', self.home / 'state'
+        self.out, self.config = self.home / 'ozet.md', self.home / 'kopru.json'
+        self.state.mkdir()
+        self.config.write_text('{}', encoding='utf-8')
+        self.note('🔮 850-Companion/Core.md', 'Merhaba')
+
+    def note(self, name, text, visibility='public'):
+        path = self.vault / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f'---\nvisibility: {visibility}\n---\n{text}\n', encoding='utf-8')
+
+    def bridge(self, *args, code=0):
+        result = run_here(SCRIPT, [*args, '--json'], self.work, isolated_env(self.home))
+        self.assertEqual(result.returncode, code, result.stderr or result.stdout)
+        return json.loads(result.stdout)
+
+    def summary(self, code=0):
+        return self.bridge('ozet', '--vault', '~/kasa-Şule', '--config', '~/kopru.json', '--state', '~/state',
+                           '--out', '~/ozet.md', code=code)
+
+    def test_kontrol_and_ozet_find_vault_config_state_and_output(self):
+        info = self.bridge('kontrol', '--vault', '~/kasa-Şule', '--config', '~/kopru.json')
+        self.assertTrue(info['vault_ok'])
+        self.assertEqual(info['config'], 'valid')
+        self.assertEqual(self.summary()['out'], str(self.out))
+        self.assertIn('Merhaba', self.out.read_text(encoding='utf-8'))
+
+    def test_unknown_user_home_is_still_answered_as_json(self):
+        self.assertEqual(self.bridge('ozet', '--vault', '~yokboylebiri/kasa', '--dry-run', code=1),
+                         {'status': 'error', 'error': 'invalid_vault'})
+
+    def test_ayristir_expands_tilde_file_and_dir(self):
+        inbox = self.home / 'gelen notlar'
+        inbox.mkdir()
+        (inbox / 'not.md').write_text('icerik', encoding='utf-8')
+        for flag, path in (('--file', '~/gelen notlar/not.md'), ('--dir', '~/gelen notlar')):
+            with self.subTest(flag=flag):
+                self.assertEqual(self.bridge('ayristir', flag, path, '--state', '~/state')['files_scanned'], 1)
+
+    def test_excluded_notes_are_absent_from_both_report_and_file(self):
+        for folder, rule in (('gunluk-notlar', 'gunluk-notlar'), ('KİŞİSEL', 'kişisel')):
+            with self.subTest(folder=folder):
+                hidden, public = folder + '/ic-not.md', 'public-notes/acik.md'
+                self.note(hidden, 'GIZLI-HARIC-ICERIK', 'internal')
+                self.note(public, 'PAYLASILABILIR-ICERIK')
+                self.config.write_text(json.dumps({'ek_notlar': [hidden, public]}), encoding='utf-8')
+                (self.state / 'index.json').write_text(json.dumps({'excluded_dirs': [rule]}), encoding='utf-8')
+                report = self.summary()
+                summary = self.out.read_text(encoding='utf-8')
+                self.assertNotIn('GIZLI-HARIC-ICERIK', summary)
+                self.assertIn('PAYLASILABILIR-ICERIK', summary)
+                self.assertIn({'source': hidden, 'reason': 'excluded_dir'}, report['skipped'])
+                self.assertNotIn(hidden, report['included'])
+
+    def test_root_only_exclusion_keeps_the_same_name_deeper(self):
+        root, deeper = 'gunluk-notlar/ic.md', 'public-notes/gunluk-notlar/derin.md'
+        self.note(root, 'GIZLI-HARIC-ICERIK', 'internal')
+        self.note(deeper, 'DERIN-ICERIK')
+        self.config.write_text(json.dumps({'ek_notlar': [root, deeper]}), encoding='utf-8')
+        (self.state / 'index-root.json').write_text('{"root_excluded_dirs":["gunluk-notlar"]}', encoding='utf-8')
+        self.summary()
+        summary = self.out.read_text(encoding='utf-8')
+        self.assertNotIn('GIZLI-HARIC-ICERIK', summary)
+        self.assertIn('DERIN-ICERIK', summary)
+
+    def test_open_tasks_leave_out_the_files_the_index_never_reads(self):
+        for name in ('ev/kira.md', 'ev/kira (Ayşe conflicted copy 2026-10-06).md', 'AGENTS.md', '.taslak.md'):
+            self.note('tasks/' + name, '# Başlık')
+        self.assertEqual([p for p in self.summary()['included'] if p.startswith('tasks/')], ['tasks/ev/kira.md'])
+
+    def test_invalid_exclusions_never_write_a_summary(self):
+        self.note('tasks/gizli-gorev.md', '# GIZLI-GOREV', 'internal')
+        for config in ('{"excluded_dirs":["tasks"]}', '{broken-json'):
+            with self.subTest(config=config):
+                (self.state / 'index.json').write_text(config, encoding='utf-8')
+                report = self.summary(code=1)
+                self.assertEqual(report['status'], 'error')
+                if 'tasks' in config:
+                    self.assertIn('index_exclusions_invalid', report['error'])
+                self.assertFalse(self.out.exists())
+
+
+bridge = load(SCRIPT, 'web_kopru_partial_test')
+
+
+class WebKopruPartialDocsBlockTest(unittest.TestCase):
+    def check_note(self, raw, rejected=None, **expected):
+        notes, _ = bridge.parse_beyin_notu_blocks(raw, 'notes.md', rejected=rejected)
+        note, = notes
+        for key, value in dict(expected, trust='untrusted').items():
+            self.assertEqual(note[key], value, key)
+
+    def test_collapsed_fields_around_a_multiline_summary(self):
+        self.check_note(r"\[BEYIN-NOTU\] tarih: 2026-12-11 proje: OSS tur: durum baslik: PR \#42"
+                        "\nozet:\n- FastAPI \\+ PostgreSQL\n"
+                        r"kararlar: - yok sonraki\_adim: Takip et ilgili\_not: yok \[/BEYIN-NOTU\]",
+                        tarih='2026-12-11', proje='OSS', tur='durum', baslik='PR #42',
+                        ozet=['FastAPI + PostgreSQL'], kararlar=['yok'], sonraki_adim='Takip et', ilgili_not='yok')
+        self.check_note("[BEYIN-NOTU] tarih: 2026-12-15 proje: Demo tur: karar baslik: Mimari Secim\n"
+                        "ozet:\n- Ilk madde\n- Ikinci madde\n"
+                        "kararlar: - Onaylandi sonraki_adim: Uygula ilgili_not: mimari-not [/BEYIN-NOTU]",
+                        proje='Demo', baslik='Mimari Secim', sonraki_adim='Uygula', ilgili_not='mimari-not')
+
+    def test_unclosed_tag_is_reported_and_the_real_note_is_kept(self):
+        skipped = []
+        self.check_note("Ornek etiket: [BEYIN-NOTU] tarih: YYYY-MM-DD\n\n[BEYIN-NOTU]\ntarih: 2026-12-26\n"
+                        "proje: Alpha\ntur: karar\nbaslik: Gercek not\nozet:\n- Madde 1\n[/BEYIN-NOTU]\n[BEYIN-NOTU] tarih: 2026-12-27",
+                        skipped, tarih='2026-12-26', proje='Alpha', baslik='Gercek not', ozet=['Madde 1'])
+        self.assertEqual(skipped, [dict(file='notes.md', reason='unclosed_block')])
+
+    def test_inline_tag_and_field_mentions_are_part_of_the_value(self):
+        for prefix, text in (('\n- ', '[BEYIN-NOTU] satir ici ornek olarak gecti'),
+                             (' ', 'proje: Gamma ve baslik: Kontrol degerleri onaylandi')):
+            self.check_note("[BEYIN-NOTU]\ntarih: 2026-12-26\nproje: Gamma\ntur: gorev\nbaslik: Kontrol\n"
+                            f"ozet:{prefix}{text}\nkararlar:\n- Devam\n[/BEYIN-NOTU]\n",
+                            proje='Gamma', ozet=[text])
+
+
+if __name__ == '__main__':
     unittest.main()

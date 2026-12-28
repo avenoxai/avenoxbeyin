@@ -1,14 +1,7 @@
-"""A line such as ```kod``` is inline code, not the start of a fenced block. Synthetic only.
-
-CommonMark: the info string of a backtick fence holds no backtick, and a closing fence carries
-nothing but spaces. A reader that takes the line for an opener skips the rest of the note.
-"""
-import json
 from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -26,54 +19,27 @@ INLINE = ('```kod```', '```kod``` ile dene', '   ````a```b````', '```a`b')
 FENCES = (('```python', '```not-a-close', '```'), ('```', '```kod```', '``` \t'),
           ('~~~ a`b', '~~~ not-a-close', '~~~~'))
 
-
 class InlineCodeLineTest(unittest.TestCase):
-    def test_lint_reads_links_and_headings_after_the_line(self):
-        for line in INLINE:
-            for newline in ('\n', '\r\n'):
-                with self.subTest(line=line, newline=newline):
-                    text = newline.join(('# Not', line, '## Sonra', '[[yok-not]]', '[x](yok.md)', ''))
-                    self.assertEqual([row['file_target'] for row in lint.extract_wikilinks(text)], ['yok-not'])
-                    self.assertEqual([row['file_target'] for row in lint.extract_markdown_links(text)], ['yok.md'])
-                    self.assertEqual(lint._headings(text), {'not', 'sonra'})
-
-    def test_doctor_lists_dead_links_after_the_line(self):
-        with tempfile.TemporaryDirectory(prefix='v3-fence-inline-') as tmp:
+    def test_readers_continue_after_inline_code(self):
+        with tempfile.TemporaryDirectory() as tmp:
             vault = Path(tmp)
             for line in INLINE:
                 with self.subTest(line=line):
+                    for newline in ('\n', '\r\n'):
+                        text = newline.join(('# Not', line, '## Sonra', '[[yok-not]]', '[x](yok.md)', ''))
+                        self.assertEqual([r['file_target'] for r in lint.extract_wikilinks(text)], ['yok-not'])
+                        self.assertEqual([r['file_target'] for r in lint.extract_markdown_links(text)], ['yok.md'])
+                        self.assertEqual(lint._headings(text), {'not', 'sonra'})
                     (vault / 'AGENTS.md').write_text(f'# Talimat\n{line}\n[[Silinmiş Not]]\n', encoding='utf-8')
                     dead = references.check(vault)['dead']
                     self.assertEqual([(row['line'], row['target']) for row in dead], [(3, 'Silinmiş Not')])
-
-    def test_search_passages_keep_their_section_after_the_line(self):
-        for line in INLINE:
-            with self.subTest(line=line):
-                text = f'# Not\n\n{line}\n\n## Teslimat\n\nCuma günü.\n'
-                self.assertEqual([(head, text[start:end]) for head, start, end in passage.split_blocks(text)],
-                                 [('Not', line.strip()), ('Not > Teslimat', 'Cuma günü.')])
-
-    def test_passages_cached_by_an_older_release_are_split_again(self):
-        # The cache key is the note, not the splitter: an unchanged note keeps its old passages.
-        text = '# Not\n\n```kod```\n\n## Teslimat\n\nCuma günü.\n'
-        record = {'id': 'not', 'source': 'knowledge/not.md', 'title': 'Not', 'text': text}
-        older = json.loads(passage._FORMAT)
-        older[2] = 2  # 3.30.0: the inline line opened a fence that hid the second heading
-        with tempfile.TemporaryDirectory(prefix='v3-fence-inline-') as tmp:
-            with patch.object(passage, '_FORMAT', json.dumps(older, separators=(',', ':'))), \
-                    patch.object(passage, '_passages', return_value=[['Not', 0, len(text), 'kod teslimat cuma', '']]):
-                self.assertEqual(len(passage.build(tmp, [record]).passages), 1)
-            heads = [row[1] for row in passage.build(tmp, [record]).passages]
-            self.assertEqual(heads, ['Not', 'Not > Teslimat'])
-
-    def test_companion_reads_headings_rules_and_prose_after_the_line(self):
-        for line in INLINE:
-            with self.subTest(line=line):
-                text = f'## Bir\n{line}\n## İki\n- kural\n'
-                self.assertEqual(companion.headings(text, 2), [0, text.index('## İki')])
-                self.assertEqual(companion.rule_starts(text), [text.index('- kural')])
-                self.assertEqual(companion.thread_prose(text), text)
-                self.assertEqual(list(notes._rule_lines(text)), ['- kural'])
+                    text = f'# Not\n\n{line}\n\n## Teslimat\n\nCuma günü.\n'
+                    self.assertEqual([(h, text[a:b]) for h, a, b in passage.split_blocks(text)],
+                                     [('Not', line.strip()), ('Not > Teslimat', 'Cuma günü.')])
+                    text = f'## Bir\n{line}\n## İki\n- kural\n'
+                    self.assertEqual(companion.headings(text, 2), [0, text.index('## İki')])
+                    self.assertEqual(companion.rule_starts(text), [text.index('- kural')])
+                    self.assertEqual((companion.thread_prose(text), list(notes._rule_lines(text))), (text, ['- kural']))
 
     def test_a_block_on_the_line_of_a_list_item_hides_no_rule_and_no_open_topic(self):
         for block in ('- ```sh\n  npm test\n  ```\n', '1. ~~~\n   npm test\n   ~~~\n', '- ```sh\nnpm test\n```\n'):
@@ -102,7 +68,6 @@ class InlineCodeLineTest(unittest.TestCase):
             self.assertEqual(text.count('### Yayın\n'), 1, text)
             self.assertIn('### Yayın\n- eski adım\n- yeni adım\n', text)
 
-
 class RealFenceTest(unittest.TestCase):
     def test_example_stays_hidden_until_a_bare_closer(self):
         for opener, not_closer, closer in FENCES:
@@ -117,7 +82,6 @@ class RealFenceTest(unittest.TestCase):
                 self.assertEqual(companion.headings(text, 2), [0, live])
                 self.assertEqual(companion.rule_starts(text), [text.index('- kural\n[[yok')])
                 self.assertEqual(list(notes._rule_lines(text)), ['- kural'])
-
 
 if __name__ == '__main__':
     unittest.main()

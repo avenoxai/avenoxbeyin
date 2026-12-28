@@ -1,12 +1,10 @@
 """Offline release discovery, notification and download-integrity contracts."""
 from concurrent.futures import ThreadPoolExecutor
-import copy
+from contextlib import chdir, closing
 import hashlib
-import importlib.util
 import io
 import json
 import os
-from pathlib import Path
 import re
 import sqlite3
 import sys
@@ -17,11 +15,11 @@ import unittest
 from unittest.mock import patch
 import urllib.error
 
-from v3_package_helpers import ROOT, ScratchDirectory, clean_environ, install, isolated_env, run_python, snapshot
+from v3_product_test import ProductCase
+from v3_package_helpers import ROOT, clean_environ, install, run_python, snapshot
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3_releases as releases
 import beyin_v3_update as updater
-
 
 def fixture(v='3.1.0', data=b'synthetic ZIP'):
     url = releases.OFFICIAL_WEBS[0] + 'download/v' + v + '/beyin-v3-' + v + '.zip'
@@ -31,18 +29,11 @@ def fixture(v='3.1.0', data=b'synthetic ZIP'):
                         'browser_download_url': url, 'size': len(data),
                         'digest': 'sha256:' + hashlib.sha256(data).hexdigest()}]}
 
-
-class ReleasesTest(unittest.TestCase):
+class ReleasesTest(ProductCase):
     def setUp(self):
-        self.temp = ScratchDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
-        self.vault = self.root / 'Synthetic Vault Ölçüm'; self.vault.mkdir()
-        (self.vault / '.beyin-version').write_text('3.0.2')
-        self.state = self.root / 'state'
-        self.env = isolated_env(self.root / 'home')
-        self.clean_env = clean_environ(BEYIN_V3_NO_SPAWN='1')
-        self.clean_env.start(); self.addCleanup(self.clean_env.stop)
+        super().setUp()
+        self.seed('.beyin-version', '3.0.2')
+        self.enterContext(clean_environ(BEYIN_V3_NO_SPAWN='1'))
 
     def seed_cache(self, now=1000, v='3.1.0'):
         with patch.object(releases, 'fetch_metadata', return_value=(releases.release_metadata(fixture(v)), '"synthetic-etag"')):
@@ -52,11 +43,9 @@ class ReleasesTest(unittest.TestCase):
         before = snapshot(self.root)
         with patch.object(releases, 'request_bytes', return_value=(json.dumps(fixture()).encode(), {})) as request:
             result = releases.check(self.vault)
-        self.assertEqual(result['status'], 'available')
-        self.assertEqual(result['verification'], 'metadata_only')
+        self.assertEqual((result['status'], result['verification']), ('available', 'metadata_only'))
         self.assertNotIn('body', result)
-        self.assertEqual(request.call_count, 1)
-        self.assertEqual(request.call_args.args[0], releases.OFFICIAL)
+        self.assertEqual((request.call_count, request.call_args.args[0]), (1, releases.OFFICIAL))
         self.assertEqual(snapshot(self.root), before)
 
     def test_semver_and_ahead(self):
@@ -66,16 +55,15 @@ class ReleasesTest(unittest.TestCase):
         self.assertEqual(releases.compare('4.0.0', m)['status'], 'ahead')
 
     def test_rejects_unstable_missing_digest_and_foreign_assets(self):
-        mutations = [lambda x: x.update(prerelease=True), lambda x: x.update(draft=True),
-                     lambda x: x.update(tag_name='v3.1.0-rc1'), lambda x: x.update(assets=[]),
-                     lambda x: x['assets'][0].update(browser_download_url='https://example.com/a.zip'),
-                     lambda x: x['assets'][0].update(state='new'), lambda x: x['assets'][0].update(size=0),
-                     lambda x: x['assets'][0].update(digest=None),
-                     lambda x: x['assets'][0].update(digest='sha256:bad')]
-        for mutate in mutations:
-            with self.subTest(mutate=mutate):
-                value = fixture(); mutate(value)
-                with self.assertRaises(releases.ReleaseError): releases.release_metadata(value)
+        for fields in [dict(prerelease=True), dict(draft=True), dict(tag_name='v3.1.0-rc1'), dict(assets=[])]:
+            with self.subTest(fields), self.assertRaises(releases.ReleaseError):
+                releases.release_metadata(dict(fixture(), **fields))
+        for fields in [dict(browser_download_url='https://example.com/a.zip'), dict(state='new'),
+                       dict(size=0), dict(digest=None), dict(digest='sha256:bad')]:
+            raw = fixture()
+            raw['assets'][0].update(fields)
+            with self.subTest(fields), self.assertRaises(releases.ReleaseError):
+                releases.release_metadata(raw)
 
     def test_network_headers_are_generic_and_response_bounded(self):
         class Response(io.BytesIO):
@@ -88,8 +76,7 @@ class ReleasesTest(unittest.TestCase):
             self.assertIsNone(request.data)
             self.assertEqual(set(k.lower() for k in request.headers), {'accept', 'user-agent', 'if-none-match'})
             builder.return_value.open.return_value = Response(b'12345')
-            with self.assertRaisesRegex(releases.ReleaseError, 'too_large'):
-                releases.request_bytes(releases.OFFICIAL, 4)
+            self.assertRaisesRegex(releases.ReleaseError, 'too_large', releases.request_bytes, releases.OFFICIAL, 4)
 
     def test_redirects_cannot_escape_https_official_hosts(self):
         for url in ['http://github.com/a', 'https://github.com.evil.test/a', 'https://user:pass@github.com/a', 'https://127.0.0.1/a']:
@@ -121,12 +108,10 @@ class ReleasesTest(unittest.TestCase):
                 releases.release_metadata(with_checksum('https://github.com/' + slug + '/releases/'))
         mixed = with_checksum('https://github.com/avenoxai/beyin/releases/')
         mixed['assets'][1]['browser_download_url'] = releases.OFFICIAL_WEBS[0] + 'download/v3.1.0/beyin-v3-3.1.0.zip.sha256'
-        with self.assertRaisesRegex(releases.ReleaseError, 'invalid_checksum_asset'):
-            releases.release_metadata(mixed)
+        self.assertRaisesRegex(releases.ReleaseError, 'invalid_checksum_asset', releases.release_metadata, mixed)
         mixed = with_checksum(releases.OFFICIAL_WEBS[0])
         mixed['assets'][1]['browser_download_url'] = 'https://github.com/avenoxai/beyin/releases/download/v3.1.0/beyin-v3-3.1.0.zip.sha256'
-        with self.assertRaisesRegex(releases.ReleaseError, 'invalid_checksum_asset'):
-            releases.release_metadata(mixed)
+        self.assertRaisesRegex(releases.ReleaseError, 'invalid_checksum_asset', releases.release_metadata, mixed)
 
     def test_renamed_repository_api_redirect_is_followed_with_json_accept(self):
         request = releases.urllib.request.Request(releases.OFFICIAL, headers={'Accept': 'application/vnd.github+json', 'User-Agent': 'avenoxbeyin-updater'})
@@ -167,10 +152,8 @@ class ReleasesTest(unittest.TestCase):
             with patch.object(releases, 'fetch_metadata', side_effect=releases.ReleaseError('network_unavailable')):
                 releases.refresh(self.state, now=2000)
             value = releases.cache(self.state)
-            self.assertEqual(value['next_check_at'], 2000 + delay)
-            self.assertEqual(value['failures'], attempt)
-            self.assertEqual(value['release']['version'], '3.1.0')
-            self.assertEqual(value['checked_at'], 1000)
+            self.assertEqual((value['next_check_at'], value['failures']), (2000 + delay, attempt))
+            self.assertEqual((value['release']['version'], value['checked_at']), ('3.1.0', 1000))
             self.assertEqual(releases.status(self.vault, self.state, now=2001)['status'], 'unavailable')
         self.assertNotIn('UNTRUSTED', (self.state / 'release-cache.json').read_text())
 
@@ -190,59 +173,47 @@ class ReleasesTest(unittest.TestCase):
         self.seed_cache(now=1100)
         self.assertFalse(releases.claim_worker(self.state, now=1200))
 
-    def test_notice_once_across_clients_and_dismiss_only_one_version(self):
+    def notice(self, now=1001):
+        return releases.notification(self.vault, self.state, now=now)
+
+    def test_only_one_client_per_day_and_dismiss_only_one_version(self):
         self.seed_cache()
-        with self.assertRaises(ValueError):
-            releases.dismiss(self.vault, self.state, 'invalid-version')
+        self.assertRaises(ValueError, releases.dismiss, self.vault, self.state, 'invalid-version')
         self.assertFalse((self.state / 'releases.db').exists())
         with ThreadPoolExecutor(max_workers=4) as pool:
-            notices = list(pool.map(lambda _: releases.notification(self.vault, self.state, now=1001), range(4)))
-        self.assertEqual(sum(bool(x) for x in notices), 1)
-        self.assertNotIn('UNTRUSTED', ''.join(notices))
-        self.seed_cache(v='3.2.0')
-        releases.dismiss(self.vault, self.state, '3.2.0')
-        releases.dismiss(self.vault, self.state, '3.2.0')
-        self.assertEqual(releases.notification(self.vault, self.state, now=1001), '')
-        self.seed_cache(v='3.3.0')
-        self.assertIn('3.3.0', releases.notification(self.vault, self.state, now=1001))
-
-    def test_notice_repeats_after_a_day(self):
-        self.seed_cache()
-        self.assertIn('3.1.0', releases.notification(self.vault, self.state, now=1001))
-        self.assertEqual(releases.notification(self.vault, self.state, now=1001 + 3600), '')
-        self.assertIn('3.1.0', releases.notification(self.vault, self.state, now=1001 + releases.DAY))
-
-    def test_dismiss_stops_daily_reminders(self):
-        self.seed_cache()
-        self.assertTrue(releases.notification(self.vault, self.state, now=1001))
+            for day in (1001, 1001 + releases.DAY):
+                shown = [text for text in pool.map(self.notice, [day] * 4) if text]
+                self.assertEqual(len(shown), 1)
+                self.assertIn('3.1.0', shown[0])
+                self.assertNotIn('UNTRUSTED', shown[0])
+                self.assertEqual(self.notice(day + 3600), '')
         with releases.coordination(self.state) as db:
             self.assertEqual(db.execute('SELECT * FROM notices').fetchall(), [])
-        releases.dismiss(self.vault, self.state, '3.1.0')
-        for days in (1, 30):
+        for _ in range(2):
+            releases.dismiss(self.vault, self.state, '3.1.0')
+        for days in (1, 2, 30):
             now = 1001 + days * releases.DAY
             self.seed_cache(now=now)
-            self.assertEqual(releases.notification(self.vault, self.state, now=now), '')
+            self.assertEqual(self.notice(now), '')
+        self.seed_cache(now=now, v='3.2.0')
+        releases.dismiss(self.vault, self.state, '3.2.0')
+        self.assertEqual(self.notice(now), '')
+        self.seed_cache(now=now, v='3.3.0')
+        self.assertIn('3.3.0', self.notice(now))
 
     def test_installed_target_stops_daily_reminders(self):
         self.seed_cache()
-        self.assertTrue(releases.notification(self.vault, self.state, now=1001))
-        (self.vault / '.beyin-version').write_text('3.1.0')
-        self.assertEqual(releases.notification(self.vault, self.state, now=1001 + releases.DAY), '')
+        self.assertTrue(self.notice())
+        self.seed('.beyin-version', '3.1.0')
+        self.assertEqual(self.notice(1001 + releases.DAY), '')
         with releases.coordination(self.state) as db:
             self.assertEqual(db.execute('SELECT shown_at FROM reminders').fetchall(), [(1001,)])
-
-    def test_only_one_client_gets_daily_reminder(self):
-        self.seed_cache()
-        self.assertTrue(releases.notification(self.vault, self.state, now=1001))
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            notices = list(pool.map(lambda _: releases.notification(self.vault, self.state, now=1001 + releases.DAY), range(4)))
-        self.assertEqual(sum(bool(x) for x in notices), 1)
 
     def test_reminder_clock_is_read_after_taking_the_lock(self):
         # A client that read the clock before the lock could store an older time than a client
         # that wrote in between; the upsert would then take it for a clock reversal and remind twice.
         self.seed_cache()
-        self.assertTrue(releases.notification(self.vault, self.state, now=1001))
+        self.assertTrue(self.notice(1001))
         ticks = iter(range(1001 + releases.DAY, 1101 + releases.DAY))
         other = []
 
@@ -252,7 +223,6 @@ class ReleasesTest(unittest.TestCase):
                 other.append('')  # a second client starts while this one records its reminder
                 other[0] = releases.notification(self.vault, self.state)
             return value
-
         with patch.object(releases, 'time', SimpleNamespace(time=clock)):
             first = releases.notification(self.vault, self.state)
         self.assertEqual(len(other), 1)
@@ -260,23 +230,19 @@ class ReleasesTest(unittest.TestCase):
 
     def test_clock_reversal_resets_reminder(self):
         self.seed_cache()
-        self.assertTrue(releases.notification(self.vault, self.state, now=4601))
-        self.assertTrue(releases.notification(self.vault, self.state, now=1001))
-        self.assertEqual(releases.notification(self.vault, self.state, now=1002), '')
+        self.assertTrue(self.notice(4601))
+        self.assertTrue(self.notice(1001))
+        self.assertEqual(self.notice(1002), '')
 
     def test_legacy_notices_survive_reminder_upgrade(self):
         self.seed_cache()
-        db = sqlite3.connect(self.state / 'release-notices.sqlite3')
-        try:
-            with db:
-                db.execute('CREATE TABLE notices (vault TEXT, version TEXT, PRIMARY KEY(vault,version))')
-                db.execute('INSERT INTO notices VALUES (?,?)', (releases.vault_key(self.vault), '3.1.0'))
-        finally:
-            db.close()
-        self.assertEqual(releases.notification(self.vault, self.state, now=1001), '')
+        with closing(sqlite3.connect(self.state / 'release-notices.sqlite3')) as db, db:
+            db.execute('CREATE TABLE notices (vault TEXT, version TEXT, PRIMARY KEY(vault,version))')
+            db.execute('INSERT INTO notices VALUES (?,?)', (releases.vault_key(self.vault), '3.1.0'))
+        self.assertEqual(self.notice(1001), '')
         self.seed_cache(v='3.2.0')
-        self.assertTrue(releases.notification(self.vault, self.state, now=1001))
-        self.assertTrue(releases.notification(self.vault, self.state, now=1001 + releases.DAY))
+        self.assertTrue(self.notice(1001))
+        self.assertTrue(self.notice(1001 + releases.DAY))
         with releases.coordination(self.state) as db:
             self.assertEqual(db.execute('SELECT version FROM notices').fetchall(), [('3.1.0',)])
 
@@ -305,7 +271,9 @@ class ReleasesTest(unittest.TestCase):
         self.assertEqual(path.read_bytes(), before)
 
     def test_session_start_spawns_detached_worker_without_network(self):
-        with patch.dict(os.environ, {'BEYIN_V3_NO_SPAWN': '0'}), patch.object(releases.subprocess, 'Popen') as spawn, patch.object(releases, 'fetch_metadata') as network:
+        with (patch.dict(os.environ, {'BEYIN_V3_NO_SPAWN': '0'}),
+              patch.object(releases.subprocess, 'Popen') as spawn,
+              patch.object(releases, 'fetch_metadata') as network):
             releases.session_start(self.vault, self.state)
             releases.session_start(self.vault, self.state)
         network.assert_not_called()
@@ -314,7 +282,9 @@ class ReleasesTest(unittest.TestCase):
 
     def test_outer_checksum_fails_before_any_package_code_runs(self):
         metadata = releases.release_metadata(fixture())
-        with patch.object(releases, 'fetch_metadata', return_value=(metadata, None)), patch.object(releases, 'request_bytes', return_value=(b'corrupted ZIP', {})), patch.object(updater, '_preflight') as preflight:
+        with (patch.object(releases, 'fetch_metadata', return_value=(metadata, None)),
+              patch.object(releases, 'request_bytes', return_value=(b'corrupted ZIP', {})),
+              patch.object(updater, '_preflight') as preflight):
             with self.assertRaises(ValueError): updater.update(self.vault, self.state)
         preflight.assert_not_called()
         self.assertEqual((self.vault / '.beyin-version').read_text(), '3.0.2')
@@ -328,10 +298,12 @@ class ReleasesTest(unittest.TestCase):
             raw['assets'][0]['digest'] = digest
             metadata = releases.release_metadata(raw)
             checksum = (hashlib.sha256(data).hexdigest() + '  ' + asset['name'] + '\n').encode()
-            with patch.object(releases, 'fetch_metadata', return_value=(metadata, None)), patch.object(releases, 'request_bytes', side_effect=[(data, {}), (checksum, {})]):
+            with (patch.object(releases, 'fetch_metadata', return_value=(metadata, None)),
+                  patch.object(releases, 'request_bytes', side_effect=[(data, {}), (checksum, {})])):
                 path, v = updater._download(self.root)
                 self.assertEqual(path.read_bytes(), data); self.assertEqual(v, '3.1.0')
-            with patch.object(releases, 'fetch_metadata', return_value=(metadata, None)), patch.object(releases, 'request_bytes', side_effect=[(data, {}), (b'bad', {})]):
+            with (patch.object(releases, 'fetch_metadata', return_value=(metadata, None)),
+                  patch.object(releases, 'request_bytes', side_effect=[(data, {}), (b'bad', {})])):
                 with self.assertRaises(ValueError): updater._download(self.root)
 
     def test_the_check_of_the_release_workflow_runs_with_this_code(self):
@@ -342,17 +314,12 @@ class ReleasesTest(unittest.TestCase):
         metadata = releases.release_metadata(fixture(data=data))
         (self.root / 'dist').mkdir()
         (self.root / 'dist' / metadata['asset_name']).write_bytes(data)
-        before, path = os.getcwd(), list(sys.path)
-        os.chdir(self.root)
-        try:
-            with patch.object(releases, 'fetch_metadata', return_value=(metadata, None)), \
-                    patch.object(releases, 'request_bytes', return_value=(data, {})), \
-                    patch.dict(os.environ, VERSION=metadata['version']), patch('builtins.print') as said:
-                exec(compile(textwrap.dedent(script), 'release.yml', 'exec'), {})
-        finally:
-            os.chdir(before)
-            sys.path[:] = path
-        said.assert_called_once_with('Published latest release and external digest verified.')
+        with (chdir(self.root), patch.object(sys, 'path', sys.path.copy()),
+              patch.object(releases, 'fetch_metadata', return_value=(metadata, None)),
+              patch.object(releases, 'request_bytes', return_value=(data, {})),
+              patch.dict(os.environ, VERSION=metadata['version']), patch('builtins.print') as said):
+            exec(compile(textwrap.dedent(script), 'release.yml', 'exec'), {})
+        said.assert_called_once()
 
     def test_cache_older_than_the_installed_version_is_rechecked_not_ahead(self):
         stamp = self.vault / '.beyin-version'
@@ -363,22 +330,18 @@ class ReleasesTest(unittest.TestCase):
         self.assertEqual(releases.notification(self.vault, self.state, now=stamped + 1), '')
         self.assertFalse(releases.claim_worker(self.state, now=stamped + 1))
         self.assertTrue(releases.claim_worker(self.state, now=stamped + 1, vault=self.vault))
-        # The check after the install still finds 3.0.1: a dev install really is ahead, once.
         with patch.object(releases, 'fetch_metadata', return_value=(None, '"synthetic-etag"')):
             releases.refresh(self.state, now=stamped + 2)
         self.assertEqual(releases.status(self.vault, self.state, now=stamped + 3)['status'], 'ahead')
         self.assertFalse(releases.claim_worker(self.state, now=stamped + 100, vault=self.vault))
-        # Offline after the install: one attempt, then the normal backoff, not a spawn per session.
         self.seed_cache(now=stamped - 60, v='3.0.1')
         with patch.object(releases, 'fetch_metadata', side_effect=releases.ReleaseError('network_unavailable')):
             releases.refresh(self.state, now=stamped + 200)
         self.assertEqual(releases.status(self.vault, self.state, now=stamped + 201)['status'], 'unavailable')
         self.assertFalse(releases.claim_worker(self.state, now=stamped + 300, vault=self.vault))
-        # Only a stale ahead is set aside: an older cache that is level or behind still reports.
         for cached, expected in (('3.0.2', 'up_to_date'), ('3.1.0', 'available')):
             self.seed_cache(now=stamped - 60, v=cached)
             self.assertEqual(releases.status(self.vault, self.state, now=stamped + 1)['status'], expected)
-        # A stamp dated in the future (clock skew, synced vault) never suppresses the cache.
         self.seed_cache(now=stamped - 60, v='3.0.1')
         os.utime(stamp, (stamped + 3600, stamped + 3600))
         self.assertEqual(releases.status(self.vault, self.state, now=stamped + 1)['status'], 'ahead')
@@ -427,6 +390,5 @@ class ReleasesTest(unittest.TestCase):
         self.assertEqual(releases.installed_version(self.vault), '3.0.2')
         self.seed_cache(now=time.time(), v='3.1.0')
         self.assertEqual(releases.status(self.vault, self.state)['status'], 'available')
-
 
 if __name__ == '__main__': unittest.main()

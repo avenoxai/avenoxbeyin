@@ -48,7 +48,7 @@ Yedek özel notlarını da içerir; `visibility: private` dosyanın buluta veya 
 
 ## Doctor neyi bilir?
 
-`python3 beyin.py doctor --human` içindeki yedek satırı yalnız bilgidir. `remote_configured`, kasanın yerel Git ayarında
+`python3 beyin.py doctor --json` çıktısındaki `backup` bölümü yalnız bilgidir. `remote_configured`, kasanın yerel Git ayarında
 bir uzak adres olduğunu söyler; adrese bağlanmaz, son gönderimi veya geri yüklenebilirliği denetlemez. Bu yüzden
 `backup_verified` hep `false` kalır. Adresin kendisi çıktıya yazılmaz.
 

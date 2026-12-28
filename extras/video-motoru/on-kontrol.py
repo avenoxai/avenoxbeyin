@@ -1,21 +1,9 @@
 #!/usr/bin/env python3
-"""Video motoru ön kontrolü: HyperFrames hattının istediği araçları tek turda raporlar.
-
-Kullanım:
-    python on-kontrol.py            # insan okunur tablo
-    python on-kontrol.py --json     # ajan/otomasyon için
-    python on-kontrol.py --vault "<kasa yolu>"   # kasa köküne yazma iznini de dene
-
-Çıkış kodu: zorunlu bir araç eksikse 1, hepsi hazırsa 0. Uyarılar çıkış kodunu değiştirmez.
-
-Yalnız standart kütüphane kullanır. Kurulum yapmaz ve paket indirmez (`npx --offline --no-install`
-yalnız kurulu olanı çalıştırır). Araçları kasa dışındaki bir klasörden yoklar; kasada duran
-bir `node_modules` ya da komut kopyası çalışmaz. `--vault` verildiğinde kasa kökünde tek bir
-geçici dosya oluşturup siler; klasör oluşturmaz, başka dosyaya dokunmaz.
-"""
+"""HyperFrames araçlarını çevrimdışı denetler. Kullanım için --help."""
 import argparse
 import json
 import os
+from pathlib import Path
 import platform
 import re
 import shutil
@@ -41,17 +29,13 @@ def run(command, timeout=20):
     try:
         result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace",
                                 timeout=timeout, check=False, shell=False)
-    except (FileNotFoundError, OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired):
         return None, ""
     return result.returncode, (result.stdout or "") + (result.stderr or "")
 
 
 def neutral_folder():
-    """Probes run from a folder no vault or project lives in and ordinary users cannot write to.
-
-    npx runs a bare command from node_modules/.bin in the current folder and each parent, reads
-    package.json and .npmrc there, and Windows looks for commands in the current folder first.
-    The agent starts this script inside the vault, so that folder must not decide what runs."""
+    """npx, npm ve Windows komutları kasadaki dosyaları kullanmasın."""
     if os.name == "nt":
         folder = os.environ.get("SystemRoot") or os.environ.get("windir") or ""
     else:
@@ -61,21 +45,17 @@ def neutral_folder():
 
 def npm_project_above(folder):
     """The first node_modules/.bin/hyperframes or package.json that npx would use from folder."""
-    current = os.path.realpath(folder)
-    while True:
-        bindir = os.path.join(current, "node_modules", ".bin")
+    here = Path(os.path.realpath(folder))
+    for parent in (here, *here.parents):
+        bindir = parent / "node_modules/.bin"
         try:
-            names = os.listdir(bindir)
+            if any(name.lower().split(".")[0] == "hyperframes" for name in os.listdir(bindir)):
+                return str(bindir)
         except OSError:
-            names = []
-        if any(name.lower().split(".")[0] == "hyperframes" for name in names):
-            return bindir
-        if os.path.isfile(os.path.join(current, "package.json")):
-            return os.path.join(current, "package.json")
-        parent = os.path.dirname(current)
-        if parent == current:
-            return None
-        current = parent
+            pass
+        package = parent / "package.json"
+        if os.path.isfile(package):
+            return str(package)
 
 
 def first_line(text):
@@ -85,85 +65,71 @@ def first_line(text):
     return ""
 
 
+def _record(report, name, status, detail, fix=""):
+    report.append({"name": name, "status": status, "required": name not in ("ffprobe", "hyperframes"),
+                   "detail": detail, "fix": fix})
+
+
 def check_node(report):
     binary = shutil.which("node")
     if not binary:
-        report.append({"name": "node", "status": "missing", "required": True,
-                       "detail": f"Node.js {MIN_NODE}+ bulunamadı",
-                       "fix": NODE_HINT.get(platform.system(), "Node.js kur")})
-        return
+        return _record(report, "node", "missing", f"Node.js {MIN_NODE}+ bulunamadı",
+                       NODE_HINT.get(platform.system(), "Node.js kur"))
     code, output = run([binary, "--version"])
     version = first_line(output)
     match = re.match(r"v(\d+)\.", version)
     major = int(match.group(1)) if match else 0
-    ok = code == 0 and major >= MIN_NODE
-    report.append({
-        "name": "node",
-        "status": "ok" if ok else "outdated",
-        "required": True,
-        "detail": version or "sürüm okunamadı",
-        "fix": "" if ok else f"Node.js {MIN_NODE}+ gerekli. {NODE_HINT.get(platform.system(), '')}".strip(),
-    })
+    if code == 0 and major >= MIN_NODE:
+        return _record(report, "node", "ok", version)
+    _record(report, "node", "outdated", version or "sürüm okunamadı",
+            f"Node.js {MIN_NODE}+ gerekli. {NODE_HINT.get(platform.system(), '')}".strip())
 
 
-def check_npx(report):
-    binary = shutil.which("npx")
+def _check_npx(report, binary):
     if not binary:
-        report.append({"name": "npx", "status": "missing", "required": True, "detail": "bulunamadı",
-                       "fix": "npm ile birlikte gelir; Node.js kurulumunu tamamla."})
-        return
+        return _record(report, "npx", "missing", "bulunamadı", "npm ile birlikte gelir; Node.js kurulumunu tamamla.")
     code, output = run([binary, "--version"])
     version = first_line(output)
-    ok = code == 0 and bool(version)
-    report.append({"name": "npx", "status": "ok" if ok else "error", "required": True,
-                   "detail": version if ok else f"komut çalışmadı (çıkış {code})",
-                   "fix": "" if ok else "npx var ama yanıt vermiyor; Node.js/npm kurulumunu onar."})
+    if code == 0 and version:
+        return _record(report, "npx", "ok", version)
+    _record(report, "npx", "error", f"komut çalışmadı (çıkış {code})",
+            "npx var ama yanıt vermiyor; Node.js/npm kurulumunu onar.")
 
 
 def check_ffmpeg(report):
     binary = shutil.which("ffmpeg")
     if not binary:
-        report.append({"name": "ffmpeg", "status": "missing", "required": True, "detail": "bulunamadı",
-                       "fix": FFMPEG_HINT.get(platform.system(), "ffmpeg kur")})
+        _record(report, "ffmpeg", "missing", "bulunamadı", FFMPEG_HINT.get(platform.system(), "ffmpeg kur"))
     else:
         code, output = run([binary, "-version"])
-        report.append({"name": "ffmpeg", "status": "ok" if code == 0 else "error", "required": True,
-                       "detail": first_line(output), "fix": "" if code == 0 else "ffmpeg çalışmıyor, yeniden kur."})
-    probe = shutil.which("ffprobe")
-    report.append({"name": "ffprobe", "status": "ok" if probe else "missing", "required": False,
-                   "detail": "bulunamadı" if not probe else "hazır",
-                   "fix": "" if probe else "ffmpeg paketiyle birlikte gelir; ayrı kurulum gerekmez."})
+        _record(report, "ffmpeg", "ok" if code == 0 else "error", first_line(output),
+                "" if code == 0 else "ffmpeg çalışmıyor, yeniden kur.")
+    if shutil.which("ffprobe"):
+        _record(report, "ffprobe", "ok", "hazır")
+    else:
+        _record(report, "ffprobe", "missing", "bulunamadı", "ffmpeg paketiyle birlikte gelir; ayrı kurulum gerekmez.")
 
 
-def check_hyperframes(report, folder=None):
-    npx = shutil.which("npx")
+def _check_hyperframes(report, npx, folder):
     if not npx:
-        report.append({"name": "hyperframes", "status": "unknown", "required": False,
-                       "detail": "npx yok, kontrol edilemedi", "fix": ""})
-        return
+        return _record(report, "hyperframes", "unknown", "npx yok, kontrol edilemedi")
     try:
         here = os.path.realpath(os.getcwd())
     except OSError:
         here = None
     if not folder or here != os.path.realpath(folder):
-        report.append({"name": "hyperframes", "status": "unknown", "required": False,
-                       "detail": "kasa dışında güvenli bir çalışma klasörüne geçilemedi, kontrol atlandı",
-                       "fix": ""})
-        return
+        return _record(report, "hyperframes", "unknown",
+                       "kasa dışında güvenli bir çalışma klasörüne geçilemedi, kontrol atlandı")
     found = npm_project_above(folder)
     if found:
-        report.append({"name": "hyperframes", "status": "unknown", "required": False,
-                       "detail": f"npx şu dosyayı kullanırdı, kontrol atlandı: {found}",
-                       "fix": "Bu dosyayı sen koymadıysan sil; sonra betiği yeniden çalıştır."})
-        return
+        return _record(report, "hyperframes", "unknown", f"npx şu dosyayı kullanırdı, kontrol atlandı: {found}",
+                       "Bu dosyayı sen koymadıysan sil; sonra betiği yeniden çalıştır.")
     code, output = run([npx, "--offline", "--no-install", "hyperframes", "--version"], timeout=45)
-    if code == 0 and first_line(output):
-        report.append({"name": "hyperframes", "status": "ok", "required": False,
-                       "detail": first_line(output), "fix": ""})
-        return
-    report.append({"name": "hyperframes", "status": "missing", "required": False,
-                   "detail": "kurulu bulunamadı (npx --offline --no-install; genel kurulum ya da npx önbelleği)",
-                   "fix": "npm install -g hyperframes  (ya da ilk `npx hyperframes` çağrısı indirir)"})
+    if code == 0 and (version := first_line(output)):
+        return _record(report, "hyperframes", "ok", version)
+    _record(report, "hyperframes", "missing",
+            "kurulu bulunamadı (npx --offline --no-install; genel kurulum ya da npx önbelleği)",
+            "npm install -g hyperframes  (ya da ilk `npx hyperframes` çağrısı indirir)")
 
 
 def check_vault_write(report, vault):
@@ -172,19 +138,15 @@ def check_vault_write(report, vault):
         return
     root = os.path.abspath(vault)
     if not os.path.isdir(root):
-        report.append({"name": "kasa yazma", "status": "error", "required": True,
-                       "detail": f"kasa kökü yok: {root}",
-                       "fix": "Var olan kasa kökünü ver; betik klasör oluşturmaz."})
-        return
+        return _record(report, "kasa yazma", "error", f"kasa kökü yok: {root}",
+                       "Var olan kasa kökünü ver; betik klasör oluşturmaz.")
     try:
         handle, probe = tempfile.mkstemp(prefix=".on-kontrol-", dir=root)
         os.close(handle)
         os.unlink(probe)
-        report.append({"name": "kasa yazma", "status": "ok", "required": True,
-                       "detail": root, "fix": ""})
+        _record(report, "kasa yazma", "ok", root)
     except OSError as error:
-        report.append({"name": "kasa yazma", "status": "error", "required": True,
-                       "detail": f"{root}: {error}", "fix": "Klasör iznini düzelt ya da --vault yolunu değiştir."})
+        _record(report, "kasa yazma", "error", f"{root}: {error}", "Klasör iznini düzelt ya da --vault yolunu değiştir.")
 
 
 def summarize(report):
@@ -241,9 +203,10 @@ def main(argv=None):
     report = []
     try:
         check_node(report)
-        check_npx(report)
+        npx = shutil.which("npx")
+        _check_npx(report, npx)
         check_ffmpeg(report)
-        check_hyperframes(report, folder)
+        _check_hyperframes(report, npx, folder)
     finally:
         if previous:
             try:

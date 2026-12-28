@@ -1,8 +1,8 @@
 # İkinci Beyin V3
 
-Bu sayfa belgelerin dizinidir. Kurulum için [ana sayfadaki adımları](../../README.md#kurulum) izle; kurduysan önce [Günlük komutlar](KOMUTLAR.md) yeter.
+İlk kez kuruyorsan [kurulum adımlarını](../../README.md#kurulum) izle. Kurduysan [Günlük komutlar](KOMUTLAR.md) ile başla.
 
-Beyin, bilgisayarındaki Markdown notlarını kullandığın yapay zeka istemcisine hatırlatır. Notların asıl kaynaktır; SQLite indeksi yalnız aramayı hızlandırır. Python 3.11+ yeterlidir: ek Python paketi, API anahtarı, sunucu veya sürekli çalışan servis kurulmaz.
+**Bir not gelmiyor mu?** [Önce aramayı dene](KOMUTLAR.md#bir-not-bulunamıyorsa). [Klasörün aramaya açık mı?](PREFERENCES.md#hassas-klasörlerin-korunması) [Mesaj yazınca ne zaman not gelir?](PREFERENCES.md#tur-başı-bağlam-pasaj-düzeyinde-strict-arama)
 
 Belgelerde ve Beyin'in mesajlarında geçen sözcükler:
 
@@ -15,9 +15,7 @@ Belgelerde ve Beyin'in mesajlarında geçen sözcükler:
 | state klasörü | Arama indeksinin ve yedeklerin durduğu, kasanın dışındaki klasör |
 | companion | Açılışta okunan hafıza dosyaların (`Core.md`, `Last-Session.md` ve öbürleri) |
 
-## Konuya göre
-
-Aradığın konunun yanındaki belgeyi aç.
+Komutları not klasöründe çalıştır. Windows'ta `python3` yerine `py -3` yaz.
 
 - **Kurulum, güncelleme ve yedek**
   - İlk kurulum: [ana sayfa](../../README.md#kurulum) · [Windows'ta kurulum](../../SETUP-WINDOWS.md) · ajan için [kısa kurulum rehberi](../../SETUP-V3.md)
@@ -45,7 +43,7 @@ Aradığın konunun yanındaki belgeyi aç.
   - Görevleri, receipt'leri ve doktor özetini tarayıcıda görme: [Yerel web görünümü](WEB.md)
 - **Gizlilik ve güvenlik**
   - Hafıza taramasına alınmayan klasörler: [Hassas klasörler](PREFERENCES.md#hassas-klasörlerin-korunması) · receipt, not ve görev yazarken bilinen anahtar biçimlerini maskeleme: [Sır süzgeci](PREFERENCES.md#opt-in-sır-süzgeci) (varsayılan kapalı, Yakala'yı kapsamaz)
-  - Ajana link verirken prompt injection riski: [Dış içerik güvenliği](DIS-ICERIK-GUVENLIGI.md) · eski Yakala kurulumunu yenileme: [Yakala güvenlik güncellemesi](YAKALA-GUVENLIK-299.md)
+  - Ajana link verirken prompt injection riski: [Dış içerik güvenliği](DIS-ICERIK-GUVENLIGI.md)
 - **İstemciler**
   - Codex, Claude Code ve Antigravity bağlantısı: [İstemci bağlantılarını kurma](QUICKSTART.md#install-lifecycle-adapters) · canlı denemeler: [Gerçek istemci oturumları](LIVE-CLIENTS.md)
   - Diğerleri: [Hermes](HERMES.md) · [OpenCode](OPENCODE.md) · [OMP](OMP.md) · [Kiro](KIRO.md) · [Pi](PI.md) · yalnız açık CLI: [OpenBot](OPENBOT.md) (isteğe bağlı köprüyle), [DeepSeek Harness](DSH.md)
@@ -56,20 +54,9 @@ Aradığın konunun yanındaki belgeyi aç.
   - Açma, kapatma, sağlayıcı seçimi, ne gönderildiği: [Jev danışmanı](JEV.md)
   - Sağlayıcı karar notları: [OpenRouter](decisions/jev-openrouter.md) · [Google](decisions/jev-google.md) · [OpenAI](decisions/jev-openai.md)
 - **Geliştirici**
-  - İç yapı: [Runtime](RUNTIME.md) · [Kaynak ve dağıtım sınırları](MODULE-BOUNDARIES.md) · [Parça sözleşmesi](PARTS.md) · [Kanıtın taşınması](EVIDENCE.md)
+  - İç yapı: [Runtime](RUNTIME.md) · [Kaynak ve dağıtım sınırları](MODULE-BOUNDARIES.md) · [Kurucunun güvenceleri](INSTALLER-GUARANTEES.md) · [Parça sözleşmesi](PARTS.md) · [Kanıtın taşınması](EVIDENCE.md)
   - Ölçüm ve test: [Sorgu karşılaştırma](QUERY-EXPERIMENTS.md) · [Kullanım raporu](USAGE-REPORT.md) · [Platform testleri](PLATFORM-TESTS.md) · [Semantik sözleşme](SEMANTIC-TEST-CONTRACT.md)
   - Yakala'nın iç ayrıntıları: [Codex `apply_patch` okuma sınırı](CODEX-APPLY-PATCH.md) · [Windows yakalama ABI haritası](WINDOWS-CAPTURE-ABI.md)
-- **Tarihsel kayıt**
-  - [Temel karşılaştırma](BASELINE.md) · [sorun incelemeleri](issue-validation.md) · [ilk yerel mimari incelemesi](local-runtime-architecture.md) · Jev ve bağlam seçimi değişikliğinin (PR 69) [ölçüm planı](decision-quality/PLAN.md) ve [incelemesi](decision-quality/REVIEW.md)
-
-## Nasıl davranır
-
-- Notlardaki ekleme, düzenleme, silme ve yeniden adlandırmalar oturum başı, mesaj ve tur sonu gibi noktalarda indekse işlenir. Hemen tazelemek için `python3 beyin.py sync` çalıştır.
-- Çalışma sonuçları receipt olarak saklanır ve `daily/v3/` ile `knowledge/v3/outcomes.md` altında görünür. Sohbetin tamamı kaydedilmez. Günlükleri tek listede görmek için [günlük receipt düzeni](PREFERENCES.md#günlük-receipt-düzeni), hash adlı dosyaları grafikte gizlemek için [Obsidian grafiği](PREFERENCES.md#obsidian-grafiği-ve-receipt-dosyaları).
-- Arama kelime tabanlıdır, embedding kullanmaz. Notta hiç geçmeyen bir ifadeyle sorarsan notu bulamayabilir.
-- Paket ZIP olarak dağıtılır, Git gerekmez: [son kararlı sürüm](https://github.com/avenoxai/avenoxbeyin/releases/latest). Kurulu kasa, paketi açtığın klasörden bağımsız çalışır.
-
-macOS ve Linux'ta komutlar `python3 beyin.py ...`, Windows'ta `py -3 beyin.py ...` ile çalışır.
 
 ## Haftalık özet (triage)
 
@@ -86,9 +73,10 @@ Okunamayan gelen kutusu, görev ve companion kaynakları çıktıda `Taranamadi`
 
 ## Kasanın verdiği cevabı sınama
 
-Cevabını bildiğin bir soru ekle, sonra aramanın doğru notu getirip getirmediğine bak:
+Kasa içinde `notes` klasörü yoksa oluştur. Burada `Kopru.md` adında yeni bir not aç ve içine `Köprü için mavi seçildi.` yaz. Bu adla bir notun varsa üzerine yazma. Aşağıdaki örnekte kendi notunun yolunu ve içindeki bir cümleyi kullanabilirsin.
 
 ```bash
+python3 beyin.py sync
 python3 beyin.py selftest --add-question "Köprü ne renk boyanacak?" --source notes/Kopru.md --sentence "mavi seçildi"
 python3 beyin.py selftest --human
 ```

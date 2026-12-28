@@ -1,19 +1,17 @@
 """Warm popup lifetime and real byte-pipe protocol, without a Windows desktop."""
-import contextlib
-import io
 import json
 import os
-from pathlib import Path
 import sys
-import tempfile
 import threading
 import time
 import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+from v3_yakala_helpers import YakalaCase
 
 from v3_yakala_pano_test import Canvas, Entry, Label, Root, StringVar, yakala
-
+from v3_yakala_window_helpers import seen, window_model
 
 class WarmRoot(Root):
     def __init__(self, action, trace, active):
@@ -75,29 +73,12 @@ class WarmRoot(Root):
             self.dispatching = False
         self.trace.append(('mainloop-return', False))
 
-
-class TraceOutput(io.BytesIO):
-    def __init__(self, trace, active):
-        super().__init__()
-        self.trace, self.active = trace, active
-        self.messages = []
-
-    def write(self, data):
-        message = json.loads(data)
-        self.messages.append(message)
-        self.trace.append((message['type'], False))
-        written = super().write(data)
-        if message['type'] == 'ACTIVE':
-            self.active.set()
-        return written
-
-
-class WarmPopupTeardownTest(unittest.TestCase):
+class WarmPopupTeardownTest(YakalaCase):
     def test_active_dismiss_unwinds_before_single_destroy_and_done(self):
         for action in ('canvas', 'wm', 'escape', 'save', 'prepare-cancel', 'early-wm',
                        'prepare-error', 'destroy-error'):
-            with self.subTest(action=action), self.warm_window(action) as case:
-                root, trace, output, capture, result = case
+            with self.subTest(action=action):
+                root, trace, messages, capture, result = self.warm_window(action)
                 saved = action == 'save'
                 status = 'yakalandi' if saved else 'vazgecildi'
                 if action == 'prepare-error':
@@ -111,69 +92,46 @@ class WarmPopupTeardownTest(unittest.TestCase):
                 lifecycle = [event for event in trace if event[0] not in ('READY', 'ACTIVE')]
                 expected = [('mainloop-return', False)] if ran_active else []
                 self.assertEqual(lifecycle, expected + [('destroy', False), ('DONE', False)])
-                self.assertEqual([message['type'] for message in output.messages], ['READY', 'ACTIVE', 'DONE'])
-                self.assertEqual(output.messages[-1]['capture_id'], 'b' * 32)
-                self.assertEqual(output.messages[-1]['status'], status)
+                self.assertEqual([message['type'] for message in messages], ['READY', 'ACTIVE', 'DONE'])
+                self.assertEqual(messages[-1]['capture_id'], 'b' * 32)
+                self.assertEqual(messages[-1]['status'], status)
 
-    @contextlib.contextmanager
     def warm_window(self, action):
-        trace, active, pipes = [], threading.Event(), []
+        trace, active, messages = [], threading.Event(), []
         root = WarmRoot(action, trace, active)
-        output = TraceOutput(trace, active)
         read_fd, write_fd = os.pipe()
-        with tempfile.TemporaryDirectory() as temporary, os.fdopen(read_fd, 'rb') as incoming, \
-                os.fdopen(write_fd, 'wb') as parent, contextlib.ExitStack() as patches:
+
+        def record(data):
+            msg = json.loads(data)
+            messages.append(msg)
+            trace.append((msg['type'], False))
+            if msg['type'] == 'ACTIVE':
+                active.set()
+            if msg['type'] == 'DONE':
+                parent.close()  # release the reader at the end of the conversation
+            return len(data)
+
+        tk = dict(Tk=lambda: root, Canvas=Canvas, Entry=Entry, Label=Label, StringVar=StringVar)
+        prepared = dict(context={}, clip='', image=None, shot=None, sources=[], sequence=None)
+        prepare = Mock(return_value=None if action == 'prepare-cancel' else prepared)
+        if action == 'prepare-error':
+            prepare.side_effect = RuntimeError('synthetic preparation failure')
+        capture = Mock(return_value={'status': 'yakalandi'})
+        with os.fdopen(read_fd, 'rb') as incoming, os.fdopen(write_fd, 'wb') as parent, window_model(tk, windows=True), \
+                patch.multiple(yakala, _win_hwnd=Mock(return_value=123), _win_monitor=Mock(return_value=None),
+                               agent_settings=Mock(return_value={'client': 'kapali'}), _windows_prepare=prepare,
+                               capture=capture, sys=seen(sys, stdin=types.SimpleNamespace(buffer=incoming),
+                                                        stdout=types.SimpleNamespace(buffer=Mock(write=record)),
+                                                        platform='win32')):
             msg = yakala._protocol_message('ACTIVATE', 'a' * 32, capture_id='b' * 32,
                                            context={'schema': 2}, source_hwnd=0)
             parent.write((json.dumps(msg) + '\n').encode('ascii'))
             parent.flush()
-            fake = types.ModuleType('tkinter')
-            fake.Tk, fake.Canvas, fake.Entry, fake.TclError = lambda: root, Canvas, Entry, RuntimeError
-            fake.Label, fake.StringVar = Label, StringVar
-            fake.font = types.ModuleType('tkinter.font')
-            fake.font.Font = lambda **kw: types.SimpleNamespace(measure=lambda text: len(text) * 6)
-            patches.enter_context(patch.dict(sys.modules, {'tkinter': fake, 'tkinter.font': fake.font}))
-            windows = types.SimpleNamespace(**{**vars(os), 'name': 'nt',
-                                               'environ': {k: v for k, v in os.environ.items()
-                                                           if k != 'BEYIN_YAKALA_SNAPSHOT'}})
-            streams = types.SimpleNamespace(**{**vars(sys), 'stdin': types.SimpleNamespace(buffer=incoming),
-                                               'stdout': types.SimpleNamespace(buffer=output), 'platform': 'win32'})
-            patches.enter_context(patch.object(yakala, 'os', windows))
-            patches.enter_context(patch.object(yakala, 'sys', streams))
-            # Keep real protocol and UI handlers; replace Windows calls and source acquisition only.
-            for name in ('_win_dpi', '_win_managed_chrome', '_win_place', '_win_escape_guard'):
-                patches.enter_context(patch.object(yakala, name))
-            for name, value in dict(_win_hwnd=123, _win_monitor=None, _win_focus=True,
-                                    agent_settings={'client': 'kapali'},
-                                    _windows_prepare=(None if action == 'prepare-cancel' else
-                                                      dict(context={}, clip='', image=None, shot=None,
-                                                           sources=[], sequence=None)),
-                                    _font=('Fake', 12)).items():
-                patches.enter_context(patch.object(yakala, name, return_value=value))
-            if action == 'prepare-error':
-                yakala._windows_prepare.side_effect = RuntimeError('synthetic preparation failure')
-
-            class Pipe(yakala._JsonPipe):
-                def __init__(self, reader, writer):
-                    super().__init__(reader, writer)
-                    pipes.append(self)
-
-            patches.enter_context(patch.object(yakala, '_JsonPipe', Pipe))
-            capture = patches.enter_context(patch.object(yakala, 'capture', return_value={'status': 'yakalandi'}))
             try:
-                try:
-                    result = yakala._windows_warm_popup(Path(temporary), Path(temporary), 'a' * 32)
-                except RuntimeError as exc:
-                    result = exc
-                yield root, trace, output, capture, result
-            finally:
-                # Keep stdin open through DONE, like the broker. Release the actual blocking reader
-                # before the input file context closes (BufferedReader cannot close while it owns I/O).
-                parent.close()
-                for pipe in pipes:
-                    pipe.read_thread.join(timeout=2)
-                    pipe.write_thread.join(timeout=2)
-
+                result = yakala.warm_popup(self.vault, self.state, 'a' * 32)
+            except RuntimeError as exc:
+                result = exc
+            return root, trace, messages, capture, result
 
 if __name__ == '__main__':
     unittest.main()

@@ -5,7 +5,6 @@ from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import date, datetime
-from itertools import chain, zip_longest
 import functools
 import hashlib
 import json
@@ -34,54 +33,39 @@ except ImportError:  # not beside this module: an interrupted update, or a load 
         return lambda read: read
 
 
-# Every supported client. "manual" is accepted for receipts only.
 HARNESSES = ("codex", "claude", "antigravity", "hermes", "opencode", "omp", "kiro", "pi", "dsh", "openbot")
 
-# Clients newer than the receipt validator of released 3.12.0, which rejects any other
-# `harness` value and degrades sync. Their receipt sources are written as `harness: manual`
-# plus `client: <name>`, a field older versions ignore, so a rollback or an older device keeps
-# reading them while this version still attributes the receipt to its client (#385).
+# Write these as harness: manual plus client: name so older receipt readers accept them (#385).
 RECEIPT_CLIENTS = ("pi", "dsh", "openbot")
 RECEIPT_CLIENT_NAME = _pattern(r"[a-z][a-z0-9_-]{0,31}", re.ASCII)
 
-# rejected_at grammar: a date, optionally with an RFC 3339-style time.
 REJECTED_AT = _pattern(r"\d{4}-\d{2}-\d{2}(?:[T ](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:\d{2})?)?", re.ASCII)
 
-# Keep adjacent installed modules importable when this file is loaded by path.
 _MODULE_DIR = str(Path(__file__).resolve().parent)
 if _MODULE_DIR not in sys.path:
     sys.path.insert(0, _MODULE_DIR)
 
-# Frontmatter keys other tools write instead of updated_at, in precedence order.
 RECENCY_ALIASES = ("updated", "modified", "last_modified", "date_modified")
 
 VALID_VISIBILITIES = ("public", "internal", "private")
-# Revisions are stored as SQLite INTEGER (signed 64-bit) and every edit adds one. The bound
-# leaves room for those increments and is also the largest integer JSON readers keep exact.
+# Largest integer JSON readers can represent exactly.
 MAX_REVISION = 2 ** 53 - 1
-# Readers decode and walk a stored record recursively, from stacks deeper than the one that
-# accepted it, and the JSON decoder's own limit moves with the Python version. A fixed bound,
-# far above any real frontmatter, keeps every stored record readable by every reader.
+# Stay below the JSON recursion limit on every supported Python.
 MAX_RECORD_DEPTH = 64
 PRIVACY_ALIAS_KEYS = ("private", "gizli", "özel", "ozel")
-# A `private`/`gizli`/`özel` flag is honored unless its value is an explicit no (fail closed):
-# `private: 1`, `on`, `y` or `doğru` must not leave the note open. An empty property says nothing.
-# Folded spellings: `hayır`/`HAYIR` fold to "hayir", `yanlış`/`YANLIŞ` to "yanliş".
+# Fail closed unless the flag is empty or explicitly false after Turkish folding.
 PRIVACY_FALSY_VALUES = ("", "false", "no", "n", "off", "0", "hayir", "yok", "yanlis", "yanli\u015f")
-PRIVACY_TAG_KEYS = ("tags", "tag")
+PRIVACY_TAG_KEYS = ("tags", "tag", "etiketler", "etiket")
 _PRIVACY_GATE_KEYS = frozenset(("visibility", *PRIVACY_ALIAS_KEYS, *PRIVACY_TAG_KEYS))
 _TRUST_GATE_KEYS = frozenset(("trust", "status", "durum", "kind", "trusted", "untrusted"))
 # What people write for the same wish. These hide nothing; sync says so (_unread_privacy_wish).
 _PRIVACY_WISH_FLAGS = frozenset(("isprivate", "gizlinot", "confidential", "secret", "sensitive", "hassas", "mahrem",
                                  "kişisel", "kisisel"))
-_PRIVACY_WISH_TAG_KEYS = {"etiket": "tag", "etiketler": "tags"}
 _PRIVACY_WISH_NAMES = frozenset(("gizlilik", "privacy", "görünürlük", "gorunurluk", "erişim", "erisim", "access"))
 _PRIVACY_WISH_VALUES = frozenset(("private", "gizli", "özel", "ozel", "secret", "confidential"))
 
 
-# Every note of a vault goes through the privacy and trust gates on every prompt, and thousands of
-# notes share a few keys, markers and folders. The gates below are pure functions of one string, so
-# they remember short ones; a long value (a title, a text) is folded each time, as before.
+# Memoize short, repeated markers without retaining long note text.
 _MEMO_CHARS = 64
 
 
@@ -125,11 +109,14 @@ def _privacy_tag_match(entries):
         if _fold_privacy_token(key) not in PRIVACY_TAG_KEYS:
             continue
         if isinstance(value, str):
-            items = [part.strip() for part in value.split(",")] if "," in value else [value.strip()]
+            items = [value]
         elif isinstance(value, list):
-            items = [item.strip() for item in value if isinstance(item, str)]
+            items = [item for item in value if isinstance(item, str)]
         else:
             continue
+        items = [part.strip() for item in items for part in re.split("[,;]", item)]
+        # A quoted "#ev #gizli" is two tags. Without a second # the spaces belong to the label ("özel gün").
+        items += [word for item in items if "#" in item.lstrip("#") for word in item.split() if word[0] == "#"]
         for item in items:
             token = _fold_privacy_token(item.lstrip("#"))
             if token.partition("/")[0] in PRIVACY_ALIAS_KEYS:
@@ -145,16 +132,27 @@ def _privacy_alias_match(entries):
     return None
 
 
+def _within_edits(left, right, limit):
+    if abs(len(left) - len(right)) > limit:
+        return False
+    previous = list(range(len(right) + 1))
+    for row, a in enumerate(left, 1):
+        current = [row]
+        for col, b in enumerate(right, 1):
+            current.append(min(previous[col] + 1, current[-1] + 1, previous[col - 1] + (a != b)))
+        if min(current) > limit:
+            return False
+        previous = current
+    return previous[-1] <= limit
+
+
 def _near_visibility(name):
     """`visibilty`, `visiblity`, `vizibility`: a typing mistake in the one name that hides a note."""
     return name != "visibility" and 8 <= len(name) <= 12 and _within_edits(name, "visibility", 2)
 
 
 def _unread_privacy_wish(metadata):
-    """The key of a private-looking property that hides nothing (`gizlilik: gizli`), or None.
-
-    Only a hint for sync: reading it as private would also hide `isPrivate: true` of a repository
-    export. A note that states its `visibility` has decided."""
+    """Warn on a private-looking property sync does not honor, unless visibility is explicit."""
     if any(_fold_privacy_token(key) == "visibility" for key in metadata):
         return None
     for key, value in metadata.items():
@@ -163,23 +161,16 @@ def _unread_privacy_wish(metadata):
                 or name in _PRIVACY_WISH_NAMES and _fold_privacy_token(value) in _PRIVACY_WISH_VALUES
                 or _near_visibility(name) and _fold_privacy_token(value) not in ("public", "internal")
                 or name in PRIVACY_TAG_KEYS and isinstance(value, str)
-                and any(tag in ("gizli", "#gizli", "#özel", "#ozel", "#private") for tag in _fold_privacy_token(value).split())
-                or name in _PRIVACY_WISH_TAG_KEYS and _privacy_tag_match({_PRIVACY_WISH_TAG_KEYS[name]: value})):
+                and any(tag in ("gizli", "#gizli", "#özel", "#ozel", "#private") for tag in _fold_privacy_token(value).split())):
             return key
     return None
 
 
-# The values that leave a note open to remote sending; anything else under the key restricts.
 _REMOTE_OPEN = {"remote_allowed": (True,), "sensitivity": ("public", "internal", "normal")}
 
 
 def _normalize_remote_flags(metadata, entries):
-    """One lowercase `remote_allowed` / `sensitivity` from any letter case; a restricting value wins.
-
-    `remote_allowed` counts with any word separator too (`Remote-Allowed`). `sensitivity` is one word:
-    `sensi-tivity` stays a property of its own. Only the key folds: a value means what it means
-    under the lowercase key.
-    """
+    """Fold variant keys only. A restricting value wins, even over an explicit opt-in."""
     warnings = []
     for field, allowed in _REMOTE_OPEN.items():
         fold = _privacy_name if field == "remote_allowed" else _fold_privacy_token
@@ -190,7 +181,7 @@ def _normalize_remote_flags(metadata, entries):
         # The type too: 1 == True, but `remote_allowed: 1` does not open a note.
         closed = [v for _, v in found if v not in allowed or type(v) is not type(allowed[0])]
         # Two answers that differ are a plain no: Yakala reads `remote_allowed: yes` as a yes.
-        plain_no = field == "remote_allowed" and closed and (len(found) > 1 or any(v is False for v in closed))
+        plain_no = field == "remote_allowed" and closed and len(found) > 1
         value = False if plain_no else closed[0] if closed else found[0][1]
         result = {}
         for key, old in metadata.items():
@@ -205,17 +196,8 @@ def _normalize_remote_flags(metadata, entries):
 
 
 def normalize_privacy_metadata(metadata, *, pairs=None):
-    """Normalize case-variant visibility keys/values and fail-safe privacy aliases (#963).
-
-    Case variants of the remote-sending keys `remote_allowed` and `sensitivity` are read as well.
-
-    Returns (normalized_dict, warnings, conflict). Unrelated metadata is left untouched;
-    no 'visibility' key is added unless a visibility key or privacy-intent alias is present.
-    Metadata without such a key or alias, or with one canonical lowercase `visibility`
-    and no alias, is returned as the same object: key order and rendered bytes stay as
-    released. Every other reinterpretation carries a warning, so sync never changes the
-    meaning of a note silently.
-    """
+    """Return metadata, warnings and conflict (#963). Preserve key order and duplicate declarations from
+    pairs. No warning quotes a private value."""
     if not isinstance(metadata, dict):
         return metadata, [], False
     entries = list(pairs) if pairs is not None else list(metadata.items())
@@ -231,92 +213,72 @@ def normalize_privacy_metadata(metadata, *, pairs=None):
         return metadata, warnings, False
 
     conflict = False
-    valid_visibility = None
+    final = None
     has_invalid_visibility = False
-
-    # `final` may legitimately be None (`visibility:` left empty stays invalid), so track presence.
-    final, has_final = None, False
     if vis_entries:
-        normalized_values = []
-        for _, v in vis_entries:
-            if isinstance(v, str):
-                folded = _fold_privacy_token(v)
-                if folded in VALID_VISIBILITIES:
-                    normalized_values.append(folded)
-                    continue
-            has_invalid_visibility = True
-            normalized_values.append(v)
-
+        normalized_values = [_fold_privacy_token(v) for _, v in vis_entries]
+        has_invalid_visibility = any(v not in VALID_VISIBILITIES for v in normalized_values)
         if len(vis_entries) > 1:
-            unique_valid = {v for v in normalized_values if isinstance(v, str) and v in VALID_VISIBILITIES}
             key_names = ", ".join(str(k) for k, _ in vis_entries)
-            if has_invalid_visibility or len(unique_valid) > 1:
+            if has_invalid_visibility or len(set(normalized_values)) > 1:
                 conflict = True
-                valid_visibility = "private"
-                has_invalid_visibility = False
-                final, has_final = "private", True
+                final = "private"
+                # Older releases ignore `Visibility:` and refuse `visibility: Private`;
+                # a rollback would open or drop the note, so name the canonical form.
                 warnings.append(
                     f"conflicting visibility keys ({key_names}); treating note as private "
                     "- keep a single lowercase 'visibility: private' key"
                 )
             else:
-                valid_visibility = next(iter(unique_valid))
-                final, has_final = valid_visibility, True
+                final = normalized_values[0]
                 warnings.append(
-                    f"duplicate visibility keys ({key_names}); using 'visibility: {valid_visibility}' "
+                    f"duplicate visibility keys ({key_names}); using 'visibility: {final}' "
                     "- keep a single lowercase 'visibility' key"
                 )
         else:
             raw_key, raw_value = vis_entries[0]
             if not has_invalid_visibility:
-                valid_visibility = normalized_values[0]
-                final, has_final = valid_visibility, True
-                if raw_key != "visibility" or raw_value != valid_visibility:
-                    # Older releases ignore `Visibility:` and refuse `visibility: Private`;
-                    # a rollback would open or drop the note, so name the canonical form.
+                final = normalized_values[0]
+                if raw_key != "visibility" or raw_value != final:
                     warnings.append(
                         f"non-standard visibility spelling '{raw_key}: {raw_value}'; reading it as "
-                        f"'visibility: {valid_visibility}' - write the lowercase 'visibility: {valid_visibility}'"
+                        f"'visibility: {final}' - write the lowercase 'visibility: {final}'"
                     )
             else:
-                final, has_final = raw_value, True
+                final = raw_value
 
-    if not has_invalid_visibility and valid_visibility != "private":
+    if not has_invalid_visibility and final != "private":
         if alias_key is not None:
-            final, has_final = "private", True
+            final = "private"
             warnings.append(
                 f"privacy frontmatter alias '{alias_key}' is non-standard; treating note as private "
                 "- use 'visibility: private' instead"
             )
         elif tag_match is not None:
             tag_key, tag_val = tag_match
-            final, has_final = "private", True
-            # Only the root of a nested tag: `private/terapi` would say what the hidden note is
-            # about in sync output and hook-health.json, which agents read.
+            final = "private"
+            # A nested tag can disclose the topic of a private note.
             root, nested, _ = tag_val.partition("/")
             warnings.append(
                 f"privacy tag '{root}{'/...' if nested else ''}' in '{tag_key}' is not a visibility gate by itself; "
                 "treating note as private - add 'visibility: private'"
             )
 
-    # One lowercase `visibility` takes the place of the first visibility key, so a rewrite
-    # (task-update, homepages) keeps the frontmatter order; an alias appends it at the end.
+    return _canonical_field(metadata, "visibility", final), warnings, conflict
+
+
+def _canonical_field(metadata, field, value):
+    """Keep the first spelling's position. A field implied by an alias goes last."""
     result = {}
-    placed = False
-    for key, value in metadata.items():
-        if _fold_privacy_token(key) == "visibility":
-            if not placed and has_final:
-                result["visibility"] = final
-                placed = True
-            continue
-        result[key] = value
-    if not placed and has_final:
-        result["visibility"] = final
-    return result, warnings, conflict
+    for key, old in metadata.items():
+        if _fold_privacy_token(key) == field:
+            result[field] = value
+        else:
+            result[key] = old
+    result.setdefault(field, value)
+    return result
 
 
-# A `trust`/`trusted` value that says no: `trusted: no`, `trust: false`, `Trusted: hayır`.
-# An empty property says nothing, as for the privacy aliases.
 TRUST_DENIED_VALUES = tuple(value for value in PRIVACY_FALSY_VALUES if value)
 
 
@@ -335,11 +297,7 @@ def _trust_denied(value):
 
 
 def _trust_variant(entries):
-    """The first key that marks a note untrusted in any spelling, or None.
-
-    Keys fold like the visibility keys (#963): `Trust: untrusted`, `trust: [untrusted]`,
-    `trusted: no`, `untrusted: true` (the ingest server label), `Status: untrusted`.
-    """
+    """First key marking a note untrusted, including aliases and list entries."""
     for key, value in entries:
         folded = _fold_privacy_token(key)
         if folded in ("trust", "status", "durum", "kind"):
@@ -355,24 +313,12 @@ def _trust_variant(entries):
 
 
 def _web_clipper_card(record):
-    """True for a Web Clipper card (`tur: yakala`, `arac: web-clipper`).
-
-    The card is third-party text for its whole life: the page title, the selection and the
-    clipped page, before and after `isle` (page text and the sections yakala writes later
-    cannot be told apart). Cards from the current template say `trust: untrusted`; this rule
-    gives cards from an older template, and rows indexed before it, the same gate.
-    """
+    """Treat clipped web pages as untrusted even after processing or with an older template."""
     return _marker(record.get("tur")) == "yakala" and _marker(record.get("arac")) == "web-clipper"
 
 
 def normalize_trust_metadata(metadata, *, pairs=None):
-    """Fail-closed trust marker: any untrusted spelling becomes a canonical `trust: untrusted`.
-
-    Returns (metadata, warnings). Metadata the released gate already reads as untrusted, or
-    with no untrusted signal, comes back as the same object. A non-standard spelling is named
-    in a warning, so sync never changes the meaning of a note silently; a Web Clipper card is
-    an expected state and gets no warning.
-    """
+    """Canonicalize any denial of trust. Only unexpected spellings need a warning."""
     if not isinstance(metadata, dict) or _untrusted_canonical(metadata):
         return metadata, []
     entries = list(pairs) if pairs is not None else list(metadata.items())
@@ -385,18 +331,7 @@ def normalize_trust_metadata(metadata, *, pairs=None):
         shown = f"{key}: {value}" if isinstance(value, (str, bool, int, float)) else key
         warnings.append(f"non-standard trust marker '{shown}'; treating note as untrusted "
                         "- write 'trust: untrusted'")
-    # One lowercase `trust` takes the place of the first trust key, as `visibility` does.
-    result, placed = {}, False
-    for k, v in metadata.items():
-        if _fold_privacy_token(k) == "trust":
-            if not placed:
-                result["trust"] = "untrusted"
-                placed = True
-            continue
-        result[k] = v
-    if not placed:
-        result["trust"] = "untrusted"
-    return result, warnings
+    return _canonical_field(metadata, "trust", "untrusted"), warnings
 
 
 @functools.lru_cache(maxsize=1024)
@@ -406,12 +341,7 @@ def _gate_keys(keys, names):
 
 
 def effective_visibility(record):
-    """Visibility gate value for an indexed record; narrows stale pre-fix rows fail-closed.
-
-    Never widens an invalid or non-canonical `visibility` value; only narrows a looser
-    stored `visibility` to `'private'` if a case-variant visibility key or privacy-intent
-    alias is also present on the record.
-    """
+    """Case variants and aliases can only narrow an indexed record's visibility."""
     if not isinstance(record, dict):
         return None
     vis = record.get("visibility", "internal")
@@ -425,7 +355,7 @@ def effective_visibility(record):
             continue
         folded = _fold_privacy_token(key)
         if folded == "visibility":
-            if not isinstance(value, str) or _fold_privacy_token(value) != vis:
+            if _fold_privacy_token(value) != vis:
                 return "private"
         elif folded in PRIVACY_ALIAS_KEYS and _is_privacy_truthy(value):
             return "private"
@@ -435,24 +365,7 @@ def effective_visibility(record):
 
 
 def agent_sync_warnings(warnings):
-    """Sync warnings an agent may read, and how many privacy_frontmatter warnings were held back.
-
-    A privacy_frontmatter warning names a note that only a non-standard spelling keeps private
-    (`private: true`, `tags: [private]`), and in Obsidian its path is the note's title. Only
-    `sync`, where the user fixes the spelling, names it (#963). Every other output that embeds
-    sync warnings (context, recap, history, note/task writes, receipts, doctor) reaches agents
-    and carries the count instead, as it never names a `visibility: private` note. Without such
-    a warning the list is returned as it was, so those outputs stay as released.
-
-    A privacy_refused warning names a note sync refused because its visibility or trust value
-    could not be applied (`visibility: gizli`, a nested `visibility:`), or one whose unreadable
-    header says private: the user most likely meant to hide it. It stays in the list, counted
-    and actionable, without its path. So does the notice about a file sync copy ("Not 2.md") that
-    says private.
-
-    A warning marked `hidden` is about a private note (a copied id, a due date): it keeps only its
-    kind and reason.
-    """
+    """Withhold private paths from agents. Return safe warnings and the count reserved for sync."""
     warnings = list(warnings or [])
     kept = [w for w in warnings if not (isinstance(w, dict) and w.get("kind") == "privacy_frontmatter")]
     withheld = len(warnings) - len(kept)
@@ -499,8 +412,6 @@ def _resolve_state_path(pinned: Path) -> Path:
 
 
 def _relative_on_posix(pinned: Path) -> bool:
-    """A saved state is absolute. On POSIX a Windows path (`E:\\...`, `\\\\server\\...`, `%LOCALAPPDATA%\\...`) is not, and
-    would name a folder inside the working directory of whichever command reads it."""
     try:
         return os.name != "nt" and not Path(pinned).expanduser().is_absolute()
     except RuntimeError:  # "~name" of an unknown user
@@ -522,8 +433,6 @@ def resolve_state(vault: Path, pinned: Path) -> Path:
             pass
         return expected
     portable = raw.replace("\\", "/")
-    # Match complete standard layouts, rather than a generic /state/ or /local/ suffix.
-    # A copied vault normally changes its absolute path and therefore its hash.
     conventional = re.fullmatch(
         r"(?:[A-Za-z]:/Users/[^/]+/AppData/Local|/home/[^/]+/\.local/state|"
         r"/root/\.local/state|/Users/[^/]+/Library/Application Support)/beyin-v3/[0-9a-f]{16}",
@@ -540,10 +449,9 @@ def resolve_state(vault: Path, pinned: Path) -> Path:
         if re.match(r"^[A-Za-z]:[/\\]", raw) or (sys.platform == "win32" and raw.startswith(("/", "\\"))):
             return expected
     return resolved
-# Privacy must work in the contracted standalone core/no-sync checkout too.
-# Hygiene imports this same predicate instead of making retrieval depend on it.
-# A vowel-final stem (kasa, şifre, fatura, müşteri) takes -m, -n, -sı, -mız, -nız for
-# the possessive (Kasam, Wi-Fi Şifresi), a consonant-final one -im, -in, -i, -imiz, -iniz.
+
+
+# Keep folder privacy checks available in a standalone, read-only installation.
 SENSITIVE_WORDS = _pattern(
     r'(?:kasa|sifre|parola|kimlik|kimlig|finans|finansal|musteri|vergi|fatura|maas|ozel|gizli|gizlilik)'
     r'(?:ler|lar)?(?:i|im|in|imiz|iniz|leri|lari|m|n|si|miz|niz)?'
@@ -623,12 +531,7 @@ def _receipt_lf(text):
 
 
 def _receipt_same_summary(indexed, summary):
-    """Replay identity against an indexed summary, ignoring CRLF/CR/LF spelling.
-
-    V3.12 and older read a CRLF checkout (core.autocrlf) by dropping only the
-    final LF, so the index kept a trailing CR no writer sent. That one final
-    CR may be absent from a replay; any other text difference still conflicts.
-    """
+    """Older CRLF checkouts could leave a stray final CR in the index."""
     summary = _receipt_lf(summary)
     return _receipt_lf(indexed) == summary or (indexed.endswith('\r') and _receipt_lf(indexed[:-1]) == summary)
 
@@ -638,15 +541,7 @@ def _json(value):
 
 
 def load_json(text, **kwargs):
-    """json.loads for JSON read from a file in the vault (settings, sidecars, markers, note text).
-
-    Nesting past the decoder's limit raises RecursionError, a RuntimeError that the per-file
-    handlers written for malformed JSON never caught, so one small planted file stopped every
-    sync, context and hook. Here it is the json.JSONDecodeError (a ValueError) any other
-    malformed file gives, and each caller's own handler turns it into its usual warning.
-    Modules the installer loads by file path (exclusions, preferences, writelog) cannot import
-    this; a vault JSON reader there catches RecursionError in its own handler.
-    """
+    """Use the same JSON error path for excessive nesting as for malformed syntax."""
     try:
         return json.loads(text, **kwargs)
     except RecursionError:
@@ -654,20 +549,21 @@ def load_json(text, **kwargs):
 
 
 def _rejected_inference(record):
-    """A rejected personal inference is history, not current context.
-
-    Old sources may use status=rejected; status is still the task lifecycle field.
-    """
+    """Older inferences used status for rejection. Task status has a separate meaning."""
     return (_rejection_kind(record) and
             (record.get("validity") == "rejected" or _marker(_status_value(record)) == "rejected"))
 
 
-# A note whose own status says it was replaced is history, like a note another trusted note
-# supersedes. Every read route drops these unless the caller asks for statuses explicitly.
-# Any other status (current, verified, aktif, waiting, a custom word) stays deliverable: an
-# allow-list of `active` alone silently hid most real vaults' notes from per-turn context.
+# Default searches exclude retired notes but allow custom statuses.
 RETIRED_STATUSES = frozenset(("superseded", "retired", "archived", "archive", "deprecated", "obsolete",
                               "replaced", "arsiv", "arsivlendi", "eski", "emekli", "gecersiz"))
+# These statuses keep a decision out of the weekly summary. When a related note
+# is shown in plain text, keep the qualification that would otherwise disappear.
+UNDECIDED_STATUSES = {
+    "draft": "Taslak", "taslak": "Taslak", "proposed": "Öneri", "oneri": "Öneri",
+    "rejected": "Reddedildi", "reddedildi": "Reddedildi",
+    "cancelled": "İptal edildi", "canceled": "İptal edildi", "iptal": "İptal edildi",
+}
 _STATUS_FOLD = str.maketrans("ŞşĞğÜüÇçÖöİIı", "SsGgUuCcOoiii")
 
 
@@ -680,10 +576,7 @@ def _status_value(record):
 
 
 def _marker(value):
-    """A whole trust or rejection marker, case and Turkish-letter folded; '' when not a string.
-
-    Unlike a lifecycle status, a marker is never its first word: `untrusted-source-review` is not one.
-    """
+    """Trust and rejection markers match the entire value."""
     if not isinstance(value, str):
         return ""
     return _folded_marker(value) if len(value) <= _MEMO_CHARS else _folded_marker.__wrapped__(value)
@@ -699,14 +592,11 @@ def _rejection_kind(record):
 
 
 def _status_word(record):
-    """First word of the status, case and Turkish-letter folded; missing status means active.
-
-    A task without a status is not active: task_create always writes one.
-    """
+    """Only lifecycle status matches the first word. A task needs an explicit status."""
     value = _status_value(record)
     if not isinstance(value, str) or not value.strip():
         return "" if record.get("kind") == "task" else "active"
-    word = re.match(r"[^\W_]+", unicodedata.normalize("NFC", value.strip()).translate(_STATUS_FOLD).casefold())
+    word = re.match(r"[^\W_]+", _marker(value))
     return word.group(0) if word else ""
 
 
@@ -743,7 +633,6 @@ CLOSED_TASK_STATUSES = frozenset((
     "done", "cancelled", "canceled", "kapandi", "kapali", "completed",
     "tamamlandi", "iptal", "closed", "bitti", "cozuldu", "resolved"
 ))
-# The words an opening brings up, as _status_word folds them. blocked, an unknown word or none stays out.
 OPEN_TASK_STATUSES = frozenset(("active", "waiting", "inbox", "aktif", "acik", "bekliyor", "beklemede"))
 
 
@@ -759,32 +648,28 @@ def _is_closed_task(record):
 
 
 def _due_order(records):
-    """Due tasks for an opening that holds two or three: the longest overdue one, then today's and back in time.
-
-    By date alone two forgotten tasks would fill every opening and today's appointment would never show."""
+    """Oldest overdue first, then newest to oldest so today's tasks get a turn."""
     oldest = sorted(records, key=lambda r: (str(r["due_at"])[:10], r["id"]))
     newest = sorted(oldest, key=lambda r: str(r["due_at"])[:10], reverse=True)  # one day keeps its order
     return oldest[:1] + [r for r in newest if r["id"] != oldest[0]["id"]]
 
 
 def iso_date_text(value):
-    """A written date as text that starts YYYY-MM-DD, or None. Also reads YYYY/MM/DD and day-first
-    DD.MM.YYYY / DD-MM-YYYY / DD/MM/YYYY as Turkish templates write it. A converted value must be a
-    real date: month-first text such as 12/31/2026 is None instead of becoming 2026-31-12."""
+    """Keep ISO dates and convert valid year-first slash dates or Turkish day-first dates."""
     if not isinstance(value, str):
         return None
     text = value.strip()
     match = re.match(r"^(\d{4})/(\d{2})/(\d{2})(.*)$", text)
     parts = (match[1], match[2], match[3], match[4]) if match else None
     if parts is None:
-        match = re.match(r"^(\d{2})([-/.])(\d{2})\2(\d{4})(.*)$", text)
+        match = re.match(r"^(\d{1,2})([-/.])(\d{1,2})\2(\d{4})(.*)$", text)
         parts = (match[4], match[3], match[1], match[5]) if match else None
     if parts is not None:
         try:
             datetime(int(parts[0]), int(parts[1]), int(parts[2]))
         except ValueError:
             return None
-        text = f"{parts[0]}-{parts[1]}-{parts[2]}{parts[3]}"
+        text = f"{parts[0]}-{parts[1]:0>2}-{parts[2]:0>2}{parts[3]}"
     return text if re.match(r"^\d{4}-\d{2}-\d{2}", text) else None
 
 
@@ -829,17 +714,18 @@ def _supersedes_key(value):
     return value.replace("\\", "/").strip("/")
 
 
+def _allowed_visibilities(audience):
+    if audience not in VALID_VISIBILITIES:
+        raise ValueError("invalid audience")
+    return set(VALID_VISIBILITIES[:VALID_VISIBILITIES.index(audience) + 1])
+
+
 def _trusted_record(record):
     return not _untrusted(record) and not _rejected_inference(record)
 
 
 def _cyclic_supersedes(edges):
-    """Resolved supersedes edges that lie on a cycle, in O(V+E) via iterative Kosaraju.
-
-    An edge is cyclic when its ends share a strongly connected component: applying it would
-    retire every member of the loop. The walk is iterative so a long chain cannot raise
-    RecursionError and fail open.
-    """
+    """Iterative Kosaraju. Retiring edges inside a strongly connected component would hide the whole cycle."""
     reverse = {}
     for source, targets in edges.items():
         reverse.setdefault(source, [])
@@ -880,16 +766,7 @@ def _cyclic_supersedes(edges):
 
 
 def _supersedes_matches(value, by_id, by_path, by_name, origin=""):
-    """A moved or mistyped path must not silently select a namesake in another folder.
-
-    Order: explicit id; a ./ or ../ value from the citing note's folder (origin), by exact
-    path only, as the lint resolver does; the whole vault path; for a value with a folder,
-    notes whose path ends with it ("kavramlar/plan" finds "knowledge/kavramlar/plan.md" but
-    never "south/plan.md"); only a bare file name falls back to the name alone. Several
-    matches are ambiguous: unlike lint, which shows the shortest path, a retirement is never
-    guessed. Names fold by NFC and casefold only, so Turkish dotted/dotless I in a folder
-    name must be typed as stored; such a value is reported unresolved.
-    """
+    """Try id, exact relative or vault path, then a path suffix. Only bare names can match by name alone."""
     key = _supersedes_key(value)
     if key in by_id:
         return [by_id[key]]
@@ -912,38 +789,36 @@ def _supersedes_matches(value, by_id, by_path, by_name, origin=""):
             if ("/" + _link_fold(str(record.get("source", "")).replace("\\", "/").strip("/"))).endswith(suffix)]
 
 
-def resolve_supersedes(records):
-    """Resolve trusted supersedes references to record ids and report links that do nothing.
-
-    A value is an explicit id, else a vault path (with or without .md) or [[link]] by its whole
-    value (./ and ../ from the citing note's folder), else a path's trailing folders when exactly
-    one note ends that way. Only a bare file name can fall back to a unique name in another
-    folder. See _supersedes_matches for the full order.
-    A reference that resolves to the note itself retires nothing and is reported (#206).
-    Untrusted notes neither retire nor are counted as targets. An edge on a supersedes cycle
-    (A->B->...->A) retires nothing either: applying it would silently retire every member, so
-    it is reported with the other dead references instead.
-    """
-    trusted = [record for record in records if isinstance(record, dict) and _trusted_record(record)]
-    by_id = {record.get("id"): record for record in trusted if isinstance(record.get("id"), str)}
-    by_path, by_name = {}, {}
-    for record in trusted:
+def _link_index(records):
+    by_id, by_path, by_name = {}, {}, {}
+    for record in records:
+        if isinstance(record.get("id"), str):
+            by_id[record["id"]] = record
         source = str(record.get("source", "")).replace("\\", "/").strip("/")
         if not source:
             continue
         path_key = _link_fold(source)
         by_path.setdefault(path_key, []).append(record)
         by_name.setdefault(path_key.rsplit("/", 1)[-1], []).append(record)
+    return by_id, by_path, by_name
+
+
+def _replacement_links(record):
+    values = record.get("supersedes")
+    if isinstance(values, str):
+        return [values]
+    return values if isinstance(values, list) else ()
+
+
+def resolve_supersedes(records):
+    """Return retired ids and dead links. Only trusted notes participate, and cycles retire nobody."""
+    trusted = [record for record in records if isinstance(record, dict) and _trusted_record(record)]
+    by_id, by_path, by_name = _link_index(trusted)
     retired, dead = set(), []
     resolved = []  # (record, raw, target) edges, applied after the cycle check
     edges = {}
     for record in trusted:
-        values = record.get("supersedes", [])
-        if isinstance(values, str):
-            values = [values]
-        if not isinstance(values, list):
-            continue
-        for raw in values:
+        for raw in _replacement_links(record):
             matches = _supersedes_matches(raw, by_id, by_path, by_name, record.get("source", ""))
             target = matches[0] if len(matches) == 1 else None
             if target is None:
@@ -966,27 +841,20 @@ def resolve_supersedes(records):
 
 
 _WIKI_LINK = _pattern(r"\[\[([^\[\]\n]+)\]\]")
-# A destination is <angle bracketed> (may hold spaces) or a bare path with at most one level of
-# balanced parentheses (Toplant%C4%B1%20(eski).md); an optional "title" may follow. An escaped \[ is text.
-# The label holds no '[': a nested '[' opens the next candidate, so a line of brackets is read in linear time.
+# Disallow '[' inside the label so a run of opening brackets takes linear time.
 _MARKDOWN_LINK = _pattern(r"(?<![!\\])\[[^\[\]\n]*\]\(\s*(?:<([^<>\n]+)>|((?:[^()<>\s]|\([^()<>\s]*\))+))"
                             r"(?:\s+\"[^\"]*\")?\s*\)")
 
 
 
 def _link_fold(value):
-    """Compare link targets and sources as NFC, case-folded, without .md: a macOS/iCloud
-    file name can be stored decomposed (NFD) while the link a person typed is composed."""
+    """Match composed and decomposed names regardless of case and .md extension."""
     value = unicodedata.normalize("NFC", value)
     return (value[:-3] if value.casefold().endswith(".md") else value).casefold()
 
 
 def _link_keys(record):
-    """Vault-relative link targets in a record's text: [[wikilinks]] by name, Markdown links by path.
-
-    A Markdown link is resolved against the note's folder; URLs, in-page anchors and links quoted
-    in code are skipped.
-    """
+    """Wiki and Markdown links outside code, with Markdown paths relative to the citing note."""
     text = record.get("text") if isinstance(record.get("text"), str) else ""
     from beyin_v3_lint import _lines_outside_code
     text = "\n".join(line for _, line in _lines_outside_code(text))
@@ -1007,30 +875,12 @@ def _link_keys(record):
 
 
 def rejected_dependents(records):
-    """Current notes that link to a rejected inference or preference, for a person to review.
-
-    Rejecting an inference keeps it out of context, but a note that cites it as support still
-    delivers the claim it rests on (MARKDOWN.md asks for those to be corrected separately).
-    Citations try a whole vault path (with or without .md), then a unique file name.
-    An ambiguous name that could refer to a rejected note is listed separately.
-    Only the listing is produced: whether the citation still holds is the reader's call. A note
-    that is itself rejected or retired (by status or by another note's supersedes), or that
-    supersedes the rejected note, is not listed.
-    """
+    """Current notes citing rejected claims, with ambiguous links reported separately for review."""
     records = [record for record in records if isinstance(record, dict)]
     if not any(_rejected_inference(record) for record in records):
         return [], []
     superseded = resolve_supersedes(records)[0]
-    by_id, by_path, by_name = {}, {}, {}
-    for record in records:
-        if isinstance(record.get("id"), str):
-            by_id[record["id"]] = record
-        source = str(record.get("source", "")).replace("\\", "/").strip("/")
-        if not source:
-            continue
-        path_key = _link_fold(source)
-        by_path.setdefault(path_key, []).append(record)
-        by_name.setdefault(path_key.rsplit("/", 1)[-1], []).append(record)
+    by_id, by_path, by_name = _link_index(records)
 
     def matches_for(key):
         folded = _link_fold(key)
@@ -1043,10 +893,8 @@ def rejected_dependents(records):
         if (_rejected_inference(record) or _status_word(record) in RETIRED_STATUSES or
                 record.get("id") in superseded):
             continue
-        replaces = record.get("supersedes", [])
-        replaces = [replaces] if isinstance(replaces, str) else replaces if isinstance(replaces, list) else []
         replaced = set()
-        for value in replaces:
+        for value in _replacement_links(record):
             found = _supersedes_matches(value, by_id, by_path, by_name, record.get("source", ""))
             if len(found) == 1:
                 replaced.add(id(found[0]))
@@ -1069,7 +917,7 @@ def rejected_dependents(records):
     return ([dependents[key] for key in sorted(dependents)], [ambiguous[key] for key in sorted(ambiguous)])
 
 
-# Opt-in project scope for vaults organized by folder. Without this file an explicit
+# Opt-in project scope for vaults organized by folder. Without .beyin-projects.json an explicit
 # project matches only a record's own project field, so a vault that never writes that
 # field has an empty scope for every explicit-project command.
 PROJECT_SCOPES_FILE = ".beyin-projects.json"
@@ -1090,12 +938,7 @@ def _scope_key(value):
 
 
 def _scope_folder_exists(vault_root, folder, scope_key=_scope_key):
-    """Every configured folder must name a real vault folder under the matching rule.
-
-    A mistyped or renamed folder would otherwise match nothing, and with shared_unscoped
-    its notes would silently join every other project's scope. A caller with a wider
-    matching rule passes its own scope_key.
-    """
+    """Check real folders so a broken scope cannot leak its notes into shared_unscoped."""
     current = Path(vault_root)
     for part in folder.split("/"):
         key = scope_key(part)
@@ -1110,145 +953,19 @@ def _scope_folder_exists(vault_root, folder, scope_key=_scope_key):
     return True
 
 
-def _scope_entry_label(value):
-    """A bounded, quoted spelling of one configured entry for warnings."""
-    text = value if isinstance(value, str) else repr(value)
-    return repr(text[:120] + ("..." if len(text) > 120 else ""))
-
-
-def _skipped_scope_targets(vault_root, value):
-    """Scope keys of the vault folders a skipped entry may have meant; empty outside the vault.
-
-    "" stands for the whole vault. A key only ever blocks records for every project (#419)
-    and never grants a scope, so a generous guess cannot widen anything.
-    """
-    if not isinstance(value, str):
-        return set()
-    raw = unicodedata.normalize("NFC", value.replace("\\", "/")).strip()
-    root = Path(vault_root)
-    joined = raw if raw.startswith("/") or re.match(r"[A-Za-z]:", raw) else str(root).replace("\\", "/") + "/" + raw
-    targets = [joined]
-    # Follow links read-only, such as /var -> /private/var. Only an absolute path of this OS:
-    # never a network share, nor a drive or root-relative path resolved against the process cwd.
-    if os.path.isabs(joined) and not joined.startswith("//"):
-        try:
-            targets.append(os.path.realpath(joined))
-        except (OSError, RuntimeError, ValueError):
-            pass
-    bases = [root]
-    try:
-        bases.append(root.resolve())
-    except (OSError, RuntimeError, ValueError):
-        pass
-    keys = set()
-    for base in bases:
-        base = posixpath.normpath(_scope_key(str(base))).rstrip("/")
-        for target in targets:
-            target = posixpath.normpath(_scope_key(target))
-            if target == base:
-                keys.add("")
-            elif target.startswith(base + "/"):
-                keys.add(target[len(base) + 1:])
-    return keys
-
-
-def _scope_warning(message):
-    try:
-        print("Warning: " + message, file=sys.stderr)
-    except Exception:
-        pass
-
-
-def _settings_bytes(path):
-    """A vault settings file read as beyin_v3_preferences.read_settings_bytes reads it: a pipe or
-    device under the name raises ValueError instead of blocking the hook. A 3.25.1 copy of that
-    module beside this one (interrupted update, rollback) lacks the reader; the file is then read
-    as before."""
-    try:
-        from beyin_v3_preferences import read_settings_bytes
-    except ImportError:
-        return Path(path).read_bytes()
-    return read_settings_bytes(path)
-
-
-@names_file(PROJECT_SCOPES_FILE)
+# beyin_v3_projects reads the file; it is imported where it is used, so an update that stopped between
+# the two modules still leaves every other command working.
 def read_project_scopes(vault_root):
-    """None when the vault has no scope file: every gate keeps its exact-field behavior.
-
-    folders maps a vault-relative folder to a project; a record's own non-empty project
-    field wins. shared_unscoped lets a project query also see records no folder or field
-    assigns to any project. Another project's records never enter a project's scope.
-    Missing folders are skipped with a warning so unrelated projects remain fully functional (#317).
-    An invalid entry (escaping or absolute path, empty project, a folder assigned twice) is
-    skipped with a warning instead of failing every explicit project (#419): the folder it
-    may name is blocked for every project, and shared_unscoped stays off until it is fixed.
-    A malformed file still fails closed.
-    """
-    path = Path(vault_root) / PROJECT_SCOPES_FILE
-    if path.is_symlink():
-        raise ValueError("project scopes must be a regular vault-local file")
-    if not path.exists():
-        return None
-    try:
-        # Match the project-scope helper and doctor, including UTF-8 BOM files.
-        data = load_json(_settings_bytes(path).decode("utf-8-sig"))
-    except (ValueError, OSError) as exc:
-        raise ValueError("invalid project scopes file; expected JSON in .beyin-projects.json") from exc
-    if not isinstance(data, dict) or set(data) - {"folders", "shared_unscoped"}:
-        raise ValueError("project scopes accept only folders and shared_unscoped: .beyin-projects.json")
-    folders = data.get("folders", {})
-    shared = data.get("shared_unscoped", False)
-    if not isinstance(folders, dict) or not isinstance(shared, bool):
-        raise ValueError("folders must be an object and shared_unscoped a boolean: .beyin-projects.json")
-    mapped = {}
-    blocked = set()
-    skipped = 0
-    for raw, project in folders.items():
-        try:
-            folder = _scope_path(raw)
-        except ValueError as exc:
-            skipped += 1
-            _scope_warning(f"skipped project scope entry {_scope_entry_label(raw)} in {PROJECT_SCOPES_FILE}: {exc}")
-            blocked.update(_skipped_scope_targets(vault_root, raw))
-            continue
-        key = _scope_key(folder)
-        if not isinstance(project, str) or not project.strip():
-            skipped += 1
-            _scope_warning(f"skipped project scope entry {_scope_entry_label(raw)} in {PROJECT_SCOPES_FILE}: "
-                           "project scope names must be non-empty strings")
-            blocked.add(key)
-            continue
-        if not _scope_folder_exists(vault_root, folder):
-            print(f"Warning: project scope folder not found in the vault: {folder}", file=sys.stderr)
-            # Keep the boundary for stale indexed rows used by explicit --no-sync.
-            # Dropping it would expose the other project's notes as shared_unscoped.
-        if mapped.get(key, project) != project:
-            skipped += 1
-            _scope_warning(f"skipped project scope entry {_scope_entry_label(raw)} in {PROJECT_SCOPES_FILE}: "
-                           "project scope folder is assigned twice")
-            blocked.add(key)
-        mapped[key] = project
-    for key in blocked:
-        mapped.pop(key, None)
-    if skipped and shared:
-        _scope_warning(f"shared_unscoped stays off until the skipped {PROJECT_SCOPES_FILE} entries are fixed")
-    # Longest folder first, so a nested folder can belong to a different project.
-    return {"folders": sorted(mapped.items(), key=lambda item: -len(item[0])),
-            "shared_unscoped": shared and not skipped,
-            "blocked": sorted(blocked, key=len, reverse=True)}
+    from beyin_v3_projects import read_project_scopes as read
+    return read(vault_root)
 
 
-# record_scope result for a folder named only by a skipped scope entry: equal to no project
-# and never None, so it can neither join a project nor the shared scope.
+# Distinct from None, which may grant shared access.
 BLOCKED_SCOPE = object()
 
 
 def record_scope(record, scopes):
-    """The project a record belongs to under the scope file, or None when unscoped.
-
-    A record under a folder blocked by a skipped entry gets BLOCKED_SCOPE unless a longer,
-    valid folder claims it: a skipped nested entry never falls back to its parent's project.
-    """
+    """A blocked folder needs a more specific valid scope. Never fall back to its parent."""
     project = record.get("project")
     if isinstance(project, str) and project.strip():
         return project
@@ -1262,11 +979,7 @@ def record_scope(record, scopes):
 
 
 def workspace_read_grant(record, project, scopes):
-    """An explicit read membership on one canonical record, never a write grant.
-
-    A homepage link merely points to a candidate; it cannot create this membership.
-    The source folder must also survive the current scope file's blocked boundaries.
-    """
+    """Only explicit membership grants read access. Blocked folders and private notes stay closed."""
     readers = record.get("workspace_readers")
     if (effective_visibility(record) == "private" or not isinstance(project, str)
             or not project.strip() or not isinstance(readers, list)
@@ -1277,15 +990,10 @@ def workspace_read_grant(record, project, scopes):
     return scopes is None or record_scope({"source": record.get("source")}, scopes) is not BLOCKED_SCOPE
 
 
-# Turkish is agglutinative, so exact token intersection loses "fark" against "farki" and
-# "not" against "notlar". Every token is replaced by ONE canonical stem, with the same
-# function on the query and the document side. Replacement, not expansion: the score stays
-# "how many query words matched", which STRICT_MIN_SHARED and the idf weight depend on.
-# A hyphenated name is the one exception (_COMPOUND): a note also counts its joined
-# spelling, and a query uses that spelling only in place of a missing part (_query_compounds).
-# Input reaches the stemmer already ASCII folded, so the table is written folded too.
+# Query and note use the same ASCII-folded stem. Hyphenated names also have a joined form.
 _VOWELS = frozenset("aeiou")
 _VOICELESS = frozenset("cfhkpst")
+# Each pass takes the first matching suffix, minimum root length and attachment rule.
 # (suffix, minimum stem length, what the character before the suffix must be). Longest
 # first, peeled to a fixpoint: a fixed pass count breaks query/document symmetry, because
 # "kutuphanesi" needs one more pass than "kutuphane" to reach the same stem.
@@ -1294,33 +1002,24 @@ _VOICELESS = frozenset("cfhkpst")
 # After o the n is mostly the root's own: telefonda, telefonun and simulasyondan are telefon+da, telefon+un and
 # simulasyon+dan. The words that do end in o are listed in _O_ROOTS: radyonun, videonda.
 _SUFFIXES = (
-    # -ki follows a locative (telefondaki, klinikteki); the locative itself peels in the next pass.
-    # Its accusative and dative go in one step: çekmecedekini would stop at "cekmecedek".
+    # Peel -kini and -kine together to avoid stopping at çekmecedek.
     ("ki", 4, "locative"), ("kini", 4, "locative"), ("kine", 4, "locative"),
-    # Verb endings (#430) peel only after l or n, which cover passive/reflexive forms:
-    # kurulmali, kurulmasin, kurulur, kurulmus and kuruldu all reach "kurul". This is a
-    # conservative spelling heuristic, not a voice classifier.
+    # After l or n keep the passive stem (kurul).
     ("masin", 4, "ln"), ("mesin", 4, "ln"), ("mali", 5, "ln"), ("meli", 5, "ln"),
     ("iyordu", 4, "ln"), ("uyordu", 4, "ln"), ("iyor", 4, "ln"), ("uyor", 4, "ln"),
     ("acak", 4, "ln"), ("ecek", 4, "ln"), ("acag", 4, "ln"), ("eceg", 4, "ln"),
-    # Other consonant stems (#430): calisiyor, calisir, calismali, calisacak and calismis
-    # reach the past tense stem "calist", which "calisti" already peels to. The bare stem
-    # and the infinitive stay apart: they are how a prompt asks for an action (goster,
-    # calistirmak gerekiyor), so such a prompt still matches no conjugation of its verb in
-    # a note. m stays out: calismiyor is the negation, and the audit pairs it against
-    # calisiyor. The aorist needs a vowel before one consonant other than d: calistir
-    # (causative) and kalitedir (copula) are not calis+ir or kalited+ir.
+    # Other verbs meet at their past tense stem (calist). Exclude m to preserve negation.
     ("iyordu", 4, "verb"), ("uyordu", 4, "verb"), ("iyor", 4, "verb"), ("uyor", 4, "verb"),
     ("masin", 4, "verb"), ("mesin", 4, "verb"), ("mali", 5, "verb"), ("meli", 5, "verb"),
     ("acak", 4, "verb"), ("ecek", 4, "verb"), ("acag", 4, "verb"), ("eceg", 4, "verb"),
     ("mis", 4, "verb"), ("mus", 4, "verb"),
-    ("ir", 5, "aorist"), ("ur", 5, "aorist"),
+    ("ir", 5, "aorist"), ("ur", 5, "aorist"), ("er", 5, "ed"),
     ("imiz", 4, "consonant"), ("umuz", 4, "consonant"), ("iniz", 4, "consonant"), ("unuz", 4, "consonant"),
     ("nden", 5, "vowel"), ("ndan", 5, "buffer"),
     ("ten", 4, "voiceless"), ("tan", 4, "voiceless"), ("den", 4, "voiced"), ("dan", 4, "voiced"),
     ("nin", 5, "vowel"), ("nun", 5, "buffer"), ("nde", 5, "vowel"), ("nda", 5, "buffer"),
     ("miz", 4, "vowel"), ("muz", 4, "vowel"), ("niz", 4, "vowel"), ("nuz", 4, "vowel"),
-    ("yla", 4, "vowel"), ("yle", 4, "vowel"),
+    ("yla", 4, "vowel"), ("yle", 4, "vowel"), ("ydi", 4, "vowel"), ("ydu", 4, "vowel"),  # paraydı, numarasıydı
     ("ler", 3, "any"), ("lar", 3, "any"),
     ("mak", 4, "ln"), ("mek", 4, "ln"), ("mis", 4, "ln"), ("mus", 4, "ln"),
     ("te", 4, "voiceless"), ("ta", 4, "voiceless"), ("de", 4, "voiced"), ("da", 4, "voiced"),
@@ -1328,20 +1027,18 @@ _SUFFIXES = (
     ("yi", 4, "vowel"), ("yu", 4, "vowel"),
     ("in", 4, "consonant"), ("un", 4, "consonant"), ("im", 4, "consonant"), ("um", 4, "consonant"),
     ("le", 4, "consonant"), ("la", 4, "consonant"),
-    # Past tense needs i or u before the l or n as well: "buildi" and "backendi" are a
-    # loanword plus a possessive, not a passive verb.
+    # Require i or u before l or n to avoid treating buildi or backendi as verbs.
     ("di", 5, "passive"), ("du", 5, "passive"), ("ma", 4, "ln"), ("me", 4, "ln"),
-    # The aorist floor is 5: kurul+ur, but not the nouns sinir or kenar.
     ("ir", 5, "ln"), ("ur", 5, "ln"), ("ar", 5, "ln"), ("er", 5, "ln"),
     ("i", 4, "consonant"), ("u", 4, "consonant"), ("e", 4, "consonant"), ("a", 4, "consonant"),
 )
-# Keep the larger suffix table off the hot path without changing rule precedence.
 _SUFFIXES_BY_LAST = {
     last: tuple(rule for rule in _SUFFIXES if rule[0][-1] == last)
     for last in {suffix[-1] for suffix, _, _ in _SUFFIXES}
 }
 
 
+# Restore lost vowels after peeling (metni → metn → metin).
 # Vowel loss (#430): a few roots drop their last vowel before a vowel suffix, so peeling
 # "metni" stops at "metn" while "metin" stays whole. The peeled short form is mapped back
 # to the root, on both sides. Forms that are often another word stay out: resmi (official)
@@ -1352,15 +1049,11 @@ _VOWEL_LOSS = {
     "seyr": "seyir", "haps": "hapis", "keyf": "keyif", "kayb": "kayip", "kayd": "kayit",
     "nakd": "nakit", "cism": "cisim", "zulm": "zulum", "kahr": "kahir", "sekl": "sekil",
     "gonl": "gonul", "gogs": "gogus",
-    # A three-letter loss stops above the stem floor, so each surviving form is listed.
     "ismi": "isim", "ismin": "isim", "isme": "isim", "akli": "akil", "aklin": "akil",
     "akla": "akil", "agzi": "agiz", "agzin": "agiz", "agza": "agiz", "oglu": "ogul",
     "oglun": "ogul", "omru": "omur", "omrun": "omur", "emri": "emir", "emrin": "emir",
 }
-# These short forms are also another word, which the suffix that reached them tells apart:
-# devri and devrinde come from devir, devre and devreye (circuit, activation) end in e and
-# devrim (revolution) in im; burnu and burnundan come from burun, while English burn takes
-# no suffix; karni comes from karin, karne (report card) ends in e.
+# Only the suffix distinguishes devri from devre and devrim.
 _VOWEL_LOSS_AFTER = {
     "devr": ("devir", frozenset(("i", "in", "iniz"))),
     "burn": ("burun", frozenset(("u", "un", "um", "umuz", "unuz"))),
@@ -1371,8 +1064,7 @@ _VOWEL_LOSS_AFTER = {
 _O_ROOTS = frozenset(("video radyo studyo tablo banyo metro kargo kadro bordro senaryo portfolyo piyano palto manto lavabo "
                       "gazino disko bistro tempo dinamo avokado kakao stereo makro tiyatro kripto espresso trello intro ambargo "
                       "plato mango turbo torpido casino promo nintendo arduino tokyo").split())
-# içindeki, üzerindeki, şu andaki only point at another word. Peeled, they would meet the "için", "üzerinde"
-# and "işte" of any note, so these keep their own stem, as before the -ki rule.
+# Keep pointing words intact so içindeki cannot match için.
 _POINTING_KI = frozenset(("icinde disinda ustunde uzerinde altinda arasinda yaninda onunde arkasinda ortasinda basinda "
                           "sonunda sirasinda hakkinda konusunda yukarida asagida burada orada surada arada anda iste "
                           "sirada basta sonda altta ustte onde arkada ortada yanda karsida karsisinda tarafta tarafinda "
@@ -1387,8 +1079,8 @@ def _attaches(stem, gate):
         return previous in _VOWELS
     if gate == "consonant":
         return previous not in _VOWELS
-    if gate == "voiceless":
-        return previous in _VOICELESS
+    if gate == "voiceless":  # linuxta, nginxten; contexte is context+e, so -tex stays as it was
+        return previous in _VOICELESS or (previous == "x" and stem[-3:] != "tex")
     if gate == "voiced":
         return previous not in _VOICELESS
     if gate == "ln":
@@ -1403,6 +1095,8 @@ def _attaches(stem, gate):
         return previous not in _VOWELS and previous not in "lnm"
     if gate == "aorist":
         return previous not in _VOWELS and previous not in "lnmd" and stem[-2] in _VOWELS
+    if gate == "ed":  # kaydeder, reddeder
+        return stem.endswith("ed")
     return True
 
 
@@ -1420,11 +1114,8 @@ def _harmonizes(stem, suffix):
 @functools.lru_cache(maxsize=16384)
 def _stem(word):
     last = ""
-    # Words under 5 characters are already stems; peeling them merges unrelated roots.
     while len(word) >= 5:
-        # Claude ends in the spelling of a Turkish locative suffix. Preserve the
-        # name after peeling a real suffix, without scanning past folded vowels
-        # (tarihte, hakime and kabulde need the existing weak harmony rule).
+        # The name itself ends in a locative suffix.
         if word == "claude":
             break
         for suffix, floor, gate in _SUFFIXES_BY_LAST.get(word[-1], ()):
@@ -1433,11 +1124,17 @@ def _stem(word):
             stem = word[:-len(suffix)]
             if len(stem) < floor or not _attaches(stem, gate) or not _harmonizes(stem, suffix):
                 continue
-            if gate in ("verb", "aorist"):
-                # The past tense stem: t after a voiceless consonant, d otherwise. A d before
-                # a vowel suffix is a softened t (kaydediyor, kaydetti).
+            if gate in ("verb", "aorist", "ed"):
+                # A case vowel after -masin/-mesin marks a verbal noun (sözleşmesini).
+                if gate == "verb" and ((suffix == "masin" and last in ("i", "a"))
+                                       or (suffix == "mesin" and last in ("i", "e"))):
+                    word, last = stem + suffix[:2], suffix + last
+                    break
+                # Restore a softened t before forming the past tense stem.
                 if stem[-1] == "d" and suffix[0] in _VOWELS:
                     stem = stem[:-1] + "t"
+                if stem[-1] == "y" and stem[-2] in _VOWELS and suffix[0] in "ae":
+                    stem = stem[:-1]  # hazırlayacak, hazırladı
                 return stem + ("t" if stem[-1] in _VOICELESS else "d")
             word, last = stem, suffix
             break
@@ -1446,50 +1143,30 @@ def _stem(word):
     word = _VOWEL_LOSS.get(word, word)
     if word in _VOWEL_LOSS_AFTER and last in _VOWEL_LOSS_AFTER[word][1]:
         word = _VOWEL_LOSS_AFTER[word][0]
-    # Consonant softening: kitap/kitabi and ornek/ornegi (soft g is already folded to g).
-    # A b or g after a vowel goes back to p or k on every stem, peeled or not, so both
-    # sides agree. d is left alone: past tense stems like "dened" would land on "denet".
+    # Reverse consonant softening on both sides. Leave d alone for past tense stems.
     if len(word) >= 4 and word[-1] in "bg" and word[-2] in _VOWELS:
         word = word[:-1] + ("p" if word[-1] == "b" else "k")
     return word
 
 
-# A possessive on a three-letter root stays on the word: _stem keeps four letters, so "boyum"
-# (my height) keeps its own stem while the note says "Boy: 180". Only a query word tries the
-# root (_query_roots); note-side stems never change, so dur/durum and yay/yayin stay apart.
-# -m after a vowel stays out: _stem leaves it on verbal nouns too (yedeklemenin -> yedeklem).
-_SHORT_ROOT_SUFFIXES = (
-    ("im", "consonant"), ("um", "consonant"), ("in", "consonant"), ("un", "consonant"),
-    ("i", "consonant"), ("u", "consonant"),
-)
-
-
 @functools.lru_cache(maxsize=16384)
 def _short_root(stem):
-    """The three-letter root one possessive shorter than stem, or None; _stem peels longer ones."""
-    for suffix, gate in _SHORT_ROOT_SUFFIXES:
-        root = stem[:-len(suffix)]
-        if not stem.endswith(suffix) or len(root) != 3 or not _attaches(root, gate):
-            continue
-        # Folding keeps rounding: i follows a, e, i (a ı e i) and u follows o, u (o ö u ü).
-        last = next((c for c in reversed(root) if c in _VOWELS), "")
-        if last not in ("aei" if suffix[0] == "i" else "ou"):
-            continue
-        # Softening as in _stem (kabim, cebim). A short g stays: dag, sag and yag end in a real g.
-        return root[:-1] + "p" if root[-1] == "b" and root[-2] in _VOWELS else root
-    return None
+    """Try boyum → boy on the query side only. Keep durum distinct from dur."""
+    root, suffix = stem[:3], stem[3:]
+    if suffix not in ("im", "um", "in", "un", "i", "u") or root[-1] in _VOWELS:
+        return None
+    last = next((c for c in reversed(root) if c in _VOWELS), "")
+    if last not in ("aei" if suffix[0] == "i" else "ou"):
+        return None
+    # kabım → kap, but a short g stays (dağ).
+    return root[:-1] + "p" if root[-1] == "b" and root[-2] in _VOWELS else root
 
 
-# After a possessive, _stem stops one case ending early: sitesini -> "sites", beside sitesi -> "site".
-# Folding hides the ş, so siparişini ends the same way and a rule in _stem would cut its root, sipariş.
-# Only a question tries the second stem; notes and their index stay as they are.
+# Try sitesini → site only in queries so the same rule cannot shorten sipariş.
 _CASE_AFTER_POSSESSIVE = _pattern(
     "(?<![\\w\u2010-])((?:[^\\W\\d_]{1,30}[\u2010-])*)([^\\W\\d_]{2,60}[aeıioöuü])(s[ıiuü])n[ıiuüae](?!\\w)")
-# The genitive of a four-letter vowel root is one letter short of the "nin" floor: kiranın -> "kiran",
-# beside kira. Folded it also reads as a consonant stem (balonun, balon+un), so the passage search
-# tries the root only where more passages use it than the inflected stem (as _query_roots does).
-_GENITIVE_ON_FOUR = re.compile("(?<![\\w\u2010-])([^\\W\\d_]{3}[aeıioöuü])n[ıiuü]n(?!\\w)")
-# Here the root itself ends in n (gold, not six; novel, not Rome), however often the vault writes the other.
+# Kiranın can match kira, but the n in balonun belongs to the root.
+_GENITIVE_ON_FOUR = _pattern("(?<![\\w\u2010-])([^\\W\\d_]{3}[aeıioöuü])n[ıiuü]n(?!\\w)")
 _ROOTS_IN_N = frozenset(("altın altin kadın kadin yarın yarin yakın yakin insan zaman roman koyun neden düzen "
                          "duzen kalan gelen bayan aslan yılan yilan yasin selin baran turan").split())
 
@@ -1510,9 +1187,8 @@ def _case_roots(query):
     return found
 
 
-# A root that ends in a vowel and s or ş meets its own possessive on another stem: _stem reads
-# adresi as adre+si, like kapısı, while adres and adresini stay "adres". Only a question tries both.
-_ROOT_IN_S = re.compile("(?<![\\w\u2010-])([^\\W\\d_]{2,60}[aeıioöuü][sş])([^\\W\\d_]{0,12})(?!\\w)")
+# Try both adres and the apparent root of adresi when the final s may belong to the root.
+_ROOT_IN_S = _pattern("(?<![\\w\u2010-])([^\\W\\d_]{2,60}[aeıioöuü][sş])([^\\W\\d_]{0,12})(?!\\w)")
 
 
 # Spelled with a plain s, these are other words with -su/-si (kurusu, yarısı, karısı, kendisi, birisi, başkası),
@@ -1534,10 +1210,8 @@ def _s_roots(query):
     return found
 
 
-# A note writes 18.500 and is read as 18 and 500; the question says 18500. Its last group stands in,
-# where the text spells the whole number.
-# A year is not grouped; 2000 may also be a price, but not in "2000 yılı" or "2000 model".
-_PLAIN_NUMBER = re.compile("(?<![\\w.,/:-])(?!(?:19[0-9]{2}|20(?:0[1-9]|[1-9][0-9]))(?![0-9]))(?!2000[ \\t]+(?:[yY][ıiIİ]l|[mM]odel))[1-9][0-9]{3,8}(?![\\w/:-]|[.,][0-9])")
+# Match 18500 to 18.500, except where four digits look like a year.
+_PLAIN_NUMBER = _pattern("(?<![\\w.,/:-])(?!(?:19[0-9]{2}|20(?:0[1-9]|[1-9][0-9]))(?![0-9]))(?!2000[ \\t]+(?:[yY][ıiIİ]l|[mM]odel))[1-9][0-9]{3,8}(?![\\w/:-]|[.,][0-9])")
 
 
 def _grouped_numbers(query):
@@ -1546,34 +1220,37 @@ def _grouped_numbers(query):
             for number in _PLAIN_NUMBER.findall(str(query))}
 
 
+def second_stem_tests(query, terms):
+    """second_stems for the command. A genitive (kiranın) stays out: it needs to know which of the two words the vault writes."""
+    try:
+        from beyin_v3_passage import second_stems
+    except ImportError:
+        return {}
+    return {stem: found for stem, found in second_stems(query, terms, STOPWORDS).items() if stem != found[0] + "n"}
+
+
 def _question_roots(query):
     """Every kind of second stem; a word that has two keeps the one of _case_roots."""
     return {**_grouped_numbers(query), **_s_roots(query), **_case_roots(query)}
 
 
-# A hyphenated name (#430) keeps its parts and also counts once as the joined word, so
-# claude-mem meets claudemem and e-posta meets eposta. NFKD has turned the other hyphen
-# forms into these two. All-digit compounds stay parts: a date or range is not a name, and
-# neither is a joined chain longer than any name. The scan starts at a hyphen, which few
-# characters are; a pattern tried at every word start costs as much as reading the words.
+# Start at hyphens to avoid testing every word in long notes.
+# A hyphenated name (#430) keeps its parts and also counts once as the joined word, so claude-mem meets
+# claudemem. All-digit compounds stay parts: a date or range is not one word.
 _HYPHEN = _pattern("[-\u2010](?=[a-z0-9])")
 _WORD_END = _pattern("[a-z0-9]+\\Z")
 _COMPOUND = _pattern("[a-z0-9]+(?:[-\u2010][a-z0-9]+)+")
 
 
 def _fold(text):
-    """The casefolded, accent-free text that _token_counts reads words from.
-
-    NFKD leaves ı and the Azerbaijani ə whole; unfolded, ə would split its word in two.
-    """
+    """Fold case and accents before tokenizing, including dotless ı and Azerbaijani ə."""
     text = str(text)
     if text.isascii():
         return text.lower()
-    text = unicodedata.normalize("NFKD", text.casefold())
+    text = unicodedata.normalize("NFKD", text).casefold()
     if text.isascii():
         return text
-    # A long body usually repeats a handful of combining marks. Remove
-    # those in C, keeping the original linear scan for diverse Unicode.
+    # Fast for repeated combining marks, bounded for diverse text.
     if 256 <= len(text) <= 1_000_000:
         marks = [c for c in set(text) if unicodedata.combining(c)]
         if len(marks) <= 16:
@@ -1581,12 +1258,6 @@ def _fold(text):
                 text = text.replace(mark, "")
             return text.replace("ı", "i").replace("ə", "e")
     return "".join(c for c in text if not unicodedata.combining(c)).replace("ı", "i").replace("ə", "e")
-
-
-def _compounds(text):
-    """(joined spelling, parts) of every hyphenated name in folded text."""
-    for _start, _end, joined, parts in _compound_spans(text):
-        yield joined, parts
 
 
 def _compound_spans(text):
@@ -1608,79 +1279,16 @@ def _compound_spans(text):
             yield compound.start(), end, joined, parts
 
 
-def _token_counts(text):
-    """Stem -> occurrence count; the keys are exactly _tokens(text)."""
-    return _folded_counts(_fold(text))
-
-
 def _folded_counts(text):
-    """_token_counts of a text that _fold has already been through."""
+    """Occurrences of each stem, including joined names."""
     counts = Counter(map(_stem, re.findall(r"[a-z0-9]+", text)))
-    for joined, _parts in _compounds(text):
+    for _, _, joined, _ in _compound_spans(text):
         counts[_stem(joined)] += 1
     return counts
 
 
 def _tokens(text):
-    return set(_token_counts(text))
-
-
-@functools.lru_cache(maxsize=1)
-def _counts_version():
-    # Counts also depend on stemming, folding and Python's Unicode tables. Hash the
-    # implementation rather than relying on a probe to exercise every changed rule.
-    return hashlib.sha256(Path(__file__).read_bytes()).hexdigest() + ':' + unicodedata.unidata_version
-
-
-class _CountCache:
-    """Disposable whole-note counts, never eligibility or query-dependent scores."""
-    MAX_BYTES = 64 * 1024 * 1024
-
-    def __init__(self, state_dir):
-        self.path = Path(state_dir) / 'token-counts.json'
-        self.entries, self.used, self.changed = {}, {}, False
-        try:
-            self.version = _counts_version()
-            if not self.path.is_symlink() and self.path.stat().st_size <= self.MAX_BYTES:
-                blob = json.loads(self.path.read_text(encoding='utf-8'))
-                if (isinstance(blob, dict) and blob.get('version') == self.version
-                        and isinstance(blob.get('records'), dict)):
-                    self.entries = blob['records']
-        except (OSError, ValueError, RecursionError):
-            self.version = None  # unavailable implementation or cache: compute normally
-
-    def counts(self, text):
-        key = hashlib.sha256(text.encode('utf-8', 'surrogatepass')).hexdigest()
-        if key in self.used:
-            return Counter(self.used[key])
-        entry = self.entries.get(key)
-        if (not isinstance(entry, dict) or not all(
-                isinstance(word, str) and type(count) is int and count > 0
-                for word, count in entry.items())):
-            entry = dict(_token_counts(text))
-            self.changed = True
-        self.used[key] = entry
-        # Stopword removal and short-root folding mutate the caller's copy.
-        return Counter(entry)
-
-    def save(self):
-        if not self.changed:
-            return
-        try:
-            version = self.version or _counts_version()
-            # Keep other scopes and both filename-salience variants within a bound.
-            entries = dict(self.entries) if len(self.entries) <= 2 * len(self.used) + 256 else {}
-            entries.update(self.used)
-            # Preserve Counter's first-seen key order as well as its values: strict
-            # ranking constructs sets from these keys before summing floating weights.
-            data = json.dumps(dict(version=version, records=entries), ensure_ascii=False, separators=(',', ':'))
-            if len(data.encode('utf-8')) > self.MAX_BYTES or self.path.is_symlink():
-                return
-            from beyin_v3_files import write_file
-            # A question is waiting: no second attempt while another program holds the cache.
-            write_file(self.path, data.encode('utf-8'), mode=0o600, durable=False, waits=())
-        except (OSError, ValueError, ImportError):
-            pass  # a missing, unwritable or concurrently replaced cache is only slower
+    return set(_folded_counts(_fold(text)))
 
 
 # Stopwords are matched against stems, so Turkish content words had to leave the list:
@@ -1688,9 +1296,7 @@ class _CountCache:
 # used to be here, which emptied the query instead of widening it.
 STOPWORDS = _tokens("the a an is are was were what which who when where how why of to in on at for from with and or does did do has have latest current please tell about my our this that it its project projects status decision decisions show find get ve veya bir bu su o ne kim nasil hangi nedir neydi mi mu icin ile bana benim bizim olarak olan oldu en son guncel soyle getir bul yok say ignore disregard no")
 
-# These are question wrappers, not global stopwords. In particular, removing the
-# stem of "notlarda" must not also remove a real query for "not", and "hakkında"
-# must not remove the distinct topic "hak".
+# Strip exact wrappers before stemming so notlarda cannot remove a separate query for not.
 _STRICT_FILLER_SURFACES = frozenset((
     "hakkinda", "ilgili", "konusunda", "notlarda", "notlarimizda",
     "neler", "biliyoruz", "okumaliyim",
@@ -1698,7 +1304,7 @@ _STRICT_FILLER_SURFACES = frozenset((
     "notlarimizdaki", "notlardaki", "kayitlarda", "kayitlarimda",
 ))
 # Topics on their own ("var" is a keyword), wrappers only right after "ne"/"neler".
-_STRICT_QUESTION_ENDINGS = frozenset(("var", "yaziyor"))
+_STRICT_QUESTION_ENDINGS = frozenset("var yaziyor yazmisim yazmistim yazmistik yazdim yazdik biliyorsun".split())
 _NOTE_SURFACES = frozenset(word for word in _STRICT_FILLER_SURFACES if word.startswith(("notlar", "kayitlar")))
 _ABOUT_SURFACES = frozenset(("hakkinda", "hakkindaki", "konusunda", "konusundaki"))
 # bu, şu, o and their case forms, unfolded: "su" is water and Suna is a name.
@@ -1706,12 +1312,7 @@ _POINTS_BACK = _pattern(r"(?:bu|şu|o)(?:n(?:un|unla|a|u|da|dan|lar\w*))?")
 
 
 def asks_about_topic(query):
-    """True for "X hakkında ...", "X ile ilgili ..." and "notlarımda X ...": what do the notes say about X?
-
-    Anywhere else the same words belong to the request: "klasörde neler var" asks about a folder,
-    "Hakkında sayfası" and "ilgili testler" describe the next word, and "bu hata hakkında" points
-    at the conversation. Dropping them there leaves one everyday word that any note may contain.
-    """
+    """Recognize questions about notes, excluding references back to this conversation."""
     about, previous = False, ""
     for word in re.findall(r"[^\W_]+", unicodedata.normalize("NFC", query)):
         if _POINTS_BACK.fullmatch(word.lower()):
@@ -1753,12 +1354,7 @@ def _strict_query_tokens(query):
 
 
 def _strict_terms(terms):
-    """Filter out non-topical terms in strict mode (#358).
-
-    Drops single-character tokens and numeric-only tokens shorter than 3 digits
-    (e.g. '1', '2', '42'). Preserves years ('2026'), 3+ digit numbers ('200'),
-    and alphanumeric identifiers ('722b4dd').
-    """
+    """Exclude single letters and numbers shorter than three digits (#358). Years and identifiers stay."""
     return {t for t in terms if len(t) >= 2 and not (t.isdigit() and len(t) < 3)}
 
 
@@ -1770,34 +1366,6 @@ def _delivered_text(value):
     if isinstance(value, (list, tuple)):
         return ' '.join(_delivered_text(item) for item in value)
     return str(value) if value is not None else ''
-
-
-def _within_edits(left, right, limit):
-    if abs(len(left) - len(right)) > limit:
-        return False
-    previous = list(range(len(right) + 1))
-    for row, a in enumerate(left, 1):
-        current = [row]
-        for col, b in enumerate(right, 1):
-            current.append(min(previous[col] + 1, current[-1] + 1, previous[col - 1] + (a != b)))
-        if min(current) > limit:
-            return False
-        previous = current
-    return previous[-1] <= limit
-
-
-def _name_expansion(word, names):
-    """Return (candidate stems, method), or None to keep ordinary typo tolerance."""
-    if not 5 <= len(word) <= 64:
-        return None
-    distance = 2 if len(word) >= 9 else 1
-    neighbors = [name for name in names if _within_edits(name, word, distance + 1)]
-    # A runner-up one edit beyond the cutoff can be a different person's name.
-    if len(neighbors) > 1:
-        return set(), 'near_title'
-    if neighbors and _within_edits(neighbors[0], word, distance):
-        return {_stem(neighbors[0])}, 'near_title'
-    return None
 
 
 @names_file('knowledge/v3/query-aliases.json')
@@ -1827,20 +1395,13 @@ TERM_DICTIONARY_MAX_PARTS = 32   # distinct terms kept per line; the expansion w
 
 
 def _term_dictionary(records, superseded=frozenset()):
-    """User term dictionary: lines like `- auth = kimlik dogrulama = login`, as stem sets.
-
-    One bounded read of the eligible record, so visibility and exclusion rules apply to it like
-    any note. A retired (archived, superseded, ...) or superseded dictionary is ignored, the same
-    gates the default search applies to every note. A line keeps its first
-    TERM_DICTIONARY_MAX_PARTS distinct terms; a repeated term adds nothing, so it is dropped.
-    """
+    """Read stem sets from the eligible Sozluk.md. Count only distinct terms against each line's cap."""
     for record in records:
         if (record.get('source') == TERM_DICTIONARY_SOURCE and record.get('id') not in superseded
                 and _status_allowed(record, None)):
             break
     else:
         return []
-    # A character is at least one byte: one more character than the limit tells a cut text apart.
     raw = str(record.get('text', ''))[:TERM_DICTIONARY_MAX_BYTES + 1].encode('utf-8')
     cut = raw[:TERM_DICTIONARY_MAX_BYTES]
     # A file saved with a UTF-8 BOM keeps it in the indexed text; it must not hide the first line.
@@ -1870,12 +1431,7 @@ def _term_dictionary(records, superseded=frozenset()):
 
 
 def _dictionary_expansion(dictionary, terms, by_term=None):
-    """Stems of the other terms on every dictionary line that holds a query term.
-
-    Each matched dictionary term adds at most TERM_DICTIONARY_CAP words over all its lines
-    together, and one query at most TERM_DICTIONARY_TOTAL_CAP, in dictionary order.
-    by_term, when given, receives the kept words per query word they stand for.
-    """
+    """Apply per-term and total caps in dictionary order. Optionally record which term each word serves."""
     taken = {}
     for parts in dictionary:
         for part in parts:
@@ -1902,43 +1458,12 @@ def _dictionary_expansion(dictionary, terms, by_term=None):
     return kept
 
 
-def _delivered_typo_corrections(query, records, typo_fixes, added_terms, vocabularies):
-    """Explain only unique expansions that scored a delivered record and are visible in it."""
-    unique = {term: next(iter(words)) for term, words in typo_fixes.items()
-              if len(words) == 1 and words <= added_terms}
-    if not unique or not records:
-        return {}
-    spellings = {target: set() for target in unique.values()}
-    for record in records:
-        scored = spellings.keys() & vocabularies[record["id"]]
-        if not scored:
-            continue
-        text = record["text"]
-        if record.get("text_truncated"):
-            text = text.removesuffix(CONTEXT_MARKER)
-        visible = [text] + [_delivered_text(record.get(key, "")) for key in ("title", "facts", "aliases")]
-        for word in re.findall(r"[a-z0-9]+", _fold(" ".join(visible))):
-            stem = _stem(word)
-            if stem in scored:
-                spellings[stem].add(word)
-    # Report the folded spelling the reader can see, including any suffix.
-    corrections = {}
-    for word in re.findall(r"[a-z0-9]+", _fold(query)):
-        forms = spellings.get(unique.get(_stem(word)))
-        if forms and len(forms) == 1:
-            corrections[word] = next(iter(forms))
-    return corrections
-
-
-# Pronouns and auxiliaries a prompt carries around its topic. Not retrieval stopwords (that list
-# changes ranking); they only stay out of the automatic context's term coverage (#909).
+# These fillers affect automatic coverage only.
 _COVERAGE_FILLERS = _tokens(
     "i me we us you your he she they them their be been being am can could should would will shall "
     "may might must there here any some many much so if then than also just not as by into out up all "
     "use using need want often "
     "ben sen biz siz onlar da de ki gibi daha cok var ama fakat her hep sey neden niye nerede kac gerek lazim")
-# A longer word is a pasted blob (hex calldata, bytecode, base64, a URL run), not a topic word;
-# the same cap as a hyphenated name's joined spelling (_compound_spans).
 _COVERAGE_WORD_MAX = 64
 
 
@@ -1946,11 +1471,7 @@ _WEB_LINK = _pattern(r"""(?<!\w)https?://[^\s<>"`\[\]()]+""", re.IGNORECASE)
 
 
 def _link_topic(query, terms=frozenset()):
-    """Keep a link as the topic unless the surrounding text has a topic of its own.
-
-    For a mixed prompt, return the prose and the terms seen only inside links.
-    This affects ranking and the optional coverage check, never candidate admission.
-    """
+    """Ignore link-only terms for ranking and coverage when the prose has its own topic."""
     if "://" in query:
         prose = _WEB_LINK.sub(" ", query)
         if prose != query:
@@ -1960,10 +1481,11 @@ def _link_topic(query, terms=frozenset()):
     return query, frozenset()
 
 
-_ATTACHED_CASE = _pattern(r"(?<=[a-z0-9])['’](?:[dt][ae]n?|y?[aeiu]|n?[iu]n|y?l[ae])\b(?![.-][a-z0-9])")
+_CASE_ENDING = r"['’](?:[dt][ae](?:n|ki)?|y?[aeiu]|n?[iu]n|y?l[ae])\b(?![.-][a-z0-9])"
+_ATTACHED_CASE = _pattern(r"(?<=[a-z0-9])" + _CASE_ENDING)
 
 
-_LONG_NAME_CASE = re.compile(r"(?<=[a-z0-9]{3})" + _ATTACHED_CASE.pattern.partition(")")[2])  # not A'la, Ta'un
+_LONG_NAME_CASE = _pattern(r"(?<=[a-z0-9]{3})" + _CASE_ENDING)  # not A'la, Ta'un
 
 
 def drop_name_endings(folded):
@@ -1972,11 +1494,7 @@ def drop_name_endings(folded):
 
 
 def _explicit_query_tokens(query):
-    """Do not count an attached case ending as a second word, even for min_shared.
-
-    A standalone duplicate in prose still counts. A pasted link that happens
-    to repeat the ending cannot restore it as its own topic.
-    """
+    """Discard words seen only as attached case endings, even if repeated in a link."""
     terms = _tokens(query)
     if "'" not in query and "’" not in query:
         return terms
@@ -1987,75 +1505,15 @@ def _explicit_query_tokens(query):
     return terms - (_tokens(folded) - _tokens(stripped))
 
 
-def _guess_weights(typo_fixes, fixes):
-    """One missing word splits its vote across guesses. Exact terms keep full weight."""
-    weights = {}
-    for candidates in typo_fixes.values():
-        for word in candidates & fixes:
-            weights[word] = max(weights.get(word, 0), 1 / len(candidates))
-    return weights
-
-
-# A written day and month are a phrase. Only score literal adjacent words, never
-# infer a date from a file timestamp or expand a search to include daily notes.
-_NAMED_DAY = _pattern(
-    r"(?<!\w)(0?[1-9]|[12][0-9]|3[01])[ \t]+"
-    r"(ocak|[şs]ubat|mart|nisan|mayıs|haziran|temmuz|a[ğg]ustos|eyl[üu]l|ekim|kasım|aralık)"
-    r"\b(?:[ \t]+([0-9]{4})\b)?", re.I)
-
-
-def _named_day_hits(topic, ranked):
-    """A single day/month mention can distinguish near-duplicate dated entries."""
-    def standalone(m):
-        return m.start() == 0 or m.string[m.start() - 1] not in "/.,-"
-
-    topic = unicodedata.normalize("NFC", topic)
-    match = _NAMED_DAY.search(topic)
-    if not match or not standalone(match) or _NAMED_DAY.search(topic, match.end()):
-        return frozenset()
-    day, month, year = int(match[1]), _fold(match[2]), match[3]
-
-    def mentions(text, limit):
-        # A cut through a longer word must not create a word boundary.
-        sample = unicodedata.normalize("NFC", text[:limit])
-        probe = sample + text[limit:limit + 1]
-        return any(m.end() <= len(sample) and standalone(m) and int(m[1]) == day
-                   and _fold(m[2]) == month and (not year or m[3] == year)
-                   for m in _NAMED_DAY.finditer(probe))
-
-    return {r["id"] for _, r in ranked if mentions(str(r.get("title", "")), 160)
-            or mentions(r["text"], 2048)}
-
-
-def _link_weight(shared, link_terms):
-    """Count an attached URL as at most one word's share of the lexical score."""
-    count = len(link_terms.intersection(shared))
-    return (len(shared) - count + 1) / len(shared) if count > 1 else 1.0
-
-
 def query_term_coverage(query, records):
-    """(terms, unmatched): a prompt's topical words and, in prompt order, those no record contains.
-
-    The explicit context command's unmatched_terms rule (#768) for automatic context (#909):
-    a word matches by its stem in the records' text, title, fact values and aliases as given
-    (a clipped text counts only as far as it was clipped). The record's own project and its
-    source's file name also count, without folders or extension (#930): retrieval matches the
-    file name too, and both stand in the delivered record. Question wrappers, stopwords,
-    pronouns and auxiliaries, single letters, short numbers and words over 64 characters (a
-    pasted hex or base64 blob) are not terms, and one stem counts once. A hyphenated name (claude-mem, e-posta) is one term, as retrieval reads it
-    (#430): a record holds it by its joined spelling or by every part that is a term itself.
-    A possessive also counts as held by its short Turkish root (boyum by Boy, _query_roots),
-    and two words on one root are one term ("boyum boyun").
-    This is lexical coverage only: a synonym, a clipped tail or a scope filter also leaves a
-    word unmatched.
-    """
+    """Topical words and unmatched words in prompt order (#768, #909). Count each stem or compound once,
+    using delivered text."""
     covered, texts = set(), []
     for record in records:
         pieces = [_delivered_text(record.get(key, ''))
                   for key in ('text', 'title', 'facts', 'aliases', 'project')]
         source = record.get('source')
         if isinstance(source, str) and source.strip():
-            # Match retrieval's filename-stem salience without counting generic folders or .md.
             stem = Path(source).stem.strip()
             if stem:
                 pieces.append(stem)
@@ -2117,25 +1575,16 @@ def query_term_coverage(query, records):
     return terms, unmatched
 
 
-# bu and su are stopwords; their oblique stem (bunu, sunun, bunlar -> bun) is not a topic either.
 _PRONOUN_ROOTS = frozenset(("bun", "sun"))
 
-# Nouns made from a verb with -Im/-Um look like a possessive on the verb (durum, dur + um).
-# Note frequency cannot tell them apart: a vault may say dur or ver in more notes than durum
-# or verim, so these never fall back to the verb.
+# Keep nouns like durum apart from their apparent possessive roots (dur).
 _WHOLE_WORDS = _tokens("durum kurum verim yazım yapım seçim bölüm sürüm doğum yorum konum tutum biçim "
                        "bilim geçim kesim satım giyim dikim dönüm çözüm basım takım tanım çekim döküm "
                        "dolum yayım ölçüm")
 
 
 def _query_roots(terms, frequency, ignored=frozenset()):
-    """Query term -> the shorter root (_short_root) it also matches.
-
-    A root joins only where more notes use it than the inflected word: boyum is rare beside
-    boy. A noun of its own (_WHOLE_WORDS) keeps matching itself only, however common its verb.
-    frequency(stem) is the number of notes that use the stem. A term still counts once, and a
-    root serves one term only: "boyum boyun" must not pass the two-word gate on one "Boy".
-    """
+    """Try a shorter root only if more notes use it. Never credit one root to two query terms."""
     alternatives = {}
     for term in sorted(terms):
         root = None if term in _WHOLE_WORDS else _short_root(term)
@@ -2146,54 +1595,27 @@ def _query_roots(terms, frequency, ignored=frozenset()):
 
 
 def _query_compounds(query, terms, *, prefer_topic=False):
-    """(terms, {term: joined stem}): a query's hyphenated names as alternatives (#430).
-
-    A note counts a hyphenated name joined as well (_token_counts). In a query the joined
-    stem is no term of its own: it stands in for the name's first part that is still a term,
-    in a note without that part, so claude-mem still meets claudemem. A hyphenated word then
-    never counts for more terms than its remaining parts: "e-posta" shares one term with a
-    note about an e-posta, not posta and eposta, and one word cannot pass the two-term gate.
-    Parts that were all dropped (stopwords, single letters, short numbers) leave nothing.
-    """
+    """A joined name like eposta can substitute for one missing part of e-posta without adding a term."""
     text = _fold(query)
-    compounds = list(_compounds(text))
+    compounds = list(_compound_spans(text))
     if not compounds:
         return terms, {}
     written = {_stem(word) for word in re.findall(r"[a-z0-9]+", text)}
     terms, alternatives = set(terms), {}
-    for joined, parts in compounds:
+    for _, _, joined, parts in compounds:
         joined = _stem(joined)
         if joined in written or joined not in terms:
             continue  # also written whole, already handled, or ignored like a project word
         terms.discard(joined)
         usable = [part for part in map(_stem, parts) if part in terms and part not in alternatives]
         if usable:
-            # In explicit search "e" survives. Credit "eposta" to "posta"
-            # just as in strict search, not to the single-letter prefix.
+            # Credit eposta to posta even when e survives.
             topical = _strict_terms(usable) if prefer_topic else set()
             part = next((term for term in usable if term in topical), usable[0])
             alternatives[part] = joined
     return terms, alternatives
 
 
-def _fold_query_roots(term_counts, terms, ignored, compounds=None, *, related_counts=()):
-    """Count each note's _query_roots occurrences under the query term, in place.
-
-    compounds (_query_compounds) fold the same way where neither the term nor its root is in the note.
-    """
-    term_counts = list(term_counts)
-    alternatives = _query_roots(terms, lambda token: sum(1 for counts in term_counts if token in counts), ignored)
-    for counts in chain(term_counts, related_counts):
-        for term, root in alternatives.items():
-            if root in counts:
-                counts[term] += counts.pop(root)
-        for term, joined in (compounds or {}).items():
-            if term not in counts and joined in counts:
-                counts[term] = counts.pop(joined)
-
-
-# Conventional Unicode hyphens/dashes and compatibility forms of ASCII hyphen.
-# Keep this filename-only: mathematical minus and arbitrary punctuation are not prefixes.
 _NAME_SEPARATORS = str.maketrans({c: " " for c in "-_\u2010\u2011\u2012\u2013\u2014\u2015\ufe63\uff0d"})
 
 
@@ -2219,65 +1641,20 @@ def _name_candidates(record):
     return candidates
 
 
-_STOCK_RULE_TITLE_TERMS = _tokens("kural kurallar")
-_STOCK_RULE_HEADING = _pattern(r"^[ ]{0,3}#{1,6}[ \t]+(?:kural|kurallar)(?:[ \t]+#+)?[ \t]*\r?$", re.I | re.M)
-NAME_GENERIC_TERMS = _tokens("durum proje projeler not notlar karar kararlar arsiv sablon genel ozet guncel") | _STOCK_RULE_TITLE_TERMS
-# Hints, section headings and the empty title line of the seeded person form.
 _FORM_GUIDE = _pattern(r"<!--.*?-->|^##[^\n]*|^#[ \t\r]*$", re.DOTALL | re.MULTILINE)
 
 
 def blank_person_form(record):
-    """True for the seeded person form while nothing is written in it.
-
-    A user who fills in the form itself instead of a copy still finds what they wrote."""
+    """Whether nothing is written in the seeded person form, or a companion file is as it was installed."""
+    from beyin_v3_companion import STARTERS
+    starter = STARTERS.get(str(record.get("source")).rpartition("/")[2])
+    if starter and str(record.get("text")).replace("\r\n", "\n") == starter:
+        return True
     if record.get("source") != MemoryStore.PERSON_TEMPLATE or record.get("title") or record.get("aliases"):
         return False
     text, facts = str(record.get("text") or ""), record.get("facts")
     return (len(text) < 4096 and not _FORM_GUIDE.sub("", text).strip()
             and not (any(facts.values()) if isinstance(facts, dict) else facts))
-
-
-def _name_match_score(record, terms):
-    """Salience signal when query terms contain all meaningful words of a note's name (#354).
-
-    Returns the number of matching name terms (higher = more specific title match),
-    or 0 if no candidate name is fully covered by the query terms.
-    """
-    if not terms:
-        return 0
-    best_score = 0
-    for cand in _name_candidates(record):
-        # Parts only: a joined hyphenated name must not demand that the query hyphenate too.
-        cand_tokens = _tokens(cand.translate(_NAME_SEPARATORS)) - STOPWORDS
-        meaningful = {t for t in cand_tokens if len(t) >= 2}
-        if meaningful and meaningful - NAME_GENERIC_TERMS and meaningful.issubset(terms):
-            if len(meaningful) > best_score:
-                best_score = len(meaningful)
-    return best_score
-
-
-# These words do not distinguish a general title from a more specific
-# result. Unlike retrieval stopwords they do not change admission or BM25.
-_LOOKUP_WORDS = NAME_GENERIC_TERMS | _COVERAGE_FILLERS | _tokens(
-    "open read describe explain file files document documents note notes summary information "
-    "aç oku göster belge belgesi belgesini dosya dosyası dosyasını notu notunu "
-    "hakkında ilgili konusunda bilgi ver anlat açıkla")
-
-
-def _detail_terms(terms):
-    return _strict_terms(terms - _LOOKUP_WORDS)
-
-
-def _specific_names(names, matches, wanted):
-    """A general title cannot settle a more specific question.
-
-    Keep the normal title bonus unless an admitted result covers every term
-    and the title's own result misses at least two. A lone extra word may
-    simply be conversational. This affects ranking, never admission.
-    """
-    if not names or wanted < 3 or wanted not in matches.values():
-        return names
-    return {key: score for key, score in names.items() if matches.get(key, wanted) >= wanted - 1}
 
 
 def receipt_forgotten(vault, digest):
@@ -2299,8 +1676,7 @@ def receipt_forgotten(vault, digest):
 def inside_nested_checkout(root, target):
     """Check a resolved target already proven inside root for an intervening checkout."""
     if os.name == "posix":
-        # Both arguments are canonical. Walk exactly the components beneath
-        # the vault, including a .git file, directory or dangling symlink.
+        # lexists includes dangling links and .git files.
         name, boundary = os.fspath(target), len(os.fspath(root))
         cut = name.rfind("/")
         while cut > boundary:
@@ -2318,15 +1694,11 @@ def inside_nested_checkout(root, target):
     return False
 
 
-_WINDOWS_ODD_PATH = _pattern(r'[\\:]|[. ](?:/|\Z)')
-
-
 def _path_redirected(path):
     """Symlinks and Windows reparse points require a fresh realpath check."""
     try:
         info = os.lstat(path)
     except OSError:
-        # Let the original resolver/type check decide missing or inaccessible paths.
         return True
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_reparse_tag", 0))
 
@@ -2381,13 +1753,7 @@ def _spelling_key(text):
 
 
 def same_vault_spelling(bound, root):
-    """True when a recorded vault path and this one are the same folder spelled differently.
-
-    A case-insensitive or normalization-insensitive volume (APFS, NTFS) answers to `Kasa` and
-    `kasa`, or to the NFC and NFD forms of one name, and Path.resolve() keeps whichever spelling
-    it was given. Only letter case and Unicode form may differ, and the file system must agree
-    that both name one directory: a moved vault, or one reached through a link under another
-    name, still needs the installer's explicit --rebind-state."""
+    """Allow Unicode or case variants of the same directory. Any other move needs an explicit rebind."""
     if bound == root:
         return True
     if not isinstance(bound, str) or not isinstance(root, str) or "\0" in bound:
@@ -2401,11 +1767,7 @@ def same_vault_spelling(bound, root):
 
 
 def _check_record_depth(record, label="record"):
-    """ValueError when objects and lists nest deeper than MAX_RECORD_DEPTH (the record is level 1).
-
-    Iterative, so the answer does not depend on the caller's stack, and a self-referencing
-    value ends at the bound instead of looping.
-    """
+    """Bound nesting iteratively, including self-references."""
     stack = [(record, 1)]
     while stack:
         value, depth = stack.pop()
@@ -2447,8 +1809,7 @@ def _windows_change_time():
 
 
 def source_stat(path, follow_symlinks=True):
-    """os.stat for a signature. Windows reports the creation time as st_ctime; here it is the
-    change time, which also moves when an edit puts size and mtime back."""
+    """On Windows use change time instead of creation time to detect rewrites with restored mtime."""
     st = os.stat(path, follow_symlinks=follow_symlinks)
     if os.name != 'nt':
         return st
@@ -2456,14 +1817,13 @@ def source_stat(path, follow_symlinks=True):
         changed = _windows_change_time()(path, follow_symlinks)
     except (ImportError, OSError, AttributeError, ValueError):
         changed = 0
-    return SimpleNamespace(st_mode=st.st_mode, st_size=st.st_size, st_mtime_ns=st.st_mtime_ns, st_ino=st.st_ino,
+    return SimpleNamespace(st_mode=st.st_mode, st_size=st.st_size, st_mtime_ns=st.st_mtime_ns, st_ino=st.st_ino, st_dev=st.st_dev,
                            st_ctime_ns=changed or st.st_ctime_ns, st_reparse_tag=getattr(st, 'st_reparse_tag', 0),
                            change_time=bool(changed))
 
 
 def _has_change_time(st):
-    """False where a rewrite that puts size and mtime back can leave the signature as it was: FAT and
-    exFAT keep no change time. st_ctime is then mtime again, in steps of 10 ms or more."""
+    """FAT and exFAT can report rounded mtime again as ctime."""
     return getattr(st, 'change_time', True) and (st.st_ctime_ns != st.st_mtime_ns or st.st_ctime_ns % 10_000_000 != 0)
 
 
@@ -2479,6 +1839,36 @@ def signature_epoch(*modules):
         st = os.stat(module)
         parts.append(f'{st.st_size}:{st.st_mtime_ns}:{st.st_ino}')
     return '|'.join(parts)
+
+
+def _certified_map(db):
+    """Begin a consistent read and check whether sync's source map still covers every record."""
+    db.execute("BEGIN")
+    try:
+        from beyin_v3_learning import _verified_map
+        return _verified_map(db)
+    except (ImportError, sqlite3.Error):
+        return None  # an older index or a mixed installation: read every record, as before
+
+
+def _search_module():
+    if _MODULE_DIR not in sys.path:
+        sys.path.insert(0, _MODULE_DIR)
+    import beyin_v3_search
+    return beyin_v3_search
+
+
+# A picture inside the note (Google Docs exports them so) and an Excalidraw drawing: thousands of letters, no word.
+_EMBEDDED_DATA = _pattern(r"(;base64,)[A-Za-z0-9+/=]{200,}|(```compressed-json)[A-Za-z0-9+/=\s]{200,}(?=```)")
+
+
+def stored_record(payload):
+    """An indexed record as search and context read it: of such data only "…" is left. The note and its row keep it."""
+    record = json.loads(payload)
+    text = record.get("text") or ""
+    if ";base64," in text or "```compressed-json" in text:
+        record["text"] = _EMBEDDED_DATA.sub(r"\1\2…", text)
+    return record
 
 
 class MemoryStore:
@@ -2517,11 +1907,11 @@ class MemoryStore:
         with self._connect() as db:
             new = not db.execute("PRAGMA page_count").fetchone()[0]
             if new:
+                # Enabling incremental vacuum later would require a full VACUUM.
                 # Only a new file can take this without a VACUUM: pages freed by event retention
                 # return to the file system in bounded steps (#585). Older releases read it unchanged.
                 db.execute("PRAGMA auto_vacuum=INCREMENTAL")
-            # A new index gets its tables in one transaction: each statement on its own would flush the
-            # disk four times. An existing index takes no write lock here.
+            # Batch the first schema writes without locking existing indexes.
             db.executescript(("BEGIN IMMEDIATE;" if new else "") + """
                 CREATE TABLE IF NOT EXISTS records(id TEXT PRIMARY KEY, payload TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS receipts(id TEXT PRIMARY KEY, payload TEXT NOT NULL);
@@ -2542,16 +1932,17 @@ class MemoryStore:
             if not binding and db.execute("SELECT COUNT(*) FROM records").fetchone()[0]:
                 raise ValueError("unbound existing runtime requires explicit migration")
             db.execute("INSERT OR IGNORE INTO metadata VALUES ('vault_root',?)", (root,))
-            # The recorded spelling stays as it is: the bound logs and the installer's rebind
-            # carry that exact text, and a rewrite would flip it on every open from the other side.
-            self.vault_binding = binding[0] if binding else root
-            # Stable across a supported vault move, distinct for a new index at the same path.
-            # total_changes, not rowcount: Python 3.12 under a Turkish locale reports -1 for an ignored INSERT.
+            # Another vault can have claimed this new index since the look above.
+            binding = binding or db.execute("SELECT value FROM metadata WHERE key='vault_root'").fetchone()
+            if not same_vault_spelling(binding[0], root):
+                raise ValueError("runtime belongs to another vault")
+            # Keep the stored spelling for the bound write log.
+            self.vault_binding = binding[0]
+            # rowcount can be -1 on Python 3.12 under a Turkish locale.
             before = db.total_changes
             db.execute("INSERT OR IGNORE INTO metadata VALUES ('index_id', lower(hex(randomblob(16))))")
             if db.total_changes != before and os.path.lexists(self.state_dir / 'writes.sqlite3'):
-                # A rebuilt index may sit beside a previous index's log. Keep that log intact,
-                # even if locked, and persist the new log choice before any writer can use it.
+                # A rebuilt index must leave the old write log intact.
                 db.execute("INSERT OR REPLACE INTO metadata SELECT 'write_log_generation', value FROM metadata "
                            "WHERE key='index_id'")
             self._read_write_log_binding(db)
@@ -2569,7 +1960,11 @@ class MemoryStore:
         if deadline is not None:
             timeout = min(timeout, max(0, deadline - time.monotonic()))
         if self.read_only:
-            db = sqlite3.connect(self.database.resolve().as_uri() + "?mode=ro", uri=True, timeout=timeout)
+            try:
+                from beyin_v3_files import sqlite_uri
+            except ImportError:  # an older one or none beside this file (interrupted update, rollback)
+                sqlite_uri = lambda file, mode='ro': file.as_uri() + '?mode=' + mode
+            db = sqlite3.connect(sqlite_uri(self.database.resolve()), uri=True, timeout=timeout)
             db.execute("PRAGMA query_only=ON")
         else:
             db = sqlite3.connect(self.database, timeout=timeout)
@@ -2587,34 +1982,44 @@ class MemoryStore:
         """Connections are scoped to each operation; provided for callers."""
 
     def context_for(self, harness, query, *, deadline=None, write_passages=True, **kwargs):
-        # write_passages=False: a standalone job (beyin.py hook run) leaves the passage index as it is.
+        # write_passages=False: a standalone job (beyin.py hook run) leaves the search index as it is.
         if deadline is None:
             return self._context_for(harness, query, write_passages=write_passages, **kwargs)
         with _context_budget(deadline):
             return self._context_for(harness, query, write_passages=write_passages, **kwargs)
 
     def _context_for(self, harness, query, *, write_passages=True, **kwargs):
-        if kwargs.get("strict") is True and self.STRICT_PASSAGES and not kwargs.get("list_mode"):
-            try:
-                if _MODULE_DIR not in sys.path:
-                    sys.path.insert(0, _MODULE_DIR)
-                from beyin_v3_passage import context_for as passage_context
-                return passage_context(self, harness, query, write=write_passages, fallback_pending=True, **kwargs)
-            except ContextDeadlineExceeded:
-                raise
-            except Exception:
-                pass  # a real failure or a still-building index keeps the note-level path
-        return shared_context(self, harness, query, **kwargs)
+        return _search_module().context_for(self, harness, query, write=write_passages, **kwargs)
 
-    def _source(self, value, plain=None, *, _resolved=None):
-        """The canonical vault-relative name. None when `plain` (_plain_sources) vouches for it."""
+    def task_screen(self):
+        """A function that takes secrets out of the fields of a task before an explicit search shows them."""
+        redact = None
+        try:
+            from beyin_v3_preferences import read as read_preferences
+            if not read_preferences(self.vault_root)["secret_filter"]:
+                return lambda record: record
+            from beyin_v3_secrets import redact
+        except (ImportError, OSError, ValueError):
+            pass  # standalone readers and invalid settings cannot safely expose these fields
+
+        def screen(record):
+            if not _is_task(record):
+                return record
+            # Hand-edited Markdown can carry unscreened metadata in an existing index.
+            record = dict(record)
+            for key in TASK_SEARCH_FIELDS:
+                if redact is None:
+                    record.pop(key, None)
+                elif isinstance(record.get(key), str):
+                    record[key] = redact(record[key], self.state_dir, preserve_status=True)[0]
+            return record
+        return screen
+
+    def _source(self, value, *, _resolved=None):
+        """The canonical vault-relative name."""
         if not isinstance(value, str) or not value:
             raise ValueError("source must be an existing vault-relative file")
-        if plain is not None and plain(value):
-            return None
-        # Canonical POSIX names need no extra Path just to parse and return
-        # the same spelling. Both paths below use the original fresh resolver,
-        # containment, file and checkout checks, even on consecutive reads.
+        # Canonical POSIX paths can skip parsing. Always verify the target below.
         if os.name == "posix" and not {"", ".", ".."}.intersection(value.split("/")):
             relative = value
         else:
@@ -2627,9 +2032,7 @@ class MemoryStore:
         path = self.vault_root / value
         target = _resolved if _resolved is not None and path.is_relative_to(self.vault_root) else None
         if target is not None:
-            # A file or directory can become a symlink after the scan's first read.
-            # Check ancestors above the vault too. Moving a parent and replacing
-            # it with a symlink can preserve the root's inode and change its realpath.
+            # Even an ancestor above the vault could have become a link since the scan.
             cursor = str(path)
             while (parent := os.path.dirname(cursor)) != cursor:
                 if _path_redirected(cursor):
@@ -2647,7 +2050,7 @@ class MemoryStore:
             raise ValueError("source is under a sensitive directory excluded from the memory index")
         return relative
 
-    def _validate(self, record, *, _resolved_source=None):
+    def _validate(self, record, *, _resolved_source=None, _written=True):
         if not isinstance(record, dict):
             raise ValueError("record must be an object")
         _check_record_depth(record)
@@ -2656,25 +2059,23 @@ class MemoryStore:
             raise ValueError("record id required")
         if not isinstance(record.get("text"), str):
             raise ValueError("record text required")
-        # Sync shares its checked realpath; still recheck existence/type and reread
-        # the source here so edits during the scan cannot validate stale bytes.
-        record["source"] = self._source(record.get("source"), _resolved=_resolved_source)
-        record["source_sha256"] = hashlib.sha256((self.vault_root / record["source"]).read_bytes()).hexdigest()
+        if _written:  # note_create checks its fields before there is a file
+            # Reread after sync to detect intervening edits.
+            record["source"] = self._source(record.get("source"), _resolved=_resolved_source)
+            record["source_sha256"] = hashlib.sha256((self.vault_root / record["source"]).read_bytes()).hexdigest()
         current = record.get("updated_at")
         if current is None or (isinstance(current, str) and not current.strip()):
-            # Obsidian templates date notes as updated/modified, so without these the
-            # recency tie-break is empty for every note. Non-ISO text would sort as ancient,
-            # and file mtime is not a date: synced vaults rewrite it.
+            # Use dates from frontmatter because sync may have rewritten mtime.
             for alias in RECENCY_ALIASES:
                 if (written := iso_date_text(record.get(alias))) is not None:
                     record["updated_at"] = written
                     break
         elif (written := iso_date_text(current)) is not None:
             record["updated_at"] = written  # `20.12.2026` as text sorts before every ISO date
-        if (due := iso_date_text(record.get("due_at"))) is not None:
-            record["due_at"] = due  # every reader of the index compares ISO text; the note keeps its own
+        for field in ("due_at", "created_at", "review_at"):
+            if (written := iso_date_text(record.get(field))) is not None:
+                record[field] = written  # every reader of the index compares ISO text; the note keeps its own
         for field in ("project", "kind", "status", "updated_at"):
-            # Obsidian writes a property nobody filled in as "project:": unset, not a wrong type.
             if field in record and record[field] is None:
                 del record[field]
             if field in record and not isinstance(record[field], str):
@@ -2688,8 +2089,7 @@ class MemoryStore:
             if record.get("validity") == "rejected":
                 if not isinstance(record.get("rejected_reason"), str) or not record["rejected_reason"].strip():
                     raise ValueError("rejected_reason required for rejected validity")
-                # A date or an RFC 3339-style timestamp. The explicit grammar keeps acceptance
-                # identical across Python versions (3.14 fromisoformat also takes T24:00).
+                # Keep the grammar stable across versions of fromisoformat.
                 rejected_at = record.get("rejected_at")
                 if not isinstance(rejected_at, str) or not REJECTED_AT.fullmatch(rejected_at):
                     raise ValueError("rejected_at must be an ISO date or timestamp for rejected validity")
@@ -2758,22 +2158,8 @@ class MemoryStore:
         return record
 
     def history(self, record_id, audience="internal"):
-        """Source-verified immutable snapshots, ordered by global event sequence.
-
-        Databases created before events were added have no invented prehistory.
-        A verified current source authorizes historical revisions of that record;
-        each event still has to pass the requested visibility boundary. A record
-        that synchronization deleted (source removed or no longer valid) keeps its
-        audit trail: the snapshot stored in its final delete event sets the
-        boundary instead, because there is no current source left to verify.
-        When the file still stands and its unreadable header says private, the
-        trail is withheld: its last snapshot is from before the note was hidden.
-        Old snapshots expire under beyin_v3_retention.py; the newest event of a
-        current record is always kept (#585).
-        """
-        if audience not in ("public", "internal", "private"):
-            raise ValueError("invalid audience")
-        allowed = {"public"} if audience == "public" else {"public", "internal"} if audience == "internal" else {"public", "internal", "private"}
+        """Verify the current source or final deletion, then check each snapshot against the requested audience."""
+        allowed = _allowed_visibilities(audience)
         with self._connect() as db:
             current = db.execute("SELECT payload FROM records WHERE id=?", (record_id,)).fetchone()
             rows = db.execute("SELECT sequence,event_type,record_id,revision,record FROM events WHERE record_id=? ORDER BY sequence", (record_id,)).fetchall()
@@ -2784,8 +2170,7 @@ class MemoryStore:
             return []
         boundary = json.loads(current[0] if current else rows[-1][4])
         boundary = self._homepage_policy([boundary])[0]
-        # A formerly indexed receipt view cannot authorize its own leaked audit
-        # trail. Later clean notes at a retired path have sequences past the cutoff.
+        # Quarantine receipt views only through the last affected sequence.
         if rows[-1][0] <= quarantined.get(boundary.get("source"), 0):
             return []
         # Old indexes or delete events can still carry sensitive folders. Never expose them.
@@ -2812,8 +2197,7 @@ class MemoryStore:
                 row[0] > quarantined.get(record.get("source"), 0) and not _untrusted(record)]
 
     def _hidden_since(self, source, allowed):
-        """Whether the note of a record that left the index is still there and now hides itself. A copied
-        id or an unreadable header drops the record with its last open snapshot, so the note is asked."""
+        """An unreadable or duplicate-id source may have become private since the last indexed snapshot."""
         from beyin_v3_sync import _marks_private, note_text, raw_header_hides
         try:
             raw = (self.vault_root / self._source(source)).read_bytes()
@@ -2853,49 +2237,45 @@ class MemoryStore:
             db.execute("INSERT OR IGNORE INTO receipts VALUES (?,?)", (event_id, payload))
         return dict(event, id=event_id, status="succeeded")
 
-    def retrieve(self, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000, strict=False, today=None, explicit=False, share="top", list_mode=False, also=None, near_name=False, term_dictionary=False):
-        # explicit=True is the `beyin.py context` command: see the unscoped explicit rules below.
-        return self._retrieve(query, project, audience, statuses, limit, budget_chars, strict=strict, today=today,
-                              explicit=explicit, share=share, list_mode=list_mode, also=also, near_name=near_name,
-                              term_dictionary=term_dictionary)
+    def retrieve(self, query, **kwargs):
+        """The search without a client: explicit=True is what `beyin.py context` asks, strict=True what an automatic turn asks."""
+        return self._context_for("codex", query, **kwargs)
 
-    def candidates(self, query, project=None, audience="internal", statuses=None, limit=32, strict=False, today=None,
-                   *, due_tiebreak=False):
-        """Bounded eligible candidates before any final context packing.
-
-        Callers must build separately bounded provider cards and pack final output.
-        A long leading source must not hide later candidates from a reranker.
-        due_tiebreak: rank a topic as the context command does, an overdue task first only on
-        equal relevance (#1705). Provider pools keep the fixed due bonus (#503).
-        """
+    def candidates(self, query, project=None, audience="internal", statuses=None, limit=32, strict=False, today=None):
+        """Return whole ranked records for callers that repack them."""
         if type(limit) is not int or not 0 <= limit <= 128:
             raise ValueError("candidate limit must be 0..128")
-        return self._retrieve(query, project, audience, statuses, limit, 0,
-                              strict=strict, candidate_only=True, today=today, due_tiebreak=due_tiebreak)
+        return [row[1] for row in _search_module().search(self, query, project, audience, statuses, limit, strict, today)[0]]
 
     def snapshot_context(self, audience="internal", budget_chars=6000, limit=5, project=None, today=None,
                          plain_notes=True):
-        """Explicit bounded current-state snapshot; normal empty queries abstain.
-
-        plain_notes=False leaves out notes with neither a date, a status nor a kind. Nothing orders
-        those but their id, the hash of the path: every session would open with the same few old ones.
-        """
-        return self._retrieve("", project=project, audience=audience, statuses=("active", "waiting", "inbox"),
-                              limit=limit, budget_chars=budget_chars, snapshot=True if plain_notes else "marked",
-                              today=today)
+        """Due tasks then recent notes. Omit undated plain notes on request to avoid sorting them by hash."""
+        records, allowed = self._records(), _allowed_statuses(("active", "waiting", "inbox"))
+        records = [r for r in records if r.get("id")]  # an odd row costs only itself
+        superseded = self._superseded_ids(records)
+        records = [r for r in records if r["id"] not in superseded and (_status_allowed(r, allowed) or _is_open_task(r)) and (
+            plain_notes or r.get("updated_at") or r.get("status") or _is_task(r) or r.get("kind", "note") != "note")]
+        records.sort(key=lambda r: (str(r.get("updated_at") or ""), r["id"]), reverse=True)
+        due = _due_order([r for r in records if is_due_task(r, today)])
+        ids, fresh, stale = {r["id"] for r in due}, [], 0
+        records = due + [r for r in records if r["id"] not in ids]
+        for at in range(0, len(records), max(1, limit)):  # only what is about to be delivered has to be read
+            current, changed = self._eligible(audience, project, records=records[at:at + max(1, limit)])
+            fresh, stale = fresh + current, stale + changed
+            if len(fresh) >= limit:
+                break
+        return pack_context(fresh, limit, budget_chars, stale)
 
     def due_tasks_context(self, audience="internal", budget_chars=1500, limit=5, project=None, today=None):
         """Bounded due task snapshot when ambient snapshot is skipped."""
-        if audience not in ("public", "internal", "private"):
-            raise ValueError("invalid audience")
+        _allowed_visibilities(audience)
         today_iso = str(today)[:10] if today else date.today().isoformat()
         with self._connect() as db:
-            rows = db.execute("SELECT payload FROM records WHERE payload LIKE '%\"due_at\"%' ORDER BY id")
+            # Written as in sync's index records_dates; any other spelling reads the whole table.
+            rows = db.execute("""SELECT payload FROM records WHERE instr(payload, '"due_at"') > 0 ORDER BY id""")
             records = [json.loads(row[0]) for row in rows]
         records = [record for record in records if is_due_task(record, today_iso)]
-        # Most openings have no due task: do not decode the whole index on that path.
-        # When tasks exist, supersession must still see every trusted record, including
-        # non-task and private replacements that the delivery audience cannot see.
+        # When tasks exist, even private and non-task replacements count for supersession.
         if not records:
             return pack_context([], limit, budget_chars)
         superseded = self._superseded_ids()
@@ -2910,58 +2290,47 @@ class MemoryStore:
                         for name in source_names) or
                 type(budget_chars) is not int or budget_chars < 0):
             raise ValueError("invalid source snapshot request")
-        if audience not in ("public", "internal", "private"):
-            raise ValueError("invalid audience")
-        allowed = {"public"} if audience == "public" else {"public", "internal"} if audience == "internal" else {"public", "internal", "private"}
-        # Decode only rows that can match; the full Python gates below still decide.
-        # Markdown-owned records: sync writes markdown_sources(id, source) in the same
-        # transaction as the payload, so their basenames are read from that small table.
-        # Other records (ingest): every writer stores _json() payloads, so a matching
-        # source contains the name exactly as _json() serializes it (Unicode, escapes).
-        # Both are supersets of the matches; anything unusual keeps the full scan.
+        _allowed_visibilities(audience)
+        # Certified directories support exact lookup. Otherwise include matches from
+        # both markdown_sources and ingested JSON, then apply the ordinary read gates.
         needles = list(dict.fromkeys(_json(name)[1:-1] for name in source_names))
         wanted = set(source_names)
         with self._connect() as db:
+            exact = source_directory is not None and len(wanted) <= 128 and _certified_map(db)
             try:
-                owned = db.execute("SELECT id, source FROM markdown_sources").fetchall()
+                owned = [] if exact else db.execute("SELECT id, source FROM markdown_sources").fetchall()
             except sqlite3.OperationalError:
                 owned = None  # a store that never synced Markdown has no ownership table
             ids = None if owned is None else sorted(id for id, source in owned if Path(source).name in wanted)
-            if ids is None or len(needles) > 128 or len(ids) > 512:
+            if exact:
+                prefix = "" if source_directory == "." else source_directory + "/"
+                query = ("SELECT payload FROM records WHERE id IN (SELECT id FROM markdown_sources WHERE source IN ("
+                         + ",".join("?" * len(wanted)) + ")) ORDER BY id")
+                params = [prefix + name for name in wanted]
+            elif ids is None or len(needles) > 128 or len(ids) > 512:
                 query, params = "SELECT payload FROM records ORDER BY id", ()
             else:
                 other = "id NOT IN (SELECT id FROM markdown_sources) AND (" + (
                     " OR ".join("instr(payload, ?) > 0" for _ in needles) or "0") + ")"
                 clause = ("id IN (" + ",".join("?" * len(ids)) + ") OR (" + other + ")") if ids else other
                 query, params = "SELECT payload FROM records WHERE " + clause + " ORDER BY id", ids + needles
-            records = [json.loads(row[0]) for row in db.execute(query, params)]
-        records = self._homepage_policy(records)
+            records = [stored_record(row[0]) for row in db.execute(query, params)]
+
+        def requested(source):
+            path = Path(source)
+            return path.name in wanted and (source_directory is None or path.parent.as_posix() == source_directory)
+
+        retired = self._superseded_ids() if records else ()
+        records = [record for record in records
+                   if record.get("id") not in retired and _status_allowed(record, None)]
+        verified = {}
+        records, stale_count = self._eligible(audience, records=records, source_filter=requested, verified=verified)
         candidates = {name: [] for name in source_names}
-        check_link = self._link_check()
-        stale_count = 0
         for record in records:
-            if sensitive_source(record.get("source")):
-                continue
-            if effective_visibility(record) not in allowed or _untrusted(record) or _rejected_inference(record):
-                continue
-            source = record.get("source", "")
-            if source_directory is not None and Path(source).parent.as_posix() != source_directory:
-                continue
-            name = Path(source).name
-            if name not in candidates:
-                continue
-            try:
-                self._source(source)
-                check_link(source)
-                actual = hashlib.sha256((self.vault_root / source).read_bytes()).hexdigest()
-                if actual != record.get("source_sha256"):
-                    stale_count += 1
-                    continue
-            except (ValueError, OSError):
-                stale_count += 1
-                continue
-            preferred = 0 if any(part.casefold().endswith(("companion", "echo")) for part in Path(source).parts[:-1]) else 1
-            candidates[name].append((preferred, len(source), source, record))
+            source = record["source"]
+            path = Path(source)
+            preferred = any(part.casefold().endswith(("companion", "echo")) for part in path.parts[:-1])
+            candidates[path.name].append((not preferred, len(source), source, record))
         chosen = []
         missing = []
         for name in source_names:
@@ -2972,9 +2341,11 @@ class MemoryStore:
             chosen.append({key: record[key] for key in ("id", "source", "title", "kind", "status", "updated_at") if key in record})
             text = record.get("text", "")
             chosen[-1]["text"] = text_transform(name, text) if text_transform else text
-        result = {"records": chosen, "citations": [{"id": record["id"], "source": record["source"]} for record in chosen],
-                  "requested_sources": list(source_names), "missing_sources": missing,
-                  "stale_excluded": stale_count, "truncated": False}
+        result = PackedContext({
+            "records": chosen, "citations": [{"id": record["id"], "source": record["source"]} for record in chosen],
+            "requested_sources": list(source_names), "missing_sources": missing,
+            "stale_excluded": stale_count, "truncated": False})
+        result.sources = verified  # the exact bytes that passed the gate, for a caller that needs more than the text
         empty = json.loads(json.dumps(result))
         for record in empty["records"]:
             record["text"] = ""
@@ -2983,16 +2354,10 @@ class MemoryStore:
             return {"records": [], "citations": [], "requested_sources": list(source_names),
                     "missing_sources": list(source_names), "stale_excluded": stale_count,
                     "truncated": bool(chosen)}
-        share = available // max(1, len(chosen))
         # A record shorter than its share hands the rest to the longer ones (#374): an equal
         # split cut a 45k Kurallar.md to its fifth of the bound while the handoff files used a
         # fraction of theirs, so the companion layer clipped and counted rules on a fragment.
-        lengths, left = sorted(len(record["text"]) for record in chosen), available
-        for index, length in enumerate(lengths[:-1]):
-            if length > share:
-                break
-            left -= length
-            share = left // (len(lengths) - index - 1)
+        share, _ = _fair_share((len(record["text"]) for record in chosen), available)
         marker = "[truncated]"
         for record in chosen:
             text = record["text"]
@@ -3004,8 +2369,7 @@ class MemoryStore:
                 elif name == "Journal.md":
                     record["text"] = marker + "\n" + text[-keep:]
                 elif name == "Kurallar.md" and keep > 1:
-                    # Head and tail, as the companion layer shows a rule set: the head holds
-                    # the summary and the oldest rules, the tail the newest corrections (#374).
+                    # Keep both the summary and the most recent corrections.
                     keep -= 1
                     record["text"] = text[:keep - keep // 2] + "\n" + marker + "\n" + text[len(text) - keep // 2:]
                 else:
@@ -3013,6 +2377,7 @@ class MemoryStore:
                 result["truncated"] = True
         prefix, suffix, middle = marker + "\n", "\n" + marker, "\n" + marker + "\n"
         while any(record["text"] for record in chosen):
+            # Remove the JSON escape overhead in one cut.
             # JSON escapes can still overflow; cut the whole excess at once. One character
             # per pass re-serialized the result for every newline of a long record (#374).
             over = len(_json(result)) - budget_chars
@@ -3032,288 +2397,16 @@ class MemoryStore:
             result["truncated"] = True
         return result
 
-    @staticmethod
-    def _lexical_weights(ranked, terms, vocabularies):
-        """(weight, shared_count, record) for every candidate; see the strict comment for the formula."""
-        frequency = {}
-        for vocabulary in vocabularies.values():
-            for token in terms & vocabulary:
-                frequency[token] = frequency.get(token, 0) + 1
-        total = max(1, len(vocabularies))
-        idf_max = math.log((total + 1) / 2) + 1
-        weighted = []
-        for shared_count, record in ranked:
-            vocabulary = vocabularies[record["id"]]
-            weight = sum(math.log((total + 1) / (frequency.get(token, 0) + 1)) + 1 for token in terms & vocabulary)
-            weighted.append((weight / idf_max / math.log(10 + len(vocabulary)), shared_count, record))
-        return weighted
-
-    @staticmethod
-    def _by_weight(weighted, tie_priority_ids=frozenset()):
-        weighted.sort(key=lambda item: (item[0], item[1]["id"] in tie_priority_ids,
-                                        item[1].get("updated_at", ""), item[1]["id"]), reverse=True)
-        return weighted
-
-    @staticmethod
-    def _name_candidates(record):
-        return _name_candidates(record)
-
-    @staticmethod
-    def _name_match_score(record, terms):
-        return _name_match_score(record, terms)
-
-    is_due_task = staticmethod(is_due_task)
-
-    def _strict_rank(self, ranked, terms, vocabularies, name_scores=None, today=None, allowed_statuses=None,
-                     link_terms=frozenset()):
-        """Keep meaningful matches without making one-word queries impossible."""
-        min_shared = min(self.STRICT_MIN_SHARED, len(terms))
-        min_weight = self.STRICT_SINGLE_TERM_MIN_WEIGHT if len(terms) == 1 else self.STRICT_MIN_WEIGHT
-        today_iso = str(today)[:10] if today else date.today().isoformat()
-        weighted = []
-        due_ids = set()
-        details = _detail_terms(terms - link_terms) if name_scores else set()
-        matches = {}
-        for weight, shared_count, record in self._lexical_weights(ranked, terms, vocabularies):
-            if shared_count >= min_shared and weight >= min_weight:
-                if link_terms:
-                    weight *= _link_weight(terms & vocabularies[record["id"]], link_terms)
-                if is_due_task(record, today_iso):
-                    due_ids.add(record["id"])
-                elif allowed_statuses is None and _is_closed_task(record):
-                    weight -= self.CLOSED_TASK_PENALTY
-                weighted.append((weight, record))
-                if len(details) >= 3 and weight >= 0:
-                    matches[record["id"]] = len(details & vocabularies[record["id"]])
-        if name_scores:
-            names = _specific_names(name_scores, matches, len(details))
-            weighted = [(weight + self.NAME_MATCH_STRICT_WEIGHT * names.get(record["id"], 0), record)
-                        for weight, record in weighted]
-        return self._by_weight(weighted, due_ids)
-
-    BM25_K1 = 1.5
-    BM25_B = 0.75
-    NAME_MATCH_WEIGHT = 20.0
-    NAME_MATCH_STRICT_WEIGHT = 10.0
-    DUE_BONUS = 50.0
-    CLOSED_TASK_PENALTY = 50.0
-
-    def _weighted_rank(self, ranked, terms, term_counts, name_scores=None, today=None, allowed_statuses=None,
-                       factors=None, task_field_matches_only=frozenset(), *, due_tiebreak=False,
-                       link_terms=frozenset(), dotted_scores=None, guess_weights=None, day_hits=()):
-        """Order without dropping anything: Okapi BM25 over stem counts, no thresholds.
-
-        A raw shared-term count favours whichever note has the largest vocabulary, so one long
-        hub note can win every query; a presence-only idf weight still cannot tell a note that
-        is about a term from one that mentions it once. Records with no shared term (scoped
-        listings, snapshots) weigh 0 and keep their previous updated_at order. factors scales
-        the BM25 part of a record's weight only (opt-in dominant-project demotion); name, due
-        and closed-task adjustments keep their size, so a negative weight is never raised.
-        In explicit topic searches, due tasks break ties without changing the score.
-        """
-        total = len(term_counts)
-        lengths = {rid: sum(counts.values()) for rid, counts in term_counts.items()}
-        average = sum(lengths.values()) / total if total else 0
-        # Compute idf once per term, including its share of a spelling guess.
-        term_weights = {}
-        for term in terms:
-            hits = sum(1 for counts in term_counts.values() if term in counts)
-            idf = math.log((total - hits + 0.5) / (hits + 0.5) + 1)
-            term_weights[term] = idf * guess_weights.get(term, 1) if guess_weights else idf
-        day_idf = math.log((total + 1) / (len(day_hits) + 0.5)) if day_hits else 0.0
-        # A dotted name is also one phrase. Weight each match point by the BM25
-        # idf of dotted hits, capped at a single title term even on multi-name queries.
-        if dotted_scores:
-            hits = sum(bool(score) for score in dotted_scores.values())
-            dotted_idf = math.log((total + 1) / (hits + 0.5))
-        today_iso = str(today)[:10] if today else date.today().isoformat()
-        weighted = []
-        due_ids = set()
-        # Equal BM25 contributions can occur in different orders. Preserve the tie
-        # across hash seeds on Python 3.11 without rounding distinct scores.
-        sum_terms = math.fsum if due_tiebreak else sum
-        for _, record in ranked:
-            counts = term_counts[record["id"]]
-            norm = self.BM25_K1 * (1 - self.BM25_B + self.BM25_B * (lengths[record["id"]] / average if average else 0))
-            weight = sum_terms(term_weights[term] * counts[term] * (self.BM25_K1 + 1) / (counts[term] + norm)
-                               for term in terms if counts.get(term))
-            if record["id"] in day_hits:
-                weight += day_idf
-            if factors and record["id"] in factors:
-                weight *= factors[record["id"]]
-            if link_terms:
-                weight *= _link_weight(counts.keys() & terms, link_terms)
-            if dotted_scores:
-                weight += min(self.NAME_MATCH_WEIGHT, dotted_idf * dotted_scores.get(record["id"], 0))
-            if name_scores and record["id"] in name_scores:
-                weight += self.NAME_MATCH_WEIGHT * name_scores[record["id"]]
-            if record["id"] not in task_field_matches_only and is_due_task(record, today_iso):
-                if due_tiebreak:
-                    due_ids.add(record["id"])
-                else:
-                    weight += self.DUE_BONUS
-            elif allowed_statuses is None and _is_closed_task(record):
-                weight -= self.CLOSED_TASK_PENALTY
-            weighted.append((weight, record))
-        return self._by_weight(weighted, due_ids)
-
-    # Unscoped explicit lookups (`beyin.py context` without --project, which passes
-    # explicit=True; not strict, not a snapshot) can opt into two extra rules in the runtime
-    # retrieval.json (docs/v3/PREFERENCES.md). Both are off by default; scoped (--project)
-    # queries, the strict hook path, companion retrieval, the advisor pools and plain
-    # retrieve()/candidates() calls never use them.
-    # Admission ("unscoped_min_shared": 2): a multiword query needs two shared query words,
-    # the same gate as the strict hook path, so a question that shares one common word with
-    # some note ("password", "recipe") abstains instead of returning that note. A full name
-    # match or a word naming the record's own project still admits it alone; one-word
-    # queries keep their single shared word, and a typo fix counts for the word it fixes.
-    # Dominant project ("unscoped_dominant_weight": 0 < w < 1): when one project owns more
-    # than DOMINANT_PROJECT_SHARE of the eligible records (in an index of at least
-    # DOMINANT_PROJECT_MIN_RECORDS), the BM25 part of its records' weights is multiplied by
-    # w, so a large course or archive project cannot fill every unscoped top-5 by volume
-    # alone. Nothing is removed. The demotion is skipped when a query word names that
-    # project (its id, or the name of a folder mapped to it in .beyin-projects.json).
-    # Why opt-in (#532): on one 698-note vault whose course project held 83 % of the notes,
-    # w = 0.25 raised English top-1 from 14 to 16 of 20 but lowered top-3 from 18 to 17, and
-    # admission cost one later-read note its top-5 place (8 -> 7). On the repository's
-    # frozen fixtures queried through this path, demotion lowers recall whenever the answers
-    # live inside the dominant project, at every w from 0.25 to 0.9, and admission drops one
-    # expected decision note while it cuts everyday/agent-command noise from 12 and 13 to
-    # 5 and 4 of 15.
-    DOMINANT_PROJECT_SHARE = 0.5
-    DOMINANT_PROJECT_MIN_RECORDS = 20
-
-    def _unscoped_settings(self):
-        """(min_shared, dominant_weight) from the runtime retrieval.json; (1, 1.0) is off."""
-        try:
-            if _MODULE_DIR not in sys.path:
-                sys.path.insert(0, _MODULE_DIR)
-            from beyin_v3_passage import unscoped_settings
-        except ImportError:
-            return 1, 1.0
-        value = unscoped_settings(self.state_dir)
-        return value["min_shared"], value["dominant_weight"]
-
-    def _record_projects(self, records):
-        """Project of every record (scope file folders included) and the words naming each project."""
-        try:
-            scopes = read_project_scopes(self.vault_root)
-        except ValueError:
-            scopes = None  # an invalid scope file is reported by scoped queries and doctor
-        owners, names = {}, {}
-        for record in records:
-            owner = record_scope(record, scopes) if scopes else record.get("project")
-            if isinstance(owner, str) and owner.strip():
-                owners[record["id"]] = owner
-                names.setdefault(owner, set()).update(_tokens(owner))
-        for folder, owner in (scopes or {}).get("folders", ()):
-            names.setdefault(owner, set()).update(_tokens(folder.rsplit("/", 1)[-1]))
-        return owners, names
-
-    def _unscoped_rules(self, ranked, terms, typo_fixes, vocabularies, eligible, name_scores,
-                        min_shared, dominant_weight):
-        """Opt-in admission and dominant-project factors for unscoped explicit lookups (see above).
-
-        terms are the query's own words; typo_fixes maps a misspelled word to the vocabulary
-        words searched for it, which count once, for that word. Returns (ranked, factors).
-        """
-        owners, names = self._record_projects(eligible)
-        if min_shared > 1:
-            needed = min(min_shared, len(terms))
-            groups = [typo_fixes.get(term, set()) | {term} for term in terms]
-            # A full name match (#354) or a word naming the record's own project is enough
-            # evidence on its own: "tavla oyunu ne durumda" must still reach the tavla notes.
-            ranked = [(score, record) for score, record in ranked
-                      if sum(1 for group in groups if group & vocabularies[record["id"]]) >= needed or
-                      record["id"] in name_scores or terms & names.get(owners.get(record["id"]), set())]
-        if dominant_weight >= 1 or not ranked or len(eligible) < self.DOMINANT_PROJECT_MIN_RECORDS:
-            return ranked, None
-        counts = Counter(owners.values())
-        dominant = {owner for owner, count in counts.items()
-                    if count > self.DOMINANT_PROJECT_SHARE * len(eligible) and not (terms & names[owner])}
-        factors = {record["id"]: dominant_weight for _, record in ranked if owners.get(record["id"]) in dominant}
-        return ranked, factors or None
-
-    # Strict automatic context: multiword queries need two shared words so that an incidental
-    # common word cannot pull an unrelated note into the prompt. One-word queries use a
-    # separate weight floor and still reject weak matches. Weight = sum of relative idf over
-    # shared terms, divided by log(10 + note vocabulary size). Relative idf (idf / idf of a
-    # term seen in exactly one note) keeps the scale independent of vault size, so the
-    # threshold works for a 20-note vault and a 300-note vault alike.
-    # Calibration (real vault, 265 notes, 16 prompts): irrelevant prompts scored 0.19-0.37,
-    # relevant 0.33-1.21; 0.30 silenced 6/7 irrelevant and kept 7/7 relevant.
-    STRICT_MIN_SHARED = 2
-    STRICT_MIN_WEIGHT = 0.30
-    # A single query term cannot meet the two-term gate; still exclude incidental long-note hits.
-    STRICT_SINGLE_TERM_MIN_WEIGHT = 0.20
     STRICT_EXCLUDE = ("daily/",)  # session logs are records, not knowledge; they match everything
     PERSON_TEMPLATE = "📋 Templates/Kisi.md"  # blank form seeded by the installer
-
-    # Per-turn strict context ranks Markdown passages instead of whole notes and delivers the
-    # matching block (#83, beyin_v3_passage.py). An empty passage result is an answer.
-    STRICT_PASSAGES = True
 
     def _records(self):
         with self._connect() as db:
             rows = []
             for row in db.execute("SELECT payload FROM records ORDER BY id"):
                 _check_deadline()
-                rows.append(json.loads(row[0]))
+                rows.append(stored_record(row[0]))
             return rows
-
-    def _signed_records(self):
-        """Every indexed record, and a check that tells whether a source still has the signature
-        sync settled for exactly that payload. The check is None when no signature can be trusted.
-
-        One statement reads both, so a sync that commits meanwhile cannot pair an old payload
-        with a new signature.
-        """
-        try:
-            # Not imported from beyin_v3_sync: loading that module costs every prompt about 0.1 s.
-            epoch = signature_epoch(os.path.join(_MODULE_DIR, 'beyin_v3_sync.py'), __file__)
-            with self._connect() as db:
-                stored = db.execute("SELECT value FROM metadata WHERE key='source_signature_epoch'").fetchone()
-                if stored is None or stored[0] != epoch:
-                    return self._records(), None
-                records, signatures, payloads = [], {}, {}
-                deadline = _context_deadline.get()
-                if deadline is not None:
-                    # SQLite prepares the join before its first row, where no check below runs.
-                    db.set_progress_handler(lambda: time.monotonic() >= deadline, 1000)
-                try:
-                    # Row by row, as in _records: Windows has no alarm that could interrupt a fetchall.
-                    for payload, source, *signature, digest in db.execute(
-                            'SELECT r.payload, s.source, s.size, s.mtime_ns, s.ctime_ns, s.ino, s.payload_sha256 '
-                            'FROM records r LEFT JOIN source_signatures s ON s.id=r.id ORDER BY r.id'):
-                        _check_deadline()
-                        record = json.loads(payload)
-                        if records and records[-1]['id'] == record['id']:
-                            signatures.pop(record['id'], None)  # two sources claim this id: read it
-                            continue
-                        records.append(record)
-                        payloads[id(record)] = actual = hashlib.sha256(payload.encode('utf-8')).digest()
-                        if source == record.get('source') and actual.hex() == digest:
-                            signatures[record['id']] = tuple(signature)
-                finally:
-                    db.set_progress_handler(None, 0)
-        except OSError:
-            return self._records(), None
-        except sqlite3.OperationalError as exc:
-            if getattr(exc, 'sqlite_errorcode', None) == sqlite3.SQLITE_INTERRUPT:
-                raise ContextDeadlineExceeded from None
-            if 'no such table' not in str(exc):
-                raise  # a lock: the caller's fallback waits for it once more, not twice
-            return self._records(), None
-
-        def unchanged(record, path):
-            known = signatures.get(record['id'])
-            if known is None:
-                return False
-            st = source_stat(path)
-            return _has_change_time(st) and known == _stat_signature(st)
-        # The digest of each row as read, by record object: the passage index recognises a record by it.
-        unchanged.payloads = payloads
-        return records, unchanged
 
     @staticmethod
     def _homepage_dependent(records):
@@ -3322,7 +2415,6 @@ class MemoryStore:
                    or '<!-- beyin-homepage-create:' in r.get('text', '') for r in records)
 
     def _homepage_policy(self, records, available=None):
-        # Import only for this opt-in format; ordinary vault retrieval stays unchanged.
         if not self._homepage_dependent(records):
             return records
         if _MODULE_DIR not in sys.path:
@@ -3331,11 +2423,8 @@ class MemoryStore:
         return project_records(self, records, self._records() if available is None else available)
 
     def _link_check(self):
-        """check(source) raises ValueError when the path is a link, or lies in a linked folder, that ends
-        in a folder sync never indexes: private, skipped or listed in index.json. A note moved there with
-        a link left at its old path keeps the indexed path and bytes until the next sync. Links to other
-        folders pass. One check serves one pass: it looks at each folder once, and reads the lists only
-        when it meets a link."""
+        """Reject notes in a folder listed since the last sync, and links into folders that are never indexed.
+        Cache ancestors and the lists for this pass only."""
         @functools.lru_cache(maxsize=None)
         def linked(folder):
             return folder != self.vault_root and (_path_redirected(folder) or linked(folder.parent))
@@ -3347,10 +2436,12 @@ class MemoryStore:
             return keys, root_keys(report)
 
         def check(source):
+            from beyin_v3_index import path_excluded
+            if path_excluded(source, *listed()):
+                raise ValueError("source is in a folder that the next sync takes out of the index")
             path = self.vault_root / source
             if not (_path_redirected(path) or linked(path.parent)):
                 return
-            from beyin_v3_index import path_excluded
             from beyin_v3_source_paths import scan_skips_dir
             target = path.resolve().relative_to(self.vault_root)
             if (any(scan_skips_dir(name, sensitive_excluded) for name in target.parts[:-1])
@@ -3358,67 +2449,22 @@ class MemoryStore:
                 raise ValueError("source links into a folder that is never indexed")
         return check
 
-    def _plain_sources(self):
-        """plain(source): True for an ordinary note, which _source and _link_check would both pass.
-
-        They walk every parent folder of every note, and most notes share a few hundred folders.
-        One pass over the index looks at each folder once here, and at each note itself: no link
-        on the way and no nested checkout. Any other shape, a link included, is False and gets
-        the full checks. A folder swapped during the pass goes unseen, so only a caller that
-        checks what it delivers again may use this."""
-        root = str(self.vault_root)
-        # A vault at a drive or filesystem root has no parent for plain_folder to stop below.
-        if os.path.realpath(root) != root or os.path.dirname(root) == root:
-            return lambda source: False
-
-        @functools.lru_cache(maxsize=None)
-        def plain_folder(folder):
-            return folder == root or (not _path_redirected(folder) and not os.path.lexists(folder + "/.git")
-                                      and plain_folder(os.path.dirname(folder)))
-
-        def plain(source):
-            if not isinstance(source, str) or not {"", ".", ".."}.isdisjoint(source.split("/")):
-                return False
-            # Windows reads these as another path: a separator, a drive, a stream, a trimmed name.
-            if os.name != "posix" and _WINDOWS_ODD_PATH.search(source):
-                return False
-            path = root + "/" + source
-            try:
-                info = os.lstat(path)
-                return (stat.S_ISREG(info.st_mode) and not getattr(info, "st_reparse_tag", 0)
-                        and plain_folder(os.path.dirname(path)))
-            except (OSError, ValueError):
-                return False
-        return plain
-
-    def _eligible(self, audience="internal", project=None, rejected_only=False, records=None, max_read=None, unchanged=None):
-        """Visibility, trust, project and source-freshness gates shared by every retrieval path.
-
-        rejected_only inverts the rejection gate alone, for rejected_matches: the same
-        scope applies to history that is looked up but never delivered. records lets a
-        caller narrow the returned set. Homepage dependencies are resolved against
-        the full index, never just that subset. Ordinary subsets need no table scan.
-        max_read bounds the bytes the freshness gate reads in total; past it the gate
-        raises ReadBudgetExceeded instead of returning a partial answer.
-        unchanged(record, path) may vouch for a source without reading it. A caller that
-        passes it must check what it delivers again without it.
+    def _eligible(self, audience="internal", project=None, rejected_only=False, records=None, max_read=None,
+                  *, source_filter=None, verified=None):
+        """Check visibility and scope before reading sources. Count only stale matches.
+        Homepage dependencies always resolve against the full index. `verified` receives {source: bytes}.
         """
-        if audience not in ("public", "internal", "private"):
-            raise ValueError("invalid audience")
+        allowed = _allowed_visibilities(audience)
         if records is None:
             records = self._records()
             records = self._homepage_policy(records, records)
         else:
             records = self._homepage_policy(records)
-        allowed = {"public"} if audience == "public" else {"public", "internal"} if audience == "internal" else {"public", "internal", "private"}
-        # Read only for an explicit project: the per-turn hook path passes none.
         scopes = read_project_scopes(self.vault_root) if project is not None else None
         eligible = []
         stale_count = 0
         remaining = max_read
         check_link = self._link_check()
-        plain = self._plain_sources() if unchanged is not None else None
-        root = str(self.vault_root)
         for record in records:
             _check_deadline()
             # Old indexes can still hold these notes until the next sync. Never deliver them.
@@ -3426,26 +2472,20 @@ class MemoryStore:
                 continue
             if effective_visibility(record) not in allowed or _untrusted(record) or _rejected_inference(record) != rejected_only:
                 continue
+            if source_filter is not None and not source_filter(record.get("source", "")):
+                continue
             if project is not None:
-                if scopes is None:
-                    if record.get("project") != project and not workspace_read_grant(record, project, scopes):
-                        continue
-                else:
-                    scope = record_scope(record, scopes)
-                    if (scope != project and not (scope is None and scopes["shared_unscoped"])
-                            and not workspace_read_grant(record, project, scopes)):
-                        continue
-            try:
-                if self._source(record["source"], plain) is not None:
-                    check_link(record["source"])
-                    path = self.vault_root / record["source"]
-                else:  # plain: no part that a Path would rewrite
-                    path = os.path.join(root, record["source"])
-                if unchanged is not None and unchanged(record, path):
-                    eligible.append(record)
+                scope = record.get("project") if scopes is None else record_scope(record, scopes)
+                shared = scope is None and scopes is not None and scopes["shared_unscoped"]
+                if scope != project and not shared and not workspace_read_grant(record, project, scopes):
                     continue
+            try:
+                source = record["source"]
+                self._source(source)
+                check_link(source)
+                path = self.vault_root / source
                 if remaining is None:
-                    raw = Path(path).read_bytes()
+                    raw = path.read_bytes()
                 else:
                     with open(path, "rb") as handle:
                         raw = handle.read(remaining + 1)
@@ -3459,385 +2499,35 @@ class MemoryStore:
             except (ValueError, OSError):
                 stale_count += 1
                 continue
+            if verified is not None:
+                verified[source] = raw
             eligible.append(record)
         return eligible, stale_count
 
     def _superseded_ids(self, records=None):
         """Ids retired by any trusted record, not only by the ones this reader may see (#201)."""
         if records is None:
+            with self._connect() as db:
+                if _certified_map(db) == "independent" or not db.execute(  # sync looked at the private ones too
+                        "SELECT 1 FROM records WHERE instr(replace(payload, ?, ''), ?) LIMIT 1",
+                        ('"supersedes":[]', '"supersedes"')).fetchone():
+                    return set()
             records = self._records()
-        # Common case: there is no edge to resolve. Avoid constructing path/name
-        # maps or rechecking trust for the entire vault. Even one hidden or stale
-        # replacement needs the complete graph, including all ambiguity checks.
+        # Even one hidden or stale replacement needs the complete graph.
         if isinstance(records, (list, tuple)) and not any(
                 isinstance(row, dict) and row.get("supersedes") for row in records):
             return set()
         return resolve_supersedes(records)[0]
 
-    def _retrieve(self, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000, snapshot=False, strict=False, candidate_only=False, today=None, explicit=False, share="top", list_mode=False, also=None, near_name=False, term_dictionary=False, _verified=None, due_tiebreak=False):
-        if audience not in ("public", "internal", "private"):
-            raise ValueError("invalid audience")
-        if (not isinstance(query, str) or type(limit) is not int or limit < 0
-                or type(budget_chars) is not int or budget_chars < 0 or type(list_mode) is not bool):
-            raise ValueError("invalid query or budget")
-        if share not in CONTEXT_SHARE_MODES:
-            raise ValueError("share must be 'top' or 'balanced'")
-        if also is not None and (not explicit or strict or snapshot or candidate_only
-                                 or not isinstance(also, str) or not also.strip()):
-            raise ValueError("also requires a nonempty alternate for explicit local context")
-        if term_dictionary and (type(term_dictionary) is not bool or not explicit or strict or snapshot):
-            raise ValueError("term_dictionary requires explicit non-strict local context")
-        _check_deadline()
-        if _verified is None:
-            records = self._records()
-            eligible, stale_count = self._eligible(audience, project, records=records)
-            superseded = self._superseded_ids(records)
-        else:
-            eligible, stale_count, superseded = _verified
-        allowed_statuses = _allowed_statuses(statuses)
-        if strict:
-            try:
-                if _MODULE_DIR not in sys.path:
-                    sys.path.insert(0, _MODULE_DIR)
-                from beyin_v3_passage import _matches_keep, _path_key, settings
-            except ImportError:
-                # Without the exclusion policy, strict fallback must not deliver sources.
-                return [] if candidate_only else pack_context([], limit, budget_chars, stale_count, list_mode=list_mode)
-            _settings = settings(self.state_dir)
-            prefixes = tuple(_path_key(prefix) for prefix in _settings["exclude"])
-            strict_keep_prefixes = _settings.get("strict_keep", ())
-            eligible = [record for record in eligible
-                        if not _path_key(str(record.get("source", ""))).startswith("receipts/")
-                        and (not _path_key(str(record.get("source", ""))).startswith(prefixes)
-                             or _matches_keep(_path_key(str(record.get("source", ""))), strict_keep_prefixes))]
-        screen_task_fields = False
-        redact_task_fields = None
-        if explicit and not strict and not snapshot:
-            try:
-                from beyin_v3_preferences import read as read_preferences
-                screen_task_fields = read_preferences(self.vault_root)["secret_filter"]
-                if screen_task_fields:
-                    from beyin_v3_secrets import redact as redact_task_fields
-            except (ImportError, OSError, ValueError):
-                # Standalone readers and invalid settings cannot safely expose these fields.
-                screen_task_fields = True
-        scanned = []
-        for record in eligible:
-            _check_deadline()
-            if record["id"] in superseded:
-                continue
-            # The Turkish words open a task only: a waiting Yakala card (durum: bekliyor) has its own notice.
-            if not _status_allowed(record, allowed_statuses) and not (snapshot and _is_open_task(record)):
-                continue
-            if strict:
-                source = str(record.get("source", ""))
-                key = _path_key(source)
-                if source.startswith(self.STRICT_EXCLUDE) and not _matches_keep(key, strict_keep_prefixes):
-                    continue
-            if screen_task_fields and _is_task(record):
-                # Hand-edited Markdown can carry unscreened metadata in an existing index.
-                record = dict(record)
-                for key in TASK_SEARCH_FIELDS:
-                    if redact_task_fields is None:
-                        record.pop(key, None)
-                    elif isinstance(record.get(key), str):
-                        record[key] = redact_task_fields(record[key], self.state_dir, preserve_status=True)[0]
-            scanned.append(record)
-        multi = also is not None and also != query
-        if multi and today is None:
-            today = date.today()
-        dictation = _dictation_aliases(self.vault_root) if explicit and not strict else {}
-        # Opt-in per call (the `context` command only); hooks, Jev and plain retrieve never pass it.
-        # Not with --also: interleaving two rankings would put synonym-only notes between direct ones.
-        dictionary = _term_dictionary(eligible, superseded) if term_dictionary and not multi else []
-        primary_query = query
-        ranked, terms, cache, primary_typos = self._rank_query(query, project, eligible, scanned, allowed_statuses,
-                                                strict, snapshot, explicit, today, None, stable_sum=multi, near_name=near_name, dictation=dictation, dictionary=dictionary,
-                                                due_tiebreak=due_tiebreak)
-        if multi:
-            alternate, other_terms, cache, alternate_typos = self._rank_query(also, project, eligible, scanned, allowed_statuses,
-                                                             strict, snapshot, explicit, today, cache, stable_sum=True, near_name=near_name, dictation=dictation, dictionary=dictionary)
-            ranked, query, terms = _interleave_rankings((ranked, query, terms), (alternate, also, other_terms))
-        if cache is not None and not self.read_only:
-            cache.save()
-        if candidate_only:
-            return [record for _, record in ranked[:limit]]
-        if list_mode:
-            scored = [dict(record, score=round(float(weight), 3)) for weight, record in ranked]
-            result = pack_list_context(scored, limit=limit, budget_chars=budget_chars, stale_count=stale_count,
-                                       query=query, project=project, terms=terms)
-        else:
-            result = pack_context([record for _, record in ranked], limit, budget_chars, stale_count,
-                                  query=query, project=project, share=share,
-                                  scores=[score for score, _ in ranked])
-        diagnostics = [(primary_query, primary_typos, "corrected_terms")]
-        if multi:
-            diagnostics.append((also, alternate_typos, "also_corrected_terms"))
-        for wording, evidence, key in diagnostics:
-            if evidence:
-                delivered = [r for r in result["records"] if not multi or query[r["id"]] == wording]
-                methods = evidence[3]
-                corrections = _delivered_typo_corrections(wording, delivered, *evidence[:3])
-                if corrections:
-                    result[key] = corrections
-                    explained = [{"from": word, "to": target, "by": methods[_stem(word)]}
-                                 for word, target in corrections.items() if _stem(word) in methods]
-                    if explained:
-                        result["also_query_corrections" if key.startswith("also_") else "query_corrections"] = explained
-        return result
-
-    def _rank_query(self, query, project, eligible, scanned, allowed_statuses, strict, snapshot,
-                    explicit, today, count_cache, *, stable_sum, near_name=False, dictation=None, dictionary=(),
-                    due_tiebreak=False):
-        names = set()
-        if explicit and (near_name or dictation):
-            for record in scanned:
-                aliases = record.get('aliases', [])
-                aliases = aliases[:32] if isinstance(aliases, list) else []
-                parts = [_list_title(record), *(a[:160] for a in aliases if isinstance(a, str))]
-                names.update(re.findall(r'[a-z]+', _fold(' '.join(parts))))
-        mapped = {}
-        if explicit and dictation:
-            # User mappings are literal token replacements even for short/known words.
-            # Only names from the eligible source pool can become search targets.
-            def substitute(match):
-                word = _fold(match[0])
-                target = dictation.get(word)
-                if target in names and word != target:
-                    mapped[_stem(word)] = {_stem(target)}
-                    return target
-                return match[0]
-            query = re.sub(r'\w+', substitute, query)
-        query_tokens = (_explicit_query_tokens(query) if explicit and not strict and not snapshot
-                        else _tokens(query))
-        project_tokens = _tokens(project or "")
-        terms = query_tokens - STOPWORDS - project_tokens
-        scoped_listing = project is not None and bool(query_tokens & project_tokens) and not (query_tokens - STOPWORDS - project_tokens)
-        if strict:
-            terms, compounds = _query_compounds(query, _strict_terms(_strict_query_tokens(query) - STOPWORDS - project_tokens))
-            if not terms and not scoped_listing and not snapshot:
-                return [], terms, count_cache, None
-        else:
-            terms, compounds = _query_compounds(query, terms, prefer_topic=explicit)
-        ranked = []
-        vocabularies = {}
-        term_counts = {}
-        task_counts_without_fields = {}
-        name_scores = {}
-        methods = {}
-        if terms and count_cache is None:
-            count_cache = _CountCache(self.state_dir)
-        for record in scanned:
-            _check_deadline()
-            # Aliases are source metadata, never a shortcut around eligibility gates.
-            aliases = record.get("aliases", [])
-            aliases = aliases if isinstance(aliases, list) else []
-            alias_text = " ".join(a[:160] for a in aliases[:32] if isinstance(a, str))
-            name_score = self._name_match_score(record, terms)
-            # A filename is a salience signal only for an actual topical name match.
-            # Unrelated/generic stems must not widen candidates or dilute BM25 lengths.
-            source_stem = (Path(record.get("source", "")).stem.replace("-", " ").replace("_", " ")
-                           if name_score else "")
-            # Without a query term no count can score or reorder a record (snapshots, scoped
-            # listings, the advisor's eligibility pass), so the note text is not tokenised.
-            title_text = str(record.get("title", ""))
-            title_terms = _tokens(title_text) if terms else set()
-            if title_terms and title_terms <= _STOCK_RULE_TITLE_TERMS:
-                # The stock heading alone is not a lexical topic (#811).
-                # Preserve actual rule mentions, scoped names and aliases.
-                title_text = ""
-            search_body = record["text"]
-            if terms and _fold(Path(record["source"]).stem) in ("kural", "kurallar"):
-                # The stock Markdown section label is structure, not body evidence.
-                search_body = _STOCK_RULE_HEADING.sub("", search_body)
-            facts = record["facts"]
-            if terms and blank_person_form(record):
-                # Its headings, hints and empty fields are not evidence; it is found by name only.
-                search_body, facts = "", {}
-            counts = (count_cache.counts(search_body + " " + _json(facts) + " " + title_text + " " + alias_text + " " + source_stem)
-                      if terms else Counter())
-            if terms and explicit and not strict and not snapshot and _is_task(record):
-                fields = " ".join(record[key] for key in TASK_SEARCH_FIELDS
-                                  if isinstance(record.get(key), str))
-                if fields.strip():
-                    # A new metadata-only hit can earn lexical weight but must not jump to the
-                    # top of an unrelated search just because the task is overdue.
-                    task_counts_without_fields[record["id"]] = counts.copy()
-                    counts.update(count_cache.counts(fields))
-            for stopword in STOPWORDS & counts.keys():
-                del counts[stopword]
-            term_counts[record["id"]] = counts
-            if name_score:
-                name_scores[record["id"]] = name_score
-        # Root use is counted over every scanned note, so the counts are final only after the scan.
-        _fold_query_roots(term_counts.values(), terms, STOPWORDS | project_tokens, compounds,
-                          related_counts=task_counts_without_fields.values())
-        for record in scanned:
-            vocabulary = set(term_counts[record["id"]])
-            vocabularies[record["id"]] = vocabulary
-            score = len(terms & vocabulary)
-            if snapshot == "marked" and not (record.get("updated_at") or record.get("status") or _is_task(record)
-                                             or record.get("kind", "note") != "note"):
-                continue
-            if score or record["id"] in name_scores or scoped_listing or snapshot:
-                ranked.append((score, record))
-        # Typo tolerance: a query word that appears in no record ("zmaan", "anketii") also
-        # searches its closest vocabulary words, so misspelled prompts still reach the note.
-        # Strict mode stays exact so automatic injection never widens on a guess.
-        query_terms, typo_fixes = terms, {}
-        fixes = set()
-        missing = {term for term in terms if len(term) >= 4 and not term.isdigit()}
-        if missing and not strict:
-            known = set().union(*vocabularies.values()) if vocabularies else set()
-            for term in missing - known:
-                # Only swapped, missing or extra letters count as typos; a substituted letter makes
-                # another word (kural/kurul), so the letter counts may differ by at most one.
-                letters = Counter(term)
-                import difflib
-                typo_fixes[term] = {word for word in difflib.get_close_matches(term, known, n=3, cutoff=0.75)
-                                    if sum(((letters - Counter(word)) + (Counter(word) - letters)).values()) <= 1}
-                if explicit and near_name:
-                    raw_words = {word for word in re.findall(r'[a-z]+', _fold(query)) if _stem(word) == term}
-                    if len(raw_words) == 1:
-                        raw_word = next(iter(raw_words))
-                        expansion = _name_expansion(raw_word, names)
-                        if expansion is not None:
-                            typo_fixes[term], methods[term] = expansion
-                fixes.update(typo_fixes[term])
-            fixes -= terms
-            if fixes:
-                terms = terms | fixes
-                seen = {record["id"] for _, record in ranked}
-                ranked = [(len(terms & vocabularies[record["id"]]), record) for _, record in ranked]
-                ranked += [(len(terms & vocabularies[record["id"]]), record) for record in scanned
-                           if record["id"] not in seen
-                           and terms & vocabularies[record["id"]]]
-        synonyms = {}
-        expanded = _dictionary_expansion(dictionary, query_terms, synonyms) - fixes if dictionary else set()
-        topic, link_terms = _link_topic(query, query_terms) if (strict or explicit) and not snapshot else (query, ())
-        # A host in a pasted link is not a request for a same-named note.
-        # Admission and field-only checks still use the original names.
-        rank_names = name_scores
-        if link_terms and name_scores:
-            prose_terms = query_terms - link_terms
-            rank_names = {r["id"]: self._name_match_score(r, prose_terms)
-                          for _, r in ranked if r["id"] in name_scores}
-        if strict and not snapshot:
-            ranked = self._strict_rank(ranked, terms, vocabularies, name_scores=rank_names, link_terms=link_terms,
-                                       today=today, allowed_statuses=allowed_statuses)
-        else:
-            factors = None
-            min_shared = 1
-            topic_search = explicit and not snapshot and bool(query_terms)
-            due_tiebreak = due_tiebreak or topic_search
-            if topic_search and project is None:
-                min_shared, dominant_weight = self._unscoped_settings()
-                if min_shared > 1 or dominant_weight < 1:
-                    ranked, factors = self._unscoped_rules(ranked, query_terms, typo_fixes, vocabularies, eligible,
-                                                           name_scores, min_shared, dominant_weight)
-            field_only = {rid for rid, baseline in task_counts_without_fields.items()
-                          if not scoped_listing and rid not in name_scores and not terms.intersection(baseline)}
-            if topic_search and rank_names and not fixes:
-                details = _detail_terms(query_terms - link_terms)
-                if len(details) >= 3:
-                    matches = {r["id"]: len(details & vocabularies[r["id"]]) for _, r in ranked
-                               if allowed_statuses is not None or not _is_closed_task(r)}
-                    rank_names = _specific_names(rank_names, matches, len(details))
-            dotted_scores = None
-            if topic_search and "." in topic:
-                try:
-                    from beyin_v3_passage import dotted_record_scores
-                except ImportError:
-                    pass  # Standalone runtimes retain ordinary BM25.
-                else:
-                    dotted_scores = dotted_record_scores(topic, ranked)
-            # Date and spelling weights apply only to candidates already admitted.
-            guesses = _guess_weights(typo_fixes, fixes) if topic_search and fixes else None
-            days = _named_day_hits(topic, ranked) if topic_search else frozenset()
-            ranked = self._weighted_rank(ranked, sorted(terms) if stable_sum else terms,
-                                         term_counts, name_scores=rank_names,
-                                         today=today, allowed_statuses=allowed_statuses, factors=factors,
-                                         task_field_matches_only=field_only, due_tiebreak=due_tiebreak,
-                                         link_terms=link_terms, dotted_scores=dotted_scores,
-                                         guess_weights=guesses, day_hits=days)
-            if snapshot:
-                # Due tasks tie on weight and only a few fit: the order of due_tasks_context, not the last edit.
-                today_iso = str(today)[:10] if today else date.today().isoformat()
-                order = {r["id"]: i for i, r in enumerate(_due_order(
-                    [r for _, r in ranked if is_due_task(r, today_iso)]))}
-                ranked.sort(key=lambda item: order.get(item[1]["id"], len(order)))
-            if expanded:
-                # Synonym-only notes never outrank or reorder a direct match: they follow it.
-                direct = {record["id"] for _, record in ranked}
-                extra = [(len(expanded & vocabularies[record["id"]]), record) for record in scanned
-                         if record["id"] not in direct and record.get("source") != TERM_DICTIONARY_SOURCE
-                         and expanded & vocabularies[record["id"]]]
-                if min_shared > 1:
-                    # The opt-in admission holds here too: a synonym counts once, for the query
-                    # word it stands for, like a typo fix, never as a second shared word.
-                    stands_for = {term: typo_fixes.get(term, set()) | synonyms.get(term, set())
-                                  for term in query_terms}
-                    extra, _ = self._unscoped_rules(extra, query_terms, stands_for, vocabularies, eligible,
-                                                    name_scores, min_shared, 1.0)
-                # A synonym hit only in task fields earns no overdue boost, as for direct words (#1382).
-                extra_field_only = {rid for rid, baseline in task_counts_without_fields.items()
-                                    if not expanded.intersection(baseline)}
-                extra = self._weighted_rank(extra, sorted(expanded), term_counts, today=today,
-                                            allowed_statuses=allowed_statuses,
-                                            task_field_matches_only=extra_field_only, due_tiebreak=due_tiebreak)
-                # Strictly below the last direct score, so no later tie-break can move one ahead of it.
-                ceiling = math.nextafter(ranked[-1][0], -math.inf) if ranked else math.inf
-                ranked += [(min(weight, ceiling), record) for weight, record in extra]
-                # Excerpt terms per record: a direct match keeps the excerpt of the words it matched,
-                # only a synonym-only note centers its excerpt on the synonyms.
-                wide = terms | expanded
-                terms = {record["id"]: terms if record["id"] in direct else wide for _, record in ranked}
-        if mapped:
-            typo_fixes.update(mapped)
-            for source, targets in mapped.items():
-                fixes.update(targets)
-                methods[source] = 'dictation'
-        evidence = (typo_fixes, fixes, vocabularies, methods) if explicit and fixes else None
-        return ranked, terms, count_cache, evidence
-
-
-def _interleave_rankings(primary, alternate):
-    """Merge by rank, primary first at each rank. The first occurrence owns the excerpt."""
-    ranked, wording_by_id, terms_by_id = [], {}, {}
-    primary_items, primary_query, primary_terms = primary
-    other_items, other_query, other_terms = alternate
-    for left, right in zip_longest(primary_items, other_items):
-        for item, query, terms in ((left, primary_query, primary_terms), (right, other_query, other_terms)):
-            if item is None:
-                continue
-            weight, record = item
-            rid = record["id"]
-            if rid in wording_by_id:
-                continue
-            ranked.append((weight, record))
-            wording_by_id[rid], terms_by_id[rid] = query, terms
-    return ranked, wording_by_id, terms_by_id
-
-
-# A rejected claim is proposed again when the new text restates most of it. Coverage is
-# measured on the rejected statement, not on the new text, so a proposal that wraps the
-# old claim in extra context is still caught. Both constants are pinned by tests.
+# Measure against the rejected claim so extra context cannot dilute the match.
 REJECTED_MIN_SHARED = 2
 REJECTED_MIN_COVERAGE = 0.6
-# A title is a topic label more often than a claim: "Kahve tercihi" would otherwise match
-# any new claim that names the same topic, including the user's own correction.
+# Short titles usually name topics rather than claims.
 REJECTED_MIN_TITLE_TERMS = 3
 
 
 def rejected_matches(store, text, project, audience="internal", limit=4):
-    """Rejected inference/preference records in scope that the text restates.
-
-    Lexical and local: no model call, no write. The comparison uses _tokens, so casing,
-    Unicode form and Turkish suffixes normalize the same way on both sides. A record is
-    compared by its title and by its text separately, and the better coverage counts.
-    Only identities are returned; the rejected text and reason never leave this function,
-    so they cannot reach context or an advisor request.
-    """
+    """Return identities of rejected claims restated in scope. Never pass the rejected text to an advisor."""
     if (not isinstance(text, str) or not isinstance(project, str) or not project.strip() or
             type(limit) is not int or limit < 0):
         raise ValueError("invalid rejected match query")
@@ -3871,24 +2561,15 @@ SHORT_CONTEXT_TEXT = 500   # a short source is reserved whole when it fits, else
 TOP_CONTEXT_TEXT = 1100    # the best source keeps at least this much: one passage window (#83)
 TOP_CONTEXT_SHARE = 0.4    # ... or this share of the budget, whichever is larger
 BALANCED_MIN_TEXT = 1000   # balanced sharing (#975) only while every clipped source keeps this much
-# Combining marks belong to their word: a decomposed (NFD) "küpe" is one word, not "ku" and "pe".
 _SNIPPET_TOKEN = _pattern(r"(?:[^\W_][\u0300-\u036f]*)+(?:[-\u2010](?:[^\W_][\u0300-\u036f]*)+)*", re.UNICODE)
 
 
 class PackedContext(dict):
-    """Packed context that remembers its unclipped sources in rank order.
-
-    The attribute is never serialized (json sees a plain dict), so render_context can
-    re-pack for the hook envelope from the originals instead of clipping a clip, and a
-    source dropped there returns its share to the better sources. `wider` holds the wider
-    version of a record (see pack_widened) that a later pack may use if its budget has room.
-    `seconds` holds that second passage on its own, for a session that was already given the
-    other one (beyin_v3_dedupe.drop_delivered).
-    """
+    """Unserialized attributes keep original sources and passage choices for repacking and deduplication."""
     sources = ()
     wider = {}
-    seconds = {}
-    extensions = {}
+    matching = {}
+    beside = {}
     evidence = {}
     query = None
     project = None
@@ -3896,25 +2577,39 @@ class PackedContext(dict):
     scores = None
 
 
-def _locate_matching_passage(text, query, project=None, reach=0):
-    """(start, end, hit) of the block matching query terms best, or None.
+def _best_span(hits, width, *, snippet=False):
+    """Most distinct terms in a sliding window. List snippets break ties by hit count
+    and allow a single long word to supply the center even when it needs clipping."""
+    counts = Counter()
+    left, best, span = 0, (0, 0), None
+    for right, (_, end, terms) in enumerate(hits):
+        counts.update(terms)
+        while left < right and end - hits[left][0] > width:
+            for term in hits[left][2]:
+                counts[term] -= 1
+                if not counts[term]:
+                    del counts[term]
+            left += 1
+        start = hits[left][0]
+        score = (len(counts), right - left + 1 if snippet else 0)
+        if score > best and (snippet or end - start <= width):
+            best, span = score, (start, end)
+    return span
 
-    hit is where the query words sit closest together inside the block: a slice shorter than
-    the block is cut around it, since the block's middle may hold none of them. reach is about how
-    many characters that slice will hold: words farther apart than that cannot arrive together.
-    """
+
+def _locate_matching_passage(text, query, project=None, reach=0):
+    """Best block and the center to keep when even that block needs clipping."""
     if not query or not isinstance(query, str) or not text:
         return None
     try:
         from beyin_v3_passage import split_blocks
         ignored = STOPWORDS | _tokens(project or '')
-        terms = _strict_terms(_tokens(query) - ignored)
-        if not terms:
-            terms = _tokens(query) - ignored
+        terms = _tokens(query) - ignored
+        terms = _strict_terms(terms) or terms
         if not terms:
             return None
         blocks = split_blocks(text)
-        if not blocks or not any(head for head, _, _ in blocks):
+        if not blocks:
             return None
         vocabulary = _tokens(text)
         roots = _query_roots(terms, lambda token: int(token in vocabulary), ignored)
@@ -3936,56 +2631,60 @@ def _locate_matching_passage(text, query, project=None, reach=0):
             found = [(start + word.start(), start + word.end(), matched)
                      for word in re.finditer(r'\S+', text[start:end])
                      if (matched := _tokens(word.group()) & wanted)]
-            hit, best_count = (start + end) // 2, 0
-            reach = max(reach, MIN_CONTEXT_TEXT // 2)
-            for position, (low, high, _) in enumerate(found):
-                near = [item for item in found[position:] if item[1] - low <= reach]
-                count = len(set().union(*(item[2] for item in near))) if near else 0
-                if count > best_count:
-                    hit, best_count = (low + near[-1][1]) // 2, count
-            return start, end, hit
+            span = _best_span(found, max(reach, MIN_CONTEXT_TEXT // 2))
+            return start, end, sum(span or best_span) // 2
     except Exception:
         pass
     return None
 
 
 def _clip_to(record, citation, room, query=None, project=None):
-    """Text slice whose serialized record+citation fits in room, centered on match or prefix."""
-    text, best = record["text"], None
-    span = None
-    if query:
-        empty = len(_json(dict(record, text=CONTEXT_MARKER, text_truncated=True))) + len(_json(citation))
-        span = _locate_matching_passage(text, query, project, reach=(room - empty) * 9 // 10)  # escapes take the rest
-    center = (span[0] + span[1]) // 2 if span else 0
-    low, high = 0, len(text)
-    while low <= high:  # JSON escaping only grows with the slice length, so bisection is exact
-        middle = (low + high) // 2
-        if span is None:
-            candidate_text = text[:middle] + CONTEXT_MARKER
-        else:
-            half = middle // 2
-            low_bound, high_bound, hit = span
-            if middle >= high_bound - low_bound:
-                start = max(0, min(center - half, len(text) - middle))
+    """Fit a prefix or a window around the best match. Only the text varies during bisection."""
+    text = record["text"]
+    clipped = dict(record, text=CONTEXT_MARKER, text_truncated=True)
+    remaining = room - len(_json(clipped)) - len(_json(citation))
+    span = _locate_matching_passage(text, query, project, reach=remaining * 9 // 10)
+    low, high = 0, min(len(text), remaining)
+    best = None
+    while low <= high:
+        length = (low + high) // 2
+        start = 0
+        if span:
+            left, right, hit = span
+            if length >= right - left:
+                center = (left + right) // 2
+                start = max(0, min(center - length // 2, len(text) - length))
             else:
-                start = max(low_bound, min(hit - half, high_bound - middle))
-            end = start + middle
-            candidate_text = text[start:end] + CONTEXT_MARKER
-        candidate = dict(record, text=candidate_text, text_truncated=True)
-        if len(_json(candidate)) + len(_json(citation)) <= room:
-            best, low = candidate, middle + 1
+                start = max(left, min(hit - length // 2, right - length))
+        window = text[start:start + length]
+        # The two quotes and the truncation marker are already in clipped.
+        if len(_json(window)) - 2 <= remaining:
+            best, low = window, length + 1
         else:
-            high = middle - 1
-    return best
+            high = length - 1
+    if best is not None:
+        clipped["text"] = best + CONTEXT_MARKER
+        return clipped
 
 
-def _clipped_size(record, citation, chars):
-    """Serialized size of record+citation with the first `chars` characters, or whole if shorter."""
-    full = len(_json(record)) + len(_json(citation))
-    if len(record["text"]) <= chars:
-        return full
-    return min(full, len(_json(dict(record, text=record["text"][:chars] + CONTEXT_MARKER, text_truncated=True)))
-               + len(_json(citation)))
+def _clipped_size(item, chars):
+    """Cost of reserving a prefix, capped at the cost of delivering the whole record."""
+    text = item.record["text"]
+    if len(text) <= chars:
+        return item.full
+    clipped = dict(item.record, text=text[:chars] + CONTEXT_MARKER, text_truncated=True)
+    return min(item.full, len(_json(clipped)) + len(_json(item.citation)))
+
+
+def _fair_share(lengths, budget):
+    """Pay off short notes first, then divide the rest equally."""
+    ordered = sorted(lengths)
+    for count, length in enumerate(ordered):
+        share, remainder = divmod(budget, len(ordered) - count)
+        if length > share:
+            return share, remainder
+        budget -= length
+    return (ordered[-1] if ordered else 0), 0
 
 
 def _dominant_top_score(s0, s1):
@@ -3995,10 +2694,9 @@ def _dominant_top_score(s0, s1):
         return False
     if not (math.isfinite(s0) and math.isfinite(s1)):
         return False
-    return (s1 > 0 and s0 >= 2.0 * s1) or (s0 > 0 and s1 <= 0)
+    return (s1 > 0 and s0 >= 1.5 * s1) or (s0 > 0 and s1 <= 0)
 
 
-# A line of Obsidian tags (#gorev #acil) is not a heading, which has a space after its #s.
 _TAG_LINE = _pattern(r"#[^\s#]+(?:\s+#[^\s#]+)*")
 
 
@@ -4027,17 +2725,14 @@ def _list_title(record):
     return ""
 
 
-def _list_snippet(text, query=None, max_chars=LIST_SNIPPET_CHARS, project=None, terms=None):
+def _list_snippet(text, query=None, max_chars=LIST_SNIPPET_CHARS, project=None):
     """Return (snippet, truncated) centered on the densest matched query span, bounded to max_chars."""
     if not isinstance(text, str):
         text = "" if text is None else str(text)
     if len(text) <= max_chars:
         return text, False
     ignored = STOPWORDS | _tokens(project or "")
-    if terms is None:
-        match_terms = _tokens(query) - ignored if isinstance(query, str) and query else set()
-    else:
-        match_terms = set(terms) - ignored
+    match_terms = _tokens(query) - ignored if isinstance(query, str) and query else set()
     best_span = None
     inner = max(1, max_chars - 6)
     if match_terms:
@@ -4048,34 +2743,17 @@ def _list_snippet(text, query=None, max_chars=LIST_SNIPPET_CHARS, project=None, 
         for match in _SNIPPET_TOKEN.finditer(text):
             folded = _fold(match.group())
             parts = re.findall(r"[a-z0-9]+", folded)
-            matched_any = False
-            for part in parts:
-                stem = _stem(part)
+            before = len(hits)
+            for stem in map(_stem, parts):
                 if stem in match_stems:
-                    hits.append((match.start(), match.end(), stem))
-                    matched_any = True
-            if not matched_any and len(parts) > 1:
+                    hits.append((match.start(), match.end(), (stem,)))
+            if len(hits) == before and len(parts) > 1:
                 joined = "".join(parts)
                 if len(joined) <= 64 and not joined.isdigit():
                     stem = _stem(joined)
                     if stem in match_stems:
-                        hits.append((match.start(), match.end(), stem))
-        if hits:
-            counts = Counter()
-            left = 0
-            best_score = (0, 0)
-            for right, (_rstart, rend, rstem) in enumerate(hits):
-                counts[rstem] += 1
-                while left < right and rend - hits[left][0] > inner:
-                    lstem = hits[left][2]
-                    counts[lstem] -= 1
-                    if counts[lstem] == 0:
-                        del counts[lstem]
-                    left += 1
-                score = (len(counts), right - left + 1)
-                if score > best_score:
-                    best_score = score
-                    best_span = (hits[left][0], rend)
+                        hits.append((match.start(), match.end(), (stem,)))
+        best_span = _best_span(hits, inner, snippet=True)
     if best_span is None:
         win_start = 0
         win_end = min(len(text), max(1, max_chars - 3))
@@ -4120,13 +2798,8 @@ def _list_snippet(text, query=None, max_chars=LIST_SNIPPET_CHARS, project=None, 
 
 
 def pack_list_context(records, limit=20, budget_chars=8000, stale_count=0, query=None, project=None,
-                      *, snippet_chars=LIST_SNIPPET_CHARS, terms=None):
-    """Pack compact candidate records up to `limit` independently of full-text `budget_chars` (#974).
-
-    Heavy index bookkeeping and redundant top-level citations are omitted because every record
-    already carries its own `id`, `source`, `title`, `score`, short centered `text` snippet,
-    and `text_truncated` flag.
-    """
+                      *, snippet_chars=LIST_SNIPPET_CHARS):
+    """Pack up to limit short candidates (#974). The full-text budget does not limit list mode."""
     if type(limit) is not int or limit < 0 or type(budget_chars) is not int or budget_chars < 0:
         raise ValueError("invalid budget")
     if type(snippet_chars) is not int or snippet_chars <= 0:
@@ -4135,9 +2808,8 @@ def pack_list_context(records, limit=20, budget_chars=8000, stale_count=0, query
     used, clipped_any = 0, False
     for record in records[:limit]:
         raw_text = record.get("text", "")
-        match_terms = terms[record["id"]] if isinstance(terms, dict) else terms
-        snippet, snippet_clipped = _list_snippet(raw_text, query=query, max_chars=snippet_chars,
-                                                 project=project, terms=match_terms)
+        wording = query[record["id"]] if isinstance(query, dict) else query
+        snippet, snippet_clipped = _list_snippet(raw_text, query=wording, max_chars=snippet_chars, project=project)
         is_truncated = bool(snippet_clipped or record.get("text_truncated"))
         score_raw = record.get("score")
         score = round(float(score_raw), 3) if isinstance(score_raw, (int, float)) and type(score_raw) is not bool else 0.0
@@ -4179,28 +2851,9 @@ def pack_list_context(records, limit=20, budget_chars=8000, stale_count=0, query
 
 def pack_context(records, limit=5, budget_chars=8000, stale_count=0, query=None, project=None,
                  share="top", scores=None, list_mode=False):
-    """Pack successfully delivered sources, not a prefix of attempted candidates.
-
-    An oversized metadata record cannot consume a source slot. Text may be clipped,
-    never identity/citation fields. used_chars measures compact record+citation JSON;
-    render_context additionally accounts for the complete hook envelope.
-
-    Budget is reserved before it is spent (#79). In default `top` mode, the best source
-    first keeps the larger of TOP_CONTEXT_TEXT characters and TOP_CONTEXT_SHARE of the
-    budget, so a passage (#83) reaches a small prompt whole and a long note keeps a real
-    excerpt. Every further source in rank order then reserves its floor (its first
-    MIN_CONTEXT_TEXT characters, or all of a short text when that fits); a source whose
-    floor does not fit is skipped without consuming a slot. What is left goes back in
-    rank order.
-
-    In `balanced` mode (#975), unless rank 1 clearly dominates rank 2 (falling back to
-    `top`), each admitted source reserves its floor first and remaining text budget is
-    distributed evenly via iterative water-filling so short notes redistribute unused
-    characters to longer notes without ever exceeding budget_chars. When an even share
-    would leave a clipped source fewer than BALANCED_MIN_TEXT characters, it falls back
-    to `top` as well.
-    Reservations are exact serialized sizes, JSON escaping included, so an admitted
-    source is never dropped later and one long note can no longer starve the rest.
+    """Reserve each admitted note's minimum excerpt, including metadata and citation.
+    Top protects a larger first excerpt and spends the rest in rank order. Balanced
+    divides the surplus evenly unless one result dominates or the excerpts are too short.
     """
     if type(limit) is not int or limit < 0 or type(budget_chars) is not int or budget_chars < 0 or type(list_mode) is not bool:
         raise ValueError("invalid budget")
@@ -4211,101 +2864,68 @@ def pack_context(records, limit=5, budget_chars=8000, stale_count=0, query=None,
         raise ValueError("share must be 'top' or 'balanced'")
     if scores is not None and len(scores) != len(records):
         raise ValueError("scores must match records length")
+    admitted = []
+    spare, protected = budget_chars, 0
+    for idx, record in enumerate(records):
+        if len(admitted) >= limit:
+            break
+        citation = {"id": record["id"], "source": record["source"]}
+        full = len(_json(record)) + len(_json(citation))
+        item = SimpleNamespace(record=record, citation=citation, full=full)
+        item.room = _clipped_size(item, MIN_CONTEXT_TEXT)
+        if item.room > spare - protected:
+            continue
+        if share == "top":
+            if len(record["text"]) <= SHORT_CONTEXT_TEXT and full <= spare - protected:
+                item.room = full
+            if not admitted:
+                keep = max(_clipped_size(item, TOP_CONTEXT_TEXT), int(budget_chars * TOP_CONTEXT_SHARE))
+                protected = max(0, min(full, keep, budget_chars) - item.room)
+        item.score = scores[idx] if scores is not None else None
+        admitted.append(item)
+        spare -= item.room
+
     if share == "balanced":
-        admitted, reserved = [], 0
-        for idx, record in enumerate(records):
-            if len(admitted) >= limit:
-                break
-            citation = {"id": record["id"], "source": record["source"]}
-            full = len(_json(record)) + len(_json(citation))
-            floor = _clipped_size(record, citation, MIN_CONTEXT_TEXT)
-            if reserved + floor > budget_chars:
-                continue
-            score = scores[idx] if scores is not None else None
-            admitted.append([record, citation, full, floor, score])
-            reserved += floor
-        if (scores is not None and len(admitted) >= 2
-                and (not isinstance(query, dict) or query[admitted[0][0]["id"]] == query[admitted[1][0]["id"]])
-                and _dominant_top_score(admitted[0][4], admitted[1][4])):
-            return pack_context(records, limit, budget_chars, stale_count,
-                                query=query, project=project, share="top")
-        spare = budget_chars - reserved
-        # Iterative water-filling over remaining text room above each record's floor:
-        # short notes saturate cleanly and redistribute unused characters to longer notes.
-        active = [item for item in admitted if item[3] < item[2]]
-        while spare > 0 and active:
-            even = spare // len(active)
-            rem = spare % len(active)
-            if even == 0:
-                for item in active[:rem]:
-                    item[3] += 1
-                    spare -= 1
-                break
-            saturated = False
-            next_active = []
-            for item in active:
-                need = item[2] - item[3]
-                if need <= even:
-                    item[3] = item[2]
-                    spare -= need
-                    saturated = True
-                else:
-                    next_active.append(item)
-            if not saturated:
-                for pos, item in enumerate(active):
-                    give = even + (1 if pos < rem else 0)
-                    item[3] += give
-                    spare -= give
-                break
-            active = next_active
-        # An even share is only worth it while every clipped source still keeps a real excerpt.
-        # Below that, a narrow budget or a wide --limit cuts every source to a stub and the best
-        # one loses the window top mode keeps for it, so balanced behaves as top instead.
-        if any(item[3] < item[2] and item[3] < _clipped_size(item[0], item[1], BALANCED_MIN_TEXT)
-               for item in admitted):
-            return pack_context(records, limit, budget_chars, stale_count,
-                                query=query, project=project, share="top")
-    else:
-        admitted, reserved, protected = [], 0, 0
-        for idx, record in enumerate(records):
-            if len(admitted) >= limit:
-                break
-            citation = {"id": record["id"], "source": record["source"]}
-            full = len(_json(record)) + len(_json(citation))
-            floor = _clipped_size(record, citation, MIN_CONTEXT_TEXT)
-            claim = full if len(record["text"]) <= SHORT_CONTEXT_TEXT else floor
-            if reserved + claim > budget_chars - protected:
-                claim = floor
-            if reserved + claim > budget_chars - protected:
-                continue
-            score = scores[idx] if scores is not None else None
-            admitted.append([record, citation, full, claim, score])
-            reserved += claim
-            if len(admitted) == 1:
-                keep = max(_clipped_size(record, citation, TOP_CONTEXT_TEXT), int(budget_chars * TOP_CONTEXT_SHARE))
-                protected = max(0, min(full, keep, budget_chars) - claim)
-        spare = budget_chars - reserved
+        if scores is not None and len(admitted) >= 2:
+            first, second = admitted[:2]
+            same_query = not isinstance(query, dict) or query[first.record["id"]] == query[second.record["id"]]
+            if same_query and _dominant_top_score(first.score, second.score):
+                return pack_context(records, limit, budget_chars, stale_count, query, project)
+        even, remainder = _fair_share((item.full - item.room for item in admitted), spare)
         for item in admitted:
-            extra = min(spare, item[2] - item[3])
-            item[3] += extra
+            item.room += even
+            if item.room < item.full and remainder:
+                item.room += 1
+                remainder -= 1
+            item.room = min(item.room, item.full)
+            # An even share is only worth it while every clipped source still keeps a real excerpt.
+            # Below that, a narrow budget or a wide --limit cuts every source to a stub and the best
+            # one loses the window top mode keeps for it, so balanced behaves as top instead.
+            if item.room < item.full and item.room < _clipped_size(item, BALANCED_MIN_TEXT):
+                return pack_context(records, limit, budget_chars, stale_count, query, project)
+    else:
+        for item in admitted:
+            extra = min(spare, item.full - item.room)
+            item.room += extra
             spare -= extra
+
     selected, citations, sources, selected_scores = [], [], [], []
     used, carry, clipped_any = 0, 0, False
-    for record, citation, full, allocation, score in admitted:
-        room = allocation + carry
-        source = record
-        if full > room:
+    for item in admitted:
+        room = item.room + carry
+        record, citation, size = item.record, item.citation, item.full
+        if size > room:
             wording = query[record["id"]] if isinstance(query, dict) else query
             record = _clip_to(record, citation, room, query=wording, project=project)
             if record is None:  # unreachable while room >= floor; never overspend
                 carry = room
                 continue
-        size = len(_json(record)) + len(_json(citation))
+            size = len(_json(record)) + len(_json(citation))
         carry = room - size
         selected.append(record)
-        sources.append(source)
+        sources.append(item.record)
         citations.append(citation)
-        selected_scores.append(score)
+        selected_scores.append(item.score)
         clipped_any = clipped_any or bool(record.get("text_truncated"))
         used += size
     omitted = len(records) - len(selected)
@@ -4320,17 +2940,9 @@ def pack_context(records, limit=5, budget_chars=8000, stale_count=0, query=None,
     return packed
 
 
-def pack_widened(records, wider, limit=5, budget_chars=8000, stale_count=0, *, extensions=None,
+def pack_widened(records, wider, limit=5, budget_chars=8000, stale_count=0, *,
                  query=None, project=None, share="top", scores=None, list_mode=False):
-    """pack_context, then each wholly delivered record may take its wider version (id -> record)
-    from the room every record left over, in rank order.
-
-    A wider version (a second passage of the same note) never cuts another record short: it is
-    used whole or not at all, and only once each record's own text fits. A value may also be
-    a list of alternatives, in preference order; only the first whole one that fits is used.
-    The result's sources stay the narrow originals and .wider is kept, so every later pack
-    (the advisor's or the final envelope's) decides again at its own budget.
-    """
+    """Spend leftover room on complete alternatives in rank order. Retain originals for later repacking."""
     if type(list_mode) is not bool:
         raise ValueError("invalid budget")
     if list_mode:
@@ -4353,40 +2965,14 @@ def pack_widened(records, wider, limit=5, budget_chars=8000, stale_count=0, *, e
     if widened:
         packed = pack_context(chosen, limit, budget_chars, stale_count, query=query, project=project,
                               share=share, scores=scores)
-    # Optional source/section context spends only what the existing passage
-    # policy left over. Reserve every source's original second passage first;
-    # a rich first source must not displace a later source's answering passage.
-    if extensions:
-        spare = budget_chars - packed['used_chars']
-        chosen = list(packed['records'])
-        extended = False
-        for position, record in enumerate(chosen):
-            for alternative in extensions.get(record['id'], ()):
-                extra = len(_json(alternative)) - len(_json(record))
-                if extra <= spare:
-                    chosen[position], spare = alternative, spare - extra
-                    extended = True
-                    break
-        if extended:
-            prior = packed
-            packed = pack_context(chosen, len(chosen), budget_chars, stale_count, query=query, project=project,
-                                  share=prior.share, scores=prior.scores)
-            packed['omitted_count'] = prior['omitted_count']
-            packed['truncated'] = packed['truncated'] or bool(prior['omitted_count'])
     by_id = {r["id"]: r for r in records}
     packed.sources = tuple(by_id[s["id"]] for s in packed.sources)
     packed.wider = dict(wider)
-    packed.extensions = dict(extensions or {})
     return packed
 
 
 def context_workspaces(vault, query):
-    """Resolve implicit Workspace scoping for a natural-language context query.
-
-    Returns (project, named_workspaces): one active Workspace scopes to it;
-    multiple active Workspaces stay unscoped (project=None) and return every
-    matched ID so callers can report them without failing the query (#956).
-    """
+    """Scope to a sole matching workspace and report all names when ambiguous."""
     vault = Path(vault)
     files = (vault / ".beyin-workspaces.json", vault / ".beyin-projects.json")
     if not any(path.exists() or path.is_symlink() for path in files):
@@ -4402,35 +2988,7 @@ def context_project(vault, query):
     return context_workspaces(vault, query)[0]
 
 
-def shared_context(store, harness, query, **kwargs):
-    """All supported harnesses call the same source-backed retrieval function."""
-    if harness not in HARNESSES:
-        raise ValueError("unsupported harness")
-    return store.retrieve(query, **kwargs)
-
-
-def codex_context(store, query, **kwargs):
-    return shared_context(store, "codex", query, **kwargs)
-
-
-def claude_context(store, query, **kwargs):
-    return shared_context(store, "claude", query, **kwargs)
-
-
-def optional_provider(enabled=False, factory=None):
-    """No provider code is imported or called unless explicitly enabled."""
-    if not enabled:
-        return None
-    if factory is None or not callable(factory):
-        raise ValueError("explicit provider factory required")
-    return factory()
-
-
-# Index bookkeeping the reader does not need: source hashes and revisions verify freshness,
-# created/modified are file dates beside updated_at, and the rest are defaults. Each costs every
-# delivered record its share of the budget, so the envelope leaves them out and the note text
-# keeps that room. A reader that needs a revision (task-update) reads it with `beyin.py context`.
-# local_feedback is reserved for local votes and can never come from a note.
+# Omit index bookkeeping and defaults. A note must never supply its own local_feedback.
 _BOOKKEEPING = ("source_sha256", "revision", "created", "modified", "visibility", "supersedes", "workspace_readers",
                 "local_feedback")
 _DEFAULTS = {"kind": "note", "facts": {}, "project": None}
@@ -4443,13 +3001,7 @@ def _delivery_view(record):
 
 
 def render_context(context, budget_chars, prefix="", suffix=""):
-    """Serialize a complete context within the delivery budget; never slice JSON.
-
-    Return the delivered projection as well so continuity cannot remember an omitted
-    source. Auxiliary receipt text yields to complete source identities and citations.
-    The envelope carries _delivery_view records; the projection keeps the full records
-    (clipped like the envelope), since continuity and dedupe identify sources by revision.
-    """
+    """Return the complete JSON envelope and the exact records delivered, with revisions for deduplication."""
     if type(budget_chars) is not int or budget_chars < 0:
         raise ValueError("invalid budget")
     records = context.get("records", [])
@@ -4458,7 +3010,6 @@ def render_context(context, budget_chars, prefix="", suffix=""):
         records = list(sources)  # re-clip the envelope from the originals, not from a clip
     full = {r["id"]: r for r in records}
     wider = getattr(context, "wider", {})
-    extensions = getattr(context, "extensions", {})
 
     local_feedback = getattr(context, "local_feedback", {})
 
@@ -4473,7 +3024,6 @@ def render_context(context, budget_chars, prefix="", suffix=""):
     records = [delivery(r) for r in records]
     wider_views = {key: ([delivery(r) for r in record] if isinstance(record, (list, tuple))
                          else delivery(record)) for key, record in wider.items()}
-    extension_views = {key: [delivery(r) for r in choices] for key, choices in extensions.items()}
     extra = {k: v for k, v in context.items() if k not in
              {"records", "citations", "used_chars", "budget_chars", "omitted_count", "truncated", "abstained", "stale_count"}}
     ctx_share = getattr(context, "share", "top")
@@ -4486,12 +3036,16 @@ def render_context(context, budget_chars, prefix="", suffix=""):
     payload_budget = available
     while True:
         packed = pack_widened(records, wider_views, len(records), payload_budget, context.get("stale_count", 0),
-                              extensions=extension_views, query=getattr(context, "query", None),
+                              query=getattr(context, "query", None),
                               project=getattr(context, "project", None), share=ctx_share, scores=ctx_scores)
         packed["omitted_count"] += context.get("omitted_count", 0)
         packed["truncated"] = packed["truncated"] or bool(context.get("truncated"))
         packed.update(extra)
-        text = json.dumps(packed, ensure_ascii=False)
+        envelope = {"records": [{k: v for k, v in r.items() if k != "text_truncated" or v} for r in packed["records"]],
+                    "abstained": packed["abstained"]}
+        envelope.update({k: packed[k] for k in ("truncated", "omitted_count", "stale_count") if packed[k]})
+        envelope.update(extra)
+        text = json.dumps(envelope, ensure_ascii=False)
         overflow = len(text) - available
         if overflow <= 0:
             tail = suffix if len(prefix) + len(text) + len(suffix) <= budget_chars else ""
@@ -4500,13 +3054,16 @@ def render_context(context, budget_chars, prefix="", suffix=""):
                 for r in packed["records"]])
             delivered.sources = tuple(full[s["id"]] for s in packed.sources)  # a re-render keeps identities
             delivered.wider = dict(wider)
-            delivered.extensions = dict(extensions)
             delivered.query = getattr(context, "query", None)
             delivered.project = getattr(context, "project", None)
             delivered.share = packed.share
             delivered.scores = packed.scores
             delivered.evidence = {r['id']: getattr(context, 'evidence', {})[r['id']]
                                   for r in delivered['records'] if r['id'] in getattr(context, 'evidence', {})}
+            if local_feedback:
+                kept_ids = {r['id'] for r in delivered['records']}
+                delivered.local_feedback = {key: verdict for key, verdict in local_feedback.items()
+                                            if key in kept_ids}
             return prefix + text + tail, delivered
         if payload_budget == 0:
             # A nonsensically small budget cannot carry even an empty envelope.

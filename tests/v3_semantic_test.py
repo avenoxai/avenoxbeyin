@@ -42,13 +42,13 @@ class SemanticContractTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='v3-adapter-negative-') as tmp:
             store = evaluator.seed_store(module, Path(tmp), fixture)
             try:
-                original = module.shared_context
+                original = module.MemoryStore.context_for
                 def broken(store, harness, query, **kwargs):
                     response = original(store, harness, query, **kwargs)
                     if harness == 'codex':
                         response = dict(response, omitted_count=999)
                     return response
-                with patch.object(module, 'shared_context', broken):
+                with patch.object(module.MemoryStore, 'context_for', broken):
                     result = evaluator.score_case(module, store, fixture['cases'][0], {r['id']: r for r in fixture['records']})
                 self.assertFalse(result['harness_equivalent'])
                 self.assertFalse(result['passed'])

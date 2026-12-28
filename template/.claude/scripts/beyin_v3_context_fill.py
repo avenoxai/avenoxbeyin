@@ -1,8 +1,5 @@
-"""Optional context-fill reminder for Claude Code and Antigravity Stop events.
-
-Tracks accumulated context tokens per session and reminds the agent to write a
-handoff card and receipt before the context window fills up.
-"""
+"""Opt-in context reminders for Claude and Antigravity Stop events."""
+from contextlib import suppress
 import hashlib
 import json
 import os
@@ -12,38 +9,26 @@ import time
 from pathlib import Path
 
 from beyin_v3_notes import _unlinked
-from beyin_v3_learning import _ledger_lock
 try:
-    from beyin_v3_files import remove_file
+    from beyin_v3_files import remove_file, write_file
 except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
     def remove_file(path, **_):
         Path(path).unlink(missing_ok=True)
 
+    def write_file(path, data, **_):
+        from beyin_v3_update import atomic
+        atomic(path, data)
+
 CONTEXT_FILL_FILE = "context-fill.json"
 CONTEXT_FILL_DIR = "context-fill"
-DEFAULT_FIRST_THRESHOLD = 150000
-DEFAULT_REPEAT_THRESHOLD = 75000
-DEFAULT_CONFIG = {
-    "enabled": False,
-    "first_threshold": DEFAULT_FIRST_THRESHOLD,
-    "repeat_threshold": DEFAULT_REPEAT_THRESHOLD,
-}
+DEFAULT_CONFIG = {"enabled": False, "first_threshold": 150000, "repeat_threshold": 75000}
 THRESHOLD_RANGE = (1000, 1000000)
 _CONFIG_MAX_BYTES = 4096
 MAX_STATE_FILES = 128
 STATE_TTL_SECONDS = 24 * 3600
 
 
-def _config_path(state_dir):
-    return Path(state_dir) / CONTEXT_FILL_FILE
-
-
-def _state_dir(state_dir):
-    return Path(state_dir) / CONTEXT_FILL_DIR
-
-
 def check_config(value):
-    """Validate context-fill settings; reject unknown keys, wrong types and out-of-range thresholds."""
     if not isinstance(value, dict) or set(value) - set(DEFAULT_CONFIG):
         raise ValueError("context-fill settings accept only " + ", ".join(sorted(DEFAULT_CONFIG)))
     result = dict(DEFAULT_CONFIG, **value)
@@ -57,44 +42,41 @@ def check_config(value):
 
 
 def read_config(state_dir):
-    """Return (config, valid). Missing file is defaults and valid; damaged or redirected file is defaults and invalid."""
-    path = _config_path(state_dir)
+    """Only a missing file counts as valid defaults."""
+    path = Path(state_dir) / CONTEXT_FILL_FILE
     try:
         info = os.lstat(path)
+        if stat.S_ISREG(info.st_mode) and not getattr(info, "st_reparse_tag", 0) and info.st_size <= _CONFIG_MAX_BYTES:
+            with path.open("r", encoding="utf-8-sig") as handle:
+                raw = handle.read(_CONFIG_MAX_BYTES + 1)
+            if len(raw) <= _CONFIG_MAX_BYTES:
+                return check_config(json.loads(raw)), True
     except FileNotFoundError:
         return dict(DEFAULT_CONFIG), True
-    except OSError:
-        return dict(DEFAULT_CONFIG), False
-    try:
-        if (stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_reparse_tag", 0))
-                or not stat.S_ISREG(info.st_mode) or info.st_size > _CONFIG_MAX_BYTES):
-            return dict(DEFAULT_CONFIG), False
-        with path.open("r", encoding="utf-8-sig") as handle:
-            raw = handle.read(_CONFIG_MAX_BYTES + 1)
-        if len(raw) > _CONFIG_MAX_BYTES:
-            return dict(DEFAULT_CONFIG), False
-        return check_config(json.loads(raw)), True
     except (ValueError, OSError, RecursionError):
-        return dict(DEFAULT_CONFIG), False
+        pass
+    return dict(DEFAULT_CONFIG), False
 
 
 def load_config(state_dir):
-    """Load context-fill configuration. Returns dict with defaults if missing/invalid."""
     return read_config(state_dir)[0]
 
 
 def save_config(state_dir, config):
-    """Save context-fill configuration atomically; refuse overwriting an invalid or redirected file."""
     _, valid = read_config(state_dir)
     if not valid:
         raise ValueError(CONTEXT_FILL_FILE + " in the runtime state is invalid; fix or remove it first")
     validated = check_config(config)
     _unlinked(Path(state_dir))
-    path = _config_path(state_dir)
+    path = Path(state_dir) / CONTEXT_FILL_FILE
     _unlinked(path)
     from beyin_v3_releases import atomic_json
     atomic_json(path, validated)
     return validated
+
+
+def _state_dir(state_dir):
+    return Path(state_dir) / CONTEXT_FILL_DIR
 
 
 def _session_state_path(state_dir, session_digest):
@@ -104,58 +86,51 @@ def _session_state_path(state_dir, session_digest):
 
 
 def load_session_state(state_dir, session_digest):
-    """Load per-session context-fill state."""
     path = _session_state_path(state_dir, session_digest)
-    if not path.exists() or path.is_symlink():
-        return dict(tokens=0, last_reminded_at=0, reminders_sent=0)
+    empty = dict(tokens=0, last_reminded_at=0, reminders_sent=0)
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
-        if not isinstance(data, dict):
-            return dict(tokens=0, last_reminded_at=0, reminders_sent=0)
-        result = {key: value for key, value in data.items()
-                  if key in ("tokens", "last_reminded_at", "last_reminded_tokens", "reminders_sent")
-                  and type(value) in (float, int) and value >= 0}
-        cp = data.get("checkpoint_step")
-        if type(cp) is int and cp >= 0:
-            result["checkpoint_step"] = cp
-        return result
-    except (json.JSONDecodeError, UnicodeDecodeError, OSError):
-        return dict(tokens=0, last_reminded_at=0, reminders_sent=0)
+        data = None if path.is_symlink() else json.loads(path.read_text(encoding="utf-8-sig"))
+    except (ValueError, OSError):
+        return empty
+    if not isinstance(data, dict):
+        return empty
+    fields = ("tokens", "last_reminded_at", "last_reminded_tokens", "reminders_sent")
+    result = {k: v for k, v in data.items() if k in fields and type(v) in (float, int) and v >= 0}
+    step = data.get("checkpoint_step")
+    if type(step) is int and step >= 0:
+        result["checkpoint_step"] = step
+    return result
 
 
 def save_session_state(state_dir, session_digest, state):
-    """Save per-session context-fill state atomically."""
     from beyin_v3_releases import atomic_json
     atomic_json(_session_state_path(state_dir, session_digest), state)
 
 
 def _cleanup_old_states(state_dir):
-    """Remove state files older than TTL or beyond max count."""
     state_dir = _state_dir(state_dir)
     if not state_dir.exists() or state_dir.is_symlink():
         return
-    now = time.time()
+    cutoff = time.time() - STATE_TTL_SECONDS
     files = []
     for path in state_dir.glob("*.json"):
         if path.is_symlink() or not re.fullmatch(r"[a-f0-9]{24}\.json", path.name):
             continue
         try:
-            if path.stat().st_mtime < now - STATE_TTL_SECONDS:
+            modified = path.stat().st_mtime
+            if modified < cutoff:
                 path.unlink(missing_ok=True)
             else:
-                files.append((path.stat().st_mtime, path))
+                files.append((modified, path))
         except OSError:
             continue
-    if len(files) > MAX_STATE_FILES:
-        files.sort()
-        for _, path in files[:-MAX_STATE_FILES]:
-            remove_file(path)
+    for _, path in sorted(files)[:-MAX_STATE_FILES]:
+        remove_file(path)
 
 
-def _usage_tokens(usage):
+def _usage_tokens(usage, keys=("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")):
     if not isinstance(usage, dict):
         return 0
-    keys = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
     return sum(usage[k] for k in keys if type(usage.get(k)) is int and usage[k] > 0)
 
 
@@ -168,138 +143,97 @@ def _has_optout_text(value):
     return False
 
 
-def _antigravity_step_tokens(row):
-    if not isinstance(row, dict):
-        return 0
-    return sum(row[k] for k in ("input_tokens", "cache_read_tokens")
-               if type(row.get(k)) is int and row[k] > 0)
-
-
-def _extract_antigravity_context_tokens(payload):
-    """Read only the bounded tail of an Antigravity transcript. Never persist transcript content.
-
-    Returns (tokens, checkpoint_step): newest PLANNER_RESPONSE context size after the turn's
-    USER_INPUT or latest CHECKPOINT, and the highest integer CHECKPOINT step_index in the tail.
-    """
-    from beyin_v3_hook import _antigravity_tail
-    lines = _antigravity_tail(payload.get("transcriptPath"))
-    if not lines:
-        return 0, None
-    tokens = 0
-    checkpoint_step = None
-    turn_done = False
-    for raw in reversed(lines):
-        if not raw.strip():
-            continue
-        if turn_done and b"CHECKPOINT" not in raw:
+def _rows(lines, skip=None):
+    """Newest first. Ignore malformed lines in the bounded tail."""
+    for raw in reversed(lines or ()):
+        if not raw.strip() or (skip and skip(raw)):
             continue
         try:
             row = json.loads(raw)
-        except (ValueError, UnicodeError):
+        except ValueError:
             continue
-        if not isinstance(row, dict):
-            continue
+        if isinstance(row, dict):
+            yield row
+
+
+def _extract_antigravity_context_tokens(payload):
+    """After the turn ends, keep looking only for the highest system checkpoint."""
+    from beyin_v3_hook import _antigravity_tail
+    lines = _antigravity_tail(payload.get("transcriptPath"))
+    tokens = 0
+    checkpoint_step = None
+    turn_done = False
+    for row in _rows(lines, lambda raw: turn_done and b"CHECKPOINT" not in raw):
         kind = row.get("type")
         if kind == "CHECKPOINT" and row.get("source") in (None, "SYSTEM"):
             turn_done = True
             step = row.get("step_index")
             if type(step) is int and step >= 0 and (checkpoint_step is None or step > checkpoint_step):
                 checkpoint_step = step
+        elif turn_done:
             continue
-        if turn_done:
-            continue
-        if kind == "USER_INPUT":
+        elif kind == "USER_INPUT":
             if _has_optout_text(row.get("content")):
                 return 0, None
             turn_done = True
-            continue
-        if not tokens and kind == "PLANNER_RESPONSE" and row.get("source") in (None, "MODEL"):
-            tokens = _antigravity_step_tokens(row)
+        elif not tokens and kind == "PLANNER_RESPONSE" and row.get("source") in (None, "MODEL"):
+            tokens = _usage_tokens(row, ("input_tokens", "cache_read_tokens"))
     return tokens, checkpoint_step
 
 
 def _extract_context_tokens(payload, transcript_session=None):
-    """Read only the bounded tail of this session. Never persist transcript content."""
+    """Stop at the current prompt or compaction. A file is authoritative even if unreadable."""
+    from beyin_v3_shell_edits import _tail, _is_prompt
     filename = payload.get("transcript_path")
     if filename:
-        from beyin_v3_shell_edits import _tail, _is_prompt
-        path = Path(filename)
-        if not path.is_file():
-            return 0
+        rows = _rows(_tail(filename))
         session = transcript_session or payload.get("session_id")
-        tokens = 0
-        for raw in reversed(_tail(filename) or ()):
-            if not raw.strip():
-                continue
-            try:
-                row = json.loads(raw)
-            except (ValueError, UnicodeError):
-                continue
-            if not isinstance(row, dict) or row.get("isSidechain") or row.get("sessionId") != session:
-                continue
-            if row.get("type") == "system" and row.get("subtype") == "compact_boundary":
-                break
-            if row.get("type") == "user" and _is_prompt(row):
-                content = row["message"].get("content")
-                texts = ([content] if isinstance(content, str) else
-                         [part.get("text", "") for part in content if isinstance(part, dict)])
-                if any(_has_optout_text(text) for text in texts):
-                    return 0
-                break
-            if not tokens and row.get("type") == "assistant" and not row.get("isApiErrorMessage"):
-                message = row.get("message")
-                if isinstance(message, dict):
-                    tokens = _usage_tokens(message.get("usage"))
-        return tokens
-    transcript = payload.get("transcript")
-    if isinstance(transcript, list):
-        tokens = 0
-        seen_turn = False
-        for row in reversed(transcript):
-            if not isinstance(row, dict) or row.get("isSidechain"):
-                continue
-            if row.get("type") == "system" and row.get("subtype") == "compact_boundary":
-                seen_turn = True
-                break
-            role = row.get("role")
-            if role == "user":
-                if row.get("isMeta") and "origin" not in row:
-                    continue
-                content = row.get("content")
-                if not isinstance(content, (str, list)):
-                    continue
-                if isinstance(content, list) and any(
-                    isinstance(part, dict) and part.get("type") == "tool_result" for part in content
-                ):
-                    continue
-                texts = (content,) if isinstance(content, str) else (
-                    part.get("text") if isinstance(part, dict) else part for part in content
-                )
-                if any(isinstance(text, str) and _has_optout_text(text) for text in texts):
-                    return 0
-                seen_turn = True
-                break
-            if role == "assistant":
-                seen_turn = True
-                if not tokens and not row.get("isApiErrorMessage"):
-                    tokens = _usage_tokens(row.get("usage"))
-        if tokens or seen_turn:
+    else:
+        transcript = payload.get("transcript")
+        rows = reversed(transcript) if isinstance(transcript, list) else ()
+
+    tokens = 0
+    seen_turn = False
+    for row in rows:
+        if not isinstance(row, dict) or row.get("isSidechain"):
+            continue
+        if filename and row.get("sessionId") != session:
+            continue
+        if row.get("type") == "system" and row.get("subtype") == "compact_boundary":
             return tokens
+        role = row.get("type" if filename else "role")
+        message = row.get("message") if filename else row
+        if role == "assistant":
+            seen_turn = True
+            if not tokens and not row.get("isApiErrorMessage") and isinstance(message, dict):
+                tokens = _usage_tokens(message.get("usage"))
+        elif role == "user" and _is_prompt(row if filename else dict(row, message=row)):
+            content = message["content"]
+            if isinstance(content, str):
+                return 0 if _has_optout_text(content) else tokens
+            # Files carry text blocks. Inline turns also allow plain strings, never nested lists.
+            for part in content:
+                if isinstance(part, dict):
+                    part = part.get("text")
+                elif filename:
+                    continue
+                if (filename or isinstance(part, str)) and _has_optout_text(part):
+                    return 0
+            return tokens
+    if filename or seen_turn:
+        return tokens
     return _usage_tokens(payload.get("usage"))
 
 
 def _session_digest(session_id):
-    """Return a short digest for the session ID."""
     return hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:24]
 
 
 def _threshold(config, state):
     """Token count the next reminder waits for: the first threshold, then last reminder + repeat."""
-    first_threshold = config.get("first_threshold", DEFAULT_FIRST_THRESHOLD)
-    if state.get("reminders_sent", 0) == 0:
-        return first_threshold
-    repeat_threshold = config.get("repeat_threshold", DEFAULT_REPEAT_THRESHOLD)
-    return state.get("last_reminded_tokens", first_threshold) + repeat_threshold
+    if not state.get("reminders_sent"):
+        return config["first_threshold"]
+    return state.get("last_reminded_tokens", config["first_threshold"]) + config["repeat_threshold"]
 
 
 def _format_tokens(count):
@@ -313,121 +247,87 @@ def reminder_reason(tokens, threshold):
             "sonra receipt yaz.")
 
 
-def should_remind(state_dir, session_id, config, state):
-    """Determine if a context-fill reminder should be shown.
+def _note(state_dir, session_id):
+    """The reminder a Stop kept for the next prompt of its session."""
+    digest = hashlib.sha256(session_id.encode("utf-8")).hexdigest()
+    return Path(state_dir) / "receipt-reminders" / (digest + ".pending-context-fill")
 
-    Returns (should_remind: bool, new_state: dict, reason: str or None)
-    """
-    if not config.get("enabled"):
-        return False, state, None
-    if os.environ.get("BEYIN_V3_NO_RECEIPT_REMINDER") == "1":
-        return False, state, None
 
-    tokens = state.get("tokens", 0)
-    reminders_sent = state.get("reminders_sent", 0)
-    threshold = _threshold(config, state)
-
-    if tokens >= threshold:
-        new_state = dict(state)
-        new_state["last_reminded_tokens"] = tokens
-        new_state["last_reminded_at"] = time.time()
-        new_state["reminders_sent"] = reminders_sent + 1
-        return True, new_state, "context_fill_threshold"
-
-    return False, state, None
+def _kept_reminder(payload, note, bridged):
+    from beyin_v3_hook import is_synthetic_prompt, prompt_text
+    if is_synthetic_prompt(payload) or not bridged and not prompt_text(payload).strip():
+        return None
+    reason = note.read_text(encoding="utf-8").strip()
+    remove_file(note, waits=())
+    return {"context": "Reminder from the previous turn: " + reason} if reason else None
 
 
 def context_fill_reminder(payload, state_dir, harness, event, *, transcript_session=None):
-    """Main entry point for context-fill reminder at Stop event.
-
-    Returns {"decision": "block", "reason": "..."} for Claude Code or
-    {"decision": "continue", "reason": "..."} for Antigravity if reminder should fire,
-    or None if no reminder needed.
-    """
-    # Only for claude and antigravity harnesses at Stop event
-    if harness not in ("claude", "antigravity") or event != "Stop":
-        return None
-
-    # Silencing conditions
-    if os.environ.get("BEYIN_V3_NO_RECEIPT_REMINDER") == "1":
-        return None
-    if payload.get("stop_hook_active") is True:
-        return None
-    if harness == "antigravity":
-        count = payload.get("executionNum")
-        if payload.get("continuationActive") is True or (type(count) is int and count > 0):
-            return None
-
+    """The answer to a Stop past a threshold. With deferred reminders Stop keeps it instead, and the next prompt
+    of a person gets it as {'context': ...}. Only the global bridge passes transcript_session: there reminders
+    wait once its prompt hook was seen to work (#1581)."""
+    bridged = transcript_session is not None
     try:
         session_id = payload.get("session_id")
-        if not isinstance(session_id, str) or not session_id:
+        if harness not in ("claude", "antigravity") or not isinstance(session_id, str) or not session_id:
             return None
-
-        # Load config
+        note = _note(state_dir, session_id)
+        deferred = harness == "claude" and (note.with_suffix(".prompt").is_file() if bridged else
+                                            os.environ.get("BEYIN_V3_RECEIPT_REMINDER") == "context")
+        if event == "UserPromptSubmit" and deferred:
+            kept = _kept_reminder(payload, note, bridged)  # taken off the disk even when it was switched off since
+            off = kept and (os.environ.get("BEYIN_V3_NO_RECEIPT_REMINDER") == "1" or not load_config(state_dir)["enabled"])
+            return None if off else kept
+        from beyin_v3_hook import antigravity_continued_stop, reminder_opt_out
+        if (event != "Stop" or payload.get("stop_hook_active") is True
+                or os.environ.get("BEYIN_V3_NO_RECEIPT_REMINDER") == "1"
+                or harness == "antigravity" and antigravity_continued_stop(payload)):
+            return None
         config = load_config(state_dir)
         if not config["enabled"]:
             return None
-
-        # [kaydetme] holds for the whole session; this reminder asks for a card and a receipt.
-        from beyin_v3_hook import reminder_opt_out
-        if reminder_opt_out(Path(state_dir) / 'receipt-reminders', hashlib.sha256(session_id.encode()).hexdigest()):
+        # [kaydetme] holds for the whole session.
+        if reminder_opt_out(note.parent, note.stem):
+            return None
+        fields = ("prompt", "lastUserInput") if harness == "antigravity" else ("prompt",)
+        if any(_has_optout_text(str(payload.get(key))) for key in fields):
             return None
 
-        # Check for [kaydetme] opt-out in prompt (same as receipt_reminder)
-        prompt = payload.get("prompt") or ""
-        if _has_optout_text(prompt) or (prompt and _has_optout_text(str(prompt))):
-            return None
-        if harness == "antigravity":
-            last_input = payload.get("lastUserInput") or ""
-            if _has_optout_text(last_input) or (last_input and _has_optout_text(str(last_input))):
-                return None
-
-        # Extract context tokens from the last model response
         if harness == "antigravity":
             tokens, checkpoint_step = _extract_antigravity_context_tokens(payload)
         else:
             tokens, checkpoint_step = _extract_context_tokens(payload, transcript_session), None
-        if tokens == 0 and checkpoint_step is None:
-            return None
-
-        # Load session state
         session_digest = _session_digest(session_id)
-        if tokens == 0 and not _session_state_path(state_dir, session_digest).is_file():
+        # A checkpoint alone may reset existing progress, never create a new session.
+        if tokens == 0 and (checkpoint_step is None or not _session_state_path(state_dir, session_digest).is_file()):
             return None
         folder = _state_dir(state_dir)
         _unlinked(folder)
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        from beyin_v3_learning import _ledger_lock
         with _ledger_lock(folder, timeout=0, lock_name="writer.lock"):
+            had_progress = _session_state_path(state_dir, session_digest).is_file()
             state = load_session_state(state_dir, session_digest)
-            saved_cp = state.get("checkpoint_step")
-            compacted = checkpoint_step is not None and (saved_cp is None or checkpoint_step > saved_cp)
-            had_progress = False
+            compacted = checkpoint_step is not None and checkpoint_step > state.get("checkpoint_step", -1)
             if compacted:
-                had_progress = (state.get("reminders_sent", 0) > 0
-                                or state.get("last_reminded_tokens", 0) > 0
-                                or _session_state_path(state_dir, session_digest).is_file())
                 state = dict(tokens=0, last_reminded_at=0, reminders_sent=0, checkpoint_step=checkpoint_step)
-                if tokens == 0:
-                    if had_progress:
-                        save_session_state(state_dir, session_digest, state)
-                    return None
-            elif tokens == 0:
-                return None
             state["tokens"] = tokens
             threshold = _threshold(config, state)
-            remind, new_state, _ = should_remind(state_dir, session_id, config, state)
-            if not remind:
+            if tokens < threshold:
                 if compacted and had_progress:
                     save_session_state(state_dir, session_digest, state)
                 return None
-            save_session_state(state_dir, session_digest, new_state)
+            save_session_state(state_dir, session_digest, dict(
+                state, last_reminded_tokens=tokens, last_reminded_at=time.time(),
+                reminders_sent=state.get("reminders_sent", 0) + 1))
             _cleanup_old_states(state_dir)
-
-        return {
-            "decision": "continue" if harness == "antigravity" else "block",
-            "reason": reminder_reason(tokens, threshold),
-        }
-
+        reason = reminder_reason(tokens, threshold)
+        if deferred:
+            with suppress(OSError):  # not kept: say it now
+                note.parent.mkdir(parents=True, exist_ok=True)
+                write_file(note, reason.encode("utf-8"), durable=False, waits=())
+                return None
+        return {"decision": "continue" if harness == "antigravity" else "block", "reason": reason}
     except Exception:
         return None  # fail open
 
@@ -438,17 +338,17 @@ def reset_session_state(state_dir, session_id):
     try:
         path = _session_state_path(state_dir, session_digest)
         if path.is_file():
+            from beyin_v3_learning import _ledger_lock
             with _ledger_lock(path.parent, timeout=0.25, lock_name="writer.lock"):
                 remove_file(path, waits=())  # a short hook; the next count replaces the file
     except (OSError, ValueError):
         pass
+    with suppress(OSError):
+        remove_file(_note(state_dir, session_id), waits=())  # the count is stale now
 
 
 def get_doctor_status(state_dir):
-    """Return status info for doctor output."""
     config, valid = read_config(state_dir)
     if not valid:
         return {"status": "invalid", "error": "context-fill.json is invalid"}
-    if not config.get("enabled"):
-        return None
-    return {"enabled": True, **config}
+    return config if config["enabled"] else None

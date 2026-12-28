@@ -55,7 +55,8 @@ function canonical(path) {
   } catch {
     real = resolve(text)
   }
-  return real.replace(/[\\/]+/g, "/").replace(/\/$/, "").toLowerCase()
+  const key = real.replace(/[\\/]+/g, "/").replace(/\/$/, "") || "/"
+  return process.platform === "win32" ? key.toLowerCase() : key
 }
 
 const VAULT_KEY = canonical(VAULT)
@@ -117,6 +118,7 @@ function send(state, event, payload) {
 // session_switch with reason "new" instead of a second session_start):
 //   session_start          -> SessionStart (context pinned per session, injected on first prompt)
 //   session_switch (new)   -> SessionStart (context pinned for the newly started session)
+//   session_clear          -> SessionStart (/clear keeps the session ID, its context is gone)
 //   before_agent_start     -> UserPromptSubmit (first prompt carries the SessionStart context)
 //   tool_result (writes)   -> PostToolUse
 //   session_stop           -> Stop
@@ -138,14 +140,16 @@ export default function (pi) {
     return subagents.get(session) ? null : session
   }
 
-  const startSession = async (ctx) => {
+  const startSession = async (ctx, source) => {
     const session = inVaultOf(ctx)
-    if (session) pinned.set(session, await send(state, "SessionStart", { session_id: session }))
+    if (session) pinned.set(session, await send(state, "SessionStart", { session_id: session, source }))
   }
 
   pi.on("session_start", async (_event, ctx) => {
     await startSession(ctx)
   })
+
+  pi.on("session_clear", (_event, ctx) => startSession(ctx, "clear"))
 
   pi.on("session_switch", async (event, ctx) => {
     if (event?.reason === "new") await startSession(ctx)
@@ -204,19 +208,17 @@ export default function (pi) {
 
 def plan_plugin(vault, state):
     """Return hook bytes; vault and interpreter are pinned, state comes from .beyin-runtime.json."""
-    if any(char in sys.executable for char in '\r\n\x00'):
-        raise ValueError('Unsupported interpreter path')
-    vault_str = str(vault or '')
-    if any(char in vault_str for char in '\r\n\x00'):
-        raise ValueError('Unsupported vault path')
+    def check(kind, value):
+        if any(char in str(value) for char in '\r\n\x00'):
+            raise ValueError(f'Unsupported {kind} path')
+    check('interpreter', sys.executable)
+    check('vault', vault)
     try:
         resolved_vault = str(Path(vault).resolve())
     except (ValueError, OSError) as exc:
         raise ValueError(f'Invalid vault path: {exc}') from exc
-    if any(char in resolved_vault for char in '\r\n\x00'):
-        raise ValueError('Unsupported vault path')
-    if state is not None and any(char in str(state) for char in '\r\n\x00'):
-        raise ValueError('Unsupported state path')
+    check('vault', resolved_vault)
+    check('state', state)
     source = (PLUGIN.replace('__PYTHON__', json.dumps(sys.executable))
               .replace('__VAULT__', json.dumps(resolved_vault))
               .replace('__TIMEOUT__', '20000' if os.name == 'nt' else '6000')
