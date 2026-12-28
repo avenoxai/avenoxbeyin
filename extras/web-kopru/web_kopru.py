@@ -670,14 +670,28 @@ def _shareable_rows(sources: _Sources, text: str, skipped: list[dict[str, str]])
         rel = "/" + path.relative_to(sources.vault).as_posix()
         if "/." not in rel:
             notes.setdefault(fold(path.name), []).append(rel)
+    first = re.compile(r"\[\[([^]|#\\]+)|\]\(<?([^)>#]+)")
+    definition = re.compile(r"\s*\[([^][]+)\]:\s*(?:<([^>]+)>|(\S+))")
+    refs = {m[1].casefold(): m[2] or m[3] for m in map(definition.match, text.splitlines()) if m}
+
+    def inline(m):
+        target = refs.get((m[2] or m[1]).casefold())
+        return f"](<{target}>)" if target else m[0]
+
+    def plain(line):
+        """[Ad][ref], its "[ref]: hedef" line and obsidian://open?file=hedef, written as [Ad](<hedef>)."""
+        line = re.sub(r"(?<!\[)\[([^][]+)\](?:\[([^][]*)\]|(?![(\]]))", inline, line)
+        return re.sub(r"(?:\]\(<?)?obsidian:[^)>\s]*?[?&]file=((?:(?!%23)[^)>&#\s])+)", r"](<\1>)", line)
+
     kept, blocked = [], None
     for line in text.splitlines():
-        link = re.search(r"\[\[([^]|#\\]+)|\]\(<?([^)>#]+)", line)
-        if link is None and blocked and (line[:1].isspace() or not line):
+        if blocked and not first.search(line) and (line[:1].isspace() or not line):
             continue  # the rest of an entry that was left out, also below a blank line
-        target = "/" + fold(unquote(link[1] or link[2]).strip().lstrip("./")) if link else ""
-        blocked = next((rel[1:] for rel in notes.get(target.rpartition("/")[2], ())
-                        if fold(rel).endswith(target) and sources.reference(sources.vault / rel[1:]) is None), None)
+        blocked = None
+        for link in filter(None, map(first.search, (line, plain(line)))):
+            target = "/" + fold(unquote(link[1] or link[2]).strip().lstrip("./"))
+            blocked = blocked or next((rel[1:] for rel in notes.get(target.rpartition("/")[2], ())
+                                       if fold(rel).endswith(target) and sources.reference(sources.vault / rel[1:]) is None), None)
         if blocked is None:
             kept.append(line)
         else:
