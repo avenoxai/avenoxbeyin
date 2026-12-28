@@ -142,10 +142,14 @@ def _read_last_sync(state):
 
 
 def _write_last_sync(state, result):
+    sync = result.get('sync')
+    sync_conflicts = sync.get('conflicts_count') if isinstance(sync, dict) else 0
+    if not isinstance(sync_conflicts, int) or isinstance(sync_conflicts, bool) or sync_conflicts < 0:
+        sync_conflicts = 0
     summary = {
         'status': result.get('status'),
         'at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
-        'conflicts_count': len(result.get('conflicts') or []),
+        'conflicts_count': len(result.get('conflicts') or []) + sync_conflicts,
         'pushed': bool(result.get('pushed', False)),
         'rebased': bool(result.get('rebased', False)),
     }
