@@ -43,7 +43,7 @@ Antigravity bu dosyayı her çalışma alanında yükler. Bu yüzden blok kasan�
 
 ## Oturum ne alır
 
-Oturum açılınca gelen not `Beyin bridge active` ile başlar. İçinde Beyin komutu, oturumun kayıt kimliği, sonucu nota ve makbuza yazma talimatı, varsa gözden geçirme tarihi gelmiş notların sayısı bulunur. Klasör kasadaki bir projeyle eşleşirse projenin adı (kasadaki yazımıyla) ve o projede arama örneği de gelir.
+Oturum açılınca gelen not `Beyin bridge active` ile başlar. İçinde Beyin komutu, oturumun kayıt kimliği, sonucu nota ve makbuza yazma talimatı, varsa gözden geçirme tarihi gelmiş notların sayısı bulunur. Klasör kasadaki bir projeyle eşleşirse projenin adı (kasadaki yazımıyla) ve o projede arama örneği de gelir. Projenin kasada `Kurallar.md` dosyası varsa ajan onu okumaya yönlendirilir: yalnız yolu yazılır, `private` ise o da yazılmaz.
 
 Companion notların, son oturum özetin ve not metinleri kendiliğinden gönderilmez. Ama ajan verilen komutla yalnız bu projede değil, bütün Beyin'de arama yapabilir. `visibility: private` notlar aramada çıkmaz; ajan yolunu biliyorsa onları da `note-read` ile okuyabilir.
 

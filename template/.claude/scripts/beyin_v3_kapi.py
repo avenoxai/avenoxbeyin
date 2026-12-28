@@ -586,7 +586,8 @@ def window_text(candidate, notes=()):
                       'kendi git deposu olan alt klasörler hariç.', '',
                       'Bu klasörde açılan yeni oturumlar Beyin\'den şunları alır:',
                       '- Beyin komutu (Beyin\'in bu bilgisayardaki yeriyle) ve oturum sonunda kısa kayıt bırakma talimatı',
-                      '- Tarihi gelmiş gözden geçirmelerin sayısı ve en eskisinin tarihi', summary,
+                      '- Tarihi gelmiş gözden geçirmelerin sayısı ve en eskisinin tarihi',
+                      '- Bu projenin Beyin\'de Kurallar.md dosyası varsa yolu', summary,
                       'Beyin komutuyla ajan bütün Beyin\'de arama yapabilir, yalnız bu projede değil '
                       '(özel notlar aramada çıkmaz), yolunu bildiği notu da okuyabilir.',
                       'Bu klasörde şu an açık olan konuşmalar da bundan sonra Beyin\'e kayıt bırakabilir.', '',
