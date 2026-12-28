@@ -430,6 +430,8 @@ class ClaudeReminderTest(ClaudeTurns, SharedReminderTests, ShellEditCase):
             ('Bash', 'cd notes && tee -a a.md < /dev/null', 'notes/a.md'),
             ('Bash', 'cd Kasa\\ Adim && echo x >> not.md', 'Kasa Adim/not.md'),
             ('PowerShell', 'Add-Content -Path "notes/a.md" -Value x', 'notes/a.md'),
+            ('PowerShell', '@"\nBir "söz"\n"@ | Set-Content "notes/İş Notu.md"', 'notes/İş Notu.md'),
+            ('Bash', "printf 'bir\niki\n' >> 'notes/İş Notu.md'", 'notes/İş Notu.md'),
             # Inside an inline script argument.
             ('Bash', 'python3 -c "open(\'notes/a.md\',\'a\').write(\'x\')"', 'notes/a.md'),
             ('Bash', 'bash -c "echo x >> notes/a.md"', 'notes/a.md'),
@@ -873,13 +875,18 @@ class NamedPathTest(unittest.TestCase):
                 ('python3 -c "print(1)" notes/a.md', ['notes/a.md']),
                 # An empty word beside another one, and an apostrophe in double quotes.
                 ("sed -i '' 's/a/b/' 'notes/a.md'", ['notes/a.md']),
-                ('cat "notes/Ali\'nin.md"', ["notes/Ali'nin.md"])):
+                ('cat "notes/Ali\'nin.md"', ["notes/Ali'nin.md"]),
+                ('echo "bir\niki" >> "notes/İş Planı.md"', ['Planı.md', 'notes/İş Planı.md'])):
             with self.subTest(command):
                 self.assertEqual(shell_edits.markdown_tokens(command), tokens)
         for command, tokens in (
                 ('Set-Content -Path notes\\a.md -Value "x"', ['notes\\a.md']),
                 (r'Set-Content -Path "C:\vault\note.md" -Value "ok"', [r'C:\vault\note.md']),
                 ("Set-Content -Path 'a.md' -Value ''", ['a.md']),
+                # The quote that ends a longer text does not hide the name after it.
+                ('@"\nBir "söz"\n"@ | Out-File "notes/İş Planı.md" -Encoding utf8', ['Planı.md', 'notes/İş Planı.md']),
+                ("$t = @'\nAyşe'nin sözü\n'@; Set-Content -Path 'notes/İş Planı.md' $t",
+                 ['Planı.md', 'notes/İş Planı.md']),
                 ('Set-Content "notes/Ali\'\'nin.md" x', ["notes/Ali''nin.md"])):
             with self.subTest(powershell=command):
                 self.assertEqual(shell_edits.markdown_tokens(command, powershell=True), tokens)
@@ -901,6 +908,7 @@ class NamedPathTest(unittest.TestCase):
         # Unterminated PowerShell double-quoted run with backtick-escaped quotes scans linearly.
         start = time.monotonic()
         shell_edits.markdown_tokens('"' + '`"' * 32000, powershell=True)
+        shell_edits.markdown_tokens('\n' + '"' * 32000 + '.md' * 10000, powershell=True)
         self.assertLess(time.monotonic() - start, 1.0)
 
     def test_receipt_views_match_case_insensitively_and_git_bash_drive_paths_map_on_windows(self):
