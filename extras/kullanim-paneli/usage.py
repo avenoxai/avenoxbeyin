@@ -149,7 +149,7 @@ def _prepare_store(con):
 def _project_name(folder):
     name = folder.name
     # Claude Code harf ve rakam dışındaki her karakteri tire yapar: ali.kaya, ayşe_k
-    sanitized_home = re.sub(r'[^A-Za-z0-9]', '-', str(Path.home())).strip('-')
+    sanitized_home = re.sub(r'[^A-Za-z0-9]', '-', str(Path.home())).lstrip('-')
     posix_home = '-' + sanitized_home
     for prefix in (posix_home + '-', sanitized_home + '-'):
         if prefix != '-' and name.startswith(prefix):

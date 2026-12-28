@@ -178,7 +178,7 @@ class UsagePrivacyAndMetricsTest(PanelCase):
         self.assertEqual(self.summary(days=30)['toplam']['toplam'], total['toplam'])
 
     def test_project_name_drops_any_home_folder_and_updates_stored_rows(self):
-        for number, home in enumerate(('/home/ali', '/home/ali.kaya', '/Users/ayşe_k', '/Users/Öcel')):
+        for number, home in enumerate(('/home/ali', '/home/ali.kaya', '/Users/ayşe_k', '/Users/Öcel', '/home/son_', '/Users/sonş')):
             folder = home.translate(str.maketrans('/._şÖ', '-----'))
             write_jsonl(self.projects / f'{folder}-sera' / f'{number}.jsonl', assistant(f'a{number}'))
             write_jsonl(self.projects / folder / f'ev{number}.jsonl', assistant(f'b{number}'))
