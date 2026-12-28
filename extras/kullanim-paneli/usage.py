@@ -556,7 +556,7 @@ def summary(state, days=30, project=None, day=None, hour=None, projects_dir=None
             ' GROUP BY file ORDER BY toplam DESC LIMIT 10', args))
         out['araclar'] = _rows(con.execute(
             'SELECT tool, COUNT(*) cagri, SUM(chars) karakter FROM utools' + dwhere +
-            ' GROUP BY tool ORDER BY karakter DESC LIMIT 25', dargs))
+            ' GROUP BY tool ORDER BY karakter DESC', dargs))
         out['hooklar'] = _rows(con.execute(
             'SELECT hook, COUNT(*) adet, SUM(chars) karakter FROM uhooks' + dwhere + ' GROUP BY hook ORDER BY karakter DESC', dargs))
         out['sicrama'] = _jumps(con, more, args)
