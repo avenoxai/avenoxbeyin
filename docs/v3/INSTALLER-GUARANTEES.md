@@ -13,7 +13,7 @@ state klasöründeki `update-journal.json`. Her dosyanın eski ve yeni baytı bu
 | --- | --- |
 | Kurulum, güncelleme | günlük → yeni modüller → değişen dosyalar → çekilen modüller → `v3-install.json` → sağlık denetimi ve yazılanların yeniden okunması → `.beyin-version` → `last-update.json` → günlük silinir |
 | Geri alma | arama dizini silinir (dönülen sürüm onu tanımıyorsa) → dizini yazan modül → dosyalar → eski sürümde olmayan modüller → `.beyin-version` → `last-update.json` ve günlük silinir |
-| Kaldırma | `beyin` komutu ve Kapı → günlük → skill bağları → dosyalar → `v3-install.json` → `.beyin-runtime.json` → `last-update.json` ve günlük silinir |
+| Kaldırma | `beyin` komutu ve Kapı → günlük → skill bağları → arama dizini silinir → dosyalar → `v3-install.json` → `.beyin-runtime.json` → `last-update.json` ve günlük silinir |
 
 Kurucu, günlükten önce yalnız şunları yapar: istenen indeks dışlama listesini yazar, `.pyc` önbelleğini siler, kaybolan dosyaları kayıttan geri koyar,
 `--restore-changed` kopyalarını state'e koyar, `--rebind-state` ile indeksi yedekleyip yeni yola bağlar.

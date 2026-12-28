@@ -123,7 +123,7 @@ python3 beyin.py observation approve KIMLIK --confirm KOD
 python3 beyin.py observation reject KIMLIK --reason "yanlış yorum"
 ```
 
-Bekleyen gözlem yerel kalır. Onayı geri çekmek için oluşturulan notun üst bilgisinde `validity: rejected` kullan.
+Bekleyen gözlem yerel kalır. Onayı geri çekmek için oluşturulan notun üst bilgisine `validity: rejected`, `rejected_reason` ve `rejected_at` yaz ([örnek](MARKDOWN.md#reddedilen-çıkarım-ve-tercih)).
 
 ### Oturum kontrol noktası
 

@@ -307,7 +307,7 @@ Katkıcılar için motor çağrıları:
 | `history(record_id, audience)` | Kaydın sürümleri, sıra numarasıyla. |
 | `optional_provider()` | Açıkça sağlayıcı verilmezse `None`. |
 
-`updated_at` boşsa `updated`, `modified`, `last_modified`, `date_modified` alanlarından ISO tarihle başlayan ilki kullanılır. Dosya zamanı kullanılmaz, çünkü eşitleme araçları onu değiştirir.
+`updated_at` boşsa `updated`, `modified`, `last_modified`, `date_modified` alanlarından okunabilen ilk tarih kullanılır (`20.12.2026` da olur). Dosya zamanı bu alana yazılmaz, çünkü eşitleme araçları onu değiştirir; yalnız tarihsiz iki nottan hangisinin yeni olduğuna bakarken kullanılır.
 
 ## Geçmiş ve saklama süresi
 
@@ -368,7 +368,7 @@ Bir satır, notun saklanan bütün sürümlerini görmene izin varsa ve not hass
 
 Terminal `Kayıt kanıtı: <durum>` yazar; `verified` dışındakiler `Uyarı:` ile başlar.
 
-`checkpoint` ayrıca `touched` ile oturumun değiştirdiği en çok 20 görünür notu ve kalanın sayısını (`more`) verir; karta yazmaz. Oturumun önceki kartı doğrulanmış biçimde arşivdeyse `previous_card_archived: true` ekler; bunun için o ayın ve toplam 8 MiB'a kadar önceki 12 ayın arşivine bakar. `companion-compact`, son 45 dakikada etkin olan oturumun kartını canlı dosyada bırakır.
+`checkpoint` ayrıca `touched` ile oturumun değiştirdiği en çok 20 görünür notu ve kalanın sayısını (`more`) verir; karta yazmaz. Oturumun önceki kartı doğrulanmış biçimde arşivdeyse `previous_card_archived: true` ekler; bunun için o ayın ve toplam 8 MiB'a kadar önceki 12 ayın arşivine bakar. `companion-compact`, son 45 dakikada etkin olan oturumun kartını ve son iki saatte yazılan kartları canlı dosyada bırakır.
 
 ### Dosyası
 

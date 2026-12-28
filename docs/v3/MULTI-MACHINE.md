@@ -46,9 +46,9 @@ Aşağıdaki `scripts/install_v3.py` komutlarını, indirip doğruladığın sü
 | Kurulum dosyaları | hayır | Bu makinenin yollarını ve sürümünü taşır. |
 | State klasörü | hayır | Kasanın dışındadır; SQLite indeksi eşitlenirse bozulabilir. |
 
-Aynı kasaya yazan makinelerde aynı Beyin sürümünü kullan; eski sürüm yeni ayarları tanımayabilir. Kurulum anında kasada
-zaten bulunan receipt'ler yeni makinenin günlük görünümüne yazılmaz, ama `recap` onları gösterir. Görünümün gün adı
-makinenin saat dilimine göredir. Bu yüzden iki makinenin görünümleri aynı olmayabilir.
+Aynı kasaya yazan makinelerde aynı Beyin sürümünü kullan; eski sürüm yeni ayarları tanımayabilir. Kasayla gelen
+receipt'ler yeni makinenin günlük görünümünde de yer alır. Görünümün gün adı makinenin saat dilimine göredir, bu yüzden
+iki makinenin görünümleri aynı olmayabilir.
 
 `--daily-layout flat` kullanıyorsan üretilen günlükler doğrudan `daily/` içindedir. Kendi günlüklerin de orada
 olabileceği için bütün `daily/` klasörünü dışlama ([günlük receipt düzeni](PREFERENCES.md#günlük-receipt-düzeni)).
