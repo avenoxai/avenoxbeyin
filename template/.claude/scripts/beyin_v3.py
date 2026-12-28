@@ -2003,7 +2003,7 @@ class MemoryStore:
                 return record
             # Hand-edited Markdown can carry unscreened metadata in an existing index.
             record = dict(record)
-            for key in TASK_SEARCH_FIELDS:
+            for key in ("title", *TASK_SEARCH_FIELDS):
                 if redact is None:
                     record.pop(key, None)
                 elif isinstance(record.get(key), str):
