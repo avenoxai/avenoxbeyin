@@ -48,7 +48,7 @@ SARMAL = {ad: set(secenekler.split()) for ad, secenekler in {
     'timeout': '-k -s --signal --kill-after', 'nice': '-n --adjustment', 'ionice': '-c -n -p', 'stdbuf': '-i -o -e', 'exec': '-a',
     'xargs': '-I -n -P -L -s -d -E -a --max-args --max-procs --replace --delimiter --arg-file', 'parallel': '-j --jobs -a --colsep',
     'watch': '-n --interval', 'flock': '-w -E', 'systemd-run': '-p -u -E -M -H --unit --property --setenv', 'chroot': '', 'command': '',
-    'builtin': '', 'sshpass': '-p -f -d', 'runuser': '-u -g -G', 'time': '-f -o', 'nohup': '', 'setsid': '', 'busybox': ''}.items()}
+    'builtin': '', 'sshpass': '-p -f -d', 'runuser': '-u -g -G', 'time': '-f -o', 'nohup': '', 'setsid': '', 'busybox': '', 'winpty': ''}.items()}
 ONCE_ARGUMAN = {'timeout', 'flock', 'chroot'}  # komuttan önce bir argüman alır
 SSH_DEGERLI = {'-' + h for h in 'BbcDEeFIiJLlmOoPpQRSWw'}
 KAP_DEGERLI = {'-u', '-w', '-e', '-n', '-c', '-H', '--user', '--workdir', '--env', '--env-file', '--index', '--namespace', '--container', '--context'}

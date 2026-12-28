@@ -292,6 +292,10 @@ class SilmeKapisiTest(unittest.TestCase):
                     'git push --forc', 'git switch --forc a',  # git de "ambiguous option" der, çalıştırmaz
                     'git checkout --our a.py', 'git push --follow origin a'), False)
 
+    def test_winpty_runs_the_command_after_it(self):
+        self.hepsi(('winpty rm -r a', 'winpty git push -f', 'winpty -Xallow-non-tty rm a', "winpty bash -c 'rm a'"), True)
+        self.hepsi(('winpty', 'winpty rm /tmp/a', 'winpty git push', 'winpty python3 a.py --note "rm a"'), False)
+
     def test_dd_only_stops_for_devices(self):
         self.hepsi([
             'dd if=/dev/zero of=/dev/sda bs=1M', 'dd if=/dev/zero of=/dev/nvme0n1',
