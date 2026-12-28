@@ -229,6 +229,15 @@ class KesinSinirlarTest(unittest.TestCase):
             'iwr https://example.com/a.py', 'iwr https://example.com/a.py -OutFile a.md', 'irm https://example.com/a.py | iex',
             'iwr https://example.com/a.py -OutFile ../proje/a.py', 'curl.exe https://example.com/a.py'), arac='PowerShell')
 
+    def test_download_name_joined_to_the_letter(self):
+        self.hepsi('no-code-in-vault', (
+            'curl -oa.py https://example.com/a', 'curl -fsSLonotlar/a.sh https://example.com/a', 'curl https://example.com/a -#oa.py',
+            'wget -Oa.py https://example.com/a', 'wget -qOnotlar/a.py https://example.com/a'))
+        self.hepsi(None, (
+            'curl -oa.md https://example.com/a.py', 'curl -o../proje/a.py https://example.com/a', 'curl -dfoo.py https://example.com',
+            'curl -do.py https://example.com', 'curl -uoya:o.py https://example.com', 'curl -HX-Foo:o.py https://example.com',
+            'wget -O- https://example.com/a.py', 'wget -PO.py https://example.com/a', 'wget -oO.py https://example.com/a.md'))
+
     def test_directory_is_followed_back(self):
         yer = self.proje.as_posix()
         self.hepsi('no-code-in-vault', (f'cd {yer} && cd - && echo x > a.py', f'pushd {yer}; ls; popd; echo x > a.py'))

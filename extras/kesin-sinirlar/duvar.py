@@ -332,11 +332,16 @@ def yazma_hedefleri(ad, argumanlar):
         indirilen = ps_ayir(argumanlar, {'-outfile': 'yol'})[0].get('yol')
         if indirilen or ad not in ('curl', 'wget'):
             return [indirilen or '']
-        uzun, kisa = ('--output', r'-[A-Za-z]*o') if ad == 'curl' else ('--output-document', r'-[A-Za-z]*O')
+        # Dosya adı harfe bitişebilir (-oa.py). Önünde yalnız değer almayan harfler durabilir: -dfoo.py veridir, -o değil
+        uzun, kisa = (('--output', r'-[#:0-6aBfgGiIjJklLMnNOpqRsSvZ]*o(.*)') if ad == 'curl' else
+                      ('--output-document', r'-[46bcdEFHkKLmnNpqrSvx]*O(.*)'))
         hedefler = []
         kalan = iter(argumanlar)
         for a in kalan:
-            if a == uzun or re.fullmatch(kisa, a):
+            bitisik = re.fullmatch(kisa, a)
+            if bitisik and bitisik[1]:
+                hedefler.append(bitisik[1])
+            elif bitisik or a == uzun:
                 hedefler.extend(islice(kalan, 1))
             elif a.startswith(uzun + '='):
                 hedefler.append(a.split('=', 1)[1])
