@@ -1397,6 +1397,18 @@ class HivemindPackTest(Hives, unittest.TestCase):
         self.assertIn("başka bir protokol", result.stderr)
         self.assertNotIn("SIZAN-METIN", result.stderr)
 
+    def test_setup_accepts_the_corrected_address_after_a_wrong_one(self):
+        project, fresh = self.base / "proje.git", self.base / "yeni"
+        self.git(self.base, "init", "-q", "--bare", str(project))
+        self.git(project, "symbolic-ref", "HEAD", "refs/heads/master")
+        self.commit_to_remote({"kod.py": "x"}, onto=None, remote=project)
+        self.git(project, "branch", "-m", "main", "master")
+        for wrong, reason in ((self.base / "uzka.git", "ulaşılamadı"), (project, "bir kovan değil")):
+            result = self.hive(fresh, "kur", "--ad", "cem", "--adres", str(wrong), ok=False)
+            self.assertIn(reason, result.stderr)
+        self.hive(fresh, "kur", "--ad", "cem", "--adres", str(self.remote))
+        self.assertIn("Hat: henüz mesaj yok", self.hive(fresh, "durum").stdout)
+
     def test_setup_refuses_a_repo_that_is_not_a_hive(self):
         other = self.base / "proje.git"
         self.git(self.base, "init", "-q", "--bare", str(other))
