@@ -374,10 +374,10 @@ def manage_locked(vault, opt, directory, config, report):
         raise ValueError('Önce launcher install --default ile kurun')
     if opt.action == 'install' and not (opt.default or data.get('default')):
         raise ValueError('--default gerekli')
-    # An interrupted takeover leaves the new command beside the old settings: that one is Beyin's too.
+    # An interrupted renewal leaves the new command beside the old settings: that one is Beyin's too.
     if command.is_symlink() or (command.exists() and (not exists or
             hashlib.sha256(command.read_bytes()).hexdigest() != data.get('sha256')) and
-            not (moved and command.read_bytes() == wrapper(vault))):
+            not (exists and command.read_bytes() == wrapper(vault))):
         raise ValueError('Mevcut komut korundu: ' + str(command) + '. Bu dosyayı başka yere taşıyıp yeniden deneyin.')
     if opt.action == 'uninstall':
         try:
@@ -397,12 +397,14 @@ def manage_locked(vault, opt, directory, config, report):
         data.setdefault('permissions', {})[client] = opt.permission
     if opt.add_path:
         data['add_path'] = True
-    if moved and command.exists():
+    if opt.action != 'configure' and command.exists():
+        # The command names one Python and one vault path: after an upgrade or a move it is intact but dead.
         content = wrapper(vault)
-        try:
-            write_file(command, content, mode=0o700)
-        except PermissionError as exc:
-            raise ValueError('Kasada çalıştırın: py -3 beyin.py launcher repair') from exc
+        if command.read_bytes() != content:
+            try:
+                write_file(command, content, mode=0o700)
+            except PermissionError as exc:
+                raise ValueError('Kasada çalıştırın: py -3 beyin.py launcher repair') from exc
         data['sha256'] = hashlib.sha256(content).hexdigest()
         save(config, data)
     elif not command.exists():

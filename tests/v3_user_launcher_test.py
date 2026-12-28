@@ -346,6 +346,30 @@ class LauncherRecoveryTest(LookupCase):
             trace = self.launcher.manage(self.vault, ['repair'], report=False)
             self.assertEqual(Path(trace['command']).read_bytes(), b'launcher stub')
 
+    def test_repair_and_install_renew_a_command_written_for_another_python(self):
+        def manage(*argv, python=b'new python'):
+            with patch.object(self.launcher, 'wrapper', return_value=python), \
+                    patch.object(self.launcher, 'path_command', return_value=None):
+                return self.launcher.manage(self.vault, list(argv), report=False)
+
+        command = Path(manage('install', '--default', 'agy', python=b'old python')['command'])
+        manage('configure', '--default', 'codex')  # can run from inside beyin.exe: leaves the file alone
+        self.assertEqual(command.read_bytes(), b'old python')
+        settings = self.config.read_bytes()
+        for action in ('repair', 'install'):
+            with self.subTest(action=action):
+                command.write_bytes(b'old python')
+                for _ in range(2):  # the second time as if it had stopped before saving the settings
+                    self.config.write_bytes(settings)
+                    manage(action)
+                    self.assertEqual(command.read_bytes(), b'new python')
+                manage('configure', '--default', 'claude')
+        command.write_bytes(b'mine')
+        for action in ('repair', 'install', 'uninstall'):
+            with self.assertRaisesRegex(ValueError, 'Mevcut komut korundu'):
+                manage(action)
+        self.assertEqual(command.read_bytes(), b'mine')
+
     @unittest.skipIf(os.name == 'nt', 'Windows registers PATH in the registry')
     def test_interrupted_profile_removal_keeps_the_profile_and_can_rerun(self):
         with tempfile.TemporaryDirectory() as tmp:
