@@ -846,6 +846,31 @@ class SearchTest(unittest.TestCase):
         self.assertEqual([r["id"] for r in store2.context_for("claude", "ortakkelime999", explicit=True)["records"]],
                          ["n3"])
 
+    def test_limit_zero_returns_empty_without_leaking_unredacted_task_secrets(self):
+        (self.vault / ".beyin-preferences.json").write_text(
+            json.dumps({"secret_filter": True}), encoding="utf-8"
+        )
+        secret = "Hunter2SuperGizli99"
+        self.write(
+            "tasks/GizliGorev.md",
+            "Görev açıklaması.",
+            kind="task",
+            title="GizliGorev",
+            next_action=f"password: {secret}",
+        )
+        self.assertEqual(self.store.candidates("GizliGorev notunu göster", strict=True, limit=0), [])
+        self.assertEqual(core.search(self.store, "GizliGorev notunu göster", strict=True, limit=0)[0], [])
+        self.assertEqual(
+            self.store.context_for("claude", "GizliGorev notunu göster", strict=True, limit=0)["records"], []
+        )
+        ctx = self.store.context_for("claude", "GizliGorev", strict=False, limit=0, explicit=True)
+        self.assertEqual(ctx["records"], [])
+        self.assertGreaterEqual(ctx["omitted_count"], 1)
+        self.assertTrue(ctx["truncated"])
+        shown = self.store.candidates("GizliGorev notunu göster", strict=True, limit=1)
+        self.assertEqual(len(shown), 1)
+        self.assertNotIn(secret, json.dumps(shown, ensure_ascii=False))
+
 
 if __name__ == "__main__":
     unittest.main()

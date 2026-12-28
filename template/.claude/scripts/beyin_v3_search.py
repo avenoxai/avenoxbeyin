@@ -676,7 +676,8 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         rows = [[*row, query] for row in rows
                 if row[1] in fresh and _fold(name) in map(_fold, _name_candidates(fresh[row[1]]))]
         if automatic and rows:
-            return [[row[0], fresh[row[1]], row[3], row[4], query] for row in rows] if len(rows) == 1 else [], spelled, stale, 0
+            one = [[row[0], fresh[row[1]], row[3], row[4], query] for row in rows] if len(rows) == 1 else []
+            return one[:limit], spelled, stale, 0 if limit is None else max(0, len(one) - limit)
         for row in rows:
             row[0] += 2 * BY_NAME + max((other[0] for other in found), default=0)
         found, stale = rows + [row for row in found if row[1] not in {named[1] for named in rows}], 0
@@ -807,6 +808,8 @@ def search(store, query, project=None, audience="internal", statuses=None, limit
     chosen, spelled, stale, unread, partial = _ask(store, 1.0 if strict else 20.0, write and (strict or not store.read_only), ask)
     # A note can move or turn private while others were read: look once more before it leaves.
     # One that drops out lets the next ones in: these are looked at in the same way.
+    if limit == 0:
+        return (chosen if every else []), spelled, stale, unread, partial
     ready, more = [], chosen
     while True:
         part, more = more[:2 * limit], more[2 * limit:]
