@@ -1158,8 +1158,8 @@ def degraded_sync(engine, refreshed, allowed=None):
     warnings, withheld = engine.agent_sync_warnings(refreshed.get('warnings', []))
     if allowed is not None:
         warnings = [{'kind': w.get('kind')} for w in warnings if allowed(w.get('source') or '')]
-    report = {'status': 'degraded', 'warnings': warnings[:20],
-              'warning_count': len(warnings), 'truncated': len(warnings) > 20}
+    report = {'status': 'degraded', 'warnings': warnings[:5],
+              'warning_count': len(warnings), 'truncated': len(warnings) > 5}
     if withheld:
         report['privacy_frontmatter_count'] = withheld
     return report

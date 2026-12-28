@@ -275,7 +275,7 @@ class ReceiptViewIsolationTest(ReceiptViewFixture):
             self.seed('notes/broken%d.md' % n, '---\nrevision: invalid\n---\nInvalid note')
         for result in (self.engine.update_task('calibration-task', 1, {'status': 'waiting'}), self.receipt('bounded')):
             diag = result['source_sync']
-            self.assertEqual((diag['status'], len(diag['warnings']), diag['truncated']), ('degraded', 20, True))
+            self.assertEqual((diag['status'], len(diag['warnings']), diag['truncated']), ('degraded', 5, True))
             self.assertGreater(diag['warning_count'], 20)
         report = self.engine.sync()
         self.assertTrue(view_warnings(report))
