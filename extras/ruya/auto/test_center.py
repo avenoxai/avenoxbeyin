@@ -298,6 +298,16 @@ class CenterTests(unittest.TestCase):
         self.assertNotIn("REPORT.md", merged)
         self.assertIn("başarısız", merged)
 
+    def test_a_run_nobody_finished_is_not_under_way_for_ever(self):
+        self.trial_db()
+        self.weekly(status="running")  # It started five hours before now.
+        with closing(sqlite3.connect(self.trial / "trial.db")) as c, c:
+            c.execute("INSERT INTO runs VALUES(?,?,?,?)", ("a" * 16, self.now.timestamp() - 5 * 3600, "running", None))
+        self.assertEqual(center.render(**self.args)[center.HOME].count("2028-12-31 12.00 · başarısız"), 1)
+        self.assertNotIn("sürüyor", self.all_pages())
+        self.args["now"] = datetime(2028, 12, 31, 14, tzinfo=timezone.utc)
+        self.assertEqual(self.all_pages().count("sürüyor"), 4)
+
     def test_history_only_and_closed_topics_not_pending(self):
         self.weekly()
         (self.private / "history").mkdir()

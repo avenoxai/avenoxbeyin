@@ -146,6 +146,13 @@ def _clock(value):
     return value.strftime("%Y-%m-%d %H.%M")
 
 
+def _status(state, started, now):
+    # Task Scheduler ends a run after three hours, a shutdown sooner. Nobody is left to record that.
+    if state == "running" and now - started > timedelta(hours=3):
+        state = "failed"
+    return STATUS.get(state, "bilinmiyor")
+
+
 def _next(now, mode, first):
     if first.get(mode) == date.max:
         return "Plan yok"
@@ -283,7 +290,7 @@ def _research(vault, trial, now, rows, encoder=None, shown=None):
             counts = dict(c.execute("SELECT kind,count(*) FROM delivery_log WHERE kind IN ('quarantined','published') AND json_extract(data,'$.run')=? GROUP BY kind",(run,)))
             delivered = max(int(data.get("published") or 0), counts.get("published",0))
             held = counts.get("quarantined",0)
-            rows["runs"].append(f"{stamp(started)} · {release} · {STATUS.get(state,'bilinmiyor')} · "
+            rows["runs"].append(f"{stamp(started)} · {release} · {_status(state, datetime.fromtimestamp(started, now.tzinfo), now)} · "
                                 f"kart {delivered} · karantina olayı {held} · Jev istekleri {_num(data.get('jev'))} · "
                                 f"puanlanan {_num(data.get('jev_scored'))} · Astra tokenları {_tokens(usage)}")
         shown = shown or _Shown(vault, meta["bind"][1])
@@ -461,7 +468,7 @@ def _reports(private, project, now, rows, shown):
             raise ValueError("Wrong report period")
         started = weekly._timestamp(status["start"]).astimezone(now.tzinfo)
         state = status["status"]
-        summary = f"{_clock(started)} · {STATUS.get(state, 'bilinmiyor')}"
+        summary = f"{_clock(started)} · {_status(state, started, now)}"
         if not rows[title]:
             rows["last" + mode].append(summary)
         if state != "ok":
