@@ -677,6 +677,14 @@ class ImageCheckTest(Base):
         self.assertEqual(code, 0, out)
         self.assertEqual(uret.gorsel_bilgi(folder / "teslim/kare.jpg")["genislik"], 1280)
 
+    def test_converters_leave_the_caller_s_stdin_alone(self):
+        reader = "import sys; sys.exit(len(sys.stdin.read()))"
+        script = (f"import sys; sys.path.insert(0, {str(PACK)!r}); import uret; "
+                  f"print(uret._kos([sys.executable, '-c', {reader!r}])[0], sys.stdin.read())")
+        result = subprocess.run([sys.executable, "-B", "-c", script], input="v02", capture_output=True, text=True,
+                                env=inherited_env(), timeout=HANG_GUARD)
+        self.assertEqual(result.stdout.strip(), "True v02", result.stderr)
+
     def test_teslim_never_writes_outside_the_folder(self):
         folder = self.folder("a/b/set")
         self.file("a/outside.png", png_bytes(64, 36))
