@@ -900,6 +900,20 @@ class SecretFilterTest(unittest.TestCase):
                 self.assertEqual(redact(text, self.state), (text, 0))
         self.assertIsNone(secret_field({'DBPASSWORD': 'MySecretPass123'}, self.state, ''))
 
+    def test_underscore_prefixed_pascal_and_acronym_credentials_are_redacted(self):
+        for text, secret in (
+                ('_DbPassword=MySecretPass123', 'MySecretPass123'),
+                ('_DBPassword=MySecretPass123', 'MySecretPass123'),
+                ('_JWTSecret=MySecretPass123', 'MySecretPass123'),
+                ('_RootPassword=MySecretPass123', 'MySecretPass123'),
+                ('_authToken=MySecretPass123', 'MySecretPass123')):
+            with self.subTest(positive=text):
+                masked, count = redact(text, self.state)
+                self.assertEqual(count, 1, masked)
+                self.assertNotIn(secret, masked)
+        self.assertIsNotNone(secret_field({'_DbPassword': 'MySecretPass123'}, self.state, ''))
+        self.assertEqual(redact('_DBPASSWORD=MySecretPass123', self.state), ('_DBPASSWORD=MySecretPass123', 0))
+
     def test_scan_time_grows_with_the_text(self):
         # The bound is relative to plain text on this machine, so a slow runner does not fail a linear scan;
         # a quadratic one is thousands of times slower. Processor time, so that other programs do not
