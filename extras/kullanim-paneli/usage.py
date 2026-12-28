@@ -148,9 +148,9 @@ def _prepare_store(con):
 
 def _project_name(folder):
     name = folder.name
-    home_str = str(Path.home())
-    posix_home = '-' + home_str.strip('/').replace('/', '-')
-    sanitized_home = re.sub(r'[^A-Za-z0-9]', '-', home_str).strip('-')
+    # Claude Code harf ve rakam dışındaki her karakteri tire yapar: ali.kaya, ayşe_k
+    sanitized_home = re.sub(r'[^A-Za-z0-9]', '-', str(Path.home())).strip('-')
+    posix_home = '-' + sanitized_home
     for prefix in (posix_home + '-', sanitized_home + '-'):
         if prefix != '-' and name.startswith(prefix):
             return name[len(prefix):] or folder.name
@@ -398,7 +398,7 @@ def ingest(state, projects_dir=None):
     try:
         con = connect(state)
         started, changed, scanned, failed = time.time(), 0, 0, 0
-        known = {r['path']: (r['mtime'], r['size']) for r in con.execute('SELECT path, mtime, size FROM files')}
+        known = {r['path']: tuple(r)[1:] for r in con.execute('SELECT path, mtime, size, project FROM files')}
         for path, session, project, agent_id, agent_type in _discover(root):
             scanned += 1
             # Linux'ta UTF-8 olmayan dosya/klasör adı surrogateescape ile gelir; ambara yazılabilir hale getir.
@@ -411,7 +411,7 @@ def ingest(state, projects_dir=None):
             if not stat.S_ISREG(st.st_mode):
                 continue  # klasör, FIFO ya da aygıt transkript değildir; açmak taramayı kilitleyebilir
             f = _str(str(path))
-            if known.get(f) == (st.st_mtime, st.st_size):
+            if known.get(f) == (st.st_mtime, st.st_size, project):
                 continue
             try:
                 data = parse_file(path, agent_type)
