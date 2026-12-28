@@ -30,6 +30,12 @@ class NumberedLabelTest(SearchCase):
                 with self.subTest(prompt=prompt):
                     self.assertEqual(self.ids(prompt)[:1], [f'{kind}{n}'])
 
+    def test_a_label_typed_as_one_word_finds_the_same_note(self):
+        for n in range(1, len(WORDS) + 1):
+            with self.subTest(n=n):
+                self.assertEqual(self.store.retrieve(f'lab{n} teslim tarihi')['records'][0]['id'], f'lab{n}')
+                self.assertEqual(self.ids(f'lab{n} teslim tarihi neydi')[:1], [f'lab{n}'])
+
     def test_a_number_that_no_note_has_changes_nothing(self):
         self.assertEqual(self.ids('lab 40 teslim tarihi neydi'), self.ids('lab teslim tarihi neydi'))
 

@@ -452,7 +452,7 @@ def _question(query, project, automatic):
     for part, name in joined.items():  # claude-mem is also claudemem, and no more than its two words
         words.setdefault(part, [{part}])[0].add(name)
     for label in _folded_identifiers(_fold(query)):
-        if ":" in label and (word := label.partition(":")[0]) in words:
+        for word in {label.partition(":")[0], label.replace(":", "")} & words.keys():  # lab 4, or lab4 as one word
             words[word][0].add(label)
     # The project was chosen by its name: all its notes hold that, so it says nothing about any of them.
     return {word: words[word] for word in words if word not in own}, own & terms, set(_link_topic(query, terms)[1]), second
