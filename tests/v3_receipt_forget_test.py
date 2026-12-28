@@ -137,6 +137,9 @@ class ReceiptForgetTest(InstalledReceipts):
         self.source.write_bytes(private + b'added\n')
         self.forget(failure=True)
         self.assertEqual(self.source.read_bytes(), private + b'added\n')
+        self.command('sync')  # the row is gone now: nothing tells the added line from the summary
+        self.forget(failure=True)
+        self.assertEqual(self.source.read_bytes(), private + b'added\n')
         self.source.write_bytes(private)
         self.command('sync')
         self.assertEqual(self.forget()['source_removed'], True)
