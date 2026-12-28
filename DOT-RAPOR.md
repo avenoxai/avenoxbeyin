@@ -64,3 +64,13 @@ Yeni açık PR'ların altı tanesi kapsam açısından tarandı; yalnız #3469 a
 | #3469 | Al | 04757977 | Three.js kontrolü okunamayan yerel paket JSON'unu traceback yerine anlaşılır hata olarak raporluyor. Mevcut boş, bozuk ve derin JSON ayrıntıları korunuyor. | Paketi okuyamadığında anlaşılır hata vermesini sağladığın için teşekkürler. Temiz main'de test kırıldı, düzeltmeyle beş testin tamamı geçti. |
 
 `tests.v3_extras_threejs_motoru_test.KontrolTest.test_a_broken_package_file_is_named`: değişmemiş main, 1 test beklenen hata (RED). Birleşik dal `python3 -m unittest tests.v3_extras_threejs_motoru_test`: 5 test OK. Python 3.12.16, Linux; yalnız geçici sentetik dosyalar kullanıldı, ağ ve gerçek kullanıcı verisi yok. Bu turda önceki raporun diğer test sonuçları yeniden koşturulmadı; önceki Rüya tam kontrol engeli geçerliliğini koruyor. Kod commit'i: `04757977b5f3fdc71665a071fa26c02c3c2ec385`. Genel toplam 25 karar (12 alındı, 13 bırakıldı).
+
+## Saatlik ekler turu, 28 Aralık 17:00 UTC
+
+Yeni altı açık PR kapsam açısından tarandı; #3482 tek ilgili hata düzeltmesi. #3483 yeni paket/özellik ile kök README değişikliği içeriyor, kapsam dışı. Diğerleri Echo'nun alanı.
+
+| PR | Karar | Commit | Neden | Yanıt taslağı |
+| --- | --- | --- | --- | --- |
+| #3482 | Bırak | 4e713056 | Silinemeyen deneme dosyasının nedeni ayrı raporlanmalı, ancak öneri başarısız temizliği engel olmaktan çıkarıyor. Ayrıca dosya kapatma hatası artık yakalanmıyor. Ön kontrolün hazır sonucu ve temizleme garantisi korunmalı. | Yanlış hata mesajını yakaladığın için teşekkürler. Önce oluşturma ve temizleme hatalarını ayrı bildirelim, ancak temizlenemeyen dosyada ön kontrolün mevcut güvenli davranışını değiştirmeyelim. |
+
+Bu turda yalnız statik inceleme yapıldı; izin/temizleme başarısızlığını yeniden üretmedim ve test koşturmadım. Kod değişmedi. #3482 head aynı kaldıkça tekrar işleme. Genel toplam 26 karar (12 alındı, 14 bırakıldı). Main ve yayın Echo'ya ait.
