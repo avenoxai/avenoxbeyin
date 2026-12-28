@@ -425,7 +425,7 @@ class PrivacyGateTest(WebKopruCase):
         self.write("knowledge/index.md", "\n".join((
             "# Bilgi dizini", *rows, unicodedata.normalize("NFD", "| [[concepts/özel gün\\|Gün]] | KANARYA |"),
             "- [[knowledge/concepts/tahlil#Sonuç]]: KANARYA", "- [Doktor](../Klinik/doktor.md) KANARYA", "- [[doktor]] KANARYA",
-            "  KANARYA ikinci satır", "- Kendi satırım", "  devamı")))
+            "  KANARYA ikinci satır", "", "  KANARYA ikinci paragraf", "", "- Kendi satırım", "", "  devamı")))
         info, text = self.ozet()
         self.assertNotIn("KANARYA", text)
         self.assertLessEqual({"# Bilgi dizini", *rows, "- Kendi satırım", "  devamı"}, set(text.splitlines()))

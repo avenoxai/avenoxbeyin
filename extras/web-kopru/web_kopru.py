@@ -673,8 +673,8 @@ def _shareable_rows(sources: _Sources, text: str, skipped: list[dict[str, str]])
     kept, blocked = [], None
     for line in text.splitlines():
         link = re.search(r"\[\[([^]|#\\]+)|\]\(<?([^)>#]+)", line)
-        if link is None and blocked and line[:1].isspace() and line.strip():
-            continue  # the rest of an entry that was left out
+        if link is None and blocked and (line[:1].isspace() or not line):
+            continue  # the rest of an entry that was left out, also below a blank line
         target = "/" + fold(unquote(link[1] or link[2]).strip().lstrip("./")) if link else ""
         blocked = next((rel[1:] for rel in notes.get(target.rpartition("/")[2], ())
                         if fold(rel).endswith(target) and sources.reference(sources.vault / rel[1:]) is None), None)
