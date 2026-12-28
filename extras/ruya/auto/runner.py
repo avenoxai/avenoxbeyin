@@ -158,7 +158,8 @@ def inputs(mode, end, now):
     if mode=="weekly":
         try:
             stamp=snapshot()
-            view=weekly.preview(PROJECT, PRIVATE/"history", enabled=True, now=now)
+            # The prompt is cut to its own limit, so a busy week needs no second consent.
+            view=weekly.preview(PROJECT, PRIVATE/"history", enabled=True, now=now, allow_large=True)
             scope.update(chat_status="ok",messages_seen=len(view["messages"]),
                          skipped_private=view["skipped_private"],skipped_links=view["skipped_links"],
                          sessions=view["sessions"])
@@ -201,7 +202,7 @@ def run_review(mode,end,now,dest,*,probe=False):
             sleep(wait)
             current=snapshot()
             if stamp==current: return True
-            try: found=weekly.preview(PROJECT,PRIVATE/"history",enabled=True,now=now)
+            try: found=weekly.preview(PROJECT,PRIVATE/"history",enabled=True,now=now,allow_large=True)
             except (OSError,ValueError,ozet.Hata): continue
             if found["batch"]!=view["batch"]: return False # the stamp stays old, so every later look refuses too
             # Rows that land during this scan are later than the batch too. The next look scans them.
