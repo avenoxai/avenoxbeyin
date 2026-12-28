@@ -1079,8 +1079,8 @@ def _attaches(stem, gate):
         return previous in _VOWELS
     if gate == "consonant":
         return previous not in _VOWELS
-    if gate == "voiceless":
-        return previous in _VOICELESS
+    if gate == "voiceless":  # linuxta, nginxten; contexte is context+e, so -tex stays as it was
+        return previous in _VOICELESS or (previous == "x" and stem[-3:] != "tex")
     if gate == "voiced":
         return previous not in _VOICELESS
     if gate == "ln":
@@ -1858,6 +1858,19 @@ def _search_module():
     return beyin_v3_search
 
 
+# A picture inside the note (Google Docs exports them so) and an Excalidraw drawing: thousands of letters, no word.
+_EMBEDDED_DATA = _pattern(r"(;base64,)[A-Za-z0-9+/=]{200,}|(```compressed-json)[A-Za-z0-9+/=\s]{200,}(?=```)")
+
+
+def stored_record(payload):
+    """An indexed record as search and context read it: of such data only "…" is left. The note and its row keep it."""
+    record = json.loads(payload)
+    text = record.get("text") or ""
+    if ";base64," in text or "```compressed-json" in text:
+        record["text"] = _EMBEDDED_DATA.sub(r"\1\2…", text)
+    return record
+
+
 class MemoryStore:
     def __init__(self, state_dir, vault_root, read_only=False, busy_timeout=10):
         self.read_only = bool(read_only)
@@ -2301,7 +2314,7 @@ class MemoryStore:
                     " OR ".join("instr(payload, ?) > 0" for _ in needles) or "0") + ")"
                 clause = ("id IN (" + ",".join("?" * len(ids)) + ") OR (" + other + ")") if ids else other
                 query, params = "SELECT payload FROM records WHERE " + clause + " ORDER BY id", ids + needles
-            records = [json.loads(row[0]) for row in db.execute(query, params)]
+            records = [stored_record(row[0]) for row in db.execute(query, params)]
 
         def requested(source):
             path = Path(source)
@@ -2392,7 +2405,7 @@ class MemoryStore:
             rows = []
             for row in db.execute("SELECT payload FROM records ORDER BY id"):
                 _check_deadline()
-                rows.append(json.loads(row[0]))
+                rows.append(stored_record(row[0]))
             return rows
 
     @staticmethod

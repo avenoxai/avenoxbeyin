@@ -15,7 +15,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 from beyin_v3_jev import _safe
-from beyin_v3_secrets import _without_format, redact
+from beyin_v3_secrets import _without_format, recovery_phrase_spans, redact, secret_field
 
 VALUE = 'Synth3ticValue99xyz'
 PHRASE = 'legal winner thank year wave sausage worth useful legal winner thank yellow'
@@ -659,6 +659,26 @@ class SecretFilterTest(unittest.TestCase):
             with self.subTest(sent=text):
                 self.assertIsNone(_safe(SimpleNamespace(state_dir=self.state), {'statement': text}))
 
+    def test_a_value_below_its_label_is_masked(self):
+        for text in (
+                'Şifre:\n- %s', 'Şifre:\n  - %s', 'Password:\n* %s', '**Şifre:**\n- %s', '- Wi-Fi şifresi:\n  - %s',
+                'API key:\n1. %s', 'Şifre:\r\n\r\n- %s\r\nsonraki satır', 'Şifre 2:\n- %s', 'Parola:\n- `%s`', 'Parola:\n- **%s**',
+                '## Şifre\n%s', '# Password\n\n%s\n', '### Modem şifresi\n- %s', '## **API key**\n\n`%s`', '> ## Şifre\n> %s',
+                'Şifre:\\n- %s\\nsonraki', '{"body": "## Şifre\\n%s"}'):
+            with self.subTest(hidden=text):
+                expected = text % '[REDACTED]'
+                self.assertEqual(redact(text % VALUE, self.state), (expected, 1))
+                self.assertEqual(redact(expected, self.state), (expected, 0))
+        self.assertEqual(redact('Şifre:\n- k#9"x}Lm2,p!q', self.state), ('Şifre:\n- [REDACTED]', 1))
+        for text in (
+                'Token:\n- beyin_v3_search.py\n- beyin_v3_passage.py', 'Şifre:\n- 2026-12-27 yenilendi', 'Şifre:\n- 2026-12-27',
+                'Şifre:\n- 1Password', 'Şifre:\n- [[Modem 2026]]', '## Şifre\n[[Kasa2x9b]]', 'Şifre:\n- https://example.com/kasa1',
+                'Parola:\n- değiştirilecek', 'Şifre:\n- en az 12 karakter', 'Token:\n- 12.500.000', 'API key:\n- ${API_KEY_2}',
+                '## Token\n\nGPT-5 sayımı', '## Şifre politikası\n%s' % VALUE, '## Token sayısı\n%s' % VALUE,
+                '## Şifre\n\nNot %s' % VALUE, 'Şifre\n%s' % VALUE, '## pad_token\n%s' % VALUE):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (text, 0))
+
     def test_configuration_lines_alone_and_as_one_note(self):  # #907, #910, #1025
         rows = LINES + (('\n'.join(row[0] for row in LINES), '\n'.join(row[1] for row in LINES)),)
         for text, expected in rows:
@@ -788,6 +808,64 @@ class SecretFilterTest(unittest.TestCase):
                     self.assertEqual(count, 1)
                     self.assertNotIn(value, masked)
 
+    def test_trailing_encoded_secret_characters_are_masked_whole(self):
+        for text, expected in (
+                ('{"Authorization": "Basic YWRtaW46c2VjcmV0MTI\\u003d"}', '{"Authorization": "[REDACTED]"}'),
+                ('Authorization: Bearer AbCdEfGhIjKlMnOpQrStUvWx%3D', 'Authorization: [REDACTED]'),
+                ('{"t": "ghp_1234567890abcdefghij1234567890\\u0031"}', '{"t": "[REDACTED]"}'),
+                ('api_key%3DMySecretKey123%21', '[REDACTED]'),
+                ('ghp_Q7xK2mN9pL4vR8tZ1wY6sB3dF5hJ0cA2eG4&#49;', '[REDACTED]'),
+                ('whsec_AbCdEfGhIjKlMnOpQrStUvWxYz01234567&equals;', '[REDACTED]')):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (expected, 1))
+        second = 'worth useful legal winner thank yello&#119;'
+        spans = recovery_phrase_spans(['legal winner thank year wave sausage', second])
+        self.assertEqual(len(spans), 1)
+        self.assertEqual(spans[0][-1], ((1,), 0, len(second)))
+
+    def test_pascalcase_and_acronym_credential_keys_are_masked(self):
+        for text, secret in (
+                ('DbPassword = "MySecretPass123"', 'MySecretPass123'),
+                ('DBPassword = "MySecretPass123"', 'MySecretPass123'),
+                ('AuthToken: MySecretToken123', 'MySecretToken123'),
+                ('JWTSecret: MySuperSecretKey123', 'MySuperSecretKey123'),
+                ('{"RootPassword": "MySecretPass123", "JwtSecret": "MySuperSecretKey123"}', 'MySecretPass123'),
+                ('<DbPassword>MySecretPass123</DbPassword>', 'MySecretPass123'),
+                ('<DBPassword>MySecretPass123</DBPassword>', 'MySecretPass123'),
+                ('| DbPassword | MySecretPass123 |', 'MySecretPass123'),
+                ('OpenAiApiKey = "MySecretKey12345"', 'MySecretKey12345'),
+                ('OpenAIApiKey = "MySecretKey12345"', 'MySecretKey12345'),
+                ('WifiSifresi: EvinGizliSifresi99', 'EvinGizliSifresi99'),
+                ('https://example.invalid/cb?AuthToken=MySecretToken123', 'MySecretToken123'),
+                ('foo\\nDBPassword=MySecretPass123', 'MySecretPass123'),
+                ('myDBPASSWORD: MySecretPass123', 'MySecretPass123'), ('**DbPassword:** MySecretPass123', 'MySecretPass123')):
+            with self.subTest(positive=text):
+                masked, count = redact(text, self.state)
+                self.assertGreaterEqual(count, 1, masked)
+                self.assertNotIn(secret, masked)
+        self.assertEqual(redact('<DbPassword>MySecretPass123</DbPassword>', self.state),
+                         ('<DbPassword>[REDACTED]</DbPassword>', 1))
+        self.assertEqual(redact('<DBPassword>MySecretPass123</DBPassword>', self.state),
+                         ('<DBPassword>[REDACTED]</DBPassword>', 1))
+        self.assertEqual(secret_field({'DbPassword': 'MySecretPass123'}, self.state, ''), 'DbPassword')
+        for text in (
+                'DBPASSWORD = "MySecretPass123"',
+                'MYSECRET = "MySecretPass123"',
+                'NOTOKENS: Synth3ticValue99xyz',
+                'PadToken: Synth3ticValue99xyz',
+                'PasswordHash: sha256value12345',
+                'ByPass = "MySecretPass123"',
+                '<DBPASSWORD>MySecretPass123</DBPASSWORD>',
+                # Screens, components and classes are called so in the notes of a developer.
+                'ResetPassword: kullanıcı mail ile sıfırlar', "ForgotPassword: component'i login ekranında", 'AppSecret: panelden alınır',
+                'CancellationToken: asenkron işi durdurur', 'MaxToken: 12500000', 'ResetPassword: https://example.com/reset2',
+                "ResetPassword => navigate('/reset')", 'class ResetPassword: BaseView', 'string ResetPassword = string.Empty;',
+                'var CancellationToken = tokenSource.Token;', 'DesignToken: colors.primary.500', 'OldPassword: varchar(255)',
+                "**ForgotPassword:** component'i bitti", '- **DesignToken:** colors.primary.500'):
+            with self.subTest(negative=text):
+                self.assertEqual(redact(text, self.state), (text, 0))
+        self.assertIsNone(secret_field({'DBPASSWORD': 'MySecretPass123'}, self.state, ''))
+
     def test_scan_time_grows_with_the_text(self):
         # The bound is relative to plain text on this machine, so a slow runner does not fail a linear scan;
         # a quadratic one is thousands of times slower. Processor time, so that other programs do not
@@ -835,7 +913,9 @@ class SecretFilterTest(unittest.TestCase):
                 'mysql -p' + '\\a' * 12500, 'mysql -p' + "a'b" * 20000, 'mysql' + ' ' * 25000 + 'x',
                 'docker login ' * 5000, 'docker -a login -a ' * 3000, 'sshpass -P a -v ' * 4000,
                 'redis-cli -h a ' * 4000, 'sqlcmd -S a ' * 4000, 'bcp a out b -c ' * 3000,
-                ('<password><![CDATA[' + 'a' * 50) * 2000, 'password:[REDACTED]\\n' * 6000):
+                ('<password><![CDATA[' + 'a' * 50) * 2000, 'password:[REDACTED]\\n' * 6000,
+                'password:' + '\n' * 25000, 'password:\n- ' * 8000, 'password:\n- ' + 'a1' * 12500, '## ' + 'a ' * 12500,
+                '## password\n' * 8000, '#' * 25000, '> ' * 12500 + '## password'):
             with self.subTest(text=text[:12], length=len(text)):
                 for attempt in range(3):
                     text_seconds = seconds(text)

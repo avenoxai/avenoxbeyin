@@ -512,3 +512,30 @@ class OpenItemReadingTest(CarryBase):
         text = '# Threads\n\n### Konu\n**Karar:**\n- Postgres,\n2026-12-11: sunucu taşındı.\n'
         found = compact_module.decisions(text, range(len(compact_module.LINE.findall(text))))
         self.assertEqual([decision for _, decision in found], ['**Karar:**\n- Postgres,'])
+
+    def test_decision_with_colon_outside_bold_reaches_ledger(self):
+        text = card(
+            23, 10, 'b0000002',
+            '- **Karar:** SQLite WAL modu açık kalacak.',
+            '- **Karar**: Redis yerine dosya önbelleği kullanılacak.',
+            '**Karar (Ayşe)**: Yedek alınsın.',
+            '- **Decision**: Keep local-first architecture.',
+            '**Decision**: Use stdlib only.',
+            '**Karar**:',
+            '- Postgres,',
+            've Redis.',
+            '- Yedek pazar günü.',
+            'Sonra çıktık.',
+            '**Karar** verildi.',
+        )
+        lines = compact_module.LINE.findall(text)
+        found = [decision for _, decision in compact_module.decisions(text, range(len(lines)), checkpoint_cards=True)]
+        self.assertEqual(found, [
+            '- **Karar:** SQLite WAL modu açık kalacak.',
+            '- **Karar**: Redis yerine dosya önbelleği kullanılacak.',
+            '**Karar (Ayşe)**: Yedek alınsın.',
+            '- **Decision**: Keep local-first architecture.',
+            '**Decision**: Use stdlib only.',
+            '**Karar**:\n- Postgres,\nve Redis.\n- Yedek pazar günü.',
+        ])
+        self.assertEqual(compact_module.decisions('# Threads\n\n### Konu\n**Karar** verildi.\n', range(4)), [])

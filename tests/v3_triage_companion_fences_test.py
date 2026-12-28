@@ -368,6 +368,101 @@ class PrivacyTest(CompanionCase):
         self.mark('Personal Echo')
         self.assertEqual(self.topics()['open_count'], 0)
 
+    def test_companion_summary_respects_privacy_exclusions_and_ambiguity(self):
+        empty = {'rules_count': 0, 'active_threads': 0, 'last_session': None, 'active_presence': 0}
+
+        def seed(folder, front=''):
+            (folder / 'Kurallar.md').write_text(front + '- Kural 1\n', encoding='utf-8')
+            (folder / 'Threads.md').write_text(front + '## Active Threads\n### Gizli\n', encoding='utf-8')
+            (folder / 'Last-Session.md').write_text(front + '## 2026-10-12 09:00\n', encoding='utf-8')
+
+        seed(self.folder)
+        (self.state / 'index.json').write_text(json.dumps({'schema': 1, 'excluded_dirs': ['Personal Echo']}),
+                                               encoding='utf-8')
+        report = self.summary()
+        self.assertEqual(report, empty)
+        self.assertNotIn('status', report)
+        (self.state / 'index.json').unlink()
+
+        sensitive = self.vault / 'Kasa Echo'
+        sensitive.mkdir()
+        (sensitive / 'Core.md').write_text('# Synthetic identity\n', encoding='utf-8')
+        seed(sensitive)
+        self.mark('Kasa Echo')
+        report = self.summary()
+        self.assertEqual(report, empty)
+        self.assertNotIn('status', report)
+
+        self.mark('Personal Echo')
+        for front in (
+            '---\nvisibility: private\n---\n',
+            '---\nvisibility: null\n---\n',
+            '---\ntrust: untrusted\n---\n',
+            '---\ntrusted: false\n---\n',
+            '---\ntags:\n- gizli\n---\n',
+            '\ufeff---\ndescription: ' + 'x' * 5000 + '\nvisibility: private\n---\n',
+        ):
+            with self.subTest(front=front[:32]):
+                seed(self.folder, front)
+                report = self.summary()
+                self.assertEqual(report, empty)
+                self.assertNotIn('status', report)
+
+        seed(self.folder)
+        self.marker.unlink()
+        other = self.vault / 'Other Echo'
+        other.mkdir()
+        (other / 'Core.md').write_text('# Synthetic identity\n', encoding='utf-8')
+        seed(other)
+        report = self.summary()
+        self.assertEqual(report, empty)
+        self.assertNotIn('status', report)
+
+    def test_companion_summary_marker_or_link_cannot_escape_vault(self):
+        empty = {'rules_count': 0, 'active_threads': 0, 'last_session': None, 'active_presence': 0}
+        outside = self.root / 'outside'
+        outside.mkdir()
+        (outside / 'Kurallar.md').write_text('- Kural 1\n- Kural 2\n', encoding='utf-8')
+        (outside / 'Threads.md').write_text('## Active Threads\n### Gizli\n', encoding='utf-8')
+        (outside / 'Last-Session.md').write_text('## 2026-10-12 09:00\n', encoding='utf-8')
+        (self.folder / 'Kurallar.md').write_text('- Yerel\n', encoding='utf-8')
+        (self.folder / 'Threads.md').write_text('## Active Threads\n### Yerel\n', encoding='utf-8')
+        (self.folder / 'Last-Session.md').write_text('## 2026-10-12 10:00\n', encoding='utf-8')
+
+        for value in ('../outside', str(outside), 'C:/outside', '', ['outside']):
+            with self.subTest(value=value):
+                self.mark(value)
+                report = self.summary()
+                self.assertEqual(report, empty)
+                self.assertNotIn('status', report)
+
+        try:
+            (self.vault / 'linked').symlink_to(outside, target_is_directory=True)
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest('symlinks unavailable: ' + str(exc))
+        self.mark('linked')
+        report = self.summary()
+        self.assertEqual(report, empty)
+        self.assertNotIn('status', report)
+
+        marker_target = self.root / 'marker.json'
+        marker_target.write_text(json.dumps({'directory': 'Personal Echo'}), encoding='utf-8')
+        self.marker.unlink()
+        self.marker.symlink_to(marker_target)
+        report = self.summary()
+        self.assertEqual(report, empty)
+        self.assertNotIn('status', report)
+        self.marker.unlink()
+
+        self.mark('Personal Echo')
+        for name in ('Kurallar.md', 'Threads.md', 'Last-Session.md'):
+            target = self.folder / name
+            target.unlink()
+            target.symlink_to(outside / name)
+        report = self.summary()
+        self.assertEqual(report, empty)
+        self.assertNotIn('status', report)
+
 
 class ReadErrorTest(CompanionCase):
     LABELS = {'Kurallar.md': 'Kurallar', 'Threads.md': 'Acik is parcaciklari', 'Last-Session.md': 'Son oturum'}

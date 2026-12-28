@@ -1015,7 +1015,7 @@ def main(argv=None, vault=None, state=None, cli=None):
         starting = args.komut in (None, 'ac')
         if starting or (state is None and args.state is None):
             cli = cli or load_cli()
-        state = Path(state or args.state or _state_for(vault, cli)).resolve()
+        state = Path(state or args.state or _state_for(vault, cli)).expanduser().resolve()
         if not starting:
             result = status(state) if args.komut == 'durum' else stop(state)
             _say(args.json, result, _human(result))

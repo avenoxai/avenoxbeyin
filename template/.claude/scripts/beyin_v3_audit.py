@@ -314,6 +314,8 @@ def _candidate(path: Path, rel_path: str, meta: dict, body: str) -> dict:
     elif not isinstance(supersedes, list):
         supersedes = []
     note_id = meta.get('id')
+    # `durum` stands in for a missing status, as the core reads it.
+    status_tokens = _tokens(str(_status_value(meta) or '').lower().strip())
     template = _extract_template_structure(body, explicit_title, title_tokens)
     if template is not None:
         template['record_words'] = frozenset(re.findall(r'[^\W_]+', fold(title)))
@@ -325,8 +327,8 @@ def _candidate(path: Path, rel_path: str, meta: dict, body: str) -> dict:
         'tokens': body_tokens | title_tokens,
         'template': template,
         'capture_url': _capture_url(meta),
-        # `durum` stands in for a missing status, as the core reads it.
-        'status': str(_status_value(meta) or '').lower().strip(),
+        'status_sides': _status_sides(status_tokens),
+        'all_sides': _status_sides(body_tokens | title_tokens | status_tokens),
         'created_ts': created_ts,
         'updated_ts': updated_ts,
         'words_count': sum(1 for _ in _WORD_RE.finditer(body)),
@@ -394,14 +396,20 @@ def scan_audit_candidates(vault: Path, state: Path | None = None) -> list[dict]:
     return candidates
 
 
+def _status_sides(tokens):
+    """The status words of a note by row and side of _STATUS_STEMS, empty when it has none.
+
+    Read once per note: records of one template meet in every pair."""
+    sides = tuple((tokens & positive.keys(), tokens & negative.keys()) for positive, negative in _STATUS_STEMS)
+    return sides if any(map(any, sides)) else ()
+
+
 def _status_flip(older, newer):
-    """The status words that turn around between two token sets, or None.
+    """The status words that turn around between the _status_sides of two notes, or None.
 
     Only a flip counts: a note that names both sides ("12 passed, 0 failed") states no single
     status, so it neither starts nor ends a contradiction."""
-    for positive, negative in _STATUS_STEMS:
-        old_pos, old_neg = older & positive.keys(), older & negative.keys()
-        new_pos, new_neg = newer & positive.keys(), newer & negative.keys()
+    for (positive, negative), (old_pos, old_neg), (new_pos, new_neg) in zip(_STATUS_STEMS, older, newer):
         if old_pos and new_neg and not old_neg and not new_pos:
             return {'older_term': positive[min(old_pos)], 'newer_term': negative[min(new_neg)],
                     'direction': 'positive_to_negative'}
@@ -413,14 +421,11 @@ def _status_flip(older, newer):
 
 def _detect_status_conflict(older: dict, newer: dict, allow_body: bool = True) -> dict | None:
     """Detect status or outcome contradiction between an older note and a newer note."""
-    older_status_tokens = _tokens(older.get('status', ''))
-    newer_status_tokens = _tokens(newer.get('status', ''))
-
     # Check explicit frontmatter status first (authoritative declaration)
-    found = _status_flip(older_status_tokens, newer_status_tokens)
+    found = _status_flip(older['status_sides'], newer['status_sides'])
     if found or not allow_body:
         return found
-    return _status_flip(older['tokens'] | older_status_tokens, newer['tokens'] | newer_status_tokens)
+    return _status_flip(older['all_sides'], newer['all_sides'])
 
 
 def _evaluate_pair(a: dict, b: dict, threshold: float, min_shared: int) -> dict | None:
