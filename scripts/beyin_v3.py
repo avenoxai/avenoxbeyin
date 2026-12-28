@@ -1477,7 +1477,9 @@ def hook_paths(vault: Path, state: Path | None = None, *, limit: int | None = 20
             stale = [*first.values(), *(item for item in stale if item not in first.values())][:limit]
         result["stale"] = stale
         result["stale_files"] = result["files"] = sorted(first)
-        result["hint"] = ("Hook commands point to another install location (vault moved, or hook files synced "
+        result["hint"] = ("A hook file cannot be read: fix the typing error in it or its access rights."
+                          if all(item["reason"] == "unreadable" for item in stale) else
+                          "Hook commands point to another install location (vault moved, or hook files synced "
                           "from another machine). Run the installer again on this machine with this vault; if the "
                           "vault moved from another account or folder, pass the old state folder (or a copy) with "
                           "--state, and --rebind-state when the installer asks for it. Keep hook files out of sync: "

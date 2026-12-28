@@ -2208,8 +2208,13 @@ def human_result(result, command, installed_version=None, *, brief=False):
                          plain_text(', '.join(row['events'])) + '). Hafıza bu istemcide o olaylarda çalışmaz. Geri eklemek için: ' +
                          py_cmd + ' beyin.py hook-reconcile. Bilerek kaldırdıysanız kasadaki .beyin-parts.json dosyasının "parts" bölümünde ' +
                          part + ' için "off", kendi kancanız Beyin\'i çağırıyorsa "replaced" yazın.')
-        if paths.get('status') == 'stale' and (paths.get('stale') or not paths.get('missing')):
-            lines.append('Kanca (hook) yolları başka bir kuruluma işaret ediyor (' + str(len(paths.get('stale', []))) + ' eski yol). ' +
+        unread = [row['file'] for row in paths.get('stale') or [] if row.get('reason') == 'unreadable']
+        if unread:
+            lines.append('Kanca (hook) dosyası okunamadı: ' + _names(unread) + '. İçindeki yazım hatasını ya da erişim iznini '
+                         'düzeltin; o zamana kadar bu istemcide hafıza çalışmaz.')
+        moved = len(paths.get('stale') or []) - len(unread)
+        if paths.get('status') == 'stale' and (moved or not (unread or paths.get('missing'))):
+            lines.append('Kanca (hook) yolları başka bir kuruluma işaret ediyor (' + str(moved) + ' eski yol). ' +
                          'Güncellemek için: ' + py_cmd + ' beyin.py hook-reconcile' +
                          ('. Aynı kasa klasörünü iki işletim sistemi kullanıyorsa önce okuyun: ' + DOCS_URL + 'MULTI-MACHINE.md'
                           if any(str(warning).startswith('pinned_state_not_absolute')
