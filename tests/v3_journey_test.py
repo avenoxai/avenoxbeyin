@@ -90,7 +90,7 @@ class CountsTest(JourneyCase):
         self.write('knowledge/concepts/ikinci-kavram.md',
                    '---\ncreated: 2026-09-12\n---\n# İkinci Kavram\n\nEylül kavram notu.\n')
         self.threads.write_text('# Threads\n\n## Active Threads\n### Açık konu\n**Status:** active\n\n'
-                                '## Closed Threads\n### Eski konu\n- Tamamlandı: 2026-09-20\n', encoding='utf-8')
+                                '## 🔒 Closed Threads\n### Eski konu\n- Tamamlandı: 2026-09-20\n', encoding='utf-8')
         self.receipt('ev-aug', ['notes/ilk-not.md'], '2026-08-15T12:00:00Z')
         self.receipt('ev-sep', ['knowledge/concepts/ikinci-kavram.md'], '2026-09-25T12:00:00Z')
         before = snapshot(self.vault)
