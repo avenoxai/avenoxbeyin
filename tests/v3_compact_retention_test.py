@@ -570,8 +570,14 @@ class TopicFieldTest(unittest.TestCase):
                 self.assertIn(last + ' SON_HAL', result['live'])
                 self.assertIn(old + ' ARA_01', result['archive'])
 
+    def test_dated_topics_under_a_decorated_active_heading_stay_live(self):
+        topics = ''.join(f'- 2026-11-{day:02}: Konu {day}. {DETAIL}\n' for day in range(26, 0, -1))
+        for title in ('Aktif Konular', '🟢 Aktif Konular', '**Açık**', '1. Active'):
+            with self.subTest(title):
+                self.assertIsNone(moved(f'# Threads\n\n## {title}\n\n{topics}'))
+
     def test_a_closed_section_with_a_decorated_heading_moves(self):
-        for title in ('🔒 Kapalı Konular', '**Kapanan konular**', '2. Closed Threads'):
+        for title in ('🔒 Kapalı Konular', '**Kapanan konular**', '2. Closed Threads', 'Kapali Konular'):
             with self.subTest(title):
                 result = moved(topic([], '').replace('## Closed Threads', f'## {title}\n### Biten iş\nESKI_KONU'), 50)
                 self.assertTrue(result['moved_history'])
