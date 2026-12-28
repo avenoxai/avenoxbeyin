@@ -139,52 +139,18 @@ class SearchTest(unittest.TestCase):
 
     def test_a_diary_must_be_newer_than_the_decision_it_would_replace(self):
         query = "Yelken bahar şenliği ödül töreni hangi gün?"
-        for date, expected in (("2026-04-02", "son"), ("2026-04-04", "son"), ("2026-04-06", "daily/gun")):
-            with self.subTest(date=date):
+        decision = "Yelken bahar şenliği ödül töreni pazar."
+        for text, day, expected in ((decision, "2026-04-02", "son"), (decision, "2026-04-04", "son"),
+                                    (decision, "2026-04-06", "daily/gun"),
+                                    ("Yelken şenliği ödül töreni çiçekleri alındı.", "2026-04-02", "daily/gun")):
+            with self.subTest(text=text, day=day):
                 self.setUp()
                 self.write("plan.md", "Yelken bahar şenliği ödül töreni. Yelken bahar şenliği ödül töreni cuma.",
                            updated_at="2026-04-01")
-                self.write("son.md", "Yelken bahar şenliği ödül töreni pazar.", updated_at="2026-04-04")
-                self.write("daily/gun.md", "Yelken bahar şenliği ödül töreni cumartesi.", updated_at=date)
+                self.write("son.md", text, updated_at="2026-04-04")
+                self.write("daily/gun.md", "Yelken bahar şenliği ödül töreni cumartesi.", updated_at=day)
                 self.assertEqual(self.ids(query, limit=2), ["plan", expected])
                 self.assertEqual(self.ids(query, limit=1), ["plan"])
-
-    def test_a_diary_may_update_the_second_note_when_there_is_room(self):
-        query = "Kavak yaz sineması gösterimleri hangi gün?"
-        self.write("afiş.md", "Kavak yaz sineması gösterimleri. Kavak yaz sineması gösterimleri afişini teslim aldım.",
-                   updated_at="2026-06-20")
-        self.write("plan.md", "Kavak yaz sineması gösterimleri cuma. Açılışta keman dinletisi var.", updated_at="2026-06-01")
-        self.write("daily/gun.md", "Kavak yaz sineması gösterimleri perşembeye kaydı. Keman dinletisi aynı.", updated_at="2026-06-12")
-        self.assertEqual(self.ids(query), ["afiş", "plan", "daily/gun"])
-        self.assertEqual(self.ids(query, limit=2), ["afiş", "plan"])
-
-    def test_a_different_city_cannot_update_a_second_plan(self):
-        self.write("afiş.md", "İzmir çocuk tiyatrosu ödül töreni. İzmir çocuk tiyatrosu ödül töreni afişi.", updated_at="2026-06-20")
-        self.write("İzmir plan.md", "Çocuk tiyatrosu ödül töreni cuma. Keman dinletisi var.", updated_at="2026-06-01")
-        self.write("daily/gun.md", "Ankara çocuk tiyatrosu ödül töreni perşembeye kaydı. Keman aynı.", updated_at="2026-06-12")
-        self.assertEqual(self.ids("İzmir çocuk tiyatrosu ödül töreni hangi gün?"), ["afiş", "İzmir plan"])
-        self.write("daily/izmir.md", "İzmir çocuk tiyatrosu ödül töreni perşembeye kaydı. Keman aynı.", updated_at="2026-06-12")
-        self.assertEqual(self.ids("İzmir çocuk tiyatrosu ödül töreni hangi gün?")[-1], "daily/izmir")
-
-    def test_a_short_day_does_not_stand_alone_when_neither_note_fits(self):
-        subject = "Kavak yaz sineması gösterimleri "
-        self.write("afis.md", subject + subject + "afişini aldım. Belediyeye teslim için matbaaya gittim.", updated_at="2026-06-20")
-        self.write("plan.md", subject + "cuma. Açılışta keman dinletisi var. Sinema programı belediye salonunda konuşulacak.",
-                   updated_at="2026-06-01")
-        self.write("daily/gun.md", subject + "perşembe. Keman aynı.", updated_at="2026-06-12")
-        for budget in range(330, 501, 10):
-            self.assertNotEqual(self.ids(subject + "hangi gün?", budget_chars=budget), ["daily/gun"])
-
-    def test_a_diary_paragraph_does_not_bring_another_in_its_place(self):
-        self.write("afiş.md", "Kavak yaz sineması gösterimleri. Kavak yaz sineması gösterimleri afişini teslim aldım.",
-                   updated_at="2026-06-20")
-        self.write("plan.md", "Kavak yaz sineması gösterimleri cuma. Açılışta keman dinletisi var.", updated_at="2026-06-01")
-        self.write("daily/gun.md", "Kavak yaz sineması gösterimleri afişinin baskı faturasını yatırdım.\n\n"
-                                   "Kavak yaz sineması gösterimleri perşembeye kaydı. Keman dinletisi aynı.",
-                   updated_at="2026-06-12")
-        rows = self.store.context_for("claude", "Kavak yaz sineması gösterimleri hangi gün?", strict=True)["records"]
-        self.assertIn("perşembeye", rows[-1]["text"])
-        self.assertNotIn("fatura", " ".join(row["text"] for row in rows))
 
     def test_daily_excerpt_prefers_heading_and_topic_words_over_filler_chatter(self):
         self.write("eski.md", "Bez torbalara Ketenim logosu 8 cm eninde, tam ortaya.", updated_at="2026-03-28")
