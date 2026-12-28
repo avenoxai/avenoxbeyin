@@ -666,10 +666,8 @@ def audit_memory(
         return (type_priority.get(item['type'], 3), -item['overlap'], -item['jaccard'],
                 item['older_note'], item['newer_note'])
 
-    # nsmallest(0) would skip the scan. Even a count-only report needs all the counters.
-    findings = heapq.nsmallest(limit or 1, matches(), key=priority)
-    if not limit:
-        findings.clear()
+    # nsmallest(0) would skip the scan, and a report of numbers alone needs all of them.
+    findings = heapq.nsmallest(limit or 1, matches(), key=priority)[:limit]
 
     return {
         'schema': 1,
