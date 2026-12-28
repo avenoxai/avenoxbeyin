@@ -741,6 +741,16 @@ class SearchTest(unittest.TestCase):
         self.assertEqual(core.fill(self.store), 0)
         self.assertFalse(any(path.exists() for path in old))
 
+    def test_opening_the_index_leaves_its_last_byte(self):
+        core.fill(self.store)
+        index = self.store.state_dir / core.INDEX
+        content = index.read_bytes()[:-1] + b"\x1a"  # the end of a text file for Windows
+        index.write_bytes(content)
+        with patch.object(core.sqlite3, "connect", side_effect=sqlite3.OperationalError), self.assertRaises(sqlite3.OperationalError):
+            with core._open(self.store, "rwc"):
+                pass
+        self.assertEqual(index.read_bytes(), content)
+
     def test_the_words_of_a_deleted_note_leave_the_file(self):
         self.write("k.md", "Sauna sobası zorblatula markasıydı.")
         core.fill(self.store)

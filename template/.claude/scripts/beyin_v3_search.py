@@ -175,7 +175,8 @@ def _open(store, mode):
     if mode != "memory" and path.is_symlink():
         raise OSError("the search index is a link")
     if mode == "rwc":
-        os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
+        # Without O_BINARY, Windows drops a last byte of 0x1A when it opens a file for reading and writing.
+        os.close(os.open(path, os.O_CREAT | os.O_RDWR | getattr(os, "O_BINARY", 0), 0o600))
     db = sqlite3.connect(":memory:" if mode == "memory" else sqlite_uri(path, mode), uri=True, timeout=timeout, isolation_level=None)
     try:
         db.execute("ATTACH ? AS vault", (sqlite_uri(store.database.resolve()),))
