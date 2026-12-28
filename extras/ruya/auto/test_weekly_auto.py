@@ -74,12 +74,20 @@ class WeeklyAuto(unittest.TestCase):
                 w.build(self.view,[],ask)
             self.assertEqual(ask.call_count,2)
 
-    def test_pending_and_rejected(self):
+    def test_a_decided_topic_is_dropped_and_the_rest_of_the_report_stays(self):
+        notes=[note("n1","- [ ] Kule boyasını iste.")]
+        ident=w.task_audit.inventory({"n1":notes[0]["text"]})[0]["id"]
+        audit=dict(id=ident,source_ids=["n1"],disposition="missing",topic="KULE rengi")
         for key in ("accepted","pending","rejected"):
             view=dict(self.view)
             view[key]=[candidate()]
-            with self.assertRaisesRegex(ValueError,"weekly_review_failed"):
-                w.build(view,[],Mock(return_value=answer(candidate())))
+            ask=Mock(return_value=answer(dict(candidate("open",["n1"]),topic="KULE rengi"),
+                                         dict(candidate(),topic="Boya günü"),audit=[audit]))
+            with self.subTest(key):
+                _,out=w.build(view,notes,ask)
+                self.assertEqual(ask.call_count,1)
+                self.assertEqual([row["topic"] for row in out["proposals"]+out["open"]],["Boya günü"])
+                self.assertEqual((out["audit"]["parked"],out["audit"]["missing"]),(1,0))
 
     def test_no_model_or_closure_without_usable_evidence(self):
         filtered = [msg("m1", "password=mock_key"), msg("m2", "[private] veri")]
