@@ -40,5 +40,5 @@ Bunlar arıza değildir. Söyle ve öner, dosyaları kendiliğinden değiştirme
 - `review.due`: yeniden bakma günü gelen notlar. Ertelemeyi, göreve çevirmeyi ya da emekliye ayırmayı öner. `review.invalid` için doğru tarihi sor.
 - `_private_count` alanları özel notların yalnız sayısıdır. Sayıyı söyle, hangi not olduğunu arama.
 - `workspace_homepages`: çalışma alanı sayfasından esas nota işlenemeyen değerler, `sync` düzeltmez. Sayfayı, bilgiyi ve iki değeri söyle, `choose_value` için hangisinin doğru olduğunu sor. `private: true` satırın adını ve değerini arama.
-- `inbox`: `attention` olan klasörde kaç notun ne kadar beklediğini söyle, işlemeyi öner; taşıma, sınıflandırma veya silme. Klasör adını `--inbox-folder` için kullanıcı versin.
+- `inbox`: `attention` olan klasörde kaç notun ne kadar beklediğini söyle, işlemeyi öner; taşıma, sınıflandırma veya silme. Klasör adını `--inbox-folder` için kullanıcı versin; rapor yalnız `--inbox-report on` ile gelir.
 - `updates`: ağ hatası güncel olunduğunu kanıtlamaz. Yalnız sürüm sorusunda `beyin.py update --check --metadata-only` kullan, güncelleme isteğinde beyin-guncelle.
