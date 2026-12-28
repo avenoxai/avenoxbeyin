@@ -529,8 +529,9 @@ def _updated_note(engine, raw, payload):
     return header + (newline if header and not header.endswith('\n') else '') + text.replace('\n', newline)
 
 
-def _refuse_kept_secret(engine, content, payload):
-    """Refuse an update that would write a secret in a field of the person back to the note.
+def _refuse_kept_secret(engine, raw, content, payload):
+    """Refuse an update that would write a secret in a field of the person back to the note, or take one
+    out of its text: a queued text is the whole body, so the mask would edit what the person wrote.
 
     note_edit reads the note as text, where a list under `parola` or a recovery phrase with one word
     per key shows no secret. Fields the update brings are masked already and are no reason to refuse."""
@@ -538,7 +539,8 @@ def _refuse_kept_secret(engine, content, payload):
     metadata, _ = parse(content)
     protected, count = engine._protect_metadata(metadata)
     kept = metadata.keys() - (payload.get('metadata') or {}).keys()
-    if count and any(protected[field] != metadata[field] for field in kept):
+    hidden = lambda text: set(text.split()) - set(engine._protect(text)[0].split())
+    if count and any(protected[field] != metadata[field] for field in kept) or hidden(payload['text']) & hidden(raw):
         raise ValueError('secret_filter rejected note-edit content; remove secrets before retrying')
 
 
@@ -667,7 +669,7 @@ def _apply(engine, mut):
             return
         desired = _updated_note(engine, raw, payload)
         if desired != raw:
-            _refuse_kept_secret(engine, desired, payload)
+            _refuse_kept_secret(engine, raw, desired, payload)
         try:
             result = engine.note_edit({'source': source, 'expected_sha256': expected,
                                        'edits': [{'old': raw, 'new': desired}]})
