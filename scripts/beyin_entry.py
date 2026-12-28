@@ -814,7 +814,7 @@ def missing_registration_lines(result):
         file = plain_text(row.get('file'))
         own = ('Bilerek kaldırdıysanız beyin.py preferences --exclude-component harnesses/antigravity çalıştırın.'
                if row['client'] == 'antigravity' else
-               "Beyin'i kendi kancanızdan başlatıyorsanız .beyin-parts.json içinde " + plain_text(row.get('part')) +
+               "Beyin'i kendi kancanızdan başlatıyorsanız .beyin-parts.json dosyasının \"parts\" bölümünde " + plain_text(row.get('part')) +
                ' için "replaced", bilerek kaldırdıysanız "off" yazın.')
         lines.append(names[row['client']] + ' kanca (hook) kaydı silinmiş: ' + file +
                      (' yok' if row.get('reason') == 'deleted' else ' içinde Beyin kaydı yok') +
@@ -2206,7 +2206,7 @@ def human_result(result, command, installed_version=None, *, brief=False):
             part = 'hooks/' + _HOOK_FILE_CLIENTS.get(row['file'], '')
             lines.append("Beyin'in kanca (hook) kaydı silinmiş: " + plain_text(row['file']) + ' (' +
                          plain_text(', '.join(row['events'])) + '). Hafıza bu istemcide o olaylarda çalışmaz. Geri eklemek için: ' +
-                         py_cmd + ' beyin.py hook-reconcile. Bilerek kaldırdıysanız kasadaki .beyin-parts.json dosyasında ' +
+                         py_cmd + ' beyin.py hook-reconcile. Bilerek kaldırdıysanız kasadaki .beyin-parts.json dosyasının "parts" bölümünde ' +
                          part + ' için "off", kendi kancanız Beyin\'i çağırıyorsa "replaced" yazın.')
         if paths.get('status') == 'stale' and (paths.get('stale') or not paths.get('missing')):
             lines.append('Kanca (hook) yolları başka bir kuruluma işaret ediyor (' + str(len(paths.get('stale', []))) + ' eski yol). ' +

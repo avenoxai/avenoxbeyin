@@ -46,7 +46,7 @@ class DoctorHookRegistrationTest(InstalledCase):
             self.assertIn('beyin.py hook-reconcile', lines[0])
         self.assertIn('--exclude-component harnesses/antigravity', human)
         self.assertIn('otomatik bağlam gelmeyebilir, oturumlar izlenmeyebilir', human)
-        self.assertIn('hooks/codex için "off", kendi kancanız Beyin\'i çağırıyorsa "replaced"', human)
+        self.assertIn('"parts" bölümünde hooks/codex için "off", kendi kancanız Beyin\'i çağırıyorsa "replaced"', human)
         self.assertNotIn('Her şey yolunda', human)
         self.assertIn('kanca kaydı eksik', next(line for line in human.splitlines() if line.startswith('claude: ')))
         for name in (CODEX, AGENTS):

@@ -8,6 +8,7 @@ part off stops it writing; it never deletes what it wrote earlier.
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import unittest
@@ -86,6 +87,14 @@ class ReaderTest(unittest.TestCase):
         self.assertIsNone(result['error'])
         # A byte order mark, as some Windows editors write, is still the same file.
         self.assertEqual(self.read('﻿' + json.dumps(OFF))['off'], ['seed/companion', 'jobs/skill-mirror'])
+
+    def test_the_example_of_the_doctor_skill_switches_the_hooks_off(self):
+        # `{"hooks/claude": "off"}` without the "parts" level is ignored without a word.
+        skill = (ROOT / 'template/.agents/skills/beyin-doktor/SKILL.md').read_text(encoding='utf-8')
+        line = next(line for line in skill.splitlines() if parts.PARTS_FILE in line)
+        example = re.search(r'dosyasına `([^`]+)` yaz', line)
+        self.assertIsNotNone(example, line)
+        self.assertEqual(self.read(example[1])['off'], ['hooks/claude'])
 
     def test_unknown_state_holds_the_part(self):
         # "replaced" is the state a later slice writes; a rollback or an older second machine must not
