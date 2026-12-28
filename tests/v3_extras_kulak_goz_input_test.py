@@ -393,6 +393,18 @@ class MediaInputFfmpegTest(Base):
         self.assertEqual(code, 0, err)
         self.assertTrue(self.frame(clip, 6.0))
 
+    def test_a_recording_without_a_written_duration_is_measured(self):
+        # A browser recording (WebM), or an MKV whose recorder was killed, never gets its length written.
+        video = self.root / "ekran.webm"
+        self.ffmpeg("-f", "lavfi", "-i", "testsrc=s=96x64:r=5:d=48", "-f", "lavfi", "-i", "sine=d=50",
+                    "-c:v", "mpeg4", "-c:a", "aac", "-f", "matroska", "-live", "1", video)
+        for tur in ("video", "ses"):
+            with self.subTest(tur=tur):
+                plan = kg.hazirla(video, self.root / "is", tur, self.TWO_SLICES, sessiz=True)
+                self.assertEqual(len(plan["dilimler"]), 2)
+                self.assertAlmostEqual(plan["sure"], 50, delta=0.3)
+        self.assertTrue(self.frame(video, 40.0))
+
     def test_an_estimated_duration_does_not_drop_the_end_of_the_recording(self):
         # Loud intro, then quiet speech: without a Xing header ffprobe guesses the length from the intro's bit rate.
         encoders = subprocess.run(["ffmpeg", "-v", "error", "-encoders"], capture_output=True, text=True, timeout=120,

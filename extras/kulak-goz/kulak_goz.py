@@ -328,9 +328,9 @@ def motor_gerekli(motor):
     raise Hata("agy (Antigravity CLI) bulunamadı. " + AGY_IPUCU)
 
 
-def _paket_sonu(ffprobe, kaynak, bicim):
-    """İlk ses izinin son paketinin bittiği an (mutlak saniye); okunamazsa None."""
-    kod, cikti = calistir([ffprobe, "-v", "quiet", "-select_streams", "a:0", "-show_entries",
+def _paket_sonu(ffprobe, kaynak, bicim, iz="a:0"):
+    """İzin son paketinin bittiği an (mutlak saniye); okunamazsa None."""
+    kod, cikti = calistir([ffprobe, "-v", "quiet", "-select_streams", iz, "-show_entries",
                            "packet=pts_time,duration_time", "-of", "csv=p=0", *kaynak_girdisi(kaynak, bicim)],
                           zaman_asimi=120)
     if kod != 0:
@@ -358,7 +358,7 @@ def kaynak_bilgisi(yol, ffprobe=None):
                    "bir oynatıcıda açılıyor mu bak.")
     try:
         veri = ffprobe_json(cikti)
-        sure = float(veri["format"]["duration"])
+        sure = float(veri["format"].get("duration") or 0)
         bicimler = [b.strip() for b in str(veri["format"].get("format_name") or "").split(",") if b.strip()]
     except (ValueError, KeyError, TypeError, AttributeError):
         raise Hata(f"Dosyanın süresi okunamadı: {yol}") from None
@@ -367,7 +367,7 @@ def kaynak_bilgisi(yol, ffprobe=None):
                    f"({bicimler[0]}); güvenlik için işlenmez: {yol}")
     if not bicimler:
         raise Hata(f"Dosyanın biçimi okunamadı: {yol}")
-    if not math.isfinite(sure) or sure <= 0:
+    if not math.isfinite(sure) or sure < 0 or (not sure and bicimler[0] != "matroska"):
         raise Hata(f"Dosyanın süresi okunamadı: {yol}")
     ses = False
     videolar = []
@@ -382,6 +382,10 @@ def kaynak_bilgisi(yol, ffprobe=None):
         baslangic = 0.0
     if not math.isfinite(baslangic):
         baslangic = 0.0
+    if not sure:  # tarayıcıda alınan WebM ve yarıda kesilen MKV süresini yazmaz
+        sure = max(_paket_sonu(ffprobe, yol, bicimler[0], iz) or 0 for iz in ("v:0", "a:0")) - baslangic
+        if sure <= 0:
+            raise Hata(f"Dosyanın süresi okunamadı: {yol}")
     duzeltildi = tahmini = False
     if ses and bicimler[0] in TAHMINI_SURE_BICIMLERI:
         son = _paket_sonu(ffprobe, yol, bicimler[0])
