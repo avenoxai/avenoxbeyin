@@ -58,6 +58,33 @@ class SearchTest(unittest.TestCase):
         for prompt in ("tamam, devam", "teşekkürler", "bana bir python fonksiyonu yaz"):
             self.assertEqual(self.ids(prompt), [])
 
+    def test_a_request_not_to_use_my_notes_applies_only_to_this_automatic_turn(self):
+        self.write("sergi.md", "Mavi Çınar sergisi cuma günü. Mavi Çınar sergisi daveti için baskı ücreti 2300 lira.")
+        ask = "Mavi Çınar sergisi için hayali bir davet yaz."
+        for prompt in (ask + " Notlarımı kullanma.", "Notlarımı kullanma\r\n" + ask,
+                       "NOTLARIMA BAKMA! " + ask, ask + "\nKayıtlarımdan bilgi alma",
+                       ask + " Geçmiş çalışmalarımızdan veya kayıtlarımdan bilgi alma. İsimleri uydur.",
+                       "Lütfen bu kez notlarımı kullanma. " + ask, "Kişisel kayıtlarımı kullanma. " + ask):
+            with self.subTest(prompt=prompt):
+                self.assertEqual(self.ids(prompt), [])
+                self.assertIn("sergi", self.ids(prompt, strict=False))
+        self.assertEqual(self.ids(ask), ["sergi"])
+
+    def test_a_turn_without_notes_does_not_ask_the_advisor_or_inherit_notes(self):
+        from beyin_v3_hook_main import _prompt_lookup
+        query = "Kombi bakımı için bir örnek yaz. Notlarımı kullanma."
+        lookup = _prompt_lookup(self.store, "claude", {"prompt": query}, query, None, 5000, "notice", cache=False)
+        self.assertEqual(lookup, ("notice", {"records": []}, False, False))
+
+    def test_talking_about_not_using_notes_is_not_an_opt_out(self):
+        self.write("sergi.md", "Mavi Çınar sergisi cuma günü. Mavi Çınar sergisi daveti için baskı ücreti 2300 lira.")
+        for example in ("Notlarımı kullan.", "Notlarımdan bilgi alma yöntemini anlat.",
+                        "“Notlarımı kullanma.” ifadesini de ekle.", "Notlarıma bakma demedim.",
+                        "“Kısa yaz. Notlarımı kullanma. Sonra özetle.” metnini çevir.",
+                        "Notlarımı kullanma hakkım var mı?", "Kayıtlarımdan bilgi al."):
+            with self.subTest(example=example):
+                self.assertIn("sergi", self.ids("Mavi Çınar sergisi daveti ne durumda? " + example))
+
     def test_a_passage_with_its_place_in_the_note(self):
         found = self.store.context_for("claude", "yedek anahtar komşu kimde", strict=True)
         self.assertEqual([r["id"] for r in found["records"]], ["c"])

@@ -2,6 +2,8 @@
 
 Beyin'in ne sıklıkta kontrol yapacağını, ajana ne kadar not vereceğini ve hangi klasörleri arayacağını buradan ayarlarsın. Hiçbirini değiştirmek zorunda değilsin.
 
+Tek bir mesajda otomatik aramanın not eklememesi için ayrı bir cümleyle “Notlarımı kullanma.” veya “Kayıtlarımdan bilgi alma.” yazabilirsin. Bu, elle aramayı ve kayıt ayarlarını değiştirmez. Sohbete daha önce eklenen bilgileri kaldırmaz.
+
 | Komut | Ne yapar |
 | --- | --- |
 | `python3 beyin.py preferences --human` | Ayarları gösterir, hiçbir şeyi değiştirmez |

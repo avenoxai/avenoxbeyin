@@ -1528,6 +1528,9 @@ def _opening_parts(vault, state, harness, session):
 
 
 def _prompt_lookup(store, harness, payload, query, project, limit, notice, *, cache, deadline=None, warnings=None):
+    from beyin_v3_search import _without_notes
+    if query and _without_notes(query):
+        return notice, {"records": []}, False, False
     vault, state = store.vault_root, store.state_dir
     topic_session = payload.get('session_id', 'unknown')
     if query and project is None:
