@@ -453,7 +453,7 @@ class CheckpointTest(CheckpointFixture):
         with self.assertRaisesRegex(ValueError, "receipt has unknown field: link "):
             self.save({"card": {"body": "Kart"}, "receipt": dict(receipt, link=["https://example.org/pr/1"])}, "claude", "s1")
         self.assertEqual((self.last.read_bytes(), (self.vault / "receipts").exists()), (before, False))
-        receipt.update(links=["https://example.org/pr/1"], session="s1", harness="claude")  # as `receipt --file` takes it
+        receipt.update(links=["https://example.org/pr/1"], session="s1", harness="claude", client="claude")  # as in a receipt
         self.assertEqual(self.save({"receipt": receipt}, "claude", "s1")["steps"]["receipt"], "succeeded")
 
     def test_manual_edits_stay_below_the_new_card_through_replay_and_replacement(self):

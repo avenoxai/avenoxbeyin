@@ -675,7 +675,7 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
         raise ValueError("checkpoint request must be an object")
     _known_fields(request, _REQUEST_FIELDS, "request", state)
     _known_fields(request.get("card"), _CARD_FIELDS, "card", state)
-    _known_fields(request.get("receipt"), (*_RECEIPT_FIELDS, "session", "harness"), "receipt", state)
+    _known_fields(request.get("receipt"), (*_RECEIPT_FIELDS, "session", "harness", "client"), "receipt", state)
     for item in request.get("threads") if isinstance(request.get("threads"), list) else ():
         _known_fields(item, _THREAD_FIELDS, "threads item", state)
 
