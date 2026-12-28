@@ -84,6 +84,33 @@ class Flow(unittest.TestCase):
             scope=r.inputs("weekly",self.now.date(),self.now)[-1]
         self.assertEqual((scope["chat_status"],scope["messages_seen"]),("ok",1))
 
+    def test_what_no_report_covered_is_in_the_next_one(self):
+        project=self.dest/"-Bahce"
+        project.mkdir()
+        def ago(days):return (self.now-r.timedelta(days=days)).isoformat()
+        (project/"demo.jsonl").write_text("".join(json.dumps(dict(type="user",timestamp=ago(days),message=dict(
+            content=f"{days} gün önce")))+"\n" for days in (15,13,6.5,2)),encoding="utf8")
+        def report(days,status="ok",chat="ok"):
+            folder=self.dest/("weekly-"+ago(days)[:10])
+            folder.mkdir(exist_ok=True)
+            (folder/"status.json").write_text(json.dumps(dict(status=status,start=ago(days),counts=dict(chat_status=chat))))
+        with patch.object(r,"PROJECT",project),patch.object(r.ozet,"motor",return_value=None), \
+             patch.object(r.notes_auto,"filter_messages",side_effect=lambda v,s,p,rows:rows), \
+             patch.object(r.notes_auto,"collect",return_value=([],{},{})) as notes:
+            def reach(late=0):
+                view=r.inputs("weekly",self.now.date(),self.now+r.timedelta(days=late))[2]
+                return notes.call_args.kwargs["days"],[float(m["text"].split()[0]) for m in view["messages"]]
+            self.assertEqual(reach(),(7,[6.5,2]))  # the first report
+            report(14)
+            for status in (None,"failed","running"):
+                if status:report(7,status)
+                self.assertEqual(reach(),(14,[13,6.5,2]),status)
+            report(7,chat="ValueError")  # that report had only the notes
+            self.assertEqual(reach(),(7,[13,6.5,2]))
+            report(7)
+            self.assertEqual(reach(),(7,[6.5,2]))
+            self.assertEqual(reach(late=1),(7,[6.5,2]))  # the computer was off on Sunday
+
     def test_a_too_deep_trace_keeps_its_cause(self):
         project,state=self.dest/"p",self.dest/"h"
         project.mkdir()
@@ -342,7 +369,7 @@ class Flow(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             file=Path(tmp)/"demo.jsonl"
             file.write_text("{}\n",encoding="utf8")
-            views=iter([dict(batch="scanned",messages=[],project="p",skipped_private=0,skipped_links=0,sessions=1)])
+            views=iter([dict(batch="scanned",since=None,messages=[],project="p",skipped_private=0,skipped_links=0,sessions=1)])
             answers=[]
             def build(view,notes,ask,jev,**_):
                 file.write_text("{}\n{}\n",encoding="utf8")
@@ -398,7 +425,7 @@ class Flow(unittest.TestCase):
         mapping={"n1":{"path":"x.md"},"n2":{"path":"y.md"}}
         raw=[dict(id="a"*64,session="b"*20,role="user",at="2026-12-19T14:30:00+00:00",
                   text="İkinci vana için ölçüm tarihi 24 Aralık olarak kesinleşti. Takvime yazılmadı.")]
-        view=dict(batch="c"*64,messages=[dict(raw[0],id="msg1")],rejected=[],accepted=[],pending=[],project="test")
+        view=dict(batch="c"*64,since=None,messages=[dict(raw[0],id="msg1")],rejected=[],accepted=[],pending=[],project="test")
         scope=dict(notes_scan=dict(eligible_passages=2,undated_documents=0,source_read_errors=0),
                    chat_status="ok",messages_seen=1,eligible_messages=1)
         scope.update(coverage)

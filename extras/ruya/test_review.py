@@ -255,6 +255,19 @@ class AutomaticReview(CommandReview):
         with self.assertRaises(PermissionError):
             self.invoke()
 
+    def test_a_packet_that_covers_a_skipped_week_can_be_closed(self):
+        self.add("Atlanan haftanın iletisi", age=10)
+        since = (self.at - timedelta(days=14)).isoformat()
+        view = self.view(since=since)
+        self.assertEqual(len(view["messages"]), 3)
+        self.packet["batch"] = view["batch"]
+        self.meta["since"] = since
+        self.resave()
+        self.prepare_close()
+        self.assertEqual(self.invoke()["messages"], 1)
+        remaining = weekly.preview(self.proj, self.state, enabled=True)
+        self.assertEqual([m["text"] for m in remaining["messages"]], ["Atlanan haftanın iletisi", "Test iletisi -1", "Test iletisi 1"])
+
     def previous_packet(self, old):
         self.meta.update(version=old, settings=review.digest(dict(self.settings, version=old)))
         self.resave()

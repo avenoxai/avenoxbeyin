@@ -156,16 +156,30 @@ def knowledge_check(fact):
     return None
 
 
+def covered(end):
+    """How many days of notes no weekly report has seen, and when the last one read the chat. Four weeks at most."""
+    days=None
+    for back in range(7,29,7):
+        try:
+            last=load(PRIVATE/f"weekly-{end-timedelta(days=back)}"/"status.json")
+            if last["status"]!="ok": continue
+            days=days or back
+            if last["counts"]["chat_status"]=="ok": return days,last["start"]
+        except (ValueError,LookupError,TypeError): continue # no such report, or one nobody can read
+    return days or 7,None
+
+
 def inputs(mode, end, now):
     view=None
     stamp=None
     raw=[]
     scope={"version":config.VERSION,"expanded_astra":notes_auto.EXPANDED}
+    days,since=covered(end) if mode=="weekly" else (None,None)
     if mode=="weekly":
         try:
             stamp=snapshot()
             # The prompt is cut to its own limit, so a busy week needs no second consent.
-            view=weekly.preview(PROJECT, PRIVATE/"history", enabled=True, now=now, allow_large=True)
+            view=weekly.preview(PROJECT, PRIVATE/"history", enabled=True, now=now, allow_large=True, since=since)
             scope.update(chat_status="ok",messages_seen=len(view["messages"]),
                          skipped_private=view["skipped_private"],skipped_links=view["skipped_links"],
                          sessions=view["sessions"])
@@ -187,7 +201,7 @@ def inputs(mode, end, now):
             scope.update(chat_status=problem(exc)["error"],messages_seen=0,eligible_messages=0)
             stamp=None
             view=dict(project="notes",batch="notes-only",messages=[],accepted=[],pending=[],rejected=[])
-    notes, mapping, stats = notes_auto.collect(VAULT,STATE,PRIVATE,end.isoformat(),mode,messages=raw)
+    notes, mapping, stats = notes_auto.collect(VAULT,STATE,PRIVATE,end.isoformat(),mode,messages=raw,days=days)
     if view and any(row["id"] in mapping for row in view["messages"]):
         raise ValueError("alias collision")
     scope.update(selected_notes=len(notes),notes_scan=stats)
@@ -210,7 +224,7 @@ def run_review(mode,end,now,dest,*,probe=False):
             sleep(wait)
             current=snapshot()
             if stamp==current: return True
-            try: found=weekly.preview(PROJECT,PRIVATE/"history",enabled=True,now=now,allow_large=True)
+            try: found=weekly.preview(PROJECT,PRIVATE/"history",enabled=True,now=now,allow_large=True,since=view["since"])
             except (OSError,ValueError,ozet.Hata): continue
             if found["batch"]!=view["batch"]:
                 sent={m["id"] for m in weekly_auto._select(view,notes)[0]}
@@ -269,7 +283,7 @@ def run_review(mode,end,now,dest,*,probe=False):
             packet["automation"] = dict(
                 version=config.VERSION, at=now.isoformat(), messages=selected, sessions=view.get("scanned",{}),
                 notes=[n for n in notes if n["id"] in packet["notes"]],
-                mapping={k:mapping[k] for k in packet["notes"]},
+                mapping={k:mapping[k] for k in packet["notes"]}, since=view["since"],
                 settings=review.settings_digest(config.SETTINGS), expanded_astra=notes_auto.EXPANDED,
                 chat_hash=review.digest([r for r in raw if r["id"] in set(selected)]))
             commit_packet=packet

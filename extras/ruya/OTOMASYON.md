@@ -35,7 +35,7 @@ Merkez, kasanın kökünde sabit `🌙 860-Ruya` dizinini kullanır. Bu adı öz
 
 ## Dönem raporları
 
-İlk pazar ve ayın ilk günü tarihlerini ayarlayın. Örnekte iki tarih de kapalıdır. Yerel saat farkı dakika cinsinden sabittir. Yaz saati kullanan bölgelerde tarih ve saat farkını kontrol edin. Pazar 12.00 ve ayın ilk günü 12.30 itibarıyla yeni dönem başlar. Pazar günü yazılan sıradan notlar sonraki haftalık rapora girer. Python komutları bu dizinde çalışır.
+İlk pazar ve ayın ilk günü tarihlerini ayarlayın. Örnekte iki tarih de kapalıdır. Yerel saat farkı dakika cinsinden sabittir. Yaz saati kullanan bölgelerde tarih ve saat farkını kontrol edin. Pazar 12.00 ve ayın ilk günü 12.30 itibarıyla yeni dönem başlar. Pazar günü yazılan sıradan notlar sonraki haftalık rapora girer. Bir haftanın raporu çıkmadıysa sonraki rapor onu da kapsar, en çok dört hafta geriye gider. Python komutları bu dizinde çalışır.
 
 ~~~text
 python -I -B -X utf8 auto/runner.py probe weekly
