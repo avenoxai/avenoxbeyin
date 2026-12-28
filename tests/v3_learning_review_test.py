@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 import functools
 import hashlib
 import json
+import os
 import sys
 import time
 import unittest
@@ -189,8 +190,33 @@ class ReminderTest(LearningCase):
                     self.receipt(name, 'İş bitti.\n' + line, session=session_key(name))
                 result = self.stop(name)
                 self.assertEqual(result['decision'], 'block')
-                for words in (expected, 'end with your full answer', 'create or change a note'):
+                for words in (expected, 'create or change a note'):
                     self.assertIn(words, result['reason'])
+
+    def test_only_a_one_shot_run_is_asked_for_its_full_answer_again(self):
+        # In a chat the first answer is still on the screen, and the agent repeated it word for word (#3503).
+        remote = self.state / 'remote.jsonl'
+        remote.write_text('{"type":"user","entrypoint":"remote-control"}\n', encoding='utf-8')
+        codex = {'harness': 'codex', 'originator': 'codex_exec'}
+        for name, env, payload, one_shot in (
+                ('terminal', {'CLAUDE_CODE_ENTRYPOINT': 'cli'}, {}, False),
+                ('masaustu', {'CLAUDE_CODE_ENTRYPOINT': 'claude-desktop'}, {}, False),
+                ('isaretsiz', {}, {}, False),
+                ('tek-is', {'CLAUDE_CODE_ENTRYPOINT': 'sdk-cli'}, {}, True),
+                ('telefon', {'CLAUDE_CODE_ENTRYPOINT': 'sdk-cli'}, {'transcript_path': str(remote)}, False),
+                ('codex-exec', {}, codex, True), ('codex', {}, {'harness': 'codex'}, False)):
+            with self.subTest(name), mock.patch.dict(os.environ, env):
+                for key in {'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SESSION_ATTENDED'} - set(env):
+                    os.environ.pop(key, None)
+                payload = {'session_id': name, **payload}
+                harness = payload.pop('harness', 'claude')
+                with mock.patch.object(time, 'time', return_value=time.time() - 2):
+                    hook.receipt_reminder(dict(payload, hook_event_name='PostToolUse'), self.state, harness, 'PostToolUse',
+                                          vault=self.vault)
+                reason = hook.receipt_reminder(dict(payload, hook_event_name='Stop'), self.state, harness, 'Stop',
+                                               vault=self.vault)['reason']
+                self.assertEqual('end with your full answer' in reason, one_shot)
+                self.assertEqual('do not write that answer again' in reason, not one_shot)
 
     def test_stop_walks_the_knowledge_tree_only_when_a_reminder_is_due(self):
         for name, summary in (('plain', 'Refactored auth module.'),

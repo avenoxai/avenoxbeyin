@@ -74,6 +74,13 @@ class UserPagesTest(unittest.TestCase):
                     missing.append(f'{page}: {link}')
         self.assertEqual(missing, [])
 
+    def test_the_release_note_links_work_on_the_release_page(self):
+        # release.yml publishes the file as it is; a relative link leads nowhere on that page.
+        text = split(read(f"docs/v3/releases/{read('VERSION').strip()}.md"))[0]
+        self.assertEqual([link for link in re.findall(r'\]\(([^)\s]+)\)', text) if not link.startswith('https://')], [])
+        for target in re.findall(re.escape(BLOB) + r'([^\s)#]+)', text):
+            self.assertTrue((ROOT / target).exists(), target)
+
     def test_commands_are_fenced_and_plans_separate_from_installation(self):
         for page in PAGES:
             text, blocks = split(read(page))
