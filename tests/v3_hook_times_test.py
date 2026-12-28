@@ -135,6 +135,18 @@ class HookTimesTest(unittest.TestCase):
         found = self.measure()
         self.assertEqual((found['session_start']['count'], found['session_start']['max_ms']), (1, 900))
         self.figures(found['prompt'], 4, 1750, 4015, 4015)
+        self.assertEqual(found['prompt']['timeouts'], 1)
+
+    def test_hook_cancelled_timeout_below_budget_counts_as_timeout_and_slow(self):
+        self.write([
+            self.prompt(10), self.hook(12.5, 'hook_cancelled', command=COMMAND, durationMs=2500, timedOut=True),
+            self.prompt(20), self.hook(21, 'hook_cancelled', command=COMMAND, durationMs=1000, timedOut=False),
+        ])
+        found = self.measure()
+        self.assertEqual(found['prompt']['count'], 1)
+        self.assertEqual(found['prompt']['timeouts'], 1)
+        self.assertEqual(found['prompt']['slow_count'], 1)
+        self.assertIn('last_slow_at', found['prompt'])
 
     def test_percentile_week_and_copied_records(self):
         records = [line for number in range(100) for line in self.turn(number * 20, (number + 1) / 100)]
