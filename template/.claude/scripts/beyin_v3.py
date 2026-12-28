@@ -2824,10 +2824,9 @@ def pack_list_context(records, limit=20, budget_chars=8000, stale_count=0, query
         kind = record.get("kind")
         if kind and kind != "note":
             item["kind"] = kind
-        if record.get("status"):
-            item["status"] = record["status"]
-        if record.get("project"):
-            item["project"] = record["project"]
+        for key in ("status", "project", "updated_at"):  # the agent is told that the newest source wins
+            if record.get(key):
+                item[key] = record[key]
         selected.append(item)
         sources.append(record)
         clipped_any = clipped_any or is_truncated

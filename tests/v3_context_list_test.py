@@ -78,6 +78,11 @@ class BalancedPackTest(unittest.TestCase):
                     self.assertGreater(min(long), floor)
                     self.assertLessEqual(max(long) - min(long), 20)
 
+    def test_a_list_shows_the_date_of_a_dated_note(self):
+        notes = [record(0, 50, updated_at='2026-11-01'), record(1, 50, updated_at='2026-12-03'), record(2, 50)]
+        listed = pack_context(notes, list_mode=True)['records']
+        self.assertEqual([item.get('updated_at') for item in listed], ['2026-11-01', '2026-12-03', None])
+
     def test_oversized_metadata_does_not_take_a_slot(self):
         notes = [record(0, 200), record(1, 200, facts={'details': 'x' * 2000}), record(2, 200)]
         result = pack_context(notes, limit=2, budget_chars=1500, share='balanced')
