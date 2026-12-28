@@ -521,9 +521,9 @@ def _bound_homepage(source):
 
 def _homepage_rollback_guard(vault, operations):
     """Refuse to restore an older reader if a page could expose private source text."""
-    name = '.claude/scripts/beyin_v3_homepages.py'
+    # Match by basename because the scripts folder may itself be a symlink inside the vault.
     target = next((decode(item['new']) for item in operations
-                   if item.get('scope') == 'vault' and item['name'] == name), None)
+                   if item.get('scope') == 'vault' and Path(item['name']).name == 'beyin_v3_homepages.py'), None)
     if target is not None and b'HOMEPAGE_ROLLBACK_POLICY = 1' in target:
         return
     def shown(path):
