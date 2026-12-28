@@ -72,7 +72,9 @@ def _files(path, vault):
                     raise SkillTooLarge('skill has too many files to mirror')
                 child = Path(entry.path)
                 info = child.lstat()
-                if stat.S_ISLNK(info.st_mode):
+                # Reject symlinks and name-surrogate reparse points (Windows NTFS junctions),
+                # without blocking non-surrogate cloud placeholders (OneDrive/iCloud).
+                if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_reparse_tag', 0) & 0x20000000:
                     raise ValueError('nested skill symlink requires manual review')
                 if stat.S_ISREG(info.st_mode):
                     total += info.st_size
