@@ -31,7 +31,7 @@ MAX_PACKAGE = 32 * 1024 * 1024
 # Managed hook definitions whose change asks the client for a trust review (beyin_entry.TRUST_REVIEW).
 HOOK_FILES = ('.claude/settings.local.json', '.codex/hooks.json', '.agents/hooks.json', '.kiro/hooks/beyin-v3.json')
 MANAGED_SKILL_PATHS = frozenset(root + '/skills/' + name + '/SKILL.md' for root in ('.agents', '.claude', '.kiro')
-                                for name in ('beyin', 'beyin-doktor', 'beyin-guncelle'))
+                                for name in ('beyin', 'beyin-doktor', 'beyin-guncelle', 'beyin-kontrol', 'veri-cek'))
 
 
 # beyin_entry.update_conflict_text knows this text by its first words.
@@ -994,11 +994,14 @@ def _installation_plan(stage, vault, state, manifest, **options):
     for name in HOOK_FILES:
         if name in plan['planned']:
             path = vault / name
-            before = json.loads(path.read_bytes()) if path.exists() else {}
             planned = plan['planned'][name]
             after = json.loads(planned) if planned is not None else {}
             key = 'beyin-v3' if name == '.agents/hooks.json' else 'hooks'
-            if before.get(key) != after.get(key):
+            try:
+                before = json.loads(path.read_bytes()) if path.exists() else {}
+            except (ValueError, UnicodeDecodeError):
+                before = None
+            if not isinstance(before, dict) or before.get(key) != after.get(key):
                 trust_review.append(name)
     return plan, trust_review
 
