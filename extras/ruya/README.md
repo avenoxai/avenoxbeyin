@@ -135,7 +135,7 @@ python3 -I -B ozet.py --proje=AD --ruya "KASA/📥 000-Inbox/Ruya"
 `--since 2026-11-01T00:00+01:00` ekleyin. Sonraki çalıştırmalar projenin kendi izinden başlar.
 Yalnız kullanıcının yazdıkları ve asistanın metin yanıtları alınır. Araç, kanca ve alt ajan
 çıktıları atlanır. Bağlantılı proje klasörü açılmaz. Atlanan bağlantılı dökümlerin sayısını
-`atlanan_baglanti` gösterir. `[kaydetme]` veya `[nosave]` yazdığınız mesaj ve yanıtı
+`atlanan_baglanti` gösterir. `[kaydetme]`, `[nosave]` ya da `#gizli` gibi bir etiket yazdığınız mesaj ve yanıtı
 özete ve haftalık incelemeye girmez. Metin çekirdek sır filtresinden ve ek maskeden geçer.
 Çekirdek yoksa yalnız ek maske çalışır ve Jev kullanılamaz.
 

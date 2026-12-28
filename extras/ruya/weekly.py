@@ -194,7 +194,7 @@ def _settled(path):
 def _mask(text):
     clean = unicodedata.normalize("NFKC", text)
     # Omit the whole message on a match, including any trailing lines.
-    if PRIVATE.search(clean) or RISK.search(clean) or ozet.gizli_var(clean):
+    if PRIVATE.search(clean) or ozet.KAYDETME.search(clean) or RISK.search(clean) or ozet.gizli_var(clean):
         return None
     clean = ozet.temiz(clean)
     if not clean or clean.startswith("<") or clean.lower().startswith(ozet.HOOK_ONEK):

@@ -389,6 +389,7 @@ class TestCorpus(VaultFixture):
         for i, tag in enumerate(("özel", "GİZLİ", "hassas/aile", "iş/kişisel", "yayınlama")):
             self.note(f"knowledge/Satir{i}.md", f"# Sera\n\n- Serbestnane ekildi.\n\n- Gizliorkide satıldı.\n- Lale açtı. #{tag}\n")
             self.note(f"knowledge/Butun{i}.md", f"# Sera\n\n#sera #{tag}\n\n## Durum\nGizlilale açtı.\n")
+        self.note("knowledge/Baslik.md", "# Gizliad #gizli\n\nSerbestfide.\n\n## Gizlibölüm #özel\n\nSerbestnane.\n")
         file = self.note("knowledge/Acik.md", "# Sera\n\nSerbestfide geldi. #sera\n\nVana bekliyor. #blocked\n\nGizlinane soldu. #özel")
         sent = self.packets()
         self.assertEqual(set(re.findall(r"Gizli\w+", sent)), set())

@@ -1300,7 +1300,7 @@ class Corpus(Permissions):
 
     def label(self, doc_id, value, session):
         hard, _ = session[4]
-        if (self.exclusions.protected(value) or PERSONAL.search(value)
+        if (self.exclusions.protected(value) or tagged_lines([value]) or PERSONAL.search(value)
                 or PERSONAL_TOPIC.search(value) or ACCESS_RISK.search(value) or (hard and hard.search(value))
                 or self.redact(value, self.state)[1]):
             return ""
