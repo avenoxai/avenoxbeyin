@@ -268,9 +268,11 @@ class SearchTest(unittest.TestCase):
                 self.assertEqual(self.ids(day, strict=False)[:1], [expected])
                 self.assertEqual(self.ids(day + "ta korkuluklar"), [expected])
 
-    def test_day_after_a_hyphen_stops_at_a_version_number(self):
-        self.write("Sürüm-2026-12-03.5.md", "Korkuluklar takılacak.")
+    def test_a_hyphen_after_a_number_begins_no_day_and_a_second_note_of_a_day_keeps_it(self):
+        self.write("Parça 88-2026-12-03.md", "Korkuluklar takılacak.")
         self.assertEqual(self.ids("3 Aralıkta korkuluklar"), [])
+        self.write("2026-12-03.2.md", "Korkuluklar takılacak.")
+        self.assertEqual(self.ids("3 Aralıkta korkuluklar"), ["2026-12-03.2"])
 
     def test_codes_names_and_grouped_numbers(self):
         self.write("2026-12-01-GÖREV-42.md", "Cuma günü kapandı.")
