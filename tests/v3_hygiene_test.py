@@ -104,6 +104,13 @@ class BoundaryTest(HygieneCase):
         # Plan 2.md is left to sync, which knows whether a copy is private.
         self.assertEqual(hygiene.boundary(self.vault)['backup_artifacts'], ['eski.bak'])
 
+    def test_no_path_below_a_sensitive_folder_is_named(self):
+        for name in ('.obsidian', 'Müşteriler/Ornek Ltd/site/node_modules', 'isler/Gizli/ornek-dava/.git'):
+            (self.vault / name).mkdir(parents=True)
+        report = hygiene.boundary(self.vault)
+        self.assertEqual(report['sensitive_excluded'], ['Müşteriler'])
+        self.assertEqual((report['code_dirs'], report['nested_repositories']), ([], []))
+
 
 class HygieneTest(HygieneCase):
     def test_tasks_written_by_v3_itself_are_found(self):
