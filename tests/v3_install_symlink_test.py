@@ -87,6 +87,24 @@ class SymlinkMirrorUninstallTest(InstallCase):
                                  files[f'.agents/skills/{skill}/SKILL.md'][field])
         self.uninstall()
 
+    def test_uninstall_with_embedded_skill_mirrors(self):
+        for root, skill in product(ROOTS, ('beyin-kontrol', 'veri-cek')):
+            mirror = self.vault / root / 'skills' / skill
+            shutil.rmtree(mirror)
+            canonical = self.vault / '.agents/skills' / skill
+            try:
+                mirror.symlink_to(os.path.relpath(canonical, mirror.parent), target_is_directory=True)
+            except OSError:
+                if os.name != 'nt':
+                    raise
+                subprocess.run(['cmd', '/c', 'mklink', '/J', str(mirror), str(canonical)],
+                               check=True, capture_output=True)
+            self.links.append(mirror)
+        self.uninstall()
+        self.assertFalse((self.state / 'update-journal.json').exists())
+        for skill in ('beyin-kontrol', 'veri-cek'):
+            self.assertFalse((self.vault / '.agents/skills' / skill / 'SKILL.md').exists())
+
 class LinkedSkillsRootTest(InstallCase):
     def setUp(self):
         super().setUp()
