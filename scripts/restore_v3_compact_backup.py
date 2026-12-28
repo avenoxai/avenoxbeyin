@@ -41,6 +41,7 @@ def main():
         with args.output.open('xb') as output:
             output.write(versions[args.sha256].encode('utf-8'))
     else:
+        sys.stdout.reconfigure(encoding='utf-8')  # a piped Windows console cannot encode the archive's name
         print(json.dumps([dict(sha256=k, chars=len(v), bytes=len(v.encode('utf-8')), archive=locations.get(k))
                           for k, v in versions.items()], ensure_ascii=False, indent=2))
 
