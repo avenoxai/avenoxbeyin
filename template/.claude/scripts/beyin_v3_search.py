@@ -162,8 +162,8 @@ def _counts(text):
     return counts
 
 
-# With an older core the passages are those of 11, and the next complete update builds the index of 12.
-VERSION = ("11:" if stored_record is json.loads else "12:") + hashlib.sha256(" ".join(sorted(_counts(_PROBE))).encode()).hexdigest()[:16]
+# With an older core the passages are those of 11, and the next complete update builds the index of 13.
+VERSION = ("11:" if stored_record is json.loads else "13:") + hashlib.sha256(" ".join(sorted(_counts(_PROBE))).encode()).hexdigest()[:16]
 
 
 @contextmanager
@@ -264,6 +264,11 @@ def _whole(name):
     return "=" + "_".join(_fold(name).split())
 
 
+def _numbers(name):
+    """2025/733 of a file or folder called 2025-733-kiraci-tahliye or dava-2025-733."""
+    return _folded_identifiers(re.sub("(?<=[a-z])-|-(?=[a-z])", " ", _fold(name)))
+
+
 def _add(db, id, record, digest, rows):
     hidden = _untrusted(record) or _rejected_inference(record) or sensitive_source(record.get("source"))
     level = NOBODY if hidden else LEVELS.get(effective_visibility(record), NOBODY)
@@ -271,10 +276,10 @@ def _add(db, id, record, digest, rows):
     if level != NOBODY:
         source = PurePosixPath(str(record.get("source", "")))
         # 2026-12-01-GÖREV-42 is named in the raw stem only
-        name = set(_counts(" ".join(_name_candidates(record)))) | _folded_identifiers(_fold(source.stem))
+        name = set(_counts(" ".join(_name_candidates(record)))) | _folded_identifiers(_fold(source.stem)) | _numbers(source.stem)
         # Of the folder the part a person named: without the numbered shelves of the vault.
-        shelf = [part for part in source.parts[:-1] if not re.search(r"\d00-", part)]
-        place = set(_counts(" ".join(shelf[-2:]) + " " + str(record.get("project") or ""))) - STOPWORDS - name
+        shelf = " ".join([part for part in source.parts[:-1] if not re.search(r"\d00-", part)][-2:])
+        place = (set(_counts(shelf + " " + str(record.get("project") or ""))) | _numbers(shelf)) - STOPWORDS - name
         if name <= _STOCK:
             place, name = place | name - {_stem("kural")}, set()
         beside, blank = name | place, blank_person_form(record)
