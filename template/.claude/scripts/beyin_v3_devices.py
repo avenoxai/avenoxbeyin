@@ -314,7 +314,7 @@ def _gitattributes_summary(vault):
         text, exists = '', False
     except OSError:
         text, exists, unavailable = '', True, True
-    receipts_no_text = archive_no_text = False
+    receipts_no_text = receipts_eol_lf = archive_no_text = False
     archive_pattern = '**/Arşiv/*.md'
     quoted_archive = '"' + archive_pattern + '"'
     union = dict.fromkeys((*_UNION_PATTERNS, archive_pattern), False)
@@ -332,9 +332,16 @@ def _gitattributes_summary(vault):
             pattern, _, values = line.partition(' ')
         attributes = values.split(' ')
         if pattern == 'receipts/**':
-            receipts_no_text = receipts_no_text or '-text' in attributes or 'eol=lf' in attributes
+            for item in attributes:
+                name = item.lstrip('-!').partition('=')[0]
+                if name in ('text', 'binary'):
+                    receipts_no_text = item in ('-text', 'binary')
+                elif name == 'eol':
+                    receipts_eol_lf = item == 'eol=lf'
         if pattern == archive_pattern:
-            archive_no_text = archive_no_text or '-text' in attributes
+            for item in attributes:
+                if item.lstrip('-!').partition('=')[0] in ('text', 'binary'):
+                    archive_no_text = item in ('-text', 'binary')
         # In Git the last merge attribute counts, and `binary` also switches merging off.
         if pattern in union:
             for item in attributes:
@@ -343,7 +350,7 @@ def _gitattributes_summary(vault):
     return {
         'exists': exists,
         **({'unavailable': True} if unavailable else {}),
-        'receipts_no_text': receipts_no_text,
+        'receipts_no_text': receipts_no_text or receipts_eol_lf,
         'archive_no_text': archive_no_text,
         'archive_union_conflict': union[archive_pattern],
         'missing_union_rules': [pattern + ' merge=union' for pattern in _UNION_PATTERNS if not union[pattern]],
