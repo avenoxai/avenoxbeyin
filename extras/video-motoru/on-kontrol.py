@@ -65,8 +65,10 @@ def first_line(text):
     return ""
 
 
-def _record(report, name, status, detail, fix=""):
-    report.append({"name": name, "status": status, "required": name not in ("ffprobe", "hyperframes"),
+def _record(report, name, status, detail, fix="", required=None):
+    if required is None:
+        required = name not in ("ffprobe", "hyperframes")
+    report.append({"name": name, "status": status, "required": required,
                    "detail": detail, "fix": fix})
 
 
@@ -142,11 +144,19 @@ def check_vault_write(report, vault):
                        "Var olan kasa kökünü ver; betik klasör oluşturmaz.")
     try:
         handle, probe = tempfile.mkstemp(prefix=".on-kontrol-", dir=root)
-        os.close(handle)
-        os.unlink(probe)
-        _record(report, "kasa yazma", "ok", root)
     except OSError as error:
-        _record(report, "kasa yazma", "error", f"{root}: {error}", "Klasör iznini düzelt ya da --vault yolunu değiştir.")
+        return _record(report, "kasa yazma", "error", f"{root}: {error}",
+                       "Klasör iznini düzelt ya da --vault yolunu değiştir.")
+    os.close(handle)
+    try:
+        os.unlink(probe)
+    except OSError as error:
+        # Yazma çalıştı: kasa yazılabilir. Silinemeyen geçici dosya engel değil, uyarıdır.
+        _record(report, "kasa yazma", "ok", root)
+        return _record(report, "geçici dosya", "uyari", f"{probe}: {error}",
+                       "Dosyayı sil (başka bir program tutuyor olabilir); kasa yazılabilir, kuruluma devam edebilirsin.",
+                       required=False)
+    _record(report, "kasa yazma", "ok", root)
 
 
 def summarize(report):
@@ -159,7 +169,8 @@ def summarize(report):
     }
 
 
-MARK = {"ok": "OK  ", "missing": "YOK ", "outdated": "ESKI", "error": "HATA", "unknown": "?   "}
+MARK = {"ok": "OK  ", "missing": "YOK ", "outdated": "ESKI", "error": "HATA", "unknown": "?   ",
+        "uyari": "UYARI"}
 
 
 def print_human(report, summary):
