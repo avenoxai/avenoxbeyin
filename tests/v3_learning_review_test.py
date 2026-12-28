@@ -1,5 +1,7 @@
 """Learning declarations, Stop reminders, receipt review and session opening."""
+from datetime import datetime, timezone
 import functools
+import hashlib
 import json
 import sys
 import time
@@ -344,6 +346,38 @@ class ReviewTest(ReviewCase):
             result = learning.learning_review(self.vault, recent)
         self.assertEqual(result['reviewed'], 0)
         self.assertNotIn('CANARY', json.dumps(result))
+
+    def test_learning_review_accepts_naive_timestamps_and_custom_manual_clients(self):
+        self.note('notes/a.md', '# Not\nMetin.\n')
+        receipts_dir = self.vault / 'receipts'
+        receipts_dir.mkdir(exist_ok=True)
+        naive_now = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0).isoformat()
+        aware_now = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+        ev_naive = {
+            'event_id': 'ev-naive-stamp', 'harness': 'claude', 'refs': ['notes/a.md'],
+            'created_at': naive_now, 'summary': 'İş bitti.\n\nÖğrenilen: Naive zaman damgası okunmalı.',
+        }
+        ev_custom = {
+            'event_id': 'ev-custom-client', 'harness': 'manual', 'client': 'cursor', 'refs': ['notes/a.md'],
+            'created_at': aware_now, 'summary': 'İş bitti.\n\nÖğrenilen: Özel istemci makbuzu okunmalı.',
+        }
+        sources = {}
+        for ev in (ev_naive, ev_custom):
+            name = hashlib.sha256(ev['event_id'].encode()).hexdigest() + '.md'
+            (receipts_dir / name).write_text(projections.render_receipt(ev), encoding='utf-8')
+            sources[ev['event_id']] = 'receipts/' + name
+        sync_res = self.engine.sync()
+        self.assertEqual(sync_res['status'], 'succeeded', sync_res)
+        report = self.review()
+        self.assertEqual((report['reviewed'], report['declared'], report['pending']), (2, 2, 2))
+        self.assertFalse(report['truncated'])
+        self.assertTrue(learning.opening_review(self.vault, self.state, sources['ev-naive-stamp'], ev_naive))
+        self.assertTrue(learning._current_receipt(
+            self.vault, dict(ev_custom, source=sources['ev-custom-client'])))
+        tampered = self.vault / sources['ev-custom-client']
+        tampered.write_text(tampered.read_text(encoding='utf-8') + '\nextra\n', encoding='utf-8')
+        self.assertFalse(learning._current_receipt(
+            self.vault, dict(ev_custom, source=sources['ev-custom-client'])))
 
     def test_receipt_advice_obeys_committed_attribution_live_gates_and_ref_bounds(self):
 
