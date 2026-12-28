@@ -447,6 +447,9 @@ class ApiPathTest(Base):
             self.rerun(api, 0, 7)
             with mock.patch.object(uret, "cost", side_effect=stop):
                 self.assertIn("--yeniden olmadan çalıştır", self.rerun(api, 130, 8, "--yeniden", "--paralel", "1"))
+            # The images that were not asked for again are still there, and so is what they cost.
+            self.assertEqual([manifest_rows(self.out)[rid]["usd"] for rid in ("v02", "v03")], [0.0305, 0.0305])
+            self.assertNotIn("görsel yok", (self.out / "index.html").read_text(encoding="utf-8"))
             self.rerun(api, 0, 10)
             edited = {"v02.png": png_bytes(64, 36, rgba=(10, 20, 30, 255))}
             self.put(edited)

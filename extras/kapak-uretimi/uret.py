@@ -652,7 +652,7 @@ class Cikti:
                 row.get('yol', ''), row.get('durum', ''),
                 f'{size[0]}x{size[1]}' if size else '', row.get('hata', '')) if x))
             png = self.out / row.get('dosya', f'{rid}.png')
-            if png.is_file() and row.get('durum') != 'hata':
+            if png.is_file() and (row.get('durum') != 'hata' or size):  # ölçüsü yazılı: durdurulan koşudan önceki görsel
                 src = html.escape(row.get('onizleme') or row.get('dosya', f'{rid}.png'))
                 href = html.escape(row.get('dosya', f'{rid}.png'))
                 body = f'<a href="{href}"><img loading="lazy" src="{src}" alt="{html.escape(rid)}"></a>'
@@ -834,7 +834,10 @@ def _kosu(jobs, cikti, yol, paralel, force, worker, run_info):
             for job, future in zip(todo, futures):  # durdurma sırasında biten işler de manifest'e girsin
                 if future.cancelled():
                     if force:  # eski görsel duruyor: sonraki koşu bu işi bitmiş saymasın
-                        cikti.kaydet(_hata(satir(job, yol), 'gönderilmedi: koşu durduruldu'))
+                        row = dict(cikti.rows.get(job['id']) or satir(job, yol))  # ölçüsü ve ödenen tutar kalsın
+                        if job['id'] in cikti.elle:
+                            row.pop('onizleme', None)
+                        cikti.kaydet(_hata(row, 'gönderilmedi: koşu durduruldu'))
                 elif future.done():
                     row = future.result()
                     if id(row) not in kayitli:
