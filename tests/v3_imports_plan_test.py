@@ -355,7 +355,8 @@ class HostileTreeTest(Base):
         with mock.patch.object(imports, '_lstat', tagged):
             result, codes = self.review(source)
         self.assertEqual(codes, {'symlink'})
-        self.assertEqual([item['path'] for item in result['files']], ['SKILL.md', 'bulut/a.md'])
+        # Windows sorts paths without regard to case.
+        self.assertCountEqual([item['path'] for item in result['files']], ['SKILL.md', 'bulut/a.md'])
         self.assertIs(result['importable'], False)
 
     @unittest.skipUnless(os.name == 'nt', 'Windows NTFS directory junctions')
