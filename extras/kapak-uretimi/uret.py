@@ -572,7 +572,7 @@ class Cikti:
             try:
                 old = json.loads(path.read_text(encoding='utf-8-sig'))
                 self.rows = {r['id']: r for r in old.get('isler', []) if isinstance(r, dict) and r.get('id')}
-                self.runs = list(old.get('kosular', []))
+                self.runs = [k for k in old.get('kosular', []) if isinstance(k, dict)]
             except RecursionError:  # yenisi yazılsaydı biten işlerin kaydı silinirdi
                 raise SystemExit(f'uret: {path} okunamadı (geçerli JSON değil, çok derin iç içe); üzerine yazılmadı. '
                                  'Dosyayı başka yere taşı ya da yeni bir --out ver') from None
@@ -603,6 +603,10 @@ class Cikti:
 
     def kaydet(self, row=None):
         if row is not None and row.get('durum') == 'hata':
+            if row['hata'].startswith(('gönderilmedi', 'başlatılmadı')):  # eski görselin ölçüsü ve ödenen tutar kalsın
+                row = {**row, **self.rows.get(row['id'], {}), 'durum': 'hata', 'hata': row['hata']}
+                if row['id'] in self.elle:
+                    row.pop('onizleme', None)
             md5 = self.dosya_md5(row['id'])  # hata anında duran dosya; sonradan konan bundan ayrılsın
             row['md5'] = None if md5 == self.elle.get(row['id']) else md5  # kişinin dosyası: korunan_md5 yine korusun
         with self.lock:
@@ -680,10 +684,6 @@ def satir(job, yol):
             'istek_dosyasi': f"istek/{job['id']}.txt",
             'istek_sha256': hashlib.sha256(job['prompt'].encode('utf-8')).hexdigest(),
             'varyasyon': job.get('variation')}
-
-
-class Gonderilmedi(Exception):
-    """İş gönderilmeden ya da yeniden denemeyi beklerken bırakıldı (durdurma, anahtar ya da kota hatası)."""
 
 
 def _hata(row, message, started=None):
@@ -792,22 +792,12 @@ def _kosu(jobs, cikti, yol, paralel, force, worker, run_info):
            'uretilecek': len(todo), 'usd': 0, **run_info}
     cikti.runs.append(run)
     cikti.kaydet()
-    results, gonderilmeyen = [], set()
-
-    def gonderilmedi(job, neden):
-        """Eski görsel yerinde: ölçüsü ve ödenen tutar kayıtta kalsın, ama sonraki koşu işi bitmiş saymasın."""
-        gonderilmeyen.add(job['id'])
-        row = dict(cikti.rows.get(job['id']) or satir(job, yol))
-        if job['id'] in cikti.elle:
-            row.pop('onizleme', None)
-        return _hata(row, neden)
+    results = []
 
     def guvenli(job):
         """Beklenmeyen bir hata tek işi düşürür, bütün koşuyu değil."""
         try:
             return worker(job)
-        except Gonderilmedi as exc:
-            return gonderilmedi(job, str(exc))
         except Exception as exc:  # noqa: BLE001 (koşunun geri kalanı sürmeli)
             return _hata(satir(job, yol), f'beklenmeyen hata ({type(exc).__name__})')
 
@@ -848,15 +838,15 @@ def _kosu(jobs, cikti, yol, paralel, force, worker, run_info):
             kayitli = {id(r) for r in results}
             for job, future in zip(todo, futures):  # durdurma sırasında biten işler de manifest'e girsin
                 if future.cancelled():
-                    if force:
-                        cikti.kaydet(gonderilmedi(job, 'gönderilmedi: koşu durduruldu'))
+                    if force:  # eski görsel duruyor: sonraki koşu bu işi bitmiş saymasın
+                        cikti.kaydet(_hata(satir(job, yol), 'gönderilmedi: koşu durduruldu'))
                 elif future.done():
                     row = future.result()
                     if id(row) not in kayitli:
                         cikti.kaydet(row)
                         results.append(row)
             run['sure_sn'] = round(time.monotonic() - started, 1)
-            run['usd'] = round(sum(r.get('usd') or 0 for r in results if r['id'] not in gonderilmeyen), 4)
+            run['usd'] = round(sum(r.get('usd') or 0 for r in results), 4)
             duplicates = cikti.kopyalari_isaretle()
             cikti.galeri()
         finally:
@@ -1010,8 +1000,6 @@ def cmd_api(args):
         (cikti.out / row['istek_dosyasi']).write_text(job['prompt'] + '\n', encoding='utf-8')
         started = time.monotonic()
         resp, error = api_call(job, key, base, args.zaman_asimi, durdur)
-        if error and error.startswith('gönderilmedi'):
-            raise Gonderilmedi(error)
         if error:
             return _hata(row, temizle(error, key), started)
         try:
@@ -1496,7 +1484,7 @@ def cmd_codex(args):
             log_path = cikti.out / 'kayit' / f"{job['id']}.log"
             started = time.monotonic()
             if KESILDI.is_set():
-                raise Gonderilmedi('başlatılmadı: koşu durduruldu (Ctrl-C)')
+                return _hata(row, 'başlatılmadı: koşu durduruldu (Ctrl-C)')
             # Bir "allow" kuralı komutu sandbox dışında çalıştırabilir. Yalnız dar kipte kuralları
             # yok say ki tam erişimde kullanıcının yasakları geçerli kalsın.
             command = [binary, 'exec', '--skip-git-repo-check', '--ephemeral', '-s', args.sandbox]
@@ -1725,7 +1713,7 @@ def cmd_agy(args):
         log_path = cikti.out / 'kayit' / f"{job['id']}.log"
         started, wall = time.monotonic(), time.time()
         if KESILDI.is_set():
-            raise Gonderilmedi('başlatılmadı: koşu durduruldu (Ctrl-C)')
+            return _hata(row, 'başlatılmadı: koşu durduruldu (Ctrl-C)')
         try:
             with log_path.open('wb') as log:
                 proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=log,
