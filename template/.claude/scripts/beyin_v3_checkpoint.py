@@ -10,7 +10,7 @@ from pathlib import Path
 import unicodedata
 
 from beyin_v3 import _receipt_lf, _trusted_record
-from beyin_v3_companion import FENCE, directory as locate_companion, excerpt, headings, item_line_fence, thread_section
+from beyin_v3_companion import FENCE, directory as locate_companion, enabled, excerpt, headings, item_line_fence, thread_section
 from beyin_v3_compact import (ITEM, LINE, REPLACED_CARD, _archive_history, _checkpoint_ranges, _close_fence, _line_starts,
                               _open_fence, archive_directory, blocks, compact as companion_compact)
 from beyin_v3_notes import read as note_read, apply as note_apply, NoteConflict, locked, _index_excluded, _unlinked
@@ -751,10 +751,13 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
         if private_refs:
             steps[step] = _private_text(kind, private_refs)
             continue
+        if companion_dir is None:
+            steps[step] = {"status": "needs_attention", "message": f"The {kind} was not written: " + (
+                "more than one folder looks like the companion folder; ask the user which one to keep." if enabled(vault)
+                else "the companion notes (seed/companion) are off or unreadable in .beyin-parts.json.")}
+            continue
         if dry_run:
             steps[step] = "planned"
-            if companion_dir is None:
-                continue
         try:
             seen = []
             # Another session may save the note after this step read it. Rebuild the edit from a new read: the
@@ -773,10 +776,6 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
         except HiddenThread as exc:
             steps[step] = {"status": "needs_attention", "message": str(exc)}
         except Exception as exc:
-            if dry_run:
-                if isinstance(exc, (ValueError, TypeError, AttributeError, NoteConflict, OSError)):
-                    continue
-                raise
             steps[step] = {"status": "error", "message": str(exc)}
             # Distinguish a secret already in the file from one in the submitted card.
             # The filter reads the whole file. A clean card must not be blamed for what is in there already.

@@ -150,6 +150,12 @@ class CheckpointTest(CheckpointFixture):
         self.assertEqual(data["steps"]["compact"], "skipped_within_limit")
         self.assertFalse(self.archive.parent.exists())
 
+    def test_the_preview_names_the_error_the_save_would_stop_at(self):
+        for step, data in (("threads", [{"old": "- olmayan satır", "new": "- yeni"}]), ("card", {"label": "iki\nsatır", "body": "x"})):
+            with self.subTest(step=step):
+                preview, saved = (self.save({step: data}, "claude", "s1", dry_run=dry) for dry in (True, False))
+                self.assertEqual((preview["status"], preview["steps"][step]), ("failed", saved["steps"][step]))
+
     def test_no_false_success_for_empty_steps(self):
         before = self.last.read_bytes(), self.threads.read_bytes()
         for request in ({}, {"card": {}, "learn": []}, {"card": {"label": "  "}}, {"card": {"include_goal": True}},
@@ -411,6 +417,22 @@ class CheckpointTest(CheckpointFixture):
         result = self.save(dict(request, now="2026-11-23T10:12:00"), session=session)
         self.assertEqual(result["steps"]["card"], "unchanged")
         self.assertEqual(self.card_text(), content)
+
+    def test_without_one_companion_folder_the_reason_is_named_and_the_receipt_is_kept(self):
+        request = {"card": {"body": "Kart"}, "threads": [{"heading": "Pompa", "next_step": "Ölç"}],
+                   "receipt": {"event_id": "off", "summary": "Pompa denetlendi.", "refs": ["knowledge/test.md"]}}
+        parts, second = self.vault / ".beyin-parts.json", self.vault / "Echo"
+        second.mkdir()
+        for reason in ("more than one folder", "seed/companion"):
+            for dry in (True, False):
+                with self.subTest(reason=reason, dry_run=dry):
+                    result = self.save(request, "claude", "s1", dry_run=dry)
+                    self.assertEqual((result["status"], result["steps"]["receipt"]), ("partial", "planned" if dry else "succeeded"))
+                    for step in ("card", "threads"):
+                        self.assertEqual(result["steps"][step]["status"], "needs_attention")
+                        self.assertIn(reason, result["steps"][step]["message"])
+            parts.write_text('{"version": 1, "parts": {"seed/companion": "off"}}', encoding="utf-8")
+        self.assertNotIn("Kart", self.card_text())
 
     def test_unknown_field_error_never_repeats_a_value(self):
         token = "sk-" + "ant-api03-" + "Zq7Xw9Kt2Lm4Pv8Rb3Nc6Hd1"
