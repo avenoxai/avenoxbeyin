@@ -120,9 +120,12 @@ def bilinmeyen_klasor():
     return f'{BILINMEYEN_KLASOR}{next(SAYAC)}'
 
 
+DUZ_TIRNAK = str.maketrans('‘’“”', '\'\'""')  # telefon ve macOS kesme işaretini kendiliğinden kıvrık yazar
+
+
 def norm(yazi):
-    """Büyük-küçük harf ve boşluk farkını yok sayar; I, İ, ı ve i aynı harf sayılır."""
-    return ' '.join(unicodedata.normalize('NFC', str(yazi)).casefold().replace('\u0307', '').replace('ı', 'i').split())
+    """Büyük-küçük harf, boşluk ve kıvrık tırnak farkını yok sayar; I, İ, ı ve i aynı harf sayılır."""
+    return ' '.join(unicodedata.normalize('NFC', str(yazi)).translate(DUZ_TIRNAK).casefold().replace('\u0307', '').replace('ı', 'i').split())
 
 
 # --- yollar ---

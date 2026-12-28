@@ -43,6 +43,7 @@ DOKUM = [
     kullanici('Eski yedek kopyalarını SİL, kullanmadığım olanları'),
     kullanici([{'type': 'text', 'text': "Ayşe'nin taslağını da kaldır"}]),
     kullanici('Bu yedekleri silme, ama ???? ne'),
+    kullanici('Zeynep’in “eski” taslağını at', textNotTyped=True, mayNotBeTyped=True),  # telefon klavyesi
     kullanici('meta kaydın cümlesi', isMeta=True),
     kullanici('özetin kendi cümlesi', isCompactSummary=True),
     kullanici('alt ajana yazılan istem', isSidechain=True),
@@ -456,7 +457,7 @@ class SilmeKapisiTest(unittest.TestCase):
         def gerekce(soz, tirnak="'"):
             return kapi.karar(f'KULLANICI_SOZU={tirnak}{soz}{tirnak} rm a', str(self.dokum), CWD)
         for soz, tirnak in (('kullanmadığım olanları', "'"), ('ESKİ yedek   kopyalarını sil', '"'),
-                            ("Ayşe'nin taslağını da kaldır", '"'), ('Klasörü sil (Önerilen)', "'"), ('telefondan yazılan cümle', "'"),
+                            ("Ayşe'nin taslağını da kaldır", '"'), ("Zeynep'in", '"'), ('"eski" taslağını at', "'"), ('Ayşe’nin taslağını', '"'), ('Klasörü sil (Önerilen)', "'"), ('telefondan yazılan cümle', "'"),
                             ('kuyruğa telefondan yazılan', "'"), ('iki işareti de kapalı cümle', "'"),
                             ('Günlüğü arşivle', "'"), ('Tabloyu boşalt', "'"), ('evet onu da silebilirsin', "'")):
             with self.subTest(soz):
@@ -469,7 +470,7 @@ class SilmeKapisiTest(unittest.TestCase):
                     'yalnız öbür işareti taşıyan cümle', 'işareti metin olan cümle', 'belge bloğundaki cümle', 'editörde seçili cümle', 'öbür oturumun cümlesi',
                     'iç içe yapıştırılan', 'sahte kapanıştan sonrası', 'fazladan kapanış arası', 'kapanmayan blok cümlesi',
                     'kuyruktaki meta cümle', 'bildirimden gelen kart cevabı', 'bildirimden gelen çoklu cevap', 'Hangileri yapılsın?', 'karttaki hatırlatma', 'kimliksiz kart cevabı',
-                    'Bu yedekleri sil', 'edekleri silme'):
+                    'Bu yedekleri sil', 'edekleri silme', 'Zeynep’i'):
             with self.subTest(soz):
                 self.assertIn('aynen geçmiyor', gerekce(soz))
         for soz in ('SİL', '????', 'a b c ?'):

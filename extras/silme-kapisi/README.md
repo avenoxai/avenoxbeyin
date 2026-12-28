@@ -8,8 +8,8 @@ KULLANICI_SOZU='kullanmadığım eski kopyaları sil' rm -r ~/yedek-kopya
 ```
 
 Kanca oturumda bu sözü bulamazsa komut çalışmaz. Alıntı en az dört harf ve tam sözcükler
-içermelidir. “Yedekleri silme” içinde “yedekleri sil” geçmez. Boşluk ve büyük harf farkı
-önemsizdir. I, İ, ı ve i aynı sayılır.
+içermelidir. “Yedekleri silme” içinde “yedekleri sil” geçmez. Boşluk, büyük harf ve
+kıvrık tırnak farkı önemsizdir. I, İ, ı ve i aynı sayılır.
 
 **Bu bir güvenlik sınırı değildir.** Alıntı, hedefin doğru olduğunu kanıtlamaz.
 “Başla” veya “yedekleri” gibi genel bir söz yetebilir. Ajan aynı alıntıyı tekrar kullanabilir.
