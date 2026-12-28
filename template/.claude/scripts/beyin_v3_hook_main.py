@@ -854,6 +854,16 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
             atomic(edited, {"at": shell["at"], "knowledge": True} if shell["knowledge"] else {"at": shell["at"]})
             os.utime(edited, (shell["at"], shell["at"]))
             _queue_observed_edit(vault, state, payload, harness, grant_origin)
+        elif event == "Stop" and bridge_cli is None:
+            # A note the shell wrote before the editor edit that opened this window is older than the window, so
+            # the mtime test misses it. Kept in the marker: the receipt may come in a later turn, whose Stop no
+            # longer reads this turn's commands.
+            marker = json.loads(edited.read_text(encoding="utf-8"))
+            shell = None if marker.get("knowledge") is True else _shell_edit(payload, vault, state, harness)
+            if shell is not None and shell["knowledge"]:
+                last = edited.stat().st_mtime  # the last edit, which a receipt is compared with
+                atomic(edited, dict(marker, knowledge=True))
+                os.utime(edited, (last, last))
         # The edit stays recorded for the Stop after the pause. A continued Stop still closes its window.
         if event == "Stop" and harness == "claude" and not continued and _waits_for_agent(payload):
             return None

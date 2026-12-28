@@ -543,7 +543,8 @@ class TopicFieldTest(unittest.TestCase):
     def test_the_only_next_step_below_the_updates_stays_live(self):
         for below in ('**Sonraki adım:** KDV testi yazılacak.\n', 'Sonraki adım: KDV testi yazılacak.\n',
                       '**Next step:** KDV testi yazılacak,\nardından rapor.\n',
-                      '**Sıradaki adım (Ali):** KDV testi yazılacak.\n'):
+                      '**Sıradaki adım (Ali):** KDV testi yazılacak.\n', '**Sonraki adım**: KDV testi yazılacak.\n',
+                      '**Sonraki adımlar:**\n- KDV testi yazılacak.\n- Rapor gönderilecek.\n'):
             for newline in ('\n', '\r\n'):
                 for updates in (NEWEST_FIRST, NEWEST_FIRST[::-1]):
                     with self.subTest(below=below, newline=newline, newest_first=updates is NEWEST_FIRST):
@@ -556,9 +557,32 @@ class TopicFieldTest(unittest.TestCase):
                         self.assertIn('2026-12-01', result['archive'])
 
     def test_the_opening_shows_the_same_next_step_after_compaction(self):
-        text = topic(NEWEST_FIRST, '**Sonraki adım:** KDV testi yazılacak.\n')
-        for state in (text, moved(text)['live']):
-            self.assertIn('KDV testi', companion.thread_cards(state)[1][0][1])
+        for label in ('**Sonraki adım:**', '**Sonraki adım**:', '**Sonraki adımlar:**', '**Next steps**:'):
+            text = topic(NEWEST_FIRST, label + ' KDV testi yazılacak.\n')
+            for state in (text, moved(text)['live']):
+                self.assertIn('KDV testi', companion.thread_cards(state)[1][0][1])
+
+    def test_a_field_of_an_update_in_another_spelling_leaves_the_last_one_live(self):
+        for old, last in (('**Durum**:', '**Durum:**'), ('**Sonraki adımlar:**', '**Sonraki adım:**')):
+            with self.subTest(old=old):
+                updates = [f'2026-12-{day:02}: Güncelleme. {DETAIL}\n\n{old} ARA_{day:02}\n\n' for day in range(20, 0, -1)]
+                result = moved(topic(updates, last + ' SON_HAL\n').replace('**Durum:** sürüyor\n', ''))
+                self.assertIn(last + ' SON_HAL', result['live'])
+                self.assertIn(old + ' ARA_01', result['archive'])
+
+    def test_dated_topics_under_a_decorated_active_heading_stay_live(self):
+        topics = ''.join(f'- 2026-11-{day:02}: Konu {day}. {DETAIL}\n' for day in range(26, 0, -1))
+        for title in ('Aktif Konular', '🟢 Aktif Konular', '**Açık**', '1. Active'):
+            with self.subTest(title):
+                self.assertIsNone(moved(f'# Threads\n\n## {title}\n\n{topics}'))
+
+    def test_a_closed_section_with_a_decorated_heading_moves(self):
+        for title in ('🔒 Kapalı Konular', '**Kapanan konular**', '2. Closed Threads', 'Kapali Konular'):
+            with self.subTest(title):
+                result = moved(topic([], '').replace('## Closed Threads', f'## {title}\n### Biten iş\nESKI_KONU'), 50)
+                self.assertTrue(result['moved_history'])
+                self.assertIn('ESKI_KONU', result['archive'])
+                self.assertEqual(result['live'].count('\n## '), 2)
 
     def test_a_field_that_belongs_to_an_update_moves_with_it(self):
         step = '**Sonraki adım:** ESKI_ADIM\n'

@@ -515,7 +515,7 @@ Manuel profilde (`auto_sync` kapalı) hatırlatma yoktur. Ertelenen uyarı başk
 **Neler düzenleme sayılır:**
 
 - İstemcinin dosya düzenleme araçları ve ajanın kabuğundan çalışan `note-create`, `note-edit`, `task-create`, `task-update` (Claude Code, Antigravity, Pi).
-- Claude Code ve Antigravity'de, kabuk komutunun adını açıkça verdiği ve komut çalışırken değişen kasa notu. Bunun için oturum kaydının yalnız son 2 MB'ı okunur; komut metni saklanmaz.
+- Claude Code ve Antigravity'de, kabuk komutunun adını açıkça verdiği ve komut çalışırken değişen kasa notu. Bunun için oturum kaydının yalnız son 2 MB'ı okunur; komut metni saklanmaz. Komut bir bilgi notu yazdıysa, aynı turda sonradan başka bir dosya editörle düzenlense de öğrenim kanıtı sayılır.
 - Codex'te kabuk komutuyla yapılan değişiklik, değişkenle verilen yol, arka plan yazması, taşıma, silme ve alt ajan komutları görülmez. Bu işlerden sonra receipt'i ajandan iste.
 
 **Öğrenim satırı.** Receipt özetinde kalıcı ders ayrı satıra yazılır: `Öğrenilen: <tek cümle>` (`Ders:`, `Learned:` ve `Kalıcı öğrenim:` de olur). Ders yoksa gerekçesiyle: `Öğrenilen: yok (rutin kontrol)`. Özet tek satırsa, biten bir cümleden sonra gelen etiket de okunur (`Yedek alındı. Öğrenilen: ...`); `Ders:` hep kendi satırını ister.

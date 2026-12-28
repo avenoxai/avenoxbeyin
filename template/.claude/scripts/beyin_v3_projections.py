@@ -1325,6 +1325,15 @@ def _receipt_link(source, event_id, *, missing=False):
     return f'[[{source}|{alias}]]' if alias else f'[[{source}]]'
 
 
+def _missing_receipt_reason(digest):
+    """This warning comes back on every sync, so it names both ways to end it. Restoring comes first: a missing
+    file is more often a lost one. The command as printed only previews."""
+    from beyin_v3_hook import _local_cli
+    return ('receipt source file missing on disk; rendered without wikilink. Restore it from a backup, Git or another '
+            'device. Only if it was deleted on purpose: `' + _local_cli('python3 beyin.py receipt-forget --hash ') +
+            digest + '` previews the removal; adding --apply ends this warning')
+
+
 def _present_receipt_names(engine):
     """Receipt file names on disk for live views; None when the directory cannot be listed.
 
@@ -1401,6 +1410,15 @@ def _literal_unclosed_tags(summary):
     return ''.join(parts)
 
 
+def _close_fence(entry):
+    """A summary that leaves a code block open would show every entry below it as code."""
+    if '```' not in entry and '~~~' not in entry:
+        return entry
+    from beyin_v3_checkpoint import _left_open
+    fence = _left_open(entry)
+    return entry + '\n' + fence if fence else entry
+
+
 def _receipt_view_contents(engine, db, warnings=None, *, include_human_daily=False, receipt_sources=None,
                            released_format=False, plan_only=False):
     """Only ownership comparisons may include human daily paths or reproduce V3.10–12 bytes.
@@ -1452,11 +1470,14 @@ def _receipt_view_contents(engine, db, warnings=None, *, include_human_daily=Fal
             if missing and warnings is not None and source not in missing_warned:
                 missing_warned.add(source)
                 warnings.append({'source': source, 'kind': 'missing_receipt_source',
-                                 'reason': 'receipt source file missing on disk; rendered without wikilink'})
+                                 'reason': _missing_receipt_reason(source[len('receipts/'):-len('.md')])
+                                 if len(missing_warned) == 1 else  # the advice once, however many are gone
+                                 'receipt source file missing on disk; rendered without wikilink'})
             # The stamp exactly as the receipt holds it: every release renders the same bytes, so a synced
             # vault or a rollback never takes this view for a manual edit (#1546).
-            entries.append(f'## {at}\n\n{summary}\n\nSource: {link}\n')
-            outcomes.append(f'- {day}: {summary}\n  Source: {link}\n')
+            close = (lambda entry: entry) if released_format else _close_fence
+            entries.append(close(f'## {at}\n\n{summary}') + f'\n\nSource: {link}\n')
+            outcomes.append(close(f'- {day}: {summary}') + f'\n  Source: {link}\n')
         relative = f'daily/{day}.md' if layout == 'flat' else f'daily/v3/{day}.md'
         # A person's own daily note is never claimed as a view; its receipts stay in the outcomes index.
         if include_human_daily or layout != 'flat' or not _human_daily(engine, relative, tracked, warnings):
@@ -1730,7 +1751,7 @@ def _settle_receipt_view(engine, db, relative, content, tracked, _hash, atomic, 
 
 _FRONTMATTER_KEY = r'(?:^|[\s{,])["\']?%s["\']?\s*[:=]\s*'
 _FRONTMATTER_GENERATED = _pattern(_FRONTMATTER_KEY % 'generated' + r'true\b', re.M)
-_FRONTMATTER_UPDATED = _pattern(_FRONTMATTER_KEY % '(?:updated|modified)' +
+_FRONTMATTER_UPDATED = _pattern(_FRONTMATTER_KEY % '(?:updated_at|updated|modified|last_modified|date_modified)' +
                                   r'["\']?([0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?'
                                   r'(?:Z|[+-](?:[01][0-9]|2[0-3]):?[0-5][0-9])?)?)'
                                   # Don't salvage a shorter date/time prefix from an invalid timestamp.

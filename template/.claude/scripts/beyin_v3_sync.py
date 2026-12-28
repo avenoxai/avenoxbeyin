@@ -1580,8 +1580,10 @@ class SyncEngine:
         metadata, body, privacy_warnings, _ = _parse_frontmatter(text)
         _check_record_depth(metadata, 'frontmatter')  # what is stored, every reader decodes
         SyncEngine._check_text_fields(text, metadata)
-        if metadata.get('kind') == 'task' and body.lstrip().startswith('---'):
-            raise ValueError('task has embedded frontmatter; reconcile metadata and body explicitly')
+        if _marker(metadata.get('kind')) == 'task':
+            metadata['kind'] = 'task'  # `kind: Task`: every reader asks for the lowercase word
+            if body.lstrip().startswith('---'):
+                raise ValueError('task has embedded frontmatter; reconcile metadata and body explicitly')
         return raw, metadata, body, privacy_warnings
 
     def _fast_unchanged_scan(self, cache):
@@ -2694,7 +2696,7 @@ class SyncEngine:
         metadata, _, privacy_conflict = normalize_privacy_metadata(metadata)
         if privacy_conflict or metadata.get('visibility', 'internal') not in VALID_VISIBILITIES:
             raise ValueError('invalid visibility')
-        if metadata.get('kind') == 'task':
+        if _marker(metadata.get('kind')) == 'task':
             raise ValueError('use task-create for new tasks')
         if metadata.get('generated') or metadata.get('kind') == 'receipt':
             raise ValueError('managed note kinds require their dedicated command')

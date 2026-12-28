@@ -66,6 +66,8 @@ python3 beyin.py receipt-forget --hash HASH --apply
 - Başka cihazda eski kaynak duruyorsa komutu orada da uygula. Eski sürümlü cihazı önce güncelle.
 - Bu güvenli silme değildir. Metin kendi notlarında, not sürümlerinde, yedeklerde, arşivlerde ve Git geçmişinde kalabilir.
 
+`sync` her çalıştığında `missing_receipt_source` uyarısı veriyorsa dizindeki bir makbuzun dosyası yoktur. Dosyayı yedekten, Git'ten ya da başka cihazdan geri koyarsan uyarı biter. Dosyayı bilerek sildiysen uyarıdaki hash'le yukarıdaki iki komutu çalıştır.
+
 ## Görevler ve kayıt geçmişi
 
 İki dosyayı sırasıyla `gorev.json` ve `degisiklik.json` adlarıyla kaydet.

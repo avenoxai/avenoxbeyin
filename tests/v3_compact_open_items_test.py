@@ -408,7 +408,8 @@ class OpenItemReadingTest(CarryBase):
     def test_only_known_words_extend_the_open_label(self):
         labels = ('**Acik is:**', '**Açık görevler:**', '**Acik gorevler:**', '**Açık maddeler:**', '**Open tasks:**',
                   '**Open task:**', '**Acik isler:**', '**Açık iş:**', '**AÇIK İŞLER:**', '**Açık kalan:**',
-                  '**Open items:**', '**Open work:**', '**Open**:', '- **Açık:**')
+                  '**Open items:**', '**Open work:**', '**Open**:', '- **Açık:**', '**Açık görev:**', '**Açık madde:**',
+                  '**Açık kalanlar:**', '**Açık adımlar:**', '**Açık konular:**', '**Açık sorunlar:**', '**Open questions:**')
         for label in labels:
             with self.subTest(label=label):
                 self.assertEqual(compact_module.OPEN_ITEM.match(label + ' x')[1], 'x')
@@ -426,6 +427,19 @@ class OpenItemReadingTest(CarryBase):
             with self.subTest(end=end):
                 self.assertEqual(self.carry('**Açık:**', '- Replace the amber valve.', end, '- Not open work.'),
                                  ['Replace the amber valve.'])
+
+    def test_a_paragraph_right_below_an_empty_label_is_the_open_work(self):
+        for label in ('**Açık:**', '- **Açık iş:**', '**Open**:'):
+            for end in ('', '\n- Ayrı madde.', '**Dosyalar:** a.py', '### Notlar', '```'):
+                with self.subTest(label=label, end=end):
+                    self.assertEqual(self.carry(label, 'Teklifi Ayşe\'ye gönder.', 'Cevabı cuma sor.', end, 'Başka cümle.'),
+                                     ["Teklifi Ayşe'ye gönder. Cevabı cuma sor."])
+        self.assertEqual(self.carry('**Açık:**', 'Şunlar kaldı:', '- Teklifi gönder.', '- Faturayı kes.'),
+                         ['Teklifi gönder.', 'Faturayı kes.'])
+        self.assertEqual(self.carry('**Açık:**', 'Teklifi gönder.', '- Faturayı kes.'), ['Teklifi gönder.', 'Faturayı kes.'])
+        for below in (('Yok.', 'Hepsi bitti.'), ('Yok.', '- Ayrı madde.'), ('', 'Yeni paragraf.'), ('**Sonuç:** tamam.',), ('[x] Teklif gitti.',)):
+            with self.subTest(below=below):
+                self.assertEqual(self.carry('**Açık:**', *below), [])
 
     def test_a_wrapped_value_stops_at_the_next_part_of_the_card(self):
         for end in ('', 'Yapılan iş ayrı bir cümledir.', '- Ayrı madde.', '**Dosyalar:** a.py', '```', '> alıntı',

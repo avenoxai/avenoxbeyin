@@ -14,8 +14,8 @@ import beyin_entry as entry
 
 QUERY = 'kalibrasyon kovası yedekleme kuralı'
 NOTE_QUERY = 'synthetic calibration amber'
-KEPT = ('active', 'aktif', 'current', 'verified', 'waiting later', 'Draft-review')
-RETIRED = ('superseded', 'archived', 'ARŞİV', 'Eski', 'Superseded, see v3')
+KEPT = ('active', 'aktif', 'current', 'verified', 'waiting later', 'Draft-review', '~~eski~~ aktif')
+RETIRED = ('superseded', 'archived', 'ARŞİV', 'Eski', 'Superseded, see v3', '🗄️ arşiv')
 AMBIGUOUS = 'ambiguous supersedes reference'
 UNRESOLVED = 'unresolved supersedes reference'
 CYCLE = 'supersedes reference is part of a cycle'
@@ -39,7 +39,7 @@ class StatusGateTest(Vault):
     def test_explicit_statuses_still_reach_retired_notes(self):
         found = self.store.retrieve(QUERY, statuses=('archived', 'arşiv'), limit=20)['records']
         ids = {record['id'] for record in found}
-        self.assertEqual(ids, {f'k{len(KEPT) + 1}', f'k{len(KEPT) + 2}'})
+        self.assertEqual(ids, {f'k{len(KEPT) + index}' for index in (1, 2, 5)})
 
 
 class SupersedesReportTest(Vault):

@@ -596,8 +596,9 @@ def _status_word(record):
     value = _status_value(record)
     if not isinstance(value, str) or not value.strip():
         return "" if record.get("kind") == "task" else "active"
-    word = re.match(r"[^\W_]+", _marker(value))
-    return word.group(0) if word else ""
+    # "✅ Bitti" too, but neither the old word of "~~eski~~ aktif" nor "tamam değil".
+    word = re.match(r"[^\w~]*+([^\W_]++)(?!\s+degil\b)", _marker(value))
+    return word[1] if word else ""
 
 
 def _status_allowed(record, allowed):
@@ -631,7 +632,8 @@ def _allowed_statuses(statuses):
 
 CLOSED_TASK_STATUSES = frozenset((
     "done", "cancelled", "canceled", "kapandi", "kapali", "completed",
-    "tamamlandi", "iptal", "closed", "bitti", "cozuldu", "resolved"
+    "tamamlandi", "iptal", "closed", "bitti", "cozuldu", "resolved",
+    "yapildi", "tamam", "kapatildi", "complete", "finished"
 ))
 OPEN_TASK_STATUSES = frozenset(("active", "waiting", "inbox", "aktif", "acik", "bekliyor", "beklemede"))
 
@@ -2072,6 +2074,8 @@ class MemoryStore:
                     break
         elif (written := iso_date_text(current)) is not None:
             record["updated_at"] = written  # `20.12.2026` as text sorts before every ISO date
+        if record.get("due"):  # recap and the panel read it as well; `due_at: null` of a task-update takes the date away
+            record.setdefault("due_at", record["due"])
         for field in ("due_at", "created_at", "review_at"):
             if (written := iso_date_text(record.get(field))) is not None:
                 record[field] = written  # every reader of the index compares ISO text; the note keeps its own
