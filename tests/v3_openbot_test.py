@@ -1,6 +1,7 @@
 """Offline OpenBot client, workspace bridge, receipt compatibility, and package contracts."""
 from contextlib import closing
 from unittest.mock import patch
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -260,7 +261,7 @@ class OpenBotClientContractTest(unittest.TestCase):
         self.assertIn('built-in agent memory', warnings_text)
         self.assertIn('Additional folders', warnings_text)
         cmds_text = '\n'.join(payload['recommended_commands'])
-        self.assertIn('bridge --harness claude', cmds_text)
+        self.assertIn(('py -3' if os.name == 'nt' else 'python3') + ' "<vault>/beyin.py" bridge --harness claude', cmds_text)
         self.assertIn('bridge --harness opencode', cmds_text)
 
         # Corrupt or symlink openbot.db degrades safely without blocking install.
@@ -334,6 +335,34 @@ class OpenBotClientContractTest(unittest.TestCase):
             openbot.install_openbot_bridge(second, self.state, roots, replace=True)
         openbot.uninstall_openbot_bridge(roots, vault=second)
         self.assertEqual(skill.read_bytes(), edited)
+
+    def test_bridge_of_an_older_release_is_renewed_with_python3_and_still_removed(self):
+        zero = '0' * 64
+        old_block, old_skill = openbot._with_old(openbot._block(zero, True))[1], openbot._with_old(openbot._skill(zero))[1]
+        self.assertEqual([hashlib.sha256(text).hexdigest() for text in (old_block, old_skill)],  # as 3.41.1 wrote them
+                         ['b16bcf9243ef2f75ac2a45cc3d853b4f79f435c9d97aba46f67ac4627c34c4d6',
+                          '96af605ac3117e6e7d11dd693f9c4fa09f04cd12e4ea18622d6c16c9fe99efc0'])
+        openbot.install_openbot_bridge(self.vault, self.state, [self.workspace])
+        agents, *skills = [self.workspace / name for name in
+                           ('AGENTS.md', '.agents/skills/beyin-v3/SKILL.md', '.claude/skills/beyin-v3/SKILL.md')]
+        owner = openbot.OWNER.search(skills[0].read_bytes())[1]
+        for eol in (b'\n', b'\r\n'):
+            for step in ('install', 'uninstall'):
+                with self.subTest(eol=eol, step=step):
+                    user = b'# Ajan' + eol
+                    for path in skills:
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_bytes(old_skill.replace(zero.encode(), owner).replace(b'\n', eol))
+                    agents.write_bytes(user + old_block.replace(zero.encode(), owner).replace(b'\n', eol))
+                    if step == 'install':
+                        openbot.install_openbot_bridge(self.vault, self.state, [self.workspace])
+                        for path in (agents, *skills):
+                            self.assertNotIn(b'`python beyin.py', path.read_bytes())
+                            self.assertIn(b"`python3 beyin.py", path.read_bytes())
+                            self.assertEqual(path.read_bytes().count(b'\r'), path.read_bytes().count(b'\n') * (eol != b'\n'))
+                    openbot.uninstall_openbot_bridge([self.workspace], vault=self.vault)
+                    self.assertEqual(agents.read_bytes(), user)
+                    self.assertFalse(any(path.exists() for path in skills))
 
     def test_later_invalid_target_aborts_all_roots_and_write_failure_rolls_back(self):
         second = self.root / 'Second'
