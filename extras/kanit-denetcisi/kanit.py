@@ -236,21 +236,29 @@ def eslesir(kural, istek):
 
 
 def kanit_bul(durum, ad, baslangic):
-    """Başlangıçtan sonra yazılmış en yeni `ad` kanıtı."""
-    bulunan, esik = None, baslangic
+    """Başlangıçtan sonra yazılmış `ad` kanıtlarında her parçanın en yeni durumu; kanıt yoksa None.
+
+    Parçalar ayrı ayrı kaydedilebilir: sonra gelen Gmail=tamam, önceki Outlook=hata kaydını silmez.
+    Parçasız kayıt aracın bütününü anlatır, önceki parçaların yerine geçer."""
+    kayitlar = []
     for kayit in satirlar(durum / KANIT_DOSYASI):
         ne_zaman = zaman(kayit.get('zaman'))
-        if kayit.get('ad') == ad and ne_zaman and esik and ne_zaman >= esik:
-            bulunan, esik = kayit, ne_zaman
-    return bulunan
+        if kayit.get('ad') == ad and ne_zaman and baslangic and ne_zaman >= baslangic:
+            kayitlar.append((ne_zaman, kayit.get('parcalar') or {}))
+    if not kayitlar:
+        return None
+    tablo = {}
+    for _, parcalar in sorted(kayitlar, key=lambda k: k[0]):
+        tablo = {**tablo, **parcalar} if parcalar else {}
+    return tablo
 
 
 def denetle(kural, istek_zamani, yanit, durum):
     """'tamam', 'eksik' (kanıt yok) ya da 'bildirilmedi' (hatalı parça yanıtta anılmadı)."""
     kanit = kanit_bul(durum, kural['kanit'], istek_zamani)
-    if not kanit:
+    if kanit is None:
         return 'eksik', []
-    hatali = [p for p, d in (kanit.get('parcalar') or {}).items() if d != 'tamam']
+    hatali = [p for p, d in kanit.items() if d != 'tamam']
     anilmayan = [p for p in hatali if not re.search(re.escape(p), yanit, re.I)]
     return ('bildirilmedi', anilmayan) if anilmayan else ('tamam', [])
 
