@@ -58,8 +58,9 @@ _MONTHS = "oca sub mar nis may haz tem agu eyl eki kas ara".split()
 _DAY = re.compile(r"(?<![0-9.,:/])0?([1-9]|[12][0-9]|3[01]) (oca[kg]|subat|mart|nisan|mayis|haziran|temmuz|agustos|eylul|ekim|kasim|arali[kg])"
                   r"(?=(?:['’]?(?:[dt][ae](?:n|ki)?|y?[ae]|[iu]n))?\b)")
 # The same day in a note or a file name: 2026-12-03, 03.12.2026. Never without the year: 3.12 is a version.
-_DATED = re.compile(r"(?<![0-9.-])(?:(?:19|20)[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])(?![0-9])"
-                    r"|(0?[1-9]|[12][0-9]|3[01])\.(0?[1-9]|1[0-2])\.(?:19|20)[0-9]{2}(?![0-9]|\.[0-9]))")
+_DATED = re.compile(r"(?:(?<![0-9.-])|(?<=[^\W\d_]-))"  # also Plan-2026-12-03, not part of a longer number
+                    r"(?:(?:19|20)[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])"
+                    r"|(0?[1-9]|[12][0-9]|3[01])\.(0?[1-9]|1[0-2])\.(?:19|20)[0-9]{2})(?![0-9]|\.[0-9])")
 _GROUPED = re.compile(r"(?<![\w.,])[1-9]\d{0,2}(?:\.\d{3})+(?!\w|\.\d)")  # 18.500
 
 

@@ -259,6 +259,19 @@ class SearchTest(unittest.TestCase):
                                  "03.12.2026 tarihinde kime söz vermiştik"):
                     self.assertEqual(self.ids(question), [source[:-3]], question)
 
+    def test_day_after_a_hyphen_in_the_file_name(self):
+        self.write("Toplantı-2026-12-03.md", "Korkuluklar takılacak.")
+        self.write("Rapor-04.12.2026.md", "Korkuluklar takılacak.")
+        self.write("Sürüm-3.12.md", "Deneme yayını.")
+        for day, expected in (("3 Aralık", "Toplantı-2026-12-03"), ("4 Aralık", "Rapor-04.12.2026")):
+            with self.subTest(day=day):
+                self.assertEqual(self.ids(day, strict=False)[:1], [expected])
+                self.assertEqual(self.ids(day + "ta korkuluklar"), [expected])
+
+    def test_day_after_a_hyphen_stops_at_a_version_number(self):
+        self.write("Sürüm-2026-12-03.5.md", "Korkuluklar takılacak.")
+        self.assertEqual(self.ids("3 Aralıkta korkuluklar"), [])
+
     def test_codes_names_and_grouped_numbers(self):
         self.write("2026-12-01-GÖREV-42.md", "Cuma günü kapandı.")
         self.write("karar.md", "D-68: vitrin mavi kalıyor.")
