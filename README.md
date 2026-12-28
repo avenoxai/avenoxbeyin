@@ -32,7 +32,7 @@ flowchart TB
 
 Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
 
-> **V3.42.4** Görev başlığındaki anahtar maskeleniyor, `#gizli` paragraf Rüya araştırmasına gitmiyor, "bunu özetle" deyince konu kaybolmuyor. 3.42 ile "Lab 4" diye sorunca lab 4 geliyor ve büyük kasada mesajlar hızlandı. [Sürüm notu](docs/v3/releases/3.42.4.md) · [Önceki sürüm](docs/v3/releases/3.42.3.md).
+> **V3.43.0** Ajanına “beyinle neler yapabilirim?” diye sor: kendi işinden en çok üç örnek versin. 3.42 ile “Lab 4” diye sorunca lab 4 geliyor ve büyük kasada mesajlar hızlandı. [Sürüm notu](docs/v3/releases/3.43.0.md) · [Önceki sürüm](docs/v3/releases/3.42.4.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum
@@ -109,7 +109,7 @@ Kurulumdan sonra ajanına şunları söyle. Bunlar örnek mesajlar; kendi bilgil
 Üçüncü adımda cevabı ve notun dosya adını görürsen yeni sohbet notlarına ulaşıyor demektir. Beyin her mesajda not göstermez, yalnız emin olunca gösterir. Cevap gelmezse “Beyin'de ‘Çınar Fırını’ diye ara ve dosya adını göster” de. [Not bulunamıyorsa](docs/v3/KOMUTLAR.md#bir-not-bulunamıyorsa)
 
 <details>
-<summary><strong>Kurulan beş skill ve isteğe bağlı paketler</strong></summary>
+<summary><strong>Kurulan altı skill ve isteğe bağlı paketler</strong></summary>
 
 | Skill | Kullanım |
 | --- | --- |
@@ -117,6 +117,7 @@ Kurulumdan sonra ajanına şunları söyle. Bunlar örnek mesajlar; kendi bilgil
 | **beyin-doktor** | Bağlantı, kayıt ve kurulum sorunlarını kontrol etme |
 | **beyin-guncelle** | Güncelleme, sürüm kontrolü ve geri alma |
 | **beyin-kontrol** | Hafızadaki bilgi hala doğru mu; yalnız sen isteyince çalışır, onaysız yazmaz |
+| **beyin-neler** | “Beyinle neler yapabilirim?” diye sorunca kendi işinden en çok üç örnek verir |
 | **veri-cek** | ChatGPT, Claude ya da Gemini'nin senin hakkında bildiklerini beyne taşıma; yalnız sen isteyince çalışır |
 
 Kendi skill'lerin sessizce ezilmez. **İsteğe bağlı paketleri** kurucu getirmez, her birinin kurulumu kendi sayfasında:
