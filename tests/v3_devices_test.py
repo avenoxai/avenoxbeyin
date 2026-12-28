@@ -372,6 +372,36 @@ class ComputersSyncTest(Base):
             selected = devices._git(vault, "rev-parse", "--show-toplevel")
             self.assertEqual(selected.returncode, 0, selected.stderr)
             self.assertEqual(Path(selected.stdout.strip()).resolve(), vault.resolve())
+    def test_commit_during_index_sync_defers_push(self):
+        bare, (vault, state), _ = self.setup_bare_pair()
+        devices.apply(vault, state, {"level": "computers"})
+        base = git(bare, "rev-parse", "main")
+        git(vault, "commit", "--allow-empty", "-qm", "first session")
+
+        def concurrent_commit():
+            git(vault, "commit", "--allow-empty", "-qm", "second session")
+
+        result = devices.sync_once(vault, state, push=True, sync_callback=concurrent_commit)
+        self.assertEqual(git(bare, "rev-parse", "main"), base)
+        self.assertEqual((result["status"], result["pushed"], result["ahead_after"]), ("busy", False, 2))
+
+    def test_commit_at_push_does_not_travel_with_the_indexed_commit(self):
+        bare, (vault, state), _ = self.setup_bare_pair()
+        devices.apply(vault, state, {"level": "computers"})
+        git(vault, "commit", "--allow-empty", "-qm", "first session")
+        indexed = git(vault, "rev-parse", "HEAD")
+        real_git = devices._git
+
+        def commit_at_push(folder, *args, **kwargs):
+            if args[0] == "push":
+                git(vault, "commit", "--allow-empty", "-qm", "second session")
+            return real_git(folder, *args, **kwargs)
+
+        with mock.patch.object(devices, "_git", side_effect=commit_at_push):
+            result = devices.sync_once(vault, state, push=True)
+        self.assertEqual(git(bare, "rev-parse", "main"), indexed)
+        self.assertEqual((result["pushed"], result["ahead_after"]), (True, 1))
+
     def test_push_updates_configured_upstream_when_local_name_differs(self):
         bare, (vault, state), _ = self.setup_bare_pair()
         git(vault, "branch", "-m", "workstation")
