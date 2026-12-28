@@ -26,7 +26,7 @@ for directory in (V3, ROOT/"ruya"):
     if str(directory) not in sys.path:
         sys.path.append(str(directory))
 
-from corpus import (Corpus, Permissions, ACCESS_RISK, OPT_OUT, PERSONAL, PERSONAL_TOPIC, PRIVATE_TAGS, HEADING,
+from corpus import (Corpus, Permissions, ACCESS_RISK, OPT_OUT, PERSONAL, PERSONAL_TOPIC, HEADING,
                     block_ranges, is_alias, visible)
 from delivery import _ruya3_headings
 from tools_read import ToolsRead
@@ -214,32 +214,6 @@ def _titles(lines):
             | {number for number, line in enumerate(lines) if re.match(r"#{2,6}\d{4}-\d\d-\d\d\b", line)})
 
 
-# What people write on a line they keep to themselves, beside the tags that keep a whole note here.
-# `#blocked` in a line is the state of a task, not a wish to hide it.
-LOCAL_TAGS = PRIVATE_TAGS - {"blocked"} | {"ozel", "aile", "embargo", "mahrem", "sir", "confidential"}
-TAG = re.compile(r"(?<!\w)#([\w/-]+)")
-
-
-@lru_cache(maxsize=16)
-def _tagged(lines, fold):
-    """The lines with a private #tag, and whether one of them holds nothing but tags."""
-    found = {number: line for number, line in enumerate(lines) if "#" in line and LOCAL_TAGS & {
-        fold(part) for tag in TAG.findall(unicodedata.normalize("NFKC", line)) for part in tag.split("/")}}
-    return found, any(not TAG.sub("", unicodedata.normalize("NFKC", line)).strip(" \t,;>*+-") for line in found.values())
-
-
-def _local_only(index, lines, start, end):
-    """A private #tag keeps its paragraph here, and on a line of its own the whole note."""
-    found, whole = _tagged(tuple(lines), index.policy.sensitive_fold)
-    if whole or not found:
-        return whole
-    while start > 0 and lines[start-1].strip():
-        start -= 1
-    while end < len(lines) and lines[end].strip():
-        end += 1
-    return any(start <= number < end for number in found)
-
-
 DATE_PREFIX = re.compile(r"^\s*(?:#+\s*|[-*]\s+)?\**(\d{4}-\d\d-\d\d|\d\d\.\d\d\.\d{4})\b")
 
 
@@ -273,8 +247,7 @@ def _evidence(index, session, doc, packet):
             # (`#kişiye-özel ...`, `#terapi ...`), and this text goes to a remote model.
             not any(visible(line).strip() and not HEADING.match(line) and not line.lstrip().startswith("#")
                     for line in text.splitlines())
-            or weekly._mask(" ".join(text.splitlines())) != " ".join(text.splitlines())
-            or _local_only(index, session[2][doc["id"]], packet["start"]-1, packet["end"])):
+            or weekly._mask(" ".join(text.splitlines())) != " ".join(text.splitlines())):
         return None
     parts = doc["path"].split("/")
     # Never conflate unrelated daily or reference sources into one project.
