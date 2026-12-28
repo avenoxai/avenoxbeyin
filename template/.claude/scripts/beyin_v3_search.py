@@ -555,10 +555,14 @@ def _look(db, row, record, asked, dotted, doubts):
     return bool(asked) and not any(forms.isdisjoint(names) for forms in asked)
 
 
+def _written_day(r):
+    return re.match(r"\d{4}-\d\d-\d\d", str(r.get("updated_at") or PurePosixPath(r["source"]).name))
+
+
 def _later(store, record, other):
     """Whether a note was last written on a later day than the other: by the dates in them or in front of their names, or by
     their files when one has none. A vault that was copied or cloned has one day for all its files, and then none is later."""
-    days = [re.match(r"\d{4}-\d\d-\d\d", str(r.get("updated_at") or PurePosixPath(r["source"]).name)) for r in (record, other)]
+    days = [_written_day(r) for r in (record, other)]
     try:
         days = [day[0] for day in days] if all(days) else [
             time.localtime(os.stat(store.vault_root / r["source"]).st_mtime)[:3] for r in (record, other)]
@@ -703,12 +707,46 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
     chosen.sort(key=lambda row: (statuses is None and _is_closed_task(row[1]), -row[0] - BY_NAME * (row[1]["id"] in named),
                                  not is_due_task(row[1], today)))
     chosen = chosen[:limit]
+
+    def fits_diary(day, number, wording):
+        """Compare the diary with the decision it could replace, not just the strongest match."""
+        first, last = chosen[0], chosen[-1]
+        topic = words.keys() - light - aside - STOPWORDS - _LIGHT
+        if _later(store, day, first[1]):
+            if len(chosen) < limit or _later(store, day, last[1]):
+                return True
+            # A note without a date or on another subject need not be a later decision.
+            if not _written_day(last[1]) and not _later(store, last[1], first[1]):
+                return True
+            def subjects(row):
+                return _counts(" ".join((*_name_candidates(row[1]), _passage(*row[1:3])))).keys()
+            return not (topic & subjects(first) & subjects(last))
+        if len(chosen) == limit or len(chosen) < 2:
+            return False
+
+        # A newer announcement may rank first. Look for the subject and a detail of the other plan
+        # together in the excerpt that will actually be shown.
+        def details(text):
+            return _counts(text).keys() | set(re.findall(r"\b(?:[01]?\d|2[0-3]):[0-5]\d\b", text))
+
+        seen = details(wording) | details(_passage(*first[1:3]))
+        head, start, end = _day_part(day["text"], passages(day)[number], wording, chosen[1:])
+        for _, note, part, _, _ in chosen[1:]:
+            if _later(store, day, note):
+                plan = details(_passage(note, part)) - STOPWORDS - _LIGHT
+                subject = (plan | _counts(" ".join(_name_candidates(note))).keys()) & topic
+                for line in day["text"][start:end].splitlines():
+                    shared = (plan | subject) & details(head + " " + line)
+                    if len(subject) >= 2 and subject <= shared and any(len(w) >= 3 for w in shared - seen):
+                        return True
+        return False
+
     # The new decision often stands only in the diary of a day. A day never comes by itself, the long ones match everything
     # (#43): one passage of one later day comes last, after the note that it may have changed.
     for score, id, _, number, _, share, wording in sorted(found, key=lambda row: -row[0]) if days and chosen and limit > 1 else ():
         if score < CERTAIN * ratio:
             break
-        if id in days and share >= held / 2 and (not alone or _stands(alone, wanted, days[id])) and _later(store, days[id], chosen[0][1]):
+        if id in days and share >= held / 2 and (not alone or _stands(alone, wanted, days[id])) and fits_diary(days[id], number, wording):
             chosen[limit - 1:] = [[score, days[id], number, number, wording]]
             break
     return chosen, spelled, stale, max(0, len(found) - at)
@@ -851,6 +889,22 @@ def _corrections(query, fixes, records):
     return spelled
 
 
+def _passage(note, part):
+    return note["text"][slice(*passages(note)[part])]
+
+
+def _day_part(text, span, wording, plans):
+    (start, end), asked = span, _counts(wording).keys()
+    topic = asked - STOPWORDS - EVERYDAY
+    details = _counts(" ".join(_passage(*row[1:3]) for row in plans)).keys() - STOPWORDS - _LIGHT
+
+    def told(part):
+        words = _counts(part[0] + " " + text[start + part[1]:start + part[2]]).keys()
+        return len(topic & words), len(asked & words), len(details & words)
+    head, at, stop = max(split_blocks(text[start:end], DAY, 0) or [("", 0, end - start)], key=told)
+    return head, start + at, start + stop
+
+
 def _strict_pack(chosen, limit, budget_chars, stale, project=None):
     """The passages that match, each note as whole as the room allows."""
     from beyin_v3_evidence import reference
@@ -859,14 +913,7 @@ def _strict_pack(chosen, limit, budget_chars, stale, project=None):
         text, spans = record["text"], passages(record)
         blocks = split_blocks(text) if len(text) < 100_000 else []
         if second == first:  # of a day only the lines that match, the rest is about other things
-            (start, end), asked = spans[first], _counts(wording).keys()
-            topic = asked - STOPWORDS - EVERYDAY
-
-            def told(part):
-                words = _counts(part[0] + " " + text[start + part[1]:start + part[2]]).keys()
-                return len(topic & words), len(asked & words)
-            _, at, stop = max(split_blocks(text[start:end], DAY, 0) or [("", 0, end - start)], key=told)
-            part = start + at, start + stop
+            part = _day_part(text, spans[first], wording, chosen[1:-1])[1:]
             spans, first, second = [part, *spans][:1 + (text[slice(*part)] != text.strip())], 0, 0
 
         def cut(numbers):
@@ -893,6 +940,10 @@ def _strict_pack(chosen, limit, budget_chars, stale, project=None):
     # A passage that finds no room is cut around the words that were asked.
     packed = pack_widened(excerpts, wider, limit, budget_chars, stale, project=project,
                           query={row[1]["id"]: row[4][:4000] for row in chosen})
+    # A short diary entry may still fit after both supporting notes were cut for space.
+    if (len(packed["records"]) == 1 and chosen[-1][2] == chosen[-1][3]
+            and packed["records"][0]["id"] == chosen[-1][1]["id"]):
+        return _strict_pack(chosen[:-1], limit, budget_chars, stale, project)
     packed.evidence = {r["id"]: evidence[r["id"]] for r in packed["records"]}
     packed.matching, packed.beside = matching, beside
     return packed
