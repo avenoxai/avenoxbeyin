@@ -233,13 +233,18 @@ _TABLE_ROW = _pattern(
     + r"""*(?:\||\r|\n|\Z|(?-i:\\{1,8}[nr])))""")
 # A label on its own line and its value alone below it: a list item after `Label:`, or anything under a heading
 # that ends with the label. In serialized text the value stops at the escaped break or the closing quote.
+# In a code block the value must be the only line: the closing fence follows it. A digit after the opening fence is
+# part of a value, not of a language name.
+_SAME_BREAK = r"(?(escaped)(?-i:(?:\\{1,8}r)?\\{1,8}n)|(?:\r\n?|\n))"
 _BELOW_LABEL = _pattern(
     r"""(?im)(?:(?P<heading>(?:^[ \t>]{0,16}|(?<=["'])|(?<=\\n))#{1,6}[ \t]+[^\r\n\\]{0,80}?))?""" + _NAME_START
     + r"""(?=\w)""" + _SECRET_NAME + r"""[*_~\x60]{0,6}(?:""" + _QUALIFIER + r""")?[*_~\x60]{0,6}(?(heading):?|:)[*_~\x60]{0,6}"""
-    + _SPACE + r"""*(?:(?P<escaped>(?-i:(?:\\{1,8}r)?\\{1,8}n))|\r\n?|\n)(?:[ \t>]{0,16}(?(escaped)(?-i:(?:\\{1,8}r)?\\{1,8}n)|(?:\r\n?|\n))){0,3}"""
-    r"""[ \t>]{0,16}(?(heading)(?:(?:[-*+]|[0-9]{1,3}[.)])[ \t]+)?|(?:[-*+]|[0-9]{1,3}[.)])[ \t]+)"""
+    + _SPACE + r"""*(?:(?P<escaped>(?-i:(?:\\{1,8}r)?\\{1,8}n))|\r\n?|\n)(?:[ \t>]{0,16}""" + _SAME_BREAK + r"""){0,3}[ \t>]{0,16}"""
+    r"""(?:(?P<fence>\x60{3,16}|~{3,16})[a-z+.-]{0,20}""" + _SPACE + "*" + _SAME_BREAK + r"""[ \t>]{0,16})?"""
+    r"""(?(fence)|(?(heading)(?:(?:[-*+]|[0-9]{1,3}[.)])[ \t]+)?|(?:[-*+]|[0-9]{1,3}[.)])[ \t]+))"""
     r"""(?P<redact>(?(escaped)(?:(?!\\{0,8}"|\\{1,8}(?-i:[nrt]))\S){8,512}|\S{8,512}))"""
-    + _SPACE + r"""*(?:(?=\r|\n|\Z)|(?(escaped)(?=\\{0,8}"|(?-i:\\{1,8}[nr]))|(?!)))""")
+    + _SPACE + r"""*(?(fence)""" + _SAME_BREAK + r"""[ \t>]{0,16}(?P=fence)|"""
+    r"""(?:(?=\r|\n|\Z)|(?(escaped)(?=\\{0,8}"|(?-i:\\{1,8}[nr]))|(?!))))""")
 
 _BARE_TOKEN_NAME = _pattern(r"(?i)\Atoken\Z")
 # A Turkish token count has grouping dots. Plain digits may be a code.
