@@ -310,6 +310,13 @@ class SearchTest(unittest.TestCase):
             self.assertIn("Aidat", found["records"][0]["title"])
             self.assertNotIn("Hunter2", str(found) + runtime.render_context(found, 8000)[0])
         self.assertEqual(self.ids("Hunter2SuperGizli99", strict=False), [])
+        # A settings file that cannot be read counts as a filter that is on: the title is masked, not lost.
+        (self.vault / ".beyin-preferences.json").write_text('{"secret_filter": true,}', encoding="utf-8")
+        self.write("k.md", "Selami aranacak.", kind="task", title="Kombi bakımı password: Hunter2SuperGizli99")
+        found = self.store.context_for("claude", "kombi bakımı", explicit=True)
+        self.assertEqual(found["records"][0]["id"], "k")
+        self.assertIn("Kombi", found["records"][0]["title"])
+        self.assertNotIn("Hunter2", str(found))
 
     def test_task_screen_spillover_does_not_leak_unscreened_more_records(self):
         (self.vault / ".beyin-preferences.json").write_text('{"secret_filter": true}', encoding="utf-8")

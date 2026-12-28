@@ -1998,9 +1998,12 @@ class MemoryStore:
             from beyin_v3_preferences import read as read_preferences
             if not read_preferences(self.vault_root)["secret_filter"]:
                 return lambda record: record
+        except (ImportError, OSError, ValueError):
+            pass  # settings that cannot be read count as a filter that is on
+        try:
             from beyin_v3_secrets import redact
         except (ImportError, OSError, ValueError):
-            pass  # standalone readers and invalid settings cannot safely expose these fields
+            pass  # standalone readers cannot safely expose these fields
 
         def screen(record):
             if not _is_task(record):
