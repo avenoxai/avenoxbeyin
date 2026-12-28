@@ -61,7 +61,8 @@ _TRUST_GATE_KEYS = frozenset(("trust", "status", "durum", "kind", "trusted", "un
 # What people write for the same wish. These hide nothing; sync says so (_unread_privacy_wish).
 _PRIVACY_WISH_FLAGS = frozenset(("isprivate", "gizlinot", "confidential", "secret", "sensitive", "hassas", "mahrem",
                                  "kişisel", "kisisel"))
-_PRIVACY_WISH_NAMES = frozenset(("gizlilik", "privacy", "görünürlük", "gorunurluk", "erişim", "erisim", "access"))
+_PRIVACY_WISH_NAMES = frozenset(("gizlilik", "privacy", "görünürlük", "gorunurluk", "erişim", "erisim", "access",
+                                 "status", "durum"))
 _PRIVACY_WISH_VALUES = frozenset(("private", "gizli", "özel", "ozel", "secret", "confidential"))
 
 
