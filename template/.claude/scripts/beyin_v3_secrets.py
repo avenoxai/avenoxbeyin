@@ -295,8 +295,18 @@ def _dotted_count(value):
     return _DOTTED_COUNT.fullmatch(_own_line(value).strip(_MASK_MARKS)) is not None
 
 
+# The variable that holds the credential. Beside a default value (`${NAME:-value}`, `|| "value"`) it stays masked.
+_ENV_REFERENCE = _pattern(
+    r"""\\{0,8}["']?(?:\$(?:env:[A-Za-z_]\w*|[A-Z_][A-Z0-9_]*)|\$\{(?:env[:.])?[A-Za-z_]\w*\}|\$\([A-Za-z_]\w*\)"""
+    r"""|(?:\w+\.)*(?i:env|environ|getenv)(?:\.get)?(?:\.[A-Za-z_]\w*|[\[(]\\{0,8}["'][A-Za-z_]\w*\\{0,8}["'][\])]))"""
+    r"""[.,;:)\]}"'\\]*""")
+_ENV_DEFAULT = _pattern(_SPACE + r"*(?:\|\||\?\?|or\b)")
+
+
 def _is_prose_token(match):
     value = match.group("value")
+    if _ENV_REFERENCE.fullmatch(_own_line(value)) and not _ENV_DEFAULT.match(match.string, match.end()):
+        return True
     if (_is_user_name(match, value) or match.re.pattern == _UNDERSCORE_SOURCE and
             (_is_masked(value) or _is_template(value.strip("\\" + _VALUE_MARKS).rstrip('.,;:!?)')))):
         return True
