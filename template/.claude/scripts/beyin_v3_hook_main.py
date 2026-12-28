@@ -750,8 +750,19 @@ def _waits_for_agent(payload):
         for task in tasks)
 
 
-def _defer_reminder(harness, bridge_cli=None):
-    return harness == "claude" and (bridge_cli is not None or os.environ.get("BEYIN_V3_RECEIPT_REMINDER") == "context")
+def _is_chat(payload):
+    """A person who reads the answer on screen and writes again; a one-shot `claude -p` run has no next prompt."""
+    if os.environ.get("CLAUDE_CODE_ENTRYPOINT") == "cli":
+        return True
+    transcript = payload.get("transcript_path")
+    return (isinstance(transcript, str) and transcript.endswith(".jsonl") and
+            os.path.isdir(os.path.join(transcript[:-len(".jsonl")], "remote-control")))
+
+
+def _defer_reminder(harness, bridge_cli=None, payload=None):
+    # A blocked Stop always costs a visible message after the finished answer, so a chat gets the reminder next time.
+    return harness == "claude" and (bridge_cli is not None or _is_chat(payload or {}) or
+                                    os.environ.get("BEYIN_V3_RECEIPT_REMINDER") == "context")
 
 
 def _receipt_reminder_result(marker, pending, event, deferred, reason, harness=None, window=None):
@@ -797,7 +808,7 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         edited = base.with_suffix(".edited")
         pending_receipt = base.with_suffix(".pending-receipt")
         pending_knowledge = base.with_suffix(".pending-knowledge")
-        context_mode = gate and _defer_reminder(harness, bridge_cli)
+        context_mode = gate and _defer_reminder(harness, bridge_cli, payload)
         # The bridge can defer only after seeing a working prompt hook (#1581).
         prompt_seen = base.with_suffix(".prompt")
         if context_mode and next_prompt and bridge_cli is not None:

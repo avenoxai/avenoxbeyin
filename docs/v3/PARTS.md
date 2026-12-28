@@ -222,6 +222,9 @@ yoktur, gerekirse elle kayıt gönderin.
 kapatmaz, `on` onu geçersiz kılmaz. Kapı kapalı ya da beklemedeyken `BEYIN_V3_RECEIPT_REMINDER=context`
 dahil hiçbir hatırlatma tercihi kapıyı açmaz.
 
+Claude Code sohbetinde makbuz ve öğrenim hatırlatması turu geri çevirmez, sonraki istemle bir kez gelir; bitmiş cevabın
+altına ikinci bir mesaj yazdırmaz. Tek seferlik `claude -p` işinde sonraki istem olmadığı için Stop'ta gelir.
+
 **Oturumda bir kez.** Bekleyen karar uyarısı ve istem bağlamı süre sınırını aştığında gelen uyarı, geçerli
 bir oturum kimliği ve yazılabilir durum klasörü varsa oturum başına bir kez verilir. Oturum teslim kaydı
 silinir ya da süresi dolarsa tekrar gelebilir.

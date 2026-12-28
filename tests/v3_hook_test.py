@@ -670,6 +670,31 @@ class HookInstallerTest(unittest.TestCase):
         self.assertIn('160.000', result['reason'])
         self.assertNotIn('160.000', json.dumps(self.lifecycle('UserPromptSubmit', 'unwritable', prompt='Next')))
 
+    def test_claude_chat_gets_both_reminders_with_its_next_prompt(self):
+        engine = self.seed()
+        folder = self.state.parent / 'transcripts'
+        (folder / 'chat' / 'remote-control').mkdir(parents=True)
+        cases = (('chat', 'sdk-cli', True), ('one-shot', 'sdk-cli', False), ('terminal', 'cli', True))
+        for name, entrypoint, waits in cases:
+            self.env['CLAUDE_CODE_ENTRYPOINT'] = entrypoint
+            for lesson, reminder in ((False, 'no receipt was written'), (True, 'Learnings were reported')):
+                with self.subTest(name=name, lesson=lesson):
+                    session, transcript = f'{name}-{lesson}', str(folder / (name + '.jsonl'))
+                    self.lifecycle('PostToolUse', session)
+                    if lesson:
+                        engine.receipt(session, 'Bitti.\nÖğrenilen: WAL timeout', ['notes/task.md'], 'claude',
+                                       session=session_key(session))
+                    stop = self.lifecycle('Stop', session, transcript_path=transcript)
+                    if not waits:
+                        self.assertEqual(stop['decision'], 'block')
+                        self.assertIn(reminder, stop['reason'])
+                        continue
+                    self.assertEqual(stop, {})
+                    for expected in (True, False):  # said once
+                        told = self.lifecycle('UserPromptSubmit', session, prompt='Next',
+                                              transcript_path=transcript)
+                        self.assertEqual(reminder in json.dumps(told), expected)
+
     def test_claude_context_mode_checks_receipt_and_opt_out_before_delivery(self):
         engine = self.seed()
         self.env['BEYIN_V3_RECEIPT_REMINDER'] = 'context'
