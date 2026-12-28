@@ -128,7 +128,8 @@ def _ensure_period(sentence: str) -> str:
 def source_filter(vault: Path, state: Path | None, *, index_walk_skips=()):
     """Authorize live evidence against privacy and index exclusions, accounting for any supplied scan skips."""
     from beyin_v3 import sensitive_source
-    from beyin_v3_index import dir_key, exclusions, root_keys
+    from beyin_v3_index import dir_key, exclusions, path_excluded, root_keys
+    from beyin_v3_sync import raw_header_hides
     from beyin_v3_triage import _scan_allowed
 
     vault = Path(vault).resolve()
@@ -138,7 +139,7 @@ def source_filter(vault: Path, state: Path | None, *, index_walk_skips=()):
         with about(Path(state) / ('index-root.json' if str(report['error']).startswith('index-root.json') else 'index.json')):
             raise ValueError('Dizin gizlilik ayarları okunamadı.')
 
-    def allowed(source, *, reference=False):
+    def allowed(source, *, reference=False, broken=False):
         relative = Path(source)
         if not relative.parts or relative.is_absolute() or relative.drive:
             return False
@@ -148,6 +149,11 @@ def source_filter(vault: Path, state: Path | None, *, index_walk_skips=()):
         if reference and dir_key(relative.parts[0]) == 'receipts':
             return False
         path = vault / relative
+        if broken:  # only to name a note whose header cannot be read: no line of it may ask to stay private
+            with suppress(OSError):
+                return (_safe_regular_file(path, vault) and not path_excluded(source, keys, rkeys)
+                        and not raw_header_hides(path.read_bytes(), trust=True))
+            return False
         return _safe_regular_file(path, vault) and _scan_allowed(
             path, vault, keys, index_walk_skips=index_walk_skips, root_excluded=rkeys)
 
@@ -445,7 +451,8 @@ def _collect_unreadable_notes(sync_result: dict | None, allowed) -> list[dict]:
     kinds = {}
     for warning in visible:
         source = warning.get('source') if isinstance(warning, dict) else None
-        if not isinstance(source, str) or not source.strip() or not allowed(source):
+        if not isinstance(source, str) or not source.strip() or not (
+                allowed(source) or allowed(source, broken=True)):
             continue
         kind = _classify_warning_kind(warning)
         if kind is not None:

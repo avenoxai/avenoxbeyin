@@ -670,7 +670,7 @@ def _shareable_rows(sources: _Sources, text: str, skipped: list[dict[str, str]])
         rel = "/" + path.relative_to(sources.vault).as_posix()
         if "/." not in rel:
             notes.setdefault(fold(path.name), []).append(rel)
-    first = re.compile(r"\[\[([^]|#\\]+)|\]\(<?([^)>#]+)")
+    first = re.compile(r"\[\[([^]|#\\]+)|\]\([ \t]*(?:<([^>]+)>|<?((?:\([^()]*\)|[^)])+))")
     definition = re.compile(r"\s*\[([^][]+)\]:\s*(?:<([^>]+)>|(\S+))")
     refs = {m[1].casefold(): m[2] or m[3] for m in map(definition.match, text.splitlines()) if m}
 
@@ -681,7 +681,7 @@ def _shareable_rows(sources: _Sources, text: str, skipped: list[dict[str, str]])
     def plain(line):
         """[Ad][ref], its "[ref]: hedef" line and obsidian://open?file=hedef, written as [Ad](<hedef>)."""
         line = re.sub(r"(?<!\[)\[([^][]+)\](?:\[([^][]*)\]|(?![(\]]))", inline, line)
-        return re.sub(r"(?:\]\(<?)?obsidian:[^)>\s]*?[?&]file=((?:(?!%23)[^)>&#\s])+)", r"](<\1>)", line)
+        return re.sub(r"(?:\]\(<?)?obsidian:[^)>\s]*?[?&]file=((?:\([^()&#\s]*\)|(?!%23)[^)>&#\s])+)", r"](<\1>)", line)
 
     kept, blocked = [], None
     for line in text.splitlines():
@@ -689,9 +689,14 @@ def _shareable_rows(sources: _Sources, text: str, skipped: list[dict[str, str]])
             continue  # the rest of an entry that was left out, also below a blank line
         blocked = None
         for link in filter(None, map(first.search, (line, plain(line)))):
-            target = "/" + fold(unquote(link[1] or link[2]).strip().lstrip("./"))
-            blocked = blocked or next((rel[1:] for rel in notes.get(target.rpartition("/")[2], ())
-                                       if fold(rel).endswith(target) and sources.reference(sources.vault / rel[1:]) is None), None)
+            raw = link[1] or link[2] or link[3]
+            # A link title and a #heading are not the name, but a name can hold their marks: the longest one that exists counts.
+            for end in (len(raw), *(m.start() for m in reversed([*re.finditer(r"""[ \t]+["'(]|[#)]""", raw)]))):
+                target = "/" + fold(unquote(raw[:end]).strip().lstrip("./"))
+                named = [rel[1:] for rel in notes.get(target.rpartition("/")[2], ()) if fold(rel).endswith(target)]
+                if named:
+                    blocked = blocked or next((rel for rel in named if sources.reference(sources.vault / rel) is None), None)
+                    break
         if blocked is None:
             kept.append(line)
         else:

@@ -158,7 +158,7 @@ _UNDERSCORE_SOURCE = _ASSIGNMENT_SOURCE.replace(_SECRET_NAME, "_" + _SECRET_NAME
 _UNDERSCORE_ASSIGNMENT = _pattern(_UNDERSCORE_SOURCE)
 _LABEL = _pattern("(?i)" + _SECRET_NAME)
 _OLD_MASK = _pattern(r"""(\\{0,8}["'\x60]|)\[REDACTED\]\1""")
-_UNDERSCORE_HINT = _pattern(r"_[a-z][A-Za-z0-9]*[A-Z]")
+_UNDERSCORE_HINT = _pattern(r"_" + _JOINED)
 _ASSIGNMENTS = (_ASSIGNMENT, _UNDERSCORE_ASSIGNMENT)
 
 # Keep Markdown label markup balanced by masking just the value.
@@ -1102,7 +1102,7 @@ _BARE_NAME = _pattern("(?i)" + _SECRET_WORD)
 
 def _is_component(match, value):
     """True for ResetPassword or CancellationToken before anything but a credential: screens and classes are called so."""
-    name = match['name'].strip()
+    name = match['name'].strip().removeprefix('_')
     return (name[0].isupper() and name.isalnum() and _BARE_NAME.fullmatch(name) is None
             and _is_table_text(_own_line(value).strip(_MASK_MARKS)))
 

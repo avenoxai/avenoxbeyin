@@ -436,6 +436,47 @@ class PrivacyGateTest(WebKopruCase):
         self.assertLessEqual({"# Bilgi dizini", *rows, "- Kendi satırım", "  devamı"}, set(text.splitlines()))
         self.assertEqual(reasons(info), dict.fromkeys(hidden, "index_row_blocked"))
 
+    def test_inline_link_titles_on_private_or_local_only_index_rows_are_blocked(self):
+        self.write("Klinik/doktor.md", "# Doktor\n")
+        self.write("knowledge/concepts/tahlil.md", "---\nvisibility: private\n---\nx\n")
+        self.write("knowledge/concepts/Özel gün.md", "Acik.\n")
+        self.write(".beyin-remote.json", json.dumps({"local_only_folders": ["Klinik"]}))
+        self.write("knowledge/index.md", "\n".join((
+            "# Bilgi dizini",
+            '- [Doktor](../Klinik/doktor.md "KANARYA_CIFT") KANARYA_1',
+            "- [Tahlil](concepts/tahlil.md 'KANARYA_TEK') KANARYA_2",
+            "- [Doktor2](../Klinik/doktor.md (KANARYA_PARANTEZ)) KANARYA_3",
+            '- [Doktor3](../Klinik/doktor.md "Kan #1") KANARYA_4',
+            "- [Gün](concepts/Özel gün.md) ACIK_SATIR",
+        )))
+        info, text = self.ozet()
+        self.assertNotIn("KANARYA", text)
+        self.assertIn("ACIK_SATIR", text)
+        self.assertEqual(reasons(info), {
+            "Klinik/doktor.md": "index_row_blocked",
+            "knowledge/concepts/tahlil.md": "index_row_blocked",
+        })
+
+    def test_an_index_link_reaches_a_note_whose_name_holds_the_marks_of_a_title(self):
+        hidden = ("Klinik/kan (1).md", "Klinik/foo(2).md", "Klinik/a#b.md", "Klinik/Ahmet'in 'son' notu.md")
+        for rel in hidden:
+            self.write(rel, "---\nvisibility: private\n---\nx\n")
+        self.write("knowledge/concepts/kan.md", "---\nvisibility: private\n---\nx\n")
+        for name in ("kan (2)", "c#d", "Gün 'n' gece"):
+            self.write(f"knowledge/concepts/{name}.md", "Acik.\n")
+        rows = ["- [A](concepts/kan (2).md) bir", '- [A](<concepts/c#d.md> "t") iki', "- [A](concepts/Gün 'n' gece.md) üç",
+                '- [A](https://example.com/kan.md "kan") dört']
+        self.write("knowledge/index.md", "\n".join((
+            "# Bilgi dizini", *rows, "- [D](../Klinik/kan (1).md) KANARYA", '- [D](../Klinik/kan%20(1).md "x") KANARYA',
+            "- [D](<../Klinik/kan (1).md>) KANARYA", "- [D](../Klinik/foo(2).md) KANARYA", "- [D](<../Klinik/a#b.md>) KANARYA",
+            "- [D](../Klinik/a%23b.md#Son 't') KANARYA", "- [D](../Klinik/Ahmet'in 'son' notu.md \"a) b\") KANARYA",
+            "- [D](obsidian://open?vault=K&file=Klinik%2Fkan%20(1)) KANARYA", "- [D][r] KANARYA",
+            "[r]: ../Klinik/foo(2).md 'KANARYA'")))
+        info, text = self.ozet()
+        self.assertNotIn("KANARYA", text)
+        self.assertLessEqual(set(rows), set(text.splitlines()))
+        self.assertEqual(reasons(info), dict.fromkeys(hidden, "index_row_blocked"))
+
     @mock.patch("beyin_v3_sync.RACY_WINDOW_NS", 0)  # exercise cached sources even on fast in-process runs
     def test_homepage_is_left_out_when_a_source_of_its_values_is_not_shareable(self):
         source, home = "projects/acme/maas.md", "projects/acme/Home.md"
