@@ -438,7 +438,10 @@ def rank(db, words, level, long=False, light=frozenset(), meant={}, aside=frozen
             held -= 0.01 * (held < 99 and labels and plain < NAMED)  # the 2 of "2. adımı yap" makes no note NAMED that adım does not
             best[id] = [score, id, digest, number, None, 9 if held >= 99 else held / len(subject) if subject else 0]
             numbered[id] = labels
-        elif labels > numbered[id]:  # Bölüm 8 of a book, though another passage holds more of the other words
+        elif held >= 99 and best[id][5] != 9:
+            # A lower scoring passage may be the only one that holds the requested file number.
+            best[id][3:] = number, best[id][3], 9
+        elif best[id][5] != 9 and labels > numbered[id]:  # Bölüm 8 of a book, unless a code already settled it
             best[id][3:5], numbered[id] = (number, best[id][3]), labels
         elif best[id][4] is None:
             best[id][4] = number
@@ -632,8 +635,9 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         doubts += [(word, stem, test, weights[stem]) for word, (stem, test) in second.items() if stem in weights]
         for row in rows:  # a note is as good as the better wording says, and better when both bring it
             better, worse = sorted((best.get(row[1], [0]), [*row, wording]), key=lambda row: -row[0])
-            # The number of a file stays certain, whichever wording holds it.
-            best[row[1]] = [better[0] + 0.3 * worse[0], *better[1:5], max(better[5:6] + worse[5:6]), better[6]]
+            # Keep the combined score, but cut around the wording that actually found the code.
+            evidence = worse if better[5] != 9 and worse[5:6] == [9] else better
+            best[row[1]] = [better[0] + 0.3 * worse[0], *evidence[1:5], max(better[5:6] + worse[5:6]), evidence[6]]
     found = sorted(best.values(), key=lambda row: -row[0]) if len(wordings) > 1 else list(best.values())
     if not asks and not automatic and project and own & _tokens(query):
         # Nothing but the name of the project: its notes, the latest ones first.
