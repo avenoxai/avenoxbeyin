@@ -875,6 +875,10 @@ def canonical(url):
             return 'x:' + match.group(1)
     if default and host == 'mail.google.com':
         # Gmail names the open thread only in the fragment (#inbox/<id>, #search/words/<id>).
+        # A search term or label alone is a page, even if it looks like a thread id.
+        route, _, value = parts.fragment.partition("/")
+        if route in ("search", "label") and value and "/" not in value.partition("?")[0]:
+            return host + parts.path.rstrip("/") + "#" + parts.fragment
         thread = re.search(r'/([A-Za-z0-9]{16,})(?:\?|$)', parts.fragment)
         if thread:
             return host + parts.path.rstrip('/') + '#' + thread.group(1)
