@@ -8,7 +8,7 @@ from types import SimpleNamespace as Kayit
 EN_DERIN = 60
 BOSLUK = re.compile(r'(?:[ \t\r]+|\\\n|#[^\n]*)+')
 YON = re.compile(r'(?:\d*|\{\w+\})(?:<<<|<<-?|<&|<>|<(?!\()|>>|>\||>&|>(?!\())|&>>?')
-DEGISKEN = re.compile(r'\$(?:(\w+)|[?#@*!$-])')
+DEGISKEN = re.compile(r'\$(?:(\w+|\$)|[?#@*!-])')
 SUSLU = re.compile(r'\$\{(\w+)(?::\?[^}$`]*)?\}')
 DUZ = re.compile(r'''[^\s'"\\$`;&|()<>]+''')
 DUZ_CIFT = re.compile(r'[^"\\$`]+')
