@@ -1123,6 +1123,8 @@ def cmd_ayristir(args: argparse.Namespace) -> int:
                 skipped_files.append({"file": child.name, "reason": "symlink"})
             elif child.suffix.lower() in (".md", ".txt"):
                 targets.append(child)
+            elif child.is_file() and not child.name.startswith(".") and child.name.lower() not in ("desktop.ini", "thumbs.db"):
+                skipped_files.append({"file": child.name, "reason": "unsupported_type"})
 
     vault_hint = Path(os.path.expanduser(args.vault)) if getattr(args, "vault", None) else Path.cwd()
     core, core_err = _load_core_modules(vault_hint)
