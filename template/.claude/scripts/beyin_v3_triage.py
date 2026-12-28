@@ -161,7 +161,7 @@ def _scan_front_values(path, keys):
             # Use sync's logical boundaries, including NEL and Unicode line separators.
             for line in chunk.splitlines(keepends=True):
                 if not lines and line.lstrip('\ufeff').strip() != '---':
-                    return None if line.startswith('\ufffd') and raw_header_hides(path.read_bytes()[:limit]) else {}
+                    return None if line.startswith('\ufffd') and raw_header_hides(path.read_bytes()[:limit], trust=True) else {}
                 remaining -= len(line)
                 if remaining < 0:
                     return None
@@ -172,7 +172,7 @@ def _scan_front_values(path, keys):
                 continue
             break
     header = ''.join(lines)
-    if '\ufffd' in header and raw_header_hides(path.read_bytes()[:limit]):
+    if '\ufffd' in header and raw_header_hides(path.read_bytes()[:limit], trust=True):
         return None
     try:
         # An indented separator may belong to a block. Let sync see what follows.
