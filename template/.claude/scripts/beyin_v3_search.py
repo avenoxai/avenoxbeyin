@@ -380,14 +380,13 @@ def _spelled(db, word, level):
         "SELECT 1 FROM notes WHERE note = p.passage >> ? AND level <= ? AND NOT retired)", [*near[at:at + 900], BITS, level])]
 
 
-def rank(db, words, level, long=False, light=frozenset(), meant={}, aside=frozenset(), file_numbers=frozenset()):
+def rank(db, words, level, long=False, light=frozenset(), meant={}, aside=frozenset()):
     """([[score, note id, digest, passage number, the note's second passage or None, share]], {word: spellings one letter
     away}, {spelling: its weight}), best first.
 
     words: {word: [spellings, those of a vault without the first ones]}. meant: {word: the user's own words for it}.
     A score is counted in words that only one note holds: 1.0 is one such word, met once. share: how much of what was
     asked, without the words of `light` and `aside`, the passage holds; 9 when it holds a code like D-68.
-    If either wording asks for a file number, only that number qualifies.
     """
     # Three notes say nothing about which words are rare, so a small vault counts as one of a hundred.
     # Only the notes this reader may see count: private ones must not change what the others bring.
@@ -405,9 +404,8 @@ def rank(db, words, level, long=False, light=frozenset(), meant={}, aside=frozen
         for spelled, found in rows:
             if 0 < found <= common:
                 weight = share * math.log(1 + (total - found + 0.5) / (found + 0.5)) / math.log(2 * total + 2)
-                certain = word in file_numbers if file_numbers else _CODE.fullmatch(word) or "/" in word
                 asked.append((weight * (NUMBERED_WEIGHT if ":" in spelled else EVERYDAY_WEIGHT if word in light else 1), spelled, word,
-                              99 if certain else word in subject))
+                              99 if _CODE.fullmatch(word) or "/" in word else word in subject))
         return any(found for _, found in rows)
     subject = words.keys() - light - aside
     for word in sorted(words, key=lambda word: (-len(word), word)):
@@ -619,10 +617,10 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
     None for all. Of all, those that only stand behind `plenty` open notes are not read, unless a project or a status is
     asked for: the index does not know these."""
     query, about, spelled, best, names, doubts = wordings[0], automatic and asks_about_topic(wordings[0]), [], {}, [], []
-    questions = [_question(wording, project, automatic) for wording in wordings]
-    asks = {word for words, *_ in questions for word in words}
-    numbered = {word for word in asks if "/" in word and word[0].isdigit()}
-    for wording, (words, own, linked, second) in zip(wordings, questions):
+    asks = set()  # the words of all wordings
+    for wording in wordings:
+        words, own, linked, second = _question(wording, project, automatic)
+        asks |= words.keys()
         meant = {} if automatic else _users_words(store, db, words, audience, project)
         # The site of a link that only goes along with a question is not what it asks for.
         beside = " ".join(word for word in wording.split() if "://" not in word)
@@ -632,8 +630,7 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         common = frozenset() if own else EVERYDAY if about else _LIGHT
         light = linked | {word for word in words if common & (words[word][0] | {word})} - written_names(wording)
         aside, person = _asked_of(wording, words, light) if automatic else (frozenset(), False)
-        rows, fixes, weights = rank(db, words, LEVELS[audience], length > LONG_CHARS or len(words) > LONG_TERMS,
-                                    light, meant, aside, numbered)
+        rows, fixes, weights = rank(db, words, LEVELS[audience], length > LONG_CHARS or len(words) > LONG_TERMS, light, meant, aside)
         spelled.append({**meant, **{word: near for word, near in fixes.items() if near}})
         doubts += [(word, stem, test, weights[stem]) for word, (stem, test) in second.items() if stem in weights]
         for row in rows:  # a note is as good as the better wording says, and better when both bring it
@@ -646,13 +643,16 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         # Nothing but the name of the project: its notes, the latest ones first.
         found = [[0, id, digest, 0, None, 0, query] for id, digest in db.execute(
             "SELECT id, digest FROM notes WHERE level <= ? AND NOT retired ORDER BY updated DESC, id", (LEVELS[audience],))]
+    numbered = any("/" in word and word[0].isdigit() for word in asks)
+    if numbered:  # another file can match all the rest of 2026/481, and D-68 beside it: the note of another case never comes
+        cases = {}
+        for id, word in db.execute("SELECT DISTINCT id, word FROM postings JOIN notes ON note = passage >> ? WHERE "
+                                   "word > '19' AND word < '21' AND word LIKE '____/%'", (BITS,)):
+            cases[id] = cases.get(id) or word in asks
+        found = [row for row in found if cases.get(row[1])] or [row for row in found if row[1] not in cases]
     coded = [row for row in found if row[5] == 9]  # a code is certain, and then nothing else is
-    if automatic and (coded or numbered) or coded and numbered:
-        found = coded  # of 2026/481 another file can match all the rest
-    elif numbered:  # no note has that number: the rest of the question, but never the note of another case
-        cases = {id for id, in db.execute("SELECT DISTINCT id FROM postings JOIN notes ON note = passage >> ? WHERE "
-                                          "word > '19' AND word < '21' AND word LIKE '____/%'", (BITS,))}
-        found = [row for row in found if row[1] not in cases]
+    if coded and numbered or automatic and (coded or numbered):
+        found = coded
     allowed, config = _allowed_statuses(statuses), settings(store.state_dir)
     dotted, chosen, stale, days = _compile_dotted_patterns(tuple(names)), [], 0, {}
     left_out = tuple(map(_path_key, config["exclude"][2:]))  # by the user, behind the two defaults
@@ -673,11 +673,8 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
             days.update((r["id"], r) for r in seen if diary and r["id"] not in kept and (key := _path_key(r["source"])).startswith("daily/")
                         and not key.startswith(left_out) and _status_allowed(r, allowed))
         return {r["id"]: r for r in fresh if _status_allowed(r, allowed)}
-    exact = {}
-    for wording in wordings:
-        # A second wording may supply a name or a file number. Never bypass the number filter above.
-        if config["floor"] >= 1 or len(wordings) > 1 and numbered:
-            break
+    exact = {}  # of two wordings, none may bring a name past the file number that the other asks for
+    for wording in wordings if config["floor"] < 1 and not (numbered and len(wordings) > 1) else ():
         name = note_name(wording)
         if not name and not automatic and (len(wordings) > 1 or not words and not found) and _tokens(wording) <= STOPWORDS:
             name = wording.strip()
@@ -690,14 +687,11 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         if automatic and rows:
             one = [[row[0], fresh[row[1]], row[3], row[4], query] for row in rows] if len(rows) == 1 else []
             return one[:limit], spelled, stale, 0 if limit is None else max(0, len(one) - limit)
-        for row in rows:
-            exact.setdefault(row[1], row)
+        exact.update((row[1], row) for row in rows if row[1] not in exact)
         stale = 0
-    if exact:
-        bonus = 2 * BY_NAME + max((other[0] for other in found), default=0)
-        for row in exact.values():
-            row[0] += bonus
-        found = sorted(exact.values(), key=lambda row: -row[0]) + [row for row in found if row[1] not in exact]
+    for row in exact.values():
+        row[0] += 2 * BY_NAME + max((other[0] for other in found), default=0)
+    found = [*exact.values(), *(row for row in found if row[1] not in exact)]
     ratio = config["floor"] / FLOOR  # strict_floor of the user's settings moves the lines in the same proportion
     line = certain = _needed(query, words) * ratio if automatic and words else 0
     enough = WHOLE if about else 1 if person or words.keys().isdisjoint(light - aside) else 9

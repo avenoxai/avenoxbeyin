@@ -371,12 +371,12 @@ class SearchTest(unittest.TestCase):
         self.write("right.md", "Dosya 2026/481. Zirkon duruşma.")
         self.write("other.md", "Dosya 2026/512. D-68 zirkon duruşma.")
         self.write("general.md", "D-68 zirkon duruşma.")
-        for number, expected in (("2026/481", ["right"]), ("2026-999", [])):
-            with self.subTest(number=number, strict=True):
+        for number, expected in (("2026/481", ["right"]), ("2026-999", ["general"])):
+            with self.subTest(number=number, strict=True):  # no note of another case, but D-68 itself was asked for too
                 self.assertEqual(self.ids(number + " D-68"), expected)
             for query, also in ((number + " D-68", None), (number, "D-68"), ("D-68", number)):
                 with self.subTest(query=query, also=also):
-                    self.assertEqual(self.ids(query, False, also=also), expected or ["general"])
+                    self.assertEqual(self.ids(query, False, also=also), expected)
         self.assertEqual(set(self.ids("D-68")), {"other", "general"})
 
     def test_codes_names_and_grouped_numbers(self):
