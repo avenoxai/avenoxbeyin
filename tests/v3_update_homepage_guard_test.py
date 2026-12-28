@@ -115,6 +115,31 @@ class HomepageRollbackGuardTest(unittest.TestCase):
         self.assertEqual(outcome['result']['status'], 'uninstalled')
         self.assertTrue(fifo.exists())
 
+    def test_symlinked_scripts_folder_with_policy_allows_rollback(self):
+        self.write('notes/Ana.md', '---\nworkspace_homepage: true\n---\n# Ana\n')
+        shared = self.vault / 'shared/scripts/beyin_v3_homepages.py'
+        shared.parent.mkdir(parents=True)
+        new_bytes = b'HOMEPAGE_ROLLBACK_POLICY = 1\n# new\n'
+        old_bytes = b'HOMEPAGE_ROLLBACK_POLICY = 1\n# old\n'
+        shared.write_bytes(new_bytes)
+        backup = dict(schema=1, vault=str(self.vault), direction='update', operations=[
+            dict(scope='vault', name='shared/scripts/beyin_v3_homepages.py',
+                 old=self.updater.encode(old_bytes), new=self.updater.encode(new_bytes))])
+        (self.state / 'last-update.json').write_text(json.dumps(backup))
+        result = self.updater.rollback(self.vault, self.state)
+        self.assertEqual(result['status'], 'uninstalled')
+        self.assertEqual(shared.read_bytes(), old_bytes)
+
+        # Preserved behavior: a rollback target without the policy must still be blocked.
+        shared.write_bytes(new_bytes)
+        legacy_backup = dict(schema=1, vault=str(self.vault), direction='update', operations=[
+            dict(scope='vault', name='shared/scripts/beyin_v3_homepages.py',
+                 old=self.updater.encode(b'# legacy without policy\n'), new=self.updater.encode(new_bytes))])
+        (self.state / 'last-update.json').write_text(json.dumps(legacy_backup))
+        with self.assertRaisesRegex(ValueError, 'rollback blocked') as caught:
+            self.updater.rollback(self.vault, self.state)
+        self.assertIn('notes/Ana.md', str(caught.exception))
+
 
 if __name__ == '__main__':
     unittest.main()
