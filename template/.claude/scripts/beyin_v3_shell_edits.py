@@ -33,6 +33,8 @@ _SHELL = _pattern(rb'"name"\s*:\s*"(?:Bash|PowerShell)"')
 _RESULT_ID = _pattern(rb'"tool_use_id"\s*:\s*"([^"\\]{1,200})"')
 _QUOTE = _pattern(r'"|\'([^\'\n]*)\'')
 _DOUBLE_BODY = _pattern(r'(?:[^"\\\n]|\\.)*+')
+_POWERSHELL_DOUBLE_BODY = _pattern(r'(?:[^"`\n]|`.)*+')
+_POWERSHELL_QUOTED_ESCAPE = _pattern(r'`(["`$])')
 _POSIX_TOKEN = _pattern(r'(?:\\.|[^\s\'"`;|&<>(),=\\])+')
 _POWERSHELL_TOKEN = _pattern(r'[^\s\'"`;|&<>(),=]+')
 _ESCAPE = _pattern(r'\\(.)')
@@ -244,8 +246,9 @@ def antigravity_turn_commands(lines, *, powershell=None):
     return calls[::-1]
 
 
-def _quoted(command):
+def _quoted(command, powershell=False):
     """Skip escaped quotes already scanned in an unterminated double-quoted word."""
+    body = _POWERSHELL_DOUBLE_BODY if powershell else _DOUBLE_BODY
     position = dead = 0
     while found := _QUOTE.search(command, position):
         start, position = found.span()
@@ -254,7 +257,7 @@ def _quoted(command):
             continue
         if start < dead:
             continue
-        stop = _DOUBLE_BODY.match(command, start + 1).end()
+        stop = body.match(command, start + 1).end()
         if command.startswith('"', stop):
             yield start, stop + 1, command[start + 1:stop], True
             position = stop + 1
@@ -276,14 +279,18 @@ def markdown_tokens(command, powershell=False, *, scripts=None):
                 found.append(text)
 
     pieces, last = [], 0
-    for start, end, text, double in _quoted(command):
+    for start, end, text, double in _quoted(command, powershell):
         if powershell and double:
             text = text.replace(_HELD, "''")  # two apostrophes in a double-quoted word stay two
-        add(text if powershell or not double else _ESCAPE.sub(r'\1', text))
+            unescaped = _POWERSHELL_QUOTED_ESCAPE.sub(r'\1', text)
+        else:
+            unescaped = text if powershell or not double else _ESCAPE.sub(r'\1', text)
+        add(unescaped)
         flag = _INLINE_FLAG.search(command[max(0, start - 16):start]) if scripts is not None else None
         if flag:
-            # One level only; inside a POSIX double-quoted script only the shell's own escapes go.
-            script = text if powershell or not double else _POSIX_QUOTED_ESCAPE.sub(r'\1', text)
+            # One level only; inside a double-quoted script only the shell's own escapes go.
+            script = (_POWERSHELL_QUOTED_ESCAPE.sub(r'\1', text) if powershell and double
+                      else text if powershell or not double else _POSIX_QUOTED_ESCAPE.sub(r'\1', text))
             scripts.append((script, powershell or bool(
                 flag.group(1) or _POWERSHELL_CALL.search(command[max(0, start - 200):start]))))
         pieces.append(command[last:start])
