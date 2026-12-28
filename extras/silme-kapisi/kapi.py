@@ -670,7 +670,8 @@ def git(args, d, giris):
         kaynak_yerel = not adlar or YEREL_KAYNAK.match(adlar[0])
         # git checkout a.py de dalsız biçimdir. Klasör adı dal adı olabilir; yalnız / ile bitiyorsa yol sayılır. --ours çakışma çözer
         # Dal adında * ? [ olamaz (?dongu, for değişkenidir). İlk ad yolsa kalanlar da yoldur
-        ilk = [y for s in once if s.yazi in adlar[:1] for y in (s.yazi, *s.akis.yazilar)]  # for f in a.py b.py: değerler akıştadır
+        # for f in a.py b.py: değerler akıştadır. $(echo x | sed 's/[^a-z]//g') akışında ise sed deseni de durur, ona bakılmaz
+        ilk = adlar[:1] + [y for s in once if s.yazi in adlar[:1] and re.fullmatch(r'\$\w+|\?dongu', s.yazi) for y in s.akis.yazilar]
         dosya = not d.uzak and not uzun & {'--ours', '--theirs'} and any(
             re.search(r'[*[]|\?(?!dongu)', y) or (os.path.isdir if y.endswith('/') else os.path.isfile)(tam_yol(y, taban) or '') for y in ilk)
         if zorla or dosya or adlar and posixpath.normpath(adlar[0]) in ('.', ':/', ':') or kaynak_yerel and (son is not None or len(adlar) > 1):

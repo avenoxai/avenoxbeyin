@@ -404,6 +404,9 @@ class SilmeKapisiTest(unittest.TestCase):
                                ('for f in a.py belge/b.md; do git checkout $f; done', True), ('for f in *.py; do git checkout "$f"; done', True),
                                ('cd "$DEPO" && git checkout main', False), ('cd "$DEPO" && git checkout belge', False),
                                ('ssh ev \'cd "$DEPO" && git checkout a.py\'', False), ('for b in main belge; do git checkout $b; done', False),
+                               # dal adını temizleyen sed deseni dosya adı değildir
+                               ('git checkout -b "fix/$(echo "$B" | sed \'s/[^a-z]/-/g\')"', False),
+                               ("D=$(git branch | sed 's/^[* ]*//' | head -1); git checkout $D", False),
                                ('git -C belge checkout a.py', False), ('git -C belge checkout main', False), ('git checkout main *.py', False),
                                # klasörle aynı adlı dal günlük iştir; git tek başına yazılan adı önce dal sayar
                                ('git checkout belge', False), ('git checkout main', False), ('git checkout main a.py', False),
