@@ -468,6 +468,10 @@ class HandEditedTaskTest(NotesCase):
         self.assertEqual(self.engine.update_task('fatura', 2, {'status': 'done'})['status'], 'done')
         with self.assertRaisesRegex(ValueError, 'use task-create'):
             self.engine.note_create('notes/yeni.md', 'Zirkon', {'kind': 'Task'})
+        self.write('projeler/karga.md', '---\nkind: Task\n---\n---\nKarga listesi\n')
+        self.assertEqual(self.engine.sync()['warnings'], [])
+        self.assertEqual([record['source'] for record in self.engine.store.retrieve('karga', explicit=True)['records']],
+                         ['projeler/karga.md'])
 
 class TurkishDueDateTest(NotesCase):
     def task(self, due, extra=''):

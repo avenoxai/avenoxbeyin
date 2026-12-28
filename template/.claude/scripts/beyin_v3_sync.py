@@ -1591,8 +1591,9 @@ class SyncEngine:
         _check_record_depth(metadata, 'frontmatter')  # what is stored, every reader decodes
         SyncEngine._check_text_fields(text, metadata)
         if _marker(metadata.get('kind')) == 'task':
-            metadata['kind'] = 'task'  # `kind: Task`: every reader asks for the lowercase word
-            if body.lstrip().startswith('---'):
+            if not body.lstrip().startswith('---'):
+                metadata['kind'] = 'task'  # `kind: Task`: every reader asks for the lowercase word
+            elif metadata['kind'] == 'task':  # one that says Task stays the note it always was, and in search
                 raise ValueError('task has embedded frontmatter; reconcile metadata and body explicitly')
         return raw, metadata, body, privacy_warnings
 
