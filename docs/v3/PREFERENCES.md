@@ -194,7 +194,7 @@ Varsayılan kapalıdır, profil değiştirmek etkilemez. Açıkken tanınan anah
 
 ### Neyi tanır
 
-- Bilinen sağlayıcı anahtarları (`ghp_...`, Groq, xAI, Replicate, NVIDIA, Docker Hub, Supabase, `ya29.` ve benzeri), nerede geçerse geçsin.
+- Bilinen sağlayıcı anahtarları (`ghp_...`, Groq, xAI, Replicate, NVIDIA, Docker Hub, Supabase, Cloudflare, Vercel, `ya29.` ve benzeri), nerede geçerse geçsin.
 - Sonu sır adı olan atamalar: `OPENAI_API_KEY=...`, `DB_PASSWORD: ...`, `DbPassword = "..."`, `export`, `set`, `$env:`, `setx`, fish `set -x`. `API_KEY_COUNT`, `SSH_PRIVATE_KEY_PATH` ve `pad_token` gibi adlar sır sayılmaz.
 - `wp-config.php` içindeki `define('DB_PASSWORD', '...')` ve SQL'de `CREATE` ya da `ALTER` ile başlayan kullanıcı komutunun tırnaklı parolası.
 - `Authorization` başlığı, `<password>...</password>` gibi XML öğeleri (değer ayrı satırda ya da CDATA içinde olsa da), `curl -u kullanici:parola` ve `--proxy-user` (aynı seçenek üç kez yazılırsa üçüncüsü kalır).
