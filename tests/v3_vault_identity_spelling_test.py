@@ -3,14 +3,19 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 import unicodedata
 import unittest
+from unittest.mock import patch
 
 from v3_package_helpers import ROOT, build_package, inherited_env, isolated_env
 from v3_vault_rebind_test import CLI, INSTALLER, binding
+
+sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
+import beyin_v3_hermes as hermes  # noqa: E402
 
 NOTE = '---\nid: zebra-note\nkind: fact\nstatus: active\n---\nZebra protokolu toplantisi persembe.\n'
 
@@ -120,6 +125,38 @@ class VaultSpellingTest(unittest.TestCase):
         window = self.state / 'receipt-reminders' / (hashlib.sha256(session.encode()).hexdigest() + '.edited')
         window = json.loads(window.read_text(encoding='utf-8')) if window.exists() else None
         return writes, window, run('Stop').get('decision')
+
+    def test_a_clean_install_is_not_another_vault_to_doctor(self):
+        for vault in (self.typed, self.real):
+            report = self.ok(vault / 'beyin.py', 'doctor')['hook_paths']
+            self.assertEqual((report['status'], report.get('stale')), ('ok', None))
+        copy = self.base / 'Kopya'
+        shutil.copytree(self.real, copy)
+        report = self.ok(copy / 'beyin.py', 'doctor')['hook_paths']  # a copy still names the original
+        self.assertEqual({row['reason'] for row in report['stale']}, {'other_vault'})
+
+    def test_the_beyin_command_still_opens_after_a_change_under_the_other_spelling(self):
+        def launcher(vault, *args):
+            result = self.run_python(vault / 'beyin.py', *args)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        launcher(self.typed, 'launcher', 'install', '--default', 'claude')
+        launcher(self.real, 'launcher', 'configure', '--default', 'codex')
+        launcher(self.typed, 'user-launch', '--version')  # as the command calls it
+
+    def test_a_local_hermes_turn_in_the_vault_gets_context(self):
+        folders = [self.real / 'notes', self.real, self.base]
+        hooks = hermes.make_hooks(self.typed, self.state, is_viewer_submission=lambda: True,
+                                  submission_cwd=lambda: str(folders.pop()))
+        with patch.object(hermes, 'run_hook', return_value='ctx'):
+            answers = [hooks['pre_llm_call'](session_id='s', platform='cli', user_message='m') for _ in range(3)]
+        self.assertEqual(answers, [None, {'context': 'ctx'}, {'context': 'ctx'}])
+
+    def test_kapi_set_up_under_the_other_spelling_is_this_vaults(self):
+        (self.base / 'home/.claude').mkdir(parents=True, exist_ok=True)
+        done = self.run_python(self.typed / 'beyin.py', 'kapi', 'kur')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.ok(self.real / 'beyin.py', 'doctor')['global_bridge_paths']['status'], 'ok')
 
     def test_an_editor_edit_counts_under_either_spelling(self):
         # The hook is pinned to the typed spelling; a client reports the stored one as its cwd.

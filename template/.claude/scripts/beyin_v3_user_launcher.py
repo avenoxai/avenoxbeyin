@@ -355,6 +355,8 @@ def manage_locked(vault, opt, directory, config, report):
         data = json.loads(config.read_text(encoding='utf-8-sig')) if exists else {}
         if not isinstance(data, dict):
             raise ValueError('Kullanıcı ayarı okunamadı: ' + str(config))
+    if exists and same_vault(data.get('vault'), vault):
+        vault = Path(data['vault'])  # the command names this spelling: another one would lock it out
     # Settings of a vault that is gone from its recorded path are free for this vault.
     moved = exists and not same_vault(data.get('vault'), vault)
     if moved and not vault_gone(data.get('vault')):
