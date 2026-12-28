@@ -557,6 +557,32 @@ class LeadingGlobalOptionsTest(unittest.TestCase):
                     self.assertEqual(result.returncode, 1, result.stdout)
                     self.assertIn('başka bir kasaya ait', json.loads(result.stderr)['message'])
                     self.assertEqual(snapshot(state), before)
+    def test_leading_state_and_vault_flags_allow_update_rebind_state(self):
+        vault_old, state_moved = self.second_vault('tasinacak-kasa')
+        synced = run_python(vault_old / 'beyin.py', ['--state', str(state_moved), 'sync'], vault_old, self.env)
+        self.assertEqual(synced.returncode, 0, synced.stderr)
+        vault_new = self.root / 'tasinmis-kasa'
+        vault_old.rename(vault_new)
+        missing = str(self.root / 'missing.zip')
+        for leading in (['--vault', str(vault_new)], ['--state', str(state_moved)]):
+            with self.subTest(leading=leading):
+                result = run_python(
+                    vault_new / 'beyin.py',
+                    [*leading, '--json', 'update', '--plan', '--rebind-state', '--package', missing],
+                    vault_new, self.env,
+                )
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                payload = json.loads(result.stderr)
+                self.assertEqual(payload.get('error'), 'FileNotFoundError', payload)
+                self.assertNotIn('başka bir kasaya ait', payload.get('message', ''))
+        for args in (
+            ['--state', str(state_moved), '--json', 'update', '--dismiss', '9.9.9'],
+            ['--state', str(state_moved), '--json', 'update', '--plan', '--package', './--rebind-state'],
+        ):
+            with self.subTest(refused=args):
+                refused = run_python(vault_new / 'beyin.py', args, vault_new, self.env)
+                self.assertEqual(refused.returncode, 1, refused.stdout + refused.stderr)
+                self.assertIn('başka bir kasaya ait', json.loads(refused.stderr)['message'])
     def test_own_state_is_recognized_without_the_engine(self):
         entry = load_entry()
         def broken():
