@@ -1450,21 +1450,22 @@ def incele(komut, args):
                 if not args.yeniden:
                     raise Hata(f"Kayıtlı cevap okunamadı: {yol}: beklenen biçimde değil. Dosyayı başka yere taşıyıp "
                                "yeniden çalıştır; yalnız o dilim yeniden sorulur.") from None
-        kayit = {"durum": "atlandi", "hata": "kota dolduğu için çağrılmadı"}
-        if not dur.is_set():
-            istem = istem_kur(govde, dilim["dosya"], plan, dilim, args.dil, tarz, motor)
-            kayit = tek_cagri(program, model, istem, klasor, dilim["dosya"], sonuc_kok,
-                              ad, args.zaman_asimi, **ek)
-            if kayit.get("kota"):
-                dur.set()
-            if okunan and kayit["durum"] == "tamam" and bulgulari_cikar(kayit, dilim, plan["saatli"])[0] is None:
-                kayit.update(durum="cevap_okunamadi", hata="yeni cevap okunamadı")
-            if kayit["durum"] == "tamam" or not okunan:
-                yol.write_text(json.dumps(kayit, ensure_ascii=False, indent=1), encoding="utf-8")
-            with kilit:
-                print(f"  dilim {dilim['no']}: {kayit['durum']}" + (" (IHLAL)" if kayit["ihlal"] else ""), flush=True)
-        if okunan and kayit["durum"] != "tamam":  # başarısız --yeniden eldeki cevabı silmez
-            return dilim, {**eski, "durum": "yenilenemedi", "hata": f"{kayit['hata']}; eski cevap kullanıldı"}, okunan
+
+        def eskisi(neden):  # başarısız --yeniden eldeki cevabı silmez
+            return dilim, {**eski, "durum": "yenilenemedi", "hata": f"{neden}; eski cevap kullanıldı"}, okunan
+        if dur.is_set():
+            neden = "kota dolduğu için çağrılmadı"
+            return eskisi(neden) if okunan else (dilim, {"durum": "atlandi", "hata": neden}, None)
+        istem = istem_kur(govde, dilim["dosya"], plan, dilim, args.dil, tarz, motor)
+        kayit = tek_cagri(program, model, istem, klasor, dilim["dosya"], sonuc_kok,
+                          ad, args.zaman_asimi, **ek)
+        if kayit.get("kota"):
+            dur.set()
+        with kilit:
+            print(f"  dilim {dilim['no']}: {kayit['durum']}" + (" (IHLAL)" if kayit["ihlal"] else ""), flush=True)
+        if okunan and (kayit["durum"] != "tamam" or bulgulari_cikar(kayit, dilim, plan["saatli"])[0] is None):
+            return eskisi(kayit.get("hata") or "yeni cevap okunamadı")
+        yol.write_text(json.dumps(kayit, ensure_ascii=False, indent=1), encoding="utf-8")
         return dilim, kayit, None
 
     with _caffeinate(), ThreadPoolExecutor(max(1, args.paralel)) as havuz:
