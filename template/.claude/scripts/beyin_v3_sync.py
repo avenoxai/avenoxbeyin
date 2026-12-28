@@ -34,7 +34,7 @@ from beyin_v3 import (MAX_RECORD_DEPTH, _check_record_depth,  # the bound Memory
                       _near_visibility, _status_word, _untrusted, unread_due_date, PRIVACY_TAG_KEYS,
                       _receipt_lf, _receipt_same_summary, inside_nested_checkout, sensitive_fold,
                       _marker, _path_redirected, _plain_link, _rejection_kind, agent_sync_warnings, normalize_privacy_metadata, normalize_trust_metadata, rejected_dependents, resolve_supersedes)
-from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES, scan_skips_dir, scan_skips_file, stamped_copy
+from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES, captured_files, scan_skips_dir, scan_skips_file, stamped_copy
 from beyin_v3_index import (applied_keys, dir_key, exclusions as index_exclusions, path_excluded,
                             prune as prune_excluded, root_applied_keys, root_keys)
 from beyin_v3_hygiene import FRONT_LIMIT, _nfc, note_text, read_head, sensitive_excluded, sensitive_source, untitled
@@ -1617,7 +1617,7 @@ class SyncEngine:
             unreadable_dirs.append(('' if relative == '.' else relative, type(error).__name__))
 
         for directory, dirs, files in os.walk(self.root, followlinks=False, onerror=unlisted):
-            if Path(directory) != self.root and ('.git' in dirs or '.git' in files):
+            if Path(directory) != self.root and ('.git' in dirs or '.git' in files or captured_files(directory)):
                 dirs.clear()
                 continue
             dirs[:] = sorted(d for d in dirs if not scan_skips_dir(d, sensitive_excluded) and not (Path(directory) / d).is_symlink())
