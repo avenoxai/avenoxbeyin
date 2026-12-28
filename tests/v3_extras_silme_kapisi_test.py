@@ -380,6 +380,12 @@ class SilmeKapisiTest(unittest.TestCase):
                                ('git checkout *.py', True), ('git checkout "belge/*.md"', True), ('git checkout a.py silinmis.py', True),
                                (f'cd /; git -C "{depo}" checkout a.py', True), ('git -C belge checkout b.md', True), ('git -C .. -C depo checkout a.py', True),
                                ('git -C $DEPO checkout a.py', True), ('for b in main dev; do git checkout $b; done', False),
+                               # gidilen klasör bilinmiyorsa yol başlanan klasörde aranır; döngü değişkeninin değerlerine bakılır
+                               ('cd "$(git rev-parse --show-toplevel)" && git checkout a.py', True), ('cd $DEPO; git checkout belge/b.md', True),
+                               ('cd "$DEPO" && cd belge && git checkout b.md', True), ('pushd belge && ls && popd && git checkout a.py', True),
+                               ('for f in a.py belge/b.md; do git checkout $f; done', True), ('for f in *.py; do git checkout "$f"; done', True),
+                               ('cd "$DEPO" && git checkout main', False), ('cd "$DEPO" && git checkout belge', False),
+                               ('ssh ev \'cd "$DEPO" && git checkout a.py\'', False), ('for b in main belge; do git checkout $b; done', False),
                                ('git -C belge checkout a.py', False), ('git -C belge checkout main', False), ('git checkout main *.py', False),
                                # klasörle aynı adlı dal günlük iştir; git tek başına yazılan adı önce dal sayar
                                ('git checkout belge', False), ('git checkout main', False), ('git checkout main a.py', False),
