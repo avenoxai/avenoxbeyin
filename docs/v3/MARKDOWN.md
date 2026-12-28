@@ -163,8 +163,8 @@ Değer şu sırayla aranır, ilk uyan kural geçerlidir:
 5. Yalnız dosya adıysa, o adı taşıyan tek not.
 
 Birden çok not uyarsa, hedef yoksa, not kendini gösteriyorsa veya notlar birbirini halka halinde emekli ediyorsa hiçbir
-şey emekli olmaz. `sync` ve `doctor` nedenini gösterir (JSON: `supersedes_issues`, `supersedes`), çıkış durumu
-değişmez. Düzeltmek için `id` veya tam yol yaz ve `sync` çalıştır.
+şey emekli olmaz. `sync` ve `doctor` nedenini gösterir (JSON: `supersedes_issues`, `supersedes`), `note-create` yazdığı
+notunkini `warnings` içinde verir; çıkış durumu değişmez. Düzeltmek için `id` veya tam yol yaz ve `sync` çalıştır.
 
 Eşleşme her `sync` sırasında yeniden hesaplanır. Yalnız dosya adı yazdıysan sonradan eklenen aynı adlı bir not eşleşmeyi
 bozabilir ve eski not geri döner. Kasa köküne eklenen aynı adlı not ise tam yol sayılır: uyarı çıkmadan o emekli olur,

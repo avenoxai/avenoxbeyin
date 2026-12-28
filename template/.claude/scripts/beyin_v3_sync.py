@@ -1331,10 +1331,11 @@ class SyncEngine:
             if conflicts:
                 report.update(conflicts=conflicts[:20], conflict_count=len(conflicts))
         else:
-            own = [w for w in warnings if w.get('source') == created]
+            # A replacement that names no note leaves the old one in search: say it in the answer of the write.
+            own = [w for w in (*warnings, *result.get('supersedes_issues', ())) if w.get('source') == created]
             rest = [w for w in warnings if w.get('source') != created]
             output.update(warnings=own, conflicts=[])
-            report = {'status': result['status'], 'warnings': own + rest[:5], 'warning_count': len(warnings),
+            report = {'status': result['status'], 'warnings': own + rest[:5], 'warning_count': len(own + rest),
                       'conflicts': conflicts[:5], 'conflict_count': len(conflicts),
                       'truncated': len(rest) > 5 or len(conflicts) > 5}
         if withheld:
