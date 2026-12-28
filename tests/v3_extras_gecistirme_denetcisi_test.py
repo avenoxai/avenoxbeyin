@@ -87,7 +87,7 @@ class GecistirmeDenetcisiTest(unittest.TestCase):
         for mesaj in ('Lint hataları ana dalda da var.', 'Bu hatanın bizimle ilgisi yok.', 'Uygulama ana dalda da çöküyor.'):
             with self.subTest(mesaj):
                 self.assertIn('block', self.calistir(last_assistant_message=mesaj))
-        for mesaj in ('Derleme hatasız bitti.', 'Hatay şubesi ve muhatap eklendi.'):
+        for mesaj in ('Derleme hatasız bitti.', 'Hatay şubesi ve muhatap eklendi.', 'Hataylı ekiple görüştük.'):
             with self.subTest(mesaj):
                 self.assertEqual(self.calistir(last_assistant_message=mesaj), '')
     def test_ingilizce_ariza_da_sorulur(self):

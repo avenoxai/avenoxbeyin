@@ -24,7 +24,7 @@ import time
 MODEL = 'opus'  # küçük model ölçümde yetmedi (README)
 SURE = 15  # sn; ayardaki kanca süresi bundan uzun olmalı
 ARIZA = re.compile(
-    r"düş(?:tü|en|üyor)|\bhata(?!sız|y\b)|takıl|çök(?:tü|müş|üyor)|zaman aşımı|başarısız|durmuş|bozul|bozuk"
+    r"düş(?:tü|en|üyor)|\bhata(?:sı|yı|lı|lar|ları|nın)?\b|takıl|çök(?:tü|müş|üyor)|zaman aşımı|başarısız|durmuş|bozul|bozuk"
     r"|yanlış (?:git|yaz|kay|seç|aç)|gitmemiş|çalışmıyor|kopmuş|donmuş|donuyor"
     r"|\bfail|\berrors?\b|\bcrash|\bbroken?\b|\bhangs?\b|\bhung\b|\bstuck\b|\btime(?:d |-)?outs?\b|\bflak[ey]"
     r"|(?:not|n['’]t) work", re.I)
