@@ -365,6 +365,36 @@ class InventoryTest(WebFixture):
         self.assertIn('on yuz/stil.md', names['Kurallar'])
         self.assertEqual([name for name in names['Skill’ler'] if name.startswith('ara')], ['ara'])
 
+    def test_inventory_skips_unreadable_top_level_config_folders(self):
+        self.write('.claude/rules/ok.md', 'Fixture text')
+        self.write('.claude/skills/ara/SKILL.md', 'Fixture text')
+        self.write('.claude/commands/kok.md', 'Fixture text')
+        vault = self.vault.resolve()
+        blocked = {(vault / '.claude/skills').resolve(), (vault / '.claude/commands').resolve()}
+        real_iterdir = Path.iterdir
+
+        def guarded_iterdir(path):
+            if path.resolve() in blocked:
+                raise PermissionError('denied')
+            return real_iterdir(path)
+
+        with patch.object(Path, 'iterdir', autospec=True, side_effect=guarded_iterdir):
+            categories = inventory(vault, self.state)['kategoriler']
+            api_categories = self.api('envanter')['kategoriler']
+        for data in (categories, api_categories):
+            rules = [row['ad'] for row in data['Kurallar'] if row['grup'] == 'Kasa']
+            self.assertIn('ok.md', rules)
+            self.assertEqual([row['ad'] for row in data['Skill’ler'] if row['grup'] == 'Kasa'], [])
+            self.assertEqual([row['ad'] for row in data['Komutlar'] if row['grup'] == 'Kasa'], [])
+
+        if os.name != 'nt' and os.geteuid() != 0:
+            for folder in blocked:
+                os.chmod(folder, 0)
+                self.addCleanup(os.chmod, folder, 0o700)
+            categories = inventory(vault, self.state)['kategoriler']
+            rules = [row['ad'] for row in categories['Kurallar'] if row['grup'] == 'Kasa']
+            self.assertIn('ok.md', rules)
+
     def test_inventory_authentication_sources_and_withheld_previews(self):
         (self.client / 'settings.json').write_text(json.dumps({
             'hooks': {'Stop': [{'command': 'private-hook-argument'}]},
