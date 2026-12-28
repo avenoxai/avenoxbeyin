@@ -403,6 +403,30 @@ class RequestTest(IngestCase):
         self.assertNotIn('None', content)
         self.assertNotIn('None', self.save({'title': 'Baslik', 'text': None}).read_text(encoding='utf-8'))
 
+    def test_json_falsy_scalars_zero_and_false_are_accepted(self):
+        cases = (
+            (b'{"text": 0}', '# 0', '0'),
+            (b'{"text": false}', '# False', 'False'),
+            (b'{"title": 0}', '# 0', ''),
+            (b'{"title": false}', '# False', ''),
+        )
+        for body, expected_heading, expected_body in cases:
+            with self.subTest(body=body):
+                status, response = self.post_in_memory(body)
+                self.assertEqual(status, 201, response)
+                content = (self.vault / response['file']).read_text(encoding='utf-8')
+                self.assertIn(expected_heading, content)
+                if expected_body:
+                    self.assertTrue(content.endswith('\n' + expected_body + '\n'), content)
+        status, response = self.post_in_memory(b'{"text": 0}', 'text/plain; charset=utf-8')
+        self.assertEqual(status, 201, response)
+        plain_content = (self.vault / response['file']).read_text(encoding='utf-8')
+        self.assertTrue(plain_content.endswith('\n0\n'), plain_content)
+        for body in (b'{"url": 0}', b'{"url": false}'):
+            with self.subTest(url_body=body):
+                status, response = self.post_in_memory(body)
+                self.assertEqual((status, response['error']), (400, 'missing_fields'))
+
     def test_media_type_controls_decoding_and_fallback(self):
         for kind, expected in [('Application/JSON; charset=utf-8', 'capture'),
                                ('text/plain; profile="application/json"', '"capture"')]:
