@@ -63,7 +63,8 @@ Baştaki alanların hiçbiri zorunlu değildir. Düz bir Markdown dosyası da t�
 - Boş `project`, `kind`, `status` ve `updated_at` yok sayılır (`project: []` de boştur). Tek öğeli liste (`status: [aktif]`)
   o değer olarak okunur. Uzun liste veya sayı yazılırsa not indekse girmez.
 - `id` ve `supersedes` içindeki tam sayı metin sayılır: `id: 202300005` ile `id: "202300005"` aynıdır.
-- Diğer alanlar (`tags` dahil) notla birlikte saklanır, `context` aramasında eşleşmez.
+- Görevin `next_action` ve `completion_criterion` alanları ile `project` adı da aranır. Diğer alanlar (`tags` dahil)
+  notla birlikte saklanır, `context` aramasında eşleşmez.
 - Son kullanma tarihi alanı yoktur: `valid_until` gibi bir alan notu gizlemez. Eskiyen notu `status: retired` veya
   yeni notta `supersedes` ile çıkar.
 

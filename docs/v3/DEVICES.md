@@ -94,7 +94,7 @@ görülür:
 
 ### `unsafe_incoming`
 
-`unsafe_paths` her yolun nedenini yazar:
+`unsafe_paths` ilk 30 yolu nedeniyle yazar, toplam sayı `unsafe_count` içindedir:
 
 | Neden | Ne geliyor |
 | --- | --- |

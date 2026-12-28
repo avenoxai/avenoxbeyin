@@ -662,6 +662,8 @@ class OfflineUpdateTest(InstalledUpdate):
         self.assertEqual(changed['custom_product_preference'], data['custom_product_preference'])
         changed['post_update_user_preference'] = 'kept'
         config.write_text(json.dumps(changed, ensure_ascii=False), encoding='utf-8')
+        edited_mtime = config.stat().st_mtime
+        self.assertGreater(edited_mtime, 1500000000)
         agents.write_bytes(b'# Kendi kural\xc4\xb1m\r\n\r\n' + agents.read_bytes().replace(b'\n', b'\r\n'))
         claude.write_bytes(claude.read_bytes() + b'\nKendi satirim.\n')
         expected = agents.read_bytes(), claude.read_bytes()
@@ -672,12 +674,11 @@ class OfflineUpdateTest(InstalledUpdate):
             self.rollback()
         self.assertEqual(self.snapshot(), before)
         agents.write_bytes(expected[0])
-        recent = time.time() - 5
         self.assertEqual(self.rollback()['status'], 'rolled_back')
         self.assertEqual(self.version(), '3.0.0')
         self.assertEqual((agents.read_bytes(), claude.read_bytes()), expected)
         self.assertEqual(json.loads(config.read_bytes()), data | {'post_update_user_preference': 'kept'})
-        self.assertGreater(config.stat().st_mtime, recent)
+        self.assertGreaterEqual(config.stat().st_mtime, edited_mtime)
         self.assertEqual(core.stat().st_mtime, 1500000000)
 
     def test_interrupted_apply_keeps_old_version_and_recovers_once(self):

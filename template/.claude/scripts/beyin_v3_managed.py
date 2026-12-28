@@ -544,8 +544,8 @@ OTHER_HOOKS_NOTE = (
     "Bu olaylarda Beyin'in kancası başka bir aracın kancasıyla birlikte çalışır; Beyin o kancalara dokunmaz. "
     "Öbür kanca da bir hafıza motoruysa her istemde bağlam iki kez eklenir ve Stop iki kez durup iki ayrı "
     "kayıt (receipt) ister. Seçenekler: ikisini birlikte çalıştırmak; öbür motorun bu olaylardaki "
-    "girdilerini kendiniz kaldırmak; Claude Code ya da Codex'te kasa kökündeki .beyin-parts.json dosyasında "
-    "hooks/claude ya da hooks/codex için \"off\" (Beyin kaydını kaldırır) veya \"replaced\" (kanca dosyasını "
+    "girdilerini kendiniz kaldırmak; Claude Code ya da Codex'te kasa kökündeki .beyin-parts.json dosyasının "
+    "\"parts\" bölümünde hooks/claude ya da hooks/codex için \"off\" (Beyin kaydını kaldırır) veya \"replaced\" (kanca dosyasını "
     "kendi dağıtıcınız yönetir) yazıp kurulumu ya da güncellemeyi yeniden çalıştırmak; Antigravity'de "
     "Beyin'in kancasını harnesses/antigravity bileşenini hariç tutarak kapatmak.")
 

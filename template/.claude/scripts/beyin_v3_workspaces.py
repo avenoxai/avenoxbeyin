@@ -14,7 +14,7 @@ import re
 import unicodedata
 import uuid
 
-from beyin_v3 import _scope_folder_exists, _scope_key, _scope_path
+from beyin_v3 import _scope_folder_exists, _scope_key, _scope_path, sensitive_excluded
 import beyin_v3_projects as projects
 try:
     from beyin_v3 import load_json
@@ -447,6 +447,10 @@ def plan_workspace(vault_root, workspace_id, kind="general", name=None, descript
     planned = {}
     default_project_dir = _workspace_path(vault_root, f"{parent}/{workspace_id}", planned)
     default_note_dir = _workspace_path(vault_root, f"notes/{workspace_id}", planned)
+    if not resume and sensitive_excluded(workspace_id):  # sync would never read a note in these folders
+        raise ValueError(f"workspace ID {workspace_id} names a sensitive directory excluded from the memory index: "
+                         f"nothing in {default_project_dir} or {default_note_dir} would be searched. "
+                         "Choose another ID; --name can keep the word")
 
     if isinstance(sources, str):
         sources = [s.strip() for s in sources.split(",") if s.strip()]

@@ -42,7 +42,7 @@ dosyasına da bak.
 | `legacy writer lock is active` | Bir V2 özeti sürüyor. Bitmesini bekle, yeniden çalıştır. |
 | `legacy writer inflight sentinel` veya `legacy writer lock directory` | Bütün cihazlarda V2 işlerinin bittiğini kontrol et. Etkin kilidi silme. Bekleyip tekrar dene. |
 | Okunamayan, bağlantı olan veya beklenmeyen bir kilit | Mesajdaki yolun iznini düzelt ya da yabancı dosyayı `.claude/scripts/.state` dışına taşı. |
-| `source or legacy state changed during migration` | Geçiş sırasında bir not veya V2 kaydı değişti. Yazan uygulamayı kapat, yeniden çalıştır. |
+| `source or legacy state changed during migration` | Kurulum bitmeden bir not veya V2 kaydı değişti. Yazan uygulamayı kapat, not klasöründe `python3 beyin.py rollback` çalıştır, sonra kurucuyu yinele. `rollback` yalnız yarım kurulumu geri alır, notların kalır. |
 
 Kurulum sonucundaki `orphaned_legacy_state`, yarım kalmış eski V2 özetlerini listeler: o oturumun özeti
 büyük olasılıkla `daily/` içine hiç yazılmadı. `stale_legacy_locks`, V2'den kalan eski ve boş kilit

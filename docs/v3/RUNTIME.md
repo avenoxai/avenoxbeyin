@@ -22,7 +22,7 @@ python3 beyin.py moc --folder notes/kariyer
 ### Çalışma alanı
 
 - Ad, tür, yaşam döngüsü, kural dosyası, not kökleri ve kurulum durumu kasa kökündeki `.beyin-workspaces.json` dosyasındadır. Klasör bağlantıları `.beyin-projects.json` içindeki `folders` haritasında kalır; kaynaklar her okumada bu haritadan türetilir. Kaydı olmayan projeler `registered: false` ile listelenir. Bozuk ya da daha yeni şemalı kayıt dosyası değiştirilmez.
-- `provision <id>` klasörleri, `Kurallar.md` ve `MOC.md` şablonlarını oluşturur, klasörleri bağlar ve doğrular. Var olan dosya korunur. Proje klasörü kasadaki proje üst klasörünün altında açılır (sırayla `projects`, `Projeler`, `🏰 300-Projects` gibi adlar aranır); hiçbiri yoksa `projects/<id>` olur. `--source` verilse de bu klasör ve not kökü bağlanır (`plan` çıktısındaki `bindings`).
+- `provision <id>` klasörleri, `Kurallar.md` ve `MOC.md` şablonlarını oluşturur, klasörleri bağlar ve doğrular. Var olan dosya korunur. Proje klasörü kasadaki proje üst klasörünün altında açılır (sırayla `projects`, `Projeler`, `🏰 300-Projects` gibi adlar aranır); hiçbiri yoksa `projects/<id>` olur. `--source` verilse de bu klasör ve not kökü bağlanır (`plan` çıktısındaki `bindings`). `finans`, `musteriler` gibi [aranmayan bir klasör adı](PREFERENCES.md#hassas-klasörlerin-korunması) olacak kimlik kabul edilmez; o sözcüğü `--name` ile ver.
 - Kurulum başlarken `provision.status: pending` yazılır. Hatada yalnız bu denemenin kendi dosyaları, boş klasörleri, bağlantıları ve kaydı geri alınır. Geri alınamayan kalırsa durum `failed` olur ve `reconciliation` ne kaldığını söyler; aynı komut kaldığı yerden tamamlar.
 - `disconnect <id> --source <klasör>` yalnız bağlantıyı kaldırır; klasöre ve notlara dokunmaz. `archive` kapsamı değiştirmez, alanı listeden gizler (`list --all` gösterir, `unarchive` geri getirir).
 
@@ -307,7 +307,7 @@ Katkıcılar için motor çağrıları:
 | `history(record_id, audience)` | Kaydın sürümleri, sıra numarasıyla. |
 | `optional_provider()` | Açıkça sağlayıcı verilmezse `None`. |
 
-`updated_at` boşsa `updated`, `modified`, `last_modified`, `date_modified` alanlarından ISO tarihle başlayan ilki kullanılır. Dosya zamanı kullanılmaz, çünkü eşitleme araçları onu değiştirir.
+`updated_at` boşsa `updated`, `modified`, `last_modified`, `date_modified` alanlarından okunabilen ilk tarih kullanılır (`20.12.2026` da olur). Dosya zamanı bu alana yazılmaz, çünkü eşitleme araçları onu değiştirir; yalnız arama iki nottan hangisinin yeni olduğuna bakarken ve birinde tarih yoksa kullanılır.
 
 ## Geçmiş ve saklama süresi
 
@@ -368,7 +368,7 @@ Bir satır, notun saklanan bütün sürümlerini görmene izin varsa ve not hass
 
 Terminal `Kayıt kanıtı: <durum>` yazar; `verified` dışındakiler `Uyarı:` ile başlar.
 
-`checkpoint` ayrıca `touched` ile oturumun değiştirdiği en çok 20 görünür notu ve kalanın sayısını (`more`) verir; karta yazmaz. Oturumun önceki kartı doğrulanmış biçimde arşivdeyse `previous_card_archived: true` ekler; bunun için o ayın ve toplam 8 MiB'a kadar önceki 12 ayın arşivine bakar. `companion-compact`, son 45 dakikada etkin olan oturumun kartını canlı dosyada bırakır.
+`checkpoint` ayrıca `touched` ile oturumun değiştirdiği en çok 20 görünür notu ve kalanın sayısını (`more`) verir; karta yazmaz. Oturumun önceki kartı doğrulanmış biçimde arşivdeyse `previous_card_archived: true` ekler; bunun için o ayın ve toplam 8 MiB'a kadar önceki 12 ayın arşivine bakar. `companion-compact`, son 45 dakikada etkin olan oturumun kartını ve son iki saatte yazılan kartları canlı dosyada bırakır.
 
 ### Dosyası
 

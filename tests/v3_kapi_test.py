@@ -445,6 +445,11 @@ class LinkTest(InstalledBase):
             self.assertIn(expected, text)
         with patch.object(kapi, '_state_writable', return_value=False):
             self.assert_refused(self.app, 'unavailable')
+            for name in ('Ödeme Servisi', None):  # the line to type keeps the project name that was asked for
+                with self.assertRaises(kapi.KapiError) as caught:
+                    self.link(self.app, name=name)
+                self.assertTrue(str(caught.exception).endswith(
+                    kapi.command_hint(self.vault, 'bagla', str(self.app), *(('--ad', name) if name else ()))))
         self.assertEqual(kapi.read_links(self.state), [])
 
     def test_a_folder_or_link_changed_while_the_window_is_open_is_not_overwritten(self):  # KR2 #8

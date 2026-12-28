@@ -284,11 +284,77 @@ raise SystemExit(install_v3.main())
         self.assertEqual(self.interrupted('exit'), (9, True), 'the fault must hit after the hooks are written')
         self.assertEqual(self.saved(), {'schema': 1, 'excluded_dirs': ['Wallet']})
 
+    def test_a_resumed_install_has_the_list_before_it_writes_the_hooks(self):
+        self.new_vault('Wallet')
+        script = '''
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import install_v3
+target, real = sys.argv[2], os.replace
+def replace(source, destination):
+    if str(destination).replace(os.sep, '/').endswith(target):
+        os._exit(9)
+    return real(source, destination)
+os.replace = replace
+sys.argv = ['install_v3.py'] + sys.argv[3:]
+raise SystemExit(install_v3.main())
+'''
+        def stopped_at(name, *options):
+            done = subprocess.run([sys.executable, '-c', script, str(INSTALLER.parent), name, '--vault', str(self.vault),
+                                   '--state', str(self.state), '--version', '3.0.0', *options],
+                                  capture_output=True, env=self.env, cwd=str(self.base), timeout=120)
+            self.assertEqual(done.returncode, 9, done.stderr)
+
+        stopped_at('.claude/settings.local.json')
+        self.assertTrue((self.state / 'update-journal.json').exists())
+        other = self.base / 'baska-kasa'
+        other.mkdir()
+        refused = run_here(INSTALLER, ['--vault', other, '--state', self.state, '--version', '3.0.0',
+                                       '--index-exclude-dir', 'Projects'], self.base, self.env)
+        self.assertEqual(refused.returncode, 1, refused.stdout)
+        self.assertFalse((self.state / 'index.json').exists(), "another vault's stopped install")
+        stopped_at('.claude/settings.local.json', '--index-exclude-dir', 'Wallet')
+        self.assertEqual(self.saved(), {'schema': 1, 'excluded_dirs': ['Wallet']})
+        resumed = self.installer('--index-exclude-dir', 'Wallet')
+        self.assertTrue(resumed['install_resumed'])
+        self.assertEqual(resumed['index_exclusions'], {'excluded_dirs': ['Wallet']})
+
     def test_a_list_that_cannot_be_written_stops_the_install_before_the_hooks(self):
         self.new_vault('Wallet')
         self.assertEqual(self.interrupted('disk_full'), (1, False), 'no hook may run without the list')
         self.assertFalse((self.state / 'index.json').exists())
         self.assertFalse((self.vault / 'beyin.py').exists())
+
+    def test_refused_install_never_writes_index_exclusions_to_another_vaults_state(self):
+        self.new_vault('Projects', name='vault-a')
+        self.installer()
+        self.beyin('sync')
+        self.assertFalse((self.state / 'index.json').exists())
+        state_before = snapshot(self.state)
+        vault_b = self.base / 'vault-b'
+        vault_b.mkdir()
+        done = run_here(
+            INSTALLER,
+            ['--vault', vault_b, '--state', self.state, '--version', '3.0.0',
+             '--index-exclude-dir', 'Projects', '--index-exclude-root-dir', 'Projects'],
+            self.base, self.env,
+        )
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        combined = (done.stdout + done.stderr).decode('utf-8', errors='replace')
+        self.assertIn('State is bound to another vault path', combined)
+        self.assertFalse((self.state / 'index.json').exists())
+        self.assertFalse((self.state / 'index-root.json').exists())
+        self.assertEqual(snapshot(self.state), state_before)
+
+        bad_component = run_here(
+            INSTALLER,
+            ['--vault', self.vault, '--state', self.state, '--version', '3.0.0',
+             '--exclude-component', 'no-such-component', '--index-exclude-dir', 'Projects'],
+            self.base, self.env,
+        )
+        self.assertNotEqual(bad_component.returncode, 0, bad_component.stdout + bad_component.stderr)
+        self.assertFalse((self.state / 'index.json').exists())
+        self.assertEqual(snapshot(self.state), state_before)
 
 if __name__ == '__main__':
     unittest.main()

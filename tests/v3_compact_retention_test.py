@@ -374,6 +374,10 @@ class BackupTest(Base):
         recovered = self.root / 'recovered.md'
         args = ['--vault', str(self.vault), '--name', 'Threads.md', '--output', str(recovered)]
         script = ROOT / 'scripts/restore_v3_compact_backup.py'
+        # A piped Windows console has a legacy code page, which cannot hold the archive's name.
+        listed = run_python(script, args[:4], self.root, inherited_env(PYTHONIOENCODING='cp1252'))
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        self.assertEqual([row['archive'] for row in json.loads(listed.stdout)], [OCTOBER, OCTOBER])
         result = run_python(script, args, self.root, inherited_env())
         self.assertEqual(result.returncode, 2)
         self.assertIn(b'--output', result.stderr)  # it needs --sha256 beside it

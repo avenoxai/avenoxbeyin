@@ -254,7 +254,10 @@ def finalize_migration(vault_root, state_dir, plan):
         return plan['previous']
     sources, states = _inventory(vault)
     if any(sources.get(name) != digest for name, digest in plan['sources'].items()) or states != plan['legacy_state']:
-        raise RuntimeError('source or legacy state changed during migration; no success receipt')
+        # The pending journal keeps this plan: a rerun or recover meets the same difference every time.
+        raise RuntimeError('source or legacy state changed during migration; no success receipt. Kurulum bitmeden bir '
+                           'not değişti; yinelemek bunu çözmez. Önce not klasöründe beyin.py rollback çalıştır (yalnız '
+                           'yarım kurulumu geri alır, notların kalır), sonra kurucuyu yeniden çalıştır.')
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
     written = []
     try:

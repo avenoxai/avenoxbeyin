@@ -1379,6 +1379,7 @@ def hook_paths(vault: Path, state: Path | None = None, *, limit: int | None = 20
 
     With a state, a hook bound to another state folder is stale too: beyin.py and the hooks would use two states."""
     _ensure_scripts_path()  # The source installer also calls hook_reconcile directly.
+    from beyin_v3 import same_vault_spelling
     stale, checked = [], 0
 
     def add(name, event, reason, path):
@@ -1388,7 +1389,7 @@ def hook_paths(vault: Path, state: Path | None = None, *, limit: int | None = 20
 
     def elsewhere(bound, folder):
         try:
-            return Path(bound).resolve() != Path(folder).resolve()
+            return not same_vault_spelling(str(Path(bound).resolve()), str(Path(folder).resolve()))
         except OSError:
             return True
 

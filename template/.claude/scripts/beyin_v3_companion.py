@@ -798,7 +798,8 @@ def hygiene_notice(report, rules=None):
     if rules and rules.get('clipped'):
         lines.append(f'Memory hygiene: Kurallar.md opens clipped (fit ceiling {rules["share"]} of {rules["chars"]} chars). '
                      'Shorten each rule to one line and move reasons to a detail note; '
-                     'move project rules to projects/<proje>/Kurallar.md.\n')
+                     'move project rules to Kurallar.md in the folder that project already has '
+                     '(🏰 300-Projects/<proje>/ or projects/<proje>/).\n')
     return ''.join(lines)
 
 
