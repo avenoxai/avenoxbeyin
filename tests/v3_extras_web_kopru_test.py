@@ -457,6 +457,26 @@ class PrivacyGateTest(WebKopruCase):
             "knowledge/concepts/tahlil.md": "index_row_blocked",
         })
 
+    def test_an_index_link_reaches_a_note_whose_name_holds_the_marks_of_a_title(self):
+        hidden = ("Klinik/kan (1).md", "Klinik/foo(2).md", "Klinik/a#b.md", "Klinik/Ahmet'in 'son' notu.md")
+        for rel in hidden:
+            self.write(rel, "---\nvisibility: private\n---\nx\n")
+        self.write("knowledge/concepts/kan.md", "---\nvisibility: private\n---\nx\n")
+        for name in ("kan (2)", "c#d", "Gün 'n' gece"):
+            self.write(f"knowledge/concepts/{name}.md", "Acik.\n")
+        rows = ["- [A](concepts/kan (2).md) bir", '- [A](<concepts/c#d.md> "t") iki', "- [A](concepts/Gün 'n' gece.md) üç",
+                '- [A](https://example.com/kan.md "kan") dört']
+        self.write("knowledge/index.md", "\n".join((
+            "# Bilgi dizini", *rows, "- [D](../Klinik/kan (1).md) KANARYA", '- [D](../Klinik/kan%20(1).md "x") KANARYA',
+            "- [D](<../Klinik/kan (1).md>) KANARYA", "- [D](../Klinik/foo(2).md) KANARYA", "- [D](<../Klinik/a#b.md>) KANARYA",
+            "- [D](../Klinik/a%23b.md#Son 't') KANARYA", "- [D](../Klinik/Ahmet'in 'son' notu.md \"a) b\") KANARYA",
+            "- [D](obsidian://open?vault=K&file=Klinik%2Fkan%20(1)) KANARYA", "- [D][r] KANARYA",
+            "[r]: ../Klinik/foo(2).md 'KANARYA'")))
+        info, text = self.ozet()
+        self.assertNotIn("KANARYA", text)
+        self.assertLessEqual(set(rows), set(text.splitlines()))
+        self.assertEqual(reasons(info), dict.fromkeys(hidden, "index_row_blocked"))
+
     @mock.patch("beyin_v3_sync.RACY_WINDOW_NS", 0)  # exercise cached sources even on fast in-process runs
     def test_homepage_is_left_out_when_a_source_of_its_values_is_not_shareable(self):
         source, home = "projects/acme/maas.md", "projects/acme/Home.md"
