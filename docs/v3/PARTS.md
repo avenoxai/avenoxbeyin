@@ -57,7 +57,7 @@ kökü `.agents/skills/`, `.claude/skills/` ve `.kiro/skills/` klasörleridir.
 | `core` | Çekirdek. Kapatılamaz ve devralınamaz: indeks, kapsam ve yazma kuralları tek uygulamada kalır. |
 | `files` | Kasada kendi dosyaları olan parça. |
 | `region` | Kullanıcının dosyası içinde Beyin'e ait bölge. Dosyanın kalanı kullanıcınındır. |
-| `seed` | Başlangıç içeriği. Var olan dosya değiştirilmez. Silinen kişi şablonu sonraki kurulumda geri gelir; companion notları yalnız ilk kez yazılır, sonradan silineni Beyin geri getirmez (yedekten alın). |
+| `seed` | Başlangıç içeriği. Var olan dosya değiştirilmez. Silinen kişi şablonu sonraki kurulumda geri gelir; companion notları yalnız ilk kez yazılır, sonradan silineni Beyin geri getirmez (yedekten alın). Kasa silinip aynı yerde boş bir klasöre yeniden kurulursa ikisi de yazılır. |
 | `job` | Kanca ya da arka plan işçisinin koştuğu, kasaya yazan iş. |
 
 - **Alan, sahiplik değildir.** Tablo bir parçanın yazdığı yeri gösterir; oradaki her dosyanın Beyin'e
