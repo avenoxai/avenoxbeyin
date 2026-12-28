@@ -1430,9 +1430,14 @@ def secret_field(value, state, field, key=None):
 
 def _secret_field(value, state, field, key=None):
     if isinstance(value, str):
-        candidates = [value] if key is None else [
-            value, key + ': ' + value, key + ': ' + json.dumps(value, ensure_ascii=False)]
-        return field if any(redact(text, state)[1] for text in candidates) else None
+        if redact(value, state, preserve_status=True)[1]:
+            return field
+        # The name may make it a secret. A match that any name gives comes from the quotes: `text: "Parola: değişti"`.
+        for form in () if key is None else (value, json.dumps(value, ensure_ascii=False)):
+            if redact(f'{key}: {form}', state)[1] and (redact(key + ': "Zq7Xw9Kt2Lm4"', state)[1]
+                                                       or not redact('x: ' + form, state)[1]):
+                return field
+        return None
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return field if key is not None and redact(key + ': ' + json.dumps(value), state)[1] else None
     if isinstance(value, dict):

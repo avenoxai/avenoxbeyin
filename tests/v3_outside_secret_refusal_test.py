@@ -287,6 +287,15 @@ class OutsideSecretRefusalTest(unittest.TestCase):
             'text': 'AWS anahtarı AKIA ile başlar; GITHUB_TOKEN ortam değişkeninden okunur.'})
         self.assertEqual(result['secrets_redacted'], 0)
 
+    def test_a_status_word_the_filter_keeps_is_not_refused_at_the_start_or_end_of_a_text(self):
+        for index, text in enumerate(('Parola: değişti', 'Şifre: gerekli\nModem salonda', 'Şifre: değiştirilmedi.')):
+            with self.subTest(text=text):
+                source = f'notes/status-{index}.md'
+                self.assert_written(self.repo, 'note-create', payload={'source': source, 'text': text})
+                self.assertIn(text, (self.vault / source).read_text(encoding='utf-8'))
+        self.assert_refused('metadata.facts.Şifre', 'note-create', payload={
+            'source': 'notes/status-fact.md', 'text': 'Temiz.', 'metadata': {'facts': {'Şifre': 'değiştirilmedi.'}}})
+
     def test_a_text_masked_as_the_refusal_asks_is_written_and_stays_editable(self):
         # The JSON form of the request glues the next line to the mask: `[REDACTED]\\nModem`.
         for index, line in enumerate(('Şifre: [REDACTED]', '(**şifre:** [REDACTED].)',
