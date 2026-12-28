@@ -596,8 +596,8 @@ def _status_word(record):
     value = _status_value(record)
     if not isinstance(value, str) or not value.strip():
         return "" if record.get("kind") == "task" else "active"
-    word = re.match(r"[^\W_]+", _marker(value))
-    return word.group(0) if word else ""
+    word = re.match(r"[^\w~]*([^\W_]+)", _marker(value))  # "✅ Bitti" too, but not the old word of "~~eski~~ aktif"
+    return word[1] if word else ""
 
 
 def _status_allowed(record, allowed):
@@ -631,7 +631,8 @@ def _allowed_statuses(statuses):
 
 CLOSED_TASK_STATUSES = frozenset((
     "done", "cancelled", "canceled", "kapandi", "kapali", "completed",
-    "tamamlandi", "iptal", "closed", "bitti", "cozuldu", "resolved"
+    "tamamlandi", "iptal", "closed", "bitti", "cozuldu", "resolved",
+    "yapildi", "tamam", "kapatildi", "complete", "finished"
 ))
 OPEN_TASK_STATUSES = frozenset(("active", "waiting", "inbox", "aktif", "acik", "bekliyor", "beklemede"))
 
