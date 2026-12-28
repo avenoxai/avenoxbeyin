@@ -178,6 +178,7 @@ class TaskTest(TriageCase):
                                        'facts:\n  status: Tamamlandı\n---\nBody\n')
         self.assertEqual([name for name, status in statuses.items()
                           if not beyin_v3._is_closed_task({'kind': 'task', 'status': status})], ['t_active.md'])
+        self.assertFalse(beyin_v3._is_closed_task({'kind': 'task', 'status': 'Tamam değil'}))
         self.assertEqual(self.stale_titles(), ['j_t_active.md', 't_active.md', 't_nested.md'])
         self.assertEqual(self.tasks()['open_count'], 3)
 

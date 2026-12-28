@@ -596,7 +596,8 @@ def _status_word(record):
     value = _status_value(record)
     if not isinstance(value, str) or not value.strip():
         return "" if record.get("kind") == "task" else "active"
-    word = re.match(r"[^\w~]*([^\W_]+)", _marker(value))  # "✅ Bitti" too, but not the old word of "~~eski~~ aktif"
+    # "✅ Bitti" too, but neither the old word of "~~eski~~ aktif" nor "tamam değil".
+    word = re.match(r"[^\w~]*+([^\W_]++)(?!\s+degil\b)", _marker(value))
     return word[1] if word else ""
 
 
