@@ -270,6 +270,24 @@ class ReleasesTest(ProductCase):
         self.assertEqual(releases.session_start(self.vault, self.state), '')
         self.assertEqual(path.read_bytes(), before)
 
+    def test_invalid_preferences_in_refresh_fail_closed_without_wiping_cache(self):
+        self.seed_cache()
+        cache_path = self.state / 'release-cache.json'
+        cache_before = cache_path.read_bytes()
+        prefs_path = self.state / 'release-preferences.json'
+        for raw in (
+            '{"schema": 1, "notifications": "false"}',
+            '{"schema": 1, "notifications": false, "extra": 1}',
+            '{"schema": 2, "notifications": true}',
+        ):
+            with self.subTest(raw=raw):
+                prefs_path.write_text(raw, encoding='utf-8')
+                with patch.object(releases, 'fetch_metadata') as fetch:
+                    with self.assertRaises(releases.ReleaseError):
+                        releases.refresh(self.state, now=2000)
+                    fetch.assert_not_called()
+                self.assertEqual(cache_path.read_bytes(), cache_before)
+
     def test_session_start_spawns_detached_worker_without_network(self):
         with (patch.dict(os.environ, {'BEYIN_V3_NO_SPAWN': '0'}),
               patch.object(releases.subprocess, 'Popen') as spawn,

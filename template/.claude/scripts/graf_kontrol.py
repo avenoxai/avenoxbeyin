@@ -73,6 +73,7 @@ def _wikilink_metni(text: str) -> str:
     fence = ""
     quoted = False
     column = 0  # where the text of the list item that holds the fence starts
+    widest = 3  # the deepest indent that still closes the fence: three more than its own
     blank = False
     # read_text normalizes CR and CRLF. Other separators cannot end a fence line.
     for line in text.split("\n"):
@@ -85,13 +86,17 @@ def _wikilink_metni(text: str) -> str:
         match = OPEN_FENCE.match(line)
         if match:
             prefix, marker, trailing = match.groups()
+            after = prefix.rpartition(">")[2]
+            after = (after.removeprefix(" ") if ">" in prefix else after).expandtabs(4)
             if fence:
-                if marker.startswith(fence) and quoted == (">" in prefix) and not trailing.strip(" \t"):
+                if (marker.startswith(fence) and quoted == (">" in prefix) and not trailing.strip(" \t")
+                        and not after.strip() and len(after) <= widest):
                     fence = ""
                     continue
             elif marker.startswith("~") or "`" not in trailing:
                 fence = marker
                 quoted = ">" in prefix
+                widest = len(after) + 3
                 column = len(prefix) if prefix.strip(" \t") and not quoted else 0
         if not fence:
             kept.append(line)

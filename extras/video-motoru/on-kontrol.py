@@ -66,7 +66,7 @@ def first_line(text):
 
 
 def _record(report, name, status, detail, fix=""):
-    report.append({"name": name, "status": status, "required": name not in ("ffprobe", "hyperframes"),
+    report.append({"name": name, "status": status, "required": name not in ("ffprobe", "hyperframes", "geçici dosya"),
                    "detail": detail, "fix": fix})
 
 
@@ -143,10 +143,15 @@ def check_vault_write(report, vault):
     try:
         handle, probe = tempfile.mkstemp(prefix=".on-kontrol-", dir=root)
         os.close(handle)
-        os.unlink(probe)
-        _record(report, "kasa yazma", "ok", root)
     except OSError as error:
-        _record(report, "kasa yazma", "error", f"{root}: {error}", "Klasör iznini düzelt ya da --vault yolunu değiştir.")
+        return _record(report, "kasa yazma", "error", f"{root}: {error}",
+                       "Klasör iznini düzelt ya da --vault yolunu değiştir.")
+    _record(report, "kasa yazma", "ok", root)
+    try:
+        os.unlink(probe)
+    except OSError as error:
+        _record(report, "geçici dosya", "error", f"silinemedi: {probe}: {error}",
+                "Bu boş dosyayı sonra elle sil (başka bir program tutuyor olabilir); kasa yazılabilir.")
 
 
 def summarize(report):

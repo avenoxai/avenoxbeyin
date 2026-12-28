@@ -1270,6 +1270,48 @@ class BridgeKapiTest(InstalledBase):
         self.assertEqual(bridge_commands(settings), [])
         self.assertFalse((self.state / kapi.RECORD).exists())
 
+    def test_non_canonical_config_dir_spelling_uninstalls_skill_cleanly(self):
+        profile = self.root / 'OzelClaude'
+        sibling = self.root / 'yan'
+        profile.mkdir()
+        sibling.mkdir()
+        non_canonical = str(sibling / '..' / 'OzelClaude')
+        canonical = str(profile.resolve())
+        self.kur('claude', env={'CLAUDE_CONFIG_DIR': non_canonical})
+        skill_file = profile / 'skills' / kapi.SKILL / 'SKILL.md'
+        self.assertTrue(skill_file.is_file())
+        result = json.loads(self.cli('kapi', 'kaldir', '--json', env={'CLAUDE_CONFIG_DIR': canonical}).stdout)
+        self.assertEqual(result['status'], 'uninstalled')
+        self.assertEqual(result['hooks'], ['claude'])
+        self.assertEqual(len(result['skills']), 1)
+        self.assertEqual(result['kept'], [])
+        self.assertFalse(skill_file.exists())
+        self.assertFalse((self.state / kapi.RECORD).exists())
+
+    def test_a_skill_recorded_under_a_linked_config_folder_is_still_ours(self):
+        # Until 3.42.4 the record kept the folder as the user spelled it.
+        real, link = self.root / 'dotfiles claude', self.root / 'bağ claude'
+        real.mkdir()
+        try:
+            link.symlink_to(real, target_is_directory=True)
+        except OSError:
+            self.skipTest('no symlinks here')
+        own, record = {'CLAUDE_CONFIG_DIR': str(link)}, self.state / kapi.RECORD
+        skill = real / 'skills' / kapi.SKILL / 'SKILL.md'
+        self.kur('claude', env=own)
+        for again in (True, False):
+            with self.subTest(again=again):
+                skill.write_text('eski sürümün metni', encoding='utf-8')
+                data = json.loads(record.read_text(encoding='utf-8'))
+                data['skills'] = {str(link / 'skills' / kapi.SKILL / 'SKILL.md'): kapi._sha(skill.read_bytes())}
+                record.write_text(json.dumps(data), encoding='utf-8')
+                if again:
+                    self.assertEqual(self.kur_json('claude', env=own)['clients'][0]['skill'], 'written')
+                    self.assertEqual(len(json.loads(record.read_text(encoding='utf-8'))['skills']), 1)
+        self.cli('kapi', 'kaldir', env=own)
+        self.assertFalse(skill.exists())
+        self.assertFalse(record.exists())
+
     def test_unreadable_client_settings_stay_recorded(self):
         self.kur('claude')
         settings = bridge.global_hook_path('claude')
@@ -1291,6 +1333,11 @@ class BridgeKapiTest(InstalledBase):
         before = [path.read_bytes() for path in files]
         copy = self.root / 'Kopya Kasa'
         shutil.copytree(self.vault, copy, symlinks=True)
+        copied_status = json.loads(self.cli('durum', '--json', vault=copy, code=None).stdout)
+        self.assertEqual(copied_status['status'], 'other_vault')
+        self.assertEqual(copied_status['clients']['claude'], 'other')
+        copied_human = self.cli('durum', vault=copy, code=None).stdout
+        self.assertNotIn('bridge --install ile bu kasadan yeniden kur', copied_human)
         for arguments in (('kapi', 'kur', '--istemci', 'claude'), ('kapi', 'kaldir'), ('ayir',)):
             result = self.cli(*arguments, vault=copy, code=1)
             self.assertIn('başka bir kasaya ait', result.stderr)

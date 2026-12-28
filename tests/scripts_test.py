@@ -560,6 +560,25 @@ class GrafKontrolTest(unittest.TestCase):
                 _, broken, _ = GRAF.tara(self.vault)
                 self.assertEqual([target for _, target in broken], expected)
 
+    def test_indented_and_list_prefixed_fences_do_not_close_outer_block(self) -> None:
+        cases = [
+            ("4-space indented backticks", "```python\n    ```\n[[sahte]]\n```\n[[gercek]]\n", ["gercek"]),
+            ("tab indented backticks", "```md\n\t```\n[[sahte]]\n```\n[[gercek]]\n", ["gercek"]),
+            ("list-prefixed backticks", "```md\n- ```\n[[sahte-a]]\n1. ```\n[[sahte-b]]\n```\n[[gercek]]\n", ["gercek"]),
+            ("blockquote list-prefixed fence", "> ```md\n> - ```\n> [[sahte]]\n> ```\n[[gercek]]\n", ["gercek"]),
+            ("blockquote 4-space indented fence", "> ```md\n>     ```\n> [[sahte]]\n> ```\n[[gercek]]\n", ["gercek"]),
+            ("3-space closing fence", "```md\n[[sahte]]\n   ```\n[[gercek]]\n", ["gercek"]),
+            ("list-owned list-prefixed fence", "- ```md\n  - ```\n  [[sahte]]\n  ```\n[[gercek]]\n", ["gercek"]),
+            ("list-owned over-indented fence", "- ```md\n      ```\n  [[sahte]]\n  ```\n[[gercek]]\n", ["gercek"]),
+            ("list-owned fence closed two deeper", "- oge\n  ```js\n  [[sahte]]\n    ```\n[[gercek]]\n", ["gercek"]),
+            ("nested 4-space continuation fence", "- oge\n\n    ```md\n        ```\n    [[sahte]]\n    ```\n[[gercek]]\n", ["gercek"]),
+        ]
+        for label, text, expected in cases:
+            with self.subTest(label=label):
+                self.write("hub.md", text)
+                _, broken, _ = GRAF.tara(self.vault)
+                self.assertEqual([target for _, target in broken], expected)
+
     def test_many_unmatched_backtick_runs_do_not_delay_graph_scan(self) -> None:
         runs = "x".join("`" * length for length in range(1, 1413))
         self.write("hub.md", f"metin {runs} [[hedef]]\n")

@@ -184,12 +184,10 @@ def _thread_dates(entry, in_closed_section):
         head, colon, value = cleaned.partition(':')
         if not colon:
             continue
-        field = fold(head)
-        if field.replace('_', ' ') in ('opened', 'opened at', 'opened on', 'opened date',
-                                        'acilis', 'acilis tarihi', 'acilma tarihi'):
+        key = fold(head).strip().replace('_', ' ')
+        if key in ('opened', 'opened at', 'opened on', 'opened date', 'acilis', 'acilis tarihi', 'acilma tarihi'):
             if day := _closing_date(value):
                 opened.add(day)
-        key = field.strip().replace('_', ' ')
         if key in _THREAD_STATUS_KEYS:
             # The seeded Threads.md writes "🟢 Active: created DATE": an icon may lead, a colon or dash may follow.
             status = re.match(r'[\s\u2300-\u23ff\u2600-\u27bf\U0001f000-\U0001faff\ufe0f\u200d]*(\w+)\s*(?:[:\u2013\u2014-]\s*)?(.*)$', value)

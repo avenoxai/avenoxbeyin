@@ -89,7 +89,8 @@ Vault'un ve Claude Code'un (`CLAUDE_CONFIG_DIR` ya da `~/.claude`) hafıza katma
 skill'lerini, hook olaylarını, MCP sunucu adlarını, eklentilerini, ajanlarını ve komutlarını listeler.
 Bir öğeyi açınca yolu ve ayrıntısı görünür. Zamanlanmış işlerde macOS LaunchAgents, Linux kullanıcı
 systemd timer veya Windows Tasks tanımları ve son Beyin denetimi gösterilir; bir tanım dosyasının
-bulunması görevin etkin olduğunu kanıtlamaz.
+bulunması görevin etkin olduğunu kanıtlamaz. Bir kural, skill, ajan ya da komut klasörü okunamıyorsa
+o bölümde "Okunamayan klasör var, liste eksik" satırı çıkar.
 
 Ayar değerleri, hook komutları ve sağlayıcı kimlikleri gösterilmez. Gizli işaretli, bağlantılı,
 okunamayan veya 64 KiB üzerindeki Markdown dosyaları listelenmez. Adında `fatura`, `şifre` veya `müşteri`

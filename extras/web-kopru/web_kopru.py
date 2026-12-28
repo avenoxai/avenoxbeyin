@@ -1059,7 +1059,7 @@ def _in_place(names: list[str]) -> list[bool]:
 
 def _parse_spelled_lines(block: str) -> dict[str, object] | None:
     """Fields such as `Özet:` or `**Tarih:**` on lines of their own, from the first line on."""
-    lines = [re.sub(r"^([ \t]*)• ", r"\1- ", line) for line in block.split("\n")]
+    lines = block.split("\n")
     found = [None if line.startswith(("  ", "\t")) else SPELLED_FIELD.match(line.strip()) for line in lines]
     if not found[0]:
         return None
@@ -1115,6 +1115,7 @@ def parse_beyin_notu_blocks(
 
     def plain(raw_block: str, is_escaped: bool) -> tuple[str, int]:
         block = _unescape_docs_block(raw_block.strip()) if is_escaped else raw_block.strip()
+        block = re.sub(r"(?m)^([ \t]*)•[ \t]+", r"\1- ", block)  # "•" is a bullet like "-"
         return (block, 0) if secrets_mod is None else secrets_mod.redact(block, state_dir or Path.cwd())
 
     for match in block_re.finditer(norm):
