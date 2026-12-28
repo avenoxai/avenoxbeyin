@@ -94,7 +94,11 @@ _LIGHT = EVERYDAY | CODE
 # A note about Türkan need not call her Hanım, nor hold what is asked about her: her number, or where she lives.
 _TITLE = re.compile(r"(?:hanim|bey|hanimefendi|beyefendi|efendi|abi|abla|hoca|dayi|amca|teyze|yenge|eniste|usta|mudur)"
                     r"(?:n?[iu]n|[yn]?[aeiu]|[dt][ae]n?|y?l[ae])?")
-_ALSO = {"doktor": "dr", "avukat": "av", "profesor": "prof", "zamm": "zam", "zam": "zamm", "redd": "ret", "ret": "redd"}
+_TITLE_ALSO = {"doktor": "dr", "avukat": "av", "profesor": "prof"}
+# zammı is zam and reddi ret, in a vault that writes only the other one.
+_DOUBLED = {"zamm": "zam", "zam": "zamm", "redd": "ret", "ret": "redd"}
+# hakkım is hak, hattı hat and hissi his. Not hatta, hisse and hakkında; and Hakkı is a man too, so only for a command.
+_DOUBLED_ENDING = re.compile(r"\b(hakk(?=i(?!n?m?da))|hatt(?=i)|hiss(?=i)|sirr(?=i))")
 _ASKS = frozenset(map(_stem, "kim kimdi kimin kime kac kaca kacta kacti kadar kadardi zaman zamandi nerede nere nereye lira tl kisi".split()))
 _ASKED_OF = re.compile(r"\b(?:numarasi|telefonu|adresi|maili|ibani|\w+[iu]yor)\b")
 # A name of nothing but these says no more than a folder does; every project has its Kurallar.md (#811).
@@ -459,10 +463,10 @@ def _question(query, project, automatic):
     second = second_stems(query, terms, STOPWORDS)
     second = {term: found for term, found in second.items() if term.isalpha()}
     mine = not automatic or len(terms) <= 4  # in a longer message kere for Kerem would only add up
+    doubled = () if automatic else _DOUBLED_ENDING.findall(_fold(query))
     # durum is a word of its own, and dur only what is left of it in a vault that never says durum.
-    words = {term: [{term, second.get(term, (term,))[0], _ALSO.get(term, term)},
-                    # hakkı is hak and hissi his, but Hakkı is a man and hisse a share: only for a command.
-                    {_short_root(term), mine and _without_my(term), not automatic and term in ("hakk", "hatt", "hiss", "sirr") and term[:-1]}
+    words = {term: [{term, second.get(term, (term,))[0], _TITLE_ALSO.get(term, term)},
+                    {_short_root(term), mine and _without_my(term), _DOUBLED.get(term), term in doubled and term[:-1]}
                     - own - {None, False}] for term in terms}
     grouped = _grouped_numbers(query)
     for term in terms:  # a note writes 18.500, a question 18500

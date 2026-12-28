@@ -120,6 +120,11 @@ class SearchTest(unittest.TestCase):
         for query, wanted in {"hakkım": "izin", "hattı": "otobus", "hissi": "roman"}.items():
             with self.subTest(query=query):
                 self.assertEqual((self.ids(query, False), self.ids(query)), ([wanted], []))
+        for query in ("hatta", "hisse", "hakkında"):  # other words than hat, his and hak
+            with self.subTest(query=query):
+                self.assertEqual(self.ids(query, False), [])
+        self.write("Zam.md", "Kira için Temmuz tablosu.")
+        self.assertEqual(self.ids("zam", False), ["Zam"])  # the other spelling only where this one is missing
         self.write("borsa.md", "THYAO hisse 285 TL.")
         self.write("kisi.md", "Hakkı Bey salı arayacak.")
         for query, wanted in {"hisse": "borsa", "Hakkı": "kisi"}.items():
