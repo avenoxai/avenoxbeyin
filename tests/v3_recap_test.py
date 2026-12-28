@@ -684,7 +684,7 @@ class DailySummaryTest(InstalledVault):
         self.output('checkpoint', '--file', str(request), '--harness', 'claude', '--session', 'recap')
         pending = self.section(self.human(), PENDING)
         for topic, step in (('Pompa', 'Vana değişsin'), ('Yeni üstte', 'Yeniden ölç'), ('Kazan', 'Teklifi iste')):
-            self.assertIn(f'- Açık konu "{topic}" için son madde: {step}.\n', pending)
+            self.assertIn(f'- Açık konu "{topic}" için son madde: {step}.', pending)
         self.assertIn('"Etiketli" için sıradaki adım: faturayı öde.', pending)
         for text in ('sipariş', 'ölçüldü', 'arandı', 'Kapıda', 'Yalnız kayıt'):
             self.assertNotIn(text, pending)
