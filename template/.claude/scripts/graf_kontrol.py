@@ -73,25 +73,31 @@ def _wikilink_metni(text: str) -> str:
     fence = ""
     quoted = False
     column = 0  # where the text of the list item that holds the fence starts
+    widest = 3  # maximum closing-fence indent (expandtabs(4)) after any quote prefix
     blank = False
     # read_text normalizes CR and CRLF. Other separators cannot end a fence line.
     for line in text.split("\n"):
         if quoted and not line.lstrip().startswith(">"):
-            fence, quoted = "", False  # the callout is over, and its code with it
+            fence, quoted, column, widest = "", False, 0, 3  # the callout is over, and its code with it
         if column and blank and line.strip() and not line[:column].isspace():
             if not re.match(r"[ \t]*[`~]{3,}[ \t]*$", line):
-                fence, column = "", 0  # the same for a list item
+                fence, quoted, column, widest = "", False, 0, 3  # the same for a list item
         blank = not line.strip()
         match = OPEN_FENCE.match(line)
         if match:
             prefix, marker, trailing = match.groups()
+            after = prefix.rsplit(">", 1)[1].removeprefix(" ") if ">" in prefix else prefix
             if fence:
-                if marker.startswith(fence) and quoted == (">" in prefix) and not trailing.strip(" \t"):
-                    fence = ""
+                if (marker.startswith(fence) and quoted == (">" in prefix) and not trailing.strip(" \t")
+                        and not after.strip(" \t") and len(after.expandtabs(4)) <= widest):
+                    fence, quoted, column, widest = "", False, 0, 3
                     continue
             elif marker.startswith("~") or "`" not in trailing:
                 fence = marker
                 quoted = ">" in prefix
+                open_indent = len(after.expandtabs(4))
+                nested = open_indent > 3 or bool(after.strip(" \t"))
+                widest = open_indent + 3 if nested else 3
                 column = len(prefix) if prefix.strip(" \t") and not quoted else 0
         if not fence:
             kept.append(line)
