@@ -1401,6 +1401,15 @@ def _literal_unclosed_tags(summary):
     return ''.join(parts)
 
 
+def _close_fence(entry):
+    """A summary that leaves a code block open would show every entry below it as code."""
+    if '```' not in entry and '~~~' not in entry:
+        return entry
+    from beyin_v3_checkpoint import _left_open
+    fence = _left_open(entry)
+    return entry + '\n' + fence if fence else entry
+
+
 def _receipt_view_contents(engine, db, warnings=None, *, include_human_daily=False, receipt_sources=None,
                            released_format=False, plan_only=False):
     """Only ownership comparisons may include human daily paths or reproduce V3.10–12 bytes.
@@ -1455,8 +1464,9 @@ def _receipt_view_contents(engine, db, warnings=None, *, include_human_daily=Fal
                                  'reason': 'receipt source file missing on disk; rendered without wikilink'})
             # The stamp exactly as the receipt holds it: every release renders the same bytes, so a synced
             # vault or a rollback never takes this view for a manual edit (#1546).
-            entries.append(f'## {at}\n\n{summary}\n\nSource: {link}\n')
-            outcomes.append(f'- {day}: {summary}\n  Source: {link}\n')
+            close = (lambda entry: entry) if released_format else _close_fence
+            entries.append(close(f'## {at}\n\n{summary}') + f'\n\nSource: {link}\n')
+            outcomes.append(close(f'- {day}: {summary}') + f'\n  Source: {link}\n')
         relative = f'daily/{day}.md' if layout == 'flat' else f'daily/v3/{day}.md'
         # A person's own daily note is never claimed as a view; its receipts stay in the outcomes index.
         if include_human_daily or layout != 'flat' or not _human_daily(engine, relative, tracked, warnings):
