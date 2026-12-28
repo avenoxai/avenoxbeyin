@@ -804,6 +804,7 @@ def hygiene_notice(report, rules=None):
 
 FOLD = str.maketrans('ıİ', 'iI')
 RETURNING = _pattern(r'\b(?:ne(?:ler)? (?:yaptik|yapmistik|yapiyorduk)|nere?deydik|kaldigimiz (?:yer|konu)'
+                       r'|nere?de birak(?:mis)?ti[km]\b|(?:kaldigim|biraktigim(?:iz)?) yerden|where (?:we|i) left off\b'
                        r'|son durum(?:umuz)? (?:ne|nedir|neydi)\b|ne olmustu|(?:tatil|izin)den don(?:dum|duk)\b'
                        r'|kisilig|(?:what (?:did|have) we (?:do|done|work(?:ed)? on)|what were we (?:doing|working on)'
                        r'|where were we|catch me up)\b)')
