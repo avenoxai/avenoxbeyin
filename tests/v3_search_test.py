@@ -58,6 +58,18 @@ class SearchTest(unittest.TestCase):
         for prompt in ("tamam, devam", "teşekkürler", "bana bir python fonksiyonu yaz"):
             self.assertEqual(self.ids(prompt), [])
 
+    def test_a_command_that_asks_for_rent_finds_the_note_called_my_rent(self):
+        for name, text in {"Kiram": "Her ay 18.500 TL, Nurten Hanım'a.", "Arabam": "Clio, 2019.", "servis": "Araba servisi: Yılmaz Oto.",
+                           "Kaskom": "Allianz.", "poliçe": "Kaskom martta bitiyor.", "Senem": "0533 111 22 33.",
+                           "gelir": "Toplam kazanç 640.000 TL.", "Bütçem": "Aylık 42.000 TL."}.items():
+            self.write(name + ".md", text)
+        for query, wanted in {"kira ne kadar": ["Kiram"], "bütçe": ["Bütçem"], "araba": ["servis", "Arabam"],
+                              "kasko": ["Kaskom", "poliçe"], "ev-kira": ["Kiram"], "Sene'nin telefonu": []}.items():
+            with self.subTest(query=query):
+                self.assertEqual(self.ids(query, False), wanted)
+        self.assertEqual(self.ids("bu sene kazanç", False)[0], "gelir")
+        self.assertEqual(self.ids("kira ne kadar"), [])
+
     def test_a_request_not_to_use_my_notes_applies_only_to_this_automatic_turn(self):
         from beyin_v3_hook_main import prompt_context
         self.write("sergi.md", "Mavi Çınar sergisi cuma günü. Mavi Çınar sergisi daveti için baskı ücreti 2300 lira.")

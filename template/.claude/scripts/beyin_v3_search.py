@@ -409,6 +409,7 @@ def rank(db, words, level, long=False, light=frozenset(), meant={}, aside=frozen
         return any(found for _, found in rows)
     subject = words.keys() - light - aside
     for word in sorted(words, key=lambda word: (-len(word), word)):
+        ask(word, [name for name in words[word][-1] if name.startswith("=")])  # beside the others, never instead of them
         if (not any(ask(word, sorted(spellings)) for spellings in words[word])
                 and len(fixes) < 12 and 5 <= len(word) <= 24 and word.isalpha()):
             fixes[word] = [near for near in _spelled(db, word, level) if near not in words]
@@ -481,6 +482,10 @@ def _question(query, project, automatic):
     for label in _folded_identifiers(_fold(query)):
         for word in {label.partition(":")[0], label.replace(":", "")} & words.keys():  # lab 4, or lab4 as one word
             words[word][0].add(label)
+    # Asked for kira, a command also finds the note called Kiram. But Ece'nin is not Ecem's.
+    for word in () if automatic else re.findall(r"\b[a-z]{3,30}[aeiou]\b(?!['’])", _fold(query)):
+        if _stem(word) in words and word + "m" not in _ROOTS_IN_M:
+            words[_stem(word)][-1].add(_whole(word + "m"))
     # The project was chosen by its name: all its notes hold that, so it says nothing about any of them.
     return {word: words[word] for word in words if word not in own}, own & terms, set(_link_topic(query, terms)[1]), second
 
