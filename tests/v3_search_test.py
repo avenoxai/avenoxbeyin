@@ -554,6 +554,31 @@ class SearchTest(unittest.TestCase):
         found = self.ids("2025/734 dilekçesi, limon ağacı", False)
         self.assertEqual((found[0], "hukuk" in found, "istinaf" in found), ("Fikirler", True, False))
 
+    def test_an_automatic_question_with_only_weak_matches_does_not_open_them_all(self):
+        question = "zirkon panjur süpürge baklava mandalina fatura klima balkon portakal çikolata pergola iskonto"
+        for i, word in enumerate(question.split()):
+            self.write(f"parça{i}.md", word)
+        self.assertEqual(core.fill(self.store), 0)
+        with patch.object(self.store, "_source", wraps=self.store._source) as source:
+            self.assertEqual(self.ids(question), [])
+            self.assertEqual(source.call_count, 0)
+        self.assertTrue(self.ids(question, strict=False))
+        self.write("birlikte.md", question)
+        self.assertEqual(self.ids(question), ["birlikte"])
+
+    def test_a_missing_dotted_name_does_not_send_the_reader_through_the_whole_vault(self):
+        question = "fatura palmiye baklava gazoz çikolata mandalina lamba süpürge otopark balkon"
+        for i, word in enumerate(question.split() * 6):
+            self.write(f"parça{i}.md", word)
+        self.assertEqual(core.fill(self.store), 0)
+        with patch.object(self.store, "_source", wraps=self.store._source) as source:
+            self.assertEqual(self.ids(question + " safir.com"), [])
+            self.assertLess(source.call_count, 60)
+
+    def test_a_dotted_name_can_lift_a_weak_match(self):
+        self.write("adres.md", "Müşteri paneli zirkon.com adresinde.")
+        self.assertEqual(self.ids("zirkon.com faturası"), ["adres"])
+
     def test_a_very_long_prompt_is_read_once(self):
         # One word of 300,000 letters and a log full of numbers each took minutes, and the opening of the session with them.
         for pasted in ("x" * 300_000, "".join(f"satır {n}\n" for n in range(25_000))):

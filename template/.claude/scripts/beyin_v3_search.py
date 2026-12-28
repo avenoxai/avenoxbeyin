@@ -642,6 +642,10 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
     ratio = config["floor"] / FLOOR  # strict_floor of the user's settings moves the lines in the same proportion
     line = certain = _needed(query, words) * ratio if automatic and words else 0
     enough = WHOLE if about else 1 if person or words.keys().isdisjoint(light - aside) else 9
+    # Below both thresholds only a dotted name can gain enough on reading. A project or a request
+    # by name can still use the fallback and its later diary entry.
+    weak = (automatic and all(row[0] < line and row[5] < enough for row in found)
+            and not (own or _requested_name(query)))
     # "dolar ne kadar" is about the world, unless a note is called so; and Kerem is kere (kiram is kira) only by name.
     called = not about and not person and not aside.isdisjoint(light) or automatic and any(
         words[word][0].isdisjoint(weights) and _without_my(word) in weights for word in words)
@@ -655,6 +659,8 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         _check_deadline()
         if (plenty and at >= 2 * size and project is None and statuses is None and found[at][0] < found[at - 1][0]
                 and sum(not _is_closed_task(row[1]) for row in chosen) >= plenty):
+            break
+        if weak and not chosen and (not dotted or at >= 2 * size):
             break
         part, at = found[at:at + size], at + size
         fresh = read(part)
