@@ -341,9 +341,9 @@ def claim_worker(state, now=None, vault=None):
 
 def refresh(state, now=None):
     now = time.time() if now is None else now
+    if not preferences(state)['effective']: return
     previous = {}
     try:
-        if not preferences(state)['effective']: return
         previous = cache(state)
         metadata, etag = fetch_metadata(previous.get('etag') if previous.get('release') else None)
         if metadata is None:
