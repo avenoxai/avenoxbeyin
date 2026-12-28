@@ -1800,9 +1800,10 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
     manifest_path = state / "v3-install.json"
     if manifest_path.is_file() and (all_new_commands or reconciled_files):
         try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+            recorded = manifest_path.read_bytes()
+            manifest = json.loads(recorded.decode("utf-8-sig"))
             manifest["commands"] = sorted({*manifest.get("commands", []), *all_new_commands})
-            files = manifest.get("files", {})
+            files, renewed = manifest.get("files", {}), {}
             for name, original in reconciled_originals.items():
                 info = files.get(name)
                 if not isinstance(info, dict):
@@ -1827,6 +1828,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                     if isinstance(base_data, dict) and rewrite(name, base_data):
                         content = _hook_json(base_data)
                 if content is not None:
+                    renewed[name] = baseline, content
                     info.update(installed_hash=hashlib.sha256(content).hexdigest(),
                                 installed_content=base64.b64encode(content).decode("ascii"))
             try:
@@ -1843,6 +1845,8 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                                    ("reconciled files left changed: " + ", ".join(kept) + "; fix the cause, then run "
                                     "beyin.py hook-reconcile --force" if kept else
                                     "nothing changed; fix the cause, then run beyin.py hook-reconcile again")) from exc
+            renewed["v3-install.json"] = recorded, manifest_path.read_bytes()
+            _load_script_module("beyin_v3_update.py", "beyin_reconcile_backup").follow_reconcile(state, renewed)
         except (OSError, ValueError, UnicodeError):
             pass
 
