@@ -224,11 +224,11 @@ _STATEMENT_PASSWORD = _pattern(
     + r"""(?P=mark)[ \t]*,[ \t]*|(?:create(?:\s+or\s+replace)?|alter)\s+(?:user|role|login)\s[^;]{0,200}?"""
     r"""(?<=\s)(?:identified\s+(?:with\s+\S{1,64}\s+)?by|password)\s+)"""
     r"""(?P<quote>["'])(?P<redact>(?:\\\S|(?P=quote){2}|(?!(?P=quote))[^\\\s]){8,256})(?P=quote)""")
-# A Markdown table row: a cell that is only a label, with its leading pipe, then a cell that is only a value
-# (| **şifre** | `V` |).
+# A Markdown table row: a cell that ends with a label, with its leading pipe, then a cell that is only a value
+# (| **şifre** | `V` |, | Wi-Fi şifresi | V |).
 _TABLE_ROW = _pattern(
-    r"""(?i)(?<!\\)\|""" + _SPACE + r"""*[*_~\x60]{0,6}""" + _NAME_START + r"""(?=\w)""" + _SECRET_NAME
-    + r"""[*_~\x60]{0,6}:?[*_~\x60]{0,6}""" + _SPACE + r"""*\|""" + _SPACE
+    r"""(?i)(?<!\\)\|""" + _SPACE + r"""*(?:[^|\r\n\\]{1,60}?[ \t])?[*_~\x60]{0,6}""" + _NAME_START + r"""(?=\w)(?P<name>"""
+    + _SECRET_NAME + r""")[*_~\x60]{0,6}:?[*_~\x60]{0,6}""" + _SPACE + r"""*\|""" + _SPACE
     + r"""*(?P<redact>(?:\\{1,8}\||(?!\\{1,8}(?-i:[nrt]))[^|\s]){8,512})(?=""" + _SPACE
     + r"""*(?:\||\r|\n|\Z|(?-i:\\{1,8}[nr])))""")
 # A label on its own line and its value alone below it: a list item after `Label:`, or anything under a heading
@@ -1138,7 +1138,8 @@ def _match_span(pattern, text, match):
     elif pattern is _TABLE_ROW or pattern is _BELOW_LABEL:
         while stop - start > 2 and text[start] == text[stop - 1] and text[start] in '*_~\x60"\'':
             start, stop = start + 1, stop - 1
-        is_text = _is_table_text(text[start:stop]) or pattern is _BELOW_LABEL and _is_pointer(text[start:stop])
+        is_text = _is_table_text(text[start:stop]) or (
+            _is_pointer(text[start:stop]) if pattern is _BELOW_LABEL else _is_described(match['name'], text[start:stop]))
     elif pattern is _XML_SECRET:
         is_text = _is_placeholder(value, min_len=8)
     elif pattern is _CURL_USER or pattern is _CURL_PROXY:

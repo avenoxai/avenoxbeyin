@@ -165,6 +165,7 @@ TABLES = (
     '| **şifre** | {v} |', '| `api_key` | `{v}` |', '|token|{v}|', '| password | **{v}** |',
     '| parola: | {v} |', '| **parola:** | {v} |', '| ev | Şifresi | {v} | eski |',
     '| api_key | {v}', '> | erişim anahtarı | {v} |', '| __password__ | {v} |',
+    '| Wi-Fi şifresi | {v} |', '| **Modem admin parolası** | `{v}` | eski |', '| ev | 🔑 AWS secret key: | {v} |',
     # Markdown needs a header row, so a key and value table often puts its first pair there.
     '| api_key | {v} |\n| --- | --- |\n| ad | deneme |',
     '| ad | değer |\n| --- | --- |\n| api_key | {v} |\n| not | eski |',
@@ -193,6 +194,7 @@ TEXT = (
     '| api_key | ${API_KEY_2} |', '| api_key | OPENAI_API_KEY |', '| api_key | <api-key-2> |',
     '| password | ******** |', '| password | Kx7m |', '| password | |', '| password |\n| ' + V + ' |',
     '| token sayısı | ' + V + ' |', '| public_key | ' + V + ' |', '| pad_token | ' + V + ' |',
+    '| Harcanan token | 1.2M/gün |', "| Kaybolan şifre | 24.12.2026'da |", '| Stripe API key | sk-...4f2a |',
     'cat liste | grep token ' + V, '\\| token | ' + V + ' |',
 )
 
