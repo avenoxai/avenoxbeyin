@@ -322,10 +322,8 @@ class IngestHandler(LocalHandler):
                     return self._error(400, "invalid_json", "Malformed JSON payload")
         if not isinstance(data, (dict, str)):
             return self._send_json(400, {"error": "invalid_payload"})
-        if isinstance(data, dict) and not (
-            any(data.get(key) is not None and str(data[key]).strip() for key in ("text", "title"))
-            or str(data.get("url") or "").strip()
-        ):
+        if isinstance(data, dict) and not any(value is not None and str(value).strip() for value in (
+                data.get("text"), data.get("title"), data.get("url") or None)):
             if strict:
                 return self._error(400, "missing_fields", "JSON needs text, title or url")
             data = body  # plain text that happens to look like JSON
