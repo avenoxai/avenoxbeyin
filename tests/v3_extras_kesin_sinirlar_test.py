@@ -255,6 +255,27 @@ class KesinSinirlarTest(unittest.TestCase):
             f'pushd {yer}; (pushd src; ls); popd; echo x > a.py', 'popd; echo x > a.py'))
         self.hepsi(None, (f'pushd {yer}; pushd src; popd; echo x > a.py', f'cd {yer}; popd; echo x > a.py'))
 
+    def test_backtick_continues_a_windows_line(self):
+        self.hepsi('git-destructive', ('git push `\r\n  --force', 'git `\r\n  reset `\r\n  --hard', 'pwsh -c "git push `\r\n -f"'),
+                   arac='PowerShell')
+        self.hepsi('no-code-in-vault', ('Set-Content `\r\n  -Path a.py `\r\n  -Value x',), arac='PowerShell')
+        self.hepsi(None, ('git push\r\n--force', 'git push `\r\n  origin main\r\necho -f'), arac='PowerShell')
+        self.assertIsNone(self.bak('git push \\\r\n --force'))  # Bash'te \ yalnız \r'yi kaçırır, komut satır sonunda biter
+
+    def test_abbreviated_git_options(self):
+        self.hepsi('git-destructive', (
+            'git reset --har', 'git reset --h HEAD~1', 'git push --force-w', 'git push --force-w=main:abc', 'git push --mir',
+            'git clean --forc', 'git clean -d --f'))
+        self.hepsi(None, (
+            'git push --force-i origin main', 'git push --follow', 'git push --dry --force', 'git clean --dr --force',
+            'git push --forc',  # git de "ambiguous option" der, çalıştırmaz
+            'git clean -n --f', 'git reset --soft', 'git reset -- --har'))
+
+    def test_winpty_runs_the_command_after_it(self):
+        self.hepsi('git-destructive', ('winpty git push -f', 'winpty -Xallow-non-tty git reset --hard', "winpty bash -c 'git clean -fd'",
+                                       '/usr/bin/winpty.exe git.exe push --force'))
+        self.hepsi(None, ('winpty git push', 'winpty', 'winpty python a.py'))
+
     def test_braces_are_ordinary_characters_in_cmd(self):
         for arac in ('Bash', 'PowerShell'):
             self.hepsi('git-destructive', (

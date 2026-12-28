@@ -34,7 +34,7 @@ KOD = frozenset('.py .pyw .js .mjs .cjs .ts .tsx .jsx .ps1 .psm1 .sh .bash .bat 
 # Sarmalayıcı ve değerini ayrı sözcükte alan seçenekleri (sudo -u kişi, timeout -k 5, env -u AD)
 SARMAL = {'sudo': '-u -g -h -p -C -D -R -T -U', 'doas': '-u -C', 'env': '-u -C -S', 'timeout': '-k -s', 'nice': '-n',
           'ionice': '-c -n -p', 'stdbuf': '-i -o -e', 'xargs': '-I -n -P -L -s -d -E -a', 'exec': '-a',
-          'runuser': '-u -g -G', 'flock': '-w -E', 'systemd-run': '-p -u -E -M -H --unit --property --setenv', 'busybox': '',
+          'runuser': '-u -g -G', 'flock': '-w -E', 'systemd-run': '-p -u -E -M -H --unit --property --setenv', 'busybox': '', 'winpty': '',
           **dict.fromkeys(('command', 'builtin', 'time', 'nohup', 'setsid', 'then', 'do', 'else', 'elif', 'if', 'while',
                            'until', '!', '{'), '')}
 KABUK = {'bash', 'sh', 'zsh', 'dash', 'pwsh', 'powershell'}
@@ -45,6 +45,9 @@ WEB = {'invoke-webrequest', 'iwr', 'invoke-restmethod', 'irm', 'curl', 'wget'}  
 PS_YOL = dict.fromkeys(('-filepath', '-path', '-literalpath', '-pspath', '-lp'), 'yol')
 PS_ANAHTAR = ('-append', '-asbytestream', '-confirm', '-force', '-noclobber', '-nonewline', '-passthru')  # değer almaz
 GIT_DEGERLI = {'-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env'}
+# Aranan uzun seçenekler ve onlarla aynı başlayanlar
+GIT_UZUN = {'push': ('--force', '--force-with-lease', '--force-if-includes', '--follow-tags', '--mirror', '--dry-run', '--delete'),
+            'reset': ('--hard',), 'clean': ('--force', '--dry-run')}
 # Sonlandırıcı her sözcük olabilir (<<\EOF, <<'SON-NOT'). Kapanış satırı ona eşittir; yalnız <<- baştaki sekmeleri atar.
 HEREDOC = re.compile(r"""^(?P<bas>[^\n]*?)(?<!<)<<(?!<)(?P<sekme>-)?[ \t]*"""
                      r"""(?:(?P<tirnak>['"])(?P<son>[^\n]{1,80}?)(?P=tirnak)|\\?(?P<yalin>[^\s'"\\`;|&<>()]+))"""
@@ -138,6 +141,8 @@ def parcala(komut, powershell=False):
             tirnak, sozcuk = h, sozcuk or ''
         elif h == kacis and i + 1 < n:
             i += 1
+            if powershell and komut.startswith('\r\n', i):  # ` Windows satır sonunda da satırı sürdürür
+                i += 1
             if komut[i] not in '\r\n':
                 sozcuk = (sozcuk or '') + komut[i]
         elif h == '#' and sozcuk is None:
@@ -229,6 +234,13 @@ def _secenek_sonu(argumanlar, i=0, degerli=()):
     return i
 
 
+def git_uzun(alt, sozcuk):
+    """git, uzun seçeneğin başka seçenekle karışmayan kısaltmasını da kabul eder: reset --har, push --force-w."""
+    ad, esit, deger = sozcuk.partition('=')
+    uyan = [a for a in GIT_UZUN.get(alt, ()) if len(ad) > 2 and a.startswith(ad)]
+    return (uyan[0] if len(uyan) == 1 else ad) + esit + deger  # --force tam addır, --force-with-lease ile karışsa da değişmez
+
+
 def git_nedeni(argumanlar):
     """git'ten sonraki sözcükler geri alınamaz bir işse adı, değilse None."""
     i = _secenek_sonu(argumanlar, degerli=GIT_DEGERLI)
@@ -237,6 +249,7 @@ def git_nedeni(argumanlar):
     alt, kalan = argumanlar[i], argumanlar[i + 1:]
     if '--' in kalan and alt != 'push':  # sonrası dosya adıdır; push'ta '+dal' yine zorlar
         kalan = kalan[:kalan.index('--')]
+    kalan = [git_uzun(alt, a) for a in kalan]
     # clean -e<desen> ve push -o<değer> kümesinin kalanı seçenek harfi değildir
     kisa = ''.join(a[1:].partition('e' if alt == 'clean' else 'o')[0] for a in kalan if re.match(r'-[a-zA-Z]', a))
     if 'n' in kisa and alt in ('push', 'clean') or '--dry-run' in kalan:
