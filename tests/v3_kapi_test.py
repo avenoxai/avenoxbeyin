@@ -1351,6 +1351,31 @@ class BridgeKapiTest(InstalledBase):
         self.assertIn(str(copy / 'beyin.py'), kapi.skill_path('claude').read_text(encoding='utf-8'))
         self.assertIn(str(copy), decoded(bridge.global_hook_path('claude')))
 
+    def test_a_moved_state_folder_does_not_make_the_bridge_another_vaults(self):
+        self.kur('claude', 'opencode')
+        self.link(self.app)
+        explicit = ('bridge', '--harness', 'codex', '--project-root', self.other, '--install')
+        self.cli(*explicit)
+        moved = self.root / 'taşınan state'
+        shutil.copytree(self.state, moved)
+        done = install(self.vault, moved, self.env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        stale = json.loads(self.cli('doctor', '--json').stdout)['global_bridge_paths']['stale']
+        self.assertEqual({(row['harness'], row['reason']) for row in stale},
+                         {(name, 'other_state') for name in ('claude', 'codex', 'opencode')})
+        self.assertEqual(json.loads(self.cli('durum', '--json').stdout)['clients']['claude'], 'other_script')
+        shutil.rmtree(self.state)
+        self.kur('claude', 'opencode')
+        self.cli(*explicit)
+        self.assertEqual(json.loads(self.cli('doctor', '--json').stdout)['global_bridge_paths']['status'], 'ok')
+        self.assertIn('Beyin bridge active', self.start_text(self.app, 'after-the-state-moved'))
+        # An uninstall before that repair leaves no hook behind either.
+        again = self.root / 'yine taşınan state'
+        shutil.copytree(moved, again)
+        self.assertEqual(install(self.vault, again, self.env).returncode, 0)
+        self.cli('kapi', 'kaldir')
+        self.assertEqual(bridge_commands(bridge.global_hook_path('claude')), [])
+
     def test_a_bridge_running_another_script_is_reported_not_promised(self):  # KR2 #9
         # A bridge installed from a source checkout never reads links; kur said "kept".
         roots = self.root / 'Projelerim'

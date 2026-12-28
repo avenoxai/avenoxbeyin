@@ -172,7 +172,7 @@ Bu bölüm vault yerinde dururken state'i taşımak içindir. Vault'un kendisini
    py -3 scripts/install_v3.py --vault "C:\Notlar\Beynim" --state "F:\beyin-v3-state" --plan
    ```
 
-   Plan temizse `--plan` olmadan tekrarla. Kurucu yeni yolu kaydeder.
+   Plan temizse `--plan` olmadan tekrarla. Kurucu yeni yolu kaydeder. Kapı kurduysan kasada `py -3 beyin.py kapi kur` çalıştır, [genel köprü](GLOBAL-BRIDGE.md) kurduysan `bridge --install` komutunu önceki seçimlerinle yinele; ikisi de eski state yolunu taşır.
 7. **İki taraftan doğrula.** `py -3 beyin.py doctor --json` komutunu hem ajan kabuğundan (paket içi) hem normal PowerShell'den (paket dışı) çalıştır. İkisinde de `state_location` altında `warnings` boş, `sibling_state_roots` boş ya da tek girdili olmalı. İnsan çıktısında (`doctor --human`) her uyarı `State konumu (bilgi):` ile başlar; hiç olmamalı.
 8. **Eski klasörü ancak 7. adım geçtikten sonra sil.** Taşımadan önceki güncelleme artık `rollback` ile geri alınamaz.
 

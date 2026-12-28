@@ -762,7 +762,10 @@ def _client(harness, state, vault=None):
                     command = handler.get(field)
                     if 'beyin_v3_bridge.py' in bridge._decoded_command(command):
                         commands.append(bridge.hook_arguments(command))
-        owner = bridge._bridge_owner(harness, state, settings, vault)['state']
+        found = bridge._bridge_owner(harness, state, settings, vault)
+        owner, here = found['state'], Path(state).resolve()
+        # The state folder itself can have moved: the hooks still name the one before.
+        bound = Path(found['owner_state']) if owner == 'mine' else here
     except (OSError, ValueError):
         return 'unreadable', 'unreadable'
     roots, scripts, mine, python_gone = [], [], False, False
@@ -772,7 +775,7 @@ def _client(harness, state, vault=None):
         if arguments.count('--state') != 1 or arguments[-1] == '--state':
             continue
         try:
-            if Path(arguments[arguments.index('--state') + 1]).resolve() != Path(state).resolve():
+            if Path(arguments[arguments.index('--state') + 1]).resolve() != bound:
                 continue
         except (OSError, ValueError, RuntimeError):
             continue
@@ -784,14 +787,15 @@ def _client(harness, state, vault=None):
     if not mine:
         return owner, None
     return owner, {'roots': list(dict.fromkeys(roots)), 'scripts': list(dict.fromkeys(scripts)),
-                   'python_gone': python_gone}
+                   'python_gone': python_gone, 'state_moved': bound != here}
 
 
 def _bridge_problem(info, vault):
     if not isinstance(info, dict):
         return 'unreadable'
     expected = Path(_real(vault)) / '.claude' / 'scripts' / 'beyin_v3_bridge.py'
-    if not info['scripts'] or any(not _same_place(_real(script), str(expected)) for script in info['scripts']):
+    if info['state_moved'] or not info['scripts'] or any(
+            not _same_place(_real(script), str(expected)) for script in info['scripts']):
         return 'other_script'
     if info['python_gone']:
         return 'python_missing'
@@ -1021,7 +1025,7 @@ def uninstall(state, vault=None):
                 continue
             if harness not in hooks:
                 continue  # this profile used a pre-existing bridge
-            _, info = _client(harness, state)
+            _, info = _client(harness, state, vault)
             if info == 'unreadable':
                 results['kept'].append({'harness': harness, 'reason': 'unreadable', 'file': written})
                 pending_hooks[harness] = written
@@ -1031,7 +1035,7 @@ def uninstall(state, vault=None):
             if info['roots']:
                 results['kept'].append({'harness': harness, 'reason': 'project_roots'})
                 continue
-            bridge.uninstall_bridge(harness, state=state)
+            bridge.uninstall_bridge(harness, state=state, vault=vault)
             results['hooks'].append(harness)
         for key, digest in _own_skills(record.get('skills', {})).items():
             if key not in active_skills:

@@ -917,6 +917,15 @@ def bridge_owner(harness, state=None, home=None):
     return _bridge_owner(harness, state, settings)
 
 
+def _state_moved(owner, bound, state, vault):
+    """This vault's own bridge from before its state folder moved: the vault's pin names the new one."""
+    from beyin_v3_kapi import _same_place
+    try:
+        return Path(owner) != state and _same_place(bound, vault) and _pinned_state(Path(vault)) == state
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 def _bridge_owner(harness, state, settings, vault=None):
     """A bridge of this state that calls another vault still installed (a copied vault that kept the state
     pin, not a move) is 'other', as in Kapı (#765)."""
@@ -946,6 +955,8 @@ def _bridge_owner(harness, state, settings, vault=None):
         if mine and vault is not None:
             from beyin_v3_kapi import _other_installed_vault
             mine = not _other_installed_vault(str(bound), os.path.realpath(vault))
+        elif vault is not None:
+            mine = _state_moved(owner, bound, my_state, vault)
         return {'state': 'mine' if mine else 'other',
                 'owner_state': str(owner), 'vault': str(bound)}
     return {'state': status, 'owner_state': None, 'vault': None}
@@ -976,12 +987,13 @@ def global_bridge_paths(vault: Path, state: Path, only_harness=None, home=None) 
         nonlocal checked
         bound_state, bound_vault = _flag(arguments, '--state'), _flag(arguments, '--vault')
         if (bound_state is None or bound_vault is None or not Path(bound_state).is_absolute()
-                or Path(bound_state).resolve() != owner):
+                or Path(bound_state).resolve() != owner and not _state_moved(bound_state, bound_vault, owner, here)):
             return
         same_vault = _same_place(Path(bound_vault).resolve(), here)
         same_script = _same_place(Path(script).resolve(), expected) and (harness != 'opencode' or expected.is_file())
         checked += 1
-        for reason, same in (('other_vault', same_vault), ('other_script', same_script),
+        for reason, same in (('other_vault', same_vault), ('other_state', Path(bound_state).resolve() == owner),
+                             ('other_script', same_script),
                              ('python_missing', not python_gone(python))):
             entry = {'harness': harness, 'event': event, 'reason': reason}
             if not same and entry not in stale:
