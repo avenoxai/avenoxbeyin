@@ -243,8 +243,9 @@ def _step(db, seconds, rebuild=False):
             continue
         if old:
             count, *words = old[3].split(" ")
+            last = max(0, int(count) - 1)
             db.executemany("DELETE FROM postings WHERE word=? AND passage BETWEEN ? AND ?",
-                           [(word, old[0] << BITS, old[0] << BITS | int(count)) for word in words])
+                           [(word, old[0] << BITS, (old[0] << BITS) + last) for word in words])
             db.execute("DELETE FROM notes WHERE id=?", (id,))
         if payload is not None:
             try:
