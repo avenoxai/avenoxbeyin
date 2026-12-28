@@ -614,7 +614,7 @@ class Cikti:
         rows = [self.rows[k] for k in sorted(self.rows)]
         manifest = {
             'surum': 1, 'guncellendi': time.strftime('%Y-%m-%dT%H:%M:%S%z'),
-            'usd_toplam': round(sum(r.get('usd') or 0 for r in rows), 4),
+            'usd_toplam': round(sum(k.get('usd') or 0 for k in self.runs), 4),  # yeniden üretilenin ilki de ödendi
             'fiyat_1m_token': FIYAT, 'olcum': OLCUM,
             'kopyalar': sorted(r['id'] for r in rows if r.get('durum') == 'kopya'),
             'kosular': self.runs, 'isler': rows,
@@ -785,7 +785,7 @@ def _kosu(jobs, cikti, yol, paralel, force, worker, run_info):
         todo.append(job)
     started = time.monotonic()
     run = {'yol': yol, 'baslangic': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'is_sayisi': len(jobs),
-           'uretilecek': len(todo), **run_info}
+           'uretilecek': len(todo), 'usd': 0, **run_info}
     cikti.runs.append(run)
     cikti.kaydet()
     results = []
@@ -812,6 +812,7 @@ def _kosu(jobs, cikti, yol, paralel, force, worker, run_info):
             biten, bekleyen = cf.wait(bekleyen, timeout=0.2, return_when=cf.FIRST_COMPLETED)
             for future in [f for f in futures if f in biten]:
                 row = future.result()
+                run['usd'] = round(run['usd'] + (row.get('usd') or 0), 4)
                 cikti.kaydet(row)
                 results.append(row)
                 tail = row.get('hata') or f"{row.get('sure_sn', 0)} sn" + (
