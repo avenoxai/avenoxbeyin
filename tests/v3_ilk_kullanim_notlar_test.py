@@ -459,6 +459,16 @@ class HandEditedTaskTest(NotesCase):
         with self.assertRaisesRegex(beyin_v3.RevisionConflict, r'current revision is 3\. Reread'):  # no hand edit this time
             self.engine.update_task('fatura', 2, {'status': 'done'})
 
+    def test_a_task_kind_with_a_capital_letter_is_a_task(self):
+        for kind in ('Task', 'TASK'):
+            with self.subTest(kind=kind):
+                self.write('projeler/fatura.md', header(f'id: fatura\nkind: {kind}\nstatus: Aktif\ndue_at: 2020-12-20'))
+                self.engine.sync()
+                self.assertEqual([record['id'] for record in self.engine.store.due_tasks_context()['records']], ['fatura'])
+        self.assertEqual(self.engine.update_task('fatura', 2, {'status': 'done'})['status'], 'done')
+        with self.assertRaisesRegex(ValueError, 'use task-create'):
+            self.engine.note_create('notes/yeni.md', 'Zirkon', {'kind': 'Task'})
+
 class TurkishDueDateTest(NotesCase):
     def task(self, due, extra=''):
         return header(f'id: fatura\nkind: task\nrevision: 1\nstatus: active\nowner: Ayla\ntitle: Zirkon faturası\ndue_at: {due}{extra}')
