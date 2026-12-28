@@ -2716,7 +2716,7 @@ _TAG_LINE = _pattern(r"#[^\s#]+(?:\s+#[^\s#]+)*")
 
 def _naming_lines(text):
     """Stripped lines of a note body that can name it: not blank, not only tags."""
-    for line in text.splitlines():
+    for line in text.removeprefix('\ufeff').splitlines():  # a note without a header keeps the BOM of its file
         line = line.strip()
         if line and not _TAG_LINE.fullmatch(line):
             yield line

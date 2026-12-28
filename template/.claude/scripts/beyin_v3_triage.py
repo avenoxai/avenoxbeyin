@@ -434,7 +434,7 @@ def _unfenced_thread_lines(lines):
 def _heading_title(lines, level=6):
     from beyin_v3_passage import _heading
     for line in _unfenced_thread_lines(lines):
-        heading = _heading(line)
+        heading = _heading(line.removeprefix('\ufeff'))
         if heading and heading[0] <= level and heading[1]:
             return heading[1]
     return ''
