@@ -26,7 +26,7 @@ from delivery import _ruya3_headings, _ruya3_loose
 
 
 SCHEMA = 1
-INDEX_POLICY = 14
+INDEX_POLICY = 15
 NOTE_SUFFIXES = {".md", ".markdown", ".txt", ".canvas"}
 FILE_SUFFIX = re.compile(r"\.(?:[a-z][a-z0-9]{1,3}|markdown|canvas)")  # ".pdf", but not the ".12 toplantısı" of a date
 LINK_RE = re.compile(r"!?\[\[([^\]\n]+)\]\]|\[[^\]\n]*\]\(([^)\n]+)\)")
@@ -59,8 +59,9 @@ ACCESS_RISK = re.compile(
 TAG_KEYS = {"tag", "tags", "etiket", "etiketler"}
 # What the owner of a note keeps private. The note itself and any copy of its sentences stay local.
 PRIVATE_TAGS = {"private", "local-only", "local_only", "nosave", "personal", "sensitive", "hassas",
-                "gizli", "kisisel", "remote_disabled", "blocked", "yayinlama"}
-PRIVATE_KEYS = {"sensitive", "private", "kisisel", "personal", "embargo",
+                "gizli", "kisisel", "remote_disabled", "remote-disabled", "blocked", "yayinlama",
+                "aile", "embargo", "mahrem", "sir", "confidential"}
+PRIVATE_KEYS = {"sensitive", "hassas", "private", "kisisel", "personal", "embargo",
                 "workspace", "workspace_id", "workspace_readers", "remote_disabled"}
 PRIVATE_TYPES = {"person", "identification", "personal", "transcript",
                  "mail", "email", "account", "private", "chat_trace"}
@@ -282,10 +283,9 @@ def _bare(name):
     return {found, tuple(dropwhile(str.isdigit, found))}
 
 
-# What people write on a line they keep to themselves, beside the tags that keep a whole note here.
+# The tags of a note, written in its text. V3 itself knows `özel` in the properties, where `özel gün` is no mark.
 # `#blocked` in a line is the state of a task, not a wish to hide it.
-LOCAL_TAGS = {tuple(plain_words(tag)) for tag in PRIVATE_TAGS - {"blocked"}
-              | {"ozel", "aile", "embargo", "mahrem", "sir", "confidential"}}
+LOCAL_TAGS = {tuple(plain_words(tag)) for tag in PRIVATE_TAGS - {"blocked"} | {"ozel"}}
 TAG = re.compile(r"(?<!\w)#([\w/-]+)")
 
 
