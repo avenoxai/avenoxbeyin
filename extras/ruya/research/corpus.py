@@ -680,6 +680,7 @@ class Note:
     meta: dict
     readable: bool    # Frontmatter nobody can read may hold any mark: such a note stays private.
     marked: bool
+    tagged: bool      # A private #tag on a line of its own keeps the whole note.
     single: bool
     title: str
 
@@ -776,7 +777,7 @@ class Survey:
         records, rel = self.records.get(rel, ()), _origin(rel)  # An ordinary note stays ordinary in the trash.
         policy, area = self.source.policy, area_for(rel)
         personal = area in PERSONAL_AREAS or area == "companion" and PERSONAL_COMPANION.search(Path(rel).stem)
-        if (not note.readable and not rel.startswith(".") or personal and not self.expanded
+        if (note.tagged or not note.readable and not rel.startswith(".") or personal and not self.expanded
                 or any(_sensitive_name(policy, part) for part in (*Path(rel).parts[:-1], Path(rel).stem))):
             return True
         return any(self._withheld(rel, facts) for facts in (note.meta, *records, *self.records.get(rel, ())))
@@ -1007,10 +1008,12 @@ class Permissions:
             readable = readable and not conflict
         except (ValueError, RecursionError):
             meta, readable = {}, False
+        lines = text.splitlines()
         title = meta.get("title") or meta.get("baslik") or next(
-            (name for _, _, name in _ruya3_headings(text.splitlines()) if name), Path(rel).stem)
+            (name for _, _, name in _ruya3_headings(lines) if name), Path(rel).stem)
         found = Note(stamp, len(raw) == info.st_size and max(info.st_mtime_ns, info.st_ctime_ns) < started - 2 * 10**9,
-                     sha(raw), meta, readable, bool(PRIVATE_MARK.search(text)), info.st_nlink < 2, str(title))
+                     sha(raw), meta, readable, bool(PRIVATE_MARK.search(text)),
+                     0 < len(lines) == len(tagged_lines(lines)), info.st_nlink < 2, str(title))
         _NOTES[str(path)] = found
         return found
 

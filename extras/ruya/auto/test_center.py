@@ -137,7 +137,7 @@ class CenterTests(unittest.TestCase):
         self.source("knowledge/Bahce.md")
         report = self.report(rel, "knowledge/Bahce.md")
         self.assertTrue(self.linked(report))
-        for private in ("---\nremote_allowed: false\n---\n" + text, text + " [private]", "---\ntags: [sera\n---\n" + text):
+        for private in ("---\nremote_allowed: false\n---\n" + text, text + " [private]", "#gizli\n\n" + text, "---\ntags: [sera\n---\n" + text):
             with self.subTest(private=private):  # The last one is a frontmatter somebody is still typing.
                 file.write_text(private, encoding="utf-8")
                 self.assertFalse(self.linked(report))
