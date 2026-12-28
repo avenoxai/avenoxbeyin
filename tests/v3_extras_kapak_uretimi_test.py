@@ -419,10 +419,14 @@ class ApiPathTest(Base):
             self.assertFalse((self.out / "onizleme").exists())
             self.assertIn('src="v01.png"', (self.out / "index.html").read_text(encoding="utf-8"))
             self.put(edited)
+            manifest = json.loads((self.out / "manifest.json").read_text(encoding="utf-8"))
+            manifest["isler"][1]["onizleme"] = "onizleme/v02.jpg"  # what a machine with a converter records
+            (self.out / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
             with mock.patch.object(Path, "read_bytes", autospec=True, side_effect=Path.read_bytes) as read:
                 output = self.rerun(api, 0, 3)
             self.assertEqual(read.call_args_list.count(mock.call(self.out / "v02.png")), 2)  # planning and execution
             self.assert_kept(edited)
+            self.assertIn('src="v02.png"', (self.out / "index.html").read_text(encoding="utf-8"))
             self.assertIn("v02", output)
             self.assertIn("üstüne yazılmadı", output)
             self.rerun(api, 0, 6, "--yeniden")  # the explicit way to regenerate it

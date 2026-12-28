@@ -734,6 +734,7 @@ def calistir(jobs, cikti, yol, paralel, force, worker, run_info):
             if finished and old.get('md5') and old['md5'] != md5:
                 print(f"  uyarı {job['id']}: dosya üretimden sonra değişmiş, üstüne yazılmadı (yeniden üretmek "
                       f"için --yeniden)", file=sys.stderr)
+                old.pop('onizleme', None)  # değişmeden önceki görselin kopyası; galeri dosyanın kendisini göstersin
             if not finished:
                 row = satir(job, yol)
                 bitir_satir(cikti, row, out / row['dosya'], time.monotonic())
