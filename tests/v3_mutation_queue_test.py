@@ -1066,6 +1066,13 @@ class FinalSyncTest(Base):
         self.assertEqual((details['status'], details['warning_count'], details['conflict_count']), ('conflict', 50, 25))
         self.assertEqual((len(details['conflicts']), details['truncated']), (5, True))
 
+    def test_replay_names_a_few_hidden_warnings_too(self):
+        self.written_note()
+        for index in range(25):  # their warnings carry no source, and neither does the answer of a replay
+            (self.vault / f'notes/a-{index}.md').write_text('---\ngizli: evet\nmeta: {a: 1}\n---\nx\n', encoding='utf-8')
+        details = self.replay(applied=1)['source_sync']
+        self.assertEqual((details['warning_count'], len(details['warnings']), details['truncated']), (25, 5, True))
+
     def test_replay_clean_sync_and_human_counts_stay_unchanged(self):
         self.written_note()
         result = self.replay(applied=1)

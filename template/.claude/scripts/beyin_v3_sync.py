@@ -1356,7 +1356,7 @@ class SyncEngine:
         if not created and result.get('status') not in ('degraded', 'conflict'):
             return output
         warnings, withheld = agent_sync_warnings(result.get('warnings', []))
-        conflicts, source = result.get('conflicts', []), output.get('source')
+        conflicts, source = result.get('conflicts', []), output.get('source', '')  # a hidden warning has none
         # A replacement that names no note leaves the old one in search: say it in the answer of the write.
         dead = result.get('supersedes_issues', ()) if created else ()
         own = [w for w in (*warnings, *dead) if w.get('source') == source]
