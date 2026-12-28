@@ -19,11 +19,12 @@ def inventory(notes):
             line = raw.strip()
             if fence:
                 wide = raw.expandtabs(4)
-                if line.startswith(fence) and not line.strip(fence[0]):
-                    fence = ""
+                indent = len(wide) - len(wide.lstrip()) - column
+                if not line or indent >= 0:
+                    if indent <= 3 and line.startswith(fence) and not line.strip(fence[0]):
+                        fence = ""
                     continue
-                if not line or len(wide) - len(wide.lstrip()) >= column:
-                    continue
+                # A dedent ends the list item. Parse this line outside its fence.
                 fence = ""
             mark = FENCE.match(raw)
             if mark:
