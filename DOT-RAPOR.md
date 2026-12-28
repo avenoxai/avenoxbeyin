@@ -54,3 +54,13 @@ Ortam: Dot bulutu, Linux, Python 3.12.16, ffmpeg/ffprobe kurulu. Temiz geçici H
 Toplam ilgili yedi modülde 220 test, 219 geçti ve 1 atlandı. Rüya harness'ta dal ve değişmemiş main aynı 3 grup sonucuna sahip, kabul edilen yeni Rüya testleri geçti. Bulut sandbox'ında geçici dizinin üstünde `.git` işaret dizini olduğu için özel yerel dizin denetimi bazı kurulum/araştırma testlerini reddediyor. Otomasyonun izin değişimi testi de iki ağaçta aynı şekilde hata veriyor. Kontroller, testler ve izinler gevşetilmedi; tüm Rüya harness yeşil deneme olarak sunulamaz. Echo main'e almadan önce normal CI ve özellikle Rüya paket kontrolünü doğrulamalı. Native Windows/macOS ve Python 3.11/3.14 bu turda yerel çalıştırılmadı. Belirsiz durumlar üstteki bırak kararlarında belirtilmiştir.
 
 Yalnızca bu dal için ileriye dönük saatlik kontrol planlandı. Yeni iş yoksa değişiklik yok. Sürüm ve main işlemleri Echo'ya ait.
+
+## Saatlik ekler turu, 28 Aralık 16:00 UTC
+
+Yeni açık PR'ların altı tanesi kapsam açısından tarandı; yalnız #3469 atanmış ekler alanında. Diğerleri Echo'nun kapsamında. Main hala `167606f8ba9d2cbee5312532be84c04bd28c1d46`.
+
+| PR | Karar | Commit | Neden | Yanıt taslağı |
+| --- | --- | --- | --- | --- |
+| #3469 | Al | 04757977 | Three.js kontrolü okunamayan yerel paket JSON'unu traceback yerine anlaşılır hata olarak raporluyor. Mevcut boş, bozuk ve derin JSON ayrıntıları korunuyor. | Paketi okuyamadığında anlaşılır hata vermesini sağladığın için teşekkürler. Temiz main'de test kırıldı, düzeltmeyle beş testin tamamı geçti. |
+
+`tests.v3_extras_threejs_motoru_test.KontrolTest.test_a_broken_package_file_is_named`: değişmemiş main, 1 test beklenen hata (RED). Birleşik dal `python3 -m unittest tests.v3_extras_threejs_motoru_test`: 5 test OK. Python 3.12.16, Linux; yalnız geçici sentetik dosyalar kullanıldı, ağ ve gerçek kullanıcı verisi yok. Bu turda önceki raporun diğer test sonuçları yeniden koşturulmadı; önceki Rüya tam kontrol engeli geçerliliğini koruyor. Kod commit'i: `04757977b5f3fdc71665a071fa26c02c3c2ec385`. Genel toplam 25 karar (12 alındı, 13 bırakıldı).
