@@ -258,12 +258,13 @@ def distinct_events(records):
         return (a["doc_id"] == b["doc_id"] and a["start"] <= b["end"]
                 and b["start"] <= a["end"])
 
-    # Keep the earliest-finish rule. With copies, equal ends in different
-    # documents can compete, so break those ties independently of input order.
+    # A copy near the top of another file cannot make a wide passage
+    # finish before its own first excerpt. At equal ends prefer the
+    # shared range over fragments of the same line in different copies.
     candidates = list(groups.values())
     if any(len(group) > 1 for group in candidates):
-        candidates.sort(key=lambda group: min(r["id"] for r in group))
-    candidates.sort(key=lambda group: min(r["end"] for r in group))
+        candidates.sort(key=lambda group: (-len(group), min(r["id"] for r in group)))
+    candidates.sort(key=lambda group: max(r["end"] for r in group))
     kept, duplicates = [], []
     for group in candidates:
         match = next((prev for prev in kept if any(

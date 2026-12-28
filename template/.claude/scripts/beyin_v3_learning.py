@@ -16,8 +16,10 @@ import stat
 import time
 import unicodedata
 try:
-    from beyin_v3_files import write_file
-except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    from beyin_v3_files import sqlite_uri, write_file
+except ImportError:  # an older one or none beside this file (interrupted update, rollback)
+    sqlite_uri = lambda file, mode='ro': file.as_uri() + '?mode=' + mode
+
     def write_file(path, data, **_):
         from beyin_v3_update import atomic
         atomic(path, data)
@@ -387,11 +389,13 @@ def remember_verified_map(db, records, indexed, *, independent):
 
 def topic_records(store, ids):
     """Read one snapshot or return None to require global supersession resolution."""
+    import beyin_v3
+    read = getattr(beyin_v3, 'stored_record', json.loads)  # an older core reads rows as they are
     with store._connect() as db:
         db.execute('BEGIN')
         if _verified_map(db) != 'independent':
             return None
-        return [json.loads(payload) for key in sorted(ids)
+        return [read(payload) for key in sorted(ids)
                 for payload, in db.execute('SELECT payload FROM records WHERE id=?', (key,))]
 
 
@@ -449,7 +453,7 @@ def _hidden_sources(state: Path, sources, *, vault=None, opening=False) -> set[s
         try:
             import sqlite3
             from beyin_v3 import _untrusted, effective_visibility
-            uri = db_path.resolve().as_uri() + '?mode=ro'
+            uri = sqlite_uri(db_path.resolve())
             with closing(sqlite3.connect(uri, uri=True, timeout=0 if opening else 5)) as db:
                 with closing(_source_rows(db, targets, sources if opening else None)) as rows:
                     for payload, in rows:

@@ -586,6 +586,12 @@ def _files():
         return argparse.Namespace(write_file=write_file)
 
 
+def _index_uri(database):
+    """Read-only. An older beyin_v3_files.py (interrupted update, rollback) has no address for a network share."""
+    sqlite_uri = lambda file: file.as_uri() + '?mode=ro'
+    return getattr(_files(), 'sqlite_uri', sqlite_uri)(database.resolve())
+
+
 def _ensure_scripts_path():
     """Put the runtime scripts directory on sys.path without importing the sync engine.
     In the source tree it must stay first, so `beyin_v3` is the runtime and never this CLI file."""
@@ -804,7 +810,7 @@ def moved_vault_hint(state, vault):
 
     try:
         database = Path(state) / "memory.sqlite3"
-        db = sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
+        db = sqlite3.connect(_index_uri(database), uri=True, timeout=1)
         try:
             row = db.execute("SELECT value FROM metadata WHERE key='vault_root'").fetchone()
         finally:
@@ -1025,7 +1031,7 @@ def damaged_index(state):
     try:
         if database.is_symlink() or not database.is_file():
             return False
-        db = sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)
+        db = sqlite3.connect(_index_uri(database), uri=True, timeout=1)
         try:
             row = db.execute('PRAGMA quick_check(1)').fetchone()
         finally:
@@ -1135,6 +1141,16 @@ def fresh_sync(sync, blocked, **options):
     if len(views) < len(refreshed.get('conflicts', [])):
         raise sync_blocked(blocked.format(status=refreshed.get('status', 'failed')))
     return refreshed, views
+
+
+def compact_answer(engine, result):
+    """Of each note the fields a prompt gets, the day it was made and the revision that task-update asks for. The rest is
+    index data, and `citations` repeats the ids and sources of the records."""
+    def view(record):
+        kept = ("created", "revision") if engine._is_task(record) else ("created",)
+        return dict(engine._delivery_view(record), **{k: record[k] for k in kept if k in record})
+    said = {k: v for k, v in result.items() if k not in ("citations", "used_chars", "budget_chars")}
+    return dict(said, records=[view(r) for r in result["records"]])
 
 
 def degraded_sync(engine, refreshed, allowed=None):
@@ -2447,7 +2463,7 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
     devices.add_argument("--phone-sync", choices=["icloud", "obsidian-sync", "other"], help="How the phone sees the vault")
     flag(devices, "--push", "With --sync-once: push local commits after a clean rebase and local sync")
     context = sub.add_parser("context", help="Retrieve source-backed shared context")
-    flag(context, "--compact-json", "Use compact UTF-8 when displaying the result as JSON")
+    flag(context, "--compact-json", "Compact UTF-8 JSON with the fields a prompt gets; without it the index fields come too")
     context.add_argument("query", nargs="?", help="Query; alternatively use --file")
     flag(context, "--near-name", "Expand a missing word to a unique nearby title or alias in local context")
     context.add_argument("--also", action="append", metavar="QUERY",
@@ -3633,8 +3649,10 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             # state/hygiene.json: a default install gets no new doctor lines and no whole-vault read.
             def hygiene_report(key):
                 import beyin_v3_hygiene as hygiene
-                if key in ('boundary', 'closed_tasks'):
-                    return getattr(hygiene, key)(vault)
+                if key == 'boundary':
+                    return hygiene.boundary(vault)
+                if key == 'closed_tasks':
+                    return hygiene.closed_tasks(vault, state=state)
                 opted = (hygiene.read_inbox_settings if key == 'inbox' else hygiene.read_settings)(state)[0]
                 if not opted[{'word_cap': 'word_cap_warning', 'inbox': 'enabled'}.get(key, key)]:
                     return {'enabled': False}
@@ -4410,6 +4428,7 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             layout = {"separators": (",", ":")} if compact else {"indent": 2}
             if compact and args.compact_json:
                 utf8_output()
+                result = compact_answer(engine, result)
             # Agents read this, and "\u0131" costs six characters. Another encoding (a Windows pipe) gets plain ASCII.
             readable = writes_utf8(sys.stdout) and (compact and args.compact_json or reads_utf8(sys.stdout))
             print((readable_json if readable else json.dumps)(result, **layout))

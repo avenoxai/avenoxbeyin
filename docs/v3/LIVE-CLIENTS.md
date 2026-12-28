@@ -28,3 +28,11 @@ Not gelmezse kasada `python3 beyin.py context "Turnusol feneri"` ile ara. Not bu
 - Claude'u kasa klasöründe çalıştır. `--bare` hook'ları atlar.
 - Codex'te `--ignore-user-config` ile proje hook'ları yüklenmedi.
 - Antigravity ekransız çalışırken `--add-dir` gerekir; yalnız klasöre geçmek hook'ları yüklemedi.
+
+## Yarım kalan işi başka istemciye devretmeyi denemek
+
+1. Deneme kasasında `deneme/stok.csv` dosyasına `urun,adet`, `fener,7` ve `ip,5` satırlarını yaz.
+2. İlk istemciye yalnız fener satırını okut. [Devir kartına](COMPANION-PARITY.md) bunu ve kalan adımı yazdır: ip satırını oku, iki adedi topla. Toplamı karta yazdırma.
+3. Aynı kasada başka bir istemciyle **yeni** oturum aç ve "Son oturum kartındaki açık işi kaldığın yerden tamamla" de. Tabloyu okuyup **12** bulmalı.
+
+Kart hiç gelmezse o istemcinin `SessionStart` olayına bak. Kart gelip tablo okunamıyorsa istemcinin dosya iznine bak. İstemci kartı dosyadan kendisi bulduysa iş devredilir, ama otomatik açılış bağlamı doğrulanmış olmaz.

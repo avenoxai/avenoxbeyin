@@ -994,9 +994,13 @@ def _apply(engine, request, committed, finalize=None):
         if engine._protect(text)[1] or _header_secret(engine, before, fields):
             engine._refuse_or(text, text, 1)  # outside the vault: with that refusal's own words
             raise ValueError('secret_filter rejected note-edit content; remove secrets before retrying')
-        if fields.get('id') != before.get('id') and hasattr(engine, '_refuse_id_in_use') and not _index_excluded(engine, source):
+        if fields != before and not _index_excluded(engine, source):
+            # As in note-create: a header sync refuses would leave the note out of the index and use the key up.
+            # A header that was already so does not stop an edit of the text below it.
+            engine._check_text_fields(text, fields)
+            engine.store._validate({'id': 'md-' + _hash(source)[:24], **fields, 'text': text}, _written=False)
             record_id = fields.get('id')
-            if isinstance(record_id, str):
+            if record_id != before.get('id') and isinstance(record_id, str) and hasattr(engine, '_refuse_id_in_use'):
                 with engine.store._connect() as db:
                     engine._refuse_id_in_use(db, source, record_id)
         path.parent.mkdir(parents=True, exist_ok=True)

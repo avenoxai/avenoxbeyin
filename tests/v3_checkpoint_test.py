@@ -1234,6 +1234,35 @@ class CheckpointTest(CheckpointFixture):
                 self.assertNotIn("SENTINEL", shown)
                 self.assertFalse((self.state / "learning-state.jsonl").exists())
 
+    def test_learning_without_source_is_rejected_when_checkpoint_cites_private_ref(self):
+        private_path = self.vault / "Kasa" / "banka.md"
+        private_path.parent.mkdir(exist_ok=True)
+        private_path.write_text("---\nvisibility: private\n---\nGizli banka bilgisi.\n", encoding="utf-8")
+        cases = (
+            ("full", False, {
+                "card": {"label": "banka", "body": "SENTINEL_CARD"},
+                "threads": [{"heading": "Banka", "next_step": "SENTINEL_THREAD"}],
+                "chat_trace": "SENTINEL_TRACE",
+                "receipt": {"event_id": "evt-kasa-1", "summary": "Banka notu.", "refs": ["Kasa/banka.md"]},
+                "learn": [{"candidate": "SENTINEL_BANKA"}],
+            }),
+            ("receipt_and_learn", False, {
+                "receipt": {"event_id": "evt-kasa-2", "summary": "Banka notu.", "refs": ["Kasa/banka.md"]},
+                "learn": [{"candidate": "SENTINEL_ONLY"}],
+            }),
+            ("receipt_and_learn_dry", True, {
+                "receipt": {"event_id": "evt-kasa-3", "summary": "Banka notu.", "refs": ["Kasa/banka.md"]},
+                "learn": [{"candidate": "SENTINEL_DRY"}],
+            }),
+        )
+        for name, dry, request in cases:
+            with self.subTest(name=name):
+                result = self.save(request, "claude", f"sess-{name}", dry_run=dry)
+                self.assertEqual(result["steps"]["learn"]["status"], "error")
+                self.assertNotIn("Kasa/banka.md", json.dumps(result["steps"]["learn"], ensure_ascii=False))
+                self.assertNotIn("SENTINEL", json.dumps(result, ensure_ascii=False))
+                self.assertFalse((self.state / "learning-state.jsonl").exists())
+                self.assertEqual(open_candidates_summary(self.state, vault=self.vault)[0], 0)
 
     def test_a_card_does_not_repeat_a_private_note_that_is_large_or_cited_through_a_receipt(self):
         private, filler = '---\nvisibility: private\n---\n# Not', '\n' + 'x' * (8 * 1024 * 1024)

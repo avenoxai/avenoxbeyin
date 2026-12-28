@@ -378,6 +378,8 @@ class SearchTest(unittest.TestCase):
         text = "# Bakkal\nİzmir dükkanı için süt siparişi\nsalı günü {} koli\nödeme nakit\n"
         self.write("dukkan.md", text.format(7))
         self.write("dukkan 2.md", text.format(10))
+        self.write("fatura.md", "# Fatura\nDoğalgaz faturası 640 lira\nson ödeme ayın dokuzu\notomatik talimat yok\n")
+        self.write("Fatura 2.md", "# Fatura\nDoğalgaz faturası 580 lira\nson ödeme ayın dokuzu\notomatik talimat yok\n")
         self.write("perde.md", "Perde ölçüsü 240 santim.")
         self.write("perde-DESKTOP-4F7K2QX.md", "Perde ölçüsü 260 santim.")
         # A second note of the same meeting, and a copy whose note says nothing about the question.
@@ -387,6 +389,7 @@ class SearchTest(unittest.TestCase):
         self.write("kargo 2.md", "Kurye Tarık yarın gelecek.")
         for question, prompt, command in (
                 ("İzmir dükkanı kaç koli süt", ["dukkan"], ["dukkan", "dukkan 2"]),
+                ("doğalgaz faturası ne kadar", ["fatura"], ["Fatura 2", "fatura"]),
                 ("perde ölçüsü kaç santim", ["perde"], ["perde", "perde-DESKTOP-4F7K2QX"]),
                 ("veteriner toplantısı", ["toplanti", "toplanti 2"], ["toplanti", "toplanti 2"]),
                 ("kurye Tarık ne zaman geliyor", ["kargo 2"], ["kargo 2"])):
@@ -457,6 +460,28 @@ class SearchTest(unittest.TestCase):
             with self.subTest(query=query):
                 self.assertEqual(self.ids(query, False), [note, *others])
                 self.assertEqual(self.ids(query), [note])
+
+    def test_note_name_requests_accept_oku_bul_getir(self):
+        self.write("notes/İş.md", "Vardiya pazartesi başlıyor.")
+        self.write("sayaç.md", "Fatura ay sonunda.", title="Su")
+        self.write("KVKK.md", "Başvuru süresi otuz gün.", title="KVKK")
+        self.write("notlar.md", "Log satırları ve hata sebebi.")
+        for query, note in (
+            ("İş notunu oku", "notes/İş"),
+            ("İş notunu okur musun", "notes/İş"),
+            ("İş notunu bul", "notes/İş"),
+            ("İş notunu getir", "notes/İş"),
+            ("Su dosyasını bulur musun", "sayaç"),
+            ("Su notunu getirir misin", "sayaç"),
+            ("KVKK notunu oku", "KVKK"),
+            ("KVKK'yı oku", "KVKK"),
+        ):
+            with self.subTest(query=query):
+                self.assertEqual(self.ids(query), [note])
+                self.assertEqual(self.ids(query, False)[:1], [note])
+        for prompt in ("log dosyasını oku", "hata sebebini bul"):
+            with self.subTest(silent=prompt):
+                self.assertEqual(self.ids(prompt), [])
 
     def test_only_visible_names_count_when_the_name_is_a_stopword(self):
         self.write("Su.md", "Sayaç değişti.")
@@ -537,6 +562,24 @@ class SearchTest(unittest.TestCase):
     def test_a_number_alone_finds_notes_in_the_command(self):
         self.write("kat.md", "Depo 3 numarada.")
         self.assertEqual(self.ids("3", False)[:1], ["kat"])
+
+    def test_a_command_reads_the_notes_it_may_show_and_only_counts_the_rest(self):
+        for i in range(120):
+            self.write(f"elma{i:03}.md", "Elma ağacı budandı. " + "Bahçede olağan işler. " * (i % 40), project="a" if i % 2 else "b")
+        read, eligible = [], self.store._eligible
+
+        def counted(*args, records=None, **options):
+            read.extend(r["id"] for r in records)
+            return eligible(*args, records=records, **options)
+        with patch.object(self.store, "_eligible", counted):
+            found = self.store.context_for("claude", "elma ağacı", explicit=True)
+        self.assertLess(len(set(read)), 60)
+        self.assertEqual((len(found["records"]), found["omitted_count"], found["truncated"]), (5, 115, True))
+        # The index does not know projects: there every match is still looked at.
+        self.assertEqual(self.store.context_for("claude", "elma ağacı", explicit=True, project="a")["omitted_count"], 55)
+        for i in range(60):  # closed tasks match better and still come last
+            self.write(f"tasks/elma{i}.md", "Elma ağacı elma ağacı." + " iş" * i, kind="task", status="done", title="Elma ağacı")
+        self.assertEqual(self.ids("elma ağacı", strict=False), [r["id"] for r in found["records"]])
 
     def test_two_wordings_bring_the_notes_of_both(self):
         self.assertEqual(set(self.ids("bisiklet zinciri", False, also="kombi ustası")), {"a", "b"})

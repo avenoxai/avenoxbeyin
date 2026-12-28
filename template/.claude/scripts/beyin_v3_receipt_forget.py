@@ -172,7 +172,8 @@ def apply(engine, event_id, digest):
                 raise PreviewError('Pending receipt has no matching marker; preserved')
             _finish_pending(engine, pending, path.name, event_id, payload)
         expected = _receipt_source(engine, path, path.name, event_id, payload)
-        if not already and not row and expected is None:
+        # The queue is only read here, without its lock: replay takes that one before the vault's.
+        if not already and not row and expected is None and not _queue(engine.state, digest, scrub=False):
             raise PreviewError('No matching local receipt; no marker created')
         _record_local(engine.state, digest)
         if not already:

@@ -32,7 +32,7 @@ flowchart TB
 
 Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
 
-> **V3.41.2** Girintisiz yazılan `#özel` etiketi de notu gizliyor, `2026-481` diye sorunca başka dosyanın notu gelmiyor, çok kayıtlı kasada mesajlar daha az bekliyor. 3.41 ile ajanın her oturumda okuduğu metin yarıya indi, program küçüldü. [Sürüm notu](docs/v3/releases/3.41.2.md) · [Önceki sürüm](docs/v3/releases/3.41.1.md).
+> **V3.42.0** "Lab 4" diye sorunca lab 4 geliyor, nota gömülü resimler ajanın bağlamını doldurmuyor, arama cevabı kısaldı, parolalar daha iyi gizleniyor. [Sürüm notu](docs/v3/releases/3.42.0.md) · [Önceki sürüm](docs/v3/releases/3.41.2.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum

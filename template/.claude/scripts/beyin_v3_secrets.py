@@ -32,14 +32,16 @@ _TURKISH_NAME = (r"(?:(?:parola|şifre|sifre)(?:s[ıi]|m[ıi]z|n[ıi]z|m|n)?"
 # Bare PWD can name a directory. Require an ODBC separator for pwd and a prefix for pass.
 _CREDENTIAL_SPELLING = (r"pass[_ -]?phrase|subscription[_ -]?key|pgpassword|mysql_pwd"
                         r"|(?<=_)pass|(?<=;)pwd|(?<=;[ \t])pwd")
-# Only a case-sensitive seam starts a camelCase suffix. Exclude escaped line breaks.
-_SECRET_NAME = (r"(?!(?<=\\)(?-i:[nrt](?=[A-Z_])|[nr](?=[a-z])(?!ecovery)))(?!(?:pad|eos|bos|unk|sep|cls|mask)_?token(?a:(?![a-z0-9_])))"
-                r"(?:(?a:[a-z_][a-z0-9_]*_|_)|(?-i:[a-z][a-zA-Z0-9]*(?=[A-Z])))?"
-                r"(?:api[_ -]?key|access[_ -]?token|token|secret(?:[_ -]?access)?[_ -]?key(?:[_ -]?base)?"
+# Only a case-sensitive seam starts a suffix: dbPassword, myDBPASSWORD, DbPassword and JWTSecret, but not DBPASSWORD.
+_JOINED = r"(?-i:[a-z][a-zA-Z0-9]*(?=[A-Z])|[A-Z][a-zA-Z0-9]*(?:(?<=[a-z0-9])(?=[A-Z])|(?=[A-Z][a-z])))"
+_SECRET_WORD = (r"(?:api[_ -]?key|access[_ -]?token|token|secret(?:[_ -]?access)?[_ -]?key(?:[_ -]?base)?"
                 r"|private[_ -]?key|(?:client|encryption|signing|master)[_ -]?(?:key|secret)"
                 r"|(?:account|shared[_ -]?access)[_ -]?key"
                 r"|mnemonic(?:[_ -]?phrase)?|(?:seed|recovery)[_ -]?phrase"
                 r"|secret|password|passwd|" + _CREDENTIAL_SPELLING + "|" + _TURKISH_NAME + ")")
+# Exclude escaped line breaks.
+_SECRET_NAME = (r"(?!(?<=\\)(?-i:[nrt](?=[A-Z_])|[nr](?=[a-z])(?!ecovery)))(?!(?:pad|eos|bos|unk|sep|cls|mask)_?token(?a:(?![a-z0-9_])))"
+                r"(?:(?a:[a-z_][a-z0-9_]*_|_)|" + _JOINED + ")?" + _SECRET_WORD)
 # ASCII boundaries matter here. Unicode IGNORECASE includes İ and ı in [a-z].
 _NAME_START = r"(?:(?a:(?<![a-z0-9_]))|(?-i:(?<=\\[nrt])))"
 _LINE_END = r"(?=[ \t]*(?:\r?\n|\Z))"
@@ -229,6 +231,15 @@ _TABLE_ROW = _pattern(
     + r"""[*_~\x60]{0,6}:?[*_~\x60]{0,6}""" + _SPACE + r"""*\|""" + _SPACE
     + r"""*(?P<redact>(?:\\{1,8}\||(?!\\{1,8}(?-i:[nrt]))[^|\s]){8,512})(?=""" + _SPACE
     + r"""*(?:\||\r|\n|\Z|(?-i:\\{1,8}[nr])))""")
+# A label on its own line and its value alone below it: a list item after `Label:`, or anything under a heading
+# that ends with the label. In serialized text the value stops at the escaped break or the closing quote.
+_BELOW_LABEL = _pattern(
+    r"""(?im)(?:(?P<heading>(?:^[ \t>]{0,16}|(?<=["'])|(?<=\\n))#{1,6}[ \t]+[^\r\n\\]{0,80}?))?""" + _NAME_START
+    + r"""(?=\w)""" + _SECRET_NAME + r"""[*_~\x60]{0,6}(?:""" + _QUALIFIER + r""")?[*_~\x60]{0,6}(?(heading):?|:)[*_~\x60]{0,6}"""
+    + _SPACE + r"""*(?:(?P<escaped>(?-i:(?:\\{1,8}r)?\\{1,8}n))|\r\n?|\n)(?:[ \t>]{0,16}(?(escaped)(?-i:(?:\\{1,8}r)?\\{1,8}n)|(?:\r\n?|\n))){0,3}"""
+    r"""[ \t>]{0,16}(?(heading)(?:(?:[-*+]|[0-9]{1,3}[.)])[ \t]+)?|(?:[-*+]|[0-9]{1,3}[.)])[ \t]+)"""
+    r"""(?P<redact>(?(escaped)(?:(?!\\{0,8}"|\\{1,8}(?-i:[nrt]))\S){8,512}|\S{8,512}))"""
+    + _SPACE + r"""*(?:(?=\r|\n|\Z)|(?(escaped)(?=\\{0,8}"|(?-i:\\{1,8}[nr]))|(?!)))""")
 
 _BARE_TOKEN_NAME = _pattern(r"(?i)\Atoken\Z")
 # A Turkish token count has grouping dots. Plain digits may be a code.
@@ -306,7 +317,7 @@ def _is_prose_token(match):
 _XML_SECRET_NAME = (
     r"(?:(?a:[a-z_][a-z0-9_.-]{0,64}):)?"
     r"(?!(?:pad|eos|bos|unk|sep|cls|mask)[_-]?token(?=[ \t>/]))"
-    r"(?:(?a:[a-z_][a-z0-9_.-]{0,64}[_.-]|[_.-])|(?-i:[a-z][a-zA-Z0-9]{0,64}(?=[A-Z])))?"
+    r"(?:(?a:[a-z_][a-z0-9_.-]{0,64}[_.-]|[_.-])|" + _JOINED.replace("*", "{0,64}") + ")?"
     r"(?:api[_-]?key|access[_-]?token|token|secret(?:[_-]?access)?[_-]?key"
     r"|private[_-]?key|(?:client|encryption|signing|master)[_-]?(?:key|secret)"
     r"|(?:account|shared[_-]?access)[_-]?key"
@@ -667,6 +678,7 @@ BUILTIN_PATTERNS = (
     _APP_PASSWORD,
     _STATEMENT_PASSWORD,
     _TABLE_ROW,
+    _BELOW_LABEL,
 )
 
 _PROVIDER_TOKEN_PATTERNS = (
@@ -772,8 +784,14 @@ def _percent_or_hex_value(match):
     return _shown(code) if code < 0x80 else None
 
 
+def _span_bounds(index, start, stop):
+    """Where a part of a reading stands in the original. A character made from several there holds (start, stop)."""
+    first, last = index[start], index[stop - 1]
+    return first[0] if type(first) is tuple else first, last[1] if type(last) is tuple else last + 1
+
+
 def _rewrite(text, index, changes, original=None):
-    """Apply ordered substitutions. Every inserted character maps to the start of its match.
+    """Apply ordered substitutions. Every inserted character maps to the span of its match.
     When a later scan already has the new text, update just the positions and original spans.
     """
     parts, mapped, end = [], [], 0
@@ -782,10 +800,11 @@ def _rewrite(text, index, changes, original=None):
             continue
         if text is not None:
             parts.extend((text[end:start], value))
+        orig_start, orig_stop = _span_bounds(index, start, stop)
         if original is not None:
-            original.append((index[start], index[stop - 1] + 1, value))
+            original.append((orig_start, orig_stop, value))
         mapped.extend(index[end:start])
-        mapped.extend([index[start]] * len(value))
+        mapped.extend([(orig_start, orig_stop) if orig_stop > orig_start + 1 else orig_start] * len(value))
         end = stop
     if not end:
         return text, index
@@ -1001,7 +1020,7 @@ def _is_login_text(match):
 
 
 def _is_table_text(value):
-    """True when a table cell beside a label explains the field instead of holding its value."""
+    """True when a table cell beside a label, or the line below one, explains the field instead of holding its value."""
     text = value.strip(' .,;:!?')
     if len(text) < 8 or '[REDACTED]' in text or _is_template(text):
         return True
@@ -1018,9 +1037,19 @@ def _is_table_text(value):
     return all(map(_TABLE_WORD.fullmatch, pieces))
 
 
+_BARE_NAME = _pattern("(?i)" + _SECRET_WORD)
+
+
+def _is_component(match, value):
+    """True for ResetPassword or CancellationToken before anything but a credential: screens and classes are called so."""
+    name = match['name'].strip()
+    return (name[0].isupper() and name.isalnum() and _BARE_NAME.fullmatch(name) is None
+            and _is_table_text(_own_line(value).strip(_MASK_MARKS)))
+
+
 def _match_span(pattern, text, match):
     if pattern in _ASSIGNMENTS:
-        return None if _is_prose_token(match) else match.span()
+        return None if _is_component(match, match['value']) or _is_prose_token(match) else match.span()
     if pattern is _APP_PASSWORD:
         # Two common words in the four groups suggest prose.
         words = re.split("[ \u00a0]", match[0])
@@ -1037,7 +1066,7 @@ def _match_span(pattern, text, match):
         is_text = _is_login_text(match)
     elif pattern is _MARKED_ASSIGNMENT:
         name, qualified = match['name'], match['qualified'] is not None
-        is_text = (_is_user_name(match, value) or _is_marked_text(value, qualified)
+        is_text = (_is_component(match, value) or _is_user_name(match, value) or _is_marked_text(value, qualified)
                    or _BARE_TOKEN_NAME.match(name.strip()) and _dotted_count(value)
                    or qualified and _is_described(name, value))
     elif pattern is _STATEMENT_PASSWORD:
@@ -1046,10 +1075,10 @@ def _match_span(pattern, text, match):
         named = words and re.search(r"(?<![^_-])(?:pass(?:word)?|(?:parola|şifre|sifre)[a-zçğıöşü]*|token|secret|key|anahtar)(?![^_-])",
                                     value.lower())
         is_text = named or _is_template(value)
-    elif pattern is _TABLE_ROW:
+    elif pattern is _TABLE_ROW or pattern is _BELOW_LABEL:
         while stop - start > 2 and text[start] == text[stop - 1] and text[start] in '*_~\x60"\'':
             start, stop = start + 1, stop - 1
-        is_text = _is_table_text(text[start:stop])
+        is_text = _is_table_text(text[start:stop]) or pattern is _BELOW_LABEL and _is_pointer(text[start:stop])
     elif pattern is _XML_SECRET:
         is_text = _is_placeholder(value, min_len=8)
     elif pattern is _CURL_USER or pattern is _CURL_PROXY:
@@ -1165,7 +1194,7 @@ def _token_spans(text, positions, provider_patterns):
         offset = 0
         while (match := pattern.search(text, offset)) is not None:
             start, stop = match.span()
-            spans.append((positions[start], positions[stop - 1] + 1, '[REDACTED]'))
+            spans.append((*_span_bounds(positions, start, stop), '[REDACTED]'))
             # Another token of the same family can start inside this match.
             offset = start + 1
     return spans
@@ -1198,7 +1227,7 @@ def _redact(text, patterns, preserve_status=False, *, collect=None, prepared=Non
         for pattern in patterns:
             changes = ((a, b, '[REDACTED]') for a, b in _secret_spans(pattern, reading)
                        if not (preserve_status and pattern is _ASSIGNMENT
-                               and _is_status_line(text, positions[a], positions[b - 1] + 1)))
+                               and _is_status_line(text, *_span_bounds(positions, a, b))))
             reading, positions = _rewrite(reading, positions, changes, spans)
     return _restore_original(text, spans, collect)
 
@@ -1313,7 +1342,7 @@ def _basic_auth_spans(text, positions):
         if b':' not in decoded:
             continue
         start, stop = match.span()
-        spans.append((positions[start], positions[stop - 1] + 1, '[REDACTED]'))
+        spans.append((*_span_bounds(positions, start, stop), '[REDACTED]'))
     return spans
 
 
@@ -1467,13 +1496,13 @@ def recovery_phrase_spans(value, sequences=(list, tuple), prose=False):
     # Where each leaf starts in the probe (the map back to the original only grows).
     probe_starts = starts
     if positions:
-        probe_starts = [bisect.bisect_left(positions, start) for start in starts]
+        probe_starts = [bisect.bisect_left(positions, start, key=lambda at: at[0] if type(at) is tuple else at) for start in starts]
         probe_starts[-1] = len(probe) + 1
 
     def touched(start, end):
         """(leaf index, start, end in the leaf) for a span of the probe."""
         if positions:
-            start, end = positions[start], positions[end - 1] + 1
+            start, end = _span_bounds(positions, start, end)
         index = bisect.bisect_right(starts, start) - 1
         while index < len(leaves) and starts[index] < end:
             yield index, max(start - starts[index], 0), min(end - starts[index], len(leaves[index][1]))

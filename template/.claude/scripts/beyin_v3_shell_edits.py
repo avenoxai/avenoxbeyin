@@ -11,6 +11,10 @@ import time
 import unicodedata
 from datetime import datetime
 try:
+    from beyin_v3_files import sqlite_uri
+except ImportError:  # an older one or none beside this file (interrupted update, rollback)
+    sqlite_uri = lambda file, mode='ro': file.as_uri() + '?mode=' + mode
+try:
     from beyin_v3_patterns import later as _pattern  # compiled on first use
 except ImportError:  # this file alone, or an update that is not finished
     _pattern = re.compile
@@ -340,8 +344,7 @@ class _Probe:
         try:
             if database.is_symlink() or not database.is_file():
                 return set()
-            uri = database.resolve().as_uri() + '?mode=ro'
-            with closing(sqlite3.connect(uri, uri=True, timeout=1)) as db:
+            with closing(sqlite3.connect(sqlite_uri(database.resolve()), uri=True, timeout=1)) as db:
                 return {path for path, _ in receipt_view_rows(db)}
         except (sqlite3.Error, OSError, ValueError):
             return True  # unknown ownership: a dated daily note is treated as a view

@@ -236,11 +236,17 @@ def _ruya3_digests(parts,snap):
 
 def _ruya3_changed(c,snap,path,text):
     from difflib import SequenceMatcher
-    parts=list(_ruya3_parts(text))
     # Old snapshots without a verified baseline are conservatively checked in full.
     row=None
     if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='delivery_lines'").fetchone():
         row=c.execute('SELECT hashes FROM delivery_lines WHERE snap=? AND path=?',(snap,path)).fetchone()
+    subject=''
+    if not row and path.startswith('receipts/'):
+        import re
+        # The refs of a new receipt say what its text is about. They are not a decision by themselves.
+        refs=re.search(r'^  "refs": \[\r?\n(.*?)^  \],?\r?\n',text,re.S|re.M)
+        if refs:subject,text=refs[1]+' ',text[:refs.start()]+text[refs.end():]
+    parts=[((subject+h).strip(),t) for h,t in _ruya3_parts(text)]
     if not row:return [(h,t,parts[i-1][1] if i else '') for i,(h,t) in enumerate(parts)]
     raw=row[0]
     old=[raw[i:i+16] for i in range(0,len(raw),16)]

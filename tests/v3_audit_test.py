@@ -569,6 +569,18 @@ class MemoryAuditorTest(unittest.TestCase):
                 self.assertEqual(report['pairs_compared'], len(expected))
                 self.assertCountEqual(self._overlap_paths(report), expected)
 
+    def test_status_words_are_read_once_per_note(self):
+        """Cards of one template pass the overlap gate in every pair; the work per pair must not read them again."""
+        count = 40
+        for i in range(count):
+            state = 'tamamlandı' if i % 2 else 'bekliyor'
+            self._write_card(f'kartlar/{i}.md', f'---\nstatus: {state}\nupdated_at: 2026-10-{i % 28 + 1:02}\n---\n{self.SHARED}{state}')
+        with mock.patch.object(audit_module, '_tokens', wraps=audit_module._tokens) as read:
+            report = self.audit(min_shared=3, limit=1000)
+        self.assertEqual(report['pairs_compared'], count * (count - 1) // 2)
+        self.assertIn('status_contradiction', {f['type'] for f in report['findings']})
+        self.assertLess(read.call_count, 10 * count)
+
     def test_pairs_that_only_share_common_words_take_no_memory(self):
         common = ' '.join(f'ortak{k}q' for k in range(6))
         count = 240

@@ -975,18 +975,24 @@ def backfill_edit_at(db, state):
     db.execute("INSERT OR REPLACE INTO metadata VALUES ('edit_at_backfilled', '1')")
 
 
-def record_checkpoints(engine, events):
+def record_checkpoints(engine, events, gate=True):
     with engine.store._connect() as db:
         db.execute('BEGIN IMMEDIATE')  # two workers must not add the same column
         _checkpoint_schema(db)
         for event in sorted(events, key=lambda item: item.get('at', 0)):
-            if not event.get('session') or event.get('no_memory') or event.get('receipt_gate_off'):
+            if not event.get('session') or event.get('no_memory'):
                 continue
             if event.get('synthetic') and event.get('event') in ('UserPromptSubmit', 'SessionStart'):
                 # A turn no person typed opens no checkpoint and cannot reopen finished work (#373).
                 continue
             values = (event['harness'], event['session'], event['at'])
-            if event.get('event') == 'UserPromptSubmit' or (event.get('event') == 'SessionStart' and event.get('prompted')):
+            asked = event.get('event') == 'UserPromptSubmit' or (event.get('event') == 'SessionStart' and event.get('prompted'))
+            if not gate or event.get('receipt_gate_off'):
+                # Only prompt_at: compaction still sees a running session, and coverage counts no turn without its times.
+                if asked:
+                    db.execute('INSERT INTO receipt_checkpoints(harness,session,at,prompt_at) VALUES (?,?,0,?) ON CONFLICT(harness,session) DO UPDATE SET prompt_at=MAX(prompt_at,excluded.prompt_at)', values)
+                continue
+            if asked:
                 db.execute('INSERT INTO receipt_checkpoints(harness,session,at,turn_at,prompt_at) VALUES (?,?,0,?,?) ON CONFLICT(harness,session) DO UPDATE SET turn_at=MAX(turn_at,excluded.turn_at), prompt_at=MAX(prompt_at,excluded.prompt_at)',
                            (event['harness'], event['session'], event['at'], event['at']))
             elif event.get('event') == 'SessionStart':
@@ -1034,10 +1040,8 @@ def hermes_without_terminal(db):
     columns = {row[1] for row in db.execute('PRAGMA table_info(receipt_checkpoints)')}
     if 'prompt_at' not in columns:
         return 0
-    older_terminal = ' OR at < turn_at' if 'turn_at' in columns else ''
     return db.execute("SELECT COUNT(*) FROM receipt_checkpoints "
-                      "WHERE harness = 'hermes' AND prompt_at <> 0 "
-                      f"AND (at IS NULL OR at = 0{older_terminal})").fetchone()[0]
+                      "WHERE harness = 'hermes' AND prompt_at <> 0 AND (at IS NULL OR at < turn_at)").fetchone()[0]
 
 
 _COVERAGE_COUNTS = ('covered', 'total', 'missing', 'no_observed_edit', 'without_prompt',

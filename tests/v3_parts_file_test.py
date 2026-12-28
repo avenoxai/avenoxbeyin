@@ -299,6 +299,38 @@ class InstalledVaultTest(unittest.TestCase):
                     self.assertEqual(doctor['parts_off'], ['jobs/receipt-gate'])
                     self.assertNotEqual(doctor['status'], 'needs_attention')
 
+    def test_a_running_session_is_known_while_the_receipt_gate_is_off(self):
+        # companion-compact keeps the card of a session that prompted recently (#759), whoever owns the receipts.
+        from beyin_v3_parallel import active_session_keys, receipt_session
+        self.install()
+        for number, setting in enumerate(('{"parts":{"jobs/receipt-gate":"off"}}', '{broken')):
+            with self.subTest(setting=setting):
+                self.write(parts.PARTS_FILE, setting)
+                self.gate_hook('UserPromptSubmit', f'acik{number}', prompt='kahve')
+                self.gate_hook('UserPromptSubmit', f'kayitsiz{number}', prompt='[kaydetme] kahve')
+                self.gate_hook('Stop', f'sessiz{number}')
+                self.assertEqual(json.loads(self.run_hook('--drain-queue'))['failed'], 0)
+                keys = active_session_keys(self.state)
+                self.assertIn(receipt_session(f'acik{number}')[:8], keys)
+                self.assertNotIn(receipt_session(f'sessiz{number}')[:8], keys)
+                self.assertIsNone(self.beyin('doctor')['receipt_coverage'])
+
+    def test_a_prompt_while_the_gate_is_off_leaves_the_coverage_of_the_session_alone(self):
+        self.install()
+        def coverage():
+            self.assertEqual(json.loads(self.run_hook('--drain-queue'))['failed'], 0)
+            found = self.beyin('doctor')['receipt_coverage']
+            return [found[name] for name in ('total', 'covered', 'missing')]
+        for event, extra in (('UserPromptSubmit', {'prompt': 'kahve'}), ('PostToolUse', {}), ('Stop', {})):
+            self.gate_hook(event, **extra)
+        before = coverage()
+        self.assertEqual(before, [1, 0, 1])
+        self.write(parts.PARTS_FILE, '{"parts":{"jobs/receipt-gate":"off"}}')
+        self.gate_hook('UserPromptSubmit', prompt='devam')
+        self.assertEqual(json.loads(self.run_hook('--drain-queue'))['failed'], 0)
+        self.write(parts.PARTS_FILE, '{}')
+        self.assertEqual(coverage(), before)
+
     def test_switch_off_with_pending_reminder_and_stale_counts(self):
         self.install()
         self.env['BEYIN_V3_RECEIPT_REMINDER'] = 'context'
@@ -325,6 +357,7 @@ class InstalledVaultTest(unittest.TestCase):
         self.write(parts.PARTS_FILE, '{"parts":{"jobs/receipt-gate":"off"}}')
         self.install()
         self.assertIn(b'Skip Beyin receipt instructions', self.gate_hook('SessionStart', source='startup'))
+        self.gate_hook('UserPromptSubmit', prompt='kahve')
         self.gate_hook('PostToolUse')
         self.gate_hook('Stop')
         self.write(parts.PARTS_FILE, '{}')

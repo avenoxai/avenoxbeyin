@@ -12,8 +12,8 @@ import time
 import unicodedata
 
 from beyin_v3_hygiene import (
-    CODE_DIRS, companion_names, flat_front_value, fold, inbox_report,
-    iso_date_text, read_head, read_inbox_settings, sensitive_excluded,
+    CODE_DIRS, flat_front_value, fold, inbox_report,
+    iso_date_text, read_head, read_inbox_settings, sensitive_excluded, sensitive_source,
 )
 
 
@@ -344,7 +344,7 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
     return report
 
 
-def _threads_source(vault, state):
+def _threads_source(vault, state, file='Threads.md'):
     from beyin_v3_companion import directory, enabled
     if not enabled(vault):
         return None, 'off'
@@ -364,7 +364,7 @@ def _threads_source(vault, state):
             target = directory(vault)
             if target is None:
                 return None, 'ambiguous_directory'
-        source = target / 'Threads.md'
+        source = target / file
         current = vault
         for part in source.relative_to(vault).parts:
             current = current / part
@@ -599,7 +599,8 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
         try:
             mode = path.lstat().st_mode
             if stat.S_ISREG(mode):
-                return path.read_text(encoding='utf-8-sig')
+                text = path.read_text(encoding='utf-8-sig')
+                return None if header_hides(text, trust=True) else text
             if stat.S_ISDIR(mode):
                 unreadable.add(path.name)
         except (OSError, UnicodeDecodeError) as exc:
@@ -608,14 +609,15 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
                 unreadable.add(path.name)
         return None
 
-    from beyin_v3_companion import enabled, without_parked
-    if not enabled(vault):
+    comp_dir, reason = _threads_source(vault, state, '')  # the folder: one file that cannot be read keeps the rest
+    if reason == 'off':
         return dict(info, status='off')
-    names = (*companion_names(vault, state), '🔮 850-Companion', 'Companion', '850-Companion', 'companion')
-    comp_dir = next((vault / name for name in names
-                     if (vault / name).is_dir() and not (vault / name).is_symlink()), None)
-    if comp_dir:
+    from beyin_v3_index import path_excluded
+    relative = comp_dir and (comp_dir / 'Kurallar.md').relative_to(vault).as_posix()
+    if relative and not sensitive_source(relative) and not path_excluded(relative, *_scan_exclusion_keys(vault, state)):
         from beyin_v3_compact import _frontmatter_end
+        from beyin_v3_companion import without_parked
+        from beyin_v3_sync import header_hides
         rules = (read(comp_dir / 'Kurallar.md') or '').splitlines()
         info['rules_count'] = _rule_count(rules[_frontmatter_end(rules):])
         threads = without_parked(read(comp_dir / 'Threads.md') or '')
