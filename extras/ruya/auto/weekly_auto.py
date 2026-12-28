@@ -183,6 +183,11 @@ def _verify(local,article_texts,answer):
     for row in audit:
         if row["disposition"]!="missing" and row["topic"]:
             raise ValueError("unexpected_topic")
+    # The model never sees earlier decisions, so repeating one is no reason to throw the paid report away.
+    decided={weekly._topic(row["topic"]) for key in ("accepted","pending","rejected") for row in local[key]}
+    repeated={row["topic"] for row in candidates if weekly._topic(row["topic"]) in decided}
+    candidates=[row for row in candidates if row["topic"] not in repeated]
+    audit=[dict(row,disposition="parked",topic="") if row["topic"] in repeated else row for row in audit]
     packet=dict(batch=local["batch"],notes=article_texts,candidates=candidates,audit=audit)
     result,_,_=review.prepare(local,packet)
     if result["excluded"]:
