@@ -109,6 +109,23 @@ class SearchTest(unittest.TestCase):
             self.assertNotIn("gizli", self.ids("kombi bakımı gizli parola", strict))
             self.assertIn("gizli", self.ids("kombi bakımı gizli parola", strict, audience="private"))
 
+    def test_a_word_that_doubles_its_last_letter_finds_both_forms(self):
+        for name, text in {"izin": "Yılda 14 gün hak.", "maas": "Ocak zammı yüzde 30.", "vize": "Konsolosluktan ret geldi.",
+                           "otobus": "Eve giden hat 500T.", "roman": "Güzel bir his bıraktı."}.items():
+            self.write(name + ".md", text)
+        for query, wanted in {"zam": "maas", "reddi": "vize"}.items():
+            for strict in (True, False):
+                with self.subTest(query=query, strict=strict):
+                    self.assertEqual(self.ids(query, strict), [wanted])
+        for query, wanted in {"hakkım": "izin", "hattı": "otobus", "hissi": "roman"}.items():
+            with self.subTest(query=query):
+                self.assertEqual((self.ids(query, False), self.ids(query)), ([wanted], []))
+        self.write("borsa.md", "THYAO hisse 285 TL.")
+        self.write("kisi.md", "Hakkı Bey salı arayacak.")
+        for query, wanted in {"hisse": "borsa", "Hakkı": "kisi"}.items():
+            with self.subTest(query=query):
+                self.assertEqual((self.ids(query), self.ids(query, False)), ([wanted], [wanted]))
+
     def test_a_superseded_or_changed_note_is_not_delivered(self):
         self.write("yeni.md", "Kombi bakımı artık 20 Nisan'da.", supersedes="a")
         self.assertEqual(self.ids("kombi bakımı ne zamandı"), ["yeni"])
