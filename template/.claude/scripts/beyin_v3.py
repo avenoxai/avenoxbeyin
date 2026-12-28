@@ -2256,14 +2256,18 @@ class MemoryStore:
         records = [r for r in records if r["id"] not in superseded and (_status_allowed(r, allowed) or _is_open_task(r)) and (
             plain_notes or r.get("updated_at") or r.get("status") or _is_task(r) or r.get("kind", "note") != "note")]
         records.sort(key=lambda r: (str(r.get("updated_at") or ""), r["id"]), reverse=True)
-        due = _due_order([r for r in records if is_due_task(r, today)])
-        ids, fresh, stale = {r["id"] for r in due}, [], 0
-        records = due + [r for r in records if r["id"] not in ids]
-        for at in range(0, len(records), max(1, limit)):  # only what is about to be delivered has to be read
-            current, changed = self._eligible(audience, project, records=records[at:at + max(1, limit)])
-            fresh, stale = fresh + current, stale + changed
-            if len(fresh) >= limit:
-                break
+        due = [r for r in records if is_due_task(r, today)]
+        due_ids = {r["id"] for r in due}
+        fresh, stale = self._eligible(audience, project, records=due)
+        fresh = _due_order(fresh)
+        if len(fresh) < limit:
+            rest = [r for r in records if r["id"] not in due_ids]
+            step = max(1, limit)
+            for at in range(0, len(rest), step):  # only what is about to be delivered has to be read
+                current, changed = self._eligible(audience, project, records=rest[at:at + step])
+                fresh, stale = fresh + current, stale + changed
+                if len(fresh) >= limit:
+                    break
         return pack_context(fresh, limit, budget_chars, stale)
 
     def due_tasks_context(self, audience="internal", budget_chars=1500, limit=5, project=None, today=None):
