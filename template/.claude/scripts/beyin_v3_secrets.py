@@ -588,6 +588,8 @@ BUILTIN_PATTERNS = (
                r"|[^/\s?#:]*:[^/\s?#]*(?=@[^/\s?#@]+))"),
     _pattern(r"\bgh(?:p|o|u|s|r)_[A-Za-z0-9]{20,255}\b"),
     _pattern(r"\bgithub_pat_[A-Za-z0-9_]{20,255}\b"),
+    # GitHub App installation tokens since 2026 (also the GITHUB_TOKEN of Actions): ghs_APPID_JWT.
+    _prefixed(r"ghs_", r"[A-Za-z0-9_-]{16,1000}(?:\.[A-Za-z0-9_-]{16,1000}){2}(?![A-Za-z0-9_-])"),
     _pattern(r"\bhf_[A-Za-z0-9]{34}(?![A-Za-z0-9])"),
     # The key alphabet includes - and _, so only a key character may not follow; a sentence-ending
     # period after the key still redacts.
@@ -607,6 +609,8 @@ BUILTIN_PATTERNS = (
     _pattern(r"\bxox[abeoprs]-[0-9]+-[A-Za-z0-9-]{8,255}\b"),
     _pattern(r"\bxapp-[0-9]+-[A-Za-z0-9-]{8,255}\b"),
     _pattern(r"(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])"),
+    # Google AI Studio creates these instead of AIza keys since 2026.
+    _prefixed(r"AQ\.Ab", r"[A-Za-z0-9_-]{40,}(?![A-Za-z0-9_-])"),
     _pattern(r"\bnpm_[A-Za-z0-9]{36}(?![A-Za-z0-9])"),
     _pattern(r"(?<![A-Za-z0-9_.-])SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-]|\.[A-Za-z0-9_-])"),
     # A JWT header is base64url JSON, so it opens with eyJ; three segments are required (five for an

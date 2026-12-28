@@ -63,6 +63,7 @@ TOKENS = (
     'sbp_' + 'c0ffee12'*5, 'ya29.' + 'a0AfH6SM'*12 + '_-x9',
     *(f'dp.{kind}.' + 'Ab3' * 14 + 'x' for kind in ('pt', 'st', 'sa', 'ct', 'scim', 'audit')),
     'hf_' + 'aB3' * 11 + 'z',
+    'ghs_1234567_eyJ' + 'aB3' * 11 + '.eyJ' + 'cD4_' * 45 + '.' + 'eF5-' * 85 + 'gH', 'AQ.Ab8RN6' + 'aB3_' * 10 + 'cD5-',
 )
 PNG = ('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk'
        'YPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==')
@@ -88,6 +89,7 @@ TOKEN_TEXT = (
     'sb_secret_ anahtarı', 'GOCSPX-short', 'whsec_short1', 'sb_secret_short',
     'gsk_ önekli Groq anahtarı', 'xai- ile başlayan anahtar', 'r8_ Replicate jetonu',
     'nvapi- anahtarı', 'dckr_pat_ erişim jetonu', 'sbp_ jetonu', 'ya29. erişim jetonu',
+    'ghs_ önekli kurulum jetonu', 'ghs_token_helper_function.module_name_here.py', 'AQ.Ab ile başlayan anahtar',
     'gsk_short1', 'xai-short1', 'r8_short1', 'nvapi-short1', 'dckr_pat_short1', 'sbp_short1', 'ya29.short',
     'Model xai-grok-4 ve xai-grok-3-mini-fast-beta denendi; xai-org/grok-1 deposu açık.',
     'pip install xai-sdk sonra xai-sdk-python örneği', 'ya29.example adresi bir jeton değil',
