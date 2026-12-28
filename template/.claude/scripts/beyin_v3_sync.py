@@ -614,8 +614,8 @@ def _status_wish(metadata):
 
 
 def _captured_files(directory):
-    """Yakala's `dosyalar/`: the copy of a captured file is as private as its card. In an inbox with another
-    name, the .gitignore that Yakala writes there tells it from the person's own folder."""
+    """Yakala's `dosyalar/`: the copy of a captured file is as private as its card. An inbox with another name has
+    the .gitignore that Yakala writes there, and its raw text or a card beside it: the person may ignore a folder too."""
     parent, name = os.path.split(directory)
     if name.casefold() != 'dosyalar':
         return False
@@ -623,9 +623,18 @@ def _captured_files(directory):
         return True
     try:
         with open(os.path.join(directory, '.gitignore'), 'rb') as mark:
-            return mark.read(16).strip() == b'*'
+            if mark.read(16).strip() != b'*':
+                return False
     except OSError:
         return False
+    if os.path.isdir(os.path.join(parent, '.ham')):
+        return True
+    for card in Path(parent).glob('*.md'):
+        with suppress(OSError), open(card, 'rb') as stream:
+            head = stream.read(4096).removeprefix(b'\xef\xbb\xbf').partition(b'\n---')[0]
+            if head.startswith(b'---') and re.search(rb'(?m)^tur:[ \t]*(["\']?)yakala\1[ \t]*\r?$', head):
+                return True
+    return False
 
 
 def _past_gap(lines, index):

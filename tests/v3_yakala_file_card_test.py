@@ -70,6 +70,8 @@ class CapturedMarkdownIndexTest(YakalaCase):
         own = self.vault / 'notes/dosyalar/liste.md'  # the person's own folder of that name stays in
         own.parent.mkdir(parents=True)
         own.write_text('Zirkon listem.\n', encoding='utf-8')
+        (own.parent / '.gitignore').write_bytes(b'*\n')  # kept out of Git by the person, as Yakala does
+        (own.parents[1] / 'plan.md').write_text('---\ntur: plan\n---\nPlan.\n', encoding='utf-8')
         engine = SyncEngine(self.vault, self.state)
         self.addCleanup(engine.store.close)
         for name in ('Yakala', 'Gelenler'):  # the second is named with `kur --klasor`
