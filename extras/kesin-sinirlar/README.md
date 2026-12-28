@@ -11,7 +11,7 @@ istediğiniz satıra aşağıdaki işareti ekleyin. Kanca yalnız işareti okur.
 - `git-destructive` zorla göndermeyi (`-f`, `--force-with-lease`, `--mirror` ve `+dal` dahil),
   `reset --hard`, `clean -f`, `filter-branch` ve `filter-repo` komutlarını durdurur.
 - `no-code-in-vault` kasaya kod yazılmasını durdurur. Dosya araçları, yönlendirme, `tee`, `touch`,
-  `sed -i`, `curl -o`, `wget -O`, `dd of=` ve PowerShell yazma komutlarına bakar.
+  `sed -i`, `curl -o`, `wget -O`, `dd of=` ve PowerShell yazma komutlarına (`New-Item` ve `Invoke-WebRequest -OutFile` dahil) bakar.
   Noktayla başlayan klasörler, kökteki `beyin.py` ve `.cmd` dosyaları serbesttir.
   İzin vermek istediğiniz her klasör için komuta `--serbest Klasor` ekleyin.
 

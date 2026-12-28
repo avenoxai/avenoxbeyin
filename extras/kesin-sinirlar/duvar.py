@@ -40,9 +40,10 @@ SARMAL = {'sudo': '-u -g -h -p -C -D -R -T -U', 'doas': '-u -C', 'env': '-u -C -
 KABUK = {'bash', 'sh', 'zsh', 'dash', 'pwsh', 'powershell'}
 ITEN, GERI = {'pushd', 'push-location'}, {'popd', 'pop-location'}
 CD = {'cd', 'chdir', 'set-location', 'sl'} | ITEN
-YAZAN = {'out-file', 'set-content', 'add-content', 'tee-object'}  # tee, PowerShell'de Tee-Object'tir
-PS_YOL = {'-filepath', '-path', '-literalpath'}
-PS_ANAHTAR = {'-append', '-asbytestream', '-confirm', '-force', '-noclobber', '-nonewline', '-passthru'}  # değer almaz
+YAZAN = {'out-file', 'set-content', 'sc', 'add-content', 'ac', 'tee-object'}  # tee, PowerShell'de Tee-Object'tir
+WEB = {'invoke-webrequest', 'iwr', 'invoke-restmethod', 'irm', 'curl', 'wget'}  # PowerShell 5.1'de curl ve wget de Invoke-WebRequest'tir
+PS_YOL = dict.fromkeys(('-filepath', '-path', '-literalpath', '-pspath', '-lp'), 'yol')
+PS_ANAHTAR = ('-append', '-asbytestream', '-confirm', '-force', '-noclobber', '-nonewline', '-passthru')  # değer almaz
 GIT_DEGERLI = {'-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env'}
 # Sonlandırıcı her sözcük olabilir (<<\EOF, <<'SON-NOT'). Kapanış satırı ona eşittir; yalnız <<- baştaki sekmeleri atar.
 HEREDOC = re.compile(r"""^(?P<bas>[^\n]*?)(?<!<)<<(?!<)(?P<sekme>-)?[ \t]*"""
@@ -152,6 +153,7 @@ def parcala(komut, powershell=False):
                 i += 1
             if i + 1 < n and komut[i + 1] == '&':  # 2>&1
                 i += 1
+                yaz = not re.match(r'[ \t]*[\d-]', komut[i + 1:i + 9])  # >&a.py, &> ile aynıdır: iki akış da dosyaya
                 while i + 1 < n and (komut[i + 1].isdigit() or komut[i + 1] == '-'):
                     i += 1
             else:
@@ -282,6 +284,27 @@ def kasada_kod(yol, kasa, serbest=()):
     return not any(parcalar[:len(k)] == k for k in klasorler)
 
 
+def ps_ayir(argumanlar, adlar):
+    """PowerShell argümanları: adlar'daki parametrelerin değerleri ve parametresiz sözcükler.
+
+    Parametre adı kısalabilir (-Lit), değeri iki noktayla bitişebilir (-Path:a.py). Tireyle başlayan sözcük değer değildir."""
+    degerler, konumlu, i = {}, [], 0
+    while i < len(argumanlar):
+        ad, _, deger = argumanlar[i].partition(':')
+        i += 1
+        if not ad.startswith('-'):
+            konumlu.append(argumanlar[i - 1])
+            continue
+        ad = ad.lower()
+        tam = next((a for a in adlar if len(ad) > 1 and a.startswith(ad)), None)
+        if not deger and (tam or not any(a.startswith(ad) for a in PS_ANAHTAR)) and not ''.join(argumanlar[i:i + 1]).startswith('-'):
+            deger = ''.join(argumanlar[i:i + 1])
+            i += 1
+        if tam:
+            degerler.setdefault(adlar[tam], deger)
+    return degerler, konumlu
+
+
 def yazma_hedefleri(ad, argumanlar):
     if ad in ('tee', 'touch'):
         return [a for a in argumanlar if not a.startswith('-')]
@@ -306,31 +329,35 @@ def yazma_hedefleri(ad, argumanlar):
         if not yerinde:
             return []
         return hedefler if ifadeler else hedefler[1:]
-    if ad in ('curl', 'wget'):
-        uzun, kisa = ('--output', r'-[A-Za-z]*o') if ad == 'curl' else ('--output-document', r'-[A-Za-z]*O')
+    if ad in WEB:
+        indirilen = ps_ayir(argumanlar, {'-outfile': 'yol'})[0].get('yol')
+        if indirilen or ad not in ('curl', 'wget'):
+            return [indirilen or '']
+        # Dosya adı harfe bitişebilir (-oa.py). Önünde yalnız değer almayan harfler durabilir: -dfoo.py veridir, -o değil
+        uzun, kisa = (('--output', r'-[#:0-6aBfgGiIjJklLMnNOpqRsSvZ]*o(.*)') if ad == 'curl' else
+                      ('--output-document', r'-[46bcdEFHkKLmnNpqrSvx]*O(.*)'))
         hedefler = []
         kalan = iter(argumanlar)
         for a in kalan:
-            if a == uzun or re.fullmatch(kisa, a):
+            bitisik = re.fullmatch(kisa, a)
+            if bitisik and bitisik[1]:
+                hedefler.append(bitisik[1])
+            elif bitisik or a == uzun:
                 hedefler.extend(islice(kalan, 1))
             elif a.startswith(uzun + '='):
                 hedefler.append(a.split('=', 1)[1])
         return hedefler
-    if ad in YAZAN:
-        kucuk = [a.lower() for a in argumanlar]
-        if '-whatif' in kucuk:
+    if ad in ('new-item', 'ni') and '-whatif' not in map(str.lower, argumanlar):
+        degerler, konumlu = ps_ayir(argumanlar, {'-path': 'yol', '-name': 'ad', '-itemtype': 'tur', '-type': 'tur'})
+        if not 'file'.startswith(degerler.get('tur', '').lower()):  # klasör ya da bağlantı
             return []
-        i, hedef = 0, None
-        while i < len(argumanlar):
-            if kucuk[i] in PS_YOL:
-                hedef = ''.join(argumanlar[i + 1:i + 2])
-                break
-            if kucuk[i].startswith('-'):
-                i += kucuk[i] not in PS_ANAHTAR
-            elif hedef is None:
-                hedef = argumanlar[i]
-            i += 1
-        return (hedef or '').split(',')
+        yollar = degerler.get('yol', ''.join(konumlu[:1])).split(',')
+        return [os.path.join(y, degerler['ad']) for y in yollar] if 'ad' in degerler else yollar
+    if ad in YAZAN:
+        if '-whatif' in map(str.lower, argumanlar):
+            return []
+        degerler, konumlu = ps_ayir(argumanlar, PS_YOL)
+        return degerler.get('yol', ''.join(konumlu[:1])).split(',')
     return []
 
 
