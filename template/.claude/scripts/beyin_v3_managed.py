@@ -88,11 +88,14 @@ def installed_vault(state, vault):
     try:
         record = json.loads((Path(state) / "last-update.json").read_text(encoding="utf-8-sig"))
         bound = record.get("vault") if isinstance(record, dict) else None
-        if not isinstance(bound, str) or bound == str(vault):
-            return bound if isinstance(bound, str) else None
-        commands = json.loads((Path(state) / "v3-install.json").read_text(encoding="utf-8")).get("commands", [])
     except (OSError, ValueError, UnicodeError, AttributeError):
         return None
+    if not isinstance(bound, str) or bound == str(vault):
+        return bound if isinstance(bound, str) else None
+    try:
+        commands = json.loads((Path(state) / "v3-install.json").read_text(encoding="utf-8-sig")).get("commands", [])
+    except (OSError, ValueError, UnicodeError, AttributeError):
+        return bound
     here = str(vault).replace("\\", "/")
     for command in commands if isinstance(commands, list) else ():
         words = _command_words(command)
