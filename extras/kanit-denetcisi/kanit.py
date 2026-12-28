@@ -268,6 +268,7 @@ def stop(olay, kurallar_yolu, durum):
         raise DosyaHatasi(f'{dokum_yolu} (oturum dökümü) beklenen biçimde değil. Yeni bir oturum aç.') from None
     if not istek_zamani:
         return {}
+    yanit += f" {olay.get('last_assistant_message') or ''}"  # döküme sonradan yazılır, kanca başlarken eksik olabilir
     # Araya yazılan "hızlı ol" turu başlatan isteği düşürmesin: kural turun bütün isteklerine sorulur.
     istekler = [(istek, istek_zamani)] + [(y, z) for y, z in kuyruktakiler(dokum) if z and z >= istek_zamani]
     engel = []
