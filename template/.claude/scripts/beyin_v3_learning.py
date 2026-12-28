@@ -116,8 +116,8 @@ def receipt_advice(sync, receipt):
 
 def _current_receipt(vault, item):
     """Recheck a recap row against the whole immutable source before suggesting anyone open it."""
-    from beyin_v3 import _receipt_lf
-    from beyin_v3_projections import render_receipt
+    from beyin_v3 import HARNESSES, _receipt_lf
+    from beyin_v3_projections import _receipt_instant, render_receipt
     from beyin_v3_sync import parse
     from beyin_v3_writelog import _regular_bytes
     try:
@@ -128,13 +128,20 @@ def _current_receipt(vault, item):
         # Recap hides event ids and normalizes timestamps: take the source's own spelling when they match.
         meta, _ = parse(content)
         ident, stamp = meta['event_id'], meta['created_at']
+        source_instant, item_instant = _receipt_instant(stamp), _receipt_instant(item['created_at'])
         if (not isinstance(ident, str)
                 or item['source'] != 'receipts/' + hashlib.sha256(ident.encode()).hexdigest() + '.md'
-                or datetime.fromisoformat(stamp) != datetime.fromisoformat(item['created_at'])):
+                or source_instant is None or source_instant != item_instant):
             return False
-        event = dict(item, event_id=ident, created_at=stamp, harness=item.get('client') or item.get('harness'))
-        if 'harness' not in item:
-            event.pop('client', None)  # Recap names even native harnesses as clients.
+        if 'harness' in item:
+            event = dict(item, event_id=ident, created_at=stamp)
+        else:
+            client = item.get('client')
+            if meta.get('client') == client and meta.get('harness') in (*HARNESSES, 'manual'):
+                event = dict(item, event_id=ident, created_at=stamp, harness=meta['harness'], client=client)
+            else:
+                event = dict(item, event_id=ident, created_at=stamp, harness=client)
+                event.pop('client', None)  # Recap names even native harnesses as clients.
         return content == _receipt_lf(render_receipt(event))
     except (KeyError, OSError, TypeError, ValueError):
         return False
