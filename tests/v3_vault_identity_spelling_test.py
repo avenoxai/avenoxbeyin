@@ -144,6 +144,17 @@ class VaultSpellingTest(unittest.TestCase):
         launcher(self.real, 'launcher', 'configure', '--default', 'codex')
         launcher(self.typed, 'user-launch', '--version')  # as the command calls it
 
+    def test_the_beyin_command_opens_a_vault_that_left_a_link_at_its_old_path(self):
+        self.assertEqual(self.run_python(self.real / 'beyin.py', 'launcher', 'install', '--default', 'claude').returncode, 0)
+        moved = self.base / 'Yeni yer'
+        self.real.rename(moved)
+        os.symlink(moved, self.real, target_is_directory=True)
+        for folder, action in ((self.real, 'user-launch'), (moved, 'launcher'), (self.real, 'user-launch')):
+            args = [action, '--version'] if action == 'user-launch' else [action, 'repair']
+            done = self.run_python(folder / 'beyin.py', *args)
+            self.assertNotIn('başka kasaya', done.stdout + done.stderr)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
     def test_a_local_hermes_turn_in_the_vault_gets_context(self):
         folders = [self.real / 'notes', self.real, self.base]
         hooks = hermes.make_hooks(self.typed, self.state, is_viewer_submission=lambda: True,

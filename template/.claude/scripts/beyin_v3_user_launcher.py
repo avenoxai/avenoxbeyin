@@ -355,8 +355,6 @@ def manage_locked(vault, opt, directory, config, report):
         data = json.loads(config.read_text(encoding='utf-8-sig')) if exists else {}
         if not isinstance(data, dict):
             raise ValueError('Kullanıcı ayarı okunamadı: ' + str(config))
-    if exists and same_vault(data.get('vault'), vault):
-        vault = Path(data['vault'])  # the command names this spelling: another one would lock it out
     # Settings of a vault that is gone from its recorded path are free for this vault.
     moved = exists and not same_vault(data.get('vault'), vault)
     if moved and not vault_gone(data.get('vault')):
@@ -456,7 +454,7 @@ def entry(vault, argv):
         with about(config):
             data = json.loads(config.read_text(encoding='utf-8-sig'))
             bound = data['vault']
-        if bound != str(vault):
+        if not same_vault(bound, vault):  # the folder, not its name: macOS opens it under other spellings
             raise ValueError('Komut başka kasaya bağlı')
         if argv and argv[0] not in CLIENTS:
             # Project binding and external-write privacy are derived from the caller's cwd.
