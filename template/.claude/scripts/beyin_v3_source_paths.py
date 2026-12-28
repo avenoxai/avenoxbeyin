@@ -1,7 +1,6 @@
 """Shared source inventory rules for sync, migration and cooperative note writes."""
 
 from datetime import date
-import os
 import re
 import unicodedata
 try:
@@ -24,21 +23,6 @@ def scan_skips_dir(name, sensitive_excluded):
 def scan_skips_file(name):
     folded = name.casefold()
     return name.startswith('.') or not folded.endswith('.md') or folded in EXCLUDED_FILES or folded.startswith('setup-')
-
-
-def captured_files(directory):
-    """Yakala's `dosyalar/`: the copy of a captured file is as private as its card. In an inbox with another
-    name, the .gitignore that Yakala writes there tells it from the person's own folder."""
-    parent, name = os.path.split(directory)
-    if name.casefold() != 'dosyalar':
-        return False
-    if os.path.basename(parent).casefold() == 'yakala':
-        return True
-    try:
-        with open(os.path.join(directory, '.gitignore'), 'rb') as mark:
-            return mark.read(16).strip() == b'*'
-    except OSError:
-        return False
 
 
 # A copy with a sync service's own stamp stays on disk and out of the index: the user decides which side

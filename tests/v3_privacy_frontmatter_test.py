@@ -186,6 +186,12 @@ class PrivacyFrontmatterTest(unittest.TestCase):
         said = {w['source'] for w in result['warnings'] if 'does not keep this note private' in w['reason']}
         self.assertEqual(said, {'notes/' + name for name in hinted})
 
+    def test_a_status_word_only_warns_and_never_counts_as_a_mark_of_privacy(self):
+        for line in ('status: private', 'durum: gizli'):
+            with self.subTest(line=line):
+                self.assertTrue(beyin_v3_sync._parse_frontmatter(f'---\n{line}\n---\nx\n')[2])
+                self.assertFalse(beyin_v3_sync._hides(line))
+
     def test_remote_allowed_with_another_separator_stays_local(self):
         from beyin_v3_jev import remote_allowed
         cases = {
