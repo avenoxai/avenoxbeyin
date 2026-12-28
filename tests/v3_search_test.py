@@ -541,6 +541,16 @@ class SearchTest(unittest.TestCase):
         self.assertEqual(self.ids("C++", False)[:1], ["cpp"])
         self.assertEqual(self.ids("2026/999 duruşma ne zaman"), [])
 
+    def test_alternate_wording_keeps_exact_note_names(self):
+        self.write("notes/İş.md", "Vardiya pazartesi başlıyor.")
+        self.write("sayaç.md", "Fatura ay sonunda.", title="Su")
+        for name in ("İş", "İş notunu göster"):
+            for query, also in ((name, "bisiklet zinciri"), ("bisiklet zinciri", name)):
+                with self.subTest(query=query, also=also):
+                    self.assertEqual(self.ids(query, False, also=also), ["notes/İş", "b"])
+        self.assertEqual(set(self.ids("İş", False, also="Su")), {"notes/İş", "sayaç"})
+        self.assertEqual(self.ids("İş", False, also="İş notunu göster"), ["notes/İş"])
+
     def test_a_name_made_of_stopwords(self):
         self.write("notes/İş.md", "Vardiya pazartesi başlıyor.")
         self.write("sayaç.md", "Fatura ay sonunda.", title="Su")
