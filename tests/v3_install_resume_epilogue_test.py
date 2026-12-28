@@ -50,6 +50,23 @@ class ResumedInstallEpilogueTest(InstallCase):
     def skill_files(self, name):
         return sorted(p.relative_to(self.vault).as_posix() for p in self.vault.glob('.*/skills/' + name + '/SKILL.md'))
 
+    def test_a_note_edited_before_the_install_finished_is_answered_with_the_way_out(self):
+        def run(*command):
+            return subprocess.run([sys.executable, *map(str, command)], cwd=ROOT, env=self.env, capture_output=True,
+                                  text=True, encoding='utf-8', timeout=600)
+        note, entry = self.vault / 'Günlük.md', self.vault / 'beyin.py'
+        note.write_text('# bugün\n', encoding='utf-8')
+        self.interrupted()
+        note.write_text('# bugün\nöğle notu\n', encoding='utf-8')
+        for command in ((INSTALLER, '--vault', self.vault, '--state', self.state), (entry, 'recover')):
+            stopped = run(*command)  # neither can ever finish it
+            self.assertEqual(stopped.returncode, 1, stopped.stdout)
+            self.assertIn('beyin.py rollback', json.loads(stopped.stderr)['message'])
+        undone = run(entry, 'rollback')
+        self.assertEqual(undone.returncode, 0, undone.stderr)
+        self.assertEqual(self.run_installer()['status'], 'installed')
+        self.assertEqual(note.read_text(encoding='utf-8'), '# bugün\nöğle notu\n')
+
     def test_resumed_install_keeps_its_exclusions_through_the_next_update(self):
         agents = self.vault / 'AGENTS.md'
         agents.write_text('# Kurallarim\nNotlarimi silme.\n', encoding='utf-8')
