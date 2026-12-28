@@ -118,6 +118,7 @@ iki `---` arasına JSON nesnesi koy. Komutların açtığı notlar da bu biçimd
   içindeki başka Git depoları.
 - Adında kasa, şifre, parola, kimlik, finans, müşteri, vergi, fatura, maaş, özel, gizli, private, secret, password veya
   credential kelimesi geçen klasörler.
+- [Yakala](YAKALA.md)'nın dosya kopyalarını tuttuğu `dosyalar/` klasörü; o adı taşıyan kendi klasörün indekslenir.
 - Ajan ve kurulum dosyaları: `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `SKILL.md`, `CONFIG.md`, `SETTINGS.md`, `SETUP.md`,
   `INSTALL.md`, `setup-*.md` ve benzerleri.
 - 16 MiB'tan büyük, UTF-8 olmayan veya çözülmemiş Git çakışması taşıyan notlar ve eşitleme araçlarının damgalı çakışma
