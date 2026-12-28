@@ -296,6 +296,13 @@ class SilmeKapisiTest(unittest.TestCase):
         self.hepsi(('winpty rm -r a', 'winpty git push -f', 'winpty -Xallow-non-tty rm a', "winpty bash -c 'rm a'"), True)
         self.hepsi(('winpty', 'winpty rm /tmp/a', 'winpty git push', 'winpty python3 a.py --note "rm a"'), False)
 
+    def test_cmd_spellings_on_windows(self):
+        self.hepsi(('cmd /c"del a.txt"', 'cmd /d/c del a.txt', 'cmd /s/c "rd /s /q data"', 'cmd /cdel a.txt', 'CMD /C DEL a.txt',
+                    'CMD.EXE /c rd /s /q data', '/c/Windows/System32/CMD.exe /c "if exist a rd /s /q a"', 'PowerShell -c "ri a"',
+                    'POWERSHELL.EXE -Command "ri a"', 'Pwsh -c "ri a"'), True)
+        self.hepsi(('cmd /c"dir"', 'cmd /d/c echo del a.txt', 'CMD /C dir', 'cmd /d', 'cmd /t:0a', 'PowerShell -c "ri a -WhatIf"',
+                    'cmd /s/c "type del.txt"'), False)
+
     def test_dd_only_stops_for_devices(self):
         self.hepsi([
             'dd if=/dev/zero of=/dev/sda bs=1M', 'dd if=/dev/zero of=/dev/nvme0n1',

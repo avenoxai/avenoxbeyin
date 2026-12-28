@@ -367,7 +367,9 @@ def komutu_denetle(sozler, d, giris):
         komutu_denetle(list(args), d.kopya(), giris)
     if re.search(r'\s', program.yazi):
         yaziyi_denetle(program.yazi, d)
-    ad = posixpath.basename(program.yazi).removesuffix('.exe')
+    ad = re.sub(r'\.exe$', '', posixpath.basename(program.yazi), flags=re.IGNORECASE)
+    if ad.lower() in ('cmd', 'powershell', 'pwsh'):  # Windows program adında büyük-küçük harfe bakmaz
+        ad = ad.lower()
     if re.fullmatch(r'python[\d.]*|py', ad):
         if ad == 'py' and args and re.match(r'-(?:\d|V:)', args[0].yazi):  # Windows: py -3.12 beyin.py
             args = args[1:]
@@ -829,9 +831,12 @@ _CMD_ON = re.compile(r'''(^|[&|(])\s*@?(?:(?:if\s+(?:/i\s+)?(?:not\s+)?exist\s+(
 
 
 def cmd(args, d, giris):
-    """cmd /c ve /k ardındaki komut; Git Bash'te //c yazılır."""
-    yer = next((i for i, s in enumerate(args) if re.fullmatch(r'//?[ck]', s.yazi, re.IGNORECASE)), len(args))
-    _ps_metni_denetle(_CMD_ON.sub(r'\1', ' '.join(s.yazi for s in args[yer + 1:])), d)
+    """cmd /c ve /k ardındaki komut; Git Bash'te //c yazılır. /d/c ve /c"komut" gibi bitişik biçimler de geçerlidir."""
+    for i, soz in enumerate(args):
+        if m := re.match(r'(?:/[^/ck]*)*/[ck]', soz.yazi, re.IGNORECASE):
+            metin = ' '.join([soz.yazi[m.end():], *(s.yazi for s in args[i + 1:])]).lstrip()
+            _ps_metni_denetle(_CMD_ON.sub(r'\1', metin), d)
+            break
     argumanlari_denetle(args, d)
     giris.calissin(d, govde=False)
 
