@@ -578,6 +578,30 @@ class SearchTest(unittest.TestCase):
             with self.subTest(silent=prompt):
                 self.assertEqual(self.ids(prompt), [])
 
+    def test_note_name_requests_fold_turkish_uppercase_request_words(self):
+        from beyin_v3_passage import note_name
+        self.write("notes/İş.md", "Vardiya pazartesi başlıyor.")
+        self.write("sayaç.md", "Fatura ay sonunda.", title="Su")
+        self.write("KVKK.md", "Başvuru süresi otuz gün.", title="KVKK")
+        for query, expected in (
+            ("Su notunu GETİR", "Su"),
+            ("İş notunu AÇABİLİR MİSİN", "İş"),
+            ("KVKK notu İlgili", "KVKK"),
+            ("Su notunu KISACA AÇIKLA", "Su"),
+            ("PEKİ Su notunu GETİR", "Su"),
+            ("Su notunu DEĞİŞTİR", None),
+        ):
+            with self.subTest(note_name=query):
+                self.assertEqual(note_name(query), expected)
+        for query, note in (
+            ("Su notunu GETİR", "sayaç"),
+            ("İş notunu AÇABİLİR MİSİN", "notes/İş"),
+            ("KVKK notu İlgili", "KVKK"),
+            ("PEKİ Su notunu KISACA AÇIKLA", "sayaç"),
+        ):
+            with self.subTest(strict=query):
+                self.assertEqual(self.ids(query), [note])
+
     def test_only_visible_names_count_when_the_name_is_a_stopword(self):
         self.write("Su.md", "Sayaç değişti.")
         self.write("özel/Su.md", "Abone numarası.", visibility="private")

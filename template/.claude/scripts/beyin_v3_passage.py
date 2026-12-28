@@ -503,7 +503,7 @@ def pool(store, eligible, statuses=None, exclude=DEFAULT_EXCLUDE, superseded=Non
     return result
 
 
-_NOTE_NAME = re.compile(r"(?:(?:bana|şu|lütfen|peki)\s+)*(\S.*?)(?:\.md)?\s+(?:not(?:u|um)(?:nu|u)?|dosyas[ıi](?:n[ıi])?)((?:\s+\w+)*)", re.I)
+_NOTE_NAME = re.compile(r"(?:(?:bana|şu|lütfen|pek[iİ])\s+)*(\S.*?)(?:\.md)?\s+(?:not(?:u|um)(?:nu|u)?|dosyas[ıi](?:n[ıi])?)((?:\s+\w+)*)", re.I)
 _REQUEST_WORDS = frozenset("""
     notu notum notunu notumu
     tamam peki ya olur evet lütfen teşekkürler şimdi sonra yine tekrar bir biraz daha
@@ -516,11 +516,18 @@ _REQUEST_WORDS = frozenset("""
 """.split())
 _CASE_SUFFIX = frozenset('i ı u ü yi yı yu yü ni nı nu nü a e ya ye na ne da de ta te nda nde dan den tan ten ndan nden '
                          'ın in un ün nın nin nun nün la le yla yle'.split())
+_TR_UPPER = str.maketrans({'I': 'ı', 'İ': 'i'})
 
 
 def note_name(query):
     found = _NOTE_NAME.fullmatch(unicodedata.normalize('NFC', query[:200]).strip().rstrip('.?!…'))
-    return found[1] if found and set(found[2].lower().split()) <= _REQUEST_WORDS else None
+    if not found:
+        return None
+    words = found[2].split()
+    return found[1] if all(
+        word.replace('İ', 'i').lower() in _REQUEST_WORDS or word.translate(_TR_UPPER).lower() in _REQUEST_WORDS
+        for word in words
+    ) else None
 
 
 def _requested_name(query):
