@@ -1102,7 +1102,7 @@ _BARE_NAME = _pattern("(?i)" + _SECRET_WORD)
 
 def _is_component(match, value):
     """True for ResetPassword or CancellationToken before anything but a credential: screens and classes are called so."""
-    name = match['name'].strip()
+    name = match['name'].strip().removeprefix('_')
     return (name[0].isupper() and name.isalnum() and _BARE_NAME.fullmatch(name) is None
             and _is_table_text(_own_line(value).strip(_MASK_MARKS)))
 

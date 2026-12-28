@@ -912,7 +912,10 @@ class SecretFilterTest(unittest.TestCase):
                 self.assertEqual(count, 1, masked)
                 self.assertNotIn(secret, masked)
         self.assertIsNotNone(secret_field({'_DbPassword': 'MySecretPass123'}, self.state, ''))
-        self.assertEqual(redact('_DBPASSWORD=MySecretPass123', self.state), ('_DBPASSWORD=MySecretPass123', 0))
+        for code in ('_DBPASSWORD=MySecretPass123', '_CancellationToken = cancellationToken;', '_ResetPassword=ResetPasswordScreen',
+                     '_UserPassword = userPasswordTextBox.Text;', '_FileName=rapor_Final2026.pdf'):
+            with self.subTest(code=code):
+                self.assertEqual(redact(code, self.state), (code, 0))
 
     def test_scan_time_grows_with_the_text(self):
         # The bound is relative to plain text on this machine, so a slow runner does not fail a linear scan;
