@@ -714,6 +714,41 @@ class PrivacyFrontmatterTest(unittest.TestCase):
         metadata, _ = beyin_v3_sync.parse(path.read_text(encoding='utf-8'))
         self.assertEqual({k: v for k, v in metadata.items() if k.casefold() == 'remote_allowed'}, {'remote_allowed': False})
 
+    def test_git_conflict_before_frontmatter_hides_private_path_and_history(self):
+        c_ours = '<<<<<<< HEAD\n---\nvisibility: private\n---\nSecret\n=======\nOld\n>>>>>>> main\n'
+        c_theirs = '<<<<<<< HEAD\nOld\n=======\n---\nvisibility: private\n---\nSecret\n>>>>>>> main\n'
+        c_base = ('<<<<<<< HEAD\nNew\n||||||| base\n---\nvisibility: private\n---\nSecret\n'
+                  '=======\nOld\n>>>>>>> main\n')
+        c_public = '<<<<<<< HEAD\n---\ntitle: Public\n---\nNew\n=======\nOld\n>>>>>>> main\n'
+        for name, text in (('ours', c_ours), ('theirs', c_theirs), ('base', c_base)):
+            with self.subTest(arm=name):
+                self.assertTrue(beyin_v3_sync.header_hides(text))
+        self.assertFalse(beyin_v3_sync.header_hides(c_public))
+        self.write_note('notes/gizlikonu-therapy.md', '---\nid: therapy-1\nvisibility: internal\n---\nOld\n')
+        self.engine.sync()
+        self.write_note('notes/gizlikonu-therapy.md', c_ours)
+        res = self.engine.sync()
+        self.assertTrue(any(w.get('kind') == 'privacy_refused' for w in res['warnings']), res['warnings'])
+        self.assertNotIn('gizlikonu', json.dumps(beyin_v3.agent_sync_warnings(res['warnings'])[0], ensure_ascii=False))
+        self.assertEqual(self.engine.store.history('therapy-1', audience='internal'), [])
+
+    def test_malformed_or_conflicted_untrusted_note_stays_hidden_from_private_history(self):
+        variants = (
+            ('conflict', '---\nid: unt-1\ntrust: untrusted\n---\n<<<<<<< HEAD\na\n=======\nb\n>>>>>>> main\n'),
+            ('malformed', '---\nid: unt-1\ntrust: untrusted\nbroken: [1\n---\nbody\n'),
+        )
+        private_broken = '---\nid: priv-1\nvisibility: private\nbroken: [1\n---\nbody\n'
+        self.assertFalse(beyin_v3_sync.header_hides(private_broken, ('public', 'internal', 'private'), trust=True))
+        for name, text in variants:
+            with self.subTest(case=name):
+                self.assertTrue(beyin_v3_sync.header_hides(text, ('public', 'internal', 'private'), trust=True))
+                self.write_note('notes/doc.md', '---\nid: unt-1\nvisibility: internal\n---\nold\n')
+                self.engine.sync()
+                self.write_note('notes/doc.md', text)
+                self.engine.sync()
+                self.assertEqual(self.engine.store.history('unt-1', audience='internal'), [])
+                self.assertEqual(self.engine.store.history('unt-1', audience='private'), [])
+
 
 class PrivacyNormalizationInvariantTest(unittest.TestCase):
     """Class tests for normalize_privacy_metadata instead of one example per spelling."""
