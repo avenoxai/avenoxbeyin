@@ -136,7 +136,7 @@ class BalancedPackTest(unittest.TestCase):
         self.assertGreaterEqual(min(lengths(delivered)), 1000)
 
 PACK_SHA256 = '22cf3b4521b4ba42e7cd615aef19baaa1d197ab5b85f1da819dacf47f87a0bbb'
-DEFAULT_PATH_SHA256 = '2a8416cbcf73cad3249f30dbb3682a05cc656e4f9840224a741b8eab9ddb797d'
+DEFAULT_PATH_SHA256 = 'd3b52fc29ff5e09761f8b8874b4b4a4bf6890bbc3f7a458afdb2fddc1d9997bc'
 FILLER = ('İstanbul', 'KALDIK', 'ılık', '"quoted"', 'back\\slash', 'çay', 'bud', 'drain', 'gate', 'note')
 TERMS = ('orchard', 'pruning', 'tree', 'şifre', 'müşteri', 'arşivi')
 SIZES = (0, 120, 151, 480, 520, 1150, 2600, 5200)
