@@ -92,7 +92,9 @@ class UzunCikti(unittest.TestCase):
                      'npm \x1b[31mERR!\x1b[39m x', '\x1b[31mHata\x1b[0m: yazılamadı',
                      'bash: foo: command not found', 'HATA: yazılamadı', 'İŞLEM BAŞARISIZ', 'Killed', 'thread main panicked',
                      "cp: 'a' açılamıyor: Böyle bir dosya ya da dizin yok", 'bash: ./a: Erişim engellendi', 'Bağlantı reddedildi',
-                     'chmod: İşleme izin verilmedi', 'Bağlantıda zaman aşımı', 'curl: Connection timed out', 'Aygıt üzerinde boş yer yok'):
+                     'chmod: İşleme izin verilmedi', 'Bağlantıda zaman aşımı', 'curl: Connection timed out', 'Aygıt üzerinde boş yer yok',
+                     'curl: (6) Could not resolve host: x', "chown: changing ownership of 'a': Operation not permitted",
+                     'connect to host x port 22: Network is unreachable', "head: invalid number of bytes: 'x'"):
             with self.subTest(hata):
                 gorunen = self.kanca(yanit(UZUN[:9000] + '\n' + hata + '\nsonraki satır\n' + UZUN[9000:]))
                 self.assertIn(hata, gorunen)
