@@ -92,6 +92,18 @@ class SearchTest(unittest.TestCase):
         ranges = delivered_ranges(found.evidence["c"], found["records"][0])
         self.assertEqual("".join(NOTES["c.md"][start:end] for start, end in ranges), found["records"][0]["text"])
 
+    def test_a_diary_line_with_my_rent_does_not_hide_the_note_about_rent(self):
+        for name, text in {"Kira": "Ev sahibi Nurettin Aksoy, 24.500 TL.", "Araba": "34 ABC 12, muayene mart ayında.",
+                           "ilac": "Günde 3 kere bir ölçek.", "Kale": "Ankara gezisi.", "kirtasiye": "Kurşun kalem alınacak.",
+                           "daily/2026-12-20": "Bugün kiramı yatırdım, arabamı yıkattım. Kerem aradı."}.items():
+            self.write(name + ".md", text)
+        for query, first in {"kiram ne kadar": "Kira", "arabam": "Araba", "kalem": "kirtasiye"}.items():
+            with self.subTest(query=query):
+                self.assertEqual(self.ids(query), [first])
+                self.assertEqual(self.ids(query, False)[:1], [first])
+        self.assertEqual(self.ids("Kerem"), [])
+        self.assertNotIn("Kale", self.ids("kalem", False))
+
     def test_private_notes_need_the_private_audience(self):
         for strict in (True, False):
             self.assertNotIn("gizli", self.ids("kombi bakımı gizli parola", strict))

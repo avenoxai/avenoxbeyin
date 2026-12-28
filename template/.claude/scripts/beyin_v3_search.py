@@ -123,6 +123,7 @@ NAMED = 0.8  # and so is one that holds every word of a prompt that says nothing
 BY_NAME = 1.5  # a note whose name holds all that was asked for goes before others by this much; it makes none certain
 EVERYDAY_WEIGHT = 0.3
 NUMBERED_WEIGHT = 1.1  # of "lab 4", which stands beside lab as one more spelling of it: Lab 4 goes before every other lab
+CALLED_WEIGHT = 2  # of the full name of a note, for a question that says "my" with it: kiram, and the note is Kira
 SPELLED_WEIGHT = 0.6  # of a word one letter away from the one that was written, or that the user's dictionary has for it
 WEAKER = 0.7  # an automatic turn leaves out notes below this share of the best one
 MOST = 3  # notes with one automatic turn
@@ -398,6 +399,11 @@ def rank(db, words, level, long=False, light=frozenset(), meant={}, aside=frozen
             fixes[word] = [near for near in _spelled(db, word, level) if near not in words]
             ask(word, fixes[word], SPELLED_WEIGHT)
         ask(word, sorted(meant.get(word, ())), SPELLED_WEIGHT)
+        # One line "kiramı yatırdım" in a diary does not hide the note called Kira; another note that says kiram still does.
+        if _without_my(word) in words[word][-1] and not db.execute(
+                "SELECT 1 FROM postings CROSS JOIN notes ON note = passage >> ? JOIN vault.records USING (id) WHERE word=? AND level <= ? "
+                """AND NOT retired AND payload NOT LIKE '%"source":"daily/%' LIMIT 1""", (BITS, word, level)).fetchone():
+            ask(word, [_without_my(word, name=True)], CALLED_WEIGHT)
     asked = sorted(asked, key=lambda row: (-row[0], row[1]))[:LONG_WORDS if long else QUERY_WORDS]
     if not asked:
         return [], fixes, {}
@@ -424,12 +430,13 @@ def rank(db, words, level, long=False, light=frozenset(), meant={}, aside=frozen
     return list(best.values()), fixes, weights
 
 
-def _without_my(stem):
+def _without_my(stem, name=False):
     """kiram, kiran and kiramın are kira to a note, evimiz is ev; _stem peels what follows a longer consonant root."""
     stem = re.sub("(?<=..[mn])[iu]z$", "", stem)
     if len(stem) < 4 or stem in _ROOTS_IN_N or not re.search("[aeiou][mn]$", stem):
         return None
-    return _stem(stem[:-2] if len(stem) == 4 and stem[2] in "iu" else stem[:-1])
+    root = stem[:-2] if len(stem) == 4 and stem[2] in "iu" else stem[:-1]
+    return _whole(root) if name else _stem(root)
 
 
 def _question(query, project, automatic):
