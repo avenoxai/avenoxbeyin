@@ -80,16 +80,17 @@ def client_root():
 
 def nested_entries(root, folder):
     """Claude Code also reads subfolders (`commands/git/commit.md`)."""
-    for item in sorted(folder.iterdir()):
+    try:
+        entries = sorted(folder.iterdir())
+    except OSError:
+        return  # one unreadable folder does not empty the whole view
+    for item in entries:
         if not safe_entry(root, item, directory=True):
             yield item
             continue
         if item.name.startswith('.') or item.name == 'node_modules':
             continue  # a cloned collection's .git, .github and packages are no commands or agents
-        try:
-            yield from nested_entries(root, item)
-        except OSError:
-            continue  # one unreadable subfolder does not empty the whole view
+        yield from nested_entries(root, item)
 
 
 def markdown_paths(vault, state):
@@ -118,7 +119,14 @@ def markdown_paths(vault, state):
         for category, folder, skills in groups:
             if not safe_entry(root, folder, directory=True):
                 continue
-            for item in (sorted(folder.iterdir()) if skills else nested_entries(root, folder)):
+            if skills:
+                try:
+                    items = sorted(folder.iterdir())
+                except OSError:
+                    continue
+            else:
+                items = nested_entries(root, folder)
+            for item in items:
                 path = item / 'SKILL.md' if skills else item
                 if path.suffix.lower() == '.md' and safe_entry(root, path):
                     yield root, category, label, item.relative_to(folder).as_posix(), path, None
