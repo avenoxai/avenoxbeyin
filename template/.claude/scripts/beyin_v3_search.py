@@ -438,7 +438,10 @@ def rank(db, words, level, long=False, light=frozenset(), meant={}, aside=frozen
             held -= 0.01 * (held < 99 and labels and plain < NAMED)  # the 2 of "2. adımı yap" makes no note NAMED that adım does not
             best[id] = [score, id, digest, number, None, 9 if held >= 99 else held / len(subject) if subject else 0]
             numbered[id] = labels
-        elif labels > numbered[id]:  # Bölüm 8 of a book, though another passage holds more of the other words
+        elif held >= 99 and best[id][5] != 9:
+            # A lower scoring passage may be the only one that holds the requested file number.
+            best[id][3:] = number, best[id][3], 9
+        elif best[id][5] != 9 and labels > numbered[id]:  # Bölüm 8 of a book, unless a code already settled it
             best[id][3:5], numbered[id] = (number, best[id][3]), labels
         elif best[id][4] is None:
             best[id][4] = number

@@ -730,6 +730,15 @@ class SearchTest(unittest.TestCase):
             with self.subTest(query=query, also=also):
                 self.assertEqual(self.ids(query, False, also=also, project=project), wanted)
 
+    def test_case_number_in_a_lower_scoring_passage_still_selects_its_note(self):
+        self.write("hearing.md", "Dosya 2026/481.\n" + LONG + "\nzirkon kristal duruşma tutanak.")
+        self.write("other.md", "Dosya 2026/512. Zirkon kristal duruşma tutanak.")
+        self.write("general.md", "Zirkon kristal duruşma tutanak.")
+        query = "2026/481 zirkon kristal duruşma tutanak"
+        for strict in (True, False):
+            with self.subTest(strict=strict):
+                self.assertEqual(self.ids(query, strict), ["hearing"])
+
     def test_file_numbers_with_hyphen_or_underscore_stay_isolated(self):
         self.write("dava.md", "Dosya 2026/481: zirkon kristal duruşma 4 Mart.")
         self.write("dava2.md", "Dosya 2026/512: zirkon kristal duruşma 9 Mart.")
