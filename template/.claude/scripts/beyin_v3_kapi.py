@@ -663,6 +663,16 @@ def link(vault, state, target=None, name=None, confirm=ask_window):
     notes = []
     if any(_same_place(other['root'], root) for other in links):
         notes.append('Bu yol daha önce başka bir klasöre bağlıydı; o bağ bu klasörle değiştirilir.')
+    # An external worktree of an old grant is not covered by it, yet linking it alone would split the project.
+    if resolution == 'worktree':
+        main = _worktree_main(root)
+        other = next((link for link in links if main and _same_place(main, link['root']) and
+                      _same_identity(main, link, fs_id(main))), None)
+        if other is not None:
+            raise KapiError('nested', 'Bu klasör "' + other['project'] + '" projesinin (' + other['root'] + ') '
+                            'git worktree\'si, ama bağ onaylanırken worktree\'ler yoktu; bu bağdan bir şey almaz. '
+                            'Onları da kapsaması için projeyi ayır, sonra projenin klasöründe bagla çalıştır:\n  ' +
+                            command_hint(vault, 'ayir', other['root']))
     answer = confirm(window_text(candidate, notes))
     if answer == 'unavailable':
         raise KapiError('unavailable', 'Onay penceresi açılamadı (ajan sandbox\'ı, uzak bağlantı ya da tkinter yok). '

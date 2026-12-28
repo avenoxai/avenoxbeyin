@@ -199,6 +199,24 @@ class ResolverTest(Base):
         self.link(self.app)
         self.assertEqual(kapi.match(folders[0], kapi.read_links(self.state))[1], 'linked')
 
+    def test_bagla_in_an_external_worktree_of_a_grant_from_before_worktrees_does_not_make_a_second_project(self):
+        self.link(self.app)
+        tree = self.worktree(self.root / 'ağaç')
+        registry = self.state / kapi.REGISTRY
+        data = json.loads(registry.read_text(encoding='utf-8'))
+        data['links'][0].pop('worktrees')
+        registry.write_text(json.dumps(data), encoding='utf-8')
+        self.assertEqual(kapi.match(tree, kapi.read_links(self.state)), (None, 'worktree'))
+        shown = []
+        with self.assertRaises(kapi.KapiError) as caught:
+            kapi.link(self.vault, self.state, tree, confirm=lambda text: shown.append(text) or 'yes')
+        self.assertEqual(caught.exception.code, 'nested')
+        self.assertEqual(shown, [])
+        self.assertIn('bu bağdan bir şey almaz', str(caught.exception))
+        self.assertIn(self.app.name, str(caught.exception))
+        self.assertIn(kapi.command_hint(self.vault, 'ayir', self.app), str(caught.exception))
+        self.assertEqual([link['project'] for link in kapi.read_links(self.state)], [self.app.name])
+
     def test_a_worktree_with_relative_pointers_is_the_same_project(self):
         # Git 2.48+ writes these with worktree.useRelativePaths; older versions read them.
         links = [self.entry(self.app, 'app')]
