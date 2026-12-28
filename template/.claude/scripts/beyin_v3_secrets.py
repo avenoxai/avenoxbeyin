@@ -295,12 +295,13 @@ def _dotted_count(value):
     return _DOTTED_COUNT.fullmatch(_own_line(value).strip(_MASK_MARKS)) is not None
 
 
-# The variable that holds the credential. Beside a default value (`${NAME:-value}`, `|| "value"`) it stays masked.
+# The variable that holds the credential. Beside another value (`${NAME:-value}`, `|| "value"`, `if x else "value"`) it
+# stays masked, and so does a bare $NAME without an underscore: $UMMER2026 is a password.
 _ENV_REFERENCE = _pattern(
-    r"""\\{0,8}["']?(?:\$(?:env:[A-Za-z_]\w*|[A-Z_][A-Z0-9_]*)|\$\{(?:env[:.])?[A-Za-z_]\w*\}|\$\([A-Za-z_]\w*\)"""
+    r"""\\{0,8}["']?(?:\$(?:env:[A-Za-z_]\w*|[A-Z][A-Z0-9]*_[A-Z0-9_]+)|\$\{(?:env[:.])?[A-Za-z_]\w*\}|\$\([A-Za-z_]\w*\)"""
     r"""|(?:\w+\.)*(?i:env|environ|getenv)(?:\.get)?(?:\.[A-Za-z_]\w*|[\[(]\\{0,8}["'][A-Za-z_]\w*\\{0,8}["'][\])]))"""
     r"""[.,;:)\]}"'\\]*""")
-_ENV_DEFAULT = _pattern(_SPACE + r"*(?:\|\||\?\?|or\b)")
+_ENV_DEFAULT = _pattern(_SPACE + r"*(?:\|\||[?+]|(?:\|" + _SPACE + r"*default|or|if)\b)")
 
 
 def _is_prose_token(match):
