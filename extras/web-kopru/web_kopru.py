@@ -1092,7 +1092,7 @@ def parse_beyin_notu_blocks(
         notes.append(parsed)
 
     # An answer cut short has no closing tag. A field must follow, so prose that names the tag is no block.
-    opened = r"\\?\[BEYIN-NOTU\\?\]\s*(?:\\?[-*]\s+)?(?:" + "|".join(NOTE_FIELDS) + r")\s*:"
+    opened = rf"\\?\[BEYIN-NOTU\\?\][\s\\>*•-]*(?:{FIELD_SPELLINGS})\**\s*:"
     if rejected is not None and re.search(opened, block_re.sub("", norm), re.IGNORECASE):
         rejected.append({"file": source_name, "reason": "unclosed_block"})
     return notes, redacted_total
