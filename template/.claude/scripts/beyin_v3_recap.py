@@ -46,7 +46,8 @@ _NEXT_LINE = (
 _NOT_A_STEP = re.compile(r'[#|>]|<!--|[^\W\d_]+(?:[ \t]+[^\W\d_]+){0,2}[ \t]*:(?:[ \t]|$)')
 
 # A list item at the margin that is not done and opens with neither a date nor a bold label.
-_PLAIN_ITEM = (r'[-*+][ \t]+(?!\[[xX-]\]|~~|✅|[-*][ \t]|\*\*[^*\n]*(?::\*\*|\*\*[ \t]*:)'
+_FINISHED_ITEM = r'\[[xX-]\](?:[ \t]|$)|~~|✅'  # [x](url) is a link, not a checked box
+_PLAIN_ITEM = (r'[-*+][ \t]+(?!' + _FINISHED_ITEM + r'|[-*][ \t]|\*\*[^*\n]*(?::\*\*|\*\*[ \t]*:)'
                r'|\W*(?:\d{4}-\d\d-|\d\d?[./](?:\d\d|\d[./])|\d\d?[ \t]+[^\W\d]+[ \t]+\d{4}))(?:\[ \][ \t]+)?(\S.*)')
 
 _PLACEHOLDER_NEXT = frozenset({'', '-', '—', 'none', '(none)', 'yok', '(yok)', 'n/a', 'tbd'})
@@ -216,7 +217,7 @@ def _below_label(lines: list[str], index: int) -> list[str]:
         below = dedent('\n'.join(below)).split('\n')
     items = _following_open_list(below, 0, range(len(below)))
     if items:
-        return [re.sub(r'^\[ \][ \t]+', '', item) for item in items if not re.match(r'\[[xX]\](?:[ \t]|$)', item)]
+        return [re.sub(r'^\[ \][ \t]+', '', item) for item in items if not re.match(_FINISHED_ITEM, item)]
     text = below[0].strip() if below else ''
     return [] if any(other.match(text) for other in (ITEM, CARD_FIELD, RULE, _NOT_A_STEP)) else [text]
 
