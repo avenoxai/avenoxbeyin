@@ -411,6 +411,20 @@ class RuyaPackTest(RuyaCase):
             self.assertEqual(proc.returncode, 0, err)
         self.assertEqual(cursors(self.ruya), projects)
 
+    def test_summary_reads_bom_prefixed_transcript_rows(self):
+        source = self.projects / KASA / "aaaaaaaa1111.jsonl"
+        first, reply = source.read_bytes().splitlines(keepends=True)
+        bom = b"\xef\xbb\xbf"
+        for number, payload in enumerate((bom + first + reply, first + bom + reply), 1):
+            with self.subTest(line=number):
+                source.write_bytes(payload)
+                info = self.summary()
+                text = Path(info["yol"]).read_text(encoding="utf-8")
+                self.assertIn("Bundan sonra kısa yaz.", text)
+                self.assertIn("Tamam.", text)
+                self.assertEqual(source.read_bytes(), payload)
+                self.close(info, "--temizle")
+
     def test_bom_cursor_and_run_marker_are_accepted(self):
         info = self.summary()
         marker = Path(info["yol"]).parent / ".ruya-kosu"
