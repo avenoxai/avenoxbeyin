@@ -19,7 +19,7 @@ import unittest
 from unittest.mock import patch
 
 from v3_in_process import as_text, install_here, run_here
-from v3_package_helpers import (HANG_GUARD, ScratchDirectory, build_package, clean_environ, install, rewrite_zip,
+from v3_package_helpers import (HANG_GUARD, ScratchDirectory, build_package, clean_environ, inherited_env, install, rewrite_zip,
                                 run_as_python, run_python, snapshot)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -59,9 +59,11 @@ def no_window(text):
     raise AssertionError('the window must not open here')
 
 
+# On Windows, patch.dict can drop empty GIT_CONFIG_VALUE_n entries from the native
+# environment. Pass the mapping explicitly so Git still sees each key's value.
 def git_init(folder):
     folder.mkdir(parents=True, exist_ok=True)
-    subprocess.run(['git', 'init', '-q', str(folder)], check=True, capture_output=True)
+    subprocess.run(['git', 'init', '-q', str(folder)], check=True, capture_output=True, env=inherited_env())
     return folder
 
 
@@ -102,7 +104,8 @@ class Base(unittest.TestCase):
 
     def git(self, repo, *arguments, check=True):
         return subprocess.run(['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
-                               '-c', 'maintenance.auto=false', '-c', 'commit.gpgsign=false', *arguments], check=check, capture_output=True)
+                               '-c', 'maintenance.auto=false', '-c', 'commit.gpgsign=false', *arguments],
+                              check=check, capture_output=True, env=inherited_env())
 
     def worktree(self, folder, repo=None):
         repo = repo or self.app
@@ -240,7 +243,8 @@ class ResolverTest(Base):
         cases['copied'] = self.root / 'kopya'
         shutil.copytree(real, cases['copied'])
         cases['clone'] = self.root / 'klon'
-        subprocess.run(['git', 'clone', '-q', str(self.app), str(cases['clone'])], check=True, capture_output=True)
+        subprocess.run(['git', 'clone', '-q', str(self.app), str(cases['clone'])],
+                       check=True, capture_output=True, env=inherited_env())
         cases['clone worktree'] = self.worktree(self.root / 'klon ağacı', cases['clone'])
         cases['other'] = git_init(self.root / 'başka')
         # A submodule's git folder is under the linked .git too, but it is another repository.
@@ -718,7 +722,8 @@ class BridgeKapiTest(InstalledBase):
         self.drain()
 
     def git_status(self, folder):
-        return subprocess.check_output(['git', '-C', str(folder), 'status', '--porcelain', '--ignored'])
+        return subprocess.check_output(['git', '-C', str(folder), 'status', '--porcelain', '--ignored'],
+                                       env=inherited_env())
 
     def test_kur_installs_registry_only_hooks_and_a_skill_whose_description_names_no_path(self):
         self.kur('claude', 'codex', process=True)
@@ -1167,7 +1172,7 @@ class BridgeKapiTest(InstalledBase):
         self.assertNotIn('MAGAZA', selected['context'])
         worktree = self.root / 'ikinci çalışma'
         subprocess.run(['git', '-C', str(self.app), 'worktree', 'add', '--detach', str(worktree)],
-                       check=True, capture_output=True)
+                       check=True, capture_output=True, env=inherited_env())
         self.assertIn('MAGAZA', context(cwd=worktree)['context'])
         # A session in the worktree leaves its own receipt; the project's next session anywhere sees it.
         first, second = (re.search(r'Receipt session=([0-9a-f]{24})', self.start_text(folder, session))[1]

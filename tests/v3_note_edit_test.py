@@ -1480,14 +1480,14 @@ class NoteEditTest(unittest.TestCase):
         self.assertEqual(json.loads(stale.stdout)['status'], 'conflict')
 
     def test_local_backup_and_lock_are_git_ignored_in_existing_vault(self):
-        done = subprocess.run(['git', 'init', str(self.vault)], capture_output=True, timeout=10)
+        done = subprocess.run(['git', 'init', str(self.vault)], capture_output=True, timeout=10, env=inherited_env())
         self.assertEqual(done.returncode, 0, done.stderr)
         self.write()
         result = self.engine.note_edit(self.request())
         for source in (LOCAL_DIRECTORY + '/writer.lock', result['backup'],
                        LOCAL_DIRECTORY + '/request.json'):
             ignored = subprocess.run(['git', '-C', str(self.vault), 'check-ignore', source],
-                                     capture_output=True, timeout=10)
+                                     capture_output=True, timeout=10, env=inherited_env())
             self.assertEqual(ignored.returncode, 0, ignored.stderr)
 
     def test_os_lock_timeout_is_a_conflict_and_process_death_releases_lock(self):
