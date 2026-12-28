@@ -543,7 +543,8 @@ class TopicFieldTest(unittest.TestCase):
     def test_the_only_next_step_below_the_updates_stays_live(self):
         for below in ('**Sonraki adım:** KDV testi yazılacak.\n', 'Sonraki adım: KDV testi yazılacak.\n',
                       '**Next step:** KDV testi yazılacak,\nardından rapor.\n',
-                      '**Sıradaki adım (Ali):** KDV testi yazılacak.\n'):
+                      '**Sıradaki adım (Ali):** KDV testi yazılacak.\n', '**Sonraki adım**: KDV testi yazılacak.\n',
+                      '**Sonraki adımlar:**\n- KDV testi yazılacak.\n- Rapor gönderilecek.\n'):
             for newline in ('\n', '\r\n'):
                 for updates in (NEWEST_FIRST, NEWEST_FIRST[::-1]):
                     with self.subTest(below=below, newline=newline, newest_first=updates is NEWEST_FIRST):
@@ -556,9 +557,10 @@ class TopicFieldTest(unittest.TestCase):
                         self.assertIn('2026-12-01', result['archive'])
 
     def test_the_opening_shows_the_same_next_step_after_compaction(self):
-        text = topic(NEWEST_FIRST, '**Sonraki adım:** KDV testi yazılacak.\n')
-        for state in (text, moved(text)['live']):
-            self.assertIn('KDV testi', companion.thread_cards(state)[1][0][1])
+        for label in ('**Sonraki adım:**', '**Sonraki adım**:', '**Sonraki adımlar:**', '**Next steps**:'):
+            text = topic(NEWEST_FIRST, label + ' KDV testi yazılacak.\n')
+            for state in (text, moved(text)['live']):
+                self.assertIn('KDV testi', companion.thread_cards(state)[1][0][1])
 
     def test_a_field_that_belongs_to_an_update_moves_with_it(self):
         step = '**Sonraki adım:** ESKI_ADIM\n'

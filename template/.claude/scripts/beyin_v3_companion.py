@@ -1721,8 +1721,8 @@ def compact_card_notice(store, session_id):
 
 THREAD_FIELD = _pattern(
     r'(?i)^[ \t]*(?:[-*+] )?(?:\*\*)?'
-    r'(status|durum|next(?: step)?|sonraki ad[ıi]m|s[ıi]radaki ad[ıi]m)'
-    r'(?:[ \t]*\([^\n]*?\))?[ \t]*:(?:\*\*)?[ \t]*')
+    r'(status|durum|next(?: steps?)?|(?:sonraki|s[ıi]radaki) ad[ıi]m(?:lar)?)'
+    r'(?:[ \t]*\([^\n]*?\))?[ \t]*(?::(?:\*\*)?|\*\*[ \t]*:)[ \t]*')
 THREAD_ACTION = _pattern(
     r'(?i)(?:\ba[çc][ıi]k:|\bkalan:|\bs[ıi]radaki\b|\bilk ad[ıi]m\b|'
     r'\b[öo]nce\b|\bbekliyor\b|\bbekleniyor\b|\bonay bek|\bnext\b|\bpending\b|'
