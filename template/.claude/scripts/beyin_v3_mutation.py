@@ -539,7 +539,7 @@ def _refuse_kept_secret(engine, raw, content, payload):
     metadata, _ = parse(content)
     protected, count = engine._protect_metadata(metadata)
     kept = metadata.keys() - (payload.get('metadata') or {}).keys()
-    hidden = lambda text: set(text.split()) - set(engine._protect(text)[0].split())
+    hidden = lambda text: Counter(text.split()) - Counter(engine._protect(text)[0].split())
     if count and any(protected[field] != metadata[field] for field in kept) or hidden(payload['text']) & hidden(raw):
         raise ValueError('secret_filter rejected note-edit content; remove secrets before retrying')
 

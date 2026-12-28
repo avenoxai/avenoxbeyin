@@ -739,6 +739,14 @@ class NoteUpdateTest(Base):
                 else:
                     self.assertEqual(self.path.read_text(encoding='utf-8'), text.replace(brought, '[REDACTED]'))
 
+    def test_a_secret_whose_words_also_stand_elsewhere_in_the_note_is_seen_too(self):
+        save(self.vault, {'secret_filter': True})
+        note = '# Ev\n\nparola: ornek-deger-123\nparola: yok\nEskisi ornek-deger-123 idi.\n\nCuma.\n'
+        self.path.write_bytes(note.encode('utf-8'))
+        self.update('notes/plan.md', note.replace('Cuma', 'Salı'), note.encode('utf-8'))
+        self.replay(failed=1)
+        self.assertEqual(self.path.read_text(encoding='utf-8'), note)
+
     def test_update_and_conflict_redact_secrets_and_keep_distinct_copies(self):
         save(self.vault, {'secret_filter': True})
         token = 'sk-' + 'SyntheticOnly' * 3
