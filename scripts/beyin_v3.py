@@ -4221,10 +4221,11 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             # Only delivered values count. A clipped tail or an omitted note must reveal nothing.
             covered, delivered = set(), []
             for record in result.get('records', []):
-                keys = ('text', 'title', 'facts', 'aliases')
+                keys = ('text', 'title', 'facts', 'aliases', 'project')
                 if not args.jev and engine._is_task(record):
                     keys += engine.TASK_SEARCH_FIELDS
                 parts = [engine._delivered_text(record.get(key, '')) for key in keys]
+                parts[1] += ' ' + Path(str(record.get('source') or '')).stem  # a note is found by its file name too
                 delivered.append(' '.join(parts[:2]))
                 covered.update(engine._tokens(' '.join(parts)))
 
