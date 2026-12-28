@@ -240,7 +240,7 @@ def _scan(project, key, start, now, seen, allow_large, deferred):
                 continue
             if role == "user" and safe != "":
                 # A message added while the answer is being written belongs to the same turn and keeps its mark.
-                marked = queued and marked or safe is None and bool(ozet.KAYDETME.search(text))
+                marked = queued and marked or safe is None and bool(ozet.KAYDETME.search(unicodedata.normalize("NFKC", text)))
             if not safe:
                 if safe is None and ts > start:
                     private += 1

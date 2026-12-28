@@ -77,7 +77,7 @@ class Queued(Project):
         def said(role, text, second):
             return row(role, text, second, sessionId='session')
 
-        for mark in ('[kaydetme]', '[KAYDETME]', '[NoSave]', '#gizli', '#ÖZEL', '#iş/hassas'):
+        for mark in ('[kaydetme]', '[KAYDETME]', '[NoSave]', '#gizli', '#ÖZEL', '#iş/hassas', '#o\u0308zel'):
             plain = mark + ' Kemal ile konuştum'
             command = f'<command-name>/plan</command-name>\n<command-args>{mark} Kemal ile görüşme</command-args>'
             for marked in (said('user', plain, 2), queued(plain), said('user', command, 2),
