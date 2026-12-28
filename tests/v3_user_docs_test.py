@@ -12,7 +12,7 @@ import unittest
 from v3_package_helpers import ROOT, inherited_env, isolated_env
 from v3_in_process import install_here, run_here
 
-PAGES = ('README.md', 'beyin.md', 'SETUP-V3.md', 'SETUP-WINDOWS.md', 'docs/SETUP-WINDOWS-V2.md', 'docs/v3/KOMUTLAR.md',
+PAGES = ('README.md', 'README.en.md', 'beyin.md', 'SETUP-V3.md', 'SETUP-WINDOWS.md', 'docs/SETUP-WINDOWS-V2.md', 'docs/v3/KOMUTLAR.md',
          'docs/v3/UPDATE.md', 'docs/v3/PREFERENCES.md', 'docs/v3/MULTI-MACHINE.md')
 BLOB = 'https://github.com/avenoxai/avenoxbeyin/blob/main/'
 # These open a window or a browser, install a hotkey, write to the clients' or the shell's settings or need the network.
