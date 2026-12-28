@@ -675,7 +675,8 @@ def _rev_counts(vault):
 
 
 def _short_err(proc):
-    text = (proc.stderr or proc.stdout or '').strip()
+    # Git leaves the password out of an address but names the user, who can be a token (https://TOKEN@host).
+    text = re.sub(r'://[^/\s]+@', '://', (proc.stderr or proc.stdout or '').strip())
     return text.splitlines()[-1][:240] if text else 'git command failed'
 
 
