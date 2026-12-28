@@ -359,6 +359,16 @@ class HookInstallerTest(unittest.TestCase):
                 self.assertNotIn('\x1b', context)
                 self.assertNotIn('refs: p, l', context)
 
+    def test_a_prompt_that_matches_no_note_does_not_look_for_the_receipt(self):
+        self.seed().receipt('plan', 'Calibration was planned.', ['notes/task.md'], 'codex')
+        for prompt, reads, shown in (('tamam, devam et', 0, False), ('Zirkon fırtınası hangi gün', 0, False),
+                                     ('Nebula calibration owner', 1, True), ('kaldığımız yerden devam edelim', 1, True)):
+            with self.subTest(prompt=prompt), \
+                    patch.object(self.hook, 'receipt_context', wraps=self.hook.receipt_context) as receipt:
+                answer = self.invoke(dict(self.payload, hook_event_name='UserPromptSubmit', session_id=prompt, prompt=prompt))
+                text = answer.get('hookSpecificOutput', {}).get('additionalContext', '')
+                self.assertEqual((receipt.call_count, 'Calibration was planned.' in text), (reads, shown))
+
     def test_receipt_read_failure_reports_unavailable_source(self):
         engine = self.seed()
         summary = 'Previously indexed internal summary.'
