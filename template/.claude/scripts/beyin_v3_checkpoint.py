@@ -347,6 +347,12 @@ def _heading_line(content, starts, heading):
         (line for line in lines if unicodedata.normalize("NFC", line) == same), asked)
 
 
+def _topic_step(item):
+    """The topic and its step, without the marks they carry when copied from Threads (`### Topic`, `- step`)."""
+    return (re.sub(r"^#+[ \t]+", "", (item.get("heading") or "").strip()),
+            re.sub(r"^[-*+][ \t]+", "", (item.get("next_step") or "").strip()))
+
+
 def _prepare_threads(content, threads, session):
     from beyin_v3_sync import parse
     newline = "\r\n" if "\r\n" in content else "\n"
@@ -387,8 +393,7 @@ def _prepare_threads(content, threads, session):
                 raise NoteConflict("Threads edit anchor must occur exactly once")
             content = content.replace(anchor, result, 1)
         else:
-            heading = (item.get("heading") or "").strip()
-            next_step = (item.get("next_step") or "").strip()
+            heading, next_step = _topic_step(item)
             if not heading or not next_step:
                 continue
             if heading.splitlines() != [heading] or next_step.splitlines() != [next_step]:
@@ -486,7 +491,7 @@ def _changed_topics(content, threads):
     starts = sorted(pos for level in (1, 2, 3) for pos in _line_headings(content, level))
     topics = []
     for item in threads:
-        old, heading = item.get("old"), (item.get("heading") or "").strip()
+        old, heading = item.get("old"), _topic_step(item)[0]
         if old and item.get("new"):
             at = content.find(_receipt_lf(old).replace("\n", newline))
         else:
