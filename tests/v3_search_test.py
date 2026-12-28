@@ -589,7 +589,10 @@ class SearchTest(unittest.TestCase):
             ("KVKK notu İlgili", "KVKK"),
             ("Su notunu KISACA AÇIKLA", "Su"),
             ("PEKİ Su notunu GETİR", "Su"),
+            ("SU NOTUNU GETIR", "SU"),
             ("Su notunu DEĞİŞTİR", None),
+            ("Doktorun notu İYİ değil", None),
+            ("Bu ay fatura notu GELDİ", None),
         ):
             with self.subTest(note_name=query):
                 self.assertEqual(note_name(query), expected)
