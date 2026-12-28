@@ -29,6 +29,9 @@ EN_IC = 20  # iç içe kabuk metni (bash -c "ssh ev '...'") sınırı
 GECICI = ('/tmp/', '/private/tmp/')
 MKTEMP = '/tmp/mktemp.XXXXXXXXXX'  # $(mktemp) yerine geçen yol; uzak makinede de yeni yaratılmıştır
 EV = os.path.expanduser('~').replace('\\', '/')
+ARALIK = re.compile(r'\{\w+\.\.\w+\}')  # {1..5}
+TARIH = re.compile(r'date(?: -u)? \+(?:%[sNYymdjHMSFT]|[\w-])+')  # boşluk ve / vermeyen biçimler
+SIRA = re.compile(r'seq(?: (?:-?\d+|\$))+')
 SOZ = re.compile(r"""^\s*KULLANICI_SOZU=(?:'((?:[^']|'\\'')*)'|"([^"$`\\]*)")\s+""")
 ATAMA = re.compile(r'([A-Za-z_]\w*)(?:\[[^\]]*\])?(\+?)=')
 SQL = re.compile(r'\b(?:DROP\s+(?:TABLE|DATABASE)|DELETE\s+FROM|TRUNCATE\s+TABLE)\b', re.IGNORECASE)
@@ -146,6 +149,7 @@ def gecici_mi(yol):
 
 def silinebilir(yazi, d):
     """Hedef geçici mi ya da bu komutta mı yaratıldı. Bilinmeyen değişken ve uzak makine geçici sayılmaz."""
+    yazi = ARALIK.sub('0', yazi)
     if '$' in yazi or '{' in yazi and ('..' in yazi or yazi.startswith('{') and '/' in yazi):
         return False
     yol = tam_yol(yazi, d.taban)
@@ -161,12 +165,16 @@ def yaratildi(yazi, d, vardi=True):
 
 # --- sözcükler ---
 
-def mktemp_mi(liste):
-    """$(mktemp ...) geçici klasörde mi yaratıyor."""
-    if len(liste) != 1 or len(liste[0][0]) != 1 or getattr(liste[0][0][0], 'sozcukler', None) is None:
-        return False
-    s = [''.join(p[1] for p in w.parcalar) if all(p[0] == 'duz' for p in w.parcalar) else '$'
-         for w in liste[0][0][0].sozcukler]
+def tek_komut(liste):
+    """$(...) içindeki tek komutun sözcükleri; birden çok komut varsa boş liste."""
+    if len(liste) != 1 or len(liste[0][0]) != 1:
+        return []
+    return [''.join(p[1] for p in w.parcalar) if all(p[0] == 'duz' for p in w.parcalar) else '$'
+            for w in getattr(liste[0][0][0], 'sozcukler', None) or ()]
+
+
+def mktemp_mi(s):
+    """mktemp ... geçici klasörde mi yaratıyor."""
     if s[:1] != ['mktemp'] or any(a.startswith(('-p', '--tmpdir')) or '$' in a for a in s):
         return False
     kalip = [a for a in s[1:] if not a.startswith('-')]
@@ -182,13 +190,19 @@ def degerlendir(sozcuk, d):
         if tur == 'duz':
             yazi += deger
         elif tur == 'ic':
-            if mktemp_mi(deger):
+            komut = tek_komut(deger)
+            if mktemp_mi(komut):
                 yazi += MKTEMP
+            elif TARIH.fullmatch(' '.join(komut)):
+                yazi += '?dongu'
+            elif SIRA.fullmatch(' '.join(komut)):
+                yazi += '?dongu ?dongu'  # tırnaksızsa ayrı sözcüklerdir
+                bol |= not tirnakli and not atama
             else:
                 akis += listeyi_denetle(deger, d.kopya(), Akis())
                 yazi += '$'
         else:
-            bilinen = d.degisken.get(deger, {'HOME': EV, 'PWD': d.taban}.get(deger))
+            bilinen = d.degisken.get(deger, {'HOME': EV, 'PWD': d.taban, '$': '?dongu', 'RANDOM': '?dongu'}.get(deger))
             yazi += '$' + deger if bilinen is None else bilinen
             akis += d.akis.get(deger)
             bol |= bilinen is not None and not tirnakli and not atama
@@ -742,7 +756,7 @@ def dongu(args, d, giris):
     if degerler and not any('$' in a for a in degerler):
         if all(gecici_mi(posixpath.normpath(a)) for a in degerler):
             d.degisken[args[0].yazi] = degerler[0]
-        elif all(re.fullmatch(r'[\w-][\w.-]*', a) for a in degerler):
+        elif all(re.fullmatch(r'(?:[\w-]|\?dongu)[\w.-]*', ARALIK.sub('0', a)) for a in degerler):
             d.degisken[args[0].yazi] = '?dongu'  # /tmp/$W/x
 
 

@@ -153,7 +153,12 @@ INCELEME_DURAN = [
     'git clean -n --no-dry-run -f', 'git push -n --no-dry-run --force', 'git push --dry-run --no-dry-run --delete origin a',
     'env -uSSH_AUTH_SOCK rm -rf /srv/x', 'env -S"bash -c" "git reset --hard"', "env -S 'A=1' rm x", 'echo "rm x" | env -S"A=1" bash', 'env -S"echo" "rm x" | bash',
     'env -S"git push" --force', 'env -S "git push" --force', 'env --split-string="-i rm" x', 'sudo env "PATH=$PATH" rm -rf /opt/x', 'env - rm x', 'env -P /bin rm x',
-    'cd /tmp/a; find -E /srv -delete', 'cd /tmp/a; find -f /srv -delete', 'cd /tmp/a; find -L -- /srv -delete']
+    'cd /tmp/a; find -E /srv -delete', 'cd /tmp/a; find -f /srv -delete', 'cd /tmp/a; find -L -- /srv -delete',
+    # $$, {1..3}, $(date +%s) ve $(seq 3) adı değiştirir, klasörden çıkarmaz; boşluk ya da .. verebilen biçim geçici sayılmaz
+    'rm ~/x$$', 'rm x{1..3}', 'rm -rf /tmp/$$/../../home', 'rm /tmp/x$(seq 3)', 'rm -rf /tmp/$(date)', 'rm -rf "/tmp/$(date +../x)"',
+    'rm -rf /tmp/$(date +%s && echo ../x)', 'rm -rf /tmp/{1..3,../x}', 'for i in {1..3} ../x; do rm -rf /tmp/$i; done',
+    'for i in $(seq 3); do rm x$i; done', 'for i in $(seq -s ../ 3); do rm -rf /tmp/$i; done', 'ssh ev "rm -rf /tmp/x$$"',
+    'echo a >> log-$(date +%F).md; rm log-$(date +%F).md']
 INCELEME_GECEN = [
     "git commit -m 'it'\\''s; rm -rf x'", 'echo "rm x"; command -v git', 'echo "DELETE FROM t" | sqlite3 /tmp/a.db', 'git clean -nfd',
     'git push --dry-run --force', 'codex exec "git reset --hard kullanma"', 'for w in a b-2; do rm -rf /tmp/$w/x; done',
@@ -166,7 +171,10 @@ INCELEME_GECEN = [
     'mkdir -p /tmp/a && cd /tmp/a; rm -rf b', 'D=/tmp/a; ls && D=/tmp/b; rm -rf $D', 'git checkout @{u} -- a', 'for k in "rm a"; do echo "$k"; done', 'ls && echo a > yok.txt; rm yok.txt',
     'env -S ls -la', 'env -S"rm -rf" /tmp/a', 'env -S rm -rf /tmp/a', 'find -O3 /tmp/a -delete', 'find -D tree /tmp/a -name b -delete', 'cd /tmp/a; find -O2 . -delete',
     'git clean -nf', 'git push --no-dry-run origin a', 'env -S', 'env -uSSH_AUTH_SOCK ls', 'env -S "rm -rf" /tmp/a', 'env -S"git commit -m" "a; rm x"',
-    'env "A=$B" ls', 'cd /tmp/a; find -E . -delete', 'cd /tmp/a; find -d -delete']
+    'env "A=$B" ls', 'cd /tmp/a; find -E . -delete', 'cd /tmp/a; find -d -delete',
+    'T=/tmp/x.$$; echo a > $T; sort $T; rm -f "$T"', 'D="/tmp/yedek-$(date +%Y%m%d-%H%M%S)"; mkdir $D; rm -rf "$D"', 'D=/tmp/x_$RANDOM; rm -rf $D',
+    'rm -f /tmp/x{1..3} /tmp/y{1..3}.txt', 'for i in {1..3}; do rm -f /tmp/x$i.txt; done', 'for i in $(seq 1 $N); do rm -f /tmp/x$i; done',
+    'find /tmp/x$$ -delete', 'cd /tmp/x$$ && rm -rf b']
 
 def tablo_hatalari(neden, cwd='/home/x/proje'):
     def ac(kaliplar, tirnak):
