@@ -33,6 +33,13 @@ def directories():
     return base, base.parent / 'beyin-launcher.json'
 
 
+def _norm_windows_path(entry):
+    cleaned = entry.strip().strip('"').strip()
+    if not cleaned:
+        return ''
+    return ntpath.normcase(ntpath.normpath(ntpath.expandvars(cleaned)))
+
+
 def register_windows_path(registry, directory, data, config, remove=False):
     with registry.CreateKey(registry.HKEY_CURRENT_USER, 'Environment') as key:
         try:
@@ -41,16 +48,16 @@ def register_windows_path(registry, directory, data, config, remove=False):
         except FileNotFoundError:
             value, kind, existed = '', registry.REG_EXPAND_SZ, False
         parts = value.split(';') if value else []
-        target = ntpath.normcase(str(directory))
+        target = _norm_windows_path(str(directory))
         if remove:
-            remaining = [part for part in parts if ntpath.normcase(ntpath.expandvars(part)) != target]
+            remaining = [part for part in parts if _norm_windows_path(part) != target]
             if len(remaining) == len(parts):
                 return
             parts = remaining
             if not parts and not data.get('had_registry_path', True):
                 registry.DeleteValue(key, 'Path')
                 return
-        elif any(ntpath.normcase(ntpath.expandvars(part)) == target for part in parts):
+        elif any(_norm_windows_path(part) == target for part in parts):
             return
         else:
             parts.append(str(directory))
@@ -61,8 +68,13 @@ def register_windows_path(registry, directory, data, config, remove=False):
 
 
 def update_path(directory, data, config, remove=False):
-    if not remove and not data.get('path_setup') and str(directory) in os.get_exec_path():
-        return
+    if not remove and not data.get('path_setup'):
+        if os.name == 'nt':
+            target = _norm_windows_path(str(directory))
+            if any(_norm_windows_path(item) == target for item in os.get_exec_path()):
+                return
+        elif str(directory) in os.get_exec_path():
+            return
     if os.name == 'nt':
         import winreg
         register_windows_path(winreg, directory, data, config, remove)
