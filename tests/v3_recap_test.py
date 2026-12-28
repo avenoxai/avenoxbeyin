@@ -676,6 +676,17 @@ class DailySummaryTest(InstalledVault):
         for text in ('*', 'Biten madde', 'Komşu', 'Yalnız etiket', 'Başka etiket', 'Başka bölüm', 'kapalı adım'):
             self.assertNotIn(text, pending)
 
+    def test_finished_items_below_step_labels_are_not_pending(self):
+        pending = self.pending('## Active Threads\n'
+            '### İptal\n**Next:**\n- [-] Vazgeçildi\n- [ ] Bankayı ara\n'
+            '### Üstü çizili\nAçık:\n1. ~~Eski iş~~\n2. Formu gönder\n'
+            '### Tamam\nSonraki adım:\n- ✅ Ölçüldü\n- [X] Bitti\n'
+            '### Bağlantı\nNext:\n- [-](not.md) işaretini incele\n')
+        for step in ('Bankayı ara', 'Formu gönder', '[-](not.md) işaretini incele'):
+            self.assertIn(step, pending)
+        for done in ('Vazgeçildi', 'Eski iş', 'Ölçüldü', 'Bitti'):
+            self.assertNotIn(done, pending)
+
     def test_the_step_checkpoint_wrote_reaches_the_summary(self):
         self.seed(COMPANION + '/Threads.md', '# Threads\n\n## Active Threads\n### Pompa\n- Vana sipariş edildi\n\n'
                   '### Yeni üstte\n- 2026-12-20: basınç ölçüldü\n- **12.12.2026:** vana söküldü\n- 1 Aralık 2026: arandı\n\n'
