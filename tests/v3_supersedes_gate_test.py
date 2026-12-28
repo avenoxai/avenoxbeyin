@@ -107,6 +107,22 @@ class SupersedesReportTest(Vault):
         self.assertEqual([(row['source'], row['candidates']) for row in ambiguous],
                          [('notes/bare.md', ['archive/docs/pricing.md', 'inferences/pricing.md'])])
 
+    def test_a_markdown_link_as_obsidian_writes_it_finds_the_rejected_note(self):
+        rejected = {'id': 'rej', 'source': 'kararlar/Karar.md', 'kind': 'inference', 'validity': 'rejected', 'text': 'Old'}
+
+        def cited(link, *others):
+            note = {'id': 'n', 'source': 'notlar/plan.md', 'text': f'See {link}.'}
+            return [[row['link'] for row in found] for found in runtime.rejected_dependents([rejected, note, *others])]
+
+        for link in ('[Karar](Karar.md)', '[Karar](kararlar/Karar.md)', '[Karar](<kararlar/Karar.md>)', '[Karar](../kararlar/Karar.md)'):
+            self.assertEqual(cited(link), [[link], []], link)
+        for link in ('[Karar](./Karar.md)', '[Karar](../notlar/Karar.md)', '[Karar](eski/Karar.md)'):
+            self.assertEqual(cited(link), [[], []], link)
+        # The note beside the citing one is the target, two notes of that name elsewhere are ambiguous.
+        beside, other = ({'id': name, 'source': f'{name}/Karar.md', 'text': 'Current'} for name in ('notlar', 'eski'))
+        self.assertEqual(cited('[Karar](Karar.md)', beside), [[], []])
+        self.assertEqual(cited('[Karar](Karar.md)', other), [[], ['[Karar](Karar.md)']])
+
     def test_canonically_equivalent_basenames_are_ambiguous(self):
         self.ingest('old', QUERY, 'north/Ölçüm.md')
         self.ingest('other', QUERY, 'south/O\u0308lçüm.md')
