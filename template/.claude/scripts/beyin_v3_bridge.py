@@ -195,17 +195,13 @@ def bridge_roots(harness, state, vault, home=None):
         want = (Path(state).resolve(), Path(vault).resolve())
         roots = []
         if harness == 'opencode':
-            if settings.get('managed_by') == OPENCODE_MANAGED:
-                arguments = settings.get('command')
-                if isinstance(arguments, list) and _owner_binding(arguments) == want:
-                    roots = [Path(value) for flag, value in zip(arguments, arguments[1:])
-                             if flag == '--project-root' and isinstance(value, str)]
+            installed = [settings.get('command')] if settings.get('managed_by') == OPENCODE_MANAGED else []
         else:
-            for _, handler in _handlers(settings.get('hooks')):
-                for command in filter(None, _bridge_commands(handler)):
-                    arguments = hook_arguments(command)
-                    if _owner_binding(arguments) == want:
-                        roots += [Path(value) for flag, value in zip(arguments, arguments[1:]) if flag == '--project-root']
+            installed = [hook_arguments(command) for _, handler in _handlers(settings.get('hooks'))
+                         for command in filter(None, _bridge_commands(handler))]
+        for arguments in installed:
+            if _owner_binding(arguments) == want:
+                roots += [Path(value) for flag, value in zip(arguments, arguments[1:]) if flag == '--project-root']
         return list(dict.fromkeys(root.resolve() for root in roots if root.is_absolute() and root.is_dir()))
     except (OSError, ValueError, RuntimeError):
         return []
