@@ -1749,7 +1749,7 @@ def _settle_receipt_view(engine, db, relative, content, tracked, _hash, atomic, 
 
 _FRONTMATTER_KEY = r'(?:^|[\s{,])["\']?%s["\']?\s*[:=]\s*'
 _FRONTMATTER_GENERATED = _pattern(_FRONTMATTER_KEY % 'generated' + r'true\b', re.M)
-_FRONTMATTER_UPDATED = _pattern(_FRONTMATTER_KEY % '(?:updated|modified)' +
+_FRONTMATTER_UPDATED = _pattern(_FRONTMATTER_KEY % '(?:updated_at|updated|modified|last_modified|date_modified)' +
                                   r'["\']?([0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?'
                                   r'(?:Z|[+-](?:[01][0-9]|2[0-3]):?[0-5][0-9])?)?)'
                                   # Don't salvage a shorter date/time prefix from an invalid timestamp.
