@@ -122,7 +122,7 @@ Tablodaki komutları proje klasöründe tam yolla yaz: `python3 /tam/yol/Beynim/
 
 - Ev klasörün ve onun üst klasörleri, disk ya da bağlı birim kökü, kasanın içi ve kasayı ya da durum klasörünü içeren klasörler bağlanamaz.
 - Ağ sürücüsündeki veya exFAT gibi kalıcı klasör kimliği vermeyen diskteki klasör bağlanamaz.
-- Klasör taşınır, yeniden klonlanır veya yedekten dönerse bağ çalışmaz. Yeniden bağla. macOS'ta yeniden başlatmadan sonra eski bir bağ geçersiz görünürse de aynısını yap.
+- Klasör taşınır, yeniden klonlanır veya yedekten dönerse bağ çalışmaz. Yeniden bağla. macOS veya Linux'ta yeniden başlatmadan ya da diski yeniden taktıktan sonra eski bir bağ geçersiz görünürse de aynısını yap.
 - Kasayı taşıdıysan önce [taşıma adımlarını](MULTI-MACHINE.md#vaultu-başka-klasöre-ya-da-hesaba-taşımak) tamamla, sonra yeni yerden `kapi kur` çalıştır; bağların kalır. Kopyalanmış kasa asıl kasanın bağlarını değiştiremez, kendi durum klasörüyle kurulmalıdır.
 
 ## Dürüst sınırlar
