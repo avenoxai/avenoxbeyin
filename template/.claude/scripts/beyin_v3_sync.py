@@ -507,18 +507,23 @@ def header_hides(text, allowed=('public', 'internal'), trust=False):
         except (ValueError, RecursionError) as exc:
             return True if _PRIVACY_REFUSAL.match(str(exc)) and 'private' not in allowed else None  # None: not readable
     found = hides(text)
-    if found is not None or 'private' in allowed:
+    if found is not None or ('private' in allowed and not trust):
         return bool(found)
+    if _has_conflict_markers(text):
+        sides = _conflict_sides(text)
+        if sides:
+            return any(header_hides(side, allowed, trust) for side in sides)
     lines = text.lstrip('\ufeff').splitlines()[1:]
     # Without a closing --- the rest of the note would count as header: a thousand lines of it are enough.
     lines = lines[:next((i for i, line in enumerate(lines) if line.rstrip() == '---'), 1000)]
     # Each property on its own, with its list: `tags:` and `- gizli` say it together.
     if any(hides(f'---\n{part}\n---\n') for part in re.split(r'\n(?=[^\s-])', '\n'.join(lines))):
         return True
-    if _header_says_private(text):
+    if 'private' not in allowed and _header_says_private(text):
         return True
     pieces = [piece for line in lines for piece in (line, *re.split(r'[,{}]', line))]  # YAML lines and JSON pairs
-    return any(_hides(piece) or trust and re.fullmatch(r'\W*trust\W+untrusted\W*', _plain(piece)) for piece in pieces)
+    return any(('private' not in allowed and _hides(piece))
+               or trust and re.fullmatch(r'\W*trust\W+untrusted\W*', _plain(piece)) for piece in pieces)
 
 
 def raw_header_hides(raw, allowed=('public', 'internal'), trust=False):
@@ -861,6 +866,10 @@ _PRIVACY_WORD = _pattern(r'(?<!\w)(?:private|gizli)(?!\w)|'
 
 
 def _header_says_private(text):
+    if _has_conflict_markers(text):
+        sides = _conflict_sides(text)
+        if sides:
+            return any(_header_says_private(side) for side in sides)
     lines = text.splitlines()
     if not lines or lines[0].lstrip('\ufeff').strip() != '---':
         return False
@@ -1043,6 +1052,34 @@ def _has_conflict_markers(text):
     return (any(line.startswith('<<<<<<<') for line in lines)
             and any(line.rstrip() == '=======' for line in lines)
             and any(line.startswith('>>>>>>>') for line in lines))
+
+
+def _conflict_sides(text):
+    """Reconstruct each side of Git conflict blocks so header checks see frontmatter inside any arm."""
+    ours, base, theirs = [], [], []
+    state, has_base = None, False
+    for idx, line in enumerate(text.splitlines(keepends=True)):
+        bare = line.lstrip('\ufeff') if idx == 0 else line
+        if state is None and bare.startswith('<<<<<<<'):
+            state = 'ours'
+        elif state == 'ours' and bare.startswith('|||||||'):
+            state, has_base = 'base', True
+        elif state in ('ours', 'base') and bare.rstrip() == '=======':
+            state = 'theirs'
+        elif state == 'theirs' and bare.startswith('>>>>>>>'):
+            state = None
+        elif state == 'ours':
+            ours.append(line)
+        elif state == 'base':
+            base.append(line)
+        elif state == 'theirs':
+            theirs.append(line)
+        else:
+            ours.append(line)
+            base.append(line)
+            theirs.append(line)
+    candidates = [''.join(ours), ''.join(theirs)] + ([''.join(base)] if has_base else [])
+    return [side for side in candidates if not _has_conflict_markers(side)]
 
 
 _NOTE_LINK_TARGET = _pattern(r'(?<=\[\[)[^\[\]\r\n|]+(?=\||\]\])|(?<=\]\()(?![a-zA-Z][\w+.-]*:)(?:[^()\r\n]|\([^()\r\n]*\))+(?=\))')
