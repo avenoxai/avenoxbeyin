@@ -588,9 +588,14 @@ def compact(store, dry_run=False, now=None):
             raise
         return {'status': 'busy', 'vacuum': 'skipped'}
     if dry_run:
-        with store._connect() as db:
-            due = _due(db, now)[1]
-            count, size = prunable_events(db, due)
+        try:
+            with store._connect() as db:
+                due = _due(db, now)[1]
+                count, size = prunable_events(db, due)
+        except sqlite3.OperationalError as exc:
+            if not _busy(exc):
+                raise
+            return {'status': 'busy', 'vacuum': 'skipped'}
         write_log_prunable = _write_log_retention(store, due, dry_run=True)
         return dict(before, status='planned', events_prunable=count, event_bytes_prunable=size,
                     write_log_prunable=write_log_prunable,
@@ -639,9 +644,16 @@ def compact(store, dry_run=False, now=None):
         except sqlite3.OperationalError as exc:
             result['status'] = 'busy' if _busy(exc) else 'needs_attention'
             result['vacuum'] = 'busy' if _busy(exc) else 'failed: ' + str(exc)
-    after = _sizes(store.database)
-    result.update(database_bytes_after=after['database_bytes'], free_bytes=after['free_bytes'],
-                  auto_vacuum=after['auto_vacuum'])
+    try:
+        after = _sizes(store.database)
+    except sqlite3.OperationalError as exc:
+        if not _busy(exc):
+            raise
+        if result['status'] == 'compacted':
+            result['status'] = 'busy'
+    else:
+        result.update(database_bytes_after=after['database_bytes'], free_bytes=after['free_bytes'],
+                      auto_vacuum=after['auto_vacuum'])
     return result
 
 
