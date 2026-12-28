@@ -1,12 +1,14 @@
 """devices: the opt-in staged multi-device layout (solo and phone levels)."""
 import json, os
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
-import shutil, subprocess, sys, tempfile, unicodedata
+import shutil, subprocess, sys, tempfile, threading, unicodedata
 import unittest
 from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "template/.claude/scripts"))
 import beyin_v3_devices as devices
+from local_server import ThreadingHTTPServer
 from v3_package_helpers import inherited_env
 from v3_in_process import run_here
 from v3_entry_test import load_entry
@@ -372,6 +374,36 @@ class ComputersSyncTest(Base):
             selected = devices._git(vault, "rev-parse", "--show-toplevel")
             self.assertEqual(selected.returncode, 0, selected.stderr)
             self.assertEqual(Path(selected.stdout.strip()).resolve(), vault.resolve())
+    def test_commit_during_index_sync_defers_push(self):
+        bare, (vault, state), _ = self.setup_bare_pair()
+        devices.apply(vault, state, {"level": "computers"})
+        base = git(bare, "rev-parse", "main")
+        git(vault, "commit", "--allow-empty", "-qm", "first session")
+
+        def concurrent_commit():
+            git(vault, "commit", "--allow-empty", "-qm", "second session")
+
+        result = devices.sync_once(vault, state, push=True, sync_callback=concurrent_commit)
+        self.assertEqual(git(bare, "rev-parse", "main"), base)
+        self.assertEqual((result["status"], result["pushed"], result["ahead_after"]), ("busy", False, 2))
+
+    def test_commit_at_push_does_not_travel_with_the_indexed_commit(self):
+        bare, (vault, state), _ = self.setup_bare_pair()
+        devices.apply(vault, state, {"level": "computers"})
+        git(vault, "commit", "--allow-empty", "-qm", "first session")
+        indexed = git(vault, "rev-parse", "HEAD")
+        real_git = devices._git
+
+        def commit_at_push(folder, *args, **kwargs):
+            if args[0] == "push":
+                git(vault, "commit", "--allow-empty", "-qm", "second session")
+            return real_git(folder, *args, **kwargs)
+
+        with mock.patch.object(devices, "_git", side_effect=commit_at_push):
+            result = devices.sync_once(vault, state, push=True)
+        self.assertEqual(git(bare, "rev-parse", "main"), indexed)
+        self.assertEqual((result["pushed"], result["ahead_after"]), (True, 1))
+
     def test_push_updates_configured_upstream_when_local_name_differs(self):
         bare, (vault, state), _ = self.setup_bare_pair()
         git(vault, "branch", "-m", "workstation")
@@ -521,6 +553,32 @@ class ComputersSyncTest(Base):
         git(vault_b, "reset", "-q", "--hard")
         self.assertEqual((vault_b / "local.md").read_text(encoding="utf-8"), "from B\n")
         self.assertTrue(devices._run_sync_once(vault_b, state_b, push=False, sync_callback=None)['rebased'])
+
+    def test_a_failed_fetch_does_not_print_the_login_in_the_remote_address(self):
+        class Refusing(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(401)
+                self.send_header("WWW-Authenticate", 'Basic realm="notes"')
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            def log_message(self, *args):
+                pass
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Refusing)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        vault, state, _ = self.repository()
+        devices.apply(vault, state, {"level": "computers"})
+        git(vault, "config", "http.proxy", "")
+        host = f"127.0.0.1:{server.server_port}"
+        for login in ("SYNTHETICTOKEN", "user:SYNTHETICTOKEN"):
+            with self.subTest(login=login):
+                git(vault, "remote", "set-url", "origin", f"http://{login}@{host}/me/notes.git")
+                code, out, err = self.run_cli(vault, state, "devices", "--sync-once")
+                self.assertEqual(code, 1)
+                self.assertNotIn("SYNTHETICTOKEN", out + err)
+                self.assertIn("git fetch failed: ", err)
+                self.assertIn("http://" + host, err)
 
     def test_a_note_edited_during_the_fetch_is_never_told_to_be_reset(self):
         _, (vault_a, _), (vault_b, state_b) = self.setup_bare_pair()
@@ -753,3 +811,38 @@ class ComputersSyncTest(Base):
                 ["--vault", str(vault_a), "--state", str(state_a), "devices", "--sync-once"], return_result=True )
         self.assertEqual(exit_code, 2)
         self.assertEqual((cli_result['status'], cli_result['error_type']), ('sync_degraded', 'RuntimeError'))
+
+    def test_sync_once_records_local_sync_conflicts_count_in_last_sync(self):
+        _, (vault_a, state_a), _ = self.setup_bare_pair()
+        devices.apply(vault_a, state_a, {"level": "computers"})
+        result = devices.sync_once(
+            vault_a, state_a, push=False,
+            sync_callback=lambda: {
+                "status": "conflict",
+                "conflicts": [{"source": "a.md"}, {"source": "b.md"}],
+                "indexed": 0,
+                "deleted": 0,
+            },
+        )
+        self.assertEqual(result["status"], "sync_degraded")
+        self.assertEqual(result["sync"]["conflicts_count"], 2)
+        last_sync = json.loads((state_a / devices.LAST_SYNC_FILE).read_bytes())
+        self.assertEqual(last_sync["status"], "sync_degraded")
+        self.assertEqual(last_sync["conflicts_count"], 2)
+        self.assertEqual(devices.status(vault_a, state_a)["last_sync"]["conflicts_count"], 2)
+        self.assertEqual(devices.doctor(state_a, vault=vault_a)["last_sync"]["conflicts_count"], 2)
+
+        warning_result = devices.sync_once(
+            vault_a, state_a, push=False,
+            sync_callback=lambda: {
+                "status": "degraded",
+                "conflicts": [],
+                "warnings": [{"source": "a.md"}],
+                "indexed": 1,
+                "deleted": 0,
+            },
+        )
+        self.assertEqual(warning_result["status"], "sync_degraded")
+        warning_last_sync = json.loads((state_a / devices.LAST_SYNC_FILE).read_bytes())
+        self.assertEqual(warning_last_sync["status"], "sync_degraded")
+        self.assertEqual(warning_last_sync["conflicts_count"], 0)

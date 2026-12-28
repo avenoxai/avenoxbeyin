@@ -167,6 +167,8 @@ class OzetTest(WebKopruCase):
                                                "--json").stdout)
                 check = json.loads(self.run_cli("kontrol", "--vault", vault, "--json").stdout)
                 self.assertEqual(check["companion_found"], expected in folders)
+                fine = expected in folders or label == "switched off"
+                self.assertEqual((check["status"], "mesajlar" in check), ("ok" if fine else "needs_attention", not fine))
                 if expected == "ambiguous_companion":
                     self.assertEqual(info.get("error"), expected)
                 else:
@@ -412,6 +414,23 @@ class PrivacyGateTest(WebKopruCase):
         self.assertNotIn("KANARYA", text)
         self.assertEqual(reasons(info)["Şifreler/ek.md"], "sensitive_source")
 
+    def test_an_index_row_stays_here_with_the_note_it_describes(self):
+        hidden = {"knowledge/concepts/Özel gün.md": "---\nvisibility: private\n---\nx\n",
+                  "knowledge/concepts/tahlil.md": "---\nremote_allowed: false\n---\nx\n", "Klinik/doktor.md": "# Doktor\n"}
+        for rel, text in hidden.items():
+            self.write(rel, text)
+        self.write("knowledge/concepts/renk.md", "Mor.\n")
+        self.write(".beyin-remote.json", json.dumps({"local_only_folders": ["Klinik"]}))
+        rows = ("| [[renk]] | Fener mor | [[tahlil]] |", "- [Site](https://example.com/doktor.md) adresi", "- [[henüz yok]] notu")
+        self.write("knowledge/index.md", "\n".join((
+            "# Bilgi dizini", *rows, unicodedata.normalize("NFD", "| [[concepts/özel gün\\|Gün]] | KANARYA |"),
+            "- [[knowledge/concepts/tahlil#Sonuç]]: KANARYA", "- [Doktor](../Klinik/doktor.md) KANARYA", "- [[doktor]] KANARYA",
+            "  KANARYA ikinci satır", "", "  KANARYA ikinci paragraf", "", "- Kendi satırım", "", "  devamı")))
+        info, text = self.ozet()
+        self.assertNotIn("KANARYA", text)
+        self.assertLessEqual({"# Bilgi dizini", *rows, "- Kendi satırım", "  devamı"}, set(text.splitlines()))
+        self.assertEqual(reasons(info), dict.fromkeys(hidden, "index_row_blocked"))
+
     @mock.patch("beyin_v3_sync.RACY_WINDOW_NS", 0)  # exercise cached sources even on fast in-process runs
     def test_homepage_is_left_out_when_a_source_of_its_values_is_not_shareable(self):
         source, home = "projects/acme/maas.md", "projects/acme/Home.md"
@@ -478,6 +497,27 @@ class PrivacyGateTest(WebKopruCase):
                 info, text = self.ozet("--state", self.state, notes=[receipt])
                 self.assertEqual("MAKBUZ_KANARYA" in text, shown)
                 self.assertEqual("receipt_source_blocked" in reasons(info).values(), not shown)
+
+    def test_a_page_of_receipts_stays_out_while_it_shows_one_that_may_not_leave(self):
+        note, outcomes = "knowledge/Karar.md", "knowledge/v3/outcomes.md"
+        self.write(note, "Karar.\n")
+        engine = SyncEngine(self.vault, self.state)
+        engine.sync()
+        engine.receipt("olay-1", "MAKBUZ_KANARYA karari verildi.", [note], "claude")
+        engine.sync()
+        pages = [outcomes, next((self.vault / "daily/v3").glob("*.md")).relative_to(self.vault).as_posix()]
+        for front, rule, sync, leaves, shown in (
+                ("", None, False, True, True), ("remote_allowed: false", None, True, False, False),
+                ("", {"local_only_files": [note]}, True, False, False), ("visibility: private", None, False, False, False),
+                ("visibility: private", None, True, True, False)):  # sync has withheld the summary in the page itself
+            with self.subTest(front=front, rule=rule, sync=sync):
+                self.write(note, f"---\n{front}\n---\nKarar.\n" if front else "Karar.\n")
+                self.write(".beyin-remote.json", json.dumps(rule or {}))
+                if sync:
+                    engine.sync()
+                info, text = self.ozet("--state", self.state, notes=pages)
+                self.assertEqual("MAKBUZ_KANARYA" in text, shown)
+                self.assertEqual(reasons(info), {} if leaves else dict.fromkeys(pages, "receipt_source_blocked"))
 
     def test_a_receipt_checks_non_note_sources_too(self):
         (self.state / "index.json").write_text(json.dumps({"excluded_dirs": ["arsiv"]}), encoding="utf-8")
@@ -638,13 +678,18 @@ class AyristirTest(WebKopruCase):
         block = "[BEYIN-NOTU]\nbaslik: Şehir\nozet: Ölçüm günü\n[/BEYIN-NOTU]\n"
         (gelen / "c-ansi.md").write_bytes(block.encode("cp1254"))
         (gelen / "d-bom.md").write_bytes(block.encode("utf-8-sig"))
+        for name in ("e-karar.docx", "f-karar.gdoc", "desktop.ini", ".DS_Store"):
+            (gelen / name).write_text("{}", encoding="utf-8")
+        (gelen / "Islendi").mkdir()
         args = ("ayristir", "--dir", gelen, "--vault", self.vault)
-        self.assertIn("1 atlandı", self.run_cli(*args).stdout)
+        self.assertIn("3 atlandı", self.run_cli(*args).stdout)
         result = self.run_cli(*args, "--json", process=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         info = json.loads(result.stdout)
         self.assertEqual((info["status"], info["count"], info["secrets_redacted"]), ("ok", 3, 1))
-        self.assertEqual(info["skipped_files"], [{"file": "c-ansi.md", "reason": "invalid_utf8"}])
+        self.assertEqual({item["file"]: item["reason"] for item in info["skipped_files"]},
+                         {"c-ansi.md": "invalid_utf8", "e-karar.docx": "unsupported_type",
+                          "f-karar.gdoc": "unsupported_type"})
         first, second, third = info["notes"]
         self.assertEqual((first["proje"], first["baslik"], first["ozet"], first["trust"]),
                          ("Demo", "Yeni proje: Beyin v4", ["Ilk madde devam satiri", "Ikinci madde"], "untrusted"))
@@ -659,6 +704,11 @@ class AyristirTest(WebKopruCase):
         for text, count, left_out in (
             (good + cut, 1, ["unclosed_block"]),
             (cut.replace("[BEYIN-NOTU]", r"\[BEYIN-NOTU\]"), 0, ["unclosed_block"]),
+            # The spellings that a closed block may have, cut short.
+            ("[BEYIN-NOTU]\n**Tarih:** 2026-12-24\n**Özet:** Cevap burada kesil", 0, ["unclosed_block"]),
+            ("[BEYIN-NOTU]\n**Tarih**: 2026-12-24\nÖzet: Cevap", 0, ["unclosed_block"]),
+            ("[BEYIN-NOTU]\n• Başlık: Vana\n• Özet: Cevap", 0, ["unclosed_block"]),
+            ("> [BEYIN-NOTU]\n> tarih: 2026-12-24\n> ozet: Cevap", 0, ["unclosed_block"]),
             # Prose that only names the tag is no lost note.
             ("Notlar [BEYIN-NOTU] bloğu içinde gelir.\n\n" + good.replace("\n", "\r\n"), 1, []),
             (good + "\nBaşka [BEYIN-NOTU] yok.\n", 1, []),

@@ -44,6 +44,7 @@ import argparse
 import base64
 from contextlib import contextmanager, nullcontext
 import errno
+import functools
 import hashlib
 import importlib.util
 import json
@@ -557,15 +558,8 @@ def receipt_line_endings(vault: Path) -> dict:
 
 def load_engine():
     _ensure_scripts_path()
-    adjacent = Path(__file__).resolve().parent / "beyin_v3.py"
-    path = adjacent if adjacent != Path(__file__).resolve() and adjacent.exists() else Path(__file__).resolve().parents[1] / "template/.claude/scripts/beyin_v3.py"
-    spec = importlib.util.spec_from_file_location("beyin_v3_shared_engine", path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError("Shared V3 engine could not be loaded")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
+    import beyin_v3
+    return beyin_v3
 
 
 def _files():
@@ -1385,6 +1379,7 @@ def hook_paths(vault: Path, state: Path | None = None, *, limit: int | None = 20
 
     With a state, a hook bound to another state folder is stale too: beyin.py and the hooks would use two states."""
     _ensure_scripts_path()  # The source installer also calls hook_reconcile directly.
+    from beyin_v3 import same_vault_spelling
     stale, checked = [], 0
 
     def add(name, event, reason, path):
@@ -1394,7 +1389,7 @@ def hook_paths(vault: Path, state: Path | None = None, *, limit: int | None = 20
 
     def elsewhere(bound, folder):
         try:
-            return Path(bound).resolve() != Path(folder).resolve()
+            return not same_vault_spelling(str(Path(bound).resolve()), str(Path(folder).resolve()))
         except OSError:
             return True
 
@@ -3632,6 +3627,8 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 'warnings': [{'source': w.get('source'), 'reason': w.get('reason')} for w in raw_sync_warnings[:20]],
                 'truncated': sync_warning_count > 20,
             }
+            if store is not None:
+                store._records = functools.cache(store._records)  # one read of the index for the reports below
             # Information only: a rejection on a plain note, notes that link to a rejected inference, a supersedes
             # link that retires nothing (#206), and a note's own review_at date.
             for key, empty in (
@@ -4221,10 +4218,11 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             # Only delivered values count. A clipped tail or an omitted note must reveal nothing.
             covered, delivered = set(), []
             for record in result.get('records', []):
-                keys = ('text', 'title', 'facts', 'aliases')
+                keys = ('text', 'title', 'facts', 'aliases', 'project')
                 if not args.jev and engine._is_task(record):
                     keys += engine.TASK_SEARCH_FIELDS
                 parts = [engine._delivered_text(record.get(key, '')) for key in keys]
+                parts[1] += ' ' + Path(str(record.get('source') or '')).stem  # a note is found by its file name too
                 delivered.append(' '.join(parts[:2]))
                 covered.update(engine._tokens(' '.join(parts)))
 

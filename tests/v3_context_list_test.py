@@ -78,6 +78,11 @@ class BalancedPackTest(unittest.TestCase):
                     self.assertGreater(min(long), floor)
                     self.assertLessEqual(max(long) - min(long), 20)
 
+    def test_a_list_shows_the_date_of_a_dated_note(self):
+        notes = [record(0, 50, updated_at='2026-11-01'), record(1, 50, updated_at='2026-12-03'), record(2, 50)]
+        listed = pack_context(notes, list_mode=True)['records']
+        self.assertEqual([item.get('updated_at') for item in listed], ['2026-11-01', '2026-12-03', None])
+
     def test_oversized_metadata_does_not_take_a_slot(self):
         notes = [record(0, 200), record(1, 200, facts={'details': 'x' * 2000}), record(2, 200)]
         result = pack_context(notes, limit=2, budget_chars=1500, share='balanced')
@@ -131,7 +136,7 @@ class BalancedPackTest(unittest.TestCase):
         self.assertGreaterEqual(min(lengths(delivered)), 1000)
 
 PACK_SHA256 = '22cf3b4521b4ba42e7cd615aef19baaa1d197ab5b85f1da819dacf47f87a0bbb'
-DEFAULT_PATH_SHA256 = '2a8416cbcf73cad3249f30dbb3682a05cc656e4f9840224a741b8eab9ddb797d'
+DEFAULT_PATH_SHA256 = '168fc2df87f993c08ba36ef53588498818c5b2f6da399b2c6c98c73d07bfd38a'
 FILLER = ('İstanbul', 'KALDIK', 'ılık', '"quoted"', 'back\\slash', 'çay', 'bud', 'drain', 'gate', 'note')
 TERMS = ('orchard', 'pruning', 'tree', 'şifre', 'müşteri', 'arşivi')
 SIZES = (0, 120, 151, 480, 520, 1150, 2600, 5200)

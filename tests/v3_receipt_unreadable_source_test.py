@@ -6,11 +6,14 @@ from unittest.mock import patch
 import hashlib
 import json
 import os
+import re
 import unittest
 
 from v3_product_test import VaultCase
 from v3_root_excluded_dirs_test import WITHHELD, IndexedVault, projections, sync_mod
 from v3_in_process import beyin_here, run_here
+from beyin_v3_checkpoint import _left_open
+from beyin_v3_companion import headings
 
 # Reads the real database the way the SessionStart hook does: read-only, without a sync first.
 RECEIPT_READER = '''import json, sqlite3, sys
@@ -212,6 +215,27 @@ class MissingFileTest(ReceiptVault):  # #899
         self.assertIn(projections.WITHHELD_SUMMARY, views)
         self.assertIn(f'`{source}` (file missing on disk)', views)
 
+    def test_the_warning_names_the_command_that_ends_it(self):
+        def warned():
+            return [item['reason'] for item in self.beyin('sync')['warnings'] if item.get('kind') == 'missing_receipt_source']
+
+        kept, removed = (self.receipt(event, 'Sentetik is.') for event in ('kept-receipt', 'removed-receipt'))
+        (self.vault / removed).unlink()
+        reason, = warned()
+        self.assertRegex(reason, 'Restore it .*deleted on purpose')  # a lost file is not advised away first
+        command = re.search(r'`(?:python3|py -3) beyin\.py (receipt-forget --hash [0-9a-f]{64})`', reason)
+        self.assertIsNotNone(command, reason)
+        arguments = command[1].split()
+        self.assertEqual(arguments[-1], Path(removed).stem)
+        # As printed the command only previews: nothing is dropped and the warning stays.
+        self.assertEqual(self.beyin(*arguments)['indexed_rows'], 1)
+        self.assertEqual(warned(), [reason])
+        self.assertEqual(self.beyin(*arguments, '--apply')['status'], 'forgotten')
+        self.assertEqual(warned(), [])
+        views = self.views()
+        self.assertNotIn(removed, views)
+        self.assertIn(f'[[{kept}|kept-receipt]]', views)
+
     def test_unclosed_tags_are_literal_in_both_views_only(self):
         summaries = {
             r'C:\Users\<ad>\Desktop plus List<T>': r'C:\Users\<ad>\Desktop plus List&lt;T&gt;',
@@ -235,6 +259,17 @@ class MissingFileTest(ReceiptVault):  # #899
             self.beyin('sync')
             self.assertEqual([self.views().count(expected) for expected in summaries.values()], [2] * len(summaries))
             self.assertEqual({path: path.read_bytes() for path in written}, written)
+
+    def test_a_code_block_a_summary_leaves_open_ends_with_its_own_entry(self):
+        for number, summary in enumerate(('Günlük:\n```\nyarım kalan log', '~~~sh\nls -la', 'Tamam: ```a``` ve\n```\nbitti\n```')):
+            path = self.vault / self.receipt(f'fence-{number}', summary)
+            self.assertIn(summary, path.read_text(encoding='utf-8'))
+        self.receipt('last', 'Sonraki iş.')
+        daily, = self.vault.glob('daily/v3/*.md')
+        for page, level, count in ((daily, 2, 4), (self.vault / 'knowledge/v3/outcomes.md', 1, 1)):
+            text = page.read_text(encoding='utf-8')
+            self.assertEqual((_left_open(text), len(headings(text, level))), ('', count), text)
+        self.assertEqual(self.beyin('sync')['status'], 'succeeded')
 
     def test_doctor_counts_receipt_paths_whose_file_is_gone_and_names_none(self):
         def doctor():

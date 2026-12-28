@@ -1,4 +1,5 @@
 """#299: a file card reads only what was captured into its own `dosyalar/`."""
+import json
 import os
 import unicodedata
 import unittest
@@ -61,3 +62,25 @@ class FileCardFolderTest(YakalaCase):
         _winapi.CreateJunction(str(self.vault / '🔐 Kasa'), str(files))
         self.addCleanup(os.rmdir, files)
         self.assert_refused(files.relative_to(self.vault).as_posix() + '/Şifreler.md')
+
+
+class CapturedMarkdownIndexTest(YakalaCase):
+    def test_the_copy_of_a_captured_note_is_not_indexed_beside_its_private_card(self):
+        from beyin_v3_sync import SyncEngine
+        own = self.vault / 'notes/dosyalar/liste.md'  # the person's own folder of that name stays in
+        own.parent.mkdir(parents=True)
+        own.write_text('Zirkon listem.\n', encoding='utf-8')
+        (own.parent / '.gitignore').write_bytes(b'*\n')  # kept out of Git by the person, as Yakala does
+        (own.parents[1] / 'plan.md').write_text('---\ntur: plan\n---\nPlan.\n', encoding='utf-8')
+        engine = SyncEngine(self.vault, self.state)
+        self.addCleanup(engine.store.close)
+        for name in ('Yakala', 'Gelenler'):  # the second is named with `kur --klasor`
+            (self.vault / name).mkdir()
+            (self.state / yakala.STATE_FILE).write_text(json.dumps({'klasor': name}), encoding='utf-8')
+            saved = yakala.capture(self.vault, files=[self.file('Tahlil.md', '# Tahlil\n\nZirkon sonucu.\n')], state=self.state)
+            self.assertTrue((self.vault / name / 'dosyalar/Tahlil.md').is_file())
+            self.assertEqual(yakala.find_card(self.vault, saved['id'], self.state)['meta']['visibility'], 'private')
+            engine.sync()
+            with self.subTest(inbox=name):
+                found = engine.store.retrieve('zirkon', explicit=True)['records']
+                self.assertEqual([item['source'] for item in found], ['notes/dosyalar/liste.md'])

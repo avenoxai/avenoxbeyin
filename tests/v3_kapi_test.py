@@ -199,6 +199,24 @@ class ResolverTest(Base):
         self.link(self.app)
         self.assertEqual(kapi.match(folders[0], kapi.read_links(self.state))[1], 'linked')
 
+    def test_bagla_in_an_external_worktree_of_a_grant_from_before_worktrees_does_not_make_a_second_project(self):
+        self.link(self.app)
+        tree = self.worktree(self.root / 'ağaç')
+        registry = self.state / kapi.REGISTRY
+        data = json.loads(registry.read_text(encoding='utf-8'))
+        data['links'][0].pop('worktrees')
+        registry.write_text(json.dumps(data), encoding='utf-8')
+        self.assertEqual(kapi.match(tree, kapi.read_links(self.state)), (None, 'worktree'))
+        shown = []
+        with self.assertRaises(kapi.KapiError) as caught:
+            kapi.link(self.vault, self.state, tree, confirm=lambda text: shown.append(text) or 'yes')
+        self.assertEqual(caught.exception.code, 'nested')
+        self.assertEqual(shown, [])
+        self.assertIn('bu bağdan bir şey almaz', str(caught.exception))
+        self.assertIn(self.app.name, str(caught.exception))
+        self.assertIn(kapi.command_hint(self.vault, 'ayir', os.path.realpath(self.app)), str(caught.exception))
+        self.assertEqual([link['project'] for link in kapi.read_links(self.state)], [self.app.name])
+
     def test_a_worktree_with_relative_pointers_is_the_same_project(self):
         # Git 2.48+ writes these with worktree.useRelativePaths; older versions read them.
         links = [self.entry(self.app, 'app')]
@@ -311,6 +329,15 @@ class ResolverTest(Base):
                 self.assertEqual(kapi.match(self.app, [link])[1], expected)
         with patch.object(kapi, 'fs_id', return_value=None), self.assertRaises(kapi.KapiError):
             kapi.link(self.vault, self.state, self.app, confirm=no_window)
+
+    def test_windows_volume_serial_of_another_python_keeps_the_link(self):
+        short, full, inode = 0x9E8F1234, 0x5A1C77E09E8F1234, 281474976710700
+        for saved, now, same in ((short, full, True), (full, short, True), (short, full + 1, False),
+                                 (full, full ^ 1 << 40, False)):
+            with self.subTest(saved=saved, now=now), patch.object(kapi, 'os', wraps=os) as windows:
+                windows.name = 'nt'
+                self.assertIs(kapi._same_identity(self.app, {'fs_id': [saved, inode]}, [now, inode]), same)
+                self.assertFalse(kapi._same_identity(self.app, {'fs_id': [saved, inode]}, [now, inode + 1]))
 
     def test_case_spellings_follow_the_file_system(self):
         links = [self.entry(self.app, 'app')]
@@ -445,6 +472,11 @@ class LinkTest(InstalledBase):
             self.assertIn(expected, text)
         with patch.object(kapi, '_state_writable', return_value=False):
             self.assert_refused(self.app, 'unavailable')
+            for name in ('Ödeme Servisi', None):  # the line to type keeps the project name that was asked for
+                with self.assertRaises(kapi.KapiError) as caught:
+                    self.link(self.app, name=name)
+                self.assertTrue(str(caught.exception).endswith(
+                    kapi.command_hint(self.vault, 'bagla', str(self.app), *(('--ad', name) if name else ()))))
         self.assertEqual(kapi.read_links(self.state), [])
 
     def test_a_folder_or_link_changed_while_the_window_is_open_is_not_overwritten(self):  # KR2 #8
@@ -564,6 +596,18 @@ class LinkTest(InstalledBase):
                 self.assertEqual(kapi.match(self.app, [entry]), (entry, 'linked'))
                 self.assertEqual(kapi.link(self.vault, self.state, self.app, confirm=no_window)['status'], 'already')
 
+    @unittest.skipIf(os.name == 'nt', 'Windows compares the volume serial')
+    def test_a_linux_link_outlives_the_device_number_but_not_the_disk(self):
+        with patch.object(kapi, '_linux_fsid', return_value=77), patch.object(kapi, '_darwin_volume_uuid', return_value=None):
+            self.link(self.app)
+        entry, = kapi.read_links(self.state)
+        self.assertEqual(entry['volume_fsid'], 77)
+        device, inode = entry['fs_id']
+        for fsid, node, expected in ((77, inode, 'linked'), (78, inode, 'stale'), (77, inode + 1, 'stale')):
+            with self.subTest(fsid=fsid, inode=node), patch.object(kapi, 'fs_id', return_value=[device ^ 1, node]), \
+                    patch.object(kapi, '_linux_fsid', return_value=fsid):
+                self.assertEqual(kapi.match(self.app, [entry])[1], expected)
+
     def test_unlink_from_a_subfolder_or_by_the_path_of_a_folder_that_is_gone(self):
         self.assertEqual(kapi.unlink(self.state, self.app, self.vault)['status'], 'not_linked')
         self.assertFalse((self.state / kapi.REGISTRY).exists())
@@ -648,6 +692,22 @@ class BridgeKapiTest(InstalledBase):
                        source='startup')
         result = self.run_hook(self.hook_command(), payload, folder)
         return result['hookSpecificOutput']['additionalContext'] if result else ''
+
+    def test_a_session_is_told_where_the_rules_of_its_project_are(self):
+        # A rule saved for a project outside the vault reached no session of that project (#1516).
+        self.kur('claude')
+        self.link(self.app, name='Mavi Çizgi')
+        rules = self.vault / '🏰 300-Projects/Mavi Çizgi/Kurallar.md'
+        rules.parent.mkdir(parents=True)
+        for header, told in (('', True), ('---\nvisibility: private\n---\n', False)):
+            with self.subTest(header=header):
+                rules.write_text(header + '- Fener mor olacak.\n', encoding='utf-8', newline='\n')
+                self.cli('sync')
+                text = self.start_text(self.app, 'kural' + str(told))
+                self.assertIn('Beyin bridge active', text)
+                self.assertEqual("note-read '🏰 300-Projects/Mavi Çizgi/Kurallar.md'" in text, told, text)
+                self.assertNotIn('Fener mor', text)
+        self.assertIn('Kurallar.md', self.shown[0])
 
     def receipt_in(self, folder, session_text, summary):
         session = session_text.split('Receipt session=')[1][:24]

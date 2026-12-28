@@ -582,7 +582,7 @@ APP_JS = r"""
     hedef.append(ul);
   }
   function gozdenTarihsiz(hedef, rows) {
-    altListe(hedef, rows, row => gozdenSatiri(row, row.status || '', 'Tarihsiz'), 20);
+    altListe(hedef, rows, row => gozdenSatiri(row, DURUM[row.status] || row.status || '', 'Tarihsiz'), 20);
   }
 
   async function gozgecir() {
@@ -611,7 +611,7 @@ APP_JS = r"""
       const gorevlerData = veri.gorevler || {};
       gorevDiv.append(el('p', { text: 'Açık: ' + (gorevlerData.open_count ?? 0) + ' · Bayat: ' + (gorevlerData.stale_count ?? 0) +
         ' · Tarihsiz: ' + (gorevlerData.undated_count ?? 0) }));
-      altListe(gorevDiv, gorevlerData.stale_tasks || [], st => gozdenSatiri(st, st.status, yas(st)));
+      altListe(gorevDiv, gorevlerData.stale_tasks || [], st => gozdenSatiri(st, DURUM[st.status] || st.status || '', yas(st)));
       gozdenTarihsiz(gorevDiv, gorevlerData.undated_tasks || []);
       listele(taslaklarList, veri.taslaklar || [], t => {
         const bilgi = el('div', { class: 'ust-bilgi' }, el('span', { text: t.durum }),

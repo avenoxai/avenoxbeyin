@@ -110,11 +110,11 @@ def extract_docx(raw):
                     for child in item:
                         yield from runs(child, depth + 1)
 
-            def inside(node, name):  # a form may wrap a row, a cell or its text in a content control
+            def inside(node, name=None):  # a form may wrap a block, a row, a cell or its text in a content control
                 for child in node:
                     if child.tag in (W + 'sdt', W + 'sdtContent'):
                         yield from inside(child, name)
-                    elif child.tag == W + name:
+                    elif child.tag == W + name if name else child.tag not in (W + 'sdtPr', W + 'sdtEndPr'):
                         yield child
 
             def columns(node, path):
@@ -124,7 +124,7 @@ def extract_docx(raw):
 
             blocks = []
             size = 0
-            for block in body:
+            for block in inside(body):
                 if block.tag == W + 'sectPr':
                     continue
                 if block.tag == W + 'p':

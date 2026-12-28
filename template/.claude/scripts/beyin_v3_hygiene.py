@@ -58,6 +58,8 @@ INBOX_MAX_FOLDERS = 20
 # Without a folder list, the folded words of a top-level name decide: "📥 000-Inbox", "GelenKutusu".
 # "gelen" alone is an ordinary word ("Gelen Belgeler"), so only the phrase counts.
 INBOX_WORDS = _pattern(r'(?:inbox|inboxes|gelenkutusu|gelenkutum)')
+# The folder's own note: "📥 Gelen Kutusu", "000-Inbox". Never a dated or numbered capture ("Inbox 2").
+INDEX_NOTE = _pattern(r'[\W_]*(?:\d{1,3}[\W_]+)?(?:inbox|index|gelen[\W_]*kutusu)[\W_]*')
 INBOX_FILE_LIMIT = 5000  # notes counted per inbox folder; the report says when it stopped early
 
 # Machine views and archives grow without being read into context: exempt from the word cap.
@@ -344,18 +346,21 @@ def _private(front):
     return effective_visibility(front) not in ('public', 'internal')
 
 
-def _archived_body(text):
-    """Frontmatter marks an archive or a closed record: its body grows by design."""
+def _grows_by_design(relative, text):
+    """An archive or a closed record by its frontmatter, or a map `moc` writes: the word cap must not bite it."""
     from beyin_v3 import CLOSED_TASK_STATUSES, RETIRED_STATUSES, _status_word
+    from beyin_v3_lint import is_moc
     values = _front_values(text, ('type', 'durum', 'status'))
     # Either field, in the words the core retires a note or closes a task with.
     words = {_status_word({'status': values[key]}) for key in ('durum', 'status') if values.get(key)}
-    return values.get('type') == 'gecmis' or bool(words & (RETIRED_STATUSES | CLOSED_TASK_STATUSES))
+    return values.get('type') == 'gecmis' or bool(words & (RETIRED_STATUSES | CLOSED_TASK_STATUSES)) or is_moc(
+        relative, text)
 
 
 def _excluded(relative, companions):
+    from beyin_v3_source_paths import scan_skips_file  # AGENTS.md and the like are no notes
     *folders, name = _nfc(relative).replace('\\', '/').split('/')
-    return (not name.lower().endswith('.md') or name.startswith('.') or name in companions or
+    return (scan_skips_file(name) or name in companions or
             SKILL_OR_INDEX.search(name) or
             any(part in CAP_EXCLUDED_DIRS or part in companions or _archive(part) or
                 SKILL_OR_INDEX.search(part) or part in CODE_DIRS or part.startswith('.') or
@@ -430,8 +435,8 @@ def file_over_cap(vault, path, cap=DEFAULT_CAP, state=None):
         text = path.read_text(encoding='utf-8', errors='replace')
     except (OSError, ValueError):
         return None
-    if _archived_body(text):
-        return None  # archive bodies grow by design; the cap must not bite them
+    if _grows_by_design(relative, text):
+        return None
     words = _words(text)
     return words, words > cap
 
@@ -469,7 +474,7 @@ def cap_scan(vault, cap=DEFAULT_CAP, limit=20, state=None):
                 text = note_text(path.read_bytes())
             except (OSError, ValueError):
                 continue
-            if _archived_body(text):
+            if _grows_by_design(relative, text):
                 continue
             checked += 1
             words = _words(text)
@@ -676,7 +681,7 @@ def boundary(vault):
                 code.append(name if relative_dir == '.' else relative_dir + '/' + name)
         # A code tree is the finding itself: walking a node_modules would only cost the doctor time.
         folders[:] = [name for name in folders if not name.startswith('.') and name not in CODE_DIRS
-                      and relative_dir.count('/') < 6]
+                      and not sensitive_excluded(name) and relative_dir.count('/') < 6]
     code.sort()
     nested.sort()
     if code:
@@ -775,7 +780,7 @@ def _capture_time(path):
 
     A read error propagates to the folder report: whether the card still waits is then unknown.
     """
-    if fold(path.stem) in ('inbox', 'index', 'gelenkutusu'):
+    if INDEX_NOTE.fullmatch(fold(path.stem)):
         return None
     modified = path.stat().st_mtime
     values = _front_values(read_head(path), ('created', 'tur', 'durum', 'yakalandi', 'type', 'kind'))

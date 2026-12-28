@@ -68,6 +68,8 @@ python3 beyin.py devices --sync-once --push
 
 `--sync-once` bir kez `fetch` ve gerekiyorsa `rebase` yapar, ardından yerel indeksi yeniler. `--push` eklersen bekleyen
 commit'lerini de gönderir. Commit atmaz; değişikliklerini önce sen commit et.
+Gönderim, indeks yenilenmeden hemen önceki commit ile sınırlıdır. Son anda eklenen bir commit yerelde
+kalabilir. Bu durumda `synced` sonucunda da `ahead_after` sıfırdan büyük olabilir.
 
 | `status` | Çıkış | Anlamı ve çözümü |
 | --- | --- | --- |
@@ -78,7 +80,7 @@ commit'lerini de gönderir. Commit atmaz; değişikliklerini önce sen commit et
 | `sync_degraded` | 2 | Git adımı bitti ama indeks uyarı verdi, gönderim yapılmadı. `python3 beyin.py sync` ile nedenini gör. |
 | `push_rejected` | 2 | Uzak depo gönderimi kabul etmedi, çoğunlukla yeni commit gelmiştir. Aynı komutu yeniden çalıştır. |
 | `push_timeout` | 2 | Gönderim 10 dakikada bitmedi; sonradan ulaşmış olabilir. Biraz sonra aynı komutu yinele: `up_to_date` ulaştığını gösterir. Ulaşmadıysa kasada `git push` çalıştır. |
-| `busy` | 2 | Bu makinede başka bir `--sync-once` sürüyor. |
+| `busy` | 2 | Bu makinede başka bir `--sync-once` sürüyor veya indeks yenilenirken dal değişti. Bekleyen commitleri inceleyip yeniden dene. |
 
 Git yoksa, dal bir uzak dalı izlemiyorsa ya da ağ hatası olursa komut çıkış 1 ile durur ve nedeni yazar. İki neden sık
 görülür:
@@ -94,7 +96,7 @@ görülür:
 
 ### `unsafe_incoming`
 
-`unsafe_paths` her yolun nedenini yazar:
+`unsafe_paths` ilk 30 yolu nedeniyle yazar, toplam sayı `unsafe_count` içindedir:
 
 | Neden | Ne geliyor |
 | --- | --- |

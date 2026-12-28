@@ -70,6 +70,24 @@ class TestPackContextFairShare(unittest.TestCase):
         self.assertEqual((shown['truncated'], shown['omitted_count'], shown['stale_count']), (True, 1, 2))
         self.assertIs(shown['records'][0]['text_truncated'], True)
 
+    def test_the_hook_reserves_no_room_for_the_citations_it_does_not_print(self):
+        records = [_markdown_record(i, 3000) for i in range(5)]
+        packed = pack_context(records, budget_chars=5000)
+        # --json prints the citations, so there they are still counted.
+        self.assertEqual(packed['used_chars'],
+                         sum(len(_json(r)) + len(_json(c)) for r, c in zip(packed['records'], packed['citations'])))
+        text, delivered = render_context(packed, 5000)
+        self.assertGreater(len(text), 4900)  # five reserved citations would leave about 400 characters unused
+        self.assertEqual(delivered['citations'], packed['citations'])
+
+        wider = {r['id']: dict(r, text=r['text'] + ' and more') for r in records}
+        for budget in (0, 2, 60, 200, 450, 900, 1500, 2000, 5000, 9000):
+            for share, list_mode in (('top', False), ('balanced', False), ('top', True)):
+                with self.subTest(budget=budget, share=share, list_mode=list_mode):
+                    packed = runtime.pack_widened(records, wider, budget_chars=5000, share=share, list_mode=list_mode)
+                    text, _ = render_context(packed, budget, prefix=HOOK_PREFIX, suffix='\nreceipt')
+                    self.assertLessEqual(len(text), budget)
+
     def test_one_long_note_does_not_starve_four_short_notes(self):
         """Issue 79: A single long leading note must not starve 4 short relevant notes."""
         records = [_make_record(0, 9000)] + [_make_record(i, 400) for i in range(1, 5)]

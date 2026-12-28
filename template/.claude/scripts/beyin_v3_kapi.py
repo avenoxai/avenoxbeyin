@@ -146,12 +146,23 @@ def _darwin_volume_uuid(path, identity):
         return None
 
 
+def _linux_fsid(path):
+    """ext4 and Btrfs derive it from the disk's UUID: it outlives the device number of one boot or one plug."""
+    try:
+        return os.statvfs(path).f_fsid if sys.platform.startswith('linux') else 0
+    except (OSError, ValueError):
+        return 0
+
+
 def _same_identity(path, entry, current):
     if current is None or entry['fs_id'][1] != current[1]:
         return False
     if 'volume_uuid' in entry:
         return _darwin_volume_uuid(path, current) == entry['volume_uuid']
-    return current == entry['fs_id']
+    if os.name == 'nt':  # Python 3.11 gives the low 32 bits of the volume serial, 3.12 and later all 64
+        short, full = sorted((current[0], entry['fs_id'][0]))
+        return short in (full, full & 0xffffffff)
+    return current == entry['fs_id'] or entry.get('volume_fsid', 0) == _linux_fsid(path) != 0
 
 
 def _valid_fs_id(value):
@@ -225,6 +236,8 @@ def _clean_link(value):
         if not isinstance(uuid, str) or not re.fullmatch(r'[0-9a-f]{32}', uuid) or uuid == '0' * 32:
             return None
         link['volume_uuid'] = uuid
+    if type(value.get('volume_fsid')) is int and value['volume_fsid'] > 0:
+        link['volume_fsid'] = value['volume_fsid']
     return link
 
 
@@ -573,7 +586,8 @@ def window_text(candidate, notes=()):
                       'kendi git deposu olan alt klasörler hariç.', '',
                       'Bu klasörde açılan yeni oturumlar Beyin\'den şunları alır:',
                       '- Beyin komutu (Beyin\'in bu bilgisayardaki yeriyle) ve oturum sonunda kısa kayıt bırakma talimatı',
-                      '- Tarihi gelmiş gözden geçirmelerin sayısı ve en eskisinin tarihi', summary,
+                      '- Tarihi gelmiş gözden geçirmelerin sayısı ve en eskisinin tarihi',
+                      '- Bu projenin Beyin\'de Kurallar.md dosyası varsa yolu', summary,
                       'Beyin komutuyla ajan bütün Beyin\'de arama yapabilir, yalnız bu projede değil '
                       '(özel notlar aramada çıkmaz), yolunu bildiği notu da okuyabilir.',
                       'Bu klasörde şu an açık olan konuşmalar da bundan sonra Beyin\'e kayıt bırakabilir.', '',
@@ -617,15 +631,15 @@ def link(vault, state, target=None, name=None, confirm=ask_window):
             return {'status': 'already', 'root': root, 'project': existing['project']}
     # A worktree the grant already serves is that project: a second grant would split its memory.
     served, resolution = match(root, links)
-    main = _worktree_main(root) if served else None
-    if main and _same_place(main, served['root']):
+    main = _worktree_main(root)
+    if served and main and _same_place(main, served['root']):
         return {'status': 'already', 'root': served['root'], 'project': served['project'], 'worktree': root}
     for other in links:
         if _same_place(other['root'], root):
             continue
-        if _covers(other['root'], root):
+        # An older grant does not serve its worktree outside the folder, but a second grant would split the project.
+        if _covers(other['root'], root) or resolution == 'worktree' and main and _same_place(main, other['root']):
             unlink_first = command_hint(vault, 'ayir', other['root'])
-            main = _worktree_main(root)
             unserved = ''
             if not _same_identity(other['root'], other, fs_id(other['root'])):
                 unserved = ('içinde, ama o yolda artık başka bir klasör var; bu bağdan bir şey almaz. Önce eski bağı '
@@ -644,9 +658,10 @@ def link(vault, state, target=None, name=None, confirm=ask_window):
         if _covers(root, other['root']):
             raise KapiError('nested', 'Bu klasörün içinde bağlı bir klasör var: "' + other['project'] + '" (' +
                             other['root'] + '). Önce onu ayır ya da onu kullan.')
+    by_hand = command_hint(vault, 'bagla', folder, *(('--ad', name) if name else ()))
     if not _state_writable(state):
         raise KapiError('unavailable', 'Beyin bu oturumdan kendi durum klasörüne yazamıyor (ajan sandbox\'ı olabilir). '
-                        'Kendi terminalinde çalıştır:\n  ' + command_hint(vault, 'bagla', folder))
+                        'Kendi terminalinde çalıştır:\n  ' + by_hand)
     import beyin_v3_bridge as bridge
     taken = {_name_key(other['project']) for other in links if not _same_place(other['root'], root)}
     project = base = _name(name if name else os.path.basename(root))
@@ -660,13 +675,16 @@ def link(vault, state, target=None, name=None, confirm=ask_window):
     volume = _darwin_volume_uuid(root, identity)
     if volume is not None:
         candidate['volume_uuid'] = volume
+    fsid = _linux_fsid(root)
+    if fsid:
+        candidate['volume_fsid'] = fsid
     notes = []
     if any(_same_place(other['root'], root) for other in links):
         notes.append('Bu yol daha önce başka bir klasöre bağlıydı; o bağ bu klasörle değiştirilir.')
     answer = confirm(window_text(candidate, notes))
     if answer == 'unavailable':
         raise KapiError('unavailable', 'Onay penceresi açılamadı (ajan sandbox\'ı, uzak bağlantı ya da tkinter yok). '
-                        'Kendi terminalinde çalıştır:\n  ' + command_hint(vault, 'bagla', folder))
+                        'Kendi terminalinde çalıştır:\n  ' + by_hand)
     if answer != 'yes':
         return {'status': 'declined', 'root': root, 'project': project}
     seen = sorted(other['id'] for other in links if _same_place(other['root'], root))

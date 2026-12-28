@@ -1201,6 +1201,54 @@ class NoteEditTest(unittest.TestCase):
             })
         self.assertEqual(old.read_bytes(), b'---\nproject: 2026\n---\nIki.\n')
 
+    def test_frontmatter_lone_surrogate_escape_rejected_before_writing_or_consuming_idempotency(self):
+        orig = b'---\ntitle: Alpha\n---\nBody.\n'
+        path = self.write('notes/alpha.md', orig)
+        self.engine.sync()
+        sha = self.engine.note_read('notes/alpha.md')['sha256']
+        with self.assertRaisesRegex(ValueError, 'surrogate'):
+            self.engine.note_edit({
+                'source': 'notes/alpha.md', 'expected_sha256': sha,
+                'idempotency_key': 'surrogate-yaml-1',
+                'edits': [{'old': 'title: Alpha', 'new': 'title: "\\ud800"'}],
+            })
+        self.assertEqual(path.read_bytes(), orig)
+        with self.engine.store._connect() as db:
+            self.assertEqual(db.execute(
+                "SELECT COUNT(*) FROM markdown_sources WHERE source='notes/alpha.md'").fetchone()[0], 1)
+        edited = self.engine.note_edit({
+            'source': 'notes/alpha.md', 'expected_sha256': sha,
+            'idempotency_key': 'surrogate-yaml-1',
+            'edits': [{'old': 'title: Alpha', 'new': 'title: Beta'}],
+        })
+        self.assertEqual(edited['status'], 'written')
+
+        for source, content in (
+            ('notes/yaml_surrogate.md', '---\ntitle: "\\udc80"\n---\nBody.\n'),
+            ('notes/json_surrogate.md', '---\n{"title": "\\ud800"}\n---\nBody.\n'),
+        ):
+            with self.subTest(source=source):
+                with self.assertRaisesRegex(ValueError, 'surrogate'):
+                    self.engine.note_edit({
+                        'source': source, 'expected_sha256': None, 'content': content,
+                    })
+                self.assertFalse((self.vault / source).exists())
+
+        emoji = self.engine.note_edit({
+            'source': 'notes/valid_pair.md', 'expected_sha256': None,
+            'content': '---\ntitle: "\\ud83d\\ude00"\n---\nBody.\n',
+        })
+        self.assertEqual(emoji['status'], 'written')
+
+        old = self.write('notes/eski_surrogate.md', b'---\ntitle: "\\ud800"\n---\nBir.\n')
+        with self.assertRaises(NotePartialWrite):
+            self.engine.note_edit({
+                'source': 'notes/eski_surrogate.md',
+                'expected_sha256': self.engine.note_read('notes/eski_surrogate.md')['sha256'],
+                'edits': [{'old': 'Bir.', 'new': 'Iki.'}],
+            })
+        self.assertEqual(old.read_bytes(), b'---\ntitle: "\\ud800"\n---\nIki.\n')
+
     def test_managed_configuration_hidden_outside_and_device_paths_rejected(self):
         cases = ['tasks/a.md', 'TASKS/a.md', 'receipts/a.md', 'daily/v3/a.md',
                  'knowledge/v3/outcomes.md', 'AGENTS.md', 'nested/CLAUDE.md', 'SKILL.md',

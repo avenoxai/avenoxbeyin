@@ -346,6 +346,30 @@ class LauncherRecoveryTest(LookupCase):
             trace = self.launcher.manage(self.vault, ['repair'], report=False)
             self.assertEqual(Path(trace['command']).read_bytes(), b'launcher stub')
 
+    def test_repair_and_install_renew_a_command_written_for_another_python(self):
+        def manage(*argv, python=b'new python'):
+            with patch.object(self.launcher, 'wrapper', return_value=python), \
+                    patch.object(self.launcher, 'path_command', return_value=None):
+                return self.launcher.manage(self.vault, list(argv), report=False)
+
+        command = Path(manage('install', '--default', 'agy', python=b'old python')['command'])
+        manage('configure', '--default', 'codex')  # can run from inside beyin.exe: leaves the file alone
+        self.assertEqual(command.read_bytes(), b'old python')
+        settings = self.config.read_bytes()
+        for action in ('repair', 'install'):
+            with self.subTest(action=action):
+                command.write_bytes(b'old python')
+                for _ in range(2):  # the second time as if it had stopped before saving the settings
+                    self.config.write_bytes(settings)
+                    manage(action)
+                    self.assertEqual(command.read_bytes(), b'new python')
+                manage('configure', '--default', 'claude')
+        command.write_bytes(b'mine')
+        for action in ('repair', 'install', 'uninstall'):
+            with self.assertRaisesRegex(ValueError, 'Mevcut komut korundu'):
+                manage(action)
+        self.assertEqual(command.read_bytes(), b'mine')
+
     @unittest.skipIf(os.name == 'nt', 'Windows registers PATH in the registry')
     def test_interrupted_profile_removal_keeps_the_profile_and_can_rerun(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -436,6 +460,58 @@ class LauncherRecoveryTest(LookupCase):
         self.assertFalse(self.config.exists())
 
 
+NPM_SHIM_HEAD = '@ECHO off\nGOTO start\n:find_dp0\nSET dp0=%~dp0\nEXIT /b\n:start\nSETLOCAL\nCALL :find_dp0\n'
+NPM_NODE_BLOCK = ('\nIF EXIST "%dp0%\\node.exe" (\n  SET "_prog=%dp0%\\node.exe"\n) ELSE (\n  SET "_prog=node"\n{pathext})\n\n'
+                  'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & {last}"%_prog%"  '
+                  '"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*\n')
+NPM_PATHEXT = 'PATHEXT=%PATHEXT:;.JS;=;%'
+# Where cmd-shim removes .JS from PATHEXT: inside the node block, or on the last line (npm 12).
+NPM_BLOCK_FORM = NPM_NODE_BLOCK.format(pathext='  SET ' + NPM_PATHEXT + '\n', last='')
+NPM_LAST_LINE_FORM = NPM_NODE_BLOCK.format(pathext='', last='set ' + NPM_PATHEXT + ' & ')
+
+
+class NpmShimFormTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('test_npm_shim_launcher',
+                      ROOT / 'template/.claude/scripts/beyin_v3_user_launcher.py')
+        cls.launcher = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.launcher)
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='Beyin shim ')
+        self.addCleanup(temporary.cleanup)
+        self.prefix = Path(temporary.name).resolve()
+        package = self.prefix / 'node_modules/@openai/codex'
+        (package / 'bin').mkdir(parents=True)
+        (package / 'package.json').write_text(json.dumps({'name': '@openai/codex', 'bin': {'codex': 'bin/codex.js'}}))
+        self.script = package / 'bin/codex.js'
+        self.script.write_text('// synthetic\n')
+        self.node = self.prefix / 'node.exe'
+        self.node.write_bytes(b'')
+
+    def program(self, body):
+        shim = self.prefix / 'codex.cmd'
+        shim.write_bytes(body.replace('\n', '\r\n').encode('utf-8'))
+        return self.launcher.npm_program(shim)
+
+    def test_both_node_shim_forms_run_the_package_script(self):
+        for name, form in (('block', NPM_BLOCK_FORM), ('last line', NPM_LAST_LINE_FORM)):
+            with self.subTest(name):
+                self.assertEqual(self.program(NPM_SHIM_HEAD + form), [str(self.node), str(self.script)])
+
+    def test_a_shim_npm_does_not_write_keeps_its_own_behavior(self):
+        for name, form in (
+                ('both places', NPM_NODE_BLOCK.format(pathext='  SET ' + NPM_PATHEXT + '\n', last='set ' + NPM_PATHEXT + ' & ')),
+                ('neither place', NPM_NODE_BLOCK.format(pathext='', last='')),
+                ('another command', NPM_NODE_BLOCK.format(pathext='', last='set EK=1 & ')),
+                ('added line', 'SET EK=1\n' + NPM_LAST_LINE_FORM),
+                ('added argument', NPM_LAST_LINE_FORM.replace(' %*', ' --ek %*'))):
+            with self.subTest(name):
+                self.assertIsNone(self.program(NPM_SHIM_HEAD + form))
+
+
 class WindowsNpmLauncherTest(unittest.TestCase):
     def runner(self, home, prefix):
         self.vault = home / 'vault'
@@ -506,6 +582,67 @@ class WindowsNpmLauncherTest(unittest.TestCase):
                 native = run(shim, '--version')
                 self.assertIn(release.encode(), native)
                 self.assertEqual(run(command, client, '--version'), native)
+
+    def test_windows_path_normalizes_trailing_slash_quotes_and_case(self):
+        sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
+        import beyin_v3_user_launcher as ul
+
+        class FakeKey:
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+
+        class FakeRegistry:
+            HKEY_CURRENT_USER = 1
+            REG_EXPAND_SZ = 2
+            def __init__(self, initial):
+                self.value = initial
+                self.writes = 0
+                self.deleted = False
+            def CreateKey(self, *_):
+                return FakeKey()
+            def QueryValueEx(self, _, name):
+                if self.value is None:
+                    raise FileNotFoundError()
+                return self.value, self.REG_EXPAND_SZ
+            def SetValueEx(self, _, name, __, kind, val):
+                self.value = val
+                self.writes += 1
+            def DeleteValue(self, _, name):
+                self.value = None
+                self.deleted = True
+
+        target = Path(r'C:\Users\Test\AppData\Local\Beyin\bin')
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / 'beyin-launcher.json'
+            for existing in (
+                r'C:\Windows\System32;C:\Users\Test\AppData\Local\Beyin\bin' + '\\',
+                r'C:\Windows\System32;"C:\Users\Test\AppData\Local\Beyin\bin"',
+                r'C:\Windows\System32; "c:\users\test\appdata\local\beyin\bin\" ',
+            ):
+                with self.subTest(existing=existing):
+                    reg = FakeRegistry(existing)
+                    ul.register_windows_path(reg, target, {}, cfg, remove=False)
+                    self.assertEqual(reg.writes, 0, f'duplicate entry added: {reg.value}')
+
+                    reg_rm = FakeRegistry(existing)
+                    ul.register_windows_path(reg_rm, target, {'had_registry_path': True}, cfg, remove=True)
+                    self.assertEqual(reg_rm.value, r'C:\Windows\System32')
+
+            # Whatever else the user has in PATH keeps its bytes and its order, on the way in and out.
+            own = r'C:\b\;"C:\Program Files\a;b";%USERPROFILE%\bin;;C:\B; C:\Beyin\bin ;.;C:\Users\Test\AppData\Local\Beyin\bin2'
+            reg_own = FakeRegistry(own)
+            ul.register_windows_path(reg_own, target, {}, cfg)
+            self.assertEqual(reg_own.value, own + ';' + str(target))
+            ul.register_windows_path(reg_own, target, {'had_registry_path': True}, cfg, remove=True)
+            self.assertEqual(reg_own.value, own)
+
+            # Empty segments must not match '.' or break removal
+            reg_empty = FakeRegistry(r'C:\Windows\System32;;"C:\Users\Test\AppData\Local\Beyin\bin\"')
+            ul.register_windows_path(reg_empty, target, {'had_registry_path': True}, cfg, remove=True)
+            self.assertEqual(reg_empty.value, r'C:\Windows\System32;')
+
 
 if __name__ == '__main__':
     unittest.main()

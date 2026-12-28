@@ -396,8 +396,8 @@ Teknik ayrıntı, sınırlar ve kabul testi: [Windows yakalama rehberi](WINDOWS-
   Web Clipper ile alınan her kart `internal` yazılır; özel kalması gerekiyorsa kartta `visibility: private` yap.
 - **Tarayıcının gizli penceresi:** Windows'ta Firefox ve Zen'in özel penceresinde adres okunmaz. Diğer
   tarayıcılarda ve macOS/Linux'ta Yakala özel pencereyi ayırt etmez, adres normal pencerede olduğu gibi gelir.
-- Ham metin `.ham/`, dosya kopyaları `dosyalar/` altındadır. `.ham/` aramaya ve Obsidian'a karışmaz; ikisi de
-  kendi `.gitignore` dosyaları sayesinde depoya girmez.
+- Ham metin `.ham/`, dosya kopyaları `dosyalar/` altındadır. İkisi de aramaya ve otomatik bağlama girmez, kendi
+  `.gitignore` dosyaları sayesinde depoya da girmez. `.ham/` Obsidian'da görünmez.
 
 ## Komutlar
 

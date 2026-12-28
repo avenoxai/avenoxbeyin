@@ -411,6 +411,7 @@ class NotifierTest(unittest.TestCase):
         self.assertNotIn('BEYIN_NOTIFY_TEXT', options['env'])
         script = base64.b64decode(argv[4]).decode('utf-16le')
         self.assertIn('ToastNotificationManager', script)
+        self.assertTrue(script.startswith("$ErrorActionPreference = 'Stop'\n& {\n"), script)
         self.assertTrue(script.endswith("} 'Avenox Beyin' 'Beyin: sync cakismasi (2)'\nexit $LASTEXITCODE"), script)
         self.assertEqual(script.count('sync cakismasi'), 1, 'the text is only the argument literal')
 
@@ -427,6 +428,18 @@ class NotifierTest(unittest.TestCase):
                               scheduled._encoded(probe, scheduled.TITLE, text)],
                              capture_output=True, text=True, timeout=60)
         self.assertEqual((ran.returncode, ran.stdout), (0, 'Avenox Beyin|' + text), ran.stderr)
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell 5.1')
+    def test_windows_powershell_dotnet_failure_returns_failed(self):
+        failing = "param($Title, $Text)\n[NoSuch.WinRT.Type]::Show($Title, $Text)\n"
+        ran = subprocess.run(
+            [scheduled._windows_powershell(), '-NoProfile', '-NonInteractive', '-EncodedCommand',
+             scheduled._encoded(failing, scheduled.TITLE, 'Beyin: test')],
+            capture_output=True, text=True, timeout=60,
+        )
+        self.assertNotEqual(ran.returncode, 0, ran.stderr)
+        with mock.patch.object(scheduled, 'TOAST_SCRIPT', failing):
+            self.assertEqual(scheduled.show('Beyin: test', platform='win32'), 'failed')
 
     def test_unix_notifiers_take_the_text_as_one_argument(self):
         for system, prefix in (('darwin', ['/usr/bin/osascript', '-e']), ('linux', ['/usr/bin/notify-send'])):

@@ -798,12 +798,15 @@ def hygiene_notice(report, rules=None):
     if rules and rules.get('clipped'):
         lines.append(f'Memory hygiene: Kurallar.md opens clipped (fit ceiling {rules["share"]} of {rules["chars"]} chars). '
                      'Shorten each rule to one line and move reasons to a detail note; '
-                     'move project rules to projects/<proje>/Kurallar.md.\n')
+                     'move project rules to Kurallar.md in the folder that project already has '
+                     '(🏰 300-Projects/<proje>/ or projects/<proje>/).\n')
     return ''.join(lines)
 
 
 FOLD = str.maketrans('ıİ', 'iI')
 RETURNING = _pattern(r'\b(?:ne(?:ler)? (?:yaptik|yapmistik|yapiyorduk)|nere?deydik|kaldigimiz (?:yer|konu)'
+                       r'|nere?de birak(?:mis)?tik\b|(?<![iu] )nere?de birak(?:mis)?tim\b'
+                       r'|(?:kaldigim|biraktigim(?:iz)?) yerden|where (?:we|i) left off\b'
                        r'|son durum(?:umuz)? (?:ne|nedir|neydi)\b|ne olmustu|(?:tatil|izin)den don(?:dum|duk)\b'
                        r'|kisilig|(?:what (?:did|have) we (?:do|done|work(?:ed)? on)|what were we (?:doing|working on)'
                        r'|where were we|catch me up)\b)')
@@ -856,14 +859,16 @@ def stamp(header):
 
 # Require LF or file start (possibly with BOM), even at offsets found by splitlines().
 _LINE_START = r'(?:^|(?<=\A\ufeff))'
-_ACTIVE_THREADS = _pattern(r'(?im)' + _LINE_START +
-                             r'## (?:(?:Active|Open)(?:[ \t][^\n]*)?|Aktif[^\n]*|A[çc][ıi]k(?:[ \t][^\n]*)?)\s*$')
+# An emoji, a number or bold before the name of a section: `## 🔒 Kapalı Konular`, `## 2. Closed`.
+_SECTION_MARK = r'(?:\d{0,2}[^\w\s~][^\w\n~]*)?'
+_ACTIVE_THREADS = _pattern(r'(?im)' + _LINE_START + '## ' + _SECTION_MARK +
+                             r'(?:Aktif[^\n]*|(?:Active|Open|A[çc][ıi]k)(?:[ \t*][^\n]*)?)\s*$')
 # `Kapanması gereken işler` and `Kapanacaklar` are open work.
-_CLOSED_THREADS = _pattern(r'(?im)' + _LINE_START + r'## (?:Closed|Kapan(?!ma\w|aca)|Kapalı)')
+_CLOSED_THREADS = _pattern(r'(?im)' + _LINE_START + r'##[ \t]+' + _SECTION_MARK + r'(?:Closed|Kapan(?!ma\w|aca)|Kapal[ıi])')
 # Only explicit parked headings qualify. “Bekleyen işler” still lists active work.
 PARKED_THREADS = _pattern(
-    r'(?im)' + _LINE_START + r'## (?:Beklemede|Parked|On hold)(?:[ \t]+olan(?:lar)?)?'
-    r'(?:[ \t]+(?:konular|i[şs]ler|threads|topics))?(?:[ \t]*\([\d ./-]+\)|[ \t]+\d+)?(?:[ \t]*:)?\s*$')
+    r'(?im)' + _LINE_START + '## ' + _SECTION_MARK + r'(?:Beklemede|Parked|On hold)(?:[ \t]+olan(?:lar)?)?'
+    r'(?:[ \t]+(?:konular|i[şs]ler|threads|topics))?(?:[ \t]*\([\d ./-]+\)|[ \t]+\d+)?(?:[ \t]*:)?\**\s*$')
 PARKED_NOTE = '[Beklemede (parked): {} topic(s) not shown{}; read source]\n'
 PARKED_ROOM = 500  # a question about a parked topic gets this much of it, however short the matching passage
 PARKED_DUE = _pattern(r'(?i)\b(?:son (?:tarih|gün)|teslim(?: tarihi)?|vade(?: tarihi)?|due(?: date)?|deadline)\b[ \t:*_]*')
@@ -1035,7 +1040,7 @@ def excerpt(name, text, project=None):
         return text[entries[index]:entries[index + 1] if index + 1 < len(entries) else len(text)]
 
     if name == 'Last-Session.md':
-        history = re.compile(r'(?i)## (?:Previous|Önceki)')
+        history = re.compile('(?i)## ' + _SECTION_MARK + '(?:Previous|Önceki)')
         previous = next((i for i in entries if history.match(text, i) and not _in_checkpoint_card(text, i)), None)
         if previous is not None:
             text, tail = text[:previous], text[previous:]
@@ -1721,8 +1726,8 @@ def compact_card_notice(store, session_id):
 
 THREAD_FIELD = _pattern(
     r'(?i)^[ \t]*(?:[-*+] )?(?:\*\*)?'
-    r'(status|durum|next(?: step)?|sonraki ad[ıi]m|s[ıi]radaki ad[ıi]m)'
-    r'(?:[ \t]*\([^\n]*?\))?[ \t]*:(?:\*\*)?[ \t]*')
+    r'(status|durum|next(?: steps?)?|(?:sonraki|s[ıi]radaki) ad[ıi]m(?:lar)?)'
+    r'(?:[ \t]*\([^\n]*?\))?[ \t]*(?::(?:\*\*)?|\*\*[ \t]*:)[ \t]*')
 THREAD_ACTION = _pattern(
     r'(?i)(?:\ba[çc][ıi]k:|\bkalan:|\bs[ıi]radaki\b|\bilk ad[ıi]m\b|'
     r'\b[öo]nce\b|\bbekliyor\b|\bbekleniyor\b|\bonay bek|\bnext\b|\bpending\b|'

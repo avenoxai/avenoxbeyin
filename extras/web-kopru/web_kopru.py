@@ -19,6 +19,7 @@ import unicodedata
 from datetime import datetime
 from pathlib import Path
 from types import ModuleType
+from urllib.parse import unquote
 
 sys.dont_write_bytecode = True
 
@@ -551,6 +552,13 @@ def _receipt_sources_allowed(sources: _Sources, record: dict[str, object]) -> bo
     return True
 
 
+def _receipt_view_allowed(sources: _Sources, text: str) -> bool:
+    """daily/v3 and knowledge/v3/outcomes.md repeat receipt summaries; an entry the core withheld shows none."""
+    withheld = importlib.import_module("beyin_v3_projections").WITHHELD_SUMMARY  # loaded by the core
+    text = re.sub(r"(?m)^(?:- [\d-]+: )?" + re.escape(withheld) + r"\s+Source: \[\[[^]|]+\]\]$", "", text)
+    return _receipt_sources_allowed(sources, {"refs": re.findall(r"receipts/[0-9a-f]{64}\.md", text)})
+
+
 def _load_excluded_dirs(sources: _Sources) -> tuple[tuple[frozenset[str], frozenset[str]], str | None]:
     core = sources.core
     index, nothing = core["beyin_v3_index"], (frozenset(), frozenset())
@@ -650,6 +658,31 @@ def _read_vault_note(
 def _trim_heading(text: str, pattern: re.Pattern[str]) -> str:
     m = pattern.search(text)
     return text[: m.start()].strip() if m else text.strip()
+
+
+def _shareable_rows(sources: _Sources, text: str, skipped: list[dict[str, str]]) -> str:
+    """A row of knowledge/index.md repeats the title and the summary of the note it links first."""
+    def fold(value):
+        return unicodedata.normalize("NFC", value).casefold().removesuffix(".md")
+
+    notes: dict[str, list[str]] = {}
+    for path in sources.vault.rglob("*.md"):
+        rel = "/" + path.relative_to(sources.vault).as_posix()
+        if "/." not in rel:
+            notes.setdefault(fold(path.name), []).append(rel)
+    kept, blocked = [], None
+    for line in text.splitlines():
+        link = re.search(r"\[\[([^]|#\\]+)|\]\(<?([^)>#]+)", line)
+        if link is None and blocked and (line[:1].isspace() or not line):
+            continue  # the rest of an entry that was left out, also below a blank line
+        target = "/" + fold(unquote(link[1] or link[2]).strip().lstrip("./")) if link else ""
+        blocked = next((rel[1:] for rel in notes.get(target.rpartition("/")[2], ())
+                        if fold(rel).endswith(target) and sources.reference(sources.vault / rel[1:]) is None), None)
+        if blocked is None:
+            kept.append(line)
+        else:
+            skipped.append({"source": blocked, "reason": "index_row_blocked"})
+    return "\n".join(kept)
 
 
 def _retired_sources(vault: Path, core: dict[str, ModuleType], state_dir: Path) -> frozenset[str]:
@@ -795,6 +828,9 @@ def cmd_ozet(args: argparse.Namespace) -> int:
         if record is not None and (included[-1] in retired or not core["beyin_v3"]._status_allowed(record, None)):
             skipped.append({"source": included.pop(), "reason": "retired"})
             return None
+        if record is not None and record.get("kind") == "receipt-index" and not _receipt_view_allowed(sources, text):
+            skipped.append({"source": included.pop(), "reason": "receipt_source_blocked"})
+            return None
         return text
 
     try:
@@ -811,6 +847,8 @@ def cmd_ozet(args: argparse.Namespace) -> int:
                 last_txt = _trim_heading(last_txt, PREVIOUS_SESSIONS_RE)
 
         index_txt = read_body(vault / "knowledge" / "index.md")
+        if index_txt:
+            index_txt = _shareable_rows(sources, index_txt, skipped)
         open_tasks = _collect_open_tasks(sources, included, skipped, budget, retired)
 
         extra_blocks: list[str] = []
@@ -1092,7 +1130,7 @@ def parse_beyin_notu_blocks(
         notes.append(parsed)
 
     # An answer cut short has no closing tag. A field must follow, so prose that names the tag is no block.
-    opened = r"\\?\[BEYIN-NOTU\\?\]\s*(?:\\?[-*]\s+)?(?:" + "|".join(NOTE_FIELDS) + r")\s*:"
+    opened = rf"\\?\[BEYIN-NOTU\\?\][\s\\>*•-]*(?:{FIELD_SPELLINGS})\**\s*:"
     if rejected is not None and re.search(opened, block_re.sub("", norm), re.IGNORECASE):
         rejected.append({"file": source_name, "reason": "unclosed_block"})
     return notes, redacted_total
@@ -1123,6 +1161,8 @@ def cmd_ayristir(args: argparse.Namespace) -> int:
                 skipped_files.append({"file": child.name, "reason": "symlink"})
             elif child.suffix.lower() in (".md", ".txt"):
                 targets.append(child)
+            elif child.is_file() and not child.name.startswith(".") and child.name.lower() not in ("desktop.ini", "thumbs.db"):
+                skipped_files.append({"file": child.name, "reason": "unsupported_type"})
 
     vault_hint = Path(os.path.expanduser(args.vault)) if getattr(args, "vault", None) else Path.cwd()
     core, core_err = _load_core_modules(vault_hint)
@@ -1182,6 +1222,11 @@ def cmd_kontrol(args: argparse.Namespace) -> int:
     policy_status = "unknown"
     policy_ok = False
     mesajlar: list[str] = []
+    # Kapatılmış kimlik klasörü eksik değildir; `ozet` onsuz da çıkar.
+    companion_ok = core is not None and (companion is not None or not core["beyin_v3_companion"].enabled(vault))
+    if core is not None and not companion_ok:
+        mesajlar.append("Kimlik klasörü seçilemedi: hiç yok, birden çok aday var ya da bir bağlantı. "
+                        f"Kasada tek bir '{core['beyin_v3_companion'].DEFAULT_DIRECTORY}' klasörü bırak.")
     if core is not None:
         try:
             pol = core["beyin_v3_jev"].read_remote_policy(vault)
@@ -1197,7 +1242,7 @@ def cmd_kontrol(args: argparse.Namespace) -> int:
     if cfg_err:
         mesajlar.append(_dosya_mesaji(config_path, CONFIG_BICIM))
 
-    ok = companion is not None and policy_ok and cfg_err is None
+    ok = companion_ok and policy_ok and cfg_err is None
     result = {
         "status": "ok" if ok else "needs_attention",
         "vault_ok": vault_ok,

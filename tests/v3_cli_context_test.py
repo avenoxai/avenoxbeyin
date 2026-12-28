@@ -226,6 +226,14 @@ class ContextRefreshTest(unittest.TestCase):
             self.assertEqual([r['id'] for r in output['records']], ['calibration'])
             self.assertEqual(output['unmatched_terms'], ['melamin'])
 
+    def test_unmatched_terms_know_the_file_name_and_the_project(self):
+        self.note('notes/Kombi bakımı.md', {'project': 'yazlık'}, 'Ahmet Usta her kasım gelir.')
+        for query, missing in (('kombi bakımı', []), ('kombi bakımını', []), ('yazlık kombi borusu', ['borusu'])):
+            with self.subTest(query=query):
+                output = self.ok('context', query)
+                self.assertEqual([r['source'] for r in output['records']], ['notes/Kombi bakımı.md'])
+                self.assertEqual(output['unmatched_terms'], missing)
+
     def test_external_edit_refreshes_without_hook(self):
         self.ok('sync')
         self.write('Current synthetic calibration value CHANGED.')

@@ -188,17 +188,20 @@ def repo_root(cwd, roots):
 
 def bridge_roots(harness, state, vault, home=None):
     """The --project-root folders of this state's own installed global bridge (read only, never executed)."""
-    if harness not in ('claude', 'codex'):
+    if harness not in ('claude', 'codex', 'opencode'):
         return []
     try:
-        _, settings = _settings_snapshot(global_hook_path(harness, home=home))
+        _, settings = _settings_snapshot(_settings_path(harness, home))
         want = (Path(state).resolve(), Path(vault).resolve())
         roots = []
-        for _, handler in _handlers(settings.get('hooks')):
-            for command in filter(None, _bridge_commands(handler)):
-                arguments = hook_arguments(command)
-                if _owner_binding(arguments) == want:
-                    roots += [Path(value) for flag, value in zip(arguments, arguments[1:]) if flag == '--project-root']
+        if harness == 'opencode':
+            installed = [settings.get('command')] if settings.get('managed_by') == OPENCODE_MANAGED else []
+        else:
+            installed = [hook_arguments(command) for _, handler in _handlers(settings.get('hooks'))
+                         for command in filter(None, _bridge_commands(handler))]
+        for arguments in installed:
+            if _owner_binding(arguments) == want:
+                roots += [Path(value) for flag, value in zip(arguments, arguments[1:]) if flag == '--project-root']
         return list(dict.fromkeys(root.resolve() for root in roots if root.is_absolute() and root.is_dir()))
     except (OSError, ValueError, RuntimeError):
         return []
@@ -335,6 +338,7 @@ def project_context(vault, state, project_id, project_name, budget=1200, today_i
             store = MemoryStore(state, vault, read_only=True, busy_timeout=0.5)
             superseded = store._superseded_ids(records)
             check_link = store._link_check()
+            screen = store.task_screen()
             for record in records:
                 if not _is_open_task(record) or record.get('id') in superseded or not _visible(record):
                     continue
@@ -350,9 +354,12 @@ def project_context(vault, state, project_id, project_name, budget=1200, today_i
                 else:
                     match = bool(wanted and _name_key(str(record.get('project') or '').strip()) == wanted)
                 if match:
-                    title = _one_line(record.get('title'), 160)
+                    # The title too: this text goes into the session of another project.
+                    title, action = (screen(dict(record, next_action=record.get(key))).get('next_action')
+                                     for key in ('title', 'next_action'))
+                    title = _one_line(title, 160)
                     if title:
-                        current.append((due, title, _one_line(record.get('next_action'), 200)))
+                        current.append((due, title, _one_line(action, 200)))
                 elif other_count:
                     other_due += 1
     header = f'Project context ({project_name}):'
@@ -960,6 +967,7 @@ def python_gone(python):
 def global_bridge_paths(vault: Path, state: Path, only_harness=None, home=None) -> dict | None:
     """Read only: whether the global bridges bound to this state still run this vault. Another vault may
     legitimately own the user's bridge, so other commands and unreadable settings are passed over."""
+    from beyin_v3_kapi import _same_place
     here, owner = vault.resolve(), state.resolve()
     expected = (here / '.claude/scripts/beyin_v3_bridge.py').resolve()
     stale, checked = [], 0
@@ -970,8 +978,8 @@ def global_bridge_paths(vault: Path, state: Path, only_harness=None, home=None) 
         if (bound_state is None or bound_vault is None or not Path(bound_state).is_absolute()
                 or Path(bound_state).resolve() != owner):
             return
-        same_vault = Path(bound_vault).resolve() == here
-        same_script = Path(script).resolve() == expected and (harness != 'opencode' or expected.is_file())
+        same_vault = _same_place(Path(bound_vault).resolve(), here)
+        same_script = _same_place(Path(script).resolve(), expected) and (harness != 'opencode' or expected.is_file())
         checked += 1
         for reason, same in (('other_vault', same_vault), ('other_script', same_script),
                              ('python_missing', not python_gone(python))):
@@ -1804,6 +1812,15 @@ def main(argv=None):
                 if len(prefix + note + suffix + recall + block) <= args.context_chars:
                     suffix += recall
                     break
+        if project:
+            with contextlib.suppress(Exception):
+                # Only the path: the rules stay in the vault and are read like any other visible note.
+                from beyin_v3 import MemoryStore
+                from beyin_v3_companion import project_rule_record
+                rules = project_rule_record(MemoryStore(state, vault, read_only=True, busy_timeout=0.5), project)
+                named = rules and f'\nProject rules of the user, read them first: note-read {shlex.quote(rules["source"])}.'
+                if named and len(prefix + note + suffix + named + block) <= args.context_chars:
+                    suffix += named
         text = prefix + note + suffix + block
         if not link and read_project_context(state):
             with contextlib.suppress(Exception):

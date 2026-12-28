@@ -36,4 +36,4 @@ writable_roots = ["/state/klasörünün/tam/yolu"]
 
 İlk denemeden sonra istersen not klasöründe `python3 beyin.py launcher install --default codex --add-path` çalıştır. `codex` yerine kullandığın istemciyi seç. Bu işlem kullanıcı PATH ayarını değiştirebilir. Yeni terminalde `beyin` seçilen istemciyi kasada açar.
 
-`python3 beyin.py launcher status` ayarları gösterir, `launcher configure --default claude` istemciyi değiştirir, `launcher repair` eksik komutu geri getirir. Kasayı silmeden veya komutu tanımayan bir sürüme dönmeden önce `python3 beyin.py launcher uninstall` çalıştır.
+`python3 beyin.py launcher status` ayarları gösterir, `launcher configure --default claude` istemciyi değiştirir, `launcher repair` eksik komutu geri getirir, Python'u yükselttikten sonra açılmayanı yeniler. Kasayı silmeden veya komutu tanımayan bir sürüme dönmeden önce `python3 beyin.py launcher uninstall` çalıştır.

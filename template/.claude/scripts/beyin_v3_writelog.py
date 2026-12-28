@@ -14,6 +14,7 @@ import sqlite3
 import stat
 import time
 import unicodedata
+import uuid
 try:
     from beyin_v3_files import remove_file, rename_file
 except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
@@ -369,6 +370,8 @@ def undo_plan(store, vault, key, client=None, audience='internal'):
             continue
         writes, target = 1, last[5]
         for index in range(len(history) - 2, -1, -1):
+            if target is None:
+                break  # the session created the note here: no older row can belong to it
             row = history[index]
             if not own(row) or row[3] != 'cli' or row[6] != target or target not in revisions:
                 if any(own(earlier) and earlier[3] == 'cli' and earlier[6] in revisions
@@ -377,7 +380,8 @@ def undo_plan(store, vault, key, client=None, audience='internal'):
                 break
             writes += 1
             target = row[5]
-        note.update(writes=writes, target_sha256=target, ownership='unverified')
+        note.update(writes=writes, target_sha256=target, ownership='unverified',
+                    recorded_at=datetime.fromtimestamp(last[2], timezone.utc).isoformat())
         if target is None:
             note.update(action='skip', reason='the session created this note')
         elif target == current:
@@ -614,8 +618,9 @@ def restore_selection(store, plan, audience, note=None):
             action = 'archive'
         else:
             continue
+        # With the write's time: the same edit made again after an undo is another plan.
         entries.append({'source': source, 'action': action, 'before': row['current_sha256'],
-                        'target': row.get('target_sha256')})
+                        'target': row.get('target_sha256'), 'recorded_at': row['recorded_at']})
     return {'entries': entries, 'vault': str(store.vault_root), 'index': store.index_id, 'audience': audience,
             'session': plan['session'], 'client': plan['client'], 'selected_note': note}
 
@@ -876,6 +881,10 @@ def apply_restore(engine, key, client, audience, note, token):
             _rollback_restore(engine, folder, saved)
             atomic(journal, json.dumps(dict(saved, status='rolled_back')))
             raise
+        with suppress(Exception):  # the undo is a write of that session too, or its next one has a gap before it
+            operation, now = uuid.uuid4().hex, time.time()
+            engine.log_writes([(operation, ordinal, key, selected['client'], now, 'cli', source_key(row['source']),
+                                row['before'], row['target']) for ordinal, row in enumerate(entries) if row['target']])
         return {'applied': True, 'status': 'committed', 'plan_id': token,
                 'restored': [r['source'] for r in entries if r['action'] == 'restore'],
                 'archived': [{'source': r['source'], 'archive': _undo_paths(engine, folder, r)[2].relative_to(engine.root).as_posix()}

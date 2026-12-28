@@ -295,8 +295,22 @@ def _dotted_count(value):
     return _DOTTED_COUNT.fullmatch(_own_line(value).strip(_MASK_MARKS)) is not None
 
 
+# The variable that holds the credential. Beside another value (`${NAME:-value}`, `|| "value"`, `if x else "value"`) it
+# stays masked, and so does a name that does not end like one of a credential: $UMMER2026 and $ECRET_2026 are passwords.
+_ENV_NAME = r"[A-Za-z_]\w*(?<=(?i:.key|oken|cret|word|pass|.pwd|sswd|rola|ifre))"
+_ENV_REFERENCE = _pattern(
+    r"""\\{0,8}["']?(?:\$(?:env:""" + _ENV_NAME + r"""|(?=[A-Z0-9]+_[A-Z0-9_]+(?!\w))""" + _ENV_NAME + ")"
+    r"""|\$\{(?:env[:.])?""" + _ENV_NAME + r"""\}|\$\(""" + _ENV_NAME + r"""\)"""
+    r"""|(?:\w+\.)*(?i:env|environ|getenv)(?:\.get)?(?:\.""" + _ENV_NAME +
+    r"""|[\[(]\\{0,8}["']""" + _ENV_NAME + r"""\\{0,8}["'][\])]))"""
+    r"""[.,;:)\]}"'\\]*""")
+_ENV_DEFAULT = _pattern(_SPACE + r"*(?:\|\||[?+]|(?:\|" + _SPACE + r"*default|or|if)\b)")
+
+
 def _is_prose_token(match):
     value = match.group("value")
+    if _ENV_REFERENCE.fullmatch(_own_line(value)) and not _ENV_DEFAULT.match(match.string, match.end()):
+        return True
     if (_is_user_name(match, value) or match.re.pattern == _UNDERSCORE_SOURCE and
             (_is_masked(value) or _is_template(value.strip("\\" + _VALUE_MARKS).rstrip('.,;:!?)')))):
         return True
@@ -415,11 +429,23 @@ _QUOTED_AUTHORIZATION = _pattern(
 _KEY_SECRET = (r"""(?::[^\s"'\x60\\]*[^\s"'\x60\\.,;:!?)\]}*_|<>]"""
                r"""(?=[.,;:!?)\]}*_|<>]|[ \t]*(?:\r?\n|\Z|\\{0,8}["'\x60])))?""")
 
+# Words of which every match of a rule holds one, casefolded. A text without them is not searched by it, and its
+# pattern is not even compiled. No i where the rule ignores case: ı and İ would count as one too.
+_NEEDS = {}
+_SECRET_WORDS = "pass pwd key token secret phrase mnemon parola fre anahtar"
+
+
+def _needs(words, pattern):
+    _NEEDS[pattern] = words.split()
+    return pattern
+
+
 def _prefixed(prefix, rest):
     # Put the boundary after the prefix so re can use its fast literal search.
-    return re.compile(prefix + r"(?<![A-Za-z0-9_]" + prefix + ")" + rest)
+    return _needs(prefix.replace("\\", "").casefold(), _pattern(prefix + r"(?<![A-Za-z0-9_]" + prefix + ")" + rest))
 
 
+_MIXED = r"(?=[A-Za-z_-]*[0-9])(?=[a-z0-9_-]*[A-Z])"
 _PRIVATE_KEY_LABEL = r"(?:[A-Z0-9]|" + _SPACE + r")*(?:PRIVATE" + _SPACE + r"KEY(?:" + _SPACE + r"BLOCK)?|SECRET" + _SPACE + r"KEY" + _SPACE + r"BLOCK)"
 _URL_PASSWORD_RUN = r"(?:(?!/@|[;,][A-Za-z_][A-Za-z0-9_.+-]*[=:])[^\s\x22\x27])"
 
@@ -541,19 +567,19 @@ BUILTIN_PATTERNS = (
     # Phrases and private key blocks must precede labels that could consume their first word.
     _RECOVERY_PHRASE,
     # Stop at the next PEM boundary to avoid rescanning unterminated blocks.
-    _pattern(r"-----BEGIN" + _SPACE + r"(?P<keytype>" + _PRIVATE_KEY_LABEL + r")-----"
+    _needs("-----beg", _pattern(r"-----BEGIN" + _SPACE + r"(?P<keytype>" + _PRIVATE_KEY_LABEL + r")-----"
                r"(?:(?!-----(?:BEGIN|END)" + _SPACE + r"+)[\s\S])*"
-               r"-----END" + _SPACE + r"(?P=keytype)-----"),
+               r"-----END" + _SPACE + r"(?P=keytype)-----")),
     # Also cover truncated blocks and OpenPGP headers.
-    _pattern(r"-----BEGIN" + _SPACE + _PRIVATE_KEY_LABEL + r"-----"
+    _needs("-----beg", _pattern(r"-----BEGIN" + _SPACE + _PRIVATE_KEY_LABEL + r"-----"
                r"(?:" + _SPACE + r"*\r?\n" + _SPACE + r"*(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset"
                r"|MessageID):[^\r\n]*){0,8}"
                r"(?:" + _SPACE + r"*\r?\n(?=" + _SPACE + r"*\r?\n))?"
                r"(?:" + _SPACE + r"*\r?\n" + _SPACE + r"*[A-Za-z0-9+/]{4,}={0,2}(?=" + _SPACE + r"*(?:\r?\n|\Z)))*"
                r"(?:" + _SPACE + r"*\r?\n" + _SPACE + r"*=[A-Za-z0-9+/]{4}(?=" + _SPACE + r"*(?:\r?\n|\Z)))?"
-               r"(?:" + _SPACE + r"*\r?\n" + _SPACE + r"*-----END" + _SPACE + _PRIVATE_KEY_LABEL + r"-----)?"),
-    _pattern(r"(?i)(?<=[?&])" + _SECRET_NAME + r"=[^&\s]{8,}"),
-    _pattern(r"""(?i)(?<=[?&])sig=[^&\s#<>"'\x60)]{16,}"""),
+               r"(?:" + _SPACE + r"*\r?\n" + _SPACE + r"*-----END" + _SPACE + _PRIVATE_KEY_LABEL + r"-----)?")),
+    _needs(_SECRET_WORDS, _pattern(r"(?i)(?<=[?&])" + _SECRET_NAME + r"=[^&\s]{8,}")),
+    _needs("g=", _pattern(r"""(?i)(?<=[?&])sig=[^&\s#<>"'\x60)]{16,}""")),
     _LOGIN_PAIR,
     _ASSIGNMENT,
     _XML_SECRET,
@@ -564,17 +590,17 @@ BUILTIN_PATTERNS = (
     _CURL_PROXY,
     _SHORT_PASSWORD_FLAG,
     # Unquoted command arguments need a digit to distinguish them from prose.
-    _pattern(r"""(?i)(?a:(?<![a-z0-9_-]))(?:(?:setx(?:""" + _SPACE + r"""+/m)?|set""" + _SPACE + r"""+-[a-z]{0,3}x[a-z]{0,3})"""
+    _needs(_SECRET_WORDS, _pattern(r"""(?i)(?a:(?<![a-z0-9_-]))(?:(?:setx(?:""" + _SPACE + r"""+/m)?|set""" + _SPACE + r"""+-[a-z]{0,3}x[a-z]{0,3})"""
                r"""""" + _SPACE + r"""+["\']?""" + _SECRET_NAME + r"""["\']?""" + _SPACE + r"""+|setenvironmentvariable\(""" + _SPACE + r"""*["\']"""
                + _SECRET_NAME + r"""["\']""" + _SPACE + r"""*,""" + _SPACE + r"""*)"""
                + "(?:" + _QUOTED_VALUE + r"|(?=\S{0,%d}?\d)" % _SETX_DIGIT_REACH + _backtick_span() + "|"
                + _unquoted_value(start=r"(?=[^\s,;]*\d)", head_runs=True, suffix=False)
-               + "|" + _SETX_FALLBACK + ")"),
-    _pattern(r"(?i)(?a:(?<![a-z0-9_-]))--(?!no-)(?a:(?:[a-z][a-z0-9]*-){0,3})" + _SECRET_NAME
+               + "|" + _SETX_FALLBACK + ")")),
+    _needs(_SECRET_WORDS, _pattern(r"(?i)(?a:(?<![a-z0-9_-]))--(?!no-)(?a:(?:[a-z][a-z0-9]*-){0,3})" + _SECRET_NAME
                + r"(?a:(?![a-z0-9_-]))" + _SPACE + r"+(?!-)(?:" + _QUOTED_VALUE + r"|(?=\S*\d)" + _backtick_span()
-               + "|" + _unquoted_value(start=r"(?=[^\s,;]*\d)") + ")"),
+               + "|" + _unquoted_value(start=r"(?=[^\s,;]*\d)") + ")")),
     # URL passwords can contain @, #, ? and /. Prefer the first convincing host, then the last @.
-    _pattern(r"(?<=://)(?!\[)(?:"
+    _needs("://", _pattern(r"(?<=://)(?!\[)(?:"
                r"[^/\s?#:@]*:(?=[^/\s?#]*[^/\s?#0-9])" + _URL_PASSWORD_RUN + r"{1,256}?(?<!/)"
                r"(?!@[^\s/?#@]*@)"
                r"(?=@(?:(?i:localhost)(?![^\s@/?#:])|[^\s@/?#:]{0,254}\.|[^\s@/?#:]{1,255}:[0-9]))"
@@ -585,33 +611,37 @@ BUILTIN_PATTERNS = (
                r"|[^/\s?#:@]+@[^/\s?#:@]+:(?=[^\s/@?#\x22\x27]*[^\s/@?#0-9\x22\x27])"
                r"(?=[^\s/@\x22\x27]*[#?])[^\s/@\x22\x27]{1,256}"
                r"(?=@[^\s@/?#:]{1,255}(?:[:/?#]|\s|\Z))"
-               r"|[^/\s?#:]*:[^/\s?#]*(?=@[^/\s?#@]+))"),
-    _pattern(r"\bgh(?:p|o|u|s|r)_[A-Za-z0-9]{20,255}\b"),
-    _pattern(r"\bgithub_pat_[A-Za-z0-9_]{20,255}\b"),
-    _pattern(r"\bhf_[A-Za-z0-9]{34}(?![A-Za-z0-9])"),
+               r"|[^/\s?#:]*:[^/\s?#]*(?=@[^/\s?#@]+))")),
+    _needs("ghp_ gho_ ghu_ ghs_ ghr_", _pattern(r"\bgh(?:p|o|u|s|r)_[A-Za-z0-9]{20,255}\b")),
+    _needs("github_pat_", _pattern(r"\bgithub_pat_[A-Za-z0-9_]{20,255}\b")),
+    # GitHub App installation tokens since 2026 (also the GITHUB_TOKEN of Actions): ghs_APPID_JWT.
+    _prefixed(r"ghs_", r"[A-Za-z0-9_-]{16,1000}(?:\.[A-Za-z0-9_-]{16,1000}){2}(?![A-Za-z0-9_-])"),
+    _needs("hf_", _pattern(r"\bhf_[A-Za-z0-9]{34}(?![A-Za-z0-9])")),
     # The key alphabet includes - and _, so only a key character may not follow; a sentence-ending
     # period after the key still redacts.
-    _pattern(r"\bsk-[A-Za-z0-9_-]{20,255}(?![A-Za-z0-9_-])"),
-    _pattern(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"),
+    _needs("sk-", _pattern(r"\bsk-[A-Za-z0-9_-]{20,255}(?![A-Za-z0-9_-])")),
+    _needs("akia asia", _pattern(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b")),
     # The private key of a PuTTY .ppk file: the base64 lines after Private-Lines: N.
     _prefixed(r"Private-Lines:", _SPACE + r"*[0-9]{1,4}"
               r"(?:" + _SPACE + r"*\r?\n" + _SPACE + r"*[A-Za-z0-9+/]{4,}={0,2}(?=" + _SPACE + r"*(?:\r?\n|\Z)))+"),
-    _pattern(r"(?i)\bauthorization" + _SPACE + r"*:" + _SPACE + r"*(?:token" + _SPACE + r"+[A-Za-z0-9._~+/=-]{8,}" + _KEY_SECRET +
+    _needs("author", _pattern(r"(?i)\bauthorization" + _SPACE + r"*:" + _SPACE + r"*(?:token" + _SPACE + r"+[A-Za-z0-9._~+/=-]{8,}" + _KEY_SECRET +
                r"|api-?key" + _SPACE + r"+[A-Za-z0-9._~+/=-]{8,}" + _KEY_SECRET +
-               r"""(?=""" + _SPACE + r"""*(?:\r?\n|\Z|\\{0,8}["'\x60])))"""),
+               r"""(?=""" + _SPACE + r"""*(?:\r?\n|\Z|\\{0,8}["'\x60])))""")),
     _QUOTED_AUTHORIZATION,
-    _pattern(r"\bglpat-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])"),
-    _pattern(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{20,}"),
+    _needs("glpat-", _pattern(r"\bglpat-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])")),
+    _needs("bearer", _pattern(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{20,}")),
     # Stripe keys use underscores, so the dashed sk- pattern above never sees them.
-    _pattern(r"\b[sr]k_(?:live|test|prod)_[A-Za-z0-9]{16,255}\b"),
-    _pattern(r"\bxox[abeoprs]-[0-9]+-[A-Za-z0-9-]{8,255}\b"),
-    _pattern(r"\bxapp-[0-9]+-[A-Za-z0-9-]{8,255}\b"),
-    _pattern(r"(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])"),
-    _pattern(r"\bnpm_[A-Za-z0-9]{36}(?![A-Za-z0-9])"),
-    _pattern(r"(?<![A-Za-z0-9_.-])SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-]|\.[A-Za-z0-9_-])"),
+    _needs("k_", _pattern(r"\b[sr]k_(?:live|test|prod)_[A-Za-z0-9]{16,255}\b")),
+    _needs("xox", _pattern(r"\bxox[abeoprs]-[0-9]+-[A-Za-z0-9-]{8,255}\b")),
+    _needs("xapp-", _pattern(r"\bxapp-[0-9]+-[A-Za-z0-9-]{8,255}\b")),
+    _needs("aiza", _pattern(r"(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])")),
+    # Google AI Studio creates these instead of AIza keys since 2026.
+    _prefixed(r"AQ\.Ab", r"[A-Za-z0-9_-]{40,}(?![A-Za-z0-9_-])"),
+    _needs("npm_", _pattern(r"\bnpm_[A-Za-z0-9]{36}(?![A-Za-z0-9])")),
+    _needs("sg.", _pattern(r"(?<![A-Za-z0-9_.-])SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-]|\.[A-Za-z0-9_-])")),
     # A JWT header is base64url JSON, so it opens with eyJ; three segments are required (five for an
     # encrypted JWE). Plain base64 has no dots.
-    _pattern(r"(?<![A-Za-z0-9_.-])eyJ[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]{10,}){2}(?:\.[A-Za-z0-9_-]+){0,2}(?![A-Za-z0-9_-])"),
+    _needs("eyj", _pattern(r"(?<![A-Za-z0-9_.-])eyJ[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]{10,}){2}(?:\.[A-Za-z0-9_-]+){0,2}(?![A-Za-z0-9_-])")),
     # Discord bot token: base64 of a numeric user id (so M, N or O first), a timestamp and an HMAC.
     # Like SendGrid it must stand alone: a segment of a longer dotted name is not a token.
     _pattern(r"(?<![A-Za-z0-9_.-])[MNO][A-Za-z0-9_-]{22,27}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,40}(?![A-Za-z0-9_-]|\.[A-Za-z0-9_-])"),
@@ -619,7 +649,7 @@ BUILTIN_PATTERNS = (
     _prefixed(r"hooks\.slack\.com/", r"(?:services|workflows|triggers)/[A-Za-z0-9+/]{43,120}(?![A-Za-z0-9+/])"),
     _prefixed(r"discord", r"(?:app)?\.com/api(?:/v[0-9]{1,2})?/webhooks/[0-9]{17,20}/[A-Za-z0-9_-]{60,80}(?![A-Za-z0-9_-])"),
     # Telegram URLs can join a token to bot and encode its colon.
-    _pattern(r"(?:(?<=bot)|(?<![A-Za-z0-9_:]))[0-9]{5,16}(?::|%3[Aa])A[A-Za-z0-9_-]{34}(?![A-Za-z0-9_-])"),
+    _needs(":a %3aa", _pattern(r"(?:(?<=bot)|(?<![A-Za-z0-9_:]))[0-9]{5,16}(?::|%3[Aa])A[A-Za-z0-9_-]{34}(?![A-Za-z0-9_-])")),
     _prefixed(r"shp", r"(?:at|ca|pa|ss)_[a-fA-F0-9]{32}(?![A-Za-z0-9_])"),
     _prefixed(r"do", r"[opr]_v1_[a-f0-9]{64}(?![A-Za-z0-9_])"),
     _prefixed(r"pypi-AgEIcHlwaS5vcmc", r"[A-Za-z0-9_-]{50,1000}(?![A-Za-z0-9_-])"),
@@ -631,7 +661,7 @@ BUILTIN_PATTERNS = (
     # Artifactory, Dynatrace and Scalingo.
     _prefixed(r"pplx-", r"[A-Za-z0-9]{48}(?![A-Za-z0-9])"),
     _prefixed(r"hv", r"(?:s\.[A-Za-z0-9_-]{90,120}|b\.[A-Za-z0-9_-]{138,300})(?![A-Za-z0-9_-])"),
-    _pattern(r"(?<![A-Za-z0-9])[A-Za-z0-9]{14}\.atlasv1\.[A-Za-z0-9_=-]{60,70}(?![A-Za-z0-9_=-])"),
+    _needs(".atlasv1.", _pattern(r"(?<![A-Za-z0-9])[A-Za-z0-9]{14}\.atlasv1\.[A-Za-z0-9_=-]{60,70}(?![A-Za-z0-9_=-])")),
     _prefixed(r"gl", r"(?:(?:rt|dt|ft|soat|ffct|cbt|imt|agent)-[A-Za-z0-9_-]{20,}|ptt-[a-f0-9]{40}"
               r"|oas-[A-Za-z0-9_-]{64})(?![A-Za-z0-9_-])"),
     _prefixed(r"gl", r"(?:c_[A-Za-z0-9+/]{32,400}={0,3}|sa_[A-Za-z0-9]{32}_[A-Fa-f0-9]{8})(?![A-Za-z0-9+/=_])"),
@@ -667,11 +697,28 @@ BUILTIN_PATTERNS = (
     _prefixed(r"sq0atp-", r"[A-Za-z0-9_-]{22,60}(?![A-Za-z0-9_-])"),
     _prefixed(r"p8e-", r"[A-Za-z0-9]{32}(?![A-Za-z0-9])"),
     # Azure shows the first three characters and digit as a hint. Mask from Q~.
-    _pattern(r"Q~(?<=(?<![A-Za-z0-9_~.-])[A-Za-z0-9_~.]{3}\dQ~)[A-Za-z0-9_~.-]{31,34}(?![A-Za-z0-9_~.-])"),
+    _needs("q~", _pattern(r"Q~(?<=(?<![A-Za-z0-9_~.-])[A-Za-z0-9_~.]{3}\dQ~)[A-Za-z0-9_~.-]{31,34}(?![A-Za-z0-9_~.-])")),
 
     _prefixed(r"GOCSPX-", r"[A-Za-z0-9_-]{28}(?![A-Za-z0-9_-])"),
     _prefixed(r"whsec_", r"[A-Za-z0-9+/]{24,100}={0,2}(?![A-Za-z0-9+/=])"),
     _prefixed(r"sb_secret_", r"[A-Za-z0-9_-]{20,100}(?![A-Za-z0-9_-])"),
+    # Cloudflare, Vercel, Tavily, Figma, ElevenLabs, Resend, Pinecone, Cerebras, Neon, PostHog, LangSmith, Airtable,
+    # Tailscale and Amazon Bedrock, shaped as in Cloudflare's documentation and the betterleaks rules. Where a key may
+    # hold _ and - it needs a digit and a capital too: vcr_, phx_ and figd_ also open long names in code.
+    _prefixed(r"cf", r"(?:ut|at|k|ast)_[A-Za-z0-9]{40}[a-f0-9]{8}(?![A-Za-z0-9])"),
+    _prefixed(r"vc", r"[aikpr]_" + _MIXED + r"[A-Za-z0-9_-]{56}(?![A-Za-z0-9_-])"),
+    _prefixed(r"tvly-", r"(?:[A-Za-z0-9]{3,6}-)?[A-Za-z0-9]{32,42}(?![A-Za-z0-9])"),
+    _prefixed(r"figd_", _MIXED + r"[A-Za-z0-9_-]{38,42}(?![A-Za-z0-9_-])"),
+    _prefixed(r"sk_", r"[a-f0-9]{48}(?![A-Za-z0-9_])"),
+    _prefixed(r"re_", r"[1-9A-HJ-NP-Za-km-z]{8}_[1-9A-HJ-NP-Za-km-z]{24}(?![A-Za-z0-9_])"),
+    _prefixed(r"pcsk_", r"[A-Za-z0-9]{5,6}_[A-Za-z0-9]{63}(?![A-Za-z0-9])"),
+    _prefixed(r"csk-", r"[a-z0-9]{48}(?![A-Za-z0-9])"),
+    _prefixed(r"napi_", r"[A-Za-z0-9]{64}(?![A-Za-z0-9])"),
+    _prefixed(r"phx_", _MIXED + r"[A-Za-z0-9_-]{41,49}(?![A-Za-z0-9_-])"),
+    _prefixed(r"lsv2_", r"(?:pt|sk)_[a-f0-9]{32}_[a-f0-9]{10}(?![A-Za-z0-9_])"),
+    _prefixed(r"pat", r"[A-Za-z0-9]{14}\.[a-f0-9]{64}(?![A-Za-z0-9])"),
+    _prefixed(r"tskey-", r"(?:[a-z]+-)?k[A-Za-z0-9]{4,16}CNTRL-[A-Za-z0-9]{20,40}(?![A-Za-z0-9])"),
+    _prefixed(r"ABSK", r"[A-Za-z0-9+/]{109,269}={0,2}(?![A-Za-z0-9+/=])"),
     _EVM_PRIVATE_KEY,
     # Last: a value taken here must not hide the first word of a form above (Bearer ...).
     _MARKED_ASSIGNMENT,
@@ -680,6 +727,14 @@ BUILTIN_PATTERNS = (
     _TABLE_ROW,
     _BELOW_LABEL,
 )
+for _rule in (_LOGIN_PAIR, _ASSIGNMENT, _XML_SECRET, _MARKED_ASSIGNMENT, _APP_PASSWORD, _TABLE_ROW):
+    _needs(_SECRET_WORDS, _rule)  # an app password counts only behind its label
+_needs(_SECRET_WORDS + " dent", _STATEMENT_PASSWORD)  # identified by
+_needs("curl", _CURL_USER)
+_needs("curl", _CURL_PROXY)
+_needs("pass mysql adb docker podman -cl", _SHORT_PASSWORD_FLAG)
+_needs("author", _QUOTED_AUTHORIZATION)
+_needs("key anahtar", _EVM_PRIVATE_KEY)
 
 _PROVIDER_TOKEN_PATTERNS = (
     # Groq, xAI, Replicate, NVIDIA, Docker Hub, Supabase and Google OAuth access tokens, shaped as in the
@@ -827,7 +882,7 @@ def _without_format(text, positions=None, kept=()):
     if text.isascii() and '\\' not in text and '&' not in text and '%' not in text:
         return text
     visible, index = text, range(len(text))
-    if not text.isascii() and (_INVISIBLE.search(text) or any(unicodedata.category(c) == 'Cf' for c in text)):
+    if not text.isascii() and (_INVISIBLE.search(text) or any(unicodedata.category(c) == 'Cf' for c in set(text))):
         index = [i for i, c in enumerate(text) if c < '\x80' or not _is_hidden(c)]
         visible = ''.join(text[i] for i in index)
     if '\\' in visible or '&' in visible:
@@ -1159,6 +1214,11 @@ def _secret_spans(pattern, text):
             yield span
 
 
+@functools.lru_cache(maxsize=None)
+def _found(pattern, text):  # the readings of one text share the text as written; redact() forgets it all at the end
+    return tuple(_secret_spans(pattern, text))
+
+
 def _merged(text, spans):
     merged = []
     for start, stop, value in sorted(spans):
@@ -1188,9 +1248,15 @@ def _render(text, merged):
     return ''.join(parts), len(merged)
 
 
+def _relevant(patterns, text):
+    # A mask put in on the way adds no such word: none holds a bracket or stands in "redacted".
+    folded = text.casefold()
+    return [pattern for pattern in patterns if any(word in folded for word in _NEEDS.get(pattern, ("",)))]
+
+
 def _token_spans(text, positions, provider_patterns):
     spans = []
-    for pattern in provider_patterns:
+    for pattern in _relevant(provider_patterns, text):
         offset = 0
         while (match := pattern.search(text, offset)) is not None:
             start, stop = match.span()
@@ -1215,8 +1281,8 @@ def _redact(text, patterns, preserve_status=False, *, collect=None, prepared=Non
     prepared = prepared or _prepare(text, kept)
     if len(prepared[0]) == len(text) and not provider_spans:
         result, count = text, 0
-        for pattern in patterns:
-            spans = [(start, stop, '[REDACTED]') for start, stop in _secret_spans(pattern, result)
+        for pattern in _relevant(patterns, text):
+            spans = [(start, stop, '[REDACTED]') for start, stop in _found(pattern, result)
                      if not (preserve_status and pattern is _ASSIGNMENT and _is_status_line(result, start, stop))]
             if spans:
                 result, matches = _restore_original(result, spans, collect)
@@ -1224,8 +1290,8 @@ def _redact(text, patterns, preserve_status=False, *, collect=None, prepared=Non
         return result, count
     spans = list(provider_spans)
     for reading, positions in _readings(text, prepared):
-        for pattern in patterns:
-            changes = ((a, b, '[REDACTED]') for a, b in _secret_spans(pattern, reading)
+        for pattern in _relevant(patterns, reading):
+            changes = ((a, b, '[REDACTED]') for a, b in _found(pattern, reading)
                        if not (preserve_status and pattern is _ASSIGNMENT
                                and _is_status_line(text, *_span_bounds(positions, a, b))))
             reading, positions = _rewrite(reading, positions, changes, spans)
@@ -1263,6 +1329,13 @@ def redact(text, state, *, preserve_status=False, late=True):
     if not isinstance(text, str):
         raise ValueError('secret filter input must be text')
     literals = _custom_literals(state)
+    try:
+        return _redact_text(text, literals, preserve_status, late)
+    finally:
+        _found.cache_clear()
+
+
+def _redact_text(text, literals, preserve_status, late):
     # A label or a blank may be written as &nbsp;, \\u003d or %20, and a value may hold one of these: a decoded
     # one would cut it in two. Such a text is read as written and decoded; what any reading finds is hidden.
     readings = [()]
@@ -1416,9 +1489,14 @@ def secret_field(value, state, field, key=None):
 
 def _secret_field(value, state, field, key=None):
     if isinstance(value, str):
-        candidates = [value] if key is None else [
-            value, key + ': ' + value, key + ': ' + json.dumps(value, ensure_ascii=False)]
-        return field if any(redact(text, state)[1] for text in candidates) else None
+        if redact(value, state, preserve_status=True)[1]:
+            return field
+        # The name may make it a secret. A match that any name gives comes from the quotes: `text: "Parola: değişti"`.
+        for form in () if key is None else (value, json.dumps(value, ensure_ascii=False)):
+            if redact(f'{key}: {form}', state)[1] and (redact(key + ': "Zq7Xw9Kt2Lm4"', state)[1]
+                                                       or not redact('x: ' + form, state)[1]):
+                return field
+        return None
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return field if key is not None and redact(key + ': ' + json.dumps(value), state)[1] else None
     if isinstance(value, dict):

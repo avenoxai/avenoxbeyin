@@ -91,6 +91,7 @@ Varsayılan kapalıdır; Claude Code ve Codex'te yalnız son receipt, `off` seç
 
 - Not ya da receipt değişirse yeniden gelir. Uzun notun henüz verilmemiş bölümü yeni sayılır.
 - Bağlam sıkıştırılınca ve oturum bitince defter sıfırlanır. Antigravity'de sıkıştırma, kayıttaki yeni `CHECKPOINT` adımından anlaşılır. Hermes ve Kiro sıkıştırmayı bildirmez; orada yalnız aynı parça tekrar sayılır.
+- OpenCode'da ayar bir şey değiştirmez: eklentisi modele yalnız açılışı ve son mesajın bağlamını gönderir, önceki mesajda gelen not sonraki istekte yoktur.
 - Defter runtime klasöründe `session-delivery/` altındadır. Oturum kimliği ve metin yerine özetleri (hash) tutulur, 24 saatten eskiler silinir.
 - `BEYIN_V3_CONTEXT_DEDUPE=1` ortam değişkeni aynı özelliği dosyaya yazmadan açar.
 
@@ -106,7 +107,7 @@ Varsayılan kapalıdır; Claude Code ve Codex'te yalnız son receipt, `off` seç
 
 - `top` (varsayılan) bütçenin büyük payını ilk kayda verir. `balanced` kayıtlar arasında eşit paylaştırır; doğru not sık sık 2-5. sıradaysa işe yarar. İlk kaydın puanı ikincinin en az bir buçuk katıysa ya da kırpılan kayda 1.000 karakterden az düşecekse yine `top` gibi davranır.
 - Ayar yalnız `context` komutunu etkiler, kanca bağlamını değiştirmez. Komuttaki `--share` ayardan önce gelir; `--jev` ve `--list` ile birlikte verilemez.
-- `--list` her aday için kaynak, başlık, puan ve en çok 150 karakterlik parça verir. Varsayılan 20 adaydır, sığmayanların sayısı `omitted_count` alanındadır. Gizlilik ve kapsam kuralları normal aramayla aynıdır. Seçtiğin notu `note-read` ile aç.
+- `--list` her aday için kaynak, başlık, puan, varsa notun tarihi (`updated_at`) ve en çok 150 karakterlik parça verir. Varsayılan 20 adaydır, sığmayanların sayısı `omitted_count` alanındadır. Gizlilik ve kapsam kuralları normal aramayla aynıdır. Seçtiğin notu `note-read` ile aç.
 
 <a id="tur-başı-bağlam-pasaj-düzeyinde-strict-arama"></a>
 ## Mesaj yazınca ne zaman not gelir?
@@ -184,7 +185,7 @@ Varsayılan kapalıdır, profil değiştirmek etkilemez. Açıkken tanınan anah
 | `receipt` özeti; `note-create`, `task-create` gövdesi; bunların ve `task-update`'in başlık, özet, etiket, takma ad, sahip, `facts` ve kendi eklediğin alanları | Maskeler |
 | Kimlik, proje, bağlantı, tarih ve gizlilik alanları, alan adları, receipt'in event id ve bağlantıları | Olduğu gibi yazar |
 | `note-edit`, `homepage-create`, `chat-trace write`, `checkpoint`'in kart, Threads ve sohbet izi adımları | Sonuçta sır varsa yazmayı reddeder |
-| `mutation-queue` | `--enqueue` olduğu gibi kuyruğa alır, `--replay` yukarıdaki kurallarla yazar |
+| `mutation-queue` | `--enqueue` olduğu gibi kuyruğa alır, `--replay` yukarıdaki kurallarla yazar; notta zaten duran bir sırrı yeniden yazacak güncellemeyi reddeder |
 | `learn` adayı | Süzgeç kapalıyken de maskeler |
 | Yakala, `ingest-server`, `workspace provision`, `ingest` | **Süzmez** |
 
@@ -194,8 +195,8 @@ Varsayılan kapalıdır, profil değiştirmek etkilemez. Açıkken tanınan anah
 
 ### Neyi tanır
 
-- Bilinen sağlayıcı anahtarları (`ghp_...`, Groq, xAI, Replicate, NVIDIA, Docker Hub, Supabase, `ya29.` ve benzeri), nerede geçerse geçsin.
-- Sonu sır adı olan atamalar: `OPENAI_API_KEY=...`, `DB_PASSWORD: ...`, `DbPassword = "..."`, `export`, `set`, `$env:`, `setx`, fish `set -x`. `API_KEY_COUNT`, `SSH_PRIVATE_KEY_PATH` ve `pad_token` gibi adlar sır sayılmaz.
+- Bilinen sağlayıcı anahtarları (`ghp_...`, Groq, xAI, Replicate, NVIDIA, Docker Hub, Supabase, Cloudflare, Vercel, `ya29.` ve benzeri), nerede geçerse geçsin.
+- Sonu sır adı olan atamalar: `OPENAI_API_KEY=...`, `DB_PASSWORD: ...`, `DbPassword = "..."`, `export`, `set`, `$env:`, `setx`, fish `set -x`. `API_KEY_COUNT`, `SSH_PRIVATE_KEY_PATH` ve `pad_token` gibi adlar sır sayılmaz. Yalnız değişkenin adını yazan değer de kalır: `${DB_PASSWORD}`, `os.environ["DB_PASSWORD"]`.
 - `wp-config.php` içindeki `define('DB_PASSWORD', '...')` ve SQL'de `CREATE` ya da `ALTER` ile başlayan kullanıcı komutunun tırnaklı parolası.
 - `Authorization` başlığı, `<password>...</password>` gibi XML öğeleri (değer ayrı satırda ya da CDATA içinde olsa da), `curl -u kullanici:parola` ve `--proxy-user` (aynı seçenek üç kez yazılırsa üçüncüsü kalır).
 - `sshpass -p`, bitişik `mysql -pPAROLA`, `docker login -p`, `redis-cli -a`, `sqlcmd`, `osql` ve `bcp -P`. Başka komutların `-p` bayrağı metin kalır.
@@ -383,7 +384,7 @@ python3 beyin.py preferences --promotion on
 
 Hepsi varsayılan olarak kapalıdır, dosya taşımaz ve bölmez; `off` ile kapanır.
 
-- **`--word-cap-warning`:** ajan uzun bir not yazınca bölmeyi önerir; `doctor` da sınırı aşanları listeler (özel notların yalnız sayısını). Sınır 10-100.000 kelimedir, varsayılan 500. Uyarı Claude Code, Codex, Pi ve Antigravity'de çıkar (Antigravity'de bir sonraki adımda); OpenCode, OMP ve Hermes'te çıkmaz. Arşivlenmiş ya da kapanmış (`done`, `bitti`) notlar ile `daily`, `knowledge`, `receipts`, `raw`, `tasks` ve indeks dışı klasörler ölçülmez. Şablon klasörleri ölçülür. Companion dışındaki `Threads.md` ve `Last-Session.md` için bölme yerine kapanan bölümleri `Arsiv/` altına taşıma önerilir.
+- **`--word-cap-warning`:** ajan uzun bir not yazınca bölmeyi önerir; `doctor` da sınırı aşanları listeler (özel notların yalnız sayısını). Sınır 10-100.000 kelimedir, varsayılan 500. Uyarı Claude Code, Codex, Pi ve Antigravity'de çıkar (Antigravity'de bir sonraki adımda); OpenCode, OMP ve Hermes'te çıkmaz. Arşivlenmiş ya da kapanmış (`done`, `bitti`) notlar, `AGENTS.md` gibi talimat dosyaları, `moc` haritaları ile `daily`, `knowledge`, `receipts`, `raw`, `tasks` ve indeks dışı klasörler ölçülmez. Şablon klasörleri ölçülür. Companion dışındaki `Threads.md` ve `Last-Session.md` için bölme yerine kapanan bölümleri `Arsiv/` altına taşıma önerilir.
 - **`--folder-questions`:** oturum başında, 14 gündür sessiz en çok üç üst klasör için "yazmaya değer bir not var mı" diye sorar. Yalnız klasöre ve ilk düzeyine bakar. Klasör yeniden hareketlenene kadar bir kez sorulur.
 - **`--promotion`:** düzenlenen notların yolunu makinedeki `touch-log.tsv` dosyasına yazar; `doctor` son 30 günün sıcak ve soğuk klasörlerini gösterir.
 
@@ -514,7 +515,7 @@ Manuel profilde (`auto_sync` kapalı) hatırlatma yoktur. Ertelenen uyarı başk
 **Neler düzenleme sayılır:**
 
 - İstemcinin dosya düzenleme araçları ve ajanın kabuğundan çalışan `note-create`, `note-edit`, `task-create`, `task-update` (Claude Code, Antigravity, Pi).
-- Claude Code ve Antigravity'de, kabuk komutunun adını açıkça verdiği ve komut çalışırken değişen kasa notu. Bunun için oturum kaydının yalnız son 2 MB'ı okunur; komut metni saklanmaz.
+- Claude Code ve Antigravity'de, kabuk komutunun adını açıkça verdiği ve komut çalışırken değişen kasa notu. Bunun için oturum kaydının yalnız son 2 MB'ı okunur; komut metni saklanmaz. Komut bir bilgi notu yazdıysa, aynı turda sonradan başka bir dosya editörle düzenlense de öğrenim kanıtı sayılır.
 - Codex'te kabuk komutuyla yapılan değişiklik, değişkenle verilen yol, arka plan yazması, taşıma, silme ve alt ajan komutları görülmez. Bu işlerden sonra receipt'i ajandan iste.
 
 **Öğrenim satırı.** Receipt özetinde kalıcı ders ayrı satıra yazılır: `Öğrenilen: <tek cümle>` (`Ders:`, `Learned:` ve `Kalıcı öğrenim:` de olur). Ders yoksa gerekçesiyle: `Öğrenilen: yok (rutin kontrol)`. Özet tek satırsa, biten bir cümleden sonra gelen etiket de okunur (`Yedek alındı. Öğrenilen: ...`); `Ders:` hep kendi satırını ister.

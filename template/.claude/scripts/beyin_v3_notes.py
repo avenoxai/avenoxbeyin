@@ -998,7 +998,12 @@ def _apply(engine, request, committed, finalize=None):
             # As in note-create: a header sync refuses would leave the note out of the index and use the key up.
             # A header that was already so does not stop an edit of the text below it.
             engine._check_text_fields(text, fields)
-            engine.store._validate({'id': 'md-' + _hash(source)[:24], **fields, 'text': text}, _written=False)
+            record = engine.store._validate({'id': 'md-' + _hash(source)[:24], **fields, 'text': text}, _written=False)
+            try:
+                json.dumps(record, ensure_ascii=False).encode('utf-8')
+            except UnicodeEncodeError:
+                raise ValueError('frontmatter holds a lone surrogate escape (such as \\ud800); '
+                                 'write the intended character instead') from None
             record_id = fields.get('id')
             if record_id != before.get('id') and isinstance(record_id, str) and hasattr(engine, '_refuse_id_in_use'):
                 with engine.store._connect() as db:

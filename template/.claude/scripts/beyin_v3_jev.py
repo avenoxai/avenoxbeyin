@@ -819,8 +819,19 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
 
 
 def _eligible(store, project, ids=None, records=None):
-    """Even a lookup by id resolves supersession against the full index."""
-    everything = store._records() if records is None else records
+    """A lookup by id reads only those rows, unless supersession needs the full index."""
+    everything = records
+    if everything is None and ids is not None:
+        try:
+            from beyin_v3_learning import topic_records
+        except ImportError:
+            pass  # Older installed component.
+        else:
+            # Read live, never cached: this rechecks the index after the provider answered. Rows come
+            # back only when sync certified no supersedes edges, so no other row can retire them.
+            everything = topic_records(store, ids)
+    if everything is None:
+        everything = store._records()
     wanted = everything if ids is None else [r for r in everything if r.get('id') in ids]
     passed, _stale = store._eligible('internal', project, records=wanted)
     superseded = store._superseded_ids(everything)

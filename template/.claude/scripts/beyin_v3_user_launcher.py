@@ -33,6 +33,11 @@ def directories():
     return base, base.parent / 'beyin-launcher.json'
 
 
+def _norm_windows_path(entry):
+    """For comparison only: the user's own entries are always written back as they were."""
+    return ntpath.normcase(ntpath.normpath(ntpath.expandvars(entry.strip().strip('"').strip())))
+
+
 def register_windows_path(registry, directory, data, config, remove=False):
     with registry.CreateKey(registry.HKEY_CURRENT_USER, 'Environment') as key:
         try:
@@ -41,16 +46,16 @@ def register_windows_path(registry, directory, data, config, remove=False):
         except FileNotFoundError:
             value, kind, existed = '', registry.REG_EXPAND_SZ, False
         parts = value.split(';') if value else []
-        target = ntpath.normcase(str(directory))
+        target = _norm_windows_path(str(directory))
         if remove:
-            remaining = [part for part in parts if ntpath.normcase(ntpath.expandvars(part)) != target]
+            remaining = [part for part in parts if _norm_windows_path(part) != target]
             if len(remaining) == len(parts):
                 return
             parts = remaining
             if not parts and not data.get('had_registry_path', True):
                 registry.DeleteValue(key, 'Path')
                 return
-        elif any(ntpath.normcase(ntpath.expandvars(part)) == target for part in parts):
+        elif any(_norm_windows_path(part) == target for part in parts):
             return
         else:
             parts.append(str(directory))
@@ -61,7 +66,8 @@ def register_windows_path(registry, directory, data, config, remove=False):
 
 
 def update_path(directory, data, config, remove=False):
-    if not remove and not data.get('path_setup') and str(directory) in os.get_exec_path():
+    same = _norm_windows_path if os.name == 'nt' else str
+    if not remove and not data.get('path_setup') and same(str(directory)) in map(same, os.get_exec_path()):
         return
     if os.name == 'nt':
         import winreg
@@ -159,9 +165,13 @@ def client_environment():
 # Match the entire program so a hand-edited shim keeps its own behavior.
 _NPM_HEADER = ['@echo off', 'goto start', ':find_dp0', 'set dp0=%~dp0', 'exit /b',
                ':start', 'setlocal', 'call :find_dp0']
-_NPM_NODE = [r'if exist "%dp0%\node.exe" (', r'set "_prog=%dp0%\node.exe"', ') else (',
-             'set "_prog=node"', 'set pathext=%pathext:;.js;=;%', ')']
-_NPM_NODE_EXEC = 'endlocal & goto #_undefined_# 2>nul || title %comspec% & "%_prog%"'
+_NPM_NODE = [r'if exist "%dp0%\node.exe" (', r'set "_prog=%dp0%\node.exe"', ') else (', 'set "_prog=node"']
+_NPM_PATHEXT = 'set pathext=%pathext:;.js;=;%'
+_NPM_NODE_EXEC = 'endlocal & goto #_undefined_# 2>nul || title %comspec% & '
+# (lines before the last, start of the last line). npm 12 moved PATHEXT from the block to the last line.
+_NPM_FORMS = ((_NPM_HEADER, None),
+              (_NPM_HEADER + _NPM_NODE + [_NPM_PATHEXT, ')'], _NPM_NODE_EXEC + '"%_prog%"'),
+              (_NPM_HEADER + _NPM_NODE + [')'], _NPM_NODE_EXEC + _NPM_PATHEXT + ' & "%_prog%"'))
 
 
 def npm_program(shim):
@@ -173,10 +183,11 @@ def npm_program(shim):
         return None
     *head, last = [line.strip() for line in body.splitlines() if line.strip()] or ['']
     head = [line.lower() for line in head]
-    if head not in (_NPM_HEADER, _NPM_HEADER + _NPM_NODE):
+    form = next((form for form in _NPM_FORMS if form[0] == head), None)
+    if form is None:
         return None
-    uses_node = head != _NPM_HEADER
-    prefix = re.escape(_NPM_NODE_EXEC) + r'\s+' if uses_node else ''
+    uses_node = form[1] is not None
+    prefix = re.escape(form[1]) + r'\s+' if uses_node else ''
     target = re.fullmatch(prefix + r'"%dp0%\\(node_modules\\[^"]+)"\s+%\*', last, re.I)
     if not target:
         return None
@@ -372,10 +383,10 @@ def manage_locked(vault, opt, directory, config, report):
         raise ValueError('Önce launcher install --default ile kurun')
     if opt.action == 'install' and not (opt.default or data.get('default')):
         raise ValueError('--default gerekli')
-    # An interrupted takeover leaves the new command beside the old settings: that one is Beyin's too.
+    # An interrupted renewal leaves the new command beside the old settings: that one is Beyin's too.
     if command.is_symlink() or (command.exists() and (not exists or
             hashlib.sha256(command.read_bytes()).hexdigest() != data.get('sha256')) and
-            not (moved and command.read_bytes() == wrapper(vault))):
+            not (exists and command.read_bytes() == wrapper(vault))):
         raise ValueError('Mevcut komut korundu: ' + str(command) + '. Bu dosyayı başka yere taşıyıp yeniden deneyin.')
     if opt.action == 'uninstall':
         try:
@@ -395,12 +406,14 @@ def manage_locked(vault, opt, directory, config, report):
         data.setdefault('permissions', {})[client] = opt.permission
     if opt.add_path:
         data['add_path'] = True
-    if moved and command.exists():
+    if opt.action != 'configure' and command.exists():
+        # The command names one Python and one vault path: after an upgrade or a move it is intact but dead.
         content = wrapper(vault)
-        try:
-            write_file(command, content, mode=0o700)
-        except PermissionError as exc:
-            raise ValueError('Kasada çalıştırın: py -3 beyin.py launcher repair') from exc
+        if command.read_bytes() != content:
+            try:
+                write_file(command, content, mode=0o700)
+            except PermissionError as exc:
+                raise ValueError('Kasada çalıştırın: py -3 beyin.py launcher repair') from exc
         data['sha256'] = hashlib.sha256(content).hexdigest()
         save(config, data)
     elif not command.exists():
@@ -452,7 +465,7 @@ def entry(vault, argv):
         with about(config):
             data = json.loads(config.read_text(encoding='utf-8-sig'))
             bound = data['vault']
-        if bound != str(vault):
+        if not same_vault(bound, vault):  # the folder, not its name: macOS opens it under other spellings
             raise ValueError('Komut başka kasaya bağlı')
         if argv and argv[0] not in CLIENTS:
             # Project binding and external-write privacy are derived from the caller's cwd.

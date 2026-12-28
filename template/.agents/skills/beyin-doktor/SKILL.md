@@ -17,7 +17,7 @@ Kasa kökünde `python3 beyin.py doctor` çalıştır (Windows'ta `py -3`). Sür
 - Kasa klasöründe açılmış olmalı ve dosyası durmalı: Kiro `.kiro/hooks/beyin-v3.json`, OpenCode `.opencode/plugins/beyin-v3.js`, OMP `.omp/hooks/pre/beyin-v3.ts`, Pi `.pi/extensions/beyin-v3.ts` (ayrıca proje güveni ve yeni oturum; dış projede yalnız açık `--beyin-project-root` köprüsü, [Pi rehberi](https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/PI.md)).
 - OpenBot: deneme notuyla `context --harness openbot`; yerel köprüde ajan klasöründeki `AGENTS.md` bloğu ve iki yönetilen beceri ([OpenBot rehberi](https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/OPENBOT.md)).
 
-`hook_paths.missing` silinmiş hook kayıtlarını gösterir, hafıza o olaylarda çalışmaz. Dosyayı ve olayı söyle, `python3 beyin.py hook-reconcile` öner; bilerek kaldırdıysa `.beyin-parts.json` içinde `hooks/claude` ya da `hooks/codex` için `off` yaz.
+`hook_paths.missing` silinmiş hook kayıtlarını gösterir, hafıza o olaylarda çalışmaz. Dosyayı ve olayı söyle, `python3 beyin.py hook-reconcile` öner; bilerek kaldırdıysa kasa kökündeki `.beyin-parts.json` dosyasına `{"parts": {"hooks/claude": "off"}}` yaz (Codex için `hooks/codex`; dosya varsa yalnız `parts` bölümüne ekle).
 
 ## Onarım
 
@@ -40,5 +40,5 @@ Bunlar arıza değildir. Söyle ve öner, dosyaları kendiliğinden değiştirme
 - `review.due`: yeniden bakma günü gelen notlar. Ertelemeyi, göreve çevirmeyi ya da emekliye ayırmayı öner. `review.invalid` için doğru tarihi sor.
 - `_private_count` alanları özel notların yalnız sayısıdır. Sayıyı söyle, hangi not olduğunu arama.
 - `workspace_homepages`: çalışma alanı sayfasından esas nota işlenemeyen değerler, `sync` düzeltmez. Sayfayı, bilgiyi ve iki değeri söyle, `choose_value` için hangisinin doğru olduğunu sor. `private: true` satırın adını ve değerini arama.
-- `inbox`: `attention` olan klasörde kaç notun ne kadar beklediğini söyle, işlemeyi öner; taşıma, sınıflandırma veya silme. Klasör adını `--inbox-folder` için kullanıcı versin.
+- `inbox`: `attention` olan klasörde kaç notun ne kadar beklediğini söyle, işlemeyi öner; taşıma, sınıflandırma veya silme. Klasör adını `--inbox-folder` için kullanıcı versin; rapor yalnız `--inbox-report on` ile gelir.
 - `updates`: ağ hatası güncel olunduğunu kanıtlamaz. Yalnız sürüm sorusunda `beyin.py update --check --metadata-only` kullan, güncelleme isteğinde beyin-guncelle.

@@ -35,6 +35,7 @@ from beyin_v3 import (
     sensitive_excluded,
     sensitive_fold as fold,
 )
+from beyin_v3_lint import is_moc
 from beyin_v3_sync import _hash, parse as _parse_note
 from beyin_v3_triage import _heading_title
 
@@ -124,6 +125,8 @@ def _auditable(path: Path, rel_path: str) -> tuple[dict, str] | None:
         return None
     if meta.get('kind') == 'receipt' or meta.get('generated') is True or _status_word(meta) in RETIRED_STATUSES:
         return None
+    if is_moc(rel_path, body):
+        return None  # a map of a folder: two of them share their form, and each repeats the titles it lists
     if MemoryStore._homepage_dependent([dict(meta, text=body)]):
         # A workspace homepage repeats values of other notes: no duplicate of them, and a source
         # that has turned private since would show through it.

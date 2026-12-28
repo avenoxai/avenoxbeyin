@@ -5,7 +5,8 @@ Claude Code oturumlarının token kullanımını ve varsa Jev çağrılarını g
 
 ## Kasasız deneme
 
-Depo klasöründe ilk komut paneli tarayıcıda açar. Yalnız özet için son komut yeterlidir.
+Depo klasöründe ilk komut paneli tarayıcıda açar ve o terminalde açık kalır; durum ve
+durdurma komutlarını başka bir terminalde çalıştırın. Yalnız özet için son komut yeterlidir.
 
 ```text
 python3 extras/kullanim-paneli/panel.py ac --state ~/.beyin/panel-deneme

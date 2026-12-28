@@ -35,6 +35,7 @@ class TaskDuePriorityTest(SearchCase):
                 (True, {'status': 'waiting', 'due_at': '2026-10-21T09:00:00+03:00'}),
                 (True, {'status': 'inbox', 'due_at': TODAY}),
                 (True, {'durum': 'active', 'due_at': '2026-10-20'}),
+                (True, {'durum': '🟢 aktif', 'due_at': '2026-10-20'}),
                 (False, {'status': 'active', 'due_at': '2026-10-22'}),
                 (False, {'status': 'active', 'due_at': 'not-a-date'}),
                 (False, {'status': 'done', 'due_at': '2026-10-20'}),
@@ -74,6 +75,23 @@ class TaskDuePriorityTest(SearchCase):
                 self.assertEqual(ids(call(budget_chars=1500, today=TODAY))[:2], ['eski-0', 'disci'])
                 self.assertEqual(ids(call(limit=6, budget_chars=6000, today=TODAY)),
                                  ['eski-0', 'disci', 'eski-4', 'eski-3', 'eski-2', 'eski-1'])
+
+    def test_ineligible_older_due_task_does_not_displace_visible_oldest_overdue(self):
+        self.task('priv-oldest', due_at='2026-01-01', visibility='private')
+        self.task('other-proj-oldest', due_at='2026-01-15', project='beta')
+        self.task('alpha-oldest', due_at='2026-02-01', project='alpha')
+        self.task('alpha-mid', due_at='2026-10-20', project='alpha')
+        self.task('alpha-today', due_at=TODAY, project='alpha')
+
+        expected_all = ids(self.store.due_tasks_context(limit=2, today=TODAY))
+        self.assertEqual(expected_all, ['other-proj-oldest', 'alpha-today'])
+        self.assertEqual(ids(self.store.snapshot_context(limit=2, today=TODAY)), expected_all)
+
+        expected_alpha = ['alpha-oldest', 'alpha-today']
+        self.assertEqual(ids(self.store.due_tasks_context(limit=2, project='alpha', today=TODAY)), expected_alpha)
+        self.assertEqual(ids(self.store.snapshot_context(limit=2, project='alpha', today=TODAY)), expected_alpha)
+        self.assertEqual(ids(self.store.snapshot_context(limit=5, project='alpha', today=TODAY)),
+                         ['alpha-oldest', 'alpha-today', 'alpha-mid'])
 
     def test_scoped_and_automatic_queries_rank_relevance_before_due_date(self):
         self.record('handbook', text='Kamera sensör temizliği için tek bir kuru bez yeterli.', project='A')

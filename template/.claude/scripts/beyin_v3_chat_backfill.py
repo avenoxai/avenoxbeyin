@@ -745,7 +745,7 @@ def _hook_samples(chunk, vault_keys, since, now, seen, timeouts):
             if name == 'prompt' and asked is not None:
                 late, asked = timeout(asked, at), None
             if type(took) in (int, float) and 0 <= took <= HOOK_MAX_MS and not repeated:
-                yield name, took, bound, at, late is not None
+                yield name, took, bound, at, late is not None or kind == 'hook_cancelled'
         except (ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError):
             continue
 

@@ -17,7 +17,7 @@ import time
 import unicodedata
 from urllib.parse import unquote
 
-from beyin_v3_companion import (LIMITS, PARKED_THREADS, STARTERS, THREAD_CHECKPOINT_MARKER, THREAD_FIELD, _columns, companion_chars,
+from beyin_v3_companion import (LIMITS, PARKED_THREADS, STARTERS, THREAD_CHECKPOINT_MARKER, THREAD_FIELD, _CLOSED_THREADS, _columns, companion_chars,
                                  directory, headings, item_line_fence, one_line, parked_sections, read_limits,
                                  thread_section, without_parked)
 from beyin_v3_note_metadata import NoteReplacementRefused, atomic_note as _write, staged_note
@@ -55,12 +55,12 @@ DATE = re.compile(r'(?<!\d)' + _DATE, re.IGNORECASE)
 CLOCK = re.compile(r'(?<!\d)([01]?\d|2[0-3])[:.]([0-5]\d)(?!\.?\d)')
 ITEM = re.compile(r'(?:[-*+]|\d{1,3}[.)])[ \t]')
 LEADING = re.compile(r'(?:(?:[-*+>]|\d{1,3}[.)])[ \t]+)?[*_`\[(]*' + _DATE, re.IGNORECASE)
-HISTORY = {'Last-Session.md': re.compile(r'(?i)## (?:Previous|Önceki)'),
-           'Threads.md': re.compile(r'(?i)## (?:Closed|Kapan(?!ma\w|aca)|Kapalı)')}
+_MARK = r'(?:\d{0,2}[^\w\s~][^\w\n~]*)?'  # an emoji, a number or bold before the name, as in _CLOSED_THREADS
+HISTORY = {'Last-Session.md': re.compile('(?i)## ' + _MARK + '(?:Previous|Önceki)'), 'Threads.md': _CLOSED_THREADS}
 # At or above this heading level a date names a container, never an entry.
 CONTAINER = {'Last-Session.md': 1, 'Threads.md': 3}
 # A dated line directly under Active may be an entire thread. Only updates inside topics move.
-ACTIVE = re.compile(r'(?i)#{1,2}[ \t]+(?:Active|Aktif|Açık|Acik|Open)|#[ \t]')
+ACTIVE = re.compile(r'(?i)#{1,2}[ \t]+' + _MARK + r'(?:Active|Aktif|Açık|Acik|Open)|#[ \t]')
 ADDED_HISTORY = {'Last-Session.md': '## Önceki oturumlar', 'Threads.md': '## Kapanan konular'}
 ARCHIVE_DIRECTORY = 'Arşiv'
 ARCHIVE_ALTERNATIVES = ('arsiv', 'archive')  # in any case: a vault with ASCII folder names (#1269)
@@ -74,7 +74,8 @@ DECISIONS = 'Kararlar.md'
 DECISION = re.compile(r'[ \t]*(?:[-*+][ \t]+(?:\[[ xX]\][ \t]+)?)?\*\*(?:Karar(?:[ \t]+\d+)?(?:[ \t]+\([^*\n)]{1,40}\))?|Decision)(?::[ \t]*\*\*|\*\*:)', re.I)
 DECISION_KEY = re.compile(r'<!-- beyin-decision: ([0-9a-f]{64}) -->')
 # Only known words extend the label. “Açık kaynak” describes a license.
-OPEN_WORDS = r'iş|işler|is|isler|kalan|items?|work|tasks?|görevler|gorevler|maddeler'
+OPEN_WORDS = (r'iş|işler|is|isler|(?:kalan|konu|sorun?|ad[ıi]m)(?:lar)?|(?:g[öo]rev|madde)(?:ler)?'
+              r'|work|(?:item|task|topic|question|step)s?')
 OPEN_ITEM = re.compile(r'[ \t]*(?:[-*+][ \t]+(?:\[ \][ \t]+)?)?\*\*(?:A[çÇc][ıiI]k|Open)(?:[ \t]+(?:' + OPEN_WORDS + r')){0,2}'
                        r'(?![^\W\d_])'
                        r'(?::\*\*|\*\*:)[ \t]*(?:(\S[^\n]*?)[ \t]*)?$', re.I)
@@ -526,7 +527,9 @@ def _topic_fields(lines, start):
         elif field := THREAD_FIELD.match(bare):
             kind = 'status' if field[1].lower() in ('status', 'durum') else 'next'
             own = boundary and (bare.startswith('**') or bare[0].isalpha())
-            found.setdefault((topic, kind), []).append(index if own else None)
+            # Counted apart, `**Durum**:` in an update never takes the topic's own `**Durum:**` to the archive.
+            other = bool(re.search(r'(?i)\*[ \t]*:|steps|ad[ıi]mlar', field[0]))
+            found.setdefault((topic, kind, other), []).append(index if own else None)
         boundary = not bare.strip() or bool(heading)
     return {rows[0] for rows in found.values() if len(rows) == 1 and rows[0] is not None}
 
@@ -922,7 +925,19 @@ def open_items(text, moved_lines, now):
                         start += 1
                     found.extend((heading, below) for below in _following_open_list(lines, start, moved, above) if '[ ]' in below)
             else:
-                found.extend((heading, item) for item in _following_open_list(lines, index + 1, moved, above))
+                below, start = [], index + 1
+                while above < 1 and start in moved and _wraps(',', lines[start].rstrip('\r\n')):
+                    below.append(lines[start].strip())
+                    start += 1
+                if below and _placeholder(below[0]):
+                    continue
+                # A paragraph is open work itself, unless it only introduces the list below it.
+                intro = below and below[-1][-1] == ':'
+                items = (_following_open_list(lines, start, moved, above)
+                         if not below or intro or lines[start:] and lines[start].strip() else [])
+                if below and not (intro and items):
+                    items.insert(0, ' '.join(below))
+                found.extend((heading, item) for item in items)
     found = [(heading, one_line(item).strip()) for heading, item in found]
     return [(heading, item) for heading, item in found if not _placeholder(item) and not _done(item)]
 

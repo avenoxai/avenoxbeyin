@@ -66,6 +66,8 @@ python3 beyin.py receipt-forget --hash HASH --apply
 - Başka cihazda eski kaynak duruyorsa komutu orada da uygula. Eski sürümlü cihazı önce güncelle.
 - Bu güvenli silme değildir. Metin kendi notlarında, not sürümlerinde, yedeklerde, arşivlerde ve Git geçmişinde kalabilir.
 
+`sync` her çalıştığında `missing_receipt_source` uyarısı veriyorsa dizindeki bir makbuzun dosyası yoktur. Dosyayı yedekten, Git'ten ya da başka cihazdan geri koyarsan uyarı biter. Dosyayı bilerek sildiysen uyarıdaki hash'le yukarıdaki iki komutu çalıştır.
+
 ## Görevler ve kayıt geçmişi
 
 İki dosyayı sırasıyla `gorev.json` ve `degisiklik.json` adlarıyla kaydet.
@@ -123,7 +125,7 @@ python3 beyin.py observation approve KIMLIK --confirm KOD
 python3 beyin.py observation reject KIMLIK --reason "yanlış yorum"
 ```
 
-Bekleyen gözlem yerel kalır. Onayı geri çekmek için oluşturulan notun üst bilgisinde `validity: rejected` kullan.
+Bekleyen gözlem yerel kalır. Onayı geri çekmek için oluşturulan notun üst bilgisine `validity: rejected`, `rejected_reason` ve `rejected_at` yaz ([örnek](MARKDOWN.md#reddedilen-çıkarım-ve-tercih)).
 
 ### Oturum kontrol noktası
 

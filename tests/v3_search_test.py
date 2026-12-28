@@ -92,10 +92,47 @@ class SearchTest(unittest.TestCase):
         ranges = delivered_ranges(found.evidence["c"], found["records"][0])
         self.assertEqual("".join(NOTES["c.md"][start:end] for start, end in ranges), found["records"][0]["text"])
 
+    def test_a_diary_line_with_my_rent_does_not_hide_the_note_about_rent(self):
+        for name, text in {"Kira": "Ev sahibi Nurettin Aksoy, 24.500 TL.", "Araba": "34 ABC 12, muayene mart ayında.",
+                           "ilac": "Günde 3 kere bir ölçek.", "Kale": "Ankara gezisi.", "kirtasiye": "Kurşun kalem alınacak.",
+                           "daily/2026-12-20": "Bugün kiramı yatırdım, arabamı yıkattım. Kerem aradı."}.items():
+            self.write(name + ".md", text)
+        for query, first in {"kiram ne kadar": "Kira", "arabam": "Araba", "kalem": "kirtasiye"}.items():
+            with self.subTest(query=query):
+                self.assertEqual(self.ids(query), [first])
+                self.assertEqual(self.ids(query, False)[:1], [first])
+        self.assertEqual(self.ids("Kerem"), [])
+        self.assertNotIn("Kale", self.ids("kalem", False))
+        self.write("Ek.md", "Sözleşmenin eki.")
+        self.write("daily/2026-10-02.md", "Ekim planı yapıldı.")
+        self.assertEqual((self.ids("ekim"), self.ids("ekim", False)), ([], ["daily/2026-10-02"]))
+
     def test_private_notes_need_the_private_audience(self):
         for strict in (True, False):
             self.assertNotIn("gizli", self.ids("kombi bakımı gizli parola", strict))
             self.assertIn("gizli", self.ids("kombi bakımı gizli parola", strict, audience="private"))
+
+    def test_a_word_that_doubles_its_last_letter_finds_both_forms(self):
+        for name, text in {"izin": "Yılda 14 gün hak.", "maas": "Ocak zammı yüzde 30.", "vize": "Konsolosluktan ret geldi.",
+                           "otobus": "Eve giden hat 500T.", "roman": "Güzel bir his bıraktı."}.items():
+            self.write(name + ".md", text)
+        for query, wanted in {"zam": "maas", "reddi": "vize"}.items():
+            for strict in (True, False):
+                with self.subTest(query=query, strict=strict):
+                    self.assertEqual(self.ids(query, strict), [wanted])
+        for query, wanted in {"hakkım": "izin", "hattı": "otobus", "hissi": "roman"}.items():
+            with self.subTest(query=query):
+                self.assertEqual((self.ids(query, False), self.ids(query)), ([wanted], []))
+        for query in ("hatta", "hisse", "hakkında"):  # other words than hat, his and hak
+            with self.subTest(query=query):
+                self.assertEqual(self.ids(query, False), [])
+        self.write("Zam.md", "Kira için Temmuz tablosu.")
+        self.assertEqual(self.ids("zam", False), ["Zam"])  # the other spelling only where this one is missing
+        self.write("borsa.md", "THYAO hisse 285 TL.")
+        self.write("kisi.md", "Hakkı Bey salı arayacak.")
+        for query, wanted in {"hisse": "borsa", "Hakkı": "kisi"}.items():
+            with self.subTest(query=query):
+                self.assertEqual((self.ids(query), self.ids(query, False)), ([wanted], [wanted]))
 
     def test_a_superseded_or_changed_note_is_not_delivered(self):
         self.write("yeni.md", "Kombi bakımı artık 20 Nisan'da.", supersedes="a")
@@ -576,6 +613,9 @@ class SearchTest(unittest.TestCase):
             ("Fikirler", "Balkona limon ağacı.", "Fikirler notumu aç", "?Fikirler notumu aç"),
             ("2025-733 Esas", "Kiracı tahliye, Rıza Bey.", "2025/733", "2025-733", "?2025/733 dosyası ne durumda"),
             ("2025_812 icra", "Alacaklı banka.", "2025/812 kimin"),
+            ("2025-944-kat-ihtari", "Yönetici aradı.", "2025/944", "?2025/944 dosyası ne durumda"),
+            ("esas-2025-615", "Bilirkişi bekleniyor.", "2025/615", "2025-615", "?2025/615 dosyası ne durumda"),
+            ("Müvekkil/2025-377-demir/keşif", "Bilirkişi geldi.", "2025/377", "?2025/377 keşfi ne zamandı"),
             ("Müvekkil/2024-518 Demir/duruşma", "Tanık listesi eksik.", "2024/518", "?2024/518 duruşma ne zaman"),
             ("istinaf", "Dosya no 2024 / 655, dilekçe verilecek.", "2024/655 ne zaman", "?2024/655 ne zaman"),
             ("merhaba", "Selam, günaydın, iyi akşamlar, kolay gelsin.", "merhaba notunu göster"),
@@ -626,6 +666,19 @@ class SearchTest(unittest.TestCase):
             started = time.process_time()
             self.ids("merhaba " + pasted)
             self.assertLess(time.process_time() - started, 10)
+
+    def test_a_long_note_is_cut_around_the_form_that_was_found(self):
+        filler = "\n\n".join(f"Balkon saksısı {n}: toprak, gübre, sulama takvimi." for n in range(300))
+        for name, said, *asked in (("ev", "Kira 24.900 TL.", "kiram ne kadar", "24900"), ("aile", "Anne telefonu 555 12 34.", "annemin"),
+                                   ("tasinma", "Yeni adres Moda.", "adresi"), ("gunluk", "2026-12-03: bütçe konuşuldu.", "3 aralıkta"),
+                                   ("cati", "3 Aralık toplantısı: çatı onarılacak.", "3 aralıkta çatı ne oldu")):
+            header = "Oluşturma: 2026-12-03, sürüm 3" if name == "cati" else ""
+            self.write(name + ".md", f"{header}\n\n{filler}\n\n{said}\n\n{filler}")
+            for question in asked:
+                for listed in (False, True):
+                    with self.subTest(question=question, listed=listed):
+                        found = self.store.context_for("claude", question, explicit=True, list_mode=listed)["records"][0]
+                        self.assertEqual((found["id"], said in found["text"]), (name, True))
 
     def test_a_number_alone_finds_notes_in_the_command(self):
         self.write("kat.md", "Depo 3 numarada.")
@@ -698,6 +751,16 @@ class SearchTest(unittest.TestCase):
             path.write_bytes(b"words of notes")
         self.assertEqual(core.fill(self.store), 0)
         self.assertFalse(any(path.exists() for path in old))
+
+    def test_opening_the_index_leaves_its_last_byte(self):
+        core.fill(self.store)
+        index = self.store.state_dir / core.INDEX
+        content = index.read_bytes()[:-1] + b"\x1a"  # the end of a text file for Windows
+        index.write_bytes(content)
+        with patch.object(core.sqlite3, "connect", side_effect=sqlite3.OperationalError), self.assertRaises(sqlite3.OperationalError):
+            with core._open(self.store, "rwc"):
+                pass
+        self.assertEqual(index.read_bytes(), content)
 
     def test_the_words_of_a_deleted_note_leave_the_file(self):
         self.write("k.md", "Sauna sobası zorblatula markasıydı.")

@@ -63,7 +63,8 @@ Baştaki alanların hiçbiri zorunlu değildir. Düz bir Markdown dosyası da t�
 - Boş `project`, `kind`, `status` ve `updated_at` yok sayılır (`project: []` de boştur). Tek öğeli liste (`status: [aktif]`)
   o değer olarak okunur. Uzun liste veya sayı yazılırsa not indekse girmez.
 - `id` ve `supersedes` içindeki tam sayı metin sayılır: `id: 202300005` ile `id: "202300005"` aynıdır.
-- Diğer alanlar (`tags` dahil) notla birlikte saklanır, `context` aramasında eşleşmez.
+- Görevin `next_action` ve `completion_criterion` alanları ile `project` adı da aranır. Diğer alanlar (`tags` dahil)
+  notla birlikte saklanır, `context` aramasında eşleşmez.
 - Son kullanma tarihi alanı yoktur: `valid_until` gibi bir alan notu gizlemez. Eskiyen notu `status: retired` veya
   yeni notta `supersedes` ile çıkar.
 
@@ -78,7 +79,7 @@ ve kasaya erişen bir ajanın dosyayı açmasını engellemez. `note-read` de ö
 | `tags`, `tag`, `etiketler` veya `etiket` alanında `private`, `gizli` ya da `özel` etiketi: `etiketler: [ev, özel]`, `tags: "#ev #gizli/aile"` | Not özel sayılır, `sync` doğru yazımı önerir. `özel gün` ve `ev/gizli` gibi etiketler notu gizlemez. |
 | `visibility: gizli`, boş `visibility:` | Not indekse hiç girmez, `sync` uyarır. |
 | `is private: true`, `erişim: [[gizli]]` gibi, alışılmadık yazılmış ama gizlilikten söz eden satır | Not indekse girmez. `sync` satırı söyler; gizlemek için `visibility: private`, hafızada tutmak için `visibility: internal` yaz. `internal` yetmezse alanın adını değiştir. |
-| `gizlilik: gizli`, `is_private: true`, `hassas: true`, `kişisel: true`, `secret: true`, yazım hatası (`visibilty: private`), boş satırın altında başlayan başlık, not metninde kalan `visibility: private` | **Not gizlenmez**, `sync` uyarır. |
+| `gizlilik: gizli`, `durum: gizli`, `is_private: true`, `hassas: true`, `kişisel: true`, `secret: true`, yazım hatası (`visibilty: private`), boş satırın altında başlayan başlık, not metninde kalan `visibility: private` | **Not gizlenmez**, `sync` uyarır. |
 | `metadata:` altında `private: true` | **Not gizlenmez ve `sync` uyarmaz.** Yalnız `visibility: private` yaz. |
 | `metadata:` altında `visibility: private` | Not indekse girmez, `sync` alanı üste taşımanı ister. |
 | `trusted: false`, `trust: no`, `kind: untrusted`, `status: untrusted` | Not güvenilmeyen sayılır. |
@@ -118,6 +119,8 @@ iki `---` arasına JSON nesnesi koy. Komutların açtığı notlar da bu biçimd
   içindeki başka Git depoları.
 - Adında kasa, şifre, parola, kimlik, finans, müşteri, vergi, fatura, maaş, özel, gizli, private, secret, password veya
   credential kelimesi geçen klasörler.
+- [Yakala](YAKALA.md)'nın dosya kopyalarını tuttuğu `dosyalar/` klasörü. Başka yerdeki aynı adlı klasörün indekslenir;
+  `Yakala/dosyalar/` içine kendi notunu koyma, aramada çıkmaz.
 - Ajan ve kurulum dosyaları: `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `SKILL.md`, `CONFIG.md`, `SETTINGS.md`, `SETUP.md`,
   `INSTALL.md`, `setup-*.md` ve benzerleri.
 - 16 MiB'tan büyük, UTF-8 olmayan veya çözülmemiş Git çakışması taşıyan notlar ve eşitleme araçlarının damgalı çakışma
@@ -163,8 +166,8 @@ Değer şu sırayla aranır, ilk uyan kural geçerlidir:
 5. Yalnız dosya adıysa, o adı taşıyan tek not.
 
 Birden çok not uyarsa, hedef yoksa, not kendini gösteriyorsa veya notlar birbirini halka halinde emekli ediyorsa hiçbir
-şey emekli olmaz. `sync` ve `doctor` nedenini gösterir (JSON: `supersedes_issues`, `supersedes`), çıkış durumu
-değişmez. Düzeltmek için `id` veya tam yol yaz ve `sync` çalıştır.
+şey emekli olmaz. `sync` ve `doctor` nedenini gösterir (JSON: `supersedes_issues`, `supersedes`), `note-create` yazdığı
+notunkini `warnings` içinde verir; çıkış durumu değişmez. Düzeltmek için `id` veya tam yol yaz ve `sync` çalıştır.
 
 Eşleşme her `sync` sırasında yeniden hesaplanır. Yalnız dosya adı yazdıysan sonradan eklenen aynı adlı bir not eşleşmeyi
 bozabilir ve eski not geri döner. Kasa köküne eklenen aynı adlı not ise tam yol sayılır: uyarı çıkmadan o emekli olur,
@@ -264,8 +267,9 @@ JSON
   silecekse komut durur; açıklamayı başlığın altındaki metne taşı.
 - `done` yapılan görevin bitiş günü `completed_at` alanına yazılır, `task-update` ile yeniden açınca silinir. Elle açtığın
   görevden o satırı kendin sil. Görevde `updated_at` varsa o da güncellenir.
-- Elle yazdığın son tarih `2026-12-31`, `2026/12/31`, `31.12.2026`, `31/12/2026` ya da `31-12-2026` olabilir. Okunamayan
-  tarihi `sync` ve `recap --human` söyler; o görevin günü hiç gelmez. Komutlar yalnız `2026-12-31` biçimini alır.
+- Elle yazdığın son tarih `due_at` ya da `due` alanında durabilir ve `2026-12-31`, `2026/12/31`, `31.12.2026`, `31/12/2026`
+  ya da `31-12-2026` olabilir. Okunamayan tarihi `sync` ve `recap --human` söyler; o görevin günü hiç gelmez. Komutlar
+  yalnız `due_at` alanına yazar ve `2026-12-31` biçimini alır.
 - Beyin, metne bakarak bir görevi tamamlandı saymaz.
 
 <a id="strict-evidence-identity-validation"></a>

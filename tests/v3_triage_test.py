@@ -130,7 +130,9 @@ class TaskTest(TriageCase):
                 ('waiting', 'status: waiting\nupdated_at: 2026-09-24', 'Bekleyen Gorev', 1),
                 ('undated', 'status: open', 'Tarihsiz Gorev', 1),  # no age is made up from the file time
                 ('done', 'status: completed', 'Biten Gorev', 25),
-                ('kapandi', 'status: kapandi', 'Kapanan Gorev', 30)):
+                ('kapandi', 'status: kapandi', 'Kapanan Gorev', 30),
+                *((word, f'status: {word}\ndue_at: 2026-09-01', word, 30)
+                  for word in ('Yapıldı', 'tamam', 'Kapatıldı', 'complete', 'Finished'))):
             self.note(f'tasks/{name}.md', f'---\n{header}\n---\n# {title}\n- [ ] Is\n', file_days)
         report = self.tasks()
         self.assertEqual((report['open_count'], report['stale_count'], report['undated_count']), (4, 2, 1))
@@ -158,7 +160,7 @@ class TaskTest(TriageCase):
 
     def test_triage_closes_a_task_by_the_core_status_word(self):
         # #761 One task file, two surfaces: triage must call a task closed exactly when the core does.
-        statuses = {'t_emoji.md': 'done ✅', 't_dated.md': 'Done (2026-09-20)',
+        statuses = {'t_emoji.md': 'done ✅', 't_emoji_first.md': '✅ Bitti', 't_dated.md': 'Done (2026-09-20)',
                     't_turkish.md': 'Tamamlandı - teslim edildi', 't_plain.md': 'done', 't_active.md': 'active',
                     't_kapali.md': 'kapalı', 't_bitti.md': 'bitti', 't_cozuldu.md': 'cozuldu',
                     't_resolved.md': 'resolved', 't_canceled.md': 'canceled'}
@@ -176,6 +178,7 @@ class TaskTest(TriageCase):
                                        'facts:\n  status: Tamamlandı\n---\nBody\n')
         self.assertEqual([name for name, status in statuses.items()
                           if not beyin_v3._is_closed_task({'kind': 'task', 'status': status})], ['t_active.md'])
+        self.assertFalse(beyin_v3._is_closed_task({'kind': 'task', 'status': 'Tamam değil'}))
         self.assertEqual(self.stale_titles(), ['j_t_active.md', 't_active.md', 't_nested.md'])
         self.assertEqual(self.tasks()['open_count'], 3)
 
@@ -192,13 +195,18 @@ class TaskTest(TriageCase):
                 ('structured', {'status': ['x', 'y'], 'durum': 'Kapalı'}, 'pending'),
                 ('empty', {'status': [], 'durum': 'Kapalı'}, 'pending'),  # an empty property is an unset one
                 ('body', {}, 'status: Tamamlandı'),
+                ('body-durum', {}, 'Durum: Tamamlandı'),
+                ('body-bold', {}, '**Durum:** ✅ Bitti (24.12.2026)'),
+                ('prose', {}, 'Durum: eski vana hâlâ sızdırıyor'),
+                ('sections', {}, '## Banyo\nDurum: Bitti\n## Mutfak\nDurum: Fayans bekleniyor'),
                 ('example', {}, '```text\nstatus: Tamamlandı\n```')):
             header = dict(head, title=name, updated_at='2026-09-01')
             self.note(f'tasks/{name}.md', '---\n' + json.dumps(header) + '\n---\n' + body)
-        self.assertEqual(self.stale_titles(), ['active', 'active-done', 'example', 'structured', 'waiting'])
-        self.assertEqual(self.tasks()['open_count'], 5)
+        self.assertEqual(self.stale_titles(), ['active', 'active-done', 'example', 'prose', 'sections', 'structured',
+                                               'waiting'])
+        self.assertEqual(self.tasks()['open_count'], 7)
         self.note('tasks/yaml.md', '---\ntitle: yaml\ndurum: Arşivlendi (2026-09-20)\n---\nBody\n')
-        self.assertEqual(self.tasks()['open_count'], 5)
+        self.assertEqual(self.tasks()['open_count'], 7)
 
     def test_titles_of_tasks_and_notes(self):
         folded = 'title: {}\n  Kira artış oranı\n  nasıl hesaplanır\n'

@@ -150,6 +150,12 @@ class CheckpointTest(CheckpointFixture):
         self.assertEqual(data["steps"]["compact"], "skipped_within_limit")
         self.assertFalse(self.archive.parent.exists())
 
+    def test_the_preview_names_the_error_the_save_would_stop_at(self):
+        for step, data in (("threads", [{"old": "- olmayan satır", "new": "- yeni"}]), ("card", {"label": "iki\nsatır", "body": "x"})):
+            with self.subTest(step=step):
+                preview, saved = (self.save({step: data}, "claude", "s1", dry_run=dry) for dry in (True, False))
+                self.assertEqual((preview["status"], preview["steps"][step]), ("failed", saved["steps"][step]))
+
     def test_no_false_success_for_empty_steps(self):
         before = self.last.read_bytes(), self.threads.read_bytes()
         for request in ({}, {"card": {}, "learn": []}, {"card": {"label": "  "}}, {"card": {"include_goal": True}},
@@ -279,6 +285,13 @@ class CheckpointTest(CheckpointFixture):
         self.assertEqual(text.count("### Fatura"), 1)
         self.assertIn("### Fatura\n- KDV\n- Fatura adımı\n", text)
 
+    def test_a_heading_and_step_copied_from_the_file_with_their_marks_find_the_topic(self):
+        self.threads.write_text("# Threads\n\n## Active Threads\n### Fatura\n- KDV\n\n## Closed Threads\n", encoding="utf-8")
+        for step in ("- Fatura adımı", "* [ ] Dekontu ekle", "#12 numaralı işi kapat"):
+            self.save({"threads": [{"heading": "### Fatura", "next_step": step}]}, "claude", "s1")
+        self.assertIn("### Fatura\n- KDV\n- Fatura adımı\n- [ ] Dekontu ekle\n- #12 numaralı işi kapat\n",
+                      self.threads.read_text(encoding="utf-8"))
+
     def test_a_closed_block_on_the_line_of_a_list_item_or_below_a_bom_takes_no_step_away(self):
         topic = "### Fatura\n- eski adım\n"
         for name, text in (
@@ -405,6 +418,22 @@ class CheckpointTest(CheckpointFixture):
         self.assertEqual(result["steps"]["card"], "unchanged")
         self.assertEqual(self.card_text(), content)
 
+    def test_without_one_companion_folder_the_reason_is_named_and_the_receipt_is_kept(self):
+        request = {"card": {"body": "Kart"}, "threads": [{"heading": "Pompa", "next_step": "Ölç"}],
+                   "receipt": {"event_id": "off", "summary": "Pompa denetlendi.", "refs": ["knowledge/test.md"]}}
+        parts, second = self.vault / ".beyin-parts.json", self.vault / "Echo"
+        second.mkdir()
+        for reason in ("more than one folder", "seed/companion"):
+            for dry in (True, False):
+                with self.subTest(reason=reason, dry_run=dry):
+                    result = self.save(request, "claude", "s1", dry_run=dry)
+                    self.assertEqual((result["status"], result["steps"]["receipt"]), ("partial", "planned" if dry else "succeeded"))
+                    for step in ("card", "threads"):
+                        self.assertEqual(result["steps"][step]["status"], "needs_attention")
+                        self.assertIn(reason, result["steps"][step]["message"])
+            parts.write_text('{"version": 1, "parts": {"seed/companion": "off"}}', encoding="utf-8")
+        self.assertNotIn("Kart", self.card_text())
+
     def test_unknown_field_error_never_repeats_a_value(self):
         token = "sk-" + "ant-api03-" + "Zq7Xw9Kt2Lm4Pv8Rb3Nc6Hd1"
         request = {"card": {"body": "x"}, token: 1, "Ayşe ile özel konu": 1, "k" * 5000: 1, "receipts": {}}
@@ -415,6 +444,17 @@ class CheckpointTest(CheckpointFixture):
         self.assertNotIn("Zq7Xw9", message)
         self.assertNotIn("Ayşe", message)
         self.assertLess(len(message), 300)
+
+    def test_a_misspelled_receipt_field_is_refused_before_anything_is_written(self):
+        (self.vault / "notes").mkdir(exist_ok=True)
+        (self.vault / "notes/pompa.md").write_text("# Pompa\n", encoding="utf-8")
+        receipt = {"event_id": "pompa-1", "summary": "Vana takıldı.", "refs": ["notes/pompa.md"]}
+        before = self.last.read_bytes()
+        with self.assertRaisesRegex(ValueError, "receipt has unknown field: link "):
+            self.save({"card": {"body": "Kart"}, "receipt": dict(receipt, link=["https://example.org/pr/1"])}, "claude", "s1")
+        self.assertEqual((self.last.read_bytes(), (self.vault / "receipts").exists()), (before, False))
+        receipt.update(links=["https://example.org/pr/1"], session="s1", harness="claude", client="claude")  # as in a receipt
+        self.assertEqual(self.save({"receipt": receipt}, "claude", "s1")["steps"]["receipt"], "succeeded")
 
     def test_manual_edits_stay_below_the_new_card_through_replay_and_replacement(self):
         original = self.last.read_bytes()
@@ -987,6 +1027,20 @@ class CheckpointTest(CheckpointFixture):
             written = self.add_step("# Threads\n" + closed + "## Active Threads\n" + starter)
             self.assertIn("Sonraki adımı bitir", excerpt("Threads.md", written))
             self.assertIn(closed + "## Active Threads\n\n### Deneme konusu\n", written)
+
+    def test_a_decorated_section_heading_is_that_section(self):
+        # Triage and recap read these headings the same way: a new topic must not land among the closed ones.
+        for active, closed, parked in (('🟢 Aktif Konular', '🔒 Kapalı Konular', '⏸️ Beklemede'),
+                                       ('**Açık**', '**Kapanan konular**', '**Beklemede**'),
+                                       ('1. Açık Konular', '2. Closed', '3. On hold'), ('1️⃣ Active', '2️⃣ Closed', '⏳ Beklemede')):
+            for below in (closed, parked):
+                with self.subTest(active=active, below=below):
+                    rest = f'## {below}\n### Eski iş\n- Bitti.\n'
+                    written = self.add_step(f'# Threads\n## {active}\n### Açık konu\n- açık adım\n\n' + rest)
+                    self.assertLess(written.index('### Deneme konusu'), written.index(rest))
+                    opening = excerpt('Threads.md', written)
+                    self.assertIn('- Sonraki adımı bitir', opening)
+                    self.assertNotIn('Eski iş', opening)
 
     def test_new_thread_preserves_fenced_example(self):
         example = "```text\nHenüz açık bir konu kaydedilmedi.\n## Closed Threads\n```\n"

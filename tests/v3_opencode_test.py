@@ -228,6 +228,13 @@ class OpenCodeHarnessTest(unittest.TestCase):
         self.assertEqual(without_hook_client(without_hook_clock(outputs['claude'])),
                          without_hook_client(without_hook_clock(outputs['opencode'])), 'Harness selection must not change retrieval semantics')
 
+    def test_a_follow_up_gets_the_note_again_with_context_dedupe_on(self):
+        # The plugin sends the opening and the latest turn only: the earlier turn's note is gone from the request.
+        self.assertEqual(self.cli('preferences', '--context-dedupe', 'on').returncode, 0)
+        for prompt in ('klima kargo DHL', 'klima kargo neden yasak'):
+            result = self.hook('opencode', {'hook_event_name': 'UserPromptSubmit', 'session_id': 'ayni', 'prompt': prompt})
+            self.assertIn('DHL yasak listesinde', result.stdout, result.stderr)
+
     def test_receipt_and_doctor_accept_opencode_harness(self):
         receipt = json.dumps({'event_id': 'opencode-receipt-1', 'summary': 'OpenCode köprüsü doğrulandı.', 'refs': ['notes/klima.md']})
         result = self.cli('receipt', '--file', '-', '--harness', 'opencode', stdin=receipt)

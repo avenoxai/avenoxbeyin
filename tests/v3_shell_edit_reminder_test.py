@@ -366,6 +366,59 @@ class SharedReminderTests:
 
 
 class ClaudeReminderTest(ClaudeTurns, SharedReminderTests, ShellEditCase):
+    def editor(self, session, source):
+        """An editor tool's write followed by its PostToolUse, as the client sends it."""
+        time.sleep(0.05)
+        path = self.write(source, 'editör\n', 'a')
+        self.event('PostToolUse', session, self.harness, tool_name='Edit', tool_input={'file_path': str(path)})
+
+    def test_a_shell_written_knowledge_note_counts_when_a_later_editor_edit_opens_the_window(self):
+        # The note is older than the window, so only the shell command of this turn is evidence.
+        for name, target, expected in (('kavram', 'knowledge/concepts/wal.md', None), ('not', 'notes/a.md', self.asks)):
+            with self.subTest(name):
+                self.prompt(name, 'öğrenimi yaz')
+                self.turn(name, 'cat >> ' + target + " <<'EOF'\nWAL\nEOF", target)
+                os.utime(self.vault / target, (time.time() - 1,) * 2)  # past the clock step of the file system
+                self.editor(name, 'notes/b.md')
+                self.receipt(name, LEARNED, target)
+                self.assertEqual(self.stop(name).get('decision'), expected)
+
+    def test_a_shell_written_knowledge_note_is_kept_for_a_receipt_of_a_later_turn(self):
+        # The Stop that asks for the receipt is the last one that can read this turn's commands.
+        note = 'knowledge/concepts/wal.md'
+        self.prompt('sonra', 'öğrenimi yaz')
+        self.turn('sonra', 'echo WAL >> ' + note, note)
+        os.utime(self.vault / note, (time.time() - 1,) * 2)
+        self.editor('sonra', 'notes/b.md')
+        last = self.window('sonra').stat().st_mtime
+        self.assertIn('no receipt was written', self.stop('sonra')['reason'])
+        self.assertEqual(self.window('sonra').stat().st_mtime, last)  # the last edit, which a receipt is compared with
+        self.prompt('sonra', 'kaydı şimdi yaz')
+        self.receipt('sonra', LEARNED, note)
+        self.assertEqual(self.stop('sonra'), self.quiet)
+        self.assertFalse(self.window('sonra').exists())
+
+    def test_a_knowledge_note_this_turn_did_not_write_is_no_evidence_in_an_editor_window(self):
+        note = 'knowledge/concepts/eski.md'
+        for name in ('okunan', 'onceki'):
+            with self.subTest(name):
+                now = time.time()
+                self.prompt(name, 'kavrama bak', at=now - 20)
+                if name == 'onceki':  # an earlier turn wrote it; that turn's own receipt closed its window
+                    self.turn(name, 'echo x >> ' + note, note, issued=now - 19, done=now - 17)
+                    os.utime(self.vault / note, (now - 18,) * 2)
+                    self.receipt(name, 'Kavram yazıldı.', note)
+                    self.assertEqual(self.stop(name), self.quiet)
+                    self.prompt(name, 'şimdi notu düzelt')
+                else:  # the command names the note but did not change it
+                    os.utime(self.write(note, '# Eski\n'), (now - 600,) * 2)
+                    self.turn(name, 'cat ' + note)
+                self.editor(name, 'notes/b.md')
+                self.receipt(name, LEARNED, note)
+                answer = self.stop(name)
+                self.assertEqual(answer.get('decision'), self.asks)
+                self.assertIn('Learnings were reported', answer['reason'])
+
     def test_commands_that_name_a_note_are_seen(self):
         home = '~/../' + self.vault.name  # the hook's HOME is beside the vault
         reads = ' '.join('notes/Günlük%d.md' % number for number in range(70))
@@ -831,6 +884,25 @@ class NamedPathTest(unittest.TestCase):
             with self.subTest(powershell=command):
                 self.assertEqual(shell_edits.markdown_tokens(command, powershell=True), tokens)
 
+    def test_powershell_double_quotes_treat_backtick_not_backslash_as_escape(self):
+        self.assertEqual(
+            shell_edits.markdown_tokens(r'Set-Location "Kasa Adim\"; Add-Content "İş Notu.md" x', powershell=True),
+            ['İş Notu.md'],
+        )
+        self.assertEqual(
+            shell_edits.markdown_tokens(r'Copy-Item "C:\src\" "C:\vault\İş Notu.md"', powershell=True),
+            [r'C:\vault\İş Notu.md'],
+        )
+        scripts = []
+        cmd = 'powershell -Command "Add-Content -Path `"Kasa Adim\\İş Notu.md`" -Value `"x`""'
+        shell_edits.markdown_tokens(cmd, powershell=True, scripts=scripts)
+        self.assertEqual(scripts, [('Add-Content -Path "Kasa Adim\\İş Notu.md" -Value "x"', True)])
+        self.assertEqual(shell_edits.markdown_tokens(scripts[0][0], powershell=True), [r'Kasa Adim\İş Notu.md'])
+        # Unterminated PowerShell double-quoted run with backtick-escaped quotes scans linearly.
+        start = time.monotonic()
+        shell_edits.markdown_tokens('"' + '`"' * 32000, powershell=True)
+        self.assertLess(time.monotonic() - start, 1.0)
+
     def test_receipt_views_match_case_insensitively_and_git_bash_drive_paths_map_on_windows(self):
         # A case-insensitive volume keeps the typed case in resolve(): `Daily/V3/...` is the sync's view.
         with tempfile.TemporaryDirectory(prefix='v3-shell-case-') as folder:
@@ -1048,6 +1120,18 @@ class ProbeTest(unittest.TestCase):
                 rows = claude_turn(f'echo x >> "{named}"', self.issued, self.issued + 6, tool, cwd)
                 self.assertIsNotNone(self.probe(rows, observed_paths=observed))
                 self.assertEqual(observed, {expected})
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows PowerShell backslash paths')
+    def test_powershell_double_quoted_edits_are_seen(self):
+        note = self.note('Kasa Adim/İş Notu.md')
+        os.utime(note, (self.issued + 3, self.issued + 3))
+        for command in (
+            r'Set-Location "Kasa Adim\"; Add-Content "İş Notu.md" x',
+            'powershell -Command "Add-Content -Path `"Kasa Adim\\İş Notu.md`" -Value `"x`""',
+        ):
+            with self.subTest(command=command):
+                rows = claude_turn(command, self.issued, self.issued + 6, 'PowerShell', self.vault)
+                self.assertIsNotNone(self.probe(rows))
 
     def test_long_whitespace_and_quote_runs_scan_in_linear_time(self):
         # Such a command, written by an agent that followed injected text, once held the Stop hook for minutes.

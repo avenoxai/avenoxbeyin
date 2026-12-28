@@ -65,7 +65,7 @@ Bu ayar bütün bilgisayar için geçerlidir: `bridge --install` ile verdiğin k
 
 | Yön | Ne |
 | --- | --- |
-| Beyin'den oturuma | Beyin komutu (kasanın bu bilgisayardaki yeriyle), proje adı, kısa kayıt talimatı, tarihi gelmiş gözden geçirmelerin sayısı ve en eskisinin tarihi. Bağ içeriyorsa son oturum özeti |
+| Beyin'den oturuma | Beyin komutu (kasanın bu bilgisayardaki yeriyle), proje adı, kısa kayıt talimatı, tarihi gelmiş gözden geçirmelerin sayısı ve en eskisinin tarihi. Kasada aynı adlı projenin `Kurallar.md` dosyası varsa yolu (`private` ise yazılmaz). Bağ içeriyorsa son oturum özeti |
 | Ajan isterse | **Bütün Beyin'de arama**, yalnız bu projede değil (`visibility: private` notlar aramada çıkmaz). Yolunu bildiği notu, `private` olsa da, `note-read` ile okuyabilir |
 | Oturumdan Beyin'e | Oturum özetleri (makbuz) ve ajanın kaydettiği notlar |
 | Proje klasörüne | Hiçbir şey |
@@ -122,7 +122,7 @@ Tablodaki komutları proje klasöründe tam yolla yaz: `python3 /tam/yol/Beynim/
 
 - Ev klasörün ve onun üst klasörleri, disk ya da bağlı birim kökü, kasanın içi ve kasayı ya da durum klasörünü içeren klasörler bağlanamaz.
 - Ağ sürücüsündeki veya exFAT gibi kalıcı klasör kimliği vermeyen diskteki klasör bağlanamaz.
-- Klasör taşınır, yeniden klonlanır veya yedekten dönerse bağ çalışmaz. Yeniden bağla. macOS'ta yeniden başlatmadan sonra eski bir bağ geçersiz görünürse de aynısını yap.
+- Klasör taşınır, yeniden klonlanır veya yedekten dönerse bağ çalışmaz. Yeniden bağla. macOS veya Linux'ta yeniden başlatmadan ya da diski yeniden taktıktan sonra eski bir bağ geçersiz görünürse de aynısını yap.
 - Kasayı taşıdıysan önce [taşıma adımlarını](MULTI-MACHINE.md#vaultu-başka-klasöre-ya-da-hesaba-taşımak) tamamla, sonra yeni yerden `kapi kur` çalıştır; bağların kalır. Kopyalanmış kasa asıl kasanın bağlarını değiştiremez, kendi durum klasörüyle kurulmalıdır.
 
 ## Dürüst sınırlar

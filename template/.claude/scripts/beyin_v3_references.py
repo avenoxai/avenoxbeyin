@@ -70,9 +70,9 @@ def _key(text):
 
 def _note_index(vault):
     """Index all suffixes for Obsidian's case-insensitive partial links."""
-    keys = set()
+    keys, root = set(), len(vault.parts)
     for path in _walk(vault, skip_hidden=True):
-        full = path.relative_to(vault).parts
+        full = path.parts[root:]
         for start in range(len(full)):
             tail = _key('/'.join(full[start:]))
             keys.add(tail)

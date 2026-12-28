@@ -596,13 +596,45 @@ def _parse_header(text):
     metadata, changed = _typed_fields(metadata)
     normalized, warnings, conflict = normalize_privacy_metadata(metadata, pairs=top_pairs)
     normalized, trust_warnings = normalize_trust_metadata(normalized, pairs=top_pairs)
-    if wish := _unread_privacy_wish(normalized):
+    if wish := _unread_privacy_wish(normalized) or _status_wish(normalized):
         warnings = [*warnings, f"'{wish}' does not keep this note private - write 'visibility: private' for that"]
     if properties is None and changed:
         properties = [(key, False, False, (), None) for key in metadata]
     if properties:
         _refuse_unclear(normalized, metadata, properties, changed)
     return normalized, body, warnings + trust_warnings, conflict
+
+
+def _status_wish(metadata):
+    """A status that only says private. For the warning alone: a status hides nothing and refuses no note."""
+    if any(_fold_privacy_token(key) == 'visibility' for key in metadata):
+        return None
+    return next((key for key, value in metadata.items() if _privacy_name(key) in ('status', 'durum')
+                 and _fold_privacy_token(value) in ('private', 'gizli', 'özel', 'ozel', 'secret', 'confidential')), None)
+
+
+def _captured_files(directory):
+    """Yakala's `dosyalar/`: the copy of a captured file is as private as its card. An inbox with another name has
+    the .gitignore that Yakala writes there, and its raw text or a card beside it: the person may ignore a folder too."""
+    parent, name = os.path.split(directory)
+    if name.casefold() != 'dosyalar':
+        return False
+    if os.path.basename(parent).casefold() == 'yakala':
+        return True
+    try:
+        with open(os.path.join(directory, '.gitignore'), 'rb') as mark:
+            if mark.read(16).strip() != b'*':
+                return False
+    except OSError:
+        return False
+    if os.path.isdir(os.path.join(parent, '.ham')):
+        return True
+    for card in Path(parent).glob('*.md'):
+        with suppress(OSError), open(card, 'rb') as stream:
+            head = stream.read(4096).removeprefix(b'\xef\xbb\xbf').partition(b'\n---')[0]
+            if head.startswith(b'---') and re.search(rb'(?m)^tur:[ \t]*(["\']?)yakala\1[ \t]*\r?$', head):
+                return True
+    return False
 
 
 def _past_gap(lines, index):
@@ -1331,10 +1363,11 @@ class SyncEngine:
             if conflicts:
                 report.update(conflicts=conflicts[:20], conflict_count=len(conflicts))
         else:
-            own = [w for w in warnings if w.get('source') == created]
+            # A replacement that names no note leaves the old one in search: say it in the answer of the write.
+            own = [w for w in (*warnings, *result.get('supersedes_issues', ())) if w.get('source') == created]
             rest = [w for w in warnings if w.get('source') != created]
             output.update(warnings=own, conflicts=[])
-            report = {'status': result['status'], 'warnings': own + rest[:5], 'warning_count': len(warnings),
+            report = {'status': result['status'], 'warnings': own + rest[:5], 'warning_count': len(own + rest),
                       'conflicts': conflicts[:5], 'conflict_count': len(conflicts),
                       'truncated': len(rest) > 5 or len(conflicts) > 5}
         if withheld:
@@ -1557,8 +1590,11 @@ class SyncEngine:
         metadata, body, privacy_warnings, _ = _parse_frontmatter(text)
         _check_record_depth(metadata, 'frontmatter')  # what is stored, every reader decodes
         SyncEngine._check_text_fields(text, metadata)
-        if metadata.get('kind') == 'task' and body.lstrip().startswith('---'):
-            raise ValueError('task has embedded frontmatter; reconcile metadata and body explicitly')
+        if _marker(metadata.get('kind')) == 'task':
+            if not body.lstrip().startswith('---'):
+                metadata['kind'] = 'task'  # `kind: Task`: every reader asks for the lowercase word
+            elif metadata['kind'] == 'task':  # one that says Task stays the note it always was, and in search
+                raise ValueError('task has embedded frontmatter; reconcile metadata and body explicitly')
         return raw, metadata, body, privacy_warnings
 
     def _fast_unchanged_scan(self, cache):
@@ -1617,7 +1653,7 @@ class SyncEngine:
             unreadable_dirs.append(('' if relative == '.' else relative, type(error).__name__))
 
         for directory, dirs, files in os.walk(self.root, followlinks=False, onerror=unlisted):
-            if Path(directory) != self.root and ('.git' in dirs or '.git' in files):
+            if Path(directory) != self.root and ('.git' in dirs or '.git' in files or _captured_files(directory)):
                 dirs.clear()
                 continue
             dirs[:] = sorted(d for d in dirs if not scan_skips_dir(d, sensitive_excluded) and not (Path(directory) / d).is_symlink())
@@ -2671,7 +2707,7 @@ class SyncEngine:
         metadata, _, privacy_conflict = normalize_privacy_metadata(metadata)
         if privacy_conflict or metadata.get('visibility', 'internal') not in VALID_VISIBILITIES:
             raise ValueError('invalid visibility')
-        if metadata.get('kind') == 'task':
+        if _marker(metadata.get('kind')) == 'task':
             raise ValueError('use task-create for new tasks')
         if metadata.get('generated') or metadata.get('kind') == 'receipt':
             raise ValueError('managed note kinds require their dedicated command')

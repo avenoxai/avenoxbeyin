@@ -106,9 +106,10 @@ Hiçbir metin silinmez ve model çağrılmaz. Arka planda kendiliğinden çalı�
   taşımayı durdurur (`needs_attention`).
 - `**Karar:**` satırları (yanı boşsa altındaki maddeler) ayrıca `Kararlar.md` dosyasına yazılır ve aramada bulunur, ama
   uzak danışmana ([Jev](JEV.md)) gönderilmez.
-- Son 14 günün kartlarındaki `**Açık:**` satırları `Threads.md` içine `### Last-Session'dan taşınan açık işler` başlığıyla
-  taşınır. `- [ ]` ile yazılan iş de taşınır, `- [x]` ile işaretlenen bitmiş sayılır. Gizli veya güvenilmeyen kaynaktan
-  karar ve açık iş kopyalanmaz.
+- Son 14 günün kartlarındaki `**Açık:**` satırları (yanı boşsa hemen altındaki paragraf ya da maddeler) `Threads.md` içine
+  `### Last-Session'dan taşınan açık işler` başlığıyla taşınır. `**Açık:**` altındaki `- [ ]` işleri de taşınır, `- [x]`
+  ile işaretlenen bitmiş sayılır. `**Açık:**` yazmadan bırakılan `- [ ]` yalnız arşivde kalır. Gizli veya güvenilmeyen
+  kaynaktan karar ve açık iş kopyalanmaz.
 
 Komutun sonucu:
 

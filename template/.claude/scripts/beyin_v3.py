@@ -596,8 +596,9 @@ def _status_word(record):
     value = _status_value(record)
     if not isinstance(value, str) or not value.strip():
         return "" if record.get("kind") == "task" else "active"
-    word = re.match(r"[^\W_]+", _marker(value))
-    return word.group(0) if word else ""
+    # "✅ Bitti" too, but neither the old word of "~~eski~~ aktif" nor "tamam değil".
+    word = re.match(r"[^\w~]*+([^\W_]++)(?!\s+degil\b)", _marker(value))
+    return word[1] if word else ""
 
 
 def _status_allowed(record, allowed):
@@ -631,7 +632,8 @@ def _allowed_statuses(statuses):
 
 CLOSED_TASK_STATUSES = frozenset((
     "done", "cancelled", "canceled", "kapandi", "kapali", "completed",
-    "tamamlandi", "iptal", "closed", "bitti", "cozuldu", "resolved"
+    "tamamlandi", "iptal", "closed", "bitti", "cozuldu", "resolved",
+    "yapildi", "tamam", "kapatildi", "complete", "finished"
 ))
 OPEN_TASK_STATUSES = frozenset(("active", "waiting", "inbox", "aktif", "acik", "bekliyor", "beklemede"))
 
@@ -2072,6 +2074,8 @@ class MemoryStore:
                     break
         elif (written := iso_date_text(current)) is not None:
             record["updated_at"] = written  # `20.12.2026` as text sorts before every ISO date
+        if record.get("due"):  # recap and the panel read it as well; `due_at: null` of a task-update takes the date away
+            record.setdefault("due_at", record["due"])
         for field in ("due_at", "created_at", "review_at"):
             if (written := iso_date_text(record.get(field))) is not None:
                 record[field] = written  # every reader of the index compares ISO text; the note keeps its own
@@ -2202,8 +2206,17 @@ class MemoryStore:
         try:
             raw = (self.vault_root / self._source(source)).read_bytes()
         except (ValueError, OSError):
-            return False  # deleted: the audit trail stays
+            return self._in_sensitive_folder(source)  # moved there; a deleted note keeps its audit trail
         return raw_header_hides(raw, allowed, trust=True) or _marks_private(note_text(raw))
+
+    def _in_sensitive_folder(self, source):
+        from beyin_v3_source_paths import EXCLUDED_DIRS
+        name = posixpath.basename(source)
+        for folder, folders, files in os.walk(self.vault_root):
+            folders[:] = [f for f in folders if not f.startswith(".") and f.casefold() not in EXCLUDED_DIRS]
+            if name in files and sensitive_source(os.path.join(os.path.relpath(folder, self.vault_root), name)):
+                return True
+        return False
 
     def submit_receipt(self, event_id, summary, refs, harness, links=None):
         self._require_writable()
@@ -2256,14 +2269,14 @@ class MemoryStore:
         records = [r for r in records if r["id"] not in superseded and (_status_allowed(r, allowed) or _is_open_task(r)) and (
             plain_notes or r.get("updated_at") or r.get("status") or _is_task(r) or r.get("kind", "note") != "note")]
         records.sort(key=lambda r: (str(r.get("updated_at") or ""), r["id"]), reverse=True)
-        due = _due_order([r for r in records if is_due_task(r, today)])
-        ids, fresh, stale = {r["id"] for r in due}, [], 0
-        records = due + [r for r in records if r["id"] not in ids]
-        for at in range(0, len(records), max(1, limit)):  # only what is about to be delivered has to be read
-            current, changed = self._eligible(audience, project, records=records[at:at + max(1, limit)])
-            fresh, stale = fresh + current, stale + changed
-            if len(fresh) >= limit:
-                break
+        due = [r for r in records if is_due_task(r, today)]
+        ids, step = {r["id"] for r in due}, max(1, limit)
+        rest = [r for r in records if r["id"] not in ids]
+        fresh, stale = self._eligible(audience, project, records=due)  # a hidden task has no place in the order
+        fresh = _due_order(fresh)
+        while rest and len(fresh) < limit:  # only what is about to be delivered has to be read
+            current, changed = self._eligible(audience, project, records=rest[:step])
+            fresh, stale, rest = fresh + current, stale + changed, rest[step:]
         return pack_context(fresh, limit, budget_chars, stale)
 
     def due_tasks_context(self, audience="internal", budget_chars=1500, limit=5, project=None, today=None):
@@ -2824,10 +2837,9 @@ def pack_list_context(records, limit=20, budget_chars=8000, stale_count=0, query
         kind = record.get("kind")
         if kind and kind != "note":
             item["kind"] = kind
-        if record.get("status"):
-            item["status"] = record["status"]
-        if record.get("project"):
-            item["project"] = record["project"]
+        for key in ("status", "project", "updated_at"):  # the agent is told that the newest source wins
+            if record.get(key):
+                item[key] = record[key]
         selected.append(item)
         sources.append(record)
         clipped_any = clipped_any or is_truncated
@@ -3033,7 +3045,8 @@ def render_context(context, budget_chars, prefix="", suffix=""):
     if ctx_scores is not None and len(ctx_scores) != len(records):
         ctx_scores = None
     available = max(0, budget_chars - len(prefix))
-    payload_budget = available
+    # The envelope prints no citations list, for which the packing keeps room.
+    payload_budget = available + sum(len(_json({"id": r["id"], "source": r["source"]})) for r in records)
     while True:
         packed = pack_widened(records, wider_views, len(records), payload_budget, context.get("stale_count", 0),
                               query=getattr(context, "query", None),
