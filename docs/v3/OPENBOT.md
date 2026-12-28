@@ -31,6 +31,9 @@ Bunlar kasa yolunu içermez, yalnız yolun özetini sahiplik işareti olarak ta�
 oturumda senden öğrenir. Kendi satırların değişmez. İlk kurulumda eklenen blok LF
 kullanır; blok ve beceriler yenilenirken kendi LF veya CRLF biçimleri korunur.
 
+3.42.3 ve öncesi bu dosyalara `python` yazıyordu; macOS'ta ve çoğu Linux'ta bu komut yoktur. Güncelledikten
+sonra `--install` komutunu her ajan klasöründe bir kez yinele, metin `python3` olarak yenilenir.
+
 **Yedekler:** Var olan `AGENTS.md` değişmeden önce aynı klasöre `AGENTS.md.bak` veya numaralı bir
 kopya olarak yazılır, kaldırma da yeni bir yedek alır. Yedekler talimatlarının tam kopyasıdır;
 klasörü paylaşmadan önce gözden geçir.
@@ -48,8 +51,8 @@ yerler, sembolik bağlantı veya junction içeren yollar. Senin düzenlediğin b
 python3 beyin.py bridge --harness openbot --project-root "<ajan-klasörü>" --uninstall
 ```
 
-- OpenBot'u tanımayan bir sürüme (3.19 ve öncesi) `rollback` yapmadan **önce** her ajan klasöründen,
-  köprüyü kuran kasanın CLI'ı ile kaldır; eski CLI köprüyü tanımaz. Sonra `rollback` ve `sync`
+- 3.42.3 ya da öncesine `rollback` yapmadan **önce** her ajan klasöründen,
+  köprüyü kuran kasanın CLI'ı ile kaldır; eski CLI yenilenen metni, 3.19 ve öncesi köprüyü tanımaz. Sonra `rollback` ve `sync`
   çalıştır. Notların ve makbuzların yerinde kalır.
 - Makbuz kaynakta `harness: manual` ve `client: openbot` yazar. Eski sürüm onu `manual` olarak okur.
 - Zaten geri döndüysen kasayı yeniden güncelleyip kaldırabilirsin. Elle temizlemek için `AGENTS.md`

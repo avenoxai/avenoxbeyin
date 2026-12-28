@@ -268,6 +268,26 @@ class FollowUpTopicTest(ContinuityCase):
             with self.subTest(query=query):
                 self.assertInherits(query)
 
+    def test_common_follow_up_commands_keep_the_delivered_passage(self):
+        plain = ('bunu özetle', 'bunu kısaca anlat', 'bunu kısaca özetle', 'bunu düzelt', 'bunu tamamla',
+                 'bunu listele', 'bunu çevir', 'bunu kısalt', 'bunu sadeleştir', 'bunu özetler misin',
+                 'bunu tamamlar mısın', 'bunu daha basit anlat')
+        for query in plain:
+            with self.subTest(query=query):
+                self.assertTrue(continuity.reference_only(query), query)
+                self.assertInherits(query)
+        for query in ('kısaca anlat', 'özetle'):
+            with self.subTest(query=query):
+                self.assertFalse(continuity.reference_only(query), query)
+                self.assertInherits(query)
+        # A new topic word still vetoes inheritance.
+        self.assertFalse(self.resolve('bunu özetle kobalt')[1])
+        # So does a noun of the same stem, or a plain adjective: these name a note.
+        for query in ('basit çeviri göster', 'çeviri özeti', 'çeviri nasıl olur', 'özete bak', 'Çeviri', 'genel özet',
+                      'kısa liste göster', 'düzeltme listesi', 'çeviriyi özetle', 'sade tasarım aç'):
+            with self.subTest(query=query):
+                self.assertFalse(self.resolve(query)[1])
+
     def test_reference_missing_saved_project_is_not_an_unscoped_anchor(self):
         path = self.saved_turn()
         marker = json.loads(path.read_text(encoding='utf-8'))

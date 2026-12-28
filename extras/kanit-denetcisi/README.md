@@ -16,6 +16,8 @@ yazılan mesajlarda kurala uyan en son isteği bulur. Kanıt o istekten eskiyse 
      --ad posta-kontrol --parca Gmail=tamam --parca Outlook=hata
    ```
 
+   Parçaları ayrı komutlarla da kaydedebilirsiniz. Her parçanın istekten sonraki en yeni durumu geçerlidir.
+
 3. Yolları değiştirin. Kasanın `.claude/settings.local.json` dosyasında `Stop` listesi varsa yalnız
    yeni öğeyi ekleyin. Beyin'in kancasını koruyun. Windows'ta `python3` yerine `py -3` yazın.
 

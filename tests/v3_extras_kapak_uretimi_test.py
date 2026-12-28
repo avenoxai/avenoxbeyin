@@ -10,6 +10,7 @@ import os
 import re
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -183,7 +184,7 @@ class FakeApi:
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
-                self.wfile.write(data)
+                self.wfile.write(data[:-20] if payload.get("cut") else data)
 
         self.server = QuickServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_port}/v1"
@@ -419,14 +420,43 @@ class ApiPathTest(Base):
             self.assertFalse((self.out / "onizleme").exists())
             self.assertIn('src="v01.png"', (self.out / "index.html").read_text(encoding="utf-8"))
             self.put(edited)
+            manifest = json.loads((self.out / "manifest.json").read_text(encoding="utf-8"))
+            manifest["isler"][1]["onizleme"] = "onizleme/v02.jpg"  # what a machine with a converter records
+            (self.out / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
             with mock.patch.object(Path, "read_bytes", autospec=True, side_effect=Path.read_bytes) as read:
                 output = self.rerun(api, 0, 3)
             self.assertEqual(read.call_args_list.count(mock.call(self.out / "v02.png")), 2)  # planning and execution
             self.assert_kept(edited)
+            self.assertIn('src="v02.png"', (self.out / "index.html").read_text(encoding="utf-8"))
             self.assertIn("v02", output)
             self.assertIn("üstüne yazılmadı", output)
             self.rerun(api, 0, 6, "--yeniden")  # the explicit way to regenerate it
             self.assertNotEqual((self.out / "v02.png").read_bytes(), edited["v02.png"])
+
+    def test_what_a_forced_run_left_undone_is_made_without_paying_for_the_rest_again(self):
+        def stop(usage):  # Ctrl-C while the first image comes back
+            signal.raise_signal(signal.SIGINT)
+            uret.KESILDI.wait(HANG_GUARD)  # the main thread takes the signal before the next job starts
+            return 0
+        # A background shell job starts with SIGINT ignored.
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
+        with FakeApi() as api:
+            self.rerun(api, 0, 3)
+            api.script["side view"] = [REJECTED]
+            self.assertIn("--yeniden olmadan çalıştır", self.rerun(api, 1, 6, "--yeniden"))
+            self.rerun(api, 0, 7)
+            with mock.patch.object(uret, "cost", side_effect=stop):
+                self.assertIn("--yeniden olmadan çalıştır", self.rerun(api, 130, 8, "--yeniden", "--paralel", "1"))
+            # The images that were not asked for again are still there, and so is what they cost.
+            self.assertEqual([manifest_rows(self.out)[rid]["usd"] for rid in ("v02", "v03")], [0.0305, 0.0305])
+            self.assertNotIn("görsel yok", (self.out / "index.html").read_text(encoding="utf-8"))
+            self.rerun(api, 0, 10)
+            edited = {"v02.png": png_bytes(64, 36, rgba=(10, 20, 30, 255))}
+            self.put(edited)
+            with mock.patch.object(uret, "cost", side_effect=stop):
+                self.rerun(api, 130, 11, "--yeniden", "--paralel", "1")
+            self.assertIn("üstüne yazılmadı", self.rerun(api, 0, 12))  # v03 only
+            self.assert_kept(edited)
 
     def test_untracked_images_survive_repeated_runs_until_forced(self):
         for ext, first in (("jpeg", jpeg_header(1280, 720)), ("webp", WEBP), ("png", png_bytes(8, 8))):
@@ -476,6 +506,13 @@ class ApiPathTest(Base):
                 else:
                     self.assertEqual(manifest_rows(self.out)["v03"]["durum"], "atlandi")
                     self.assertIn("v03: kopya", run_main(["denetle", str(self.out)])[1])
+
+    def test_the_same_command_does_not_pay_twice_while_the_first_run_is_going(self):
+        self.out.mkdir()
+        with FakeApi() as api:
+            with uret.klasor_kilidi(self.out):  # the first run
+                self.assertIn("başka bir koşu sürüyor", self.rerun(api, 2, 0))
+            self.rerun(api, 0, 3)
 
     def test_empty_partial_and_garbage_files_of_the_script_are_made_again(self):
         whole = png_bytes(64, 36)
@@ -557,6 +594,24 @@ class ApiPathTest(Base):
             self.assertNotIn(key[:4], error, cut)
         self.assertEqual(uret.temizle("saved /tmp/desk-photos-2026/v01.png"), "saved /tmp/desk-photos-2026/v01.png")
         self.assertEqual(uret.temizle("key s" + "k-proj-abc123456 bad"), "key [gizli] bad")
+
+    def test_a_paid_answer_cut_off_on_the_way_is_not_bought_again(self):
+        with FakeApi() as api:
+            api.script["side view"] = [(503, {"error": {"message": "busy"}, "cut": True}), (200, {"data": [], "cut": True})]
+            self.assertIn("yanıt yolda kesildi", self.rerun(api, 1, 4))  # the 503 is asked again, the 200 is not
+            self.rerun(api, 0, 5)
+            api.script["side view"] = [(200, {"data": [], "cut": True})]
+            told = self.rerun(api, 1, 8, "--yeniden")  # the same command would buy the finished ones again too
+            self.assertNotIn("aynı komut ", told.lower())
+            self.assertIn("aynı komutu --yeniden olmadan çalıştır", told)
+            self.rerun(api, 0, 9)
+
+    def test_a_run_that_waited_keeps_the_rows_of_the_run_before_it(self):
+        with FakeApi() as api:
+            late = uret.Cikti(self.out, "api")
+            self.rerun(api, 0, 3)
+            uret.calistir([], late, "api", 1, False, None, {})
+        self.assertEqual(sorted(manifest_rows(self.out)), ["v01", "v02", "v03"])
 
     def test_stop_ends_retries_without_sending_more_requests(self):
         with FakeApi() as api, mock.patch.object(uret, "BACKOFF", (30, 30, 30)):
@@ -676,6 +731,14 @@ class ImageCheckTest(Base):
         code, out, _ = run_main(["teslim", str(folder), "kare", "--kirp"])
         self.assertEqual(code, 0, out)
         self.assertEqual(uret.gorsel_bilgi(folder / "teslim/kare.jpg")["genislik"], 1280)
+
+    def test_converters_leave_the_caller_s_stdin_alone(self):
+        reader = "import sys; sys.exit(len(sys.stdin.read()))"
+        script = (f"import sys; sys.path.insert(0, {str(PACK)!r}); import uret; "
+                  f"print(uret._kos([sys.executable, '-c', {reader!r}])[0], sys.stdin.read())")
+        result = subprocess.run([sys.executable, "-B", "-c", script], input="v02", capture_output=True, text=True,
+                                env=inherited_env(), timeout=HANG_GUARD)
+        self.assertEqual(result.stdout.strip(), "True v02", result.stderr)
 
     def test_teslim_never_writes_outside_the_folder(self):
         folder = self.folder("a/b/set")

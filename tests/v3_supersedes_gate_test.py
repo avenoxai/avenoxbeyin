@@ -84,6 +84,47 @@ class SupersedesReportTest(Vault):
         note['supersedes'] = ['south/Ölçüm.md']
         self.assertEqual(runtime.rejected_dependents([rejected, note]), ([], []))
 
+    def test_rejected_dependents_never_falls_back_to_basename_for_qualified_paths(self):
+        rejected = {'id': 'rej', 'source': 'inferences/pricing.md', 'kind': 'inference',
+                    'validity': 'rejected', 'text': 'Old claim'}
+        valid_sub = {'id': 'cur', 'source': 'archive/docs/pricing.md', 'kind': 'note',
+                     'text': 'Current pricing'}
+        note_other = {'id': 'n1', 'source': 'notes/plan.md',
+                      'text': 'See [doc](../docs/pricing.md), [[other/pricing]], and [[./pricing]].'}
+        self.assertEqual(runtime.rejected_dependents([rejected, note_other]), ([], []))
+
+        note_suffix = {'id': 'n2', 'source': 'notes/summary.md', 'text': 'See [[docs/pricing]].'}
+        self.assertEqual(runtime.rejected_dependents([rejected, valid_sub, note_suffix]), ([], []))
+
+        note_rel = {'id': 'n3', 'source': 'notes/rel.md', 'text': 'See [[../inferences/pricing]].'}
+        dependents, ambiguous = runtime.rejected_dependents([rejected, valid_sub, note_rel])
+        self.assertEqual([(row['source'], row['rejected_id']) for row in dependents], [('notes/rel.md', 'rej')])
+        self.assertEqual(ambiguous, [])
+
+        note_bare = {'id': 'n4', 'source': 'notes/bare.md', 'text': 'See [[pricing]].'}
+        dependents, ambiguous = runtime.rejected_dependents([rejected, valid_sub, note_bare])
+        self.assertEqual(dependents, [])
+        self.assertEqual([(row['source'], row['candidates']) for row in ambiguous],
+                         [('notes/bare.md', ['archive/docs/pricing.md', 'inferences/pricing.md'])])
+
+    def test_a_markdown_link_as_obsidian_writes_it_finds_the_rejected_note(self):
+        rejected = {'id': 'rej', 'source': 'kararlar/Karar.md', 'kind': 'inference', 'validity': 'rejected', 'text': 'Old'}
+
+        def cited(link, *others):
+            note = {'id': 'n', 'source': 'notlar/plan.md', 'text': f'See {link}.'}
+            return [[row['link'] for row in found] for found in runtime.rejected_dependents([rejected, note, *others])]
+
+        for link in ('[Karar](Karar.md)', '[Karar](kararlar/Karar.md)', '[Karar](<kararlar/Karar.md>)', '[Karar](../kararlar/Karar.md)'):
+            self.assertEqual(cited(link), [[link], []], link)
+        for link in ('[Karar](./Karar.md)', '[Karar](../notlar/Karar.md)', '[Karar](eski/Karar.md)'):
+            self.assertEqual(cited(link), [[], []], link)
+        rejected['source'] = 'proje/kararlar/Karar.md'  # the end of the path, as in [[kararlar/Karar]]
+        self.assertEqual(cited('[Karar](kararlar/Karar.md)'), [['[Karar](kararlar/Karar.md)'], []])
+        # The note beside the citing one is the target, two notes of that name elsewhere are ambiguous.
+        beside, other = ({'id': name, 'source': f'{name}/Karar.md', 'text': 'Current'} for name in ('notlar', 'eski'))
+        self.assertEqual(cited('[Karar](Karar.md)', beside), [[], []])
+        self.assertEqual(cited('[Karar](Karar.md)', other), [[], ['[Karar](Karar.md)']])
+
     def test_canonically_equivalent_basenames_are_ambiguous(self):
         self.ingest('old', QUERY, 'north/Ölçüm.md')
         self.ingest('other', QUERY, 'south/O\u0308lçüm.md')

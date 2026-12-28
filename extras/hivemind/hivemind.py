@@ -588,8 +588,11 @@ def uc(kovan):
 def cek(kovan):
     """Uzak depodaki son durumu indirir, hiçbir şey göndermez; (uç commit ya da None, uyarılar)."""
     eski, uyarilar = uc(kovan), []
-    sonuc = git(kovan, "fetch", "-q", "--no-tags", "--no-recurse-submodules", "origin",
-                "+refs/heads/%s:%s" % (dal(kovan), UZAK), izin=True)
+    for _ in range(DENEME):
+        sonuc = git(kovan, "fetch", "-q", "--no-tags", "--no-recurse-submodules", "origin",
+                    "+refs/heads/%s:%s" % (dal(kovan), UZAK), izin=True)
+        if "cannot lock ref" not in sonuc.stderr:  # başka bir hivemind komutu (nöbetçi, bekleyen 'oku') aynı anda indirdi
+            break
     if sonuc.returncode:
         if "couldn't find remote ref" not in sonuc.stderr:
             raise git_hatasi("kovan indirilemedi", sonuc)
@@ -1533,8 +1536,15 @@ def komut_kur(a):
         git(kovan, "config", "--local", "hivemind.adres", adres)
     else:
         kovan = kovan_yolu(kovan)
-        if a.adres and adres_dogrula(a.adres) != ayar(kovan, "hivemind.adres"):
-            raise Hata("bu kovan başka bir adrese bağlı; başka bir depo için yeni bir klasör ver")
+        if a.adres and (adres := adres_dogrula(a.adres)) != ayar(kovan, "hivemind.adres"):
+            if ayar(kovan, "hivemind.ad"):
+                raise Hata("bu kovan başka bir adrese bağlı; başka bir depo için yeni bir klasör ver")
+            # Ad en son yazılır: o adresle kurulum hiç bitmedi (yanlış yazılmış olabilir), düzeltilen adres geçer.
+            # Önce eski depodan kalanlar gider, adres en son yazılır: yarıda kesilirse aynı komut baştan yapar.
+            git(kovan, "config", "--local", "--unset-all", "hivemind.dal", izin=True)
+            git(kovan, "update-ref", "-d", UZAK)
+            git(kovan, "config", "--local", "remote.origin.url", adres)
+            git(kovan, "config", "--local", "hivemind.adres", adres)
         if ayar(kovan, "hivemind.ad") not in ("", a.ad):
             raise Hata("bu kovanda adın zaten kayıtlı ve değiştirilemez; eski mesajların o adı taşıyor")
     kovan = kovan.resolve()

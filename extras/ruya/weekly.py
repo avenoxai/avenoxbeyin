@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import time
 import unicodedata
 
 if __package__:
@@ -178,10 +179,22 @@ def _records(path):
             raise ValueError("Döküm güncelleniyor. Tekrar deneyin.")
 
 
+def _settled(path):
+    """All rows of a transcript. An open session may write while its file is read, so look again."""
+    for wait in (0.2, 0.5, 1):
+        try:
+            return list(_records(path))
+        except ozet.DosyaHatasi:
+            raise
+        except ValueError:
+            time.sleep(wait)
+    return list(_records(path))
+
+
 def _mask(text):
     clean = unicodedata.normalize("NFKC", text)
     # Omit the whole message on a match, including any trailing lines.
-    if PRIVATE.search(clean) or RISK.search(clean) or ozet.gizli_var(clean):
+    if PRIVATE.search(clean) or ozet.KAYDETME.search(clean) or RISK.search(clean) or ozet.gizli_var(clean):
         return None
     clean = ozet.temiz(clean)
     if not clean or clean.startswith("<") or clean.lower().startswith(ozet.HOOK_ONEK):
@@ -203,7 +216,7 @@ def _scan(project, key, start, now, seen, allow_large, deferred):
         session = _digest(key, file.name)[:20]
         user, marked, part, last = False, False, [], None
         try:
-            records = list(_records(file))
+            records = _settled(file)
         except ValueError:
             # A damaged file untouched since the first lower bound holds nothing to review.
             # Raising for it would block every later review. The time is read now: a session that is
@@ -227,7 +240,7 @@ def _scan(project, key, start, now, seen, allow_large, deferred):
                 continue
             if role == "user" and safe != "":
                 # A message added while the answer is being written belongs to the same turn and keeps its mark.
-                marked = queued and marked or safe is None and bool(ozet.KAYDETME.search(text))
+                marked = queued and marked or safe is None and bool(ozet.KAYDETME.search(unicodedata.normalize("NFKC", text)))
             if not safe:
                 if safe is None and ts > start:
                     private += 1

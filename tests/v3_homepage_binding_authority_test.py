@@ -279,6 +279,22 @@ class HomepageBindingAuthorityTest(PageCase):
         self.assert_alias_spelling_writes_back(unicodedata.normalize('NFD', 'Özet.md'),
                                                unicodedata.normalize('NFC', 'Özet.md'))
 
+    def test_case_variant_selection_source_records_the_stored_name(self):
+        if not (self.vault / 'notes/banka.md').exists():
+            self.skipTest('this volume keeps the two spellings as different files')
+        request = self.payment()
+        request['selections'] = [selection('notes/banka.md', 'odeme_gunu')]
+        self.create(request, 'written')
+        self.assertEqual(json.loads(self.registry.read_bytes())['pages']['notes/Ana.md'],
+                         [dict(source='notes/Banka.md', record_id=record_id('notes/Banka.md'),
+                               field='facts.odeme_gunu', editable=True)])
+        self.edit('15', '20')
+        self.cli('sync')
+        self.assertEqual(self.facts()['odeme_gunu'], '20')
+        before = self.home.read_bytes()
+        self.assertEqual(self.create(request, 'unchanged')['source'], 'notes/Ana.md')
+        self.assertEqual(self.home.read_bytes(), before)
+
 
 if __name__ == '__main__':
     unittest.main()

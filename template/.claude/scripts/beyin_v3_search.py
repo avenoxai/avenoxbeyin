@@ -811,8 +811,8 @@ def search(store, query, project=None, audience="internal", statuses=None, limit
         part, more = more[:2 * limit], more[2 * limit:]
         still = {r["id"] for r in store._eligible(audience, project, records=[row[1] for row in part])[0]}
         part = [row for row in part if row[1]["id"] in still]
-        if any(_is_task(row[1]) and not row[1].keys().isdisjoint(TASK_SEARCH_FIELDS) for row in part):
-            # Secrets in the fields of a task stay here, and a note that only they brought.
+        if any(_is_task(row[1]) for row in part):
+            # Secrets in the title and the fields of a task stay here, and a note that only they brought.
             screen = store.task_screen()
             for row in part[:]:
                 shown = screen(row[1])

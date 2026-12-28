@@ -3,7 +3,7 @@ from pathlib import Path
 from contextlib import contextmanager, nullcontext, redirect_stdout
 from io import StringIO
 from unittest.mock import MagicMock, patch
-import json, unittest, tempfile, sys
+import json, os, unittest, tempfile, sys
 sys.path.append(str(Path(__file__).resolve().parent))
 import runner as r
 from test_weekly_jev import FakeClient
@@ -73,6 +73,17 @@ class Flow(unittest.TestCase):
                     scope=r.inputs("weekly",self.now.date(),self.now)[-1]
                 self.assertEqual(scope["chat_status"],type(cause or ValueError()).__name__)
 
+    def test_a_week_above_the_manual_limit_keeps_its_chat(self):
+        project=self.dest/"-Bahce"
+        project.mkdir()
+        (project/"demo.jsonl").write_text(json.dumps(dict(type="user",timestamp=self.now.isoformat(),
+                                                          message=dict(content="Vana ölçümü pazartesi.")))+"\n",encoding="utf8")
+        with patch.object(r,"PROJECT",project),patch.object(r.weekly,"LIMIT",1),patch.object(r.ozet,"motor",return_value=None), \
+             patch.object(r.notes_auto,"filter_messages",side_effect=lambda v,s,p,rows:rows), \
+             patch.object(r.notes_auto,"collect",return_value=([],{},{})):
+            scope=r.inputs("weekly",self.now.date(),self.now)[-1]
+        self.assertEqual((scope["chat_status"],scope["messages_seen"]),("ok",1))
+
     def test_a_too_deep_trace_keeps_its_cause(self):
         project,state=self.dest/"p",self.dest/"h"
         project.mkdir()
@@ -98,6 +109,25 @@ class Flow(unittest.TestCase):
             self.assertEqual(first,r.execute("weekly","run",self.now))
             self.assertEqual(first["status"],"ok")
             self.assertEqual(fn.call_count,1)
+
+    def test_a_run_waits_for_the_task_at_work_and_a_view_does_not(self):
+        other=r.lock(self.dest)
+        other.__enter__()
+        with patch.object(r,"run_review",return_value={}), \
+             patch.object(r,"sleep",side_effect=lambda _:other.__exit__(None,None,None)) as pause:
+            with self.assertRaises(OSError):
+                r.execute("view","view",self.now)
+            pause.assert_not_called()
+            self.assertEqual(r.execute("weekly","run",self.now)["status"],"ok")
+            pause.assert_called_once()
+        with patch.object(r,"sleep") as pause:
+            with patch("msvcrt.locking" if os.name=="nt" else "fcntl.flock",side_effect=OSError("no locks here")):
+                with self.assertRaisesRegex(OSError,"no locks"):  # waiting would not help
+                    r.execute("weekly","run",self.now)
+            pause.assert_not_called()
+            with r.lock(self.dest),self.assertRaises(OSError):  # and the wait has an end
+                r.execute("weekly","run",self.now)
+            self.assertEqual(pause.call_count,239)
 
     def test_view_retry_does_not_repeat_paid_job(self):
         with patch.object(r,"run_review",return_value={}) as job, \
@@ -267,7 +297,7 @@ class Flow(unittest.TestCase):
                     return dict(candidates=[dict(kind="learning",topic="Ölçüm günü",action="Takvimde göster.",
                                 reason="Günü kesinleşti.",source_ids=["msg1"],confidence="high")],audit=[])
                 reader.ask.side_effect=ask
-                with patch.object(r,"PROJECT",project),patch.object(r.ozet,"motor",return_value=None), \
+                with patch.object(r,"PROJECT",project),patch.object(r.ozet,"motor",return_value=None),patch.object(r.weekly,"LIMIT",1), \
                      patch.object(r.notes_auto,"collect",return_value=([],{},dict(eligible_passages=0,undated_documents=0,source_read_errors=0))), \
                      patch.object(r.notes_auto,"filter_messages",side_effect=lambda v,s,p,rows:[dict(m) for m in rows]), \
                      patch.object(r.notes_auto,"guard",return_value=True),patch.object(r.weekly,"preview",side_effect=preview), \
@@ -279,7 +309,7 @@ class Flow(unittest.TestCase):
                     self.assertEqual((self.dest/"REPORT.md").exists(),kept)
                     if kept:  # the packet can still be closed, and what came later is left for the next week
                         saved=r.load(self.dest/"packet.json")
-                        self.assertEqual(real(project,self.dest/"history",enabled=True,now=self.now)["batch"],saved["batch"])
+                        self.assertEqual(real(project,self.dest/"history",enabled=True,now=self.now,allow_large=True)["batch"],saved["batch"])
 
     def test_a_changed_batch_stays_refused_after_an_optional_reader_swallowed_the_first_refusal(self):
         # The Jev meter turns a refusal into "stopped" and the run goes on to its last look at the sources.

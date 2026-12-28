@@ -884,12 +884,6 @@ def rejected_dependents(records):
     superseded = resolve_supersedes(records)[0]
     by_id, by_path, by_name = _link_index(records)
 
-    def matches_for(key):
-        folded = _link_fold(key)
-        if not folded:
-            return []
-        return by_path.get(folded) or by_name.get(folded.rsplit("/", 1)[-1], [])
-
     dependents, ambiguous = {}, {}
     for record in records:
         if (_rejected_inference(record) or _status_word(record) in RETIRED_STATUSES or
@@ -901,7 +895,11 @@ def rejected_dependents(records):
             if len(found) == 1:
                 replaced.add(id(found[0]))
         for raw, key in _link_keys(record):
-            matches = matches_for(key)
+            matches = _supersedes_matches(key, {}, by_path, by_name, record.get("source", ""))
+            if not matches and not re.match(r"\[\[|[^\]]*\]\(\s*<?\.{0,2}/", raw):
+                # Obsidian also writes [Karar](Karar.md) for a note elsewhere and paths from the vault root.
+                written = _link_fold(key.removeprefix(posixpath.dirname(str(record.get("source", "")).replace("\\", "/")) + "/"))
+                matches = _supersedes_matches(written, {}, by_path, by_name)
             rejected = [match for match in matches if _rejected_inference(match) and match is not record]
             if not rejected:
                 continue
@@ -1995,22 +1993,25 @@ class MemoryStore:
 
     def task_screen(self):
         """A function that takes secrets out of the fields of a task before an explicit search shows them."""
-        redact = None
+        redact, withheld = None, ()
         try:
             from beyin_v3_preferences import read as read_preferences
             if not read_preferences(self.vault_root)["secret_filter"]:
                 return lambda record: record
+        except (ImportError, OSError, ValueError):
+            withheld = TASK_SEARCH_FIELDS  # invalid settings cannot safely expose these; the title is masked, it names the task
+        try:
             from beyin_v3_secrets import redact
         except (ImportError, OSError, ValueError):
-            pass  # standalone readers and invalid settings cannot safely expose these fields
+            pass  # standalone readers cannot safely expose the title either
 
         def screen(record):
             if not _is_task(record):
                 return record
             # Hand-edited Markdown can carry unscreened metadata in an existing index.
             record = dict(record)
-            for key in TASK_SEARCH_FIELDS:
-                if redact is None:
+            for key in ("title", *TASK_SEARCH_FIELDS):
+                if redact is None or key in withheld:
                     record.pop(key, None)
                 elif isinstance(record.get(key), str):
                     record[key] = redact(record[key], self.state_dir, preserve_status=True)[0]

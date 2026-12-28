@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import re
 from contextlib import closing
 import json
 from pathlib import Path
@@ -383,6 +384,19 @@ class TestCorpus(VaultFixture):
         sent = self.packets()
         for i, line in enumerate(private + public):
             self.assertEqual(f"kanarya{i}son" in sent, line in public, line)
+
+    def test_a_private_tag_in_the_text_keeps_its_paragraph_local(self):
+        for i, tag in enumerate(("özel", "GİZLİ", "hassas/aile", "iş/kişisel", "yayınlama")):
+            self.note(f"knowledge/Satir{i}.md", f"# Sera\n\n- Serbestnane ekildi.\n\n- Gizliorkide satıldı.\n- Lale açtı. #{tag}\n")
+            self.note(f"knowledge/Butun{i}.md", f"# Sera\n\n#sera #{tag}\n\n## Durum\nGizlilale açtı.\n")
+        self.note("knowledge/Baslik.md", "# Gizliad #gizli\n\nSerbestfide.\n\n## Gizlibölüm #özel\n\nSerbestnane.\n")
+        file = self.note("knowledge/Acik.md", "# Sera\n\nSerbestfide geldi. #sera\n\nVana bekliyor. #blocked\n\nGizlinane soldu. #özel")
+        sent = self.packets()
+        self.assertEqual(set(re.findall(r"Gizli\w+", sent)), set())
+        for text in ("Serbestnane", "Serbestfide", "#blocked"):
+            self.assertIn(text, sent)
+        ref = dict(path="knowledge/Acik.md", source_hash=hashlib.sha256(file.read_bytes()).hexdigest())
+        self.assertEqual([self.survey().allows([dict(ref, start=n, end=n)]) for n in (3, 5, 7)], [True, True, False])
 
     def assert_list_visibility(self, text, expected):
         rel = "knowledge/Sera.md"

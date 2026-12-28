@@ -151,6 +151,26 @@ class KanitDenetcisiTest(unittest.TestCase):
         self.assertIn('Outlook', cikti['reason'])
         self.assertEqual(self.olaylar()[-1]['sonuc'], 'bildirilmedi')
         self.assertEqual(self.calistir(self.dokum(yanit="Gmail boş; outlook'a ulaşılamadı.")), {})
+        # Son yanıt döküme henüz yazılmamış
+        self.assertEqual(self.calistir({**self.dokum(yanit='Bakıyorum.'), 'last_assistant_message': "Outlook'a ulaşılamadı."}), {})
+
+    def test_ayri_kaydedilen_parca_oncekinin_hatasini_gizlemez(self):
+        self.yaz_kurallar('engelle')
+        hata, gmail, duzeldi = {'Outlook': 'hata'}, {'Gmail': 'tamam'}, {'Outlook': 'tamam'}
+        for ad, kayitlar, sonuc in [
+                ('hata önce', [(5, hata), (7, gmail)], 'bildirilmedi'),
+                ('hata sonra', [(5, gmail), (7, hata)], 'bildirilmedi'),
+                ('dosyada ters sıra', [(7, gmail), (5, hata)], 'bildirilmedi'),
+                ('yeniden denendi', [(5, hata), (6, gmail), (7, duzeldi)], 'tamam'),
+                ('parçasız kayıt bütünü anlatır', [(5, hata), (7, {})], 'tamam'),
+                ('hata istekten önce', [(-5, hata), (7, gmail)], 'tamam')]:
+            with self.subTest(ad):
+                (self.durum / kanit.KANIT_DOSYASI).unlink(missing_ok=True)
+                for saniye, parcalar in kayitlar:
+                    self.kanit_yaz(self.istek_zamani + timedelta(seconds=saniye), parcalar)
+                cikti = self.calistir(self.dokum(yanit='Yeni mail yok.'))
+                self.assertEqual(self.olaylar()[-1]['sonuc'], sonuc)
+                self.assertEqual('Outlook' in cikti.get('reason', ''), sonuc == 'bildirilmedi')
 
     def kuyruk(self, yazi, saniye, koken='human', **ek):
         return {'type': 'attachment', 'timestamp': iso(self.istek_zamani + timedelta(seconds=saniye)), **ek,

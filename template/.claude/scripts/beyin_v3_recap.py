@@ -628,15 +628,19 @@ def _done_section(summary: dict) -> list[str]:
 
 def _pending_section(summary: dict) -> list[str]:
     lines = ['## Bekleyenler']
-    carried = 0
+    carried = topics = 0
     for item in summary['thread_nexts']:
         if item.get('carried'):
             carried += 1
             if carried <= MAX_SHOWN:
                 lines.append(_ensure_period(f'- Önceki oturumdan açık kalan iş: {item["next"]}'))
             continue
-        label = 'açık kalan iş' if item.get('open') else 'son madde' if item.get('last') else 'sıradaki adım'
-        lines.append(_ensure_period(f'- Açık konu "{item["topic"]}" için {label}: {item["next"]}'))
+        topics += 1
+        if topics <= MAX_SHOWN:  # like every other shown list, the rest is counted, not printed
+            label = 'açık kalan iş' if item.get('open') else 'son madde' if item.get('last') else 'sıradaki adım'
+            lines.append(_ensure_period(f'- Açık konu "{item["topic"]}" için {label}: {item["next"]}'))
+    if topics > MAX_SHOWN:
+        lines.append(f'- Ayrıca {topics - MAX_SHOWN} açık konu daha bulunuyor.')
     if carried > MAX_SHOWN:
         lines.append(f'- Önceki oturumlardan {carried - MAX_SHOWN} açık iş daha bulunuyor.')
     lines += _listed(summary['open_tasks'], _format_open_task_line,

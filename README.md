@@ -32,7 +32,7 @@ flowchart TB
 
 Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
 
-> **V3.42.3** Gizli notun izi web köprüsünden ve dosya kopyasından çıkmıyor, "kiram ne kadar" deyince Kira notu geliyor, alt satıra yazılan açık iş arşivde kaybolmuyor. 3.42 ile "Lab 4" diye sorunca lab 4 geliyor ve büyük kasada mesajlar hızlandı. [Sürüm notu](docs/v3/releases/3.42.3.md) · [Önceki sürüm](docs/v3/releases/3.42.2.md).
+> **V3.42.4** Görev başlığındaki anahtar maskeleniyor, `#gizli` paragraf Rüya araştırmasına gitmiyor, "bunu özetle" deyince konu kaybolmuyor. 3.42 ile "Lab 4" diye sorunca lab 4 geliyor ve büyük kasada mesajlar hızlandı. [Sürüm notu](docs/v3/releases/3.42.4.md) · [Önceki sürüm](docs/v3/releases/3.42.3.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum

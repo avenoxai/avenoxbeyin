@@ -42,6 +42,7 @@ from __future__ import annotations
 import argparse
 import base64
 import concurrent.futures as cf
+import contextlib
 import hashlib
 import html
 import http.client
@@ -298,8 +299,9 @@ def donusturucu():
 
 def _kos(command, timeout=120):
     try:
-        result = subprocess.run(command, capture_output=True, encoding='utf-8', errors='replace',
-                                timeout=timeout, check=False)
+        # ffmpeg açık stdin'i okur: döngüdeki listeyi yer, aynı anda çalışan birkaçı terminali yankısız bırakır.
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, encoding='utf-8',
+                                errors='replace', timeout=timeout, check=False)
     except (OSError, subprocess.SubprocessError) as exc:
         return False, type(exc).__name__
     return result.returncode == 0, (result.stderr or result.stdout or '').strip()[-300:]
@@ -560,8 +562,11 @@ class Cikti:
         self.out = Path(out).expanduser()
         self.yol = yol
         self.lock = threading.Lock()
-        self.rows = {}
-        self.runs = []
+        self.elle = {}  # --yeniden başlarken duran, elle konmuş ya da düzenlenmiş dosyaların md5'i
+        self.oku()
+
+    def oku(self):
+        self.rows, self.runs = {}, []
         path = self.out / 'manifest.json'
         if path.exists():
             try:
@@ -598,7 +603,8 @@ class Cikti:
 
     def kaydet(self, row=None):
         if row is not None and row.get('durum') == 'hata':
-            row['md5'] = self.dosya_md5(row['id'])  # hata anında duran dosya; sonradan konan bundan ayrılsın
+            md5 = self.dosya_md5(row['id'])  # hata anında duran dosya; sonradan konan bundan ayrılsın
+            row['md5'] = None if md5 == self.elle.get(row['id']) else md5  # kişinin dosyası: korunan_md5 yine korusun
         with self.lock:
             if row is not None:
                 self.rows[row['id']] = row
@@ -646,7 +652,7 @@ class Cikti:
                 row.get('yol', ''), row.get('durum', ''),
                 f'{size[0]}x{size[1]}' if size else '', row.get('hata', '')) if x))
             png = self.out / row.get('dosya', f'{rid}.png')
-            if png.is_file() and row.get('durum') != 'hata':
+            if png.is_file() and (row.get('durum') != 'hata' or size):  # ölçüsü yazılı: durdurulan koşudan önceki görsel
                 src = html.escape(row.get('onizleme') or row.get('dosya', f'{rid}.png'))
                 href = html.escape(row.get('dosya', f'{rid}.png'))
                 body = f'<a href="{href}"><img loading="lazy" src="{src}" alt="{html.escape(rid)}"></a>'
@@ -714,12 +720,38 @@ def bitir_satir(cikti, row, png, started):
     return row
 
 
-def calistir(jobs, cikti, yol, paralel, force, worker, run_info):
-    """Ortak koşu döngüsü: atlama, paralellik, anında kayıt, kopya denetimi, galeri."""
+@contextlib.contextmanager
+def klasor_kilidi(out):
+    """Bir klasörde tek koşu: ikincisi sürmekte olan işleri bir daha (ücretle) üretir, manifest'i ezerdi.
+    İşletim sistemi kilididir, süreç ölünce kendiliğinden kalkar."""
+    with open(out / '.kosu.kilit', 'ab') as handle:
+        try:
+            if os.name == 'nt':
+                import msvcrt
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except (BlockingIOError, PermissionError):
+            die(f'{out} klasöründe başka bir koşu sürüyor; bitmesini bekle ya da yeni bir --out ver')
+        except OSError:  # kilit tutmayan dosya sistemi (bazı ağ sürücüleri): kilitsiz sürer
+            pass
+        yield
+
+
+def calistir(jobs, cikti, *kosu):
     out = cikti.out
     if (out / 'manifest.json').is_dir():
         die(f"{out / 'manifest.json'} bir dosya değil, klasör; başka yere taşı ya da yeni bir --out ver")
     out.mkdir(parents=True, exist_ok=True)
+    with klasor_kilidi(out):
+        cikti.oku()  # kilidi beklerken biten koşunun kayıtları silinmesin
+        return _kosu(jobs, cikti, *kosu)
+
+
+def _kosu(jobs, cikti, yol, paralel, force, worker, run_info):
+    """Ortak koşu döngüsü: atlama, paralellik, anında kayıt, kopya denetimi, galeri."""
+    out = cikti.out
     (out / 'istek').mkdir(exist_ok=True)
     todo = []
     for job in jobs:
@@ -733,6 +765,7 @@ def calistir(jobs, cikti, yol, paralel, force, worker, run_info):
             if finished and old.get('md5') and old['md5'] != md5:
                 print(f"  uyarı {job['id']}: dosya üretimden sonra değişmiş, üstüne yazılmadı (yeniden üretmek "
                       f"için --yeniden)", file=sys.stderr)
+                old.pop('onizleme', None)  # değişmeden önceki görselin kopyası; galeri dosyanın kendisini göstersin
             if not finished:
                 row = satir(job, yol)
                 bitir_satir(cikti, row, out / row['dosya'], time.monotonic())
@@ -745,6 +778,10 @@ def calistir(jobs, cikti, yol, paralel, force, worker, run_info):
                 row.update(durum='atlandi', md5=md5)
                 cikti.kaydet(row)
             continue
+        if force:
+            md5, old = cikti.korunan_md5(job['id']), cikti.rows.get(job['id'], {})
+            if md5 and (old.get('durum'), old.get('md5')) != ('tamam', md5):
+                cikti.elle[job['id']] = md5
         todo.append(job)
     started = time.monotonic()
     run = {'yol': yol, 'baslangic': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'is_sayisi': len(jobs),
@@ -762,6 +799,8 @@ def calistir(jobs, cikti, yol, paralel, force, worker, run_info):
 
     pool = cf.ThreadPoolExecutor(max_workers=max(1, paralel))
     futures, eski_isleyiciler = [], {}
+    # Aynı komut --yeniden ile biten işleri de baştan (yeniden ücretle) üretir.
+    tekrar = f"aynı komutu {'--yeniden olmadan' if force else 'yeniden'} çalıştır"
     # İşleyici ajanları hemen durdurur. Havuzun kilidi eldeyken istisna yükseltmek kilidi
     # bırakmadan çıkabileceği için Sonlandirildi'yi havuz kapandıktan sonra yükselt.
     DURDURMA['ertele'] = True
@@ -786,14 +825,20 @@ def calistir(jobs, cikti, yol, paralel, force, worker, run_info):
             if DURDURMA['basladi']:
                 try:  # terminal kapandıysa (SIGHUP) yazmak hata verir; temizlik yine sürmeli
                     print('durduruluyor: yeni istek gönderilmez, yolda olanlar bitince çıkılır. Biten işler '
-                          'kaydedilir, aynı komutla kalanlar üretilir', file=sys.stderr)
+                          f'kaydedilir, kalanlar için {tekrar}', file=sys.stderr)
                 except (OSError, ValueError):
                     pass
             # İlk durdurmada yoldaki API isteğini bekle. İkincisi hemen çıkar.
             pool.shutdown(wait=True, cancel_futures=True)
             kayitli = {id(r) for r in results}
-            for future in futures:  # durdurma sırasında biten işler de manifest'e girsin
-                if future.done() and not future.cancelled():
+            for job, future in zip(todo, futures):  # durdurma sırasında biten işler de manifest'e girsin
+                if future.cancelled():
+                    if force:  # eski görsel duruyor: sonraki koşu bu işi bitmiş saymasın
+                        row = dict(cikti.rows.get(job['id']) or satir(job, yol))  # ölçüsü ve ödenen tutar kalsın
+                        if job['id'] in cikti.elle:
+                            row.pop('onizleme', None)
+                        cikti.kaydet(_hata(row, 'gönderilmedi: koşu durduruldu'))
+                elif future.done():
                     row = future.result()
                     if id(row) not in kayitli:
                         cikti.kaydet(row)
@@ -814,10 +859,10 @@ def calistir(jobs, cikti, yol, paralel, force, worker, run_info):
     if not donusturucu()[0]:
         print('not: JPG dönüştürücü yok (ffmpeg ya da macOS sips); önizleme yapılmadı, galeri PNG gösterir')
     if failed:
-        print('hatalı işler (aynı komutu yeniden çalıştır, tamamlananlar atlanır): ' + ', '.join(failed))
+        print(f'hatalı işler ({tekrar}, tamamlananlar atlanır): ' + ', '.join(failed))
     if duplicates:
         print('UYARI aynı görsel birden çok işte, kopya sayıldı: ' + ', '.join(duplicates)
-              + ' (yeniden çalıştır; tekrar olursa --paralel 1 ile)')
+              + f' ({tekrar}; tekrar olursa --paralel 1 ile)')
     return 1 if failed or duplicates else 0
 
 
@@ -874,11 +919,16 @@ def api_call(job, key, base, timeout, durdur):
                                      headers={'Authorization': 'Bearer ' + key, 'Content-Type': kind})
         try:
             with ac(req, timeout) as resp:
-                return json.loads(resp.read()), None
+                try:
+                    data = resp.read()
+                except (OSError, http.client.HTTPException) as exc:  # görsel üretildi: kendiliğinden ikinci kez istenmez
+                    return None, (f'yanıt yolda kesildi ({type(exc).__name__}); görsel ücretlendirilmiş olabilir. '
+                                  'Yeniden üretilirse yeniden ücret yazılabilir')
+                return json.loads(data), None
         except urllib.error.HTTPError as exc:
             try:
                 err = json.loads(exc.read()).get('error')
-            except (ValueError, AttributeError, OSError):
+            except (ValueError, AttributeError, OSError, http.client.HTTPException):
                 err = {}
             finally:
                 exc.close()
@@ -895,7 +945,7 @@ def api_call(job, key, base, timeout, durdur):
                 return None, last
             if exc.code not in RETRY_STATUS:
                 return None, last
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, http.client.HTTPException) as exc:
             last = f'bağlantı hatası ({type(exc).__name__})'
         if attempt < len(BACKOFF) and KESILDI.wait(BACKOFF[attempt]):
             return None, 'gönderilmedi: koşu durduruldu (Ctrl-C)'

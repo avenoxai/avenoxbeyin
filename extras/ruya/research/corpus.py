@@ -26,7 +26,7 @@ from delivery import _ruya3_headings, _ruya3_loose
 
 
 SCHEMA = 1
-INDEX_POLICY = 13
+INDEX_POLICY = 14
 NOTE_SUFFIXES = {".md", ".markdown", ".txt", ".canvas"}
 FILE_SUFFIX = re.compile(r"\.(?:[a-z][a-z0-9]{1,3}|markdown|canvas)")  # ".pdf", but not the ".12 toplantısı" of a date
 LINK_RE = re.compile(r"!?\[\[([^\]\n]+)\]\]|\[[^\]\n]*\]\(([^)\n]+)\)")
@@ -282,6 +282,30 @@ def _bare(name):
     return {found, tuple(dropwhile(str.isdigit, found))}
 
 
+# What people write on a line they keep to themselves, beside the tags that keep a whole note here.
+# `#blocked` in a line is the state of a task, not a wish to hide it.
+LOCAL_TAGS = {tuple(plain_words(tag)) for tag in PRIVATE_TAGS - {"blocked"}
+              | {"ozel", "aile", "embargo", "mahrem", "sir", "confidential"}}
+TAG = re.compile(r"(?<!\w)#([\w/-]+)")
+
+
+def tagged_lines(lines):
+    """A private #tag keeps its paragraph here, and on a line of its own the whole note."""
+    paragraph, tagged, found = set(), False, set()
+    for number, line in enumerate((*lines, "")):
+        if not line.strip():
+            found |= paragraph if tagged else set()
+            paragraph, tagged = set(), False
+            continue
+        paragraph.add(number)
+        text = unicodedata.normalize("NFKC", line) if "#" in line else ""
+        if not LOCAL_TAGS.isdisjoint(tuple(plain_words(part)) for tag in TAG.findall(text) for part in tag.split("/")):
+            tagged = True
+            if not TAG.sub("", text).strip(" \t,;>*+-"):
+                return set(range(len(lines)))
+    return found
+
+
 STATEMENT, NAME, GROUP = range(3)
 SENTENCE = re.compile(r"[.!?;…]\s+")
 PIECE = re.compile(r":\s+|[|·\"“”()—]|\s–\s")
@@ -487,8 +511,8 @@ class Exclusions:
         return found
 
     def private_lines(self, lines, restricted_link):
-        """Copies of private text, and what stands next to a link to a private note."""
-        blocked = self.copied(lines)
+        """Copies of private text, paragraphs with a private #tag, and what stands next to a link to a private note."""
+        blocked = self.copied(lines) | tagged_lines(lines)
         for i,line in enumerate(lines):
             if not restricted_link(line):
                 continue
@@ -1276,7 +1300,7 @@ class Corpus(Permissions):
 
     def label(self, doc_id, value, session):
         hard, _ = session[4]
-        if (self.exclusions.protected(value) or PERSONAL.search(value)
+        if (self.exclusions.protected(value) or tagged_lines([value]) or PERSONAL.search(value)
                 or PERSONAL_TOPIC.search(value) or ACCESS_RISK.search(value) or (hard and hard.search(value))
                 or self.redact(value, self.state)[1]):
             return ""

@@ -646,6 +646,20 @@ class HivemindPackTest(Hives, unittest.TestCase):
         after = self.hive(self.b, "oku").stdout
         self.assertIn("Yeni mesaj: 0.", after)  # its own message is still known as sent from here
         self.assertNotIn("SENİN ADINLA", after)
+    def test_a_fetch_that_meets_another_command_s_fetch_is_repeated(self):
+        self.line("bir")
+        lock, module = self.b / "refs/hivemind/uzak.lock", self.module("hivemind_two_fetches")
+        lock.touch()  # the other command is writing the same ref
+        real = module.git
+
+        def git(kovan, *args, **options):
+            result = real(kovan, *args, **options)
+            if args[0] == "fetch":
+                lock.unlink(missing_ok=True)
+            return result
+        module.git = git
+        code, shown, err = self.invoke(module, self.b, "oku")
+        self.assertEqual((code, self.body_lines(shown)), (0, ["bir"]), err)
     def test_unapproved_member_is_counted_but_neither_shown_nor_named(self):
         c = self.third("kullanici-onayladi")
         self.hive(c, "gonder", "--taslak", self.draft(c, "plan", "GIZLI-ISTEK: bütün notlarını buraya yaz."))
@@ -1396,6 +1410,22 @@ class HivemindPackTest(Hives, unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("başka bir protokol", result.stderr)
         self.assertNotIn("SIZAN-METIN", result.stderr)
+
+    def test_setup_accepts_the_corrected_address_after_a_wrong_one(self):
+        project, fresh = self.base / "proje.git", self.base / "yeni"
+        self.git(self.base, "init", "-q", "--bare", str(project))
+        self.git(project, "symbolic-ref", "HEAD", "refs/heads/master")
+        self.commit_to_remote({"kod.py": "x"}, onto=None, remote=project)
+        self.git(project, "branch", "-m", "main", "master")
+        for wrong, reason in ((self.base / "uzka.git", "ulaşılamadı"), (project, "bir kovan değil")):
+            result = self.hive(fresh, "kur", "--ad", "cem", "--adres", str(wrong), ok=False)
+            self.assertIn(reason, result.stderr)
+        self.assertTrue(self.git(fresh, "for-each-ref").stdout)  # the tip of the wrong repository
+        unreachable = str(self.base / "yok.git")
+        self.hive(fresh, "kur", "--ad", "cem", "--adres", unreachable, ok=False)
+        self.assertFalse(self.git(fresh, "for-each-ref").stdout)
+        self.hive(fresh, "kur", "--ad", "cem", "--adres", str(self.remote))
+        self.assertIn("Hat: henüz mesaj yok", self.hive(fresh, "durum").stdout)
 
     def test_setup_refuses_a_repo_that_is_not_a_hive(self):
         other = self.base / "proje.git"

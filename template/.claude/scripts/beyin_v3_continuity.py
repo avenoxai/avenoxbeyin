@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import time
 import unicodedata
 
@@ -29,16 +30,19 @@ ACTIONS = _tokens('yap et incele araştır kurcala takıl dene test anlat raporl
 DEICTIC = _tokens('onu bunu şunu aynı şekilde bizimkinde bizimkini biraz birlikte beraber '
                  'bunun onun bunları onları orada böyle sonra şimdi daha da peki it that '
                  'this those same together further then more')
-GENERIC = _tokens('genel fayda faydaları faydalarını sonuç sonucu detay ayrıntı nasıl olur '
+GENERIC = _tokens('genel fayda faydaları faydalarını sonuç sonucu detay ayrıntı kısaca nasıl olur '
                  'eder misin yapar mısın acaba lütfen general benefits result details please')
 FAREWELL = _tokens('teşekkür teşekkürler sağol görüşürüz teşekkür ederim thanks goodbye bye')
 SHIFT = _tokens('başka farklı konu instead unrelated')
 NON_TOPIC = ACTIONS | DEICTIC | GENERIC
+# By their spelling: the stems of özetle and çevir are also those of the nouns özet and çeviri, which name a note.
+COMMAND = re.compile(r'(?<!\w)(?:(?:özetle|listele)(?:(?:r|yebilir) misin)?|'
+                     r'(?:düzelt|çevir|sadeleştir)(?:(?:ir|ebilir) misin)?|kısalt(?:(?:ır|abilir) m[ıi]s[ıi]n)?)(?!\w)', re.I)
 
 
 # Keep exact spelling to distinguish şunu from Sunu and onu from ONU.
 _OBJECTS = frozenset('bunu onu şunu bunları onları şunları buna ona şuna bunlara onlara şunlara'.split())
-_MODIFIERS = frozenset('da de bir biraz daha tekrar ayrıca şimdi lütfen peki tamam evet'.split())
+_MODIFIERS = frozenset('da de bir biraz daha tekrar ayrıca şimdi lütfen peki tamam evet kısaca kısa basit sade'.split())
 _ACTIONS = frozenset({
     'yap', 'yapalım', 'yapar mısın', 'yapabilir misin', 'uygula', 'uygular mısın',
     'bak', 'bakar mısın', 'kontrol et', 'test et', 'test eder misin', 'incele', 'dene', 'dener misin',
@@ -47,7 +51,17 @@ _ACTIONS = frozenset({
     'bakabilir misin', 'açabilir misin', 'anlatabilir misin', 'açıklayabilir misin',
     'detaylandırabilir misin', 'inceleyebilir misin', 'uygulayabilir misin',
     'deneyebilir misin', 'gösterebilir misin', 'kontrol eder misin', 'kontrol edebilir misin',
+    'özetle', 'özetler misin', 'özetleyebilir misin', 'düzelt', 'düzeltir misin', 'düzeltebilir misin',
+    'tamamla', 'tamamlar mısın', 'tamamlayabilir misin', 'listele', 'listeler misin', 'listeleyebilir misin',
+    'çevir', 'çevirir misin', 'çevirebilir misin', 'kısalt', 'kısaltır mısın', 'kısaltabilir misin',
+    'sadeleştir', 'sadeleştirir misin', 'sadeleştirebilir misin',
 })
+
+
+def _topic_words(query):
+    """The words that name a topic, and whether the prompt has a command that is known by its spelling."""
+    rest, commands = COMMAND.subn(' ', unicodedata.normalize('NFC', query))
+    return _tokens(rest) - STOPWORDS - NON_TOPIC, bool(commands)
 
 
 def _literal_object(query):
@@ -164,7 +178,8 @@ def resolve(store, harness, session, query, local, *, budget_chars, project=None
     saved = _read(_path(store, harness, session), now)
     if saved is None or (project is not None and saved['project'] != project):
         return local, False
-    continuation = bool(terms & DEICTIC or terms & ACTIONS) and len(terms) <= 16
+    unknown, commanded = _topic_words(query)
+    continuation = bool(commanded or terms & DEICTIC or terms & ACTIONS) and len(terms) <= 16
     if not plain and (not continuation or (terms & DEICTIC and _literal_object(query))):
         return local, False
     try:
@@ -175,7 +190,6 @@ def resolve(store, harness, session, query, local, *, budget_chars, project=None
         return local, False
     selected, evidence = [], {}
     screen = store.task_screen()
-    unknown = terms - NON_TOPIC
     for record, ref in zip(records, saved['refs']):
         restored = _restore(record, ref)
         if restored is None:
@@ -227,7 +241,7 @@ def remember(store, harness, session, query, delivered, *, inherited=False, now=
     project = next(iter(projects), None)
     if (not terms or terms & (FAREWELL | SHIFT) or not records or len(projects) != 1
             or project is not None and not isinstance(project, str)
-            or not terms - NON_TOPIC and not _delivered_literal(query, records)):
+            or not _topic_words(query)[0] and not _delivered_literal(query, records)):
         remove_file(path)
         return
     now = time.time() if now is None else now
