@@ -1,4 +1,3 @@
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -7,15 +6,12 @@ import sys
 import tempfile
 import unittest
 
-MODULE = Path(__file__).resolve().parents[1] / 'template/.claude/scripts/beyin_v3_launchers.py'
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'template/.claude/scripts'))
+import beyin_v3_launchers as module
 
 
 class LauncherTest(unittest.TestCase):
     def test_launcher_uses_vault_path_and_preserves_exit_status(self):
-        self.assertTrue(MODULE.exists(), 'Portable launcher planner must be implemented')
-        spec = importlib.util.spec_from_file_location('test_v3_launchers_module', MODULE)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
         self.assertEqual(module._powershell_literal("O'Brien ‘d’ ‚e‛"), "'O''Brien ‘‘d’’ ‚‚e‛‛'")
         with tempfile.TemporaryDirectory(prefix='beyin-launcher-') as temp:
             vault = Path(temp) / "Beyin Ölçüm & D’Angelo ‘Notlar’ ‚Ek‛ 'Plan'"
@@ -36,7 +32,7 @@ class LauncherTest(unittest.TestCase):
             if sys.platform.startswith('linux'):
                 desktop = next(body.decode('utf-8') for name, body in plans.items() if name.endswith('.desktop'))
                 self.assertIn('Terminal=true', desktop)
-                self.assertIn(str(vault), desktop)
+                self.assertIn(str(vault.resolve()), desktop)
 
 
 if __name__ == '__main__':

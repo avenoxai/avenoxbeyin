@@ -1,9 +1,4 @@
-"""One input table for every surface that names a note without a usable frontmatter title.
-
-`context --list`, the generated homepages, the web view, recap, both triage reports, the audit
-and the knowledge MOC each choose a title. They may differ in what they accept (any heading, only
-an H1, the first text line), never in what a heading, a tag line or a fenced comment is.
-"""
+"""Which heading or line names a note across search, review and display surfaces."""
 from datetime import date
 import json
 from pathlib import Path

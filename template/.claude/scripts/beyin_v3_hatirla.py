@@ -1,34 +1,11 @@
 #!/usr/bin/env python3
-"""Hatırla: the second verb on the Yakala hotkey. Search privately, preview one passage, copy it.
+"""Hatırla opens blank and searches as the vault owner, including private notes.
 
-Yakala brings a selection into the vault; Hatırla gives one remembered passage back to the
-app in front of the person, with no agent and no plugin in between.
-
-- Opening the window shows an empty field: no recent titles, no counts (it may be on a shared screen).
-- Opening the window brings the index up to date in the background with the vault's own sync
-  (the engine `beyin.py sync` and the hooks run), then runs the current query again: a person who
-  uses no agent still finds what Yakala captured a minute ago. If that refresh cannot run, the
-  window says so in one line and searches the index it has.
-- Search is the existing read-only retrieval with its trust, sensitive-folder, rejection and
-  freshness gates: no second index, no counters, no worker. The person at the window
-  owns the vault, so the audience is the owner's: notes marked private, which include what
-  Yakala captured from the clipboard, are found and carry an "özel" tag.
-- What this promises, and what it does not: Beyin's supported doors (the `context` CLI, which
-  still accepts only public and internal; the hooks; the listener's IPC) never return private
-  records, and a release through this window is logged. These functions are ordinary Python in
-  the vault: a program running as the same user with file access can import them, or simply
-  read the private Markdown files, which are plain text. Hatırla neither adds to nor removes
-  from that reach. A real boundary needs the vault outside that program's sandbox, not a hidden
-  helper here.
-- Kopyala is a release. It re-checks the record through the engine's current eligibility,
-  reserves a durable line in a machine-local log, puts exactly the shown passage on the clipboard
-  and marks the line copied: opaque record id, content hash, time, "copied to clipboard". Never the
-  passage, the query or the note's path (Yakala names a card after the captured text). Beyin
-  cannot know where the text is pasted and does not claim to.
-
-Everything above the window section is plain functions, tested without a GUI.
+Only Kopyala releases text. Recheck the record and reserve a durable log entry first.
+Keep passages, queries and paths out of that log (card names can contain text).
+No other door (the context command, the hooks, the listener) may return private notes.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -63,11 +40,11 @@ LOG_DAYS = 90
 LOCK_SECONDS = 30  # Allow concurrent windows to finish durable log replacements on slow disks.
 RESERVED, COPIED, FAILED = 'kopyalaniyor', 'panoya_kopyalandi', 'kopyalanamadi'
 CLIP_TIMEOUT = 5
-NO_TK = ('Hatirla penceresi icin bu Python\'da tkinter gerekli; burada pencere acilamiyor. '
-         'Terminalden aramak icin: beyin.py context "iki kelime"')
-NO_TK_START = ('Hatirla penceresi acilamadi: tkinter var ama Tk baslatilamadi. '
-               'Terminalden aramak icin: beyin.py context "iki kelime"')
-NO_CLIPBOARD_TOOL = 'Panoya kopyalamak icin wl-copy, xclip ya da xsel gerekli.'
+NO_TK = ('Hatırla penceresi için bu Python\'da tkinter gerekli; burada pencere açılamıyor. '
+         'Terminalden aramak için: beyin.py context "iki kelime"')
+NO_TK_START = ('Hatırla penceresi açılamadı: tkinter var ama Tk başlatılamadı. '
+               'Terminalden aramak için: beyin.py context "iki kelime"')
+NO_CLIPBOARD_TOOL = 'Panoya kopyalamak için wl-copy, xclip ya da xsel gerekli.'
 
 
 class Changed(ValueError):
@@ -85,12 +62,10 @@ def _engine():
 
 
 def clean_query(text):
-    """One line, single spaces, bounded: what the person typed, as the search reads it."""
     return re.sub(r'\s+', ' ', str(text or '')).strip()[:QUERY_CHARS]
 
 
 def source_line(record):
-    """`Title · folder/note.md`: where the passage lives, in words the owner recognises."""
     source = str(record.get('source') or '')
     title = str(record.get('title') or '').strip() or Path(source).stem
     return title + ' · ' + source if source and title != source else source or title
@@ -116,17 +91,9 @@ def _around(text, start, end):
 
 
 def excerpt(engine, record, query, shown=''):
-    """The passage around the snippet the engine already matched for this row.
-
-    The row snippet is centred on the engine's own terms (typo fixes and roots included), so the
-    passage widens that snippet instead of matching the raw query again. Without a usable
-    snippet the passage is centred on the query, as `context --list` centres its rows.
-    """
+    """Widen the matched snippet, including typo and root matches. Fall back to the query."""
     text = str(record.get('text') or '')
-    words = str(shown or '').strip()
-    words = words[3:] if words.startswith('...') else words
-    words = words[:-3] if words.endswith('...') else words
-    words = words.split()
+    words = str(shown or '').strip().removeprefix('...').removesuffix('...').split()
     if words:
         found = re.search(r'\s+'.join(re.escape(word) for word in words), text)
         if found:
@@ -136,12 +103,7 @@ def excerpt(engine, record, query, shown=''):
 
 
 def search(vault, state, query, limit=RESULT_LIMIT, engine=None):
-    """Read-only search over the whole vault for its owner.
-
-    Returns {'status': 'bos' | 'dizin_yok' | 'tamam', 'sonuclar': [...]}. Each result carries
-    what the window shows (title, source line, row snippet, passage, private tag) and what
-    Kopyala re-checks (id, source, content hash, revision). Nothing is written anywhere.
-    """
+    """Read-only owner search. Kopyala needs the source, content hash and revision too."""
     query = clean_query(query)
     if not query:
         return {'status': 'bos', 'sonuclar': []}
@@ -169,14 +131,7 @@ def search(vault, state, query, limit=RESULT_LIMIT, engine=None):
 
 
 def refresh(vault, state, engine=None):
-    """Bring the index up to date with the vault's own sync engine. Never raises.
-
-    Returns {'status': 'guncel'}, {'status': 'kismen', 'neden': ...} when the sync ran but skipped
-    something (a note it could not read, unresolved merge markers: `degraded`), or
-    {'status': 'guncellenemedi', 'neden': ...}: a state folder that cannot be written, a sync another
-    process holds past the database's busy timeout, or any other error leaves the existing index in
-    place for the search.
-    """
+    """Sync in the background. On failure the window keeps searching the existing index."""
     try:
         _engine() if engine is None else engine
         from beyin_v3_sync import SyncEngine
@@ -192,24 +147,18 @@ def refresh(vault, state, engine=None):
 
 
 def same_results(old, new):
-    """True when a refreshed search shows exactly what is on screen (ids, sources, hashes, passages)."""
     keys = ('id', 'kaynak', 'surum', 'revizyon', 'ozel', 'alinti')
     return [tuple(r.get(k) for k in keys) for r in old] == [tuple(r.get(k) for k in keys) for r in new]
 
 
 def row_text(result):
-    """One list row: the private tag first, so it is seen before anything is copied."""
     return ('  özel · ' if result.get('ozel') else '  ') + result['baslik'][:60] + '   ·   ' + result['ozet'][:80]
 
 
 # ---------------------------------------------------------------- release
 
 def still_current(vault, state, result, engine=None):
-    """True when the engine, now, would still deliver this record with the bytes that were shown.
-
-    Same id, source, content hash and revision, through the current eligibility gates (trust,
-    sensitive folders, rejection, source freshness, homepage policy) and not superseded.
-    """
+    """Require the same source, hash and revision through all eligibility and supersession gates."""
     engine = engine or _engine()
     try:
         store = engine.MemoryStore(Path(state), Path(vault), read_only=True)
@@ -267,30 +216,22 @@ def _locked(path):
 
 
 def _kept(lines, now):
-    """Lines that stay: an entry older than LOG_DAYS goes, then the newest LOG_KEEP - 1 remain.
-
-    A reservation younger than LOG_DAYS is never cut by the count limit: another window may be
-    between its reservation and its settlement. A line that cannot be read is not dropped for
-    being unreadable; only the count limit removes it.
-    """
+    """Reserve one slot. Live reservations survive the count limit until settled or expired."""
     oldest, kept, live = now - timedelta(days=LOG_DAYS), [], set()
-    for index, line in enumerate(lines):
-        try:
+    for line in lines:
+        with suppress(ValueError, KeyError, TypeError, AttributeError):
             entry = json.loads(line)
             when = datetime.fromisoformat(entry['zaman'])
             if when.tzinfo is not None and when < oldest:
                 continue
             if entry.get('eylem') == RESERVED:
                 live.add(len(kept))
-        except (ValueError, KeyError, TypeError, AttributeError):
-            pass
         kept.append(line)
     cut = max(0, len(kept) - (LOG_KEEP - 1))
     return [line for index, line in enumerate(kept) if index >= cut or index in live]
 
 
 def _fsync_directory(folder):
-    """Make a rename durable on POSIX; Windows has no directory handle to flush this way."""
     if os.name == 'nt':
         return
     descriptor = os.open(str(folder), os.O_RDONLY)
@@ -301,8 +242,7 @@ def _fsync_directory(folder):
 
 
 def _durable_replace(source, destination, kernel32=None):
-    """os.replace, written through to disk on Windows (MOVEFILE_WRITE_THROUGH): the folder flush
-    POSIX gets from _fsync_directory has no handle-based equivalent there."""
+    """Windows needs MOVEFILE_WRITE_THROUGH in place of directory fsync."""
     if os.name != 'nt' and kernel32 is None:
         os.replace(source, destination)
         return
@@ -316,21 +256,17 @@ def _durable_replace(source, destination, kernel32=None):
         raise ctypes.WinError(ctypes.get_last_error())
 
 
-def _read_lines(path):
-    """JSONL lines split on '\\n' alone: U+2028 and friends inside a JSON string are not line ends."""
-    return [line for line in path.read_bytes().decode('utf-8-sig').split('\n') if line.strip()]
-
-
 def _change_log(state, change):
     """Read, change and atomically replace the log under its lock. Only a missing log is empty."""
     path = log_path(state)
     with _locked(path):
         try:
-            lines = _read_lines(path)
+            # Split only on LF. U+2028 is valid inside a JSON string.
+            lines = [line for line in path.read_bytes().decode('utf-8-sig').split('\n') if line.strip()]
         except FileNotFoundError:
             lines = []
         except UnicodeDecodeError as exc:
-            raise OSError('Hatirla kaydi okunamadi: ' + str(exc)) from None
+            raise OSError('Hatırla kaydı okunamadı: ' + str(exc)) from None
         lines = change(lines)
         temporary = path.with_name('.' + path.name + '.' + str(os.getpid()) + '.tmp')
         try:
@@ -354,11 +290,7 @@ def reserve(state, result, now=None):
 
 
 def settle(state, operation, action):
-    """Mark this operation's reserved line as copied (or failed).
-
-    Raises OSError when the line cannot be written or is no longer there: a settlement that
-    matched nothing is a failure, never a success.
-    """
+    """Exactly one reservation must settle."""
     matched = []
 
     def change(lines):
@@ -375,33 +307,25 @@ def settle(state, operation, action):
         return changed
     _change_log(state, change)
     if len(matched) != 1:
-        raise OSError('Hatirla kaydinda bu islemin satiri bulunamadi.')
+        raise OSError('Hatırla kaydında bu işlemin satırı bulunamadı.')
 
 
 def copy(vault, state, result, clipboard=None, now=None, engine=None):
-    """Kopyala: eligibility re-check, reserved log line, clipboard, then the line marked copied.
-
-    Raises Changed when the record moved on, OSError when the log cannot take the reservation
-    (nothing is copied then) or when the clipboard refuses the text.
-    """
+    """Release only after a durable reservation. Refuse stale results even after reserving."""
     if not still_current(vault, state, result, engine):
-        raise Changed('Not bulunduktan sonra degisti; yeniden ara.')
+        raise Changed('Not bulunduktan sonra değişti; yeniden ara.')
     operation = reserve(state, result, now)
     # The reservation can wait on another window's lock while a sync lands: ask again, last thing
     # before the text leaves, and record the refusal.
     if not still_current(vault, state, result, engine):
-        try:
+        with suppress(OSError):
             settle(state, operation, FAILED)
-        except OSError:
-            pass
-        raise Changed('Not bulunduktan sonra degisti; yeniden ara.')
+        raise Changed('Not bulunduktan sonra değişti; yeniden ara.')
     try:
         method = (clipboard or set_clipboard)(result['alinti'])
     except BaseException:
-        try:
+        with suppress(OSError):
             settle(state, operation, FAILED)
-        except OSError:
-            pass
         raise
     done = {'status': 'kopyalandi', 'kaynak': result['kaynak'], 'yontem': method}
     try:
@@ -414,12 +338,7 @@ def copy(vault, state, result, clipboard=None, now=None, engine=None):
 # ---------------------------------------------------------------- clipboard
 
 def _windows_formats(text, register):
-    """(format, bytes) pairs: the documented opt-outs from history and cloud sync first, then the text.
-
-    learn.microsoft.com/windows/win32/dataxchg/clipboard-formats, Cloud Clipboard and Clipboard
-    History Formats. A format the system will not register is an error: the text never goes out
-    without its markers.
-    """
+    """Publish all three Windows clipboard privacy markers before the text."""
     zero = struct.pack('<I', 0)
     pairs = []
     for name, value in (('ExcludeClipboardContentFromMonitorProcessing', b'\0'),
@@ -487,41 +406,14 @@ def _windows_set_clipboard(text, tries=40):
 
 
 def _which(*names):
-    """The first of `names` found in an absolute PATH folder, as a full path; None without one.
-
-    Hatırla may run with the vault as its working folder, so a program planted in the current
-    folder or reachable only through an empty or relative PATH entry must never be chosen.
-    """
-    import shutil
-    windows = sys.platform == 'win32'
-    folders = []
-    for folder in os.environ.get('PATH', os.defpath).split(os.pathsep):
-        folder = folder.strip().strip('"') if windows else folder
-        if folder and os.path.isabs(folder) and folder not in folders:
-            folders.append(folder)
-    suffixes = [ext for ext in (os.environ.get('PATHEXT') or '.COM;.EXE;.BAT;.CMD').split(os.pathsep) if ext]
-    for name in names:
-        if windows and not any(name.lower().endswith(ext.lower()) for ext in suffixes):
-            candidates = [name + ext for ext in suffixes]  # 3.11's which() skips PATHEXT for a full path
-        else:
-            candidates = [name]
-        for folder in folders:
-            for candidate in candidates:
-                found = shutil.which(os.path.join(folder, candidate))
-                if found:
-                    return found
-    return None
+    from beyin_v3_yakala import _which as find_tool
+    return find_tool(*names)
 
 
 OSASCRIPT = '/usr/bin/osascript'
-# The text never goes on the command line: every local account can read another process's argv on
-# macOS (`ps -axww`), and the passage can come from a private note. Nor on stdin: AppleScript's
-# `read` is documented for files and descriptors from `open for access`, not for osascript's own
-# stdin (its man page names stdin only as a place to read the script from); on the macOS 26 CI
-# runner the clipboard came back empty after `read (POSIX file "/dev/stdin")`. The script reads a
-# 0600 file in a 0700 folder of its own, named by path in argv (only the path is visible), and
-# refuses an empty read, so text lost on the way is a failed copy, never a reported one.
-# Not pbcopy either: see _clipboard_command.
+# A private file keeps the passage off argv. AppleScript reads it as plain text,
+# even with an RTF or EPS header that pbcopy would interpret as formatting. Not stdin:
+# `read` does not see osascript's own stdin and the clipboard came back empty.
 _MAC_COPY = ['-e', 'on run argv',
              '-e', 'set copied to (read (POSIX file (item 1 of argv)) as «class utf8»)',
              '-e', 'if (length of copied) is 0 then error "Hatirla: okunan metin bos" number 1',
@@ -531,7 +423,6 @@ _MAC_CLEAR = ['-e', 'set the clipboard to ""']  # reading an empty file is an en
 
 
 def _private_text_file(data):
-    """A fresh 0700 folder holding one 0600 file with `data`: (folder, file). The caller removes both."""
     import tempfile
     folder = os.path.realpath(tempfile.mkdtemp(prefix='hatirla-pano-'))
     path = os.path.join(folder, 'metin.txt')
@@ -548,36 +439,28 @@ def _private_text_file(data):
 
 def _remove_private_text_file(folder, path):
     for remove, target in ((os.unlink, path), (os.rmdir, folder)):
-        try:
+        with suppress(OSError):
             remove(target)
-        except OSError:
-            pass
 
 
 def _clipboard_command():
-    """(argv, environment) for the platform's own copy tool, or None."""
     if sys.platform == 'darwin':
-        # Not pbcopy: it publishes input that starts with an RTF or EPS header as that format, so a
-        # rich-text app would paste a formatted document instead of the shown text. AppleScript's
-        # `set the clipboard to` with a string publishes plain text only.
-        return [OSASCRIPT] + _MAC_COPY, None
-    if os.environ.get('WAYLAND_DISPLAY') and _which('wl-copy'):
-        return [_which('wl-copy')], None
-    if _which('xclip'):
-        return [_which('xclip'), '-selection', 'clipboard'], None
-    if _which('xsel'):
-        return [_which('xsel'), '--clipboard', '--input'], None
+        return [OSASCRIPT] + _MAC_COPY
+    if os.environ.get('WAYLAND_DISPLAY') and (tool := _which('wl-copy')):
+        return [tool]
+    if (tool := _which('xclip')):
+        return [tool, '-selection', 'clipboard']
+    if (tool := _which('xsel')):
+        return [tool, '--clipboard', '--input']
     return None
 
 
 def set_clipboard(text):
-    """Put `text` on the system clipboard and return the method used. Raises on failure."""
     if os.name == 'nt' and sys.platform == 'win32':
         return _windows_set_clipboard(text)
-    found = _clipboard_command()
-    if not found:
+    argv = _clipboard_command()
+    if not argv:
         raise OSError(NO_CLIPBOARD_TOOL)
-    argv, env = found
     data, private = None, None
     if argv[0] == OSASCRIPT:
         text = text.replace('\0', '')
@@ -592,7 +475,7 @@ def set_clipboard(text):
     feed = {'input': data} if data is not None else {'stdin': subprocess.DEVNULL}
     try:
         # The X11 and Wayland tools leave a child behind that serves the selection; it must not hold a pipe.
-        done = subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
+        done = subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                               timeout=CLIP_TIMEOUT, **feed)
     finally:
         if private:
@@ -605,8 +488,6 @@ def set_clipboard(text):
 # ---------------------------------------------------------------- hand-off from the capture window
 
 def command(vault):
-    """The Hatırla command for this vault: the installed entry when there is one, so the window
-    resolves its state exactly as `beyin.py` does; the module itself in a standalone vault."""
     vault = Path(vault)
     entry = vault / 'beyin.py'
     if entry.is_file():
@@ -618,31 +499,23 @@ def command(vault):
 
 
 def launch(vault, state, popen=None, env=None, return_process=False):
-    """Start the Hatırla window as its own process; by default the capture window closes as on Esc.
-
-    A process of its own keeps the Windows warm-window protocol untouched: the capture window
-    finishes exactly as a cancel. On Windows the foreground capture window first lets any process
-    take the foreground, and the new process leaves the capture window's kill-on-close job.
-    """
+    """Launch separately so closing Yakala cannot kill the search window."""
     argv = command(vault)
     if not argv:
         return None if return_process else False
     options = {'stdin': subprocess.DEVNULL, 'stdout': subprocess.DEVNULL, 'stderr': subprocess.DEVNULL,
                'close_fds': True}
-    # The user's home, never the vault (a process standing there blocks moves and renames) and never
-    # the state pin: a synced pin can name another user's folder this user cannot enter. The
-    # installed entry resolves the state itself.
+    # The user's home: never the vault (a process standing there blocks moves and renames), never the
+    # state pin (a synced one can name another user's folder).
     options['cwd'] = str(Path.home())
     if env:
         child_env = dict(os.environ)
         child_env.update(env)
         options['env'] = child_env
     if os.name == 'nt' and sys.platform == 'win32':
-        try:
+        with suppress(Exception):
             import ctypes
             ctypes.WinDLL('user32').AllowSetForegroundWindow(-1)  # ASFW_ANY
-        except Exception:
-            pass
         options['creationflags'] = getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000) | 0x01000000  # BREAKAWAY_FROM_JOB
     else:
         options['start_new_session'] = True
@@ -650,12 +523,11 @@ def launch(vault, state, popen=None, env=None, return_process=False):
         proc = (popen or subprocess.Popen)(argv, **options)
     except OSError:
         return None if return_process else False
-    return (proc if proc is not None else True) if return_process else True
+    return proc if return_process else True
 
 
 def tell(message):
-    """The 'not available here' line for a launch with no terminal: a native dialog where one exists."""
-    try:
+    with suppress(OSError, subprocess.SubprocessError):
         if os.name == 'nt' and sys.platform == 'win32':
             import ctypes
             ctypes.WinDLL('user32').MessageBoxW(None, message, 'Hatırla', 0x40)  # MB_ICONINFORMATION
@@ -663,25 +535,17 @@ def tell(message):
             subprocess.run([OSASCRIPT, '-e', 'on run argv', '-e',
                             'display dialog (item 1 of argv) with title "Hatırla" buttons {"Tamam"} default button 1',
                             '-e', 'end run', message], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=300)
-        elif _which('kdialog'):
-            subprocess.run([_which('kdialog'), '--title', 'Hatırla', '--sorry', message], timeout=300)
-        elif _which('zenity'):
-            subprocess.run([_which('zenity'), '--info', '--title', 'Hatırla', '--text', message], timeout=300)
-    except (OSError, subprocess.SubprocessError):
-        pass
+        elif (tool := _which('kdialog')):
+            subprocess.run([tool, '--title', 'Hatırla', '--sorry', message], timeout=300)
+        elif (tool := _which('zenity')):
+            subprocess.run([tool, '--info', '--title', 'Hatırla', '--text', message], timeout=300)
 
 
 # ---------------------------------------------------------------- window (thin; logic above)
 
 def _parse_side_anchor(raw):
-    """Parse `x,y,width,height` passed via BEYIN_HATIRLA_YANINDA, or None if invalid."""
-    if not raw:
-        return None
-    parts = str(raw).split(',')
-    if len(parts) != 4:
-        return None
     try:
-        x, y, width, height = (int(part) for part in parts)
+        x, y, width, height = (int(part) for part in str(raw).split(','))
     except ValueError:
         return None
     if width <= 0 or height <= 0:
@@ -690,9 +554,6 @@ def _parse_side_anchor(raw):
 
 
 def _parse_owner_hwnd(raw):
-    """Parse a positive Windows HWND passed via BEYIN_HATIRLA_YAKALA_HWND, or None."""
-    if not raw:
-        return None
     try:
         hwnd = int(str(raw).strip())
     except ValueError:
@@ -701,21 +562,14 @@ def _parse_owner_hwnd(raw):
 
 
 def _side_position(anchor, work, width, height=460, gap=16):
-    """Place Hatırla to the right of Yakala, else to its left, else None (keep default)."""
     left, top, right, bottom = work
-    ax, ay, aw, _ah = anchor
-    y = max(top, min(ay, max(top, bottom - height)))
-    right_x = ax + aw + gap
-    if right_x + width <= right and right_x >= left:
-        return right_x, y
-    left_x = ax - gap - width
-    if left_x >= left and left_x + width <= right:
-        return left_x, y
-    return None
+    ax, ay, aw, _ = anchor
+    for x in (ax + aw + gap, ax - gap - width):
+        if left <= x and x + width <= right:
+            return x, max(top, min(ay, bottom - height))
 
 
 def _focus_window_if_visible(hwnd, ui, owner_pid=None):
-    """Return foreground focus to a still-visible Yakala window owned by `owner_pid` on Windows."""
     if not hwnd or type(owner_pid) is not int or owner_pid <= 0:
         return False
     try:
@@ -743,7 +597,6 @@ def _focus_window_if_visible(hwnd, ui, owner_pid=None):
 
 
 def unavailable(message, graphical):
-    """No window here: say so on the terminal, and in a native dialog for a launch from a window."""
     if graphical:
         tell(message)
     return {'status': 'kullanilamaz', 'neden': message}
@@ -770,23 +623,18 @@ def window(vault, state, ui, graphical=False):
     side_anchor = _parse_side_anchor(os.environ.pop('BEYIN_HATIRLA_YANINDA', '')) if windows else None
     owner_hwnd = _parse_owner_hwnd(os.environ.pop('BEYIN_HATIRLA_YAKALA_HWND', '')) if windows else None
     owner_pid = _parse_owner_hwnd(os.environ.pop('BEYIN_HATIRLA_YAKALA_PID', '')) if windows else None
-    side_mode = bool(windows and (side_anchor or owner_hwnd))
+    side_mode = bool(side_anchor or owner_hwnd)
     work = None
-    if windows and owner_hwnd and hasattr(ui, '_win_monitor'):
-        try:
-            candidate = ui._win_monitor(owner_hwnd)
-            if isinstance(candidate, tuple) and len(candidate) == 4 and all(type(v) is int for v in candidate):
-                work = candidate
-        except Exception:
-            work = None
-    if not work:
+    if owner_hwnd:
+        with suppress(Exception):
+            work = ui._win_monitor(owner_hwnd)
+    if not isinstance(work, tuple) or len(work) != 4 or not all(type(v) is int for v in work):
         work = (0, 0, root.winfo_screenwidth(), root.winfo_screenheight())
     W, _height = ui._popup_bounds(work)
     pad = 24
     frame = tk.Frame(root, bg=P['bg'], highlightthickness=1, highlightbackground=P['line'])
     frame.pack(fill='both', expand=True)
     if windows:
-        # Match Yakala on Windows: custom title row with drag and close; native frame is stripped below.
         header = tk.Frame(frame, bg=P['bg'], cursor='fleur')
         header.pack(fill='x', padx=pad, pady=(18, 10))
         title = tk.Label(header, text='✻  Hatırla', bg=P['bg'], fg=P['text'], font=ui._serif(17), anchor='w',
@@ -806,13 +654,10 @@ def window(vault, state, ui, graphical=False):
             if drag:
                 ui._win_place(root, event.x_root - drag['x'], event.y_root - drag['y'])
 
-        def drag_end(_event=None):
-            drag.clear()
-
         for part in (header, title):
             part.bind('<ButtonPress-1>', drag_start)
             part.bind('<B1-Motion>', drag_move)
-            part.bind('<ButtonRelease-1>', drag_end)
+            part.bind('<ButtonRelease-1>', lambda _e: drag.clear())
     else:
         tk.Label(frame, text='✻  Hatırla', bg=P['bg'], fg=P['text'], font=ui._serif(17), anchor='w').pack(
             fill='x', padx=pad, pady=(18, 10))
@@ -854,8 +699,7 @@ def window(vault, state, ui, graphical=False):
     listing = tk.Listbox(frame, height=RESULT_LIMIT, width=1, activestyle='none', exportselection=False, relief='flat',
                          bd=0, highlightthickness=0, font=ui._font(12), bg=P['bg'], fg=P['soft'],
                          selectbackground=P['selected'], selectforeground=P['text'])
-    # A Label, not a Text: the passage cannot be selected, so Kopyala is the only way out (no native
-    # copy without the log, no X11 PRIMARY selection).
+    # A label prevents native copy and X11 PRIMARY from bypassing Kopyala.
     preview = tk.Label(frame, bg=P['card'], fg=P['text'], font=ui._font(13), anchor='nw', justify='left',
                        wraplength=W - 2 * pad - 24, padx=12, pady=10, text='')
     where = tk.Label(frame, bg=P['bg'], fg=P['muted'], font=ui._font(11), anchor='w', justify='left',
@@ -901,7 +745,7 @@ def window(vault, state, ui, graphical=False):
         pill.bind('<Button-1>', lambda event: do_copy(event))
     else:
         button.pack(side='right')
-    found = {'query': None, 'results': [], 'shown': False}
+    found = {'query': None, 'results': [], 'shown': False, 'searching': False}
 
     def say(text, colour=None):
         status.configure(text=text, fg=colour or P['muted'])
@@ -930,8 +774,7 @@ def window(vault, state, ui, graphical=False):
         show()
         say(message, colour)
 
-    # Retrieval runs off the Tk thread (a sync can hold the database for seconds); only the answer
-    # to the latest submitted query is applied, on the Tk thread.
+    # Only the latest search may update Tk.
     asked = {'number': 0}
 
     def run_search(query=None):
@@ -941,10 +784,13 @@ def window(vault, state, ui, graphical=False):
             found['query'] = query
         if not query:
             if not again:
+                asked['number'] += 1
+                found['searching'] = False
                 clear('Önce bir şey yaz', P['accent'])
             return
         if not again:
-            say('Aranıyor…')
+            found['searching'] = True
+            clear('Aranıyor…')
         asked['number'] += 1
         number, box = asked['number'], {}
 
@@ -960,6 +806,7 @@ def window(vault, state, ui, graphical=False):
             if thread.is_alive():
                 root.after(30, arrived)
             elif number == asked['number']:  # an older answer never replaces a newer question
+                found['searching'] = False
                 apply(query, again, box)
         root.after(30, arrived)
 
@@ -975,7 +822,6 @@ def window(vault, state, ui, graphical=False):
             return
         new = answer['sonuclar']
         if again and same_results(found['results'], new):
-            # Nothing changed on screen; only a status left from before the index existed moves on.
             if not new:
                 say('Eşleşen not yok. Başka kelimeler dene.')
             return
@@ -989,14 +835,11 @@ def window(vault, state, ui, graphical=False):
         if not new:
             say('Eşleşen not yok. Başka kelimeler dene.')
         elif not again or before is None and not shown_before:
-            # A first answer, or the first results after an empty screen: no passage was shown yet,
-            # so selecting the top row replaces nothing the person was looking at.
             listing.selection_set(0)
             listing.activate(0)
             say('↑↓ seç · Enter ya da Kopyala')
         else:
-            # A refresh never moves the selection to another record: the same id and revision stay
-            # selected, anything else waits for the person to choose again.
+            # Never select a different record or revision on refresh.
             kept = [index for index, result in enumerate(new) if before and result['id'] == before['id']
                     and result.get('revizyon') == before.get('revizyon') and result['surum'] == before['surum']]
             if kept:
@@ -1007,13 +850,11 @@ def window(vault, state, ui, graphical=False):
                 say('Liste güncellendi; bir sonuç seç.', P['accent'])
         show()
 
-    # The index catches up in the background; typing and searching never wait for it.
     refreshing = {'on': True, 'answer': None}
 
     def background():
         refreshing['answer'] = refresh(vault, state)
 
-    # Not a daemon: closing the window lets a running sync finish and commit instead of cutting it.
     worker = threading.Thread(target=background, name='hatirla-dizin')
 
     def refreshed():
@@ -1052,11 +893,14 @@ def window(vault, state, ui, graphical=False):
         return 'break'
 
     def on_enter(_event=None):
-        if found['results'] and clean_query(entry.get()) == found['query']:
-            if not selected():
-                say('Önce bir sonuç seç.', P['accent'])
+        if clean_query(entry.get()) == found['query']:
+            if found['searching']:
                 return 'break'
-            return do_copy()
+            if found['results']:
+                if not selected():
+                    say('Önce bir sonuç seç.', P['accent'])
+                    return 'break'
+                return do_copy()
         run_search()
         return 'break'
 
@@ -1085,50 +929,37 @@ def window(vault, state, ui, graphical=False):
     entry.bind('<<Cut>>', lambda _e: 'break')
     root.bind('<Return>', on_enter)
     root.bind('<KP_Enter>', on_enter)
-    # Arrows on the search field only: a focused list moves itself (Tk's Listbox bindings, which
-    # fire <<ListboxSelect>>), so one press never moves two rows.
+    # A focused list already handles arrows.
     entry.bind('<Down>', move(1))
     entry.bind('<Up>', move(-1))
     def close_escape(_event=None):
-        if windows and owner_hwnd and owner_pid:
-            _focus_window_if_visible(owner_hwnd, ui, owner_pid)
+        _focus_window_if_visible(owner_hwnd, ui, owner_pid)
         root.destroy()
     root.bind('<Escape>', close_escape)
     if side_mode:
         def focus_search(event):
             if getattr(event, 'widget', None) is root:
-                try:
+                with suppress(tk.TclError):
                     entry.focus_set()
-                except tk.TclError:
-                    pass
         root.bind('<Activate>', focus_search, add='+')
     listing.bind('<<ListboxSelect>>', show)
     listing.bind('<Double-Button-1>', do_copy)
     button.bind('<Button-1>', do_copy)
-    # Beside Yakala every way out returns to its note field: Esc, Kopyala, the drawn × and Alt+F4.
     root.protocol('WM_DELETE_WINDOW', close_escape if side_mode else root.destroy)
     root.minsize(W, 1)
     x, top = ui._popup_position(work, W, 460)
     if side_anchor:
-        placed = _side_position(side_anchor, work, W, 460)
-        if placed is not None:
-            x, top = placed
-    if windows and (x < 0 or top < 0):
-        root.geometry('+0+0')
-    else:
-        root.geometry('+%d+%d' % (x, top))
-    try:
+        x, top = _side_position(side_anchor, work, W) or (x, top)
+    negative = windows and (x < 0 or top < 0)
+    root.geometry('+0+0' if negative else '+%d+%d' % (x, top))
+    with suppress(tk.TclError):
         root.attributes('-topmost', True)
-    except tk.TclError:
-        pass
     root.deiconify()
     if windows:
-        try:
-            if x < 0 or top < 0:
+        with suppress(Exception):
+            if negative:
                 ui._win_place(root, x, top)
-            ui._win_managed_chrome(root)  # managed borderless frame (keeps WS_SYSMENU/Alt+F4) and DWM rounded corners
-        except Exception:
-            pass
+            ui._win_managed_chrome(root)  # keeps Alt+F4
     if sys.platform == 'darwin':
         ui._style_mac(focus=True)
     root.lift()
@@ -1137,7 +968,5 @@ def window(vault, state, ui, graphical=False):
     worker.start()
     root.after(150, refreshed)
     root.mainloop()
-    # A sync must not be cut in the middle because the window closed: the process, with no window
-    # left, waits for it to commit. It is usually done long before the window closes.
-    worker.join()
+    worker.join()  # a sync must not be cut in the middle because the window closed
     return {'status': 'kapandi'}

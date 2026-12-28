@@ -70,8 +70,14 @@ def take(vault,state,home,client,room=1500,*,notify_review=False,greeting=False)
                 p=json.loads(raw)
                 if not re.fullmatch('[0-9a-f]{16}',ident) or p['kind'] not in labels:continue
                 # Reading every note once takes most of this. The hook itself ends after 5 seconds.
-                if time.monotonic()-start>2.5:return ''
-                if ident in reviewed and check.inspect(ident,p,snap)['reason']!='fresh':continue
+                if time.monotonic()-start>2.5:break
+                reason=check.inspect(ident,p,snap)['reason'] if ident in reviewed else 'fresh'
+                if reason!='fresh':
+                    # A past review does not cover a source that can no longer be checked.
+                    if reason in ('source','refusal','overflow') and (notify_review or greeting):
+                        reviewed.discard(ident)
+                        blocked.append(ident)
+                    continue
                 if not check(p,snap):
                     if notify_review or greeting:blocked.append(ident)
                     continue
@@ -230,11 +236,17 @@ def _ruya3_digests(parts,snap):
 
 def _ruya3_changed(c,snap,path,text):
     from difflib import SequenceMatcher
-    parts=list(_ruya3_parts(text))
     # Old snapshots without a verified baseline are conservatively checked in full.
     row=None
     if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='delivery_lines'").fetchone():
         row=c.execute('SELECT hashes FROM delivery_lines WHERE snap=? AND path=?',(snap,path)).fetchone()
+    subject=''
+    if not row and path.startswith('receipts/'):
+        import re
+        # The refs of a new receipt say what its text is about. They are not a decision by themselves.
+        refs=re.search(r'^  "refs": \[\r?\n(.*?)^  \],?\r?\n',text,re.S|re.M)
+        if refs:subject,text=refs[1]+' ',text[:refs.start()]+text[refs.end():]
+    parts=[((subject+h).strip(),t) for h,t in _ruya3_parts(text)]
     if not row:return [(h,t,parts[i-1][1] if i else '') for i,(h,t) in enumerate(parts)]
     raw=row[0]
     old=[raw[i:i+16] for i in range(0,len(raw),16)]

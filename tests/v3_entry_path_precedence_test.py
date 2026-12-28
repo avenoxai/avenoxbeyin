@@ -1,53 +1,25 @@
-"""The vault's own runtime wins over a Beyin copy elsewhere on sys.path, and the folder still serves
-only Beyin's own modules.
-
-An entry point keeps the installed scripts folder from acting as a general import location (see
-v3_entry_stdlib_shadowing_test). Once that guard is in place the folder is safe at the front of
-sys.path again, and it has to be there: a `PYTHONPATH` that points at a contributor checkout or at
-another vault's scripts folder holds an older `beyin_v3.py`, and that copy must not replace the
-runtime the hooks and `beyin.py` were installed with. The guard itself is loaded from the entry's own
-folder, so a foreign `beyin_v3_import_guard.py` cannot stand in for it.
-"""
-import importlib.util
-import json
-import os
+import importlib.util, json, os
 from pathlib import Path
-import subprocess
-import sys
-import unittest
-
+import subprocess, sys, unittest
 from v3_package_helpers import ScratchDirectory, inherited_env, run_installer
-
-# An older or unrelated copy of the runtime, as a source checkout or another vault would hold it.
 FOREIGN = ('beyin_v3', 'beyin_v3_sync', 'beyin_v3_hook', 'beyin_v3_import_guard')
 FOREIGN_STUB = '''import os, sys
 with open({marker!r}, 'a', encoding='utf-8') as _mark:
     _mark.write(__name__ + ' <- ' + os.path.basename(sys.argv[0] if sys.argv else '?') + '\\n')
 '''
-
-# Names the folder must still never serve, now that it is first: a standard library module and the
-# names this OS does not provide.
 PLANTED = ('json', 'uuid') + tuple(
     name for name in (('fcntl', 'pwd', '_posixsubprocess') if os.name == 'nt' else ('msvcrt', 'nt', '_winapi'))
     if importlib.util.find_spec(name) is None)
-PLANTED_STUB = '''import os, sys
-with open({marker!r}, 'a', encoding='utf-8') as _mark:
-    _mark.write(__name__ + ' <- ' + os.path.basename(sys.argv[0] if sys.argv else '?') + '\\n')
-raise ImportError('planted ' + __name__)
-'''
+PLANTED_STUB = FOREIGN_STUB + "raise ImportError('planted ' + __name__)\n"
 
-
-class EntryPathPrecedenceTest(unittest.TestCase):
+class PathChecks:
     @classmethod
     def setUpClass(cls):
-        cls.tmp = ScratchDirectory(prefix='v3-entry-precedence-')
-        cls.root = Path(cls.tmp.name).resolve()
-        cls.vault = cls.root / 'Oncelik Kasası'
-        cls.state = cls.root / 'state'
+        cls.root = Path(cls.enterClassContext(ScratchDirectory())).resolve()
+        cls.vault, cls.state = cls.root / 'Kasa Ölçüm', cls.root / 'state'
         home = cls.root / 'home'
-        cls.foreign = cls.root / 'eski checkout'
-        for folder in (cls.vault / 'notes', home, cls.foreign):
-            folder.mkdir(parents=True)
+        (cls.vault / 'notes').mkdir(parents=True)
+        home.mkdir()
         (cls.vault / 'notes/kuantum.md').write_text('# Kuantum\n\nKuantum notu.\n', encoding='utf-8')
         env = inherited_env(HOME=str(home), USERPROFILE=str(home), APPDATA=str(home / 'appdata'),
                             LOCALAPPDATA=str(home / 'localappdata'), XDG_STATE_HOME=str(home / 'xdg'),
@@ -57,72 +29,56 @@ class EntryPathPrecedenceTest(unittest.TestCase):
             env.pop(key, None)
         installed = run_installer(cls.vault, cls.state, env, timeout=300, text=True)
         if installed.returncode:
-            cls.tmp.cleanup()
             raise AssertionError('install failed: ' + installed.stderr[-2000:])
-        cls.marker = cls.root / 'FOREIGN-RAN.txt'
-        cls.scripts = cls.vault / '.claude/scripts'
+        cls.marker, cls.scripts = cls.root / 'FOREIGN-RAN.txt', cls.vault / '.claude/scripts'
+        cls.env = env
+        cls.plant()
+    def run_entry(self, argv, payload=None, env=None):
+        self.marker.unlink(missing_ok=True)
+        result = subprocess.run([sys.executable, *map(str, argv)], input=payload, capture_output=True, text=True,
+                                encoding='utf-8', errors='replace', cwd=self.vault, env=env or self.env, timeout=180)
+        if self.marker.exists():
+            self.fail(self.marker.read_text(encoding='utf-8'))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result
+
+    def test_hook_imports(self):
+        for harness in self.clients:
+            for event, extra in [('SessionStart', {'source': 'startup'}),
+                                 ('UserPromptSubmit', {'prompt': 'kuantum notu nerede'}), ('Stop', {})]:
+                with self.subTest(harness=harness, event=event):
+                    data = dict(hook_event_name=event, session_id=harness, cwd=str(self.vault), **extra)
+                    args = [self.scripts / 'beyin_v3_hook.py', '--vault', self.vault, '--state', self.state]
+                    result = self.run_entry([*args, '--harness', harness], json.dumps(data))
+                    self.assertEqual(len(result.stdout.strip().splitlines()), 1)
+                    self.assertIsInstance(json.loads(result.stdout), dict)
+    def test_cli_imports(self):
+        entry = self.vault / 'beyin.py'
+        for argv in (['--version'], ['sync'], ['context', 'kuantum']):
+            self.run_entry([entry, *argv])
+        self.assertIn('lifecycle', json.loads(self.run_entry([entry, 'doctor', '--json']).stdout))
+    def test_scripts_run_by_path(self):
+        flags = ['--vault', self.vault, '--state', self.state]
+        self.run_entry([self.scripts / 'beyin_v3_kiro.py', *flags, '--event', 'UserPromptSubmit'], '',
+                       env=dict(self.env, USER_PROMPT='kuantum notu nerede'))
+        self.run_entry([self.scripts / 'beyin_v3_cli.py', *flags, 'sync'])
+        for name in ('releases', 'bridge', 'yakala', 'cli', 'hermes_compat', 'web'):
+            self.run_entry(['-B', self.scripts / f'beyin_v3_{name}.py', '--help'])
+
+class EntryPathPrecedenceTest(PathChecks, unittest.TestCase):
+    clients = ('claude',)
+
+    @classmethod
+    def plant(cls):
+        cls.foreign = cls.root / 'eski checkout'
+        cls.foreign.mkdir()
         for name in FOREIGN:
             (cls.foreign / (name + '.py')).write_text(FOREIGN_STUB.format(marker=str(cls.marker)), encoding='utf-8')
         for name in PLANTED:
             (cls.scripts / (name + '.py')).write_text(PLANTED_STUB.format(marker=str(cls.marker)), encoding='utf-8')
-        cls.env = dict(env, PYTHONPATH=str(cls.foreign))
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.tmp.cleanup()
-
-    def run_entry(self, argv, payload=None, env=None, timeout=180):
-        if self.marker.exists():
-            self.marker.unlink()
-        result = subprocess.run([sys.executable, *map(str, argv)], input=payload, capture_output=True, text=True,
-                                encoding='utf-8', errors='replace', cwd=self.vault, env=env or self.env,
-                                timeout=timeout)
-        ran = self.marker.read_text(encoding='utf-8') if self.marker.exists() else ''
-        self.assertEqual(ran, '', 'a foreign or planted module ran:\n' + ran + result.stderr[-1500:])
-        return result
-
-    def hook(self, event, **extra):
-        payload = dict({'hook_event_name': event, 'session_id': 'oncelik', 'cwd': str(self.vault)}, **extra)
-        return self.run_entry([self.scripts / 'beyin_v3_hook.py', '--vault', self.vault, '--state', self.state,
-                               '--harness', 'claude'], json.dumps(payload))
-
-    def test_hooks_use_the_vault_runtime_over_pythonpath(self):
-        for event, extra in (('SessionStart', {'source': 'startup'}),
-                             ('UserPromptSubmit', {'prompt': 'kuantum notu nerede'}),
-                             ('Stop', {})):
-            with self.subTest(event=event):
-                result = self.hook(event, **extra)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                lines = [line for line in result.stdout.splitlines() if line.strip()]
-                self.assertEqual(len(lines), 1, result.stdout + result.stderr)
-                self.assertIsInstance(json.loads(lines[0]), dict)
-
-    def test_vault_cli_uses_the_vault_runtime_over_pythonpath(self):
-        entry = self.vault / 'beyin.py'
-        for argv in (['--version'], ['sync'], ['context', 'kuantum']):
-            with self.subTest(argv=argv):
-                result = self.run_entry([entry, *argv])
-                self.assertEqual(result.returncode, 0, result.stderr)
-        doctor = self.run_entry([entry, 'doctor', '--json'])
-        self.assertEqual(doctor.returncode, 0, doctor.stderr)
-        self.assertIn('lifecycle', json.loads(doctor.stdout))
-
-    def test_scripts_run_by_path_use_the_vault_runtime_over_pythonpath(self):
-        env = dict(self.env, USER_PROMPT='kuantum notu nerede')
-        kiro = self.run_entry([self.scripts / 'beyin_v3_kiro.py', '--vault', self.vault, '--state', self.state,
-                               '--event', 'UserPromptSubmit'], '', env=env)
-        self.assertEqual(kiro.returncode, 0, kiro.stderr)
-        child = self.run_entry([self.scripts / 'beyin_v3_cli.py', '--vault', self.vault, '--state', self.state, 'sync'])
-        self.assertEqual(child.returncode, 0, child.stderr)
-        for name in ('beyin_v3_releases.py', 'beyin_v3_bridge.py', 'beyin_v3_yakala.py', 'beyin_v3_cli.py',
-                     'beyin_v3_hermes_compat.py', 'beyin_v3_web.py'):
-            with self.subTest(script=name):
-                result = self.run_entry(['-B', self.scripts / name, '--help'])
-                self.assertEqual(result.returncode, 0, result.stderr)
+        cls.env['PYTHONPATH'] = str(cls.foreign)
 
     def test_entry_without_the_guard_keeps_the_folder_last(self):
-        # A half-finished update or rollback can leave a folder without the guard module: the entry
-        # still runs, with its folder after everything else as before.
         guard = self.scripts / 'beyin_v3_import_guard.py'
         aside = self.root / 'guard-aside.py'
         os.replace(guard, aside)
@@ -142,7 +98,3 @@ class EntryPathPrecedenceTest(unittest.TestCase):
             os.replace(aside, guard)
             for name in PLANTED:
                 (self.scripts / (name + '.py')).write_text(PLANTED_STUB.format(marker=str(self.marker)), encoding='utf-8')
-
-
-if __name__ == '__main__':
-    unittest.main()

@@ -101,9 +101,9 @@ class PreferencesTest(unittest.TestCase):
         sys.path.insert(0, str(ROOT / 'scripts'))
         import beyin_entry
         for layout, expected in (('flat', 'daily/YYYY-MM-DD.md'), ('v3', 'daily/v3/YYYY-MM-DD.md'),
-                                 ('off', 'receipt gorunumleri kapali')):
+                                 ('off', 'receipt görünümleri kapalı')):
             result = self.cli('preferences', '--daily-layout', layout)
-            self.assertIn('Daily duzeni: ' + layout + ' (' + expected + ')',
+            self.assertIn('Daily düzeni: ' + layout + ' (' + expected + ')',
                           beyin_entry.human_result(result, 'preferences'))
 
     def test_invalid_settings_do_not_replace_user_preferences(self):
@@ -818,10 +818,10 @@ class PreferencesTest(unittest.TestCase):
         self.assertFalse((self.state / 'context-fill.json').exists())
 
         human_default = beyin_entry.human_result(current, 'preferences')
-        self.assertIn('Kisi sablonu: otomatik (seed)', human_default)
-        self.assertIn('Oturum hedefi: kapali', human_default)
-        self.assertIn('Receipt hatirlatma bildirimi: kapali', human_default)
-        self.assertIn('Baglam doluluk hatirlatmasi: kapali', human_default)
+        self.assertIn('Kişi şablonu: otomatik (seed)', human_default)
+        self.assertIn('Oturum hedefi: kapalı', human_default)
+        self.assertIn('Receipt hatırlatma bildirimi: kapalı', human_default)
+        self.assertIn('Bağlam doluluk hatırlatması: kapalı', human_default)
 
         # Updating context_fill and toggling person_template/session_goal/receipt_notice persists and renders in human mode.
         saved = self.cli('preferences', '--context-fill', 'on',
@@ -835,10 +835,10 @@ class PreferencesTest(unittest.TestCase):
         self.assertEqual(reloaded['status'], 'current')
         self.assertEqual(reloaded['context_fill'], saved['context_fill'])
         human_on = beyin_entry.human_result(reloaded, 'preferences')
-        self.assertIn('Kisi sablonu: kapali (off)', human_on)
-        self.assertIn('Oturum hedefi: acik', human_on)
-        self.assertIn('Receipt hatirlatma bildirimi: acik', human_on)
-        self.assertIn('Baglam doluluk hatirlatmasi: acik (ilk esik 120000, tekrar 60000 token)', human_on)
+        self.assertIn('Kişi şablonu: kapalı (off)', human_on)
+        self.assertIn('Oturum hedefi: açık', human_on)
+        self.assertIn('Receipt hatırlatma bildirimi: açık', human_on)
+        self.assertIn('Bağlam doluluk hatırlatması: açık (ilk eşik 120000, tekrar 60000 token)', human_on)
 
         # UTF-8 BOM context-fill.json is accepted on read; double BOM is invalid.
         bom = b'\xef\xbb\xbf'

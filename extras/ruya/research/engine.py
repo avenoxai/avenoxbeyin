@@ -78,19 +78,13 @@ def choose(corpus,tools,embed,chunks,day,history,retry):
 def key(x):
     return hashlib.sha256(dumps(x).encode()).hexdigest()
 def independent(refs,ids):
-    unique=set();texts=set();spans={}
-    for i in ids:
-        r=refs[i]
-        if r.get('derived'):continue
-        text=' '.join(r['text'].casefold().split())
-        if text in texts:continue
-        event=r.get('event') or (r['doc_id'],r['start'],r['end'])
-        if event in unique:continue
-        ranges=spans.setdefault(r['doc_id'],[])
-        if any(max(low,r['start'])<=min(high,r['end']) for low,high in ranges):continue
-        ranges.append((r['start'],r['end']))
-        texts.add(text);unique.add(event)
-    return len(unique)
+    rows = []
+    for k in dict.fromkeys(ids):
+        r = refs[k]
+        if not r.get('derived'):
+            rows.append(dict(id=k, doc_id=r['doc_id'], start=r['start'], end=r['end'],
+                             text_hash=research._text_hash(r['text']), event=r.get('event')))
+    return research.distinct_events(rows)[0]
 
 def eligible(result,refs,prior=()):
     ready=[];seen=set(prior);review=[]

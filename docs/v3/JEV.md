@@ -1,6 +1,6 @@
 # İsteğe bağlı Jev danışmanı
 
-Jev, yerel aramanın bulduğu notları bir modele sorup ilgisizleri eleyen, ilgili olanları öne alan isteğe bağlı bir danışmandır. Hazır bir iddianın kaynağıyla uyuşup uyuşmadığına da bakabilir. **Varsayılan kapalıdır**; kurulum sormaz, sen açmadıkça hiçbir not dışarı gitmez.
+Jev, yerel aramanın bulduğu notları bir modele sorup ilgisizleri eleyen, ilgili olanları öne alan isteğe bağlı bir danışmandır. Hazır bir iddianın kaynağıyla uyuşup uyuşmadığına da bakabilir. **Varsayılan kapalıdır**; kurulum sormaz, sen açmadıkça Jev'e not gönderilmez.
 
 Jev not yazmaz, kayıt onaylamaz, proje veya gizlilik sınırını genişletmez. Yerel aramanın hiç bulmadığı bir notu da bulamaz. Hata verirse yerel sonuç kullanılır.
 
@@ -11,13 +11,13 @@ Jev not yazmaz, kayıt onaylamaz, proje veya gizlilik sınırını genişletmez.
 Komutları kasa klasöründe çalıştır. Windows'ta `python3` yerine `py -3` yaz.
 
 1. Anahtarı kendi kabuk ortamına koy. TypeSafe için değişken `TYPESAFE_API_KEY`; ötekiler [tabloda](#sağlayıcı-seçimi). Anahtarı sohbete, nota veya komuta yazma: `jev` komutu anahtar kabul etmez ve göstermez.
-2. Önce gölge modda dene, sonra aç:
+2. Önce gölge modda dene, sonra aç. Gölgede de veri gider ve ücret doğabilir:
 
 | Komut | Ne yapar |
 | --- | --- |
 | `python3 beyin.py jev shadow` | Puanlar kaydedilir, sonuç değişmez |
 | `python3 beyin.py jev status --human` | Mod, anahtar var mı, son 24 saat |
-| `python3 beyin.py jev on` | Puanlar sonuca uygulanır |
+| `python3 beyin.py jev on` | Ölçülmüş modellerde puanlar sonuca uygulanır |
 | `python3 beyin.py jev off` | Kapatır |
 
 | Mod | Ne olur |
@@ -44,7 +44,7 @@ python3 beyin.py jev shadow --disable answer
 
 ### Acil kapatma
 
-State klasörüne `jev.disabled` adlı boş bir dosya koymak bütün süreçlerde Jev'i durdurur. `BEYIN_JEV_DISABLE=1` yalnız bu değişkeni taşıyan süreçleri durdurur; başka yerden başlamış bir istemci çalışmaya devam eder. İkisi de kayıtlı modu değiştirmez: kaldırınca eski moda dönülür. State klasörünün yeri `python3 beyin.py doctor` çıktısındaki `state_location` alanındadır.
+`python3 beyin.py doctor --json` çıktısında `state_location` altındaki `effective_state` yolunu bul. O klasöre `jev.disabled` adlı boş bir dosya koy. Jev bütün süreçlerde durur. `BEYIN_JEV_DISABLE=1` yalnız bu değişkeni taşıyan süreçlerde geçerlidir. Dosyayı ya da değişkeni kaldırınca eski moda dönülür.
 
 <a id="gizlilik"></a>
 ## Gizlilik: ne, nereye gider
@@ -193,6 +193,8 @@ python3 beyin.py context "kısa notlar" --project demo --jev --json
 
 `on` modunda puanı 1,0 altında kalan adaylar düşer, kalanlar puana göre sıralanır; yerelde kalması gereken güçlü eşleşmeler araya eklenir. Noktalı virgülle en çok üç alt soru sorulabilir. Adaylar tek isteğe sığmazsa en çok üç isteğe bölünür; biri başarısız olursa yerel sıra kullanılır. `--no-sync`, `--list` ve `--also` ile birlikte kullanılamaz.
 
+`daily/` altındaki oturum notları sağlayıcıya gönderilmez, bu yüzden yerel aramada çıkan bir oturum notu `--jev` ile sonuçtan düşebilir. Bir sohbette konuştuğun şeyi arıyorsan `--jev` olmadan da dene.
+
 ### `jev-review` ve `jev-memory`
 
 Kaydetmeden önce bir bilgi adayının kaynağıyla desteklenip desteklenmediğine bakar. `record_id` ve `source_sha256` değerlerini `context --json` çıktısındaki `id` ve `source_sha256` alanlarından al, `proposal.json` hazırla:
@@ -316,7 +318,7 @@ $env:LAYA_HOST = "127.0.0.1"; $env:LAYA_PORT = "8765"; $env:LAYA_MODELS = "multi
 | `python3 beyin.py jev status --check --human` | Yalnız yerel sunucuyu yoklar |
 | `python3 beyin.py jev on --provider typesafe` | Jev'e döner |
 
-- `jev on --provider laya` reddedilir (`laya_shadow_only`). `jev.json` elle `on` yapılsa da gölge çalışır: `jev status` insan çıktısında `golge (yalniz)`, `doctor --human` çıktısında `gölge (yalnız)` görünür.
+- `jev on --provider laya` reddedilir (`laya_shadow_only`). `jev.json` elle `on` yapılsa da gölge çalışır: `jev status` ve `doctor --human` çıktısında `gölge (yalnız)` görünür.
 - Adres yalnız `127.0.0.1` veya `[::1]` olabilir, `localhost` kabul edilmez. Başka port için `--base-url http://127.0.0.1:PORT`.
 - `--model multilingual` (varsayılan) veya `english`. `english` çok kısa İngilizce içerik içindir, sıradan notlar sığmaz.
 - Sunucu `LAYA_API_KEY` ile çalışıyorsa aynı değişkeni Beyin'in ortamına da koy.

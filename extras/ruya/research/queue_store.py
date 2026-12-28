@@ -232,10 +232,13 @@ def publish(c,vault,home,run,approved,refs,*,defer_display=False,baseline=None):
             if old[0]==ident:continue
             oldbody,oldsnap=c.execute('SELECT body,snapshot FROM cards WHERE id=?',(old[0],)).fetchone()
             if old[1] in OPEN and check(json.loads(oldbody),oldsnap):continue
-            if old[1]=='hold':status='hold'
+            keep_hold=(old[1]=='hold' or (old[1]=='stale' and old[3] is not None))
+            if keep_hold:status='hold'
             c.execute("UPDATE cards SET state='superseded' WHERE id=?",(old[0],))
+        else:
+            keep_hold=False
         c.execute('INSERT INTO cards VALUES(?,?,?,?,?,?,?,?,?)',(ident,topic,time.time(),status,enc(item),snapshot,
-                  old[2] if old else None,old[3] if old else None,str(run)))
+                  old[2] if old else None,old[3] if keep_hold else None,str(run)))
         ids.append(ident);published_indexes.append(pos)
         log(c,'published',id=ident,run=run,category=item['kind'])
     if defer_display:
@@ -323,7 +326,10 @@ def display(c,vault,home):
                     f.write(raw.encode('utf8'));f.flush();os.fsync(f.fileno())
                 # Windows rename refuses to overwrite a concurrent user edit.
                 if os.name=='nt':rename_file(tmp,p)
-                else:os.link(tmp,p)
+                else:
+                    try:os.link(tmp,p)
+                    except FileExistsError:pass
+                    finally:tmp.unlink(missing_ok=True)
             if p.resolve()==p and not p.is_symlink() and p.read_bytes()==raw.encode():
                 if not c.execute("SELECT 1 FROM delivery_log WHERE kind='draft' AND json_extract(data,'$.id')=? LIMIT 1",(k,)).fetchone():
                     log(c,'draft',id=k,sha=digest(raw))

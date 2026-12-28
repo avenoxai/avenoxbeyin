@@ -4,16 +4,16 @@ from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor
 import unittest,sqlite3,tempfile,json,time,os
 import queue_store as q
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+import chat
+import semantic_review
 import delivery
 import ruya_settings as cfg
 from delivery import take
 
-class Delivery(unittest.TestCase):
+class DeliveryFixture(unittest.TestCase):
     def setUp(self):
-        tmp=tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        root=Path(tmp.name).resolve()
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.v,self.s,self.h=(root/x for x in ('vault','state','home'))
         for p in (self.v,self.s,self.h):p.mkdir()
         # A vault V3 knows, and the live grants of the person who owns it.
@@ -22,8 +22,7 @@ class Delivery(unittest.TestCase):
         self.enterContext(patch.object(cfg,'allowed',return_value=True))
         with closing(sqlite3.connect(self.s/'memory.sqlite3')) as mem,mem:
             mem.execute('CREATE TABLE records(id TEXT PRIMARY KEY,payload TEXT)')
-        self.c=c=sqlite3.connect(self.h/'trial.db')
-        self.addCleanup(c.close)
+        self.c = c = self.enterContext(closing(sqlite3.connect(self.h / "trial.db")))
         c.execute('CREATE TABLE meta(k TEXT PRIMARY KEY,v TEXT)')
         q.init(c)
         for k,v in dict(mode='live',version='0.3.0',start=time.time()-100,end=time.time()+80000,
@@ -51,7 +50,8 @@ class Delivery(unittest.TestCase):
     def publish(self):
         self.sync()
         with self.c:return q.publish(self.c,self.v,self.h,'r',[self.card],self.refs)
-    def call(self,client='codex',room=1200):return take(self.v,self.s,self.h,client,room)
+    def call(self, client="codex", room=1200, **options):
+        return take(self.v, self.s, self.h, client, room, **options)
     def answer(self,*args,**kwargs):
         with self.c:return q.respond(self.c,self.v,self.h,'answer',self.k[:8],*args,**kwargs)
     def inspect(self,key=None):
@@ -65,53 +65,58 @@ class Delivery(unittest.TestCase):
         with self.c:q.display(self.c,self.v,self.h)
         return (self.h/'INCELEME.md').read_text('utf8')
 
+    def second_week(self):
+        start = time.time() - 8 * 86400
+        self.put("start", start)
+        self.put("end", start + 7 * 86400)
+        self.put("interval_hours", 48)
+
+
+class Chat(DeliveryFixture):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.dict(os.environ))
+        for name in ("BEYIN_V3_SKIP", "BEYIN_V3_INTERNAL"):
+            os.environ.pop(name, None)
+
+    def chat(self, client="claude", *, grants=("chat", "research"), file=None, **event):
+        payload = dict(hook_event_name="SessionStart", cwd=str(self.v)) | event
+        installed = file or self.v / ".agents/skills/ruya/research/chat.py"
+        with patch.object(chat, "__file__", str(installed)), patch.object(cfg, "allowed", side_effect=grants.__contains__):
+            return chat.context(payload, client)
+
     def test_chat_checks_client_scope_and_consent_before_offering(self):
-        import chat
-        paths = {"vault":self.v,"state":self.s,"trial":self.h}
-        payload = dict(hook_event_name="SessionStart",cwd=str(self.v))
-        with patch.object(chat,"__file__",str(self.v/".agents/skills/ruya/research/chat.py")), \
-             patch.object(cfg,"path",side_effect=paths.__getitem__), \
-             patch.object(cfg,"allowed",return_value=False) as allow:
-            self.assertFalse(chat.context(payload,"codex"))
-            allow.return_value=True
-            self.assertFalse(chat.context(dict(payload,cwd=str(self.s)),"codex"))
-            self.assertFalse(chat.context(dict(payload,hook_event_name="Stop"),"codex"))
-            self.assertTrue(chat.context(payload,"codex"))
-            self.assertFalse(chat.context(payload,"codex"))
+        self.assertFalse(self.chat("codex", grants=()))
+        self.assertFalse(self.chat("codex", cwd=str(self.s)))
+        self.assertFalse(self.chat("codex", hook_event_name="Stop"))
+        self.assertTrue(self.chat("codex"))
+        self.assertFalse(self.chat("codex"))
 
     def test_chat_honors_the_memory_opt_outs_without_spending_the_offer(self):
-        import chat
-        paths = {"vault":self.v,"state":self.s,"trial":self.h}
-        payload = dict(hook_event_name="SessionStart",cwd=str(self.v))
-        with patch.object(chat,"__file__",str(self.v/".agents/skills/ruya/research/chat.py")), \
-             patch.object(cfg,"path",side_effect=paths.__getitem__), \
-             patch.object(cfg,"allowed",return_value=True), patch.dict(os.environ):
-            for name in ("BEYIN_V3_SKIP","BEYIN_V3_INTERNAL"):os.environ.pop(name,None)
-            self.assertFalse(chat.context(dict(payload,no_memory=True),"claude"))
-            for name in ("BEYIN_V3_SKIP","BEYIN_V3_INTERNAL"):
-                with patch.dict(os.environ,{name:"1"}):self.assertFalse(chat.context(payload,"claude"))
-            self.assertEqual(self.c.execute("SELECT count(*) FROM delivery_log WHERE kind='offered'").fetchone(),(0,))
-            self.assertTrue(chat.context(payload,"claude"))
+        self.assertFalse(self.chat(no_memory=True))
+        for name in ("BEYIN_V3_SKIP", "BEYIN_V3_INTERNAL"):
+            with patch.dict(os.environ, {name: "1"}):
+                self.assertFalse(self.chat())
+        self.assertEqual(self.c.execute("SELECT count(*) FROM delivery_log WHERE kind='offered'").fetchone(), (0,))
+        self.assertTrue(self.chat())
 
     def test_chat_needs_both_grants_and_the_installed_copy(self):
-        import chat
-        paths = {"vault":self.v,"state":self.s,"trial":self.h}
-        payload = dict(hook_event_name="SessionStart",cwd=str(self.v))
-        installed = str(self.v/".agents/skills/ruya/research/chat.py")
-        def call(*grants, file=installed):
-            with patch.object(chat,"__file__",file), patch.object(cfg,"path",side_effect=paths.__getitem__), \
-                 patch.object(cfg,"allowed",side_effect=grants.__contains__), patch.dict(os.environ):
-                for name in ("BEYIN_V3_SKIP","BEYIN_V3_INTERNAL"):os.environ.pop(name,None)
-                return chat.context(payload,"claude")
-        self.assertFalse(call("chat"))
-        self.assertFalse(call("research"))
-        self.assertFalse(call("chat","research",file=str(self.s/"research/chat.py")))
-        self.assertTrue(call("chat","research"))
+        self.assertFalse(self.chat(grants=("chat",)))
+        self.assertFalse(self.chat(grants=("research",)))
+        self.assertFalse(self.chat(file=self.s / "research/chat.py"))
+        self.assertTrue(self.chat())
 
+    def test_chat_ends_with_the_continuous_grant_after_the_first_week(self):
+        self.second_week()
+        self.put("continuous", True)
+        self.assertFalse(self.chat())
+        self.assertEqual(self.c.execute("SELECT state FROM cards").fetchone()[0], "ready")
+        self.assertTrue(self.chat(grants=("chat", "research", "continuous")))
+
+
+class Delivery(DeliveryFixture):
     def test_only_a_chosen_48_hour_window_outlives_the_first_week(self):
-        start=time.time()-8*86400
-        self.put("start",start)
-        self.put("end",start+7*86400)
+        self.second_week()
         for chosen,hours in ((None,48),(False,48),(1,48),(True,12),(True,None)):
             with self.subTest(chosen=chosen,hours=hours):
                 self.put("continuous",chosen)
@@ -171,7 +176,7 @@ class Delivery(unittest.TestCase):
                 self.rest()
                 change()
                 self.assertEqual(self.inspect()['reason'],'source')
-                self.assertNotIn('Mercek',take(self.v,self.s,self.h,'codex',notify_review=True))
+                self.assertNotIn('Mercek',self.call(room=1500, notify_review=True))
                 self.assertNotIn('Mercek',self.page())
                 with self.assertRaisesRegex(ValueError,'stale'):self.answer('uygula')
                 (self.s/'index.json').unlink(missing_ok=True)
@@ -229,24 +234,22 @@ class Delivery(unittest.TestCase):
         self.assertEqual(self.inspect()['reason'],'source')
 
     def test_a_direct_caller_needs_the_live_grants_of_this_vault(self):
-        start=time.time()-8*86400
-        for key,value in dict(start=start,end=start+7*86400,interval_hours=48,continuous=True).items():self.put(key,value)
+        self.second_week()
+        self.put("continuous", True)
         def rows():return self.c.execute("SELECT count(*) FROM delivery_log WHERE kind='offered'").fetchone()[0]
         for grants in (("chat","research"),("research","continuous"),("chat","continuous"),()):
             with self.subTest(grants=grants),patch.object(cfg,"allowed",side_effect=grants.__contains__):
-                self.assertEqual((take(self.v,self.s,self.h,"codex"),rows()),("",0))
+                self.assertEqual((self.call(room=1500),rows()),("",0))
         for key in ("vault","state","trial"):
             other=dict(vault=self.v,state=self.s,trial=self.h)|{key:self.h/"other"}
             with self.subTest(settings_for_another=key),patch.object(cfg,"path",side_effect=other.__getitem__):
-                self.assertEqual((take(self.v,self.s,self.h,"codex"),rows()),("",0))
-        self.assertTrue(take(self.v,self.s,self.h,"codex"))
+                self.assertEqual((self.call(room=1500),rows()),("",0))
+        self.assertTrue(self.call(room=1500))
         self.assertEqual(rows(),1)
 
     def test_the_comparison_worker_reads_no_private_line(self):
-        import semantic_review
-        from unittest.mock import Mock
-        model=Mock()
-        model.encode.return_value=[[1.,0.],[0.,1.]]
+        model = Mock()
+        model.encode.return_value = [[1., 0.], [0., 1.]]
         line='Fener kontrolü faturaları artık ayrı tutuluyor.'
         self.note('knowledge/defter.md',line)
         def compared():
@@ -279,48 +282,28 @@ class Delivery(unittest.TestCase):
         for gone in ("chat","research"):
             with self.subTest(gone=gone),patch.object(cfg,"allowed",return_value=True) as allowed, \
                  patch.object(delivery,"_ruya3_guard",side_effect=withdrawn):
-                self.assertFalse(take(self.v,self.s,self.h,"codex"))
+                self.assertFalse(self.call(room=1500))
                 self.assertEqual(rows(),0)
         with patch.object(delivery,"_ruya3_guard",side_effect=guard),grants(True):
             self.checked=False
-            self.assertTrue(take(self.v,self.s,self.h,"codex"))
+            self.assertTrue(self.call(room=1500))
             self.assertEqual((rows(),asked[-1]),(1,(("chat","research"),(self.h,),True)))
-        with self.c:
-            self.c.execute("DELETE FROM delivery_log")
-            self.c.execute("UPDATE cards SET state='ready',shown=NULL")
+        self.rest()
         def stopped(*a):
             (self.h/'DUR').touch()
             return real(*a)
         with patch.object(delivery,"_ruya3_guard",side_effect=stopped):
-            self.assertFalse(take(self.v,self.s,self.h,"codex"))
+            self.assertFalse(self.call(room=1500))
         self.assertEqual(rows(),0)
         (self.h/'DUR').unlink()
         with self.c:self.c.execute("UPDATE cards SET state='stale'")
         for answer in (False,True):
             with grants(answer):
-                self.assertEqual(bool(take(self.v,self.s,self.h,"codex",notify_review=True)),answer)
+                self.assertEqual(bool(self.call(room=1500, notify_review=True)),answer)
             self.assertEqual(rows(),int(answer))
 
-    def test_chat_ends_with_the_continuous_grant_after_the_first_week(self):
-        import chat
-        paths={"vault":self.v,"state":self.s,"trial":self.h}
-        start=time.time()-8*86400
-        for key,value in dict(start=start,end=start+7*86400,interval_hours=48,continuous=True).items():self.put(key,value)
-        def call(*grants):
-            with patch.object(chat,"__file__",str(self.v/".agents/skills/ruya/research/chat.py")), \
-                 patch.object(cfg,"path",side_effect=paths.__getitem__),patch.dict(os.environ), \
-                 patch.object(cfg,"allowed",side_effect=grants.__contains__):
-                for name in ("BEYIN_V3_SKIP","BEYIN_V3_INTERNAL"):os.environ.pop(name,None)
-                return chat.context(dict(hook_event_name="SessionStart",cwd=str(self.v)),"claude")
-        self.assertFalse(call("chat","research"))
-        self.assertEqual(self.c.execute("SELECT state FROM cards").fetchone()[0],"ready")
-        self.assertTrue(call("chat","research","continuous"))
-
     def test_continuous_delivery_after_the_first_week(self):
-        start=time.time()-8*86400
-        self.put("start",start)
-        self.put("end",start+7*86400)
-        self.put("interval_hours",48)
+        self.second_week()
         self.assertFalse(self.call())
         self.put("continuous",True)
         self.assertTrue(self.call())
@@ -346,7 +329,7 @@ class Delivery(unittest.TestCase):
                 self.c.execute("DELETE FROM meta WHERE k='interval_hours'")
                 self.c.execute("INSERT INTO delivery_log VALUES(?,'review_notice','{\"ids\":[]}')",(time.time()-ago*3600,))
             if hours:self.put('interval_hours',hours)
-            return take(self.v,self.s,self.h,'codex',notify_review=True)
+            return self.call(room=1500, notify_review=True)
         self.assertFalse(notice(48,30))
         self.assertIn('1 yanıtsız kart',notice(None,30))
         self.assertIn('1 yanıtsız kart',notice(48,49))
@@ -354,10 +337,40 @@ class Delivery(unittest.TestCase):
         self.review('unrelated')
         self.assertFalse(notice(48,49))
         with self.c:self.c.execute("UPDATE cards SET state='small'")
-        greet=lambda:take(self.v,self.s,self.h,'codex',greeting=True)
+        greet=lambda:self.call(room=1500, greeting=True)
         self.assertFalse(greet())
         with self.c:self.c.execute("DELETE FROM delivery_log WHERE kind='review_only'")
         self.assertIn('1 yanıtsız kart',greet())
+
+    def test_checked_card_survives_the_cutoff_for_starting_another_check(self):
+        self.card.update(target='Yeni deneme', target_id='s', kind='link', important=True)
+        other=self.publish()['ids'][0]
+        real=delivery._ruya3_guard
+        elapsed=0
+        def guard(*args):
+            check=real(*args)
+            def timed(*a):
+                nonlocal elapsed
+                result=check(*a)
+                elapsed=2.6
+                return result
+            return timed
+        with patch.object(delivery,'_ruya3_guard',guard), patch.object(time,'monotonic',lambda:elapsed):
+            self.assertIn(self.k[:8],self.call())
+        self.assertEqual(self.c.execute("SELECT state,shown FROM cards WHERE id=?",(other,)).fetchone(),('ready',None))
+        self.assertFalse(self.call())
+
+    def test_prior_review_does_not_hide_a_new_source_failure(self):
+        self.review('recorded')
+        self.assertFalse(self.call(room=1500, notify_review=True))
+        (self.dir/'s.md').write_text('Başka bir not.',encoding='utf8')
+        self.assertEqual(self.inspect()['reason'],'source')
+        self.assertIn('Kaynak kontrolü gereken',self.page())
+        msg=self.call(room=1500, notify_review=True)
+        self.assertIn('1 yanıtsız',msg)
+        self.assertNotIn(self.card['target'],msg)
+        self.assertEqual(self.c.execute('SELECT state,shown FROM cards').fetchone(),('ready',None))
+        self.assertFalse(self.call(room=1500, notify_review=True))
 
     def test_new_offer_waits_two_days(self):
         self.put('interval_hours',48)
@@ -366,47 +379,49 @@ class Delivery(unittest.TestCase):
         self.put('previous_offer',time.time()-48*3600-1)
         self.assertTrue(self.call())
 
-    def test_rolling_receipt_index_does_not_replay_the_surviving_first_entry(self):
-        import delivery
-        path = "knowledge/v3/outcomes.md"
-        header = ('---\n{\n  "generated": true,\n  "kind": "receipt-index"\n}\n---\n'
-                  '# Outcome source index\n\nThis index links semantic receipts. '
-                  'It is not an automatic knowledge compiler.\n\n'
-                  'Only the 2 newest receipts are listed. Older receipts remain in '
-                  '`receipts/`; `python3 beyin.py recap --since YYYY-MM-DD --until YYYY-MM-DD` lists them by date.\n\n')
-        first = "- 2026-02-01: İlk teslim.\n  Source: [[receipts/first]]\n"
-        prior = "- 2026-02-02: Fener kontrolü kaldırıldı.\n  Source: [[receipts/old]]\n"
-        new = "- 2026-02-03: Çizim tamamlandı.\n  Source: [[receipts/new]]\n"
-        def changes(before, after, name=path):
-            hashes = delivery._ruya3_digests(delivery._ruya3_parts(before), "snap")
-            self.c.execute("INSERT OR REPLACE INTO delivery_lines VALUES (?,?,?)",
-                           ("snap", name, b"".join(hashes)))
-            return [line for _,line,_ in delivery._ruya3_changed(self.c,"snap",name,after)]
-        old = header + first + prior
-        rolled = header + prior + new
-        self.assertEqual(changes(old, rolled), [line.strip() for line in new.splitlines()])
-        self.assertIn(prior.splitlines()[0], changes(old, rolled, "notes.md"))
-        self.assertIn(prior.splitlines()[0], changes(old, rolled.replace('"generated": true','"generated": false')))
-        self.assertIn(prior.splitlines()[0], changes(header + first + new, rolled))
-        self.assertIn(prior.splitlines()[0], changes(old, header + prior))
+    def test_new_receipt_path_is_context_not_a_decision(self):
+        import hashlib
+        header = dict(kind="receipt", event_id="sample", refs=["notes/fener-kararlari.md"])
+        path = "receipts/" + hashlib.sha256(b"sample").hexdigest() + ".md"
+        text = "---\n" + json.dumps(header, indent=2) + "\n---\n"
+        item = dict(names=["fener-kararlari"], terms=["fener"], target="Fener kontrolü")
+        def conflict(name, body, header=text):
+            changes = delivery._ruya3_changed(self.c, "new", name, header+body)
+            return delivery._ruya3_conflict(item, name, changes, False)
+        self.assertFalse(conflict(path, "Çiçek listesine bir tür eklendi."))
+        self.assertTrue(conflict(path, "Not güncellendi. Önceki karar iptal edildi."))
+        self.assertTrue(conflict(path, "Fener kontrolü değişti."))
+        # A rule at the start of the text is not a second header: the title below it still gives the subject.
+        self.assertTrue(conflict(path, "---\n\n# Fener\n\nTür eklendi.\n\nBu yöntem artık yasak.\n\n---\n",
+                                 text.replace("fener-kararlari", "liste")))
+        self.assertTrue(conflict("notes/yeni.md", "Çiçek listesine bir tür eklendi."))
 
-    def test_rolling_window_skip_needs_the_generated_index_shape(self):
-        # Each variant keeps the delete-then-append shape and breaks one index check.
-        import delivery
+    def test_rolling_receipt_index_does_not_replay_the_surviving_first_entry(self):
         path = "knowledge/v3/outcomes.md"
         top = '---\n{\n  "generated": true,\n  "kind": "receipt-index"\n}\n---\n'
         title = "# Outcome source index\n\n"
         intro = "This index links semantic receipts. It is not an automatic knowledge compiler.\n\n"
         guide = "Only the 2 newest receipts are listed. Older receipts remain in `receipts/`.\n\n"
+        header = top + title + intro + guide
+        full = header[:-3] + "; `python3 beyin.py recap --since YYYY-MM-DD --until YYYY-MM-DD` lists them by date.\n\n"
         first = "- 2026-02-01: İlk teslim.\n  Source: [[receipts/first]]\n"
         prior = "- 2026-02-02: Fener kontrolü kaldırıldı.\n  Source: [[receipts/old]]\n"
         new = "- 2026-02-03: Çizim tamamlandı.\n  Source: [[receipts/new]]\n"
-        def changes(header, survivor=prior):
-            hashes = delivery._ruya3_digests(delivery._ruya3_parts(header + first + survivor), "snap")
+
+        def changes(before, after, name=path):
+            hashes = delivery._ruya3_digests(delivery._ruya3_parts(before), "snap")
             self.c.execute("INSERT OR REPLACE INTO delivery_lines VALUES (?,?,?)",
-                           ("snap", path, b"".join(hashes)))
-            return [line for _,line,_ in delivery._ruya3_changed(self.c, "snap", path, header + survivor + new)]
-        self.assertEqual(changes(top + title + intro + guide), [line.strip() for line in new.splitlines()])
+                           ("snap", name, b"".join(hashes)))
+            return [line for _, line, _ in delivery._ruya3_changed(self.c, "snap", name, after)]
+
+        for prefix in (header, full):
+            old, rolled = prefix + first + prior, prefix + prior + new
+            self.assertEqual(changes(old, rolled), [line.strip() for line in new.splitlines()])
+            self.assertIn(prior.splitlines()[0], changes(old, rolled, "notes.md"))
+            self.assertIn(prior.splitlines()[0], changes(old, rolled.replace('"generated": true','"generated": false')))
+            self.assertIn(prior.splitlines()[0], changes(prefix + first + new, rolled))
+            self.assertIn(prior.splitlines()[0], changes(old, prefix + prior))
+
         undated = "- Fener kontrolü kaldırıldı.\n  Source: [[receipts/old]]\n"
         unsourced = "- 2026-02-02: Fener kontrolü kaldırıldı.\n"
         for header, survivor in (
@@ -417,7 +432,8 @@ class Delivery(unittest.TestCase):
                 (top + title + intro + guide + "Ek satır.\n\n", prior),
                 (top + title + intro + guide, undated),
                 (top + title + intro + guide, unsourced)):
-            self.assertIn(survivor.splitlines()[0], changes(header, survivor), header)
+            changed = changes(header + first + survivor, header + survivor + new)
+            self.assertIn(survivor.splitlines()[0], changed, header)
 
     def test_invalid_evidence_keeps_decision_and_notice_private(self):
         path = self.dir/'s.md'
@@ -430,10 +446,10 @@ class Delivery(unittest.TestCase):
         self.assertNotIn(self.card['target'], page)
         self.assertNotIn(self.card['action'], page)
         self.assertFalse(self.call())
-        notice = take(self.v,self.s,self.h,'codex',notify_review=True)
+        notice = self.call(room=1500, notify_review=True)
         self.assertIn('1 yanıtsız', notice)
         self.assertNotIn(self.card['target'], notice)
-        self.assertFalse(take(self.v,self.s,self.h,'codex',notify_review=True))
+        self.assertFalse(self.call(room=1500, notify_review=True))
         self.assertEqual(self.c.execute('SELECT state,shown FROM cards').fetchone(), ('ready',None))
         with self.assertRaisesRegex(ValueError,'stale'):
             self.answer('uygula')
@@ -454,7 +470,7 @@ class Delivery(unittest.TestCase):
             self.answer('uygula')
         with self.assertRaises(ValueError):
             self.outcome('uygulandi')
-        self.assertFalse(take(self.v,self.s,self.h,'codex',notify_review=True))
+        self.assertFalse(self.call(room=1500, notify_review=True))
         self.card.update(target_id='s')
         self.assertEqual(self.publish()['published'],0)
         self.card.update(target='Fenerler için ışık ölçümü', action='Sonucu denetle')
@@ -474,7 +490,7 @@ class Delivery(unittest.TestCase):
     def test_greeting_counts_new_cards_once_without_spending_offer(self):
         self.put('previous_offer',time.time()-15)
         def prompt(room=1200):
-            return take(self.v,self.s,self.h,'codex',greeting=True,room=room)
+            return self.call(greeting=True,room=room)
         self.assertFalse(self.call())
         self.assertFalse(prompt(12))
         with ThreadPoolExecutor(3) as pool:
@@ -508,6 +524,23 @@ class Delivery(unittest.TestCase):
         ref=next(r for r in row['refs'] if r['path']=='knowledge/s.md')
         self.assertEqual((ref['start'],ref['source_hash']),(2,q.digest(path.read_bytes())))
         self.assertEqual(self.answer('uygula')['state'],'accepted')
+
+    def test_a_quote_with_blank_edges_survives_an_unrelated_edit(self):
+        from freshness import anchor
+        path=self.dir/'s.md'
+        text='  \n'+self.refs['s']['text']+'\n\t\n'
+        path.write_bytes(text.encode('utf8'))
+        self.refs['s'].update(text=text,start=1,end=3,source_hash=q.digest(path.read_bytes()))
+        self.card.update(target='Deniz ışıkları')
+        key=self.publish()['ids'][0]
+        path.write_bytes((text+'## Kitaplar\nÖdünç listesi.').encode('utf8'))
+        self.daily()
+        self.assertEqual(self.inspect(key)['reason'],'fresh')
+        path.write_bytes(text.replace('iyi','kötü').encode('utf8'))
+        self.daily()
+        self.assertEqual(self.inspect(key)['reason'],'source')
+        self.assertIsNone(anchor([' ',''],1,2))
+        self.assertIsNone(anchor(['# A','','not','','# A','','not',''],2,4))
 
     def unreadable(self):
         """One note as Windows PowerShell 5.1 or an old Turkish editor leaves it."""
@@ -564,22 +597,19 @@ class Delivery(unittest.TestCase):
             (self.v/'liste.txt').unlink()
 
     def test_a_sentence_of_an_undecodable_private_note_stays_private(self):
-        sentence='Şirketin yıllık bütçesi çok düşük kalacak'
-        self.card.update(target='Yağış ölçümü',reason=sentence)
-        for name in ('utf8','cp1254','utf-16'):
+        sentence = "Şirketin yıllık bütçesi çok düşük kalacak"
+        self.card.update(target="Yağış ölçümü", reason=sentence)
+        prefix = "---\ntags: [gizli]\n---\n\n"
+        note = prefix + sentence + "\n"
+        cases = {name: note.encode(name) for name in ("utf8", "cp1254", "utf-16")}
+        cases["stray byte"] = prefix.encode() + b"\xff" + sentence.encode() + b"\n"
+        for name, content in cases.items():
             with self.subTest(encoding=name):
-                (self.v/'Ozel.md').write_bytes(('---\ntags: [gizli]\n---\n\n'+sentence+'\n').encode(name))
-                self.assertEqual(self.publish()['published'],0)
-                self.assertNotIn(sentence,self.page())
-        (self.v/'Ozel.md').unlink()
-        self.assertEqual(self.publish()['published'],1)
-
-    def test_a_stray_byte_beside_private_words_does_not_open_them(self):
-        sentence='Şirketin yıllık bütçesi çok düşük kalacak'
-        self.card.update(target='Yağış ölçümü',reason=sentence)
-        (self.v/'Ozel.md').write_bytes('---\ntags: [gizli]\n---\n\n'.encode()+b'\xff'+sentence.encode()+b'\n')
-        self.assertEqual(self.publish()['published'],0)
-        self.assertNotIn(sentence,self.page())
+                (self.v / "Ozel.md").write_bytes(content)
+                self.assertEqual(self.publish()["published"], 0)
+                self.assertNotIn(sentence, self.page())
+        (self.v / "Ozel.md").unlink()
+        self.assertEqual(self.publish()["published"], 1)
 
     def test_daily_refresh_passes_an_undecodable_note(self):
         for name,raw in self.unreadable().items():
@@ -718,30 +748,26 @@ class Delivery(unittest.TestCase):
             q.respond(self.c,self.v,self.h,'answer',key,'uygula')
 
     def test_overlap_is_review_only_and_bound_to_each_revision(self):
-        from delivery import _ruya3_guard
-        def inspect():
-            item,snap=self.c.execute("SELECT body,snapshot FROM cards").fetchone()
-            return _ruya3_guard(self.c,self.v,self.s).inspect(self.k,json.loads(item),snap)
         file=self.dir/'ledger.md'
         file.write_text('Fener kontrolü için biletler artık ayrı sayılıyor. Kıyı turu iptal.',encoding='utf8')
-        result=inspect()
+        result=self.inspect()
         self.assertEqual(result['reason'],'overlap')
         with self.c:q.record_review(self.c,self.v,self.h,self.k,result['token'],'unrelated')
-        self.assertEqual(inspect()['reason'],'unrelated')
+        self.assertEqual(self.inspect()['reason'],'unrelated')
         self.assertFalse(self.call())
         with self.assertRaisesRegex(ValueError,'stale'):self.answer('uygula')
         file.write_text('Fener kontrolü için fişler artık ayrı sayılıyor.',encoding='utf8')
-        self.assertEqual(inspect()['reason'],'overlap')
+        self.assertEqual(self.inspect()['reason'],'overlap')
         with self.assertRaises(ValueError),self.c:
             q.record_review(self.c,self.v,self.h,self.k,result['token'],'unrelated')
         file.write_text('Fener kontrolü reddedildi.',encoding='utf8')
-        self.assertEqual(inspect()['reason'],'refusal')
+        self.assertEqual(self.inspect()['reason'],'refusal')
         file.write_text('Fener kontrolü için fişler artık ayrı sayılıyor.',encoding='utf8')
         (self.v/'.beyin-preferences.json').write_text('{}')
-        self.assertEqual(inspect()['reason'],'source')
+        self.assertEqual(self.inspect()['reason'],'source')
         (self.v/'.beyin-preferences.json').unlink()
         (self.dir/'s.md').write_text('Other text.')
-        self.assertEqual(inspect()['reason'],'source')
+        self.assertEqual(self.inspect()['reason'],'source')
 
     def test_blocked_card_text_stays_out_of_the_page(self):
         path=self.dir/'ledger.md'
@@ -789,15 +815,11 @@ class Delivery(unittest.TestCase):
         self.assertFalse(self.call())
 
     def test_review_is_not_a_decision_or_an_offer(self):
-        from delivery import _ruya3_guard
-        item,snap=self.c.execute("SELECT body,snapshot FROM cards").fetchone()
-        result=_ruya3_guard(self.c,self.v,self.s).inspect(self.k,json.loads(item),snap)
-        with self.c:
-            q.record_review(self.c,self.v,self.h,self.k,result['token'],'recorded')
-            q.display(self.c,self.v,self.h)
+        self.review('recorded')
+        page = self.page()
         self.assertFalse(self.call())
-        self.assertFalse(take(self.v,self.s,self.h,'codex',greeting=True))
-        self.assertIn('Mevcut karar',(self.h/'INCELEME.md').read_text('utf8'))
+        self.assertFalse(self.call(room=1500, greeting=True))
+        self.assertIn('Mevcut karar',page)
         self.assertEqual(self.c.execute('SELECT state,shown FROM cards').fetchone(),('ready',None))
         self.assertFalse(self.c.execute("SELECT 1 FROM delivery_log WHERE kind IN ('answer','feedback')").fetchall())
 
@@ -822,7 +844,6 @@ class Delivery(unittest.TestCase):
 
     def test_comparison_bounds_keep_uncertain_text_uncertain(self):
         from semantic_review import compare
-        from unittest.mock import Mock
         item=dict(target='Fener',action='Bak')
         def score(*vectors,hits=1,line='Kısa satır.'):
             model=Mock()
@@ -835,10 +856,8 @@ class Delivery(unittest.TestCase):
         self.assertEqual(score(line='Kısa cümle. '*201),('uncertain',0))
 
     def test_triage_stops_with_the_window_and_skips_fresh_cards(self):
-        import semantic_review
-        from unittest.mock import Mock
-        model=Mock()
-        model.encode.return_value=[[1.,0.],[0.,1.]]
+        model = Mock()
+        model.encode.return_value = [[1., 0.], [0., 1.]]
         def triage(*active):
             semantic_review.review_open(self.c,self.v,self.s,self.h,model,Mock(side_effect=active))
             return self.c.execute("SELECT COUNT(*) FROM delivery_log WHERE kind='review_only'").fetchone()[0]
@@ -858,16 +877,12 @@ class Delivery(unittest.TestCase):
         self.assertEqual(model.encode.call_count,4)
 
     def test_offline_triage_and_conflict_reminder(self):
-        import semantic_review
-        from unittest.mock import Mock
-        from delivery import _ruya3_guard
         path=self.dir/'calendar.md'
-        model=Mock()
-        model.encode.return_value=[[1.,0.],[0.,1.]]
+        model = Mock()
+        model.encode.return_value = [[1., 0.], [0., 1.]]
         def cycle():
             semantic_review.review_open(self.c,self.v,self.s,self.h,model,lambda:True)
-            with self.c:q.display(self.c,self.v,self.h)
-            return (self.h/'INCELEME.md').read_text('utf8')
+            return self.page()
         path.write_text('Fener kontrolü iptal edildi.',encoding='utf8')
         self.assertIn('Ret veya iptal',cycle())
         model.encode.assert_not_called()
@@ -886,16 +901,14 @@ class Delivery(unittest.TestCase):
         self.assertIn('benzerliği düşük',cycle())
         self.assertNotIn('faturaları',cycle())
         path.write_text('Fener kontrolü artık kış planında yok.',encoding='utf8')
-        raw,snap=self.c.execute('SELECT body,snapshot FROM cards').fetchone()
-        info=_ruya3_guard(self.c,self.v,self.s).inspect(self.k,json.loads(raw),snap)
+        raw, = self.c.execute("SELECT body FROM cards").fetchone()
+        info = self.inspect()
         with self.c:q.record_review(self.c,self.v,self.h,self.k,info['token'],'conflict')
         self.assertIn('Hatırlatma',cycle())
         self.assertFalse(self.call())
         self.assertEqual(semantic_review.compare(json.loads(raw), info['hits'], Mock(encode=lambda *a,**k:[[1],[float('nan')]])),'uncertain')
 
     def test_long_local_comparison_and_expired_review(self):
-        import semantic_review
-        from unittest.mock import Mock
         model=Mock()
         model.encode.side_effect=lambda texts,role:[[1.,0.]]+[[0.,1.] for _ in texts[1:]]
         path=self.dir/'archive.md'

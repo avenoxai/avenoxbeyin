@@ -1,11 +1,6 @@
-"""Opt-in, field-sized Workspace projections using the ordinary human-note writer.
-
-Only facts explicitly selected on a trusted homepage are writable. Baselines live
-beside each cell, so a crash after a source write converges without repeating it.
-"""
-import errno
+"""Selected facts on a trusted homepage. Per-cell baselines make interrupted edits replayable."""
+from contextlib import suppress
 import html
-import hashlib
 from html.entities import html5
 import json
 import os
@@ -13,12 +8,11 @@ from pathlib import Path
 import posixpath
 import re
 import sqlite3
-import tempfile
 from urllib.parse import quote
 
 from beyin_v3 import BLOCKED_SCOPE, _trusted_record, _status_allowed, read_project_scopes, record_scope, resolve_supersedes
 from beyin_v3_notes import NoteConflict, locked, source_path, require_utf8_values
-from beyin_v3_sync import atomic, parse, render, rewrite_header
+from beyin_v3_sync import _hash, atomic, parse, render, rewrite_header
 try:
     from beyin_v3_preferences import read_settings_bytes
 except ImportError:  # a 3.25.1 beyin_v3_preferences.py beside this file (interrupted update, rollback)
@@ -28,21 +22,19 @@ except ImportError:  # a 3.25.1 beyin_v3_preferences.py beside this file (interr
 # Reader capability used by rollback preflight; old readers lose dependency policy.
 HOMEPAGE_ROLLBACK_POLICY = 1
 
+CELL_KEYS = ('source', 'record_id', 'field')
 CELL = re.compile(r'<!-- beyin-field:(\{[^\r\n]*?\}) -->([^\r\n]*?)<!-- /beyin-field -->')
+GROUPED = re.compile(r'-?[1-9][0-9]{0,2}\.[0-9]{3}')
 CREATION = re.compile(r'<!-- beyin-homepage-create:([0-9a-f]{64}) -->')
-# The selections homepage-create recorded, in the runtime state outside the vault. A page's
-# own flag and cell markers are vault text any writer can produce; only this file lets a
-# cell write back to its source. Older runtimes ignore the file, so rollback is unaffected.
-# The file's existence also marks the one-time adoption of the homepages this state's index
-# already held when this runtime first synced it (adopt_existing).
+# Only a selection in machine-local state authorizes a write, never markers in a note: any writer can
+# produce those. That the file exists also marks the one-time adoption of older homepages.
 SELECTIONS = 'homepage-selections.json'
 SELECTIONS_MAX_BYTES = 4 * 1024 * 1024
 UNSELECTED = ('homepage-create did not select this field; source not written (if you moved the page, '
               'move it back; then rerun homepage-create with the same request)')
 EMPTY_FACT = 'an empty fact cannot be filled from the homepage; write the value in its source note'
 FACT_TYPE = 'keep the selected fact scalar type'
-# metadata row: what the last refresh could not apply, for doctor, which refreshes nothing itself.
-OPEN_ROWS = 'homepage_open_rows'
+OPEN_ROWS = 'homepage_open_rows'  # metadata row for doctor, which refreshes nothing itself
 UNCONFIRMED = ('homepage shows values that were not written to their source; set them back to the source '
                'values, rerun homepage-create with the same request, then edit again')
 
@@ -54,10 +46,7 @@ def _json(value):
 def _display(value):
     if isinstance(value, (dict, list)) or '\n' in str(value) or '\r' in str(value):
         raise ValueError('homepage fields require single-line scalar facts')
-    displayed = html.escape(value if isinstance(value, str) else _json(value), quote=False)
-    for character in '|`[]*':
-        displayed = displayed.replace(character, '&#' + str(ord(character)) + ';')
-    return displayed
+    return _markdown_text(value if isinstance(value, str) else _json(value), '|`[]*')
 
 
 # A closed reference such as &amp; or &#124;, the only kind Markdown decodes.
@@ -65,20 +54,17 @@ _REFERENCE = re.compile(r'&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|([A-Za-z][A-Za-z
 
 
 def _shown(displayed):
-    """The value a cell shows. html.unescape alone also reads names without a semicolon: a pasted
-    link with &region=tr or &copy=2 would reach the source with a sign in place of the name."""
+    """The value a cell shows. html.unescape alone would also change a pasted link with &copy=2."""
     return _REFERENCE.sub(lambda match: html.unescape(match[0]) if not match[1] or match[1] + ';' in html5
                           else match[0], displayed)
 
 
-def _markdown_text(value):
-    """Keep generated headings and labels literal inside Markdown formatting."""
-    escapes = {ord(character): '&#' + str(ord(character)) + ';' for character in '\\`*_[]#|'}
+def _markdown_text(value, specials='\\`*_[]#|'):
+    escapes = {ord(character): '&#' + str(ord(character)) + ';' for character in specials}
     return html.escape(value, quote=False).translate(escapes)
 
 
 def _binding(text):
-    """Decode JSON taken from a note body; nesting too deep is malformed, not a crash."""
     try:
         return json.loads(re.sub(r'(?<!\\)\\u002d', '-', text))  # _cell writes it for the minus of a number too
     except RecursionError:
@@ -96,29 +82,24 @@ def _source_title(source, metadata, body):
 
 
 def cell(source, record_id, field, value, *, editable=False):
-    """Render one selected fact; place its source link and personal note outside it."""
     binding = dict(source=source, record_id=record_id, field=field, base=value, editable=editable)
     return _cell(binding, value)
 
 
 def _cell(binding, value):
     # Escaped hyphens prevent a fact value from terminating its HTML comment.
-    return '<!-- beyin-field:' + _json(binding).replace('-', '\\u002d').replace('<', '\\u003c') + ' -->' + _display(value) + '<!-- /beyin-field -->'
+    marker = _json(binding).replace('-', '\\u002d').replace('<', '\\u003c')
+    return '<!-- beyin-field:' + marker + ' -->' + _display(value) + '<!-- /beyin-field -->'
 
 
 def _fact(metadata, field):
-    if not isinstance(field, str) or not field.startswith('facts.') or not field[6:]:
-        raise ValueError('select an existing facts.<name> field')
     facts = metadata.get('facts', {})
-    if not isinstance(facts, dict) or field[6:] not in facts:
+    if not (isinstance(field, str) and field.startswith('facts.') and field[6:] and
+            isinstance(facts, dict) and field[6:] in facts):
         raise ValueError('select an existing facts.<name> field')
     value = facts[field[6:]]
     _display(value)
     return value
-
-
-def _same(left, right):
-    return _json(left) == _json(right)
 
 
 def _writable(metadata):
@@ -126,14 +107,10 @@ def _writable(metadata):
             metadata.get('kind') not in ('task', 'receipt', 'receipt-index'))
 
 
-def _scope(metadata, source, scopes):
-    return record_scope(dict(metadata, source=source), scopes or {'folders': []})
-
-
 def _eligible(home, source, page, path, scopes, *, check_remote=True):
-    # Use the same explicit-project precedence and blocked-folder rules as retrieval.
-    owner = _scope(home, page, scopes)
-    source_owner = _scope(source, path, scopes)
+    scopes = scopes or {'folders': []}
+    owner = record_scope(dict(home, source=page), scopes)
+    source_owner = record_scope(dict(source, source=path), scopes)
     return (_writable(home) and _writable(source) and not is_projection(source) and owner is not BLOCKED_SCOPE and
             source_owner is not BLOCKED_SCOPE and source_owner == owner and
             home.get('visibility', 'internal') == source.get('visibility', 'internal') and
@@ -155,35 +132,26 @@ def scope_stamp(root):
     path = root / '.beyin-projects.json'
     if path.is_symlink():
         raise ValueError('project scope file must not be redirected')
-    return hashlib.sha256(read_settings_bytes(path)).hexdigest() if path.exists() else None
+    return _hash(read_settings_bytes(path)) if path.exists() else None
 
 
 def project_records(store, records, available=None):
-    """Narrow derived copies at index/read time without rewriting human Markdown.
-
-    A stale or missing dependency withholds the whole page until sync verifies it.
-    Local-only dependencies still allow local retrieval, but never remote context.
-    """
-    if not any(is_projection(record) for record in records):
+    """Withhold a whole page until sync verifies every dependency, none of which may be a projection (_eligible).
+    Local-only dependencies still allow local retrieval, never remote context."""
+    pages, projected = {}, []
+    for record in records:
+        if is_projection(record):
+            record = pages.setdefault(record['source'], dict(record))
+        projected.append(record)
+    if not pages:
         return records
     sources = {r['source']: r for r in (available if available is not None else records)}
     superseded = resolve_supersedes(list(sources.values()))[0]
-    memo, active = {}, set()
     check_link = store._link_check()
-
-    def protect(record):
-        if not is_projection(record):
-            return record
-        page = record['source']
-        if page in memo:
-            return memo[page]
-        result = dict(record)
+    for page, result in pages.items():
         try:
-            if page in active or len(active) >= 64:
-                raise ValueError('cyclic homepage dependency')
-            active.add(page)
             raw = (store.vault_root / store._source(page)).read_bytes()
-            if hashlib.sha256(raw).hexdigest() != record['source_sha256']:
+            if _hash(raw) != result['source_sha256']:
                 raise ValueError('stale homepage')
             home, body = parse(raw.decode('utf-8'))
             # Empty means unset here, as in the index; an empty remote_allowed or sensitivity still restricts.
@@ -208,11 +176,9 @@ def project_records(store, records, available=None):
                 dependency = sources.get(source)
                 if (dependency is None or source == page or
                         dependency['id'] != binding['record_id'] or dependency['id'] in superseded or
-                        hashlib.sha256((store.vault_root / source).read_bytes()).hexdigest() != dependency['source_sha256']):
+                        _hash((store.vault_root / source).read_bytes()) != dependency['source_sha256']):
                     raise ValueError('missing, changed or stale homepage dependency')
-                dependency = protect(dependency)
-                # A surviving source file does not authorize a removed/scalar-invalid fact.
-                _fact(dependency, binding['field'])
+                _fact(dependency, binding['field'])  # the file may survive without the selected fact
                 if not _eligible(home, dependency, page, source, scopes, check_remote=False):
                     raise ValueError('homepage dependency policy narrowed')
                 if not _remote(dependency):
@@ -222,18 +188,13 @@ def project_records(store, records, available=None):
             result['homepage_dependencies'] = [dependencies[key] for key in sorted(dependencies)]
             result['homepage_scope_sha256'] = scope_stamp(store.vault_root)
         except (ValueError, KeyError, TypeError, OSError, UnicodeError, RecursionError):
-            # Keep the original file and its audit history; gate its derived copy.
             result.update(trusted=False, remote_allowed=False)
-        finally:
-            active.discard(page)
-        memo[page] = result
-        return result
-
-    return [protect(record) for record in records]
+    return projected
 
 
-def _source_id(source, metadata):
-    return metadata.get('id', 'md-' + hashlib.sha256(source.encode('utf-8')).hexdigest()[:24])
+def _is_cell(item):
+    return (isinstance(item, dict) and type(item.get('editable')) is bool and
+            all(isinstance(item.get(key), str) for key in CELL_KEYS))
 
 
 def _selections(engine):
@@ -248,14 +209,10 @@ def _selections(engine):
     pages = data.get('pages') if isinstance(data, dict) and data.get('version') == 1 else None
     if not isinstance(pages, dict):
         return {}
-    result = {}
     for page, cells in pages.items():
-        selected = result.setdefault(page, {})
-        for item in cells if isinstance(cells, list) else ():
-            if (isinstance(item, dict) and type(item.get('editable')) is bool and
-                    all(isinstance(item.get(key), str) for key in ('source', 'record_id', 'field'))):
-                selected[(item['source'], item['record_id'], item['field'])] = item['editable']
-    return result
+        pages[page] = {(c['source'], c['record_id'], c['field']): c['editable']
+                       for c in (cells if isinstance(cells, list) else ()) if _is_cell(c)}
+    return pages
 
 
 def _selections_text(current):
@@ -264,32 +221,20 @@ def _selections_text(current):
     return _json(dict(version=1, pages=pages)) + '\n'
 
 
-def _save_selections(engine, current):
-    atomic(Path(engine.state) / SELECTIONS, _selections_text(current))
-
-
-def _select(engine, page, cells):
-    """Record (or with None, forget) one page's selection; return its previous entry."""
+def _select(engine, page, selected):
     current = _selections(engine)
-    previous = current.get(page)
-    if cells is None:
-        current.pop(page, None)
-    else:
-        current[page] = {(c['source'], c['record_id'], c['field']): c['editable'] for c in cells}
-    if current.get(page) != previous:
-        _save_selections(engine, current)
-    return None if previous is None else [dict(source=s, record_id=r, field=f, editable=e)
-                                          for (s, r, f), e in previous.items()]
+    previous = current.pop(page, None)
+    if selected is not None:
+        current[page] = selected
+    if selected != previous:
+        atomic(Path(engine.state) / SELECTIONS, _selections_text(current))
+    return previous
 
 
 def _held_pages(engine):
-    """Cells of the homepages this state's index holds, read from the indexed text, not the files.
-    Only a Markdown page's own record counts, and only cells bound to another indexed note
-    under that note's indexed id, with names that can be stored as UTF-8."""
+    """Adopt only cells between two indexed Markdown records, using the indexed text."""
     with engine.store._connect() as db:
-        indexed = {}
-        for record_id, source in db.execute('SELECT id, source FROM markdown_sources'):
-            indexed.setdefault(source, set()).add(record_id)
+        indexed = set(db.execute('SELECT source, id FROM markdown_sources'))
         rows = list(db.execute('SELECT id, payload FROM records'))
     pages = {}
     for record_id, payload in rows:
@@ -300,87 +245,57 @@ def _held_pages(engine):
         if not isinstance(record, dict):
             continue
         page, text = record.get('source'), record.get('text')
-        if (record.get('workspace_homepage') is not True or record_id not in indexed.get(page, ()) or
+        if (record.get('workspace_homepage') is not True or (page, record_id) not in indexed or
                 not isinstance(text, str) or _page_gone(engine, page)):
             continue
         selected = {}
         for match in CELL.finditer(text):
             try:
                 binding = _binding(match[1])
+                if not _is_cell(binding):
+                    continue
+                binding['field'].encode('utf-8')  # a lone surrogate cannot be stored
             except ValueError:
                 continue
-            if not (isinstance(binding, dict) and type(binding.get('editable')) is bool and
-                    all(isinstance(binding.get(key), str) for key in ('source', 'record_id', 'field'))):
-                continue
-            source, field = binding['source'], binding['field']
-            if source == page or binding['record_id'] not in indexed.get(source, ()):
-                continue
-            try:
-                field.encode('utf-8')
-            except UnicodeError:
-                continue
-            selected[(source, binding['record_id'], field)] = binding['editable']
+            source, record_id = binding['source'], binding['record_id']
+            if source != page and (source, record_id) in indexed:
+                selected[(source, record_id, binding['field'])] = binding['editable']
         if selected:
             pages[page] = selected
     return pages
 
 
 def adopt_existing(engine):
-    """Once per state, before this runtime's first scan: keep write-back for the homepages
-    the index already held, which an older runtime was reconciling. Pages indexed later
-    need homepage-create. Runs while no selections file exists and creates it exclusively,
-    so it never repeats; an interrupted run leaves no file and repeats before the scan (on a
-    volume without hard links a torn write leaves a malformed file, which selects nothing).
-    Returns a warning, or None."""
+    """Before the first scan, adopt pre-3.25.2 pages once. Never replace another writer's selection."""
     path = Path(engine.state) / SELECTIONS
     if os.path.lexists(path):
         return None
     warning = None
     try:
-        pages = _held_pages(engine)
+        text = _selections_text(_held_pages(engine))
+        text.encode('utf-8')
     except (OSError, ValueError, TypeError, RecursionError, sqlite3.Error) as exc:
-        # Fail closed: the existing pages become read-only until homepage-create is replayed.
-        pages, warning = {}, 'existing homepages not adopted: ' + str(exc)
+        # Fail closed: the pages stay read-only until homepage-create is replayed.
+        text, warning = _selections_text({}), 'existing homepages not adopted: ' + str(exc)
+    temporary = path.with_name('.beyin-' + os.urandom(4).hex())
     try:
-        text = _selections_text(pages).encode('utf-8')
-    except (ValueError, TypeError, RecursionError) as exc:
-        # A value the index held cannot be stored; never let it stop the scan. Fail closed.
-        text, warning = _selections_text({}).encode('utf-8'), 'existing homepages not adopted: ' + str(exc)
-    fd, temporary = tempfile.mkstemp(prefix='.beyin-', dir=path.parent)
-    try:
-        with os.fdopen(fd, 'wb') as handle:
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
+        atomic(temporary, text)
         try:
-            if not hasattr(os, 'link'):  # Termux CPython has no os.link; same as a volume without hard links
-                raise OSError(errno.ENOSYS, 'hard links are not available on this platform')
-            os.link(temporary, path)  # Creates the complete file or fails; never replaces one.
+            os.link(temporary, path)
         except FileExistsError:
-            return None  # Another process adopted first, from the same pre-scan index.
-        except OSError:
-            # No hard links on this volume: exclusive create, then write.
+            return None
+        except (AttributeError, OSError):
+            # Without hard links, a torn exclusive write selects nothing.
             with open(path, 'xb') as handle:
-                handle.write(text)
+                handle.write(text.encode('utf-8'))
                 handle.flush()
                 os.fsync(handle.fileno())
     except FileExistsError:
         return None
     finally:
-        try:
+        with suppress(OSError):
             os.unlink(temporary)
-        except OSError:
-            pass
     return warning
-
-
-def _selects_anything(engine):
-    """Without reading it: False when the file is missing or holds the empty selection this
-    module writes, so a vault without homepages reads nothing extra on a warm sync."""
-    try:
-        return os.stat(Path(engine.state) / SELECTIONS).st_size != len(_selections_text({}).encode('utf-8'))
-    except OSError:
-        return False
 
 
 def _page_gone(engine, page):
@@ -391,19 +306,17 @@ def _page_gone(engine, page):
 
 
 def _forget_gone_pages(engine):
-    """A selection ends with its page file: a note later made at a deleted or renamed
-    page's path is not the page the user selected. Checked against the file, not the
-    index, so a selection homepage-create is still writing under the lock survives."""
+    """A new note at the path of a deleted page must not inherit its permissions."""
     if not any(_page_gone(engine, page) for page in _selections(engine)):
         return
     with locked(engine):
         current = _selections(engine)
         kept = {page: selected for page, selected in current.items() if not _page_gone(engine, page)}
         if kept != current:
-            _save_selections(engine, kept)
+            atomic(Path(engine.state) / SELECTIONS, _selections_text(kept))
 
 
-def _validate_request(engine, request):
+def create(engine, request):
     """Reject malformed and unsafe requests before sync can recover prior work."""
     if not isinstance(request, dict) or set(request) - {'source', 'expected_sha256', 'title', 'project', 'selections'}:
         raise ValueError('homepage-create requires source, expected_sha256, title/project, and selections')
@@ -451,12 +364,7 @@ def _validate_request(engine, request):
                 raise ValueError('duplicate selected fact')
             keys.add(key)
 
-
-def create(engine, request):
-    """Create or attach one explicit selection using the ordinary CAS note writer."""
-    _validate_request(engine, request)
-    # Index newly added ordinary notes before checking their effective identities.
-    # This scan does not reconcile or edit any existing homepage.
+    # Index newly added notes before checking their identities, without touching existing homepages.
     previous = getattr(engine, '_homepage_busy', False)
     engine._homepage_busy = True
     try:
@@ -464,72 +372,75 @@ def create(engine, request):
     finally:
         engine._homepage_busy = previous
     with locked(engine):
-        return _create_locked(engine, request)
+        return _create_locked(engine, request, expected, selections)
 
 
-def _create_locked(engine, request):
+def _indexed_ids(engine):
+    with engine.store._connect() as db:
+        return dict(db.execute('SELECT source,id FROM markdown_sources'))
+
+
+def _check_source(home, metadata, body, page, source, record_id, superseded, scopes, error):
+    if (metadata.get('id', 'md-' + _hash(source)[:24]) != record_id or record_id in superseded or
+            not _eligible(home, dict(metadata, text=body), page, source, scopes)):
+        raise error('selected source identity or scope changed')
+
+
+def _create_locked(engine, request, expected, selections):
     scopes = read_project_scopes(engine.root)
     superseded = engine.store._superseded_ids()
-    page = request['source']
-    expected = request['expected_sha256']
-    selections = request['selections']
+    indexed = _indexed_ids(engine)
     canonical = {key: request.get(key) for key in ('source', 'title', 'project', 'selections')}
-    fingerprint = hashlib.sha256(_json(canonical).encode('utf-8')).hexdigest()
-    target = engine.note_read(page)
-    # The stored spelling (case, Unicode form), which sync indexes and reconcile looks up.
-    # The fingerprint above keeps the request's own spelling, as older pages recorded it.
+    fingerprint = _hash(_json(canonical))
+    # The fingerprint uses the requested spelling. Selection keys use the stored spelling.
+    target = engine.note_read(request['source'])
     page = target['source']
-    if target['exists'] and CREATION.search(target['content']):
-        matches = CREATION.findall(target['content'])
-        if len(matches) != 1 or matches[0] != fingerprint:
+
+    def selected_note(source, error):
+        if source == page or source not in indexed:
+            if error is NoteConflict:
+                raise error('selected source is no longer indexed')
+            raise error('selected source must be a separate indexed human note')
+        current = engine.note_read(source)
+        if not current['exists']:
+            raise error('selected source is missing')
+        metadata, body = parse(current['content'])
+        _check_source(home, metadata, body, page, source, indexed[source], superseded, scopes, error)
+        return metadata, body
+
+    if target['exists'] and (matches := CREATION.findall(target['content'])):
+        if matches != [fingerprint]:
             raise NoteConflict('homepage already has a different creation selection')
         home, _ = parse(target['content'])
         if (home.get('workspace_homepage') is not True or not _writable(home) or
-                ('project' in request and
-                home.get('project') != request['project'])):
+                ('project' in request and home.get('project') != request['project'])):
             raise NoteConflict('homepage configuration changed')
         expected_cells = {(part['source'], field['field'], field['editable'])
                           for part in selections for field in part['fields']}
-        actual_cells = []
-        bindings, shown = {}, {}
-        for match in CELL.finditer(target['content']):
+        actual_cells = list(CELL.finditer(target['content']))
+        cells = {}
+        for match in actual_cells:
             binding = _binding(match[1])
-            key = (binding.get('source'), binding.get('field'), binding.get('editable'))
-            actual_cells.append(key)
-            bindings[key] = binding
-            shown[key] = _shown(match[2])
+            cells[(binding.get('source'), binding.get('field'), binding.get('editable'))] = binding, _shown(match[2])
         if (target['content'].count('<!-- beyin-field:') != len(actual_cells) or
-                len(actual_cells) != len(expected_cells) or set(actual_cells) != expected_cells):
+                len(actual_cells) != len(expected_cells) or set(cells) != expected_cells):
             raise NoteConflict('homepage selections changed')
-        with engine.store._connect() as db:
-            indexed = {row[0]: row[1] for row in db.execute('SELECT source,id FROM markdown_sources')}
         for source, field, editable in expected_cells:
-            source_path(engine, source)
-            if source == page or source not in indexed:
-                raise NoteConflict('selected source is no longer indexed')
-            current = engine.note_read(source)
-            if not current['exists']:
-                raise NoteConflict('selected source is missing')
-            metadata, source_body = parse(current['content'])
-            metadata = dict(metadata, text=source_body)
-            if (_source_id(source, metadata) != indexed[source] or indexed[source] in superseded or
-                    bindings[(source, field, editable)].get('record_id') != indexed[source] or
-                    not _eligible(home, metadata, page, source, scopes)):
+            binding, shown = cells[(source, field, editable)]
+            metadata, _ = selected_note(source, NoteConflict)
+            if binding.get('record_id') != indexed[source]:
                 raise NoteConflict('selected source identity or scope changed')
             value = _fact(metadata, field)
-            # The next sync would write a value shown here that is neither the cell's base nor
-            # the source's; this replay would make it the user's choice without the user seeing it.
-            base = bindings[(source, field, editable)].get('base')
+            # Replay cannot authorize an unconfirmed change waiting on another device.
+            base = binding.get('base')
             try:
-                proposed = shown[(source, field, editable)] if isinstance(base, str) else _binding(shown[(source, field, editable)])
+                proposed = shown if isinstance(base, str) else _binding(shown)
             except ValueError:
                 raise NoteConflict(UNCONFIRMED) from None
-            if not _same(proposed, base) and not _same(proposed, value):
+            if _json(proposed) not in (_json(base), _json(value)):
                 raise NoteConflict(UNCONFIRMED)
-        # The user's own replay records a page made after this state adopted its homepages (on
-        # another device that shares this vault, or a moved page put back); it is not rewritten.
-        _select(engine, page, [dict(source=source, record_id=indexed[source], field=field, editable=editable)
-                               for source, field, editable in expected_cells])
+        _select(engine, page, {(source, indexed[source], field): editable
+                               for source, field, editable in expected_cells})
         return {'status': 'unchanged', 'source': page, 'sha256': target['sha256']}
     if target['sha256'] != expected:
         raise NoteConflict('homepage changed; note-read again and rebuild the selection')
@@ -545,40 +456,26 @@ def _create_locked(engine, request):
             raise ValueError('homepage project differs from the selected project')
         if request.get('title') is not None and home.get('title') not in (None, request['title']):
             raise ValueError('homepage title differs from the selected title')
-        if home.get('project') is None and request.get('project') is not None:
-            home['project'] = request['project']
-        if home.get('title') is None and request.get('title') is not None:
-            home['title'] = request['title']
     else:
         home, body = {'title': request['title'], 'visibility': 'internal'}, ''
-        if request['project'] is not None:
-            home['project'] = request['project']
+    for key in ('project', 'title'):  # what the page already says is the same
+        if request.get(key) is not None:
+            home[key] = request[key]
     home['workspace_homepage'] = True
-    with engine.store._connect() as db:
-        indexed = {row[0]: row[1] for row in db.execute('SELECT source,id FROM markdown_sources')}
     groups = {}
-    cells = []
+    cells = {}
     for selection in selections:
         source = selection['source']
-        if source == page or source not in indexed:
-            raise ValueError('selected source must be a separate indexed human note')
-        snapshot = engine.note_read(source)
-        if not snapshot['exists']:
-            raise ValueError('selected source is missing')
-        metadata, source_body = parse(snapshot['content'])
-        metadata = dict(metadata, text=source_body)
-        record_id = _source_id(source, metadata)
-        if record_id != indexed[source] or record_id in superseded or not _eligible(home, metadata, page, source, scopes):
-            raise ValueError('selected source identity or scope changed')
+        metadata, source_body = selected_note(source, ValueError)
+        record_id = indexed[source]
         if source not in groups:
             relative = posixpath.relpath(source, posixpath.dirname(page) or '.')
             link = quote(relative, safe='/')
             groups[source] = ['### [' + _markdown_text(_source_title(source, metadata, source_body)) + '](' + link + ')', '']
-        fields = selection['fields']
-        for selected in fields:
+        for selected in selection['fields']:
             field, label, editable = selected['field'], selected['label'], selected['editable']
             value = _fact(metadata, field)
-            cells.append(dict(source=source, record_id=record_id, field=field, editable=editable))
+            cells[(source, record_id, field)] = editable
             groups[source].append('- **' + _markdown_text(label) + ':** ' +
                                   cell(source, record_id, field, value, editable=editable) +
                                   (' _(düzenlenebilir)_' if editable else ' _(salt okunur)_'))
@@ -591,24 +488,22 @@ def _create_locked(engine, request):
         newline = '\r\n' if '\r\n' in target['content'] else '\n'
         new_header = rewrite_header(target['content'], body, home)
         body = body.removeprefix('\ufeff')
-        # Keep the human body byte for byte, then append the new section. A
-        # single SHA-checked anchor also handles an empty or header-only note.
+        # Keep the human body byte for byte, then append the new section.
         separator = newline * (0 if body.endswith(newline * 2) else 1 if body.endswith(newline) else 2)
         write = {'source': page, 'expected_sha256': expected,
                  'edits': [{'old': target['content'], 'new': new_header + body + separator + section.replace('\n', newline)}]}
     else:
         write = {'source': page, 'expected_sha256': None,
                  'content': render(home, '# ' + _markdown_text(request['title']) + '\n\n' + section)}
-    # Recorded before the write, so the refresh that follows it already knows the page.
+    # The post-write refresh already needs the selection.
     previous = _select(engine, page, cells)
     try:
         return engine.note_edit(write)
-    except BaseException:
-        # A failed write selects nothing; replaying the same request records it again.
-        try:
-            _select(engine, page, previous)
-        except OSError:
-            pass  # The selection is still the user's own; keep the write's error.
+    except BaseException as exc:
+        # A partial write already published the page. It must keep its selection.
+        if not getattr(exc, 'write_occurred', False):
+            with suppress(OSError):
+                _select(engine, page, previous)
         raise
 
 
@@ -618,7 +513,6 @@ def _edit(engine, snapshot, old, new):
 
 
 def _proposed(displayed, base, value):
-    """The value typed into a cell, as the scalar its base is."""
     if displayed == _shown(_display(value)) or (value is None and not displayed):
         return value  # both sides show the same, whatever type the fact had before
     if isinstance(base, str):
@@ -633,16 +527,13 @@ def _proposed(displayed, base, value):
 
 
 def remember_open(store, outcome):
-    """Keep what this refresh could not apply; a state whose pages never had such a row stores nothing."""
     rows = {key: outcome[key][:20] for key in ('conflicts', 'warnings') if outcome[key]}
     with store._connect() as db:
-        stored = db.execute('SELECT value FROM metadata WHERE key=?', (OPEN_ROWS,)).fetchone()
-        if stored is None or json.loads(stored[0]) != rows:
+        if remembered_open(db) != rows:
             db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)', (OPEN_ROWS, json.dumps(rows)))
 
 
 def remembered_open(db):
-    """The rows of remember_open, or None when no refresh by this release had one."""
     stored = db.execute('SELECT value FROM metadata WHERE key=?', (OPEN_ROWS,)).fetchone()
     return json.loads(stored[0]) if stored else None
 
@@ -655,29 +546,37 @@ def reconcile(engine, *, on_write=None):
             raise NoteConflict('homepage or selected note disappeared during sync')
         return snapshot
 
+    def write(snapshot, old, new):
+        written = _edit(engine, snapshot, old, new)
+        if on_write:
+            on_write(written)
+
     scopes = read_project_scopes(engine.root)
     with engine.store._connect() as db:
-        # The writer emits literal ASCII field names. Keep all possible
-        # escaped spellings and non-text rows on the ordinary JSON decoder.
-        rows = db.execute('SELECT payload FROM records')
-        records = (json.loads(payload) for payload, in rows if not isinstance(payload, str)
-                   or '"workspace_homepage"' in payload or r'\u00' in payload)
+        # The condition is that of sync's index records_homepages, with every escaped spelling and
+        # non-text row. Sorted here: ORDER BY rowid would make SQLite read the whole table instead.
+        rows = db.execute(r"""SELECT rowid, payload FROM records WHERE typeof(payload) != 'text'
+                              OR instr(payload, '"workspace_homepage"') OR instr(payload, '\u00')""")
+        records = [json.loads(payload) for _, payload in sorted(rows, key=lambda row: row[0])]
         pages = [record['source'] for record in records if record.get('workspace_homepage') is True]
-        if pages:
-            indexed = {row[0] for row in db.execute('SELECT source FROM markdown_sources')}
     result = dict(updated=0, conflicts=[], warnings=[])
-    # Also when the last homepage is gone, so nothing is left at its path to inherit.
+    # Without a page a selection is still pruned: a later note at that path must not inherit it.
+    if not pages:  # Skip a missing or empty selection file on warm sync.
+        try:
+            if os.stat(Path(engine.state) / SELECTIONS).st_size == len(_selections_text({})):
+                return result
+        except OSError:
+            return result
     try:
-        if pages or _selects_anything(engine):
-            _forget_gone_pages(engine)
+        _forget_gone_pages(engine)
     except (OSError, NoteConflict) as exc:
         result['warnings'].append(dict(reason='homepage selections not pruned: ' + str(exc)))
     if not pages:
         return result
+    indexed = _indexed_ids(engine)
     superseded = engine.store._superseded_ids()
     selections = _selections(engine)
     for page in pages:
-        # Only a cell homepage-create recorded for this page may write its source.
         selected = selections.get(page, {})
         unselected = False
         cell_of = {}  # the source and field a warning is about, once they are read
@@ -686,70 +585,57 @@ def reconcile(engine, *, on_write=None):
             home, _ = parse(snapshot['content'])
             if home.get('workspace_homepage') is not True or not _writable(home):
                 continue
-            text = snapshot['content']
-            if text.count('<!-- beyin-field:') != len(list(CELL.finditer(text))):
+            matches = list(CELL.finditer(snapshot['content']))
+            if snapshot['content'].count('<!-- beyin-field:') != len(matches):
                 raise ValueError('ambiguous or malformed homepage field markers')
-            # Ambiguous duplicate bindings fail before any write on this page.
-            matches = list(CELL.finditer(text))
-            keys = [_json({k: _binding(m[1]).get(k) for k in ('source', 'record_id', 'field')}) for m in matches]
-            if len(keys) != len(set(keys)):
+            # Decode each binding once and reject duplicates before any write.
+            cells = {}
+            for match in matches:
+                binding = _binding(match[1])
+                key = _json({k: binding.get(k) for k in CELL_KEYS})
+                cells[key] = match, binding
+            if len(cells) != len(matches):
                 raise ValueError('duplicate homepage field binding')
-            for original in matches:
+            for original, binding in cells.values():
                 cell_of = {}
-                binding = _binding(original[1])
-                field = binding['field']
-                source = binding['source']
+                field, source = binding['field'], binding['source']
                 cell_of = dict(source=source, field=field)
                 if source not in indexed or source == page:
                     raise ValueError('selected source must be a separate indexed human note')
                 current = live_note(source)
                 metadata, body = parse(current['content'])
-                if (_source_id(source, metadata) != binding['record_id'] or binding['record_id'] in superseded or
-                        not _eligible(home, dict(metadata, text=body), page, source, scopes)):
-                    raise ValueError('selected source identity or scope changed')
+                _check_source(home, metadata, body, page, source, binding['record_id'], superseded, scopes, ValueError)
                 value = _fact(metadata, field)
                 base = binding['base']
-                _display(base)
+                base_display = _display(base)
                 displayed = _shown(original[2])
                 allowed = selected.get((source, binding['record_id'], field))
+                editable = allowed and binding.get('editable') is True
                 try:
                     proposed = _proposed(displayed, base, value)
                     _display(proposed)
-                    grouped = re.compile(r'-?[1-9][0-9]{0,2}\.[0-9]{3}')
-                    if type(base) in (int, float) and grouped.fullmatch(displayed.strip()) and not grouped.fullmatch(_display(base)):
+                    if (type(base) in (int, float) and GROUPED.fullmatch(displayed.strip())
+                            and not GROUPED.fullmatch(base_display)):
                         raise ValueError('18.500 is eighteen thousand in Turkish, not 18.5')
+                    problem = 'choose_value' if _json(value) != _json(base) else None
                 except ValueError:
                     # One mistyped value ("4,5") must not hold back the page's other facts.
+                    proposed, problem = displayed, 'invalid_value'
+                if problem == 'invalid_value' or _json(proposed) not in (_json(base), _json(value)):
                     if allowed is None:
                         unselected = True
-                    else:
-                        result['conflicts'].append(dict(homepage=page, source=source, field=field,
-                            reason='invalid_value' if allowed and binding.get('editable') is True else 'read_only_field',
-                            source_value=value, homepage_value=displayed))
-                    continue
-                local_changed = not _same(proposed, base)
-                remote_changed = not _same(value, base)
-                if local_changed and allowed is None and not _same(proposed, value):
-                    # A read-only projection: the page's own markers are not the user's selection.
-                    unselected = True
-                    continue
-                if local_changed and not _same(proposed, value) and (
-                        binding.get('editable') is not True or allowed is False):
-                    result['conflicts'].append(dict(homepage=page, source=source, field=field,
-                        reason='read_only_field', source_value=value, homepage_value=proposed))
-                    continue
-                if local_changed and remote_changed and not _same(proposed, value):
-                    result['conflicts'].append(dict(homepage=page, source=source, field=field,
-                        reason='choose_value', base=base, source_value=value, homepage_value=proposed))
-                    continue
-                if local_changed and not _same(proposed, value):
+                        continue
+                    if not editable:
+                        problem = 'read_only_field'
+                    if problem:
+                        result['conflicts'].append(dict(
+                            homepage=page, source=source, field=field, reason=problem,
+                            **({'base': base} if problem == 'choose_value' else {}),
+                            source_value=value, homepage_value=proposed))
+                        continue
                     metadata['facts'][field[6:]] = proposed
-                    # Keep body and unrelated facts; use the existing CAS writer and backup. The whole
-                    # note is the anchor: a body may show the same front matter again as an example.
-                    written = _edit(engine, current, current['content'],
-                                    rewrite_header(current['content'], body, metadata) + body)
-                    if on_write:
-                        on_write(written)
+                    # Anchor the whole note. Its body may repeat the header as an example.
+                    write(current, current['content'], rewrite_header(current['content'], body, metadata) + body)
                     value = proposed
                 updated = _cell(dict(binding, base=value), value)
                 if updated != original[0]:
@@ -757,10 +643,7 @@ def reconcile(engine, *, on_write=None):
                     latest_home, _ = parse(latest['content'])
                     if latest_home != home:
                         raise NoteConflict('homepage configuration changed; rerun sync')
-                    # Latest personal text is never part of this exact anchor.
-                    written = _edit(engine, latest, original[0], updated)
-                    if on_write:
-                        on_write(written)
+                    write(latest, original[0], updated)
                     result['updated'] += 1
             if unselected:
                 result['warnings'].append(dict(homepage=page, reason=UNSELECTED))

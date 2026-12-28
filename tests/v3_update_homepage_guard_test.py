@@ -1,11 +1,4 @@
-"""Rollback's homepage guard reads notes the way the runtime does.
-
-Only a real bound homepage blocks a rollback to a reader without the homepage
-policy: `workspace_homepage: true` as a frontmatter key, or a binding/creation
-marker in the body. Text that merely quotes those words (a captured page, a
-forum paste) does not, special files never hang the scan, and a block names the
-notes that caused it.
-"""
+"""Rollback's homepage guard reads notes the way the runtime does."""
 import json
 import os
 from pathlib import Path
@@ -18,9 +11,7 @@ from v3_update_test import load_updater
 
 class HomepageRollbackGuardTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name).resolve()
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.vault = self.root / 'vault'
         self.state = self.root / 'state'
         self.vault.mkdir()
@@ -39,7 +30,6 @@ class HomepageRollbackGuardTest(unittest.TestCase):
         path = self.vault / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(text.encode('utf-8'))
-        return path
 
     def assert_rolls_back(self):
         result = self.updater.rollback(self.vault, self.state)
@@ -55,7 +45,7 @@ class HomepageRollbackGuardTest(unittest.TestCase):
         self.assertFalse((self.state / 'update-journal.json').exists())
         return str(caught.exception)
 
-    def test_quoted_homepage_words_in_captured_text_do_not_block(self):
+    def test_quotations_and_unindexed_files_do_not_block(self):
         quote = 'Forum alintisi: ayarlarda workspace_homepage: true yazinca ana sayfa acilir.'
         self.write('Inbox/Yakala/kart.md',
                    '---\ntur: "yakala"\nbaslik: "' + quote + '"\nvisibility: "private"\n---\n\n'
@@ -63,52 +53,41 @@ class HomepageRollbackGuardTest(unittest.TestCase):
         self.write('notes/Ayar.md', 'Obsidian icin `workspace_homepage: true` ve "workspace_homepage": True yaz.\n')
         self.write('notes/Json.md', '---\n{"title": "\'workspace_homepage\': true"}\n---\nBody.\n')
         self.write('notes/Bos.md', '---\nworkspace_homepage: false\n---\nworkspace_homepage: true\n')
+        self.write('notes/Kart.md', '---\nbaslik: "<!-- beyin-field: alintisi"\n---\nGovde.\n')
+        for relative in ('.git/notes/x.md', 'node_modules/pkg/README.md', 'Inbox/.ham/kayit.md'):
+            self.write(relative, '---\nworkspace_homepage: true\n---\n<!-- beyin-field:{} -->\n')
         self.assert_rolls_back()
 
-    def test_bound_homepage_frontmatter_blocks_and_is_named(self):
-        self.write('notes/Ana Sayfa.md', '---\ntitle: Ana\nworkspace_homepage: true\n---\n# Ana\n')
+    def test_homepages_block_and_name_only_the_affected_notes(self):
         self.write('notes/Diger.md', 'Ordinary note.\n')
-        message = self.assert_blocked('notes/Ana Sayfa.md')
-        self.assertNotIn('Diger', message)
-
-    def test_frontmatter_flag_spellings_still_block(self):
-        # BOM, CRLF and a trailing comment as the runtime reads them, JSON frontmatter on one or
-        # several lines, and an unterminated header (unknown Markdown fails closed).
-        for text in ('\ufeff---\r\ntitle: Ana\r\nworkspace_homepage: true # baglandi\r\n---\r\nGovde\r\n',
-                     '---\n{"title": "Ana", "workspace_homepage": true}\n---\nOld copied value\n',
-                     '---\n{"workspace_homepage":\n  true}\n---\n',
-                     '---\ntitle: Ana\nworkspace_homepage: true\n'):
-            with self.subTest(text=text[:120]):
-                self.write('notes/Page.md', text)
-                self.assert_blocked('notes/Page.md')
-
-    def test_body_markers_block_even_without_the_flag(self):
+        header = '---\ntitle: Ana\n---\n'
         cell = ('- **Tarih:** <!-- beyin-field:{"field": "facts.tarih", "record_id": "x", '
                 '"source": "notes/Kaynak.md"} -->12 Nisan<!-- /beyin-field --> _(salt okunur)_\n')
-        for text in ('---\ntitle: Ana\n---\n' + cell,
-                     '# Ana\n\n' + cell,
-                     '---\ntitle: Ana\n---\n<!-- beyin-homepage-create:' + '0' * 64 + ' -->\n',
-                     # Past the first read and split across two later reads.
-                     '---\ntitle: Ana\n---\n' + 'x' * (1024 * 1024 + 65536 - 10) + cell):
+        for text in ('---\ntitle: Ana\nworkspace_homepage: true\n---\n# Ana\n',
+                     '\ufeff---\r\ntitle: Ana\r\nworkspace_homepage: true # baglandi\r\n---\r\nGovde\r\n',
+                     '---\n{"title": "Ana", "workspace_homepage": true}\n---\nOld copied value\n',
+                     '---\n{"workspace_homepage":\n  true}\n---\n',
+                     '---\ntitle: Ana\nworkspace_homepage: true\n',  # unterminated
+                     header + cell, '# Ana\n\n' + cell,
+                     header + '<!-- beyin-homepage-create:' + '0' * 64 + ' -->\n',
+                     header + 'x' * (1024 * 1024 + 65536 - 10) + cell):  # spans later reads
             with self.subTest(text=text[:120]):
-                self.write('notes/Page.md', text)
-                self.assert_blocked('notes/Page.md')
-
-    def test_markers_inside_frontmatter_values_do_not_block(self):
-        self.write('notes/Kart.md', '---\nbaslik: "<!-- beyin-field: alintisi"\n---\nGovde.\n')
-        self.assert_rolls_back()
-
-    def test_trees_no_runtime_indexes_are_skipped(self):
-        bound = '---\nworkspace_homepage: true\n---\n<!-- beyin-field:{} -->\n'
-        for relative in ('.git/notes/x.md', 'node_modules/pkg/README.md', 'Inbox/.ham/kayit.md'):
-            self.write(relative, bound)
-        self.assert_rolls_back()
+                self.write('notes/Ana Sayfa.md', text)
+                self.assertNotIn('Diger', self.assert_blocked('notes/Ana Sayfa.md'))
 
     def test_block_lists_a_bounded_number_of_notes(self):
-        for index in range(7):
-            self.write(f'notes/Sayfa{index}.md', '---\nworkspace_homepage: true\n---\n')
+        # The first marker starts five bytes before the end of the first MiB the scan reads.
+        notes = {'split.md': 'x' * (1024 * 1024 - 5) + '<!-- beyin-field:{} -->',
+                 'damaged.md': '---\n{"workspace_homepage": true,}\n---\n',
+                 'case.MD': '---\nworkspace_homepage: true\n---\n',
+                 'one.md': '<!-- beyin-homepage-create:1 -->', 'two.md': '<!-- beyin-field:{} -->'}
+        for name, text in notes.items():
+            self.write(name, text)
+        self.assertNotIn(' more)', self.assert_blocked(*notes))
+        for name in ('six.md', 'seven.md'):
+            self.write(name, notes['case.MD'])
         message = self.assert_blocked()
-        self.assertEqual(sum(f'notes/Sayfa{index}.md' in message for index in range(7)), 5)
+        self.assertEqual(sum(name in message for name in (*notes, 'six.md', 'seven.md')), 5)
         self.assertIn('2 more', message)
 
     @unittest.skipUnless(hasattr(os, 'mkfifo'), 'FIFOs are a POSIX file type')

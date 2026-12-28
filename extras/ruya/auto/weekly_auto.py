@@ -74,7 +74,7 @@ def _json(obj):
 
 def _safe_text(text):
     return (isinstance(text,str) and 0<len(text)<=4000 and not UNSAFE.search(text)
-            and weekly._mask(text)==text and review._plain(" ".join(text.splitlines()),4000))
+            and weekly._mask(text)==text and review._plain(" ".join(text.split()),4000))
 
 
 def _alias(s):

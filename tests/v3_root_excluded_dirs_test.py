@@ -1,36 +1,18 @@
-#!/usr/bin/env python3
-"""Root-only index exclusions: a top-level directory name kept out of the index (#1367).
-
-An agent that leaves a copy of a task note under the vault root's `tmp/` folder can
-quarantine the real task, because the copy carries the same task identity. The existing
-`excluded_dirs` list matches a bare name at any depth, so `tmp` there also drops every
-`tmp` folder below the root. Root-only exclusions live in `<state>/index-root.json` so
-`<state>/index.json` stays untouched and rollback-safe for older releases.
-
-Synthetic local fixtures only.
-"""
+"""An exclusion at the vault root still permits nested names (#1367)."""
 import hashlib
 import json
 import os
-from pathlib import Path
 import sqlite3
-import subprocess
 import sys
 import unicodedata
 import unittest
-from unittest.mock import patch
+from unittest import mock
+from contextlib import closing
 
-from v3_package_helpers import (ScratchDirectory, build_package, changed_runtime_release, inherited_env,
-                                 install, isolated_env)
+from v3_product_test import InstalledVault, VaultCase, load_script
+from v3_package_helpers import ROOT, changed_runtime_release
 
-ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = ROOT / 'template/.claude/scripts'
-
-# The engine and its index module are imported by their real names: the engine reads
-# the exclusion list through `from beyin_v3_index import ...`, so a copy loaded under
-# another name would read a different module than the one the test writes.
-if str(SCRIPTS) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3_audit as audit_mod
 import beyin_v3_companion as companion_mod
 import beyin_v3_hook as hook_mod
@@ -40,195 +22,161 @@ import beyin_v3_lint as lint_mod
 import beyin_v3_notes as notes_mod
 import beyin_v3_projections as projections
 import beyin_v3_recap as recap_mod
+import beyin_v3_retention as retention
 import beyin_v3_sync as sync_mod
 import beyin_v3_triage as triage_mod
-from beyin_v3_sync import SyncEngine
+import beyin_v3_web_inventory as inventory
 
+from beyin_v3_projections import latest_receipts, recent_receipts
+
+BROKEN = b'{not json'
+WITHHELD = {'private': 1, 'missing': 0}
+
+entry = load_script(ROOT / 'scripts/beyin_entry.py')
 WITHHELD_SUMMARY = projections.WITHHELD_SUMMARY
+READ_BACK = 'read back through the index'
 
+class EngineFixture(VaultCase):
+    NAME = 'Synthetic Beyin Çalışma'
 
-class RootExclusionTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = ScratchDirectory(prefix='beyin-root-exclude-')
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name).resolve()
-        self.vault = self.root / 'vault'
-        self.vault.mkdir()
-        self.state = self.root / 'runtime'
+        super().setUp()
         self.state.mkdir()
-        self.engine = SyncEngine(self.vault, self.state)
-        self.addCleanup(lambda: getattr(self.engine.store, 'close', lambda: None)())
+        self.engine = self.new_engine()
 
-    def note(self, relative, body='Nebula calibration note.\n'):
-        path = self.vault / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(body.encode('utf-8'))
-        return path
+    def new_engine(self):
+        engine = sync_mod.SyncEngine(self.vault, self.state)
+        self.addCleanup(engine.store.close)
+        return engine
+
+    def note(self, relative, body='Nebula calibration note.\n', **metadata):
+        text = ('---\n' + json.dumps(metadata, ensure_ascii=False) + '\n---\n' if metadata else '') + body
+        return self.seed(relative, text)
+
+    def config(self, value, name='index.json'):
+        data = value if isinstance(value, bytes) else json.dumps(value, ensure_ascii=False).encode('utf-8')
+        (self.state / name).write_bytes(data)
+
+    def saved(self, name='index.json'):
+        return json.loads((self.state / name).read_text(encoding='utf-8'))
+
+    def save(self, add=(), **changes):
+        return index_settings.save(self.state, self.vault, add, **changes)
+
+    def doctor(self, *sources, **options):
+        return index_settings.doctor(self.state, self.vault, *sources, **options)
 
     def sources(self):
         with self.engine.store._connect() as db:
             return sorted(row[0] for row in db.execute('SELECT source FROM markdown_sources'))
 
-    def test_root_only_name_keeps_the_top_level_folder_out(self):
-        self.note('tmp/gorev-kopyasi.md')
-        self.note('notlar/gercek.md')
-        index_settings.save(self.state, self.vault, root_add=('tmp',))
+    def synced(self):
         result = self.engine.sync()
-        self.assertEqual(result['status'], 'succeeded')
-        self.assertEqual(self.sources(), ['notlar/gercek.md'])
-        self.assertEqual(result['index_exclusions']['root_excluded_dirs'], ['tmp'])
-        self.assertEqual(result['index_exclusions']['pruned_dirs'], ['tmp'])
+        self.assertEqual(result['status'], 'succeeded', 'the user chose these names: reported, not degraded')
+        return result.get('index_exclusions')
 
-    def test_root_only_name_leaves_the_same_name_below_the_root(self):
-        self.note('tmp/kok-kopyasi.md')
-        self.note('notlar/gercek.md')
-        self.note('proje/tmp/derin-not.md')
-        index_settings.save(self.state, self.vault, root_add=('tmp',))
-        self.assertEqual(self.engine.sync()['status'], 'succeeded')
+class RootExclusionTest(EngineFixture):
+    ROOT_FILE = 'index-root.json'
+
+    def test_a_root_name_keeps_only_the_top_level_folder_out(self):
+        for relative in ('tmp/gorev-kopyasi.md', 'notlar/gercek.md', 'proje/tmp/derin-not.md'):
+            self.note(relative)
+        self.assertIsNone(self.synced())
+        self.assertEqual(self.sources(), ['notlar/gercek.md', 'proje/tmp/derin-not.md', 'tmp/gorev-kopyasi.md'])
+        self.save(root_add=('tmp',))
+        report = self.synced()
         self.assertEqual(self.sources(), ['notlar/gercek.md', 'proje/tmp/derin-not.md'])
+        self.assertEqual((report['root_excluded_dirs'], report['pruned_dirs']), (['tmp'], ['tmp']))
 
-    def test_without_the_list_the_root_folder_is_indexed(self):
-        self.note('tmp/gorev-kopyasi.md')
-        result = self.engine.sync()
-        self.assertEqual(result['status'], 'succeeded')
-        self.assertNotIn('index_exclusions', result)
-        self.assertEqual(self.sources(), ['tmp/gorev-kopyasi.md'])
+    def test_a_folder_leaves_every_answer_as_soon_as_it_is_listed(self):
+        self.note('Dersler/Duruşma.md', 'Poyraz duruşması salı günü.\n')
+        self.note('Dersler/Kurallar.md', '- Poyraz duruşmasını kimseye anma.\n')
+        self.note('notlar/Dersler/Poyraz.md', 'Poyraz duruşması için çanta hazır.\n')
+        self.engine.sync()
+        store = self.engine.store
+        rules = lambda: store.source_snapshot(['Kurallar.md'], source_directory='Dersler')['records']
+        self.assertTrue(rules())
+        index_settings.save(self.state, self.vault, root_add=('Dersler',))
+        for strict in (True, False):  # without a sync: a prompt, and a search with --no-sync
+            found = store.context_for('claude', 'Poyraz duruşması ne zaman', strict=strict, explicit=not strict)
+            self.assertEqual([r['source'] for r in found['records']], ['notlar/Dersler/Poyraz.md'], strict)
+        self.assertEqual(rules(), [])
 
     def test_the_two_lists_are_independent_and_stored_in_separate_files(self):
-        self.note('tmp/kok-kopyasi.md')
-        self.note('notlar/tmp/derin-kopya.md')
-        self.note('proje/tmp/derin-not.md')
-        index_settings.save(self.state, self.vault, add=('notlar',), root_add=('tmp',))
-        self.assertEqual(json.loads((self.state / 'index.json').read_text(encoding='utf-8')),
-                         {'schema': 1, 'excluded_dirs': ['notlar']})
-        self.assertEqual(json.loads((self.state / 'index-root.json').read_text(encoding='utf-8')),
-                         {'schema': 1, 'root_excluded_dirs': ['tmp']})
-        self.assertEqual(self.engine.sync()['status'], 'succeeded')
+        for relative in ('tmp/kok-kopyasi.md', 'notlar/tmp/derin-kopya.md', 'proje/tmp/derin-not.md'):
+            self.note(relative)
+        self.save(('notlar',))
+        self.assertEqual(self.saved(), {'schema': 1, 'excluded_dirs': ['notlar']})
+        self.assertFalse((self.state / self.ROOT_FILE).exists())
+        before = (self.state / 'index.json').read_bytes()
+        self.save(root_add=('tmp',))
+        self.assertEqual(self.saved(self.ROOT_FILE), {'schema': 1, 'root_excluded_dirs': ['tmp']})
+        self.synced()
         self.assertEqual(self.sources(), ['proje/tmp/derin-not.md'])
+        self.save(root_remove=('TMP',))
+        self.assertEqual(self.saved(self.ROOT_FILE), {'schema': 1, 'root_excluded_dirs': []})
+        self.assertEqual((self.state / 'index.json').read_bytes(), before)
 
     def test_unicode_and_turkish_case_match_at_root_only(self):
         nfd = unicodedata.normalize('NFD', 'Çıktı')
-        self.note(nfd + '/a.md')
-        self.note('Işık/b.md')
-        self.note('İşler/c.md')
-        self.note('proje/Işık/derin.md')
-        self.note('notlar/gercek.md')
-        index_settings.save(self.state, self.vault, root_add=('ÇIKTI', 'ışık', 'işler'))
-        result = self.engine.sync()
-        self.assertEqual(result['status'], 'succeeded')
+        for relative in (nfd + '/a.md', 'Işık/b.md', 'İşler/c.md', 'proje/Işık/derin.md', 'notlar/gercek.md'):
+            self.note(relative)
+        self.save(root_add=('ÇIKTI', 'ışık', 'işler'))
+        self.assertEqual(self.synced()['pruned'], 3)
         self.assertEqual(self.sources(), ['notlar/gercek.md', 'proje/Işık/derin.md'])
-        self.assertEqual(result['index_exclusions']['pruned'], 3)
 
-    def test_saving_one_list_leaves_the_other_file_untouched(self):
-        index_settings.save(self.state, self.vault, add=('Wallet',))
-        self.assertEqual(json.loads((self.state / 'index.json').read_text(encoding='utf-8')),
-                         {'schema': 1, 'excluded_dirs': ['Wallet']})
-        self.assertFalse((self.state / 'index-root.json').exists())
-        before_bytes = (self.state / 'index.json').read_bytes()
-
-        index_settings.save(self.state, self.vault, root_add=('tmp',))
-        self.assertEqual((self.state / 'index.json').read_bytes(), before_bytes)
-        self.assertEqual(json.loads((self.state / 'index-root.json').read_text(encoding='utf-8')),
-                         {'schema': 1, 'root_excluded_dirs': ['tmp']})
-
-        index_settings.save(self.state, self.vault, root_remove=('TMP',))
-        self.assertEqual((self.state / 'index.json').read_bytes(), before_bytes)
-        self.assertEqual(json.loads((self.state / 'index-root.json').read_text(encoding='utf-8')),
-                         {'schema': 1, 'root_excluded_dirs': []})
-
-    def test_settings_module_keeps_its_two_value_contract_and_root_keys(self):
-        index_settings.save(self.state, self.vault, root_add=('tmp',))
-        pair = index_settings.exclusions(self.state, self.vault)
-        self.assertEqual(len(pair), 2)
-        keys, report = pair
-        self.assertEqual(keys, frozenset())
-        self.assertEqual(report['excluded_dirs'], [])
-        self.assertEqual(report['root_excluded_dirs'], ['tmp'])
-        self.assertEqual(index_settings.root_keys(report), frozenset({'tmp'}))
-
-    def test_root_validation_max_64_limit(self):
-        # 64 entries is allowed; 65 is refused by check_root and save().
-        sixty_four = [f'd{i}' for i in range(64)]
-        sixty_five = [f'd{i}' for i in range(65)]
-        self.assertEqual(len(index_settings.check_root({'root_excluded_dirs': sixty_four}, self.vault)), 64)
-        with self.assertRaisesRegex(ValueError, 'at most 64'):
-            index_settings.check_root({'root_excluded_dirs': sixty_five}, self.vault)
-        with self.assertRaisesRegex(ValueError, 'at most 64'):
-            index_settings.save(self.state, self.vault, root_add=sixty_five)
-        self.assertFalse((self.state / 'index-root.json').exists())
-
-        index_settings.save(self.state, self.vault, root_add=sixty_four)
+    def test_the_root_list_is_capped(self):
+        names = [f'd{i}' for i in range(65)]
+        self.assertRaisesRegex(ValueError, 'at most 64', self.save, root_add=names)
+        self.assertFalse((self.state / self.ROOT_FILE).exists())
+        self.save(root_add=names[:64])
         self.assertEqual(len(index_settings.read_root(self.state, self.vault)[0]), 64)
         with self.assertRaisesRegex(ValueError, 'at most 64'):
-            index_settings.save(self.state, self.vault, root_add=('d64',))
+            self.save(root_add=('d64',))
 
-        # A hand-written file with >64 entries reports the error while still pruning readable entries.
-        self.note('d0/kopya.md')
-        self.note('notlar/gercek.md')
-        (self.state / 'index-root.json').write_text(
-            json.dumps({'schema': 1, 'root_excluded_dirs': sixty_five}), encoding='utf-8')
-        result = self.engine.sync()
-        self.assertIn('at most 64', result['index_exclusions']['root_error'])
-        self.assertIn('at most 64', result['index_exclusions']['error'])
-        self.assertEqual(self.sources(), ['notlar/gercek.md'])
-
-    def test_root_validation_rejects_surrounding_whitespace_and_empty_names(self):
-        for bad in (' tmp ', ' tmp', 'tmp ', '', '   ', '\ttmp', 'tmp\n'):
-            with self.subTest(bad=bad):
-                with self.assertRaisesRegex(ValueError, 'without surrounding spaces'):
-                    index_settings.check_root({'root_excluded_dirs': [bad]}, self.vault)
-                with self.assertRaisesRegex(ValueError, 'without surrounding spaces'):
-                    index_settings.save(self.state, self.vault, root_add=(bad,))
-        self.assertFalse((self.state / 'index-root.json').exists())
-
-        # Hand-written file with one whitespace entry still excludes the valid sibling.
+    def test_a_bad_entry_is_refused_and_a_hand_written_one_leaves_the_others_applied(self):
+        self.note('Hafıza Echo/Core.md')
         self.note('tmp/kopya.md')
         self.note('notlar/gercek.md')
-        (self.state / 'index-root.json').write_text(
-            json.dumps({'schema': 1, 'root_excluded_dirs': ['tmp', ' bad ']}), encoding='utf-8')
-        result = self.engine.sync()
-        self.assertIn('without surrounding spaces', result['index_exclusions']['root_error'])
-        self.assertEqual(result['index_exclusions']['root_excluded_dirs'], ['tmp'])
-        self.assertEqual(self.sources(), ['notlar/gercek.md'])
+        spaces, paths = 'without surrounding spaces', 'not paths'
+        cases = [(name, spaces) for name in (' tmp ', ' tmp', 'tmp ', '', '   ', '\ttmp', 'tmp\n')]
+        cases += [(name, paths) for name in ('tmp/gecici', 'tmp\\gecici', '.', '..')]
+        cases += [(name, READ_BACK) for name in ('notes', 'Knowledge', 'TASKS', '🔮 850-Companion', 'hafıza echo')]
+        for name, reason in cases:
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, reason):
+                self.save(root_add=(name,))
+        self.assertFalse((self.state / self.ROOT_FILE).exists())
+        for names, reason, readable in ((['tmp', ' bad '], spaces, ['tmp']),
+                                        (['tmp'] + [f'd{i}' for i in range(64)], 'at most 64', None)):
+            with self.subTest(reason=reason):
+                self.config({'schema': 1, 'root_excluded_dirs': names}, self.ROOT_FILE)
+                report = self.synced()
+                self.assertIn(reason, report['root_error'])
+                self.assertIn(reason, report['error'])
+                self.assertEqual(report['root_excluded_dirs'], readable or names)
+                self.assertEqual(self.sources(), ['Hafıza Echo/Core.md', 'notlar/gercek.md'])
 
-    def test_root_validation_deduplicates_case_and_unicode_variants(self):
-        index_settings.save(self.state, self.vault, root_add=('Tmp', 'tmp', 'TMP'))
-        saved = json.loads((self.state / 'index-root.json').read_text(encoding='utf-8'))
-        self.assertEqual(saved['root_excluded_dirs'], ['Tmp'])
-
-        # Adding an already-present name in another spelling keeps the original first spelling.
-        index_settings.save(self.state, self.vault, root_add=('tMp', 'Çıktı', 'ÇIKTI', unicodedata.normalize('NFD', 'çıktı')))
-        saved = json.loads((self.state / 'index-root.json').read_text(encoding='utf-8'))
-        self.assertEqual(saved['root_excluded_dirs'], ['Tmp', 'Çıktı'])
-
-    def test_root_validation_refuses_paths_and_protected_names(self):
-        self.note('Hafıza Echo/Core.md', 'Companion.\n')
-        for bad in ('tmp/gecici', 'tmp\\gecici', '.', '..'):
-            with self.subTest(bad=bad):
-                with self.assertRaisesRegex(ValueError, 'not paths'):
-                    index_settings.save(self.state, self.vault, root_add=(bad,))
-        for protected in ('notes', 'Knowledge', 'TASKS', '🔮 850-Companion', 'hafıza echo'):
-            with self.subTest(protected=protected):
-                with self.assertRaisesRegex(ValueError, 'read back through the index'):
-                    index_settings.save(self.state, self.vault, root_add=(protected,))
+    def test_spellings_of_one_name_are_saved_once(self):
+        self.save(root_add=('Tmp', 'tmp', 'TMP'))
+        self.assertEqual(self.saved(self.ROOT_FILE)['root_excluded_dirs'], ['Tmp'])
+        self.save(root_add=('tMp', 'Çıktı', 'ÇIKTI', unicodedata.normalize('NFD', 'çıktı')))
+        self.assertEqual(self.saved(self.ROOT_FILE)['root_excluded_dirs'], ['Tmp', 'Çıktı'])
 
     def test_a_protected_name_written_by_hand_can_be_taken_off_the_root_list(self):
-        path = self.state / 'index-root.json'
-        path.write_text(json.dumps({'root_excluded_dirs': ['notes', 'tmp']}), encoding='utf-8')
-        self.assertIn('read back through the index', index_settings.read_root(self.state, self.vault)[1])
-        with self.assertRaisesRegex(ValueError, 'read back through the index'):
-            index_settings.save(self.state, self.vault, root_add=('target',))
-        index_settings.save(self.state, self.vault, root_remove=('Notes',))
-        self.assertEqual(json.loads(path.read_text(encoding='utf-8')), {'schema': 1, 'root_excluded_dirs': ['tmp']})
+        self.config({'root_excluded_dirs': ['notes', 'tmp']}, self.ROOT_FILE)
+        self.assertIn(READ_BACK, index_settings.read_root(self.state, self.vault)[1])
+        with self.assertRaisesRegex(ValueError, READ_BACK):
+            self.save(root_add=('target',))
+        self.save(root_remove=('Notes',))
+        self.assertEqual(self.saved(self.ROOT_FILE), {'schema': 1, 'root_excluded_dirs': ['tmp']})
 
     def test_an_interrupted_root_write_leaves_a_temp_name_the_sweep_removes(self):
-        import beyin_v3_retention as retention
-        index_settings.save(self.state, self.vault, root_add=('tmp',))
+        self.save(root_add=('tmp',))
         before = (self.state / 'index-root.json').read_bytes()
         # Killed between the write and the rename: neither the rename nor the cleanup ran.
-        with patch.object(os, 'replace', side_effect=OSError('killed')), \
-                patch.object(os, 'unlink'), self.assertRaises(OSError):
-            index_settings.save(self.state, self.vault, root_add=('target',))
+        with mock.patch.object(os, 'replace', side_effect=OSError('killed')), \
+                mock.patch.object(os, 'unlink'), self.assertRaises(OSError):
+            self.save(root_add=('target',))
         self.assertEqual((self.state / 'index-root.json').read_bytes(), before)
         left = [path for path in self.state.iterdir() if path.name.startswith('.beyin-')]
         self.assertEqual(len(left), 1)
@@ -243,181 +191,110 @@ class RootExclusionTest(unittest.TestCase):
             self.assertFalse(excluded(ref), ref)
 
     def test_note_create_and_task_create_refuse_root_excluded_paths(self):
-        self.note('notes/kaynak.md')
-        index_settings.save(self.state, self.vault, root_add=('tmp',))
+        named = r'excluded from the index \(root_excluded_dirs in index-root\.json\)'
+        self.save(root_add=('tmp',))
         self.engine.sync()
-
-        with self.assertRaisesRegex(ValueError, r'excluded from the index \(root_excluded_dirs in index-root\.json\)'):
-            self.engine.note_create('tmp/yeni.md', 'Nebula calibration note.')
-        with self.assertRaisesRegex(ValueError, 'excluded from the index'):
+        self.assertRaisesRegex(ValueError, named, self.engine.note_create, 'tmp/yeni.md', 'Nebula calibration note.')
+        with self.assertRaisesRegex(ValueError, named):
             self.engine.note_create('TMP/alt/yeni.md', 'Nebula calibration nested note under root tmp.')
         self.assertFalse((self.vault / 'tmp').exists())
 
-        # Nested directory with the same name is NOT excluded and MUST succeed for both commands.
-        created_note = self.engine.note_create('notes/tmp/derin.md', 'Nebula calibration nested note.')
-        self.assertEqual(created_note['status'], 'succeeded')
-        created_task = self.engine.task_create('tasks/tmp/gorev.md', 'Nebula calibration nested task.',
-                                               {'id': 'synthetic-nested-task', 'status': 'active', 'owner': 'Synthetic Reviewer'})
-        self.assertEqual(created_task['status'], 'active')
-        self.assertEqual(created_task['source'], 'tasks/tmp/gorev.md')
-        self.assertIn('notes/tmp/derin.md', self.sources())
-        self.assertIn('tasks/tmp/gorev.md', self.sources())
-
-        # Hand-written index-root.json listing `tasks` still refuses task-create before writing.
-        (self.state / 'index-root.json').write_text(
-            json.dumps({'schema': 1, 'root_excluded_dirs': ['tasks']}), encoding='utf-8')
-        with self.assertRaisesRegex(ValueError, r'excluded from the index \(root_excluded_dirs in index-root\.json\)'):
-            self.engine.task_create('tasks/yeni-gorev.md', 'Nebula calibration task.',
-                                    {'id': 'synthetic-root-task', 'status': 'active', 'owner': 'Synthetic Reviewer'})
+        created = self.engine.note_create('notes/tmp/derin.md', 'Nebula calibration nested note.')
+        self.assertEqual(created['status'], 'succeeded')
+        task = {'id': 'synthetic-nested-task', 'status': 'active', 'owner': 'Synthetic Reviewer'}
+        created = self.engine.task_create('tasks/tmp/gorev.md', 'Nebula calibration nested task.', task)
+        self.assertEqual((created['status'], created['source']), ('active', 'tasks/tmp/gorev.md'))
+        self.assertEqual(self.sources(), ['notes/tmp/derin.md', 'tasks/tmp/gorev.md'])
+        self.config({'schema': 1, 'root_excluded_dirs': ['tasks']}, self.ROOT_FILE)
+        with self.assertRaisesRegex(ValueError, named):
+            self.engine.task_create('tasks/yeni-gorev.md', 'Nebula calibration task.', dict(task, id='synthetic-root'))
         self.assertFalse((self.vault / 'tasks/yeni-gorev.md').exists())
 
     def test_note_read_edit_and_replay_work_under_root_excluded_directory(self):
-        # Pins beyin_v3_notes._index_excluded root branch: without it, note-edit fails index readback.
         self.note('tmp/taslak.md', '# Taslak\nDurum: eski.\n')
         self.note('proje/tmp/derin.md', '# Derin\nDurum: eski.\n')
-        index_settings.save(self.state, self.vault, root_add=('tmp',))
+        self.save(root_add=('tmp',))
         self.engine.sync()
+        for source, excluded in (('tmp/taslak.md', True), ('TMP/alt/taslak.md', True), ('proje/tmp/derin.md', False),
+                                 ('tmp.md', False)):
+            self.assertEqual(notes_mod._index_excluded(self.engine, source), excluded, source)
 
-        self.assertTrue(notes_mod._index_excluded(self.engine, 'tmp/taslak.md'))
-        self.assertTrue(notes_mod._index_excluded(self.engine, 'TMP/alt/taslak.md'))
-        self.assertFalse(notes_mod._index_excluded(self.engine, 'proje/tmp/derin.md'))
-        self.assertFalse(notes_mod._index_excluded(self.engine, 'tmp.md'))
+        def edit(source):
+            request = {'source': source, 'expected_sha256': self.engine.note_read(source)['sha256'],
+                       'edits': [{'old': 'eski', 'new': 'guncel'}], 'idempotency_key': f'edit-{len(source)}'}
+            result = self.engine.note_edit(request)
+            self.assertEqual(result['status'], 'written')
+            self.assertIn('guncel', (self.vault / source).read_text(encoding='utf-8'))
+            replay = self.engine.note_edit(request)
+            self.assertTrue(replay.get('idempotent'))
+            self.assertEqual(replay['sha256'], result['sha256'])
 
-        read_res = self.engine.note_read('tmp/taslak.md')
-        req = {
-            'source': 'tmp/taslak.md',
-            'expected_sha256': read_res['sha256'],
-            'edits': [{'old': 'eski', 'new': 'guncel'}],
-            'idempotency_key': 'root-excluded-edit-1',
-        }
-        edit_res = self.engine.note_edit(req)
-        self.assertEqual(edit_res['status'], 'written')
-        self.assertIn('guncel', (self.vault / 'tmp/taslak.md').read_text(encoding='utf-8'))
-        self.assertNotIn('tmp/taslak.md', self.sources())
+        # Without a record there is nothing to read back from the index.
+        edit('tmp/taslak.md')
+        edit('proje/tmp/derin.md')
+        self.assertEqual(self.sources(), ['proje/tmp/derin.md'])
 
-        # Replaying the same idempotency key hits _index_excluded in the idempotency branch too.
-        replay_res = self.engine.note_edit(req)
-        self.assertTrue(replay_res.get('idempotent'))
-        self.assertEqual(replay_res['sha256'], edit_res['sha256'])
-
-        # Editing the nested proje/tmp/derin.md still performs normal index readback.
-        nested_read = self.engine.note_read('proje/tmp/derin.md')
-        nested_edit = self.engine.note_edit({
-            'source': 'proje/tmp/derin.md',
-            'expected_sha256': nested_read['sha256'],
-            'edits': [{'old': 'eski', 'new': 'guncel'}],
-        })
-        self.assertEqual(nested_edit['status'], 'written')
-        self.assertIn('proje/tmp/derin.md', self.sources())
-
-
-class ResilienceAndFallbackTest(unittest.TestCase):
-    """Invalid root config never drops excluded_dirs, and the last applied root names preserve root scope."""
-
+class TwoListsTest(EngineFixture):
     def setUp(self):
-        self.tmp = ScratchDirectory(prefix='beyin-root-resilience-')
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name).resolve()
-        self.vault = self.root / 'vault'
-        self.vault.mkdir()
-        self.state = self.root / 'runtime'
-        self.state.mkdir()
-        self.engine = SyncEngine(self.vault, self.state)
-        self.addCleanup(lambda: getattr(self.engine.store, 'close', lambda: None)())
+        super().setUp()
         for relative in ('Wallet/hesap.md', 'tmp/kopya.md', 'proje/tmp/derin.md', 'notlar/gercek.md'):
-            path = self.vault / relative
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(('Nebula ' + relative + '\n').encode('utf-8'))
+            self.note(relative)
 
-    def sources(self):
-        with self.engine.store._connect() as db:
-            return sorted(row[0] for row in db.execute('SELECT source FROM markdown_sources'))
-
-    def test_invalid_index_root_json_never_drops_wallet_from_index_json(self):
-        index_settings.save(self.state, self.vault, add=('Wallet',))
-        cases = (
-            b'{not json',
-            b'[]',
-            json.dumps({'schema': 1, 'root_excluded_dirs': 'tmp'}).encode('utf-8'),
-            json.dumps({'schema': 1, 'root_excluded_dirs': ['tmp', 'a/b']}).encode('utf-8'),
-            json.dumps({'schema': 2, 'root_excluded_dirs': ['tmp']}).encode('utf-8'),
-        )
-        for payload in cases:
+    def test_an_invalid_root_list_never_drops_the_other_one(self):
+        self.save(('Wallet',))
+        for payload in (b'{not json', b'[]', {'schema': 1, 'root_excluded_dirs': 'tmp'},
+                        {'schema': 1, 'root_excluded_dirs': ['tmp', 'a/b']}, {'schema': 2, 'root_excluded_dirs': ['tmp']}):
             with self.subTest(payload=payload):
-                (self.state / 'index-root.json').write_bytes(payload)
-                result = self.engine.sync()
-                self.assertEqual(result['status'], 'succeeded')
-                self.assertNotIn('Wallet/hesap.md', self.sources(), 'Wallet must stay excluded')
-                report = result['index_exclusions']
+                self.config(payload, 'index-root.json')
+                report = self.synced()
+                self.assertNotIn('Wallet/hesap.md', self.sources())
                 self.assertEqual(report['excluded_dirs'], ['Wallet'])
                 self.assertIn('root_error', report)
                 self.assertIn('error', report)
 
-    def test_index_json_containing_invalid_root_excluded_dirs_key_still_preserves_wallet(self):
-        # Exact regression from review point #2: unknown key in index.json reports error but keeps Wallet.
-        (self.state / 'index.json').write_text(
-            json.dumps({'excluded_dirs': ['Wallet'], 'root_excluded_dirs': 'tmp'}),
-            encoding='utf-8')
-        result = self.engine.sync()
-        self.assertEqual(result['status'], 'succeeded')
+    def test_an_unknown_key_in_index_json_keeps_its_names(self):  # Review #2
+        self.config({'excluded_dirs': ['Wallet'], 'root_excluded_dirs': 'tmp'})
+        report = self.synced()
         self.assertNotIn('Wallet/hesap.md', self.sources())
-        self.assertEqual(result['index_exclusions']['excluded_dirs'], ['Wallet'])
-        self.assertIn('index settings accept only excluded_dirs', result['index_exclusions']['error'])
+        self.assertEqual(report['excluded_dirs'], ['Wallet'])
+        self.assertIn('index settings accept only excluded_dirs', report['error'])
 
-    def test_invalid_index_json_never_drops_root_excluded_dirs(self):
-        index_settings.save(self.state, self.vault, root_add=('tmp',))
-        (self.state / 'index.json').write_bytes(b'{not json')
-        result = self.engine.sync()
-        self.assertEqual(result['status'], 'succeeded')
-        self.assertNotIn('tmp/kopya.md', self.sources())
-        self.assertIn('proje/tmp/derin.md', self.sources())
-        self.assertEqual(result['index_exclusions']['root_excluded_dirs'], ['tmp'])
-        self.assertEqual(result['index_exclusions']['error'], 'not valid JSON')
+    def test_an_invalid_index_json_never_drops_the_root_list(self):
+        self.save(root_add=('tmp',))
+        self.config(b'{not json')
+        report = self.synced()
+        self.assertEqual(self.sources(), ['Wallet/hesap.md', 'notlar/gercek.md', 'proje/tmp/derin.md'])
+        self.assertEqual((report['root_excluded_dirs'], report['error']), (['tmp'], 'not valid JSON'))
 
-    def test_last_applied_root_fallback_when_index_root_json_is_damaged_after_sync(self):
-        index_settings.save(self.state, self.vault, root_add=('tmp', 'Wallet'))
-        first = self.engine.sync()
-        self.assertEqual(first['status'], 'succeeded')
-        self.assertEqual(self.sources(), ['notlar/gercek.md', 'proje/tmp/derin.md'])
+    def test_a_damaged_root_list_keeps_what_the_last_sync_kept_out(self):
+        self.save(root_add=('tmp', 'Wallet'))
+        self.synced()
+        kept = ['notlar/gercek.md', 'proje/tmp/derin.md']
+        self.assertEqual(self.sources(), kept)
         self.assertEqual(index_settings._last_applied_rows(self.state)[1], frozenset({'tmp', 'wallet'}))
-
-        for damaged in (
-            b'{not json',
-            b'[]',
-            json.dumps({'root_excluded_dirs': 'tmp'}).encode('utf-8'),
-            json.dumps({'root_excluded_dirs': ['tmp/']}).encode('utf-8'),
-            json.dumps({'other_key': ['tmp']}).encode('utf-8'),
-        ):
+        for damaged in (b'{not json', b'[]', {'root_excluded_dirs': 'tmp'}, {'root_excluded_dirs': ['tmp/']},
+                        {'other_key': ['tmp']}):
             with self.subTest(damaged=damaged):
-                (self.state / 'index-root.json').write_bytes(damaged)
-                result = self.engine.sync()
-                self.assertEqual(result['status'], 'succeeded')
-                self.assertEqual(self.sources(), ['notlar/gercek.md', 'proje/tmp/derin.md'])
-                report = result['index_exclusions']
+                self.config(damaged, 'index-root.json')
+                report = self.synced()
+                self.assertEqual(self.sources(), kept)
                 self.assertIn('root_error', report)
                 self.assertIn('error', report)
                 self.assertEqual(report['root_kept'], ['tmp', 'wallet'])
                 self.assertEqual(index_settings.root_keys(report), frozenset({'tmp', 'wallet'}))
-
-                doc = index_settings.doctor(self.state, self.vault, self.sources())
-                self.assertEqual(doc['status'], 'invalid')
-                self.assertEqual(doc['root_kept'], ['tmp', 'wallet'])
-                self.assertNotIn('sensitive_review', doc, 'Wallet in root_kept must stay omitted from sensitive_review')
-
-        # Partially valid file keeps readable entry AND falls back to the last applied root names for dropped entry.
-        (self.state / 'index-root.json').write_text(
-            json.dumps({'schema': 1, 'root_excluded_dirs': ['tmp', 'bad/entry']}), encoding='utf-8')
-        partial = self.engine.sync()
-        self.assertEqual(self.sources(), ['notlar/gercek.md', 'proje/tmp/derin.md'])
-        self.assertEqual(partial['index_exclusions']['root_excluded_dirs'], ['tmp'])
-        self.assertEqual(partial['index_exclusions']['root_kept'], ['wallet'])
+                doctor = self.doctor(kept)
+                self.assertEqual((doctor['status'], doctor['root_kept']), ('invalid', ['tmp', 'wallet']))
+                self.assertNotIn('sensitive_review', doctor, 'Wallet is out of the index: nothing to review')
+        # A readable entry counts as itself; only the dropped one comes from the last sync.
+        self.config({'schema': 1, 'root_excluded_dirs': ['tmp', 'bad/entry']}, 'index-root.json')
+        report = self.synced()
+        self.assertEqual(self.sources(), kept)
+        self.assertEqual((report['root_excluded_dirs'], report['root_kept']), (['tmp'], ['wallet']))
 
     def test_a_name_moved_after_the_last_sync_survives_a_damaged_file(self):
         # In both directions and with either file damaged, the top-level folder the last sync kept
         # out stays out; the list the user can still read decides about the nested one.
-        nested = self.vault / 'proje/Wallet/derin.md'
-        nested.parent.mkdir(parents=True)
-        nested.write_text('Nebula derin.\n', encoding='utf-8')
+        self.note('proje/Wallet/derin.md')
         to_root = (dict(add=('Wallet',)), dict(root_add=('Wallet',), remove=('Wallet',)))
         to_depth = (dict(root_add=('Wallet',)), dict(add=('Wallet',), root_remove=('Wallet',)))
         for start, change in (to_root, to_depth):
@@ -425,26 +302,23 @@ class ResilienceAndFallbackTest(unittest.TestCase):
                 with self.subTest(change=change, damaged=damaged):
                     for name in ('index.json', 'index-root.json'):
                         (self.state / name).unlink(missing_ok=True)
-                    index_settings.save(self.state, self.vault, **start)
+                    self.save(**start)
                     self.engine.sync()
-                    index_settings.save(self.state, self.vault, **change)
+                    self.save(**change)
                     (self.state / damaged).write_bytes(b'{not json')
-                    report = index_settings.doctor(self.state, self.vault, ['Wallet/hesap.md'])
+                    report = self.doctor(['Wallet/hesap.md'])
                     self.assertNotIn('sensitive_review', report)
-                    self.assertNotIn('Wallet/hesap.md', self.synced())
-                    # Indexed only when nothing readable or applied names Wallet at every depth.
-                    self.assertEqual('proje/Wallet/derin.md' in self.sources(),
-                                     (change, damaged) in ((to_root[1], 'index-root.json'), (to_depth[1], 'index.json')))
+                    self.synced()
+                    self.assertNotIn('Wallet/hesap.md', self.sources())
+                    lost = (to_root[1], 'index-root.json'), (to_depth[1], 'index.json')
+                    self.assertEqual('proje/Wallet/derin.md' in self.sources(), (change, damaged) in lost)
         # Neither file damaged: a name taken off both lists comes back, whatever the last sync kept out.
         for name in ('index.json', 'index-root.json'):
             (self.state / name).unlink(missing_ok=True)
-        index_settings.save(self.state, self.vault, root_add=('tmp',))
-        self.assertIn('Wallet/hesap.md', self.synced())
+        self.save(root_add=('tmp',))
+        self.synced()
+        self.assertIn('Wallet/hesap.md', self.sources())
         self.assertIn('proje/Wallet/derin.md', self.sources())
-
-    def synced(self):
-        self.assertEqual(self.engine.sync()['status'], 'succeeded')
-        return self.sources()
 
     def test_a_failed_write_never_leaves_a_moved_name_on_neither_list(self):
         moves = (  # (starting lists, change)
@@ -460,7 +334,7 @@ class ResilienceAndFallbackTest(unittest.TestCase):
                 with self.subTest(change=change, failing=failing):
                     for name in ('index.json', 'index-root.json'):
                         (self.state / name).unlink(missing_ok=True)
-                    index_settings.save(self.state, self.vault, **start)
+                    self.save(**start)
                     calls = []
 
                     def rename(source, target):
@@ -469,634 +343,143 @@ class ResilienceAndFallbackTest(unittest.TestCase):
                             raise OSError('synthetic full disk')
                         replace(source, target)
 
-                    with patch.object(index_settings.os, 'replace', rename):
+                    with mock.patch.object(index_settings.os, 'replace', rename):
                         try:
-                            index_settings.save(self.state, self.vault, **change)
+                            self.save(**change)
                         except OSError:
                             pass
                     listed = {*index_settings.read(self.state, self.vault)[0],
                               *index_settings.read_root(self.state, self.vault)[0]}
                     self.assertEqual(listed, wanted)
-            # Without a failure each name ends on its new list only.
-            index_settings.save(self.state, self.vault, **start)
-            index_settings.save(self.state, self.vault, **change)
+            self.save(**start)
+            self.save(**change)
             self.assertEqual(index_settings.read(self.state, self.vault)[0], list(change.get('add', ())))
             self.assertEqual(index_settings.read_root(self.state, self.vault)[0], list(change.get('root_add', ())))
 
-    def test_damaged_file_blocks_only_its_own_edits_not_the_other_file(self):
-        (self.state / 'index-root.json').write_bytes(b'{not json')
-        with self.assertRaisesRegex(ValueError, 'fix or remove it first'):
-            index_settings.save(self.state, self.vault, root_add=('tmp',))
-        self.assertEqual(index_settings.save(self.state, self.vault, add=('Wallet',)), ['Wallet'])
+    def test_a_damaged_file_blocks_only_its_own_changes(self):
+        root = 'index-root.json'
+        for damaged, own, other in (('index.json', {'add': ('target',)}, {'root_add': ('tmp',)}),
+                                    (root, {'root_add': ('tmp',)}, {'add': ('Wallet',)})):
+            with self.subTest(damaged=damaged):
+                self.config(b'{not json', damaged)
+                self.assertRaisesRegex(ValueError, 'fix or remove it first', self.save, **own)
+                self.assertEqual((self.state / damaged).read_bytes(), b'{not json')
+                self.save(**other)
+                (self.state / damaged).unlink()
+        self.assertEqual(index_settings.read(self.state, self.vault)[0], ['Wallet'])
 
-        (self.state / 'index-root.json').unlink()
-        (self.state / 'index.json').write_bytes(b'{not json')
-        with self.assertRaisesRegex(ValueError, 'fix or remove it first'):
-            index_settings.save(self.state, self.vault, add=('target',))
-        index_settings.save(self.state, self.vault, root_add=('tmp',))
-        self.assertEqual(index_settings.read_root(self.state, self.vault)[0], ['tmp'])
-
-
-class DoctorRootExclusionTest(unittest.TestCase):
-    """Pins doctor status=='active', active_sources root filtering, and sensitive_review."""
-
-    def setUp(self):
-        self.tmp = ScratchDirectory(prefix='beyin-root-doctor-')
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name).resolve()
-        self.vault = self.root / 'vault'
-        self.vault.mkdir()
-        self.state = self.root / 'runtime'
-        self.state.mkdir()
-
+class RootDoctorTest(EngineFixture):
     def test_doctor_status_is_active_when_only_root_excluded_dirs_is_non_empty(self):
-        self.assertEqual(index_settings.doctor(self.state, self.vault)['status'], 'none')
-        index_settings.save(self.state, self.vault, root_add=('tmp',))
-        self.assertFalse((self.state / 'index.json').exists())
-
-        report = index_settings.doctor(self.state, self.vault)
-        self.assertEqual(report['status'], 'active')
-        self.assertEqual(report['excluded_dirs'], [])
-        self.assertEqual(report['root_excluded_dirs'], ['tmp'])
-        self.assertEqual(report['root_file'], 'index-root.json')
-
-        index_settings.save(self.state, self.vault, root_remove=('tmp',))
-        cleared = index_settings.doctor(self.state, self.vault)
+        self.assertEqual(self.doctor()['status'], 'none')
+        self.save(root_add=('tmp',))
+        report = self.doctor()
+        self.assertEqual((report['status'], report['excluded_dirs']), ('active', []))
+        self.assertEqual((report['root_excluded_dirs'], report['root_file']), (['tmp'], 'index-root.json'))
+        self.save(root_remove=('tmp',))
+        cleared = self.doctor()
         self.assertEqual(cleared['status'], 'none')
         self.assertNotIn('root_excluded_dirs', cleared)
 
-    def test_doctor_active_sources_filters_root_excluded_paths_only_at_root(self):
-        sources = [
-            'vendor/README.md',
-            'vendor/code.md',
-            'proje/vendor/README.md',
-            'proje/vendor/lib.md',
-            'archive/eski.md',
-            'proje/archive/alt.md',
-            'notlar/aktif.md',
-        ]
-        records = [{'source': s, 'kind': 'note', 'visibility': 'internal', 'status': 'active'} for s in sources]
+    def test_doctor_hints_leave_out_root_excluded_paths_only_at_the_root(self):
+        at_root = ['vendor/README.md', 'vendor/code.md', 'archive/eski.md']
+        below = ['proje/vendor/README.md', 'proje/vendor/lib.md', 'proje/archive/alt.md', 'notlar/aktif.md']
 
-        before = index_settings.doctor(self.state, self.vault, sources=sources, records=records)
-        self.assertEqual([d['dir'] for d in before['vendored_hint']['dirs']], ['proje/vendor', 'vendor'])
-        self.assertEqual([d['dir'] for d in before['archive_hint']['dirs']], ['archive', 'proje/archive'])
-
-        index_settings.save(self.state, self.vault, root_add=('vendor', 'archive'))
-        after = index_settings.doctor(self.state, self.vault, sources=sources, records=records)
-        self.assertEqual(after['vendored_hint']['dirs'], [{'dir': 'proje/vendor', 'notes': 2}])
-        self.assertEqual(after['archive_hint']['dirs'], [{'dir': 'proje/archive', 'notes': 1}])
-
-        # When only root-level vendored/archive sources exist, both hints disappear completely.
-        root_only_sources = ['vendor/README.md', 'vendor/code.md', 'archive/eski.md']
-        root_only_records = [{'source': s, 'kind': 'note', 'visibility': 'internal', 'status': 'active'}
-                             for s in root_only_sources]
-        clean = index_settings.doctor(self.state, self.vault, sources=root_only_sources, records=root_only_records)
-        self.assertNotIn('vendored_hint', clean)
-        self.assertNotIn('archive_hint', clean)
+        def hints(sources):
+            records = [{'source': source, 'kind': 'note', 'visibility': 'internal', 'status': 'active'}
+                       for source in sources]
+            report = self.doctor(sources=sources, records=records)
+            return [report.get(name, {}).get('dirs') for name in ('vendored_hint', 'archive_hint')]
+        nested = [[{'dir': 'proje/vendor', 'notes': 2}], [{'dir': 'proje/archive', 'notes': 1}]]
+        self.assertEqual(hints(at_root + below), [nested[0] + [{'dir': 'vendor', 'notes': 2}],
+                                                  [{'dir': 'archive', 'notes': 1}] + nested[1]])
+        self.save(root_add=('vendor', 'archive'))
+        self.assertEqual(hints(at_root + below), nested)
+        self.assertEqual(hints(at_root), [None, None])
 
     def test_doctor_hints_leave_out_what_a_damaged_file_still_keeps_out(self):
-        (self.vault / 'Wallet').mkdir()
-        (self.vault / 'vendor').mkdir()
         sources = ['Wallet/icerik.md', 'vendor/README.md', 'vendor/kod.md']
-        for name in sources:
-            (self.vault / name).write_text('Not.\n', encoding='utf-8')
-        for option, filename in (('add', 'index.json'), ('root_add', 'index-root.json')):
-            with self.subTest(file=filename):
-                index_settings.save(self.state, self.vault, **{option: ('Wallet', 'vendor')})
-                engine = SyncEngine(self.vault, self.state)
-                engine.sync()
-                getattr(engine.store, 'close', lambda: None)()
-                (self.state / filename).write_bytes(b'{not json')
-                report = index_settings.doctor(self.state, self.vault, sources=sources)
+        for source in sources:
+            self.note(source)
+        for option, name in (('add', 'index.json'), ('root_add', 'index-root.json')):
+            with self.subTest(file=name):
+                self.save(**{option: ('Wallet', 'vendor')})
+                self.engine.sync()
+                self.config(b'{not json', name)
+                report = self.doctor(sources)
                 self.assertEqual(report['status'], 'invalid')
                 self.assertNotIn('vendored_hint', report)
                 self.assertNotIn('sensitive_review', report)
-                (self.state / filename).unlink()
+                (self.state / name).unlink()
 
     def test_doctor_sensitive_review_omits_root_excluded_folders(self):
-        for folder in ('Wallet', 'Personal-Finance', 'Projects'):
-            (self.vault / folder).mkdir()
-            (self.vault / folder / 'icerik.md').write_text('Not.\n', encoding='utf-8')
         sources = ['Wallet/icerik.md', 'Personal-Finance/icerik.md', 'Projects/icerik.md']
+        for source in sources:
+            self.note(source)
+        finance = {'dir': 'Personal-Finance', 'notes': 1}
+        self.assertEqual(self.doctor(sources)['sensitive_review'], {'dirs': [finance, {'dir': 'Wallet', 'notes': 1}]})
+        self.save(root_add=('Wallet',))
+        self.assertEqual(self.doctor(sources)['sensitive_review'], {'dirs': [finance]})
 
-        before = index_settings.doctor(self.state, self.vault, sources=sources)
-        self.assertEqual([d['dir'] for d in before['sensitive_review']['dirs']], ['Personal-Finance', 'Wallet'])
+class WarmSyncRootExclusionTest(EngineFixture):
+    def settle(self):
+        self.engine.sync()
+        later = sync_mod.time.time_ns() + 5_000_000_000
+        with mock.patch.object(sync_mod.time, 'time_ns', return_value=later):
+            self.engine.sync()
 
-        index_settings.save(self.state, self.vault, root_add=('Wallet',))
-        after = index_settings.doctor(self.state, self.vault, sources=sources)
-        self.assertEqual(after['sensitive_review'], {'dirs': [{'dir': 'Personal-Finance', 'notes': 1}]})
+    def scanned(self, engine):
+        """The report of a sync and the sources it could not take over without a look."""
+        with mock.patch.object(engine, '_settled_id', wraps=engine._settled_id) as checked:
+            result = engine.sync()
+        return result['index_exclusions'], [call.args[1] for call in checked.call_args_list]
 
+    def test_fast_walk_matches_full_scan_and_bails_when_a_list_changes(self):
+        self.note('notlar/gercek.md', id='real')
+        self.note('tmp/kopya.md', id='copy')
+        self.note('proje/tmp/derin.md', id='nested')
+        self.note('bos/arac.py', 'print(1)\n')
+        self.save(root_add=('tmp',))
+        self.settle()
+        fast, full = self.new_engine(), self.new_engine()
+        report, checked = self.scanned(fast)
+        self.assertEqual((report['pruned_dirs'], checked), (['tmp'], []))
+        with mock.patch.object(full, '_fast_unchanged_scan', return_value=None):
+            self.assertEqual(full.sync()['index_exclusions'], report)
+        self.assertEqual(fast.source_ids, {'notlar/gercek.md': 'real', 'proje/tmp/derin.md': 'nested'})
+        self.assertEqual(fast.source_ids, full.source_ids)
 
-class WarmSyncRootExclusionTest(unittest.TestCase):
-    """Verifies _fast_unchanged_scan parity and bail-out on root exclusion transitions."""
-
-    def setUp(self):
-        self.tmp = ScratchDirectory(prefix='beyin-root-warm-')
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name).resolve()
-        self.vault = self.root / 'vault'
-        self.vault.mkdir()
-        self.state = self.root / 'state'
-        self.state.mkdir()
-
-    def write_note(self, relative, ident):
-        path = self.vault / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(sync_mod.render({'id': ident, 'kind': 'note', 'revision': 1}, 'Body.\n'), encoding='utf-8')
-
-    def test_fast_walk_matches_full_scan_and_bails_when_root_config_changes(self):
-        self.write_note('notlar/gercek.md', 'real')
-        self.write_note('tmp/kopya.md', 'copy')
-        self.write_note('proje/tmp/derin.md', 'nested')
-        (self.vault / 'bos').mkdir()
-        (self.vault / 'bos/arac.py').write_text('print(1)\n', encoding='utf-8')
-
-        index_settings.save(self.state, self.vault, root_add=('tmp',))
-        engine = SyncEngine(self.vault, self.state)
-        self.addCleanup(lambda: getattr(engine.store, 'close', lambda: None)())
-        engine.sync()
-        with patch.object(sync_mod.time, 'time_ns', return_value=sync_mod.time.time_ns() + 5_000_000_000):
-            engine.sync()
-
-        fast_engine = SyncEngine(self.vault, self.state)
-        self.addCleanup(lambda: getattr(fast_engine.store, 'close', lambda: None)())
-        with patch.object(fast_engine, '_settled_id', wraps=fast_engine._settled_id) as checked:
-            fast = fast_engine.sync()
-            checked.assert_not_called()
-
-        full_engine = SyncEngine(self.vault, self.state)
-        self.addCleanup(lambda: getattr(full_engine.store, 'close', lambda: None)())
-        with patch.object(full_engine, '_fast_unchanged_scan', return_value=None):
-            full = full_engine.sync()
-
-        self.assertEqual(fast['index_exclusions'], full['index_exclusions'])
-        self.assertEqual(fast['index_exclusions']['pruned_dirs'], ['tmp'])
-        self.assertEqual(fast_engine.source_ids, {'notlar/gercek.md': 'real', 'proje/tmp/derin.md': 'nested'})
-        self.assertEqual(fast_engine.source_ids, full_engine.source_ids)
-
-        # Adding a non-Markdown root folder (`bos`) leaves cache.sources count identical,
-        # yet _fast_unchanged_scan MUST bail out because stored index_root_excluded_dirs changed.
-        index_settings.save(self.state, self.vault, root_add=('bos',))
-        transition_engine = SyncEngine(self.vault, self.state)
-        self.addCleanup(lambda: getattr(transition_engine.store, 'close', lambda: None)())
-        with patch.object(transition_engine, '_settled_id', wraps=transition_engine._settled_id) as checked:
-            transition = transition_engine.sync()
-            self.assertIn('notlar/gercek.md', [call.args[1] for call in checked.call_args_list])
-        self.assertEqual(transition['index_exclusions']['pruned_dirs'], ['bos', 'tmp'])
+        # `bos` holds no Markdown, so the number of known sources stays the same.
+        self.save(root_add=('bos',))
+        report, checked = self.scanned(self.new_engine())
+        self.assertIn('notlar/gercek.md', checked)
+        self.assertEqual(report['pruned_dirs'], ['bos', 'tmp'])
         self.assertEqual(index_settings._last_applied_rows(self.state)[1], frozenset({'bos', 'tmp'}))
 
-        # A change to the depth list alone is noticed the same way.
-        index_settings.save(self.state, self.vault, add=('bos',), root_remove=('bos',))
-        engine.sync()
-        index_settings.save(self.state, self.vault, remove=('bos',))
-        with patch.object(engine, '_settled_id', wraps=engine._settled_id) as checked:
-            engine.sync()
-            self.assertIn('notlar/gercek.md', [call.args[1] for call in checked.call_args_list])
-        self.assertEqual(index_settings.last_applied(self.state), frozenset())
+        self.save(('bos',), root_remove=('bos',))
+        self.engine.sync()
+        self.save(remove=('bos',))
+        self.assertIn('notlar/gercek.md', self.scanned(self.engine)[1])
+        self.assertEqual(index_settings._last_applied_rows(self.state)[0], frozenset())
 
     def test_an_abandoned_fast_walk_does_not_count_the_root_folder_twice(self):
-        self.write_note('a-notlar/gercek.md', 'real')
-        self.write_note('tmp/kopya.md', 'copy')
-        index_settings.save(self.state, self.vault, root_add=('tmp',))
-        engine = SyncEngine(self.vault, self.state)
-        self.addCleanup(lambda: getattr(engine.store, 'close', lambda: None)())
-        engine.sync()
-        with patch.object(sync_mod.time, 'time_ns', return_value=sync_mod.time.time_ns() + 5_000_000_000):
-            engine.sync()
-        # The root level is pruned before the changed note below it sends the walk back to a full scan.
-        self.write_note('a-notlar/yeni.md', 'new')
-        report = engine.sync()['index_exclusions']
+        self.note('a-notlar/gercek.md', id='real')
+        self.note('tmp/kopya.md', id='copy')
+        self.save(root_add=('tmp',))
+        self.settle()
+        self.note('a-notlar/yeni.md', id='new')
+        report = self.synced()
         self.assertEqual((report['pruned'], report['pruned_dirs']), (1, ['tmp']))
 
-
-RECEIPT_READER = '''import json, sqlite3, sys
-from pathlib import Path
-vault, state = Path(sys.argv[1]), Path(sys.argv[2])
-sys.path.insert(0, str(vault / '.claude/scripts'))
-from beyin_v3_projections import latest_receipts, recent_receipts
-db = sqlite3.connect((state / 'memory.sqlite3').resolve().as_uri() + '?mode=ro', uri=True)
-try:
-    latest = next((event['summary'] for _, event in latest_receipts(db, vault)), None)
-    recap = {item['source']: [item['summary'], item['refs'], item.get('refs_withheld')]
-             for item in recent_receipts(db, vault=vault)['items']}
-finally:
-    db.close()
-print(json.dumps({'latest': latest, 'recap': recap}))
-'''
-
-
-class RootExcludedReceiptProjectionTest(unittest.TestCase):
-    """Review #1: receipt readers, SessionStart, daily views, and outcomes.md withhold root-excluded refs."""
-
-    GENERAL = 'Kuvars genel karar kaydi.'
-    ROOT_OPEN = 'Kuvars kok acik not kaydi.'
-    ROOT_PRIVATE = 'Kuvars kok gizli not kaydi.'
-    ROOT_SCRIPT = 'Kuvars kok betik kaydi.'
-    NESTED_TMP = 'Kuvars derin tmp not kaydi.'
-
-    EVENTS = {
-        'syn-general': GENERAL,
-        'syn-root-open': ROOT_OPEN,
-        'syn-root-private': ROOT_PRIVATE,
-        'syn-root-script': ROOT_SCRIPT,
-        'syn-nested-tmp': NESTED_TMP,
-    }
-
-    @classmethod
-    def setUpClass(cls):
-        cls.tmp = ScratchDirectory(prefix='beyin-root-receipts-')
-        root = Path(cls.tmp.name).resolve()
-        cls.vault, cls.state, home = root / 'vault', root / 'state', root / 'home'
-        cls.vault.mkdir()
-        home.mkdir()
-        cls.env = inherited_env(HOME=str(home), USERPROFILE=str(home), APPDATA=str(home / 'appdata'),
-                                LOCALAPPDATA=str(home / 'localappdata'), BEYIN_V3_NO_SPAWN='1',
-                                BEYIN_UPDATES_OFF='1', PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8')
-        files = {
-            'notlar/genel.md': 'Genel not.\n',
-            'tmp/note.md': 'Kok acik not.\n',
-            'tmp/gizli.md': '---\nvisibility: private\n---\nKok gizli not.\n',
-            'tmp/arac.py': 'print(1)\n',
-            'proje/tmp/derin.md': 'Derin tmp not.\n',
-        }
-        for relative, text in files.items():
-            path = cls.vault / relative
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(text.encode('utf-8'))
-        installed = install(cls.vault, cls.state, cls.env)
-        assert installed.returncode == 0, installed.stderr
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.tmp.cleanup()
-
-    def beyin(self, *arguments):
-        done = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), *arguments, '--json'],
-                              cwd=self.vault, env=self.env, capture_output=True, timeout=120)
-        self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
-        return json.loads(done.stdout.decode('utf-8'))
-
-    def rows(self, query):
-        db = sqlite3.connect(str(self.state / 'memory.sqlite3'))
-        try:
-            return [row[0] for row in db.execute(query)]
-        finally:
-            db.close()
-
-    def by_summary(self, rows):
-        named = {'receipts/' + hashlib.sha256(ident.encode()).hexdigest() + '.md': summary
-                 for ident, summary in self.EVENTS.items()}
-        keyed = {}
-        for source, (summary, refs, withheld) in rows.items():
-            written = named[source]
-            self.assertEqual(summary, WITHHELD_SUMMARY if withheld and withheld['private'] else written)
-            keyed[written] = (refs, withheld)
-        return keyed
-
-    def recap(self):
-        return self.by_summary({item['source']: (item['summary'], item['refs'], item.get('refs_withheld'))
-                                for item in self.beyin('recap')['items']})
-
-    def unsynced(self):
-        done = subprocess.run([sys.executable, '-c', RECEIPT_READER, str(self.vault), str(self.state)],
-                              cwd=self.vault, env=self.env, capture_output=True, timeout=120)
-        self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
-        return json.loads(done.stdout.decode('utf-8'))
-
-    def session_start(self):
-        done = subprocess.run([sys.executable, str(self.vault / '.claude/scripts/beyin_v3_hook.py'),
-                               '--vault', str(self.vault), '--state', str(self.state), '--harness', 'claude'],
-                              cwd=self.vault, env=self.env,
-                              input=json.dumps({'hook_event_name': 'SessionStart', 'session_id': 'syn-root-refs',
-                                                'prompt': 'Kuvars kayitlari'}).encode('utf-8'),
-                              capture_output=True, timeout=120)
-        self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
-        return done.stdout.decode('utf-8')
-
-    def daily_views_text(self):
-        texts = []
-        for path in sorted((self.vault / 'daily').rglob('*.md')):
-            texts.append(path.read_text(encoding='utf-8'))
-        return '\n'.join(texts)
-
-    def test_root_excluded_refs_stay_withheld_across_all_receipt_readers_and_views(self):
-        self.beyin('sync')
-        # Submit general & nested first, then root-tmp receipts last so a leak would surface as latest.
-        submissions = (
-            ('syn-general', self.GENERAL, ['notlar/genel.md']),
-            ('syn-nested-tmp', self.NESTED_TMP, ['proje/tmp/derin.md']),
-            ('syn-root-script', self.ROOT_SCRIPT, ['tmp/arac.py']),
-            ('syn-root-private', self.ROOT_PRIVATE, ['tmp/gizli.md', 'notlar/genel.md']),
-            ('syn-root-open', self.ROOT_OPEN, ['tmp/note.md']),
-        )
-        for event_id, summary, refs in submissions:
-            self.beyin('receipt', '--event-id', event_id, '--summary', summary,
-                       *[part for ref in refs for part in ('--ref', ref)])
-        self.beyin('sync')
-        withheld = {'private': 1, 'missing': 0}
-
-        # Before exclusion: tmp/note.md and proje/tmp/derin.md are shown; tmp/gizli.md is withheld.
-        recap = self.recap()
-        self.assertEqual(recap[self.ROOT_OPEN], (['tmp/note.md'], None))
-        self.assertEqual(recap[self.ROOT_SCRIPT], (['tmp/arac.py'], None))
-        self.assertEqual(recap[self.ROOT_PRIVATE], (['notlar/genel.md'], withheld))
-        self.assertEqual(recap[self.NESTED_TMP], (['proje/tmp/derin.md'], None))
-        self.assertEqual(self.unsynced()['latest'], self.ROOT_OPEN)
-
-        # Exclude top-level `tmp` and sync: every tmp/* ref must be withheld, proje/tmp/* stays visible.
-        self.beyin('preferences', '--index-exclude-root-dir', 'TMP')
-        synced = self.beyin('sync')
-        self.assertEqual(synced['index_exclusions']['pruned_dirs'], ['tmp'])
-        self.assertEqual(self.rows("SELECT value FROM metadata WHERE key='index_root_excluded_dirs'"), ['["tmp"]'])
-        self.assertEqual(self.rows("SELECT source FROM markdown_sources WHERE source LIKE 'tmp/%'"), [])
-        self.assertEqual(self.rows("SELECT source FROM markdown_sources WHERE source = 'proje/tmp/derin.md'"),
-                         ['proje/tmp/derin.md'])
-
-        recap = self.recap()
-        self.assertEqual(recap[self.ROOT_OPEN], ([], withheld))
-        self.assertEqual(recap[self.ROOT_SCRIPT], ([], withheld))
-        self.assertEqual(recap[self.ROOT_PRIVATE], (['notlar/genel.md'], withheld))
-        self.assertEqual(recap[self.NESTED_TMP], (['proje/tmp/derin.md'], None))
-        self.assertEqual(recap[self.GENERAL], (['notlar/genel.md'], None))
-
-        # SessionStart opening skips root-excluded receipts and lands on the nested tmp receipt.
-        self.assertEqual(self.unsynced()['latest'], self.NESTED_TMP)
-        opening = self.session_start()
-        self.assertIn(self.NESTED_TMP, opening)
-        for hidden_text in (self.ROOT_OPEN, self.ROOT_PRIVATE, self.ROOT_SCRIPT, 'tmp/note.md', 'tmp/gizli.md', 'tmp/arac.py'):
-            self.assertNotIn(hidden_text, opening)
-
-        # Generated knowledge/v3/outcomes.md and daily view withhold tmp/* and keep proje/tmp/derin.md.
-        outcomes = (self.vault / 'knowledge/v3/outcomes.md').read_text(encoding='utf-8')
-        daily = self.daily_views_text()
-        self.assertTrue(daily, 'daily receipt view must be generated')
-        for view_name, view_text in (('knowledge/v3/outcomes.md', outcomes), ('daily', daily)):
-            with self.subTest(view=view_name):
-                self.assertIn(self.NESTED_TMP, view_text)
-                self.assertIn(self.GENERAL, view_text)
-                for hidden_text in (self.ROOT_OPEN, self.ROOT_PRIVATE, self.ROOT_SCRIPT, 'tmp/note.md', 'tmp/gizli.md'):
-                    self.assertNotIn(hidden_text, view_text)
-
-        # Include tmp back WITHOUT syncing yet: records are still absent, so committed metadata row
-        # must keep withholding tmp/* until the next sync commits their records back.
-        self.beyin('preferences', '--index-include-root-dir', 'tmp')
-        self.assertEqual(json.loads((self.state / 'index-root.json').read_text(encoding='utf-8'))['root_excluded_dirs'], [])
-        self.assertEqual(self.rows("SELECT source FROM markdown_sources WHERE source LIKE 'tmp/%'"), [])
-        unsynced = self.unsynced()
-        unsynced_recap = self.by_summary(unsynced['recap'])
-        self.assertEqual(unsynced_recap[self.ROOT_OPEN], ([], withheld))
-        self.assertEqual(unsynced_recap[self.ROOT_PRIVATE], (['notlar/genel.md'], withheld))
-        self.assertEqual(unsynced_recap[self.ROOT_SCRIPT], ([], withheld))
-        self.assertEqual(unsynced['latest'], self.NESTED_TMP)
-
-        # Sync again: tmp records return, metadata row clears, open tmp refs show, private stays private.
-        self.beyin('sync')
-        self.assertEqual(self.rows("SELECT value FROM metadata WHERE key='index_root_excluded_dirs'"), [])
-        recap = self.recap()
-        self.assertEqual(recap[self.ROOT_OPEN], (['tmp/note.md'], None))
-        self.assertEqual(recap[self.ROOT_SCRIPT], (['tmp/arac.py'], None))
-        self.assertEqual(recap[self.ROOT_PRIVATE], (['notlar/genel.md'], withheld))
-        self.assertEqual(self.unsynced()['latest'], self.ROOT_OPEN)
-
-        # Built-in walk skip names in root_excluded_dirs store no row and never hide receipts.
-        self.beyin('preferences', '--index-exclude-root-dir', 'receipts', '--index-exclude-root-dir', '.claude')
-        self.beyin('sync')
-        self.assertEqual(self.rows("SELECT value FROM metadata WHERE key='index_root_excluded_dirs'"), [])
-        self.assertEqual(self.unsynced()['latest'], self.ROOT_OPEN)
-
-
-class RollbackCompatibilityTest(unittest.TestCase):
-    """Review #4: update 3.0.0 -> 3.0.1, set root exclusion, rollback to 3.0.0 cleanly."""
-
-    def setUp(self):
-        self.tmp = ScratchDirectory(prefix='beyin-root-rollback-')
-        self.addCleanup(self.tmp.cleanup)
-        self.base = Path(self.tmp.name).resolve()
-        self.vault = self.base / 'vault'
-        self.vault.mkdir()
-        self.state = self.base / 'state'
-        self.env = isolated_env(self.base / 'home')
-        for relative in ('tmp/kopya.md', 'notlar/gercek.md', 'Wallet/hesap.md'):
-            path = self.vault / relative
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(('Nebula ' + relative + '\n').encode('utf-8'))
-        installed = install(self.vault, self.state, self.env)
-        self.assertEqual(installed.returncode, 0, installed.stderr.decode('utf-8', errors='replace'))
-        self.assertEqual(self.version(), '3.0.0')
-        self.package = self.base / 'candidate-3.0.1.zip'
-        self.package.write_bytes(changed_runtime_release())
-
-    def version(self):
-        return (self.vault / '.beyin-version').read_text(encoding='utf-8').strip()
-
-    def beyin(self, *arguments):
-        done = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), *arguments, '--json'],
-                              cwd=self.vault, env=self.env, capture_output=True, timeout=120)
-        text = (done.stdout if done.returncode == 0 else done.stderr).decode('utf-8', errors='replace')
-        return done.returncode, json.loads(text)
-
-    def test_update_root_exclude_and_rollback_leaves_index_json_valid_on_3_0_0(self):
-        # Update 3.0.0 -> 3.0.1 candidate package.
-        code, updated = self.beyin('update', '--package', str(self.package))
-        self.assertEqual((code, updated['status'], self.version()), (0, 'updated', '3.0.1'))
-
-        # Set root exclusion on 3.0.1: must write index-root.json and never touch index.json.
-        code, saved = self.beyin('preferences', '--index-exclude-root-dir', 'tmp')
-        self.assertEqual((code, saved['status']), (0, 'saved'))
-        self.assertTrue((self.state / 'index-root.json').is_file())
-        self.assertFalse((self.state / 'index.json').exists())
-        code, synced = self.beyin('sync')
-        self.assertEqual((code, synced['status']), (0, 'succeeded'))
-        self.assertEqual(synced['index_exclusions']['pruned_dirs'], ['tmp'])
-
-        # Rollback to 3.0.0.
-        code, rolled = self.beyin('rollback')
-        self.assertEqual((code, rolled['status'], self.version()), (0, 'rolled_back', '3.0.0'))
-
-        # On 3.0.0: doctor must NOT report index_exclusions invalid; preferences --index-exclude-dir foo succeeds.
-        code, doc = self.beyin('doctor')
-        self.assertEqual(code, 0, doc)
-        self.assertNotEqual(doc['index_exclusions']['status'], 'invalid')
-        self.assertNotIn('error', doc['index_exclusions'])
-
-        code, pref = self.beyin('preferences', '--index-exclude-dir', 'foo')
-        self.assertEqual((code, pref['status']), (0, 'saved'))
-        document = json.loads((self.state / 'index.json').read_text(encoding='utf-8'))
-        self.assertEqual(document, {'schema': 1, 'excluded_dirs': ['foo']})
-        # Strict 3.0.0 index.json schema check: zero unknown keys.
-        self.assertEqual(index_settings._parse(document, self.vault), (['foo'], []))
-
-    def test_update_and_rollback_preserves_existing_index_json_bytes_unchanged(self):
-        # Start on 3.0.0 with an existing index.json.
-        code, initial = self.beyin('preferences', '--index-exclude-dir', 'Wallet')
-        self.assertEqual((code, initial['status']), (0, 'saved'))
-        original_bytes = (self.state / 'index.json').read_bytes()
-
-        code, updated = self.beyin('update', '--package', str(self.package))
-        self.assertEqual((code, updated['status'], self.version()), (0, 'updated', '3.0.1'))
-
-        code, saved = self.beyin('preferences', '--index-exclude-root-dir', 'tmp')
-        self.assertEqual((code, saved['status']), (0, 'saved'))
-        self.assertEqual((self.state / 'index.json').read_bytes(), original_bytes,
-                         'root exclusion must leave index.json byte-for-byte untouched')
-
-        code, rolled = self.beyin('rollback')
-        self.assertEqual((code, rolled['status'], self.version()), (0, 'rolled_back', '3.0.0'))
-        self.assertEqual((self.state / 'index.json').read_bytes(), original_bytes)
-
-        code, doc = self.beyin('doctor')
-        self.assertEqual(code, 0, doc)
-        self.assertNotEqual(doc['index_exclusions']['status'], 'invalid')
-        self.assertNotIn('error', doc['index_exclusions'])
-
-        code, pref = self.beyin('preferences', '--index-exclude-dir', 'foo')
-        self.assertEqual((code, pref['status']), (0, 'saved'))
-        document = json.loads((self.state / 'index.json').read_text(encoding='utf-8'))
-        self.assertEqual(document, {'schema': 1, 'excluded_dirs': ['Wallet', 'foo']})
-        self.assertEqual(index_settings._parse(document, self.vault), (['Wallet', 'foo'], []))
-
-
-class InstalledCliAndCallersTest(unittest.TestCase):
-    """CLI human/JSON surfaces and auxiliary module callers respect root exclusions."""
-
-    @classmethod
-    def setUpClass(cls):
-        cls.tmp = ScratchDirectory(prefix='beyin-root-cli-')
-        root = Path(cls.tmp.name).resolve()
-        cls.vault, cls.state, home = root / 'vault', root / 'state', root / 'home'
-        cls.vault.mkdir()
-        home.mkdir()
-        cls.env = inherited_env(HOME=str(home), USERPROFILE=str(home), APPDATA=str(home / 'appdata'),
-                                LOCALAPPDATA=str(home / 'localappdata'), BEYIN_V3_NO_SPAWN='1',
-                                BEYIN_UPDATES_OFF='1', PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8')
-        for relative, body in (
-            ('tmp/gorev-kopyasi.md', 'Nebula ' + ('kelime ' * 600) + '\n'),
-            ('notlar/gercek.md', 'Nebula gercek not.\n'),
-            ('proje/tmp/derin-not.md', 'Nebula ' + ('kelime ' * 600) + '\n'),
-        ):
-            path = cls.vault / relative
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(body.encode('utf-8'))
-        installed = install(cls.vault, cls.state, cls.env)
-        assert installed.returncode == 0, installed.stderr
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.tmp.cleanup()
-
-    def beyin(self, *arguments, human=False):
-        done = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), *arguments,
-                               '--human' if human else '--json'],
-                              cwd=self.vault, env=self.env, capture_output=True, timeout=120)
-        text = (done.stdout if done.returncode == 0 else done.stderr).decode('utf-8', errors='replace')
-        return done.returncode, text if human else json.loads(text)
-
-    def test_cli_preferences_sync_doctor_human_and_damaged_root_reporting(self):
-        code, saved = self.beyin('preferences', '--index-exclude-root-dir', 'tmp')
-        self.assertEqual((code, saved['status'], saved['index_exclusions']),
-                         (0, 'saved', {'excluded_dirs': [], 'root_excluded_dirs': ['tmp']}))
-        self.assertIn('İndeks dışı kök klasör adları (yalnız vault kökünde): tmp.',
-                      self.beyin('preferences', human=True)[1])
-
-        code, synced = self.beyin('sync')
-        self.assertEqual((code, synced['status']), (0, 'succeeded'))
-        self.assertEqual(synced['index_exclusions']['pruned_dirs'], ['tmp'])
-        self.assertIn('İndeks dışı kök klasör adları (yalnız vault kökünde): tmp (bu taramada 1 klasör atlandı).',
-                      self.beyin('sync', human=True)[1])
-
-        code, doc = self.beyin('doctor')
-        self.assertEqual((code, doc['index_exclusions']['status']), (0, 'active'))
-        self.assertIn('İndeks dışı kök klasör adları (yalnız vault kökünde): tmp.',
-                      self.beyin('doctor', human=True)[1])
-
-        # Auxiliary callers respect root-only exclusion without dropping nested proje/tmp/.
-        audit_sources = {row['path'] for row in audit_mod.scan_audit_candidates(self.vault, self.state)}
-        self.assertNotIn('tmp/gorev-kopyasi.md', audit_sources)
-        self.assertIn('proje/tmp/derin-not.md', audit_sources)
-
-        cap = hygiene_mod.cap_scan(self.vault, cap=100, state=self.state)
-        cap_paths = {row['file'] for row in cap['over']}
-        self.assertNotIn('tmp/gorev-kopyasi.md', cap_paths)
-        self.assertIn('proje/tmp/derin-not.md', cap_paths)
-
-        allowed = recap_mod.source_filter(self.vault, self.state)
-        self.assertFalse(allowed('tmp/gorev-kopyasi.md'))
-        self.assertTrue(allowed('proje/tmp/derin-not.md'))
-
-        # Damaged index-root.json shows index-root.json message and root_kept in doctor & preferences.
-        (self.state / 'index-root.json').write_bytes(b'{not json')
-        code, doc_bad = self.beyin('doctor')
-        self.assertEqual((code, doc_bad['index_exclusions']['status'], doc_bad['index_exclusions']['root_kept']),
-                         (0, 'invalid', ['tmp']))
-        human_doc = self.beyin('doctor', human=True)[1]
-        self.assertIn('index-root.json geçersiz (not valid JSON)', human_doc)
-        self.assertIn('(tmp)', human_doc)
-
-        code, pref_bad = self.beyin('preferences')
-        self.assertEqual((code, pref_bad['index_exclusions']['root_kept']), (0, ['tmp']))
-        self.assertIn('index-root.json geçersiz', self.beyin('preferences', human=True)[1])
-
-        # Restore cleanly and include tmp back.
-        (self.state / 'index-root.json').unlink()
-        code, saved = self.beyin('preferences', '--index-exclude-root-dir', 'tmp')
-        self.assertEqual(code, 0, saved)
-        code, removed = self.beyin('preferences', '--index-include-root-dir', 'tmp')
-        self.assertEqual((code, removed['index_exclusions']), (0, {'excluded_dirs': []}))
-
-
-    def test_saving_one_list_still_reports_the_other_damaged_file(self):
-        self.beyin('preferences', '--index-exclude-root-dir', 'tmp')
-        self.beyin('sync')
-        (self.state / 'index-root.json').write_bytes(b'{not json')
-        code, saved = self.beyin('preferences', '--index-exclude-dir', 'foo')
-        self.assertEqual((code, saved['index_exclusions']),
-                         (0, {'excluded_dirs': ['foo'], 'root_error': 'not valid JSON', 'root_kept': ['tmp'],
-                              'error': 'index-root.json: not valid JSON'}))
-        (self.state / 'index-root.json').unlink()
-        self.beyin('preferences', '--index-include-dir', 'foo')
-
-    def test_human_lines_name_each_file_and_count_skipped_folders_once(self):
-        from importlib.util import module_from_spec, spec_from_file_location
-        spec = spec_from_file_location('beyin_entry_root_probe', ROOT / 'scripts/beyin_entry.py')
-        entry = module_from_spec(spec)
-        spec.loader.exec_module(entry)
-        lines = entry.index_exclusion_lines(
-            {'excluded_dirs': ['target'], 'root_excluded_dirs': ['tmp'], 'pruned': 3}, pruned=True)
-        self.assertEqual(len(lines), 2)
-        self.assertEqual(''.join(lines).count('3 klasör atlandı'), 1)
-        root_only = entry.index_exclusion_lines(
-            {'excluded_dirs': [], 'root_error': 'not valid JSON', 'error': 'index-root.json: not valid JSON'})
-        self.assertEqual([line.split(' geçersiz')[0] for line in root_only], ['index-root.json'])
-        both = entry.index_exclusion_lines(
-            {'excluded_dirs': [], 'root_error': 'not valid JSON', 'error': 'not valid JSON', 'root_kept': ['tmp']})
-        self.assertEqual([line.split(' geçersiz')[0] for line in both], ['index.json', 'index-root.json'])
-        self.assertEqual(['tmp' in line for line in both], [False, True])
-        # A root folder kept because index.json is the damaged file is named on that file's line.
-        moved = entry.index_exclusion_lines(
-            {'excluded_dirs': [], 'error': 'not valid JSON', 'kept': ['target'], 'root_kept': ['tmp']})
-        self.assertEqual(len(moved), 1)
-        self.assertIn('(target, tmp)', moved[0])
-
-
-class RootExclusionReadersTest(unittest.TestCase):
-    """Every scanner that honours excluded_dirs also honours the root list, and only at the root."""
-
-    def setUp(self):
-        self.tmp = ScratchDirectory(prefix='beyin-root-readers-')
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name).resolve()
-        self.vault, self.state = self.root / 'vault', self.root / 'state'
-        self.vault.mkdir()
-        self.state.mkdir()
-
-    def note(self, relative, text='Nebula.\n'):
-        path = self.vault / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(text.encode('utf-8'))
-        return path
-
+class OtherReadersTest(EngineFixture):
     def exclude(self, *names):
-        index_settings.save(self.state, self.vault, root_add=names)
+        self.save(root_add=names)
+
+    def test_damaged_lists_name_the_correct_retained_folders(self):
+        report = dict(excluded_dirs=[], error='not valid JSON', root_kept=['tmp'])
+        both = entry.index_exclusion_lines(dict(report, root_error='not valid JSON'))
+        self.assertEqual(['tmp' in line for line in both], [False, True])
+        moved, = entry.index_exclusion_lines(dict(report, kept=['target']))
+        self.assertIn('(target, tmp)', moved)
 
     def test_triage_task_and_knowledge_scans(self):
         task = '---\nkind: task\nstatus: active\n---\n# Gorev\n'
@@ -1110,7 +493,6 @@ class RootExclusionReadersTest(unittest.TestCase):
             tasks = triage_mod.scan_stale_tasks(self.vault, now, state=self.state)
             digest = triage_mod.scan_knowledge_digest(self.vault, now, digest_days=100_000, state=self.state)
             return json.dumps(tasks, ensure_ascii=False), {row['path'] for row in digest['items']}
-
         tasks, digest = found()
         self.assertIn('Görevler/a.md', tasks)
         self.assertEqual(digest, {'Bilgiler/a.md', 'Kararlar/Bilgiler/b.md'})
@@ -1127,20 +509,22 @@ class RootExclusionReadersTest(unittest.TestCase):
         def found():
             nexts, _ = recap_mod._collect_thread_nexts(self.vault, self.state)
             return len(nexts), triage_mod.scan_stale_threads(self.vault, 1.8e9, state=self.state)['open_count']
-
         self.assertEqual(found(), (1, 1))
-        # The command refuses the companion folder; a hand-written list still keeps it out.
         (self.state / 'index-root.json').write_text('{"root_excluded_dirs": ["companion"]}', encoding='utf-8')
         self.assertEqual(found(), (0, 0))
 
-    def test_recap_filter_keeps_the_walk_skip_exemption(self):
-        # The web view passes the names the index walk skips anyway; listing one changes nothing there.
-        self.note('node_modules/a.md')
-        self.note('tmp/a.md')
+    def test_recap_filter(self):
+        for relative in ('tmp/a.md', 'proje/tmp/a.md', 'notlar/a.md', 'node_modules/a.md'):
+            self.note(relative)
         self.exclude('node_modules', 'tmp')
+        allowed = recap_mod.source_filter(self.vault, self.state)
+        self.assertEqual([allowed(name) for name in ('tmp/a.md', 'proje/tmp/a.md')], [False, True])
+        # The web view passes the names the index walk skips anyway; listing one changes nothing there.
         allowed = recap_mod.source_filter(self.vault, self.state, index_walk_skips=sync_mod.EXCLUDED_DIRS)
-        self.assertTrue(allowed('node_modules/a.md'))
-        self.assertFalse(allowed('tmp/a.md'))
+        self.assertEqual([allowed(name) for name in ('tmp/a.md', 'node_modules/a.md')], [False, True])
+        self.save(('TMP',))
+        allowed = recap_mod.source_filter(self.vault, self.state)
+        self.assertEqual([allowed(name) for name in ('proje/tmp/a.md', 'notlar/a.md')], [False, True])
 
     def test_companion_project_readers(self):
         self.note('Projects/nova/Threads.md', '# Threads\n')
@@ -1149,7 +533,6 @@ class RootExclusionReadersTest(unittest.TestCase):
         def found():
             return ([path.name for path in companion_mod._project_companion_dirs(self.vault, self.state)],
                     [row[1] for row in companion_mod._project_rule_candidates(self.vault, self.state)])
-
         self.assertEqual(found(), (['nova'], ['Projects/nova']))
         self.exclude('nova')  # the project's own name, but not a top-level folder
         self.assertEqual(found(), (['nova'], ['Projects/nova']))
@@ -1164,12 +547,22 @@ class RootExclusionReadersTest(unittest.TestCase):
         self.exclude('tmp')
         self.assertEqual(facts(), [hashlib.sha256(b'proje/tmp/a.md').hexdigest()[:24]])
 
-    def test_word_cap_for_one_file(self):
-        paths = [self.note(name, 'kelime ' * 50) for name in ('tmp/a.md', 'proje/tmp/a.md')]
-        over = lambda: [bool(hygiene_mod.file_over_cap(self.vault, path, cap=10, state=self.state)) for path in paths]
-        self.assertEqual(over(), [True, True])
+    def test_word_cap_and_audit(self):
+        names = ['proje/tmp/a.md', 'tmp/a.md']
+        paths = [self.note(name, 'kelime ' * 600) for name in names]
+
+        def over():
+            scanned = [row['file'] for row in hygiene_mod.cap_scan(self.vault, state=self.state)['over']]
+            single = [hygiene_mod.file_over_cap(self.vault, path, state=self.state) for path in paths]
+            self.assertEqual(single, [(600, True) if name in scanned else None for name in names])
+            audited = {row['path'] for row in audit_mod.scan_audit_candidates(self.vault, self.state)}
+            self.assertEqual(audited, set(scanned))
+            return scanned
+        self.assertEqual(over(), names)
         self.exclude('tmp')
-        self.assertEqual(over(), [False, True])
+        self.assertEqual(over(), names[:1])
+        self.save(('TMP',))
+        self.assertEqual(over(), [])
 
     def test_lint_orphans(self):
         self.note('tmp/a.md', '# A\n')
@@ -1180,35 +573,23 @@ class RootExclusionReadersTest(unittest.TestCase):
         self.assertEqual(orphans(), ['proje/tmp/b.md'])
 
     def test_web_inventory_applies_the_list_to_the_vault_not_to_the_client_folder(self):
-        import beyin_v3_web_inventory as inventory
         client = self.root / 'client'
         for folder, name in ((client / 'commands', 'istemci.md'), (self.vault / '.claude/commands', 'kasa.md')):
             folder.mkdir(parents=True)
             (folder / name).write_text('# Komut\n', encoding='utf-8')
 
         def found():
-            with patch.object(inventory, 'client_root', return_value=client):
+            with mock.patch.object(inventory, 'client_root', return_value=client):
                 return {row[3] for row in inventory.markdown_items(self.vault, self.state)}
-
         self.assertEqual(found(), {'istemci.md', 'kasa.md'})
         self.exclude('.claude', 'commands')
         self.assertEqual(found(), {'istemci.md'})
 
-
-class RootExcludedReceiptSubmissionTest(unittest.TestCase):
-    """What a root exclusion that no sync has applied yet, or no longer applies, means for receipts."""
-
+class ReceiptsUnderRootExclusionTest(EngineFixture):
     def setUp(self):
-        self.tmp = ScratchDirectory(prefix='beyin-root-submit-')
-        self.addCleanup(self.tmp.cleanup)
-        root = Path(self.tmp.name).resolve()
-        self.vault, self.state = root / 'vault', root / 'state'
+        super().setUp()
         for relative in ('tmp/not.md', 'tmp/arac.py', 'proje/tmp/not.md', 'node_modules/arac.js'):
-            path = self.vault / relative
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text('Nebula.\n', encoding='utf-8')
-        self.engine = SyncEngine(self.vault, self.state)
-        self.addCleanup(lambda: getattr(self.engine.store, 'close', lambda: None)())
+            self.note(relative)
         self.engine.sync()
 
     def latest(self):
@@ -1221,16 +602,16 @@ class RootExcludedReceiptSubmissionTest(unittest.TestCase):
         self.engine.receipt('kok', 'Kuvars kok kaydi.', ['tmp/arac.py'], 'codex')
         self.engine.sync()
         self.assertEqual(self.latest(), 'Kuvars kok kaydi.')
-        index_settings.save(self.state, self.vault, root_add=('tmp',))
+        self.save(root_add=('tmp',))
         self.assertEqual(self.latest(), 'Kuvars derin kaydi.')
 
     def test_a_receipt_submitted_under_the_exclusion_stays_withheld_after_it_ends(self):
         # `node_modules` is skipped by the walk anyway, so listing it withholds nothing.
-        index_settings.save(self.state, self.vault, root_add=('tmp', 'node_modules'))
+        self.save(root_add=('tmp', 'node_modules'))
         self.engine.receipt('kok', 'Kuvars kok kaydi.', ['tmp/arac.py'], 'codex')
         self.engine.receipt('derin', 'Kuvars derin kaydi.', ['proje/tmp/not.md'], 'codex')
         self.engine.receipt('paket', 'Kuvars paket kaydi.', ['node_modules/arac.js'], 'codex')
-        index_settings.save(self.state, self.vault, root_remove=('tmp', 'node_modules'))
+        self.save(root_remove=('tmp', 'node_modules'))
         self.engine.sync()
         with self.engine.store._connect() as db:
             summaries = {row['summary'] for row in projections.recent_receipts(db, vault=self.vault)['items']}
@@ -1239,7 +620,7 @@ class RootExcludedReceiptSubmissionTest(unittest.TestCase):
     def test_an_upgrade_binds_old_receipts_under_the_root_list_as_private(self):
         self.engine.receipt('kok', 'Kuvars kok kaydi.', ['tmp/arac.py'], 'codex')
         self.engine.receipt('derin', 'Kuvars derin kaydi.', ['proje/tmp/not.md'], 'codex')
-        index_settings.save(self.state, self.vault, root_add=('tmp',))
+        self.save(root_add=('tmp',))
         self.engine.sync()
         with self.engine.store._connect() as db:
             db.execute('DROP TABLE receipt_private_refs')  # as a release before that table left it
@@ -1247,6 +628,197 @@ class RootExcludedReceiptSubmissionTest(unittest.TestCase):
             bound = [row[0] for row in db.execute('SELECT digest FROM receipt_private_refs')]
         self.assertEqual(bound, [hashlib.sha256(b'kok').hexdigest()])
 
+class IndexedVault(InstalledVault):
+    def doctor(self, **options):
+        return self.beyin('doctor', **options)['index_exclusions']
+
+    def sql(self, query, parameters=()):
+        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db, db:
+            return db.execute(query, parameters).fetchall()
+
+    def indexed(self, prefix=''):
+        rows = self.sql('SELECT source FROM markdown_sources')
+        return sorted(source for source, in rows if source.startswith(prefix))
+
+    def read_only_receipts(self):
+        uri = (self.state / 'memory.sqlite3').as_uri() + '?mode=ro'
+        with closing(sqlite3.connect(uri, uri=True)) as db:
+            latest = next((event['summary'] for _, event in latest_receipts(db, self.vault)), None)
+            return latest, recent_receipts(db, vault=self.vault)['items']
+
+class CommandsTest(IndexedVault):
+    FILES = {relative: 'Nebula calibration ' + relative + '\n' for relative in (
+        'notlar/gercek.md', 'Vendor/Acme Tedarik.md', 'tmp/kopya.md', 'proje/tmp/derin.md',
+        'proje/3rdparty/SDL2/README.md', 'proje/3rdparty/SDL2/SECURITY.md', 'proje/3rdparty/SPIRV/docs/guide.md')}
+
+    def test_a_list_for_the_top_level(self):
+        settings = self.state / 'index-root.json'
+        saved = self.beyin('preferences', '--index-exclude-root-dir', 'tmp')
+        self.assertEqual((saved['status'], saved['index_exclusions']),
+                         ('saved', {'excluded_dirs': [], 'root_excluded_dirs': ['tmp']}))
+        self.assertEqual(self.beyin('sync')['index_exclusions']['pruned_dirs'], ['tmp'])
+        self.assertEqual(self.doctor()['status'], 'active')
+        for command in ('preferences', 'sync', 'doctor'):
+            self.assertIn('yalnız vault kökünde): tmp', self.human(command))
+        settings.write_bytes(BROKEN)
+        report = self.doctor()
+        self.assertEqual((report['status'], report['root_kept']), ('invalid', ['tmp']))
+        human = self.human('doctor')
+        self.assertIn('index-root.json geçersiz (not valid JSON)', human)
+        self.assertIn('(tmp)', human)
+        self.assertEqual(self.beyin('preferences')['index_exclusions']['root_kept'], ['tmp'])
+        self.assertIn('index-root.json geçersiz', self.human('preferences'))
+        saved = self.beyin('preferences', '--index-exclude-dir', 'foo')
+        self.assertEqual(saved['index_exclusions'], {
+            'excluded_dirs': ['foo'], 'root_error': 'not valid JSON', 'root_kept': ['tmp'],
+            'error': 'index-root.json: not valid JSON'})
+
+        settings.unlink()
+        self.beyin('preferences', '--index-include-dir', 'foo')
+        self.beyin('preferences', '--index-exclude-root-dir', 'tmp')
+        removed = self.beyin('preferences', '--index-include-root-dir', 'tmp')
+        self.assertEqual(removed['index_exclusions'], {'excluded_dirs': []})
+
+class InstalledExcludedTreeTest(IndexedVault):
+    FILES = {'araclar/arac.py': 'pass', 'araclar/not.md': 'Note', 'notlar/arac.py': 'pass'}
+
+    def test_every_file_under_the_exclusion_stays_out_of_recap_and_opening(self):
+        self.beyin('preferences', '--index-exclude-dir', 'araclar')
+        self.beyin('sync')
+        for name in self.FILES:
+            self.beyin('receipt', '--event-id', name.replace('/', '-'), '--summary', 'Zirkon ' + name, '--ref', name)
+        self.beyin('sync')
+        shown = [(i['summary'], i['refs'], i.get('refs_withheld')) for i in self.beyin('recap')['items']]
+        self.assertCountEqual(shown, [('Zirkon notlar/arac.py', ['notlar/arac.py'], None),
+                                     (WITHHELD_SUMMARY, [], WITHHELD), (WITHHELD_SUMMARY, [], WITHHELD)])
+        opening = self.session_start()
+        self.assertIn('Zirkon notlar/arac.py', opening)
+        self.assertNotIn('araclar/', opening)
+
+class ReceiptRefTest(IndexedVault):  # Review #1
+    FILES = {'notlar/genel.md': 'Genel not.\n', 'notlar/arac.py': 'print(2)\n', 'Çalışma/acik.md': 'Acik not.\n',
+             'Çalışma/gizli.md': '---\nvisibility: private\n---\nGizli not.\n', 'Çalışma/arac.py': 'print(1)\n',
+             'proje/Çalışma/derin.md': 'Derin not.\n'}
+    # In the order of submission: a receipt that leaks would be the latest one.
+    RECEIPTS = {'Kuvars genel karar kaydi.': ['notlar/genel.md'], 'Kuvars dis betik kaydi.': ['notlar/arac.py'],
+                'Kuvars derin not kaydi.': ['proje/Çalışma/derin.md'], 'Kuvars betik kaydi.': ['Çalışma/arac.py'],
+                'Kuvars gizli not kaydi.': ['Çalışma/gizli.md', 'notlar/genel.md'],
+                'Kuvars acik not kaydi.': ['Çalışma/acik.md']}
+    GENERAL, OUTSIDE, NESTED, SCRIPT, PRIVATE, OPEN = RECEIPTS
+
+    def by_summary(self, items):
+        """What a reader shows of each receipt, by the summary the receipt was written with."""
+        written = {'receipts/' + hashlib.sha256(f'event-{number}'.encode()).hexdigest() + '.md': summary
+                   for number, summary in enumerate(self.RECEIPTS)}
+        shown = {}
+        for item in items:
+            summary, withheld = written[item['source']], item.get('refs_withheld')
+            self.assertEqual(item['summary'], WITHHELD_SUMMARY if withheld and withheld['private'] else summary)
+            shown[summary] = item['refs'], withheld
+        return shown
+
+    def recap(self, **options):
+        return self.by_summary(self.beyin('recap', **options)['items'])
+
+    def unsynced(self):
+        latest, items = self.read_only_receipts()
+        return latest, self.by_summary(items)
+
+    def assertShows(self, text, shown, hidden):
+        for summary in shown:
+            self.assertIn(summary, text)
+        for summary in hidden:
+            self.assertNotIn(summary, text)
+            for ref in self.RECEIPTS[summary]:
+                if ref != 'notlar/genel.md':
+                    self.assertNotIn(ref, text)
+
+    def test_root_exclusion_across_recap_session_and_views(self):
+        row = "SELECT value FROM metadata WHERE key='index_root_excluded_dirs'"
+        self.beyin('sync')
+        for number, (summary, refs) in enumerate(self.RECEIPTS.items()):
+            self.beyin('receipt', '--event-id', f'event-{number}', '--summary', summary,
+                       *[part for ref in refs for part in ('--ref', ref)], process=not number)
+        self.beyin('sync')
+        open_scope = {summary: (refs, None) for summary, refs in self.RECEIPTS.items()}
+        open_scope[self.PRIVATE] = ['notlar/genel.md'], WITHHELD
+        excluded = open_scope | {self.SCRIPT: ([], WITHHELD), self.OPEN: ([], WITHHELD)}
+        hidden = [summary for summary, (_refs, withheld) in excluded.items() if withheld]
+        shown = [summary for summary in self.RECEIPTS if summary not in hidden]
+
+        self.assertEqual(self.recap(process=True), open_scope)
+        self.assertEqual(self.unsynced(), (self.OPEN, open_scope))
+        opening = self.session_start(process=True)
+        self.assertIn(self.OPEN, opening)
+        self.assertNotIn(self.PRIVATE, opening)
+
+        self.beyin('preferences', '--index-exclude-root-dir', 'ÇALIŞMA')  # typed in capitals
+        self.assertIn('Çalışma', self.beyin('sync')['index_exclusions']['pruned_dirs'])
+        self.assertEqual(self.indexed('Çalışma/'), [])
+        self.assertEqual(self.indexed('proje/'), self.RECEIPTS[self.NESTED])
+        folded = json.dumps([index_settings.dir_key('Çalışma')], ensure_ascii=False)
+        self.assertEqual(self.sql(row), [(folded,)])
+        self.assertEqual(self.recap(), excluded)
+        self.assertEqual(self.unsynced(), (self.NESTED, excluded))
+        self.assertShows(self.session_start(), [self.NESTED], hidden)
+        daily = '\n'.join(path.read_text(encoding='utf-8') for path in (self.vault / 'daily').rglob('*.md'))
+        outcomes = (self.vault / 'knowledge/v3/outcomes.md').read_text(encoding='utf-8')
+        for view in (daily, outcomes):
+            self.assertShows(view, shown, hidden)
+
+        # The name leaves the settings but no sync has run: the records are still missing, so the
+        # stored list must keep withholding. The settings file alone would not.
+        self.beyin('preferences', '--index-include-root-dir', 'çalışma')
+        settings = json.loads((self.state / 'index-root.json').read_text(encoding='utf-8'))
+        self.assertEqual(settings['root_excluded_dirs'], [])
+        self.assertEqual(self.indexed('Çalışma/'), [])
+        self.assertEqual(self.unsynced(), (self.NESTED, excluded))
+
+        self.beyin('sync')
+        self.assertEqual(self.indexed('Çalışma/'), ['Çalışma/acik.md', 'Çalışma/gizli.md'])
+        self.assertEqual(self.sql(row), [])
+        self.assertEqual(self.recap(), open_scope)
+        self.assertEqual(self.unsynced(), (self.OPEN, open_scope))
+
+        # Names the walk skips anyway do nothing here too: listing receipts must not hide every receipt.
+        self.beyin('preferences', '--index-exclude-root-dir', 'receipts', '--index-exclude-root-dir', '.claude')
+        self.beyin('sync')
+        self.assertEqual(self.sql(row), [])
+        self.assertEqual(self.unsynced(), (self.OPEN, open_scope))
+
+class RollbackTest(IndexedVault):  # Review #4
+    FILES = {'tmp/kopya.md': 'Nebula kopya.\n', 'notlar/gercek.md': 'Nebula gercek.\n'}
+
+    def test_a_rollback_finds_an_index_json_it_can_read(self):
+        package, settings = self.root / 'candidate-3.0.1.zip', self.state / 'index.json'
+        package.write_bytes(changed_runtime_release())
+
+        def content():
+            return settings.read_bytes() if settings.exists() else None
+
+        def version():
+            return (self.vault / '.beyin-version').read_text(encoding='utf-8').strip()
+
+        self.assertEqual(version(), '3.0.0')
+        for name, listed in (('foo', ['foo']), ('Wallet', ['foo', 'Wallet'])):
+            with self.subTest(before=content()):
+                before = content()
+                self.assertEqual(self.beyin('update', '--package', str(package))['status'], 'updated')
+                self.assertEqual(version(), '3.0.1')
+                self.assertEqual(self.beyin('preferences', '--index-exclude-root-dir', 'tmp')['status'], 'saved')
+                self.assertTrue((self.state / 'index-root.json').is_file())
+                self.assertEqual(self.beyin('sync')['index_exclusions']['pruned_dirs'], ['tmp'])
+                self.assertEqual(content(), before)
+
+                rolled = self.beyin('rollback', process=before is None)
+                self.assertEqual((rolled['status'], version(), content()), ('rolled_back', '3.0.0', before))
+                report = self.doctor()
+                self.assertNotEqual(report['status'], 'invalid')
+                self.assertNotIn('error', report)
+                self.assertEqual(self.beyin('preferences', '--index-exclude-dir', name)['status'], 'saved')
+                document = json.loads(settings.read_text(encoding='utf-8'))
+                self.assertEqual(document, {'schema': 1, 'excluded_dirs': listed})
+                self.assertEqual(index_settings._parse(document, self.vault), (listed, []))
 
 if __name__ == '__main__':
     unittest.main()

@@ -12,6 +12,7 @@ Güvenlik sınırı değildir. Dosya yazmaz, ağ ve model çağrısı yapmaz.
     python3 duvar.py durum --kurallar <Kurallar.md>
 """
 import argparse
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -91,13 +92,16 @@ def parcala(komut, powershell=False):
     kacis = '`' if powershell else '\\'
     blok = powershell and powershell != 'cmd'  # cmd'de süslü parantez sözcüğün parçasıdır: HEAD@{1}
     olaylar, sozcukler, sozcuk, tirnak, yaz = [], [], None, None, False
+    oku = False  # sıradaki sözcük < ya da <<< ile okunur, komutun sözcüğü değildir
     dis, desen = [], 0  # açık parantezlerin kapanışı ve dıştaki komutun durumu; açık case sayısı
     i, n = 0, len(komut)
 
     def bitir_sozcuk():
-        nonlocal sozcuk, yaz
+        nonlocal sozcuk, yaz, oku
         if sozcuk is not None:
-            if yaz:
+            if oku:
+                oku = False
+            elif yaz:
                 olaylar.append(('yaz', sozcuk))
                 yaz = False
             else:
@@ -105,9 +109,9 @@ def parcala(komut, powershell=False):
         sozcuk = None
 
     def bitir_komut():
-        nonlocal sozcukler, yaz, desen
+        nonlocal sozcukler, yaz, oku, desen
         bitir_sozcuk()
-        yaz = False
+        yaz = oku = False
         if sozcukler:
             olaylar.append(('komut', sozcukler))
             ilk = soy(sozcukler)[:1]
@@ -115,9 +119,9 @@ def parcala(komut, powershell=False):
         sozcukler = []
 
     def disa_don():
-        nonlocal sozcukler, sozcuk, yaz, desen
+        nonlocal sozcukler, sozcuk, yaz, oku, desen
         olaylar.append((')',))
-        _, sozcukler, sozcuk, yaz, desen = dis.pop()
+        _, sozcukler, sozcuk, yaz, oku, desen = dis.pop()
 
     while i < n:
         h = komut[i]
@@ -152,6 +156,13 @@ def parcala(komut, powershell=False):
                     i += 1
             else:
                 yaz = True
+        elif h == '<' and not powershell and i + 1 < n and komut[i + 1] not in '(&>':  # < dosya ya da <<< metin argüman değildir
+            if sozcuk is not None and sozcuk.isdigit():
+                sozcuk = None
+            bitir_sozcuk()
+            while i + 1 < n and komut[i + 1] == '<':
+                i += 1
+            oku = True
         elif h == '&' and i + 1 < n and komut[i + 1] == '>':  # &> dosya
             bitir_sozcuk()
         elif h == '(' or (h == '`' and not powershell and not (dis and dis[-1][0] == h)):
@@ -162,14 +173,13 @@ def parcala(komut, powershell=False):
             else:
                 bitir_komut()
             olaylar.append(('(',))
-            dis.append((')' if h == '(' else h, sozcukler, sozcuk, yaz, desen))
-            sozcukler, sozcuk, yaz, desen = [], None, False, 0
+            dis.append((')' if h == '(' else h, sozcukler, sozcuk, yaz, oku, desen))
+            sozcukler, sozcuk, yaz, oku, desen = [], None, False, False, 0
         elif h == ')' or (h == '`' and not powershell):
             bitir_komut()
             if dis and dis[-1][0] == h and not (desen and h == ')'):  # case içindeki 'desen)' bir şey kapatmaz
                 disa_don()
-        elif blok and h == '{' and (sozcuk or '').endswith('$') and '}' in komut[i:]:  # ${ad} değişkendir
-            son = komut.index('}', i)
+        elif blok and h == '{' and (sozcuk or '').endswith('$') and (son := komut.find('}', i)) >= 0:  # ${ad} değişkendir
             sozcuk += komut[i:son + 1]
             i = son
         elif h in ';|&\n' or (blok and h in '{}'):  # try {git push -f}
@@ -198,32 +208,35 @@ def soy(sozcukler, powershell=False):
     i, sarmal = 0, None
     while i < len(sozcukler):
         sozcuk = sozcukler[i]
-        if program(sozcuk) in SARMAL:
-            sarmal = program(sozcuk)
+        ad = program(sozcuk)
+        if ad in SARMAL:
+            sarmal = ad
         elif sarmal and sozcuk.startswith('-'):
             i += sozcuk in SARMAL[sarmal].split()
         elif not (re.match(r'\w+=', sozcuk) or not sozcuk.strip('$') or sarmal == 'timeout' and re.fullmatch(r'[\d.]+[smhd]?', sozcuk)):
-            if sarmal == 'flock':
-                sarmal = None
-                i += 1
-                continue
-            break
+            if sarmal != 'flock':
+                break
+            sarmal = None
         i += 1
     return sozcukler[i:]
 
 
+def _secenek_sonu(argumanlar, i=0, degerli=()):
+    while i < len(argumanlar) and argumanlar[i].startswith('-'):
+        i += 2 if argumanlar[i] in degerli else 1
+    return i
+
+
 def git_nedeni(argumanlar):
     """git'ten sonraki sözcükler geri alınamaz bir işse adı, değilse None."""
-    i = 0
-    while i < len(argumanlar) and argumanlar[i].startswith('-'):
-        i += 2 if argumanlar[i] in GIT_DEGERLI else 1
+    i = _secenek_sonu(argumanlar, degerli=GIT_DEGERLI)
     if i >= len(argumanlar):
         return None
     alt, kalan = argumanlar[i], argumanlar[i + 1:]
     if '--' in kalan and alt != 'push':  # sonrası dosya adıdır; push'ta '+dal' yine zorlar
         kalan = kalan[:kalan.index('--')]
     # clean -e<desen> ve push -o<değer> kümesinin kalanı seçenek harfi değildir
-    kisa = ''.join(re.split('e' if alt == 'clean' else 'o', a[1:])[0] for a in kalan if re.match(r'-[a-zA-Z]', a))
+    kisa = ''.join(a[1:].partition('e' if alt == 'clean' else 'o')[0] for a in kalan if re.match(r'-[a-zA-Z]', a))
     if 'n' in kisa and alt in ('push', 'clean') or '--dry-run' in kalan:
         return None
     if alt == 'push' and ('f' in kisa or any(re.match(r'--force(?:-with-lease(?:=|$)|$)|--mirror$|\+.', a) for a in kalan)):
@@ -275,47 +288,33 @@ def yazma_hedefleri(ad, argumanlar):
     if ad == 'dd':
         return [a[3:] for a in argumanlar if a.startswith('of=') and a[3:]]
     if ad == 'sed':
-        yerinde, ifadeler, hedefler, i = False, 0, [], 0
-        while i < len(argumanlar):
-            a = argumanlar[i]
+        kalan = iter(argumanlar)
+        yerinde, ifadeler, hedefler = False, False, []
+        for a in kalan:
             if a == '--':
-                hedefler.extend(argumanlar[i + 1:])
+                hedefler.extend(kalan)
                 break
-            if a == '--in-place' or a.startswith('--in-place=') or re.match(r'-[a-zA-Z]*i', a):
+            if re.match(r'-[ef].|--(?:expression|file)=', a):  # -e's/a/b/' gibi bitişik ifade
+                ifadeler = True
+            elif a == '--in-place' or a.startswith('--in-place=') or re.match(r'-[a-zA-Z]*i', a):
                 yerinde = True
             elif a in ('-e', '-f', '--expression', '--file'):
-                ifadeler += 1
-                i += 1
+                ifadeler = True
+                next(kalan, None)
             elif a and not a.startswith('-'):  # macOS'ta sed -i '' ifade dosya
                 hedefler.append(a)
-            i += 1
         if not yerinde:
             return []
         return hedefler if ifadeler else hedefler[1:]
-    if ad == 'curl':
-        hedefler, i = [], 0
-        while i < len(argumanlar):
-            a = argumanlar[i]
-            if a in ('-o', '--output') and i + 1 < len(argumanlar):
-                hedefler.append(argumanlar[i + 1])
-                i += 1
-            elif a.startswith('--output='):
+    if ad in ('curl', 'wget'):
+        uzun, kisa = ('--output', r'-[A-Za-z]*o') if ad == 'curl' else ('--output-document', r'-[A-Za-z]*O')
+        hedefler = []
+        kalan = iter(argumanlar)
+        for a in kalan:
+            if a == uzun or re.fullmatch(kisa, a):
+                hedefler.extend(islice(kalan, 1))
+            elif a.startswith(uzun + '='):
                 hedefler.append(a.split('=', 1)[1])
-            elif re.fullmatch(r'-[A-Za-z]*o', a) and i + 1 < len(argumanlar):
-                hedefler.append(argumanlar[i + 1])
-                i += 1
-            i += 1
-        return hedefler
-    if ad == 'wget':
-        hedefler, i = [], 0
-        while i < len(argumanlar):
-            a = argumanlar[i]
-            if (a == '--output-document' or re.fullmatch(r'-[A-Za-z]*O', a)) and i + 1 < len(argumanlar):
-                hedefler.append(argumanlar[i + 1])
-                i += 1
-            elif a.startswith('--output-document='):
-                hedefler.append(a.split('=', 1)[1])
-            i += 1
         return hedefler
     if ad in YAZAN:
         kucuk = [a.lower() for a in argumanlar]
@@ -338,15 +337,12 @@ def yazma_hedefleri(ad, argumanlar):
 def ic_komut(ad, argumanlar):
     """Başka bir komutu çalıştıran git submodule foreach ve cmd /c için (iç komut, powershell değeri), yoksa None."""
     if ad == 'git':
-        i = 0
-        while i < len(argumanlar) and argumanlar[i].startswith('-'):
-            i += 2 if argumanlar[i] in GIT_DEGERLI else 1
+        i = _secenek_sonu(argumanlar, degerli=GIT_DEGERLI)
         kalan = [a for a in argumanlar[i:i + 3] if a not in ('-q', '--quiet')]
         if kalan[:2] != ['submodule', 'foreach']:
             return None
-        ic = argumanlar[argumanlar.index('foreach', i) + 1:]
-        while ic and ic[0].startswith('-'):  # --recursive, -q
-            ic = ic[1:]
+        bas = argumanlar.index('foreach', i) + 1
+        ic = argumanlar[_secenek_sonu(argumanlar, bas):]  # --recursive, -q
         # Tek sözcüğü kabuk yeniden okur, birden çok sözcük olduğu gibi çalışır
         return (ic[0] if len(ic) == 1 else shlex.join(ic)), False
     if ad == 'cmd':
@@ -406,11 +402,6 @@ def kabuk_nedeni(komut, cwd, acik, kasa, serbest=(), powershell=False, derinlik=
                 if neden:
                     return 'git-destructive', neden
             ic = ic_komut(ad, argumanlar) if derinlik < 3 else None
-            if ic:
-                # foreach her alt modülün kendi klasöründe çalışır; hangisi olduğu bilinmez
-                neden = kabuk_nedeni(ic[0], cwd if ad == 'cmd' else None, acik, kasa, serbest, ic[1], derinlik + 1)
-                if neden:
-                    return neden
             if ad in KABUK and derinlik < 3:
                 ps = ad in ('pwsh', 'powershell')  # -Command kalan bütün sözcükleri alır
                 for i, a in enumerate(argumanlar[:-1]):
@@ -418,11 +409,13 @@ def kabuk_nedeni(komut, cwd, acik, kasa, serbest=(), powershell=False, derinlik=
                         break  # kalanı betiğin kendi argümanıdır
                     # -exec bypass ve -ec <base64> komut metni değildir
                     if (len(a) > 1 and '-command'.startswith(a.lower())) if ps else re.fullmatch(r'-[a-z]*c', a, re.IGNORECASE):
-                        ic = ' '.join(argumanlar[i + 1:]) if ps else argumanlar[i + 1]
-                        neden = kabuk_nedeni(ic, cwd, acik, kasa, serbest, ps, derinlik + 1)
-                        if neden:
-                            return neden
+                        ic = (' '.join(argumanlar[i + 1:]) if ps else argumanlar[i + 1], ps)
                         break
+            if ic:
+                # foreach her alt modülün kendi klasöründe çalışır; hangisi olduğu bilinmez
+                neden = kabuk_nedeni(ic[0], None if ad == 'git' else cwd, acik, kasa, serbest, ic[1], derinlik + 1)
+                if neden:
+                    return neden
             hedefler = yazma_hedefleri(ad, argumanlar)
         if 'no-code-in-vault' in acik:
             for hedef in hedefler:

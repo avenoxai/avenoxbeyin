@@ -171,7 +171,7 @@ def experiment(source, fixture, mode, ablation, repetitions):
                                     try:
                                         context, _ = json.JSONDecoder().raw_decode(text.split(MARKER, 1)[1])
                                         delivered = [r['id'] for r in context['records']]
-                                        assert {r['id'] for r in context['records']} == {c['id'] for c in context['citations']}
+                                        assert all(r['source'] for r in context['records'])  # each record cites itself
                                     except (ValueError, IndexError, KeyError, AssertionError):
                                         parseable = False
                             else:

@@ -44,7 +44,7 @@ Baştaki alanların hiçbiri zorunlu değildir. Düz bir Markdown dosyası da t�
 | Alan | Değer | Ne yapar |
 | --- | --- | --- |
 | `id` | boş olmayan metin | Notun kalıcı kimliği. Yoksa dosya yolundan üretilir; dosyayı taşırsan kimlik değişir. |
-| `title`, `aliases` | metin; metin veya liste (`[ad, diğer ad]`) | `context` aramasına katılır. |
+| `title`, `aliases` | metin; metin (`ad`) veya liste (`[ad, diğer ad]`) | `context` aramasına katılır. |
 | `kind` | metin, varsayılan `note` | `task`, `inference` ve `preference` aşağıda anlatılır. `receipt` indekslenmez. |
 | `project` | metin | `--project AD` yalnız bu projenin notlarını getirir. |
 | `status` (veya `durum`) | metin | Emekli sayılan bir durum notu bağlamdan çıkarır (aşağıda). Başka kelimeler çıkarmaz. |
@@ -59,7 +59,7 @@ Baştaki alanların hiçbiri zorunlu değildir. Düz bir Markdown dosyası da t�
 | `generated` | `true` | Dosya indekslenmez. |
 
 - `updated_at` yoksa `updated`, `modified`, `last_modified` veya `date_modified` okunur. Bu beş
-  alanda da `2026-12-20`, `2026/12/20` ve `20.12.2026` biçimleri geçer.
+  alanda da `2026-12-20`, `2026/12/20` ve `20.12.2026` (`5.1.2027` de) biçimleri geçer.
 - Boş `project`, `kind`, `status` ve `updated_at` yok sayılır (`project: []` de boştur). Tek öğeli liste (`status: [aktif]`)
   o değer olarak okunur. Uzun liste veya sayı yazılırsa not indekse girmez.
 - `id` ve `supersedes` içindeki tam sayı metin sayılır: `id: 202300005` ile `id: "202300005"` aynıdır.
@@ -74,13 +74,17 @@ ve kasaya erişen bir ajanın dosyayı açmasını engellemez. `note-read` de ö
 
 | Yazdığın | Sonuç |
 | --- | --- |
-| `Visibility: Private`; `private`, `gizli` veya `özel` alanında `true` ya da `evet`; etiketlerde (`tags`) `private`, `gizli` veya `özel` | Not özel sayılır, `sync` doğru yazımı önerir. |
+| `Visibility: Private`; `private`, `gizli` veya `özel` alanında `true` ya da `evet` | Not özel sayılır, `sync` doğru yazımı önerir. |
+| `tags`, `tag`, `etiketler` veya `etiket` alanında `private`, `gizli` ya da `özel` etiketi: `etiketler: [ev, özel]`, `tags: "#ev #gizli/aile"` | Not özel sayılır, `sync` doğru yazımı önerir. `özel gün` ve `ev/gizli` gibi etiketler notu gizlemez. |
 | `visibility: gizli`, boş `visibility:` | Not indekse hiç girmez, `sync` uyarır. |
 | `is private: true`, `erişim: [[gizli]]` gibi, alışılmadık yazılmış ama gizlilikten söz eden satır | Not indekse girmez. `sync` satırı söyler; gizlemek için `visibility: private`, hafızada tutmak için `visibility: internal` yaz. `internal` yetmezse alanın adını değiştir. |
-| `gizlilik: gizli`, `is_private: true`, `hassas: true`, `kişisel: true`, `secret: true`, `etiketler: [özel]`, yazım hatası (`visibilty: private`), boş satırın altında başlayan başlık, not metninde kalan `visibility: private` | **Not gizlenmez**, `sync` uyarır. |
+| `gizlilik: gizli`, `is_private: true`, `hassas: true`, `kişisel: true`, `secret: true`, yazım hatası (`visibilty: private`), boş satırın altında başlayan başlık, not metninde kalan `visibility: private` | **Not gizlenmez**, `sync` uyarır. |
 | `metadata:` altında `private: true` | **Not gizlenmez ve `sync` uyarmaz.** Yalnız `visibility: private` yaz. |
 | `metadata:` altında `visibility: private` | Not indekse girmez, `sync` alanı üste taşımanı ister. |
 | `trusted: false`, `trust: no`, `kind: untrusted`, `status: untrusted` | Not güvenilmeyen sayılır. |
+
+3.39.0 öncesindeki sürümler `etiketler: [özel]` yazan notu gizlemez. Kasayı eski sürümlü başka bir cihazda da
+kullanıyorsan nota `visibility: private` satırını da ekle.
 
 ### Emekli durumlar
 
@@ -134,7 +138,8 @@ adlarını yazar, kasanın geri kalanı çalışır. Fazla kopyayı sil ya da `i
 özeti de tek `id` kalana kadar gizlenir.
 
 Düzenleme, silme ve taşıma bir sonraki `sync` ile işlenir. `sync`, boyutu ve zaman damgası değişmeyen dosyayı yeniden
-okumaz. Zaman damgasını eski haline getiren bir araç kullandıysan `python3 beyin.py sync --full` her notu okur.
+okumaz. exFAT gibi değişiklik zamanı tutmayan disklerde her notu okur. Zaman damgasını eski haline getiren bir araç kullandıysan
+`python3 beyin.py sync --full` her notu okur.
 
 <a id="supersedes-references"></a>
 ## Eski notu yenisiyle değiştirme
@@ -290,7 +295,7 @@ arayarak bulursun.
 Receipt, bir ajanın ne yaptığını ve hangi nota dayandığını yazdığı değişmez kayıttır:
 
 ```bash
-python3 beyin.py receipt --harness codex --event-id rapor-1-bitti --summary "Rapor yazıldı" --ref notes/sonuc.md
+python3 beyin.py receipt --harness codex --event-id rapor-1-bekliyor --summary "Rapor için rakamları bekliyoruz" --ref tasks/rapor.md
 python3 beyin.py recap
 ```
 

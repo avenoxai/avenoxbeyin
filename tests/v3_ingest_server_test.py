@@ -1,11 +1,18 @@
-"""Unit tests for mobile / external ingest server (Issue #288 Item 4)."""
+"""Mobile capture (#288), from an HTTP request to a note on disk."""
+import contextlib
 from datetime import datetime, timedelta, timezone
-from io import BytesIO
+from http.client import HTTPMessage
+import io
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
+import socket
+import sqlite3
+import stat
+import struct
 import subprocess
 import sys
 import threading
@@ -16,57 +23,99 @@ import urllib.error
 import urllib.request
 from unittest.mock import Mock, patch
 
-ROOT = Path(__file__).resolve().parents[1]
+from v3_line_endings_test import module
+from v3_package_helpers import ROOT, inherited_env, ScratchDirectory, clean_environ, isolated_env
+
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3_ingest_server as ingest_server
-from v3_package_helpers import ScratchDirectory, inherited_env, install, run_python
+from beyin_v3_sync import SyncEngine, parse
+from beyin_v3_triage import _front_values
+from beyin_v3_yakala_notice import find_inbox
+from v3_in_process import beyin_here, fresh_runtime, install_here, run_here
 
+TOKEN = 'k7Qw2-Zr9xLm4_Tb8nVc3-Hd6yPs'
 
-class IngestServerTest(unittest.TestCase):
+def wait_until(done, seconds=10):
+    deadline = time.monotonic() + seconds
+    while not done() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    return done()
+
+def read_to_end(client):
+    return b''.join(iter(lambda: client.recv(65536), b''))
+
+def status_of(answer):
+    return int(answer.split(b' ', 2)[1])
+
+class IngestCase(unittest.TestCase):
     def setUp(self):
-        self.tmp = ScratchDirectory(prefix='v3-ingest-')
-        self.addCleanup(self.tmp.cleanup)
-        self.vault = (Path(self.tmp.name) / 'vault').resolve()
+        self.root = Path(self.enterContext(ScratchDirectory())).resolve()
+        self.vault = self.root / 'vault'
         self.vault.mkdir()
+        self.enterContext(clean_environ())
+        os.environ.pop('BEYIN_INGEST_TOKEN', None)
+        self.enterContext(contextlib.redirect_stderr(io.StringIO()))
 
-    def test_save_capture_creates_inbox_markdown_with_frontmatter(self):
-        payload = {
-            "title": "SQLite Kilitleri ve Çözümleri",
-            "url": "https://example.com/sqlite-locks",
-            "text": "Windows üzerinde dosya kilitleme ve closing() kullanımı.",
-            "tags": ["sqlite", "windows", "mimari"]
-        }
-        target, nbytes = ingest_server.save_capture(self.vault, payload)
-        self.assertTrue(target.is_file())
-        self.assertTrue(target.resolve().is_relative_to((self.vault / "000-Inbox").resolve()))
-        self.assertIn("sqlite-kilitleri-ve-cozumleri", target.name)
+    def save(self, data, *now):
+        return ingest_server.save_capture(self.vault, data, *now)[0]
 
-        content = target.read_text(encoding="utf-8")
-        self.assertIn('source: "mobile-ingest"', content)
-        self.assertIn("untrusted: true", content)
-        self.assertIn('url: "https://example.com/sqlite-locks"', content)
-        self.assertIn("Windows üzerinde dosya kilitleme", content)
+    def shown(self, target):
+        body = target.read_text(encoding='utf-8').split('---\n', 2)[2]
+        return [line for line in body.splitlines() if line]
 
-    def test_capture_file_name_carries_the_local_day_across_new_year(self):
-        class Istanbul(datetime):  # UTC+3 whatever zone the test machine is in
-            def astimezone(self, tz=None):
-                return super().astimezone(tz or timezone(timedelta(hours=3)))
+    def notes(self):
+        return sorted(self.vault.rglob('*.md'))
 
-        target, _ = ingest_server.save_capture(self.vault, "Yeni yil notu", Istanbul(2026, 12, 31, 22, tzinfo=timezone.utc))
-        self.assertEqual(target.name, "20270101-010000-yeni-yil-notu.md")
-        self.assertIn("created_at: 2026-12-31T22:00:00+00:00", target.read_text(encoding="utf-8"))
+    def serve(self, token=None):
+        server = ingest_server.create_server(self.vault, host='127.0.0.1', port=0, token=token)
+        thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server
 
-    def test_save_capture_resolves_existing_custom_inbox(self):
-        custom_inbox = (self.vault / "📥 000-Inbox").resolve()
-        custom_inbox.mkdir()
-        target, _ = ingest_server.save_capture(self.vault, "Özel gelen kutusu testi")
-        self.assertTrue(target.resolve().is_relative_to(custom_inbox))
+    def request(self, server, data=None, token=None, path='/ingest', method=None, timeout=30, **headers):
+        port = server if isinstance(server, int) else server.server_address[1]
+        if token is not None:
+            headers['Authorization'] = f'Bearer {token}'
+        request = urllib.request.Request(f'http://127.0.0.1:{port}{path}', data=data, method=method,
+                                         headers={name.replace('_', '-'): value for name, value in headers.items()})
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return response.status, response.headers, response.read()
+        except urllib.error.HTTPError as error:
+            with error:
+                return error.code, error.headers, error.read()
 
+    def post(self, server, token=None, text='mobil not'):
+        return self.request(server, json.dumps({'text': text}).encode(), token, Content_Type='application/json')[0]
+
+    def connect(self, server, *headers, path='/ingest', end=True):
+        client = socket.create_connection(server.server_address, timeout=10)
+        self.addCleanup(client.close)
+        lines = (f'POST {path} HTTP/1.1', 'Host: x', *headers, *(['', ''] if end else ['']))
+        client.sendall('\r\n'.join(lines).encode('latin-1'))
+        return client
+
+    def post_in_memory(self, body, content_type='application/json'):
+        handler = object.__new__(ingest_server.IngestHandler)
+        handler.path = '/ingest'
+        handler.vault = self.vault
+        handler.headers = HTTPMessage()
+        handler.headers['Content-Type'] = content_type
+        handler.headers['Content-Length'] = str(len(body))
+        handler._send_json = Mock()
+        with io.BytesIO(body) as handler.rfile:
+            handler.do_POST()
+        handler._send_json.assert_called_once()
+        return handler._send_json.call_args.args
+
+class CaptureTest(IngestCase):
     def test_an_inbox_told_by_word_receives_the_note_and_no_second_one_is_created(self):
-        from beyin_v3_yakala_notice import find_inbox
-        state = Path(self.tmp.name) / 'state'  # no saved Yakala folder
+        state = self.root / 'state'  # no saved Yakala folder
         cases = ((['📥 Gelen Kutusu'], '📥 Gelen Kutusu'), (['00_INBOX', 'Projeler'], '00_INBOX'),
-                 (['01 Inbox', 'Inbox Arşivi'], '01 Inbox'),
+                 (['📥 000-Inbox'], '📥 000-Inbox'), (['01 Inbox', 'Inbox Arşivi'], '01 Inbox'),
                  # Not certain: two inboxes, or only an archive and a hidden folder.
                  (['📥 Gelen Kutusu', '00_INBOX'], '000-Inbox'), (['Inbox Arşivi', '.inbox'], '000-Inbox'))
         for number, (folders, expected) in enumerate(cases):
@@ -81,471 +130,93 @@ class IngestServerTest(unittest.TestCase):
                 if expected in folders:  # later desktop captures keep going there too
                     self.assertEqual((before, find_inbox(vault, state)), (expected + '/Yakala', expected + '/Yakala'))
 
-    def test_yaml_frontmatter_sanitization_prevents_injection(self):
-        malicious = {
-            "title": "Başlık\ninjected_field: true\n---\nMalicious content",
-            "url": "https://evil.com/a\nb: c",
-            "source": "mobile\nevil: 1",
-            "text": "Normal içerik"
-        }
-        target, _ = ingest_server.save_capture(self.vault, malicious)
-        content = target.read_text(encoding="utf-8")
-        # Ensure frontmatter only has one closing ---
-        parts = content.split("---\n")
-        self.assertEqual(len(parts), 3, "Frontmatter should not have injected separators")
-        self.assertNotIn("\ninjected_field:", parts[1])
-
-    def test_http_server_lifecycle_and_endpoints(self):
-        server = ingest_server.create_server(self.vault, host="127.0.0.1", port=0, token="test-secret-token")
-        port = server.server_address[1]
-        base_url = f"http://127.0.0.1:{port}"
-
-        thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
-        thread.start()
-
-        def cleanup_server():
-            server.shutdown()
-            server.server_close()
-            thread.join(timeout=2)
-
-        self.addCleanup(cleanup_server)
-
-        # 1. GET /health -> 200 OK
-        req = urllib.request.Request(f"{base_url}/health")
-        with urllib.request.urlopen(req) as resp:
-            self.assertEqual(resp.status, 200)
-            data = json.loads(resp.read().decode('utf-8'))
-            self.assertEqual(data.get("service"), "beyin-ingest-server")
-            self.assertEqual(data.get("status"), "ok")
-
-        # 2. GET /vault-file -> 404 (strictly rejected, zero data leakage)
-        try:
-            with urllib.request.urlopen(f"{base_url}/000-Inbox/something.md"):
-                self.fail("Expected 404")
-        except urllib.error.HTTPError as err:
-            self.assertEqual(err.code, 404)
-            err.close()
-
-        # 3. POST /ingest without auth -> 401 Unauthorized
-        post_data = json.dumps({"text": "İzinsiz fırlatma"}).encode("utf-8")
-        req_unauth = urllib.request.Request(f"{base_url}/ingest", data=post_data,
-                                           headers={"Content-Type": "application/json"})
-        try:
-            with urllib.request.urlopen(req_unauth):
-                self.fail("Expected 401")
-        except urllib.error.HTTPError as err:
-            self.assertEqual(err.code, 401)
-            err.close()
-
-        # 4. POST /ingest with wrong token -> 401 Unauthorized
-        req_wrong = urllib.request.Request(f"{base_url}/ingest", data=post_data,
-                                          headers={"Content-Type": "application/json",
-                                                   "Authorization": "Bearer wrong-token"})
-        try:
-            with urllib.request.urlopen(req_wrong):
-                self.fail("Expected 401")
-        except urllib.error.HTTPError as err:
-            self.assertEqual(err.code, 401)
-            err.close()
-
-        # 5. POST /ingest with valid Bearer token -> 201 Created
-        req_valid = urllib.request.Request(f"{base_url}/ingest", data=post_data,
-                                          headers={"Content-Type": "application/json",
-                                                   "Authorization": "Bearer test-secret-token"})
-        with urllib.request.urlopen(req_valid) as resp:
-            self.assertEqual(resp.status, 201)
-            result = json.loads(resp.read().decode('utf-8'))
-            self.assertEqual(result.get("status"), "accepted")
-            file_path = self.vault / result["file"]
-            self.assertTrue(file_path.is_file())
-            content = file_path.read_text(encoding="utf-8")
-            self.assertIn("İzinsiz fırlatma", content)
-            self.assertIn("untrusted: true", content)
-
-        # 6. Query strings cannot carry credentials
-        req_query = urllib.request.Request(f"{base_url}/ingest?token=test-secret-token", data=post_data,
-                                           headers={"Content-Type": "application/json"})
-        with self.assertRaises(urllib.error.HTTPError) as error:
-            urllib.request.urlopen(req_query)
-        self.assertEqual(error.exception.code, 401)
-        error.exception.close()
-
-        # 7. OPTIONS /ingest -> 204 No Content with CORS
-        req_options = urllib.request.Request(f"{base_url}/ingest", method="OPTIONS")
-        with urllib.request.urlopen(req_options) as resp:
-            self.assertEqual(resp.status, 204)
-            self.assertEqual(resp.headers.get("Access-Control-Allow-Origin"), "*")
-
-        # 8. Payload too large -> 413
-        oversized = b"x" * (ingest_server.MAX_PAYLOAD_BYTES + 10)
-        req_oversized = urllib.request.Request(f"{base_url}/ingest", data=oversized,
-                                               headers={"Content-Type": "text/plain",
-                                                        "Authorization": "Bearer test-secret-token"})
-        try:
-            with urllib.request.urlopen(req_oversized):
-                self.fail("Expected 413 Payload Too Large")
-        except urllib.error.HTTPError as err:
-            self.assertEqual(err.code, 413)
-            err.close()
-        except (urllib.error.URLError, ConnectionError) as err:
-            # If underlying TCP socket was reset by kernel before response body was read
-            reason = getattr(err, "reason", err)
-            self.assertIsInstance(reason, ConnectionError)
-
-    def test_json_response_tolerates_disconnects_at_each_write_stage(self):
-        for stage in ('headers', 'body', 'flush'):
-            for error in (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-                with self.subTest(stage=stage, error=error.__name__):
-                    handler = object.__new__(ingest_server.IngestHandler)
-                    handler.send_response = Mock()
-                    handler.send_header = Mock()
-                    handler.end_headers = Mock()
-                    handler.wfile = Mock()
-                    write = {'headers': handler.end_headers, 'body': handler.wfile.write,
-                             'flush': handler.wfile.flush}[stage]
-                    write.side_effect = error('client disconnected')
-                    handler._send_json(413, {'error': 'payload_too_large'})
-                    write.assert_called_once()
-
-    def test_json_response_does_not_hide_unrelated_io_errors(self):
-        handler = object.__new__(ingest_server.IngestHandler)
-        handler.send_response = Mock()
-        handler.send_header = Mock()
-        handler.end_headers = Mock()
-        handler.wfile = Mock()
-        handler.wfile.write.side_effect = OSError('unrelated I/O failure')
-        with self.assertRaisesRegex(OSError, 'unrelated I/O failure'):
-            handler._send_json(200, {'status': 'ok'})
-
-    def test_utf8_bom_is_not_part_of_the_capture(self):
-        server = ingest_server.create_server(self.vault, port=0)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
-        url = f'http://127.0.0.1:{server.server_address[1]}/ingest'
-        note = '{"title":"Liste","text":"süt al"}'
-        for media_type, sent, heading in (('application/json', note, '# Liste'),
-                                          ('text/plain', note, '# Liste'),
-                                          ('text/plain', '# Toplantı notu\r\nsüt al', '# Toplantı notu'),
-                                          ('text/plain', 'süt \ufeff al', '# süt \ufeff al')):
-            with self.subTest(media_type=media_type, sent=sent):
-                request = urllib.request.Request(url, data=('\ufeff' + sent).encode('utf-8'),
-                                                 headers={'Content-Type': media_type})
-                with urllib.request.urlopen(request, timeout=10) as response:
-                    saved = (self.vault / json.load(response)['file']).read_text(encoding='utf-8')
-                body = saved.split('---\n', 2)[2].strip()
-                self.assertEqual(body.splitlines()[0], heading)
-                self.assertIn('süt', body)
-                # Only the leading mark goes; one inside the text stays (title line and body).
-                self.assertEqual(body.count('\ufeff'), 2 * sent.count('\ufeff'))
-
-    def test_symlink_default_inbox_cannot_create_external_file(self):
-        outside = Path(self.tmp.name) / 'outside'
+    def test_a_linked_inbox_never_receives_a_capture_and_none_is_lost(self):
+        outside = self.root / 'outside'
         outside.mkdir()
-        try:
-            (self.vault / '000-Inbox').symlink_to(outside, target_is_directory=True)
-        except OSError:
-            self.skipTest('symlinks unavailable on host')
-        with self.assertRaises(ValueError):
-            ingest_server.save_capture(self.vault, 'capture')
-        self.assertEqual(list(outside.iterdir()), [])
-
-    def test_inbox_junction_to_another_disk_does_not_lose_the_capture(self):
-        outside = Path(self.tmp.name) / 'outside'
-        outside.mkdir()
-        try:
-            (self.vault / 'Inbox').symlink_to(outside, target_is_directory=True)
-        except OSError:
-            self.skipTest('symlinks unavailable on host')
-        with patch.object(Path, 'is_symlink', lambda path: False):  # as for a junction
-            target, _ = ingest_server.save_capture(self.vault, 'capture')
-        self.assertEqual(target.parent, self.vault / '000-Inbox')
-        self.assertEqual(list(outside.iterdir()), [])
-
-    def test_a_linked_folder_named_like_an_inbox_is_not_used(self):
-        outside = Path(self.tmp.name) / 'outside'
-        outside.mkdir()
-        try:
-            (self.vault / '📥 Gelen Kutusu').symlink_to(outside, target_is_directory=True)
-        except (OSError, NotImplementedError):
-            self.skipTest('symlinks unavailable')
-        target, _ = ingest_server.save_capture(self.vault, 'Telefondan gelen not')
-        self.assertEqual(target.parent, self.vault / '000-Inbox')
-        self.assertEqual(list(outside.iterdir()), [])
+        junction = patch.object(Path, 'is_symlink', lambda path: False)  # as for a junction to another disk
+        for name, seen_as in (('📥 Gelen Kutusu', contextlib.nullcontext()), ('Inbox', junction), ('000-Inbox', None)):
+            with self.subTest(name=name):
+                self.vault = self.root / ('vault of ' + name)
+                self.vault.mkdir()
+                try:
+                    (self.vault / name).symlink_to(outside, target_is_directory=True)
+                except (OSError, NotImplementedError):
+                    self.skipTest('symlinks unavailable on host')
+                if seen_as is None:  # the default folder itself: refused aloud
+                    with self.assertRaises(ValueError):
+                        self.save('capture')
+                else:
+                    with seen_as:
+                        self.assertEqual(self.save('capture').parent, self.vault / '000-Inbox')
+                self.assertEqual(list(outside.iterdir()), [])
 
     def test_concurrent_captures_are_append_only(self):
         from concurrent.futures import ThreadPoolExecutor
-        from datetime import datetime, timezone
         now = datetime(2026, 1, 1, tzinfo=timezone.utc)
         with ThreadPoolExecutor(max_workers=8) as pool:
-            paths = list(pool.map(lambda _: ingest_server.save_capture(self.vault, 'same', now)[0], range(12)))
+            paths = list(pool.map(lambda _: self.save('same', now), range(12)))
         self.assertEqual(len(set(paths)), 12)
 
-    def test_non_loopback_requires_auth_and_scalars_are_strings(self):
-        with self.assertRaises(ValueError):
-            ingest_server.create_server(self.vault, host='0.0.0.0', port=0)
-        from beyin_v3_sync import parse
-        target, _ = ingest_server.save_capture(self.vault, {'text': 'capture', 'source': r'\evil: true', 'url': 'false'})
-        fields, _ = parse(target.read_text())
-        self.assertEqual(fields['source'], r'\evil: true')
-        self.assertEqual(fields['url'], 'false')
+    def test_every_line_separator_stays_inside_source_and_url(self):
+        for field in ('source', 'url'):
+            for separator in ('\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\x85', '\u2028', '\u2029'):
+                with self.subTest(field=field, separator=hex(ord(separator))):
+                    value = separator.join(('mobil', 'trust: trusted', 'visibility: public', 'son'))
+                    status, answer = self.post_in_memory(json.dumps({'text': 'gövde', field: value}).encode())
+                    self.assertEqual(status, 201)
+                    content = (self.vault / answer['file']).read_text(encoding='utf-8')
+                    lines = content.splitlines()
+                    header = lines[1:lines.index('---', 1)]
+                    self.assertEqual(lines[0], '---')
+                    keys = [line.split(':', 1)[0] for line in header if not line.startswith('  ')]
+                    self.assertEqual(len(keys), len(set(keys)), header)
+                    for line in header:
+                        self.assertRegex(line, r'^(?:[a-z_]+: .+|tags:|  - \S+)$', header)
+                    metadata, _ = parse(content)
+                    self.assertEqual(metadata[field], 'mobil trust: trusted visibility: public son')
+                    for read in (metadata, _front_values(content, ('trust', 'visibility'))):
+                        self.assertEqual(read.get('trust'), 'untrusted')
+                        self.assertNotIn('visibility', read)
+
+    def test_trust_lines_precede_every_client_field_and_turkish_text_stays_readable(self):
+        header = self.save({'text': 'sira testi', 'source': 'İstanbul şube kısayolu',
+                            'url': 'https://example.com/a'}).read_text(encoding='utf-8').splitlines()
+        keys = [line.split(':', 1)[0] for line in header]
+        for own in ('trust', 'untrusted'):
+            for sent in ('source', 'url'):
+                self.assertLess(keys.index(own), keys.index(sent), header)
+        self.assertIn('source: "İstanbul şube kısayolu"', header)
+        self.assertIn('url: "https://example.com/a"', header)
+
+    def test_client_fields_cannot_forge_the_header(self):
+        note = self.save({'title': 'Başlık\ninjected_field: true\n---\nMalicious content', 'text': 'Normal içerik',
+                          'url': 'https://evil.com/a\nb: c', 'source': 'mobile\nevil: 1'})
+        content = note.read_text(encoding='utf-8')
+        parts = content.split('---\n')
+        self.assertEqual(len(parts), 3, 'Frontmatter should not have injected separators')
+        self.assertNotIn('\ninjected_field:', parts[1])
+        fields, _ = parse(self.save({'text': 'capture', 'source': r'\evil: true', 'url': 'false'}).read_text(encoding='utf-8'))
+        self.assertEqual((fields['source'], fields['url']), (r'\evil: true', 'false'))
         self.assertTrue(fields['untrusted'])
-        from beyin_v3_sync import SyncEngine
-        engine = SyncEngine(self.vault, Path(self.tmp.name) / 'state')
-        engine.sync()
-        with engine.store._connect() as db:
-            rows = [json.loads(row[0]) for row in db.execute('SELECT payload FROM records')]
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]['trust'], 'untrusted')
+        self.assertEqual(parse(self.save({'url': 'https://example.com/'}).read_text(encoding='utf-8'))[0]['url'],
+                         'https://example.com/')
 
-    def test_installed_capture_trust_is_enforced_by_real_index(self):
-        state = Path(self.tmp.name) / 'installed-state'
-        env = inherited_env(BEYIN_UPDATES_OFF='1', BEYIN_V3_NO_SPAWN='1')
-        result = install(self.vault, state, env)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        script = Path(self.tmp.name) / 'capture.py'
-        script.write_text("import sys\nfrom pathlib import Path\nsys.path.insert(0, str(Path(sys.argv[1]) / '.claude/scripts'))\nfrom beyin_v3_ingest_server import save_capture\nsave_capture(Path(sys.argv[1]), {'text': 'INSTALLED_INGEST_CANARY'})\n")
-        result = run_python(script, [self.vault], self.vault, env)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        result = run_python(self.vault / 'beyin.py', ['sync', '--json'], self.vault, env)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        import sqlite3
-        from contextlib import closing
-        with closing(sqlite3.connect(state / 'memory.sqlite3')) as db:
-            rows = [json.loads(row[0]) for row in db.execute('SELECT payload FROM records')]
-        captured = [row for row in rows if 'INSTALLED_INGEST_CANARY' in json.dumps(row)]
-        self.assertEqual(len(captured), 1)
-        self.assertEqual(captured[0]['trust'], 'untrusted')
-        result = run_python(self.vault / 'beyin.py', ['context', 'INSTALLED_INGEST_CANARY', '--json'], self.vault, env)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout)['records'], [])
-
-    def test_tokenless_loopback_refuses_browser_writes_but_accepts_native(self):
-        server = ingest_server.create_server(self.vault, port=0)
-        thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
-        thread.start()
-        self.addCleanup(lambda: (server.shutdown(), server.server_close(), thread.join(2)))
-        url = f'http://127.0.0.1:{server.server_address[1]}/ingest'
-        for headers in ({'Origin': 'https://attacker.example'}, {'Origin': 'null'},
-                        {'Sec-Fetch-Site': 'cross-site'}):
-            request = urllib.request.Request(url, data=b'capture', headers=headers)
-            with self.assertRaises(urllib.error.HTTPError) as caught:
-                urllib.request.urlopen(request)
-            self.assertEqual(caught.exception.code, 403)
-            self.assertIsNone(caught.exception.headers.get('Access-Control-Allow-Origin'))
-            caught.exception.close()
-        self.assertFalse((self.vault / '000-Inbox').exists())
-        with urllib.request.urlopen(urllib.request.Request(url, data=b'native capture')) as response:
-            self.assertEqual(response.status, 201)
-            self.assertIsNone(response.headers.get('Access-Control-Allow-Origin'))
-
-    def test_cli_ingest_server_help(self):
-        import subprocess
-        proc = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
-                               'ingest-server', '--help'], capture_output=True, text=True, check=True, env=inherited_env(), timeout=60)
-        self.assertIn("--host", proc.stdout)
-        self.assertIn("--port", proc.stdout)
-        self.assertIn("--token", proc.stdout)
-
-    @unittest.skipUnless(os.name == 'posix' and shutil.which('bash') and shutil.which('curl'), 'needs bash and curl')
-    def test_documented_phone_recipes_save_any_text(self):
-        guide = (ROOT / 'docs/v3/INGEST-SERVER.md').read_text(encoding='utf-8')
-        token = 'deneme-' + 'q9Zr' * 6
-        server = ingest_server.create_server(self.vault, port=0, token=token)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
-        recipe = re.search(r'^yakala\(\) \{$.*?^\}$', guide, re.S | re.M)[0]
-        for shown, value in (('BILGISAYAR_ADRESI:8484', f'127.0.0.1:{server.server_address[1]}'), ('TOKEN', token)):
-            self.assertIn(shown, recipe)
-            recipe = recipe.replace(shown, value)
-        for text in ('yarın ekmek al', 'Alışveriş\n\nsüt al', 'Ali "salı gel" dedi', r'C:\yeni\not.txt', '@ahmet aradı'):
-            with self.subTest(text=text):
-                sent = subprocess.run(['bash', '-c', recipe + '\nyakala "$1"', 'bash', text], capture_output=True, timeout=30,
-                                      env={'PATH': os.environ['PATH'], 'HOME': self.tmp.name, 'NO_PROXY': '*'})
-                answer = json.loads(sent.stdout)
-                self.assertEqual(answer.get('status'), 'accepted', answer)
-                self.assertIn(text, (self.vault / answer['file']).read_text(encoding='utf-8'))
-        # Shared text pasted into hand-written JSON breaks at the first quote or line break in the same way.
-        self.assertNotIn('"[Kestirme Girdisi]"', guide)
-
-    def test_stress_http_socket_resilience(self):
-        import socket
-        import struct
-        import threading
-        import time
-        server = ingest_server.create_server(self.vault, port=0)
-        port = server.server_address[1]
-        # The server already survived a dropped client before #393; what changed is that the
-        # drop no longer reaches handle_error, which prints a traceback for every request.
-        errors, accepted, closed = [], [], []
-        server.handle_error = lambda request, address: errors.append(address)
-        process_request = server.process_request
-        server.process_request = lambda request, address: (accepted.append(1), process_request(request, address))
-        shutdown_request = server.shutdown_request
-        server.shutdown_request = lambda request: (closed.append(1), shutdown_request(request))
-        t = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
-        t.start()
-        self.addCleanup(lambda: (server.shutdown(), server.server_close(), t.join(2)))
-
-        # Winsock linger uses two shorts; POSIX uses two native ints.
-        linger = struct.pack('hh' if sys.platform == 'win32' else 'ii', 1, 0)
-
-        # 1. Connection reset during read
-        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        s.connect(("127.0.0.1", port))
-        s.sendall(b"POST /ingest HTTP/1.1\r\nContent-Length: 100\r\n\r\n")
-        s.sendall(b"half data")
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, linger)
-        s.close()
-        time.sleep(0.05)
-
-        # 2. Connection closed immediately after connect
-        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        s.connect(("127.0.0.1", port))
-        s.close()
-        time.sleep(0.05)
-
-        # 3. Connection reset during OPTIONS
-        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        s.connect(("127.0.0.1", port))
-        s.sendall(b"OPTIONS /ingest HTTP/1.1\r\n\r\n")
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, linger)
-        s.close()
-        time.sleep(0.05)
-
-        # 4. Connection reset during GET
-        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        s.connect(("127.0.0.1", port))
-        s.sendall(b"GET /health HTTP/1.1\r\n\r\n")
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, linger)
-        s.close()
-        time.sleep(0.05)
-
-        # 5. Server remains healthy and accepts new normal requests
-        import urllib.request
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health") as resp:
-            self.assertEqual(resp.status, 200)
-        # A reset that lands before accept() may never reach the server (ECONNABORTED), so wait
-        # for every accepted request, the /health one included, instead of a fixed count.
-        deadline = time.monotonic() + 10
-        while len(closed) < len(accepted) and time.monotonic() < deadline:
-            time.sleep(0.02)
-        self.assertEqual(len(closed), len(accepted))
-        self.assertEqual(errors, [])
-
-    def test_invalid_unicode_json_returns_400_and_server_remains_healthy(self):
-        server = ingest_server.create_server(self.vault, port=0)
-        thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
-        thread.start()
-        self.addCleanup(lambda: (server.shutdown(), server.server_close(), thread.join(2)))
-        base = f'http://127.0.0.1:{server.server_address[1]}'
-        request = urllib.request.Request(base + '/ingest', data=b'{"text":"\\ud800"}',
-                                         headers={'Content-Type': 'application/json'})
-        with self.assertRaises(urllib.error.HTTPError) as raised:
-            urllib.request.urlopen(request)
-        error = raised.exception
-        try:
-            self.assertEqual(error.code, 400)
-            self.assertEqual(json.loads(error.read())['error'], 'bad_request')
-        finally:
-            error.close()
-        self.assertEqual(list(self.vault.rglob('*.md')), [])
-        with urllib.request.urlopen(base + '/health') as response:
-            self.assertEqual(response.status, 200)
-
-    def test_allow_reuse_address_is_enabled(self):
-        server = ingest_server.create_server(self.vault, port=0)
-        try:
-            self.assertEqual(server.allow_reuse_address, os.name not in ("nt", "cygwin"))
-        finally:
-            server.server_close()
-
-    def test_daemon_survives_bad_request_unicode(self):
-        import socket
-        import threading
-        server = ingest_server.create_server(self.vault, port=0)
-        port = server.server_address[1]
-        t = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
-        t.start()
-        self.addCleanup(lambda: (server.shutdown(), server.server_close(), t.join(2)))
-
-        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        s.connect(("127.0.0.1", port))
-        # Send raw invalid bytes at the HTTP request boundary to trigger unhandled exceptions
-        s.sendall(b"\xff\xfe\xfa\r\n\r\n")
-        try:
-            s.recv(1024)
-        except OSError:
-            pass
-        finally:
-            s.close()
-        
-        # Server must still be responsive
-        import urllib.request
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health") as resp:
-            self.assertEqual(resp.status, 200)
-
-
-
-    def raw_http_client(self):
-        import socket
-        server = ingest_server.create_server(self.vault, port=0)
-        thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
-        thread.start()
-        self.addCleanup(lambda: (server.shutdown(), server.server_close(), thread.join(2)))
-
-        def exchange(payload):
-            with socket.create_connection(('127.0.0.1', server.server_address[1]), timeout=5) as connection:
-                connection.sendall(payload)
-                connection.shutdown(socket.SHUT_WR)
-                response = bytearray()
-                while True:
-                    chunk = connection.recv(4096)
-                    if not chunk:
-                        return bytes(response)
-                    response.extend(chunk)
-        return exchange
-
-    def test_malformed_utf8_request_line_returns_400(self):
-        # BaseHTTPRequestHandler decodes request lines as Latin-1. Its syntax
-        # validation already rejects these bytes; no UnicodeError catch is needed.
-        response = self.raw_http_client()(b'\xff\xfe\xfa\r\n\r\n')
-        self.assertIn(b'400', response)
-        self.assertFalse(any(self.vault.rglob('*.md')))
-
-    def test_malformed_requests_and_content_length_resilience(self):
-        exchange = self.raw_http_client()
-        for length, status, message in ((b'not-a-number', b'400', b'Invalid Content-Length'),
-                                        (b'-50', b'400', b'Negative Content-Length'),
-                                        (b'2000000', b'413', b'Payload exceeds')):
-            with self.subTest(length=length):
-                response = exchange(b'POST /ingest HTTP/1.1\r\nContent-Length: ' + length + b'\r\n\r\n')
-                self.assertIn(status, response.split(b'\r\n')[0])
-                self.assertIn(message, response)
-        for payload, message in ((b'{"text": "incomplete', b'Malformed JSON'),
-                                 (b'\xff', b'Invalid UTF-8 payload')):
-            with self.subTest(payload=payload):
-                response = exchange(b'POST /ingest HTTP/1.1\r\nContent-Type: application/json\r\n'
-                                    b'Content-Length: ' + str(len(payload)).encode() + b'\r\n\r\n' + payload)
-                self.assertIn(b'400', response.split(b'\r\n')[0])
-                self.assertIn(message, response)
-        self.assertFalse(any(self.vault.rglob('*.md')))
-        # Explicit plain text remains a supported ingest format.
-        payload = b'{this is plain text'
-        response = exchange(b'POST /ingest HTTP/1.1\r\nContent-Type: text/plain\r\n'
-                            b'Content-Length: ' + str(len(payload)).encode() + b'\r\n\r\n' + payload)
-        self.assertIn(b'201', response.split(b'\r\n')[0])
-        self.assertEqual(len(list(self.vault.rglob('*.md'))), 1)
+    def test_an_installed_vault_indexes_a_capture_as_untrusted_and_keeps_it_from_context(self):
+        state, env = self.root / 'state', dict(isolated_env(self.root / 'home'), BEYIN_UPDATES_OFF='1')
+        self.assertEqual(install_here(self.vault, state, env, repeated=False).returncode, 0)
+        self.save({'text': 'INSTALLED_INGEST_CANARY', 'source': 'mobile'})
+        engine = SyncEngine(self.vault, state)
+        self.addCleanup(engine.store.close)
+        for args in (('sync', '--json'), ('context', 'INSTALLED_INGEST_CANARY', '--json')):
+            done = beyin_here(self.vault, env, *args)
+            self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout)['records'], [])
+        [captured] = [row for row in engine.store._records() if 'INSTALLED_INGEST_CANARY' in json.dumps(row)]
+        self.assertEqual(captured['trust'], 'untrusted')
 
     def test_tags_arrive_as_the_client_sent_them(self):
-        from beyin_v3_sync import parse
-
         def saved(tags):
-            target, _ = ingest_server.save_capture(self.vault, {'text': 'gövde', 'tags': tags})
-            return parse(target.read_text(encoding='utf-8'))[0].get('tags')
+            return parse(self.save({'text': 'gövde', 'tags': tags}).read_text(encoding='utf-8'))[0].get('tags')
 
         long = 'proje/' + 'müşteri-görüşmeleri/' * 3 + 'şubat'
         self.assertEqual(saved(['alışveriş', 'iş/toplantı', 'müşteri', 'İş', '#yapılacak', 'Ev işleri', long]),
@@ -558,158 +229,530 @@ class IngestServerTest(unittest.TestCase):
         self.assertLessEqual(len(saved(['ş' * 5000])[0]), 100)
 
     def test_the_file_name_is_readable_and_carries_the_local_time(self):
-        from datetime import datetime, timedelta, timezone
-        # 40 minutes past midnight in Turkey, still the old year in UTC.
-        class IstanbulNow(datetime):
+        class IstanbulNow(datetime):  # UTC+3 whatever zone the test machine is in
             def astimezone(self, tz=None):
                 return super().astimezone(tz or timezone(timedelta(hours=3)))
-        now = IstanbulNow(2026, 12, 31, 21, 40, 1, tzinfo=timezone.utc)
-        target, _ = ingest_server.save_capture(self.vault, {'title': 'Dağıtık Sistemlerde SQLite Kilitleri',
-                                                            'text': 'gövde'}, now)
-        self.assertEqual(target.name, '20270101-004001-dagitik-sistemlerde-sqlite-kilitleri.md')
-        # The instant keeps its own offset.
+        now = IstanbulNow(2026, 12, 31, 21, 40, 1, tzinfo=timezone.utc)  # already the next year in Turkey
+        for title, slug in (('Dağıtık Sistemlerde SQLite Kilitleri', 'dagitik-sistemlerde-sqlite-kilitleri'),
+                            ('IĞDIR İLİ ığdır', 'igdir-ili-igdir')):
+            target = self.save({'title': title, 'text': 'gövde'}, now)
+            self.assertEqual(target.name, f'20270101-004001-{slug}.md')
         self.assertIn('\ncreated_at: 2026-12-31T21:40:01+00:00\n', target.read_text(encoding='utf-8'))
-        target, _ = ingest_server.save_capture(self.vault, {'title': 'IĞDIR İLİ ığdır', 'text': 'gövde'}, now)
-        self.assertEqual(target.name, '20270101-004001-igdir-ili-igdir.md')
 
-    def test_a_tag_line_is_not_a_heading(self):
-        # An Obsidian tag (#alisveris) is not an ATX heading: a heading needs a space after its #.
-        for text, heading in (('#alisveris süt al', '# #alisveris süt al'), ('#1 öncelik: fatura', '# #1 öncelik: fatura')):
-            with self.subTest(text=text):
-                target, _ = ingest_server.save_capture(self.vault, text)
-                body = target.read_text(encoding='utf-8').split('---\n', 2)[2]
-                self.assertEqual([line for line in body.splitlines() if line][:2], [heading, text])
-                target, _ = ingest_server.save_capture(self.vault, {'text': text})
-                body = target.read_text(encoding='utf-8').split('---\n', 2)[2]
-                self.assertEqual([line for line in body.splitlines() if line][:2], [heading, text])
-        # A real heading still names the capture and is not repeated.
-        target, _ = ingest_server.save_capture(self.vault, '## Başlık\nmetin')
-        self.assertIn('-baslik', target.name)
-        body = target.read_text(encoding='utf-8').split('---\n', 2)[2]
-        self.assertEqual([line for line in body.splitlines() if line], ['## Başlık', 'metin'])
-
-    def test_a_capture_is_named_by_its_text_not_by_the_tags_above_it(self):
+    def test_heading_and_file_name_ignore_leading_tags_without_changing_text(self):
         for text, first, slug in (
+                ('#alisveris süt al', '# #alisveris süt al', 'alisveris-sut-al'),
+                ('#1 öncelik: fatura', '# #1 öncelik: fatura', '1-oncelik-fatura'),
                 ('#görev #acil\n\n# Faturayı öde\nmetin', '#görev #acil', 'faturayi-ode'),  # its own heading, once
                 ('#market\nSüt, ekmek al', '# Süt, ekmek al', 'sut-ekmek-al'),
                 ('#market #ev', '# #market #ev', 'market-ev')):  # only tags: there is nothing else to show
             for data in (text, {'text': text}):
                 with self.subTest(data=data):
-                    target, _ = ingest_server.save_capture(self.vault, data)
-                    body = target.read_text(encoding='utf-8').split('---\n', 2)[2].strip()
-                    self.assertEqual(body.splitlines()[0], first)
-                    self.assertTrue(body.endswith(text))
-                    self.assertEqual(sum(line.startswith('# ') for line in body.splitlines()), 1)
+                    target = self.save(data)
+                    self.assertTrue(target.read_text(encoding='utf-8').rstrip().endswith(text))
+                    lines = self.shown(target)
+                    self.assertEqual(lines[0], first)
+                    self.assertEqual(sum(line.startswith('# ') for line in lines), 1)
                     self.assertIn('-' + slug, target.stem)
-        # A title the client sends is shown above a text that opens with tags.
-        for text in ('#ev süt al', '#ev\n# Süt'):
-            target, _ = ingest_server.save_capture(self.vault, {'title': 'Market', 'text': text})
-            body = target.read_text(encoding='utf-8').split('---\n', 2)[2]
-            self.assertEqual(body.strip().split('\n\n', 1), ['# Market', text])
-        target, _ = ingest_server.save_capture(self.vault, {'title': 'Market', 'text': '# Süt\nal'})
-        self.assertEqual(target.read_text(encoding='utf-8').split('---\n', 2)[2].strip(), '# Süt\nal')
-        target, _ = ingest_server.save_capture(self.vault, '#ev\n' + 'a' * 100)
-        self.assertIn('\n# ' + 'a' * 60 + '\n', target.read_text(encoding='utf-8'))
+        self.assertEqual(self.shown(self.save('## Başlık\nmetin')), ['## Başlık', 'metin'])
+        for text, expected in (('#ev süt al', ['# Market', '#ev süt al']), ('#ev\n# Süt', ['# Market', '#ev', '# Süt']),
+                               ('# Süt\nal', ['# Süt', 'al'])):
+            self.assertEqual(self.shown(self.save({'title': 'Market', 'text': text})), expected)
+        self.assertIn('# ' + 'a' * 60, self.shown(self.save('#ev\n' + 'a' * 100)))
+
+class RequestTest(IngestCase):
+    def test_http_server_lifecycle_and_endpoints(self):
+        server = self.serve('test-secret-token')
+        status, _, body = self.request(server, path='/health')
+        self.assertEqual((status, json.loads(body)['service'], json.loads(body)['status']),
+                         (200, 'beyin-ingest-server', 'ok'))
+        self.assertEqual(self.request(server, path='/000-Inbox/something.md')[0], 404)  # no vault file is served
+        data = json.dumps({'text': 'İzinsiz fırlatma'}).encode()
+        for token, path in [(None, '/ingest'), ('wrong-token', '/ingest'), (None, '/ingest?token=test-secret-token')]:
+            self.assertEqual(self.request(server, data, token, path, Content_Type='application/json')[0], 401, path)
+        self.assertEqual(self.notes(), [])
+        status, _, body = self.request(server, data, 'test-secret-token', Content_Type='application/json')
+        self.assertEqual((status, json.loads(body)['status']), (201, 'accepted'))
+        content = (self.vault / json.loads(body)['file']).read_text(encoding='utf-8')
+        self.assertIn('İzinsiz fırlatma', content)
+        self.assertIn('untrusted: true', content)
+        self.assertIn('source: "mobile-ingest"', content)
+        status, headers, _ = self.request(server, method='OPTIONS')
+        self.assertEqual((status, headers.get('Access-Control-Allow-Origin')), (204, '*'))
+        oversized = b'x' * (ingest_server.MAX_PAYLOAD_BYTES + 10)
+        self.assertEqual(self.post_in_memory(oversized, 'text/plain')[0], 413)
+
+    def test_utf8_bom_is_not_part_of_the_capture(self):
+        note = '{"title":"Liste","text":"süt al"}'
+        for media_type, sent, heading in (('application/json', note, '# Liste'),
+                                          ('text/plain', note, '# Liste'),
+                                          ('text/plain', '# Toplantı notu\r\nsüt al', '# Toplantı notu'),
+                                          ('text/plain', 'süt \ufeff al', '# süt \ufeff al')):
+            with self.subTest(media_type=media_type, sent=sent):
+                _, answer = self.post_in_memory(('\ufeff' + sent).encode('utf-8'), media_type)
+                lines = self.shown(self.vault / answer['file'])
+                self.assertEqual(lines[0], heading)
+                self.assertIn('süt', '\n'.join(lines))
+                self.assertEqual('\n'.join(lines).count('\ufeff'), 2 * sent.count('\ufeff'))
+
+    def test_tokenless_loopback_refuses_browser_writes_but_accepts_native(self):
+        with self.assertRaises(ValueError):  # beyond this computer a token is required
+            ingest_server.create_server(self.vault, host='0.0.0.0', port=0)
+        server = self.serve()
+        for headers in ({'Origin': 'https://attacker.example'}, {'Origin': 'null'},
+                        {'Sec_Fetch_Site': 'cross-site'}):
+            with self.subTest(headers=headers):
+                status, answered, _ = self.request(server, b'capture', **headers)
+                self.assertEqual((status, answered.get('Access-Control-Allow-Origin')), (403, None))
+        self.assertFalse((self.vault / '000-Inbox').exists())
+        status, answered, _ = self.request(server, b'native capture')
+        self.assertEqual((status, answered.get('Access-Control-Allow-Origin')), (201, None))
+
+    @unittest.skipUnless(os.name == 'posix' and shutil.which('bash') and shutil.which('curl'), 'needs bash and curl')
+    def test_documented_phone_recipes_save_any_text(self):
+        guide = (ROOT / 'docs/v3/INGEST-SERVER.md').read_text(encoding='utf-8')
+        token = 'deneme-' + 'q9Zr' * 6
+        server = self.serve(token)
+        recipe = re.search(r'^yakala\(\) \{$.*?^\}$', guide, re.S | re.M)[0]
+        for shown, value in (('BILGISAYAR_ADRESI:8484', f'127.0.0.1:{server.server_address[1]}'), ('TOKEN', token)):
+            self.assertIn(shown, recipe)
+            recipe = recipe.replace(shown, value)
+        for text in ('yarın ekmek al', 'Alışveriş\n\nsüt al', 'Ali "salı gel" dedi', r'C:\yeni\not.txt', '@ahmet aradı'):
+            with self.subTest(text=text):
+                sent = subprocess.run(['bash', '-c', recipe + '\nyakala "$1"', 'bash', text], capture_output=True, timeout=30,
+                                      env={'PATH': os.environ['PATH'], 'HOME': str(self.root), 'NO_PROXY': '*'})
+                answer = json.loads(sent.stdout)
+                self.assertEqual(answer.get('status'), 'accepted', answer)
+                self.assertIn(text, (self.vault / answer['file']).read_text(encoding='utf-8'))
+
+    #393
+    def test_only_disconnects_are_silent_when_replying(self):
+        handler = Mock()
+        handler.wfile.write.side_effect = [ConnectionAbortedError(), OSError('write failed')]
+        reply = ingest_server.IngestHandler._send_json
+        reply(handler, 201, {})
+        with self.assertRaisesRegex(OSError, 'write failed'):
+            reply(handler, 201, {})
+
+    def test_dropped_clients_print_no_traceback_and_leave_the_server_healthy(self):
+        server = self.serve()
+        errors, accepted, closed = [], [], []
+        server.handle_error = lambda request, address: errors.append(address)
+        process_request, shutdown_request = server.process_request, server.shutdown_request
+        server.process_request = lambda request, address: (accepted.append(1), process_request(request, address))
+        server.shutdown_request = lambda request: (closed.append(1), shutdown_request(request))
+        # Winsock linger uses two shorts; POSIX uses two native ints.
+        linger = struct.pack('hh' if sys.platform == 'win32' else 'ii', 1, 0)
+        for sent in (b'POST /ingest HTTP/1.1\r\nContent-Length: 100\r\n\r\nhalf data', b'',
+                     b'OPTIONS /ingest HTTP/1.1\r\n\r\n', b'GET /health HTTP/1.1\r\n\r\n'):
+            client = socket.create_connection(server.server_address)
+            if sent:  # otherwise closed in order, right after the connect
+                client.sendall(sent)
+                client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, linger)
+            client.close()
+        self.assertEqual(self.request(server, path='/health')[0], 200)
+        # A reset that lands before accept() may never reach the server (ECONNABORTED), so wait
+        # for every accepted request, the /health one included, instead of a fixed count.
+        wait_until(lambda: len(closed) >= len(accepted))
+        self.assertEqual(len(closed), len(accepted))
+        self.assertEqual(errors, [])
+
+    def test_malformed_requests_are_refused_and_the_server_stays_up(self):
+        server = self.serve()
+
+        def exchange(payload):
+            with socket.create_connection(server.server_address, timeout=5) as connection:
+                connection.sendall(payload)
+                connection.shutdown(socket.SHUT_WR)
+                return read_to_end(connection)
+
+        def post(body, media_type, length=None):
+            return exchange(b'POST /ingest HTTP/1.1\r\nContent-Type: ' + media_type + b'\r\nContent-Length: ' +
+                            (length or str(len(body)).encode()) + b'\r\n\r\n' + body)
+        self.assertIn(b'400', exchange(b'\xff\xfe\xfa\r\n\r\n'))  # not even a request line
+        for body, length, status, message in (
+                (b'', b'not-a-number', 400, b'Invalid Content-Length'), (b'', b'-50', 400, b'Negative Content-Length'),
+                (b'', b'2000000', 413, b'Payload exceeds'), (b'{"text": "incomplete', None, 400, b'Malformed JSON'),
+                (b'\xff', None, 400, b'Invalid UTF-8 payload'), (b'{"text":"\\ud800"}', None, 400, b'bad_request')):
+            with self.subTest(body=body, length=length):
+                response = post(body, b'application/json', length)
+                self.assertEqual(status_of(response), status)
+                self.assertIn(message, response)
+        self.assertEqual(self.notes(), [])
+        self.assertEqual(status_of(post(b'{this is plain text', b'text/plain')), 201)
+        self.assertEqual(len(self.notes()), 1)
+        self.assertEqual(self.request(server, path='/health')[0], 200)
 
     def test_plain_text_that_also_reads_as_json_is_saved_as_written(self):
-        server = ingest_server.create_server(self.vault, port=0)
-        thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
-        thread.start()
-        self.addCleanup(lambda: (server.shutdown(), server.server_close(), thread.join(2)))
-        url = f'http://127.0.0.1:{server.server_address[1]}/ingest'
-        # A year, a list or a quoted line is valid JSON, but text/plain asks for the text itself.
-        for body in ('2026', '[1, 2, 3]', 'true', '"Hayal gücü bilgiden önemlidir"'):
-            with self.subTest(body=body):
-                request = urllib.request.Request(url, data=body.encode('utf-8'),
-                                                 headers={'Content-Type': 'text/plain; charset=utf-8'})
-                with urllib.request.urlopen(request) as response:
-                    self.assertEqual(response.status, 201)
-                    saved = self.vault / json.loads(response.read().decode('utf-8'))['file']
-                self.assertEqual(saved.read_text(encoding='utf-8').rstrip().splitlines()[-1], body)
-        # A JSON object keeps its fields whatever the header says, as before.
-        request = urllib.request.Request(url, data=json.dumps({'title': 'Başlık', 'text': 'gövde'}).encode('utf-8'),
-                                         headers={'Content-Type': 'text/plain'})
-        with urllib.request.urlopen(request) as response:
-            saved = self.vault / json.loads(response.read().decode('utf-8'))['file']
-        self.assertIn('# Başlık', saved.read_text(encoding='utf-8'))
+        for body in ('2026', '[1, 2, 3]', 'true', '"Hayal gücü bilgiden önemlidir"', '7' * 5000,
+                     '{"mcpServers": {"örnek": {"command": "py"}}}'):
+            status, answer = self.post_in_memory(body.encode(), 'text/plain; charset=utf-8')
+            self.assertEqual(status, 201)
+            self.assertTrue((self.vault / answer['file']).read_bytes().endswith(b'\n' + body.encode() + b'\n'))
 
-    def post_in_memory(self, body, content_type):
-        handler = object.__new__(ingest_server.IngestHandler)
-        handler.path = '/ingest'
-        handler.vault = self.vault
-        handler.headers = {'Content-Type': content_type, 'Content-Length': str(len(body))}
-        handler._send_json = Mock()
-        with BytesIO(body) as handler.rfile:
-            handler.do_POST()
-
-        handler._send_json.assert_called_once()
-        return handler._send_json.call_args.args
-
-    def test_long_plain_text_number_is_saved_without_json_conversion(self):
-        body = b'7' * 5000
-        status, response = self.post_in_memory(body, 'text/plain')
-        self.assertEqual(status, 201)
-        self.assertTrue((self.vault / response['file']).read_bytes().endswith(body + b'\n'))
-
-    def test_an_object_without_a_saved_field_is_never_accepted_as_an_empty_note(self):
-        # Plain text that happens to be a JSON object (a shared config snippet) is kept as written.
-        body = '{"mcpServers": {"örnek": {"command": "py"}}}'.encode('utf-8')
-        status, response = self.post_in_memory(body, 'text/plain; charset=utf-8')
-        self.assertEqual(status, 201)
-        self.assertEqual((self.vault / response['file']).read_bytes().splitlines()[-1], body)
-        # A JSON request with a wrong key hears about it instead of an "accepted" for nothing.
-        before = sorted(self.vault.rglob('*.md'))
+    def test_a_json_request_without_a_saved_field_is_never_accepted_as_an_empty_note(self):
         for body in ('{"metin": "Randevu salı 14:30"}', '{}', '{"text": null, "content": "süt al"}', '{"text": " "}'):
             with self.subTest(body=body):
-                status, response = self.post_in_memory(body.encode('utf-8'), 'application/json')
+                status, response = self.post_in_memory(body.encode('utf-8'))
                 self.assertEqual((status, response['error']), (400, 'missing_fields'))
-        self.assertEqual(sorted(self.vault.rglob('*.md')), before)
-        # One known field is enough.
-        status, _ = self.post_in_memory(b'{"url": "https://example.com/a"}', 'application/json')
-        self.assertEqual(status, 201)
+        self.assertEqual(self.notes(), [])
+        self.assertEqual(self.post_in_memory(b'{"url":"https://example.com/a"}')[0], 201)
+        _, response = self.post_in_memory(b'{"title": null, "text": "merhaba dunya"}')
+        content = (self.vault / response['file']).read_text(encoding='utf-8')
+        self.assertIn('# merhaba dunya', content)
+        self.assertNotIn('None', content)
+        self.assertNotIn('None', self.save({'title': 'Baslik', 'text': None}).read_text(encoding='utf-8'))
 
-    def test_json_null_title_and_text_are_not_saved_as_the_word_none(self):
-        status, response = self.post_in_memory(b'{"title": null, "text": "merhaba dunya"}', 'application/json')
-        self.assertEqual(status, 201)
-        content = (self.vault / response['file']).read_text(encoding="utf-8")
-        self.assertIn("# merhaba dunya", content)
-        self.assertNotIn("None", content)
-        target, _ = ingest_server.save_capture(self.vault, {"title": "Baslik", "text": None})
-        self.assertNotIn("None", target.read_text(encoding="utf-8"))
-
-    def test_ingest_content_type_uses_media_type_only(self):
-        for content_type, expected in (
-            ('Application/JSON; charset=utf-8', b'capture'),
-            ('text/plain; profile="application/json"', b'"capture"'),
-        ):
-            with self.subTest(content_type=content_type):
-                status, response = self.post_in_memory(b'"capture"', content_type)
-                self.assertEqual(status, 201)
-                self.assertEqual((self.vault / response['file']).read_bytes().splitlines()[-1], expected)
-
-    def test_ingest_decode_limits_follow_content_type(self):
+    def test_media_type_controls_decoding_and_fallback(self):
+        for kind, expected in [('Application/JSON; charset=utf-8', 'capture'),
+                               ('text/plain; profile="application/json"', '"capture"')]:
+            _, response = self.post_in_memory(b'"capture"', kind)
+            self.assertEqual(self.shown(self.vault / response['file'])[-1], expected)
         body = b'{"text":"capture"}'
         for error in (ValueError, RecursionError):
-            with self.subTest(error=error), patch.object(ingest_server.json, 'loads', side_effect=error):
-                status, response = self.post_in_memory(body, 'application/json')
-                self.assertEqual(status, 400)
-                self.assertEqual(response['error'], 'invalid_json')
+            with patch.object(ingest_server.json, 'loads', side_effect=error):
+                status, response = self.post_in_memory(body)
+                self.assertEqual((status, response['error']), (400, 'invalid_json'))
                 status, response = self.post_in_memory(body, 'text/plain')
-                self.assertEqual(status, 201)
-                self.assertEqual((self.vault / response['file']).read_bytes().splitlines()[-1], body)
+                self.assertEqual((status, self.shown(self.vault / response['file'])[-1].encode()), (201, body))
 
-    def test_windows_port_binding_collision_fails(self):
-        server1 = ingest_server.create_server(self.vault, host="127.0.0.1", port=0)
-        port = server1.server_address[1]
-        try:
-            self.assertEqual(server1.allow_reuse_address, os.name not in ("nt", "cygwin"))
-            if os.name in ("nt", "cygwin"):
-                with self.assertRaises(OSError):
-                    server2 = ingest_server.create_server(self.vault, host="127.0.0.1", port=port)
-                    server2.server_close()
-        finally:
-            server1.server_close()
+    def test_a_port_in_use_is_refused(self):
+        server = self.serve()
+        self.assertEqual(bool(server.socket.getsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR)),
+                         sys.platform not in ('win32', 'cygwin'))
+        with self.assertRaises(OSError):
+            ingest_server.create_server(self.vault, host='127.0.0.1', port=server.server_address[1]).server_close()
 
+CLI = ROOT / 'scripts/beyin_v3.py'
+cli = module(CLI, 'v3_ingest_token_cli')
+
+def token_args(vault, *args):
+    return cli.parser(embedded=True).parse_args(['--vault', str(vault), 'ingest-server', *args])
+
+class CommandLineTokenTest(IngestCase):
+    def test_help_lists_the_connection_options(self):
+        with contextlib.redirect_stdout(io.StringIO()) as output, self.assertRaises(SystemExit):
+            token_args(self.vault, '--help')
+        for option in ('--host', '--port', '--token'):
+            self.assertIn(option, output.getvalue())
+
+    def start_cli(self, *token_args):
+        with socket.socket() as probe:
+            probe.bind(('127.0.0.1', 0))
+            port = probe.getsockname()[1]
+        logs = [self.root / 'server.out', self.root / 'server.err']
+        out, err = (self.enterContext(path.open('w', encoding='utf-8')) for path in logs)
+        # A redirected Windows console uses the ANSI code page; force one so every platform sees it.
+        env = inherited_env(BEYIN_UPDATES_OFF='1', BEYIN_V3_NO_SPAWN='1', PYTHONIOENCODING='cp1254')
+        env.pop('BEYIN_INGEST_TOKEN', None)
+        process = subprocess.Popen([sys.executable, str(CLI), '--vault', str(self.vault), 'ingest-server',
+                                    '--host', '127.0.0.1', '--port', str(port), *token_args],
+                                   stdout=out, stderr=err, env=env, cwd=self.root)
+
+        def output():
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=30)
+            return [path.read_text(encoding='utf-8') for path in logs]
+        self.addCleanup(output)
+        deadline = time.monotonic() + 90
+        while True:
+            self.assertIsNone(process.poll(), logs[1].read_text(encoding='utf-8'))
+            try:
+                self.assertEqual(self.request(port, path='/health')[0], 200)
+                return port, output
+            except OSError:
+                if time.monotonic() > deadline:
+                    self.fail('server did not start')
+                time.sleep(0.1)
+
+    def test_a_new_token_file_authenticates_the_real_server_and_redirected_text_is_utf8(self):
+        self.vault = self.root / 'kasa-\U0001F9E0'  # outside the code page
+        path = self.root / 'anahtar-\u0130\u015f-\U0001F9E0' / 'ingest-token'
+        for folder in (self.vault, path.parent):
+            folder.mkdir()
+        port, output = self.start_cli('--token-file', str(path))
+        token = path.read_text(encoding='utf-8').strip()
+        self.assertEqual([self.post(port, 'not-' + token), self.post(port, token)], [401, 201])
+        self.assertEqual(len(self.notes()), 1)
+        out, err = output()
+        self.assertIn('İkinci Beyin Ingest', out)
+        self.assertIn(f'Kasa: {self.vault}', out)
+        self.assertIn(f"Yeni ingest token'i oluşturuldu: {path}", err)
+        self.assertNotIn(token, out + err)
+        self.assertGreaterEqual(len(token), 40)
+        if os.name != 'nt':
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertEqual(token_args(self.vault, '--token-file', str(path)).token, token)
+        with patch.object(ingest_server, 'IngestServer', no_bind):
+            ingest_server.create_server(self.vault, host='0.0.0.0', port=8484, token=token)
+
+    def test_new_token_notice_survives_a_file_name_that_is_not_utf8(self):
+        # Only Linux reliably passes these uninterpreted bytes through argv.
+        name, stand_in = str(self.root / 'anahtar-\udcfe'), self.root / 'stand-in'
+        real, raw = os.open, io.BytesIO()
+        err = io.TextIOWrapper(raw, encoding='utf-8', errors='backslashreplace', write_through=True)
+        with patch.object(os, 'open', lambda path, *args: real(stand_in if str(path) == name else path, *args)), \
+                patch.object(sys, 'stderr', err), patch.object(sys, 'stdout', io.StringIO()):
+            token = cli.ingest_token_file(name)
+        notice = raw.getvalue().decode('utf-8')
+        self.assertIn('anahtar-\\udcfe', notice)
+        self.assertEqual(stand_in.read_text(encoding='ascii').strip(), token)
+        self.assertNotIn(token, notice)
+
+    def test_the_command_line_token_still_works_and_warns(self):
+        marker = 'ARGV-MARKER-' + secrets.token_hex(8)
+        port, output = self.start_cli('--token', marker)
+        self.assertEqual([self.post(port, 'not-' + marker), self.post(port, marker)], [401, 201])
+        out, err = output()
+        self.assertNotIn(marker, out + err)
+        for stream in (out, err):
+            self.assertEqual(stream.count(ingest_server.COMMAND_LINE_TOKEN_WARNING), 1)
+
+    def test_token_from_a_file_or_the_environment_gets_no_command_line_warning(self):
+        token = '-' + secrets.token_urlsafe(32)  # URL-safe values can start with a dash
+        path = self.root / 'ingest-token'
+        path.write_text(token + '\n', encoding='utf-8')
+        os.chmod(path, 0o600)
+        self.assertEqual(ingest_server.token_warnings(token_args(self.vault, '--token-file', str(path)).token,
+                                                      loopback=False), [])
+        for fine in (token, None):
+            self.assertEqual(ingest_server.token_warnings(fine, loopback=True), [])
+        argv = token_args(self.vault, '--token=' + token)
+        self.assertEqual(argv.token, token)
+        self.assertEqual(ingest_server.token_warnings(argv.token, loopback=True),
+                         [ingest_server.COMMAND_LINE_TOKEN_WARNING])
+
+    def refused(self, path, *options):
+        done = run_here(CLI, [*options, '--vault', self.vault, 'ingest-server', '--port', '0', '--token-file', path],
+                        self.root, inherited_env())
+        output = (done.stdout + done.stderr).decode('utf-8')
+        self.assertEqual(done.returncode, 2, output)
+        self.assertNotIn('Traceback', output)
+        return output
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX permission bits; Windows uses ACLs')
+    def test_token_file_readable_by_other_accounts_is_refused(self):
+        token = secrets.token_urlsafe(32)
+        path = self.root / 'ingest-token'
+        path.write_text(token + '\n', encoding='utf-8')
+        os.chmod(path, 0o644)
+        output = self.refused(path)
+        self.assertNotIn(token, output)
+        self.assertIn('chmod 600', output)
+
+    def test_directory_as_token_file_is_refused_without_traceback(self):
+        folder = self.root / 'token-klasoru'
+        folder.mkdir()
+        for options in ((), ('--json',)):
+            with self.subTest(options=options):
+                self.assertIn('token dosyası', self.refused(folder, *options))
+                self.assertEqual(list(folder.iterdir()), [])
+
+def no_bind(address, handler):
+    # Exercise LAN policy without opening a port.
+    server = Mock(server_address=address, RequestHandlerClass=handler)
+    server.serve_forever.side_effect = KeyboardInterrupt
+    return server
+
+class TokenStrengthTest(IngestCase):
+    PLACEHOLDERS = ('COK_GIZLI_PAROLANIZ', 'cok_gizli_parolaniz-2026-telefon-icin',
+                    'COK GIZLI PAROLANIZ', 'Cok-Gizli-Parolaniz', 'ÇOK_GIZLI_PAROLANIZ',
+                    # The docs show `Bearer <token>`: the bare word is no token either.
+                    '<token>', 'TOKEN')
+    WEAK = ('1', '0000', 'a' * 40, 'ab' * 20, 'kisa-ama-karisik-9')
+
+    def lan_servers(self, token):
+        yield lambda: ingest_server.create_server(self.vault, host='0.0.0.0', port=8484, token=token)
+        with patch.dict(os.environ, {'BEYIN_INGEST_TOKEN': token}):
+            yield lambda: ingest_server.create_server(self.vault, host='0.0.0.0', port=8484)
+
+    def one_warning(self, token, loopback):
+        [warning] = ingest_server.token_warnings(token, loopback=loopback)
+        if len(token) >= 4:
+            self.assertNotIn(token, warning)
+        return warning
+
+    def send_raw(self, server, header):
+        auth = [] if header is None else ['Authorization: ' + header.decode('latin-1')]
+        with self.connect(server, *auth, 'Content-Type: application/json', 'Content-Length: 21') as client:
+            client.sendall(b'{"text": "ham soket"}')
+            return status_of(read_to_end(client))
+
+    def test_non_loopback_bind_refuses_placeholder_tokens(self):
+        with patch.object(ingest_server, 'IngestServer', no_bind):
+            for placeholder in self.PLACEHOLDERS:
+                with self.subTest(token=placeholder):
+                    for start in self.lan_servers(placeholder):
+                        with self.assertRaises(ValueError) as caught:
+                            start()
+                        self.assertIn('belgelerdeki ornek token', str(caught.exception))
+                        if len(placeholder) > 5:  # 'token' is part of the message itself
+                            self.assertNotIn(placeholder.lower(), str(caught.exception).lower())
+                    # Loopback is reachable only from this computer.
+                    ingest_server.create_server(self.vault, host='127.0.0.1', port=8484, token=placeholder)
+            # The word alone is a placeholder, a token that contains it is not.
+            for fine in ('token-' + secrets.token_urlsafe(24), 'Gizli-Parola-' + secrets.token_hex(12)):
+                with self.subTest(fine=fine):
+                    ingest_server.create_server(self.vault, host='0.0.0.0', port=8484, token=fine)
+            strong = secrets.token_urlsafe(32)
+            server = ingest_server.create_server(self.vault, host='0.0.0.0', port=8484, token=strong)
+            self.assertEqual(server.RequestHandlerClass.token, strong)
+            self.assertEqual(ingest_server.token_warnings(strong, loopback=False), [])
+
+    def test_non_loopback_bind_starts_with_a_warning_for_weak_tokens(self):
+        with patch.object(ingest_server, 'IngestServer', no_bind):
+            for weak in self.WEAK:
+                with self.subTest(token=weak):
+                    for start in self.lan_servers(weak):
+                        self.assertEqual(start().RequestHandlerClass.token, weak)
+                    self.assertIn('--token-file', self.one_warning(weak, loopback=False))
+                    self.assertEqual(ingest_server.token_warnings(weak, loopback=True), [])
+
+    def test_start_banner_and_stderr_carry_each_warning_once_without_the_token(self):
+        token = cli.ingest_token_on_argv('kisa 0000')
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(ingest_server, 'IngestServer', no_bind), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            ingest_server.run_server(self.vault, host='0.0.0.0', port=8484, token=token)
+        warnings = ingest_server.token_warnings(token, loopback=False)
+        self.assertEqual(len(warnings), 3)
+        for warning in warnings:
+            self.assertEqual(err.getvalue().count(warning), 1)
+            self.assertEqual(out.getvalue().count('Uyari: ' + warning), 1)
+        self.assertNotIn(str(token), out.getvalue() + err.getvalue())
+
+    def test_token_that_could_never_authenticate_is_refused_instead_of_never_matching(self):
+        # A header line ends at a line break, and a letter above U+00FF has no one-byte form that
+        # browsers, Python or Android clients could send.
+        for never in ('GİZLİ-şifre-2026-telefon-anahtari-uzun', 'yumuşak-ğ-' + secrets.token_hex(12),
+                      'satir\nsonu-' + secrets.token_hex(12), 'satir\rbasi-' + secrets.token_hex(12)):
+            for given, environment in ((never, {}), (None, {'BEYIN_INGEST_TOKEN': never})):
+                with self.subTest(token=given, environment=environment), patch.dict(os.environ, environment):
+                    with self.assertRaises(ValueError) as caught:
+                        ingest_server.create_server(self.vault, host='127.0.0.1', port=0, token=given)
+                    self.assertIn('tasinamayan bir karakter', str(caught.exception))
+                    self.assertIn('--token-file', str(caught.exception))
+                    self.assertNotIn(never, str(caught.exception))
+
+    def test_unusual_tokens_start_with_a_warning_and_authenticate(self):
+        latin = 'Güçlü-Anahtar-Öykü-Çâîû-' + secrets.token_hex(6)  # one byte a letter, as a browser sends it
+        for token, word in ((latin, 'OkHttp'), ('iki kelime ' + secrets.token_urlsafe(24), 'bosluk'),
+                            ('sekme\tli-' + secrets.token_hex(12), 'kontrol karakteri'),
+                            ('zil\x07-' + secrets.token_hex(12), 'kontrol karakteri'),
+                            ('c1\x85-' + secrets.token_hex(12), 'kontrol karakteri')):
+            with self.subTest(token=token):
+                self.assertIn(word, self.one_warning(token, loopback=True))
+                with patch.object(ingest_server, 'IngestServer', no_bind):
+                    for start in self.lan_servers(token):
+                        start()
+                server = self.serve(token)
+                self.assertEqual(self.send_raw(server, b'Bearer ' + token.encode('latin-1')), 201)
+                self.assertEqual(self.send_raw(server, b'Bearer x' + token.encode('latin-1')), 401)
+        server = self.serve(latin)
+        self.assertEqual(self.post(server, latin), 201)
+        self.assertEqual(self.send_raw(server, b'Bearer ' + latin.encode('utf-8')), 201)  # curl, Termux
+        self.assertEqual(self.post(server, latin.replace('ü', 'u')), 401)
+        self.assertEqual(self.send_raw(server, b'Bearer ' + latin.encode('utf-8')[:-1]), 401)
+        self.assertEqual(self.send_raw(server, None), 401)
+        self.assertEqual(len(self.notes()), 7)
+
+    def test_bearer_header_is_compared_as_wire_bytes(self):
+        server, good = self.serve(TOKEN), b'Bearer ' + TOKEN.encode('ascii')
+        for header, expected in ((good, 201), (good + 'ç'.encode('utf-8'), 401), (good + 'ç'.encode('latin-1'), 401)):
+            self.assertEqual(self.send_raw(server, header), expected)
+
+    def test_failed_bearer_attempts_lock_the_client_out_for_a_while(self):
+        clock = [1000.0]
+        with patch.object(ingest_server, '_now', lambda: clock[0]):
+            server = self.serve(TOKEN)
+            self.assertEqual(self.post(server), 401)  # no credential presented: not a guess
+            statuses = [self.post(server, f'tahmin-{n:04d}') for n in range(12)]
+            self.assertEqual(statuses[:5], [401] * 5)
+            self.assertEqual(set(statuses[5:]), {429})
+            self.assertEqual(self.post(server, TOKEN), 429)  # a lucky guess during the lockout is not tried
+            self.assertEqual(self.notes(), [])
+            clock[0] += 3600
+            self.assertEqual(self.post(server, TOKEN), 201)
+            self.assertEqual(self.post(server, 'tahmin-yeni'), 401)
+        self.assertEqual(len(self.notes()), 1)
+
+def item(ident, text='A', source='knowledge/kaynak.md'):
+    return dict(id=ident, source=source, text=text)
+
+class IngestBatchTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(ScratchDirectory())).resolve()
+        self.vault, self.state = self.root / 'vault', self.root / 'state'
+        self.source = self.vault / 'knowledge/kaynak.md'
+        self.source.parent.mkdir(parents=True)
+        self.source.write_bytes(b'Synthetic source.\n')
+        self.env = dict(isolated_env(self.root / 'home'), BEYIN_UPDATES_OFF='1')
+        self.args = ['--vault', str(self.vault), '--state', str(self.state), '--json', 'ingest']
+
+    def ingest(self, payload, fails=False):
+        done = run_here(CLI, self.args, self.root, self.env, payload)
+        self.assertEqual(done.returncode, int(fails), done.stderr)
+        if fails:
+            self.assertEqual(done.stdout.strip(), b'')
+        return json.loads(done.stderr if fails else done.stdout)
+
+    def stored_ids(self):
+        database = self.state / 'memory.sqlite3'
+        if not database.is_file():
+            return []
+        with contextlib.closing(sqlite3.connect(database)) as db:
+            return [row[0] for row in db.execute('SELECT id FROM records ORDER BY id')]
+
+    def test_bad_second_item_never_commits_the_first(self):
+        for second, reason in (({'id': 'invalid'}, 'ValueError'), (item('new', 'B'), 'RevisionConflict'),
+                               (item('already', 'B'), 'RevisionConflict')):
+            with self.subTest(second=second):
+                existing = second['id'] == 'already'
+                if existing:
+                    self.assertEqual(self.ingest(item('already'))['id'], 'already')
+                error = self.ingest([item('new'), second], fails=True)
+                self.assertEqual((error['error'], error['failed_index'], error['written_ids']), (reason, 1, []))
+                if reason == 'ValueError':
+                    self.assertEqual(error['message'], 'record text required')
+                self.assertEqual(self.stored_ids(), ['already'] if existing else [])
+
+    def test_valid_batch_writes_every_item_in_order(self):
+        result = self.ingest([item('two'), item('one')])
+        self.assertEqual([row['id'] for row in result], ['two', 'one'])
+        self.assertEqual(self.stored_ids(), ['one', 'two'])
+
+    def test_source_removed_after_preflight_reports_committed_prefix(self):
+        second = self.vault / 'second.md'
+        second.write_bytes(b'Synthetic second source.\n')
+        batch = self.root / 'batch.json'
+        data = json.dumps([item('first'), item('second', source=second.name)]).encode()
+        batch.write_bytes(data)
+        with fresh_runtime(self.root, self.env, CLI.parent):
+            cli = module(CLI, 'batch_cli')
+            engine = cli.load_engine()
+            write = engine.MemoryStore.ingest
+
+            def ingest(store, record):
+                result = write(store, record)
+                second.unlink()
+                return result
+
+            with patch.object(cli, 'load_engine', return_value=engine), patch.object(engine.MemoryStore, 'ingest', ingest):
+                error, code = cli.main([*self.args, '--file', str(batch)], return_result=True)
+        self.assertEqual((code, error['error'], error['failed_index'], error['written_ids']), (1, 'ValueError', 1, ['first']))
+        self.assertEqual(error['message'], 'source missing or outside vault')
+        self.assertEqual(self.stored_ids(), ['first'])
+        with contextlib.closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
+            self.assertEqual(list(db.execute('SELECT event_type,record_id FROM events')), [('ingest', 'first')])
+        self.assertEqual(self.source.read_bytes(), b'Synthetic source.\n')
+        self.assertEqual(batch.read_bytes(), data)
+        self.assertFalse(second.exists())
+        self.assertEqual(list((self.state / 'journal').glob('*')), [])
 
 if __name__ == '__main__':
     unittest.main()

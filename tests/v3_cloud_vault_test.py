@@ -129,9 +129,7 @@ class ReplacementTest(unittest.TestCase):
 @unittest.skipUnless(sys.platform == 'linux', 'the simulation reads /proc and needs symlinks')
 class CloudVaultTest(unittest.TestCase):
     def cloud(self, mode):
-        tmp = ScratchDirectory(prefix='v3-cloud-')
-        self.addCleanup(tmp.cleanup)
-        self.base = Path(tmp.name).resolve()
+        self.base = Path(self.enterContext(ScratchDirectory(prefix='v3-cloud-'))).resolve()
         self.vault = self.base / 'OneDrive - Örnek Şirketi/Belgeler/Beyin'
         self.vault.mkdir(parents=True)
         self.state = self.base / 'state'
@@ -172,7 +170,8 @@ class CloudVaultTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr.decode())
         return done.stdout.decode()
 
-    def ordinary_day(self):
+    def ordinary_day(self, mode):
+        self.cloud(mode)
         self.note_edit('knowledge/bahçe.md', 'güneş', 'bol güneş')
         self.assertIn('bol güneş', (self.vault / 'knowledge/bahçe.md').read_text(encoding='utf-8'))
         for body, step in (('Sardunya konuşuldu.', 'saksı al'), ('Toprak seçildi.', 'toprak al')):
@@ -185,16 +184,11 @@ class CloudVaultTest(unittest.TestCase):
         shown = self.in_vault_module('import json, beyin_v3_web as w; print(json.dumps(w.Core(vault, state).inventory()))')
         self.assertIn('Core.md', shown)
 
-    def test_an_ordinary_day_in_onedrive(self):
-        self.cloud('onedrive')
-        self.ordinary_day()
-
     def test_an_ordinary_day_on_the_google_drive_disk(self):
-        self.cloud('drive')
-        self.ordinary_day()
+        self.ordinary_day('drive')
 
-    def test_a_link_in_onedrive_stays_refused(self):
-        self.cloud('onedrive')
+    def test_onedrive_allows_regular_files_but_refuses_links(self):
+        self.ordinary_day('onedrive')
         outside = self.base / 'dışarı'
         outside.mkdir()
         (outside / 'gizli.md').write_text('gizli\n', encoding='utf-8')

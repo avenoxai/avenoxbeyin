@@ -310,13 +310,6 @@ def _append(state, row):
         os.fsync(ledger.fileno())
 
 
-def _record(state, row):
-    """Append the row unless the ledger already says the same; call with the ledger lock held."""
-    current = _rows(state).get(row['id'])
-    if current is None or any(current.get(key) != row.get(key) for key in ('status', 'note')):
-        _append(state, row)
-
-
 def confirmation(row):
     """The code `list` shows beside one reading and quote; `approve` must name it."""
     return hashlib.sha256('\u0000'.join(('confirm', row['id'], row['text'], row['quote'])).encode('utf-8')).hexdigest()[:8]
@@ -351,12 +344,8 @@ def _reconciled(vault, state):
     for ident, row in rows.items():
         if row['status'] == 'pending' and _approved_note(vault, row):
             rows[ident] = dict(row, status='approved', note=note_source(ident))
-            _record(state, rows[ident])
+            _append(state, rows[ident])
     return rows
-
-
-def _fold(value):
-    return _BREAKS.sub(' ', value) if isinstance(value, str) else value
 
 
 def _refuse_secret(state, *values):
@@ -378,9 +367,9 @@ def add(vault, state, session, kind, text, quote):
             raise ValueError(f'observation {field} must be one line of 1 to {limit} characters')
         require_utf8_text(value, 'observation ' + field)
         # Unconditional, like links: the original and the stored spelling are both screened.
-        _refuse_secret(state, value, _fold(value))
-        folded[field] = value if field == 'text' else _fold(value)
-        stored = folded[field]
+        single_line = _BREAKS.sub(' ', value)
+        _refuse_secret(state, value, single_line)
+        stored = folded[field] = value if field == 'text' else single_line
         if not stored.strip() or len(stored) > limit or stored.splitlines() != [stored]:
             raise ValueError(f'observation {field} must be one line of 1 to {limit} characters')
     text, quote = folded['text'], folded['quote']
@@ -445,7 +434,7 @@ def decide(engine, ident, decision, reason=None, confirm=None):
             if row is None:
                 raise ValueError(UNKNOWN)
             if row['status'] == 'pending' and decision == 'reject':
-                _record(engine.state, dict(row, status='rejected', note=None, reason=reason.strip()))
+                _append(engine.state, dict(row, status='rejected', note=None, reason=reason.strip()))
                 return {'status': 'recorded', 'decision': 'rejected', 'id': ident}
         if row['status'] != 'pending':
             if row['status'] != wanted:
@@ -469,7 +458,9 @@ def decide(engine, ident, decision, reason=None, confirm=None):
             os.close(_open_private(Path(engine.state) / LEDGER))
         written = engine.note_create(source, body, metadata)
         with _lock(engine.state):
-            _record(engine.state, dict(row, status='approved', note=source))
+            # Another reader may have recorded this approval from the note while the lock was free.
+            if _rows(engine.state).get(ident, {}).get('status') != 'approved':
+                _append(engine.state, dict(row, status='approved', note=source))
     result = {'status': 'written', 'decision': 'approved', 'id': ident, 'source': source, 'sha256': written['sha256']}
     if 'source_sync' in written:
         result['source_sync'] = written['source_sync']

@@ -1,0 +1,160 @@
+{"id": "t1q001", "prompt": "joost ajans için kaç euro demişti", "kind": "private", "gold": []}
+{"id": "t1q002", "prompt": "pazartesi sendromu diye bir şey gerçekten var bence", "kind": "chatter", "gold": []}
+{"id": "t1q003", "prompt": "sağ ol ya tam istediğim gibi", "kind": "thanks", "gold": []}
+{"id": "t1q004", "prompt": "güdülden gelen sebze kutusu hangi gün geliyor", "kind": "newer_fact", "gold": ["s204"], "answer": ["cuma sabahı geliyor"], "outdated": ["s203"]}
+{"id": "t1q005", "prompt": "kuruyan kase videosunda kac saniyede bir kare cekecektik", "kind": "ascii", "gold": ["s212"], "answer": ["4 saniyede bir kare"]}
+{"id": "t1q006", "prompt": "tuğçeye ne taktık", "kind": "short", "gold": ["s123"], "answer": ["Tuğçe'ye yarım taktık"]}
+{"id": "t1q007", "prompt": "kaana ne kadar borç verdim ben", "kind": "private", "gold": []}
+{"id": "t1q008", "prompt": "src/components/Header.tsx de mobil menü açıkken arkadaki sayfa kaymasın, düzelt", "kind": "code_task", "gold": []}
+{"id": "t1q009", "prompt": "üst komşuya gece çok ses geldiğini söyleyen kibar kısa bir not yaz, kavga çıkmasın", "kind": "writing_task", "gold": []}
+{"id": "t1q010", "prompt": "how many ounces are in a pound", "kind": "general_knowledge", "gold": []}
+{"id": "t1q011", "prompt": "fix the grammar please: he don't know where is the keys and nobody have told him", "kind": "writing_task", "gold": []}
+{"id": "t1q012", "prompt": "annem nörolojideki testten kaç almıştı", "kind": "private", "gold": []}
+{"id": "t1q013", "prompt": "evdeki hom asistanın adresi neydi tarayıcıya ne yazıyordum", "kind": "spelled_by_ear", "gold": ["s121"], "answer": ["192.168.1.44:8123"]}
+{"id": "t1q014", "prompt": "meltem hocaya yılbaşı için ne düşünmüştüm", "kind": "one_of_many_subjects", "gold": ["b338"], "answer": ["Der Ton macht die Musik"]}
+{"id": "t1q015", "prompt": "son değişikliği geri al", "kind": "command", "gold": []}
+{"id": "t1q016", "prompt": "tiroid biyopsimin sonucu ne çıkmıştı", "kind": "private", "gold": []}
+{"id": "t1q017", "prompt": "dışarıdan parçasını pişirtmeye getirenden raf başına ne alıyoruz", "kind": "newer_fact", "gold": ["b348"], "answer": ["bisküvi 280", "sır 450"], "outdated": ["b286"]}
+{"id": "t1q018", "prompt": "TX-215 in muadili kaça geliyor", "kind": "identifier", "gold": ["s209"], "answer": ["muadili 390 TL"]}
+{"id": "t1q019", "prompt": "köydeki evde musluklardan su aksın istiyorum neyi ne tarafa çeviriyorduk", "kind": "paraphrase", "gold": ["a140"], "answer": ["SOLA ÇEVİRİNCE", "AVLUDA KAPAĞIN ALTINDA"], "also": ["a270"]}
+{"id": "t1q020", "prompt": "ay neden bize hep aynı yüzünü gösteriyor", "kind": "general_knowledge", "gold": []}
+{"id": "t1q021", "prompt": "devam et", "kind": "command", "gold": []}
+{"id": "t1q022", "prompt": "şu cümleyi kısalt: yapmış olduğumuz detaylı incelemeler neticesinde söz konusu talebinizin olumlu olarak değerlendirildiğini bildirmek isteriz", "kind": "writing_task", "gold": []}
+{"id": "t1q023", "prompt": "sahaf tevfikin telefon numarası kaçtı", "kind": "unknown_fact", "gold": []}
+{"id": "t1q024", "prompt": "ferhat beyin kızının adı ne", "kind": "unknown_fact", "gold": []}
+{"id": "t1q025", "prompt": "şu an kaçtayız", "kind": "followup", "gold": ["b202"], "answer": ["şu an 118"], "previous": "bizim fırının rezistansı toplam kaç pişirim dayanıyor"}
+{"id": "t1q026", "prompt": "kitnsugi için epoksinn kaç dakkalık olanını alyoruz", "kind": "typo", "gold": ["b151", "b215"], "answer": ["30 dk'lık olan", "Otuz dakikalık olanı"]}
+{"id": "t1q027", "prompt": "atölye modem resetleme", "kind": "short", "gold": ["b129"], "answer": ["resetlemek için 10 sn"]}
+{"id": "t1q028", "prompt": "testleri çalıştır", "kind": "command", "gold": []}
+{"id": "t1q029", "prompt": "ocakta hangi günler nöbetçiyim ben", "kind": "one_of_many_subjects", "gold": ["s129"], "answer": ["3, 9, 14, 22, 27"]}
+{"id": "t1q030", "prompt": "şimdi bak hafta sonu yine köye gideceğim herhalde hava izin verirse, odunlar da duruyor orada zaten, ece soba ne zaman yanacak diye soruyor her gün, ben de diyorum ki daha montaj bile olmadı, neyse önce şu eski bacaya kamerayla baktırmamız lazımdı ya, onu yapan adam kimdi kaç para istiyordu, onu bulursan arayayım da aradan çıksın", "kind": "rambling", "gold": ["s230"], "answer": ["baca temizlikçisi Hüseyin"]}
+{"id": "t1q031", "prompt": "bunu daha samimi yap: Sayın ilgili, göndermiş olduğunuz belge tarafımıza ulaşmıştır, bilginize sunarız", "kind": "writing_task", "gold": []}
+{"id": "t1q032", "prompt": "push it", "kind": "command", "gold": []}
+{"id": "t1q033", "prompt": "babam evi kime bırakıyordu ne konuşmuştuk", "kind": "private", "gold": []}
+{"id": "t1q034", "prompt": "KYI-688 kartı neydi ya, orada hangi metodu dışarıda bırakıyorduk", "kind": "identifier", "gold": ["a305"], "answer": ["FaturaGonder hariç"]}
+{"id": "t1q035", "prompt": "karin in dükkanında satılmayan parçaların geri shipping ini kim ödüyordu", "kind": "mixed_language", "gold": ["b146"], "answer": ["She pays return shipping"], "also": ["b295"]}
+{"id": "t1q036", "prompt": "babamın engelli raporu ne zamana kadar geçerli", "kind": "long_note", "gold": ["b112"], "answer": ["Nisan 2028'de yenilenecek"]}
+{"id": "t1q037", "prompt": "çok teşekkür ederim ellerine sağlık", "kind": "thanks", "gold": []}
+{"id": "t1q038", "prompt": "kaporayı ne zamana kadar istiyor", "kind": "followup", "gold": ["s128"], "answer": ["8th of January"], "previous": "kaz dağlarındaki bungalovun geceliği ne kadardı"}
+{"id": "t1q039", "prompt": "supervisor ayarında stopwaitsecs i kaç yapmıştık", "kind": "direct", "gold": ["a122"], "answer": ["biz 120 verdik"]}
+{"id": "t1q040", "prompt": "servisci bilal abiye ayda ne kadar oduyoruz", "kind": "ascii", "gold": ["a315"], "answer": ["aylık 2.850"]}
+{"id": "t1q041", "prompt": "fotosentez nasıl oluyor kısaca anlatsana", "kind": "general_knowledge", "gold": []}
+{"id": "t1q042", "prompt": "tamamdır teşekkürler", "kind": "thanks", "gold": []}
+{"id": "t1q043", "prompt": "selinin arabasının plakası neydi", "kind": "unknown_fact", "gold": []}
+{"id": "t1q044", "prompt": "raku günü rüzgar yüzünden iptal olursa yedek tarih hangisiydi", "kind": "direct", "gold": ["b153"], "answer": ["yedek tarih 9 Mayıs"]}
+{"id": "t1q045", "prompt": "arılara bakmaya gideceğim de hava soğuk mu olur bilmiyorum, perran abla geçen telefonda bir sürü şey anlattı yarısı aklımda kalmadı, eldiveni gözlüğü koydum çantaya onu biliyorum, ama şu oksalik asidi damlatırken çıta arasına ne kadar veriyordum onu bulamadım, fazla koyup öldürmeyeyim hayvanları", "kind": "rambling", "gold": ["s104"], "answer": ["çıta arası 5 ml"]}
+{"id": "t1q046", "prompt": "bisikletçi denizin dükkanı nerede, zinciri göstereceğim", "kind": "newer_fact", "gold": ["a165"], "answer": ["Bostanlı pazar yerinin yanında"], "outdated": ["a066"]}
+{"id": "t1q047", "prompt": "bu fonksiyon boş dizi gelince patlıyor, önce testini yaz sonra düzelt", "kind": "code_task", "gold": []}
+{"id": "t1q048", "prompt": "apartmanin yangin deprem policesi ne zaman bitiyordu", "kind": "ascii", "gold": ["b162"], "answer": ["14 Mart 2027"]}
+{"id": "t1q049", "prompt": "kovan_agzi_v7.stl dosyasını hangi filamentle basıyordum", "kind": "identifier", "gold": ["s111"], "answer": ["PETG ile bas"]}
+{"id": "t1q050", "prompt": "add a loading state to the submit button and disable it while the request is running", "kind": "code_task", "gold": []}
+{"id": "t1q051", "prompt": "eğirdir turunda o susuz uzun boşlukta destek arabası tam nerede bekleyecekti", "kind": "long_note", "gold": ["a279"], "answer": ["eski kantarın önünde", "20. kilometrede"]}
+{"id": "t1q052", "prompt": "cesmeharitasi.com un yenilemesi ne zaman geliyor", "kind": "one_of_many_subjects", "gold": ["s210"], "answer": ["4 şubat"]}
+{"id": "t1q053", "prompt": "thanks that's perfect", "kind": "thanks", "gold": []}
+{"id": "t1q054", "prompt": "pythonda list ile tuple arasındaki fark ne", "kind": "general_knowledge", "gold": []}
+{"id": "t1q055", "prompt": "commitle", "kind": "command", "gold": []}
+{"id": "t1q056", "prompt": "yılbaşı yemeği için minibüs ofisten kaçta kalkıyor", "kind": "direct", "gold": ["a274"], "answer": ["ofisten 18:30"]}
+{"id": "t1q057", "prompt": "ekmek için beslediğim şeyden bir parça koparıp verdiğim insanlar kimlerdi", "kind": "paraphrase", "gold": ["a298"], "answer": ["adı Fikriye", "buzdolabında unuttu", "kurutulmuş zarfla"], "also": ["a232"]}
+{"id": "t1q058", "prompt": "defnenni göz kontrolü nasıl çıkmştı kaç numaraydı", "kind": "typo", "gold": ["a178"], "answer": ["sol 0,50 miyop"]}
+{"id": "t1q059", "prompt": "ofisteki khve makinesinin contası kç mm di yanlş almayayım", "kind": "typo", "gold": ["a321"], "answer": ["58 mm değil 57"]}
+{"id": "t1q060", "prompt": "haha sen de az değilsin", "kind": "chatter", "gold": []}
+{"id": "t1q061", "prompt": "off hiç çalışasım yok ya", "kind": "chatter", "gold": []}
+{"id": "t1q062", "prompt": "ulamıştaki evin yedek anahtarı kimde duruyor şimdi, elektrikçiye söyleyeceğim", "kind": "long_note", "gold": ["a036"], "answer": ["kahveci Mustafa abide", "Yedek anahtar köy kahvesinde"]}
+{"id": "t1q063", "prompt": "peki hediye olarak ne götürüyoruz", "kind": "followup", "gold": ["a349"], "answer": ["aynı renk forma", "uçak bileti katkısı"], "also": ["a350"], "previous": "ozanın düğünü ne zamandı"}
+{"id": "t1q064", "prompt": "günaydın bugün enerjim yerinde bakalım", "kind": "chatter", "gold": []}
+{"id": "t1q065", "prompt": "eyvallah süper oldu", "kind": "thanks", "gold": []}
+{"id": "t1q066", "prompt": "rotterdam daki board demo hangi gün, bir de flight ne zaman", "kind": "mixed_language", "gold": ["a338"], "answer": ["25 March", "24th morning"], "also": ["a236"]}
+{"id": "t1q067", "prompt": "japonyanın başkenti neresi", "kind": "general_knowledge", "gold": []}
+{"id": "t1q068", "prompt": "babam odadan çıkarken ayakları yere yapışmış gibi kalıyor yine, öyle olunca ne yapıyorduk", "kind": "paraphrase", "gold": ["b083", "b082"], "answer": ["renkli bant", "marş mırıldan", "yere bant yapıştırdık"]}
+{"id": "t1q069", "prompt": "dsg ustası kimdi", "kind": "short", "gold": ["a092"], "answer": ["Sabri ustaya götürdüm", "Sabri ustada yaptıracağım"], "also": ["a302"], "outdated": ["a091"]}
+{"id": "t1q070", "prompt": "mutfaktaki makine programı bitirdi ama dibinde su birikmiş duruyor, usta çağırmadan ben nasıl halledeyim", "kind": "paraphrase", "gold": ["s114"], "answer": ["pompa pervanesi", "beyaz plastik kapak"]}
+{"id": "t1q071", "prompt": "şunu ingilizceye çevir: toplantıyı perşembe öğleden sonraya alabilir miyiz, sabah başka bir işim çıktı", "kind": "writing_task", "gold": []}
+{"id": "t1q072", "prompt": "van der mer freyt faturada neyi görmezse geri yolluyordu", "kind": "spelled_by_ear", "gold": ["a101"], "answer": ["PO number on every invoice"]}
+{"id": "t1q073", "prompt": "mert hangi hastanede doğmuştu", "kind": "unknown_fact", "gold": []}
+{"id": "t1q074", "prompt": "kübernetis niye kullanmıyorsunuz diye sormuştu ya yost, ne cevap vermiştik ona", "kind": "spelled_by_ear", "gold": ["a314"], "answer": ["restarts in 20 seconds", "one person who does nothing else"]}
+{"id": "t1q075", "prompt": "dorukun kan grubu neydi", "kind": "unknown_fact", "gold": []}
+{"id": "t1q076", "prompt": "utils/format.py deki tarih fonksiyonuna type hint ekle, kullanılmayan importları da sil", "kind": "code_task", "gold": []}
+{"id": "t1q077", "prompt": "when do we have to give dad's purple walker back", "kind": "mixed_language", "gold": ["s202"], "answer": ["iade 30 Haziran"]}
+{"id": "t1q078", "prompt": "ya bugün kafam çok dolu sabahtan beri mesajlara bakıyorum, zuhal yine geç kaldı ama kızamıyorum kadına, hani şu anaokulu işi vardı ya incekteki, ona başlayacak ocakta, bana da soruyorlar ne kadar alıyor diye, ben unuttum tabii, ders başına ne konuşmuştuk zuhal için, bir de malzemeyi kaça veriyorduk hatırlat da yazayım", "kind": "rambling", "gold": ["b261"], "answer": ["Ders başı 1.500", "malzeme 300 bizden"]}
+{"id": "t1q079", "prompt": "naber nasıl gidiyor", "kind": "chatter", "gold": []}
+{"id": "t1q080", "prompt": "login formundaki email kontrolünü ayrı bir helper dosyasına taşı, iki yerde aynı kod var", "kind": "code_task", "gold": []}
+{"id": "t2q001", "prompt": "bursadaki hastane net kaç para teklif etmişti bana", "kind": "private", "gold": []}
+{"id": "t2q002", "prompt": "hey are you still there", "kind": "chatter", "gold": []}
+{"id": "t2q003", "prompt": "eline sağlık çok güzel olmuş", "kind": "thanks", "gold": []}
+{"id": "t2q004", "prompt": "ajansın saat ücreti şu an kaç, normal müşteri için", "kind": "newer_fact", "gold": ["a080"], "answer": ["2.200 TL + KDV"], "outdated": ["a079"], "also": ["a075"]}
+{"id": "t2q005", "prompt": "meltem hocaya haftalik odevi en gec hangi gun yolluyordum", "kind": "ascii", "gold": ["b058"], "answer": ["Pazartesi akşama kadar"]}
+{"id": "t2q006", "prompt": "2027 ana arı rengi", "kind": "short", "gold": ["s120"], "answer": ["2 ve 7 sarı", "seneye doğacak sarı"]}
+{"id": "t2q007", "prompt": "kaana ne kadar borç vermiştim ne zaman geri verecekti", "kind": "private", "gold": []}
+{"id": "t2q008", "prompt": "şu python fonksiyonuna tip ipuçlarını ekle bir de kısa docstring yaz", "kind": "code_task", "gold": []}
+{"id": "t2q009", "prompt": "üst komşuya kibar bir not yaz, akşamları halı silkelemesin, kısa olsun", "kind": "writing_task", "gold": []}
+{"id": "t2q010", "prompt": "ikinci viyana kuşatması hangi yıldaydı", "kind": "general_knowledge", "gold": []}
+{"id": "t2q011", "prompt": "translate this into turkish please: we received your application and will get back to you within ten working days", "kind": "writing_task", "gold": []}
+{"id": "t2q012", "prompt": "joost ajansı almak için ağzından kaç euro kaçırmıştı", "kind": "private", "gold": []}
+{"id": "t2q013", "prompt": "vays ile viktora para atarken tek seferde kaç euroyu geçince evrak istiyordu", "kind": "spelled_by_ear", "gold": ["a282"], "answer": ["2.000 euro üstü"]}
+{"id": "t2q014", "prompt": "mertin tavşanının yedeğini nereye saklamıştım", "kind": "one_of_many_subjects", "gold": ["s208"], "answer": ["en üst rafında", "ayakkabı kutusunun içinde"]}
+{"id": "t2q015", "prompt": "tamam planı uygula ama push etme", "kind": "command", "gold": []}
+{"id": "t2q016", "prompt": "tansiyon ilacımı sabahları ne kadar alıyordum", "kind": "private", "gold": []}
+{"id": "t2q017", "prompt": "mertin jimnastiği hangi gün kaçta", "kind": "newer_fact", "gold": ["s206"], "answer": ["pazar 10:15"], "outdated": ["s205"]}
+{"id": "t2q018", "prompt": "rustemkebap.com.tr ne zaman yenilenecek ve müşteriden kaç para alıyoruz", "kind": "identifier", "gold": ["s210"], "answer": ["11 ocak", "müşteriden 450"]}
+{"id": "t2q019", "prompt": "köydeki evin avlusundan çıkan suyu çocuklara verebilir miyiz yoksa sadece ağaçlara mı", "kind": "paraphrase", "gold": ["a144"], "answer": ["içilmez", "nitrat yüksek"]}
+{"id": "t2q020", "prompt": "enflasyon ile devalüasyon arasındaki fark ne", "kind": "general_knowledge", "gold": []}
+{"id": "t2q021", "prompt": "devam et", "kind": "command", "gold": []}
+{"id": "t2q022", "prompt": "şunu iki cümleye indir: geçen hafta başlattığımız deneme beklediğimizden uzun sürdü çünkü katılanların bir kısmı formu geç doldurdu, yine de sonuçlar umut verici görünüyor ve gelecek ay daha kalabalık bir grupla tekrarlamayı düşünüyoruz", "kind": "writing_task", "gold": []}
+{"id": "t2q023", "prompt": "dorukun kan grubu neydi", "kind": "unknown_fact", "gold": []}
+{"id": "t2q024", "prompt": "pötibör kaç kilo", "kind": "unknown_fact", "gold": []}
+{"id": "t2q025", "prompt": "kapora yatırdılar mı", "kind": "followup", "gold": ["b340"], "answer": ["kapora 2.000 geldi"], "previous": "cansunun doğum günü grubu kaç kişi oldu son durumda"}
+{"id": "t2q026", "prompt": "yılbşı yemğine minibus ofisten kacta kalkıyodu", "kind": "typo", "gold": ["a274"], "answer": ["ofisten 18:30"]}
+{"id": "t2q027", "prompt": "krytox nerede", "kind": "short", "gold": ["a216"], "answer": ["baran'ın çekmecesinde"]}
+{"id": "t2q028", "prompt": "testleri çalıştır", "kind": "command", "gold": []}
+{"id": "t2q029", "prompt": "ulamıştaki evin onarım izni için uzatma dilekçesini en geç ne zaman vermemiz gerekiyor", "kind": "one_of_many_subjects", "gold": ["a316"], "answer": ["nisanın 22'sinden önce"]}
+{"id": "t2q030", "prompt": "ya şimdi yürürken aklıma geldi, hani istanbuldaki php buluşmasına baranın yerine ben gitmiştim ya, bayağı da eğlenmiştim tarkanı falan görmüştüm, neyse seneye biri de bizden konuşsun demiştik, şu uygulama indirmeyen şoförler konusu, işte ona başvuru hangi ay açılıyordu onu bi söylesene kaçırmayalım", "kind": "rambling", "gold": ["a304"], "answer": ["eylülde açılıyormuş"]}
+{"id": "t2q031", "prompt": "bu maili biraz daha resmi yap: selam, dosyaları aldım, bi bakıp yarın döncem size", "kind": "writing_task", "gold": []}
+{"id": "t2q032", "prompt": "undo the last change", "kind": "command", "gold": []}
+{"id": "t2q033", "prompt": "babam evi kime bırakacağını söylemişti hani konuşmuştuk", "kind": "private", "gold": []}
+{"id": "t2q034", "prompt": "mola_iki_kere.gpx dosyası hangi hatayı test ediyordu", "kind": "identifier", "gold": ["s226"], "answer": ["boş segment"]}
+{"id": "t2q035", "prompt": "kaz dağlarındaki bungalov için füruzan hanıma kaporayı en geç ne zaman yollamam lazım", "kind": "mixed_language", "gold": ["s128"], "answer": ["8th of January"]}
+{"id": "t2q036", "prompt": "yeni ofiste klimaların bakımı kimde, senede kaç kere yaptırmamız lazım", "kind": "long_note", "gold": ["a294"], "answer": ["bakımı bizim", "yılda iki kere"]}
+{"id": "t2q037", "prompt": "tamamdır eyvallah", "kind": "thanks", "gold": []}
+{"id": "t2q038", "prompt": "takip numarası kimdeydi", "kind": "followup", "gold": ["a310"], "answer": ["takip no gökhan'da"], "previous": "viktora yolladığımız yılbaşı paketinin içinde neler vardı"}
+{"id": "t2q039", "prompt": "saraycıktaki kovanlardan bu sene toplam kaç kilo bal çıktı", "kind": "direct", "gold": ["s102"], "answer": ["74 kilo"]}
+{"id": "t2q040", "prompt": "kitap kulubunde ocak ayinda cay sirasi kimdeydi ya", "kind": "ascii", "gold": ["s116"], "answer": ["ocak sırası Nazif'te"]}
+{"id": "t2q041", "prompt": "fotosentez nasıl oluyor kısaca anlat", "kind": "general_knowledge", "gold": []}
+{"id": "t2q042", "prompt": "sağ ol şimdilik bu kadar", "kind": "thanks", "gold": []}
+{"id": "t2q043", "prompt": "what was the name of the hotel we stayed at in assos", "kind": "unknown_fact", "gold": []}
+{"id": "t2q044", "prompt": "daire 5teki çocuklarla bateri için saat kaça kadar diye anlaşmıştık", "kind": "direct", "gold": ["b096"], "answer": ["22:00'den sonra yok"]}
+{"id": "t2q045", "prompt": "koro işini konuşalım biraz, filibe çok güzeldi hala aklımda, otobüste söylemeleri falan, sonra o genç koro vardı üsküpten gelen, şefleri bizi mayısta çağırmıştı, nagihana da söyledim evde misafir ağırlarız diye, ama bizim onlara gelip gelmeyeceğimizi bir tarihe kadar söylememiz gerekiyordu, neydi o tarih hatırlamıyorum", "kind": "rambling", "gold": ["s106"], "answer": ["15 ocağa kadar"]}
+{"id": "t2q046", "prompt": "ıhlamur apartmanının genel kurulu ayın kaçında", "kind": "newer_fact", "gold": ["b046", "b236"], "answer": ["31 Ocak"], "outdated": ["b045"]}
+{"id": "t2q047", "prompt": "giriş sayfasındaki butonu mobilde tam genişlik yap masaüstünde aynı kalsın", "kind": "code_task", "gold": []}
+{"id": "t2q048", "prompt": "moloz icin dokum sahasi fisi olmazsa ne kadar ceza kesiyorlardi", "kind": "ascii", "gold": ["a254"], "answer": ["30 bin küsur"], "also": ["a253"]}
+{"id": "t2q049", "prompt": "bulaşık makinesi yine E24 yazıyor, neresine bakıyorduk", "kind": "identifier", "gold": ["s114"], "answer": ["su boşaltmıyor demek", "beyaz plastik kapak"]}
+{"id": "t2q050", "prompt": "write a small bash script that renames every .JPEG in a folder to lowercase .jpg", "kind": "code_task", "gold": []}
+{"id": "t2q051", "prompt": "babam hastaneden çıkarken yatağının başını kaç derece kaldırın demişlerdi", "kind": "long_note", "gold": ["b280"], "answer": ["30 derece"]}
+{"id": "t2q052", "prompt": "bakırcı naci armatür siparişini kaç haftada veriyor", "kind": "one_of_many_subjects", "gold": ["a312"], "answer": ["sipariş 3 hafta"], "also": ["a225"]}
+{"id": "t2q053", "prompt": "thanks that works now", "kind": "thanks", "gold": []}
+{"id": "t2q054", "prompt": "ayın dünyaya uzaklığı kaç km", "kind": "general_knowledge", "gold": []}
+{"id": "t2q055", "prompt": "commit at", "kind": "command", "gold": []}
+{"id": "t2q056", "prompt": "pötibörün çipi kimin adına kayıtlı", "kind": "direct", "gold": ["a124"], "answer": ["Ece'nin adı"]}
+{"id": "t2q057", "prompt": "babam kapıdan geçerken kalakalıyor ayağı yere yapışmış gibi, buna karşı ne işe yaramıştı", "kind": "paraphrase", "gold": ["b082", "b083"], "answer": ["yere bant yapıştırdık", "eşiklere renkli bant"]}
+{"id": "t2q058", "prompt": "babmın engeli raporu nezaman yenilencek", "kind": "typo", "gold": ["b112"], "answer": ["Nisan 2028"]}
+{"id": "t2q059", "prompt": "müze egitmini kim anlatcaktı ocakta", "kind": "typo", "gold": ["a188"], "answer": ["anlatacak: Melis"], "outdated": ["a099"]}
+{"id": "t2q060", "prompt": "dışarısı da bi kapalı bi kapalı insanın içi sıkılıyor", "kind": "chatter", "gold": []}
+{"id": "t2q061", "prompt": "of bugün hiç çalışasım yok ya", "kind": "chatter", "gold": []}
+{"id": "t2q062", "prompt": "yapıkentin satış ofisindeki yeliz hanım şimdi nerede çalışıyordu", "kind": "long_note", "gold": ["a060"], "answer": ["Çeşme'de bir otelde"]}
+{"id": "t2q063", "prompt": "peki kaç ay geçerli o kart", "kind": "followup", "gold": ["a290"], "answer": ["altı ay geçerli"], "previous": "pati otelin alaçatı şubesinde kreş için 10 günlük kart olacaktı değil mi"}
+{"id": "t2q064", "prompt": "günaydın nasılsın bakalım", "kind": "chatter", "gold": []}
+{"id": "t2q065", "prompt": "teşekkürler süpersin", "kind": "thanks", "gold": []}
+{"id": "t2q066", "prompt": "rotterdam trip için hotel budget gecelik ne kadardı, joostlar ödüyor ya", "kind": "mixed_language", "gold": ["a338"], "answer": ["180 EUR per night"]}
+{"id": "t2q067", "prompt": "what's the difference between tcp and udp", "kind": "general_knowledge", "gold": []}
+{"id": "t2q068", "prompt": "defne miyop çıkarsa camına çerçevesine verdiğimiz paranın ne kadarını geri alabiliyoruz bizim poliçeden", "kind": "paraphrase", "gold": ["a286"], "answer": ["1.500'e kadar"]}
+{"id": "t2q069", "prompt": "sele yüksekliğim kaçtı", "kind": "short", "gold": ["a164"], "answer": ["76,2 cm"]}
+{"id": "t2q070", "prompt": "az önce siteye koyduğum şey her şeyi mahvetti galiba, umut da yok, önceki haline nasıl çeviriyorduk", "kind": "paraphrase", "gold": ["b278"], "answer": ["Instant Rollback"]}
+{"id": "t2q071", "prompt": "şunu ingilizceye çevir: toplantıyı perşembeye alabilir miyiz, o gün daha rahatım", "kind": "writing_task", "gold": []}
+{"id": "t2q072", "prompt": "berlindeki şu lem und löfıl dükkanı kaçta açılıyordu", "kind": "spelled_by_ear", "gold": ["b224"], "answer": ["12'den önce açılmıyor"]}
+{"id": "t2q073", "prompt": "ecenin ehliyetinin süresi ne zaman doluyor", "kind": "unknown_fact", "gold": []}
+{"id": "t2q074", "prompt": "lusit kaydından sonra yapılacak ikili sistem sözleşmesi yılda kaç euro tutuyor", "kind": "spelled_by_ear", "gold": ["b270"], "answer": ["45 euro per year"]}
+{"id": "t2q075", "prompt": "rüyayla ilk nerede tanışmıştık biz", "kind": "unknown_fact", "gold": []}
+{"id": "t2q076", "prompt": "bu react componentini ikiye böl state üsttekinde kalsın propları da sadeleştir", "kind": "code_task", "gold": []}
+{"id": "t2q077", "prompt": "how many seconds between shots did kaan say for the drying bowl timelapse", "kind": "mixed_language", "gold": ["s212"], "answer": ["4 saniyede bir kare"]}
+{"id": "t2q078", "prompt": "bugün kafam çok dolu bir yandan fırın bir yandan sınav, karine gidecek parçaları da düşünüyorum, iki koli yapacağım dedim tamam o belli, uçakla mı götürsem diye de aklımdan geçmiyor değil ama neyse postayla gidecek diyelim, o zaman en son hangi gün postaneye vermiş olmam lazım ki yetişsin, bir de kutu bakmam lazım ama o sonra", "kind": "rambling", "gold": ["b294"], "answer": ["12 Mart'ta postaya"], "also": ["b147"], "outdated": ["b146"]}
+{"id": "t2q079", "prompt": "haha bu iyiydi", "kind": "chatter", "gold": []}
+{"id": "t2q080", "prompt": "kullanıcı listesinin üstüne arama kutusu ekle, yazarken 300 ms beklesin sonra filtrelesin", "kind": "code_task", "gold": []}

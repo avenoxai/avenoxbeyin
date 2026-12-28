@@ -21,8 +21,8 @@ ESIK, BAS, SON = 12_000, 4_000, 2_000  # karakter
 HATA_PAYI = 4_000  # aradaki hata satırları bundan uzunsa çıktı hiç kısaltılmaz
 GUN, TOPLAM = 3, 50_000_000  # saklama süresi; bayt
 AD = 'beyin-uzun-cikti'
-HATA = re.compile(r'error|\berr!|fail|fatal|traceback|exception|panic|abort|denied|refused|not found|no such|cannot|unable'
-                  r'|killed|segmentation|undefined|unresolved|\bhata|başarısız|bulunamadı|geçersiz', re.IGNORECASE)
+HATA = re.compile(r'error|err!|fail|fatal|traceback|exception|panic|abort|denied|refused|not found|no such|cannot|unable'
+                  r'|killed|segmentation|undefined|unresolved|(?:\b|\dm)hata|başarısız|bulunamadı|geçersiz', re.IGNORECASE)
 
 
 def klasor_yolu():

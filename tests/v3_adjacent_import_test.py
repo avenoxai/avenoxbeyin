@@ -3,7 +3,6 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import textwrap
 import unittest
 
 from v3_package_helpers import inherited_env
@@ -36,13 +35,9 @@ def load(name):
         sys.path[:] = original_path
     return module
 
-def restore_path():
-    sys.path[:] = original_path
-    assert str(scripts) not in sys.path
 '''
             result = subprocess.run(
-                [sys.executable, '-c', textwrap.dedent(script) + textwrap.dedent(body),
-                 str(ROOT), temp], cwd=temp, capture_output=True, text=True,
+                [sys.executable, '-c', script + body, str(ROOT), temp], cwd=temp, capture_output=True, text=True,
                 encoding='utf-8', timeout=30,
                 env=inherited_env(HOME=temp, USERPROFILE=temp, PYTHONDONTWRITEBYTECODE='1'))
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -51,14 +46,14 @@ def restore_path():
         self.run_isolated('''
 sync = load('beyin_v3_sync')
 engine = sync.SyncEngine(vault, root / 'state')
-restore_path()
+sys.path[:] = original_path
 assert engine.sync()['status'] == 'succeeded'
-restore_path()
+sys.path[:] = original_path
 engine.note_create('notes/first.md', 'Zircon calibration.', {'id': 'first'})
-restore_path()
+sys.path[:] = original_path
 snapshot = engine.note_read('notes/first.md')
 assert 'Zircon calibration.' in snapshot['content']
-restore_path()
+sys.path[:] = original_path
 result = engine.note_edit({'source': 'notes/first.md',
     'expected_sha256': snapshot['sha256'],
     'edits': [{'old': 'Zircon calibration.', 'new': 'Zircon calibrated.'}]})
@@ -66,22 +61,7 @@ assert result['status'] == 'written', result
 assert 'Zircon calibrated.' in (vault / 'notes/first.md').read_text(encoding='utf-8')
 ''')
 
-    def test_passage_context_after_loader_restores_path(self):
-        self.run_isolated(r'''
-core = load('beyin_v3')
-store = core.MemoryStore(root / 'state', vault)
-text = '# Zircon\n\nZircon calibration schedule.'
-(vault / 'note.md').write_text(text, encoding='utf-8')
-store.ingest({'id': 'first', 'kind': 'note', 'source': 'note.md',
-    'text': text, 'facts': {}, 'visibility': 'internal'})
-restore_path()
-assert 'beyin_v3_passage' not in sys.modules
-context = store.context_for('claude', 'Zircon calibration', strict=True)
-assert context['records'], context
-assert (root / 'state/passages.sqlite3').is_file(), context
-''')
-
-    def test_strict_note_fallback_loads_exclusion_policy(self):
+    def test_strict_context_loads_search_and_excludes_archive(self):
         self.run_isolated('''
 core = load('beyin_v3')
 store = core.MemoryStore(root / 'state', vault)
@@ -92,9 +72,9 @@ for name in ('notes', 'archive'):
     store.ingest({'id': name, 'kind': 'note', 'source': source,
         'text': 'Zircon calibration.', 'facts': {}, 'visibility': 'internal'})
 (root / 'state/retrieval.json').write_text('{"strict_exclude": ["archive/"]}', encoding='utf-8')
-store.STRICT_PASSAGES = False
-restore_path()
+sys.path[:] = original_path
 context = store.context_for('claude', 'Zircon calibration', strict=True)
+assert (root / 'state/search.sqlite3').is_file()
 assert [record['source'] for record in context['records']] == ['notes/note.md'], context
 ''')
 

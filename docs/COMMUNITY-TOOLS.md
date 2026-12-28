@@ -1,27 +1,15 @@
 # Topluluk araçları
 
-Bu sayfadaki araçlar üçüncü taraf topluluk araçlarıdır; yapımı ve bakımı sahiplerine aittir. avenoxbeyin projesi
-bunları desteklemez, güvenlik açısından denetlemez ve davranışlarını doğrulamaz. Listede yer almak bir onay ya da
-öneri değildir. Kurmadan önce kendin incele.
-
-Ekleme ölçütü: araç vault'u okuyorsa [Markdown sözleşmesine](v3/MARKDOWN.md) göre okur, belirli klasörlerin var
-olduğunu varsaymaz. Her araç iddialarını kendi deposunda nasıl doğrulayacağını gösterir.
+Bu araçların bakımını sahipleri yapar. Beyin ekibi bunları desteklemez ve güvenliklerini doğrulamadı. Kasanı açmadan önce neyi okuyup nereye gönderdiklerini incele.
 
 ## Beyin (macOS)
 
 [yigit2015/beyin-mac](https://github.com/yigit2015/beyin-mac) · MIT · macOS 26+ · üçüncü taraf, denetlenmedi
 
-Vault'u ağ, küre ve genel bakış olarak gösteren salt okunur bir uygulama. avenoxbeyin kodunu içermez ve çalıştırmaz.
+Notlarını ağ ve küre görünümünde sunar. Geliştiricisi salt okunur çalıştığını belirtiyor. [Okuma kurallarını](https://github.com/yigit2015/beyin-mac/blob/main/docs/UYUMLULUK.md) [Markdown sözleşmesiyle](v3/MARKDOWN.md) karşılaştır.
 
-- Okuma kuralları için [MARKDOWN.md](v3/MARKDOWN.md)'yi esas alır; neyi okuyup neyi atladığı:
-  [docs/UYUMLULUK.md](https://github.com/yigit2015/beyin-mac/blob/main/docs/UYUMLULUK.md).
-- Vault'a yazmadığı ve ağa çıkmadığı söylenir. Bu iddialar bağımsız olarak denetlenmedi; kendin
-  [`Scripts/verify_offline.sh`](https://github.com/yigit2015/beyin-mac/blob/main/Scripts/verify_offline.sh) ile
-  kontrol edebilirsin.
 - Aracın README'si uygulamanın App Sandbox kullanmadığını (ağ erişimini macOS sınırlamaz) ve dağıtılan sürümün
   Apple tarafından onaylanmadığını (notarize edilmediğini) belirtir; güncel durumu orada kontrol et.
-- avenoxbeyin'in klasör düzeni değişirse uyum aracın sahibinin sorumluluğundadır.
-- Sorunlar için: [beyin-mac issues](https://github.com/yigit2015/beyin-mac/issues).
 
 ## Kovan (Linux)
 
@@ -35,5 +23,3 @@ verirsen ajan kasayı salt okunur görür ve okuduğu karşı tarafa giden yanı
   çalışan yol için depodaki [Hivemind paketi](../extras/hivemind/README.md) var.
 - Uçtan uca şifreleme aracın kendi iddiasıdır. README'si bu şifreleme düzeninin projeye özgü olduğunu ve bağımsız
   olarak denetlenmediğini söyler. Sınırlarını kurmadan önce aynı README'nin güvenlik bölümünden oku.
-- Testleri ağ istemez ve iki gerçek süreci yerel bağlantıda konuşturur; komutu README'nin geliştirme bölümünde.
-- Sorunlar için: [kovan issues](https://github.com/xdaxer/kovan/issues).

@@ -1,18 +1,13 @@
 #!/usr/bin/env python3
 """#201: five versions of one rule; every read route serves only the current one."""
-from pathlib import Path
-import sys
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from v3_passage_test import Vault  # noqa: E402
+from v3_passage_test import Vault
 
-# Older versions repeat the query words, so they are the stronger lexical match. If retired
-# notes were filtered after ranking, limit=1 would pick an old version.
+# Older versions outrank the winner on words alone.
 OLD = 'Hesap yönlendirme kuralı: hesap yönlendirme kuralı gereği {} hesap önce kullanılır.'
 NEW = 'Hesap yönlendirme kuralı: beşinci hesap önce.'
 QUERY = 'hesap yönlendirme kuralı'
-
 
 class SupersedeFamilyTest(Vault):
     def setUp(self):
@@ -23,18 +18,12 @@ class SupersedeFamilyTest(Vault):
         self.ingest('rule-v4', OLD.format('dördüncü'), 'knowledge/rule-v4.md', supersedes=['knowledge/rule-v3'])
         self.ingest('rule-v5', NEW, 'knowledge/rule-v5.md', supersedes=['[[rule-v4]]'])
 
-    def test_note_route_serves_only_the_current_version(self):
-        for limit in (1, 5):
-            with self.subTest(limit=limit):
-                ids = [r['id'] for r in self.store.retrieve(QUERY, statuses=('active',), limit=limit)['records']]
-                self.assertEqual(ids, ['rule-v5'])
-
-    def test_strict_context_serves_only_the_current_version(self):
-        for limit in (1, 5):
-            with self.subTest(limit=limit):
-                ids = [r['id'] for r in self.strict(QUERY, statuses=('active',), limit=limit)['records']]
-                self.assertEqual(ids, ['rule-v5'])
-
+    def test_only_the_current_version_reaches_search_or_strict_context(self):
+        for route in (self.store.retrieve, self.strict):
+            for limit in (1, 5):
+                with self.subTest(route=route.__name__, limit=limit):
+                    result = route(QUERY, statuses=('active',), limit=limit)
+                    self.assertEqual([r['id'] for r in result['records']], ['rule-v5'])
 
 class SelfSupersedeTest(Vault):
     def test_a_note_naming_itself_by_link_is_not_retired(self):
@@ -44,7 +33,6 @@ class SelfSupersedeTest(Vault):
                 self.ingest('md-' + name, f'Zirkon {name} kovası tek karar.', f'knowledge/{name}.md', supersedes=[value])
                 ids = [r['id'] for r in self.store.retrieve(f'zirkon {name} kovası karar')['records']]
                 self.assertIn('md-' + name, ids)
-
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

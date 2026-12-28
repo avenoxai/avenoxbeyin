@@ -21,23 +21,17 @@ def _cmd_quote(value):
     return '"' + value.replace('%', '%%') + '"'
 
 
-def _desktop_quote(value):
-    return '"' + str(value).replace('\\', '\\\\').replace('"', '\\"').replace('`', '\\`').replace('$', '\\$').replace('%', '%%') + '"'
-
-
 def _desktop_argument(value):
     """A quoted Exec argument: the quoting rule first, then the escapes of a .desktop string value."""
-    return _desktop_quote(value).replace('\\', '\\\\')
+    quoted = ('"' + str(value).replace('\\', '\\\\').replace('"', '\\"')
+              .replace('`', '\\`').replace('$', '\\$').replace('%', '%%') + '"')
+    return quoted.replace('\\', '\\\\')
 
 
 def windows_shortcut(entry, python, launcher):
-    """The .cmd that starts the updater. entry is beyin.py's present path; %~dp0 (the folder of the .cmd)
-    finds it again after the vault was renamed.
-
-    ASCII content avoids cmd.exe's legacy codepage for Unicode paths; PowerShell's UTF-16 encoded script
-    carries exact path characters. The update this file starts rewrites it, and cmd.exe resumes at the old
-    byte offset. So the line after PowerShell starts where releases up to 3.33.0, which held the whole
-    path, put it: the shorter text is padded, and a path too short to make room keeps the older form."""
+    """Find beyin.py via %~dp0 after a rename. Keep the old next-line offset:
+    cmd.exe resumes there even when the running update rewrites this file.
+    """
     import base64
 
     def run(found):
@@ -54,10 +48,7 @@ def windows_shortcut(entry, python, launcher):
 
 
 def plan_launchers(vault, state):
-    """Return only native launcher bytes; the installer owns permissions/journaling.
-
-    Each finds beyin.py beside itself, so a renamed vault keeps a working shortcut. Python's own path
-    stays absolute: a double click has no PATH to rely on."""
+    """A double click needs an absolute Python path, even after a vault rename."""
     if not sys.executable:
         raise ValueError('python-executable-missing')
     vault = Path(vault).resolve()

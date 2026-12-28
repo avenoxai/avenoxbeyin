@@ -17,42 +17,39 @@ HOOKS = {
     "SessionStart": ("session-start", 15, "Beyin memory bridge"),
     "UserPromptSubmit": ("prompt-counter", 5, "Beyin prompt counter"),
     "PreCompact": ("pre-compact", 10, "Beyin pre-compact flush"),
-    # Codex caps SessionEnd handlers at three seconds.  The hook detaches the
-    # real work immediately, so this is sufficient and honest.
+    # Codex caps SessionEnd handlers at three seconds.
     "SessionEnd": ("session-end", 3, "Beyin session flush"),
 }
+_RUNNERS = tuple(
+    f"/.{client}/hooks/{stem}.{ext}"
+    for stem, _, _ in HOOKS.values()
+    for client, ext in (("claude", "sh"), ("claude", "ps1"), ("codex", "sh"))
+)
 
 
 def _command(path: Path, platform: str) -> str:
     if platform == "windows":
         quoted = '"' + str(path).replace('"', '\\"') + '"'
-        return (
-            "pwsh.exe -NoProfile -ExecutionPolicy Bypass -File " + quoted
-        )
+        return "pwsh.exe -NoProfile -ExecutionPolicy Bypass -File " + quoted
     return shlex.quote(str(path))
 
 
-def _managed(command: str) -> bool:
-    normalized = command.replace("\\", "/")
-    return any(
-        f"/.claude/hooks/{name}.sh" in normalized
-        or f"/.claude/hooks/{name}.ps1" in normalized
-        or f"/.codex/hooks/{name}.sh" in normalized
-        for name, _, _ in HOOKS.values()
-    )
+def _managed(entry) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    command = str(entry.get("command", "")).replace("\\", "/")
+    return any(fragment in command for fragment in _RUNNERS)
 
 
 def render(vault: Path, platform: str) -> dict[str, Any]:
     vault = vault.expanduser().resolve()
     if not vault.is_dir():
         raise ValueError(f"vault-not-directory:{vault}")
-    suffix = ".ps1" if platform == "windows" else ".sh"
-    hooks_dir = (
-        vault / ".claude" / "hooks"
-        if platform == "windows"
-        else vault / ".codex" / "hooks"
-    )
-
+    if platform == "windows":
+        client, suffix = ".claude", ".ps1"
+    else:
+        client, suffix = ".codex", ".sh"
+    hooks_dir = vault / client / "hooks"
     destination = vault / ".codex" / "hooks.json"
     try:
         current = json.loads(destination.read_text(encoding="utf-8-sig"))
@@ -66,50 +63,28 @@ def render(vault: Path, platform: str) -> dict[str, Any]:
     if not isinstance(current_hooks, dict):
         raise ValueError("codex-hooks-not-object")
 
-    # Remove only our own prior registrations.  Unrelated project hooks stay.
+    # Remove only our own prior registrations. Unrelated project hooks and unfamiliar shapes stay.
     for event, matchers in list(current_hooks.items()):
         if not isinstance(matchers, list):
             raise ValueError(f"codex-hook-event-not-list:{event}")
-        kept_matchers = []
+        kept = []
         for matcher in matchers:
-            if not isinstance(matcher, dict):
-                kept_matchers.append(matcher)
-                continue
-            entries = matcher.get("hooks")
-            if not isinstance(entries, list):
-                kept_matchers.append(matcher)
-                continue
-            kept_entries = [
-                entry
-                for entry in entries
-                if not (
-                    isinstance(entry, dict)
-                    and _managed(str(entry.get("command", "")))
-                )
-            ]
-            if kept_entries:
-                updated = dict(matcher)
-                updated["hooks"] = kept_entries
-                kept_matchers.append(updated)
-        if kept_matchers:
-            current_hooks[event] = kept_matchers
+            entries = matcher.get("hooks") if isinstance(matcher, dict) else None
+            if isinstance(entries, list):
+                matcher["hooks"] = [entry for entry in entries if not _managed(entry)]
+                if not matcher["hooks"]:
+                    continue
+            kept.append(matcher)
+        if kept:
+            current_hooks[event] = kept
         else:
-            current_hooks.pop(event, None)
+            del current_hooks[event]
 
     for event, (stem, timeout, status) in HOOKS.items():
-        path = hooks_dir / f"{stem}{suffix}"
-        current_hooks.setdefault(event, []).append(
-            {
-                "hooks": [
-                    {
-                        "type": "command",
-                        "command": _command(path, platform),
-                        "timeout": timeout,
-                        "statusMessage": status,
-                    }
-                ]
-            }
-        )
+        command = _command(hooks_dir / f"{stem}{suffix}", platform)
+        handler = {"type": "command", "command": command,
+                   "timeout": timeout, "statusMessage": status}
+        current_hooks.setdefault(event, []).append({"hooks": [handler]})
 
     current.setdefault("description", (
         "Avenox Beyin project hooks for Codex. Commands use absolute paths "
@@ -132,21 +107,15 @@ def write(vault: Path, platform: str) -> Path:
             handle.write("\n")
         os.replace(temporary, destination)
     finally:
-        try:
-            temporary.unlink()
-        except FileNotFoundError:
-            pass
+        temporary.unlink(missing_ok=True)
     return destination
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--vault", type=Path, required=True)
-    parser.add_argument(
-        "--platform",
-        choices=("posix", "windows"),
-        default="windows" if os.name == "nt" else "posix",
-    )
+    default = "windows" if os.name == "nt" else "posix"
+    parser.add_argument("--platform", choices=("posix", "windows"), default=default)
     args = parser.parse_args()
     destination = write(args.vault, args.platform)
     if hasattr(sys.stdout, "reconfigure"):

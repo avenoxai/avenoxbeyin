@@ -1,20 +1,5 @@
 #!/usr/bin/env python3
-"""Sahne klasörü için önbelleksiz, sessiz statik sunucu.
-
-`python -m http.server` yerine bunu kullan:
-- Her yanıta `Cache-Control: no-store` ekler; sahneyi düzeltince tarayıcı eski sürümü göstermez.
-- İstek logu basmaz; log borusu dolunca sunucunun kilitlenmesini önler.
-- Yalnız 127.0.0.1'de dinler; ağdaki başka makine sahneni göremez.
-- Yalnız kendi adresine (127.0.0.1:<port> ya da localhost:<port>) gelen isteği yanıtlar; başka bir
-  sitenin adı üzerinden (DNS rebinding) gelen istek 403 alır.
-- Klasör listesi vermez, nokta ile başlayan yolları (.env, .git, .claude) sunmaz ve gerçek yolu kökün
-  dışına çıkan bağlantıyı izlemez.
-- Not kasasını, kasanın bir alt klasörünü ya da ev klasörünü kök olarak kabul etmez.
-
-Kullanım: python3 sunucu.py [--kok KLASOR] [--port N]   (varsayılan: bulunduğun klasör, 4981)
-Kare almak için ayrıca sunucu açman gerekmez; bak.mjs kendi geçici sunucusunu açar. Bu sunucu
-sahneyi kendi tarayıcında açıp izlemek içindir.
-"""
+"""Proje klasörünü yalnız 127.0.0.1'de sunar. Kullanım için --help."""
 import argparse
 from functools import partial
 from http import HTTPStatus
@@ -117,9 +102,7 @@ def sunucu_kur(kok, port=4981):
     sorun = kok_sorunu(kok)
     if sorun:
         raise ValueError(sorun)
-    sunucu = Sunucu(("127.0.0.1", port), partial(Sessiz, directory=str(Path(kok).resolve())))
-    sunucu.daemon_threads = True
-    return sunucu
+    return Sunucu(("127.0.0.1", port), partial(Sessiz, directory=str(Path(kok).resolve())))
 
 
 def main(argv=None):

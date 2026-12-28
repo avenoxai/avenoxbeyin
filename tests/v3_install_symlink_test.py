@@ -1,81 +1,66 @@
-"""Uninstall with in-vault symlinked skill mirrors (#1101).
-
-Windows falls back to actual directory junctions when symlink creation is unavailable.
-"""
-import importlib.util
+"""Uninstall symlinked skill mirrors, including Windows junctions (#1101)."""
+from itertools import product
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
-import tempfile
 import unittest
 from unittest.mock import patch
 
-ROOT = Path(os.environ.get('BEYIN_TEST_REPO', Path(__file__).resolve().parents[1]))
+from v3_install_legacy_test import InstallCase
+from v3_install_plan_integrity_test import load
+
 SKILLS = ('beyin', 'beyin-doktor', 'beyin-guncelle')
 ROOTS = ('.claude', '.kiro')
 
-
-def module(path, name):
-    spec = importlib.util.spec_from_file_location(name, path)
-    loaded = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(loaded)
-    return loaded
-
-
-class SymlinkMirrorUninstallTest(unittest.TestCase):
+class SymlinkMirrorUninstallTest(InstallCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='beyin-symlink-')
-        self.addCleanup(tmp.cleanup)
-        self.vault, self.state = Path(tmp.name) / 'vault', Path(tmp.name) / 'state'
-        self.vault.mkdir()
-        self.installer = module(ROOT / 'scripts/install_v3.py', 'beyin_symlink_installer')
+        super().setUp()
         self.installer.install(self.vault, self.state)
         self.links = []
 
-    def link_mirrors(self):
-        for root in ROOTS:
-            for skill in SKILLS:
-                mirror = self.vault / root / 'skills' / skill
-                shutil.rmtree(mirror)
-                canonical = self.vault / '.agents/skills' / skill
-                try:
-                    mirror.symlink_to(os.path.relpath(canonical, mirror.parent), target_is_directory=True)
-                except OSError:
-                    if os.name != 'nt':
-                        raise
-                    subprocess.run(['cmd', '/c', 'mklink', '/J', str(mirror), str(canonical)],
-                                   check=True, capture_output=True)
-                self.links.append(mirror)
+        self.manifest = self.state / 'v3-install.json'
+        for root, skill in product(ROOTS, SKILLS):
+            mirror = self.vault / root / 'skills' / skill
+            shutil.rmtree(mirror)
+            canonical = self.vault / '.agents/skills' / skill
+            try:
+                mirror.symlink_to(os.path.relpath(canonical, mirror.parent), target_is_directory=True)
+            except OSError:
+                if os.name != 'nt':
+                    raise
+                subprocess.run(['cmd', '/c', 'mklink', '/J', str(mirror), str(canonical)],
+                               check=True, capture_output=True)
+            self.links.append(mirror)
 
-    def check(self, stale):
-        self.link_mirrors()
-        manifest_path = self.state / 'v3-install.json'
-        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
-        for root in ROOTS:
-            for skill in SKILLS:
-                key = root + '/skills/' + skill + '/SKILL.md'
-                if stale:
-                    manifest['files'][key]['installed_hash'] = '0' * 64
-                else:
-                    del manifest['files'][key]
-        manifest_path.write_text(json.dumps(manifest), encoding='utf-8')
-        self.assertEqual(self.installer.install(self.vault, self.state, uninstall=True)['status'], 'uninstalled')
-        self.assertFalse(manifest_path.exists())
+    def damage(self, stale):
+        record = self.record()
         for link in self.links:
-            self.assertFalse(link.is_symlink() or link.exists())
+            key = (link / 'SKILL.md').relative_to(self.vault).as_posix()
+            if stale:
+                record['files'][key].update(installed_hash='0' * 64, installed_content='')
+            else:
+                del record['files'][key]
+        self.manifest.write_text(json.dumps(record), encoding='utf-8')
+
+    def uninstall(self):
+        result = self.installer.install(self.vault, self.state, uninstall=True)
+        self.assertEqual(result['status'], 'uninstalled')
+        self.assertFalse(self.manifest.exists())
+        self.assertFalse(any(os.path.lexists(link) for link in self.links))
         self.assertFalse((self.vault / '.agents/skills/beyin/SKILL.md').exists())
 
     def test_uninstall_with_stale_mirror_records(self):
-        self.check(stale=True)
+        self.damage(True)
+        self.uninstall()
 
     def test_uninstall_with_resolved_only_records(self):
-        self.check(stale=False)
+        self.damage(False)
+        self.uninstall()
 
     def test_recover_finishes_a_partially_removed_mirror_set(self):
-        self.link_mirrors()
-        updater = module(ROOT / 'template/.claude/scripts/beyin_v3_update.py', 'mirror_recovery')
+        updater = load('template/.claude/scripts/beyin_v3_update.py', 'mirror_recovery')
         # Abort on the second removal, after the first link is gone and before any target is restored.
         held = self.links[1].parent.resolve() / self.links[1].name
         def guard(original):
@@ -93,36 +78,39 @@ class SymlinkMirrorUninstallTest(unittest.TestCase):
         self.assertFalse((self.state / 'v3-install.json').exists())
 
     def test_reinstall_renews_mirror_records(self):
-        self.link_mirrors()
-        manifest_path = self.state / 'v3-install.json'
-        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
-        for root in ROOTS:
-            for skill in SKILLS:
-                manifest['files'][root + '/skills/' + skill + '/SKILL.md'].update(
-                    installed_hash='0' * 64, installed_content='')
-        manifest_path.write_text(json.dumps(manifest), encoding='utf-8')
+        self.damage(True)
         self.installer.install(self.vault, self.state)
-        files = json.loads(manifest_path.read_text(encoding='utf-8'))['files']
-        for root in ROOTS:
-            for skill in SKILLS:
-                target = files['.agents/skills/' + skill + '/SKILL.md']
-                mirror = files[root + '/skills/' + skill + '/SKILL.md']
-                self.assertEqual(mirror['installed_hash'], target['installed_hash'])
-                self.assertEqual(mirror['installed_content'], target['installed_content'])
-        self.assertEqual(self.installer.install(self.vault, self.state, uninstall=True)['status'], 'uninstalled')
+        files = self.record()['files']
+        for root, skill in product(ROOTS, SKILLS):
+            for field in ('installed_hash', 'installed_content'):
+                self.assertEqual(files[f'{root}/skills/{skill}/SKILL.md'][field],
+                                 files[f'.agents/skills/{skill}/SKILL.md'][field])
+        self.uninstall()
 
+    def test_uninstall_with_embedded_skill_mirrors(self):
+        for root, skill in product(ROOTS, ('beyin-kontrol', 'veri-cek')):
+            mirror = self.vault / root / 'skills' / skill
+            shutil.rmtree(mirror)
+            canonical = self.vault / '.agents/skills' / skill
+            try:
+                mirror.symlink_to(os.path.relpath(canonical, mirror.parent), target_is_directory=True)
+            except OSError:
+                if os.name != 'nt':
+                    raise
+                subprocess.run(['cmd', '/c', 'mklink', '/J', str(mirror), str(canonical)],
+                               check=True, capture_output=True)
+            self.links.append(mirror)
+        self.uninstall()
+        self.assertFalse((self.state / 'update-journal.json').exists())
+        for skill in ('beyin-kontrol', 'veri-cek'):
+            self.assertFalse((self.vault / '.agents/skills' / skill / 'SKILL.md').exists())
 
-class LinkedSkillsRootTest(unittest.TestCase):
-    """Skill folders linked before the first install: only the name the link leads to is recorded."""
-
+class LinkedSkillsRootTest(InstallCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='beyin-linked-root-')
-        self.addCleanup(tmp.cleanup)
-        self.base = Path(tmp.name).resolve()
-        self.vault, self.state = self.base / 'vault', self.base / 'state'
+        super().setUp()
         (self.vault / '.agents/skills').mkdir(parents=True)
         (self.vault / '.claude').mkdir()
-        self.installer = module(ROOT / 'scripts/install_v3.py', 'beyin_linked_root_installer')
+        self.enterContext(patch.object(self.installer, 'EMBEDDED_SKILLS', self.installer.EMBEDDED_SKILLS))
 
     def link(self, name, target):
         try:
@@ -185,12 +173,11 @@ class LinkedSkillsRootTest(unittest.TestCase):
         self.assertEqual(self.text('beyin'), before)
         self.assertEqual(list(outside.iterdir()), [])
 
-
     def test_a_managed_file_linked_out_of_the_vault_is_named(self):
         outside = self.base / 'dotfiles'
         outside.mkdir()
         (outside / 'CLAUDE.md').write_text('# Benim kurallarım\n', encoding='utf-8')
-        entry = module(ROOT / 'scripts/beyin_entry.py', 'beyin_linked_out_entry')
+        entry = load('scripts/beyin_entry.py', 'beyin_linked_out_entry')
         for name, target in (('CLAUDE.md', outside / 'CLAUDE.md'), ('.kiro', outside)):
             with self.subTest(name=name):
                 link = self.vault / name
@@ -207,7 +194,6 @@ class LinkedSkillsRootTest(unittest.TestCase):
                 self.assertIn(name, shown)
                 link.unlink()
         self.assertEqual((outside / 'CLAUDE.md').read_text(encoding='utf-8'), '# Benim kurallarım\n')
-
 
 if __name__ == '__main__':
     unittest.main()

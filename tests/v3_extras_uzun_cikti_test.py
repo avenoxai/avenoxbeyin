@@ -1,7 +1,3 @@
-"""Uzun çıktı (extras/uzun-cikti): uzun Bash çıktısı dosyaya yazılır, ajana başı, sonu ve hata satırları gider.
-
-Kanca gerçek bir süreç olarak, sentetik olaylarla ve geçici klasörde çalıştırılır.
-"""
 import json
 import os
 from pathlib import Path
@@ -14,22 +10,19 @@ import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from v3_package_helpers import inherited_env  # noqa: E402
+from v3_extras_video_motoru_test import broken_json
+from v3_package_helpers import ROOT, inherited_env
+from v3_in_process import run_here
 
-ROOT = Path(__file__).resolve().parents[1]
 KISALT = ROOT / 'extras/uzun-cikti/kisalt.py'
 UZUN = ''.join(f'satır {n} derleniyor\n' for n in range(1000))  # 12.000 karakterin üstünde, hatasız
-
 
 def yanit(stdout, **ek):
     return {'stdout': stdout, 'stderr': '', 'interrupted': False, 'isImage': False, 'noOutputExpected': False, **ek}
 
-
 class UzunCikti(unittest.TestCase):
     def setUp(self):
-        gecici = tempfile.TemporaryDirectory()
-        self.addCleanup(gecici.cleanup)
-        self.ev = Path(gecici.name).resolve()
+        self.ev = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.env = inherited_env()
         self.env.update(HOME=str(self.ev), USERPROFILE=str(self.ev), LOCALAPPDATA=str(self.ev / 'onbellek'),
                         XDG_CACHE_HOME=str(self.ev / 'onbellek'), CLAUDE_CONFIG_DIR=str(self.ev / 'claude'))
@@ -38,12 +31,14 @@ class UzunCikti(unittest.TestCase):
         self.ayar = self.ev / 'claude/settings.json'
 
     def calistir(self, *arg, girdi=b''):
-        return subprocess.run([sys.executable, str(KISALT), *arg], input=girdi, capture_output=True, env=self.env, timeout=60)
+        if girdi:
+            return subprocess.run([sys.executable, KISALT, *arg], input=girdi, capture_output=True, env=self.env, timeout=60)
+        return run_here(KISALT, arg, self.ev, self.env)
 
     def kanca(self, tool_response, komut='make', arac='Bash'):
         """Ajanın göreceği stdout; kanca çıktıya dokunmadıysa None."""
         olay = {'hook_event_name': 'PostToolUse', 'tool_name': arac, 'tool_input': {'command': komut}, 'tool_response': tool_response}
-        s = self.calistir(girdi=json.dumps(olay, ensure_ascii=False).encode())
+        s = run_here(KISALT, [], self.ev, self.env, payload=olay)
         self.sonuc = s
         self.assertIn(s.returncode, (0, 1), s.stderr)  # 2, ajana hata olarak gösterilirdi
         if not s.stdout.strip():
@@ -94,6 +89,7 @@ class UzunCikti(unittest.TestCase):
 
     def test_error_lines_in_the_middle_stay_visible(self):
         for hata in ('src/a.c:3: error: x', 'Traceback (most recent call last):', 'ValueError: x', '2 FAILED', 'npm ERR! x',
+                     'npm \x1b[31mERR!\x1b[39m x', '\x1b[31mHata\x1b[0m: yazılamadı',
                      'bash: foo: command not found', 'HATA: yazılamadı', 'İŞLEM BAŞARISIZ', 'Killed', 'thread main panicked'):
             with self.subTest(hata):
                 gorunen = self.kanca(yanit(UZUN[:9000] + '\n' + hata + '\nsonraki satır\n' + UZUN[9000:]))
@@ -197,8 +193,7 @@ class UzunCikti(unittest.TestCase):
             self.klasor.symlink_to(hedef, target_is_directory=True)
         self.calistir('kur')
         s = self.calistir('kaldir')
-        self.assertEqual(s.returncode, 0)
-        self.assertEqual(json.loads(self.ayar.read_text(encoding='utf-8')), {})
+        self.assertEqual((s.returncode, json.loads(self.ayar.read_text(encoding='utf-8'))), (0, {}))
         self.assertTrue((hedef / 'cikti-1.txt').exists())
         self.assertIn('silinmedi', s.stdout.decode('utf-8'))
         self.assertNotIn('çıktılar silindi', s.stdout.decode('utf-8'))
@@ -210,8 +205,7 @@ class UzunCikti(unittest.TestCase):
         for _ in range(2):  # ikinci kurulum ikinci bir kanca eklemez
             self.assertEqual(self.calistir('kur').returncode, 0)
         gruplar = json.loads(self.ayar.read_text(encoding='utf-8'))['hooks']['PostToolUse']
-        self.assertEqual(gruplar[0], once['hooks']['PostToolUse'][0])
-        self.assertEqual(len(gruplar), 2)
+        self.assertEqual((gruplar[0], len(gruplar)), (once['hooks']['PostToolUse'][0], 2))
         self.assertEqual(gruplar[1]['matcher'], 'Bash')
         komut = gruplar[1]['hooks'][0]['command']
         olay = json.dumps({'tool_name': 'Bash', 'tool_input': {}, 'tool_response': yanit(UZUN)}).encode()
@@ -236,37 +230,14 @@ class UzunCikti(unittest.TestCase):
         self.calistir('kaldir')
         self.assertEqual(json.loads(self.ayar.read_text(encoding='utf-8')), {})
 
-    def test_unreadable_settings_are_left_alone(self):
-        self.ayar.parent.mkdir()
-        for bozuk in (b'{"a": 1,}', b'[]', b'{"hooks": []}', b'{"a": "g\xfcn"}', '{}'.encode('utf-16')):
-            self.ayar.write_bytes(bozuk)
-            s = self.calistir('kur')
-            self.assertEqual(s.returncode, 1)
-            self.assertIn(os.path.realpath(self.ayar), s.stderr.decode('utf-8'))  # hangi dosya olduğu yazar
-            self.assertEqual(self.ayar.read_bytes(), bozuk)
-
     def test_unreadable_settings_name_the_file_and_the_next_step(self):
         self.ayar.parent.mkdir()
-        for veri, neden in ((b'', 'boş.'), (b'{"a": 1,\n"gizli-metin', 'geçerli JSON değil (satır 2).'),
-                            ('{"a": "gizli-metin ş"}'.encode('cp1254'), 'UTF-8 değil.'),
-                            (b'["gizli-metin"]', 'beklenen biçimde değil.'),
-                            (b'{"hooks": {"PostToolUse": [{"a": "gizli-metin"}]}}', 'beklenen biçimde değil.'),
-                            (b'{"a":' * 60000 + b'1' + b'}' * 60000, 'çok derin'), (None, 'klasör.')):
-            with self.subTest(neden):
-                if veri is None:
-                    self.ayar.unlink()
-                    self.ayar.mkdir()
-                else:
-                    self.ayar.write_bytes(veri)
-                sonuc = self.calistir('kur')
-                hata = sonuc.stderr.decode('utf-8')
-                self.assertEqual(sonuc.returncode, 1)
-                self.assertIn(f'{self.ayar} ', hata)
-                self.assertIn(neden, hata)
-                self.assertNotIn('gizli-metin', hata)
-                if veri is not None:
-                    self.assertEqual(self.ayar.read_bytes(), veri)
-
+        def check():
+            result = self.calistir('kur')
+            self.assertEqual(result.returncode, 1)
+            return result.stderr.decode('utf-8')
+        broken_json(self, self.ayar, check, b'{"a": 1,}', b'{"hooks": []}', '{}'.encode('utf-16'),
+                    b'["gizli-metin"]', b'{"hooks": {"PostToolUse": [{"a": "gizli-metin"}]}}')
 
 if __name__ == '__main__':
     unittest.main()

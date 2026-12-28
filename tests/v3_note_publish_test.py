@@ -107,6 +107,19 @@ class CreateNeverReplacesTest(_Case):
                     note_metadata.publish_new(staged, path)
                 self.assertEqual((path.read_bytes(), staged.read_bytes()), (b'whole', b'late'))
 
+    def test_failed_fsync_never_publishes_a_new_note(self):
+        text = 'Karar değişti.\r\n'
+        path = self.vault / 'karar.md'
+
+        def full(fd):
+            self.assertEqual(os.fstat(fd).st_size, len(text.encode()))
+            raise OSError('disk full')
+
+        with patch.object(os, 'fsync', side_effect=full), self.assertRaisesRegex(OSError, 'disk full'):
+            note_metadata.create_note(path, text)
+        self.assertFalse(path.exists())
+        self.assertEqual(self.stages(), [])
+
     def test_a_failed_publication_leaves_no_empty_note(self):
         with without_hard_links(), patch.object(note_metadata.os, 'replace', side_effect=OSError(5, 'I/O error')), \
                 patch.object(note_metadata.os, 'rename', side_effect=OSError(5, 'I/O error')):

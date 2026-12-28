@@ -15,7 +15,7 @@
       pwsh -NoProfile -File .\scripts\install.ps1 -VaultPath "C:\Users\me\Documents\AylinOS" `
            -UserName "Aylin" -UserBio "Ürün tasarımcısı" -Companion "Echo" -OsName "AylinOS"
 
-      powershell -NoProfile -File .\scripts\install.ps1 -PreflightOnly   # just check
+      powershell -NoProfile -Command ". .\scripts\install.ps1 -PreflightOnly; Write-BeyinPreflightReport -Report (Invoke-BeyinPreflight)"   # just check
 
     Exit codes:
       0 ok | 1 preflight failed | 2 missing parameter | 3 target exists

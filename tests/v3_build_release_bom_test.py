@@ -21,20 +21,15 @@ class BuildReleaseBomTest(unittest.TestCase):
             steps = tmp_path / 'after-update.json'
             steps.write_bytes(BOM_UTF8 + json.dumps({'steps': [{'id': 'sample'}]}).encode('utf-8'))
             output = tmp_path / 'release.zip'
-            real_is_file = Path.is_file
-            real_read_text = Path.read_text
+            actual = build_v3_release.ROOT / 'after-update.json'
+            read_text = Path.read_text
+            is_file = Path.is_file
 
-            def fake_is_file(path):
-                if path == build_v3_release.ROOT / 'after-update.json':
-                    return True
-                return real_is_file(path)
+            def read(path, *args, **kwargs):
+                return read_text(steps if path == actual else path, *args, **kwargs)
 
-            def fake_read_text(path, *args, **kwargs):
-                if path == build_v3_release.ROOT / 'after-update.json':
-                    return real_read_text(steps, *args, **kwargs)
-                return real_read_text(path, *args, **kwargs)
-
-            with patch.object(Path, 'is_file', fake_is_file), patch.object(Path, 'read_text', fake_read_text):
+            with (patch.object(Path, 'is_file', lambda p: p == actual or is_file(p)),
+                  patch.object(Path, 'read_text', read)):
                 result = build_v3_release.build(output, version='3.99.0')
             self.assertEqual(result['status'], 'built')
             with zipfile.ZipFile(output) as archive:

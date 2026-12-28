@@ -9,37 +9,26 @@ except ImportError:  # this file alone, or an update that is not finished
     _pattern = re.compile
 
 
-# Files a supported client loads by name as trusted project instructions (casefolded basenames):
-# Claude Code reads CLAUDE.local.md beside CLAUDE.md, Codex reads AGENTS.override.md in place of
-# AGENTS.md. A note writer must never create one and sync never indexes one as a note.
+# Client instructions must never be created or indexed as notes.
 CLIENT_INSTRUCTION_FILES = frozenset({'agents.md', 'agents.override.md', 'claude.md', 'claude.local.md', 'gemini.md'})
 EXCLUDED_FILES = set(CLIENT_INSTRUCTION_FILES) | {'skill.md', 'hooks.md', 'config.md', 'settings.md', 'instructions.md', 'codex.md', 'setup.md', 'install.md'}
+# Nothing else is skipped by name: "vendor" is also an ordinary notes folder.
 EXCLUDED_DIRS = {'node_modules', 'receipts', '__pycache__'}
-# User-chosen directory names (<state>/index.json) are pruned on top of these; see beyin_v3_index.
-# Nothing else is skipped by name: "vendor" or "external" is also an ordinary notes folder.
 
 
 def scan_skips_dir(name, sensitive_excluded):
-    """True when the sync scan never enters a directory of this name (`index.json` names come on top).
-
-    The caller passes `beyin_v3_hygiene.sensitive_excluded`; the scan passes its own module name for it.
-    """
     return name.startswith('.') or name.casefold() in EXCLUDED_DIRS or sensitive_excluded(name)
 
 
 def scan_skips_file(name):
-    """True when the sync scan never reads a file of this name."""
     folded = name.casefold()
     return name.startswith('.') or not folded.endswith('.md') or folded in EXCLUDED_FILES or folded.startswith('setup-')
 
 
-# File-sync services keep both sides of a clash as two files (#205). Some name the copy with
-# their own stamp; nothing a person types looks like it, so such a copy is left out of the
-# index with a warning, and never moved: the user decides which side is right.
-# The stamp may hold one level of parentheses: a Mac renamed "MacBook Pro (2)" names the copy, and
-# Dropbox numbers a repeated clash "(… conflicted copy 2026-10-06 (1))".
+# A copy with a sync service's own stamp stays on disk and out of the index: the user decides which side
+# is right (#205). Device names and copy numbers may include parentheses.
 _DEVICE_NAME = r'(?:[^()]|\([^()]*\))+'
-_STAMP_WORDS = (r'\b(?:conflicted copy|case conflict|çakışan kopya|cakisan kopya'
+_STAMP_WORDS = (r'\b(?:conflicted copy|case conflict|çakışan kopya(?:sı)?|cakisan kopya(?:si)?'
                 r'|tekrarlanan kopya|çakışma kopyası|cakisma kopyasi)\b')
 # Keep flat stamps as before. Check their ending before trying each possible stamp word.
 _FLAT_STAMP = r'(?=[^()]*\)\.md\Z)[^()]*' + _STAMP_WORDS + r'[^()]*'
@@ -53,14 +42,10 @@ _STAMPED_COPY = _pattern(
 
 
 def stamped_copy(name):
-    """True when a file-sync service named this file as the other side of a clash."""
     match = _STAMPED_COPY.fullmatch(unicodedata.normalize('NFC', name))
-    if match is None:
-        return False
-    dropbox_date = match['dropbox_date']
-    if dropbox_date is not None:
+    if match and (dropbox_date := match['dropbox_date']):
         try:
             date.fromisoformat(dropbox_date)
         except ValueError:
             return False
-    return True
+    return match is not None

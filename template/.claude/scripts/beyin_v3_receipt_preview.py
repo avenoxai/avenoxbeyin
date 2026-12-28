@@ -2,12 +2,15 @@
 from contextlib import closing
 import hashlib
 import json
-import os
 import re
 import sqlite3
 import stat
-import unicodedata
+try:
+    from beyin_v3_files import sqlite_uri
+except ImportError:  # an older one or none beside this file (interrupted update, rollback)
+    sqlite_uri = lambda file, mode='ro': file.as_uri() + '?mode=' + mode
 
+from beyin_v3 import same_vault_spelling
 from beyin_v3_projections import receipt_day
 
 
@@ -30,21 +33,6 @@ def _file(info):
     return stat.S_ISREG(info.st_mode) and not getattr(info, 'st_reparse_tag', 0)
 
 
-def _bound_here(row, vault):
-    # The runtime's same_vault_spelling rule: the recorded text, or this same folder under
-    # another letter case or Unicode form on a volume that does not tell them apart.
-    if row is None or not isinstance(row[0], str) or '\0' in row[0]:
-        return False
-    if row[0] == str(vault):
-        return True
-    def key(text):
-        return unicodedata.normalize('NFD', unicodedata.normalize('NFD', text).casefold())
-    try:
-        return key(row[0]) == key(str(vault)) and os.path.samefile(row[0], vault)
-    except (OSError, ValueError):
-        return False
-
-
 def _database_signature(path):
     # Immutable reads never create SQLite sidecars. They cannot see a pending WAL
     # or recover a rollback journal, so only inspect a quiescent standalone file.
@@ -63,7 +51,7 @@ def _indexed(vault, state, event_id, digest):
     signature = _database_signature(path)
     if signature is None:
         return None, None
-    with closing(sqlite3.connect(path.as_uri() + '?mode=ro&immutable=1', uri=True)) as db:
+    with closing(sqlite3.connect(sqlite_uri(path) + '&immutable=1', uri=True)) as db:
         db.execute('PRAGMA trusted_schema=OFF')
         # Require the V3 primary keys before interpreting a missing row as zero.
         for table, key, value in (('metadata', 'key', 'value'), ('receipts', 'id', 'payload')):
@@ -71,7 +59,8 @@ def _indexed(vault, state, event_id, digest):
             columns = {row[1]: (row[2].upper(), row[5]) for row in db.execute(f'PRAGMA table_info({table})')}
             if kind != ('table',) or columns != {key: ('TEXT', 1), value: ('TEXT', 0)}:
                 raise PreviewError('Unsupported local receipt index schema')
-        if not _bound_here(db.execute("SELECT value FROM metadata WHERE key='vault_root'").fetchone(), vault):
+        binding = db.execute("SELECT value FROM metadata WHERE key='vault_root'").fetchone()
+        if not binding or not same_vault_spelling(binding[0], str(vault)):
             raise PreviewError('Cannot verify local index binding to this vault')
         if event_id is None:
             # Old indexes store exact IDs, without an indexed filename hash.

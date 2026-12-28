@@ -3,10 +3,13 @@
 Kaynak: <state klasörü>/jev-calls.jsonl, satır başına bir JSON. Dosya yoksa ya da boşsa özet boş döner.
 Durum: salt okunur jev.json / jev.disabled denetimi; sağlayıcı kimliğine (env_file ve anahtar değişkenleri) bakılmaz.
 """
+from collections import Counter, defaultdict
 from datetime import datetime
 import json
+from math import ceil
 import os
 from pathlib import Path
+from statistics import median
 import time
 
 LOG_NAME = 'jev-calls.jsonl'
@@ -18,22 +21,6 @@ DEFAULT_PROVIDER = 'typesafe'
 DEFAULT_FEATURES = ('context', 'review', 'answer')
 SHADOW_ONLY_PROVIDERS = ('laya',)
 MAX_CONFIG_BYTES = 16000
-
-
-def _percentile(values, q):
-    """En yakın sıra yöntemi; boş listede None."""
-    if not values:
-        return None
-    ordered = sorted(values)
-    return ordered[min(len(ordered) - 1, max(0, int(-(-q * len(ordered) // 1)) - 1))]
-
-
-def _median(values):
-    if not values:
-        return None
-    ordered = sorted(values)
-    mid = len(ordered) // 2
-    return ordered[mid] if len(ordered) % 2 else (ordered[mid - 1] + ordered[mid]) / 2
 
 
 def _num(value):
@@ -68,48 +55,36 @@ def _read_status(state_path):
     """Salt okunur Jev durum özeti; env_file veya ortam değişkeni kimliklerine asla bakmaz."""
     disabled = (state_path / 'jev.disabled').exists() or os.environ.get('BEYIN_JEV_DISABLE') == '1'
     cfg_path = state_path / 'jev.json'
-    if not cfg_path.exists():
-        return {'mode': 'off', 'saved_mode': 'off', 'configured': False, 'kill_switch': disabled}
+    configured = cfg_path.exists()
     raw = None
-    if not cfg_path.is_symlink():
+    if configured and not cfg_path.is_symlink():
         try:
             if cfg_path.stat().st_size <= MAX_CONFIG_BYTES:
                 raw = json.loads(cfg_path.read_text(encoding='utf-8-sig'))
         except (OSError, ValueError, RecursionError):
-            raw = None
-    if not isinstance(raw, dict):
-        return {
-            'mode': 'off',
-            'saved_mode': 'off',
-            'configured': True,
-            'kill_switch': disabled,
-            'provider': None,
-            'key_present': None,
-            'automatic_model_calls': False,
-            'features': {name: False for name in FEATURE_ORDER},
-        }
-    saved_mode = raw.get('mode') if raw.get('mode') in ('off', 'shadow', 'on') else DEFAULT_MODE
-    provider = raw.get('provider')
-    provider = provider if isinstance(provider, str) and provider.strip() else DEFAULT_PROVIDER
-    mode = 'shadow' if provider in SHADOW_ONLY_PROVIDERS and saved_mode == 'on' else saved_mode
-    if disabled:
-        mode = 'off'
-    raw_features = raw.get('features') if 'features' in raw else list(DEFAULT_FEATURES)
-    if not isinstance(raw_features, list):
-        raw_features = []
-    features = {name: (name in raw_features) for name in FEATURE_ORDER}
-    for name in raw_features:
-        if isinstance(name, str) and name not in features:
-            features[name] = True
+            pass
+    saved_mode = mode = DEFAULT_MODE
+    provider = None
+    features = dict.fromkeys(FEATURE_ORDER, False) if configured else {}
+    if isinstance(raw, dict):
+        saved_mode = raw.get('mode') if raw.get('mode') in ('off', 'shadow', 'on') else DEFAULT_MODE
+        provider = raw.get('provider')
+        if not isinstance(provider, str) or not provider.strip():
+            provider = DEFAULT_PROVIDER
+        if not disabled:
+            mode = 'shadow' if provider in SHADOW_ONLY_PROVIDERS and saved_mode == 'on' else saved_mode
+        enabled = raw.get('features', list(DEFAULT_FEATURES))
+        if isinstance(enabled, list):
+            features.update((name, True) for name in enabled if isinstance(name, str))
     return {
-        'mode': mode,
-        'saved_mode': saved_mode,
-        'configured': True,
+        'mod': mode,
+        'kayitli_mod': saved_mode,
+        'yapilandirildi': configured,
         'kill_switch': disabled,
-        'provider': provider,
-        'key_present': None,
-        'automatic_model_calls': mode != 'off' and bool(features.get('auto_context')),
-        'features': features,
+        'saglayici': provider,
+        'anahtar_var': None,
+        'otomatik_model_cagrisi': (mode != 'off' and features['auto_context']) if configured else None,
+        'ozellikler': [{'ad': name, 'acik': value} for name, value in features.items()],
     }
 
 
@@ -118,21 +93,9 @@ def status(state, cli=None):
     del cli  # Durum bilgisi env_file ve anahtar değişkenlerine dokunmadan salt okunur jev.json'dan alınır.
     state_path = Path(state)
     try:
-        raw = _read_status(state_path)
+        return _read_status(state_path)
     except Exception as exc:  # noqa: BLE001 - durum okunamasa da günlük özeti gösterilir
         return {'okunamadi': type(exc).__name__}
-    features = raw.get('features') or {}
-    return {
-        'mod': raw.get('mode'),
-        'kayitli_mod': raw.get('saved_mode'),
-        'yapilandirildi': raw.get('configured'),
-        'kill_switch': raw.get('kill_switch'),
-        'saglayici': raw.get('provider'),
-        'anahtar_var': raw.get('key_present'),
-        'otomatik_model_cagrisi': raw.get('automatic_model_calls'),
-        'ozellikler': [{'ad': name, 'acik': bool(features.get(name))} for name in FEATURE_ORDER if name in features]
-                      + [{'ad': k, 'acik': bool(v)} for k, v in features.items() if k not in FEATURE_ORDER],
-    }
 
 
 def load_price(price_path=None):
@@ -176,7 +139,8 @@ def _fill(row, c):
 
 def _finish(row, price):
     row['usd'] = _cost(row['input_token'], row['output_token'], price)
-    row['gecikme_medyan_ms'] = _median(row.pop('gecikme'))
+    latencies = row.pop('gecikme')
+    row['gecikme_medyan_ms'] = median(latencies) if latencies else None
     return row
 
 
@@ -188,35 +152,31 @@ def summary(state, cli=None, days=DAYS, now=None, day=None, hour=None, price_pat
     price = load_price(price_path=price_path)
     calls = read_calls(state)
     window = [c for c in calls if first <= datetime.fromtimestamp(c['at']).date() <= today]
-    per_day, per_hour = {}, {}
+    per_day = defaultdict(lambda: {**_bucket(), 'amac': {}})
+    per_hour = defaultdict(_bucket)
+    by_purpose = defaultdict(_bucket)
+    sel = []
     purposes = set()
     for c in window:
         dt = datetime.fromtimestamp(c['at'])
-        purpose = str(c.get('purpose') or '?')
+        date = dt.strftime('%Y-%m-%d')
+        purpose = str(c['purpose'])
         purposes.add(purpose)
-        row = per_day.setdefault(dt.strftime('%Y-%m-%d'), {**_bucket(), 'amac': {}})
+        row = per_day[date]
         row['amac'][purpose] = row['amac'].get(purpose, 0) + 1
         _fill(row, c)
-        _fill(per_hour.setdefault(dt.hour, _bucket()), c)
+        _fill(per_hour[dt.hour], c)
+        if (not day or date == day) and (hour is None or dt.hour == hour):
+            sel.append(c)
+            _fill(by_purpose[purpose], c)
     gunluk = []
     for i in range(days):
         d = first.fromordinal(first.toordinal() + i).strftime('%Y-%m-%d')
-        gunluk.append(_finish({'gun': d, **(per_day.get(d) or {**_bucket(), 'amac': {}})}, price))
-    saatlik = [_finish({'saat': h, **(per_hour.get(h) or _bucket())}, price) for h in range(24)]
-
-    def selected(c):
-        dt = datetime.fromtimestamp(c['at'])
-        return (not day or dt.strftime('%Y-%m-%d') == day) and (hour is None or dt.hour == hour)
-    sel = [c for c in window if selected(c)]
-    by_purpose = {}
-    for c in sel:
-        _fill(by_purpose.setdefault(str(c.get('purpose') or '?'), _bucket()), c)
+        gunluk.append(_finish({'gun': d, **per_day[d]}, price))
+    saatlik = [_finish({'saat': h, **per_hour[h]}, price) for h in range(24)]
     amac_tablo = sorted(({'amac': k, **_finish(v, price)} for k, v in by_purpose.items()), key=lambda x: -x['cagri'])
-    latencies = [_num(c.get('latency_ms')) for c in sel if _num(c.get('latency_ms')) is not None]
-    codes = {}
-    for c in sel:
-        if c.get('code'):
-            codes[str(c['code'])] = codes.get(str(c['code']), 0) + 1
+    latencies = [ms for c in sel if (ms := _num(c.get('latency_ms'))) is not None]
+    codes = Counter(str(c['code']) for c in sel if c.get('code'))
     n = len(sel)
     degraded = sum(1 for c in sel if c.get('degraded'))
     hits = sum(1 for c in sel if c.get('cache_hit'))
@@ -225,7 +185,7 @@ def summary(state, cli=None, days=DAYS, now=None, day=None, hour=None, price_pat
     son = []
     for c in sorted(sel, key=lambda x: -x['at'])[:100]:
         ci, co = _num(c.get('input_tokens')) or 0, _num(c.get('output_tokens')) or 0
-        son.append({'at': c['at'], 'amac': str(c.get('purpose') or '?'), 'mod': c.get('mode'), 'gecikme_ms': _num(c.get('latency_ms')),
+        son.append({'at': c['at'], 'amac': str(c['purpose']), 'mod': c.get('mode'), 'gecikme_ms': _num(c.get('latency_ms')),
                     'input_token': ci, 'output_token': co, 'usd': _cost(ci, co, price), 'degraded': bool(c.get('degraded')),
                     'cache_hit': bool(c.get('cache_hit')), 'kod': c.get('code')})
     return {
@@ -241,11 +201,11 @@ def summary(state, cli=None, days=DAYS, now=None, day=None, hour=None, price_pat
         'saatlik': saatlik,
         'amac_tablo': amac_tablo,
         'son_cagrilar': son,
-        'gecikme_medyan_ms': _median(latencies),
-        'gecikme_p95_ms': _percentile(latencies, 0.95),
+        'gecikme_medyan_ms': median(latencies) if latencies else None,
+        'gecikme_p95_ms': sorted(latencies)[ceil(0.95 * len(latencies)) - 1] if latencies else None,
         'degraded': degraded,
         'degraded_oran': degraded / n if n else None,
-        'hata_kodlari': sorted(({'kod': k, 'adet': v} for k, v in codes.items()), key=lambda x: -x['adet']),
+        'hata_kodlari': [{'kod': k, 'adet': v} for k, v in codes.most_common()],
         'hata_sayisi': sum(codes.values()),
         'cache_hit': hits,
         'cache_oran': hits / n if n else None,

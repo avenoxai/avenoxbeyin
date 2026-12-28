@@ -57,10 +57,11 @@ const document = {
   body: new Element('body'),
 };
 const answers = {
-  '/api/gorevler': gorevler, '/api/durum': { kasa: 'sentetik' }, '/api/doktor': { durum: 'observed_metadata' },
-  '/api/makbuzlar': { makbuzlar: [], gun: 7 },
+  './api/gorevler': gorevler, './api/durum': { kasa: 'sentetik' }, './api/doktor': { durum: 'observed_metadata' },
+  './api/makbuzlar': { makbuzlar: [], gun: 7 },
 };
-const fetch = url => Promise.resolve({ ok: true, status: 200, json: async () => answers[url] });
+const fetch = url => Promise.resolve(answers[url] ? { ok: true, status: 200, json: async () => answers[url] }
+  : { ok: false, status: 401, json: async () => ({ mesaj: 'Oturum yok' }) });
 vm.runInNewContext(fs.readFileSync(0, 'utf8'), { Node: Element, window, document, fetch, setTimeout });
 document.DOMContentLoaded();
 
@@ -89,7 +90,7 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 20));
   const open = get('kokpit-kartlar').children.find(card => card.children[0].textContent === 'Açık görev');
   assert.equal(open.children[1].textContent, '5');
 
-  answers['/api/gorevler'] = {
+  answers['./api/gorevler'] = {
     ...gorevler, toplam: 8, kisaltildi: true, gorevler: [gorevler.gorevler[0]],
     acik_sayilari: { toplam: 7, aktif: 3, engellenmis: 2 },
   };
@@ -97,4 +98,19 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 20));
   await settle();
   const total = get('kokpit-kartlar').children.find(card => card.children[0].textContent === 'Açık görev');
   assert.deepEqual(total.children.slice(1).map(node => node.textContent), ['7', '3 aktif · 2 engellenmiş']);
+
+  // The server was started again: the old tab keeps a task that is not saved yet, an empty form goes to the login page.
+  const form = get('yeni-gorev');
+  form.baslik = { value: 'Kira' };
+  form.aciklama = { value: '' };
+  let left = 0;
+  window.location.replace = () => { left += 1; };
+  delete answers['./api/gorevler'];
+  for (const expected of [0, 1]) {
+    window.location.hash = '#gorevler';
+    window.hashchange();
+    await settle();
+    assert.equal(left, expected);
+    form.baslik.value = '';
+  }
 })().catch(error => { console.error(error); process.exit(1); });

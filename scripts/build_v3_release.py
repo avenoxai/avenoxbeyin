@@ -27,12 +27,14 @@ def build(output, version=None):
     paths += [ROOT / 'template/.agents/skills' / name / 'SKILL.md' for name in ('beyin', 'beyin-doktor', 'beyin-guncelle')]
     files = {p.relative_to(ROOT).as_posix(): p.read_bytes() for p in paths}
     incoming = installer()
-    assets = incoming.hermes_compat_assets()
-    marker = b'HERMES_COMPAT_ASSETS = None'
-    source = files['scripts/install_v3.py']
-    if source.count(marker) != 1:
-        raise ValueError('Missing Hermes compatibility asset placeholder in installer')
-    files['scripts/install_v3.py'] = source.replace(marker, b'HERMES_COMPAT_ASSETS = ' + repr(assets).encode('ascii'))
+    texts = {f'.agents/skills/{name}/SKILL.md': text for name, text in incoming.EMBEDDED_SKILLS}
+    texts[incoming.PERSON_TEMPLATE_PATH] = incoming.PERSON_TEMPLATE
+    for name, value in (('HERMES_COMPAT_ASSETS', incoming.hermes_compat_assets()), ('EMBEDDED_TEXTS', texts)):
+        marker = name.encode() + b' = None'
+        source = files['scripts/install_v3.py']
+        if source.count(marker) != 1:
+            raise ValueError('Missing ' + name + ' placeholder in installer')
+        files['scripts/install_v3.py'] = source.replace(marker, (name + ' = ' + ascii(value)).encode('ascii'))
     manifest = {'schema': 1, 'version': version, 'min_python': '3.11', 'runtime_schema': 1, 'migrations': [], 'files': {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}}
     steps_file = ROOT / 'after-update.json'
     if steps_file.is_file():

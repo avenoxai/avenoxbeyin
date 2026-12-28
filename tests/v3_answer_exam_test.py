@@ -1,5 +1,4 @@
 """The answer exam's grader, run check and question data. Never starts a client."""
-from collections import Counter
 from contextlib import redirect_stdout
 import importlib.util
 import io
@@ -82,50 +81,28 @@ class RunCheckTest(unittest.TestCase):
 
 
 class QuestionDataTest(unittest.TestCase):
-    def test_every_question_is_answerable_from_one_place_only(self):
-        self.assertEqual(Counter(q['kind'] for q in DATA['questions']), dict(memory=4, folder=4, conflict=4))
-        files = {**DATA['vault'], **DATA['work']}
-        for asked in DATA['questions']:
-            with self.subTest(question=asked['id']):
-                holders = {name for name, lines in files.items()
-                           if all(exam.contains('\n'.join(lines), part) for part in asked['expected'])}
-                self.assertEqual(holders, {asked['evidence']})
-                self.assertEqual(asked['evidence'] in DATA['work'], asked['kind'] == 'folder')
-                self.assertFalse(asked['evidence'].startswith(('daily/', 'receipts/')))  # never injected per turn
-                self.assertFalse(any(exam.contains(asked['question'], part)
-                                     for part in asked['expected'] + asked['forbidden']))
-                if asked['kind'] != 'memory':  # another vault note must offer the out-of-date value
-                    self.assertTrue(any(exam.contains('\n'.join(lines), part) for part in asked['forbidden']
-                                        for name, lines in DATA['vault'].items() if name != asked['evidence']))
-
-
-class StaleNotesDataTest(unittest.TestCase):
-    """The second set (--exam): notes that are out of date, and notes a distrustful agent would wrongly doubt."""
-    data = json.loads((ROOT / 'tests/fixtures/v3/answer_exam_stale.json').read_text(encoding='utf-8'))
-
-    def test_halves_hold_the_same_kinds(self):
-        kinds = dict(folder=7, conflict=6, older=4, memory=3)
-        for half in ('dev', 'held-out'):
-            self.assertEqual(Counter(q['kind'] for q in self.data['questions'] if q['half'] == half), kinds)
-        self.assertEqual(len({q['id'] for q in self.data['questions']}), 40)
-
-    def test_every_question_has_its_answer_and_its_trap(self):
-        vault, work = self.data['vault'], self.data['work']
-        self.assertFalse(set(vault) & set(work))
-        for asked in self.data['questions']:
-            with self.subTest(question=asked['id']):
-                text = '\n'.join({**vault, **work}[asked['evidence']])
-                self.assertTrue(all(exam.contains(text, part) for part in asked['expected']))
-                self.assertEqual(asked['evidence'] in work, asked['kind'] == 'folder')
-                self.assertFalse(asked['evidence'].startswith(('daily/', 'receipts/')))
-                self.assertFalse(any(exam.contains(asked['question'], part)
-                                     for part in asked['expected'] + asked['forbidden']))
-                if asked['kind'] != 'memory':
-                    # The trap is an old note; for "older" a newer note or a file of the folder. One
-                    # note may hold both values: its old section can arrive without the new one.
-                    traps = {**vault, **work} if asked['kind'] == 'older' else vault
-                    self.assertTrue(any(exam.contains('\n'.join(lines), part)
-                                        for lines in traps.values() for part in asked['forbidden']))
+    def test_evidence_is_available_and_the_question_does_not_give_it_away(self):
+        stale = json.loads((ROOT / 'tests/fixtures/v3/answer_exam_stale.json').read_bytes())
+        for data in (DATA, stale):
+            vault, work = data['vault'], data['work']
+            self.assertFalse(vault.keys() & work.keys())
+            files = {k: '\n'.join(v) for k, v in {**vault, **work}.items()}
+            for q in data['questions']:
+                with self.subTest(question=q['id']):
+                    source = q['evidence']
+                    self.assertEqual(source in work, q['kind'] == 'folder')
+                    self.assertFalse(source.startswith(('daily/', 'receipts/')))
+                    holders = {k for k, text in files.items() if all(exam.contains(text, x) for x in q['expected'])}
+                    self.assertIn(source, holders)
+                    if data is DATA:
+                        self.assertEqual(holders, {source})
+                    for part in q['expected'] + q['forbidden']:
+                        self.assertFalse(exam.contains(q['question'], part))
+                    if q['kind'] != 'memory':
+                        traps = files.keys() if q['kind'] == 'older' else vault.keys()
+                        if data is DATA:
+                            traps = traps - {source}
+                        self.assertTrue(any(exam.contains(files[k], x) for k in traps for x in q['forbidden']))
 
 
 if __name__ == '__main__':

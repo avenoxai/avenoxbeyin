@@ -1,5 +1,4 @@
 """Explicit forgetting of a single receipt. Durable intent contains only its filename hash."""
-import errno
 import hashlib
 import json
 import os
@@ -23,35 +22,22 @@ LOCAL_RECORD = 'receipt-forget-local.json'
 LOCAL_RECORD_MAX = 4096
 
 
-def _checked_folder(vault):
-    folder = vault / 'receipts'
-    info = _stat(folder)
-    if info and (not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_reparse_tag', 0)):
-        raise PreviewError('Redirected or non-directory receipts path')
-    return folder
-
-
 def _evidence(vault, relative):
-    """Only local Git refs are evidence. No fetching, content, paths or remote URLs in output."""
+    """Read local Git refs only, without running repository programs or fetching objects."""
     try:
-        # The same launcher as devices and doctor. A partly updated vault can pair this module
-        # with an older devices module that lacks these names; that counts as Git unavailable.
         from beyin_v3_devices import _GIT_REPO_ENV, HARDENED_GIT_CONFIG, find_git
     except ImportError:
         return {'status': 'unavailable'}
-    # Absolute PATH entries only: never a git from the vault, the current folder or a relative entry.
-    exe = find_git(vault)
+    exe = find_git(vault)  # absolute PATH entries only, never a git from the vault
     if not exe:
         return {'status': 'unavailable'}
     # A parent Git process must not redirect -C, and a partial clone must not fetch missing trees.
     env = {key: value for key, value in os.environ.items() if key.upper() not in _GIT_REPO_ENV}
     env.update(GIT_TERMINAL_PROMPT='0', GIT_NO_LAZY_FETCH='1', GIT_ALLOW_PROTOCOL='')
     if os.name == 'nt':
-        # Git's own helper lookups on Windows must not fall back to the current folder either.
-        env['NoDefaultCurrentDirectoryInExePath'] = '1'
+        env['NoDefaultCurrentDirectoryInExePath'] = '1'  # Git's own helper lookups
 
     def read(*args):
-        # The preview only reads; a program named in the user's Git config must not run for it.
         return subprocess.run([exe, *HARDENED_GIT_CONFIG, '--no-optional-locks', '-C', str(vault), *args],
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=4,
                               stdin=subprocess.DEVNULL, env=env)
@@ -76,19 +62,15 @@ def _evidence(vault, relative):
 def plan(vault, state, event_id, digest):
     result = preview(vault, state, event_id, digest)
     source = result['source_path']
-    result['marker_present'] = receipt_forgotten(vault, Path(source).stem)
+    digest = Path(source).stem
+    result['marker_present'] = receipt_forgotten(vault, digest)
     result['git'] = _evidence(vault, source)
-    # Only a count: the opt-in offline queue keeps whole receipt payloads until apply scrubs them.
-    result['mutation_queue_records'] = _queue(state, Path(source).stem, scrub=False)
+    result['mutation_queue_records'] = _queue(state, digest, scrub=False)
     return result
 
 
 def _queue(state, digest, *, scrub):
-    """Matching mutation-queue records (removed when scrub), or None if the queue was not inspected.
-
-    Best effort by design: apply scrubs after the forget has committed, so nothing here (an old
-    module, a damaged queue, a queue lock another process holds past its timeout) may abort it.
-    """
+    """Best effort. A locked or damaged queue must not abort a committed forget."""
     try:
         from beyin_v3_mutation import forget_receipt, receipt_records
         return forget_receipt(state, digest) if scrub else receipt_records(state, digest)
@@ -120,9 +102,10 @@ def _receipt_source(engine, path, name, ident, payload):
     from beyin_v3 import _receipt_lf
     raw = path.read_bytes()
     event = engine._receipt_event('receipts/' + name, (payload or {}).get('summary'), raw=raw)
+    canonical = render_receipt(event)
     if ((ident is not None and event['event_id'] != ident)
-            or (payload is not None and _receipt_lf(render_receipt(payload)) != _receipt_lf(render_receipt(event)))
-            or _receipt_lf(raw) != _receipt_lf(render_receipt(event).encode('utf-8'))):
+            or (payload is not None and _receipt_lf(render_receipt(payload)) != _receipt_lf(canonical))
+            or _receipt_lf(raw) != _receipt_lf(canonical.encode('utf-8'))):
         raise PreviewError('Receipt was edited; source preserved')
     return hashlib.sha256(raw).digest()
 
@@ -154,10 +137,8 @@ def _remove_checked(path, expected, pending):
     if not _file(info) or info.st_nlink > 1 or hashlib.sha256(parked.read_bytes()).digest() != expected:
         # Never replace a newer file. Leave an unresolved version for the owner.
         try:
-            if not hasattr(os, 'link'):  # Termux CPython has no os.link; same as a volume without hard links
-                raise OSError(errno.ENOSYS, 'hard links are not available on this platform')
             os.link(parked, path, follow_symlinks=False)
-        except (OSError, NotImplementedError):
+        except (AttributeError, OSError, NotImplementedError):  # no os.link on Termux
             pass
         else:
             remove_file(parked)
@@ -170,7 +151,10 @@ def _remove_checked(path, expected, pending):
 def apply(engine, event_id, digest):
     from beyin_v3_notes import _fsync_parent, vault_locked
     digest = _digest(event_id) if event_id is not None else digest.lower()
-    folder = _checked_folder(engine.root)
+    folder = engine.root / 'receipts'
+    info = _stat(folder)
+    if info and (not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_reparse_tag', 0)):
+        raise PreviewError('Redirected or non-directory receipts path')
     path = folder / (digest + '.md')
     marker = folder / (digest + SUFFIX)
     pending = folder / ('.' + digest + '.forget-pending')
@@ -188,7 +172,8 @@ def apply(engine, event_id, digest):
                 raise PreviewError('Pending receipt has no matching marker; preserved')
             _finish_pending(engine, pending, path.name, event_id, payload)
         expected = _receipt_source(engine, path, path.name, event_id, payload)
-        if not already and not row and expected is None:
+        # The queue is only read here, without its lock: replay takes that one before the vault's.
+        if not already and not row and expected is None and not _queue(engine.state, digest, scrub=False):
             raise PreviewError('No matching local receipt; no marker created')
         _record_local(engine.state, digest)
         if not already:
@@ -206,10 +191,8 @@ def apply(engine, event_id, digest):
                 if isinstance(ident, str) and _digest(ident) == digest:
                     db.execute('DELETE FROM receipt_view_receipts WHERE id=?', (ident,))
         db.execute("DELETE FROM metadata WHERE key='receipt_scan_signature'")
-    # The offline queue holds whole payloads; its own lock comes after the vault lock is released,
-    # the order replay takes them in. A replay in between is refused by the marker.
+    # Take the queue lock only after releasing the vault lock, as replay does.
     scrubbed = _queue(engine.state, digest, scrub=True)
-    # Regenerate owned projections, retaining human edits and reporting conflicts.
     refreshed = engine.sync()
     uninspected = ['copies_and_backups', 'independently_authored_notes', 'note_versions', 'git_history']
     return {'status': 'forgotten' if refreshed['status'] == 'succeeded' else 'review_required',

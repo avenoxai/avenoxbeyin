@@ -52,7 +52,7 @@ def reference(record, spans, channel):
 
 
 def delivered_ranges(ref, record):
-    """Only source characters actually shown, including a partially clipped last span."""
+    """Only source characters actually shown, including partially clipped spans at either end."""
     from beyin_v3 import CONTEXT_MARKER
     if any(ref.get(k) != record.get(k) for k in ('id', 'revision', 'source_sha256')):
         return []
@@ -60,10 +60,11 @@ def delivered_ranges(ref, record):
     # Try the exact text first: a source can itself end with the clipping marker.
     for prefix in (shown, shown[:-len(CONTEXT_MARKER)] if shown.endswith(CONTEXT_MARKER) else shown):
         for variant in ref['variants']:
-            if not variant['text'].startswith(prefix):
-                continue
-            return [[start, start + min(end - start, len(prefix) - offset)]
-                    for start, end, offset in variant['spans'] if offset < len(prefix)]
+            at = variant['text'].find(prefix)
+            stop = at + len(prefix)
+            if at >= 0:
+                return [[start + max(0, at - offset), start + min(end - start, stop - offset)]
+                        for start, end, offset in variant['spans'] if offset < stop and at < offset + end - start]
     return []
 
 
@@ -81,13 +82,14 @@ def query_terms(query, project=None):
     return _strict_terms(_tokens(query) - STOPWORDS - _tokens(project or ''))
 
 
-def loose_passages(record, query, project=None):
-    """Select within an already admitted loose source; no new admission or policy gate."""
+def loose_passages(record, query, project=None, within=None):
+    """Select within an already admitted loose source; no new admission or policy gate. within: only near these spans."""
     from beyin_v3_passage import split_blocks, _partial
     from beyin_v3 import STOPWORDS, _tokens
     terms = query_terms(query, project)
     ignored = STOPWORDS | _tokens(project or '')
-    blocks = split_blocks(record['text'])
+    blocks = [block for block in split_blocks(record['text'])
+              if within is None or any(block[1] < end and start < block[2] for start, end, _ in within)]
     # Selected body evidence keeps its source-order ties (#530). Shared heading
     # words must not crowd it off the two-passage card. Heading-only matches are
     # a fallback when no body matches, retaining upstream's subsection repair.
@@ -145,48 +147,6 @@ def loose_delivery(record, selected, query):
         alternatives.append(dict(record, text=variant['text'], text_truncated=partial(spans)))
         ref['variants'].append(variant)
     return narrow, alternatives or None, ref
-
-
-def strict_extensions(record, selected, budget):
-    """Whole-source/section alternatives, after all existing passage reservations.
-
-    They include every selected body span. They do not choose candidates or
-    change the evidence excerpt shown to the advisor.
-
-    A monthly chat trace (knowledge/conversations/, chat_trace) collects short
-    summaries of unrelated sessions, of any project, under one heading; each
-    paragraph is its own searchable source. Its whole note or section would hand
-    a prompt every other session's summary, so it keeps the selected passages.
-    """
-    if record.get('chat_trace'):
-        return [], []
-    from beyin_v3_passage import split_blocks, _partial
-    blocks = split_blocks(record['text'])
-    sections = []
-    for head, start, end in selected:
-        pos = next((i for i, block in enumerate(blocks) if block == (head, start, end)), None)
-        if pos is None:
-            return [], []
-        low = high = pos
-        while low and blocks[low - 1][0] == head:
-            low -= 1
-        while high + 1 < len(blocks) and blocks[high + 1][0] == head:
-            high += 1
-        sections.append((head, blocks[low][1], blocks[high][2]))
-    sections = list(dict.fromkeys(sections))
-    alternatives, variants, seen = [], [], {render_spans(record, selected)[0]}
-    for spans in [[('', 0, len(record['text']))], sections]:
-        # A source text larger than the entire envelope can never fit whole.
-        if sum(end - start for _, start, end in spans) > budget:
-            continue
-        variant = reference(record, spans, 'strict')['variants'][0]
-        if variant['text'] in seen:
-            continue
-        seen.add(variant['text'])
-        partial = _partial(record, [(record, h, s, e, '') for h, s, e in spans])
-        alternatives.append(dict(record, text=variant['text'], text_truncated=partial))
-        variants.append(variant)
-    return alternatives, variants
 
 
 def card_excerpt(query, record, broader=None, ref=None, limit=600, *, project=None):
