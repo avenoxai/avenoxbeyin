@@ -792,6 +792,8 @@ class InstalledOpeningTest(unittest.TestCase):
                       human)
         self.assertIn(f'Memory hygiene: Kurallar.md opens clipped (fit ceiling {report["share"]} of {report["chars"]} chars).',
                       initial_context)
+        # A second folder for a project would hide the rules in its first one: the notice may not ask for it.
+        self.assertIn('in the folder that project already has (🏰 300-Projects/<proje>/ or projects/<proje>/)', initial_context)
         whole, _ = rules_file(report['share'], exact=True)
         self.rules(whole)
         whole_context = self.session_start()
