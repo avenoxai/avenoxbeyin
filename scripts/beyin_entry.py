@@ -3031,7 +3031,7 @@ def main(argv=None):
                     # The bridge messages and the skill Kapi writes name beyin.py without a state.
                     raise UsageError('Kapının yazdığı komutlar --state taşımaz; ' + ' '.join(rest[:2 if command == 'kapi' else 1]) +
                                      ' yalnız bu makinede beyin.py komutunun kendi seçtiği klasörle çalışır: ' + str(own))
-            if leading != 'update':
+            if leading != 'update' or '--rebind-state' not in rest:  # the update checks a move itself
                 _refuse_other_vaults_state(cli, vault, state)
         if removing:
             text = '\n'.join(removal_lines(vault, state))
@@ -3080,8 +3080,6 @@ def main(argv=None):
                 parser.error('--metadata-only requires --check and cannot use --package or --dismiss')
             if args.dismiss is not None and (args.check or args.plan or args.package):
                 parser.error('--dismiss cannot use --check, --plan or --package')
-            if leading == 'update' and not args.rebind_state:
-                _refuse_other_vaults_state(cli, vault, state)
             if args.command == 'update':
                 import beyin_v3_releases as releases
                 package = args.package.expanduser() if args.package is not None else None

@@ -5,7 +5,7 @@ import shutil, subprocess, sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
-from v3_package_helpers import ScratchDirectory, install, isolated_env, run_python, snapshot
+from v3_package_helpers import ScratchDirectory, build_package, install, isolated_env, run_python, snapshot
 ROOT = Path(__file__).resolve().parents[1]
 from v3_in_process import run_here
 
@@ -557,6 +557,7 @@ class LeadingGlobalOptionsTest(unittest.TestCase):
                     self.assertEqual(result.returncode, 1, result.stdout)
                     self.assertIn('başka bir kasaya ait', json.loads(result.stderr)['message'])
                     self.assertEqual(snapshot(state), before)
+
     def test_leading_state_and_vault_flags_allow_update_rebind_state(self):
         vault_old, state_moved = self.second_vault('tasinacak-kasa')
         synced = run_python(vault_old / 'beyin.py', ['--state', str(state_moved), 'sync'], vault_old, self.env)
@@ -583,6 +584,24 @@ class LeadingGlobalOptionsTest(unittest.TestCase):
                 refused = run_python(vault_new / 'beyin.py', args, vault_new, self.env)
                 self.assertEqual(refused.returncode, 1, refused.stdout + refused.stderr)
                 self.assertIn('başka bir kasaya ait', json.loads(refused.stderr)['message'])
+        # A vault that is still in its place keeps its state, whatever the flag says.
+        other, state = self.second_vault('duran-kasa')
+        self.assertEqual(run_python(other / 'beyin.py', ['sync'], other, self.env).returncode, 0)
+        package = build_package(self.root / 'paket.zip', '9.9.9', self.env)
+        before = snapshot(state)
+        for plan in (['--plan'], []):
+            refused = run_python(vault_new / 'beyin.py', ['--state', str(state), '--json', 'update', *plan, '--rebind-state',
+                                                          '--package', str(package)], vault_new, self.env)
+            self.assertEqual(refused.returncode, 1, refused.stdout)
+            self.assertIn(str(other), json.loads(refused.stderr)['message'])
+        self.assertEqual({k: v for k, v in snapshot(state).items() if 'lock' not in str(k)},
+                         {k: v for k, v in before.items() if 'lock' not in str(k)})
+        moved = run_python(vault_new / 'beyin.py', ['--state', str(state_moved), '--json', 'update', '--rebind-state',
+                                                    '--package', str(package)], vault_new, self.env)
+        self.assertEqual(moved.returncode, 0, moved.stderr)
+        synced = run_python(vault_new / 'beyin.py', ['--json', 'sync'], vault_new, self.env)
+        self.assertEqual(synced.returncode, 0, synced.stderr)
+
     def test_own_state_is_recognized_without_the_engine(self):
         entry = load_entry()
         def broken():
