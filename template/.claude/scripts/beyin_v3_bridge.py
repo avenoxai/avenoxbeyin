@@ -354,6 +354,10 @@ def project_context(vault, state, project_id, project_name, budget=1200, today_i
                 else:
                     match = bool(wanted and _name_key(str(record.get('project') or '').strip()) == wanted)
                 if match:
+                    if not str(record.get('title') or '').strip():  # as recap names it
+                        from beyin_v3_triage import _heading_title
+                        record['title'] = (_heading_title(str(record.get('text') or '').splitlines())
+                                           or Path(record['source']).stem)
                     # The title too: this text goes into the session of another project.
                     title, action = (screen(dict(record, next_action=record.get(key))).get('next_action')
                                      for key in ('title', 'next_action'))
