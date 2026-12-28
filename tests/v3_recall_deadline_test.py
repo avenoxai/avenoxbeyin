@@ -78,6 +78,8 @@ class RecallDeadlineTest(unittest.TestCase):
         finally:
             os.umask(umask)
         answer = json.loads(output.getvalue())
+        if not answer:
+            return '', read
         if harness == 'antigravity':
             return '\n'.join(step['ephemeralMessage'] for step in answer['injectSteps']), read
         return answer['hookSpecificOutput']['additionalContext'], read
@@ -93,6 +95,20 @@ class RecallDeadlineTest(unittest.TestCase):
                 self.assertIn('[Related source: notes/nebula.md]', text)
                 self.assertNotIn('ran out of time', text)
         self.assertFalse((self.state / 'hook-error.json').exists())
+
+    def test_a_request_not_to_use_my_notes_brings_neither_the_handoff_nor_a_note(self):
+        for harness, question in (*((client, QUESTIONS[0]) for client in CLIENTS), ('claude', 'Nebula kalibrasyon planı neydi')):
+            with self.subTest(harness=harness, question=question):
+                self.assertIn('mercek', self.ask(question + '. Notlarımı kullan.', harness)[0])
+                self.assertEqual(self.ask(question + '. Notlarımı kullanma.', harness)[0], '')
+        # The advisor may widen the search, so it is not asked either.
+        (self.state / 'jev.json').write_text('{}', encoding='utf-8')
+        self.addCleanup((self.state / 'jev.json').unlink)
+        with patch('beyin_v3_jev.auto_context', side_effect=lambda store, harness, query, context, **_: context) as advisor:
+            self.ask(question)
+            self.assertEqual(advisor.call_count, 1)
+            self.ask(question + '. Notlarımı kullanma.')
+            self.assertEqual(advisor.call_count, 1)
 
     def test_a_budget_spent_before_the_search_still_gets_the_handoff(self):
         text, read = self.ask(QUESTIONS[0], budget=0)

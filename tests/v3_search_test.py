@@ -58,6 +58,32 @@ class SearchTest(unittest.TestCase):
         for prompt in ("tamam, devam", "teşekkürler", "bana bir python fonksiyonu yaz"):
             self.assertEqual(self.ids(prompt), [])
 
+    def test_a_request_not_to_use_my_notes_applies_only_to_this_automatic_turn(self):
+        from beyin_v3_hook_main import prompt_context
+        self.write("sergi.md", "Mavi Çınar sergisi cuma günü. Mavi Çınar sergisi daveti için baskı ücreti 2300 lira.")
+        self.ids("sergi")  # brings the index up to date
+        store = runtime.MemoryStore(self.store.state_dir, self.vault, read_only=True)
+        self.addCleanup(store.close)
+        ask = "Mavi Çınar sergisi daveti yaz"
+        for prompt, notes in (
+                *((prompt, False) for prompt in (
+                    ask + ". Notlarımı kullanma.", "Notlarımı kullanma\r\n" + ask, "NOTLARIMA BAKMA! " + ask,
+                    ask + "\nKayıtlarımdan bilgi alma", "Lütfen bu kez notlarımı kullanma. " + ask,
+                    ask + ". Geçmiş çalışmalarımızdan veya kayıtlarımdan bilgi alma. İsimleri uydur.",
+                    "Kişisel kayıtlarımı kullanma. " + ask, ask + ", notlarımı kullanma", "notlarımı kullanma, " + ask,
+                    ask + " lütfen notlarıma bakma", ask + " (hiç notlarımdan yararlanma)", ask + "\n- kısa\n- notlarımı kullanma\n")),
+                *((ask + ". " + rest, True) for rest in (
+                    "Notlarımı kullan.", "Notlarımdan bilgi alma yöntemini anlat.", "“Notlarımı kullanma.” ifadesini de ekle.",
+                    "Notlarıma bakma demedim.", "“Kısa yaz. Notlarımı kullanma. Sonra özetle.” metnini çevir.",
+                    "Notlarımı kullanma hakkım var mı?", "Kayıtlarımdan bilgi al.", "Notlarımı kullanmadan önce yedekle.",
+                    "Bu notları kullanma, şunları kullan.", "Eski notlarımı kullanma. Yenilere bak.", "Toplantı notlarımı kullanma.",
+                    "Yalnız notlarımı kullanma, internete de bak.", "Notlarıma bakmadan cevap verme.",
+                    "Notlarımı kullanma, yedekleme ve arama adımlarını yaz.", "```\nNotlarımı kullanma.\n```\ndosyasını düzelt"))):
+            with self.subTest(prompt=prompt):
+                self.assertIn("sergi", self.ids(prompt, strict=False))  # a command searches anyway
+                turn = prompt_context(store, "claude", {"prompt": prompt}, 5000)
+                self.assertEqual([r["id"] for r in turn.delivered["records"]], ["sergi"] if notes else [])
+
     def test_a_passage_with_its_place_in_the_note(self):
         found = self.store.context_for("claude", "yedek anahtar komşu kimde", strict=True)
         self.assertEqual([r["id"] for r in found["records"]], ["c"])
@@ -136,6 +162,21 @@ class SearchTest(unittest.TestCase):
                     self.assertEqual(found[-1].get("text_truncated", False), LONG in text)
                 # Whoever ranks or sends the notes on asks without the diary.
                 self.assertEqual([r["id"] for r in self.store.candidates(question, strict=True)], ["eski"])
+
+    def test_a_diary_must_be_newer_than_the_decision_it_would_replace(self):
+        query = "Yelken bahar şenliği ödül töreni hangi gün?"
+        decision = "Yelken bahar şenliği ödül töreni pazar."
+        for text, day, expected in ((decision, "2026-04-02", "son"), (decision, "2026-04-04", "son"),
+                                    (decision, "2026-04-06", "daily/gun"),
+                                    ("Yelken şenliği ödül töreni çiçekleri alındı.", "2026-04-02", "daily/gun")):
+            with self.subTest(text=text, day=day):
+                self.setUp()
+                self.write("plan.md", "Yelken bahar şenliği ödül töreni. Yelken bahar şenliği ödül töreni cuma.",
+                           updated_at="2026-04-01")
+                self.write("son.md", text, updated_at="2026-04-04")
+                self.write("daily/gun.md", "Yelken bahar şenliği ödül töreni cumartesi.", updated_at=day)
+                self.assertEqual(self.ids(query, limit=2), ["plan", expected])
+                self.assertEqual(self.ids(query, limit=1), ["plan"])
 
     def test_daily_excerpt_prefers_heading_and_topic_words_over_filler_chatter(self):
         self.write("eski.md", "Bez torbalara Ketenim logosu 8 cm eninde, tam ortaya.", updated_at="2026-03-28")

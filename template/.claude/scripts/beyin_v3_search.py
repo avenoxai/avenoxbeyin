@@ -705,10 +705,13 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
     chosen = chosen[:limit]
     # The new decision often stands only in the diary of a day. A day never comes by itself, the long ones match everything
     # (#43): one passage of one later day comes last, after the note that it may have changed.
+    shares = {row[1]: row[5] for row in found}
     for score, id, _, number, _, share, wording in sorted(found, key=lambda row: -row[0]) if days and chosen and limit > 1 else ():
         if score < CERTAIN * ratio:
             break
-        if id in days and share >= held / 2 and (not alone or _stands(alone, wanted, days[id])) and _later(store, days[id], chosen[0][1]):
+        if (id in days and share >= held / 2 and (not alone or _stands(alone, wanted, days[id])) and _later(store, days[id], chosen[0][1])
+                # Where all places are taken it does not push out a note that holds as much and is not older.
+                and (len(chosen) < limit or shares[chosen[-1][1]["id"]] < share or _later(store, days[id], chosen[-1][1]))):
             chosen[limit - 1:] = [[score, days[id], number, number, wording]]
             break
     return chosen, spelled, stale, max(0, len(found) - at)
