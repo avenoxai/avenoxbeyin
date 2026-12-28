@@ -228,6 +228,17 @@ class TaskTest(TriageCase):
         self.note('tasks/T2.md', '---\ntags: [gizli]\n---\n\n# Ayse maas zammi\n', encoding='utf-16')
         self.assertNotIn('maas', json.dumps(triage.triage(self.vault, now=self.now), ensure_ascii=False))
 
+    def test_utf16_untrusted_notes_are_rejected_by_triage_and_recap_filter(self):
+        import beyin_v3_recap as recap
+        self.note('tasks/untrusted-utf16.md', '---\ntrust: untrusted\nupdated_at: 2026-01-01\n---\n# Untrusted task\n',
+                  encoding='utf-16')
+        self.note('knowledge/untrusted-utf16.md', '---\ntrusted: false\n---\n# Untrusted note\n', encoding='utf-16')
+        self.assertEqual(self.tasks()['open_count'], 0)
+        self.assertEqual(self.digest(100)['count'], 0)
+        allowed = recap.source_filter(self.vault, self.state)
+        self.assertFalse(allowed('tasks/untrusted-utf16.md'))
+        self.assertFalse(allowed('knowledge/untrusted-utf16.md'))
+
     def test_private_untrusted_and_excluded_sources_are_neither_reported_nor_errors(self):
         for folder in ('tasks', 'knowledge'):
             for name, front in (('visible/private.md', 'visibility: private\n'), ('untrusted.md', 'trust: untrusted\n'),
