@@ -747,6 +747,21 @@ log.apply_restore(engine, sys.argv[5], 'claude', 'internal', None, sys.argv[4])
                 self.assertEqual(versions[-1]['record']['source_sha256'], hashlib.sha256(raw).hexdigest())
         self.assertEqual(self.plan('--session', 'apply-session', '--apply', plan['plan_id'])['status'], 'already_applied')
 
+    def test_a_session_can_undo_again_after_its_own_undo(self):
+        before, session = self.modified('again', 'a'), ('--session', 'again')
+        self.create('notes/new.md', 'created', 'again')
+        for attempt in ('changed', 'changed', 'something else'):  # the same edit twice is still a new one
+            with self.subTest(attempt=attempt):
+                if not (self.vault / 'notes/new.md').exists():
+                    self.assertEqual([n['action'] for n in self.plan(*session)['notes']], ['already_at_target'])
+                    self.edit_as('notes/a.md', 'original', attempt, 'again')
+                    self.create('notes/new.md', 'created', 'again')
+                plan = self.plan(*session)
+                self.assertEqual({row['source']: row['action'] for row in plan['apply_actions']},
+                                 {'notes/a.md': 'restore', 'notes/new.md': 'archive'})
+                self.assertEqual(self.plan(*session, '--apply', plan['plan_id'])['status'], 'committed')
+                self.assertEqual({path.relative_to(self.vault).as_posix(): raw for path, raw in self.current().items()}, before)
+
     def test_undo_chain_stops_at_a_previous_private_record_with_the_same_writer(self):
         source = 'notes/replaced.md'
         self.create(source, 'former', 'same-writer', metadata=dict(id='former', visibility='private'))
