@@ -292,6 +292,23 @@ def _stale_report(items, now, stale_days, kind):
     return report
 
 
+def _closed_by_body(lines, closed):
+    """One `status: done` line closes a task. `Durum:` may also head a section or a sentence ("Durum: eski vana
+    sızdırıyor"), so it does only when every such line is a closed word, alone or with a date or an emoji."""
+    from beyin_v3 import _marker, _status_word
+    durum = []
+    for line in _unfenced_thread_lines(lines):  # four spaces or a tab: a code example, not task metadata
+        if not (match := re.match(r'(?i) {0,3}\**(status|durum)\**:\**\s*(\S.*)', line)):
+            continue
+        if match[1].lower() == 'status':
+            if _status_word({'status': match[2]}) in closed:
+                return True
+        else:
+            words = re.findall(r'[^\W\d_]+', _marker(match[2]))
+            durum.append(len(words) == 1 and words[0] in closed)
+    return bool(durum) and all(durum)
+
+
 def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path | None = None) -> dict:
     """Synced files change mtime. A task without a frontmatter date is undated."""
     from beyin_v3 import CLOSED_TASK_STATUSES, RETIRED_STATUSES, _status_word
@@ -324,10 +341,7 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
         if status in not_open:
             continue
         # Only legacy 'open' tasks may be closed by unindented body text.
-        if status == 'open' and any(
-                (match := re.match(r'(?i)status:\s*(.+)', line.strip()))
-                and _status_word({'kind': 'task', 'status': match[1]}) in not_open
-                for line in _unfenced_thread_lines(body.splitlines()) if not re.match(r' {4}| {0,3}\t', line)):
+        if status == 'open' and _closed_by_body(body.splitlines(), not_open):
             continue
 
         try:

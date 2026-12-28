@@ -192,13 +192,18 @@ class TaskTest(TriageCase):
                 ('structured', {'status': ['x', 'y'], 'durum': 'Kapalı'}, 'pending'),
                 ('empty', {'status': [], 'durum': 'Kapalı'}, 'pending'),  # an empty property is an unset one
                 ('body', {}, 'status: Tamamlandı'),
+                ('body-durum', {}, 'Durum: Tamamlandı'),
+                ('body-bold', {}, '**Durum:** ✅ Bitti (24.12.2026)'),
+                ('prose', {}, 'Durum: eski vana hâlâ sızdırıyor'),
+                ('sections', {}, '## Banyo\nDurum: Bitti\n## Mutfak\nDurum: Fayans bekleniyor'),
                 ('example', {}, '```text\nstatus: Tamamlandı\n```')):
             header = dict(head, title=name, updated_at='2026-09-01')
             self.note(f'tasks/{name}.md', '---\n' + json.dumps(header) + '\n---\n' + body)
-        self.assertEqual(self.stale_titles(), ['active', 'active-done', 'example', 'structured', 'waiting'])
-        self.assertEqual(self.tasks()['open_count'], 5)
+        self.assertEqual(self.stale_titles(), ['active', 'active-done', 'example', 'prose', 'sections', 'structured',
+                                               'waiting'])
+        self.assertEqual(self.tasks()['open_count'], 7)
         self.note('tasks/yaml.md', '---\ntitle: yaml\ndurum: Arşivlendi (2026-09-20)\n---\nBody\n')
-        self.assertEqual(self.tasks()['open_count'], 5)
+        self.assertEqual(self.tasks()['open_count'], 7)
 
     def test_titles_of_tasks_and_notes(self):
         folded = 'title: {}\n  Kira artış oranı\n  nasıl hesaplanır\n'
