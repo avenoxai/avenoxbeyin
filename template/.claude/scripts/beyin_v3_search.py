@@ -47,7 +47,7 @@ try:
     from beyin_v3 import _certified_map
 except ImportError:  # an older core has no certificate for sync's source map
     _certified_map = lambda db: None
-from beyin_v3_passage import (ACK_WORDS, FLOOR, LONG_CHARS, LONG_TERMS, META_CHARS, _CASE_SUFFIX, _CODE, _DATED,
+from beyin_v3_passage import (ACK_WORDS, FLOOR, LONG_CHARS, LONG_TERMS, META_CHARS, _CASE_SUFFIX, _CODE, _DATED, _GROUPED,
                               _compile_dotted_patterns, _dotted_match_score, _folded_identifiers, _path_key, _query_dotted_names,
                               _query_terms, _requested_name, note_name, pool, second_stems, settings, split_blocks,
                               written_names)
@@ -112,7 +112,7 @@ _REMEMBERED = re.compile(r"\b(?!(?:artik|plastik|klasik|otomatik|grafik|pratik|e
 INDEX = "search.sqlite3"
 # Another way to read words is another index: the version holds what this release makes of a few. Not the Unicode
 # version: with two Pythons on one computer each would build the index of the other again.
-_PROBE = "Kütüphanesindeki notlarımızı güncellediler, kutudakini; running tests İstanbul ŞEHİR 2026 kurulmalı D-68 2026_481 2026-12-03 3 ocakta lab 4 plan-2026-11-04 izni kağıdı kilide cüzdanını"
+_PROBE = "Kütüphanesindeki notlarımızı güncellediler, kutudakini; running tests İstanbul ŞEHİR 2026 kurulmalı D-68 2026_481 2026-12-03 3 ocakta lab 4 plan-2026-11-04 izni kağıdı kilide cüzdanını 18.500"
 PASSAGE = 900  # characters
 TEXT_CHARS = 3_600_000  # leading text of a note that is searched
 BITS = 13  # a passage is note << BITS | its number
@@ -164,7 +164,8 @@ def passages(record):
 
 def _counts(text):
     folded = _fold(text)
-    counts = _folded_counts(folded)
+    # The identifiers below include 18.500 as a whole. Only a separate 500 counts as 500.
+    counts = _folded_counts(_GROUPED.sub(" ", folded) if "." in folded else folded)
     for word in _folded_identifiers(folded):  # D-68 is one word more, D68
         counts.setdefault(word, 1)
     return counts

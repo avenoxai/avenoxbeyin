@@ -1091,6 +1091,17 @@ class SearchTest(unittest.TestCase):
         self.assertEqual(len(shown), 1)
         self.assertNotIn(secret, json.dumps(shown, ensure_ascii=False))
 
+    def test_a_group_of_digits_does_not_outrank_the_requested_amount(self):
+        self.write("yüksek.md", "Aidat 18.500 TL.")
+        self.write("ödeme.md", "Ek gider olarak 500 TL ikram verildi. Mayıs ayının sonunda ödendi.")
+        self.assertEqual(self.ids("500 TL", strict=False, limit=1), ["ödeme"])
+        self.assertEqual(self.ids("500", strict=False), ["ödeme"])
+        self.assertEqual(self.ids("Aidat 500"), [])
+        self.write("ikisi.md", "Bütçe 18.500.000 TL, 500 kiremit alındı.")
+        self.assertEqual(set(self.ids("500", strict=False)), {"ödeme", "ikisi"})
+        self.assertEqual(self.ids("18500", strict=False), ["yüksek"])
+        self.assertEqual(self.ids("18500000", strict=False), ["ikisi"])
+
     def test_grouped_number_in_strict_query_finds_dotted_amount(self):
         self.write("knowledge/Fatura.md", "Toplam tutar 18.500 TL olarak belirlendi.", title="Fatura")
         self.write("knowledge/DigerFatura.md", "Toplam tutar 185000 TL olarak belirlendi.", title="DigerFatura")
