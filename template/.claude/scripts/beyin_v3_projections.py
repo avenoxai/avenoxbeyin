@@ -1777,30 +1777,16 @@ def is_distilled_note(relative):
             not is_distillation_path_excluded(relative))
 
 
-_FRONTMATTER_CLOSE = re.compile(r'(?m)^---[ \t]*$')
-_FRONTMATTER_CLOSE_BYTES = re.compile(rb'(?m)^---[ \t]*\r?$')
-
-
-def _note_head(path):
+def _note_frontmatter(path):
     with path.open('rb') as handle:  # frontmatter only; a whole (possibly evicted) note is never read
         raw = handle.read(4096)
-        while (raw.removeprefix(b'\xef\xbb\xbf').startswith(b'---')
-               and not _FRONTMATTER_CLOSE_BYTES.search(raw, 3)
+        while (raw.removeprefix(b'\xef\xbb\xbf').startswith(b'---') and raw.find(b'\n---', 3) == -1
                and len(raw) < 1024 * 1024 and (more := handle.read(len(raw)))):
             raw += more
     from beyin_v3_hygiene import note_text
-    return note_text(raw)
-
-
-def _note_frontmatter(path):
-    head = _note_head(path)
-    if not head.startswith('---'):
-        return ''
-    first_end = head.find('\n')
-    if first_end == -1 or head[:first_end].strip() != '---':
-        return ''
-    close = _FRONTMATTER_CLOSE.search(head, first_end + 1)
-    return head[first_end:close.start()] if close else ''
+    head = note_text(raw)
+    end_idx = head.find('\n---', 3) if head.startswith('---') else -1
+    return head[3:end_idx] if end_idx != -1 else ''
 
 
 def is_distillation(vault, relative):
@@ -1814,7 +1800,7 @@ def is_distillation(vault, relative):
 
 def knowledge_freshness(vault, db, now=None):
     now = time.time() if now is None else now
-    from beyin_v3_hygiene import private_note, sensitive_source
+    from beyin_v3_hygiene import note_text, private_note, sensitive_source
     from beyin_v3_index import path_excluded
     vault = Path(vault)
     excluded = _excluded_keys(db) if db is not None else (frozenset(), frozenset())
@@ -1846,10 +1832,11 @@ def knowledge_freshness(vault, db, now=None):
                 latest_mtime = mtime
                 latest_source, latest_path = relative, path
 
-    if latest_path is not None:
+    if latest_path:
         try:
-            if private_note(_note_head(latest_path)):
-                latest_source = None  # the date is enough; doctor does not name a private note
+            with latest_path.open('rb') as handle:  # not the header cut above: one that never closes is private too
+                if private_note(note_text(handle.read(1024 * 1024))):
+                    latest_source = None  # the date is enough; doctor does not name a private note
         except OSError:
             latest_source = None
     total = since = 0
