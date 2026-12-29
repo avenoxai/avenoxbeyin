@@ -414,6 +414,13 @@ class ResolveTest(LintVault):
                          [(1, 'missing.md', 'markdown'), (2, 'gone.png', 'embed'),
                           (3, 'absent.png', 'embed'), (3, 'other.md', 'markdown')])
 
+    def test_link_labels_preserve_brackets_and_filter_each_destination_separately(self):
+        text = ('[See [1]](source.md) [![icon](logo.png)](https://example.org) '
+                '[![badge](https://example.org/image)](start.md) '
+                '[outer [inner](inside.md)](not-a-link.md) `[![fake](x.png)](ignored.md)`')
+        self.assertEqual([(r['file_target'], r['is_embed']) for r in linter.extract_markdown_links(text)],
+                         [('source.md', False), ('logo.png', True), ('start.md', False), ('inside.md', False)])
+
     def test_image_without_alt_text_is_checked_like_a_named_image(self):
         report = self.lint({
             'notes/Plan.md': '# Plan\n![](Şema.png)\n![](<Ekran görüntüsü.png>)\n'
