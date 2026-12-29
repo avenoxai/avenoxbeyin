@@ -1093,7 +1093,7 @@ def without_v2_window(text):
 # Start at the beginning of a whitespace run to keep the scan linear.
 # `- **kural:** ... **neden:** ...`: when the rules do not fit their share of the opening, the reasons
 # go first so more rules arrive whole. `(?<![ \t])` keeps the scan of a long run of blanks linear.
-REASON = _pattern(r'(?:\n[ \t]*|(?<![ \t])[ \t]*)\*\*(?:neden|gerekçe|gerekce|why|reason)(?::\*\*|\*\*:)'
+REASON = _pattern(r'(?:\n[ \t]*|(?<![ \t])[ \t]*)\*\*(?:neden|gerekçe|gerekc\u0327?e|why|reason)(?::\*\*|\*\*:)'
                     r'.*?(?=\n[ \t]*(?:[-*+][ \t]|\d+[.)][ \t]|#)|\n[ \t]*\n|\n?\Z)', re.S | re.I)
 
 
