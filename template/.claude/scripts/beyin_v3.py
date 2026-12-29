@@ -2649,8 +2649,21 @@ def _locate_matching_passage(text, query, project=None, reach=0):
         vocabulary = _tokens(text)
         roots = _query_roots(terms, lambda token: int(token in vocabulary), ignored)
 
-        def overlap(value):
+        # Word splitting loses the suffix of AB42.1 in a pasted product URL.
+        # Keep the full identifier as a single extra term for both block and window selection.
+        variants = set(re.findall(r"(?i)(?:[?&](?:id|v)=|\s)([\w-]*[a-z][\w-]*\d(?:\.\d+)+)(?![\w.-])", query)) if '://' in query else set()
+        variant = next(iter(variants)) if len(variants) == 1 else None
+        if variant:
+            terms = terms | {variant}
+
+        def excerpt_terms(value):
             tokens = _tokens(value)
+            if variant and re.search(r'(?<![\w.-])' + re.escape(variant) + r'(?![\w.-])', value):
+                tokens.add(variant)
+            return tokens
+
+        def overlap(value):
+            tokens = excerpt_terms(value)
             return sum(term in tokens or roots.get(term) in tokens for term in terms)
 
         best_score = 0
@@ -2667,7 +2680,7 @@ def _locate_matching_passage(text, query, project=None, reach=0):
             wanted = terms | set(roots.values())
             found = [(start + word.start(), start + word.end(), matched)
                      for word in re.finditer(r'\S+', text[start:end])
-                     if (matched := _tokens(word.group()) & wanted)]
+                     if (matched := excerpt_terms(word.group()) & wanted)]
             found = sorted(found + [case for case in cases if start <= case[0] < end], key=lambda hit: hit[0])
             span = _best_span(found, max(reach, MIN_CONTEXT_TEXT // 2))
             return start, end, sum(span or best_span) // 2
