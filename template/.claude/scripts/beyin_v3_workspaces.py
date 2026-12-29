@@ -780,6 +780,8 @@ def manage(vault_root, action, workspace_id=None, name=None, kind=None, descript
         return {"status": "ok", "action": "list", "workspaces": workspaces, "count": len(workspaces)}
     if action not in ("inspect", "create", "connect", "disconnect", "archive", "unarchive", "plan", "provision"):
         raise ValueError(f"unknown workspace action: {action}")
+    if dry_run and action not in ("inspect", "plan", "provision"):
+        raise ValueError(f"workspace {action} does not support --dry-run; use workspace plan to preview provisioning")
     needs_source = action in ("connect", "disconnect")
     if not workspace_id or needs_source and not source:
         raise ValueError(f"workspace {action} requires workspace ID" + (" and --source" if needs_source else ""))
