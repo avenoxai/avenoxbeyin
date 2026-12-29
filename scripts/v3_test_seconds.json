@@ -945,6 +945,7 @@
 "v3_yakala_windows_test.py": 13.8,
 "v3_yakala_windows_venv_test.py": 0.4,
 "v3_yakala_worker_card_guard_test.py": 1.7,
-"v3_yakala_write_confinement_test.py": 0.4
+"v3_yakala_write_confinement_test.py": 0.4,
+"v3_zz_win_yakala_test.py": 0.1
 }
 }
