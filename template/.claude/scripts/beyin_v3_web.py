@@ -136,10 +136,10 @@ _TURKISH_FOLD = str.maketrans('ıİğĞüÜşŞöÖçÇ', 'iigguussoocc')
 def _snippet(text, query, width=240):
     text = unicodedata.normalize('NFC', ' '.join(str(text or '').split()))
     folded = text.translate(_TURKISH_FOLD)
-    query = unicodedata.normalize('NFC', query)
+    query = unicodedata.normalize('NFC', ' '.join(query.split()))
     words = [word for word in re.findall(r'\w+', query) if len(word) >= 2]
     words.sort(key=len, reverse=True)
-    if len(words) > 1:
+    if query and words and query != words[0]:
         words.insert(0, query)  # Prefer the full date or phrase over an earlier match for one part.
     match = None
     for word in words:

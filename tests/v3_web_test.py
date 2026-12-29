@@ -790,6 +790,14 @@ class WebSnippetTest(unittest.TestCase):
         text = 'Şube bilgileri. ' + 'Etkinlik notları. ' * 30 + 'Sergi açılışı cuma günü.'
         self.assertEqual(web._snippet(text, 'sube acilisi'), web._snippet(text, 'acilisi'))
 
+    def test_short_date_and_spaced_phrase_keep_their_target_in_view(self):
+        for query, earlier, target in [('5 Nisan', '2 Nisan', '5 Nisan'),
+                                       ('2026-4-1', '2026-2-1', '2026-4-1'),
+                                       ('bilet  iadesi', 'ürün iadesi', 'bilet iadesi')]:
+            with self.subTest(query=query):
+                text = earlier + ' ayrıntıları. ' + 'Geçmiş görüşme. ' * 30 + target + ' onaylandı.'
+                self.assertIn(target + ' onaylandı.', web._snippet(text, query))
+
     def test_late_match_keeps_the_whole_text_when_it_fits(self):
         for count in (10, 23):
             with self.subTest(count=count):
