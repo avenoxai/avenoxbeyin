@@ -32,6 +32,7 @@ import ipaddress
 import socket
 from contextlib import contextmanager, nullcontext, suppress
 from datetime import datetime
+import functools
 import json
 import os
 from pathlib import Path, PureWindowsPath
@@ -3644,13 +3645,11 @@ def windows_context(read_url=True):
     try:
         user32 = _native('user32')
         window = user32.GetForegroundWindow()
-        title = _win_title(window)
-        pid = wintypes.DWORD()
-        user32.GetWindowThreadProcessId(window, ctypes.byref(pid))
-        path = _win_process_path(pid.value)
+        title, pid = _win_title(window), _win_window_pid(user32, window)
+        path = _win_process_path(pid)
         name = _extracted_unicode(Path(path).stem) if path else None
         context = {'uygulama': name, 'pencere': title, 'hwnd': int(window or 0), 'schema': 2,
-                   'pid': pid.value, 'pano_sira': _clipboard_sequence()}
+                   'pid': pid, 'pano_sira': _clipboard_sequence()}
         point = wintypes.POINT()
         if user32.GetPhysicalCursorPos(ctypes.byref(point)):
             context['imlec'] = [point.x, point.y]  # where the pointer was when the key went down
@@ -3661,6 +3660,14 @@ def windows_context(read_url=True):
         return context
     except Exception:
         return {}
+
+
+def _win_window_pid(user32, hwnd):
+    """The process that owns a window; 0 for a window that is gone."""
+    import ctypes
+    pid = ctypes.c_uint32()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return pid.value
 
 
 def _win_process_path(pid):
@@ -3692,25 +3699,13 @@ def _com_call(obj, index, *args, argtypes=(), restype=None):
     return ctypes.WINFUNCTYPE(restype or ctypes.HRESULT, ctypes.c_void_p, *argtypes)(vtable[index])(obj, *args)
 
 
-def _uia_types():
-    import ctypes
-    GUID = _win_abi_types().GUID
-
-    class VARIANT(ctypes.Structure):
-        _fields_ = [('vt', ctypes.c_ushort), ('r1', ctypes.c_ushort), ('r2', ctypes.c_ushort), ('r3', ctypes.c_ushort),
-                    ('v1', ctypes.c_void_p), ('v2', ctypes.c_void_p)]
-
-    return GUID, VARIANT, lambda text: _abi_guid(text, GUID)
-
-
 class _UIAutomation:
     """Own UI Automation references before the native calls, including partial failures."""
 
     def __enter__(self):
         import ctypes
         self.C = C = ctypes
-        _, self.VARIANT, self.guid = _uia_types()
-        self.client, self.owned = None, []
+        self.VARIANT, self.client, self.owned = _win_abi_types().VARIANT, None, []
         self.auto, self.ole = _native(C.windll.oleaut32), _native(C.windll.ole32)
         self.started = self.ole.CoInitializeEx(None, 0) >= 0  # MTA; even S_FALSE requires CoUninitialize
         return self
@@ -3740,8 +3735,8 @@ class _UIAutomation:
             return None
         self.client = self._output()
         self.C.oledll.ole32.CoCreateInstance(
-            self.C.byref(self.guid('ff48dba4-60ef-4201-aa87-54103eef594e')), None, 1,
-            self.C.byref(self.guid('30cbe57d-d9d0-452a-ab13-7ac5ac4825ee')), self.C.byref(self.client))
+            self.C.byref(_abi_guid('ff48dba4-60ef-4201-aa87-54103eef594e')), None, 1,
+            self.C.byref(_abi_guid('30cbe57d-d9d0-452a-ab13-7ac5ac4825ee')), self.C.byref(self.client))
         return self._get(self.client, 6, wintypes.HWND(window), argtypes=(wintypes.HWND,))  # ElementFromHandle
 
     def condition(self, ident, value):
@@ -3912,8 +3907,8 @@ def _opera_renderer(window):
     user = _native('user32')
     if not window or not user.IsWindow(window) or user.GetForegroundWindow() != window or user.IsHungAppWindow(window):
         return None
-    owner = W.DWORD()
-    if not user.GetWindowThreadProcessId(window, C.byref(owner)) or not owner.value:
+    owner = _win_window_pid(user, window)
+    if not owner:
         return None
     found, invalid = [], []
 
@@ -3924,9 +3919,7 @@ def _opera_renderer(window):
         user.GetClassNameW(child, name, len(name))
         if name.value != 'Chrome_RenderWidgetHostHWND':
             return True
-        pid = W.DWORD()
-        user.GetWindowThreadProcessId(child, C.byref(pid))
-        if not user.IsChild(window, child) or user.GetAncestor(child, 2) != window or pid.value != owner.value:
+        if not user.IsChild(window, child) or user.GetAncestor(child, 2) != window or _win_window_pid(user, child) != owner:
             invalid.append(True)
         else:
             found.append(int(child))
@@ -3936,7 +3929,7 @@ def _opera_renderer(window):
     user.EnumChildWindows(window, callback, 0)
     if invalid or len(found) != 1 or user.GetForegroundWindow() != window:
         return None
-    return found[0], owner.value
+    return found[0], owner
 
 
 def _opera_url(value):
@@ -3952,9 +3945,7 @@ def _msaa_document(window):
     """Read only the renderer document itself. MSAA slots 10/11/13/14 are name, value, role and state."""
     import ctypes as C
     from ctypes import wintypes as W
-    GUID, VARIANT, guid = _uia_types()
-    iid = guid('618736e0-3c3d-11cf-810c-00aa00389b71')
-    out = C.POINTER(C.c_void_p)
+    VARIANT, iid = _win_abi_types().VARIANT, _abi_guid('618736e0-3c3d-11cf-810c-00aa00389b71')
     ole, auto, access = _native(C.windll.ole32), _native(C.windll.oleaut32), _native(C.windll.oleacc)
     started = ole.CoInitializeEx(None, 0)
     if started < 0:
@@ -3973,7 +3964,7 @@ def _msaa_document(window):
     def text(slot):
         value = C.c_void_p()
         try:
-            hr = _com_call(obj, slot, child, C.byref(value), argtypes=(VARIANT, out))
+            hr = _com_call(obj, slot, child, C.byref(value), argtypes=(VARIANT, C.POINTER(C.c_void_p)))
             return C.wstring_at(value) if hr >= 0 and value else ''
         finally:
             if value:
@@ -4055,56 +4046,31 @@ def _win_document_identity(window, app):
     user = _native('user32')
     if not user.IsWindow(window) or user.IsHungAppWindow(window) or user.GetForegroundWindow() != window:
         return None
-    name, pid = C.create_unicode_buffer(256), C.c_uint32()
+    name = C.create_unicode_buffer(256)
     user.GetClassNameW(window, name, len(name))
     if app in WIN_GECKO and name.value != 'MozillaWindowClass':
         return None
-    if not user.GetWindowThreadProcessId(window, C.byref(pid)) or not pid.value:
+    pid = _win_window_pid(user, window)
+    if not pid:
         return None
-    path = (_win_process_path(pid.value) or '').replace('/', '\\').lower()
+    path = (_win_process_path(pid) or '').replace('/', '\\').lower()
     if ntpath.splitext(ntpath.basename(path))[0] != app:
         return None
     # Other applications also call their executable browser.exe. Do not enable them by name.
     if app == 'browser' and not path.endswith('\\yandexbrowser\\application\\browser.exe'):
         return None
-    return (window, pid.value, name.value, path) if user.GetForegroundWindow() == window else None
-
-
-def _win_msaa_types(pointer_type=None):
-    """oleacc.h/oaidl.h layouts; fixed-width LONG works in non-Windows ABI model tests too."""
-    import ctypes as C
-    from types import SimpleNamespace
-    pointer_type = pointer_type or C.c_void_p
-
-    class RECORD(C.Structure):
-        _fields_ = [('v1', pointer_type), ('v2', pointer_type)]
-
-    class PAYLOAD(C.Union):
-        _anonymous_ = ('record',)
-        # VT_RECORD needs two pointers. Scalar variants keep 64-bit alignment on Win32 too.
-        _fields_ = [('record', RECORD), ('scalar', C.c_uint64)]
-
-    class VARIANT(C.Structure):
-        _anonymous_ = ('payload',)
-        _fields_ = [('vt', C.c_uint16), ('r1', C.c_uint16), ('r2', C.c_uint16), ('r3', C.c_uint16),
-                    ('payload', PAYLOAD)]
-
-    class POINT(C.Structure):
-        _fields_ = [('x', C.c_int32), ('y', C.c_int32)]
-
-    return SimpleNamespace(VARIANT=VARIANT, POINT=POINT)
+    return (window, pid, name.value, path) if user.GetForegroundWindow() == window else None
 
 
 class _WindowsMSAA:
     """Retain each IAccessible reference until close so IUnknown identities cannot be reused."""
     def __init__(self):
         import ctypes as C
-        self.C, self.T = C, _win_msaa_types()
-        self.GUID, _, guid = _uia_types()
+        self.C, self.T = C, _win_abi_types()
         self.owned, self.identities = [], {}
         self.ole, self.auto, self.access = _native('ole32'), _native('oleaut32'), _native('oleacc')
-        self.iid = guid('618736e0-3c3d-11cf-810c-00aa00389b71')
-        self.unknown_iid = guid('00000000-0000-0000-c000-000000000046')
+        self.iid = _abi_guid('618736e0-3c3d-11cf-810c-00aa00389b71')
+        self.unknown_iid = _abi_guid('00000000-0000-0000-c000-000000000046')
         self.started = self.ole.CoInitializeEx(None, 0)
         if self.started < 0:
             raise OSError('msaa-init')
@@ -4128,7 +4094,7 @@ class _WindowsMSAA:
         C = self.C
         obj = self._output()
         hr = _com_call(dispatch, 0, C.byref(iid or self.iid), C.byref(obj),
-                       argtypes=(C.POINTER(self.GUID), C.POINTER(C.c_void_p)))
+                       argtypes=(C.POINTER(self.T.GUID), C.POINTER(C.c_void_p)))
         if hr != 0 or not obj:
             raise OSError('msaa-interface')
         return obj
@@ -4281,7 +4247,7 @@ def _gecko_document(provider, root, limit=512):
 def _win_pointer_in_window(window, at=None):
     """A physical point owned by this browser, before calling the global MSAA hit tester."""
     import ctypes as C
-    user, point = _native('user32'), _win_msaa_types().POINT()
+    user, point = _native('user32'), _win_abi_types().POINT()
     if at is None:
         if not user.GetPhysicalCursorPos(C.byref(point)):
             return None
@@ -4467,17 +4433,13 @@ def _win_page_title(window_title, app):
 
 
 def _win_foreground(context):
-    import ctypes
     user32 = _native('user32')
     front = user32.GetForegroundWindow() or 0
     if context.get('hwnd'):
         if front != context['hwnd']:
             return 0
-        if context.get('pid'):
-            pid = ctypes.c_uint32()
-            user32.GetWindowThreadProcessId(front, ctypes.byref(pid))
-            if pid.value != context['pid']:
-                return 0
+        if context.get('pid') and _win_window_pid(user32, front) != context['pid']:
+            return 0
         return front
     return front if context.get('pencere') and _win_title(front) == context['pencere'] else 0
 
@@ -4961,7 +4923,6 @@ def _find_recall_window(pid, user32=None):
     if type(pid) is not int or pid <= 0:
         return None
     try:
-        import ctypes
         user32 = user32 or _native('user32')
         prev, seen = None, set()
         for _ in range(64):
@@ -4972,9 +4933,7 @@ def _find_recall_window(pid, user32=None):
             prev = hwnd
             if not user32.IsWindowVisible(hwnd):
                 continue
-            actual = ctypes.c_uint32()
-            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(actual))
-            if actual.value == pid:
+            if _win_window_pid(user32, hwnd) == pid:
                 return hwnd
         return None
     except (AttributeError, OSError, TypeError, ValueError):
@@ -7608,6 +7567,7 @@ WGC_SLOTS = {
 }
 
 
+@functools.cache  # one GUID class for every caller: ctypes compares the classes
 def _win_abi_types():
     """Fixed-width Windows types, also inspectable on a non-Windows test host."""
     import ctypes as C
@@ -7631,7 +7591,23 @@ def _win_abi_types():
     class MAPPED(C.Structure):
         _fields_ = [('pData', C.c_void_p), ('RowPitch', C.c_uint32), ('DepthPitch', C.c_uint32)]
 
-    return SimpleNamespace(GUID=GUID, SIZE=SIZE, TEXTURE=TEXTURE, MAPPED=MAPPED)
+    class RECORD(C.Structure):
+        _fields_ = [('v1', C.c_void_p), ('v2', C.c_void_p)]
+
+    class PAYLOAD(C.Union):
+        _anonymous_ = ('record',)
+        # VT_RECORD needs two pointers. Scalar variants keep 64-bit alignment on Win32 too.
+        _fields_ = [('record', RECORD), ('scalar', C.c_uint64)]
+
+    class VARIANT(C.Structure):
+        _anonymous_ = ('payload',)
+        _fields_ = [('vt', C.c_uint16), ('r1', C.c_uint16), ('r2', C.c_uint16), ('r3', C.c_uint16),
+                    ('payload', PAYLOAD)]
+
+    class POINT(C.Structure):
+        _fields_ = [('x', C.c_int32), ('y', C.c_int32)]
+
+    return SimpleNamespace(GUID=GUID, SIZE=SIZE, TEXTURE=TEXTURE, MAPPED=MAPPED, VARIANT=VARIANT, POINT=POINT)
 
 
 def _abi_call(obj, slot, types=(), args=(), result='hr'):
@@ -7646,9 +7622,9 @@ def _abi_call(obj, slot, types=(), args=(), result='hr'):
     return returned
 
 
-def _abi_guid(text, cls=None):
+def _abi_guid(text):
     import uuid
-    return (cls or _win_abi_types().GUID).from_buffer_copy(uuid.UUID(text).bytes_le)
+    return _win_abi_types().GUID.from_buffer_copy(uuid.UUID(text).bytes_le)
 
 
 def _abi_query(obj, iid):
@@ -7728,7 +7704,7 @@ class _WGCSession:
         out = self.scope.out()
         try:
             self._check(self.combase.WindowsCreateString(name, len(name), C.byref(string)))
-            guid = _abi_guid(WGC_IIDS[iid], self.types.GUID)
+            guid = _abi_guid(WGC_IIDS[iid])
             self._check(self.combase.RoGetActivationFactory(string, C.byref(guid), C.byref(out)))
             if not out:
                 raise OSError('NULL activation factory')
@@ -7765,7 +7741,7 @@ class _WGCSession:
             self.rt_device = self.scope.own(_abi_query(inspectable, WGC_IIDS['IDirect3DDevice']), True)
             interop = self._factory('Windows.Graphics.Capture.GraphicsCaptureItem', 'IGraphicsCaptureItemInterop')
             self.item = self.scope.out()
-            iid = _abi_guid(WGC_IIDS['IGraphicsCaptureItem'], T.GUID)
+            iid = _abi_guid(WGC_IIDS['IGraphicsCaptureItem'])
             _abi_call(interop, WGC_SLOTS['CreateForWindow'], (void, C.POINTER(T.GUID), out),
                       (self.hwnd, C.byref(iid), C.byref(self.item)))
             size = T.SIZE()
@@ -7803,7 +7779,7 @@ class _WGCSession:
                 _abi_call(frame, WGC_SLOTS['Surface'], (out,), (C.byref(surface),))
                 access = frame_scope.own(_abi_query(surface, WGC_IIDS['IDirect3DDxgiInterfaceAccess']))
                 texture = frame_scope.out()
-                iid = _abi_guid(WGC_IIDS['ID3D11Texture2D'], T.GUID)
+                iid = _abi_guid(WGC_IIDS['ID3D11Texture2D'])
                 _abi_call(access, WGC_SLOTS['GetInterface'], (C.POINTER(T.GUID), out), (C.byref(iid), C.byref(texture)))
                 desc = T.TEXTURE()
                 _abi_call(texture, WGC_SLOTS['GetDesc'], (C.POINTER(T.TEXTURE),), (C.byref(desc),), result='void')
@@ -7943,10 +7919,7 @@ class _JsonPipe:
 
 
 def _windows_window_owner(hwnd, pid):
-    import ctypes as C
-    actual = C.c_uint32()  # stays 0 for a window that is gone
-    _native('user32').GetWindowThreadProcessId(hwnd, C.byref(actual))
-    return actual.value == pid
+    return _win_window_pid(_native('user32'), hwnd) == pid
 
 
 class _WindowsPopupTransientError(ValueError):
@@ -11075,7 +11048,7 @@ def _agent_write_toast_shortcut(path, target, arguments, working_directory):
     GUID, text = _win_abi_types().GUID, C.c_wchar_p
 
     def guid(value):
-        return C.byref(_abi_guid(value, GUID))
+        return C.byref(_abi_guid(value))
 
     class PROPERTYKEY(C.Structure):
         _fields_ = [('fmtid', GUID), ('pid', C.c_uint32)]
@@ -11100,7 +11073,7 @@ def _agent_write_toast_shortcut(path, target, arguments, working_directory):
             _abi_call(link, 7, (text,), ('Beyin Yakala ajan bildirimleri',))  # SetDescription
             _abi_call(link, 15, (C.c_int32,), (7,))  # SetShowCmd: SW_SHOWMINNOACTIVE
             store = owned.own(_abi_query(link, '886d8eeb-8cf2-4446-8d02-cdba1dbdcf99'))  # IPropertyStore
-            key = PROPERTYKEY(_abi_guid('9f4c2855-9f79-4b39-a8d0-e1d42de1d5f3', GUID), 5)
+            key = PROPERTYKEY(_abi_guid('9f4c2855-9f79-4b39-a8d0-e1d42de1d5f3'), 5)
             name = C.create_unicode_buffer(AGENT_TOAST_AUMID)
             value = PROPVARIANT(vt=31, text=C.addressof(name))  # VT_LPWSTR
             _abi_call(store, 6, (C.POINTER(PROPERTYKEY), C.POINTER(PROPVARIANT)), (C.byref(key), C.byref(value)))
