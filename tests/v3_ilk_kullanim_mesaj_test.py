@@ -477,7 +477,7 @@ class HelpTest(InstalledCase):
                 self.assertEqual((done.returncode, done.stdout), (2, b''))
                 self.assertIn(f'{PY} beyin.py {meant}', text)
                 self.assertNotIn('homepage-create', text)
-        self.assertIn('beyin.py homepage-create', entry.unknown_command_lines('homepage-creat')[0])
+        self.assertIn('beyin.py homepage-create', self.run_beyin('homepage-creat').stderr.decode('utf-8').splitlines()[0])
         self.assertNotIn('demek istediniz', self.beyin('qqqqqq', code=2))
 
     def test_the_turkish_names_run_the_same_commands(self):
