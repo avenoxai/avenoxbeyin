@@ -23,6 +23,7 @@ if __name__ == '__main__' and sys.path and not getattr(sys.flags, 'safe_path', F
     else:
         sys.path.append(_folder)
     del _guarded, _folder, _first
+sys.dont_write_bytecode = True  # before the first import: no __pycache__ in the vault
 import base64
 import contextlib
 import glob
@@ -53,8 +54,6 @@ except ImportError:  # an older one or none beside this file (interrupted update
 
     def remove_file(path, **_):
         Path(path).unlink(missing_ok=True)
-
-sys.dont_write_bytecode = True
 
 EVENTS = ('SessionStart', 'Stop', 'PreCompact', 'SessionEnd')
 # Edit observation for the Stop receipt reminder. No --event choice: an older bridge would refuse it.
@@ -1201,7 +1200,7 @@ function runHook(_state, { hook_event_name, session_id, cwd }) {
   return new Promise((resolve) => {
     try {
       const child = execFile(bridge.python, bridge.command, { timeout: TIMEOUT, maxBuffer: 4 * 1024 * 1024, windowsHide: true,
-        env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONDONTWRITEBYTECODE: "1" } },
+        env: { ...process.env, PYTHONIOENCODING: "utf-8" } },
         (error, stdout) => {
           try {
             const text = error ? "" : JSON.parse(String(stdout || "{}"))?.hookSpecificOutput?.additionalContext
