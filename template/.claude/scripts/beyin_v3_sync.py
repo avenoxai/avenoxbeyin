@@ -1679,7 +1679,7 @@ class SyncEngine:
                                               'file sync conflict copy; merge both versions into the original, '
                                               'then move the copy out of the vault', Path(directory) / name)
                     # The copy can be older than the private mark: also ask the note whose name it carries.
-                    stems = [name[:mark.start()] for mark in re.finditer(r' ?\(|\.sync-|_conflict-', name)]
+                    stems = [name[:mark.start()] for mark in re.finditer(r' ?\(|\.sync-|_conflict-', name, re.IGNORECASE)]
                     keys = {unicodedata.normalize(form, stem + '.md').casefold() for stem in stems for form in ('NFC', 'NFD')}
                     if any(self._name_hidden(Path(directory), siblings[key]) for key in keys & siblings.keys()):
                         warning['hidden'] = True
