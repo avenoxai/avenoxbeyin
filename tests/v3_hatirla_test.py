@@ -1,7 +1,7 @@
 """Owner search, copy and release log. Real clipboard only on opted-in Macs and Windows."""
 import contextlib
 import ctypes
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import inspect
 import json
 import os
@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 import types
 import unittest
@@ -21,11 +22,13 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import beyin_v3_files  # noqa: E402
 import beyin_v3_hatirla as hatirla  # noqa: E402
 import beyin_v3_sync  # noqa: E402
 import beyin_v3_yakala as yakala  # noqa: E402
-from v3_in_process import as_text, beyin_here, run_here  # noqa: E402
-from v3_package_helpers import ScratchDirectory, inherited_env, isolate_user_state, run_installer  # noqa: E402
+from v3_file_writes_test import refusal, _Windows  # noqa: E402
+from v3_in_process import as_text, beyin_here, install_here, run_here  # noqa: E402
+from v3_package_helpers import ScratchDirectory, inherited_env, isolate_user_state  # noqa: E402
 import v3_yakala_pano_test as pano  # noqa: E402  (the scripted tkinter stand-in)
 
 isolate_user_state(yakala)
@@ -854,7 +857,7 @@ class InstalledEntryTest(unittest.TestCase):
         (self.stub / 'tkinter').mkdir(parents=True)
         self.env = inherited_env(BEYIN_V3_NO_SPAWN='1', PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8',
                                  HOME=str(root / 'home'), APPDATA=str(root / 'appdata'))
-        installed = run_installer(self.vault, self.state, self.env, timeout=120, text=True)
+        installed = install_here(self.vault, self.state, self.env)
         self.assertEqual(installed.returncode, 0, installed.stderr)
 
     def entry(self, *args, **extra):
@@ -881,7 +884,8 @@ class InstalledEntryTest(unittest.TestCase):
     def test_a_synced_decision_is_found_selected_copied_and_logged(self):
         path, meta, body = DECISION_NOTE
         note(self.vault / path, {'kind': 'note', 'visibility': 'internal', **meta}, body)
-        self.entry('sync')
+        sync_done = beyin_here(self.vault, self.env, 'sync')
+        self.assertEqual(sync_done.returncode, 0, sync_done.stderr)
         seen, pasted = self.recall(QUERY)
         self.assertTrue(seen['rows'][0].startswith('  Festival yaka kartı'))
         self.assertIn('Kaynak: Festival yaka kartı · 300-Projects/Festival/Kararlar.md', seen['labels'])
@@ -905,6 +909,275 @@ class InstalledEntryTest(unittest.TestCase):
         self.assertEqual(answer['status'], 'kullanilamaz')
         self.assertIn('tkinter', answer['neden'])
         self.assertEqual(tree(self.vault, self.state), before)
+
+
+class LogTest(unittest.TestCase):
+    RESULT = {'id': 'festival-karar', 'surum': 'h' * 64}
+
+    def setUp(self):
+        self.state = Path(self.enterContext(ScratchDirectory())).resolve() / 'state'
+        self.state.mkdir()
+        self.path = hatirla.log_path(self.state)
+
+    def release(self, result=RESULT):
+        hatirla.settle(self.state, hatirla.reserve(self.state, result), hatirla.COPIED)
+
+    def lines(self):
+        return log_lines(self.state)
+
+    def test_an_id_with_a_unicode_line_separator_keeps_one_line(self):
+        self.release(dict(self.RESULT, id='kart\u2028iki'))
+        self.assertEqual([(e['kayit'], e['eylem']) for e in self.lines()], [('kart\u2028iki', 'panoya_kopyalandi')])
+
+    def test_the_first_copy_makes_its_folder_entry_durable(self):
+        flushed, real = [], hatirla._fsync_directory
+        with patch.object(hatirla, '_fsync_directory', lambda folder: flushed.append(folder) or real(folder)):
+            hatirla.reserve(self.state, self.RESULT)
+        self.assertEqual(flushed[0], self.state)
+        self.assertIn(self.path.parent, flushed)
+
+    def test_copy_waits_for_a_slow_log_writer(self):
+        slow, clock = contextlib.ExitStack(), [0.0]
+        slow.enter_context(hatirla._locked(self.path))
+        self.addCleanup(slow.close)
+
+        def sleep(seconds):
+            clock[0] += seconds
+            if clock[0] >= 6:
+                slow.close()
+        with patch.object(hatirla, 'time', types.SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep)):
+            self.release()
+        self.assertGreaterEqual(clock[0], 6)
+        self.assertEqual([entry['eylem'] for entry in self.lines()], ['panoya_kopyalandi'])
+
+    def test_two_windows_keep_each_others_lines(self):
+        errors = []
+
+        def many():
+            try:
+                for _ in range(15):
+                    self.release()
+            except Exception as exc:  # pragma: no cover - reported below
+                errors.append(exc)
+        threads = [threading.Thread(target=many) for _ in range(3)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(60)
+        self.assertEqual(errors, [])
+        entries = self.lines()
+        self.assertEqual((len(entries), {e['eylem'] for e in entries}), (45, {'panoya_kopyalandi'}))
+        self.assertEqual(len({e['islem'] for e in entries}), 45)
+
+    def test_log_retention_on_the_next_copy(self):
+        self.path.parent.mkdir()
+        now = datetime(2026, 11, 29, 12, tzinfo=timezone.utc)
+        old = {'zaman': (now - timedelta(days=hatirla.LOG_DAYS + 1)).isoformat(), 'eylem': 'panoya_kopyalandi'}
+        fresh = [json.dumps({'zaman': (now - timedelta(minutes=i)).isoformat(), 'eylem': 'panoya_kopyalandi', 'n': i})
+                 for i in range(hatirla.LOG_KEEP + 30, 0, -1)]
+        self.path.write_text('\n'.join([json.dumps(old)] + fresh) + '\n', encoding='utf-8')
+        hatirla.reserve(self.state, self.RESULT, now=now)
+        lines = self.path.read_text(encoding='utf-8').splitlines()
+        self.assertEqual(json.loads(lines[-1])['kayit'], 'festival-karar')
+        self.assertEqual(json.loads(lines[0])['n'], hatirla.LOG_KEEP - 1)
+        self.assertNotIn(json.dumps(old), lines)
+        self.assertEqual(sorted(p.name for p in self.path.parent.iterdir()), [self.path.name, self.path.name + '.lock'])
+
+    def test_a_live_reservation_outlasts_later_copies_and_settles_only_itself(self):
+        waiting = hatirla.reserve(self.state, self.RESULT)
+        with patch.object(hatirla, 'LOG_KEEP', 20):
+            for _ in range(30):
+                self.release()
+        self.assertIn(waiting, [e['islem'] for e in self.lines()])
+        hatirla.settle(self.state, waiting, hatirla.COPIED)
+        self.assertEqual(next(e for e in self.lines() if e['islem'] == waiting)['eylem'], 'panoya_kopyalandi')
+        self.assertLessEqual(len(self.lines()), 21)
+        for operation in ('bilinmeyen', waiting):
+            with self.assertRaises(OSError):
+                hatirla.settle(self.state, operation, hatirla.COPIED)
+
+    def test_a_first_line_after_a_utf8_bom_is_settled_and_expires(self):
+        now = datetime(2026, 12, 25, 10, tzinfo=timezone.utc)
+        self.path.parent.mkdir()
+
+        def write(when, action):
+            entry = {'zaman': when.isoformat(), 'eylem': action, 'kayit': 'rec-1', 'surum': 'abc', 'islem': 'op1'}
+            self.path.write_bytes(('\ufeff' + json.dumps(entry) + '\n').encode('utf-8'))
+        write(now, hatirla.RESERVED)
+        hatirla.settle(self.state, 'op1', hatirla.COPIED)
+        self.assertEqual([entry['eylem'] for entry in self.lines()], [hatirla.COPIED])
+        write(now - timedelta(days=hatirla.LOG_DAYS + 5), hatirla.COPIED)
+        hatirla.reserve(self.state, {'id': 'rec-new', 'surum': 'newhash'}, now=now)
+        self.assertEqual([entry['kayit'] for entry in self.lines()], ['rec-new'])
+
+
+class MacClipboardArgvTest(IndexedVault):
+    MARK = 'KASAPRIVATEMARKER7781'
+    NOTES = (('notes/banka.md', {'title': 'Banka notu', 'visibility': 'private'},
+              f'# Banka notu\n\nKasa ipucu {MARK} ve -yedek anahtar- şurada: "çekmece".'),)
+
+    def on_mac(self, action, returncode=0):
+        calls = []
+        with clipboard_of('darwin', {'PATH': '/usr/bin'}, calls, returncode=returncode):
+            action()
+        call, = calls
+        self.assertEqual(call[0][0], '/usr/bin/osascript')
+        return call
+
+    def mac_copy(self, returncode=0):
+        result, calls = self.found('banka kasa')[0], []
+        self.assertTrue(result['ozel'])
+        self.assertIn(self.MARK, result['alinti'])
+        def clipboard(text):
+            with clipboard_of('darwin', {'PATH': '/usr/bin'}, calls, returncode=returncode):
+                return hatirla.set_clipboard(text)
+        return result, hatirla.copy(self.vault, self.state, result, clipboard=clipboard), calls
+
+    def test_kopyala_keeps_a_private_passage_off_the_osascript_command_line(self):
+        result, done, ((argv, options, seen),) = self.mac_copy()
+        self.assertEqual((done['yontem'], argv[0]), ('osascript', '/usr/bin/osascript'))
+        self.assertFalse([part for part in argv if self.MARK in part], argv)
+        self.assertNotIn('input', options)
+        self.assertEqual({options[name] for name in ('stdin', 'stdout', 'stderr')}, {subprocess.DEVNULL})
+        self.assertFalse(any('/dev/stdin' in part for part in argv), argv)
+        self.assertEqual(seen.get('bytes'), result['alinti'].encode('utf-8'), argv)
+        self.assertEqual(argv[-2], '--')
+        self.assertTrue(any('item 1 of argv' in part and 'utf8' in part and 'read' in part for part in argv), argv)
+        self.assertIn('set the clipboard to copied', argv)
+        self.assertTrue(any('length of' in part and 'error' in part for part in argv), argv)
+        if os.name != 'nt':
+            self.assertEqual((seen['file_mode'], seen['folder_mode']), (0o600, 0o700))
+        self.assertFalse(seen['path'].exists() or seen['path'].parent.exists())
+        self.assertEqual([entry['eylem'] for entry in self.lines()], [hatirla.COPIED])
+
+    def test_a_refused_copy_is_reported_and_logged_as_failed(self):
+        with self.assertRaises(OSError) as raised:
+            self.mac_copy(returncode=1)
+        self.assertIn('osascript', str(raised.exception))
+        self.assertEqual([entry['eylem'] for entry in self.lines()], [hatirla.FAILED])
+
+    def test_text_shapes_reach_the_file_unchanged(self):
+        for text in ('Iğdır şöyle: İı ğĞ üÜ şŞ öÖ çÇ', 'emoji 🙂‍↔️ 👩🏽‍💻', '-n leading dash', '--',
+                     'tek\nsatır\r\nsonu\n'):
+            argv, _options, seen = self.on_mac(lambda: hatirla.set_clipboard(text))
+            self.assertEqual(seen.get('bytes'), text.encode('utf-8'), text)
+            self.assertEqual(argv[:-1], [hatirla.OSASCRIPT] + hatirla._MAC_COPY)
+
+    def test_a_nul_is_dropped_and_empty_text_needs_no_file(self):
+        self.assertEqual(self.on_mac(lambda: hatirla.set_clipboard('a\0b'))[2]['bytes'], b'ab')
+        for empty in ('', '\0'):
+            argv, options, seen = self.on_mac(lambda: hatirla.set_clipboard(empty))
+            self.assertEqual(seen, {})
+            self.assertNotIn('input', options)
+            self.assertIn('set the clipboard to ""', argv)
+
+    def test_the_dialog_runs_osascript_by_absolute_path(self):
+        self.on_mac(lambda: hatirla.tell('Hatirla burada acilamiyor.'))
+
+
+class ChangedResultTest(WindowCase):
+    def copy(self, vault, state, result):
+        if result['id'] == 'eski':
+            raise hatirla.Changed()
+        return super().copy(vault, state, result)
+
+    def test_enter_after_changed_warning_can_search_again_without_editing(self):
+        def script(w):
+            self.finish(w)
+            self.answers['karar'] = ['eski']
+            self.ask(w, 'karar')
+            self.finish(w)
+            self.answers['karar'] = ['yeni']
+            w.key('<Return>')
+            self.assertIn('yeniden ara', self.status(w))
+            w.key('<Return>')
+            self.assertEqual(len(self.pending), 1)
+            self.finish(w)
+            self.assertEqual(self.asked, ['karar', 'karar'])
+            self.assertEqual(self.copied, [])
+            w.key('<Return>')
+            self.assertEqual(self.copied, ['yeni'])
+        self.run_window(script)
+
+
+class InFlightQueryTest(WindowCase):
+    def change_query(self, w):
+        self.finish(w)
+        self.ask(w, 'alpha')
+        self.finish(w)
+        self.assertEqual((self.listing.items, self.listing.chosen), ([hatirla.row_text(self.result('alpha'))], (0,)))
+        self.ask(w, 'beta')
+
+    def test_double_enter_while_new_query_is_searching_never_copies_previous_results(self):
+        def script(w):
+            self.change_query(w)
+            w.key('<Return>')
+            self.assertEqual((self.copied, self.listing.items), ([], []))
+            self.assertEqual(self.status(w), 'Aranıyor…')
+            self.assertEqual(len(self.pending), 1)
+            self.finish(w)
+            self.assertEqual(self.listing.items, [hatirla.row_text(self.result('beta'))])
+            w.key('<Return>')
+            self.assertEqual(self.copied, ['beta'])
+        self.run_window(script)
+
+    def test_copy_button_while_new_query_is_searching_never_copies_previous_results(self):
+        def script(w):
+            self.change_query(w)
+            w.label('Kopyala').handlers['<Button-1>'](None)
+            self.listing.handlers['<Double-Button-1>'](None)
+            self.assertEqual(self.copied, [])
+            self.ask(w, '')
+            self.finish(w)
+            self.assertEqual(self.listing.items, [])
+        self.run_window(script)
+
+    def test_refresh_search_keeps_current_results_visible_until_answer_arrives(self):
+        def script(w):
+            self.ask(w, 'alpha')
+            for _ in range(3):
+                self.finish(w)
+                self.assertEqual((self.listing.items, self.listing.chosen),
+                                 ([hatirla.row_text(self.result('alpha'))], (0,)))
+            self.assertEqual(self.asked, ['alpha', 'alpha'])
+        self.run_window(script)
+
+
+class ReplaceTest(unittest.TestCase):
+    def setUp(self):
+        self.state = Path(self.enterContext(ScratchDirectory())).resolve()
+        self.path = hatirla.log_path(self.state)
+
+    def test_a_windows_sharing_violation_is_retried(self):
+        self.path.parent.mkdir()
+        self.path.write_text('old\n', encoding='utf-8')
+        calls, waits, real = [], [], hatirla._durable_replace
+
+        def move(source, target, flags):
+            self.assertEqual(flags, 0x1 | 0x8)
+            calls.append(source)
+            if len(calls) > 2:
+                Path(source).replace(target)
+            return len(calls) > 2
+
+        kernel32 = types.SimpleNamespace(MoveFileExW=move)
+        with patch.object(ctypes, 'get_last_error', return_value=32, create=True), \
+                patch.object(ctypes, 'WinError', refusal, create=True), \
+                patch.object(beyin_v3_files, 'os', _Windows()), \
+                patch.object(beyin_v3_files.time, 'sleep', waits.append), \
+                patch.object(hatirla, '_durable_replace', lambda src, dst: real(src, dst, kernel32=kernel32)):
+            hatirla._change_log(self.state, lambda lines: lines + ['new'])
+        self.assertEqual((len(calls), waits), (3, list(beyin_v3_files.WAITS[:2])))
+        self.assertEqual(self.path.read_text(encoding='utf-8'), 'old\nnew\n')
+
+    @unittest.skipUnless(os.name == 'nt', 'the real MoveFileExW call')
+    def test_the_real_windows_replacement(self):
+        source, target = self.state / 'yeni.tmp', self.state / 'kopyalar.jsonl'
+        target.write_bytes(b'eski')
+        source.write_bytes(b'yeni')
+        hatirla._durable_replace(source, target)
+        self.assertEqual((target.read_bytes(), source.exists()), (b'yeni', False))
+
 
 if __name__ == "__main__":
     unittest.main()
