@@ -338,6 +338,7 @@ class MediaInputFfmpegTest(Base):
                             "-fps_mode", "vfr", "-c:v", "mpeg4", *options, video)
                 self.assertEqual(self.frame(video, 19.0), self.frame(video, 10.0))
                 self.assertNotEqual(self.frame(video, 19.0), self.frame(video, 20.0))
+                self.assertEqual(self.frame(video, 19.999), self.frame(video, 10.0))
 
     def test_frames_go_to_the_work_folder_not_the_current_one(self):
         # The skill runs the command from the vault root; full frames of an unpublished video must not land there.

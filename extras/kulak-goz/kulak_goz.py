@@ -1569,8 +1569,8 @@ def _ekrandaki_kare(ffprobe, video, bilgi, t):
                          f"{bas + t:.3f}%{bas + t + 0.1:.3f},%+#16", "-show_entries", "packet=pts_time",
                          "-of", "csv=p=0", *kaynak_girdisi(video, bilgi.get("bicim"))], zaman_asimi=120)
     kareler = [float(an) - bas for an in re.findall(r"^-?\d+\.\d+", cikti, re.M)]
-    # Komuttaki zaman milisaniyeye yuvarlanır; bir milisaniye pay kareyi atlatmaz.
-    return max((an - 0.001 for an in kareler if an <= t + 0.001), default=t)
+    # Kayan nokta hesabına pay bırak, ancak sonraki milisaniyenin karesini seçme.
+    return max((an - 0.001 for an in kareler if an <= t + 1e-9), default=t)
 
 
 def kare_cikar(video, anlar, hedef, cevre=0.0):
