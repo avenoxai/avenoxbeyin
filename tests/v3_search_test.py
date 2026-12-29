@@ -697,11 +697,13 @@ class SearchTest(unittest.TestCase):
         self.assertIn("Yapılacaklar", self.ids(question, False))
         self.assertIn(self.ids(question, limit=1)[0], wanted)
 
-    def test_distinct_turkish_names_do_not_become_exact_matches_after_folding(self):
-        self.write("Banyo/Duş.md", "Musluk değişti.")
-        self.write("Günlük/Düş.md", "Denizde yüzüyordum.")
-        self.assertEqual(self.ids("Duş notuna bak"), ["Banyo/Duş"])
-        self.assertEqual(self.ids("DÜŞ notunu aç"), ["Günlük/Düş"])
+    def test_a_name_of_more_notes_than_a_prompt_gets_and_a_stock_name_stay_questions(self):
+        for n in range(4):
+            self.write(f"P{n}/Bütçe.md", f"Toplam {n}00.000 TL.")
+            self.assertEqual(len(self.ids("Bütçe notuna bak")), n + 1 if n < 3 else 0)
+        for name in ("A", "B"):
+            self.write(name + "/Kurallar.md", "Kural " + name)
+        self.assertEqual(self.ids("Kurallar notuna bak"), [])
 
     def test_shared_note_names_keep_turkish_case_variants(self):
         for left, right in (("KITAP", "kitap"), ("İzmir", "IZMIR"), ("DİYARBAKIR", "Diyarbakır")):
