@@ -282,6 +282,14 @@ class SummaryTest(CompanionCase):
                     legacy = [line for line in fence if not line.startswith('###')]
                     self.assertEqual(self.count(newline.join([*legacy, '**Durum:** 🟢 Aktif'])), 1)
 
+    def test_closed_sections_hold_no_open_topic_without_an_active_heading(self):
+        for heading, status in (('Closed Threads', '**Status:** active'), ('Kapalı Konular', '**Durum:** 🟢 Aktif')):
+            with self.subTest(heading=heading):
+                closed = f'## {heading}\n### Old topic\n{status}\n'
+                self.assertEqual(self.count(closed), 0)
+                self.assertEqual(self.count(f'# Threads\n{status}\n' + closed), 1)
+                self.assertEqual(self.count(closed + f'## Devam Edenler\n### New topic\n{status}\n'), 1)
+
     def test_examples_and_older_records(self):
         for text, expected in (
                 ('## Active Threads\n```md\n## Closed Threads\n```\n### Real\n', 1),

@@ -590,24 +590,20 @@ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: 
 
 
 def _active_thread_count(lines):
-    """Prefer active ## sections. Without one, count headings until the first closed section."""
+    """Prefer active ## sections. Without one, count everything outside the closed sections."""
     words = [_heading_word(line.strip()[2:]) if re.match(r'\s*##\s+\S', line) else None for line in lines]
-    if 'active' in words:
-        active, inside = [], False
-        for line, word in zip(lines, words):
-            if word is not None:
-                inside = word == 'active'
-            elif inside:
-                active.append(line)
-        labelled = active
-    else:
-        end = next((index for index, word in enumerate(words)
-                    if word and word.startswith(('closed', 'kapan', 'kapal', 'onceki', 'arsiv'))), len(lines))
-        active, labelled = lines[:end], lines
-    titles = re.findall(r'(?m)^###[ \t]+(\S.*?)[ \t]*$', '\n'.join(active))
+    named = 'active' in words
+    active, inside = [], not named
+    for line, word in zip(lines, words):
+        if word is not None:
+            inside = word == 'active' if named else not word.startswith(('closed', 'kapan', 'kapal', 'onceki', 'arsiv'))
+        elif inside:
+            active.append(line)
+    active_text = '\n'.join(active)
+    titles = re.findall(r'(?m)^###[ \t]+(\S.*?)[ \t]*$', active_text)
     if not all(map(_carried, titles)):
         return len(titles)
-    labels = len(re.findall(r'(?i)\*\*(?:status|durum):\*\*[ \t]*(?:[^\w\n]*)[ \t]*(?:active|aktif)', '\n'.join(labelled)))
+    labels = len(re.findall(r'(?i)\*\*(?:status|durum):\*\*[ \t]*(?:[^\w\n]*)[ \t]*(?:active|aktif)', active_text))
     return labels + len(titles) if labels else sum(1 for _ in _thread_topics('\n'.join(lines)))
 
 
