@@ -20,6 +20,15 @@ class RelativeLinks(VaultFixture):
         self.assertTrue(lanes)
         return {chunks[ident] for lane in lanes.values() for ident in lane["links"]}
 
+    def test_sibling_file_takes_precedence_over_distant_namesakes(self):
+        self.note("Sera/Odak.md", "# Odak\n\nGüncel [plan](Plan.md#ilk) burada.")
+        for folder in ("Sera", "Bostan"):
+            self.note(f"{folder}/Plan.md", "# Takvim\n\nSulama sabah yapılacak.")
+        self.corpus.refresh()
+        self.assertEqual(self.linked_paths("Sera/Odak.md"), {"Sera/Plan.md"})
+        self.assertEqual(self.linked_paths("Sera/Plan.md"), {"Sera/Odak.md"})
+        self.assertEqual(self.linked_paths("Bostan/Plan.md"), set())
+
     def test_explicit_relative_paths_disambiguate_both_directions(self):
         self.note("Sera/Gun/Odak.md", "# Odak\n\n[plan](../Yeni%20Plan.md#ilk) ve [saat](./Saat.md)")
         for folder in ("Sera", "Bostan"):
