@@ -1,18 +1,21 @@
-"""Settings backups must stay owner-only and covered by both sets of ignore rules."""
+"""Settings backups must stay owner-only and covered by both sets of ignore rules, plus backup advisory (#678)."""
+import importlib.util
 import json
 import os
 from pathlib import Path
 import shutil
 import stat
 import subprocess
-import sys
 import unittest
 from unittest import mock
 
-from v3_in_process import run_here
+from v3_in_process import as_text, install_here, run_here
 from v3_bridge_test import BridgeFixture, ROOT, bridge
-from v3_package_helpers import ScratchDirectory, clean_environ, install
+from v3_package_helpers import ScratchDirectory, clean_environ, inherited_env, snapshot
 CLI = ROOT / 'scripts/beyin_v3.py'
+_SPEC = importlib.util.spec_from_file_location('backup_cli', CLI)
+ADVISORY_CLI = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(ADVISORY_CLI)
 DOC = ROOT / 'docs/v3/MULTI-MACHINE.md'
 MARKER = 'BACKUP-MODE-MARKER-not-a-real-key'
 POSIX_MODES = os.name == 'posix'
@@ -52,14 +55,12 @@ class BackupPrivateModesTest(BridgeFixture):
         path.chmod(0o600)
 
     def test_hook_reconcile_backups_are_private_and_ignored(self):
-        self.assertEqual(install(str(self.vault), str(self.state), self.env).returncode, 0)
+        self.assertEqual(install_here(self.vault, self.state, self.env).returncode, 0)
         local = self.vault / '.claude/settings.local.json'
         self.write_secret(local)
         for _ in range(3):
-            # The installed entry the doctor points users to; it sets no umask of its own.
-            result = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'hook-reconcile', '--force',
-                                     '--json'], cwd=self.vault, env=self.env, capture_output=True, text=True,
-                                    encoding='utf-8', timeout=120)
+            result = as_text(run_here(self.vault / 'beyin.py', ['hook-reconcile', '--force', '--json'],
+                                      self.vault, self.env))
             self.assertEqual(result.returncode, 0, result.stderr)
             local.chmod(0o600)
         backups = [p for p in local.parent.glob(local.name + '*') if p != local]
@@ -82,7 +83,7 @@ class BackupPrivateModesTest(BridgeFixture):
                 self.assertEqual(sorted(set(names) - ignored), [], f'{label} .gitignore leaves backups trackable')
 
     def test_global_bridge_backups_are_private(self):
-        self.assertEqual(install(str(self.vault), str(self.state), self.env).returncode, 0)
+        self.assertEqual(install_here(self.vault, self.state, self.env).returncode, 0)
         settings = self.home / '.claude/settings.json'
         self.write_secret(settings)
         for action in ('--install', '--uninstall', '--install'):
@@ -142,6 +143,87 @@ class BackupPrivateModesTest(BridgeFixture):
         with clean_environ(HOME=str(self.home), USERPROFILE=str(self.home)):
             bridge.install_bridge(self.vault, self.state, 'antigravity', [self.project], home=self.home)
         self.assert_private(sorted(gemini.parent.glob('GEMINI.md*.bak*')))
+
+
+@unittest.skipUnless(shutil.which('git'), 'Git optional; executable unavailable')
+class BackupAdvisoryTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(ScratchDirectory())).resolve()
+        self.vault = self.root / 'Ölçüm vault'
+        self.vault.mkdir()
+        self.env = inherited_env(HOME=str(self.root), USERPROFILE=str(self.root), PYTHONDONTWRITEBYTECODE='1')
+        self.env = {k: v for k, v in self.env.items() if not k.upper().startswith('GIT_')}
+        self.env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
+
+    def git(self, *args):
+        result = subprocess.run(['git', '-C', str(self.vault), *args], env=self.env,
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result
+
+    def test_git_metadata_cannot_prove_a_backup_or_expose_the_remote(self):
+        for reason in ('not_git_repository', 'no_remote_url', None):
+            if reason == 'no_remote_url':
+                self.git('init')
+            elif reason is None:
+                self.git('remote', 'add', 'SECRET-NAME', 'https://SECRET-TOKEN@example.invalid/PRIVATE.git')
+            before = snapshot(self.vault)
+            report = ADVISORY_CLI.backup_advisory(self.vault)
+            self.assertEqual(snapshot(self.vault), before)
+            self.assertFalse(report['backup_verified'])
+            self.assertEqual(report['status'], 'unknown' if reason else 'remote_configured')
+            if reason:
+                self.assertEqual(report['reason'], reason)
+            self.assertEqual(report['remote_configured'], reason is None)
+            self.assertNotRegex(json.dumps(report), 'SECRET|PRIVATE')
+        self.assertEqual(snapshot(self.vault), before)
+
+    def test_empty_url_does_not_count_and_git_environment_is_ignored(self):
+        self.git('init')
+        self.git('config', 'remote.empty.url', '')
+        trace = self.root / 'must-not-write'
+        with mock.patch.dict(os.environ, {'GIT_DIR': '/missing', 'GIT_TRACE': str(trace),
+                                          'GIT_CONFIG_COUNT': '1', 'GIT_CONFIG_KEY_0': 'remote.fake.url',
+                                          'GIT_CONFIG_VALUE_0': 'https://example.invalid'}):
+            report = ADVISORY_CLI.backup_advisory(self.vault)
+        self.assertEqual(report['reason'], 'no_remote_url')
+        self.assertFalse(trace.exists())
+
+    def test_installed_doctor_is_informational_and_human_output_explains_limits(self):
+        state = self.root / 'state'
+        done = install_here(self.vault, state, self.env, repeated=False)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+        def doctor(*extra):
+            result = as_text(run_here(self.vault / 'beyin.py', ['doctor', *extra], self.vault, self.env))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout
+        initial = json.loads(doctor())
+        self.assertEqual(initial['backup']['status'], 'unknown')
+        self.assertIn('Yedek (bilgi)', doctor('--human'))
+        self.git('init')
+        self.git('remote', 'add', 'origin', 'https://example.invalid/private.git')
+        before = snapshot(self.vault)
+        later = json.loads(doctor())
+        self.assertEqual(later['status'], initial['status'])
+        self.assertFalse(later['backup']['backup_verified'])
+        self.assertIn('doğrulanmadı', doctor('--human'))
+        self.assertEqual(snapshot(self.vault), before)
+
+
+class BackupFailuresTest(unittest.TestCase):
+    def test_errors_are_bounded_private_and_do_not_suppress_doctor(self):
+        for error in (FileNotFoundError('PRIVATE'), subprocess.TimeoutExpired('git', 2), OSError('PRIVATE')):
+            with mock.patch.object(ADVISORY_CLI.subprocess, 'run', side_effect=error):
+                report = ADVISORY_CLI.backup_advisory(Path.cwd())
+            self.assertEqual(report['status'], 'unavailable')
+            self.assertFalse(report['backup_verified'])
+            self.assertNotIn('PRIVATE', json.dumps(report))
+
+    def test_advisory_does_not_change_scheduled_issue_policy(self):
+        ADVISORY_CLI._ensure_scripts_path()
+        from beyin_v3_scheduled import issues
+        self.assertEqual(issues({}, {}), issues({}, {'backup': {'status': 'unknown'}}))
 
 
 if __name__ == '__main__':
