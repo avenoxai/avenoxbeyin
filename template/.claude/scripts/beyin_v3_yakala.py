@@ -11897,11 +11897,14 @@ def _agent_read_note(path, own=False, trust=None):
         indexed = None
         if not own:
             indexed = _agent_visible_header(metadata, text, header)
-            if metadata.get('kind') in ('receipt', 'receipt-index') or '<!-- beyin-field:' in text:
+            if metadata.get('kind') in ('receipt', 'receipt-index'):
                 # Written while the source was open; every other door asks the source again.
                 raise ValueError('Receipts and workspace homepages repeat other notes, which can be private by now.')
         if trust is not None:
             trust['untrusted'] = _agent_untrusted(metadata, text, indexed)
+    if not own and '<!-- beyin-field:' in text:
+        # Written while the source was open; every other door asks the source again.
+        raise ValueError('Receipts and workspace homepages repeat other notes, which can be private by now.')
     return text
 
 
