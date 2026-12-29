@@ -523,6 +523,14 @@ def receipt_context(vault, state, *, learning_review=None, own=None):
         return ""
     source, indexed = found
     from beyin_v3_companion import inert_labels, one_line
+    summary = str(indexed.get("summary") or "")
+    try:
+        from beyin_v3_preferences import read as read_preferences
+        if read_preferences(vault)["secret_filter"]:
+            from beyin_v3_secrets import redact
+            summary = redact(summary, state, preserve_status=True)[0]
+    except (ImportError, OSError, ValueError):
+        return ""
     path = Path(vault) / source
     budget, marker = 1200, "\n[truncated: read source]\n"
     # Verify the live file too. A summary must not impersonate an opening section.
@@ -530,7 +538,7 @@ def receipt_context(vault, state, *, learning_review=None, own=None):
         with path.open(encoding="utf-8", buffering=8192) as reader:
             content = reader.read(budget + 1)
     except UnicodeDecodeError:
-        content = "[Receipt source contains invalid UTF-8. Showing the indexed summary.]\n" + inert_labels(indexed["summary"])
+        content = "[Receipt source contains invalid UTF-8. Showing the indexed summary.]\n" + inert_labels(summary)
     except OSError:
         content = "[Receipt source could not be read.]\n"
     else:
@@ -541,7 +549,7 @@ def receipt_context(vault, state, *, learning_review=None, own=None):
         except (KeyError, TypeError, ValueError):
             expected = None
         if content != expected:
-            content = "[Receipt source differs from index. Showing the indexed summary.]\n" + inert_labels(indexed["summary"])
+            content = "[Receipt source differs from index. Showing the indexed summary.]\n" + inert_labels(summary)
         else:
             if learning_review is not None:
                 with suppress(Exception):
@@ -553,7 +561,7 @@ def receipt_context(vault, state, *, learning_review=None, own=None):
             refs = [json.dumps(ref, ensure_ascii=False)[1:-1] for ref in refs if isinstance(ref, str)]
             head = f"{indexed.get('created_at') or ''} · refs: {', '.join(refs[:5])}"
             content = one_line(head + (f' (+{len(refs) - 5})' if len(refs) > 5 else '')) + '\n'
-            content += inert_labels(indexed['summary']) + '\n'
+            content += inert_labels(summary) + '\n'
     if indexed.get('session'):
         from beyin_v3 import MemoryStore
         from beyin_v3_writelog import snapshot_status
