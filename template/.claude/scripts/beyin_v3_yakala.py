@@ -2743,8 +2743,8 @@ def _update_links(body, name, links, old):
         elif missing and any(line.strip() for line in lines):
             missing = [''] * bool(after) + missing + [''] * (after < len(lines))
         lines[after:after] = missing
-        text = '\n'.join(lines).strip('\n')
-        return '## ' + name + '\n\n' + text + '\n\n' if text.strip() else ''
+        text = '\n'.join(lines).strip('\n') if any(line.strip() for line in lines) else ''
+        return '## ' + name + '\n\n' + text + '\n\n' if text else ''
     return re.sub(r'^## ' + name + r'\s*$(.*?)(?=^## |\Z)', section, body, count=1, flags=re.M | re.S)
 
 
