@@ -221,6 +221,17 @@ class WorkspaceBuilderTest(WorkspaceCase):
             self.assertEqual(list(outside.iterdir()), [])
             link.unlink()
 
+    def test_previews_warn_when_a_requested_source_is_already_bound(self):
+        self.put("papers/research.md", "# Papers")
+        self.command("workspace", "create", "beta", "--source", "papers")
+        before = snapshot(self.vault)
+        for action, options in (("plan", []), ("provision", ["--dry-run"])):
+            with self.subTest(action=action):
+                result = self.command("workspace", action, "alpha", "--source", "papers", *options, code=1)
+                self.assertIn("papers", result["message"])
+                self.assertIn("beta", result["message"])
+                self.assertEqual(snapshot(self.vault), before)
+
     def test_provision_refuses_folder_owned_by_another_project_before_writing(self):
         (self.vault / 'projects/alpha').mkdir(parents=True)
         projects.manage(self.vault, 'add', folder='projects/alpha', project='beta')
