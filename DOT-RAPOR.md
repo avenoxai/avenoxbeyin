@@ -28,3 +28,25 @@ Linux, Python 3.12.16; boş geçici HOME, yalnız yerel sahte API, uydurma anaht
 **#3861:** Bozuk HTTP yanıtında kontrol komutunun çöktüğünü fark ettiğin için teşekkürler. Küçük düzeltmeni yerel sahte API ile doğruladım; düzgün yanıt da çalışmaya devam ediyor.
 
 Toplam 94 karar, 42 kabul (41 main, 1 bu dalda), 52 bırak. Main, PR durumları, yorumlar ve sürüm Echo'ya ait; bu dalın tamamı gerekli CI ve inceleme öncesi merge edilmemeli.
+
+
+## 29 Aralık 14:00 UTC kontrolü
+
+Main değişmedi: 93e6e304561c8ff8d096506f74d6b9269a30ff8b. 20 yeni açık PR, 17 çekirdek kapsam dışı. Önceki #3861 açık ve aynı head; #3888 ile #3889 açık, #3890 birleşmeden kapandı.
+
+| PR | Karar | Commit | Neden |
+| --- | --- | --- | --- |
+| #3900 | bırak | fb811cba5588e08d650766e31ea2655e8f10bcae (katkıcı head) | Aylık hedef ve olay tekilleştirmesinin yanında çapraz proje örüntüsünün kanıt yeterliliği kararını da değiştiriyor. Aynı harf olmayan sözcükleri tekleştirmeden ve gerçek bağımsız kanıtları koruyarak ayrı değerlendirilmesi gerekir. |
+| #3930 | bırak | 468aacbe46eeff009e768037f6cb6f4e9bff3dc9 (katkıcı head) | Sohbet maskesi ve haftalık önizleme gizlilik sınırı değişiyor; statik inceleme, ayrı değerlendirme. |
+| #3929 | sadeleştirip al | 41b47fd3b18f19ea5121fb6df8313c7c235dd05e (merge), 30329709ef2653cd1936930a64850226e92eb255 (tamamlayıcı) | Bozuk zaman damgasında salt okunur panelin tamamı çöküyordu. Katkıcının düzeltmesi küçük; çok büyük tam sayının sonluluk kontrolünde taşması için bir istisna yakalama ve ek test eklendi. |
+
+### Testler
+Linux Python 3.12.16, yalnız sentetik durum dosyası ve yerel sahte API. Exact main üzerine katkıcının test-only yaması: `tests.v3_extras_kullanim_paneli_test.PanelCommandTest.test_jev_summary_skips_out_of_range_and_non_finite_timestamps` RED, beklenen OverflowError. Merge sonrası bu test ve `JevStatsTest` 3/3 başarılı. Katkıcı koduna eklenen büyük tam sayı testinde OverflowError doğrulandı; ayrı küçük düzeltme sonrası 10/10 (panelde 8, önceki kapak kontrolünde 2) geçti. Son birleşik 22/22: önceki 14 kapak testi ile `tests.v3_extras_kullanim_paneli_test.PanelCommandTest.test_jev_summary_skips_out_of_range_and_non_finite_timestamps`, `tests.v3_extras_kullanim_paneli_test.JevStatsTest`, `tests.v3_extras_kullanim_paneli_test.UsageCliTest`, `tests.v3_extras_kullanim_paneli_test.PanelCommandTest.test_broken_store_and_log_are_named_with_a_next_step`, `tests.v3_extras_kullanim_paneli_test.PanelCommandTest.test_missing_store_link_target_is_not_a_permission_error`, `tests.v3_extras_kullanim_paneli_test.PanelCommandTest.test_common_options_survive_both_positions`. Git diff --check temiz ve uzak kod ağacı yerelde test edilenle aynı. Tam CI ve platform matrisi değil. #3900 ve #3930 için statik inceleme, test yok.
+
+**#3900:** Türkçe harflerdeki tekrarları fark ettiğin için sağ ol. Çapraz proje kanıtı kararına da dokunduğu için bu bölümü ayrı değerlendirelim.
+
+**#3930:** Yerel kişisel veri biçimlerine dikkat ettiğin için teşekkürler. Özet ve önizleme gizlilik kurallarını birlikte ayrı inceleyelim.
+
+**#3929:** Bozuk günlük kaydının paneli kapattığını yakaladığın için teşekkürler. Düzeltmeni doğruladım ve çok büyük tam sayı için de küçük bir koruma ekledim.
+
+Toplam 97 karar, 43 kabul (41 main, 2 bu dal), 54 bırak.
