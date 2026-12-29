@@ -1838,7 +1838,7 @@ def kontrol_api(dene, base, timeout):
         return {'name': 'OPENAI_API_KEY', 'status': 'error',
                 'detail': f"ortamda var ama API reddetti: HTTP {exc.code} {HTTP_ACIKLAMA.get(exc.code, '')}".strip(),
                 'fix': 'Anahtarı hesabından kontrol et ya da yenile.'}
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, http.client.HTTPException) as exc:
         return {'name': 'OPENAI_API_KEY', 'status': 'error', 'detail': f'API\'ye ulaşılamadı ({type(exc).__name__})',
                 'fix': 'İnternet bağlantısını kontrol et.'}
     return {'name': 'OPENAI_API_KEY', 'status': 'ok', 'detail': 'ortamda var, API kabul etti (değeri gösterilmez)',

@@ -11,6 +11,7 @@ import re
 from pathlib import Path
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -704,6 +705,41 @@ class KontrolTest(Base):
             _, checks, _, raw = self.kontrol([self.tmp], "--api-dene", "--api-url", api.url, OPENAI_API_KEY=FAKE_KEY)
             self.assertEqual(api.requests[0]["path"], "/v1/models")
         self.assertIn("API kabul etti", checks["OPENAI_API_KEY"]["detail"])
+        self.assertNotIn(FAKE_KEY, raw)
+
+    def test_api_probe_reports_http_protocol_errors_without_crashing(self):
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.bind(("127.0.0.1", 0))
+        port = srv.getsockname()[1]
+        srv.listen(1)
+
+        def broken_reply():
+            try:
+                conn, _ = srv.accept()
+                try:
+                    conn.recv(4096)
+                    conn.sendall(b"NOT_HTTP\r\n\r\n")
+                finally:
+                    conn.close()
+            finally:
+                srv.close()
+
+        worker = threading.Thread(target=broken_reply, daemon=True)
+        worker.start()
+        try:
+            code, checks, ready, raw = self.kontrol(
+                [self.tmp], "--api-dene", "--api-url", f"http://127.0.0.1:{port}", OPENAI_API_KEY=FAKE_KEY,
+            )
+        finally:
+            worker.join(5)
+        self.assertEqual((code, ready, checks["OPENAI_API_KEY"]["status"]), (1, [], "error"))
+        self.assertIn("BadStatusLine", checks["OPENAI_API_KEY"]["detail"])
+        self.assertNotIn(FAKE_KEY, raw)
+        with FakeApi() as api:
+            code, checks, ready, raw = self.kontrol(
+                [self.tmp], "--api-dene", "--api-url", api.url, OPENAI_API_KEY=FAKE_KEY,
+            )
+        self.assertEqual((code, ready, checks["OPENAI_API_KEY"]["status"]), (0, ["api"], "ok"))
         self.assertNotIn(FAKE_KEY, raw)
 
 class ImageCheckTest(Base):
