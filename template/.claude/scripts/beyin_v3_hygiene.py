@@ -725,7 +725,12 @@ def note_text(raw):
 def _markdown_files(folder, onerror=None):
     """The visible notes below folder, sorted; no link is followed and no kasa-class folder is entered."""
     for directory, folders, files in os.walk(folder, onerror=onerror):
-        folders[:] = sorted(name for name in folders if not name.startswith('.') and not sensitive_excluded(name))
+        in_yakala = _nfc(Path(directory).name).casefold() == 'yakala'
+        folders[:] = sorted(
+            name for name in folders
+            if not name.startswith('.') and not sensitive_excluded(name) and not _archive(name)
+            and not (in_yakala and _nfc(name).casefold() == 'ajan')
+        )
         for name in sorted(files):
             path = Path(directory) / name
             if name.lower().endswith('.md') and not name.startswith('.') and not path.is_symlink():
