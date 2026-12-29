@@ -267,7 +267,7 @@ def build_report(data, *, as_of=None, trial_home=None, enabled=False, tz=None):
         if len({r["project"] for r in rows}) < 2:
             continue
         relation = patterns.get(key, {}).get("relation")
-        if not relation or len({r["ref"].split(" · ")[0] for r in rows}) < 2:
+        if not relation or len({r["ref"].rpartition(" · ")[0] for r in rows}) < 2:
             uncertain.append(f"{key} · Ayrı proje kaynakları veya ortak neden eksik.")
             continue
         links.append(dict(id=key, relation=_text(relation), evidence=rows))

@@ -302,7 +302,7 @@ def _terms(text):
             if word not in {"olarak", "ancak", "şimdi", "yapmak", "şekilde", "önceki"}}
 
 
-def collect(vault, state, work, as_of, mode, *, messages=()):
+def collect(vault, state, work, as_of, mode, *, messages=(), days=7):
     if mode not in ("weekly", "monthly"):
         raise ValueError("invalid review mode")
     end = _date(as_of)
@@ -323,7 +323,7 @@ def collect(vault, state, work, as_of, mode, *, messages=()):
         areas = WEEKLY_AREAS if wk else MONTHLY_AREAS
         # The weekly run starts on Sunday noon, before that day is over. A whole Sunday belongs to the next report,
         # so no note falls between two of them and none is news in both.
-        recent = range(1,8) if wk else range(end.day)
+        recent = range(1,days+1) if wk else range(end.day)
         if index.expanded:
             areas = areas | EXTRA_AREAS | {"knowledge"}
         stats["excluded_documents"] = sum(row.get("excluded",0) for row in report["areas"].values())
