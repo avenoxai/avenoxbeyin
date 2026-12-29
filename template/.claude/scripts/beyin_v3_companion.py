@@ -477,18 +477,11 @@ def _measure(path):
 
 
 def _index_excluded(vault, state):
-    keys = root = frozenset()
-    if state is not None:
-        with suppress(Exception):
-            from beyin_v3_index import exclusions, root_keys
-            found, report = exclusions(state, vault)
-            keys, root = found, root_keys(report)
-
-    def excluded(parts):
-        from beyin_v3_index import dir_key
-        names = [dir_key(part) for part in parts]
-        return any(name in keys for name in names) or bool(names) and names[0] in root
-    return excluded
+    try:
+        from beyin_v3_index import index_excluded_predicate
+        return index_excluded_predicate(state, vault, by_parts=True)
+    except Exception:
+        return lambda _parts: False
 
 
 def _project_folders(vault, parent, seen):

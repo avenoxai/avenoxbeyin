@@ -214,19 +214,12 @@ def save_settings(state, changes):
 
 
 def _index_excluded(state, vault):
-    """Predicate for vault-relative paths in a folder the user keeps out of the index (state/index.json, index-root.json).
-
-    Without a state, a list or a valid file nothing is skipped.
-    """
-    if state is not None:
-        try:
-            from beyin_v3_index import exclusions, path_excluded, root_keys
-            keys, report = exclusions(state, vault)
-            rkeys = root_keys(report)
-            return lambda source: path_excluded(source, keys, rkeys)
-        except Exception:  # a report or a hook signal never fails on this setting
-            pass
-    return lambda source: False
+    """Predicate for vault-relative paths in a folder the user keeps out of the index (state/index.json, index-root.json)."""
+    try:
+        from beyin_v3_index import index_excluded_predicate
+        return index_excluded_predicate(state, vault)
+    except Exception:  # a report or a hook signal never fails on this setting
+        return lambda _source: False
 
 
 def companion_names(vault, state=None):

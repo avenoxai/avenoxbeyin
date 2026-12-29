@@ -246,6 +246,23 @@ def path_excluded(source, keys, root_dir_keys=frozenset()):
                 or root_dir_keys and dir_key(parts[0]) in root_dir_keys)
 
 
+def index_excluded_predicate(state, vault, *, by_parts=False):
+    """Predicate for excluded folder parts (by_parts=True) or vault-relative file paths."""
+    if state is not None:
+        try:
+            keys, report = exclusions(state, vault)
+            rkeys = root_keys(report)
+            if by_parts:
+                def excluded(parts):
+                    names = [dir_key(part) for part in parts]
+                    return any(name in keys for name in names) or bool(names) and names[0] in rkeys
+                return excluded
+            return lambda source: path_excluded(source, keys, rkeys)
+        except Exception:
+            pass
+    return lambda _arg: False
+
+
 def applied_keys(keys, walk_skips=()):
     """Ignore already-skipped names so listing receipts cannot hide every receipt."""
     return frozenset(key for key in keys if not key.startswith('.') and key not in walk_skips)
