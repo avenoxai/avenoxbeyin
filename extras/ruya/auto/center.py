@@ -202,13 +202,9 @@ def _review_groups(entries):
 
 def _overlap_reason(item, hits, encoder):
     markers = ("artık","durdur","iptal","redded","istisna","yasak","geçersiz","değişti")
-    lines = []
-    for _, (_, line, _) in hits:
-        line = unicodedata.normalize("NFC", line).replace("İ", "i")
-        lines.append(line.casefold())
-        if "I" in line:
-            lines.append(line.replace("I", "ı").casefold())
-    found = [term for term in markers if any(term in line for line in lines)]
+    lines = [unicodedata.normalize("NFC", line).replace("İ","i") for _,(_,line,_) in hits]
+    lines += [line.replace("I","ı") for line in lines]  # ARTIK, and IPTAL typed without its dot
+    found = [term for term in markers if any(term in line.casefold() for line in lines)]
     source = " / ".join(found[:3]) or "ortak başlık veya kaynak adı"
     reason = "overlap"
     if encoder is not None:

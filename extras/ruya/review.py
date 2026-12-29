@@ -59,11 +59,6 @@ def _plain(value, cap):
             and not any(ord(ch) < 32 for ch in value) and weekly._mask(value) == value)
 
 
-def _text_digest(text):
-    # Case folding leaves a combining dot after Turkish capital İ.
-    return digest(" ".join(text.casefold().replace("i\u0307", "i").split()))
-
-
 def check(preview, candidates, notes):
     """Check structure and attribution, not semantic truth. Never write the input."""
     if not isinstance(candidates, list) or len(candidates) > 500 or not isinstance(notes, dict):
@@ -99,8 +94,8 @@ def check(preview, candidates, notes):
         refs = [messages[k] for k in ids if k in messages]
         users = {r["session"] for r in refs if r["role"] == "user"}
         origins = {r["session"] for r in refs}
-        docs = {_text_digest(notes[k]) for k in ids if k in notes}
-        texts = docs | {_text_digest(r["text"]) for r in refs}
+        docs = {digest(" ".join(notes[k].replace("İ", "i").casefold().split())) for k in ids if k in notes}
+        texts = docs | {digest(" ".join(r["text"].replace("İ", "i").casefold().split())) for r in refs}
         if ((kind == "rule" and len(users) < 2)
                 or (kind == "stale" and not (docs and users))
                 or (kind in ("link","skill") and (len(origins)+len(docs) < 2 or len(texts) < 2)
