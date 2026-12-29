@@ -704,6 +704,40 @@ class TestBeyinV3UsageFeedback(unittest.TestCase):
         listed = self.ok("feedback", "--list")
         self.assertEqual(listed["notes"], [])
 
+    def test_retired_and_superseded_flagged_notes_leave_opening_and_list(self):
+        active, archived, replaced = "knowledge/Active.md", "knowledge/Archived.md", "knowledge/Replaced.md"
+        for source, nid, body in (
+                (active, "active-one", "Cobalt turbine active manual body"),
+                (archived, "arch-one", "Quartz archive checklist body"),
+                (replaced, "repl-one", "Topaz legacy protocol body")):
+            self.note(source, nid, body)
+        self.ok("sync")
+        for session, query, target in (
+                ("s-act", "Cobalt turbine active manual", active),
+                ("s-arc", "Quartz archive checklist", archived),
+                ("s-rep", "Topaz legacy protocol", replaced)):
+            self.assertIn(target, self.hook(session, session + "-1", query))
+            self.ok("feedback", target, "wrong", CLAUDE_CODE_SESSION_ID=session)
+        self.assertEqual({item["id"] for item in self.ok("feedback", "--list")["notes"]},
+                         {"active-one", "arch-one", "repl-one"})
+        self.assertIn("wrong or stale more often than ok: 3", self.hook("s-open-1", "o1", "", event="SessionStart"))
+
+        (self.vault / archived).write_text(
+            "---\nid: arch-one\ndurum: arşivlendi\n---\nQuartz archive checklist body\n",
+            encoding="utf-8", newline="\n")
+        (self.vault / "knowledge/Replacement.md").write_text(
+            "---\nid: repl-two\nsupersedes: [repl-one]\n---\nTopaz current protocol body\n",
+            encoding="utf-8", newline="\n")
+        self.ok("sync")
+
+        self.assertEqual(self.ok("feedback", "--list")["notes"],
+                         [{"id": "active-one", "source": active, "ok": 0, "wrong": 1, "stale": 0}])
+        self.assertIn("wrong or stale more often than ok: 1", self.hook("s-open-2", "o2", "", event="SessionStart"))
+
+        store = self.enterContext(closing(MemoryStore(self.state, self.vault, read_only=True)))
+        with patch.object(MemoryStore, "_records", side_effect=AssertionError("read past byte budget")):
+            self.assertIsNone(u.flagged_notes(self.state, store, max_notes=8, max_bytes=10))
+
     def test_default_internal_visibility_tracks_injection_citation_and_feedback(self):
         internal, plain, private = "knowledge/InternalGuide.md", "knowledge/PlainDefault.md", "knowledge/PrivateSecret.md"
         self.note(internal, "int-explicit", "Helios calibration protocol explicit internal note", visibility="internal")
