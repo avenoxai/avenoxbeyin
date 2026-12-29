@@ -70,6 +70,8 @@ def _slugify(text: str, max_length: int = 40) -> str:
 
 def _clean_tag(value) -> str:
     """Keep nested tags and remove YAML syntax."""
+    if value is None:
+        return ""
     text = re.sub(r'\s+', '-', unicodedata.normalize('NFC', str(value)).strip())
     parts = [part.strip('-') for part in re.sub(r'[^\w/-]', '', text).split('/')]
     return '/'.join(part for part in parts if part)[:100].strip('-/')
@@ -97,9 +99,9 @@ def save_capture(vault: Path, data: dict | str, now: datetime | None = None) -> 
         heading = _HEADING_RE.match(title)
         if heading:
             title = title[heading.end():].strip()
-    url = data.get("url")
+    url = str(data["url"]).strip() if data.get("url") else ""
     tags = data.get("tags") or ["mobil", "yakalama"]
-    source = data.get("source") or "mobile-ingest"
+    source = (str(data["source"]).strip() if data.get("source") else "") or "mobile-ingest"
     stem = f"{stamp}-{_slugify(title)}"
 
     # Trust markers precede all client-supplied fields.
