@@ -113,8 +113,9 @@ class CheckpointTest(CheckpointFixture):
         self.assertNotIn(custom, self.card_text())
         # Damaged secret-patterns.txt fails closed rather than exposing an unscreened stored goal.
         patterns.write_text('abc\n', encoding='utf-8')
-        self.assertIsNone(session_goal(self.sync.store, 'claude', key))
-        self.assertIsNone(session_goal(self.sync.store, 'claude', key, history=True))
+        for history in (False, True):
+            with self.assertRaisesRegex(ValueError, 'secret literal'):
+                session_goal(self.sync.store, 'claude', key, history=history)
         patterns.unlink()
         self.assertEqual(session_goal(self.sync.store, 'claude', key), f'Ship {custom} safely')
 
