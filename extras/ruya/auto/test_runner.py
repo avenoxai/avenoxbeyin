@@ -533,7 +533,7 @@ class Flow(unittest.TestCase):
         ask = MagicMock(return_value=dict(candidates=[proposal], audit=[]))
         _, result = r.weekly_auto.build(view, notes, ask)
         ask.assert_called_once()
-        report = r.summary_weekly(result, result["coverage"])
+        report = r.summary_weekly(result, dict(result["coverage"], messages_seen=0))
         self.assertIn("### C# örnekleri", report)
         self.assertIn(proposal["action"], report)
         with patch.object(r.ozet, "tam_suzgec", return_value=True):

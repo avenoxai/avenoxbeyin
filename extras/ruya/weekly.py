@@ -279,6 +279,10 @@ def _scan(project, key, start, now, seen, allow_large, deferred):
     return messages, links, private, chars, retained
 
 
+# Only a language name such as C# or C#8 can keep its hash in a plain label.
+MARKDOWN_HASH = re.compile(r"(?<!\b[Cc])#|#(?=\d*[^\W\d])")
+
+
 def _topic(text):
     text = unicodedata.normalize("NFKC", text).replace("I", "ı").casefold().replace("i\u0307", "i")
     # Keep C, C++ and C# distinct while ignoring surrounding punctuation.

@@ -120,7 +120,7 @@ def snapshot():
 
 def safe_line(text):
     text = " ".join(str(text).split())
-    return re.sub(r"[\x60<>\[\]\\|~*_#]"," ",text)
+    return re.sub(r"[\x60<>\[\]\\|~*_]"," ",weekly.MARKDOWN_HASH.sub(" ",text))
 
 
 def summary_weekly(check, scope):
