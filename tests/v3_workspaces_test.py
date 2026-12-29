@@ -199,6 +199,26 @@ class WorkspacesTest(WorkspaceCase):
                 self.assertIn("--source", result["message"])
                 self.assertEqual(self.scopes.read_bytes(), before)
 
+    def test_a_source_cannot_silently_target_the_entire_workspace(self):
+        self.put("papers/log.md", "# Log")
+        self.put("drafts/log.md", "# Draft")
+        self.command("workspace", "create", "lab", "--source", "papers")
+        for action in ("archive", "unarchive"):
+            with self.subTest(action=action):
+                if action == "unarchive":
+                    self.command("workspace", "archive", "lab")
+                original = self.registry.read_bytes(), self.scopes.read_bytes()
+                result = self.command("workspace", action, "lab", "--source", "drafts", code=1)
+                self.assertIn("--source", result["message"])
+                self.assertEqual((self.registry.read_bytes(), self.scopes.read_bytes()), original)
+
+    def test_source_filter_is_not_ignored_by_workspace_views(self):
+        self.command("workspace", "create", "lab")
+        for args in (("list",), ("inspect", "lab")):
+            with self.subTest(args=args):
+                result = self.command("workspace", *args, "--source", "papers", code=1)
+                self.assertIn("--source", result["message"])
+
     def test_lifecycle_keeps_user_files_and_rollback_compatible_scopes(self):
         def ws(*args):
             return self.command('workspace', *args)
