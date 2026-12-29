@@ -862,6 +862,16 @@ class SearchTest(unittest.TestCase):
         self.write("kat.md", "Depo 3 numarada.")
         self.assertEqual(self.ids("3", False)[:1], ["kat"])
 
+    def test_short_excerpts_keep_the_requested_programming_language(self):
+        for i, (asked, other) in enumerate((("C++", "C#"), ("C#", "C++"))):
+            self.write(f"ders{i}.md", f"{other} dersi ertelendi.\n" + LONG + f"\n{asked} dersi perşembe.", project=f"kurs{i}")
+            for mode in ({"list_mode": True}, {"budget_chars": 900}):
+                with self.subTest(asked=asked, mode=mode):
+                    result = self.store.retrieve(asked.lower() + " dersi", project=f"kurs{i}", explicit=True, **mode)
+                    excerpt = result["records"][0]["text"]
+                    self.assertIn(f"{asked} dersi perşembe.", excerpt)
+                    self.assertNotIn(other, excerpt)
+
     def test_a_command_reads_the_notes_it_may_show_and_only_counts_the_rest(self):
         for i in range(120):
             self.write(f"elma{i:03}.md", "Elma ağacı budandı. " + "Bahçede olağan işler. " * (i % 40), project="a" if i % 2 else "b")

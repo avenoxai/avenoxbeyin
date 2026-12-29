@@ -2626,6 +2626,17 @@ def _best_span(hits, width, *, snippet=False):
 def _case_hits(text, query, weight):
     """Where a note with several file numbers names the one asked for. Each hit outweighs `weight` other words."""
     number = r"(?<![\w/])((?:19|20)\d\d) ?[/_-] ?([1-9]\d{1,9})(?![\w/]|-\d)"
+    if ("++" in query or "#" in query) and not re.search(number, query):
+        # Splitting into words turns both C++ and C# into C. Match the spelling at its original offsets.
+        try:
+            from beyin_v3_passage import _SYMBOL
+        except ImportError:  # older passage module during an update
+            return []
+        languages = set(_SYMBOL.findall(_fold(query)))
+        if len(languages) == 1:
+            bonus = tuple(range(weight + 1))
+            return [(*match.span(), bonus) for match in re.finditer(_SYMBOL.pattern, text, re.ASCII | re.I)
+                    if match[0].lower() in languages]
     asked = {match.groups() for match in re.finditer(number, query)}
     found = [(*match.span(), match.groups()) for match in re.finditer(number, text)] if len(asked) == 1 else []
     several = len({case for _, _, case in found}) > 1
