@@ -979,6 +979,17 @@ class SecretFilterTest(unittest.TestCase):
                 self.assertLess(plain_seconds, 2.0)
                 self.assertLess(text_seconds, max(1.0, 50 * plain_seconds))
 
+    def test_already_masked_url_userinfo_is_not_redacted_again(self):
+        for text in (
+                'https://user:[REDACTED]@example.com/path',
+                'postgres://admin:[REDACTED]@db.local:5432/app'):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (text, 0))
+        # A password tail glued to a mask still redacts so nothing real leaks.
+        self.assertEqual(
+            redact('https://user:[REDACTED]RealPass99@example.com/path', self.state),
+            ('https://[REDACTED]@example.com/path', 1))
+
 
 if __name__ == '__main__':
     unittest.main()

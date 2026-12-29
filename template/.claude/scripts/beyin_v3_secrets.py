@@ -605,7 +605,7 @@ BUILTIN_PATTERNS = (
                + r"(?a:(?![a-z0-9_-]))" + _SPACE + r"+(?!-)(?:" + _QUOTED_VALUE + r"|(?=\S*\d)" + _backtick_span()
                + "|" + _unquoted_value(start=r"(?=[^\s,;]*\d)") + ")")),
     # URL passwords can contain @, #, ? and /. Prefer the first convincing host, then the last @.
-    _needs("://", _pattern(r"(?<=://)(?!\[)(?:"
+    _needs("://", _pattern(r"(?<=://)(?![^/\s?#:\x22\x27]*:\[REDACTED\]@)(?!\[)(?:"
                r"[^/\s?#:@]*:(?=[^/\s?#]*[^/\s?#0-9])" + _URL_PASSWORD_RUN + r"{1,256}?(?<!/)"
                r"(?!@[^\s/?#@]*@)"
                r"(?=@(?:(?i:localhost)(?![^\s@/?#:])|[^\s@/?#:]{0,254}\.|[^\s@/?#:]{1,255}:[0-9]))"
