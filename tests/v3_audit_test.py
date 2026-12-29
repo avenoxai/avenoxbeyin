@@ -352,6 +352,22 @@ class MemoryAuditorTest(unittest.TestCase):
         paths = {c['path'] for c in audit_module.scan_audit_candidates(self.vault, state=self.state)}
         self.assertEqual(paths, set(included))
 
+    def test_ambiguous_supersedes_does_not_hide_same_named_notes(self):
+        alfa, beta = 'projects/alfa/plan.md', 'projects/beta/plan.md'
+        newer = 'knowledge/degerlendirme.md'
+        for path in (alfa, beta):
+            self._write_card(path, '---\ntitle: Plan\nupdated_at: 2026-09-01\nstatus: failed\n---\n' + self.SHARED)
+        for ref, expected in (('plan', (alfa, beta)), (alfa, (beta,))):
+            self._write_card(newer, '---\ntitle: Plan\nupdated_at: 2026-10-01\nstatus: passed\n'
+                             f'supersedes:\n  - {ref}\n---\n' + self.SHARED)
+            for target in (None, newer):
+                with self.subTest(ref=ref, target=target):
+                    report = self.audit(target_file=target)
+                    self.assertEqual(report['notes_scanned'], len(expected) + 1)
+                    conflicts = [(f['older_note'], f['newer_note']) for f in report['findings']
+                                 if f['type'] == 'status_contradiction']
+                    self.assertCountEqual(conflicts, [(path, newer) for path in expected])
+
     def test_supersedes_resolves_like_the_core(self):
         (self.knowledge / 'deploy-v1.md').write_text(
             "---\nid: deployment-v1\nupdated_at: 2026-09-01\nstatus: failed\n---\n" + self.SHARED,

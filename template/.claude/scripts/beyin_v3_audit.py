@@ -461,9 +461,6 @@ def _evaluate_pair(a: dict, b: dict, threshold: float, min_shared: int) -> dict 
     older, newer = a, b
     if (time_b, b['path']) < (time_a, a['path']):  # the path only breaks a tie
         older, newer = b, a
-    # If newer note explicitly supersedes older note, it is already resolved
-    if any(ref in (older['path'], Path(older['path']).stem) for ref in newer.get('supersedes', [])):
-        return None
 
     # A path tie-break keeps output stable but cannot establish a change over time.
     chronology_known = time_a > 0 and time_b > 0 and time_a != time_b
