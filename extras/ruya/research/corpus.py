@@ -973,9 +973,7 @@ class Permissions:
             if isinstance(value, (list, tuple, set, dict)):
                 queue.extend(value)
             elif isinstance(value, str):
-                found.update(self.policy.sensitive_fold(part)
-                             for tag in re.split(r"[\s,;]+", value) if tag
-                             for part in tag.lstrip("#").split("/") if part)
+                found.update(self.policy.sensitive_fold(part) for part in re.split(r"[\s,;#/]+", value) if part)
         return found
 
     def withheld(self, facts, gate):
@@ -1276,15 +1274,14 @@ class Corpus(Permissions):
         combined = {**record, **metadata, "source": rel}
         # The live metadata may tighten the index record, never relax it.
         for facts in (metadata, record, combined):
-            normal_keys = {self.policy.sensitive_fold(key): val for key, val in facts.items()}
+            fields = [(self.policy.sensitive_fold(key).strip(), val) for key, val in facts.items()]
+            normal_keys = dict(fields)
             if (self.policy._untrusted(facts) or self.withheld(dict(facts, source=rel), gate)
-                    or (not self.expanded and scopes and self.policy.record_scope(dict(facts, source=rel), scopes) is not None)
-                    or (not self.expanded and not scopes and any(
-                        bool(val) for key, val in facts.items() if self.policy.sensitive_fold(key).strip() == "project"))
-                    or any(self.policy._fold_privacy_token(str(val)) in REMOTE_BLOCK_TYPES
-                           for key, val in facts.items() if self.policy.sensitive_fold(key).strip() in ("kind", "type"))
-                    or any(self.policy.sensitive_fold(str(val)).startswith("yakala")
-                           for key, val in facts.items() if self.policy.sensitive_fold(key).strip() == "tur")
+                    or (not self.expanded and (any(key == "project" and val for key, val in fields)
+                        or scopes and self.policy.record_scope({"source": rel}, scopes) is not None))
+                    or any(key in ("kind", "type") and self.policy._fold_privacy_token(str(val)) in REMOTE_BLOCK_TYPES
+                           or key == "tur" and self.policy.sensitive_fold(str(val)).startswith("yakala")
+                           for key, val in fields)
                     or set(normal_keys).intersection(REMOTE_BLOCK_KEYS)
                     or ("kaynak_guveni" in normal_keys and normal_keys["kaynak_guveni"] not in
                         ("guvenilir", "güvenilir", "trusted", "public", "internal"))
