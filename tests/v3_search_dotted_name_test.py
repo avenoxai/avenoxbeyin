@@ -115,6 +115,17 @@ class SearchDottedNamePriorityTest(v3_passage_test.Vault):
                 self.assertEqual([record['id'] for record in result['records']], ['right'])
         self.assertEqual(passage._query_dotted_names(url + '&ref=archive.example.org'), ('catalog.example.com', 'ab42.1'))
 
+    def test_a_query_string_ends_before_the_next_markdown_link(self):
+        self.ingest('other', 'https://catalog.example.com', 'notes/other.md')
+        self.ingest('both', 'https://catalog.example.com https://b.com Ürün lamba mevcut.', 'notes/both.md')
+        query = '[one](https://catalog.example.com?x=1)[two](https://b.com)'
+        for opts in ({'explicit': True, 'list_mode': True}, {'strict': True}):
+            with self.subTest(opts=opts):
+                result = self.store.retrieve(query, limit=1, **opts)
+                self.assertEqual([record['id'] for record in result['records']], ['both'])
+        self.assertEqual(passage._query_dotted_names(query), ('catalog.example.com', 'b.com'))
+        self.assertEqual(passage._clean_query_urls(query), '[one](catalog example )[two](b )')
+
     def test_address_noise_is_not_part_of_the_query(self):
         # Never turn a user name, secret parameter or fragment into an extra search term.
         plain = 'config.json main.py app.ts ali@example.com'

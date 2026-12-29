@@ -173,7 +173,9 @@ def _clean_query_urls(query, *, keep_hosts=False):
                 labels.pop()
         return " ".join(label for label in labels if label != "www") + " "
 
-    trimmed = re.sub(r"\S+", trim, query)
+    # Adjacent Markdown links have no separating space. A parameter of the first stops at its closing parenthesis.
+    parts = re.split(r"(?<=\))(?=\[)", query) if ")[" in query else (query,)
+    trimmed = "".join(re.sub(r"\S+", trim, part) for part in parts)
     return trimmed if keep_hosts else pattern.sub(clean, trimmed)
 
 
