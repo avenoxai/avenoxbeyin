@@ -268,6 +268,10 @@ def _step(db, seconds, rebuild=False):
     return len(waiting) - done
 
 
+def _name_spelling(name):
+    return unicodedata.normalize("NFC", name).replace("İ", "i").casefold()
+
+
 def _whole(name):
     """The full name of a note as one word of the index: İş and Su stand in too many texts to be found by their words."""
     return "=" + "_".join(_fold(name).split())
@@ -717,9 +721,18 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         fresh = read(rows)
         rows = [[*row, wording] for row in rows
                 if row[1] in fresh and _fold(name) in map(_fold, _name_candidates(fresh[row[1]])) and current(fresh[row[1]])]
-        if automatic and len(rows) == 1:  # a name that two notes have is a question like any other
-            one = [[row[0], fresh[row[1]], row[3], row[4], query] for row in rows]
-            return one[:limit], spelled, stale, 0 if limit is None else max(0, len(one) - limit)
+        # A reminder repeating the question must not outrank the very notes it names.
+        # Shared generic names still need the usual evidence. For others, the index
+        # folds accents, so confirm the requested spelling (Duş and Düş differ).
+        if automatic and len(rows) > 1:
+            spelling = _name_spelling(name)
+            rows = [row for row in rows if spelling in map(_name_spelling, _name_candidates(fresh[row[1]]))] \
+                if _tokens(name) - STOPWORDS - _STOCK - _LIGHT else []
+        if automatic and rows:
+            matches = [[row[0], fresh[row[1]], row[3], row[4], query] for row in rows]
+            matches.sort(key=lambda row: (statuses is None and _is_closed_task(row[1]), -row[0],
+                                          not is_due_task(row[1], today)))
+            return matches[:limit], spelled, stale, 0 if limit is None else max(0, len(matches) - limit)
         exact.update((row[1], row) for row in rows if not automatic and row[1] not in exact)
         stale = 0
         checked.clear()

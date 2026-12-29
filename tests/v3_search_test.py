@@ -691,6 +691,20 @@ class SearchTest(unittest.TestCase):
         self.assertIn("Yapılacaklar", self.ids(question, False))
         self.assertIn(self.ids(question, limit=1)[0], wanted)
 
+    def test_distinct_turkish_names_do_not_become_exact_matches_after_folding(self):
+        self.write("Banyo/Duş.md", "Musluk değişti.")
+        self.write("Günlük/Düş.md", "Denizde yüzüyordum.")
+        self.assertEqual(self.ids("Duş notuna bak"), ["Banyo/Duş"])
+        self.assertEqual(self.ids("DÜŞ notunu aç"), ["Günlük/Düş"])
+
+    def test_duplicate_name_check_uses_only_current_visible_titles_and_aliases(self):
+        self.write("A/Ev.md", "Ödeme 1 Nisan.", title="Kira")
+        self.write("B/Ofis.md", "Ödeme 5 Nisan.", aliases=["Kira"])
+        self.write("C/Kira.md", "Eski dekont.")
+        self.write("D/Kira.md", "Gizli.", visibility="private")
+        (self.vault / "C/Kira.md").rename(self.vault / "C/Eski.md")
+        self.assertEqual(sorted(self.ids("Kira notunu aç")), ["A/Ev", "B/Ofis"])
+
     def test_exact_title_limit_applies_after_project_filtering(self):
         for n in range(64):
             self.write(f"archive-{n}/Su.md", "Eski sayaç.", project="archive")
