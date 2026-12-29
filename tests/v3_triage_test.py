@@ -114,6 +114,29 @@ class FrontmatterTest(TriageCase):
         self.assertEqual(self.digest_titles(), [])
 
 
+class ScanOrderTest(TriageCase):
+    def test_equal_age_items_show_the_same_first_five_in_either_walk_order(self):
+        walk = os.walk
+
+        def scan(reverse):
+            def ordered(*args, **kwargs):
+                for root, dirs, files in walk(*args, **kwargs):
+                    dirs.sort(reverse=reverse)
+                    yield root, dirs, sorted(files, reverse=reverse)
+
+            with patch.object(triage.os, 'walk', ordered):
+                return triage.format_human({'tasks': self.tasks(), 'digest': self.digest()})
+
+        for folder, day in (('tasks', '2026-09-01'), ('knowledge', '2026-10-11')):
+            for number in range(6):
+                self.note(f'{folder}/item-{number}.md', f'---\ncreated: {day}\n---\nMetin.\n')
+        forward = scan(False)
+        self.assertEqual(forward, scan(True))
+        for folder in ('tasks', 'knowledge'):
+            self.assertIn(f'{folder}/item-0.md', forward)
+            self.assertNotIn(f'{folder}/item-5.md', forward)
+
+
 class TaskTest(TriageCase):
     def test_sync_conflict_does_not_reopen_a_finished_task(self):
         self.note('tasks/Kira.md', '---\nstatus: done\n---\n# Kira')
