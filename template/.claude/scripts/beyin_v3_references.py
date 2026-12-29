@@ -40,7 +40,7 @@ def _walk(root, *, skip_hidden=False):
                     pending.append(path)
 
 
-def instruction_files(vault):
+def instruction_files(vault, *, mirrors=None):
     import beyin_v3_companion
     files = [vault / 'AGENTS.md', vault / 'CLAUDE.md']
     folder = beyin_v3_companion.directory(vault, strict=True)
@@ -53,11 +53,13 @@ def instruction_files(vault):
     for path in files:
         if not _is_type(path, stat.S_ISREG):
             continue
-        # Report identical client mirrors once, under .agents.
+        # Parse identical client mirrors once, but retain their bases for relative links.
         parts = path.relative_to(vault).parts
         if parts[:2] in (('.claude', 'skills'), ('.kiro', 'skills')):
             twin = vault.joinpath('.agents', *parts[1:])
             if _is_type(twin, stat.S_ISREG) and twin.read_bytes() == path.read_bytes():
+                if mirrors is not None:
+                    mirrors.setdefault(os.path.realpath(twin), []).append(path)
                 continue
         unique.setdefault(os.path.realpath(path), path)  # CLAUDE.md -> AGENTS.md is read once
     return list(unique.values())
@@ -142,9 +144,11 @@ def _dead(vault, source, target, index):
 
 def check(vault):
     vault = Path(vault).resolve()
-    files = instruction_files(vault)
+    mirrors = {}
+    files = instruction_files(vault, mirrors=mirrors)
     dead, index = [], None
     for source in files:
+        copies = mirrors.get(os.path.realpath(source), ()) if mirrors else ()
         text = _blank_code(source.read_text(encoding='utf-8-sig'))
         for number, line in enumerate(text.split('\n'), 1):
             wikis, links = WIKI.findall(line), LINK.findall(line)
@@ -157,8 +161,11 @@ def check(vault):
                 if not name.startswith('//') and (not SCHEME.match(name) or DRIVE.match(name)):
                     targets.append(name)
             for target in targets:
-                if _dead(vault, source, target, index):
-                    dead.append({'file': source.relative_to(vault).as_posix(), 'line': number,
-                                 'target': target[:TARGET_LIMIT]})
+                for path in (source, *copies):
+                    if _dead(vault, path, target, index):
+                        dead.append({'file': path.relative_to(vault).as_posix(), 'line': number,
+                                     'target': target[:TARGET_LIMIT]})
+                        if path == source:
+                            break  # a broken original already reports this shared link
     return {'checked_files': len(files), 'dead_count': len(dead), 'dead': dead[:LIMIT],
             'truncated': len(dead) > LIMIT}
