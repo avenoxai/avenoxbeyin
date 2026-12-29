@@ -899,14 +899,6 @@ def _header_secret(engine, before, fields):
         engine.secret_policy = policy
 
 
-def _misnamed(edit):
-    """What to add to the refusal of an edit that names its fields as other edit tools do."""
-    # Only these names are repeated: any other key may be a value in the wrong place.
-    names = [name for field in ('old', 'new') if field not in edit
-             for name in (field + '_text', field + '_string') if name in edit]
-    return f"; the fields are named old and new, not {' and '.join(names)}" if names else ''
-
-
 def _apply(engine, request, committed, finalize=None):
     from beyin_v3_sync import _check_source_size, _hash
     from beyin_v3_note_metadata import staged_note
@@ -978,7 +970,7 @@ def _apply(engine, request, committed, finalize=None):
                 old, new = edit.get('old'), edit.get('new')
                 empty_source_edit = raw == b'' and len(request['edits']) == 1 and old == ''
                 if not isinstance(old, str) or (not old and not empty_source_edit) or not isinstance(new, str):
-                    raise ValueError('each edit requires nonempty old and string new' + _misnamed(edit))
+                    raise ValueError('each edit requires nonempty old and string new (fields: old, new)')
                 matches = _anchor_matches(text, old, crlf)
                 if not matches:
                     raise NoteConflict('edit anchor not found; must occur exactly once')
