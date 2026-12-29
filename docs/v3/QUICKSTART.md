@@ -153,6 +153,7 @@ python3 beyin.py checkpoint --file kontrol.json --harness claude --session OTURU
 ```
 
 - **Sonuç:** her adımın durumu `steps` altındadır. `partial` bazı adımların, `failed` hiçbirinin tamamlanmadığını söyler. Aynı istek, oturum kimliği ve `event_id` ile tekrar çalıştırabilirsin; yazılmış adımlar ikinci kez yazılmaz.
+- **Eksik öge:** `learn` ya da `threads` içindeki bir ögenin alanı eksik ya da yanlışsa öbür ögeler yazılır, adım `needs_attention` olur. `message` hangi öge olduğunu ve beklenen alanları söyler; düzeltip isteği yeniden gönder.
 - **Özel kaynak:** receipt ya da `learn` özel bir notu veya aranmayan bir klasörü kaynak gösteriyorsa kart ve Threads yazılmaz (`needs_attention`), çünkü her açılışta düz metin görünürler. O bilgiyi metinden çıkar, kartı o kaynağı içermeyen ayrı bir istekle gönder.
 
 <a id="install-lifecycle-adapters"></a>
