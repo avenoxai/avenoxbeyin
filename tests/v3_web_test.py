@@ -861,6 +861,19 @@ class WebAssetTest(unittest.TestCase):
     def test_csrf_value_is_escaped_into_the_page(self):
         self.assertIn('content="a&quot;b"', ui.index_page('a"b', False))
 
+    def test_task_creation_only_clears_the_unchanged_draft(self):
+        handler = ui.APP_JS.split('async function gorevOlustur(event) {', 1)[1].split('\n  }', 1)[0]
+        before, after = handler.split("await api('/api/gorev', veri);", 1)
+        success = after.split('} catch', 1)[0]
+        for field in ('baslik', 'aciklama'):
+            with self.subTest(field=field):
+                self.assertIn(f'{field}: form.{field}.value', before)
+                self.assertEqual(success.count(f"form.{field}.value = '';"), 1)
+        self.assertRegex(success, (
+            r'if\s*\(form\.baslik\.value === veri\.baslik\s*&&\s*'
+            r'form\.aciklama\.value === veri\.aciklama\)\s*\{\s*'
+            r"form\.baslik\.value = '';\s*form\.aciklama\.value = '';\s*\}"))
+
     def test_hidden_elements_stay_hidden_whatever_their_display_rule(self):
         self.assertRegex(ui.APP_CSS, r'\[hidden\]\s*\{\s*display:\s*none\s*!important')
 
