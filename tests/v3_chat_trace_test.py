@@ -276,6 +276,46 @@ class TraceTest(TraceFixture):
         self.assertTrue(path.read_bytes().startswith(before))
         self.assertNotIn(b'\n', path.read_bytes().replace(b'\r\n', b''))
 
+    def test_monthly_limit_rejects_utf8_overflow_without_blocking_a_shorter_summary(self):
+        from datetime import date
+        day = date(2024, 2, 29)
+
+        def write(text):
+            return self.trace.write(self.vault, self.state, 'claude', self.session, text, day=day)
+
+        first = 'Zirkon deneyi başlatıldı.'
+        path = self.vault / write(first)['source']
+        before = path.read_bytes()
+        text = 'Ölçüm sonuçları görüşüldü. İkinci sürüş için görüş açısı küçültüldü.'
+        with patch.object(self.trace, 'MAX_NOTE_BYTES', len(before) + 85):
+            with self.assertRaisesRegex(ValueError, 'monthly trace note is full'):
+                write(text)
+            self.assertEqual(path.read_bytes(), before)
+            self.assertEqual(write(first)['status'], 'unchanged')
+            self.assertEqual(write('Ölçüm tamamlandı.')['status'], 'written')
+            self.assertLessEqual(len(path.read_bytes()), self.trace.MAX_NOTE_BYTES)
+
+    def test_monthly_limit_accepts_exact_fit_and_replay_with_crlf(self):
+        from datetime import date
+        day = date(2024, 2, 29)
+
+        def write(text):
+            return self.trace.write(self.vault, self.state, 'claude', self.session, text, day=day)
+
+        path = self.vault / write('Zirkon deneyi başlatıldı.')['source']
+        before = path.read_text(encoding='utf-8').replace('\n', '\r\n').encode('utf-8')
+        path.write_bytes(before)
+        text = 'İkinci ölçüm tamamlandı.'
+        expected = before + ('\r\n2024-02-29: ' + text + '\r\n').encode('utf-8')
+        with patch.object(self.trace, 'MAX_NOTE_BYTES', len(expected)):
+            self.assertEqual(write(text)['status'], 'written')
+            self.assertEqual(path.read_bytes(), expected)
+            self.assertEqual(write(text)['status'], 'unchanged')
+            self.assertEqual(path.read_bytes(), expected)
+            with self.assertRaisesRegex(ValueError, 'monthly trace note is full'):
+                write('Deney kapatıldı.')
+            self.assertEqual(path.read_bytes(), expected)
+
     def test_busy_lock_skips_hint_instead_of_waiting_or_changing_the_counter(self):
         self.hint(1)
         marker = next((self.state / self.trace.SESSIONS).glob('*.json'))
