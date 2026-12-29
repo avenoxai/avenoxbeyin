@@ -444,6 +444,15 @@ class CollectTest(unittest.TestCase):
                     source = unicodedata.normalize(form, 'kasa-Şule/' + name)
                     self.assertEqual(journey._is_companion_structural(source, folders), structural)
 
+    def test_version_checks_only_apply_to_dotted_dates_inside_text(self):
+        for version in ('09.01.2141', '01.02.2026.5', '3.01.12.2026'):
+            with self.subTest(version=version):
+                self.assertIsNone(journey._first_inline_date(version))
+        # An explicit field is unambiguous. Other inline separators keep their year range.
+        self.assertEqual(journey._closing_date('09.01.2141'), date(2141, 1, 9))
+        for text in ('Plan 09/01/2141', 'Plan 09-01-2141'):
+            self.assertEqual(journey._first_inline_date(text), date(2141, 1, 9))
+
     def test_single_digit_dotted_dates_and_nfd_month_names_parse(self):
         self.assertEqual(journey._first_inline_date('5.4.2026'), date(2026, 4, 5))
         self.assertEqual(journey._first_inline_date('12.4.2026'), date(2026, 4, 12))
