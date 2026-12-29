@@ -602,7 +602,7 @@ def compact(store, dry_run=False, now=None):
                     stale_temp_files=len(stale_temp_files(store.state_dir, now)),
                     stale_vault_temp_files=len(stale_vault_temp_files(store, now)),
                     expired_jev_cache=len(expired_jev_cache(store.state_dir, now)),
-                    stale_session_markers=len(stale_session_markers(store.state_dir, now)))
+                    stale_session_markers=len(stale_session_markers(store.state_dir, due)))
     result = {'status': 'compacted', 'events_removed': 0, 'write_log_removed': 0,
               'database_bytes_before': before['database_bytes']}
     due = None
@@ -633,7 +633,7 @@ def compact(store, dry_run=False, now=None):
     # After the batches: the vault lock is taken before, never inside, a database transaction.
     result['vault_temp_files_removed'] = sweep_vault_temp_files(store, now)
     result['jev_cache_removed'] = sweep_jev_cache(store.state_dir, now)
-    result['session_markers_removed'] = sweep_session_markers(store.state_dir, now)
+    result['session_markers_removed'] = sweep_session_markers(store.state_dir, due) if due is not None else 0
     if result['status'] == 'compacted':
         try:
             with closing(sqlite3.connect(store.database, timeout=store.busy_timeout, isolation_level=None)) as db:
