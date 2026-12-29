@@ -1,0 +1,81 @@
+"""Web view endpoints must redact secrets when secret_filter is enabled."""
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / 'template/.claude/scripts'
+sys.path.insert(0, str(SCRIPTS))
+import beyin_v3_web as web  # noqa: E402
+
+SECRET_TOK = 'ghp_1234567890abcdef1234567890abcdef1234'
+CUSTOM_TOK = 'CUSTOM_SECRET_PATTERN_998877'
+
+
+class WebSecretFilterTests(unittest.TestCase):
+    def _seed(self, vault, state):
+        (vault / 'notes').mkdir(parents=True, exist_ok=True)
+        (vault / 'tasks').mkdir(parents=True, exist_ok=True)
+        (vault / 'notes' / 'n1.md').write_text(
+            f'---\nid: n1\ntitle: Note {SECRET_TOK}\nstatus: taslak\nvisibility: internal\n---\n\n'
+            f'Visible text {SECRET_TOK} and {CUSTOM_TOK}\n',
+            encoding='utf-8',
+        )
+        (vault / 'tasks' / 't1.md').write_text(
+            f'---\nid: t1\ntitle: Task {SECRET_TOK}\nkind: task\nstatus: active\nowner: owner1\n---\n\n'
+            f'Task details {CUSTOM_TOK}\n',
+            encoding='utf-8',
+        )
+
+    def test_web_endpoints_redact_when_secret_filter_enabled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault, state = Path(tmp) / 'vault', Path(tmp) / 'state'
+            vault.mkdir()
+            state.mkdir()
+            self._seed(vault, state)
+            core = web.Core(vault, state)
+            core.run('preferences', '--secret-filter', 'on')
+            (state / 'secret-patterns.txt').write_text(CUSTOM_TOK + '\n', encoding='utf-8')
+            core.sync()
+
+            for payload in (
+                core.tasks(),
+                core.search('Visible'),
+                core.record('n1'),
+                core.record('t1'),
+                core.review(),
+                core.create_task({'baslik': f'New {SECRET_TOK}', 'sorumlu': 'owner1', 'aciklama': CUSTOM_TOK}),
+            ):
+                serialized = json.dumps(payload, ensure_ascii=False)
+                self.assertNotIn(SECRET_TOK, serialized)
+                self.assertNotIn(CUSTOM_TOK, serialized)
+
+    def test_web_endpoints_fail_closed_on_corrupt_patterns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault, state = Path(tmp) / 'vault', Path(tmp) / 'state'
+            vault.mkdir()
+            state.mkdir()
+            self._seed(vault, state)
+            core = web.Core(vault, state)
+            core.run('preferences', '--secret-filter', 'on')
+            core.sync()
+            (state / 'secret-patterns.txt').write_bytes(b'\xff\xfe\x00invalid')
+            with self.assertRaises(UnicodeDecodeError):
+                core.record('n1')
+
+    def test_web_endpoints_keep_text_when_secret_filter_disabled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault, state = Path(tmp) / 'vault', Path(tmp) / 'state'
+            vault.mkdir()
+            state.mkdir()
+            self._seed(vault, state)
+            core = web.Core(vault, state)
+            core.sync()
+            rec = core.record('n1')
+            self.assertIn(SECRET_TOK, rec['metin'])
+
+
+if __name__ == '__main__':
+    unittest.main()
