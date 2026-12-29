@@ -230,10 +230,20 @@ def _delivery(connection, home, before, after):
             choice = _label(payload.get("choice"), OUTCOMES)
             outcome_counts[choice] += 1
             latest_outcomes[ident] = choice
+    # A decision to act is not evidence of implementation. Any recorded
+    # outcome counts toward follow-up, including an inconclusive one.
+    action_ids = {ident for ident, decision in latest_decisions.items()
+                  if decision in {"answer:uygula", "answer:düzenle", "answer:duzenle"}}
+    reported = len(action_ids & outcome_ids)
     existing = {ident for ident in drafts if (home / "taslak" / ident / "SKILL.md").is_file()
                 and not (home / "taslak" / ident / "SKILL.md").is_symlink()}
     return {
         "published_cards": len(cards), "published_logs": len(published),
+        "outcome_coverage": {
+            "action_cards": len(action_ids), "with_outcome": reported,
+            "pending": len(action_ids) - reported,
+            "ratio": reported / len(action_ids) if action_ids else None,
+        },
         "kinds": dict(Counter(kind for _, kind, _ in cards.values())),
         "current_states": dict(Counter(state for state, _, _ in cards.values())),
         "hook_offer_events": offers, "offered_to_conversation": len(seen),
