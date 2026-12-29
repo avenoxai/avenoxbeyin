@@ -197,6 +197,19 @@ hook.run_installed()"""), encoding='utf-8')
             'depot address harbour gate', 'depot address harbour street, delivery hours weekdays')],
             [(True, False), (False, True)])
 
+    def test_gate_ten_does_not_hide_gate_one(self):
+        self.dedupe('on')
+        filler = 'Only routine maintenance is described in this section. ' * 120
+        self.save('# Depot guide\n\n## North terminal arrivals\n\nDepot entrance gate 10\n\n'
+                  '## Archive\n\n' + filler + '\n\n## South terminal departures\n\nDepot entrance gate 1\n\n'
+                  '## Records\n\n' + filler)
+        first = self.turn('North arrivals')
+        self.assertIn('Depot entrance gate 10', first)
+        self.assertNotIn('South terminal departures', first)
+        self.assertIn('South terminal departures', self.turn('South departures', session='control'))
+        second = self.turn('South departures')
+        self.assertIn('South terminal departures', second)
+
     def test_preferences_and_doctor_roundtrip(self):
         self.assertEqual(self.cli('preferences')['context_dedupe'], 'off')
         saved = self.cli('preferences', '--context-dedupe', 'on', run=run_python)
@@ -429,6 +442,14 @@ class DedupeLedgerTest(unittest.TestCase):
 
     def receipt_seen(self, receipt, session='s', harness='claude'):
         return dedupe.receipt_delivered(self.state, harness, session, receipt)
+
+    def test_digits_inside_a_larger_number_do_not_deliver_a_second_passage(self):
+        for shown, unseen in (('Gate 10', 'Gate 1'), ('21 kg', '1 kg'), ('Gate 1', 'Gate 10')):
+            with self.subTest(shown=shown):
+                first = self.record('a', shown, text_truncated=True)
+                second = self.record('a', '## South\n\n' + unseen, text_truncated=True)
+                self.deliver([first], passages={'a': [first, second]}, session=shown)
+                self.assertEqual(self.novel(first, second, session=shown), [second])
 
     def test_a_second_passage_is_new_beside_one_already_given(self):
         first = self.record('a', 'x' * 200, text_truncated=True)
