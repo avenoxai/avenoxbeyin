@@ -707,7 +707,7 @@ def _rule_lines(text, *, body_only=False):
 
 
 def _replaced_rules(original, edits, removed, added, *, in_context=False):
-    """Match repeats against the original. For change reports replay edits in Markdown context."""
+    """Replay edits in order. For change reports also check their Markdown context."""
     crlf = '\r\n' in original
     text = original
     context_budget = _RULE_CHANGE_CONTEXT_BUDGET
@@ -727,8 +727,9 @@ def _replaced_rules(original, edits, removed, added, *, in_context=False):
         before = _edited_lines(text[first:last], first)
         after = _edited_lines(text[first:start] + new + text[end:last], first)
         gone, written = (before - after) & removed, (after - before) & added
+        # A later edit may use an anchor introduced earlier in the same request.
+        previous, text = text, _replace_anchor(text, start, end, new, crlf)
         if in_context:
-            previous, text = text, _replace_anchor(text, start, end, new, crlf)
             if not gone or not written:
                 continue
             # Confirm the candidates as rules in context. A fenced copy can share their text.
