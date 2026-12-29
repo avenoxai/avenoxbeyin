@@ -77,6 +77,24 @@ class CheckpointTest(CheckpointFixture):
         self.assertNotIn(secret, updated)
         self.assertEqual(session_goal(self.sync.store, 'claude', key, history=True), [goal, updated])
 
+    def test_session_goal_honors_optout_when_goal_already_exists_and_on_reads(self):
+        import beyin_v3_hook as hook
+        from beyin_v3_checkpoint import goal_setting, session_goal
+        from beyin_v3_writelog import session_key
+        goal_setting(self.state, 'on')
+        sid = 'sess-optout-after-goal'
+        key = session_key(sid, self.vault, self.vault, state=self.state, harness='claude')
+        session_goal(self.sync.store, 'claude', key, 'Sensitive goal', replace=True)
+        hook.receipt_reminder({'session_id': sid, 'prompt': '[kaydetme] gizli'},
+                              self.state, 'claude', 'UserPromptSubmit', vault=self.vault, gate=False)
+        self.assertIsNone(session_goal(self.sync.store, 'claude', key))
+        self.assertIsNone(session_goal(self.sync.store, 'claude', key, history=True))
+        with self.assertRaisesRegex(ValueError, r'suppressed by \[kaydetme\]'):
+            session_goal(self.sync.store, 'claude', key, 'New goal', replace=True)
+        key2 = session_key('sess-no-optout', self.vault, self.vault, state=self.state, harness='claude')
+        session_goal(self.sync.store, 'claude', key2, 'Keep goal', replace=True)
+        self.assertEqual(session_goal(self.sync.store, 'claude', key2), 'Keep goal')
+
     def test_a_new_label_alone_keeps_the_text_of_the_card(self):
         def save(card):
             return self.save({"card": card}, session="kurs")["steps"]["card"]
