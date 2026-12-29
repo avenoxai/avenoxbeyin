@@ -288,3 +288,7 @@ class YakalaCardReadWriteTest(YakalaCase):
         self.assertEqual(yakala._agent_parts(again['path']), again['path'].split('/'))
         self.assertNotEqual(other['path'], first['path'])
         self.assertNotIn('\\', other['path'])
+        # str() of a path only differs on Windows; the shared spelling is checked on every system.
+        with patch.object(yakala, '_vault_path', side_effect=lambda vault, path: 'kasa:' + path.name):
+            again = yakala.capture(self.vault, url='https://example.com/yeni', why='son', state=self.state)
+        self.assertEqual(again['path'], 'kasa:' + first['path'].rsplit('/', 1)[-1])
