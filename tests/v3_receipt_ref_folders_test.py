@@ -58,6 +58,28 @@ class ReceiptRefFoldersTest(unittest.TestCase):
         for order in (refs, refs[::-1]):
             self.assertEqual(self.hidden(order), set(refs) - set(plain))
 
+    def test_a_failed_look_at_other_spellings_stops_the_reader(self):
+        self.note('Notlar/Gizli.md', 'private')
+        self.assertEqual(self.hidden(['notlar/gizli.md']), {'notlar/gizli.md'})
+        real = self.db.execute
+        for failing in (2, 3):  # the exact spelling, the names in the index, the rows of the name that was found
+            asked = []
+
+            def execute(sql, *values):
+                if 'FROM markdown_sources' in sql:
+                    asked.append(sql)
+                    if len(asked) == failing:
+                        raise sqlite3.OperationalError('disk I/O error')
+                return real(sql, *values)
+            with self.subTest(failing=failing), self.assertRaises(sqlite3.OperationalError):
+                projections._hidden_ref_sources(mock.Mock(execute=execute), ['notlar/gizli.md'])
+            self.assertEqual(len(asked), failing)
+
+    def test_a_database_without_a_source_index_is_read(self):
+        bare = sqlite3.connect(':memory:')
+        self.addCleanup(bare.close)
+        self.assertEqual(projections._hidden_ref_sources(bare, ['notlar/a.md']), set())
+
 
 if __name__ == '__main__':
     unittest.main()

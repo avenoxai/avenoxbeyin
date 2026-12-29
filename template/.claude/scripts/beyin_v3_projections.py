@@ -158,18 +158,17 @@ def _hidden_ref_sources(db, refs, vault=None, *, unresolved=None, may_be_missing
     if any(excluded):
         hidden.update(ref for ref in refs if path_excluded(ref, *excluded))
     sql = 'SELECT m.source, r.payload FROM markdown_sources m JOIN records r ON r.id=m.id WHERE m.source IN ({})'
-    rows = []
+    rows, aliases = [], defaultdict(set)
     with suppress(sqlite3.OperationalError):  # a bare receipts-only database has no source index
         rows += _rows_in(db, sql, refs)
         # Old receipts may spell the same file differently; only refs without an exact match pay for the fold.
-        aliases = defaultdict(set)
         for ref in set(refs) - {source for source, _ in rows} - hidden:
             aliases[_ref_key(ref)].add(ref)
-        if aliases:
-            # Folded in Python, not with a registered SQL function: SQLite refuses to create
-            # one while a caller still has a statement open on this connection.
-            matched = [source for source, in db.execute('SELECT source FROM markdown_sources') if _ref_key(source) in aliases]
-            rows += [(ref, payload) for source, payload in _rows_in(db, sql, matched) for ref in aliases[_ref_key(source)]]
+    if aliases:  # an error from here on stops the reader: a private note could be shown under its other spelling
+        # Folded in Python, not with a registered SQL function: SQLite refuses to create
+        # one while a caller still has a statement open on this connection.
+        matched = [source for source, in db.execute('SELECT source FROM markdown_sources') if _ref_key(source) in aliases]
+        rows += [(ref, payload) for source, payload in _rows_in(db, sql, matched) for ref in aliases[_ref_key(source)]]
     for source, payload in rows:
         record = json.loads(payload)
         if effective_visibility(record) not in ('public', 'internal') or _untrusted(record):
