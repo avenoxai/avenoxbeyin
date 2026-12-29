@@ -718,6 +718,7 @@ class SearchTest(unittest.TestCase):
             ("nişan", "Nişan 21 Eylül, salon 300 kişilik.", "nişan ne zaman", "nişana kaç kişi geliyor", "nişanım"),
             ("Web sitesi", "Alan adı mart ayında yenilenecek.", "Web sitesi notunu göster", "web sitesi notumu aç", "?Web sitesi notumu aç"),
             ("Test planı", "Önce giriş, sonra ödeme.", "Test planı notumu aç", "Test planı dosyasını aç"),
+            ("KVKK metni", "Avukat onayladı.", "KVKK notunu göster", "KVKK notuna bak", "KVKK notunda ne yazıyor", "KVKK dosyasından özetle"),
             ("Ekran kartı", "RTX olanı 32 bin liraydı.", "Ekran kartı notunu göster"),
             ("Genel notlar", "Ufak tefek şeyler.", "Genel notlar notunu göster"),
             ("Toplantı notları", "Notlar ve fikirler, notlar ve fikirler burada."),

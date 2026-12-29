@@ -505,7 +505,7 @@ def pool(store, eligible, statuses=None, exclude=DEFAULT_EXCLUDE, superseded=Non
 
 _NOTE_NAME = re.compile(r"(?:(?:bana|şu|lütfen|peki)\s+)*(\S.*?)(?:\.md)?\s+(?:notum?(?:n?[ua]|n?dan?)?|dosyas[ıi](?:n(?:[ıia]|dan?))?)((?:\s+\w+)*)", re.I)
 _REQUEST_WORDS = frozenset("""
-    notu notum notunu notumu
+    notu notum notunu notumu notuna notuma notunda notumda notundan notumdan dosyasına dosyasında dosyasından
     tamam peki ya olur evet lütfen teşekkürler şimdi sonra yine tekrar bir biraz daha
     de da şu bu için ile ne mi mı mu mü misin mısın musun müsün neler var aynı şekilde
     aç açar açabilir oku okur okuyabilir bul bulur bulabilir getir getirir getirebilir
