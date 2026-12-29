@@ -103,6 +103,7 @@ WRITE_LOG_ENV = {
     "opencode": "OPENCODE_SESSION_ID",
 }
 NOTE_JSON_COMMANDS = ("note-read", "note-edit", "homepage-create")
+AGENT_WRITES = ("note-read", "note-edit", "note-create", "task-create", "task-update", "receipt", "checkpoint")
 RECEIPT_HARNESSES = ("codex", "claude", "antigravity", "hermes", "opencode", "omp", "kiro", "pi", "dsh", "openbot")
 HOOK_CLIENTS = tuple(name for name in RECEIPT_HARNESSES if name not in ("dsh", "openbot"))
 # Commands that add caller-supplied content to the vault: run from a folder outside it while secret_filter
@@ -4317,7 +4318,9 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             report.write_human_output(report.format_human(result), stream=sys.stdout)
         else:
             for_prompt = args.command == "context" and args.compact_json
-            layout = {"separators": (",", ":")} if for_prompt or getattr(args, "list_mode", False) else {"indent": 2}
+            # An agent reads these through a pipe, five to ten times in a longer job.
+            piped = args.command in AGENT_WRITES and not sys.stdout.isatty()
+            layout = {"separators": (",", ":")} if for_prompt or piped or getattr(args, "list_mode", False) else {"indent": 2}
             if for_prompt:
                 utf8_output()
                 result = compact_answer(engine, result)

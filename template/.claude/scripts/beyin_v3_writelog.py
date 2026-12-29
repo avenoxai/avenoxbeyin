@@ -414,10 +414,8 @@ def undo_plan(store, vault, key, client=None, audience='internal'):
     return result
 
 
-EVIDENCE_LIMITS = ('Evidence from the write log up to the receipt time, for the session and client that first wrote the '
-                   'receipt. `written`: a CLI write of that session; `observed`: only editor or homepage refresh rows; '
-                   '`no_row`: the log has no row, which is not proof that nothing changed (pruning, failed log writes, '
-                   'clients without rows). It never shows that the work is correct.')
+EVIDENCE_LIMITS = ('From the write log of this session: `written` by a Beyin command, `observed` only in an editor, `no_row` is no '
+                   'proof that nothing changed. It never shows that the work is correct.')
 
 
 def remember_receipt(store, event, session, cutoff):
@@ -533,9 +531,8 @@ def receipt_evidence_for(sync, vault, source, audience='internal'):
         return {'status': 'unknown', 'reason': 'evidence unavailable', 'limits': EVIDENCE_LIMITS}
 
 
-TOUCHED_LIMITS = ('Notes with write log rows of this session and client so far, in first-row order: CLI writes, homepage '
-                  'refresh writes and editor observations. Editor rows still in the hook queue are not counted yet, and '
-                  'a note the audience may not see is left out.')
+TOUCHED_LIMITS = ('Notes this session changed, from the write log. Edits still in the hook queue and notes the audience may not '
+                  'see are left out.')
 
 
 def touched(store, vault, key, client, audience='internal', limit=20):
