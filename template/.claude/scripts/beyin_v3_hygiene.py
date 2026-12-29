@@ -724,7 +724,14 @@ def note_text(raw):
 
 def _markdown_files(folder, onerror=None):
     """The visible notes below folder, sorted; no link is followed and no kasa-class folder is entered."""
+    import beyin_v3_sync
+    # An older one beside this file (interrupted update, rollback) does not have it.
+    captured = getattr(beyin_v3_sync, '_captured_files', lambda directory: False)
+    root = str(folder)
     for directory, folders, files in os.walk(folder, onerror=onerror):
+        if directory != root and ('.git' in folders or '.git' in files or captured(directory)):
+            folders[:] = []
+            continue
         folders[:] = sorted(name for name in folders if not name.startswith('.') and not sensitive_excluded(name))
         for name in sorted(files):
             path = Path(directory) / name
