@@ -30,6 +30,19 @@ class TestGardenSampler(unittest.TestCase):
                 self.assertEqual(report["signals"]["meaningful_change_docs"], 0)
                 self.assertEqual(report["signals"]["invalidated_decision_candidates"], 0)
 
+    def test_mixed_dates_keep_today_visible_and_preserve_the_full_snapshot(self):
+        today = _row("today", "Serada ilk fideler toprağa aktarıldı.", date="2026-05-02")
+        future = _row("later", "Sulama takvimi oluşturulacak.", date="2026-06-01",
+                      doc_id=today["doc_id"])
+        rows = [today, future]
+        _, report, snapshot = select(rows, "2026-05-02")
+        self.assertEqual(report["channels"]["invalidation"]["selected_ids"], ["today"])
+        _, unchanged, _ = select(rows, "2026-05-03", snapshot)
+        self.assertEqual(unchanged["signals"]["meaningful_change_docs"], 0)
+        edited = dict(future, text="Yeni bir sulama sistemi kurulacak.")
+        _, changed, _ = select([today, edited], "2026-05-03", snapshot)
+        self.assertEqual(changed["channels"]["invalidation"]["selected_ids"], ["later"])
+
     def test_future_pair_is_not_a_recent_recurrence(self):
         rows = [
             _row("one", "Marul parsellerinde ısırgan şerbeti denemesi.", date="2026-06-01"),
