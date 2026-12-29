@@ -351,7 +351,13 @@ MAX_CONNECTIONS_PER_ADDRESS = 8  # remote peers only: local clients share the lo
 
 class IngestServer(LocalHTTPServer):
     def __init__(self, address, handler):
+        if ":" in address[0]:
+            self.address_family = socket.AF_INET6
         super().__init__(address, handler, max_connections=MAX_CONNECTIONS, per_address=MAX_CONNECTIONS_PER_ADDRESS)
+
+    @staticmethod
+    def _per_address_limited(key):
+        return not (key.startswith("127.") or key == "::1" or key.startswith("::ffff:127."))
 
     def deadlines(self):
         return HEADER_DEADLINE_SECONDS, REQUEST_DEADLINE_SECONDS
@@ -385,7 +391,8 @@ def run_server(vault: Path, host: str = "127.0.0.1", port: int = 8484, token: st
         sys.stderr.write(f"[ingest-server] Uyari: {warning}\n")
     sys.stderr.flush()
     print("=== İkinci Beyin Ingest Sunucusu Başlatıldı ===")
-    print(f"Adres: http://{host}:{port}/ingest{auth_msg}")
+    display_host = f"[{host}]" if ":" in host else host
+    print(f"Adres: http://{display_host}:{port}/ingest{auth_msg}")
     print(f"Kasa: {vault}")
     print("Gelen kutusu: hazir")
     for warning in warnings:

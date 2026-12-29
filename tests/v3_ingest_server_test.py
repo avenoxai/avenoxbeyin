@@ -650,6 +650,38 @@ class TokenStrengthTest(IngestCase):
             self.assertEqual(out.getvalue().count('Uyari: ' + warning), 1)
         self.assertNotIn(str(token), out.getvalue() + err.getvalue())
 
+    def test_ipv6_loopback_binds_accepts_requests_and_brackets_banner(self):
+        import errno
+        self.assertFalse(ingest_server.IngestServer._per_address_limited('::1'))
+        self.assertFalse(ingest_server.IngestServer._per_address_limited('::ffff:127.0.0.1'))
+        self.assertTrue(ingest_server.IngestServer._per_address_limited('2001:db8::1'))
+        out = io.StringIO()
+        with patch.object(ingest_server, 'IngestServer', no_bind), contextlib.redirect_stdout(out):
+            ingest_server.run_server(self.vault, host='::1', port=8484)
+        self.assertIn('Adres: http://[::1]:8484/ingest (Token korumasi yok - yerel ag)', out.getvalue())
+        if not socket.has_ipv6:
+            self.skipTest('IPv6 unavailable')
+        try:
+            server = ingest_server.create_server(self.vault, host='::1', port=0)
+        except OSError as exc:
+            if isinstance(exc, socket.gaierror) or exc.errno not in (errno.EAFNOSUPPORT, errno.EADDRNOTAVAIL):
+                raise
+            self.skipTest('IPv6 loopback unavailable: ' + str(exc))
+        thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        port = server.server_address[1]
+        with urllib.request.urlopen(f'http://[::1]:{port}/health', timeout=10) as response:
+            self.assertEqual(response.status, 200)
+        req = urllib.request.Request(f'http://[::1]:{port}/ingest',
+                                     data=json.dumps({'text': 'ipv6 mobil not'}).encode(),
+                                     headers={'Content-Type': 'application/json'}, method='POST')
+        with urllib.request.urlopen(req, timeout=10) as response:
+            self.assertEqual(response.status, 201)
+        self.assertEqual(len(self.notes()), 1)
+
     def test_token_that_could_never_authenticate_is_refused_instead_of_never_matching(self):
         # A header line ends at a line break, and a letter above U+00FF has no one-byte form that
         # browsers, Python or Android clients could send.
