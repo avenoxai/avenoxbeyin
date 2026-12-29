@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -12,6 +13,14 @@ import beyin_v3_web as web  # noqa: E402
 
 SECRET_TOK = 'ghp_1234567890abcdef1234567890abcdef1234'
 CUSTOM_TOK = 'CUSTOM_SECRET_PATTERN_998877'
+
+
+def answer(core, handler, *arguments):
+    """(status, answer) as the page receives them: every answer is written in one place."""
+    request, sent = web.Handler.__new__(web.Handler), []
+    request.server, request._json = SimpleNamespace(core=core), lambda *given: sent.append(given)
+    request._route(handler, *arguments)
+    return sent[0]
 
 
 class WebSecretFilterTests(unittest.TestCase):
@@ -40,14 +49,17 @@ class WebSecretFilterTests(unittest.TestCase):
             (state / 'secret-patterns.txt').write_text(CUSTOM_TOK + '\n', encoding='utf-8')
             core.sync()
 
-            for payload in (
-                core.tasks(),
-                core.search('Visible'),
-                core.record('n1'),
-                core.record('t1'),
-                core.review(),
-                core.create_task({'baslik': f'New {SECRET_TOK}', 'sorumlu': 'owner1', 'aciklama': CUSTOM_TOK}),
+            for handler, *arguments in (
+                (core.tasks,),
+                (core.search, 'Visible'),
+                (core.record, 'n1'),
+                (core.record, 't1'),
+                (core.receipts,),
+                (core.review,),
+                (core.create_task, {'baslik': f'New {SECRET_TOK}', 'sorumlu': 'owner1', 'aciklama': CUSTOM_TOK}),
             ):
+                status, payload = answer(core, handler, *arguments)
+                self.assertEqual(status, 200, payload)
                 serialized = json.dumps(payload, ensure_ascii=False)
                 self.assertNotIn(SECRET_TOK, serialized)
                 self.assertNotIn(CUSTOM_TOK, serialized)
@@ -62,8 +74,9 @@ class WebSecretFilterTests(unittest.TestCase):
             core.run('preferences', '--secret-filter', 'on')
             core.sync()
             (state / 'secret-patterns.txt').write_bytes(b'\xff\xfe\x00invalid')
-            with self.assertRaises(UnicodeDecodeError):
-                core.record('n1')
+            status, payload = answer(core, core.record, 'n1')
+            self.assertEqual(status, 500)
+            self.assertNotIn(SECRET_TOK, json.dumps(payload))
 
     def test_web_endpoints_keep_text_when_secret_filter_disabled(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -73,8 +86,7 @@ class WebSecretFilterTests(unittest.TestCase):
             self._seed(vault, state)
             core = web.Core(vault, state)
             core.sync()
-            rec = core.record('n1')
-            self.assertIn(SECRET_TOK, rec['metin'])
+            self.assertIn(SECRET_TOK, answer(core, core.record, 'n1')[1]['metin'])
 
 
 if __name__ == '__main__':

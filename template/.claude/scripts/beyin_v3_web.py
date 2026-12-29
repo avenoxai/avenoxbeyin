@@ -33,6 +33,7 @@ import secrets
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unicodedata
 import urllib.parse
 import webbrowser
@@ -251,32 +252,16 @@ class Core:
         roots = root_keys(report)
         return store._eligible('internal', records=[r for r in records if not path_excluded(r['source'], keys, roots)])
 
+    def shown(self, values):
+        """A list as the page may show it: with the secret filter on, without the secrets the notes still hold."""
+        return self.engine.MemoryStore.task_screen(SimpleNamespace(vault_root=self.vault, state_dir=self.state))(values)
+
     def _visible(self, ident):
         """The record only when retrieval itself would deliver it: never a private or stale one."""
         store = self.store()
         record = self._row(store, ident) if isinstance(ident, str) else None
         eligible, _ = self._eligible(store, [record]) if record else ([], 0)
         return record if eligible and record['id'] not in store._superseded_ids() else None
-
-    def _redactor(self):
-        """Return a text redactor when secret filtering is enabled (or preferences cannot be read)."""
-        try:
-            from beyin_v3_preferences import read as read_preferences
-            enabled = bool(read_preferences(self.vault)['secret_filter'])
-        except (ImportError, OSError, ValueError):
-            enabled = True
-        if not enabled:
-            return lambda value: value
-        from beyin_v3_secrets import redact
-        return lambda value: redact(value, self.state, preserve_status=True)[0] if isinstance(value, str) and value else value
-
-    @staticmethod
-    def _screen_record(record, mask):
-        screened = dict(record)
-        for key in ('title', 'text', 'project', 'owner', 'priority', 'due_at', 'due'):
-            if isinstance(screened.get(key), str):
-                screened[key] = mask(screened[key])
-        return screened
 
     def tasks(self):
         store = self.store()
@@ -286,8 +271,6 @@ class Core:
         tasks = [record for record in records if record.get('kind') == 'task' and record['id'] not in superseded
                  and not is_form(record)]
         eligible, stale = self._eligible(store, tasks)
-        mask = self._redactor()
-        eligible = [self._screen_record(r, mask) for r in eligible]
         from beyin_v3 import _status_word
         from beyin_v3_index import turkish_order
         order = {status: index for index, status in enumerate(self.statuses)}
@@ -296,7 +279,7 @@ class Core:
         eligible.sort(key=lambda r: (not _is_open_task(r), _due(r) or '9999',
                                      order.get(_status_word(r), len(order)), turkish_order(_title(r))))
         open_counts = Counter(_status_word(r) for r in eligible if _is_open_task(r))
-        return {'gorevler': [task_view(r) for r in eligible[:MAX_TASKS]], 'toplam': len(eligible),
+        return {'gorevler': [task_view(r) for r in self.shown(eligible[:MAX_TASKS])], 'toplam': len(eligible),
                 'acik_sayilari': {'toplam': open_counts.total(), 'aktif': open_counts['active'],
                                  'engellenmis': open_counts['blocked']},
                 'kisaltildi': len(eligible) > MAX_TASKS, 'eski': stale, 'durumlar': list(self.statuses)}
@@ -308,8 +291,7 @@ class Core:
         store = self.store()
         # More than are shown: notes of a folder excluded since the last sync drop out here.
         found, _ = self._eligible(store, store.candidates(query, audience='internal', limit=128))
-        mask = self._redactor()
-        found = [self._screen_record(r, mask) for r in found[:SEARCH_LIMIT]]
+        found = self.shown(found[:SEARCH_LIMIT])  # before a snippet cuts through one
         return {'sonuclar': [{'id': r['id'], 'baslik': _title(r), 'kaynak': r.get('source'),
                               'tur': _text(r.get('kind')), 'durum': _text(r.get('status')),
                               'ozet': _snippet(r.get('text'), query)} for r in found]}
@@ -318,7 +300,6 @@ class Core:
         record = self._visible(ident)
         if not record:
             raise WebError(404, 'Kayıt bulunamadı ya da bu görünümde gösterilmiyor')
-        record = self._screen_record(record, self._redactor())
         text = str(record.get('text') or '')
         return {'id': record['id'], 'baslik': _title(record), 'kaynak': record.get('source'),
                 'tur': _text(record.get('kind')), 'metin': text[:MAX_RECORD_CHARS],
@@ -336,8 +317,7 @@ class Core:
         with store._connect() as db:
             result = recent_receipts(db, days=RECEIPT_DAYS, limit=RECEIPT_LIMIT, vault=self.vault,
                                      source_allowed=allowed)
-        mask = self._redactor()
-        items = [{'zaman': item.get('created_at'), 'ozet': mask(str(item.get('summary') or ''))[:2000],
+        items = [{'zaman': item.get('created_at'), 'ozet': str(item.get('summary') or '')[:2000],
                   'ozet_gizli': bool(item.get('summary_withheld')), 'kaynaklar': list(item.get('refs') or [])[:20],
                   'gizlenen': item.get('refs_withheld') or {}} for item in result.get('items', [])]
         return {'makbuzlar': items, 'toplam': result.get('total', 0), 'gun': RECEIPT_DAYS}
@@ -350,16 +330,10 @@ class Core:
         eligible, _ = self._eligible(store, records)
         eligible = [record for record in eligible if record['id'] not in superseded]
         by_source = {record['source']: record['id'] for record in eligible if record.get('source')}
-        mask = self._redactor()
 
         def with_preview(rows):
-            out = []
-            for row in rows:
-                item = dict(row, record_id=by_source[row['path']]) if row.get('path') in by_source else dict(row)
-                if isinstance(item.get('title'), str):
-                    item['title'] = mask(item['title'])
-                out.append(item)
-            return out
+            return [dict(row, record_id=by_source[row['path']]) if row.get('path') in by_source else row
+                    for row in rows]
 
         from beyin_v3 import _status_value  # `durum` stands in for a missing status, as in the core
         drafts = [r for r in eligible
@@ -367,7 +341,7 @@ class Core:
         drafts.sort(key=lambda r: str(r.get('created_at') or r.get('updated_at') or '9999'))
         taslaklar = [{
             'id': r['id'],
-            'baslik': _title(self._screen_record(r, mask)),
+            'baslik': _title(r),
             'kaynak': r.get('source'),
             'durum': _text(_status_value(r)),
             'tarih': _text(r.get('created_at') or r.get('updated_at')),
@@ -462,7 +436,7 @@ class Core:
             metadata['project'] = project
         source = f'tasks/{_slug(title)}-{suffix}.md'
         record = self.run_json('task-create', {'source': source, 'text': body, 'metadata': metadata})
-        return {'durum': 'olusturuldu', 'gorev': task_view(self._screen_record(record, self._redactor()))}
+        return {'durum': 'olusturuldu', 'gorev': task_view(record)}
 
     def set_status(self, data):
         ident, revision, status = data.get('id'), data.get('revizyon'), data.get('durum')
@@ -471,7 +445,7 @@ class Core:
         if (self._visible(ident) or {}).get('kind') != 'task':
             raise WebError(404, 'Görev bulunamadı ya da bu görünümde gösterilmiyor')
         record = self.run_json('task-update', {'id': ident, 'expected_revision': revision, 'changes': {'status': status}})
-        return {'durum': 'guncellendi', 'gorev': task_view(self._screen_record(record, self._redactor()))}
+        return {'durum': 'guncellendi', 'gorev': task_view(record)}
 
     def sync(self):
         result = self.run('sync')
@@ -697,7 +671,7 @@ class Handler(LocalHandler):
         if handler is None:
             return self._fail(404, 'Bulunamadı')
         try:
-            self._json(200, handler(*arguments))
+            self._json(200, self.server.core.shown([handler(*arguments)])[0])
         except WebError as exc:
             self._fail(exc.status, exc.message)
         except Exception as exc:  # the page shows a short reason; nothing else leaves the process
