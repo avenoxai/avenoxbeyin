@@ -399,6 +399,19 @@ class TestCorpus(VaultFixture):
             self.assertTrue(self.corpus.search(word, 4))
             self.assertFalse(self.corpus.search(word, remote=True))
 
+    def test_case_and_turkish_frontmatter_keys_block_capture_receipt_and_project(self):
+        blocked = (
+            "Kind: receipt", "Type: capture", "TYPE: CAPTURE",
+            "tür: yakala", "Tur: yakala-web", "Project: gizli-proje",
+            "Type: capture\ntype: note",
+        )
+        allowed = ("Type: note", "Kind: knowledge", "tür: not", "Project:")
+        for i, front in enumerate(blocked + allowed):
+            self.note(f"knowledge/Alan{i}.md", f"---\n{front}\n---\n# Not {i}\n\nalankanarya{i}son Müşteri")
+        sent = self.packets()
+        for i, front in enumerate(blocked + allowed):
+            self.assertEqual(f"alankanarya{i}son" in sent, front in allowed, front)
+
     def packets(self):
         """Every passage a prompt or a Jev request could carry now, as one text."""
         self.corpus.refresh()
