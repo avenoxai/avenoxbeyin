@@ -87,7 +87,6 @@ class FrontmatterTest(TriageCase):
     def test_frontmatter_reader_never_consumes_unbounded_body(self):
         limit = 1024 * 1024
         check, reads = self, []
-
         class BoundedReader(io.StringIO):
             def readline(self, size=-1):
                 check.assertGreater(size, 0)
@@ -276,7 +275,6 @@ class TaskTest(TriageCase):
             return ([topic['title'] for topic in report['threads']['stale_threads']],
                     sorted(item['title'] for item in report['digest']['items']))
         self.assertEqual(titles(), ([f'Deploy {key_aws} {custom}'], [f'API {key_gh}', f'Modem {custom}']))
-
         self.note('.beyin-preferences.json', '{"secret_filter": true}')
         self.assertEqual(titles(), (['Deploy [REDACTED] [REDACTED]'], ['API [REDACTED]', 'Modem [REDACTED]']))
         # Damaged secret-patterns.txt fails closed for both threads and knowledge digest.
@@ -398,7 +396,6 @@ class ScanErrorTest(TriageCase):
     def refuse(self, method, *paths, on_call=1):
         original = getattr(Path, method)
         self.calls = 0
-
         def fail(path, *args, **kwargs):
             if path in paths:
                 self.calls += 1
@@ -574,7 +571,6 @@ class DigestTest(TriageCase):
         report = triage.triage(self.vault, self.state, now=self.now)
         self.assertEqual((report['digest']['items'], report['digest']['count']), ([], 0))
         self.assertEqual(report['recommendations'], [])
-
         named_alike = ('knowledge/index.md-notes.md', 'knowledge/log.md.backup.MD', 'knowledge/V30/notes.md')
         for relative in named_alike:
             self.assertTrue(is_distilled_note(relative), relative)
@@ -649,8 +645,6 @@ class InboxTest(TriageCase):
         human = triage.format_human({'inbox': report})
         self.assertIn('Taranabilen bekleyen kaynak: 2 (eksik tarama)', human)
         self.assertIn('inbox: 2 not sayilabildi', human)
-
-
 
 
 THREADS = ('# Threads\n## Active Threads\n### Stale 2000-01-01\n### Undated\n**Status:** active\n```md\n'
@@ -736,7 +730,6 @@ class InstalledTriageTest(InstalledCase):
 
     def test_a_broken_import_is_an_error_not_a_healthy_inbox(self):
         original = builtins.__import__
-
         def checked(name, globals=None, locals=None, fromlist=(), level=0):
             if name == 'beyin_v3_hygiene' and (globals or {}).get('__name__') == 'beyin_v3_triage':
                 raise ModuleNotFoundError("No module named 'beyin_v3_hygiene'", name=name)
@@ -752,7 +745,6 @@ class InstalledTriageTest(InstalledCase):
     def test_private_and_unreadable_metadata_never_reaches_the_output(self):
         # Yesterday in UTC is inside the seven days in every local zone: age never hides a private note.
         date = (datetime.now(timezone.utc) - timedelta(days=1)).date().isoformat()
-
         def header(**metadata):
             return '---\n' + json.dumps(dict(metadata, updated_at=date)) + '\n---\n'
         visible = {
@@ -947,7 +939,6 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual((review['due_count'], len(review['due']), review['truncated']), (25, 20, True))
         self.assertEqual((review['invalid_count'], review['invalid'][0]['source']), (1, 'notes/invalid.md'))
         self.assertEqual(review['stale_count'], 0)
-
 
 
 import beyin_v3_companion as companion
@@ -1325,7 +1316,6 @@ class PrivacyTest(CompanionCase):
         self.note('Custom Memory/Core.md', '# Older identity\n')
         (self.state / 'index.json').write_text('{"schema": 1, "excluded_dirs": ["Personal Echo"]}', encoding='utf-8')
         self.assertEqual(self.topics(self.SECRET)['open_count'], 0)
-
         (self.state / 'index.json').unlink()
         self.marker.unlink()
         report = self.topics()
@@ -1354,12 +1344,10 @@ class PrivacyTest(CompanionCase):
 
     def test_companion_summary_respects_privacy_exclusions_and_ambiguity(self):
         empty = {'rules_count': 0, 'active_threads': 0, 'last_session': None, 'active_presence': 0}
-
         def seed(folder, front=''):
             (folder / 'Kurallar.md').write_text(front + '- Kural 1\n', encoding='utf-8')
             (folder / 'Threads.md').write_text(front + '## Active Threads\n### Gizli\n', encoding='utf-8')
             (folder / 'Last-Session.md').write_text(front + '## 2026-10-12 09:00\n', encoding='utf-8')
-
         seed(self.folder)
         (self.state / 'index.json').write_text(json.dumps({'schema': 1, 'excluded_dirs': ['Personal Echo']}),
                                                encoding='utf-8')
@@ -1367,7 +1355,6 @@ class PrivacyTest(CompanionCase):
         self.assertEqual(report, empty)
         self.assertNotIn('status', report)
         (self.state / 'index.json').unlink()
-
         sensitive = self.vault / 'Kasa Echo'
         sensitive.mkdir()
         (sensitive / 'Core.md').write_text('# Synthetic identity\n', encoding='utf-8')
@@ -1376,7 +1363,6 @@ class PrivacyTest(CompanionCase):
         report = self.summary()
         self.assertEqual(report, empty)
         self.assertNotIn('status', report)
-
         self.mark('Personal Echo')
         for front in (
             '---\nvisibility: private\n---\n',
@@ -1391,7 +1377,6 @@ class PrivacyTest(CompanionCase):
                 report = self.summary()
                 self.assertEqual(report, empty)
                 self.assertNotIn('status', report)
-
         seed(self.folder)
         self.marker.unlink()
         other = self.vault / 'Other Echo'
@@ -1412,14 +1397,12 @@ class PrivacyTest(CompanionCase):
         (self.folder / 'Kurallar.md').write_text('- Yerel\n', encoding='utf-8')
         (self.folder / 'Threads.md').write_text('## Active Threads\n### Yerel\n', encoding='utf-8')
         (self.folder / 'Last-Session.md').write_text('## 2026-10-12 10:00\n', encoding='utf-8')
-
         for value in ('../outside', str(outside), 'C:/outside', '', ['outside']):
             with self.subTest(value=value):
                 self.mark(value)
                 report = self.summary()
                 self.assertEqual(report, empty)
                 self.assertNotIn('status', report)
-
         try:
             (self.vault / 'linked').symlink_to(outside, target_is_directory=True)
         except (OSError, NotImplementedError) as exc:
@@ -1428,7 +1411,6 @@ class PrivacyTest(CompanionCase):
         report = self.summary()
         self.assertEqual(report, empty)
         self.assertNotIn('status', report)
-
         marker_target = self.root / 'marker.json'
         marker_target.write_text(json.dumps({'directory': 'Personal Echo'}), encoding='utf-8')
         self.marker.unlink()
@@ -1437,7 +1419,6 @@ class PrivacyTest(CompanionCase):
         self.assertEqual(report, empty)
         self.assertNotIn('status', report)
         self.marker.unlink()
-
         self.mark('Personal Echo')
         for name in ('Kurallar.md', 'Threads.md', 'Last-Session.md'):
             target = self.folder / name
@@ -1484,12 +1465,10 @@ class ReadErrorTest(CompanionCase):
     def test_read_and_stat_errors_keep_the_readable_summary(self):
         self.seed()
         original_lstat, original_read = Path.lstat, Path.read_text
-
         def stat(path):
             if path == self.source:
                 raise PermissionError('ERROR-CANARY')
             return original_lstat(path)
-
         def read(path, *args, **kwargs):
             if path == self.folder / 'Last-Session.md':
                 raise FileNotFoundError('ERROR-CANARY')
@@ -1529,7 +1508,6 @@ class PresenceTest(CompanionCase):
     def test_presence_with_a_future_time_another_name_or_no_time_is_ignored(self):
         folder = self.vault / '.presence'
         folder.mkdir()
-
         def write(name, session, last_at):
             (folder / (name * 24 + '.json')).write_text(json.dumps(
                 {'schema': 1, 'session': session * 24, 'harness': 'codex', 'last_at': last_at, 'state': 'b' * 32}),
@@ -1543,7 +1521,6 @@ class PresenceTest(CompanionCase):
         self.assertEqual(triage.scan_companion(self.vault, now=self.now)['active_presence'], 1)  # state unknown
 
 
-
 class TriageArchiveDirsTest(unittest.TestCase):
     def test_triage_skips_archive_subfolders_keeps_active_notes(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1553,20 +1530,16 @@ class TriageArchiveDirsTest(unittest.TestCase):
                 '---\nkind: task\nstatus: open\ncreated: 2020-01-01\n---\n# Eski Gorev\n', encoding='utf-8')
             (vault / 'tasks' / 'acik-gorev.md').write_text(
                 '---\nkind: task\nstatus: open\ncreated: 2020-01-01\n---\n# Acik Gorev\n', encoding='utf-8')
-
             (vault / 'knowledge' / 'Arşiv').mkdir(parents=True)
             (vault / 'knowledge' / 'Arşiv' / 'eski-bilgi.md').write_text(
                 '---\ntitle: Eski Bilgi\ncreated: 2026-12-20\n---\n# Eski Bilgi\n', encoding='utf-8')
             (vault / 'knowledge' / 'guncel-bilgi.md').write_text(
                 '---\ntitle: Guncel Bilgi\ncreated: 2026-12-20\n---\n# Guncel Bilgi\n', encoding='utf-8')
-
             now = 1798000000.0
             tasks_report = triage.scan_stale_tasks(vault, now)
             self.assertEqual([item['path'] for item in tasks_report['stale_tasks']], ['tasks/acik-gorev.md'])
-
             digest_report = triage.scan_knowledge_digest(vault, now, digest_days=30)
             self.assertEqual([item['path'] for item in digest_report['items']], ['knowledge/guncel-bilgi.md'])
-
 
 
 if __name__ == '__main__':

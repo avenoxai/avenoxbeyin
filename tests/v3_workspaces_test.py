@@ -256,7 +256,6 @@ class WorkspacesTest(WorkspaceCase):
             response = ws('list', *args)
             self.assertEqual(response['count'], len(response['workspaces']))
             return [item['id'] for item in response['workspaces']]
-
         self.state.rmdir()
         self.assertEqual(listed(), [])
         self.assertFalse(self.state.exists())
@@ -321,7 +320,6 @@ class WorkspaceRegistryInvalidScopeEntryTest(WorkspaceCase):
                 self.assertEqual((view['id'], view['sources']), ('alpha', ['notes/alpha']))
                 self.assertEqual(workspaces.inspect_workspace(self.vault, 'alpha')['sources_detail'],
                                  [dict(folder='notes/alpha', exists=True)])
-
                 original = self.scopes.read_bytes()
                 attempts = (
                     lambda: workspaces.create_workspace(self.vault, "gamma", sources=["notes/gamma"]),
@@ -337,7 +335,6 @@ class WorkspaceRegistryInvalidScopeEntryTest(WorkspaceCase):
                     self.assertEqual(self.scopes.read_bytes(), original)
                     self.assertFalse(self.registry.exists())
                 self.assertFalse((self.vault / "projects" / "omega").exists())
-
                 kept = {"notes/alpha": "alpha", "notes/Gamma/": " Gamma proje "}
                 self.write_scopes(folder, project, kept)
                 with self.assertRaisesRegex(ValueError, "project-scope prune"):
@@ -378,25 +375,20 @@ class WorkspaceRegistryInvalidScopeEntryTest(WorkspaceCase):
             file.unlink()
 
 
-
-
 class WorkspaceResumeTest(WorkspaceCase):
     def test_grant_is_for_reading_one_canonical_record_only(self):
         env = isolated_env(self.base / 'home')
         setup = install_here(self.vault, self.state, env, repeated=False)
         self.assertEqual(setup.returncode, 0, setup.stderr)
-
         def cli(*args, code=0):
             run = run_here(self.vault / 'beyin.py', ['--json', *args], self.vault, env)
             self.assertEqual(run.returncode, code, run.stderr)
             return json.loads(run.stdout) if not code else run.stderr
-
         def context(query, *args, expected):
             result = cli('context', query, *args)
             records = {r['id']: r for r in result['records']}
             self.assertEqual(records.keys() & {'pompa-esas', 'sergi-esas'}, set(expected), query)
             return records
-
         document = self.put('notes/belgeler/Pompa Bakım Formu.txt', 'Conta ölçüsünü doğrula.\n')
         self.put('notes/diger/Pompa Bakım Formu.txt', 'Farklı form.\n')
         locator = '../belgeler/Pompa%20Bak%C4%B1m%20Formu.txt'
@@ -436,7 +428,6 @@ class WorkspaceResumeTest(WorkspaceCase):
                                             project='bakim', selections=[selection])).encode())
         cli('homepage-create', '--file', request, code=1)
         self.assertFalse((self.vault / target).exists())
-
         cli('workspace', 'provision', 'izleyici', '--name', 'Gözlem Panosu')
         self.put('projects/izleyici/Ana Sayfa.md', '# İzleyici\n\n[Pompa](../../notes/kayitlar/pompa-esas.md)\n')
         cli('sync')
@@ -445,7 +436,6 @@ class WorkspaceResumeTest(WorkspaceCase):
         for key, label, prefix in [('ai', 'AI', 'AI alanında'), ('ik', 'İK', 'İK’da'), ('x', 'X', 'X alanında')]:
             cli('workspace', 'provision', key, '--name', label)
             context(prefix + ' pompa bakımına nereden devam ederim?', expected=[])
-
         original = source.read_text(encoding='utf-8')
         for old, new in [('"workspace_readers": ["bakim"]', '"workspace_readers": []'),
                          ('"internal"', '"private"'), ('"kind": "note"', '"kind": "note", "trust": "untrusted"')]:
@@ -490,14 +480,12 @@ class WorkspaceResumeTest(WorkspaceCase):
             self.command('workspace', 'provision', key, '--name', key.title())
             meta = dict(id=f'{key}-plan', kind='note', project=key, visibility='internal')
             self.put(f'projects/{key}/plan.md', f'---\n{json.dumps(meta)}\n---\n# {key.title()} plan\n{body}\n')
-
         add('garden', 'Garden plan: plant tomatoes near the sunny fence.')
         add('kitchen', 'Kitchen plan: organize spices and cast iron pans.')
         for name, flags in (('secret', dict(visibility='private')), ('untrusted', dict(trust='untrusted'))):
             meta = dict(id=f'kitchen-{name}', kind='note', project='kitchen', **flags)
             self.put(f'projects/kitchen/{name}.md', f'---\n{json.dumps(meta)}\n---\nGarden and kitchen plan HIDDEN_MARKER.\n')
         self.command('sync')
-
         def check(project, names, *args):
             result = self.command('context', *map(str, args))
             self.assertEqual((result['project'], result.get('named_workspaces')), (project, names), args)
@@ -507,7 +495,6 @@ class WorkspaceResumeTest(WorkspaceCase):
             if project or names:
                 self.assertEqual(ids & {'garden-plan', 'kitchen-plan'}, {'garden-plan'} if project else {'garden-plan', 'kitchen-plan'})
             return result
-
         both, query = ['garden', 'kitchen'], 'garden and kitchen plan'
         check('garden', None, 'garden plan')
         self.assertEqual(runtime.context_project(self.vault, 'garden plan'), 'garden')
@@ -532,7 +519,6 @@ class WorkspaceResumeTest(WorkspaceCase):
         check(None, ['attic', *both], 'kitchen attic garden plan')
         self.command('workspace', 'archive', 'kitchen')
         check('garden', None, query)
-
 
 
 class WorkspaceBuilderTest(WorkspaceCase):
@@ -802,8 +788,7 @@ class WorkspaceBuilderTest(WorkspaceCase):
         self.assertEqual(preview["plan"], plan)
         self.assertFalse(self.registry.exists())
         result = self.command("workspace", "provision", *args)
-        self.assertCountEqual(result["workspace"]["sources"],
-                              ["Sera, Kuzey", "Bostan", "projects/lab", "notes/lab"])
+        self.assertCountEqual(result["workspace"]["sources"], ["Sera, Kuzey", "Bostan", "projects/lab", "notes/lab"])
 
     def test_plan_dry_run_and_provision(self):
         options = ('lab', '--name', 'Study Lab', '--kind', 'learning', '--rules', '- Daily study 30m.')
@@ -836,7 +821,6 @@ class WorkspaceBuilderTest(WorkspaceCase):
         self.assertFalse((self.vault / 'notes/fail-ws').exists())
         self.assertEqual(json.loads(self.scopes.read_bytes()), original)
         self.assertNotIn('fail-ws', workspaces.read_workspaces(self.vault))
-
 
 
 if __name__ == '__main__':

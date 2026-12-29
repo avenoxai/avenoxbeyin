@@ -35,7 +35,6 @@ from beyin_v3_projections import withhold_private_rows
 import beyin_v3_sync as sync
 
 
-
 NOTES = 80
 HANDOFF = 'Devir: mercek ölçüldü, sıradaki adım ayna.'
 CLIENTS = ('claude', 'codex', 'antigravity', 'hermes')
@@ -78,7 +77,6 @@ class RecallDeadlineTest(unittest.TestCase):
 
     def ask(self, prompt, harness='claude', budget=hook.HOOK_BUDGET):
         read, original, output = [], Path.read_bytes, io.StringIO()
-
         def counted(path):
             if path.parent.name == 'notes':
                 read.append(path.name)
@@ -136,7 +134,6 @@ class RecallDeadlineTest(unittest.TestCase):
     def related(self, question, budget=8000, deadline=None):
         store, calls = runtime.MemoryStore(self.state, self.vault, read_only=True), []
         real = store.context_for
-
         def context_for(harness, query, **kwargs):
             calls.append(query)
             self.assertEqual(kwargs.get('deadline'), deadline)  # no search may outlast the hook
@@ -229,7 +226,6 @@ class PromptRebudgetBoundTest(StoreCase):
     def test_two_oversized_renders_still_deliver_intact_json(self):
         render = runtime.render_context
         attempts = []
-
         def overflow(ctx, budget, prefix='', suffix=''):
             attempts.append(budget)
             if len(attempts) <= 2:
@@ -249,7 +245,6 @@ class PromptRebudgetBoundTest(StoreCase):
                 patch('beyin_v3_dedupe.receipt_delivered', return_value=False):
             turn = self.prompt(receipt='\nLatest receipt: ' + self.wide, dedupe_enabled=True)
         self.assertFalse(turn.receipt_only)
-
 
 
 BODY = 'Nebula calibration toplanti kararlari owner Synthetic Reviewer.\n'
@@ -303,7 +298,6 @@ class RecencyAliasTest(VaultCase):
         self.assertEqual(metadata['modified'], '2026-09-18')
         self.assertNotIn('updated_at', metadata)
         self.assertEqual(body, BODY)
-
 
 
 REJECTED = 'Kullanıcı amber diyagramları tercih ediyor.'
@@ -454,20 +448,14 @@ class WithholdDuplicateSourcesTest(unittest.TestCase):
                     "sources": ["notes/Terapi.md", "notes/Acik.md"],
                     "reason": "duplicate id",
                 },
-                {
-                    "source": "notes/Acik.md",
-                    "kind": "task_date",
-                    "reason": "unreadable due date",
-                },
+                {"source": "notes/Acik.md", "kind": "task_date", "reason": "unreadable due date"},
             ]
         }
         records = [
             {"id": "priv-1", "source": "notes/Terapi.md", "visibility": "private"},
             {"id": "open-1", "source": "notes/Acik.md", "visibility": "internal"},
         ]
-
         withhold_private_rows(sync, records)
-
         private_row, open_row, other_row = sync["warnings"]
         self.assertNotIn("source", private_row)
         self.assertEqual(private_row["sources"], ["notes/Acik.md"])
@@ -488,12 +476,8 @@ class WithholdDuplicateSourcesTest(unittest.TestCase):
                 }
             ]
         }
-        records = [
-            {"id": "other", "source": "notes/Baska.md", "visibility": "internal"},
-        ]
-
+        records = [{"id": "other", "source": "notes/Baska.md", "visibility": "internal"}]
         withhold_private_rows(sync, records)
-
         self.assertEqual(sync["warnings"][0]["source"], "notes/Ilk.md")
         self.assertEqual(sync["warnings"][0]["sources"], ["notes/Ilk.md", "notes/Ikinci.md"])
 
@@ -515,7 +499,6 @@ class WithholdDuplicateSourcesTest(unittest.TestCase):
                 "BEYIN_V3_NO_SPAWN": "1",
                 "PYTHONDONTWRITEBYTECODE": "1",
             }
-
             (vault / "notes" / "Terapi.md").write_text(
                 "---\nid: shared-tpl-id\ntitle: Terapi\n---\nIlk icerik.\n",
                 encoding="utf-8",
@@ -524,7 +507,6 @@ class WithholdDuplicateSourcesTest(unittest.TestCase):
                 "---\nid: shared-tpl-id\ntitle: Acik\n---\nIkinci icerik.\n",
                 encoding="utf-8",
             )
-
             first = subprocess.run(
                 [sys.executable, str(CLI), "--vault", str(vault), "--state", str(state), "sync"],
                 capture_output=True, text=True, env=env, check=True,
@@ -535,7 +517,6 @@ class WithholdDuplicateSourcesTest(unittest.TestCase):
                 json.dumps({"sync": first_sync}, ensure_ascii=False),
                 encoding="utf-8",
             )
-
             (vault / "notes" / "Terapi.md").write_text(
                 "---\nid: terapi-private-id\ntitle: Terapi\nvisibility: private\n---\nOzel not.\n",
                 encoding="utf-8",
@@ -548,7 +529,6 @@ class WithholdDuplicateSourcesTest(unittest.TestCase):
                 [sys.executable, str(CLI), "--vault", str(vault), "--state", str(state), "sync"],
                 capture_output=True, text=True, env=env, check=True,
             )
-
             doctor = subprocess.run(
                 [sys.executable, str(CLI), "--vault", str(vault), "--state", str(state), "doctor"],
                 capture_output=True, text=True, env=env, check=True,
@@ -558,9 +538,6 @@ class WithholdDuplicateSourcesTest(unittest.TestCase):
             warnings = data["hook-health.json"]["sync"]["warnings"]
             self.assertTrue(any(w.get("source") == "notes/Acik.md" and w.get("sources") == ["notes/Acik.md"]
                                 for w in warnings))
-
-
-
 
 
 class OpeningUndatedNotesTest(unittest.TestCase):
@@ -591,8 +568,6 @@ class OpeningUndatedNotesTest(unittest.TestCase):
         self.assertIn('GÖREV', text)
         self.assertIn('BEKLEYEN', text)
         self.assertNotIn('TARİHSİZ', text)
-
-
 
 
 NOTES = {
@@ -675,18 +650,15 @@ class StrictIdentifierTest(SearchCase):
         self.ingest("not_c", "Genel ADR listesi: başka bir mimari not.")
         self.ingest("not_d", "Güvenlik bülteni: CVE2026109619 açığı kapatıldı.")
         self.ingest("not_e", "Kayıt: K100 numaralı test tamamlandı.")
-
         for query in ("ADR-0007", "tamam ADR-0007 üzerinde ilerle", "ADR-0007 veya ADR0007"):
             with self.subTest(query=query):
                 hits = self.ids(query)
                 self.assertIn("not_a", hits)
                 self.assertIn("not_b", hits)
                 self.assertNotIn("not_c", hits)
-
         for query in ("CVE-2026-109619", "CVE-2026-109619 yaması"):
             with self.subTest(query=query):
                 self.assertIn("not_d", self.ids(query))
-
         self.assertIn("not_e", self.ids("K-100"))
 
     def test_a_long_prompt_keeps_a_rare_catenated_identifier(self):
@@ -695,11 +667,7 @@ class StrictIdentifierTest(SearchCase):
         tail = " mercek prizma yansıma radar " + "varsayımsal " * 150
         self.assertIn("optik", self.ids("AB-12" + tail))
         self.assertNotIn("optik", self.ids("AB-13" + tail))
-
         self.assertEqual(self.ids("AB-12" + " varsayımsal" * 150), ["optik"])
-
-
-
 
 
 class SourcePathTest(unittest.TestCase):
@@ -811,7 +779,6 @@ class SourcePathTest(unittest.TestCase):
             st = note.stat()
             original = sync.source_stat if fast else engine._source_identity
             touched = []
-
             def change_during_identity(path, **kwargs):
                 if Path(path) == note and not touched:
                     touched.append(True)
@@ -821,7 +788,6 @@ class SourcePathTest(unittest.TestCase):
                     os.utime(replacement, ns=(st.st_atime_ns, st.st_mtime_ns))
                     replacement.replace(note)
                 return original(path, **kwargs)
-
             if fast:
                 with patch.object(sync, "source_stat", change_during_identity):
                     engine.sync()
@@ -870,13 +836,11 @@ class SourcePathTest(unittest.TestCase):
         engine.sync()
         original = json.loads
         decoded = []
-
         def observed(data, *args, **kwargs):
             item = original(data, *args, **kwargs)
             if isinstance(item, dict) and 'source' in item:
                 decoded.append(item['source'])
             return item
-
         with patch.object(homes.json, 'loads', observed):
             homes.reconcile(engine)
             self.assertEqual(decoded, [])
@@ -927,14 +891,12 @@ class SafeReplaceTest(unittest.TestCase):
         for name in ('beyin_v3_files', 'beyin_v3_update'):
             module = importlib.import_module(name)
             calls = []
-
             def refuse(source, destination):
                 calls.append(destination)
                 if len(calls) <= failures:
                     error = PermissionError(errno.EACCES, 'Permission denied', str(destination))
                     error.winerror = winerror
                     raise error
-
             with (patch.object(module.os, 'name', platform), patch.object(module.os, 'replace', refuse),
                   patch.object(module, '_read_only', return_value=read_only),
                   patch.object(module.time, 'sleep') as sleep):
@@ -978,8 +940,6 @@ class SafeReplaceTest(unittest.TestCase):
                             self.assertEqual(target.read_bytes(), b'locked')
                     finally:
                         target.chmod(stat.S_IREAD | stat.S_IWRITE)
-
-
 
 
 MARKER = runtime.CONTEXT_MARKER
@@ -1029,7 +989,6 @@ class TestPackContextFairShare(unittest.TestCase):
         # Continuity and dedupe still get the whole record and the counters.
         self.assertEqual(delivered['records'], [clean])
         self.assertEqual(delivered['citations'], packed['citations'])
-
         cut = pack_context([_make_record(0, 3000), _make_record(1, 100)], limit=1, stale_count=2, budget_chars=2000)
         shown = json.loads(render_context(cut, 900)[0])
         self.assertEqual((shown['truncated'], shown['omitted_count'], shown['stale_count']), (True, 1, 2))
@@ -1044,7 +1003,6 @@ class TestPackContextFairShare(unittest.TestCase):
         text, delivered = render_context(packed, 5000)
         self.assertGreater(len(text), 4900)  # five reserved citations would leave about 400 characters unused
         self.assertEqual(delivered['citations'], packed['citations'])
-
         wider = {r['id']: dict(r, text=r['text'] + ' and more') for r in records}
         for budget in (0, 2, 60, 200, 450, 900, 1500, 2000, 5000, 9000):
             for share, list_mode in (('top', False), ('balanced', False), ('top', True)):
@@ -1057,17 +1015,14 @@ class TestPackContextFairShare(unittest.TestCase):
         """Issue 79: A single long leading note must not starve 4 short relevant notes."""
         records = [_make_record(0, 9000)] + [_make_record(i, 400) for i in range(1, 5)]
         result = pack_context(records, limit=5, budget_chars=5000)
-
         self.assertEqual(len(result['records']), 5,
                          f"Expected all 5 notes to be delivered, but got {len(result['records'])}")
         self.assertEqual(result['omitted_count'], 0)
         self.assertLessEqual(result['used_chars'], 5000)
-
         # Short records 1-4 should not be truncated
         for rec in result['records'][1:]:
             self.assertFalse(rec.get('text_truncated', False))
             self.assertIn("Note ", rec['text'])
-
         # Long record 0 should be truncated and carry substantial text
         self.assertTrue(result['records'][0].get('text_truncated'))
         self.assertTrue(result['records'][0]['text'].endswith(' [truncated]'))
@@ -1077,12 +1032,9 @@ class TestPackContextFairShare(unittest.TestCase):
         """Issue 79 & Review: Five long notes delivered; rank priority preserves top note text."""
         records = [_make_record(i, 3000) for i in range(5)]
         result = pack_context(records, limit=5, budget_chars=5000)
-
-        self.assertEqual(len(result['records']), 5,
-                         f"Expected all 5 notes delivered, but got {len(result['records'])}")
+        self.assertEqual(len(result['records']), 5, f"Expected all 5 notes delivered, but got {len(result['records'])}")
         self.assertEqual(result['omitted_count'], 0)
         self.assertLessEqual(result['used_chars'], 5000)
-
         # Top-ranked record gets rich context for answering sentence preservation (#83)
         self.assertGreater(len(result['records'][0]['text']), 2000)
         # All lower-ranked notes still get at least minimum useful text
@@ -1093,12 +1045,10 @@ class TestPackContextFairShare(unittest.TestCase):
         """Review #81: At 2000 budget, notes must deliver useful text, not 36-char fragments."""
         records = [_make_record(i, 6000) for i in range(5)]
         result = pack_context(records, limit=5, budget_chars=2000)
-
         self.assertGreater(len(result['records']), 0)
         self.assertLessEqual(result['used_chars'], 2000)
         for rec in result['records']:
             self.assertGreaterEqual(len(rec['text']), 150)
-
         # render_context envelope must fit within 2000 budget
         text, delivered = render_context(result, 2000)
         self.assertLessEqual(len(text), 2000)
@@ -1175,7 +1125,6 @@ class TestPackContextFairShare(unittest.TestCase):
         (vault / 'notes').mkdir(parents=True)
         store = MemoryStore(root / 'runtime', vault)
         self.addCleanup(store.close)
-
         # Ingest 1 long note and 3 short notes with shared query topic 'architecture'
         long_text = "System architecture overview documentation " + ("detailed specs " * 400)
         (vault / "notes/arch-overview.md").write_text(long_text, encoding='utf-8')
@@ -1187,7 +1136,6 @@ class TestPackContextFairShare(unittest.TestCase):
             (vault / path).write_text(text, encoding='utf-8')
             store.ingest({"id": f"arch-component-{i}", "source": path, "kind": "note",
                           "visibility": "internal", "revision": 1, "text": text, "facts": {}})
-
         res = store.retrieve("architecture", limit=4, budget_chars=4000)
         self.assertEqual(len(res['records']), 4,
                          f"Store.retrieve should deliver 4 notes, but got {len(res['records'])}")
@@ -1296,7 +1244,6 @@ class TestPackContextEscaping(unittest.TestCase):
         body.append("## 2026-11-21 18:00 · Güncel karar")
         body.append("- **Karar:** `KUZEY_YILDIZI_2026` parametresi kesinlikle `aktif` olarak bırakılacak.")
         full_text = "\n".join(body)
-
         rec = {"id": "kararlar", "source": "Kararlar.md", "kind": "note",
                "visibility": "internal", "revision": 1, "facts": {}, "supersedes": [], "text": full_text}
         result = pack_context([rec], limit=1, budget_chars=8000, query="KUZEY_YILDIZI_2026")
@@ -1307,8 +1254,6 @@ class TestPackContextEscaping(unittest.TestCase):
         text, _ = render_context(result, 3000, prefix=HOOK_PREFIX)
         self.assertIn("KUZEY_YILDIZI_2026", text)
         self.assertLessEqual(len(text), 3000)
-
-
 
 
 if __name__ == '__main__':

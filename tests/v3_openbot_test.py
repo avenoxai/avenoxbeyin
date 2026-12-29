@@ -78,7 +78,6 @@ class OpenBotClientContractTest(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr.decode('utf-8', errors='replace'))
         self.assertNotIn(b'OPENBOT_PRIVATE_CANARY', res.stdout)
         self.assertNotIn(b'notes/gizli.md', res.stdout)
-
         ok = self._beyin('context', 'OpenBot', '--harness', 'openbot')
         self.assertEqual(ok.returncode, 0, ok.stderr.decode('utf-8', errors='replace'))
         data = json.loads(ok.stdout)
@@ -97,7 +96,6 @@ class OpenBotClientContractTest(unittest.TestCase):
         self.assertEqual(metadata['harness'], 'manual')
         self.assertEqual(metadata['client'], 'openbot')
         self.assertIn(metadata['harness'], RELEASED_3_12_RECEIPT_HARNESSES)
-
         before = sources[0].read_bytes()
         sync = self._beyin('sync')
         self.assertEqual(sync.returncode, 0, sync.stderr.decode('utf-8', errors='replace'))
@@ -107,7 +105,6 @@ class OpenBotClientContractTest(unittest.TestCase):
             row = db.execute('SELECT payload FROM receipts WHERE id=?', ('ob-evt-1',)).fetchone()
         self.assertIsNotNone(row)
         self.assertEqual(json.loads(row[0])['harness'], 'openbot')
-
         old_state = self.root / 'old-state'
         with patch('beyin_v3_sync.RECEIPT_CLIENTS', ('pi', 'dsh')):
             self.assertEqual(SyncEngine(self.vault, old_state).sync()['status'], 'succeeded')
@@ -123,7 +120,6 @@ class OpenBotClientContractTest(unittest.TestCase):
         user_skill = self.workspace / '.agents/skills/user-custom/SKILL.md'
         user_skill.parent.mkdir(parents=True)
         user_skill.write_text('---\nname: user-custom\ndescription: keep me\n---\nUser skill\n', encoding='utf-8')
-
         before_print = snapshot(self.workspace)
         printed = self._beyin('bridge', '--harness', 'openbot', '--project-root', str(self.workspace), '--print-config')
         self.assertEqual(printed.returncode, 0, printed.stderr.decode('utf-8', errors='replace'))
@@ -135,7 +131,6 @@ class OpenBotClientContractTest(unittest.TestCase):
         self.assertIn(str(self.workspace / '.agents/skills/beyin-v3/SKILL.md'), plan['files'])
         self.assertIn(str(self.workspace / '.claude/skills/beyin-v3/SKILL.md'), plan['files'])
         self.assertEqual(snapshot(self.workspace), before_print)
-
         installed = self._beyin('bridge', '--harness', 'openbot', '--project-root', str(self.workspace), '--install', '--human')
         self.assertEqual(installed.returncode, 0, installed.stderr.decode('utf-8', errors='replace'))
         human_out = installed.stdout.decode('utf-8')
@@ -149,7 +144,6 @@ class OpenBotClientContractTest(unittest.TestCase):
         self.assertIn('--harness openbot', md_text)
         self.assertTrue((self.workspace / '.agents/skills/beyin-v3/SKILL.md').is_file())
         self.assertTrue((self.workspace / '.claude/skills/beyin-v3/SKILL.md').is_file())
-
         # Re-installing unchanged workspace is idempotent (no second backup).
         unchanged = self._beyin('bridge', '--harness', 'openbot', '--project-root', str(self.workspace), '--print-config')
         self.assertEqual(unchanged.returncode, 0, unchanged.stderr)
@@ -158,11 +152,9 @@ class OpenBotClientContractTest(unittest.TestCase):
         self.assertEqual(reinstalled.returncode, 0, reinstalled.stderr.decode('utf-8', errors='replace'))
         self.assertEqual(json.loads(reinstalled.stdout)['backup_files'], [])
         self.assertFalse((self.workspace / 'AGENTS.md.bak.1').exists())
-
         # Uninstall without --project-root must fail clearly.
         bad_un = self._beyin('bridge', '--harness', 'openbot', '--uninstall')
         self.assertNotEqual(bad_un.returncode, 0)
-
         uninstalled = self._beyin('bridge', '--harness', 'openbot', '--project-root', str(self.workspace), '--uninstall')
         self.assertEqual(uninstalled.returncode, 0, uninstalled.stderr.decode('utf-8', errors='replace'))
         un_data = json.loads(uninstalled.stdout)
@@ -189,7 +181,6 @@ class OpenBotClientContractTest(unittest.TestCase):
         # Refuses installing inside the Beyin vault itself.
         with self.assertRaises(ValueError):
             bridge.install_bridge(self.vault, self.state, 'openbot', [self.vault])
-
         # Unowned existing beyin-v3 skill must block install cleanly with zero writes.
         unowned = self.workspace / '.agents/skills/beyin-v3/SKILL.md'
         unowned.parent.mkdir(parents=True)
@@ -198,7 +189,6 @@ class OpenBotClientContractTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             bridge.install_bridge(self.vault, self.state, 'openbot', [self.workspace])
         self.assertEqual(snapshot(self.workspace), before)
-
         # Remove unowned marker file and test symlink refusal if OS permits symlinks.
         unowned.unlink()
         link = self.workspace / 'AGENTS.md'
@@ -243,7 +233,6 @@ class OpenBotClientContractTest(unittest.TestCase):
             },
         ])
         db_before = db_path.read_bytes()
-
         res = self._beyin(
             'bridge', '--harness', 'openbot', '--project-root', str(ws_claude), '--project-root', str(ws_opencode),
             '--openbot-db', str(db_path), '--install',
@@ -262,7 +251,6 @@ class OpenBotClientContractTest(unittest.TestCase):
         cmds_text = '\n'.join(payload['recommended_commands'])
         self.assertIn(('py -3' if os.name == 'nt' else 'python3') + ' "<vault>/beyin.py" bridge --harness claude', cmds_text)
         self.assertIn('bridge --harness opencode', cmds_text)
-
         # Corrupt or symlink openbot.db degrades safely without blocking install.
         bad_db = self.root / 'bad-openbot.db'
         bad_db.write_text('not a sqlite db', encoding='utf-8')
@@ -375,12 +363,10 @@ class OpenBotClientContractTest(unittest.TestCase):
                 operation(self.vault, [self.workspace, second])
             self.assertEqual(before, snapshot(self.workspace))
         apply = openbot._apply
-
         def fail_last(path, staged, *recheck):
             if path.name == 'SKILL.md' and '.claude' in path.parts:
                 raise OSError('synthetic write failure')
             apply(path, staged, *recheck)
-
         with patch.object(openbot, '_apply', side_effect=fail_last), self.assertRaises(OSError):
             openbot.install_openbot_bridge(self.vault, self.state, [self.workspace])
         self.assertEqual(before, snapshot(self.workspace))
@@ -413,7 +399,6 @@ class OpenBotClientContractTest(unittest.TestCase):
         pkg = build_package(self.root / 'beyin-v3-3.19.0.zip', '3.19.0', self.env)
         manifest, _ = validate_package(pkg)
         self.assertIn('template/.claude/scripts/beyin_v3_openbot.py', manifest['files'])
-
         zip_vault = self.root / 'ZipVault'
         zip_vault.mkdir()
         zip_state = self.root / 'zip-state'
@@ -423,11 +408,9 @@ class OpenBotClientContractTest(unittest.TestCase):
             zf.extractall(extracted)
         res = run_here(extracted / 'scripts/install_v3.py', ['--vault', zip_vault, '--state', zip_state], self.root, self.env)
         self.assertEqual(res.returncode, 0, res.stderr.decode('utf-8', errors='replace'))
-
         inst = self._beyin('bridge', '--harness', 'openbot', '--project-root', str(self.workspace), '--install', vault=zip_vault)
         self.assertEqual(inst.returncode, 0, inst.stderr.decode('utf-8', errors='replace'))
         self.assertEqual(json.loads(inst.stdout)['status'], 'installed')
-
         doctor = self._beyin('doctor', vault=zip_vault)
         self.assertEqual(doctor.returncode, 0, doctor.stderr.decode('utf-8', errors='replace'))
 
@@ -463,7 +446,6 @@ class OpenBotClientContractTest(unittest.TestCase):
         original_crlf = '# Örnek Ajan\r\nKişisel ajan kuralı korunmalı.\r\n'.encode('utf-8')
         agents = self.workspace / 'AGENTS.md'
         agents.write_bytes(original_crlf)
-
         bridge_files = (
             agents,
             self.workspace / '.agents/skills/beyin-v3/SKILL.md',
@@ -471,23 +453,19 @@ class OpenBotClientContractTest(unittest.TestCase):
         )
         inst = self._beyin('bridge', '--harness', 'openbot', '--project-root', str(self.workspace), '--install')
         self.assertEqual(inst.returncode, 0, inst.stderr.decode('utf-8', errors='replace'))
-
         # Simulate core.autocrlf converting managed bridge files to CRLF.
         for path in bridge_files:
             path.write_bytes(path.read_bytes().replace(b'\r\n', b'\n').replace(b'\n', b'\r\n'))
         crlf_snapshots = {path: path.read_bytes() for path in bridge_files}
-
         printed = self._beyin('bridge', '--harness', 'openbot', '--project-root', str(self.workspace), '--print-config')
         self.assertEqual(printed.returncode, 0, printed.stderr.decode('utf-8', errors='replace'))
         plan = json.loads(printed.stdout)
         self.assertEqual(plan['backup_files'], [])
         self.assertEqual({path: state for path, state in plan['files'].items()}, {str(p): 'unchanged' for p in bridge_files})
-
         reinstalled = self._beyin('bridge', '--harness', 'openbot', '--project-root', str(self.workspace), '--install')
         self.assertEqual(reinstalled.returncode, 0, reinstalled.stderr.decode('utf-8', errors='replace'))
         self.assertEqual(json.loads(reinstalled.stdout)['backup_files'], [])
         self.assertEqual({p: p.read_bytes() for p in bridge_files}, crlf_snapshots)
-
         # Ownership transfer preserves CRLF endings across all managed bridge files.
         second_vault = self.root / 'SecondVault'
         second_vault.mkdir()
@@ -503,7 +481,6 @@ class OpenBotClientContractTest(unittest.TestCase):
             self.assertIn(b'\r\n', data)
             self.assertNotIn(b'\n', data.replace(b'\r\n', b''))
             self.assertNotEqual(data, crlf_snapshots[path])
-
         uninstalled = self._beyin('bridge', '--harness', 'openbot', '--project-root', str(self.workspace), '--uninstall',
                                   vault=second_vault)
         self.assertEqual(uninstalled.returncode, 0, uninstalled.stderr.decode('utf-8', errors='replace'))
@@ -512,7 +489,6 @@ class OpenBotClientContractTest(unittest.TestCase):
         self.assertEqual(agents.read_bytes(), original_crlf)
         self.assertFalse((self.workspace / '.agents/skills/beyin-v3/SKILL.md').exists())
         self.assertFalse((self.workspace / '.claude/skills/beyin-v3/SKILL.md').exists())
-
         # Case B: created-from-scratch AGENTS.md converted to CRLF is deleted cleanly on uninstall.
         ws_empty = self.root / 'EmptyOpenBot'
         ws_empty.mkdir()
@@ -528,7 +504,6 @@ class OpenBotClientContractTest(unittest.TestCase):
         self.assertEqual(removed['removed_count'], 3)
         for path in empty_files:
             self.assertFalse(path.exists())
-
         # Case C: edited CRLF blocks, mixed LF+CRLF blocks, and edited CRLF skills are never clobbered.
         ws_neg = self.root / 'NegOpenBot'
         ws_neg.mkdir()
@@ -543,7 +518,6 @@ class OpenBotClientContractTest(unittest.TestCase):
         ):
             with self.assertRaisesRegex(ValueError, 'Unrecognized or edited OpenBot block'):
                 action()
-
         neg_agents.write_bytes(neg_crlf.replace(b'\r\n', b'\n', 1))
         for action in (
             lambda: openbot.plan_openbot_bridge(self.vault, [ws_neg]),
@@ -552,7 +526,6 @@ class OpenBotClientContractTest(unittest.TestCase):
         ):
             with self.assertRaisesRegex(ValueError, 'Unrecognized or edited OpenBot block'):
                 action()
-
         neg_agents.write_bytes(neg_crlf)
         for rel in ('.agents/skills/beyin-v3/SKILL.md', '.claude/skills/beyin-v3/SKILL.md'):
             p = ws_neg / rel
@@ -579,24 +552,14 @@ class OpenBotVaultTildeTest(unittest.TestCase):
             workspace = home / "proje-1"
             for directory in (vault, state, workspace):
                 directory.mkdir(parents=True)
-            env = {
-                "HOME": str(home),
-                "USERPROFILE": str(home),
-                "APPDATA": str(home / "appdata"),
-            }
+            env = {"HOME": str(home), "USERPROFILE": str(home), "APPDATA": str(home / "appdata")}
             with patch.dict(os.environ, env, clear=False):
                 planned = openbot.plan_openbot_bridge("~/kasa-\u015eule", ["~/proje-1"])
                 self.assertEqual(planned["project_roots"], [str(workspace.resolve())])
-
-                installed = openbot.install_openbot_bridge(
-                    "~/kasa-\u015eule", "~/state", ["~/proje-1"]
-                )
+                installed = openbot.install_openbot_bridge("~/kasa-\u015eule", "~/state", ["~/proje-1"])
                 self.assertEqual(installed["status"], "installed")
                 self.assertTrue((workspace / "AGENTS.md").is_file())
-
-                removed = openbot.uninstall_openbot_bridge(
-                    ["~/proje-1"], vault="~/kasa-\u015eule"
-                )
+                removed = openbot.uninstall_openbot_bridge(["~/proje-1"], vault="~/kasa-\u015eule")
                 self.assertEqual(removed["status"], "uninstalled")
                 self.assertGreater(removed["removed_count"], 0)
 

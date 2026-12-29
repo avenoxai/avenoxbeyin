@@ -217,8 +217,6 @@ class OtherHooksInstallTest(unittest.TestCase):
         self.assertEqual(by_key(self.plan()['diger_hooklar']), by_key(expected_rows()))
 
 
-
-
 class NamedHookRecallTest(unittest.TestCase):
     def check_prompts(self, notes, cases, folders=None):
         root = Path(self.enterContext(ScratchDirectory()))
@@ -293,17 +291,14 @@ class NamedHookRecallTest(unittest.TestCase):
         vault.mkdir()
         store = MemoryStore(root / 'runtime', vault)
         self.addCleanup(store.close)
-
         def ingest(name, text, source, month='09'):
             path = vault / source
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding='utf-8')
             store.ingest({'id': name, 'kind': 'note', 'status': 'active', 'visibility': 'internal',
                           'text': text, 'facts': {}, 'source': source, 'updated_at': f'2026-{month}-01T10:00:00Z'})
-
         def ids(query, **kwargs):
             return [r['id'] for r in store.candidates(query, **kwargs)]
-
         # More shared terms and more recent than the focused note.
         hub = 'Project hub. ' + ' '.join(f'topic{i}' for i in range(400)) + ' Mentions: deploy, calendar, budget.'
         ingest('hub', hub, 'projects/hub.md', '10')
@@ -314,7 +309,6 @@ class NamedHookRecallTest(unittest.TestCase):
         weak = 'what was the budget for the office party'
         self.assertEqual(ids(weak), ['hub'])
         self.assertEqual(ids(weak, strict=True), [])
-
         # Frequency can beat a shorter note mentioning both terms.
         about = ('Rollback plan. Rollback the release first; rollback order matters. Each rollback '
                  'is verified, and the rollback plan names an owner, a window, the schema, '

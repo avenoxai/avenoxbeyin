@@ -52,7 +52,6 @@ import beyin_v3_sync as sync
 import beyin_v3_triage as triage
 
 
-
 BODY = '\n# Threads\n\n## Active Threads\n### REPEATED_BODY_CANARY\nNext: adım.\n'
 REPEATED = '---\ntitle: Konular\nmodified: 2026-12-01\ntags: [a]\nmodified: 2026-12-20\n---\n'
 
@@ -147,7 +146,6 @@ class InstalledTest(InstalledVault):
                 self.assertEqual('it cannot be read; `beyin.py doctor' in text, broken)
                 self.assertEqual('front matter is broken' in text, broken)
                 self.assertEqual('1 private or untrusted handoff file is over its limit' in text, not broken)
-
 
 
 NOTES = int(os.environ.get('BEYIN_PROPERTY_NOTES', 0))
@@ -374,9 +372,6 @@ class ParserPropertiesTest(unittest.TestCase):
                         raise AssertionError(f'seed {seed}: {type(error).__name__}: {str(error)[:600]}') from error
 
 
-
-
-
 class SettingsBomTest(unittest.TestCase):
     def test_machine_local_settings_accept_one_utf8_bom(self):
         readers = {
@@ -407,8 +402,6 @@ class SettingsBomTest(unittest.TestCase):
                 self.assertEqual(reader(state), plain)
                 path.write_bytes(b'\xef\xbb\xbf' * 2 + raw)  # a second BOM is still damage
                 self.assertNotEqual(reader(state), plain)
-
-
 
 
 _time_ns = time.time_ns
@@ -465,12 +458,10 @@ class PromptSignatureTest(VaultCase):
                  'opening': lambda: self.store.context_for('claude', QUERY, limit=2),
                  'open notes': self.opening, 'prompt': self.search}
         original, read = Path.read_bytes, []
-
         def counted(path):
             if path.suffix == '.md':
                 read.append(path.stem)
             return original(path)
-
         for name, call in calls.items():
             read.clear()
             with self.subTest(name), patch.object(Path, 'read_bytes', counted):
@@ -531,7 +522,6 @@ class PromptSignatureTest(VaultCase):
 
     def test_note_deleted_during_the_search_is_not_delivered(self):
         original, calls = self.store._eligible, []
-
         def eligible(*args, **kwargs):
             result = original(*args, **kwargs)
             if not calls:
@@ -544,7 +534,6 @@ class PromptSignatureTest(VaultCase):
 
     def test_a_note_made_private_while_the_notes_are_ranked_is_not_delivered(self):
         original = search.rank
-
         def rank(*args, **kwargs):
             found = original(*args, **kwargs)
             self.note.unlink()
@@ -650,7 +639,6 @@ class PromptSignatureTest(VaultCase):
     def opened(self, prompt):
         """(ids that a prompt brings, notes whose files it opened)."""
         original, read = Path.read_bytes, []
-
         def counted(path):
             if path.suffix == '.md':
                 read.append(path.stem)
@@ -752,12 +740,10 @@ class PromptSignatureTest(VaultCase):
     def test_a_filesystem_without_a_change_time_is_searched_as_before(self):
         def stats(st, **fields):
             return SimpleNamespace(st_mode=st.st_mode, st_size=st.st_size, st_ino=0, st_reparse_tag=0, **fields)
-
         def fat(path, follow_symlinks=True):
             st = os.stat(path, follow_symlinks=follow_symlinks)
             tick = st.st_mtime_ns - st.st_mtime_ns % 2_000_000_000
             return stats(st, st_mtime_ns=tick, st_ctime_ns=tick)
-
         def windows(path, follow_symlinks=True):
             st = os.stat(path, follow_symlinks=follow_symlinks)
             return stats(st, st_mtime_ns=st.st_mtime_ns, st_ctime_ns=1_700_000_000_000_000_001, change_time=False)
@@ -808,7 +794,6 @@ class PromptSignatureTest(VaultCase):
         kernel = ctypes.WinDLL('kernel32')
         kernel.GetCurrentProcess.restype = wintypes.HANDLE
         kernel.GetProcessHandleCount.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
-
         def handles():
             count = wintypes.DWORD()
             self.assertTrue(kernel.GetProcessHandleCount(kernel.GetCurrentProcess(), ctypes.byref(count)))
@@ -824,20 +809,17 @@ class WindowsChangeTimeTest(unittest.TestCase):
         kernel = Mock()
         with patch.object(ctypes, 'WinDLL', return_value=kernel, create=True):
             read = runtime._windows_change_time.__wrapped__()
-
         for handle in (None, wintypes.HANDLE(-1).value):
             kernel.CreateFileW.return_value = handle
             with patch.object(time, 'time_ns', return_value=42):
                 self.assertEqual(read('note.md'), 42)
             kernel.CloseHandle.assert_not_called()
-
         kernel.CreateFileW.return_value = 7
         tick = 116_444_736_000_000_001  # 100 ns after the Unix epoch
         for ok, change, expected in ((True, tick, 100), (False, tick, 0), (True, 0, 0)):
             def information(handle, kind, info, size):
                 info[3] = change
                 return ok
-
             kernel.GetFileInformationByHandleEx.side_effect = information
             follow = bool(change)
             self.assertEqual(read('note.md', follow_symlinks=follow), expected)
@@ -845,7 +827,6 @@ class WindowsChangeTimeTest(unittest.TestCase):
             self.assertEqual((access, share, creation, flags), (0x80, 7, 3, 0x02000000 if follow else 0x02200000))
             kernel.CloseHandle.assert_called_once_with(7)
             kernel.CloseHandle.reset_mock()
-
 
 
 cli_main = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'scripts/beyin_v3.py'))['main']
@@ -995,7 +976,6 @@ class RequestFileTest(unittest.TestCase):
         self.cli('sync')
         from beyin_v3_sync import SyncEngine
         create = SyncEngine.note_create
-
         def slow(engine, *args, **kwargs):
             self.request({'source': 'notes/iki.md', 'text': 'İkinci istek'}, path)
             return create(engine, *args, **kwargs)
@@ -1008,7 +988,6 @@ class RequestFileTest(unittest.TestCase):
         self.cli('sync')
         from beyin_v3_sync import SyncEngine
         create, clock = SyncEngine.note_create, path.stat()
-
         def slow(engine, *args, **kwargs):
             self.request({'source': 'notes/iki.md', 'text': 'Iki'}, path)
             os.utime(path, ns=(clock.st_atime_ns, clock.st_mtime_ns))  # as HFS+ and exFAT round it
@@ -1029,7 +1008,6 @@ class RequestFileTest(unittest.TestCase):
                 before = {path: path.read_bytes() for path in self.vault.glob('[nr]*/*.md')}
                 self.assertIn('request_file', self.cli(command, '--file', self.request(data)))
                 self.assertEqual({path: path.read_bytes() for path in self.vault.glob('[nr]*/*.md')}, before)
-
 
 
 if __name__ == '__main__':

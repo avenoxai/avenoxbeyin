@@ -94,7 +94,6 @@ class MirrorTest(SkillsCase):
         self.write('.claude', 'sample', 'version 3')
         self.assert_synced('sample')
         self.assertEqual(self.read('.agents', 'sample'), 'version 3')
-
         self.write('.agents', 'sample', 'codex edit')
         self.write('.claude', 'sample', 'claude edit')
         self.assertEqual(self.sync()['conflicts'], ['sample'])
@@ -228,12 +227,10 @@ class RemovalTest(SkillsCase):
         self.add(source)
         self.remove('source')
         connect, winner = sqlite3.connect, []
-
         def connect_after_winner(*args, **kwargs):
             with mock.patch.object(sqlite3, 'connect', connect):
                 winner.append(self.add(source))
             return connect(*args, **kwargs)
-
         with mock.patch.object(sqlite3, 'connect', side_effect=connect_after_winner):
             with self.assertRaises(ValueError):
                 self.add(source)
@@ -367,7 +364,6 @@ class TreeHashTest(SkillsCase):
                             on_open(full)
                 return open_file(path, *args, **kwargs)
             return observe
-
         with (mock.patch.object(os, 'open', watch(os.open)), mock.patch.object(io, 'open', watch(io.open)),
               mock.patch.object(builtins, 'open', watch(builtins.open))):
             yield seen
@@ -505,18 +501,14 @@ class TreeHashTest(SkillsCase):
         self.skill('many', {'SKILL.md': 'skill\n', **{f'cache/{i}.bin': '' for i in range(60)}})
         listed = []
         real_scandir = os.scandir
-
         class counting_scandir:
             def __init__(self, path='.'):
                 self.listing = real_scandir(path)
                 self.close = self.listing.close
-
             def __enter__(self):
                 return self
-
             def __exit__(self, *exc):
                 self.close()
-
             def __iter__(self):
                 for entry in self.listing:
                     listed.append(entry.name)
@@ -530,7 +522,6 @@ class TreeHashTest(SkillsCase):
         for name in ('good', 'weird'):
             self.skill(name)
         real = skills._real
-
         def as_on_linux(path):
             found = real(path)
             return Path(str(found).replace(os.sep + 'weird', os.sep + 'w\udcffird')) if found is not None else found
@@ -654,12 +645,10 @@ class SkillLinkConfinementTest(unittest.TestCase):
         # Exercise the Windows binary flag even on hosts where text and binary descriptors behave alike.
         api = SimpleNamespace(**vars(os))
         api.O_BINARY = getattr(os, 'O_BINARY', 1 << 40)
-
         def check_open(path, flags, *args, **kwargs):
             if Path(path).name == '.gitignore':
                 self.assertTrue(flags & api.O_BINARY)
             return os.open(path, flags if hasattr(os, 'O_BINARY') else flags & ~api.O_BINARY, *args, **kwargs)
-
         api.open = check_open
         with mock.patch.object(skills, 'os', api):
             self.assertIn('sample', skills.sync_skills(self.vault, self.state, mode='copy')['synced'])
@@ -681,7 +670,6 @@ class SkillLinkConfinementTest(unittest.TestCase):
 
     def long_link(self, link, target):
         """A link in the vault that reaches `target` through folders too deep to name.
-
         Each hop stays short for the OS, but the folder chain is longer than the path limit,
         so a lookup by absolute path cannot follow it while the OS itself still can.
         """
@@ -790,11 +778,9 @@ class SkillLinkConfinementTest(unittest.TestCase):
         (src / 'sub').mkdir(parents=True)
         (src / 'SKILL.md').write_text('# Ext\n', encoding='utf-8')
         (src / 'sub/extra.txt').write_text('ext\n', encoding='utf-8')
-
         original_lstat = Path.lstat
         stat_fields = ('st_mode', 'st_ino', 'st_dev', 'st_nlink', 'st_uid', 'st_gid', 'st_size',
                        'st_atime', 'st_mtime', 'st_ctime', 'st_atime_ns', 'st_mtime_ns', 'st_ctime_ns')
-
         def fake_lstat(tag, target_paths):
             def wrapper(path, *args, **kwargs):
                 real = original_lstat(path, *args, **kwargs)
@@ -804,7 +790,6 @@ class SkillLinkConfinementTest(unittest.TestCase):
                     return SimpleNamespace(**data)
                 return real
             return wrapper
-
         # Name-surrogate reparse point (Windows NTFS junction, bit 0x20000000 set) must be refused.
         with mock.patch.object(Path, 'lstat', fake_lstat(0xA0000003, {sub, src / 'sub'})):
             res = skills.sync_skills(self.vault, self.state, mode='copy')
@@ -814,7 +799,6 @@ class SkillLinkConfinementTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'nested skill symlink'):
                 skills.import_skill(self.vault, self.state, src, name='ext', mode='copy')
             self.assertFalse((self.vault / '.agents/skills/ext').exists())
-
         # Non-surrogate cloud placeholder (OneDrive/iCloud, bit 0x20000000 clear) must still sync.
         with mock.patch.object(Path, 'lstat', fake_lstat(0x9000001A, {extra})):
             res = skills.sync_skills(self.vault, self.state, mode='copy')
@@ -825,7 +809,6 @@ class SkillLinkConfinementTest(unittest.TestCase):
     def test_nested_windows_junction_cannot_copy_outside_files(self):
         import _winapi
         (self.outside / 'secret.txt').write_text('OUTSIDE_SECRET', encoding='utf-8')
-
         self.skill('.agents', 'demo', '# Demo\n')
         j1 = self.vault / '.agents/skills/demo/leak'
         _winapi.CreateJunction(str(self.outside), str(j1))
@@ -834,7 +817,6 @@ class SkillLinkConfinementTest(unittest.TestCase):
         self.assertIn('demo', res['conflicts'])
         self.assertNotIn('demo', res['synced'])
         self.assertFalse((self.vault / '.claude/skills/demo/leak/secret.txt').exists())
-
         src = self.root / 'ext-skill'
         src.mkdir()
         (src / 'SKILL.md').write_text('# Ext\n', encoding='utf-8')
@@ -844,7 +826,6 @@ class SkillLinkConfinementTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'nested skill symlink'):
             skills.import_skill(self.vault, self.state, src, name='ext', mode='copy')
         self.assertFalse((self.vault / '.agents/skills/ext').exists())
-
 
 
 def _skill_desc_installer():
@@ -925,7 +906,6 @@ class SkillDescriptionTest(unittest.TestCase):
                         # "(kasada varsa gecmis-import)": V3 never installs it, a V2 vault may keep it.
                         self.assertIn('varsa', group, description)
 
-
     def test_the_tour_of_beyin_names_every_extra_and_only_real_commands(self):
         text = (STARTER_ROOT / 'beyin-neler/SKILL.md').read_text(encoding='utf-8')
         packs = text.partition('Ek paketler kurulu gelmez.')[2]
@@ -944,8 +924,7 @@ EXAMPLE = ROOT / 'docs/v3/examples/obsidian'
 class ObsidianGuideTest(unittest.TestCase):
     def test_documented_task_and_stale_revision(self):
         guide = (EXAMPLE / 'README.md').read_text(encoding='utf-8')
-        create, update = [json.loads(block) for block in re.findall(
-            r'```json\s*(.*?)```', guide, re.S)]
+        create, update = [json.loads(block) for block in re.findall(r'```json\s*(.*?)```', guide, re.S)]
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()
             vault = root / 'Bahçe örneği'
@@ -960,21 +939,15 @@ class ObsidianGuideTest(unittest.TestCase):
             for path, data in previous.items():
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(data)
-            env = inherited_env(BEYIN_V3_NO_SPAWN='1', PYTHONDONTWRITEBYTECODE='1',
-                                PYTHONIOENCODING='utf-8')
-
+            env = inherited_env(BEYIN_V3_NO_SPAWN='1', PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8')
             def run(*args, data=None):
                 return run_here(ROOT / 'scripts/beyin_v3.py',
                                   ['--vault', vault, '--state', root / 'state', *args], vault, env, data)
-
             def call(command, data):
                 return run(command, '--file', '-', data=data)
-
             task = vault / create['source']
-
             def metadata():
                 return json.loads(task.read_text(encoding='utf-8').split('---', 2)[1])
-
             # Follow the example in reading order, using the files a reader saves.
             for name, data in [('is.json', create), ('degisiklik.json', update)]:
                 (vault / name).write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
@@ -1003,8 +976,7 @@ class ObsidianGuideTest(unittest.TestCase):
             latest = json.loads(history.stdout)[-1]
             self.assertEqual(latest['record_id'], update['id'])
             self.assertGreater(latest['revision'], metadata()['revision'])
-            change = dict(update, changes={'status': 'active'},
-                          expected_revision=metadata()['revision'])
+            change = dict(update, changes={'status': 'active'}, expected_revision=metadata()['revision'])
             self.assertNotEqual(call('task-update', change).returncode, 0)
             change['expected_revision'] = latest['revision']
             result = call('task-update', change)
@@ -1040,7 +1012,6 @@ class ObsidianGuideTest(unittest.TestCase):
             self.assertTrue(all(c.startswith('formula.') for c in columns))
         self.assertIn('file.inFolder("knowledge/concepts")', knowledge)
         self.assertIn('file.inFolder("knowledge/connections")', knowledge)
-
 
 
 if __name__ == '__main__':

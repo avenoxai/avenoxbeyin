@@ -146,7 +146,6 @@ class PersonNotesTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
         self.assertFalse(seeded.exists())
         self.assertEqual(kept.read_text(encoding='utf-8'), 'USER_TEMPLATE')
-
         # Only a folder with the template in it stands in for the stock one.
         kept.unlink()
         for name in ('05-Templates', 'Email Templates'):
@@ -240,7 +239,6 @@ class PersonTemplateOptOutTest(unittest.TestCase):
     def test_reparse_tag_is_rejected_not_seeded(self):
         (self.vault / SETTING).write_text('{"schema": 1, "person_template": "off"}', encoding='utf-8')
         real = Path.lstat
-
         def fake(path, *a, **k):
             info = real(path, *a, **k)
             if path.name == SETTING:

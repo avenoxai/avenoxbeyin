@@ -204,7 +204,6 @@ class RehberTest(unittest.TestCase):
                 'revision': 1, 'status': 'active', 'owner': 'Deniz', 'visibility': 'internal'}}
         request = self.vault / '.beyin-note-write/istek.json'
         request.parent.mkdir(exist_ok=True)
-
         def run(*args):
             done = beyin_here(self.vault, self.env, *args, '--json')
             self.assertEqual(done.returncode, 0, done.stderr)

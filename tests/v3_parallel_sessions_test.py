@@ -283,9 +283,7 @@ class ParallelSessionsTest(unittest.TestCase):
             path = self.markers / f".marker-dead{index}.tmp"
             path.write_text('{}', encoding='utf-8')
             os.utime(path, (then, then))
-
         self.hook('UserPromptSubmit', 'pruner')
-
         names = {path.name for path in self.markers.iterdir()}
         self.assertLessEqual(len(names), 128)
 
@@ -294,7 +292,6 @@ class ParallelSessionsTest(unittest.TestCase):
         state_b = self.root / 'state-machine-b'
         from beyin_v3_parallel import save_settings, receipt_session
         save_settings(state_b, True)
-
         # Machine A starts a session
         self.hook('UserPromptSubmit', 'session-on-mac')
         presence_file = self.vault / '.presence' / (receipt_session('session-on-mac') + '.json')
@@ -303,17 +300,14 @@ class ParallelSessionsTest(unittest.TestCase):
         self.assertEqual(pdata['schema'], 1)
         self.assertEqual(pdata['session'], receipt_session('session-on-mac'))
         self.assertEqual(pdata['harness'], 'claude')
-
         # Machine B (distinct state directory) submits a prompt on the same vault
         lines_b = self.notice(self.hook('UserPromptSubmit', 'session-on-win', harness='codex',
                                         prompt='test prompt', state=state_b))
         self.assertEqual(len(lines_b), 1)
         self.assertIn("1 oturum daha acik: #" + receipt_short('session-on-mac'), lines_b[0])
-
         # Machine A ends its session
         self.hook('SessionEnd', 'session-on-mac', prompt=None)
         self.assertFalse(presence_file.exists(), "SessionEnd must cleanly remove presence file")
-
         # Machine B submits another prompt; no parallel session notice
         lines_b2 = self.notice(self.hook('UserPromptSubmit', 'session-on-win', harness='codex',
                                          prompt='test prompt 2', state=state_b))
@@ -333,7 +327,6 @@ class ParallelSessionsTest(unittest.TestCase):
             'last_at': then, 'state': 'foreign-state-key-xyz'
         }), encoding='utf-8')
         os.utime(remote_file, (then, then))
-
         # Local prompt should NOT announce the stale remote session
         lines = self.notice(self.hook('UserPromptSubmit', 'local-user'))
         self.assertEqual(lines, [])
@@ -425,23 +418,18 @@ class ParallelModuleTest(unittest.TestCase):
         session_key = self.module.receipt_session(session_id)
         pown = vault / '.presence' / f'{session_key}.json'
         now = round(time.time(), 3)
-
         self.module.touch(self.state, 'claude', session_id, now=now + 600, vault=vault)
         self.assertEqual(json.loads(pown.read_text(encoding='utf-8'))['last_at'], now + 600)
-
         self.module.touch(self.state, 'claude', session_id, now=now, vault=vault)
         self.assertEqual(json.loads(pown.read_text(encoding='utf-8'))['last_at'], now)
-
         self.module.touch(self.state, 'claude', session_id, now=now + 100, vault=vault)
         self.assertEqual(json.loads(pown.read_text(encoding='utf-8'))['last_at'], now)
-
         self.module.touch(self.state, 'claude', session_id, now=now + 300, vault=vault)
         self.assertEqual(json.loads(pown.read_text(encoding='utf-8'))['last_at'], now + 300)
 
     def test_continuity_malformed_id_type_error(self):
         from beyin_v3 import MemoryStore
         from beyin_v3_continuity import resolve
-
         temporary = ScratchDirectory(prefix='v3-continuity-invalid-id-')
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)

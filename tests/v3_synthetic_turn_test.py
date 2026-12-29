@@ -96,20 +96,16 @@ class FakeLaya:
     def __init__(self, test):
         self.requests = 0
         owner = self
-
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *args):
                 pass
-
             def do_POST(self):
                 owner.requests += 1
                 self.rfile.read(int(self.headers.get('Content-Length') or 0))
                 self.send_response(503)
                 self.send_header('Content-Length', '0')
                 self.end_headers()
-
             do_GET = do_POST
-
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True).start()
         test.addCleanup(self.server.server_close)
@@ -219,7 +215,6 @@ class SyntheticTurnCheckpointTest(unittest.TestCase):
         self.receipt('claude', 'claude-work')
         self.assertNotIn(session_key('claude-work'), self.gap_sessions())
         closed = self.checkpoint('claude', 'claude-work')
-
         for fields in ({'prompt': TASK_NOTIFICATION}, {'prompt': 'Nebula', 'origin': {'kind': 'task-notification'}}):
             self.hook('claude', 'UserPromptSubmit', 'claude-work', **fields)
             self.hook('claude', 'Stop', 'claude-work')
@@ -228,7 +223,6 @@ class SyntheticTurnCheckpointTest(unittest.TestCase):
             reopened = self.checkpoint('claude', 'claude-work')
             self.assertEqual(reopened[1:3], closed[1:3], 'a synthetic turn must not move turn_at or prompt_at')
             self.assertEqual(self.gaps()['receipt_coverage']['missing'], 0)
-
         self.hook('claude', 'UserPromptSubmit', 'claude-work', prompt='Şimdi bir sonraki adımı yap')
         self.hook('claude', 'Stop', 'claude-work')
         self.drain()
@@ -283,7 +277,6 @@ class SyntheticTurnCheckpointTest(unittest.TestCase):
         context = self.hook('claude', 'UserPromptSubmit', 'reader-1', prompt='suggested next user message flow')
         self.assertIn('notes/suggestion.md', context)
         self.assertNotIn('lack structured receipts', context)
-
         self.hook('claude', 'UserPromptSubmit', 'recent-work', prompt='Öneri akışını düzenle')
         self.hook('claude', 'PostToolUse', 'recent-work', tool_name='Edit',  # a gap without an edit says nothing (#1749)
                   tool_input={'file_path': str(self.vault / 'notes/suggestion.md')})

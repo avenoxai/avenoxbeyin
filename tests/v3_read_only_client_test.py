@@ -30,7 +30,6 @@ import beyin_v3_projects as projects
 from beyin_v3_sync import SyncEngine, parse
 
 
-
 cli = load_script(ROOT / 'scripts/beyin_v3.py')
 entry = load_script(ROOT / 'scripts/beyin_entry.py')
 ROOTED = os.name == 'nt' or (hasattr(os, 'geteuid') and os.geteuid() == 0)
@@ -134,11 +133,9 @@ class NoteReadWithoutWritingTest(_Case):
 
     def test_a_generated_view_is_recognized_in_another_letter_case(self):
         self.index()
-
         def alone(source):
             with writes_refused():
                 return self.engine.note_read(source)
-
         view = self.vault / 'Daily/2026-12-20.md'
         view.parent.mkdir()
         view.write_text('Başlığı silinmiş görünüm.\n', encoding='utf-8', newline='\n')  # compared as text below
@@ -221,7 +218,6 @@ class SharedLockTest(_Case):
 
     def test_a_refused_reader_still_waits_for_a_running_writer(self):
         original = notes.vault_locked
-
         def bounded(vault, timeout=15, **options):
             return original(vault, timeout=0.1, **options)
         with self.writer(), writes_refused(), patch.object(notes, 'vault_locked', bounded):
@@ -247,7 +243,6 @@ class DoctorRefusalTest(_Case):
 
     def refuse_listing(self, folder):
         original = os.scandir
-
         def scandir(path='.'):
             if Path(path) == folder:
                 raise PermissionError(errno.EACCES, 'Access is denied', str(folder))
@@ -334,8 +329,6 @@ class SeatbeltReadOnlyTest(unittest.TestCase):
             self.assertEqual(json.loads(done.stdout)['content'], 'Yerel örnek.\n')
 
 
-
-
 class OneScopeReader(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -378,8 +371,6 @@ class OneScopeReader(unittest.TestCase):
             'print(len(s.retrieve("zirkon")["records"]))'), str(scripts), str(self.base / 'durum'), str(vault)],
             capture_output=True, text=True, encoding='utf-8', env=inherited_env())
         self.assertEqual((ran.returncode, ran.stdout.strip()), (0, '0'), ran.stderr)
-
-
 
 
 cli = source_cli()
@@ -436,7 +427,6 @@ class WriteFieldErrorsTest(unittest.TestCase):
             self.assertEqual(code, 0, result)
         self.assertTrue(result['idempotent'])
         self.refused('note-create', dict(request, text='changed'), 'different request')
-
         body = '# Created via text\r\n'
         request = dict(source='notes/edit.md', expected_sha256=None, idempotency_key='edit')
         first = self.engine.note_edit(dict(request, text=body))
@@ -594,7 +584,6 @@ class WriteFieldErrorsTest(unittest.TestCase):
             if code:
                 self.assertEqual(result['error'], 'ValueError')
             return result
-
         self.assertEqual(invoke('note-create', 0, source='notes/a.md', content='Body')['status'], 'succeeded')
         invoke('note-create', 1, source='notes/b.md')
         task = invoke('task-create', 0, source='tasks/a.md', metadata=self.task_meta, content='Body')
@@ -606,8 +595,6 @@ class WriteFieldErrorsTest(unittest.TestCase):
         self.assertEqual(error['status'], 'error')
         self.assertIn('edits must be a list', error['message'])
         self.assertNotIn('not content', error['message'])
-
-
 
 
 MODULE = ROOT / 'template/.claude/scripts/beyin_v3_update.py'
@@ -740,7 +727,6 @@ class TransactionRootTest(unittest.TestCase):
         self.assertTrue((self.vault / '.beyin-version').read_text(encoding='utf-8').strip())
         self.assertFalse((target / 'update-journal.json').exists(), 'no half-applied transaction left behind')
         self.assertEqual(sorted(path.name for path in self.outside.iterdir()), ['beyin.py'])
-
         redirected = str(target.resolve())
         pin = json.loads((self.vault / '.beyin-runtime.json').read_text(encoding='utf-8'))
         self.assertEqual(pin['state'], redirected, 'pin must name the directory the redirect leads to')
@@ -753,7 +739,6 @@ class TransactionRootTest(unittest.TestCase):
                 self.assertTrue(redirected in command or Path(redirected).as_posix() in command, command)
                 self.assertNotIn(str(state) + ' ', command)
                 self.assertNotIn(state.as_posix() + ' ', command)
-
 
 
 if __name__ == '__main__':

@@ -96,7 +96,6 @@ class ProductInstallationTest(ProductCase):
     def test_plan_manifest_uses_portable_paths_under_windows_path_semantics(self):
         installer = load_script(INSTALLER)
         original_relative = Path.relative_to
-
         def windows_relative(path, *args, **kwargs):
             return PureWindowsPath(*original_relative(path, *args, **kwargs).parts)
         with patch.object(Path, 'relative_to', windows_relative):
@@ -112,11 +111,9 @@ class ProductInstallationTest(ProductCase):
     def test_installer_retry_recovers_before_root_entrypoint_exists(self):
         installer = load_script(INSTALLER)
         original_exec = SourceFileLoader.exec_module
-
         def crash(phase, index=None):
             if phase == 'after_replace' and index == 0:
                 raise OSError('Synthetic first install interruption')
-
         def load_with_fault(loader, module):
             original_exec(loader, module)
             if module.__name__ == 'beyin_install_transaction':
@@ -237,7 +234,6 @@ class ProductInstallationTest(ProductCase):
         for name, body in sources.items():
             self.seed(name, body)
         self.seed('.beyin-version', '2.3.0\n')
-
         def handlers(*commands):
             return json.dumps({'hooks': {'SessionStart': [{'hooks': [
                 {'type': 'command', 'command': command} for command in commands]}]}})

@@ -59,8 +59,7 @@ class SupersedesReportTest(Vault):
         self.ingest('new', 'Yeni karar.', 'north/new.md', supersedes=references)
         retired, dead = self.resolved()
         self.assertEqual(retired, set())
-        self.assertEqual([(item['value'], item['reason']) for item in dead],
-                         [(ref, UNRESOLVED) for ref in references])
+        self.assertEqual([(item['value'], item['reason']) for item in dead], [(ref, UNRESOLVED) for ref in references])
         self.assertEqual(self.sources(QUERY), ['south/O\u0308lçüm.md'])
 
     def test_trailing_folders_resolve_like_lint_but_never_by_name_alone(self):
@@ -77,8 +76,7 @@ class SupersedesReportTest(Vault):
 
     def test_missing_supersedes_path_does_not_excuse_a_citation_of_a_rejected_namesake(self):
         rejected = {'id': 'old', 'source': 'south/O\u0308lçüm.md', 'kind': 'inference', 'validity': 'rejected'}
-        note = {'id': 'new', 'source': 'north/new.md', 'text': '[[south/Ölçüm]]',
-                'supersedes': ['north/Ölçüm.md']}
+        note = {'id': 'new', 'source': 'north/new.md', 'text': '[[south/Ölçüm]]', 'supersedes': ['north/Ölçüm.md']}
         dependents, _ = runtime.rejected_dependents([rejected, note])
         self.assertEqual([item['rejected_id'] for item in dependents], ['old'])
         note['supersedes'] = ['south/Ölçüm.md']
@@ -87,20 +85,16 @@ class SupersedesReportTest(Vault):
     def test_rejected_dependents_never_falls_back_to_basename_for_qualified_paths(self):
         rejected = {'id': 'rej', 'source': 'inferences/pricing.md', 'kind': 'inference',
                     'validity': 'rejected', 'text': 'Old claim'}
-        valid_sub = {'id': 'cur', 'source': 'archive/docs/pricing.md', 'kind': 'note',
-                     'text': 'Current pricing'}
+        valid_sub = {'id': 'cur', 'source': 'archive/docs/pricing.md', 'kind': 'note', 'text': 'Current pricing'}
         note_other = {'id': 'n1', 'source': 'notes/plan.md',
                       'text': 'See [doc](../docs/pricing.md), [[other/pricing]], and [[./pricing]].'}
         self.assertEqual(runtime.rejected_dependents([rejected, note_other]), ([], []))
-
         note_suffix = {'id': 'n2', 'source': 'notes/summary.md', 'text': 'See [[docs/pricing]].'}
         self.assertEqual(runtime.rejected_dependents([rejected, valid_sub, note_suffix]), ([], []))
-
         note_rel = {'id': 'n3', 'source': 'notes/rel.md', 'text': 'See [[../inferences/pricing]].'}
         dependents, ambiguous = runtime.rejected_dependents([rejected, valid_sub, note_rel])
         self.assertEqual([(row['source'], row['rejected_id']) for row in dependents], [('notes/rel.md', 'rej')])
         self.assertEqual(ambiguous, [])
-
         note_bare = {'id': 'n4', 'source': 'notes/bare.md', 'text': 'See [[pricing]].'}
         dependents, ambiguous = runtime.rejected_dependents([rejected, valid_sub, note_bare])
         self.assertEqual(dependents, [])
@@ -109,11 +103,9 @@ class SupersedesReportTest(Vault):
 
     def test_a_markdown_link_as_obsidian_writes_it_finds_the_rejected_note(self):
         rejected = {'id': 'rej', 'source': 'kararlar/Karar.md', 'kind': 'inference', 'validity': 'rejected', 'text': 'Old'}
-
         def cited(link, *others):
             note = {'id': 'n', 'source': 'notlar/plan.md', 'text': f'See {link}.'}
             return [[row['link'] for row in found] for found in runtime.rejected_dependents([rejected, note, *others])]
-
         for link in ('[Karar](Karar.md)', '[Karar](kararlar/Karar.md)', '[Karar](<kararlar/Karar.md>)', '[Karar](../kararlar/Karar.md)'):
             self.assertEqual(cited(link), [[link], []], link)
         for link in ('[Karar](./Karar.md)', '[Karar](../notlar/Karar.md)', '[Karar](eski/Karar.md)'):
@@ -131,8 +123,7 @@ class SupersedesReportTest(Vault):
         self.ingest('new', 'Yeni karar.', 'north/new.md', supersedes=['O\u0308lçüm'])
         retired, dead = self.resolved()
         self.assertEqual(retired, set())
-        self.assertEqual([(item['value'], item['reason']) for item in dead],
-                         [('O\u0308lçüm', AMBIGUOUS)])
+        self.assertEqual([(item['value'], item['reason']) for item in dead], [('O\u0308lçüm', AMBIGUOUS)])
 
     def test_self_reference_and_unknown_link_are_reported_not_applied(self):
         self.ingest('md-self', 'Zirkon kovası tek karar.', 'knowledge/self.md', supersedes=['[[self#Karar]]'])
@@ -194,8 +185,7 @@ class ResolutionOrderTest(unittest.TestCase):
         for value, stored in (('iş/Plan', 'a/İş/Plan.md'), ('ısı/Plan', 'a/ISI/Plan.md'),
                               ('İş/Plan', 'a/iş/Plan.md')):
             with self.subTest(value=value):
-                self.assertEqual(self.resolve(value, 'b/new.md', ('t', stored)),
-                                 (set(), [UNRESOLVED]))
+                self.assertEqual(self.resolve(value, 'b/new.md', ('t', stored)), (set(), [UNRESOLVED]))
         self.assertEqual(self.resolve('İş/Plan', 'b/new.md', ('t', 'a/İş/Plan.md')), ({'t'}, []))
 
     def test_mixed_case_trailing_folders_match_only_notes_ending_that_way(self):
@@ -210,8 +200,7 @@ class ResolutionOrderTest(unittest.TestCase):
     def test_bare_name_prefers_the_canonically_equal_root_path(self):
         root, other = ('root', 'Ö.md'), ('o', 'other/Ö.md')
         self.assertEqual(self.resolve('Ö', 'b/new.md', root, other), ({'root'}, []))
-        self.assertEqual(self.resolve('Ö', 'b/new.md', other, ('o2', 'more/Ö.md')),
-                         (set(), [AMBIGUOUS]))
+        self.assertEqual(self.resolve('Ö', 'b/new.md', other, ('o2', 'more/Ö.md')), (set(), [AMBIGUOUS]))
 
     def test_a_bare_name_follows_the_current_index_and_explicit_targets_do_not(self):
         new, old = 'notes/plan-v2.md', ('n-old', 'notes/plan.md')
@@ -349,7 +338,6 @@ class InstalledVaultTest(unittest.TestCase):
         self.note('notes/plan-v2.md', 'n-new', supersedes=['plan.md'])
         self.assertEqual(self.cli('sync')['status'], 'succeeded')
         self.assertEqual(self.active(), {'n-new'})
-
         self.note('other/plan.md', 'n-other')
         sources = snapshot(self.vault)
         result = self.cli('sync')
@@ -373,7 +361,6 @@ class InstalledVaultTest(unittest.TestCase):
         self.assertNotIn('Supersedes uyarısı', self.output('context', NOTE_QUERY, '--human'))
         self.turn(NOTE_QUERY)
         self.assertEqual(snapshot(self.vault), sources)
-
         for reference in ('notes/plan.md', 'n-old'):
             with self.subTest(reference=reference):
                 self.note('notes/plan-v2.md', 'n-new', supersedes=[reference])

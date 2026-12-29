@@ -31,8 +31,6 @@ from beyin_v3_sync import SyncEngine
 import beyin_v3_triage as triage
 
 
-
-
 class InstalledSensitiveTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='sensitive-installed-'))).resolve()
@@ -87,13 +85,11 @@ class InstalledSensitiveTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((self.vault / payload['source']).exists())
         self.assertEqual((snapshot(self.vault), snapshot(self.state)), before)
-
         notes = {source: (self.vault / source).read_bytes() for source in self.sources}
         self.assertEqual(self.cli('sync')['status'], 'succeeded')
         self.assertTrue(self.indexed().isdisjoint(self.sources[1:]))
         for source, data in notes.items():
             self.assertEqual((self.vault / source).read_bytes(), data, source)
-
 
 
 def _load(name):
@@ -134,8 +130,6 @@ class PossessiveSensitiveFolderTest(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertFalse(beyin_v3.sensitive_excluded(name))
         self.assertTrue(notice._inbox_name('Yazar Kasası Inbox'))
-
-
 
 
 COMPANION = '🔮 850-Companion'
@@ -222,8 +216,7 @@ class RulesScopingTest(StoreCase):
             self.assertEqual('echo Ankara' in text, project == 'Ankara')
 
     def test_adjacent_code_items_keep_their_own_project_scopes(self):
-        self.rules('- ```sh [kapsam: Ankara]\n  echo Ankara\n  ```\n'
-                  '- ```sh [kapsam: İzmir]\n  echo İzmir\n  ```\n')
+        self.rules('- ```sh [kapsam: Ankara]\n  echo Ankara\n  ```\n' '- ```sh [kapsam: İzmir]\n  echo İzmir\n  ```\n')
         text = self.context('İzmir')
         self.assertIn('echo İzmir', text)
         self.assertNotIn('echo Ankara', text)
@@ -240,8 +233,6 @@ class RulesScopingTest(StoreCase):
             text = rule + ' KURAL\n'
             self.assertIn('KURAL', companion.filter_scoped_rules(text, 'alpha'), rule)
             self.assertEqual('KURAL' in companion.filter_scoped_rules(text, 'beta'), rule in examples, rule)
-
-
 
 
 class ScopedRuleFenceTests(unittest.TestCase):
@@ -302,7 +293,6 @@ class ScopedRuleFenceTests(unittest.TestCase):
                 self.assertEqual(filter_scoped_rules(text, 'alpha').strip(), following.strip())
 
 
-
 class VisibilityNullContractTests(unittest.TestCase):
     def test_missing_visibility_defaults_to_internal_but_explicit_null_is_withheld(self):
         vault = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -332,7 +322,6 @@ class VisibilityNullContractTests(unittest.TestCase):
                                 encoding="utf-8")
                 self.assertEqual(recap._collect_thread_nexts(vault, None), ([], False))
                 self.assertEqual(triage.scan_stale_threads(vault, 1793000000.0)["open_count"], 0)
-
 
 
 if __name__ == '__main__':

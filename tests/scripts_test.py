@@ -177,7 +177,6 @@ raise SystemExit(int(os.environ.get("BEYIN_TEST_EXIT", "0")))
         self.assertNotIn("turn 4", rendered)
         self.assertIn("turn 5", rendered)
         self.assertNotIn("gizli", rendered)
-
         capped, capped_count = FLUSH.format_turns([(role, f"id{i}:" + "x" * 700)
                                                    for i, (role, _) in enumerate(turns[:30])])
         self.assertEqual(capped_count, 30)
@@ -242,7 +241,6 @@ raise SystemExit(int(os.environ.get("BEYIN_TEST_EXIT", "0")))
         self.assertIn("## Oturumlar", body)
         self.assertIn("### Oturum (", body)
         self.assertIn(VALID_SUMMARY, body)
-
         call, = self._stub_calls("haiku")
         self.assertEqual(call["argv"], ["-p", "--model", "haiku", "--output-format", "text", "--safe-mode", "--tools", ""])
         self.assertEqual(call["guard"], "beyin-scripts")
@@ -341,11 +339,9 @@ raise SystemExit(int(os.environ.get("BEYIN_TEST_EXIT", "0")))
         stale_hook.write_text("{}", encoding="utf-8")
         stale_time = time.time() - 7_200
         os.utime(stale_hook, (stale_time, stale_time))
-
         self._run_flush(current_hook, BEYIN_TEST_OUTPUT="FLUSH_BOS")
         self.assertFalse(current_hook.exists())
         self.assertFalse(stale_hook.exists())
-
         (self.daily / "2026-08-20.md").write_text("log", encoding="utf-8")
         self._run_compile()
         self.assertEqual(list(self.state.glob("compile-stage-*")), [])
@@ -375,7 +371,6 @@ raise SystemExit(int(os.environ.get("BEYIN_TEST_EXIT", "0")))
         hostile_summary = VALID_SUMMARY.replace("Kalıcı bağlam.", directive)
         self._run_flush(hook_input, BEYIN_TEST_OUTPUT=hostile_summary)
         daily_path = next(self.daily.glob("*.md"))
-
         self._run_compile(BEYIN_TEST_COMPILE_ACTION="directive")
         self.assertEqual(real_hook.read_text(encoding="utf-8"), "original hook\n")
         state = self._state()
@@ -583,7 +578,6 @@ class GrafKontrolTest(unittest.TestCase):
         runs = "x".join("`" * length for length in range(1, 1413))
         self.write("hub.md", f"metin {runs} [[hedef]]\n")
         self.write("hedef.md", "gövde")
-
         result = subprocess.run([sys.executable, SOURCE_SCRIPTS / "graf_kontrol.py", "--tam"], cwd=self.vault,
                                 capture_output=True, encoding="utf-8", env=inherited_env(), timeout=6, check=True)
         self.assertIn("taranan: 2 not | kirik baglanti: 0 | yetim not: 1", result.stdout)

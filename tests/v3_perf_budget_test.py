@@ -23,8 +23,7 @@ CONTINUATION = 'bunu biraz daha detaylandır'
 @contextmanager
 def installed_runtime(vault):
     """Use the installed checkout bytes; restore other tests' imported runtimes."""
-    saved = {k: v for k, v in sys.modules.items()
-             if k == 'beyin_v3' or k.startswith('beyin_v3_')}
+    saved = {k: v for k, v in sys.modules.items() if k == 'beyin_v3' or k.startswith('beyin_v3_')}
     for name in saved:
         del sys.modules[name]
     directory = str(vault / '.claude/scripts')
@@ -162,8 +161,7 @@ class PerfBudgetTest(unittest.TestCase):
             error = json.loads(diagnostic.read_text(encoding='utf-8'))
             self.assertEqual(error, {'at': error['at'], 'error': expected_error})
         else:
-            self.assertFalse(diagnostic.exists(),
-                             f'{event} foreground budget: notes={count}, response={response}')
+            self.assertFalse(diagnostic.exists(), f'{event} foreground budget: notes={count}, response={response}')
         return response.get('hookSpecificOutput', {}).get('additionalContext', '')
 
     def assert_no_scan(self, label, count, stats):
@@ -173,10 +171,8 @@ class PerfBudgetTest(unittest.TestCase):
 
     def assert_delivery(self, label, count, text, marker):
         units = len(text.encode('utf-16-le')) // 2
-        self.assertIn(marker, text,
-                      f'{label} delivery budget: notes={count}, units={units}, marker={marker!r}')
-        self.assertLessEqual(units, 10000,
-                             f'{label} UTF-16 budget: notes={count}, units={units}, max=10000')
+        self.assertIn(marker, text, f'{label} delivery budget: notes={count}, units={units}, marker={marker!r}')
+        self.assertLessEqual(units, 10000, f'{label} UTF-16 budget: notes={count}, units={units}, max=10000')
 
     def anchor(self, fixture, modules, session):
         text = self.invoke(fixture, modules[2], 'UserPromptSubmit', session, ANCHOR)
@@ -184,8 +180,7 @@ class PerfBudgetTest(unittest.TestCase):
         store = modules[1].SyncEngine(fixture[1], fixture[2]).store
         saved = modules[3]._read(modules[3]._path(store, 'claude', session), modules[3].time.time())
         self.assertIsNotNone(saved, f'anchor setup budget: notes={fixture[0]}, saved={saved}')
-        self.assertGreater(len(saved['refs']), 0,
-                           f'anchor setup budget: notes={fixture[0]}, refs={saved["refs"]}')
+        self.assertGreater(len(saved['refs']), 0, f'anchor setup budget: notes={fixture[0]}, refs={saved["refs"]}')
 
     def test_session_start_constant_json_and_no_vault_traversal(self):
         decodes = []
@@ -332,8 +327,7 @@ class PerfBudgetTest(unittest.TestCase):
                 session = f'no-object-{i}'
                 with patch.object(advisor, 'auto_context', return_value={'records': []}) as suggest, \
                         patch.object(modules[0].MemoryStore, 'context_for', return_value={'records': []}) as search:
-                    text = self.invoke(fixture, modules[2], 'UserPromptSubmit', session,
-                                       'Bunu biraz daha açar mısın?')
+                    text = self.invoke(fixture, modules[2], 'UserPromptSubmit', session, 'Bunu biraz daha açar mısın?')
                 suggest.assert_not_called()
                 search.assert_not_called()
                 self.assertNotIn('notes/note-', text)
@@ -344,8 +338,7 @@ class PerfBudgetTest(unittest.TestCase):
         count, vault, _, env = fixture
         with clean_environ(**env), installed_runtime(vault) as modules:
             self.anchor(fixture, modules, 'different')
-            text = self.invoke(fixture, modules[2], 'UserPromptSubmit', 'different',
-                               'tamam filler12 experiment anlat')
+            text = self.invoke(fixture, modules[2], 'UserPromptSubmit', 'different', 'tamam filler12 experiment anlat')
             self.assert_delivery('different', count, text, 'notes/note-0012.md')
             self.anchor(fixture, modules, 'changed')
             self.anchor(fixture, modules, 'changed-topic')
@@ -393,13 +386,11 @@ class PerfBudgetTest(unittest.TestCase):
                 engine.sync()  # Untimed warm-up also rebases receipt-directory signatures.
                 statements = []
                 connect = engine.store._connect
-
                 @contextmanager
                 def traced():
                     with connect() as db:
                         db.set_trace_callback(statements.append)
                         yield db
-
                 with patch.object(engine.store, '_connect', wraps=traced):
                     result = engine.sync()
                 self.assertEqual(result['status'], 'succeeded',

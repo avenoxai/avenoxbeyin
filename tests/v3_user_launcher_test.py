@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from v3_package_helpers import ROOT, inherited_env
-from v3_in_process import as_text, run_here
+from v3_in_process import as_text, install_here, run_here
 from v3_update_test import load
 
 
@@ -96,7 +96,7 @@ class ProfileRemovalTest(unittest.TestCase):
         self.run_ok(*self.entry, 'repair')
         self.assertEqual(command.read_bytes(), content)
         command.unlink()
-        self.assertEqual(json.loads(self.run_ok(*rollback[1:]).stdout)['status'], 'uninstalled')
+        self.assertEqual(json.loads(self.run_ok(self.vault / 'beyin.py', 'rollback', '--json').stdout)['status'], 'uninstalled')
         self.assertEqual(kept.read_bytes(), content + b'# user edit\n')
         self.assertFalse(command.exists())
         self.assertFalse((self.home / '.local/beyin-launcher.json').exists())
@@ -263,77 +263,79 @@ class RealWindowsLookupTest(unittest.TestCase):
 
 
 class UserLauncherTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.home = Path(self.tmp).resolve()
+        self.vault = self.home / 'Beyin kasa'
+        self.vault.mkdir()
+        self.env = inherited_env(HOME=self.tmp, USERPROFILE=self.tmp, SHELL='/bin/bash',
+                                 CODEX_HOME=str(self.home / 'codex-profile'),
+                                 CLAUDE_CONFIG_DIR=str(self.home / 'claude-profile'),
+                                 XDG_CONFIG_HOME=str(self.home / 'config'), PYTHONIOENCODING='utf-8')
+
+    def _run(self, *argv, ok=True, cwd=None, payload=None):
+        result = subprocess.run(argv, env=self.env, cwd=cwd or self.home, input=payload,
+                                capture_output=True, text=True, encoding='utf-8')
+        if ok:
+            self.assertEqual(result.returncode, 0, result.stderr)
+        return result
+
     def test_installed_launcher(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            home = Path(tmp).resolve()
-            vault = home / 'Beyin kasa'
-            vault.mkdir()
-            env = inherited_env(HOME=tmp, USERPROFILE=tmp, SHELL='/bin/bash',
-                       CODEX_HOME=str(home / 'codex-profile'), CLAUDE_CONFIG_DIR=str(home / 'claude-profile'),
-                       XDG_CONFIG_HOME=str(home / 'config'), PYTHONIOENCODING='utf-8')
-            def run(*argv, ok=True, cwd=home, payload=None):
-                result = subprocess.run(argv, env=env, cwd=cwd, input=payload, capture_output=True, text=True, encoding='utf-8')
-                if ok:
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                return result
-            run(sys.executable, ROOT / 'scripts/install_v3.py', '--vault', vault, '--state', home / 'state',
-                '--launcher-default', 'codex')
-            entry = [sys.executable, vault / 'beyin.py', 'launcher']
-            command = Path(json.loads(run(*entry).stdout)['command'])
-            project = home / 'External project'
-            project.mkdir()
-            direct = run(sys.executable, vault / 'beyin.py', 'durum', '--json', cwd=project)
-            forwarded = run(command, 'durum', '--json', cwd=project)
-            self.assertEqual(json.loads(forwarded.stdout), json.loads(direct.stdout))
-            self.assertEqual(json.loads(forwarded.stdout)['here']['folder'], str(project))
-            self.assertEqual(json.loads(forwarded.stdout)['here']['state'], 'none')
-            secret = 'AKIA' + 'SYNTHETICKEY0042'
-            request = json.dumps({'source': 'notes/caller.md', 'text': 'Synthetic ' + secret})
-            for prefix in ([sys.executable, vault / 'beyin.py'], [command]):
-                refusal = run(*prefix, 'note-create', cwd=project, payload=request, ok=False)
-                self.assertEqual(refusal.returncode, 1)
-                self.assertEqual(json.loads(refusal.stdout or refusal.stderr)['error'], 'OutsideSecretRefused')
-                self.assertNotIn(secret, refusal.stdout + refusal.stderr)
-                self.assertFalse((vault / 'notes/caller.md').exists())
-            if os.name != 'nt':
-                profile = home / '.bashrc'
-                profile.write_bytes(b'# existing\n')
-                run(*entry, 'configure', '--add-path')
-                run(*entry, 'configure', '--add-path')
-                self.assertEqual(profile.read_bytes().count(b'# Beyin user launcher'), 1)
-            clients = home / 'clients'
-            clients.mkdir()
-            env['PATH'] = os.pathsep.join(('.', str(clients), env['PATH']))
-            shadow = home / ('codex.cmd' if os.name == 'nt' else 'codex')
-            shadow.write_text('@exit /b 59\n' if os.name == 'nt' else '#!/bin/sh\nexit 59\n')
-            shadow.chmod(0o700)
-            for client in ('codex', 'claude'):
-                name = client + ('.cmd' if os.name == 'nt' else '')
-                path = clients / name
-                path.write_text('@echo off\necho %CD% %*\n' if os.name == 'nt' else '#!/bin/sh\necho "$PWD $*"\n')
-                path.chmod(0o700)
-            self.assertEqual(run(command).stdout.strip(), str(vault))
-            run(command, 'launcher', 'configure', '--client', 'claude', '--permission', 'plan')
-            self.assertEqual(run(command, 'claude').stdout.strip(), str(vault) + ' --permission-mode plan')
-            self.assertEqual(run(command).stdout.strip(), str(vault))
-            run(command, 'launcher', 'configure', '--default', 'claude', '--permission', 'inherit')
-            self.assertEqual(run(command).stdout.strip(), str(vault))
-            if os.name != 'nt':
-                with profile.open('ab') as stream:
-                    stream.write(b'# later edit\n')
-            command.unlink()
-            run(*entry, 'repair')
-            self.assertTrue(command.is_file())
-            original = command.read_bytes()
-            command.write_bytes(b'local')
-            self.assertNotEqual(run(*entry, 'uninstall', ok=False).returncode, 0)
-            self.assertEqual(command.read_bytes(), b'local')
-            command.write_bytes(original)
-            run(sys.executable, ROOT / 'scripts/install_v3.py', '--vault', vault, '--state', home / 'state',
-                '--uninstall')
-            self.assertFalse(command.exists())
-            if os.name != 'nt':
-                self.assertEqual(profile.read_bytes(), b'# existing\n# later edit\n')
+        install_here(self.vault, self.home / 'state', self.env, '--launcher-default', 'codex', repeated=False)
+        entry = [sys.executable, self.vault / 'beyin.py', 'launcher']
+        command = Path(json.loads(as_text(run_here(self.vault / 'beyin.py', ['launcher'], self.home, self.env)).stdout)['command'])
+        project = self.home / 'External project'
+        project.mkdir()
+        direct = as_text(run_here(self.vault / 'beyin.py', ['durum', '--json'], project, self.env))
+        forwarded = self._run(command, 'durum', '--json', cwd=project)
+        self.assertEqual(json.loads(forwarded.stdout), json.loads(direct.stdout))
+        self.assertEqual(json.loads(forwarded.stdout)['here']['folder'], str(project))
+        self.assertEqual(json.loads(forwarded.stdout)['here']['state'], 'none')
+        secret = 'AKIA' + 'SYNTHETICKEY0042'
+        request = json.dumps({'source': 'notes/caller.md', 'text': 'Synthetic ' + secret})
+        for prefix in ([sys.executable, self.vault / 'beyin.py'], [command]):
+            refusal = self._run(*prefix, 'note-create', cwd=project, payload=request, ok=False)
+            self.assertEqual(refusal.returncode, 1)
+            self.assertEqual(json.loads(refusal.stdout or refusal.stderr)['error'], 'OutsideSecretRefused')
+            self.assertNotIn(secret, refusal.stdout + refusal.stderr)
+            self.assertFalse((self.vault / 'notes/caller.md').exists())
+        if os.name != 'nt':
+            profile = self.home / '.bashrc'
+            profile.write_bytes(b'# existing\n')
+            for _ in range(2):
+                self._run(*entry, 'configure', '--add-path')
+            self.assertEqual(profile.read_bytes().count(b'# Beyin user launcher'), 1)
+        clients = self.home / 'clients'
+        clients.mkdir()
+        self.env['PATH'] = os.pathsep.join(('.', str(clients), self.env['PATH']))
+        shadow = self.home / ('codex.cmd' if os.name == 'nt' else 'codex')
+        shadow.write_text('@exit /b 59\n' if os.name == 'nt' else '#!/bin/sh\nexit 59\n')
+        shadow.chmod(0o700)
+        for client in ('codex', 'claude'):
+            path = clients / (client + ('.cmd' if os.name == 'nt' else ''))
+            path.write_text('@echo off\necho %CD% %*\n' if os.name == 'nt' else '#!/bin/sh\necho "$PWD $*"\n')
+            path.chmod(0o700)
+        self.assertEqual(self._run(command).stdout.strip(), str(self.vault))
+        self._run(command, 'launcher', 'configure', '--client', 'claude', '--permission', 'plan')
+        self.assertEqual(self._run(command, 'claude').stdout.strip(), str(self.vault) + ' --permission-mode plan')
+        self.assertEqual(self._run(command).stdout.strip(), str(self.vault))
+        self._run(command, 'launcher', 'configure', '--default', 'claude', '--permission', 'inherit')
+        self.assertEqual(self._run(command).stdout.strip(), str(self.vault))
+        if os.name != 'nt':
+            with profile.open('ab') as stream:
+                stream.write(b'# later edit\n')
+        command.unlink()
+        self._run(*entry, 'repair')
+        self.assertTrue(command.is_file())
+        original = command.read_bytes()
+        command.write_bytes(b'local')
+        self.assertNotEqual(self._run(*entry, 'uninstall', ok=False).returncode, 0)
+        self.assertEqual(command.read_bytes(), b'local')
+        command.write_bytes(original)
+        install_here(self.vault, self.home / 'state', self.env, '--uninstall', repeated=False)
+        self.assertFalse(command.exists())
+        if os.name != 'nt':
+            self.assertEqual(profile.read_bytes(), b'# existing\n# later edit\n')
 
 
 class LauncherRecoveryTest(LookupCase):
@@ -351,7 +353,6 @@ class LauncherRecoveryTest(LookupCase):
             with patch.object(self.launcher, 'wrapper', return_value=python), \
                     patch.object(self.launcher, 'path_command', return_value=None):
                 return self.launcher.manage(self.vault, list(argv), report=False)
-
         command = Path(manage('install', '--default', 'agy', python=b'old python')['command'])
         manage('configure', '--default', 'codex')  # can run from inside beyin.exe: leaves the file alone
         self.assertEqual(command.read_bytes(), b'old python')
@@ -421,12 +422,10 @@ class LauncherRecoveryTest(LookupCase):
         directory = r'C:\User With Spaces\Beyin\bin'
         self.enterContext(patch.dict(os.environ, USERPROFILE=r'C:\User With Spaces'))
         data = {}
-
         def change(current, remove=False):
             registry.QueryValueEx.side_effect = FileNotFoundError() if current is None else None
             registry.QueryValueEx.return_value = (current, 2)
             self.launcher.register_windows_path(registry, directory, data, self.config, remove=remove)
-
         before = r'%USERPROFILE%\bin'
         change(before)
         registry.SetValueEx.assert_called_once_with(key, 'Path', 0, 2, before + ';' + directory)
@@ -521,10 +520,8 @@ class WindowsNpmLauncherTest(unittest.TestCase):
                             CLAUDE_CONFIG_DIR=str(home / 'claude'), PYTHONIOENCODING='utf-8',
                             NPM_CONFIG_CACHE=str(home / 'cache'), NPM_CONFIG_USERCONFIG=str(home / 'npmrc'),
                             PATH=str(prefix) + os.pathsep + os.environ['PATH'])
-
         def run(*argv):
             return subprocess.check_output(argv, cwd=home, env=env, timeout=120)
-
         return run
 
     def install(self, run):
@@ -586,13 +583,11 @@ class WindowsNpmLauncherTest(unittest.TestCase):
     def test_windows_path_normalizes_trailing_slash_quotes_and_case(self):
         sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
         import beyin_v3_user_launcher as ul
-
         class FakeKey:
             def __enter__(self):
                 return self
             def __exit__(self, *args):
                 return False
-
         class FakeRegistry:
             HKEY_CURRENT_USER = 1
             REG_EXPAND_SZ = 2
@@ -612,7 +607,6 @@ class WindowsNpmLauncherTest(unittest.TestCase):
             def DeleteValue(self, _, name):
                 self.value = None
                 self.deleted = True
-
         target = Path(r'C:\Users\Test\AppData\Local\Beyin\bin')
         with tempfile.TemporaryDirectory() as tmp:
             cfg = Path(tmp) / 'beyin-launcher.json'
@@ -625,11 +619,9 @@ class WindowsNpmLauncherTest(unittest.TestCase):
                     reg = FakeRegistry(existing)
                     ul.register_windows_path(reg, target, {}, cfg, remove=False)
                     self.assertEqual(reg.writes, 0, f'duplicate entry added: {reg.value}')
-
                     reg_rm = FakeRegistry(existing)
                     ul.register_windows_path(reg_rm, target, {'had_registry_path': True}, cfg, remove=True)
                     self.assertEqual(reg_rm.value, r'C:\Windows\System32')
-
             # Whatever else the user has in PATH keeps its bytes and its order, on the way in and out.
             own = r'C:\b\;"C:\Program Files\a;b";%USERPROFILE%\bin;;C:\B; C:\Beyin\bin ;.;C:\Users\Test\AppData\Local\Beyin\bin2'
             reg_own = FakeRegistry(own)
@@ -637,7 +629,6 @@ class WindowsNpmLauncherTest(unittest.TestCase):
             self.assertEqual(reg_own.value, own + ';' + str(target))
             ul.register_windows_path(reg_own, target, {'had_registry_path': True}, cfg, remove=True)
             self.assertEqual(reg_own.value, own)
-
             # Empty segments must not match '.' or break removal
             reg_empty = FakeRegistry(r'C:\Windows\System32;;"C:\Users\Test\AppData\Local\Beyin\bin\"')
             ul.register_windows_path(reg_empty, target, {'had_registry_path': True}, cfg, remove=True)

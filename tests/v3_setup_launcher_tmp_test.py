@@ -32,7 +32,6 @@ if str(ROOT / 'scripts') not in sys.path:
 
 import beyin_entry as entry
 import beyin_v3 as core
-import beyin_v3 as v3
 import beyin_v3_homepages as homepages
 import beyin_v3_projections as projections
 import beyin_v3_sync as sync_mod
@@ -203,37 +202,32 @@ class LauncherBlockBehaviorTest(unittest.TestCase):
 
 @unittest.skipIf(os.name == "nt" or shutil.which("bash") is None, "POSIX runbook")
 class PlaceVaultBlockTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = self.enterContext(tempfile.TemporaryDirectory(prefix="v2-place-vault-"))
+        self.vault = Path(self.tmp).resolve() / "Örnek Beyin"
+        self.block = _block_after((ROOT / "SETUP.md").read_text(encoding="utf-8"), "## PHASE 2: Place the vault").replace("{{VAULT_PATH}}", str(self.vault))
+
+    def _run(self, *flags: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["bash", *flags, "-c", self.block], cwd=ROOT,
+                              env=inherited_env(HOME=self.tmp, PYTHONDONTWRITEBYTECODE="1"),
+                              capture_output=True, text=True, encoding="utf-8", timeout=60)
+
     def test_legacy_copy_leaves_an_existing_vault_alone(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            vault = Path(tmp).resolve() / "Örnek Beyin"
-            vault.mkdir()
-            note = vault / "CLAUDE.md"
-            note.write_text("Kendi kurallarım", encoding="utf-8")
-            block = _block_after((ROOT / "SETUP.md").read_text(encoding="utf-8"), "## PHASE 2: Place the vault")
-            result = subprocess.run(["bash", "-e", "-c", block.replace("{{VAULT_PATH}}", str(vault))],
-                                    cwd=ROOT, env=inherited_env(HOME=tmp), capture_output=True, timeout=60)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertEqual(list(vault.iterdir()), [note])
-            self.assertEqual(note.read_text(encoding="utf-8"), "Kendi kurallarım")
+        self.vault.mkdir()
+        note = self.vault / "CLAUDE.md"
+        note.write_text("Kendi kurallarım", encoding="utf-8")
+        self.assertNotEqual(self._run("-e").returncode, 0)
+        self.assertEqual(list(self.vault.iterdir()), [note])
+        self.assertEqual(note.read_text(encoding="utf-8"), "Kendi kurallarım")
 
     def test_phase_2_links_one_skill_store_without_a_broken_link(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="v2-place-vault-") as tmp:
-            vault = Path(tmp).resolve() / "Örnek Beyin"
-            block = _block_after((ROOT / "SETUP.md").read_text(encoding="utf-8"), "## PHASE 2: Place the vault")
-            def run(*flags: str) -> subprocess.CompletedProcess[str]:
-                return subprocess.run(["bash", *flags, "-c", block.replace("{{VAULT_PATH}}", str(vault))], cwd=ROOT,
-                                      env=inherited_env(HOME=tmp, PYTHONDONTWRITEBYTECODE="1"), capture_output=True,
-                                      text=True, encoding="utf-8", timeout=60)
-            result = run("-e")
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual([str(path) for path in vault.rglob("*") if path.is_symlink() and not path.exists()], [])
-            self.assertTrue((vault / ".agents/skills").is_symlink())
-            self.assertTrue((vault / ".agents/skills/beyin-doktor/SKILL.md").is_file())
-            run()  # an agent that runs the block again must not empty the skill store through the link
-            self.assertTrue((vault / ".claude/skills/beyin-doktor/SKILL.md").is_file())
-            self.assertTrue((vault / ".claude/skills/gecmis-import/SKILL.md").is_file())
-
-
+        self.assertEqual(self._run("-e").returncode, 0)
+        self.assertEqual([str(p) for p in self.vault.rglob("*") if p.is_symlink() and not p.exists()], [])
+        self.assertTrue((self.vault / ".agents/skills").is_symlink())
+        self.assertTrue((self.vault / ".agents/skills/beyin-doktor/SKILL.md").is_file())
+        self._run()  # an agent that runs the block again must not empty the skill store through the link
+        self.assertTrue((self.vault / ".claude/skills/beyin-doktor/SKILL.md").is_file())
+        self.assertTrue((self.vault / ".claude/skills/gecmis-import/SKILL.md").is_file())
 
 
 FORBIDDEN = ('\x1b', '\x07', '\x9b', '‮')
@@ -265,8 +259,7 @@ class InstalledHumanOutputTest(unittest.TestCase):
         for args in (('triage',), ('context', 'alpha'), ('context', 'alpha', '--list'),
                      ('recap',), ('doctor',), ('audit',), ('lint',)):
             with self.subTest(command=args):
-                run = run_python if args[0] in ('triage', 'context') else run_here
-                result = run(vault / 'beyin.py', [*args, '--human'], vault, env)
+                result = run_here(vault / 'beyin.py', [*args, '--human'], vault, env)
                 text = (result.stdout + result.stderr).decode('utf-8', 'replace')
                 self.assertEqual(leaked(text), [], text)
                 if args[0] in ('triage', 'context'):
@@ -316,8 +309,6 @@ class HumanFormatterTest(unittest.TestCase):
         self.assertIn('Gorev]0;BEYIN-TITLE', text)
 
 
-
-
 SCRIPT = ROOT / "extras/video-motoru/on-kontrol.py"
 preflight = load(SCRIPT, "video_preflight")
 TOOLS = {"node": "v22.1.0", "npx": "10.9.8", "ffmpeg": "ffmpeg version 6.0", "ffprobe": "6.0"}
@@ -333,7 +324,6 @@ class ProbeCase(unittest.TestCase):
             self.lookups.append(Path.cwd().resolve())
             self.asked.append(name)
             return f"/fake/bin/{name}" if name in TOOLS else None
-
         def run(command, real=subprocess.run, **options):
             if isinstance(command, str):  # Python itself asks Windows for its version with "ver"
                 return real(command, **options)
@@ -344,7 +334,6 @@ class ProbeCase(unittest.TestCase):
             else:
                 version = "" if name == 'npx' and not npx else TOOLS[name]
             return subprocess.CompletedProcess(command, int(not version), version, "")
-
         buffer = io.StringIO()
         with (patch.object(shutil, "which", which), patch.object(subprocess, "run", run), redirect_stdout(buffer)):
             self.assertEqual(preflight.main(["--json", *args]), code)
@@ -443,17 +432,14 @@ class PreflightTest(ProbeCase):
             planted.chmod(0o755)
             (vault / 'package.json').unlink()
         requests = []
-
         class Handler(socketserver.BaseRequestHandler):
             def handle(self):
                 requests.append(self.client_address)
-
         server = socketserver.TCPServer(("127.0.0.1", 0), Handler)
         thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
         thread.start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
-
         user, system = self.tmp / "user.npmrc", self.tmp / "global.npmrc"
         user.touch()
         system.touch()
@@ -471,9 +457,6 @@ class PreflightTest(ProbeCase):
         self.assertFalse(marker.exists())
         self.assertNotEqual(checks["hyperframes"]["detail"], "0.0.0-planted")
         self.assertEqual(requests, [], f"on-kontrol.py made registry network requests: {requests}")
-
-
-
 
 
 class LabelLineTest(unittest.TestCase):
@@ -589,14 +572,12 @@ class CertifiedSupersedesTest(unittest.TestCase):
         vault.mkdir()
         engine = SyncEngine(vault, root / 'state')
         self.addCleanup(engine.store.close)
-
         def check(count, independent):
             with engine.store._connect() as db:
                 issues, flag = engine._supersedes_issues(db)
                 self.assertEqual((len(issues), flag), (count, independent))
                 with patch.object(learning, '_verified_map', return_value=None):
                     self.assertEqual((issues, flag), engine._supersedes_issues(db))
-
         (vault / 'a.md').write_text('---\nid: a\n---\nMetin a.', encoding='utf-8')
         for ref, count in (('', 0), ('a', 0), ('yok', 1), ('', 0)):
             extra = f'supersedes: [{ref}]\n' if ref else ''
@@ -654,140 +635,102 @@ print(len(made))
                 self.assertEqual(done.returncode, 0, done.stderr)
 
 
-
-
-
 class SmallWinsPerfTest(unittest.TestCase):
-    def test_fold_matches_nfkd_reference_across_full_bmp(self):
-        for cp in range(0x10000):
-            if 0xD800 <= cp <= 0xDFFF:
-                continue
-            ch = chr(cp)
-            ref = "".join(
-                c for c in unicodedata.normalize("NFKD", ch).casefold()
-                if not unicodedata.combining(c)
-            ).replace("ı", "i").replace("ə", "e")
-            self.assertEqual(v3._fold(ch), ref, f"Mismatch at U+{cp:04X}")
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
 
-        samples = [
-            "İstanbul IĞDIR ılık ŞİŞLİ Öğrenci Üzüm",
-            "Sunucu yeniden başlatma — K-42",
-            "café naïve résumé ÂÎÛâîû",
-        ]
-        for text in samples:
-            ref = "".join(
-                c for c in unicodedata.normalize("NFKD", text).casefold()
-                if not unicodedata.combining(c)
-            ).replace("ı", "i").replace("ə", "e")
-            self.assertEqual(v3._fold(text), ref)
-
-    def test_refresh_gaps_skips_unchanged_rewrite(self):
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            vault = root / "vault"
-            state = root / "state"
-            vault.mkdir()
-            state.mkdir()
-            (vault / "note.md").write_text("---\ntitle: A\nvisibility: internal\n---\nBody\n", encoding="utf-8")
-            eng = sync_mod.SyncEngine(vault, state)
-            eng.sync()
-            with eng.store._connect() as db:
-                projections.refresh_gaps(eng, db)
-            gaps_path = state / "receipt-gaps.json"
-            self.assertTrue(gaps_path.is_file())
-            st1 = gaps_path.stat()
-            with eng.store._connect() as db:
-                projections.refresh_gaps(eng, db)
-            st2 = gaps_path.stat()
-            self.assertEqual((st1.st_ino, st1.st_mtime_ns), (st2.st_ino, st2.st_mtime_ns))
-
-    def test_the_gaps_file_and_its_counts_come_from_one_reading(self):
-        with tempfile.TemporaryDirectory() as td:
-            engine, path = self.synced(td)
-            now = time.time()
-            with engine.store._connect() as db:
-                projections._checkpoint_schema(db, state=engine.state)
-                for name, harness, edit, prompt in (("edited", "claude", now - 5, now - 9), ("read-only", "claude", 0, now - 9),
-                                                    ("no-prompt", "claude", 0, 0)):
-                    db.execute("INSERT INTO receipt_checkpoints(harness,session,at,turn_at,project,project_id,edit_at,prompt_at) "
-                               "VALUES(?,?,?,?,'P','p1',?,?)", (harness, name, now, now - 9 if prompt else 0, edit, prompt))
-                with patch.object(projections, "_latest_receipts", wraps=projections._latest_receipts) as scan:
-                    projections.refresh_gaps(engine, db)
-                self.assertEqual(scan.call_count, 1)
-            found = json.loads(path.read_text(encoding="utf-8"))
-            self.assertEqual({item["session"]: item.get("no_observed_edit", False) for item in found["checkpoints"]},
-                             {"edited": False, "read-only": True})
-            self.assertEqual((found["potential_missing_receipts"], found["no_observed_edit"]), (2, 1))
-            self.assertEqual(found["checkpoints"][0], {
-                "harness": "claude", "session": "edited", "checkpoint_at": now, "turn_at": now - 9,
-                "scope": "turn", "project": "P", "project_id": "p1"})
-
-    def synced(self, folder):
-        vault, state = Path(folder) / "vault", Path(folder) / "state"
-        vault.mkdir()
-        state.mkdir()
-        (vault / "note.md").write_text("---\ntitle: A\nvisibility: internal\n---\nBody\n", encoding="utf-8")
+    def _synced(self, note_path="note.md", body="---\ntitle: A\nvisibility: internal\n---\nBody\n"):
+        vault, state = self.root / "vault", self.root / "state"
+        vault.mkdir(exist_ok=True)
+        state.mkdir(exist_ok=True)
+        (vault / note_path).write_text(body, encoding="utf-8")
         engine = sync_mod.SyncEngine(vault, state)
+        self.addCleanup(engine.store.close)
         engine.sync()
         return engine, state / "receipt-gaps.json"
 
+    def test_fold_matches_nfkd_reference_across_full_bmp(self):
+        ref_fold = lambda s: "".join(c for c in unicodedata.normalize("NFKD", s).casefold()
+                                     if not unicodedata.combining(c)).replace("ı", "i").replace("ə", "e")
+        for cp in range(0x10000):
+            if not (0xD800 <= cp <= 0xDFFF):
+                self.assertEqual(core._fold(chr(cp)), ref_fold(chr(cp)), f"Mismatch at U+{cp:04X}")
+        for text in ("İstanbul IĞDIR ılık ŞİŞLİ Öğrenci Üzüm", "Sunucu yeniden başlatma — K-42", "café naïve résumé ÂÎÛâîû"):
+            self.assertEqual(core._fold(text), ref_fold(text))
+
+    def test_refresh_gaps_skips_unchanged_rewrite(self):
+        eng, gaps_path = self._synced()
+        with eng.store._connect() as db:
+            projections.refresh_gaps(eng, db)
+            self.assertTrue(gaps_path.is_file())
+            st1 = gaps_path.stat()
+            projections.refresh_gaps(eng, db)
+            st2 = gaps_path.stat()
+        self.assertEqual((st1.st_ino, st1.st_mtime_ns), (st2.st_ino, st2.st_mtime_ns))
+
+    def test_the_gaps_file_and_its_counts_come_from_one_reading(self):
+        engine, path = self._synced()
+        now = time.time()
+        with engine.store._connect() as db:
+            projections._checkpoint_schema(db, state=engine.state)
+            for name, harness, edit, prompt in (("edited", "claude", now - 5, now - 9),
+                                                ("read-only", "claude", 0, now - 9),
+                                                ("no-prompt", "claude", 0, 0)):
+                db.execute("INSERT INTO receipt_checkpoints(harness,session,at,turn_at,project,project_id,edit_at,prompt_at) "
+                           "VALUES(?,?,?,?,'P','p1',?,?)", (harness, name, now, now - 9 if prompt else 0, edit, prompt))
+            with patch.object(projections, "_latest_receipts", wraps=projections._latest_receipts) as scan:
+                projections.refresh_gaps(engine, db)
+            self.assertEqual(scan.call_count, 1)
+        found = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual({item["session"]: item.get("no_observed_edit", False) for item in found["checkpoints"]},
+                         {"edited": False, "read-only": True})
+        self.assertEqual((found["potential_missing_receipts"], found["no_observed_edit"]), (2, 1))
+        self.assertEqual(found["checkpoints"][0], {
+            "harness": "claude", "session": "edited", "checkpoint_at": now, "turn_at": now - 9,
+            "scope": "turn", "project": "P", "project_id": "p1"})
+
     def test_a_warm_sync_writes_no_gaps_file_but_a_change_does(self):
-        with tempfile.TemporaryDirectory() as td:
-            engine, gaps = self.synced(td)
-            written = []
-            real = sync_mod.atomic
-            with patch.object(sync_mod, "atomic", lambda path, *a, **k: (written.append(Path(path).name), real(path, *a, **k))[1]):
-                engine.sync()
-                self.assertNotIn("receipt-gaps.json", written)
-                gaps.write_text("{}", encoding="utf-8")
-                engine.sync()
-            self.assertIn("receipt-gaps.json", written)
-            self.assertEqual(json.loads(gaps.read_text(encoding="utf-8"))["checkpoints"], [])
+        engine, gaps = self._synced()
+        written, real = [], sync_mod.atomic
+        with patch.object(sync_mod, "atomic", lambda path, *a, **k: (written.append(Path(path).name), real(path, *a, **k))[1]):
+            engine.sync()
+            self.assertNotIn("receipt-gaps.json", written)
+            gaps.write_text("{}", encoding="utf-8")
+            engine.sync()
+        self.assertIn("receipt-gaps.json", written)
+        self.assertEqual(json.loads(gaps.read_text(encoding="utf-8"))["checkpoints"], [])
 
     def test_a_damaged_gaps_file_is_written_over(self):
-        with tempfile.TemporaryDirectory() as td:
-            engine, gaps = self.synced(td)
-            intact = gaps.read_bytes()
-            gaps.write_bytes(b"\xff\xfe{")
-            engine.sync()
-            self.assertEqual(gaps.read_bytes(), intact)
+        engine, gaps = self._synced()
+        intact = gaps.read_bytes()
+        gaps.write_bytes(b"\xff\xfe{")
+        engine.sync()
+        self.assertEqual(gaps.read_bytes(), intact)
 
     @unittest.skipIf(os.name == "nt", "POSIX file modes")
     def test_an_unchanged_gaps_file_others_can_read_is_made_private_again(self):
-        with tempfile.TemporaryDirectory() as td:
-            engine, gaps = self.synced(td)
-            gaps.chmod(0o644)
-            engine.sync()
-            self.assertEqual(stat.S_IMODE(gaps.stat().st_mode), 0o600)
+        engine, gaps = self._synced()
+        gaps.chmod(0o644)
+        engine.sync()
+        self.assertEqual(stat.S_IMODE(gaps.stat().st_mode), 0o600)
 
     def test_a_link_with_the_same_content_is_replaced_by_a_file(self):
-        with tempfile.TemporaryDirectory() as td:
-            engine, gaps = self.synced(td)
-            elsewhere = Path(td) / "elsewhere.json"
-            gaps.replace(elsewhere)
-            try:
-                gaps.symlink_to(elsewhere)
-            except OSError as exc:
-                self.skipTest(f"symlinks unavailable: {exc}")
-            if os.name != "nt" and os.chmod in os.supports_follow_symlinks:
-                os.chmod(gaps, 0o600, follow_symlinks=False)  # macOS: the link itself can carry the private mode
-            engine.sync()
-            self.assertFalse(gaps.is_symlink())
-            self.assertEqual(gaps.read_bytes(), elsewhere.read_bytes())
+        engine, gaps = self._synced()
+        elsewhere = self.root / "elsewhere.json"
+        gaps.replace(elsewhere)
+        try:
+            gaps.symlink_to(elsewhere)
+        except OSError as exc:
+            self.skipTest(f"symlinks unavailable: {exc}")
+        if os.name != "nt" and os.chmod in os.supports_follow_symlinks:
+            os.chmod(gaps, 0o600, follow_symlinks=False)  # macOS: the link itself can carry the private mode
+        engine.sync()
+        self.assertFalse(gaps.is_symlink())
+        self.assertEqual(gaps.read_bytes(), elsewhere.read_bytes())
 
     def test_homepages_reconcile_prefilter_noop(self):
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            vault = root / "vault"
-            state = root / "state"
-            vault.mkdir()
-            state.mkdir()
-            (vault / "plain.md").write_text("---\ntitle: Plain\nvisibility: internal\n---\nNo homepage.\n", encoding="utf-8")
-            eng = sync_mod.SyncEngine(vault, state)
-            eng.sync()
-            out = homepages.reconcile(eng)
-            self.assertEqual(out, {"updated": 0, "conflicts": [], "warnings": []})
-
+        eng, _ = self._synced("plain.md", "---\ntitle: Plain\nvisibility: internal\n---\nNo homepage.\n")
+        self.assertEqual(homepages.reconcile(eng), {"updated": 0, "conflicts": [], "warnings": []})
 
 
 if __name__ == '__main__':

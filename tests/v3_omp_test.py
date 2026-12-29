@@ -413,10 +413,7 @@ console.log(JSON.stringify([first, await ask(), await ask()]))
         self.assertIsNone(result['outsideFirst'])
         self.assertIsNone(result['subagentFirst'])
         done = self.done_events()
-        self.assertEqual(
-            sorted(e['session'] for e in done if e['event'] == 'SessionStart'),
-            sorted([s1_key, s2_key]),
-        )
+        self.assertEqual(sorted(e['session'] for e in done if e['event'] == 'SessionStart'), sorted([s1_key, s2_key]))
         self.assertEqual(
             sorted(e['session'] for e in done if e['event'] == 'UserPromptSubmit'),
             sorted([s1_key, s2_key, s2_key, cancel_key, resume_key, fork_key]),

@@ -38,8 +38,6 @@ import beyin_v3_web as web
 from beyin_v3_sync import parse
 
 
-
-
 class TitleMatchSearchTest(SearchCase):
     def ids(self, query, limit=5, strict=False):
         res = self.store.retrieve(query, limit=limit, strict=strict)
@@ -54,10 +52,8 @@ class TitleMatchSearchTest(SearchCase):
             self.assertEqual(self.ids(query, strict=True)[0], expected, query)
 
     def test_complete_topic_can_beat_a_broad_title_without_a_due_date(self):
-        self.ingest("show", "Kuzey festivali sahne akışı ve kapı saatleri.",
-                    "topics/index.md", title="Kuzey festivali")
-        self.ingest("detail", "Kuzey festivali günü için piyano akordu planla.",
-                    "topics/schedule.md")
+        self.ingest("show", "Kuzey festivali sahne akışı ve kapı saatleri.", "topics/index.md", title="Kuzey festivali")
+        self.ingest("detail", "Kuzey festivali günü için piyano akordu planla.", "topics/schedule.md")
         for query, expected in (("Kuzey festivali piyano akordu", "detail"),
                                 ("Kuzey festivali piyano akordu hakkında bilgi ver", "detail"),
                                 ("Kuzey festivali piyano akordu https://sample.example/notes/report", "detail"),
@@ -117,14 +113,8 @@ class TitleMatchSearchTest(SearchCase):
             body = "# Kurallar\n\n## Kurallar ###\nFarklı proje ve ilgisiz içerik."
             if index % 2:
                 body = body.replace("\n", "\r\n")
-            self.ingest(
-                f"stock-{index}", body,
-                f"Project-{index}/Kurallar.md", title="Kurallar",
-            )
-        self.ingest(
-            "actual", "Yedekleme için kural: haftalık denetim.",
-            "Yedekleme.md", title="Yedekleme",
-        )
+            self.ingest(f"stock-{index}", body, f"Project-{index}/Kurallar.md", title="Kurallar")
+        self.ingest("actual", "Yedekleme için kural: haftalık denetim.", "Yedekleme.md", title="Yedekleme")
         result = self.store.context_for("claude", "kural", limit=5, explicit=True)
         self.assertEqual([record["id"] for record in result["records"]], ["actual"])
 
@@ -147,12 +137,10 @@ class TitleMatchSearchTest(SearchCase):
         form = self.vault / "📋 Templates/Kisi.md"
         form.parent.mkdir()
         blank = (ROOT / "template/📋 Templates/Kisi.md").read_text(encoding="utf-8")
-
         def found(query):
             context = self.store.context_for
             return ["📋 Templates/Kisi.md" in [record["source"] for record in result["records"]] for result in (
                 context("claude", query, explicit=True), context("claude", query, strict=True))]
-
         # The front matter's empty fields are indexed as facts; their names are no evidence either.
         for text, query, expected in (
                 (blank, "kurum rol", False), (blank, "son temas", False),
@@ -220,8 +208,6 @@ class TitleMatchSearchTest(SearchCase):
                     title='Hermes İletişim Protokolü', aliases=['Hermes Core', 'Hermes'])
         self.ingest('other', 'Hermes protokolü burada da geçer.', 'notes/other.md', title='Diğer Not')
         self.assertEqual(self.ids('Hermes')[0], 'hermes')
-
-
 
 
 STEM = 'dosya-adi'
@@ -301,8 +287,6 @@ class TitleSurfacesTest(unittest.TestCase):
     def test_a_long_heading_is_cut_in_the_lists(self):
         record = {'text': '# ' + 'a' * 300, 'source': 'notes/a.md'}
         self.assertEqual((len(core._list_title(record)), len(web._title(record))), (160, 200))
-
-
 
 
 passage = v3_passage_test.passage
@@ -557,12 +541,10 @@ class TermDictionaryTest(SearchCase):
         self.sync(DICTIONARY)
         self.sources('login')  # builds the search index
         statements, connect = [], sqlite3.connect
-
         def traced(*args, **kwargs):
             db = connect(*args, **kwargs)
             db.set_trace_callback(statements.append)
             return db
-
         with mock.patch.object(sqlite3, 'connect', traced):
             self.assertIn('knowledge/kimlik.md', self.sources('login'))
         lookups = [sql for sql in statements if 'knowledge/Sozluk.md' in sql]
@@ -649,8 +631,7 @@ class TermDictionaryTest(SearchCase):
         words = [f'syn{i}' for i in range(12)]
         for i, word in enumerate(words):
             self.ingest(f'w{i}', f'Note about {word} only.')
-        self.dictionary(''.join('- root = ' + ' = '.join(words[i:i + split]) + '\n'
-                                for i in range(0, 12, split)))
+        self.dictionary(''.join('- root = ' + ' = '.join(words[i:i + split]) + '\n' for i in range(0, 12, split)))
         found = {rid for rid in self.ids('root') if rid.startswith('w')}
         self.assertEqual(found, {f'w{i}' for i in range(8)})
 
@@ -658,7 +639,6 @@ class TermDictionaryTest(SearchCase):
         def expand(text, *queries):
             parsed = runtime._term_dictionary([dict(id='dict', source='knowledge/Sozluk.md', text=text, status='active')])
             return runtime._dictionary_expansion(parsed, {runtime._stem(q) for q in queries})
-
         keys = [f'key{i}' for i in range(4)]
         text = ''.join(f'- {k} = ' + ' = '.join(f'{k}x{j}' for j in range(8)) + '\n' for k in keys)
         self.assertEqual(len(expand(text, *keys)), 16)
@@ -695,7 +675,6 @@ class TermDictionaryTest(SearchCase):
         def excerpt(key):
             records = self.store.retrieve('auth', explicit=True, limit=32, list_mode=True)['records']
             return next(r['text'] for r in records if r['id'] == key)
-
         self.ingest('ops', NOTE * 3 + 'filler text here. ' * 80 + 'The auth service rotates keys.')
         self.ingest('synonym', 'filler text here. ' * 40 + NOTE + 'more filler. ' * 40)
         before = excerpt('ops')
@@ -739,14 +718,12 @@ class TermDictionaryTest(SearchCase):
                               ROOT, env)
             self.assertEqual(result.returncode, 0, result.stderr)
             return json.loads(result.stdout)
-
         cli('sync')
         sources = [r['source'] for r in cli('context', 'login', '--list')['records']]
         self.assertIn('knowledge/kimlik.md', sources)
         direct = [r['source'] for r in cli('context', 'auth', '--list')['records']]
         self.assertEqual(direct[0], 'knowledge/auth.md')
         self.assertIn('knowledge/kimlik.md', direct)
-
 
 
 # Frequent words that are never spelled like this in Turkish, and are no command, key or file name here.
@@ -796,8 +773,6 @@ class PlainWordsTest(unittest.TestCase):
         quoted = 'tam metin arşive yedeklendi'
         for path in ('template/.claude/scripts/beyin_v3_human.py', 'template/.claude/scripts/beyin_v3_rehber.py'):
             self.assertIn(quoted, (ROOT / path).read_text(encoding='utf-8'), path)
-
-
 
 
 BODY = {
@@ -899,9 +874,6 @@ class NumberedLabelTest(SearchCase):
                 self.assertEqual(found, {(word[:3], number) for word, number in (label.split(':') for label in labels)})
 
 
-
-
-
 class NumberedCopyTurkishITest(unittest.TestCase):
     def test_sync_and_context_match_turkish_i_numbered_copy(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -909,15 +881,9 @@ class NumberedCopyTurkishITest(unittest.TestCase):
             state = Path(tmp) / "state"
             (vault / "knowledge").mkdir(parents=True)
             state.mkdir()
-
             body = "Boğaziçi köprüsü ve Galata kulesi hakkında uzun not.\n"
-            (vault / "knowledge" / "İstanbul.md").write_text(
-                f"---\ntitle: İstanbul\n---\n{body}", encoding="utf-8"
-            )
-            (vault / "knowledge" / "istanbul 2.md").write_text(
-                f"---\ntitle: İstanbul\n---\n{body}", encoding="utf-8"
-            )
-
+            (vault / "knowledge" / "İstanbul.md").write_text(f"---\ntitle: İstanbul\n---\n{body}", encoding="utf-8")
+            (vault / "knowledge" / "istanbul 2.md").write_text(f"---\ntitle: İstanbul\n---\n{body}", encoding="utf-8")
             engine = beyin_v3_sync.SyncEngine(vault, state)
             result = engine.sync()
             candidates = result.get("sync_copy_candidates") or []
@@ -925,15 +891,9 @@ class NumberedCopyTurkishITest(unittest.TestCase):
                 [(c["source"], c["original"], c["same_content"]) for c in candidates],
                 [("knowledge/istanbul 2.md", "knowledge/İstanbul.md", True)],
             )
-
             beyin_v3_search.fill(engine.store)
-            ctx = beyin_v3_search.context_for(
-                engine.store, "claude", "Boğaziçi köprüsü Galata", strict=True
-            )
-            self.assertEqual(
-                [r["source"] for r in ctx["records"]],
-                ["knowledge/İstanbul.md"],
-            )
+            ctx = beyin_v3_search.context_for(engine.store, "claude", "Boğaziçi köprüsü Galata", strict=True)
+            self.assertEqual([r["source"] for r in ctx["records"]], ["knowledge/İstanbul.md"])
 
     def test_private_turkish_i_original_hides_copy_warnings(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -941,7 +901,6 @@ class NumberedCopyTurkishITest(unittest.TestCase):
             state = Path(tmp) / "state"
             (vault / "knowledge").mkdir(parents=True)
             state.mkdir()
-
             (vault / "knowledge" / "İstanbul.md").write_text(
                 "---\ntitle: İstanbul\nvisibility: private\n---\nGizli içerik.\n",
                 encoding="utf-8",
@@ -954,13 +913,9 @@ class NumberedCopyTurkishITest(unittest.TestCase):
                 "---\ntitle: İstanbul\n---\nGizli içerik.\n",
                 encoding="utf-8",
             )
-
             engine = beyin_v3_sync.SyncEngine(vault, state)
             result = engine.sync()
-            warnings = [
-                w for w in result.get("warnings", [])
-                if "istanbul" in w.get("source", "").casefold()
-            ]
+            warnings = [w for w in result.get("warnings", []) if "istanbul" in w.get("source", "").casefold()]
             self.assertEqual(len(warnings), 2)
             self.assertTrue(all(w.get("hidden") is True for w in warnings))
 
@@ -994,7 +949,6 @@ class NumberedCopyTurkishITest(unittest.TestCase):
             state = Path(tmp) / "state"
             (vault / "knowledge").mkdir(parents=True)
             state.mkdir()
-
             (vault / "knowledge" / "İstanbul.md").write_text(
                 "---\ntitle: İstanbul\n---\nBoğaziçi köprüsü ve Galata kulesi hakkında uzun not.\n",
                 encoding="utf-8",
@@ -1007,23 +961,16 @@ class NumberedCopyTurkishITest(unittest.TestCase):
                 "---\ntitle: İzmir 2\n---\nKordon boyu yürüyüş notu.\n",
                 encoding="utf-8",
             )
-
             engine = beyin_v3_sync.SyncEngine(vault, state)
             result = engine.sync()
-            candidates = [
-                c["source"] for c in (result.get("sync_copy_candidates") or [])
-            ]
+            candidates = [c["source"] for c in (result.get("sync_copy_candidates") or [])]
             self.assertEqual(candidates, ["knowledge/istanbul 2.md"])
-
             beyin_v3_search.fill(engine.store)
-            ctx = beyin_v3_search.context_for(
-                engine.store, "claude", "Boğaziçi köprüsü", strict=True
-            )
+            ctx = beyin_v3_search.context_for(engine.store, "claude", "Boğaziçi köprüsü", strict=True)
             self.assertEqual(
                 sorted(r["source"] for r in ctx["records"]),
                 ["knowledge/istanbul 2.md", "knowledge/İstanbul.md"],
             )
-
 
 
 if __name__ == '__main__':

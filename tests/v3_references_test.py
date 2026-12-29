@@ -306,7 +306,6 @@ class DiscoveryTest(ReferenceCase):
                     raise error
                 return method(path, *args, **kwargs)
             return call
-
         self.seed('AGENTS.md', '[[Missing]]')
         self.seed('custom/Core.md')
         self.seed('.agents/skills/nested/SKILL.md')
@@ -349,13 +348,11 @@ class DiscoveryTest(ReferenceCase):
                                       (self.vault, 'read_text', failed), (alias, 'read_text', failed)):
             with self.subTest(vault=vault.name, file=target.name):
                 original, refused = getattr(Path, method), []
-
                 def read(path, *args, **kwargs):
                     if path.resolve() == target.resolve():
                         refused.append(path)
                         raise PermissionError('private-path-and-content-canary')
                     return original(path, *args, **kwargs)
-
                 with patch.object(Path, method, read), self.assertRaises(PermissionError):
                     references.check(vault)
                 self.assertEqual(len(refused), 1)

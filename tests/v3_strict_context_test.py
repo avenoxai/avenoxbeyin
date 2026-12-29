@@ -176,14 +176,12 @@ class StrictHookTest(unittest.TestCase):
         self.addCleanup(engine.store.close)
         engine.sync()
         hook = patient_hook(root, SCRIPTS / 'beyin_v3_hook.py')
-
         def invoke(prompt):
             payload = dict(hook_event_name='UserPromptSubmit', session_id='strict-session',
                            event_id='strict-' + prompt[:8], cwd=str(vault), prompt=prompt)
             result = run_python(hook, ['--vault', vault, '--state', state, '--harness', 'claude'], vault, env, payload)
             self.assertEqual(result.returncode, 0, result.stderr)
             return json.loads(result.stdout)
-
         self.assertEqual(invoke('thanks that was great'), {})
         self.assertEqual(invoke('is the budget approved'), {})
         context = invoke('why is the GoPlus quota wasted')['hookSpecificOutput']['additionalContext']

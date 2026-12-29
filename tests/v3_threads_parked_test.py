@@ -36,7 +36,6 @@ from beyin_v3_sync import SyncEngine
 import beyin_v3_triage as triage
 
 
-
 COMPANION = '🔮 850-Companion'
 NOW = datetime(2026, 12, 24, 9, 0, tzinfo=timezone.utc)
 FILLER = 'Ayrıntı burada uzun uzun anlatılıyor. ' * 12
@@ -381,8 +380,6 @@ class LongestTopicTest(ThreadCase):
         self.assertNotIn(secret, self.edited() + str(measured) + ''.join(lines))
 
 
-
-
 def load(path, **needs):
     """An optional pack's module under its own name; no bytecode, the packs are compared file by file."""
     with mock.patch.dict(sys.modules, needs), mock.patch.object(sys, 'dont_write_bytecode', True):
@@ -511,7 +508,6 @@ class QueuedAuthorshipTest(unittest.TestCase):
                 self.assertEqual(replies, dict.fromkeys(replies, kept))
 
 
-
 class CleanupRaceTest(unittest.TestCase):
     def test_failed_settings_save_preserves_the_replace_error(self):
         for save, settings in ((save_settings, {'max_words': 100}), (save_inbox_settings, {'enabled': True})):
@@ -536,24 +532,19 @@ class CleanupRaceTest(unittest.TestCase):
                 original = b'## Previous\n2023-10-01 12:00: Test entry\n'
                 live.write_bytes(original)
                 attempts = []
-
                 def changed(path):
                     return b'edited' if path == live and archive.exists() else read(path)
-
                 def cleanup(path, **kwargs):
                     if Path(path) == archive:
                         attempts.append(path)
                         raise error('cleanup failed')
                     unlink(path, **kwargs)
-
                 limits = {live.name: 10, 'Threads.md': 1000}
                 with patch.object(Path, 'read_bytes', changed), patch('os.unlink', cleanup):
                     result = _compact_files(vault, target, limits, dry_run=False, now=now)
                 self.assertEqual(result['files'][live.name]['status'], 'conflict')
                 self.assertEqual(len(attempts), 1)
                 self.assertEqual(live.read_bytes(), original)
-
-
 
 
 class PromisesTest(unittest.TestCase):
@@ -634,7 +625,6 @@ class PromisesTest(unittest.TestCase):
         for line in ('- **Ders:** yok', '- **Öğrenilenler:** hiçbiri', '- **Learned:** none', '- **Öğrenilen:** -'):
             with self.subTest(line=line):
                 self.assertNotEqual(receipt_learning(line)[0], 'declared')
-
 
 
 if __name__ == '__main__':

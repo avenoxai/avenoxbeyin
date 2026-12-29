@@ -59,7 +59,6 @@ class CliTest(unittest.TestCase):
         """The same command in this process, with the children it starts."""
         def child(argv, **options):
             return run_here(argv[1], argv[2:], ROOT, self.env)
-
         def prepare():
             sys.path.insert(0, str(SCRIPTS))
             import beyin_v3_scheduled
@@ -476,7 +475,6 @@ class InstalledTest(unittest.TestCase):
             (self.vault / name).write_text('---\n{"id": "dup"}\n---\n' + text + '\n', encoding='utf-8')
         prefs = self.vault / '.beyin-preferences.json'
         before = prefs.read_bytes() if prefs.exists() else None
-
         ran = run_python(self.vault / 'beyin.py', ['scheduled-check', '--human'], self.vault, self.env)
         said = (ran.stdout + ran.stderr).decode('utf-8')
         self.assertEqual(ran.returncode, 4, said)
@@ -485,7 +483,6 @@ class InstalledTest(unittest.TestCase):
         self.assertNotIn('tamamlanamadi', said)
         # Everything it keeps is in the state folder: the preferences an older version validates stay as they are.
         self.assertEqual(before, prefs.read_bytes() if prefs.exists() else None)
-
         package = root / 'upgrade.zip'
         build_package(package, '99.0.0', self.env)
         for command in (['update', '--package', str(package)], ['rollback']):
