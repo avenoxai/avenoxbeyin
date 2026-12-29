@@ -877,6 +877,14 @@ class SearchTest(unittest.TestCase):
                     excerpt = self.store.retrieve(query, explicit=True, **mode)["records"][0]["text"]
                     self.assertIn(expected, excerpt)
 
+    def test_a_whole_price_prefers_zero_cents_to_a_different_price(self):
+        self.write("teklif.md", "Yenileme 18.500,50 TL.\n" + LONG + "\nKapı onarımı 18500,00 TL.")
+        for query in ("Kapı onarımı 18500 TL", "18.500", "18.500,00"):
+            for mode in ({"list_mode": True}, {"budget_chars": 900}):
+                with self.subTest(query=query, mode=mode):
+                    excerpt = self.store.retrieve(query, explicit=True, **mode)["records"][0]["text"]
+                    self.assertIn("18500,00", excerpt)
+
     def test_a_number_alone_finds_notes_in_the_command(self):
         self.write("kat.md", "Depo 3 numarada.")
         self.assertEqual(self.ids("3", False)[:1], ["kat"])

@@ -2633,15 +2633,20 @@ def _number_hits(text, query, weight):
         except ImportError:  # older passage module during an update
             return []
         # The words of 18.500 also occur in 18.500.000. Only the former answers 18500.
-        forms = (_GROUPED, _PLAIN_NUMBER)
+        price = re.compile(r"(?<![\w.,])(?:[1-9]\d{0,2}(?:\.\d{3})+|[1-9]\d{3,8})(?:,\d+)?(?!\w|[.,]\d)")
+
+        def amount(match):
+            whole, _, cents = match[0].partition(",")
+            return whole.replace(".", ""), cents.rstrip("0")
+
+        # When the question specifies cents, ignore the whole-number spelling added by search.
         if re.search(r"\d,\d", query):
-            # Ignore the whole-number spelling added by search. Both 18.500,50 and 18500,50 include the cents.
-            forms = (re.compile(r"(?<![\w.,/:-])(?:[1-9]\d{0,2}(?:\.\d{3})+|[1-9]\d{3,8}),\d+(?!\w|[.,]\d)"),)
-        amounts = {match[0].replace(".", "") for pattern in forms for match in pattern.finditer(query)}
+            amounts = {amount(match) for match in price.finditer(query) if "," in match[0]}
+        else:
+            amounts = {amount(match) for pattern in (_GROUPED, _PLAIN_NUMBER) for match in pattern.finditer(query)}
         if len(amounts) == 1:
             bonus = tuple(range(weight + 1))
-            return [(*match.span(), bonus) for pattern in forms for match in pattern.finditer(text)
-                    if match[0].replace(".", "") in amounts]
+            return [(*match.span(), bonus) for match in price.finditer(text) if amount(match) in amounts]
     found = [(*match.span(), match.groups()) for match in re.finditer(number, text)] if len(asked) == 1 else []
     several = len({case for _, _, case in found}) > 1
     return [(start, end, tuple(range(weight + 1))) for start, end, case in found if several and case in asked]
