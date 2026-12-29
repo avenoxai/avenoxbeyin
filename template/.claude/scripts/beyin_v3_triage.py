@@ -471,7 +471,14 @@ def _heading_word(label):
     return 'active' if word.startswith('aktif') or word in ('acik', 'open') else word
 
 
-_CLOSED_SECTIONS = ('closed', 'kapan', 'kapal', 'onceki', 'arsiv')
+def _is_closed_heading(line, word):
+    """Match companion's closed/finished section headings plus legacy archive/previous headings."""
+    from beyin_v3_companion import _CLOSED_THREADS
+    stripped = unicodedata.normalize('NFC', line.lstrip())
+    as_h2 = '#' + stripped if stripped.startswith('# ') else stripped
+    if _CLOSED_THREADS.match(as_h2):
+        return True
+    return (word or '').startswith(('onceki', 'arsiv')) or word == 'kapali'
 
 
 def _active_sections(lines):
@@ -485,7 +492,7 @@ def _active_sections(lines):
             section = []
             level, label = heading
             word = _heading_word(label)
-            active = word == 'active' if level == 2 else not word.startswith(_CLOSED_SECTIONS)
+            active = word == 'active' if level == 2 else not _is_closed_heading(line, word)
         elif active:
             section.append((line, heading))
     yield section
@@ -601,7 +608,7 @@ def _active_thread_count(lines):
     named = any(word == 'active' and not line.startswith('# ') for line, word in zip(lines, words))
     active, inside = [], not named
     for line, word in zip(lines, words):
-        closed = (word or '').startswith(_CLOSED_SECTIONS)
+        closed = word is not None and _is_closed_heading(line, word)
         # A file title or `# Notes` changes nothing.
         if word is not None and (closed or word == 'active' or not line.startswith('# ')):
             inside = word == 'active' if named else not closed
