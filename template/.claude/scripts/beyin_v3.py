@@ -2612,20 +2612,23 @@ def _best_span(hits, width, *, snippet=False):
     return span
 
 
-def _case_span(text, query):
+def _case_focus(text, query, width):
     if isinstance(query, str) and any(sign in query for sign in ("/", "-", "_")):
         try:
-            from beyin_v3_passage import case_span
+            from beyin_v3_passage import case_focus
         except ImportError:  # older installed component
-            return None
-        return case_span(text, query)
+            pass
+        else:
+            return case_focus(text, query, width)
+    return None, query
 
 
 def _locate_matching_passage(text, query, project=None, reach=0):
     """Best block and the center to keep when even that block needs clipping."""
     if not query or not isinstance(query, str) or not text:
         return None
-    if case := _case_span(text, query):
+    case, query = _case_focus(text, query, max(reach, MIN_CONTEXT_TEXT))
+    if case:
         return *case, sum(case) // 2
     try:
         from beyin_v3_passage import split_blocks
@@ -2758,9 +2761,9 @@ def _list_snippet(text, query=None, max_chars=LIST_SNIPPET_CHARS, project=None):
     if len(text) <= max_chars:
         return text, False
     ignored = STOPWORDS | _tokens(project or "")
-    match_terms = _tokens(query) - ignored if isinstance(query, str) and query else set()
-    best_span = _case_span(text, query)
     inner = max(1, max_chars - 6)
+    best_span, query = _case_focus(text, query, inner)
+    match_terms = _tokens(query) - ignored if isinstance(query, str) and query else set()
     if best_span is None and match_terms:
         vocab = _tokens(text)
         roots = _query_roots(match_terms, lambda token: int(token in vocab), ignored)

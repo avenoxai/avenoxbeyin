@@ -73,13 +73,39 @@ def _case_number(match):
         return f"{match[1]}/{number}"
 
 
-def case_span(text, query):
-    """Find an unambiguous case request in the original text, preserving offsets across accent folding."""
-    wanted = {case for match in _FILE_NUMBER.finditer(_fold(query)) if (case := _case_number(match))}
-    if len(wanted) == 1:
-        for match in re.finditer(_FILE_NUMBER.pattern, text, re.I):
-            if _case_number(match) in wanted:
-                return match.span()
+def case_focus(text, query, width):
+    """An exact span and the query to use if ordinary passage scoring still applies."""
+    folded = _fold(query)
+    wanted = {case for match in _FILE_NUMBER.finditer(folded) if (case := _case_number(match))}
+    if len(wanted) != 1:
+        return None, query
+    about = _FILE_NUMBER.sub(lambda m: " " if _case_number(m) in wanted else m[0], folded)
+    terms = _tokens(about) - STOPWORDS
+    best, score, competing = None, -1, False
+    radius = min(width, BLOCK_TARGET) // 2
+    for match in re.finditer(_FILE_NUMBER.pattern, text, re.I):
+        start, end = match.span()
+        # Keep raw offsets, but reject adjoining letters and decomposed accents as the folded index does.
+        if any(c.isalnum() or unicodedata.combining(c) for c in text[max(0, start - 1):start] + text[end:end + 1]):
+            continue
+        number = _case_number(match)
+        if not number:
+            continue
+        if number not in wanted:
+            competing = True
+            continue
+        if not terms:
+            return match.span(), query
+        center = (start + end) // 2
+        nearby = _tokens(text[max(0, center - radius):center + radius])
+        if (hits := len(terms & nearby)) > score:
+            best, score = match.span(), hits
+            if hits == len(terms):
+                break
+    # A number in a title can otherwise beat the answer in a note about just one case.
+    if best and not competing and score < len(terms) and len(terms & _tokens(text)) > score:
+        return None, about
+    return best, query
 
 
 def _folded_identifiers(text):
