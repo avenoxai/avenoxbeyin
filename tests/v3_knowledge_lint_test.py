@@ -439,6 +439,16 @@ class ResolveTest(LintVault):
                 report = self.lint({'notes/a.md': text, 'notes/b.md': '[[a]]\n', 'notes/Toplantı (eski).md': '[[a]]\n'})
                 self.assertEqual([link['target'] for link in report['broken_links']], broken)
 
+    def test_markdown_hedefindeki_kacisli_parantezler_dosya_adina_aittir(self):
+        links = [r'[Plan](Plan%20\(ilk\).md#Notlar "Dönem")', r'![](çizim\).png)',
+                 r'[Ek](<Plan \(ilk\).md>)', r'[Bulunmuyor](eksik\)ad.md)',
+                 r'[Sol](yeni\(.md)', r'[Kod](not%5C%28eski%29.md)', r'[Yol](not\\(eski).md)']
+        report = self.lint({'Dizin.md': '\n'.join(links), 'Plan (ilk).md': '## Notlar\n',
+                            'çizim).png': b'image', 'yeni(.md': '# Yeni\n', 'not/(eski).md': '# Eski\n'})
+        self.assertEqual([(row['line'], row['raw'], row['target']) for row in report['broken_links']],
+                         [(4, links[3], 'eksik)ad.md')])
+        self.assertEqual((report['total_links_count'], report['orphans']), (len(links), []))
+
     def test_image_without_alt_text_is_checked_like_a_named_image(self):
         report = self.lint({
             'notes/Plan.md': '# Plan\n![](Şema.png)\n![](<Ekran görüntüsü.png>)\n'
