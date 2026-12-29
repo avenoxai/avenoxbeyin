@@ -73,7 +73,8 @@ def _command():
         args.extend(['-c',item])
     for section in ('plugins','mcp_servers'):
         for name in cfg.get(section,{}):
-            args.extend(['-c',f'{section}.{name}.enabled=false'])
+            key = name if name and all(c.isascii() and (c.isalnum() or c in '_-') for c in name) else json.dumps(name, ensure_ascii=False)
+            args.extend(['-c',f'{section}.{key}.enabled=false'])
     paths=[s for root in ('.agents/skills','.codex/skills') for s in (Path.home()/root).rglob('SKILL.md')]
     paths.append(Path.home()/'.codex/skills/.system/create-statusline/SKILL.md')
     args.extend(['-c','skills.config=['+','.join('{path='+json.dumps(str(s))+',enabled=false}' for s in paths)+']'])

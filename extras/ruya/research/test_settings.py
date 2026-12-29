@@ -124,3 +124,38 @@ class ModelGate(unittest.TestCase):
             modelio._command()
         settings["cli_sha256"] = hashlib.sha256(b"fixture").hexdigest()
         self.assertIn("mcp_servers.demo.enabled=false", modelio._command())
+
+    def test_command_quotes_non_bare_plugin_and_mcp_keys(self):
+        import hashlib
+        import tomllib
+        import modelio
+        home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        cli = home / "cli"
+        cli.write_bytes(b"fixture")
+        codex = home / ".codex"
+        codex.mkdir()
+        (codex / "config.toml").write_text(
+            '[plugins."github@openai-curated"]\nenabled = true\n'
+            '[mcp_servers."my.server"]\nenabled = true\n'
+            '[mcp_servers.demo]\nenabled = true\n',
+            encoding="utf-8",
+        )
+        self.enterContext(patch.object(Path, "home", return_value=home))
+        self.enterContext(patch.object(modelio, "CLI", cli))
+        self.enterContext(patch.object(modelio.settings, "allowed", return_value=True))
+        self.enterContext(patch.object(modelio.settings, "SETTINGS",
+                                       {"cli_sha256": hashlib.sha256(b"fixture").hexdigest()}))
+        cmd = modelio._command()
+        self.assertIn('plugins."github@openai-curated".enabled=false', cmd)
+        self.assertIn('mcp_servers."my.server".enabled=false', cmd)
+        self.assertIn('mcp_servers.demo.enabled=false', cmd)
+        overrides = [cmd[i + 1] for i in range(len(cmd) - 1)
+                     if cmd[i] == "-c" and cmd[i + 1].startswith(("plugins.", "mcp_servers."))]
+        merged = {}
+        for item in overrides:
+            for section, values in tomllib.loads(item).items():
+                merged.setdefault(section, {}).update(values)
+        self.assertEqual(merged, {
+            "plugins": {"github@openai-curated": {"enabled": False}},
+            "mcp_servers": {"my.server": {"enabled": False}, "demo": {"enabled": False}},
+        })
