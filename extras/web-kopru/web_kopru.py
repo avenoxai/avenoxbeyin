@@ -1069,9 +1069,9 @@ def _in_place(names: list[str]) -> list[bool]:
 
 def _parse_spelled_lines(block: str) -> dict[str, object] | None:
     """Fields such as `Özet:` or `**Tarih:**` on lines of their own, from the first line on."""
-    lines = block.splitlines()
+    lines = block.split("\n")
     found = [None if line.startswith(("  ", "\t")) else SPELLED_FIELD.match(line.strip()) for line in lines]
-    if not found or not found[0]:
+    if not found[0]:
         return None
     # Written with the bullet of the first field, or without one like it; otherwise it is an item of a list.
     fields = [number for number, m in enumerate(found) if m and bool(m[1]) == bool(found[0][1])]
@@ -1118,7 +1118,7 @@ def parse_beyin_notu_blocks(
     state_dir: Path | None = None,
     rejected: list[dict[str, str]] | None = None,
 ) -> tuple[list[dict[str, object]], int]:
-    norm = raw_text.replace("\r\n", "\n").replace("\r", "\n")
+    norm = "\n".join(raw_text.splitlines())  # an editor may paste U+2028 for a new line
     block_re = re.compile(r"\\?\[BEYIN-NOTU\\?\](.*?)\\?\[/BEYIN-NOTU\\?\]", re.DOTALL | re.IGNORECASE)
     notes: list[dict[str, object]] = []
     redacted_total = 0

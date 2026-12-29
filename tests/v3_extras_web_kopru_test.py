@@ -833,6 +833,8 @@ class AyristirTest(WebKopruCase):
         for separator in ("\n", "\u2028", "\u2029"):
             with self.subTest(separator=repr(separator)):
                 self.assertEqual(self.fields(separator.join(lines), *names), [want])
+                whole = self.ayristir(separator.join(("[BEYIN-NOTU]", *lines, "[/BEYIN-NOTU]")))["notes"]
+                self.assertEqual([tuple(note.get(name) for name in names) for note in whole], [want])
 
     def test_field_names_written_in_turkish_or_bold_are_read(self):
         names = ("tarih", "proje", "tur", "baslik", "ozet", "kararlar", "sonraki_adim", "ilgili_not")
