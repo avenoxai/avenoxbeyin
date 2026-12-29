@@ -1,8 +1,10 @@
 """Unit tests for advisory memory auditor (Issue #372 & RFC #368)."""
+from contextlib import closing
 import itertools
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -14,11 +16,14 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 _TEMPLATE_SCRIPTS = str(ROOT / 'template/.claude/scripts')
 sys.path.insert(0, _TEMPLATE_SCRIPTS)
-
 sys.path.append(str(ROOT / 'scripts'))
+import beyin_v3 as runtime
 import beyin_v3_audit as audit_module
+from beyin_v3_compact import compact as compact_vault
+from beyin_v3_projections import recent_receipts
+from beyin_v3_sync import SyncEngine, parse as parse_frontmatter
 from beyin_entry import human_result
-from v3_in_process import as_text, install_here, run_here
+from v3_in_process import install_here, run_here, as_text
 from v3_package_helpers import ScratchDirectory, inherited_env, isolated_env
 
 
@@ -849,106 +854,161 @@ SHARED_LINK_BODY = (
 
 
 class AuditTurkishLinksTest(unittest.TestCase):
-    def test_wikilink_lowercase_i_matches_turkish_dotted_capital_file(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            vault = Path(tmp)
-            (vault / 'notes').mkdir()
-            (vault / 'notes' / 'İstanbul-Notu.md').write_text(
-                f'---\ntitle: İstanbul Notu\n---\n{SHARED_LINK_BODY}\n',
-                encoding='utf-8',
-            )
-            (vault / 'notes' / 'Ozet.md').write_text(
-                f'---\ntitle: Özet\n---\nDetay: [[istanbul-notu]]\n{SHARED_LINK_BODY}\n',
-                encoding='utf-8',
-            )
-            report = audit_module.audit_memory(vault)
-            self.assertEqual(report['linked_pairs_skipped'], 1)
-            self.assertEqual(report['findings'], [])
-
-    def test_wikilink_turkish_dotted_capital_matches_lowercase_i_file(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            vault = Path(tmp)
-            (vault / 'notes').mkdir()
-            (vault / 'notes' / 'istanbul-notu.md').write_text(
-                f'---\ntitle: istanbul notu\n---\n{SHARED_LINK_BODY}\n',
-                encoding='utf-8',
-            )
-            (vault / 'notes' / 'Ozet.md').write_text(
-                f'---\ntitle: Özet\n---\nDetay: [[İstanbul-Notu]]\n{SHARED_LINK_BODY}\n',
-                encoding='utf-8',
-            )
-            report = audit_module.audit_memory(vault)
-            self.assertEqual(report['linked_pairs_skipped'], 1)
-            self.assertEqual(report['findings'], [])
-
-    def test_markdown_link_matches_turkish_dotted_capital_file(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            vault = Path(tmp)
-            (vault / 'notes').mkdir()
-            (vault / 'notes' / 'İzmir-Plan.md').write_text(
-                f'---\ntitle: İzmir Plan\n---\n{SHARED_LINK_BODY}\n',
-                encoding='utf-8',
-            )
-            (vault / 'notes' / 'Ozet.md').write_text(
-                f'---\ntitle: Özet\n---\nDetay: [plan](izmir-plan.md)\n{SHARED_LINK_BODY}\n',
-                encoding='utf-8',
-            )
-            report = audit_module.audit_memory(vault)
-            self.assertEqual(report['linked_pairs_skipped'], 1)
-            self.assertEqual(report['findings'], [])
-
-    def test_unlinked_and_dotless_i_notes_are_not_falsely_linked(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            vault = Path(tmp)
-            (vault / 'notes').mkdir()
-            (vault / 'notes' / 'kır.md').write_text(
-                f'---\ntitle: Kır\n---\n{SHARED_LINK_BODY}\n',
-                encoding='utf-8',
-            )
-            (vault / 'notes' / 'Ozet.md').write_text(
-                f'---\ntitle: Özet\n---\nAlakasiz: [[kir]]\n{SHARED_LINK_BODY}\n',
-                encoding='utf-8',
-            )
-            report = audit_module.audit_memory(vault)
-            self.assertEqual(report['linked_pairs_skipped'], 0)
-            self.assertEqual(len(report['findings']), 1)
+    def test_turkish_links_and_dotless_i_matching(self):
+        cases = (
+            ('İstanbul-Notu.md', 'İstanbul Notu', 'Detay: [[istanbul-notu]]', 1, 0),
+            ('istanbul-notu.md', 'istanbul notu', 'Detay: [[İstanbul-Notu]]', 1, 0),
+            ('İzmir-Plan.md', 'İzmir Plan', 'Detay: [plan](izmir-plan.md)', 1, 0),
+            ('kır.md', 'Kır', 'Alakasiz: [[kir]]', 0, 1),
+        )
+        for fname, title, link_line, skipped, findings in cases:
+            with self.subTest(fname=fname):
+                vault = Path(self.enterContext(tempfile.TemporaryDirectory()))
+                (vault / 'notes').mkdir()
+                (vault / 'notes' / fname).write_text(f'---\ntitle: {title}\n---\n{SHARED_LINK_BODY}\n', encoding='utf-8')
+                (vault / 'notes' / 'Ozet.md').write_text(f'---\ntitle: Özet\n---\n{link_line}\n{SHARED_LINK_BODY}\n', encoding='utf-8')
+                report = audit_module.audit_memory(vault)
+                self.assertEqual((report['linked_pairs_skipped'], len(report['findings'])), (skipped, findings))
 
 
 class AuditNestedGitTest(unittest.TestCase):
+    def setUp(self):
+        self.vault = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (self.vault / '.git').mkdir()
+        (self.vault / 'notes').mkdir()
+
     def test_scan_and_target_skip_nested_git_directory_and_git_file_worktree(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            vault = Path(tmp)
-            (vault / '.git').mkdir()
-            (vault / 'notes').mkdir()
-            (vault / 'notes' / 'gercek.md').write_text(f'# Gercek\n{SHARED_LINK_BODY}\n', encoding='utf-8')
-
-            (vault / 'clone' / '.git').mkdir(parents=True)
-            (vault / 'clone' / 'copy.md').write_text(f'# Clone\n{SHARED_LINK_BODY}\n', encoding='utf-8')
-
-            (vault / 'worktree').mkdir()
-            (vault / 'worktree' / '.git').write_text('gitdir: ../clone/.git/worktrees/wt\n', encoding='utf-8')
-            (vault / 'worktree' / 'wt.md').write_text(f'# Worktree\n{SHARED_LINK_BODY}\n', encoding='utf-8')
-
-            report = audit_module.audit_memory(vault)
-            self.assertEqual(report['notes_scanned'], 1)
-            self.assertEqual(report['findings'], [])
-
-            for rel in ('clone/copy.md', 'worktree/wt.md'):
-                with self.subTest(target=rel):
-                    with self.assertRaisesRegex(ValueError, 'nested git'):
-                        audit_module.audit_memory(vault, target_file=rel)
+        (self.vault / 'notes/gercek.md').write_text(f'# Gercek\n{SHARED_LINK_BODY}\n', encoding='utf-8')
+        (self.vault / 'clone/.git').mkdir(parents=True)
+        (self.vault / 'clone/copy.md').write_text(f'# Clone\n{SHARED_LINK_BODY}\n', encoding='utf-8')
+        (self.vault / 'worktree').mkdir()
+        (self.vault / 'worktree/.git').write_text('gitdir: ../clone/.git/worktrees/wt\n', encoding='utf-8')
+        (self.vault / 'worktree/wt.md').write_text(f'# Worktree\n{SHARED_LINK_BODY}\n', encoding='utf-8')
+        report = audit_module.audit_memory(self.vault)
+        self.assertEqual((report['notes_scanned'], report['findings']), (1, []))
+        for rel in ('clone/copy.md', 'worktree/wt.md'):
+            with self.subTest(target=rel), self.assertRaisesRegex(ValueError, 'nested git'):
+                audit_module.audit_memory(self.vault, target_file=rel)
 
     def test_git_tracked_vault_still_audits_normal_notes(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            vault = Path(tmp)
-            (vault / '.git').mkdir()
-            (vault / 'notes').mkdir()
-            (vault / 'notes' / 'ilk.md').write_text(f'# Ilk\n{SHARED_LINK_BODY}\n', encoding='utf-8')
-            (vault / 'notes' / 'ikinci.md').write_text(f'# Ikinci\n{SHARED_LINK_BODY}\n', encoding='utf-8')
+        for name in ('ilk', 'ikinci'):
+            (self.vault / f'notes/{name}.md').write_text(f'# {name}\n{SHARED_LINK_BODY}\n', encoding='utf-8')
+        report = audit_module.audit_memory(self.vault)
+        self.assertEqual((report['notes_scanned'], len(report['findings'])), (2, 1))
 
-            report = audit_module.audit_memory(vault)
-            self.assertEqual(report['notes_scanned'], 2)
-            self.assertEqual(len(report['findings']), 1)
+
+class TestV3EdgeCasesAndResilience(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.vault, self.state = self.root / 'vault', self.root / 'state'
+        self.vault.mkdir()
+        self.state.mkdir()
+        self.db = sqlite3.connect(':memory:')
+        self.addCleanup(self.db.close)
+        self.db.execute('CREATE TABLE receipts(id TEXT PRIMARY KEY, payload TEXT NOT NULL)')
+
+    def test_frontmatter(self):
+        for header in ('title:\n\t- value', 'metadata:\n\tkey: value', 'title:\n\tvalue',
+                       'nested:\n  deep:\n    level: 3', 'title: "unclosed', 'key' + ' ' * 50000 + ': value'):
+            with self.assertRaises(ValueError):
+                parse_frontmatter(f'---\n{header}\n---')
+        self.assertEqual(parse_frontmatter('---\ntitle: "A\\tB"\n---')[0]['title'], 'A\tB')
+
+    def test_context_budget_and_mixed_paths(self):
+        records = [dict(id='a', source=r'notes\İstanbul.md', text='İstanbul ı İ ğ ş'),
+                   dict(id='b', source=r'notes/b\c.md', text='Emoji: 😀')]
+        with self.assertRaises(ValueError):
+            runtime.pack_context(records, limit=2, budget_chars=-1)
+        for budget in (0, 1):
+            result = runtime.pack_context(records, limit=2, budget_chars=budget)
+            self.assertEqual((result['records'], result['truncated']), ([], True))
+        self.assertEqual(len(runtime.pack_context(records, limit=2, budget_chars=8000)['records']), 2)
+
+    def test_decomposed_query(self):
+        (self.vault / 'İstanbul_projesi.md').write_text('---\ntitle: İstanbul NFC\n---\nÖzel Türkçe içerik ve projesi.\n', encoding='utf-8')
+        engine = SyncEngine(self.vault, self.state)
+        engine.sync()
+        self.assertGreaterEqual(len(engine.store.retrieve(unicodedata.normalize('NFD', 'İstanbul'), limit=5)['records']), 1)
+
+    def test_05_recent_receipts_corrupted_payload_tolerance(self):
+        for rid, payload in (('r1', '{invalid}'), ('r2', '{"event_id": "r2", "summary": "test"'), ('r3', '{"event_id": "r3", "summary": "no date"}')):
+            self.db.execute('INSERT INTO receipts VALUES (?,?)', (rid, payload))
+        result = recent_receipts(self.db, days=7, limit=20)
+        self.assertEqual((result['undated_omitted'], len(result['items'])), (3, 0))
+
+    def test_06_malformed_tasks_and_trailing_whitespace(self):
+        (self.vault / 'tasks').mkdir(exist_ok=True)
+        task_file = self.root / 'task.json'
+        task_file.write_text(json.dumps({'source': 'tasks/t1.md', 'text': 'This is a task body.',
+                                         'metadata': {'id': 't1', 'status': 'inbox', 'owner': 'jules', 'project': 'test'}}), encoding='utf-8')
+        res = run_here(ROOT / 'scripts/beyin_v3.py', ['--vault', str(self.vault), '--state', str(self.state), 'task-create', '--file', str(task_file)],
+                       self.vault, inherited_env())
+        self.assertEqual(res.returncode, 0, res.stderr)
+        task_path = self.vault / 'tasks/t1.md'
+        self.assertTrue(task_path.exists())
+        task_path.write_text(task_path.read_text(encoding='utf-8') + '\n- [ ] Missing date task with trailing whitespace   \n\n- [x] Done missing date task\n', encoding='utf-8')
+        self.assertGreaterEqual(SyncEngine(self.vault, self.state).sync()['indexed'], 1)
+
+    def test_08_concurrency_torture_on_compaction(self):
+        companion = self.vault / '🔮 850-Companion'
+        companion.mkdir(exist_ok=True)
+        last_session = companion / 'Last-Session.md'
+        (self.state / 'companion-limits.json').write_text(json.dumps({'schema': 1, 'Last-Session.md': 2000, 'Threads.md': 8000}), encoding='utf-8')
+        last_session.write_text('# Son oturum\n\n' + '\n\n'.join(
+            f'## 2026-10-01 10:{i:02d} · session-{i} · {i:08x}\n- Long summary description for session {i}.' for i in range(40)), encoding='utf-8')
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            list(pool.map(lambda _: compact_vault(self.vault, self.state, dry_run=False), range(10)))
+        self.assertLessEqual(len(last_session.read_text(encoding='utf-8')), 2500)
+        self.assertTrue(list((companion / 'Arşiv').glob('*.md')))
+
+    def test_09_disaster_recovery_rebuild_from_markdown(self):
+        engine = SyncEngine(self.vault, self.state)
+        (self.vault / 'notes').mkdir(exist_ok=True)
+        (self.vault / 'tasks').mkdir(exist_ok=True)
+        for i in range(15):
+            (self.vault / f'notes/note_{i}.md').write_text(f'---\ntitle: Note {i}\ntags: [research, test]\n---\nBody content for note {i}\n', encoding='utf-8')
+        for i in range(5):
+            (self.vault / f'tasks/task_{i}.md').write_text(f'---\nkind: task\nid: task-{i}\ntitle: Task {i}\nstatus: active\n---\nTask text {i}\n', encoding='utf-8')
+        engine.sync()
+        db_path = self.state / 'memory.sqlite3'
+        with closing(sqlite3.connect(db_path)) as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM records').fetchone()[0], 20)
+        db_path.unlink()
+        SyncEngine(self.vault, self.state).sync()
+        with closing(sqlite3.connect(db_path)) as db2:
+            self.assertEqual(db2.execute('SELECT count(*) FROM records').fetchone()[0], 20)
+
+    def test_10_multi_agent_concurrency_revision_and_receipt_conflicts(self):
+        store = runtime.MemoryStore(self.state, self.vault)
+        (self.vault / 'tasks').mkdir(exist_ok=True)
+        (self.vault / 'notes').mkdir(exist_ok=True)
+        (self.vault / 'tasks/shared_task.md').write_text('Task body content', encoding='utf-8')
+        task = store.ingest({'id': 'shared-task', 'source': 'tasks/shared_task.md', 'kind': 'task',
+                             'text': 'Task body content', 'title': 'Shared Task', 'status': 'active', 'revision': 1})
+        self.assertEqual(task['revision'], 1)
+        self.assertEqual(store.update_task('shared-task', 1, {'status': 'done'})['revision'], 2)
+        with self.assertRaises(runtime.RevisionConflict):
+            store.update_task('shared-task', 1, {'status': 'inbox'})
+        (self.vault / 'notes/reference_note.md').write_text('Common reference note content', encoding='utf-8')
+        store.ingest({'id': 'ref-note', 'source': 'notes/reference_note.md', 'kind': 'note', 'text': 'Common reference note content'})
+        for harness in runtime.HARNESSES:
+            self.assertEqual(store.submit_receipt(f'evt-{harness}', f'Summary by {harness}', ['notes/reference_note.md'], harness).get('status'), 'succeeded')
+        with self.assertRaises(runtime.ReceiptConflict):
+            store.submit_receipt('evt-claude', 'TAMPERED DIFFERENT SUMMARY', ['notes/reference_note.md'], 'claude')
+
+    def test_11_project_scopes_strict_cross_project_isolation(self):
+        (self.vault / 'alpha').mkdir(exist_ok=True)
+        (self.vault / 'beta').mkdir(exist_ok=True)
+        (self.vault / 'alpha/plan.md').write_text('Alpha secret roadmap and strategy.', encoding='utf-8')
+        (self.vault / 'beta/plan.md').write_text('Beta unrelated documentation.', encoding='utf-8')
+        (self.vault / runtime.PROJECT_SCOPES_FILE).write_text(
+            json.dumps({'folders': {'alpha': 'project-alpha', 'beta': 'project-beta'}, 'shared_unscoped': False}), encoding='utf-8')
+        engine = SyncEngine(self.vault, self.state)
+        engine.sync()
+        sources_found = [r['source'] for r in engine.store.retrieve('roadmap documentation', project='project-alpha', limit=5)['records']]
+        self.assertIn('alpha/plan.md', sources_found)
+        self.assertNotIn('beta/plan.md', sources_found)
 
 
 if __name__ == '__main__':
