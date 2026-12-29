@@ -1069,9 +1069,9 @@ def _in_place(names: list[str]) -> list[bool]:
 
 def _parse_spelled_lines(block: str) -> dict[str, object] | None:
     """Fields such as `Özet:` or `**Tarih:**` on lines of their own, from the first line on."""
-    lines = block.split("\n")
+    lines = block.splitlines()
     found = [None if line.startswith(("  ", "\t")) else SPELLED_FIELD.match(line.strip()) for line in lines]
-    if not found[0]:
+    if not found or not found[0]:
         return None
     # Written with the bullet of the first field, or without one like it; otherwise it is an item of a list.
     fields = [number for number, m in enumerate(found) if m and bool(m[1]) == bool(found[0][1])]
