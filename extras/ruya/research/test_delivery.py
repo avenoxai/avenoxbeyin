@@ -694,6 +694,15 @@ class Delivery(DeliveryFixture):
         self.assertEqual(self.c.execute('select state from cards').fetchone()[0],'rejected')
         self.assertFalse(self.call())
 
+    def test_capitalizing_the_same_sentence_does_not_supply_a_second_source(self):
+        path = self.dir / 's.md'
+        text = self.refs['t']['text'].replace('İkinci', 'ikinci')
+        path.write_text(text, encoding='utf8')
+        self.refs['s'].update(text=text, source_hash=q.digest(path.read_bytes()))
+        self.assertEqual(self.publish()['published'], 0)
+        reason, = self.c.execute("SELECT json_extract(data,'$.reason') FROM delivery_log WHERE kind='quarantined'").fetchone()
+        self.assertEqual(reason, 'duplicate evidence')
+
     def test_same_evidence_different_action_survives(self):
         self.answer('reddet')
         self.card.update(action='Kabloyu sök ve fotoğraf çek')

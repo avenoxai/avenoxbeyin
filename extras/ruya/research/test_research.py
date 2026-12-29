@@ -231,6 +231,16 @@ class ResearchLibraryTests(unittest.TestCase):
         self.assertEqual(draft["status"], "rejected")
         self.assertEqual(repeated["status"], "rejected")
 
+    def test_capitalizing_the_same_success_does_not_support_a_skill_twice(self):
+        self.seed[0]["text"] = "İlk sulamada basınç düşürüldü."
+        self.seed[1]["text"] = "ilk sulamada basınç düşürüldü."
+        candidate = _candidate("kopya", "skill", self.sources, success_ids=self.sources,
+                               target_id="ev_s1", skill=_skill("Sabah", ["Basıncı düşür."], "Yağmur", "Ölç."))
+        result = self.reviewed(candidate, "approve")
+        self.assertEqual(result["cards"], [])
+        check = result["candidates"][0]["sufficiency"]
+        self.assertEqual((check["distinct_evidence_count"], check["distinct_success_count"]), (1, 1))
+
     def test_an_excerpt_cannot_become_independent_through_a_copy(self):
         import itertools
         state = self.state()
