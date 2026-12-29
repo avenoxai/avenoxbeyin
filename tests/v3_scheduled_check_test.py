@@ -260,6 +260,49 @@ class NotifyTest(RunCase):
         self.assertEqual(len(self.shown), 2)
         self.assertIn('hatirlatma', self.shown[1])
 
+    def test_notice_timeout_records_an_error_before_sending_and_retries_once(self):
+        self.state.mkdir()
+        with scheduled._notice_lock(self.state) as busy:
+            self.assertTrue(scheduled._lock(busy))
+            with mock.patch.object(scheduled, 'time', wraps=time) as clock:
+                clock.monotonic.side_effect = [0, 3]
+                record, code = self.step(TROUBLED)
+        self.assertEqual((record['status'], record['error'], code), ('error', 'OSError', 1))
+        self.assertEqual(self.shown, [])
+        saved = scheduled._read(self.state / scheduled.RECORD_FILE)
+        self.assertEqual(saved['status'], 'error')
+        self.assertNotIn('told_at', saved)
+        self.assertFalse((self.state / scheduled.NOTICE_FILE).exists())
+        self.step(TROUBLED)
+        self.step(TROUBLED)
+        self.assertEqual(len(self.shown), 1)
+        self.assertTrue(scheduled.session_notice(self.state))
+        self.assertEqual(scheduled.session_notice(self.state), '')
+
+    def test_session_can_claim_the_line_during_desktop_delivery(self):
+        def claim(text):
+            self.assertIn(text, scheduled.session_notice(self.state))
+            return 'shown'
+
+        with mock.patch.object(self, 'display', claim):
+            record, _ = self.step(TROUBLED)
+        self.assertEqual(record['notification'], 'shown')
+        self.assertFalse(record['session_notice_pending'])
+        self.assertEqual(scheduled.session_notice(self.state), '')
+
+    def test_failed_queue_refresh_preserves_the_previous_delivery(self):
+        previous, _ = self.step(TROUBLED)
+        with mock.patch.object(scheduled, 'remove_file', side_effect=OSError(PRIVATE)):
+            record, code = self.step(HEALTHY)
+        self.assertEqual((code, record['status'], record['error']), (1, 'error', 'OSError'))
+        self.assertEqual(record['told_at'], previous['told_at'])
+        self.assertEqual(record['told_status'], 'needs_attention')
+        self.assertNotIn(PRIVATE, json.dumps(record))
+        self.assertEqual(len(self.shown), 1)
+        self.step(HEALTHY)
+        self.assertEqual(len(self.shown), 2)
+        self.assertEqual(scheduled.session_notice(self.state), '')
+
     def test_session_start_during_refresh_cannot_say_the_same_warning_twice(self):
         skill = {'sync': HEALTHY['sync'], 'doctor': {'status': 'needs_attention', 'skill_conflicts': [PRIVATE]}}
         self.step(TROUBLED)

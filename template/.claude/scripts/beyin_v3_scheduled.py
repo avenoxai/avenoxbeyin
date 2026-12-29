@@ -244,6 +244,41 @@ def _notice_lock(state):
     return path.open('a+b')
 
 
+def _refresh_notice(state, previous, record, started, kind, text):
+    # A session may have taken the old line during the checks. Only refresh
+    # what is still pending, with no claim between the read and the write.
+    with _notice_lock(state) as queue:
+        deadline = time.monotonic() + 2
+        while not _lock(queue):
+            if time.monotonic() >= deadline:
+                raise OSError('scheduled notice is busy')
+            time.sleep(0.01)
+        waiting = _read(state / NOTICE_FILE) or {}
+        notice = dict(waiting)
+        counts = known_thread_counts(record.get('threads'))
+        refresh_threads = False
+        if counts and not counts['stale']:
+            notice.pop('threads', None)
+        elif counts and ('threads' in notice or _due(previous.get('threads_told_at'), started)):
+            notice['threads'] = thread_message(counts)
+            refresh_threads = True
+        if kind == 'attention':
+            notice['text'] = text
+        elif kind == 'recovered':
+            notice.pop('text', None)
+        elif record['status'] == 'needs_attention' and isinstance(notice.get('text'), str):
+            reminder = notice['text'].startswith(REMINDER_PREFIX)
+            notice['text'] = message(record['status'], record['issues'], reminder)
+        if notice != waiting:
+            if 'text' in notice or 'threads' in notice:
+                _write(state / NOTICE_FILE, dict(notice, schema=1, at=record['finished_at']))
+            else:
+                remove_file(state / NOTICE_FILE)
+        if refresh_threads:
+            record['threads_told_at'] = record['finished_at']
+        return 'text' in notice
+
+
 def run(vault, state, cli, notify=False, now=None, display=None):
     """Return the run record and scheduler exit code."""
     state = Path(state)
@@ -285,8 +320,15 @@ def run(vault, state, cli, notify=False, now=None, display=None):
         if record['status'] != 'error':
             record['threads'] = thread_counts(vault, state, started)
         kind, reminder = decide(previous, record['status'], started, record.get('issues', ()))
+        text = message(record['status'], record.get('issues', {}), reminder) if kind else None
+        try:
+            pending = _refresh_notice(state, previous, record, started, kind, text)
+        except OSError:
+            # Leave the previous delivery timestamps intact so the next run can retry.
+            record.update(status='error', error='OSError')
+            _write(state / RECORD_FILE, record)
+            return dict(record, session_notice_pending=False), EXIT_CODES['error']
         if kind:
-            text = message(record['status'], record.get('issues', {}), reminder)
             record['told_status'] = record['status']
             record['told_at'] = record['finished_at']
             known = told_kinds(previous) if kind == 'attention' and not reminder else set()
@@ -295,37 +337,9 @@ def run(vault, state, cli, notify=False, now=None, display=None):
                 delivery = (display or show)(text)
                 record['notification'] = delivery if delivery in DELIVERIES else 'failed'
 
-        # A session may have taken the old line during the checks. Only refresh
-        # what is still pending, with no claim between the read and the write.
-        with _notice_lock(state) as queue:
-            deadline = time.monotonic() + 2
-            while not _lock(queue):
-                if time.monotonic() >= deadline:
-                    raise OSError('scheduled notice is busy')
-                time.sleep(0.01)
-            waiting = _read(state / NOTICE_FILE) or {}
-            notice = dict(waiting)
-            counts = known_thread_counts(record.get('threads'))
-            if counts and not counts['stale']:
-                notice.pop('threads', None)
-            elif counts and ('threads' in notice or _due(previous.get('threads_told_at'), started)):
-                notice['threads'] = thread_message(counts)
-                record['threads_told_at'] = record['finished_at']
-            if kind == 'attention':
-                notice['text'] = text
-            elif kind == 'recovered':
-                notice.pop('text', None)
-            elif record['status'] == 'needs_attention' and isinstance(notice.get('text'), str):
-                reminder = notice['text'].startswith(REMINDER_PREFIX)
-                notice['text'] = message(record['status'], record['issues'], reminder)
-            if notice != waiting:
-                if 'text' in notice or 'threads' in notice:
-                    _write(state / NOTICE_FILE, dict(notice, schema=1, at=record['finished_at']))
-                else:
-                    remove_file(state / NOTICE_FILE)
         _write(state / RECORD_FILE, record)
-        # A concurrent session may already have claimed this notice.
-        result = dict(record, session_notice_pending='text' in (_read(state / NOTICE_FILE) or {}))
+        # A session may have claimed the queued line during desktop delivery.
+        result = dict(record, session_notice_pending=pending and os.path.isfile(state / NOTICE_FILE))
         return result, EXIT_CODES[record['status']]
 
 
