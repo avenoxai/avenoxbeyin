@@ -24,9 +24,11 @@ class ReleaseBaselineDownloadTest(unittest.TestCase):
             digest = '0' * 64 if corrupt else hashlib.sha256(data).hexdigest()
             assets[f'/v{version}/{name}'] = data
             assets[f'/v{version}/{name}.sha256'] = f'{digest}  {name}\n'.encode()
+
         class Handler(BaseHTTPRequestHandler):
             failures = 0
             partials = 0
+
             def do_GET(self):
                 if self.path == FAILED_ASSET and (persistent_failure or (not corrupt and not self.failures)):
                     type(self).failures += 1
@@ -47,8 +49,10 @@ class ReleaseBaselineDownloadTest(unittest.TestCase):
                 self.send_response(200)
                 self.end_headers()
                 self.wfile.write(data)
+
             def log_message(self, *_args):
                 pass
+
         server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
         thread.start()
