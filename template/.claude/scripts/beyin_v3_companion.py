@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 import functools
 import hashlib
 import io
-from itertools import accumulate, chain, pairwise
+from itertools import accumulate, chain, pairwise, takewhile
 import json
 import os
 from pathlib import Path
@@ -1783,6 +1783,27 @@ def thread_prose(text):
     return ''.join('\n' if code else line for line, code in code_lines(lines) if code != 'inside')
 
 
+def _with_value(field, body):
+    """Add the list, or else the one paragraph, below a label that stands alone. A date, a heading or
+    another label ends it."""
+    from beyin_v3_compact import CARD_FIELD, LEADING
+    if THREAD_FIELD.match(field).end() < len(field):
+        return field
+
+    def ends(part):
+        mark = ITEM_MARK.match(part)
+        rest = part[mark.end():] if mark else part
+        return (part.startswith(('#', '---', '<!--')) or THREAD_FIELD.match(part) or CARD_FIELD.match(rest)
+                or re.match(r'(?i)(?:Geçmiş|History)[ \t]*:', rest)
+                or LEADING.match(unicodedata.normalize('NFC', part.lstrip())))
+    below = body[re.search(r'(?m)^[ \t]*' + re.escape(field) + r'\s*?$', body).end():]
+    parts = re.split(r'(?i)\n[ \t]*\n|\n(?=[-*+][ \t]|\d|\*\*|#|(?:Status|Durum|Next|Sonraki|Sıradaki)\b)', below)
+    parts = (part.strip('\n') for part in parts if part.strip())
+    parts = list(takewhile(lambda part: not ends(part), parts))
+    items = list(takewhile(lambda part: ITEM_MARK.match(part) or part[0] in ' \t', parts))
+    return '\n'.join([field, *(items or parts[:1])])
+
+
 def thread_cards(text, brief=False):
     """(text before the first topic, [(whole card, overview card)]) or None without topics."""
     starts = headings(text, 3)
@@ -1807,7 +1828,7 @@ def thread_cards(text, brief=False):
         if short := current.pop('short', None):  # `Sonraki:` of an update gives way to the topic's `Sonraki adım:`
             current.setdefault('next', short)
         if 'next' in current:
-            selected = list(current.values())
+            selected = [_with_value(field, body) for field in current.values()]
         else:
             sentences = re.split(r'(?<=[.!?])\s+(?=[A-ZÇĞİÖŞÜ*0-9])', body.strip())
             actions = [s for s in sentences[1:] if THREAD_ACTION.search(s)]
