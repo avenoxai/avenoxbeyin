@@ -744,6 +744,23 @@ class Delivery(DeliveryFixture):
         self.assertEqual(self.publish()['published'], 1)
         self.assertEqual(self.publish()['published'], 0)
 
+    def test_numeric_calendar_changes_do_not_reopen_a_rejected_card(self):
+        action = 'Sabah 2026-12-03 günü ana depoya küçük taşıma kutusu gönder.'
+        self.card.update(kind='link', target='Kutu sevkiyatı', action=action)
+        key, = self.publish()['ids']
+        with self.c:
+            q.respond(self.c, self.v, self.h, 'answer', key, 'reddet')
+        for day in ('2026-12-04', '05.12.2026', '6.12.2026'):
+            with self.subTest(day=day):
+                self.card.update(action=action.replace('2026-12-03', day))
+                self.assertEqual(self.publish()['published'], 0)
+        self.card.update(action='Sabah 04.12.2026 günü ana depoya 24 adet küçük taşıma kutusu gönder.')
+        key, = self.publish()['ids']
+        with self.c:
+            q.respond(self.c, self.v, self.h, 'answer', key, 'reddet')
+        self.card.update(action='Sabah 2026-12-05 günü ana depoya 48 adet küçük taşıma kutusu gönder.')
+        self.assertEqual(self.publish()['published'], 1)
+
     def test_changing_only_calendar_wording_is_not_new_evidence(self):
         self.card.update(target='Kasım dökümü',action='3 Kasım günü stokları kontrol et')
         key=self.publish()['ids'][0]
