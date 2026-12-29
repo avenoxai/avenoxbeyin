@@ -114,8 +114,15 @@ def scoped_session(raw, vault=None, cwd=None, *, state=None, harness=None):
     if vault is None:
         return raw
     cwd = Path(cwd or Path.cwd()).resolve()
-    if cwd.is_relative_to(Path(vault).resolve()):
+    vault_root = Path(vault).resolve()
+    if cwd.is_relative_to(vault_root):
         return raw
+    with suppress(OSError):
+        vault_stat = os.stat(vault_root)
+        for candidate in (cwd, *cwd.parents):
+            with suppress(OSError):
+                if os.path.samestat(os.stat(candidate), vault_stat):
+                    return raw
     scope = str(cwd)
     if state is not None:
         from beyin_v3_kapi import HARNESSES, linked_root, read_links
