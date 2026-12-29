@@ -474,8 +474,8 @@ def sensitive_review_lines(report, py_cmd):
     line = ('Gizlilik (bilgi): adı özel ya da finansal içerik gibi görünen bu üst klasörler indekslenir: ' + shown +
             (' ve başka klasörler' if len(dirs) > 5 or review.get('truncated') else '') + '.')
     if arguments:
-        line += (_say(' Aramada ve bağlamda görünmesini istemiyorsanız indeks dışında tutun: {beyin} preferences {arguments}, '
-                      'ardından {beyin} sync', arguments=arguments))
+        line += (' Aramada ve bağlamda görünmesini istemiyorsanız indeks dışında tutun: ' + py_cmd +
+                 ' beyin.py preferences ' + arguments + ', ardından ' + py_cmd + ' beyin.py sync')  # pasted: the names stay as they are
     return [line]
 
 
