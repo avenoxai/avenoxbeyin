@@ -831,6 +831,20 @@ class ConflictCopyTest(Base):
         self.assertNotIn('visibility', open_meta)
         self.assertEqual(open_body, 'Offline open clash\n')
 
+    def test_an_update_of_a_note_with_merge_marks_is_set_aside_once_even_if_the_replay_is_killed(self):
+        note = self.vault / 'notes/plan.md'
+        note.write_bytes(b'Evde\n')
+        self.enqueue('note_update', 'notes/plan.md', {
+            'text': 'Offline plan\n', 'expected_hash': _hash('Evde\n')}, vault=self.vault)
+        note.write_bytes(b'<<<<<<< HEAD\nEv\n=======\nIs\n>>>>>>> branch\n')
+        self.crash_before_ack()
+        copies = list(note.parent.glob('plan.sync-conflict-*.md'))
+        self.assertEqual(len(copies), 1)
+        self.assertEqual(parse(copies[0].read_text(encoding='utf-8')),
+                         ({'visibility': 'private', 'remote_allowed': False}, 'Offline plan\n'))
+        self.replay(conflicts=1)
+        self.assertEqual(list(note.parent.glob('plan.sync-conflict-*.md')), copies)
+
     def conflicted_update(self):
         """Another device changed the note before this update replays: (note, mutation id, first copy)."""
         self.sync.note_edit({'source': 'notes/b.md', 'expected_sha256': None, 'content': 'one\n'})

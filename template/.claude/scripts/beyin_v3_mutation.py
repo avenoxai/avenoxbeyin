@@ -426,11 +426,10 @@ def isolate_conflict(vault, mutation: dict, engine) -> str:
     payload = mutation.get('payload', {})
     text, _ = engine._protect(payload.get('text', ''))
     raw = _bytes(original)  # a regular file only: a pipe here would hang the queue lock
-    unreadable = False
     try:
         current = parse(raw.decode('utf-8'))[0] if raw is not None else None
-    except (UnicodeDecodeError, ValueError):
-        current, unreadable = None, True
+    except ValueError:  # nobody can say how private it is
+        current = {'visibility': 'private', 'remote_allowed': False}
     recorded = mutation.get('target_privacy')
     recorded = recorded if isinstance(recorded, dict) else None
     requested = payload.get('metadata') or {}
@@ -438,7 +437,7 @@ def isolate_conflict(vault, mutation: dict, engine) -> str:
     metadata.update(requested)
     # The text keeps the privacy of the note it was queued for, even if that note moved away.
     metadata = _keep_privacy(metadata, (current, recorded, requested),
-                             unknown=unreadable or (current is None and recorded is None))
+                             unknown=current is None and recorded is None)
     metadata, _ = engine._protect_metadata(metadata)
     content = render(metadata, text.rstrip('\n') + '\n')
     # The queue file is not trusted input: check the copy history before any file I/O.
@@ -451,7 +450,9 @@ def isolate_conflict(vault, mutation: dict, engine) -> str:
             isinstance(item, str) and PurePosixPath(item).parent == folder and stamped.fullmatch(PurePosixPath(item).name)
             for item in history):
         raise ValueError('invalid conflict copy history; preserve and repair the queue record')
-    for previous in reversed(history):
+    # A replay that was killed before its acknowledgement left a copy that the record does not list.
+    left = [str(folder / found.name) for found in original.parent.glob('*.sync-conflict-*') if stamped.fullmatch(found.name)]
+    for previous in (*reversed(history), *left):
         # A retry that would copy the same bytes again reuses that earlier copy.
         copy = engine._path(previous)
         _unlinked_below(copy, engine.root)
@@ -633,10 +634,7 @@ def _created(engine, action, path, payload):
         # A source that disappeared after is_file() must fail even if the payload cannot match.
         stored = _present_bytes(path)
         return expected is not None and stored.replace(b"\r\n", b"\n") == expected.replace(b"\r\n", b"\n")
-    try:
-        fields, body = parse(_present_bytes(path).decode('utf-8'))
-    except (UnicodeDecodeError, ValueError):
-        return False
+    fields, body = parse(_present_bytes(path).decode('utf-8'))
     meta = _stored_task_fields(engine, payload['metadata'])
     text, _ = engine._protect(payload['text'])
     return (meta is not None and meta.get('id') and fields.get('kind') == 'task' and fields.get('revision') == 1
@@ -646,12 +644,17 @@ def _created(engine, action, path, payload):
 
 def _apply(engine, mut):
     """Write one queued mutation and set its outcome; an error is raised, and the caller records it."""
-    from beyin_v3_sync import ReceiptConflict, RevisionConflict
+    from beyin_v3_sync import ReceiptConflict, RevisionConflict, parse
     action, source, payload = mut['action'], mut['source'], mut.get('payload', {})
     _check_payload(action, source, payload)  # the queue file is not trusted input
     path = engine._path(source)
     if action in ('note_create', 'note_update'):
         path = source_path(engine, source)
+    if action in ('note_create', 'note_update', 'task_create') and path.is_file():
+        try:
+            parse(_present_bytes(path).decode('utf-8'))
+        except ValueError:  # a merge left its marks in the note
+            return _conflict_copy(mut, engine)
 
     if action in ('note_create', 'task_create'):
         if path.is_file():
