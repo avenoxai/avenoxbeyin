@@ -19,7 +19,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 from beyin_v3_sync import SyncEngine
 from beyin_v3_notes import LOCAL_DIRECTORY, NoteConflict, NotePartialWrite, Utf8InputError, _source_name, locked
-from v3_package_helpers import ScratchDirectory, inherited_env, run_installer
+from v3_in_process import as_text, install_here, run_here
+from v3_package_helpers import ScratchDirectory, inherited_env
 
 SPEC = importlib.util.spec_from_file_location('note_cli', ROOT / 'scripts/beyin_v3.py')
 cli = importlib.util.module_from_spec(SPEC)
@@ -59,10 +60,9 @@ class NoteEditTest(unittest.TestCase):
                 '--state', str(state or self.state), command, *args]
 
     def run_cli(self, command, request=None, *args, cwd=None):
-        return subprocess.run(self.command(command, *args),
-                              input=json.dumps(request) if request is not None else None,
-                              text=True, encoding='utf-8', capture_output=True, timeout=30,
-                              env=os.environ.copy(), cwd=cwd)
+        return as_text(run_here(ROOT / 'scripts/beyin_v3.py',
+                                ['--vault', str(self.vault), '--state', str(self.state), command, *args],
+                                cwd or self.vault, os.environ.copy(), payload=request))
 
     def test_evidence_filter_allows_root_alias_but_rejects_links_under_it(self):
         from beyin_v3_recap import source_filter
@@ -1493,17 +1493,14 @@ class NoteEditTest(unittest.TestCase):
         self.assertEqual(json.loads(error.stdout)['status'], 'error')
 
     def test_installed_entry_ships_helper_and_keeps_json_in_human_mode(self):
-        installed = run_installer(self.vault, self.state, dict(os.environ, BEYIN_V3_NO_SPAWN='1'),
-                                  timeout=40, text=True)
+        installed = install_here(self.vault, self.state, dict(os.environ, BEYIN_V3_NO_SPAWN='1'),
+                                 text=True, repeated=False)
         self.assertEqual(installed.returncode, 0, installed.stdout + installed.stderr)
         self.assertTrue((self.vault / '.claude/scripts/beyin_v3_notes.py').is_file())
         source = 'proje/Journal.md'
         request = {'source': source, 'expected_sha256': None, 'content': 'new journal\r\n'}
         def run(*args, payload=None):
-            return subprocess.run([sys.executable, str(self.vault / 'beyin.py'), *args],
-                                  input=json.dumps(payload) if payload else None,
-                                  capture_output=True, text=True, encoding='utf-8',
-                                  env=os.environ.copy(), timeout=30)
+            return as_text(run_here(self.vault / 'beyin.py', args, self.vault, os.environ.copy(), payload=payload))
         result = run('note-edit', '--human', '--file', '-', payload=request)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(json.loads(result.stdout)['status'], 'written')

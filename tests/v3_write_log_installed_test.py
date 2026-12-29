@@ -11,7 +11,7 @@ import sys
 import time
 import unicodedata
 import unittest
-from v3_in_process import as_text, run_here
+from v3_in_process import as_text, install_here, run_here
 from v3_package_helpers import HANG_GUARD, INSTALLER, ROOT, ScratchDirectory, install, isolated_env, run_python
 from v3_write_log_test import session_key
 from v3_update_test import PreparedFolder
@@ -46,7 +46,7 @@ class InstalledWriteLogTest(unittest.TestCase):
     def install(cls, name):
         vault, state = cls.root / name, cls.root / (name + '-state')
         vault.mkdir()
-        done = install(vault, state, cls.env)
+        done = install_here(vault, state, cls.env, repeated=False)
         if done.returncode:
             raise AssertionError(done.stderr)
         return vault, state
@@ -55,7 +55,7 @@ class InstalledWriteLogTest(unittest.TestCase):
         self.prepared.restore()
 
     def rebind(self, vault, state, *args, code=0):
-        result = run_python(INSTALLER, ['--vault', vault, '--state', state, '--rebind-state', *args], ROOT, self.env)
+        result = run_here(INSTALLER, ['--vault', vault, '--state', state, '--rebind-state', *args], ROOT, self.env)
         self.assertEqual(result.returncode, code, result.stderr)
         return result.stderr
 
@@ -82,7 +82,7 @@ class InstalledWriteLogTest(unittest.TestCase):
 
     def hook(self, *args, payload=None):
         flags = ['--vault', self.vault, '--state', self.state, '--harness', 'claude', *args]
-        result = run_python(self.vault / '.claude/scripts/beyin_v3_hook.py', flags, self.vault, self.env, payload)
+        result = run_here(self.vault / '.claude/scripts/beyin_v3_hook.py', flags, self.vault, self.env, payload)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def observed(self, source, session, tool='Write'):
@@ -201,7 +201,6 @@ class InstalledWriteLogTest(unittest.TestCase):
         # OpenCode's shell tool exports the ID handed to the hook (#1385, #1487).
         for client, variable in (('codex', 'CODEX_THREAD_ID'), ('opencode', 'OPENCODE_SESSION_ID')):
             with self.subTest(client=client):
-                self.separate_process = client == 'codex'
                 raw = 'ses_' + client
                 env, key = {variable: raw}, session_key(raw)
                 source = 'notes/example.md' if client == 'codex' else 'notes/opencode.md'

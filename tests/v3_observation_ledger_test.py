@@ -19,7 +19,9 @@ import sys
 import unittest
 from unittest import mock
 
-from v3_package_helpers import ScratchDirectory, clean_environ, install, isolated_env, run_python, snapshot
+from v3_in_process import install_here, run_here
+from v3_package_helpers import ScratchDirectory, clean_environ, isolated_env, snapshot
+from v3_update_test import PreparedFolder
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -386,22 +388,28 @@ class DecisionTest(EngineCase):
 class CliCase(unittest.TestCase):
     maxDiff = None
 
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = ScratchDirectory(prefix='v3-observation-ledger-cli-')
+        cls.addClassCleanup(cls.tmp.cleanup)
+        cls.root = Path(cls.tmp.name)
+        cls.vault = cls.root / 'Synthetic Vault'
+        cls.vault.mkdir()
+        cls.state = cls.root / 'state'
+        cls.env = isolated_env(cls.root / 'home')
+        installed = install_here(cls.vault, cls.state, cls.env, repeated=False)
+        if installed.returncode:
+            raise AssertionError(installed.stderr.decode('utf-8'))
+        cls.vault = cls.vault.resolve()
+        (cls.vault / 'notes').mkdir(exist_ok=True)
+        (cls.vault / 'notes/task.md').write_text('# Task\n', encoding='utf-8')
+        cls.prepared = PreparedFolder(cls.root)
+
     def setUp(self):
-        self.tmp = ScratchDirectory(prefix='v3-observation-ledger-cli-')
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
-        self.vault = self.root / 'Synthetic Vault'
-        self.vault.mkdir()
-        self.state = self.root / 'state'
-        self.env = isolated_env(self.root / 'home')
-        installed = install(self.vault, self.state, self.env)
-        self.assertEqual(installed.returncode, 0, installed.stderr.decode('utf-8'))
-        self.vault = self.vault.resolve()
-        (self.vault / 'notes').mkdir(exist_ok=True)
-        (self.vault / 'notes/task.md').write_text('# Task\n', encoding='utf-8')
+        self.prepared.restore()
 
     def cli(self, *args, env=None, cwd=None):
-        return run_python(self.vault / 'beyin.py', list(args), cwd or self.vault, dict(self.env, **(env or {})))
+        return run_here(self.vault / 'beyin.py', list(args), cwd or self.vault, dict(self.env, **(env or {})))
 
     def json(self, *args, **kwargs):
         done = self.cli(*args, '--json', **kwargs)
@@ -838,9 +846,9 @@ class TerminalFlowBoundaryTest(FlowBoundaryCase):
 class HookFlowBoundaryTest(FlowBoundaryCase):
     def hook(self, event, *options, **extra):
         payload = dict(hook_event_name=event, session_id='synthetic-observation-hook', **extra)
-        done = run_python(self.vault / '.claude/scripts/beyin_v3_hook.py',
-                          ['--vault', self.vault, '--state', self.state, '--harness', 'claude', *options],
-                          self.vault, self.env, payload=payload)
+        done = run_here(self.vault / '.claude/scripts/beyin_v3_hook.py',
+                         ['--vault', self.vault, '--state', self.state, '--harness', 'claude', *options],
+                         self.vault, self.env, payload=payload)
         self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', 'replace'))
         return done.stdout + done.stderr
 
