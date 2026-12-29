@@ -511,6 +511,24 @@ class InventoryTest(WebFixture):
         self.assertNotIn('gizli-blok', json.dumps(result))
         self.assertEqual(texts, {**{name: f'# Gövde {name}\n' for name in listed}, **dict.fromkeys(withheld)})
 
+    def test_inventory_withholds_nfd_inline_and_trust_gate_keys_in_client_fields(self):
+        withheld = {
+            'nfd_private.md': '---\nname: s1\nhooks:\n  PreToolUse:\n    - matcher: x\n  o\u0308zel: true\n---\nTOP_SECRET_NFD\n',
+            'inline_private.md': '---\nname: s2\nhooks: { visibility: private }\n---\nTOP_SECRET_INLINE\n',
+            'nested_untrusted.md': '---\nname: s3\nhooks:\n  PreToolUse:\n    - matcher: x\n  status: untrusted\n---\nTOP_SECRET_UNTRUSTED\n',
+        }
+        visible = {'normal_cmd.md': '---\nname: ok\ndescription: >\n  Check status: ok in prose.\n---\nVISIBLE_OK\n'}
+        for name, content in {**withheld, **visible}.items():
+            self.write(f'.claude/commands/{name}', content)
+        vault = self.vault.resolve()
+        result = inventory(vault, self.state)
+        names = {row['ad'] for row in result['kategoriler']['Komutlar'] if row['grup'] == 'Kasa'}
+        self.assertEqual(names, {'normal_cmd.md'})
+        self.assertGreaterEqual(result['gizlenen'], len(withheld))
+        for name in withheld:
+            self.assertIsNone(preview(vault, self.state, str(vault / '.claude/commands' / name)))
+        self.assertEqual(preview(vault, self.state, str(vault / '.claude/commands/normal_cmd.md')), 'VISIBLE_OK\n')
+
     def test_inventory_withholds_a_kasa_class_folder_not_a_file_name_and_counts_a_file_once(self):
         listed = {'Alt ajanlar': 'agents/fatura-takip.md', 'Komutlar': 'commands/sifre-yenile.md', 'Kurallar': 'rules/musteri.md'}
         for path in listed.values():

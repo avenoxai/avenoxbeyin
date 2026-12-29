@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import stat
 import sys
+import unicodedata
 
 from beyin_v3_bridge import _global_json_stamp
 from beyin_v3_recap import _is_link_or_reparse
@@ -24,7 +25,10 @@ LAYERS = {
 # that the strict note parser refuses (`description: >`), and none of these fields says who may see the file.
 CLIENT_FIELD = re.compile(r'(?:description|when_to_use|argument-hint|compatibility|allowed-tools|tools|paths|globs|'
                           r'hooks|mcpServers):')
-NESTED_GATE = re.compile(r'[\s-]*["\']?(?:visibility|trust|trusted|untrusted|remote[_-]?allowed|private|gizli|gizlilik|[öo]zel|g[öo]r[üu]n[üu]rl[üu]k)["\']?\s*:', re.IGNORECASE)
+_GATE_NAMES = (r'visibility|trust|trusted|untrusted|remote[_-]?allowed|private|gizli|gizlilik|'
+               r'[öo]zel|g[öo]r[üu]n[üu]rl[üu]k|status|durum|kind|tags?|etiket(?:ler)?')
+NESTED_GATE = re.compile(r'[\s-]*["\']?(?:' + _GATE_NAMES + r')["\']?\s*:', re.IGNORECASE)
+INLINE_GATE = re.compile(r'(?:^|[\s,{\[\-])["\']?(?:' + _GATE_NAMES + r')["\']?\s*:', re.IGNORECASE)
 INCOMPLETE = 'Okunamayan klasör var, liste eksik'
 
 
@@ -148,7 +152,9 @@ def read_header(text):
         for line in lines[1:end]:
             if line[0] not in ' \t\n-':  # indented lines, blank lines and `- item` belong to the field above
                 skipping = bool(CLIENT_FIELD.match(line))
-            elif skipping and NESTED_GATE.match(line):
+                if skipping and INLINE_GATE.search(unicodedata.normalize('NFC', line[line.index(':') + 1:])):
+                    raise  # inline privacy/trust mark inside a skipped client field
+            elif skipping and NESTED_GATE.match(unicodedata.normalize('NFC', line)):
                 raise  # misplaced, but someone wanted it to count
             if not skipping:
                 kept.append(line)
