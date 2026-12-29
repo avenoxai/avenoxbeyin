@@ -567,9 +567,7 @@ def lint_vault(vault_root, folder=None, *, state=None):
 
     def classified(path):
         parts = tuple(dir_key(part) for part in path.split('/')[:-1])
-        if parts[:2] in (('knowledge', 'v3'), ('daily', 'v3')):
-            return False
-        if any(pair == ('yakala', 'ajan') for pair in zip(parts, parts[1:])):
+        if parts[:2] in (('knowledge', 'v3'), ('daily', 'v3')) or parts[-2:] == ('yakala', 'ajan'):
             return False
         if any(part in excluded for part in parts):
             return False
