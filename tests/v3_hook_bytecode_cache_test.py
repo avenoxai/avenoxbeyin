@@ -34,7 +34,8 @@ class HookBytecodeCacheTest(unittest.TestCase):
         cls.clean_env = inherited_env(HOME=str(home), USERPROFILE=str(home), APPDATA=str(home / 'appdata'),
                                       LOCALAPPDATA=str(home / 'localappdata'), XDG_STATE_HOME=str(home / 'xdg'),
                                       PYTHONIOENCODING='utf-8', BEYIN_V3_NO_SPAWN='1', BEYIN_UPDATES_OFF='1')
-        for key in ('PYTHONPATH', 'PYTHONSAFEPATH', 'PYTHONDONTWRITEBYTECODE', 'PYTHONPYCACHEPREFIX', 'BEYIN_V3_SKIP'):
+        for key in ('PYTHONPATH', 'PYTHONSAFEPATH', 'PYTHONDONTWRITEBYTECODE', 'PYTHONPYCACHEPREFIX', 'BEYIN_V3_SKIP',
+                    'CLAUDE_CODE_ENTRYPOINT'):
             cls.clean_env.pop(key, None)
         cls.default = home / {'win32': 'localappdata', 'darwin': 'Library/Application Support'}.get(sys.platform, 'xdg')
         cls.vault = cls.root / 'Kasa Ölçüm'
@@ -359,6 +360,14 @@ class HookBytecodeCacheTest(unittest.TestCase):
     def test_the_user_can_still_forbid_bytecode(self):
         self.assertIn('kuantum.md', self.hook('one', PYTHONDONTWRITEBYTECODE='1'))
         self.assertFalse(self.cache.exists())
+        self.assertVaultClean()
+
+    def test_the_claude_desktop_app_does_not_turn_the_cache_off(self):
+        # The app sets the variable for every hook it starts; no user asked for that.
+        app = dict(PYTHONDONTWRITEBYTECODE='1', CLAUDE_CODE_ENTRYPOINT='claude-desktop')
+        self.assertIn('kuantum.md', self.hook('one', **app))
+        self.assertTrue(self.cached())
+        self.assertIn('kuantum.md', self.hook('two', **app))
         self.assertVaultClean()
 
     def test_processes_the_hook_starts_inherit_python_b(self):
