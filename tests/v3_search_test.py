@@ -769,6 +769,18 @@ class SearchTest(unittest.TestCase):
         self.write("birlikte.md", question)
         self.assertEqual(self.ids(question), ["birlikte"])
 
+    def test_notes_that_were_moved_away_do_not_have_their_folder_listed(self):
+        for i in range(5):
+            self.write(f"Çalışma/Şişe {i}.md", "Mavi Çınar sergisi.")
+        self.write("sergi.md", "Mavi Çınar sergisi cuma günü saat 14.00'te açılıyor, salon Kadıköy'de.")
+        self.assertEqual(core.fill(self.store), 0)
+        (self.vault / "Çalışma").rename(self.vault.parent / "Çalışma")
+        (self.vault / "Çalışma").mkdir()
+        for strict in (True, False):
+            with self.subTest(strict=strict), patch.object(runtime.os, "listdir", wraps=os.listdir) as listdir:
+                self.assertEqual(self.ids("Mavi Çınar sergisi", strict), ["sergi"])
+                self.assertEqual(listdir.call_count, 0)
+
     def test_a_missing_dotted_name_does_not_send_the_reader_through_the_whole_vault(self):
         question = "fatura palmiye baklava gazoz çikolata mandalina lamba süpürge otopark balkon"
         for i, word in enumerate(question.split() * 6):
