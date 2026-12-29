@@ -2,6 +2,7 @@
 from __future__ import annotations
 import hashlib
 import json
+import unicodedata
 
 import weekly
 import task_audit
@@ -59,6 +60,11 @@ def _plain(value, cap):
             and not any(ord(ch) < 32 for ch in value) and weekly._mask(value) == value)
 
 
+def _evidence_digest(text):
+    """Compare copies without changing the text used for source or packet IDs."""
+    return digest(" ".join(unicodedata.normalize("NFC", text.casefold()).split()))
+
+
 def check(preview, candidates, notes):
     """Check structure and attribution, not semantic truth. Never write the input."""
     if not isinstance(candidates, list) or len(candidates) > 500 or not isinstance(notes, dict):
@@ -94,8 +100,8 @@ def check(preview, candidates, notes):
         refs = [messages[k] for k in ids if k in messages]
         users = {r["session"] for r in refs if r["role"] == "user"}
         origins = {r["session"] for r in refs}
-        docs = {digest(" ".join(notes[k].casefold().split())) for k in ids if k in notes}
-        texts = docs | {digest(" ".join(r["text"].casefold().split())) for r in refs}
+        docs = {_evidence_digest(notes[k]) for k in ids if k in notes}
+        texts = docs | {_evidence_digest(r["text"]) for r in refs}
         if ((kind == "rule" and len(users) < 2)
                 or (kind == "stale" and not (docs and users))
                 or (kind in ("link","skill") and (len(origins)+len(docs) < 2 or len(texts) < 2)
