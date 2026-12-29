@@ -108,31 +108,29 @@ def _write_compare_fixture(path: Path, data: dict) -> str:
     return digest
 
 
-class CompareQueriesStdioTest(unittest.TestCase):
+class _TempHome(unittest.TestCase):
+    def setUp(self):
+        self.cwd = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.home = self.cwd / 'home'
+        self.home.mkdir()
+
+
+class CompareQueriesStdioTest(_TempHome):
     def _run_case(self, use_tilde: bool, env_extra: dict | None = None):
-        with tempfile.TemporaryDirectory(prefix='avx-compare-queries-') as tmp:
-            home = Path(tmp) / 'home'
-            home.mkdir()
-            fixture_path = home / 'fixture.json'
-            variants_path = home / 'variants.json'
-            fixture = {
-                'records': [{'id': 'n1', 'source': 'notlar/kasa-Şule-özet.md',
-                             'title': 'Kasa Şule özeti', 'text': 'Ödeme planı ve iş akışı notları güncellendi.'}],
-                'cases': [{'id': 'sorgu-1', 'query': 'ödeme planı şule', 'target_id': 'n1', 'category': 'türkçe'}],
-            }
-            variants = {'variants': [{'id': 'sorgu-1', 'query': 'kasa şule ödeme iş akışı'}]}
-            _write_compare_fixture(fixture_path, fixture)
-            variants_path.write_text(json.dumps(variants, ensure_ascii=False), encoding='utf-8')
-            arg_fixture = '~/fixture.json' if use_tilde else str(fixture_path)
-            arg_variants = '~/variants.json' if use_tilde else str(variants_path)
-            env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), APPDATA=str(home / 'AppData' / 'Roaming'))
-            if env_extra:
-                env.update(env_extra)
-            return subprocess.run(
-                [sys.executable, '-B', str(COMPARE_QUERIES_SCRIPT), '--fixture', arg_fixture,
-                 '--variants', arg_variants, '--modes', 'non_strict'],
-                cwd=str(home), capture_output=True, env=env, timeout=30,
-            )
+        fixture_path, variants_path = self.home / 'fixture.json', self.home / 'variants.json'
+        fixture = {
+            'records': [{'id': 'n1', 'source': 'notlar/kasa-Şule-özet.md',
+                         'title': 'Kasa Şule özeti', 'text': 'Ödeme planı ve iş akışı notları güncellendi.'}],
+            'cases': [{'id': 'sorgu-1', 'query': 'ödeme planı şule', 'target_id': 'n1', 'category': 'türkçe'}],
+        }
+        _write_compare_fixture(fixture_path, fixture)
+        variants_path.write_text(json.dumps({'variants': [{'id': 'sorgu-1', 'query': 'kasa şule ödeme iş akışı'}]}, ensure_ascii=False), encoding='utf-8')
+        env = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home), APPDATA=str(self.home / 'AppData/Roaming'), **(env_extra or {}))
+        return subprocess.run(
+            [sys.executable, '-B', str(COMPARE_QUERIES_SCRIPT), '--fixture', '~/fixture.json' if use_tilde else str(fixture_path),
+             '--variants', '~/variants.json' if use_tilde else str(variants_path), '--modes', 'non_strict'],
+            cwd=str(self.home), capture_output=True, env=env, timeout=30,
+        )
 
     def test_cp1252_stdout_outputs_utf8_turkish(self):
         proc = self._run_case(use_tilde=False, env_extra={'PYTHONIOENCODING': 'cp1252'})
@@ -170,42 +168,32 @@ def _write_exam_fixture(root: Path, qid: str, model: str):
     return exam_path, out_dir
 
 
-class EvaluateAnswersStdioTildeTest(unittest.TestCase):
+class EvaluateAnswersStdioTildeTest(_TempHome):
     def test_cp1252_pipe_report_with_turkish_id_and_model(self):
-        with tempfile.TemporaryDirectory(prefix='avx-eval-ans-cp1252-') as tmp:
-            root = Path(tmp)
-            exam_path, out_dir = _write_exam_fixture(root, 'kasa-Şule-1', 'model-Şule')
-            env = os.environ.copy()
-            env['PYTHONIOENCODING'] = 'cp1252'
-            env.pop('CI', None)
-            proc = subprocess.run([sys.executable, str(EVAL_ANSWERS_SCRIPT), '--model', 'model-Şule',
-                                   '--exam', str(exam_path), '--out', str(out_dir), '--arm', 'on',
-                                   '--repeat', '1', '--repo', str(ROOT)], env=env, capture_output=True)
-            self.assertEqual(proc.returncode, 0, msg=proc.stderr.decode('utf-8', errors='replace'))
-            out = proc.stdout.decode()
-            self.assertIn('kasa-Şule-1', out)
-            self.assertIn('model-Şule', out)
+        exam_path, out_dir = _write_exam_fixture(self.cwd, 'kasa-Şule-1', 'model-Şule')
+        env = {**os.environ, 'PYTHONIOENCODING': 'cp1252'}
+        env.pop('CI', None)
+        proc = subprocess.run([sys.executable, str(EVAL_ANSWERS_SCRIPT), '--model', 'model-Şule',
+                               '--exam', str(exam_path), '--out', str(out_dir), '--arm', 'on',
+                               '--repeat', '1', '--repo', str(ROOT)], env=env, capture_output=True)
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr.decode('utf-8', errors='replace'))
+        out = proc.stdout.decode()
+        self.assertIn('kasa-Şule-1', out)
+        self.assertIn('model-Şule', out)
 
     def test_main_expands_tilde_paths(self):
-        with tempfile.TemporaryDirectory(prefix='avx-eval-ans-tilde-') as tmp:
-            root = Path(tmp)
-            home = root / 'home'
-            home.mkdir()
-            _, out_dir = _write_exam_fixture(home, 'q1', 'model-test')
-            workdir = root / 'cwd'
-            workdir.mkdir()
-            env = os.environ.copy()
-            env['HOME'] = str(home)
-            env['USERPROFILE'] = str(home)
-            env['APPDATA'] = str(home / 'AppData' / 'Roaming')
-            env['PYTHONIOENCODING'] = 'cp1252'
-            env.pop('CI', None)
-            proc = subprocess.run([sys.executable, str(EVAL_ANSWERS_SCRIPT), '--model', 'model-test',
-                                   '--exam', '~/exam.json', '--out', '~/out', '--arm', 'on', '--repeat', '1',
-                                   '--repo', str(ROOT)], cwd=workdir, env=env, capture_output=True)
-            self.assertEqual(proc.returncode, 0, msg=proc.stderr.decode('utf-8', errors='replace'))
-            self.assertTrue((out_dir / 'results.json').is_file())
-            self.assertFalse((workdir / '~').exists())
+        _, out_dir = _write_exam_fixture(self.home, 'q1', 'model-test')
+        workdir = self.cwd / 'cwd'
+        workdir.mkdir()
+        env = {**os.environ, 'HOME': str(self.home), 'USERPROFILE': str(self.home),
+               'APPDATA': str(self.home / 'AppData/Roaming'), 'PYTHONIOENCODING': 'cp1252'}
+        env.pop('CI', None)
+        proc = subprocess.run([sys.executable, str(EVAL_ANSWERS_SCRIPT), '--model', 'model-test',
+                               '--exam', '~/exam.json', '--out', '~/out', '--arm', 'on', '--repeat', '1',
+                               '--repo', str(ROOT)], cwd=workdir, env=env, capture_output=True)
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr.decode('utf-8', errors='replace'))
+        self.assertTrue((out_dir / 'results.json').is_file())
+        self.assertFalse((workdir / '~').exists())
 
 
 class EvaluateV3StdoutUtf8Test(unittest.TestCase):
@@ -265,42 +253,37 @@ class _FakeExample:
         return None
 
 
-class ExampleHomepagesOutputTildeTest(unittest.TestCase):
+class ExampleHomepagesOutputTildeTest(_TempHome):
     def test_main_expands_tilde_output_directory(self):
-        with tempfile.TemporaryDirectory(prefix='avx-example-homepages-tilde-') as tmp:
-            root = Path(tmp)
-            home = root / 'home'
-            argv = ['example_workspace_homepages.py', '--output', '~/exported-examples']
-            with (chdir(tmp), patch.dict(os.environ, isolated_env(home), clear=True),
-                  patch.object(sys, 'argv', argv), redirect_stdout(io.StringIO()) as stdout,
-                  patch.multiple(example_workspace_homepages, Example=_FakeExample, career=lambda ex: None, lessons=lambda ex: None)):
-                example_workspace_homepages.main()
-                self.assertFalse(Path('~').exists())
-            target = home / 'exported-examples'
-            self.assertTrue((target / 'result.json').is_file())
-            self.assertTrue((target / 'career-created.md').is_file())
-            self.assertEqual(json.loads(stdout.getvalue())['exported_links'], 'passed')
+        argv = ['example_workspace_homepages.py', '--output', '~/exported-examples']
+        with (chdir(self.cwd), patch.dict(os.environ, isolated_env(self.home), clear=True),
+              patch.object(sys, 'argv', argv), redirect_stdout(io.StringIO()) as stdout,
+              patch.multiple(example_workspace_homepages, Example=_FakeExample, career=lambda ex: None, lessons=lambda ex: None)):
+            example_workspace_homepages.main()
+            self.assertFalse(Path('~').exists())
+        target = self.home / 'exported-examples'
+        self.assertTrue((target / 'result.json').is_file())
+        self.assertTrue((target / 'career-created.md').is_file())
+        self.assertEqual(json.loads(stdout.getvalue())['exported_links'], 'passed')
 
 
-class EvalDecisionsTildeTest(unittest.TestCase):
+class EvalDecisionsTildeTest(_TempHome):
     def test_main_expands_tilde_for_source_and_output(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            home = Path(tmp) / 'home'
-            src = home / 'checkout'
-            src.mkdir(parents=True)
-            argv = ['decisions', '--source', '~/checkout', '--output', '~/reports/decision.json', '--repetitions', '1']
+        src = self.home / 'checkout'
+        src.mkdir()
+        argv = ['decisions', '--source', '~/checkout', '--output', '~/reports/decision.json', '--repetitions', '1']
 
-            def result(source, fixture, mode, ablation, repetitions):
-                return dict(mode=mode, ablation=ablation, results=dict(turns={}, manual={}),
-                            stability=dict(turns={}, manual={}), raw=[])
-            with (chdir(tmp), patch.dict(os.environ, isolated_env(home), clear=True),
-                  patch.object(evaluate_v3_decisions, 'experiment', side_effect=result) as calls,
-                  patch.object(sys, 'argv', argv)):
-                evaluate_v3_decisions.main()
-                self.assertFalse(Path('~').exists())
-            self.assertEqual(Path(calls.call_args_list[0].args[0]).resolve(), src.resolve())
-            saved = json.loads((home / 'reports/decision.json').read_bytes())
-            self.assertEqual(Path(saved['source']).resolve(), src.resolve())
+        def result(source, fixture, mode, ablation, repetitions):
+            return dict(mode=mode, ablation=ablation, results=dict(turns={}, manual={}),
+                        stability=dict(turns={}, manual={}), raw=[])
+        with (chdir(self.cwd), patch.dict(os.environ, isolated_env(self.home), clear=True),
+              patch.object(evaluate_v3_decisions, 'experiment', side_effect=result) as calls,
+              patch.object(sys, 'argv', argv)):
+            evaluate_v3_decisions.main()
+            self.assertFalse(Path('~').exists())
+        self.assertEqual(Path(calls.call_args_list[0].args[0]).resolve(), src.resolve())
+        saved = json.loads((self.home / 'reports/decision.json').read_bytes())
+        self.assertEqual(Path(saved['source']).resolve(), src.resolve())
 
 
 def _load_panel_module(name):
