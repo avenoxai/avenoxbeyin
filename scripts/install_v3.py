@@ -135,7 +135,8 @@ RELEASED_AGENTS_BLOCKS = frozenset((
     "746c1e4d733477310bd22e3560f1fb8d057fd6fcce35718deb2144b7727f2d88",  # v3.40.1
     "b4fb411258caefe5a92aff4d5b7907ed9a787e8e53123b510757d34e8f0da4e0",  # v3.41.0
     "d591fa08cb0e43785fb830c6d1a141f256a0064101ebcb82f4c9625fe84b7216",  # v3.43.0
-    "91b5f6db5d28b5a72daed7847dd70fd65421f67f4fa427deb6950006522542ac",  # v3.43.4
+    "12eaf5815faf38c266d1e90699ac0b823d04065d42bb5b930ae6d40714cf7aa2",  # v3.43.4
+    "91b5f6db5d28b5a72daed7847dd70fd65421f67f4fa427deb6950006522542ac",  # v3.44.0
 ))
 # V1 and V2 were installed by cloning main, so an untouched vault holds whatever bytes main had that day
 # (#155). Regenerate with git log --first-parent and git show <commit>:<path>, see v3_install_legacy_test.py.
