@@ -280,7 +280,9 @@ def _scan(project, key, start, now, seen, allow_large, deferred):
 
 
 def _topic(text):
-    return " ".join(re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", text).replace("I", "ı").casefold().replace("i\u0307", "i")))
+    text = unicodedata.normalize("NFKC", text).replace("I", "ı").casefold().replace("i\u0307", "i")
+    # Keep C, C++ and C# distinct while ignoring surrounding punctuation.
+    return " ".join(re.findall(r"c(?:\+\+|#)(?![^\W_])|[^\W_]+", text))
 
 
 def filter_rejected(preview_result, candidates):
