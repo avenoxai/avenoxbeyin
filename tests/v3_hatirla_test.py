@@ -171,6 +171,21 @@ class SearchTest(IndexedVault):
         self.assertEqual(hatirla.search(self.vault, missing, QUERY), {'status': 'dizin_yok', 'sonuclar': []})
         self.assertFalse(missing.exists())
 
+    def test_the_passage_ends_at_tabs_and_unicode_whitespace(self):
+        for separator in ('\t', '\u00a0', '\u202f'):
+            with self.subTest(separator=separator):
+                text = ('kelime' + separator) * 200
+                passage = hatirla._around(text, 700, 706)
+                self.assertEqual(passage, '...' + separator.join(['kelime'] * 99) + '...')
+
+    def test_the_passage_uses_the_last_whitespace_after_the_match(self):
+        prefix = 'not ' * 173 + 'tamam'
+        for separator in (' ', '\n', '\t', '\u00a0'):
+            with self.subTest(separator=separator):
+                text = prefix + separator + 'sonraki kelime'
+                passage = hatirla._around(text, 0, 3)
+                self.assertEqual(passage, prefix + '...')
+
     def test_the_passage_widens_the_row_the_engine_matched(self):
         # A typo the engine corrects ("zmaan"): the row shows the decision, so must the passage.
         filler = 'Giriş bölümü, rutin bilgiler ve genel açıklamalar burada yer alıyor. ' * 60
