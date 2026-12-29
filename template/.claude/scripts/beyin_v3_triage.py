@@ -272,6 +272,11 @@ def _notes_below(vault, state, onerror, *, tasks):
         yield vault / 'outcomes.md', 'outcomes.md'
 
 
+def _source_order(item):
+    # Folders synced to another system may use decomposed names. Preserve the reported path.
+    return unicodedata.normalize('NFC', item['path']), item['path']
+
+
 def _stale_report(items, now, stale_days, kind):
     """Classify by exact age before rounding, and sort by displayed age."""
     stale, undated = [], []
@@ -282,7 +287,9 @@ def _stale_report(items, now, stale_days, kind):
             undated.append(item)
         elif age >= stale_days:
             stale.append(item)
-    stale.sort(key=lambda item: item['age_days'], reverse=True)
+    # Threads share a source, so a tie keeps the order in Threads.md.
+    stale.sort(key=lambda item: (-item['age_days'], _source_order(item)))
+    undated.sort(key=_source_order)
     report = {'status': 'ok'} if kind == 'threads' else {}
     report.update(open_count=len(items), stale_count=len(stale), undated_count=len(undated),
                   stale_days_threshold=stale_days)
@@ -581,7 +588,7 @@ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: 
             title = title or _heading_title(lines[_frontmatter_end(lines):]) or path.stem
             recent_items.append(dict(path=relative, title=title, age_days=round(age, 1), date_source=source))
 
-    recent_items.sort(key=lambda x: x['age_days'])
+    recent_items.sort(key=lambda item: (item['age_days'], _source_order(item)))
     report = dict(digest_days=digest_days, count=len(recent_items),
                   mtime_count=sum(item['date_source'] == 'mtime' for item in recent_items), items=recent_items)
     if errors:
