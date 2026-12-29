@@ -119,6 +119,17 @@ class SearchTest(unittest.TestCase):
         self.write("daily/2026-10-02.md", "Ekim planı yapıldı.")
         self.assertEqual((self.ids("ekim"), self.ids("ekim", False)), ([], ["daily/2026-10-02"]))
 
+    def test_a_diary_line_with_a_name_does_not_bring_a_shorter_name(self):
+        for name, text in {"Selma": "Terzi, 0544 222 33 44.", "Ece": "Mimar, 0533 111 22 33.", "Anne": "0505 123 12 12.",
+                           "Kira": "18.500 TL.", "daily/2026-12-10": "Selman aradı. Ecem ile yemek. Annem geldi. Kiramı yatırdım."}.items():
+            self.write(name + ".md", text)
+        for query in ("Selman'ın telefonu", "Ecem’in numarası kaç"):
+            with self.subTest(query=query):
+                self.assertEqual((self.ids(query), self.ids(query, False)), ([], ["daily/2026-12-10"]))
+        for query, wanted in {"Selma'nın telefonu": "Selma", "Annem'in telefonu": "Anne", "'kiram' ne kadar": "Kira"}.items():
+            with self.subTest(query=query):
+                self.assertEqual(self.ids(query), [wanted])
+
     def test_private_notes_need_the_private_audience(self):
         for strict in (True, False):
             self.assertNotIn("gizli", self.ids("kombi bakımı gizli parola", strict))
