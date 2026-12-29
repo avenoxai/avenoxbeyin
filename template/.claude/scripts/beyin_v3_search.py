@@ -680,7 +680,8 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
             name = wording.strip()
         if not name:
             continue
-        rows = sorted(rank(db, {_whole(name): [{_whole(name)}]}, LEVELS[audience])[0], key=lambda row: -row[0])[:64]
+        rows = sorted(rank(db, {_whole(name): [{_whole(name)}]}, LEVELS[audience])[0], key=lambda row: -row[0])
+        rows = rows if project else rows[:64]  # the index does not know which of them are of the project
         fresh = read(rows)
         rows = [[*row, wording] for row in rows
                 if row[1] in fresh and _fold(name) in map(_fold, _name_candidates(fresh[row[1]]))]

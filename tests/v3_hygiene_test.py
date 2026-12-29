@@ -229,6 +229,16 @@ class HygieneTest(HygieneCase):
             path = self.note('not.md', f'---\n{front}\n---\narsiv notlari\n' + 'kelime ' * 898)
             self.assertEqual(hygiene.file_over_cap(self.vault, path), None if front in closed else (900, True), front)
 
+    def test_empty_header_stops_before_the_first_body_section(self):
+        for header in ('---\n---\n', '\ufeff---\r\n--- \t\r\n'):
+            for divider, expected in (('', (500, False)), ('\n---\n', (501, True))):
+                with self.subTest(header=header, divider=divider):
+                    body = 'kelime ' * 250 + divider + 'metin ' * 250
+                    path = self.note('Makaleler/not.md', header + body)
+                    self.assertEqual(hygiene.file_over_cap(self.vault, path), expected)
+                    warning = hygiene.hook_cap_warning(self.vault, self.payload(path), harness='claude')
+                    self.assertEqual(bool(warning), expected[1])
+
     def test_bom_header_does_not_count_toward_the_cap(self):
         cases = [('done', 'status: done', '\r\n', 600, None), ('archive', '{"durum": "Arşiv"}', '\n', 600, None),
                  ('under', 'status: active', '\r\n', 498, (498, False)), ('over', 'status: active', '\n', 505, (505, True))]

@@ -80,6 +80,25 @@ class WorkspacesTest(WorkspaceCase):
             for query in forms:
                 self.assertEqual(workspaces.matching_workspace_ids(self.vault, query), matches, query)
 
+    def test_dotted_capital_i_does_not_split_workspace_names(self):
+        for key, name in [('first', 'Ali'), ('last', 'Can'), ('full', 'Alican')]:
+            workspaces.create_workspace(self.vault, key, name=name)
+        for query, expected in [('ALİCAN planı', ['full']), ('ALI\u0307CAN planı', ['full']),
+                                ('ALİCAN ve Can', ['full', 'last']), ('ALİ-CAN planı', []),
+                                ('ALİ’nin planı', ['first']), ('ALİ ve CAN', ['first', 'last'])]:
+            with self.subTest(query=query):
+                self.assertEqual(workspaces.matching_workspace_ids(self.vault, query), expected)
+
+    def test_context_scopes_a_dotted_capital_query_to_the_whole_name(self):
+        for key, name in [('first', 'Ali'), ('last', 'Can'), ('full', 'Alican')]:
+            folder = self.vault / 'notes' / key
+            folder.mkdir(parents=True)
+            workspaces.create_workspace(self.vault, key, name=name, sources=['notes/' + key])
+            (folder / 'k.md').write_text('# Plan\nAlican teslim tarihi\n', encoding='utf-8')
+        result = self.command('context', 'ALİCAN teslim tarihi')
+        self.assertEqual(result['project'], 'full')
+        self.assertEqual([r['source'] for r in result['records']], ['notes/full/k.md'])
+
     def test_context_scopes_a_lowercase_question_to_the_named_workspace(self):
         for ident, name, folder in (('izm-1', 'İzmir Ofisi', 'izmir'), ('ank-1', 'Ankara Ofisi', 'ankara')):
             (self.vault / 'notes' / folder).mkdir(parents=True)

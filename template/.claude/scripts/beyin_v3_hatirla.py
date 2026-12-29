@@ -84,8 +84,8 @@ def _around(text, start, end):
         space = re.search(r'\s', text[left:start])
         left = left + space.end() if space else left
     if right < len(text) and not text[right].isspace():
-        space = max(text.rfind(' ', end, right), text.rfind('\n', end, right))
-        right = space if space >= end else right
+        space = re.search(r'\s\S*\Z', text[end:right])
+        right = end + space.start() if space else right
     body = text[left:right].strip()
     return ('...' if text[:left].strip() else '') + body + ('...' if text[right:].strip() else '')
 

@@ -11,6 +11,7 @@ from copy import copy
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import stat
 import time
@@ -117,7 +118,11 @@ def _holds(record, passage):
     """A shared heading alone does not count as a delivered passage."""
     from beyin_v3 import CONTEXT_MARKER
     text, shown = str(passage.get('text')), str(record.get('text'))
-    return (text.partition('\n\n')[2] or text) in shown or bool(shown) and shown.removesuffix(CONTEXT_MARKER) in text
+    if shown.endswith(CONTEXT_MARKER) and shown.removesuffix(CONTEXT_MARKER) in text:
+        return True  # a cut can fall inside a number
+    # "Fiyat 180" does not hold "Fiyat 18".
+    return any(part and part in whole and re.search(r'(?<!\d)' + re.escape(part) + r'(?!\d)', whole)
+               for part, whole in ((text.partition('\n\n')[2] or text, shown), (shown, text)))
 
 
 def receipt_key(receipt):

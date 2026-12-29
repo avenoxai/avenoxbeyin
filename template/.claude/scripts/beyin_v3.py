@@ -2612,6 +2612,15 @@ def _best_span(hits, width, *, snippet=False):
     return span
 
 
+def _case_hits(text, query, weight):
+    """Where a note with several file numbers names the one asked for. Each hit outweighs `weight` other words."""
+    number = r"(?<![\w/])((?:19|20)\d\d) ?[/_-] ?([1-9]\d{1,9})(?![\w/]|-\d)"
+    asked = {match.groups() for match in re.finditer(number, query)}
+    found = [(*match.span(), match.groups()) for match in re.finditer(number, text)] if len(asked) == 1 else []
+    several = len({case for _, _, case in found}) > 1
+    return [(start, end, tuple(range(weight + 1))) for start, end, case in found if several and case in asked]
+
+
 def _locate_matching_passage(text, query, project=None, reach=0):
     """Best block and the center to keep when even that block needs clipping."""
     if not query or not isinstance(query, str) or not text:
@@ -2635,8 +2644,10 @@ def _locate_matching_passage(text, query, project=None, reach=0):
 
         best_score = 0
         best_span = None
+        cases = _case_hits(text, query, len(terms))
         for head, start, end in blocks:
             score = overlap(head + ' ' + text[start:end] if head else text[start:end])
+            score += (len(terms) + 1) * any(start <= case[0] < end for case in cases)
             if score > best_score:
                 best_score = score
                 best_span = (start, end)
@@ -2646,6 +2657,7 @@ def _locate_matching_passage(text, query, project=None, reach=0):
             found = [(start + word.start(), start + word.end(), matched)
                      for word in re.finditer(r'\S+', text[start:end])
                      if (matched := _tokens(word.group()) & wanted)]
+            found = sorted(found + [case for case in cases if start <= case[0] < end], key=lambda hit: hit[0])
             span = _best_span(found, max(reach, MIN_CONTEXT_TEXT // 2))
             return start, end, sum(span or best_span) // 2
     except Exception:
@@ -2768,6 +2780,7 @@ def _list_snippet(text, query=None, max_chars=LIST_SNIPPET_CHARS, project=None):
                     stem = _stem(joined)
                     if stem in match_stems:
                         hits.append((match.start(), match.end(), (stem,)))
+        hits = sorted(hits + _case_hits(text, query, len(match_stems)), key=lambda hit: hit[0])
         best_span = _best_span(hits, inner, snippet=True)
     if best_span is None:
         win_start = 0

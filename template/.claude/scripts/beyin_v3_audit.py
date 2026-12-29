@@ -701,7 +701,7 @@ def format_audit_human(report: dict) -> str:
     lines = ['=== Ikinci Beyin Hafiza Denetim Raporu (Auditor) ===\n']
     target = report.get('target')
     notes_scanned = report.get('notes_scanned', 0)
-    pairs_compared = report.get('pairs_compared', 0)
+    pairs_compared = report.get('pairs_compared', notes_scanned if target else 0)
     findings = report.get('findings', [])
     linked_skipped = report.get('linked_pairs_skipped', 0)
     template_skipped = report.get('template_pairs_skipped', 0)
@@ -712,7 +712,7 @@ def format_audit_human(report: dict) -> str:
 
     if target:
         lines.append(f"Hedef Not: {target}")
-        lines.append(f"Karsilastirilan Not: {notes_scanned} | Bulgu: {shown}\n")
+        lines.append(f"Karsilastirilan Not: {pairs_compared} | Bulgu: {shown}\n")
     else:
         lines.append(f"Taranan Not: {notes_scanned} | Aday Karsilastirma: {pairs_compared} | Bulgu: {shown}\n")
 
