@@ -108,3 +108,9 @@ Toplam 90 karar, 41 kabul (30 önceki main, 11 açık ve bu arşiv dalında), 49
 Main 23558e88bf4b08efba3bb9c7d740c8a9b7d60a5e. #3775 Hivemind kısa bekleme katkısı GitHub'da birleşmiş, katkıcı head e3ffcdcd91079f6e12db9deb37e897acd8a9a241 güncel main'in atası olarak doğrulandı. Diğer 10 kabul halen açık; yeni head'lerin testi Echo kapsamı. #3809 sürüm PR'ı birleşmiş; sürüm yayınını burada doğrulamadım. Bu kontrolün 14 yeni/önceki arama penceresi açık PR'ı yalnız çekirdek/test/docs kapsamındaydı. Yeni ekler işi veya kod/test çalışması yok. dot/ekler-4 arşiv ve eski kapananları içerdiğinden bütün olarak merge edilmemeli.
 
 Toplam 90 karar, 41 kabul (31 main, 10 açık), 49 bırak.
+
+## 29 Aralık 12:00 UTC kontrolü
+
+Main 8716b0d9d41675016d94b72b7177210715f93972. Önceki 10 açık kabulün tamamı (#3746, #3760, #3780, #3777, #3766, #3759, #3756, #3754, #3747, #3745) ve önceki bırak kararındaki #3767, #3755 GitHub'da aynı main commit'iyle birleşmiş görünüyor. Dot'un eski kararları değişmedi; Echo'nun bağımsız kabulü bu iki bırak kararından ayrıdır. Yeni head'ler için burada test yapılmadı. #3830 Yakala çekirdek koduna ve Windows testine dokunuyor, Echo kapsamı. Yeni uygun ekler PR'ı yok; kod/test değişikliği ve yeni dal yok. dot/ekler-4 eski reddedilen katkıları içeren rapor arşivi, bütün olarak merge edilmemeli.
+
+Toplam 90 karar, 41 kabul (41 main, 0 açık), 49 bırak. Yeni uygun katkı gelirse güncel main'den dot/ekler-5.
