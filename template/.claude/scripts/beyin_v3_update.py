@@ -1181,17 +1181,30 @@ def _with_old_commands(base, current, target):
         return [(event, handler) for event, groups in (hooks.items() if isinstance(hooks, dict) else ()) if isinstance(groups, list)
                 for group in groups if isinstance(group, dict) and isinstance(group.get('hooks'), list)
                 for handler in group['hooks'] if isinstance(handler, dict) and isinstance(handler.get('command'), str)]
+
+    def key(event, handler):
+        win = handler.get('commandWindows')
+        return (event, handler['command'], win if isinstance(win, str) else None)
+
     data, edited = json.loads(base), json.loads(current)
-    new = sorted(((event, handler['command']) for event, handler in handlers(data)), key=lambda place: place[0])
-    old = sorted(((event, handler['command']) for event, handler in handlers(json.loads(target))), key=lambda place: place[0])
+    new = sorted((key(event, handler) for event, handler in handlers(data)), key=lambda place: place[0])
+    old = sorted((key(event, handler) for event, handler in handlers(json.loads(target))), key=lambda place: place[0])
     # A command on both sides is the user's own, or ours unchanged: only the rest was rewritten, in this order.
     changed, before = [place for place in new if place not in old], [place for place in old if place not in new]
     back = dict(zip(changed, before))
-    if ([event for event, _ in changed] != [event for event, _ in before]  # more than the commands changed
+    if ([place[0] for place in changed] != [place[0] for place in before]  # more than the commands changed
             or any(back[place] != then for place, then in zip(changed, before))):
         return base, current
     for event, handler in handlers(data) + handlers(edited):
-        handler['command'] = back.get((event, handler['command']), (event, handler['command']))[1]
+        place = key(event, handler)
+        old_place = back.get(place)
+        if old_place is not None:
+            handler['command'] = old_place[1]
+            if old_place[2] != place[2]:
+                if old_place[2] is None:
+                    handler.pop('commandWindows', None)
+                else:
+                    handler['commandWindows'] = old_place[2]
     return jbytes(data), jbytes(edited)
 
 
