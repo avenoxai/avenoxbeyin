@@ -675,6 +675,16 @@ class NoteBoundary(unittest.TestCase):
             n.collect(self.vault,self.state,self.vault/"x","2026-12-16","weekly")
         self.assertFalse(n.guard(*self.args,[],{}))
 
+    def test_select_deduplicates_turkish_dotted_i_while_keeping_dotless_distinct(self):
+        rows = [
+            ((-10, 1, "n1"), dict(id="n1", project="p1", date="2026-12-10", text="İstanbul ofisi kuruldu."), dict(area="project"), 0),
+            ((-9, 1, "n2"), dict(id="n2", project="p2", date="2026-12-10", text="istanbul ofisi kuruldu."), dict(area="project"), 0),
+            ((-8, 1, "n3"), dict(id="n3", project="p3", date="2026-12-10", text="Kır evi kuruldu."), dict(area="project"), 0),
+            ((-7, 1, "n4"), dict(id="n4", project="p4", date="2026-12-10", text="Kir evi kuruldu."), dict(area="project"), 0),
+        ]
+        selected, _, _ = n._select(rows, 10000, True)
+        self.assertEqual([item["id"] for item in selected], ["n1", "n3", "n4"])
+
 
 if __name__=="__main__":
     unittest.main()

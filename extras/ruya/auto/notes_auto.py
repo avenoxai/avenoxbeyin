@@ -279,7 +279,7 @@ def _select(rows, limit, weekly_mode):
             k = note["id"]
             text = note["text"]
             cost = len(text)
-            digest = " ".join(text.split()).casefold()
+            digest = " ".join(text.split()).casefold().replace("\u0307", "")
             if (budget + cost > limit or counts[note["project"]] >= cap or digest in seen
                     or (weekly_mode and audits + markers > 30)):
                 continue
