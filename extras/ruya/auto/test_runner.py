@@ -552,6 +552,16 @@ class Flow(unittest.TestCase):
                     self.assertIsNone(r.knowledge_check("Eğitim C"))
                     self.assertIs(r.knowledge_check(f"Eğitim {token}"),True)
 
+    def test_opposite_temperature_is_not_already_known(self):
+        index = self.dest / "knowledge/index.md"
+        index.parent.mkdir()
+        with patch.object(r, "VAULT", self.dest):
+            index.write_text("Gece sıcaklığı +5 derece.", encoding="utf8")
+            self.assertIsNone(r.knowledge_check("Gece sıcaklığı -5 derece."))
+            index.write_text("Gece sıcaklığı −5 derece.", encoding="utf8")
+            self.assertIsNone(r.knowledge_check("5 derece"))
+            self.assertIs(r.knowledge_check("Gece sıcaklığı -5 derece."), True)
+
     def test_knowledge_check_still_finds_whole_phrases(self):
         index=self.dest/"knowledge/index.md"
         index.parent.mkdir()

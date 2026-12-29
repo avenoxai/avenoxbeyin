@@ -289,6 +289,13 @@ class Weekly(Project):
         with self.assertRaises(ValueError):
             self.done(next_view, [self.decision("accept", [next_view["messages"][0]["id"]])])
 
+    def test_a_temperature_on_the_other_side_of_zero_is_a_new_topic(self):
+        self.add("Gece sıcaklığı -5 derece")
+        view = self.view()
+        self.done(view, [self.decision("reject", [view["messages"][0]["id"]], topic="Gece sıcaklığı -5 derece")])
+        topics = [dict(topic=f"Gece sıcaklığı {sign}5 derece") for sign in ("-", "−", "+", "")]
+        self.assertEqual(w.filter_rejected(self.view(), topics), topics[2:])
+
     def test_rejected_c_topic_does_not_hide_cpp_or_csharp(self):
         self.add("C örneklerini incele")
         view = self.view()
