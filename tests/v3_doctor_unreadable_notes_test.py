@@ -435,11 +435,11 @@ class CompanionEdgeCasesTest(unittest.TestCase):
         self.assertNotIn('knowledge/v3/outcomes.md', human)
     def test_unreadable_note_reason_sanitizes_fallback(self):
         entry = load_entry()
-        self.assertIn('izin', entry.unreadable_note_reason('Permission denied'))
-        self.assertIn('JSON', entry.unreadable_note_reason('Expecting property name enclosed in double quotes'))
-        self.assertIn('git çakışma', entry.unreadable_note_reason('unresolved git conflict markers'))
-        self.assertIn('.diverged', entry.unreadable_note_reason(
+        self.assertIn('izin', entry._human_texts().unreadable_note_reason('Permission denied'))
+        self.assertIn('JSON', entry._human_texts().unreadable_note_reason('Expecting property name enclosed in double quotes'))
+        self.assertIn('git çakışma', entry._human_texts().unreadable_note_reason('unresolved git conflict markers'))
+        self.assertIn('.diverged', entry._human_texts().unreadable_note_reason(
             'interrupted receipt of an earlier version cannot be read back (unresolved git conflict markers)'))
-        fallback = entry.unreadable_note_reason('custom\nline\u202e\x1b[31merror')
+        fallback = entry._human_texts().unreadable_note_reason('custom\nline\u202e\x1b[31merror')
         for fragment in ('\n', '\u202e', '\x1b'):
             self.assertNotIn(fragment, fallback)

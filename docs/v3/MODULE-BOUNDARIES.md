@@ -49,6 +49,8 @@ Kısayol kurulumu `beyin_v3_yakala.py` dosyasını kasa dışındaki `state/yaka
 | `beyin_v3_notes.py` | Kasaya özel yazma kilidi ve not düzenleme. Nota yazan kod [bu kurala](MARKDOWN.md#notlara-yazan-kod-için) uyar. |
 | `beyin_v3_files.py` | Dosyayı yarım bırakmadan yazma, yeniden adlandırma ve silme (`write_file`, `replace_file`, `rename_file`, `remove_file`); Windows'ta kısa süre tutulan dosyayı bekler. Bozuk dosyanın adını, nedenini ve sonraki adımı da verir (`names_file`, `explain`). Dosyanın içeriği iletiye girmez. |
 | `beyin_v3_hook.py`, `beyin_v3_hook_main.py` | İstemci hook'ları. Hata oturumu durdurmaz, bekleme sınırlıdır. |
+| `beyin_entry.py` (kasada `beyin.py`) | Giriş, `update`, `rollback`, `recover` ve bunların insana söyledikleri. `.claude/scripts/` eksik, yarım ya da başka sürümden olsa da çalışır; bu komutlar `beyin_v3_human.py` dosyasını yüklemez. |
+| `beyin_v3_human.py` | Öteki komutların insana gösterilen metni. Yalnız insan çıktısı yazılırken yüklenir; dosya eksik, bozuk ya da başka sürümdense `beyin.py` sonucu JSON olarak yazar. |
 | `beyin_v3_patterns.py` | Düzenli ifadeleri ilk kullanımda derler. Dosya yoksa modüller `re.compile` kullanır. |
 | `beyin_v3_projections.py` | Receipt görünümleri. Kaynaktan yeniden üretilir, kaynak yerine geçmez. |
 | `install_v3.py` | Kullanıcı bölümlerini, çıkarılan bileşenleri ve geri almayı korur; ZIP içinden tek başına çalışır. |

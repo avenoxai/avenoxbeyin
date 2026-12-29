@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import runpy
+import sys
 import time
 import unittest
 
@@ -196,6 +197,9 @@ class VaultStagingSweepTest(unittest.TestCase):
         result = self.json('state-compact')
         self.assertEqual(self.leftovers() - foreign - {fresh, link, folder}, set(), result)
         self.assertEqual(result.get('vault_temp_files_removed'), len(top), result)
+        scripts = str(self.vault / '.claude/scripts')  # beyin_v3_human; main() adds the folder itself
+        sys.path.append(scripts)
+        self.addCleanup(sys.path.remove, scripts)
         human = runpy.run_path(str(self.vault / 'beyin.py'))['human_result']
         self.assertIn(f'yarım kalmış yazım kopyası: {len(top)}', human(plan, 'state-compact'))
         self.assertIn(f'geçici kopya silindi: {len(top)}', human(result, 'state-compact'))

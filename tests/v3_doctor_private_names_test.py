@@ -31,8 +31,9 @@ class DoctorPrivateNamesTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
     def human(self, report):
-        sys.path.insert(0, str(ROOT / 'scripts'))
-        self.addCleanup(sys.path.remove, str(ROOT / 'scripts'))
+        for folder in (str(ROOT / 'template/.claude/scripts'), str(ROOT / 'scripts')):
+            sys.path.insert(0, folder)
+            self.addCleanup(sys.path.remove, folder)
         import beyin_entry
         return beyin_entry.human_result(report, 'doctor', '3.4.0') + '\n'
 

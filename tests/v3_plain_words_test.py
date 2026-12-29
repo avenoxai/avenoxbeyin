@@ -32,8 +32,8 @@ def load(name):
 
 class PlainWordsTest(unittest.TestCase):
     def test_messages_keep_the_turkish_letters(self):
-        for name in ('beyin_entry.py', 'beyin_v3.py'):
-            found = [(line, match.group()) for line, text in spoken_strings(ROOT / 'scripts' / name)
+        for name in ('scripts/beyin_entry.py', 'scripts/beyin_v3.py', 'template/.claude/scripts/beyin_v3_human.py'):
+            found = [(line, match.group()) for line, text in spoken_strings(ROOT / name)
                      for match in BARE.finditer(text)]
             self.assertEqual(found, [], name)
 
@@ -54,7 +54,7 @@ class PlainWordsTest(unittest.TestCase):
 
     def test_the_guide_quotes_the_archive_message_as_it_is_printed(self):
         quoted = 'tam metin arşive yedeklendi'
-        for path in ('scripts/beyin_entry.py', 'template/.claude/scripts/beyin_v3_rehber.py'):
+        for path in ('template/.claude/scripts/beyin_v3_human.py', 'template/.claude/scripts/beyin_v3_rehber.py'):
             self.assertIn(quoted, (ROOT / path).read_text(encoding='utf-8'), path)
 
 

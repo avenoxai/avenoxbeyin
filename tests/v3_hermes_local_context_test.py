@@ -2,6 +2,7 @@
 import hashlib
 import json
 from pathlib import Path
+import sys
 import unittest
 
 from v3_hermes_test import FakeHermesContext as Ctx, RegisteredHermes, load
@@ -9,6 +10,7 @@ from v3_in_process import beyin_here
 from v3_package_helpers import ROOT, install
 
 FILE = 'hermes-local-context.json'
+sys.path.append(str(ROOT / 'template/.claude/scripts'))  # beyin_v3_human, as beside an installed beyin.py
 entry = load(ROOT / 'scripts/beyin_entry.py', 'hermes_local_context_entry')
 
 

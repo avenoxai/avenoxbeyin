@@ -63,7 +63,7 @@ class JevToggleTest(unittest.TestCase):
 
     def assert_passage_notice(self, enabled):
         """The notice tells which text may leave, in both languages."""
-        human = '\n'.join(self.entry['jev_lines'](enabled)).lower()
+        human = '\n'.join(self.entry['_human_texts']().jev_lines(enabled)).lower()
         for text in ('private notes are never sent', 'query-selected passage', 'any section'):
             self.assertIn(text, enabled['notice'].lower())
         for text in ('sorguya göre', 'herhangi bir bölümünden'):

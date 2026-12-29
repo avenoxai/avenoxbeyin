@@ -83,20 +83,20 @@ class SuggestedCommandTest(unittest.TestCase):
 
     def test_doctor_lines_quote_any_folder_name(self):
         report = {'sensitive_review': {'dirs': [{'dir': name, 'notes': 1} for name in HOSTILE_NAMES]}}
-        line = self.entry.sensitive_review_lines(report, 'python3')[0]
+        line = self.entry._human_texts().sensitive_review_lines(report, 'python3')[0]
         values, words = suggested_values(line, 'python3 beyin.py preferences ')
         self.assertEqual(values, list(HOSTILE_NAMES))
         self.assertNotIn('--index-exclude-dir', words, 'a name with a leading dash must not read as an option')
 
     def test_a_name_that_cannot_be_listed_is_left_out_of_the_command(self):
-        line = self.entry.sensitive_review_lines(
+        line = self.entry._human_texts().sensitive_review_lines(
             {'sensitive_review': {'dirs': [{'dir': 'Wallet\nsatir', 'notes': 0}, {'dir': 'Finance', 'notes': 0}]}},
             'python3')[0]
         self.assertEqual(suggested_values(line, 'python3 beyin.py preferences ')[0], ['Finance'])
         self.assertNotIn('\n', line)
 
     def test_powershell_gets_single_quotes_it_does_not_expand(self):
-        arguments = self.entry.index_exclude_arguments(['Tax $(x) `id`', "Taha's", 'Finance ’25', 'Plain'],
+        arguments = self.entry._human_texts().index_exclude_arguments(['Tax $(x) `id`', "Taha's", 'Finance ’25', 'Plain'],
                                                        windows=True)
         self.assertEqual(arguments, "'--index-exclude-dir=Tax $(x) `id`' '--index-exclude-dir=Taha''s' "
                                     "'--index-exclude-dir=Finance ’’25' --index-exclude-dir=Plain")

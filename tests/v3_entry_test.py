@@ -8,6 +8,7 @@ from unittest.mock import patch
 from v3_package_helpers import ScratchDirectory, build_package, install, isolated_env, run_python, snapshot
 ROOT = Path(__file__).resolve().parents[1]
 from v3_in_process import run_here
+sys.path.append(str(ROOT / 'template/.claude/scripts'))  # beyin_v3_human, as beside an installed beyin.py
 
 def load_entry(name='beyin_entry'):
     spec = importlib.util.spec_from_file_location(name, ROOT / 'scripts' / (name + '.py'))

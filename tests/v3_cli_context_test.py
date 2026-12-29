@@ -418,6 +418,7 @@ class ContextRefreshTest(unittest.TestCase):
         self.assertCountEqual([row['id'] for row in review['invalid']], ['junk', 'number', 'typo'])
         self.assertNotEqual(report['status'], 'needs_attention')
         with fresh_runtime(ROOT, inherited_env(), ROOT / 'scripts'):
+            sys.path.append(str(ROOT / 'template/.claude/scripts'))  # beyin_v3_human, as beside an installed beyin.py
             from beyin_entry import human_result
             human = human_result(report, 'doctor')
         self.assertIn('notes/old.md (', human)

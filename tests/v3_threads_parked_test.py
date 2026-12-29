@@ -301,7 +301,7 @@ def headed(sizes, closed=''):
 class LongestTopicTest(ThreadCase):
     def doctor(self):
         opening = companion.opening_report(engine.MemoryStore(self.state, self.vault, read_only=True), 8000)[1]
-        return opening['files']['Threads.md'], [line for line in entry.companion_opening_lines(opening) if 'Threads.md' in line]
+        return opening['files']['Threads.md'], [line for line in entry._human_texts().companion_opening_lines(opening) if 'Threads.md' in line]
 
     def test_both_name_the_same_topic_and_the_visible_characters(self):
         text = self.write(headed((5, 5, 220, 5), 'x' * 900 + '\n'))

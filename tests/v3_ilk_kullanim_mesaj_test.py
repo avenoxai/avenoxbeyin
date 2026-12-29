@@ -267,15 +267,15 @@ class PrivacyMessageTest(unittest.TestCase):
         reasons += engine.normalize_trust_metadata({'Trust': 'untrusted'})[1]
         self.assertEqual(len(reasons), len(headers) + 1)
         for reason in reasons:
-            self.assertNotEqual(entry.privacy_reason_text(reason), reason, reason)
+            self.assertNotEqual(entry._human_texts().privacy_reason_text(reason), reason, reason)
 
     def test_a_privacy_line_in_the_wrong_place_is_explained(self):
         for where, label in [('line 3', '3. satır'), ('a field', 'bir alan')]:
             reason = f'unsupported YAML metadata: {where} may mean that this note is private'
-            self.assertRegex(entry.unreadable_note_reason(reason), label + '.*gizlemek')
+            self.assertRegex(entry._human_texts().unreadable_note_reason(reason), label + '.*gizlemek')
         for reason in ('the header starts below an empty line, so it does not keep this note private - delete the empty lines',
                        "a visibility line outside the header does not keep this note private - write 'visibility: private'"):
-            self.assertIn('için notu gizlemiyor', entry.privacy_reason_text(reason), reason)
+            self.assertIn('için notu gizlemiyor', entry._human_texts().privacy_reason_text(reason), reason)
 
 class DoctorMessageTest(InstalledCase):
     def test_manual_profile_does_not_promise_a_skill_sync_on_session_start(self):
@@ -318,7 +318,7 @@ class DoctorMessageTest(InstalledCase):
     def test_a_folder_that_cannot_be_written_promises_no_search_before_the_first_sync(self):
         for first_sync, promised in ((True, True), (False, False), (None, False)):
             with self.subTest(first_sync_done=first_sync):
-                first = entry.doctor_opening_lines({'state_writable': False, 'first_sync_done': first_sync}, 0, PY)[0]
+                first = entry._human_texts().doctor_opening_lines({'state_writable': False, 'first_sync_done': first_sync}, 0, PY)[0]
                 self.assertEqual('son okunan notlarla' in first, promised)
                 self.assertIn('sync ve kayıt burada çalışmaz', first)
 
@@ -356,7 +356,7 @@ class RenderMessageTest(unittest.TestCase):
                                  ('line 2; write one value as text', '2. satır.*tek bir metin'),
                                  ('line 4 repeats the field of line 2', 'iki kez.*4. satır'),
                                  ('line 4; unknown syntax', 'desteklenmeyen.*YAML')]:
-            self.assertRegex(entry.unreadable_note_reason('unsupported YAML metadata: ' + reason), expected)
+            self.assertRegex(entry._human_texts().unreadable_note_reason('unsupported YAML metadata: ' + reason), expected)
 
     def test_a_note_beyin_wrote_with_that_mark_is_not_reported(self):
         records = [{'source': 'a.md', 'remote_allowed': False, 'chat_trace': 1}, {'source': 'H/b.md', 'remote_allowed': False},
@@ -366,7 +366,7 @@ class RenderMessageTest(unittest.TestCase):
 
     def test_sync_is_offered_where_it_can_help(self):
         def lines(reason, source='a.md'):
-            return entry.unreadable_notes_lines({'sync_warnings': {'count': 1, 'warnings': [{'source': source, 'reason': reason}]}})
+            return entry._human_texts().unreadable_notes_lines({'sync_warnings': {'count': 1, 'warnings': [{'source': source, 'reason': reason}]}})
         self.assertIn('Yeniden denemek için: ' + PY + ' beyin.py sync', lines('source changed while scanning')[-1])
         self.assertIn('Önce notu düzeltin', lines('record id required')[-1])
         self.assertIn('tırnak içine alın', lines('record id required')[1])

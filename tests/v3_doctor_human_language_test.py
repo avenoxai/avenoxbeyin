@@ -132,7 +132,7 @@ class DoctorHumanLanguageUnitTest(unittest.TestCase):
             tracked = dict(status='skipped' if skipped else 'unavailable', reason=reason)
             report = dict(healthy_report(), tracked_machine_files=tracked)
             text = self.entry.human_result(report, 'doctor')
-            self.assertEqual(self.entry.doctor_attention_count(report), int(not skipped))
+            self.assertEqual(self.entry._human_texts().doctor_attention_count(report), int(not skipped))
             self.assertNotIn(reason, text)
             if reason == 'git_timeout':
                 self.assertIn('daha sonra tekrar deneyin', text)
@@ -188,14 +188,14 @@ class DoctorHumanLanguageUnitTest(unittest.TestCase):
         for label, overrides, expected in ATTENTION_GRID:
             with self.subTest(label):
                 report = dict(healthy_report(), **overrides)
-                count = self.entry.doctor_attention_count(report)
+                count = self.entry._human_texts().doctor_attention_count(report)
                 self.assertEqual(count, expected)
                 lines = self.entry.human_result(report, 'doctor', '3.12.0').splitlines()
                 self.assertIn(f'{expected} şey' if expected else 'Her şey yolunda', lines[0])
                 self.assertTrue(self.entry.turkish_to_ascii(' '.join(lines)).isascii())
                 new = [line for line in lines[1:] if line not in baseline and not line.startswith('Ajanınıza "beyin doktor"')]
                 brief = self.entry.human_result(report, 'doctor', '3.12.0', brief=True).splitlines()
-                opening = self.entry.doctor_opening_lines(report, count, self.entry.python_command())
+                opening = self.entry._human_texts().doctor_opening_lines(report, count, self.entry.python_command())
                 self.assertEqual(brief[:len(opening)], opening)
                 if expected:
                     self.assertTrue(set(brief[len(opening):-1]) & set(new), brief)
@@ -222,14 +222,14 @@ class DoctorHumanLanguageUnitTest(unittest.TestCase):
         both = dict(healthy_report(), mutation_queue=dict(QUEUE_ON, status='needs_attention', pending_count=1,
                                                           conflict_count=1, failed_count=1))
         text = self.entry.human_result(both, 'doctor', '3.12.0')
-        self.assertEqual(self.entry.doctor_attention_count(both), 1)  # one queue, one line
+        self.assertEqual(self.entry._human_texts().doctor_attention_count(both), 1)  # one queue, one line
         self.assertIn('--replay; incelemek için: ', text)
         self.assertIn('beyin.py mutation-queue --list; inceledikten', text)  # both kinds: no --status filter
         self.assertNotIn('incelemek', lines['queue file unreadable'])
     def test_scheduled_managed_changes_are_named_and_not_counted_twice(self):
         scheduled = {'status': 'needs_attention', 'age_hours': 1, 'issues': {'managed_files': 1}}
         report = dict(healthy_report(), scheduled_check=scheduled, skill_conflicts=['example'])
-        self.assertEqual(self.entry.doctor_attention_count(report), 2)
+        self.assertEqual(self.entry._human_texts().doctor_attention_count(report), 2)
         text = self.entry.human_result(report, 'doctor', '3.12.0')
         self.assertIn('yönetilen dosya farkı (1)', text)
         self.assertIn('beyin.py doctor; düzelttikten sonra', text)
@@ -237,16 +237,16 @@ class DoctorHumanLanguageUnitTest(unittest.TestCase):
         self.assertIn('beyin.py sync; düzelttikten sonra', self.entry.human_result(report, 'doctor', '3.12.0'))
         scheduled['issues'] = {'managed_files': 1}
         report['katman'] = {'degisen_yonetilen': [{'path': 'example.py', 'reason': 'deleted'}]}
-        self.assertEqual(self.entry.doctor_attention_count(report), 2)
+        self.assertEqual(self.entry._human_texts().doctor_attention_count(report), 2)
     def test_scheduled_damaged_file_is_named_and_not_counted_twice(self):
         scheduled = {'status': 'needs_attention', 'age_hours': 1, 'issues': {'damaged_files': 1}}
         report = dict(healthy_report(), scheduled_check=scheduled)
-        self.assertEqual(self.entry.doctor_attention_count(report), 1)
+        self.assertEqual(self.entry._human_texts().doctor_attention_count(report), 1)
         text = self.entry.human_result(report, 'doctor', '3.12.0')
         self.assertIn('bozuk dosya (1)', text)
         self.assertIn('beyin.py doctor; düzelttikten sonra', text)
         report['damaged_files'] = [{'file': 'memory.sqlite3', 'location': 'state'}]
-        self.assertEqual(self.entry.doctor_attention_count(report), 1)
+        self.assertEqual(self.entry._human_texts().doctor_attention_count(report), 1)
 
     def test_stream_encodings(self):
         import unicodedata

@@ -534,7 +534,7 @@ class PrivacyFrontmatterTest(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 doctor = json.loads(proc.stdout)
                 human = entry.human_result(doctor, 'doctor', '3.34.0')
-                self.assertEqual((entry.privacy_open_count(doctor), entry.privacy_spelling_count(doctor)), (1, spellings))
+                self.assertEqual((entry._human_texts().privacy_open_count(doctor), entry._human_texts().privacy_spelling_count(doctor)), (1, spellings))
                 self.assertIn('Gizlilik uyarısı: 1 notta ' + ineffective, human)
                 self.assertEqual(human.count(recognized), spellings)
                 self.assertEqual(human.count(f'Gizlilik yazımı uyarısı: {spellings} notun'), spellings)
