@@ -72,6 +72,22 @@ class DeliveryFixture(unittest.TestCase):
         self.put("interval_hours", 48)
 
 
+class OutcomeCoverage(DeliveryFixture):
+    def test_a_real_edit_and_its_inconclusive_result_respect_the_report_cutoff(self):
+        from evaluate import _delivery
+
+        self.c.row_factory = sqlite3.Row
+        start = q.meta(self.c)["start"]
+        self.answer("duzenle", note="Yalnız sabah kontrolünde")
+        cutoff = time.time()
+        with patch.object(time, "time", return_value=cutoff + 60), self.c:
+            q.respond(self.c, self.v, self.h, "outcome", self.k, "belirsiz")
+        before = _delivery(self.c, self.h, start, cutoff)["outcome_coverage"]
+        after = _delivery(self.c, self.h, start, cutoff + 60)["outcome_coverage"]
+        self.assertEqual(before, {"action_cards": 1, "with_outcome": 0, "pending": 1, "ratio": 0})
+        self.assertEqual(after, {"action_cards": 1, "with_outcome": 1, "pending": 0, "ratio": 1})
+
+
 class Chat(DeliveryFixture):
     def setUp(self):
         super().setUp()
