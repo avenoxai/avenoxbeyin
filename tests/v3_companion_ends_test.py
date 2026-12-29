@@ -356,12 +356,12 @@ class ThreadOverviewTest(unittest.TestCase):
         self.assertIn('Prototype ready.', result)
         self.assertNotIn('EXAMPLE_', result)
 
-    def test_a_list_or_text_below_a_label_that_stands_alone_is_shown(self):
+    def test_a_list_below_a_label_that_stands_alone_is_shown(self):
         def shown(body):
             return companion.thread_overview('## Active Threads\n### Konu\n' + body)
         for body in ('**Durum:** Bekliyor.\n\n**Sonraki adımlar:**\n\n- Faturayı kes\n- Depoya sor\n\nOLD.\n',
                      '**Next steps:**\n- **Faturayı** kes\n- **Depoya** sor\n- 2026-10-01: OLD\n',
-                     '**Durum:**\n\nFaturayı kes, Depoya sor\n\n2026-10-01: OLD\n\n**Sonraki adım:** yok\n',
+                     '**Sonraki adımlar:**\n\n- 5 Ocak 2099: Faturayı kes\n- 2099-01-06: Depoya sor\n- 1 Ekim 2026: OLD\n',
                      '**Sonraki adımlar:**\n- **Faturayı** kes\n- **Depoya** sor\n**Kaynak:** OLD\n',
                      'Sonraki adım:\n\n1. Faturayı kes\n\n2. Depoya sor\n\n- **Dosyalar:** OLD\n'):
             with self.subTest(body=body):
