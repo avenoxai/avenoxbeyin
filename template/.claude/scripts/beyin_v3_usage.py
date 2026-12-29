@@ -405,9 +405,10 @@ def flagged_notes(state, store, *, max_notes=None, max_bytes=None):
             size = "octet_length(payload)" if sqlite3.sqlite_version_info >= (3, 43) else "length(CAST(payload AS BLOB))"
             rows = db.execute(
                 f"WITH total(n) AS (SELECT coalesce(sum({size}), 0) FROM records "
-                "WHERE id IN (SELECT value FROM json_each(?1))) "
+                "WHERE id IN (SELECT value FROM json_each(:ids))) "
                 "SELECT n, NULL FROM total UNION ALL SELECT NULL, payload FROM records, total "
-                "WHERE n <= ?2 AND id IN (SELECT value FROM json_each(?1))", (ids, max_bytes)).fetchall()
+                "WHERE n <= :max_bytes AND id IN (SELECT value FROM json_each(:ids))",
+                {"ids": ids, "max_bytes": max_bytes}).fetchall()
             if next(n for n, _ in rows if n is not None) > max_bytes:
                 return None
             rows = [(payload,) for n, payload in rows if n is None]
