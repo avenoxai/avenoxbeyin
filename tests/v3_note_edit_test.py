@@ -1153,6 +1153,29 @@ class NoteEditTest(unittest.TestCase):
                 self.engine.note_edit(request)
         self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
 
+    def refusal(self, edit):
+        with self.assertRaises(ValueError) as caught:
+            self.engine.note_edit(dict(self.request(), edits=[edit]))
+        self.assertEqual((self.vault / 'Threads.md').read_bytes(), b'alpha\nbeta\n')
+        return str(caught.exception)
+
+    def test_an_edit_with_other_field_names_is_told_the_right_ones(self):
+        self.write()
+        for edit, named in (({'old_text': 'alpha', 'new_text': 'x'}, 'old_text and new_text'),
+                            ({'old_string': 'alpha', 'new_string': 'x'}, 'old_string and new_string'),
+                            ({'old': 'alpha', 'new_text': 'x'}, 'new_text'),
+                            ({'old': '', 'old_text': 'alpha', 'new_text': 'x'}, 'new_text')):
+            with self.subTest(edit):
+                self.assertEqual(self.refusal(edit), 'each edit requires nonempty old and string new; '
+                                                     f'the fields are named old and new, not {named}')
+
+    def test_a_wrong_edit_does_not_echo_values_or_unrelated_names(self):
+        self.write()
+        for edit in ({}, {'old': '', 'new': 'x'}, {'old': 'alpha', 'new': None}, {'find': 'alpha', 'replace': 'x'},
+                     {'old': '', 'new': 'x', 'old_text': 'alpha'}, {'old_password': 'alpha', 'new_secret': 'x'}):
+            with self.subTest(edit):
+                self.assertEqual(self.refusal(edit), 'each edit requires nonempty old and string new')
+
     def test_invalid_frontmatter_is_rejected_before_writing_or_consuming_idempotency(self):
         orig = b'---\ntitle: Alpha\nproject: alpha\nvisibility: internal\n---\nImportant decisions.\n'
         path = self.write('notes/alpha.md', orig)
