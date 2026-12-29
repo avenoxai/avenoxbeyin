@@ -9,11 +9,15 @@ import sqlite3
 import sys
 import time
 import unittest
+from datetime import date
+import io
+import tempfile
+import unicodedata
 from unittest.mock import patch
 
 from v3_product_test import InstalledVault, VaultCase, load_script
 from v3_in_process import install_here, run_here
-from v3_package_helpers import ROOT, ScratchDirectory, clean_environ, inherited_env, isolated_env, run_python
+from v3_package_helpers import ROOT, ScratchDirectory, clean_environ, inherited_env, isolated_env, run_python, snapshot
 from v3_update_test import PreparedFolder
 
 sys.path.insert(0, str(ROOT / 'scripts'))
@@ -22,8 +26,11 @@ sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 cli_beyin_v3 = load_script(ROOT / 'scripts/beyin_v3.py')
 import beyin_entry
 import beyin_v3_hook as hook
-from beyin_v3_projections import receipt_coverage, _checkpoint_schema
+from beyin_v3_index import dir_key
+import beyin_v3_projections as projections
+from beyin_v3_projections import _hidden_ref_sources, latest_receipts, recent_receipts, receipt_coverage, _checkpoint_schema
 from beyin_v3_sync import SyncEngine
+from v3_sync_test import MODULE, load_module
 
 import beyin_v3_chat_trace as chat_trace
 DAY = 86400
@@ -653,6 +660,657 @@ class RawSessionReceiptTest(CoverageFixture):
         ask(2)
         marker = self.state / chat_trace.SESSIONS / ('claude-' + sha(OWN)[:24] + '.json')
         self.assertEqual(json.loads(marker.read_text(encoding='utf-8'))['covered'], 1)
+
+class ReceiptReader(unittest.TestCase):
+    def setUp(self):
+        self.vault = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (self.vault / 'receipts').mkdir()
+        self.db = sqlite3.connect(':memory:')
+        self.addCleanup(self.db.close)
+        self.db.executescript('''
+            CREATE TABLE records(id TEXT PRIMARY KEY, payload TEXT NOT NULL);
+            CREATE TABLE markdown_sources(id TEXT PRIMARY KEY, source TEXT NOT NULL);
+            CREATE INDEX source_lookup ON markdown_sources(source);
+            CREATE TABLE receipts(id TEXT PRIMARY KEY, payload TEXT NOT NULL);
+            CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT);
+        ''')
+        self.scans = []
+        self.db.set_trace_callback(lambda sql: self.scans.append(sql)
+                                  if sql == 'SELECT source FROM markdown_sources' else None)
+
+    def clear(self):
+        for table in ('records', 'markdown_sources', 'receipts', 'metadata'):
+            self.db.execute('DELETE FROM ' + table)
+
+    def record(self, source, **metadata):
+        self.db.execute('INSERT OR REPLACE INTO records VALUES (?,?)',
+                        (source, json.dumps({'source': source, **metadata})))
+        self.db.execute('INSERT OR REPLACE INTO markdown_sources VALUES (?,?)', (source, source))
+
+    def setting(self, key, values):
+        self.db.execute('INSERT INTO metadata VALUES (?,?)', (key, json.dumps(values)))
+
+    def receipt(self, number, ref='notes/public.md', session='selected'):
+        ident = f'event-{number:03d}'
+        event = {'event_id': ident, 'summary': ident, 'refs': [ref] if isinstance(ref, str) else ref,
+                 'created_at': '2026-10-31T12:00:00Z', 'session': session}
+        self.db.execute('INSERT INTO receipts VALUES (?,?)', (ident, json.dumps(event)))
+        path = self.vault / 'receipts' / (hashlib.sha256(ident.encode()).hexdigest() + '.md')
+        path.write_text('Synthetic receipt.\n', encoding='utf-8')
+        return path
+
+    def test_excluded_ancestors_in_any_spelling(self):
+        alias = unicodedata.normalize('NFD', 'ARÇLAR-i-ı')
+        self.setting(projections.EXCLUDED_DIRS_ROW, [dir_key('araclar'), dir_key('Arçlar-İ-I')])
+        below = ['araclar/arac.py', 'araclar/not.md', 'araclar/NOT.MD', 'araclar/veri.json', 'ARACLAR/alt/arac.sh',
+                 alias + '/NOT.MD', alias + '/ARAC.PY', alias + '\\veri.json']
+        beside = ['notlar/arac.py', 'notlar/not.md', 'araclar.md', 'notlar/araclar']
+        self.assertEqual(_hidden_ref_sources(self.db, below + beside), set(below))
+        self.db.execute('DROP TABLE markdown_sources')
+        self.assertEqual(_hidden_ref_sources(self.db, below), set(below))
+
+    def test_latest_skips_missing_refs_but_stops_after_a_bounded_walk(self):
+        live = 'notlar/genel.md'
+        self.record(live, visibility='internal')
+        (self.vault / 'notlar').mkdir()
+        (self.vault / live).write_text('Genel not.\n', encoding='utf-8')
+        self.receipt(0, live)
+        for number in range(1, 3001):
+            self.receipt(number, [live, f'eski/not-{number}.md'])
+            if number == 100:
+                self.assertEqual(next(latest_receipts(self.db, self.vault))[1]['event_id'], 'event-000')
+        with patch.object(projections, '_hidden_ref_sources', wraps=_hidden_ref_sources) as gate:
+            self.assertIsNone(next(latest_receipts(self.db, self.vault), None))
+        self.assertLessEqual(sum(len(call.args[1]) for call in gate.call_args_list), 3 * 1024)
+
+    def test_alias_scans_stay_bounded_across_hidden_batches(self):
+        for number in range(1000):
+            self.record(f'notes/{number}.md', visibility='private' if number else 'public')
+        for spelling, expected in [('notes/0.md', 'event-199'), ('notes/1.md', 'event-000'), ('NOTES/1.MD', 'event-000')]:
+            with self.subTest(spelling=spelling):
+                self.db.execute('DELETE FROM receipts')
+                for number in range(200):
+                    self.receipt(number, spelling if number else 'notes/0.md')
+                self.scans.clear()
+                _, event = next(latest_receipts(self.db, self.vault))
+                self.assertEqual(event['event_id'], expected)
+                self.assertLessEqual(len(self.scans), 1 if expected == 'event-199' else 5)
+
+    def test_privacy_and_sources_are_rechecked_after_each_yield(self):
+        changes = ('visibility', 'alias-index', 'unreadable', 'provenance',
+                   'excluded-directory', 'excluded-script', 'missing-source', 'symlink-source')
+        for change in changes:
+            with self.subTest(change=change):
+                self.clear()
+                self.record('notes/public.md', visibility='public')
+                if change not in ('alias-index', 'excluded-script'):
+                    self.record('vendor/target.md', visibility='public')
+                # First skip a private receipt so the first yielded public receipt
+                # comes from an expanded batch that also inspected the next target.
+                self.record('notes/hidden.md', visibility='private')
+                self.receipt(4, 'notes/hidden.md')
+                self.receipt(3)
+                target = self.receipt(2, 'VENDOR/TARGET.MD' if change == 'alias-index'
+                                      else 'vendor/target.py' if change == 'excluded-script' else 'vendor/target.md')
+                self.receipt(1)
+                reader = latest_receipts(self.db, self.vault)
+                self.assertEqual(next(reader)[1]['event_id'], 'event-003')
+                if change in ('visibility', 'alias-index'):
+                    self.record('vendor/target.md', visibility='private')
+                elif change == 'missing-source':
+                    target.unlink()
+                elif change == 'symlink-source':
+                    replacement = self.vault / 'replacement.md'
+                    replacement.write_text('Synthetic replacement.\n', encoding='utf-8')
+                    target.unlink()
+                    try:
+                        target.symlink_to(replacement)
+                    except OSError as exc:
+                        self.skipTest('Symlinks unavailable: ' + str(exc))
+                elif change.startswith('excluded-'):
+                    self.setting('index_excluded_dirs', ['vendor'])
+                else:
+                    self.setting({'unreadable': 'index_unreadable_sources',
+                                  'provenance': 'receipt_view_sources'}[change], ['vendor/target.md'])
+                self.assertEqual([event['event_id'] for _, event in reader], ['event-001'])
+
+    def test_sessions_order_and_missing_sources_stay_filtered(self):
+        self.record('notes/public.md', visibility='public')
+        self.receipt(5, session='other')
+        self.receipt(4).unlink()
+        self.receipt(3)
+        self.receipt(2, session='other')
+        self.receipt(1)
+        self.assertEqual([event['event_id'] for _, event in latest_receipts(
+            self.db, self.vault, {'selected'})], ['event-003', 'event-001'])
+
+    def test_private_and_untrusted_aliases_use_unicode_casefold(self):
+        source = 'knowledge/Özel-öğüşç-İ-ı-ß.md'
+        alias = 'KNOWLEDGE/öZEL-ÖĞÜŞÇ-i\u0307-ı-SS.MD'
+        for metadata in ({'visibility': 'private'}, {'trust': 'untrusted'}, {'trusted': False},
+                         {'status': 'untrusted'}, {'kind': 'untrusted'}):
+            with self.subTest(metadata=metadata):
+                self.record(source, **metadata)
+                self.assertEqual(_hidden_ref_sources(self.db, [source, alias]), {source, alias})
+
+    def test_private_and_unreadable_sources_are_hidden_under_every_spelling(self):
+        pairs = (('case', 'knowledge/ozel.md', 'KNOWLEDGE/OZEL.MD'),
+            ('nfc-nfd', 'knowledge/Özel.md', unicodedata.normalize('NFD', 'knowledge/Özel.md')),
+            ('İ-i', 'knowledge/İstanbul.md', 'knowledge/istanbul.md'), ('I-ı', 'knowledge/Işık.md', 'knowledge/ışık.md'),
+            ('ı-i', 'knowledge/ısı.md', 'knowledge/isi.md'),)
+        for name, source, alias in pairs:
+            for state in ('private', 'unreadable', 'public'):
+                with self.subTest(name=name, state=state):
+                    self.clear()
+                    if state == 'unreadable':
+                        self.setting('index_unreadable_sources', [source])
+                    else:
+                        self.record(source, visibility=state)
+                    for refs in ([alias], [alias, source]):
+                        self.assertEqual(_hidden_ref_sources(self.db, refs), set() if state == 'public' else set(refs))
+
+    def test_alias_lookup_works_while_a_caller_iterates_the_same_connection(self):
+        # SQLite cannot register a function while a statement is open on the connection.
+        self.record('knowledge/ozel.md', visibility='private')
+        self.db.execute('INSERT INTO receipts VALUES (?,?)', ('r', json.dumps({'refs': ['KNOWLEDGE/OZEL.MD']})))
+        for ident in 'stuv':  # the cursor reads one row ahead: later calls run with it still open
+            self.db.execute('INSERT INTO receipts VALUES (?,?)', (ident, json.dumps({'refs': ['knowledge/yok.md']})))
+        hidden = [_hidden_ref_sources(self.db, json.loads(payload)['refs'])
+                  for (payload,) in self.db.execute('SELECT payload FROM receipts ORDER BY id')]
+        self.assertEqual(hidden, [{'KNOWLEDGE/OZEL.MD'}] + [set()] * 4)
+
+    def test_existing_receipt_alias_is_hidden_without_sync_or_rewrite(self):
+        (self.vault / 'knowledge').mkdir()
+        (self.vault / 'knowledge/ozel.md').write_text('Synthetic private note.\n', encoding='utf-8')
+        self.record('knowledge/ozel.md', visibility='private')
+        self.receipt(1, 'KNOWLEDGE/OZEL.MD')
+        before = self.db.execute('SELECT payload FROM receipts').fetchall()
+        self.assertEqual(list(latest_receipts(self.db, self.vault)), [])
+        item, = recent_receipts(self.db, vault=self.vault, today=date(2026, 10, 31))['items']
+        self.assertEqual((item['refs'], item['refs_withheld']), ([], {'private': 1, 'missing': 0}))
+        self.assertEqual(self.db.execute('SELECT payload FROM receipts').fetchall(), before)
+
+    def test_large_ref_batch_only_withholds_private_aliases(self):
+        visibilities = ({'visibility': 'private'}, {}, {'visibility': 'internal'}, {'visibility': 'public'})
+        refs, hidden = ['knowledge/missing.md'], set()
+        for number in range(505):
+            source = 'knowledge/note-%d.md' % number
+            metadata = visibilities[number % 4]
+            self.record(source, **metadata)
+            refs += [source, source.upper()]
+            if metadata.get('visibility') == 'private':
+                hidden.update(refs[-2:])
+        self.assertEqual(_hidden_ref_sources(self.db, refs), hidden)
+
+class ReceiptHeadTest(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.vault, self.state = root / 'vault', root / 'state'
+        (self.vault / 'receipts').mkdir(parents=True)
+        for ref in ('one.md', 'two.md'):
+            (self.vault / ref).write_text('Public control.', encoding='utf-8')
+        self.engine = load_module().SyncEngine(self.vault, self.state)
+        self.addCleanup(self.engine.store.close)
+        self.db = sqlite3.connect(self.state / 'memory.sqlite3')
+        self.addCleanup(self.db.close)
+
+    def add(self, ident, stamp='2026-05-06T00:00:00Z', *, ref='one.md', session='alpha', legacy=False):
+        event = dict(event_id=ident, created_at=stamp, session=session, harness='claude',
+                     refs=[ref], summary='Claim for ' + ident)
+        path = self.vault / 'receipts' / (hashlib.sha256(ident.encode()).hexdigest() + '.md')
+        path.write_text(projections.render_receipt(event), encoding='utf-8')
+        if legacy:
+            self.change('INSERT OR REPLACE INTO receipts VALUES (?,?)', ident, json.dumps(event))
+        return path
+
+    def change(self, statement, *values):
+        with self.db:
+            self.db.execute(statement, values)
+
+    def sync(self):
+        self.assertEqual(self.engine.sync(full=True)['status'], 'succeeded')
+
+    def latest(self, sessions=None, *, reads=None):
+        loaded = []
+        original = json.loads
+
+        def decode(payload, *args, **kwargs):
+            obj = original(payload, *args, **kwargs)
+            if isinstance(obj, dict) and 'event_id' in obj and 'summary' in obj:
+                loaded.append(obj['event_id'])
+            return obj
+        with patch.object(projections.json, 'loads', decode):
+            result = projections.current_receipt(self.db, self.vault, self.state, sessions)
+        if reads is not None:
+            self.assertEqual(len(loaded), reads)
+        return result[1]['event_id'] if result else None
+
+    def test_warm_session_loads_one_claim_even_for_equal_instants(self):
+        for i in range(40):
+            self.add(f'b-{i:03d}')
+        self.add('c', '2026-05-05T22:00:00-02:00', session='beta')
+        self.add('z', '2026-05-06T01:59:59.999999+02:00')
+        self.add('a', '2026-05-06T00:00:00')
+        self.sync()
+        self.db.execute('PRAGMA query_only=ON')
+        self.assertEqual(self.latest(reads=1), 'c')
+        self.assertEqual(self.latest({'beta'}, reads=1), 'c')
+        self.assertEqual(self.latest({'alpha'}), 'b-039')
+        self.assertIsNone(self.latest(set()))
+
+    def test_old_writer_replay_edit_and_forget_invalidate_even_before_sync(self):
+        self.add('initial')
+        self.sync()
+        self.add('z-last', legacy=True)
+        self.assertEqual(self.latest(), 'z-last')
+        self.sync()
+        self.assertEqual(self.latest(reads=1), 'z-last')
+        raw, = self.db.execute("SELECT payload FROM receipts WHERE id='initial'").fetchone()
+        self.change("UPDATE receipts SET payload=? WHERE id='initial'", raw.replace('2026-05-06', '2026-05-07'))
+        self.assertEqual(self.latest(), 'initial')
+        self.add('initial', legacy=True)
+        self.assertEqual(self.latest(), 'z-last')
+        self.sync()
+        self.change("DELETE FROM receipts WHERE id='z-last'")
+        self.assertEqual(self.latest(), 'initial')
+        self.assertFalse(self.db.execute("SELECT 1 FROM metadata WHERE key='receipt_head_v1'").fetchone())
+
+    def test_private_changed_removed_and_quarantined_heads_do_not_shadow_other_work(self):
+        self.add('earlier')
+        head = self.add('newest', ref='two.md')
+        self.sync()
+        self.assertEqual(self.latest(reads=1), 'newest')
+        other = self.vault / 'two.md'
+        original = other.read_bytes()
+        other.write_text('---\nvisibility: private\n---\nNo longer visible.', encoding='utf-8')
+        self.assertEqual(self.latest(), 'earlier')
+        other.write_bytes(original)
+        self.assertEqual(self.latest(reads=1), 'newest')
+        raw = head.read_bytes()
+        head.write_bytes(raw.replace(b'"internal"', b'"private"'))
+        self.assertEqual(self.latest(), 'earlier')
+        head.unlink()
+        self.assertEqual(self.latest(), 'earlier')
+        head.write_bytes(raw)
+        self.change("INSERT INTO receipt_view_receipts VALUES ('newest')")
+        self.assertEqual(self.latest(), 'earlier')
+
+    def test_a_receipt_from_a_clock_that_ran_ahead_is_not_the_latest(self):
+        now = 1_778_000_000  # 2026-05-05
+        with patch.object(projections.time, 'time', lambda: now + 365 * 86400):
+            self.add('earlier', '2026-05-04T10:00:00Z')
+            self.add('wrong-year', '2027-05-05T10:00:00Z')
+            self.sync()
+            self.assertEqual(self.latest(), 'wrong-year')
+        with patch.object(projections.time, 'time', lambda: now):
+            self.assertEqual(self.latest(), 'earlier')  # the stored hint still names the other one
+            self.add('today', '2026-05-05T16:00:00Z')
+            self.engine.sync(full=True)  # reports the stored sync time in the future once
+            self.assertEqual(self.latest(reads=1), 'today')
+            self.assertEqual(self.latest({'alpha'}), 'today')
+        with patch.object(projections.time, 'time', lambda: now - 7 * 365 * 86400):
+            self.assertIsNotNone(self.latest())  # a clock that runs behind still shows a receipt
+
+    def test_rollback_corrupt_or_missing_hints_and_disabled_trigger_are_safe(self):
+        self.add('earlier')
+        self.sync()
+        query = "SELECT value FROM metadata WHERE key='receipt_head_v1'"
+        restored, = self.db.execute(query).fetchone()
+        self.add('newest')
+        self.sync()
+        hint, = self.db.execute(query).fetchone()
+        self.assertRegex(hint, r'^[0-9]+:[0-9a-f]{64}$')
+        with self.assertRaises(RuntimeError), self.db:
+            self.db.execute("DELETE FROM receipts WHERE id='newest'")
+            self.assertEqual(self.latest(), 'earlier')
+            raise RuntimeError('abort')
+        self.assertEqual(self.latest(reads=1), 'newest')
+        older = self.db.execute("SELECT rowid FROM receipts WHERE id='earlier'").fetchone()[0]
+        for bad in ('', 'not a locator', str(older) + ':' + hint.split(':')[1], restored):
+            with self.subTest(hint=bad):
+                self.change("UPDATE metadata SET value=? WHERE key='receipt_head_v1'", bad)
+                self.assertEqual(self.latest(), 'newest')
+                self.sync()  # a full sync repairs it
+                self.assertEqual(self.latest(reads=1), 'newest')
+        self.change("DELETE FROM metadata WHERE key='receipt_head_v1'")
+        self.assertEqual(self.latest(), 'newest')
+        self.sync()
+        self.change('DROP TRIGGER invalidate_receipt_head_insert')
+        self.add('z-new', legacy=True)
+        self.assertEqual(self.latest(), 'z-new')
+        self.sync()
+        self.assertEqual(self.latest(reads=1), 'z-new')
+
+    def test_hint_does_not_extend_candidate_or_reference_budget(self):
+        self.add('earlier')
+        path = self.add('newest')
+        self.sync()
+        path.unlink()
+        with patch.object(projections, 'LATEST_RECEIPT_CANDIDATES', 1):
+            self.assertIsNone(self.latest())
+        with patch.object(projections, 'LATEST_RECEIPT_REFS', 3):
+            self.assertIsNone(self.latest())
+        self.assertEqual(self.latest(), 'earlier')
+
+
+TOKEN = 'github_pat_' + 'A1b2C3d4E5' * 4
+
+def session_key(raw):
+    return hashlib.sha256(raw.encode('utf-8')).hexdigest()[:24]
+
+class ReceiptCliTest(InstalledVault):
+    NAME = 'Beyin Ölçüm'
+
+    @classmethod
+    def setUpClass(cls):
+        cls._temp = ScratchDirectory(prefix='v3-receipt-cli-')
+        cls.addClassCleanup(cls._temp.cleanup)
+        cls.root = Path(cls._temp.name).resolve()
+        cls.vault = cls.root / cls.NAME
+        cls.vault.mkdir()
+        cls.state = cls.root / 'state'
+        cls.env = isolated_env(cls.root / 'home')
+        cls.env['BEYIN_UPDATES_OFF'] = '1'
+        done = install_here(cls.vault, cls.state, cls.env, repeated=False)
+        if done.returncode:
+            raise AssertionError(done.stderr.decode('utf-8', errors='replace'))
+        notes = cls.vault / 'notes'
+        notes.mkdir(parents=True, exist_ok=True)
+        for name in ('ilk.md', 'ikinci.md'):
+            (notes / name).write_text('# Kaynak\n', encoding='utf-8')
+        cls._prepared = PreparedFolder(cls.root)
+
+    def setUp(self):
+        self._prepared.restore()
+
+    def beyin(self, *args, payload=None, env=None, cwd=None, run=run_here):
+        return run(self.vault / 'beyin.py', args, cwd or self.vault, env or self.env, payload)
+
+    def cli(self, *args, **options):
+        return self.beyin('receipt', *args, **options)
+
+    def submit(self, *args, **options):
+        result = self.cli(*args, **options)
+        self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8'))
+        return json.loads(result.stdout)
+
+    def saved(self, event_id):
+        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
+            row = db.execute('SELECT payload FROM receipts WHERE id=?', (event_id,)).fetchone()
+        self.assertIsNotNone(row)
+        return json.loads(row[0])
+
+    def test_embedded_receipt_preserves_caller_output_encoding(self):
+        cli = load_script(Path(__file__).resolve().parents[1] / 'scripts/beyin_v3.py')
+        for encoding in ('ascii', 'cp1252'):
+            with self.subTest(encoding=encoding):
+                with closing(io.TextIOWrapper(io.BytesIO(), encoding=encoding, errors='backslashreplace')) as stdout, \
+                     closing(io.TextIOWrapper(io.BytesIO(), encoding=encoding, errors='backslashreplace')) as stderr:
+                    before = (stdout.encoding, stdout.errors, stderr.encoding, stderr.errors)
+                    with patch.object(sys, 'stdout', stdout), patch.object(sys, 'stderr', stderr), \
+                         patch.object(sys, 'stdin', io.StringIO()):
+                        result, code = cli.main(['--vault', str(self.vault), '--state', str(self.state),
+                            'receipt', '--event-id', 'embedded-' + encoding,
+                            '--summary', 'Ölçüm kaydedildi. Öğrenilen: yok', '--ref', 'notes/ilk.md'], return_result=True)
+                    self.assertEqual((code, result['status']), (0, 'succeeded'))
+                    self.assertEqual((stdout.encoding, stdout.errors, stderr.encoding, stderr.errors), before)
+                    self.assertEqual((stdout.buffer.getvalue(), stderr.buffer.getvalue()), (b'', b''))
+
+    def test_flags_file_and_stdin_give_the_same_receipt(self):
+        payload = {'event_id': 'same-payload', 'summary': 'Doğrulandı.\nÖğrenilen: yok',
+                   'refs': ['notes/ikinci.md', 'notes/ilk.md'], 'session': 'claude-session'}
+        flags = self.submit('--harness', 'claude', '--session', payload['session'],
+                            '--event-id', payload['event_id'], '--summary', payload['summary'],
+                            '--ref', payload['refs'][0], '--ref', payload['refs'][1])
+        saved = self.saved(payload['event_id'])
+        self.assertEqual({key: value for key, value in saved.items() if key != 'created_at'},
+                         dict(payload, harness='claude'))
+        source = self.vault / flags['source']
+        original = source.read_bytes()
+        receipt_json = self.root / 'receipt.json'
+        receipt_json.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
+        self.assertEqual(self.submit('--harness', 'claude', '--file', receipt_json), flags)
+        self.assertEqual(self.submit('--harness', 'claude', payload=payload), flags)
+        self.assertEqual(self.saved(payload['event_id']), saved)
+        self.assertEqual(source.read_bytes(), original)
+
+    def test_long_raw_session_uses_the_checkpoint_key_in_flags_and_json(self):
+        # #1415 uses the same session id as checkpoint.
+        raw = 'local-' + 'ab' * 32
+        payload = {'event_id': 'long-session', 'summary': 'Synthetic result', 'refs': ['notes/ilk.md'], 'session': raw}
+
+        def submit(**changes):
+            return self.submit('--harness', 'hermes', '--file', '-', payload=dict(payload, **changes))
+        result = self.submit('--harness', 'hermes', '--session', raw,
+                             '--event-id', payload['event_id'], '--summary', payload['summary'],
+                             '--ref', payload['refs'][0])
+        self.assertEqual(self.saved(payload['event_id'])['session'], session_key(raw))
+        self.assertEqual(submit(), result)
+        self.assertEqual(submit(session=session_key(raw)), result)
+        accepted = 'a_b-' * 16
+        submit(event_id='session-at-limit', session=accepted)
+        self.assertEqual(self.saved('session-at-limit')['session'], accepted)
+        submit(event_id='session-over-limit', session=accepted + 'z')
+        self.assertEqual(self.saved('session-over-limit')['session'], session_key(accepted + 'z'))
+
+    def test_raw_channel_session_joins_its_checkpoint_and_learning_candidate(self):
+        raw = 'telegram:42'
+        checkpoint = self.root / 'checkpoint.json'
+        checkpoint.write_text(json.dumps({'receipt': {'event_id': 'from-checkpoint', 'summary': 'Synthetic result',
+                                                      'refs': ['notes/ilk.md']}}), encoding='utf-8')
+        done = self.beyin('checkpoint', '--file', checkpoint, '--harness', 'hermes', '--session', raw)
+        self.assertEqual(json.loads(done.stdout)['steps']['receipt'], 'succeeded', done.stdout)
+        staged = self.beyin('learn', '--candidate', 'Synthetic lesson', '--source', 'notes/ikinci.md', '--session', raw)
+        self.assertEqual(staged.returncode, 0, staged.stderr.decode('utf-8'))
+        result = self.submit('--harness', 'hermes', '--session', raw, '--event-id', 'bare',
+                             '--summary', 'Synthetic result', '--ref', 'notes/ikinci.md')
+        self.assertEqual(self.saved('bare')['session'], session_key(raw))
+        self.assertEqual(self.saved('from-checkpoint')['session'], session_key(raw))
+        self.assertEqual(result.get('candidates_resolved'), 1)
+        for blank in ('', '  ', 5):
+            with self.subTest(session=blank):
+                refused = self.cli('--harness', 'hermes', '--file', '-', payload={
+                    'event_id': 'blank', 'summary': 'Synthetic result', 'refs': ['notes/ilk.md'], 'session': blank})
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn('invalid receipt session', (refused.stdout + refused.stderr).decode('utf-8'))
+
+    def test_summary_text_is_saved_as_written(self):
+        turkish = 'İş tamamlandı; çığ ve şüphe kontrol edildi.\nDoğrulama: geçti.\nÖğrenilen: yok'
+        literal = r'Doğrulandı.\nÖğrenilen: yok'
+        mixed = 'İlk satır.\r\nİkinci satır.\nÖğrenilen: yok'
+        for event, text, saved in (('turkish', turkish, turkish), ('literal-backslash-n', literal, literal)):
+            with self.subTest(event):
+                result = self.submit('--event-id', event, '--summary', text, '--ref', 'notes/ilk.md')
+                self.assertEqual(self.saved(event)['summary'], saved)
+                self.assertIn((saved + '\n').encode('utf-8'), (self.vault / result['source']).read_bytes())
+        # Windows PowerShell 5.1 `Set-Content -Encoding UTF8` and `Out-File` write a BOM.
+        for event, raw, saved in (('line-endings', mixed.encode('utf-8'), mixed.replace('\r\n', '\n')),
+                                  ('bom', b'\xef\xbb\xbf' + turkish.encode('utf-8'), turkish)):
+            with self.subTest(event):
+                summary_file = self.root / 'özet.txt'
+                summary_file.write_bytes(raw)
+                self.submit('--event-id', event, '--summary-file', summary_file, '--ref', 'notes/ilk.md')
+                self.assertEqual(self.saved(event)['summary'], saved)
+        self.submit('--file', '-', payload={'event_id': 'line-endings', 'summary': mixed, 'refs': ['notes/ilk.md']})
+
+    def test_an_input_file_that_is_not_utf8_is_named(self):
+        ansi = self.root / 'ansi.txt'
+        ansi.write_bytes('Toplantı özeti şöyle'.encode('cp1254'))
+        before = snapshot(self.vault)
+        flags = ['--event-id', 'ansi', '--summary-file', ansi, '--ref', 'notes/ilk.md']
+        for command, option in ((['receipt', *flags], '--summary-file'),
+                                (['chat-trace', 'write', '--harness', 'claude', '--session', 'a' * 24,
+                                  '--file', ansi], '--file')):
+            # Outside the vault the secret check reads the file first.
+            for cwd in (self.vault, self.root):
+                with self.subTest(command=command[0], outside=cwd == self.root):
+                    result = self.beyin(*command, cwd=cwd)
+                    self.assertEqual(result.returncode, 1)
+                    error = json.loads(result.stdout.decode('utf-8') or result.stderr.decode('utf-8'))
+                    self.assertEqual(error['error'], 'Utf8InputError', error)
+                    self.assertIn(f'{option} {ansi} is not valid UTF-8', error['message'])
+        self.assertEqual(snapshot(self.vault), before)
+
+    def test_harness_and_session_come_from_flag_then_payload_then_environment(self):
+        stdin, codex = ('--file', '-'), ('--harness', 'codex')
+        file = ('--file', self.root / 'receipt.json')
+        antigravity = {'harness': 'antigravity', 'session': 'ag-session-1'}
+        in_claude = session_key('synthetic-claude')
+        cases = (  # name, inside a Claude shell, arguments, payload fields (None: flags), harness, session
+            ('flags', False, (), None, 'codex', None),
+            # A bare receipt in a Claude-only shell is that session's receipt (#212, #368).
+            ('flags-in-claude', True, (), None, 'claude', in_claude),
+            ('flags-codex-in-claude', True, codex, None, 'codex', None), ('json', False, stdin, {}, 'codex', None),
+            ('json-in-claude', True, stdin, {}, 'claude', in_claude),
+            ('json-flag-codex-in-claude', True, (*codex, *stdin), {}, 'codex', None),
+            ('json-codex-in-claude', True, stdin, {'harness': 'codex'}, 'codex', None),
+            ('json-claude-in-claude', True, stdin, {'harness': 'claude'}, 'claude', in_claude),
+            ('json-session-in-claude', True, stdin, {'session': 'manual'}, 'codex', 'manual'),
+            ('json-antigravity-bare', False, (), antigravity, 'antigravity', 'ag-session-1'),
+            ('json-antigravity-dash', False, stdin, antigravity, 'antigravity', 'ag-session-1'),
+            ('json-antigravity-file', False, file, antigravity, 'antigravity', 'ag-session-1'),
+            ('json-flag-wins', False, ('--harness', 'claude', *stdin), {'harness': 'antigravity'}, 'claude', None),)
+        for name, claude, args, fields, harness, session in cases:
+            with self.subTest(name):
+                env = dict(self.env, CLAUDE_CODE_SESSION_ID='synthetic-claude') if claude else self.env
+                wanted = {'event_id': name, 'summary': 'Doğrulandı.\nÖğrenilen: yok', 'refs': ['notes/ilk.md']}
+                if fields is None:
+                    result = self.submit(*args, '--event-id', name, '--summary', wanted['summary'],
+                                         '--ref', 'notes/ilk.md', env=env)
+                else:
+                    payload = dict(wanted, **fields)
+                    file[1].write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
+                    result = self.submit(*args, env=env, payload=None if args is file else payload)
+                wanted['harness'] = harness
+                if session:
+                    wanted['session'] = session
+                saved = self.saved(name)
+                saved.pop('created_at')
+                self.assertEqual(saved, wanted)
+                self.assertIn(f'"harness": "{harness}"', (self.vault / result['source']).read_text(encoding='utf-8'))
+
+    def test_json_payload_without_a_required_field_or_object_says_so(self):
+        good = {'event_id': 'alan', 'summary': 'Öğrenilen: yok', 'refs': ['notes/ilk.md']}
+        cases = [({k: v for k, v in good.items() if k != name}, 'event id and summary required')
+                 for name in ('event_id', 'summary')]
+        cases += [(value, 'receipt payload must be a JSON object') for value in (['alan'], 'alan', 5)]
+        for harness in ((), ('--harness', 'codex')):
+            for payload, message in cases:
+                with self.subTest(payload=payload, harness=harness):
+                    before = snapshot(self.vault)
+                    result = self.cli(*harness, '--file', '-', payload=payload)
+                    self.assertEqual(result.returncode, 1, result.stdout.decode('utf-8'))
+                    self.assertEqual(json.loads(result.stderr.decode('utf-8')),
+                                     {'error': 'ValueError', 'message': message})
+                    self.assertEqual(snapshot(self.vault), before)
+        self.submit('--file', '-', payload=good)
+
+    def test_help_lists_file_and_link_options(self):
+        help_text = self.cli('--help').stdout
+        for flag in (b'--summary-file', b'--link'):
+            self.assertIn(flag, help_text)
+
+    def test_wrong_flags_exit_two_and_write_nothing(self):
+        event, summary, ref = ('--event-id', 'wrong'), ('--summary', 'Summary'), ('--ref', 'notes/ilk.md')
+        summary_file, session = ('--summary-file', 'unused.txt'), ('--session', 'session')
+        cases = [((*summary, *ref), b'--event-id is required'),
+                 ((*event, *ref), b'--summary or --summary-file is required'),
+                 ((*event, *summary, *summary_file, *ref), b'use exactly one of --summary and --summary-file'),
+                 ((*event, *summary), b'--ref is required')]
+        for flag in (event, summary, summary_file, ref, session):
+            cases.append((flag[:1], flag[0].encode()))
+            cases.extend((('--file', path, *flag), b'--file cannot be combined') for path in ('-', 'receipt.json'))
+        before = snapshot(self.vault), snapshot(self.state)
+        for args, message in cases:
+            result = self.cli(*args)
+            self.assertEqual((result.returncode, result.stdout), (2, b''), args)
+            self.assertIn(message, result.stderr, args)
+            self.assertEqual((snapshot(self.vault), snapshot(self.state)), before)
+
+    def test_links_name_external_results_beside_vault_refs(self):
+        pull = 'https://github.com/avenoxai/avenoxbeyin/pull/320#issuecomment-1'
+        flags = self.submit('--harness', 'claude', '--event-id', 'linked', '--summary', 'PR açıldı.',
+                            '--ref', 'notes/ilk.md', '--link', pull, '--link', 'http://örnek.test/a:b', '--link', pull)
+        saved = self.saved('linked')
+        self.assertEqual(saved['links'], [pull, 'http://örnek.test/a:b'])  # kept in order, once each
+        self.assertEqual(saved['refs'], ['notes/ilk.md'])
+        self.assertIn(pull, (self.vault / flags['source']).read_text(encoding='utf-8'))
+        payload = {'event_id': 'linked', 'summary': 'PR açıldı.', 'refs': ['notes/ilk.md'],
+                   'links': [pull, 'http://örnek.test/a:b']}
+        self.assertEqual(self.submit('--harness', 'claude', '--file', '-', payload=payload), flags)
+        changed = self.cli('--harness', 'claude', '--file', '-', payload=dict(payload, links=[pull]))
+        self.assertNotEqual(changed.returncode, 0)
+        self.assertIn('collision', changed.stderr.decode('utf-8') + changed.stdout.decode('utf-8'))
+        recap = self.beyin('recap')
+        self.assertEqual(recap.returncode, 0, recap.stderr.decode('utf-8'))
+        item = next(item for item in json.loads(recap.stdout)['items'] if item['source'] == flags['source'])
+        self.assertEqual(item['links'], saved['links'])
+        (self.state / 'memory.sqlite3').unlink()
+        rebuilt = self.beyin('sync')
+        self.assertEqual(rebuilt.returncode, 0, rebuilt.stderr.decode('utf-8'))
+        self.assertEqual(self.saved('linked')['links'], saved['links'])
+
+        plain = self.submit('--event-id', 'no-links', '--summary', 'Öğrenilen: yok', '--ref', 'notes/ilk.md')
+        self.assertNotIn('links', self.saved('no-links'))
+        self.assertNotIn('"links"', (self.vault / plain['source']).read_text(encoding='utf-8'))
+
+    def test_unsafe_links_are_refused_and_nothing_is_written(self):
+        cases = [[link] for link in (
+            'notes/ilk.md', 'ftp://example.com/a', 'javascript:alert(1)', 'https://user:pw@example.com/',
+            'https://example.com/a b', 'https://example.com/\x07', 'https:///no-host',
+            'https://example.com/?token=' + TOKEN, 'https://example.com/' + 'a' * 2048)]
+        cases.append(['https://example.com/' + str(n) for n in range(21)])
+        before = snapshot(self.vault)
+        for links in cases:
+            with self.subTest(link=links[0][:40], count=len(links)):
+                flags = [part for link in links for part in ('--link', link)]
+                result = self.cli('--event-id', 'unsafe', '--summary', 'Özet', '--ref', 'notes/ilk.md', *flags)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(snapshot(self.vault), before)  # no receipt source; state may hold a first sync
+
+    def test_synced_links_have_the_same_secret_and_count_gate(self):
+        cases = [['https://example.com/?token=' + TOKEN], ['https://example.com/?token=' + TOKEN.replace('_', '%5F')],
+            ['https://example.com/' + str(n) for n in range(21)],]
+        receipts = self.vault / 'receipts'
+        receipts.mkdir(exist_ok=True)
+        for index, links in enumerate(cases):
+            ident = 'remote-unsafe-' + str(index)
+            path = receipts / (hashlib.sha256(ident.encode()).hexdigest() + '.md')
+            data = {'kind': 'receipt', 'event_id': ident, 'harness': 'codex', 'refs': ['notes/ilk.md'],
+                    'links': links, 'visibility': 'internal', 'created_at': '2026-10-12T12:00:00+00:00'}
+            path.write_text('---\n' + json.dumps(data) + '\n---\nRemote outcome\n', encoding='utf-8')
+        before = snapshot(receipts)
+        result = self.beyin('sync')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['status'], 'degraded')
+        self.assertEqual(snapshot(receipts), before)
+        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM receipts').fetchone()[0], 0)
+        recap = self.beyin('recap')
+        self.assertNotIn(TOKEN.encode(), recap.stdout)
+        self.assertEqual(json.loads(recap.stdout)['items'], [])
+
+    def test_an_invalid_json_harness_writes_neither_vault_nor_state(self):
+        unused = self.root / 'unused-state'
+        before = snapshot(self.vault)
+        for bad in ('', None, 123, ['claude'], 'unknown-client', 'manual'):
+            payload = {'event_id': 'bad-harness', 'harness': bad, 'summary': 'Özet', 'refs': ['notes/ilk.md']}
+            for options in ((), ('--state', unused)):
+                with self.subTest(harness=bad, options=options):
+                    result = self.beyin(*options, 'receipt', '--file', '-', payload=payload)
+                    self.assertEqual(result.returncode, 1, result.stderr.decode('utf-8'))
+                    self.assertEqual(json.loads(result.stderr),
+                                     {'error': 'ValueError', 'message': 'invalid receipt harness'})
+                    self.assertFalse(unused.exists())
+                    self.assertEqual(snapshot(self.vault), before)
+
+    def test_explicit_harness_reports_state_failure_before_reading_json(self):
+        state = self.root / 'blocked-state'
+        state.write_bytes(b'not a directory')
+        result = self.beyin('--state', state, 'receipt', '--harness', 'claude', '--file', self.root / 'missing.json')
+        self.assertEqual(result.returncode, 1, result.stderr.decode('utf-8'))
+        self.assertEqual(json.loads(result.stderr)['error'], 'FileExistsError')
+
 
 if __name__ == '__main__':
     unittest.main()
