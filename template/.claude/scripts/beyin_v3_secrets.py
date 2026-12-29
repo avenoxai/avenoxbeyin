@@ -322,7 +322,7 @@ def _is_prose_token(match):
     value = match.group("value")
     line, empty = _own_line(value), _ENV_EMPTY.match(match.string, match.end())
     if _ENV_REFERENCE.fullmatch(line + ")" if empty else line) and not _ENV_DEFAULT.match(match.string, (empty or match).end()):
-        rest = _own_line(match.string[empty.end():empty.end() + 256].partition("\n")[0]) if empty else ""
+        rest = _own_line(match.string[empty.start():empty.start() + 256].partition("\n")[0]) if empty else ""
         return not _GENERATED.search(rest)  # getenv("NAME", "")  # old: Qz7mKv2Lp9
     if (_is_user_name(match, value) or match.re.pattern == _UNDERSCORE_SOURCE and
             (_is_masked(value) or _is_template(value.strip("\\" + _VALUE_MARKS).rstrip('.,;:!?)')))):
