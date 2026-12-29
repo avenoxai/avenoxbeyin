@@ -1063,17 +1063,13 @@ def _archive_private(text):
     from beyin_v3 import effective_visibility
     from beyin_v3_sync import parse
     # The front matter exactly as sync delimits it, so both read the same metadata.
-    lines = text.splitlines(keepends=True)
-    if not lines or lines[0].lstrip('\ufeff').strip() != '---':
+    lines = text.lstrip('\ufeff').splitlines(keepends=True)
+    marks = [i for i, line in enumerate(lines) if line.strip() == '---'][:2]
+    if marks[:1] != [0] or len(marks) < 2:
         return False
-    end = next((i for i in range(1, len(lines)) if lines[i].strip() == '---'), None)
-    if end is None:
-        return False
-    try:
-        metadata, _ = parse(''.join(lines[:end + 1]))
-    except (ValueError, TypeError, RecursionError):
-        return False
-    return effective_visibility(metadata) == 'private'
+    with suppress(ValueError, TypeError, RecursionError):
+        return effective_visibility(parse(''.join(lines[:marks[1] + 1]))[0]) == 'private'
+    return False
 
 
 def _archive_in_conflict(text):
@@ -1225,6 +1221,10 @@ def _compact_lock(target, timeout=10.0, step=0.1):
             handle.close()
 
 
+def _stopped(status, reason):
+    return {'status': status, 'reason': reason, 'files': {}}
+
+
 def compact(vault, state, dry_run=False, now=None, protected_owners=None, overrides=None):
     if overrides is not None and not dry_run:
         raise ValueError('overrides are only supported in dry_run mode')
@@ -1234,16 +1234,18 @@ def compact(vault, state, dry_run=False, now=None, protected_owners=None, overri
         return {'status': 'off', 'part': 'seed/companion', 'files': {}}
     target = directory(vault, strict=True)
     if target is None:
-        return {'status': 'needs_attention', 'reason': 'Multiple companion directories; nothing moved.', 'files': {}}
+        return _stopped('needs_attention', 'Multiple companion directories; nothing moved.')
     configured, valid = read_limits(state)
     if not valid:
         # The user chose limits that can no longer be read; moving text by the defaults
         # could archive far more than they wanted.
         return {'status': 'needs_attention', 'files': {}, 'limits_file': 'invalid',
                 'reason': 'companion-limits.json in the runtime state is invalid; nothing moved. Fix or remove it first.'}
+
+    def run():
+        return _compact_files(vault, target, configured, dry_run, now, state, protected_owners, overrides)
     if dry_run:
-        return _compact_files(vault, target, configured, dry_run=True, now=now, state=state,
-                              protected_owners=protected_owners, overrides=overrides)
+        return run()
     # The lock lives beside the files it protects: an uninitialized vault must not gain a folder for it.
     if not target.is_dir():
         return {'status': 'within_limit', 'directory': target.relative_to(vault).as_posix(), 'files': {},
@@ -1253,17 +1255,16 @@ def compact(vault, state, dry_run=False, now=None, protected_owners=None, overri
         try:
             guard.enter_context(vault_locked(vault))
         except NoteConflict as exc:
-            return {'status': 'conflict', 'reason': str(exc), 'files': {}}
+            return _stopped('conflict', str(exc))
         except (OSError, ValueError) as exc:
-            return {'status': 'needs_attention', 'reason': 'cannot acquire note lock: ' + str(exc), 'files': {}}
+            return _stopped('needs_attention', 'cannot acquire note lock: ' + str(exc))
         try:
             with _compact_lock(target):
-                return _compact_files(vault, target, configured, dry_run=False, now=now, state=state,
-                                      protected_owners=protected_owners)
+                return run()
         except TimeoutError as exc:
-            return {'status': 'conflict', 'reason': str(exc), 'files': {}}
+            return _stopped('conflict', str(exc))
         except _LockError as exc:
-            return {'status': 'needs_attention', 'reason': str(exc), 'files': {}}
+            return _stopped('needs_attention', str(exc))
 
 
 def _compact_files(vault, target, configured, dry_run=False, now=None, state=None,
