@@ -1034,6 +1034,8 @@ _VOWEL_LOSS = {
 # kurdu (also "set up"), kanadı (also "bled") and yoğurdu (also "kneaded").
 _VOWEL_LOSS.update((word, word[:-1] + "t") for word in ("kagid kilid sened aded armud simid gecid maksad yurd umud "
                                                         "umid cild vucud taahhud mevcud").split())
+# kağıda is kağıd+a, not kağı+da. senede stays out (also "in a year"); adede, yurda, umuda and cilde need no help.
+_SOFTENED_DATIVES = frozenset("kagida kilide armuda simide gecide maksada vucuda taahhude mevcuda".split())
 # Only the suffix distinguishes devri from devre and devrim.
 _VOWEL_LOSS_AFTER = {
     "devr": ("devir", frozenset(("i", "in", "iniz"))),
@@ -1098,6 +1100,9 @@ def _stem(word):
     while len(word) >= 5:
         # The name itself ends in a locative suffix.
         if word == "claude":
+            break
+        if word in _SOFTENED_DATIVES:
+            word = word[:-1]
             break
         for suffix, floor, gate in _SUFFIXES_BY_LAST.get(word[-1], ()):
             if not word.endswith(suffix):

@@ -74,6 +74,8 @@ class TurkishStemTest(unittest.TestCase):
             'senet senedi senedini', 'adet adedi adedini', 'armut armudu', 'simit simidi', 'geçit geçidi',
             'maksat maksadı', 'yurt yurdu yurdun yurda', 'umut umudu umudum', 'ümit ümidi', 'cilt cildi cildim',
             'vücut vücudu vücudum', 'taahhüt taahhüdü taahhüdünü', 'mevcut mevcudu',
+            'kağıt kağıda kağıdaydı', 'kilit kilide', 'armut armuda', 'simit simide', 'geçit geçide', 'maksat maksada',
+            'vücut vücuda', 'taahhüt taahhüde', 'mevcut mevcuda', 'adet adede', 'umut umuda', 'ümit ümide', 'cilt cilde',
             'sistem sisteme', 'durum duruma', 'platform platforma', 'alarm alarma', 'prompt promptu',
             'backend backendi', 'trend trendi', 'build buildi', 'minimal minimali', 'anahtar anahtarı',
             'sınır sınırı', 'claude claudenin',
@@ -108,7 +110,7 @@ class TurkishStemTest(unittest.TestCase):
             'göster göstermek', 'çalıştır çalıştırıyor', 'değiştir değiştirir', 'çalış çalışıyor', 'göster gösterdi',
             'çalıştır çalışır', 'çalıştı çalışmak', 'gönderdi göndermek', 'değiştirdi değiştirmek',
             'çalışıyor çalışmıyor', 'çalışıyor çalışma', 'başladı başlamayacak', 'güncelledi güncellemeyecek',
-            'dert derdi', 'kurt kurdu', 'kanat kanadı', 'yoğurt yoğurdu', 'senet sene', 'kilit kilo',
+            'dert derdi', 'kurt kurdu', 'kanat kanadı', 'yoğurt yoğurdu', 'senet sene', 'senet senede', 'kilit kilo',
             'izin iz', 'izinli izin', 'devri devrim', 'karnı karne', 'emri Emre', 'tepe tepki', 'bitki biten', 'etki eten',
             'aralarındaki ara', 'aramızdaki aramız', 'aranızdaki aranız', 'içlerindeki içler', 'dışardaki dışarı',
             'yukardaki yukarı', 'içerdeki içeri', 'ilerdeki ileri', 'sendeki send', 'bendeki bend',
@@ -379,6 +381,10 @@ class TurkishRetrievalTest(VaultTestCase):
         self.notes(kapi='Kilit değişti, yedeği komşuda.', cilt='Cilt için doktor nemlendirici önerdi.')
         self.answers('kapi', 'kilidin yedeği kimde')
         self.answers('cilt', 'cildim için ne önermişti')
+        self.notes(davetiye='Davetiye için kalın kağıt seçildi, 300 lira tuttu.', aidat='Aidat 900 lira, senede iki kez.')
+        self.answers('davetiye', 'kağıda kaç lira verdik')
+        self.answers('kapi', 'kilide yedek yaptırdık mı')
+        self.answers('aidat', 'senede kaç lira aidat')
 
     def test_one_hyphenated_word_does_not_pass_the_two_term_gate(self):
         # #430
