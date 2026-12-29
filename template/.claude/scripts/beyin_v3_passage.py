@@ -66,15 +66,57 @@ _NUMBERED = re.compile(r"(?<![a-z0-9])([a-z]{2,})[ _#-]{0,2}(?=0?([1-9][0-9]?)(?
                        r"(?<![a-z0-9.,/:-])0?([1-9][0-9]?)\. ?([a-z]{2,})(?![a-z0-9])")
 
 
+def _case_number(match):
+    # Keep months (2026/12) and school years (2026/2027) as ordinary date words.
+    number = match[2] or match[3]
+    if number and int(number) > 12 and int(number) != int(match[1]) + 1:
+        return f"{match[1]}/{number}"
+
+
+def case_focus(text, query, width):
+    """An exact span and the query to use if ordinary passage scoring still applies."""
+    folded = _fold(query)
+    wanted = {case for match in _FILE_NUMBER.finditer(folded) if (case := _case_number(match))}
+    if len(wanted) != 1:
+        return None, query
+    about = _FILE_NUMBER.sub(lambda m: " " if _case_number(m) in wanted else m[0], folded)
+    terms = _tokens(about) - STOPWORDS
+    best, score, competing = None, -1, False
+    radius = min(width, BLOCK_TARGET) // 2
+    for match in re.finditer(_FILE_NUMBER.pattern, text, re.I):
+        start, end = match.span()
+        # Keep raw offsets, but reject adjoining letters and decomposed accents as the folded index does.
+        if any(c.isalnum() or unicodedata.combining(c) for c in text[max(0, start - 1):start] + text[end:end + 1]):
+            continue
+        number = _case_number(match)
+        if not number:
+            continue
+        if number not in wanted:
+            competing = True
+            continue
+        if not terms:
+            return match.span(), query
+        center = (start + end) // 2
+        nearby = _tokens(text[max(0, center - radius):center + radius])
+        if (hits := len(terms & nearby)) > score:
+            best, score = match.span(), hits
+            if hits == len(terms):
+                break
+    # A number in a title can otherwise beat the answer in a note about just one case.
+    if best and not competing and score < len(terms) and len(terms & _tokens(text)) > score:
+        return None, about
+    return best, query
+
+
 def _folded_identifiers(text):
     out = {f"{day}.{month[:3]}" for day, month in _DAY.findall(text)}.union(_SYMBOL.findall(text), _GROUPED.findall(text))
     out.update(f"{int(day or first)}.{_MONTHS[int(month or second) - 1]}" for month, day, first, second in _DATED.findall(text))
     out.update(f"{_stem(word or after)}:{number or first}" for word, number, first, after in _NUMBERED.findall(text))
     for match in _FILE_NUMBER.finditer(text):
-        # Keep months (2026/12) and school years (2026/2027) as ordinary date words.
-        number = match[2] or match[3]
-        if not number or int(number) > 12 and int(number) != int(match[1]) + 1:
-            out.add(f"{match[1]}/{number}" if number else match[0])
+        if not match[1]:
+            out.add(match[0])
+        elif case := _case_number(match):
+            out.add(case)
     # ADR-0007 and ADR0007 are one code.
     return out | {code.replace("-", "") for code in _IDENTIFIER.findall(text.replace("\u2010", "-"))}
 
