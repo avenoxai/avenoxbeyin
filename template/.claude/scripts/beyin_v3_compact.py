@@ -800,7 +800,14 @@ def decisions(text, moved_lines, checkpoint_cards=False):
     lines = LINE.findall(text.removeprefix('\ufeff'))
     moved = set(moved_lines)
     rows = _moved_card_lines(lines, moved, checkpoint_cards)
-    return [(heading, _decision_block(lines, index, line, moved, dated=not checkpoint_cards))
+    # A dated thread heading owns its body, including lines that begin with dates.
+    card_lines = set()
+    if not checkpoint_cards:
+        for block in blocks(lines, 'Threads.md'):
+            if block['level']:
+                card_lines.update(range(block['start'], block['end']))
+    return [(heading, _decision_block(lines, index, line, moved,
+                                      dated=not checkpoint_cards and index not in card_lines))
             for index, heading, line in rows if DECISION.match(lines[index])]
 
 

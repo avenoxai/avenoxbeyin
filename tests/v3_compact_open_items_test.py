@@ -535,6 +535,15 @@ class OpenItemReadingTest(CarryBase):
                 found = compact_module.decisions(text, result['moved_lines'])
                 self.assertEqual([line for _, line in found], [decision])
 
+    def test_a_date_continues_a_decision_inside_a_dated_thread_heading(self):
+        first = '**Decision:** First payment on 1 October 2026,'
+        continuation = '15 October 2026 is the second payment.'
+        text = in_topic('#### 2026-09-20: Plan\n' + first + '\n' + continuation
+                        + '\n#### 2026-09-21: Review\n#### 2026-09-22: Current')
+        result = compact_module.plan(text, 'Threads.md', 1, 'Archive: x.md', now=NOW)
+        found = compact_module.decisions(text, result['moved_lines'])
+        self.assertEqual(found, [('#### 2026-09-20: Plan', first + ' ' + continuation)])
+
     def test_a_date_can_still_continue_a_card_or_an_indented_decision(self):
         first = '**Karar:** İlk ödeme 1 Ekim 2026,'
         continuation = '15 Ekim 2026 ikinci ödeme.'
