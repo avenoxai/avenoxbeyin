@@ -47,6 +47,14 @@ class WorkspaceCase(unittest.TestCase):
 
 
 class WorkspacesTest(WorkspaceCase):
+    def test_dry_run_never_creates_or_rebinds_a_workspace(self):
+        self.put("notes/focus/topic.md", "# Topic")
+        args = ("workspace", "create", "focus", "--source", "notes/focus", "--dry-run")
+        result = self.command(*args, code=1)
+        self.assertIn("--dry-run", result["message"])
+        self.assertFalse(self.registry.exists())
+        self.assertFalse(self.scopes.exists())
+
     def test_concurrent_creates_preserve_both_workspaces(self):
         save = workspaces._save_registry
         writing, competing = Event(), Event()
