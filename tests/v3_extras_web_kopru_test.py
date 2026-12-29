@@ -975,5 +975,33 @@ class AyristirTest(WebKopruCase):
                                  [("2026-12-24", "Sera", ["İki teklif - biri pahalı", "Proje: ikinci aşama"],
                                    "Sipariş ver")])
 
+
+class DotBulletTest(WebKopruCase):
+    HEAD = "tarih: 2026-12-24\nproje: Sera\ntur: karar\nbaslik: Vana\n"
+    HEAD_TR = "tarih: 2026-12-24\nproje: Sera\ntür: karar\nbaşlık: Vana\n"
+
+    def bullet_notes(self, block):
+        return self.ayristir("[BEYIN-NOTU]\n" + block + "\n[/BEYIN-NOTU]\n")["notes"]
+
+    def test_a_dot_bullet_is_a_list_item_like_a_dash(self):
+        notes = self.bullet_notes(self.HEAD + "ozet:\n• Bir\n• İki\nkararlar:\n• Üç\n")
+        self.assertEqual(len(notes), 1)
+        self.assertEqual(notes[0]["ozet"], ["Bir", "İki"])
+        self.assertEqual(notes[0]["kararlar"], ["Üç"])
+
+    def test_the_same_list_reads_the_same_whatever_the_field_names_are_spelled(self):
+        for head in (self.HEAD, self.HEAD_TR):
+            with self.subTest(head=head):
+                notes = self.bullet_notes(head + "ozet:\n• Bir\n• İki\n")
+                self.assertEqual(len(notes), 1)
+                self.assertEqual(notes[0]["ozet"], ["Bir", "İki"])
+
+    def test_a_dot_bullet_in_front_of_a_field_is_a_field(self):
+        notes = self.bullet_notes("• tarih: 2026-12-24\n• proje: Sera\n• tur: karar\n"
+                                  "• baslik: Vana\n• ozet:\n• Bir\n")
+        self.assertEqual(len(notes), 1)
+        self.assertEqual((notes[0]["baslik"], notes[0]["ozet"]), ("Vana", ["Bir"]))
+
+
 if __name__ == "__main__":
     unittest.main()
