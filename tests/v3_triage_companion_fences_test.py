@@ -291,6 +291,13 @@ class SummaryTest(CompanionCase):
                     legacy = [line for line in fence if not line.startswith('###')]
                     self.assertEqual(self.count(newline.join([*legacy, '**Durum:** 🟢 Aktif'])), 1)
 
+    def test_indented_example_and_legacy_status_around_a_top_level_boundary(self):
+        text = ('## Active Threads\n### First\n- Notes\n  ## Closed Threads\n### Second\n'
+                '# Kapalı Konular\n### Old\n## Açık konular\n### Third\n')
+        self.assertEqual(self.open_counts(text), (3, 3))
+        self.assertEqual(self.count('# Threads\n**Status:** active\n# Closed Threads\n'
+                                    '**Status:** active\n## Devam Edenler\n**Durum:** aktif\n'), 2)
+
     def test_closed_sections_hold_no_open_topic_without_an_active_heading(self):
         for heading, status in (('Closed Threads', '**Status:** active'), ('Kapalı Konular', '**Durum:** 🟢 Aktif')):
             with self.subTest(heading=heading):
