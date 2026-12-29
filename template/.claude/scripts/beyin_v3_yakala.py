@@ -1395,7 +1395,9 @@ def capture(vault, url=None, text=None, files=(), why='', app=None, title=None, 
         raise ValueError('Gecersiz yakalama kimligi.')
     with _WindowsCommitLock(vault):
         folder = inbox(vault, state)
-        existing = _inbox_cards(folder)
+        needs_scan = bool(capture_id or (url or '').strip()
+                          or (isinstance(text, str) and re.fullmatch(r'https?://\S+', text.strip(), re.I)))
+        existing = _inbox_cards(folder) if needs_scan else ()
         if capture_id:
             # Check replay before validating the payload. Reuse this scan for URL matching.
             checked = []

@@ -316,6 +316,13 @@ class YakalaUnitTest(YakalaCase):
         with self.assertRaises(ValueError):
             yakala.finish(self.vault, note['id'], ['knowledge/concepts/yok.md'])
 
+    def test_capture_plain_text_skips_inbox_scan(self):
+        yakala.capture(self.vault, text='İlk not.')
+        with patch.object(yakala, '_inbox_cards', wraps=yakala._inbox_cards) as scan_spy:
+            created = yakala.capture(self.vault, text='İkinci düz metin.')
+        self.assertEqual(created['status'], 'yakalandi')
+        self.assertEqual(scan_spy.call_count, 0)
+
     def test_web_clipper_body_keeps_page_headings_and_card_sections(self):
         article = ('Giriş paragrafı. ' * 15 + '\n\n## Kurulum\n\nİlk adım.\n\n```md\n## kod içinde başlık\n```\n\n'
                    'Setext başlık\n=============\n\n# Tek diyez\n\n## Kaynaklar ve Şifre Arşivi\n\nSon cümle.')
