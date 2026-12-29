@@ -891,6 +891,16 @@ class NamedPathTest(unittest.TestCase):
             with self.subTest(powershell=command):
                 self.assertEqual(shell_edits.markdown_tokens(command, powershell=True), tokens)
 
+    def test_powershell_here_strings_keep_commands_outside_each_block(self):
+        command = ('@"\nnot\n"@ | Out-File notes/gunluk.md -Encoding "utf8"\n'
+                   "$text=@'\nOut-File docs/example.md\n'@; Set-Content 'notes/Next Step.md' $text")
+        self.assertCountEqual(shell_edits.markdown_tokens(command, powershell=True),
+                              ['notes/gunluk.md', 'notes/Next Step.md'])
+        script = "pwsh -Command @'\nAdd-Content notes/inline.md value\n'@"
+        self.assertIn('notes/inline.md', shell_edits.markdown_tokens(script, powershell=True))
+        unfinished = 'Set-Content notes/before.md text\n' + '@"\n' * 16000
+        self.assertEqual(shell_edits.markdown_tokens(unfinished, powershell=True), ['notes/before.md'])
+
     def test_powershell_double_quotes_treat_backtick_not_backslash_as_escape(self):
         self.assertEqual(
             shell_edits.markdown_tokens(r'Set-Location "Kasa Adim\"; Add-Content "İş Notu.md" x', powershell=True),
