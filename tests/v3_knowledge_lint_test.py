@@ -105,6 +105,11 @@ class HeadingLinkTest(LintVault):
              '[t](b.md#Toplantı%20bütçe)')],
          ('[[b#Toplantı]]', '[[b#toplantı-bütçe]]', '[[b#Sonra#Kira]]', '[[b#Kira#Kararlar]]', '[[b#Kararlar#Yok]]',
           '[[b#!!]]')),
+        ('comments in parent and child headings', '# Plan <!-- taslak -->\n## Takvim\n'
+         '### Ocak <!-- tarih -->\n# Sonuç\n## Şubat\n',
+         ('[[b#Plan]]', '[[b#Plan#Takvim]]', '[[b#Takvim#Ocak]]', '[[b#Plan#Ocak]]',
+          '[[b#Plan#Takvim#Ocak]]'),
+         ('[[b#Plan#Şubat]]', '[[b#Sonuç#Ocak]]', '[[b#Takvim#Plan#Ocak]]', '[[b#Plan#Plan#Ocak]]')),
         ('block ids', 'Sonuç burada. ^olcum-1\n\n- madde\n\n^Liste\n\n2^10 ve a^b\n\n`kod ^satirici`\n\n'
          '```\nörnek ^kod\n```\n',
          ('[[b#^olcum-1]]', '![[b#^liste]]', '[Ölçüm](b.md#^olcum-1)'),
