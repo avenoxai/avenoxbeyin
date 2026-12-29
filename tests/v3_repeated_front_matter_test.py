@@ -21,11 +21,13 @@ from unittest.mock import Mock, patch
 from v3_package_helpers import ROOT, isolated_env, patient_hook, temp_has_change_time
 from v3_product_test import InstalledVault, VaultCase
 import note_generator as gen
-import graf_kontrol as graf
 
 SCRIPTS = ROOT / 'template/.claude/scripts'
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
+if str(ROOT / 'scripts') not in sys.path:
+    sys.path.append(str(ROOT / 'scripts'))
+import graf_kontrol as graf
 
 import beyin_v3 as core
 import beyin_v3 as runtime
