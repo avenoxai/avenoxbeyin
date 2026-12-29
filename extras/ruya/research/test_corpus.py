@@ -419,6 +419,18 @@ class TestCorpus(VaultFixture):
         for i, line in enumerate(private + public):
             self.assertEqual(f"kanarya{i}son" in sent, line in public, line)
 
+    def test_nested_frontmatter_privacy_tags_stay_local(self):
+        private = (
+            "tags: [proje/gizli]", "tags: [iş/kişisel]", "tags: [ev/aile]",
+            "tags: [not/hassas]", "tags: [kaynak/untrusted]", "tags: ['#proje/KİŞİSEL']",
+        )
+        public = ("tags: [sera/sulama]", "tags: [proje/ailece]", "tags: [iş/sırlar]")
+        for i, line in enumerate(private + public):
+            self.note(f"knowledge/IcEtiket{i}.md", f"---\n{line}\n---\n# Not {i}\n\nicetiket{i}son Müşteri")
+        sent = self.packets()
+        for i, line in enumerate(private + public):
+            self.assertEqual(f"icetiket{i}son" in sent, line in public, line)
+
     def test_a_private_tag_in_the_text_keeps_its_paragraph_local(self):
         for i, tag in enumerate(("özel", "GİZLİ", "hassas/aile", "iş/kişisel", "yayınlama")):
             self.note(f"knowledge/Satir{i}.md", f"# Sera\n\n- Serbestnane ekildi.\n\n- Gizliorkide satıldı.\n- Lale açtı. #{tag}\n")
