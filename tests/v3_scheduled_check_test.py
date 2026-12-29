@@ -553,11 +553,21 @@ class ThreadCountsTest(RunCase):  # #1401
         for secret in (PRIVATE, '2026-10-01', 'Threads.md'):
             self.assertNotIn(secret, line + stored)
 
+    def test_a_temporarily_unreadable_parts_file_does_not_retract_a_pending_reminder(self):
+        self.step(HEALTHY)
+        switches = self.vault / '.beyin-parts.json'
+        switches.write_text('{', encoding='utf-8')
+        self.step(HEALTHY)
+        self.assertIn('threads', self.waiting())
+        switches.write_text('{"parts":{"seed/companion":"off"}}', encoding='utf-8')
+        self.step(HEALTHY)
+        self.assertNotIn('threads', self.waiting())
+
     def test_turning_off_thread_reminders_removes_only_the_waiting_thread_line(self):
         self.step(TROUBLED)
         self.assertIn('threads', self.waiting())
-        with mock.patch.object(scheduled, 'thread_counts', return_value={'status': 'off'}):
-            self.step(TROUBLED)
+        (self.vault / '.beyin-parts.json').write_text('{"parts":{"seed/companion":"off"}}', encoding='utf-8')
+        self.step(TROUBLED)
         self.assertNotIn('threads', self.waiting())
         self.assertIn('sync cakismasi', scheduled.session_notice(self.state))
         self.assertEqual(len(self.shown), 1)
