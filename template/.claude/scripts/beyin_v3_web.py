@@ -247,7 +247,12 @@ class Core:
 
     def _eligible(self, store, records):
         from beyin_v3_index import exclusions, path_excluded, root_keys
-        keys, report = exclusions(self.state, self.vault)
+        try:
+            keys, report = exclusions(self.state, self.vault)
+        except RecursionError as exc:
+            raise WebError(503, 'Dizin gizlilik ayarları okunamadı.') from exc
+        if report and report.get('error'):
+            raise WebError(503, 'Dizin gizlilik ayarları okunamadı.')
         roots = root_keys(report)
         return store._eligible('internal', records=[r for r in records if not path_excluded(r['source'], keys, roots)])
 

@@ -564,6 +564,25 @@ class WebPrivacyTest(WebFixture):
             with self.assertRaises(web.WebError):
                 self.core.record(ident)
 
+    def test_broken_index_exclusions_fail_closed_across_web_views(self):
+        self.write('Terapi/seans.md', '---\nid: seans\ntitle: Seans\n---\nZambak konusmasi\n')
+        self.write('Bahce/sula.md', '---\nid: sula\ntitle: Bahce\n---\nZambak sulama\n')
+        self.core.run('sync')
+        for filename in ('index.json', 'index-root.json'):
+            for bad in ('{broken', '[' * 10000 + '0' + ']' * 10000):
+                with self.subTest(filename=filename, bad=bad[:10]):
+                    (self.state / filename).write_text(bad, encoding='utf-8')
+                    for path in ('ara?q=Zambak', 'gorevler', 'kayit?id=seans', 'gozden-gecir'):
+                        error = self.api(path, status=503)
+                        self.assertNotIn('Zambak', str(error))
+                        self.assertNotIn('seans', str(error))
+            (self.state / filename).unlink()
+        (self.state / 'index.json').write_text(
+            json.dumps({'schema': 1, 'excluded_dirs': ['Terapi']}), encoding='utf-8')
+        self.assertEqual([item['id'] for item in self.api('ara?q=Zambak')['sonuclar']], ['sula'])
+        self.assertEqual(self.api('kayit?id=sula')['id'], 'sula')
+        self.api('kayit?id=seans', status=404)
+
     def test_an_excluded_folder_does_not_use_up_the_result_list(self):
         for number in range(web.SEARCH_LIMIT + 5):
             self.write(f'Terapi/s{number}.md', f'---\ntitle: Kiraz {number}\n---\nKiraz kiraz\n')
