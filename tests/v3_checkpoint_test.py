@@ -309,6 +309,22 @@ class CheckpointTest(CheckpointFixture):
         self.assertEqual(self.save(request, session="elle")["steps"]["card"], "unchanged")
         self.assertEqual(self.card_text(), before)
 
+    def test_a_first_card_cut_off_after_the_note_is_still_this_sessions_card(self):
+        import beyin_v3_checkpoint
+        real, writes = beyin_v3_checkpoint._saved_keys, []
+
+        def killed_second(state, new=None):
+            if new:
+                writes.append(new)
+                if len(writes) == 2:
+                    raise KeyboardInterrupt
+            return real(state, new)
+        with patch.object(beyin_v3_checkpoint, "_saved_keys", killed_second), self.assertRaises(KeyboardInterrupt):
+            self.save({"card": {"label": "Teklif", "body": "Bir."}}, session="ilk")
+        self.last.write_text(self.card_text().replace("Bir.\n", "Bir.\nElle not.\n"), encoding="utf-8")
+        text = self.write_card("ilk", "İki.", "2026-11-22T10:00:00", "Teklif")
+        self.assertRegex(text, r"· Teklif \(önceki\) · [0-9a-f]{8}\nBir\.\nElle not\.\n")
+
     def _marked(self, session, label, body, now):
         """A card as 3.44 wrote it."""
         from beyin_v3_checkpoint import _step_key
