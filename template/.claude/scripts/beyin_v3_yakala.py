@@ -2697,15 +2697,18 @@ def _holds_link(line, link):
 
 
 def _list_blocks(lines):
-    """Outer list items with continuations and the insertion point before the first subheading."""
-    blocks, start, level, fence = [], None, 0, None
-    for index, line in enumerate([*lines, '#']):
+    """Outer items, insertion point and visible lines. Keep offsets into the original text."""
+    visible, fence = list(lines), None
+    for index, line in enumerate(lines):
         mark = re.match(r'\s*(```+|~~~+)', line)
         if fence:
-            if mark and mark[1].startswith(fence) and index < len(lines):
+            visible[index] = ''
+            if mark and mark[1].startswith(fence) and not line[mark.end():].strip():
                 fence = None
-            if index < len(lines):
-                continue
+        elif mark:
+            fence = mark[1]
+    blocks, start, level = [], None, 0
+    for index, line in enumerate([*visible, '#']):
         if not line.strip():
             continue
         indent = len(line.expandtabs(4)) - len(line.expandtabs(4).lstrip())
@@ -2718,11 +2721,9 @@ def _list_blocks(lines):
             blocks.append((start, end))
             start = None
         if heading:
-            return blocks, index
+            return blocks, index, visible
         if item and start is None:
             start, level = index, indent
-        if mark:
-            fence = mark[1]
 
 
 def _update_links(body, name, links, old):
@@ -2733,10 +2734,10 @@ def _update_links(body, name, links, old):
         gone = {start for start, end in _list_blocks(lines)[0] if end == start + 1 and lines[start][:2] == '- '
                 and lines[start][2:] in old and lines[start][2:] not in links}
         lines = [line for index, line in enumerate(lines) if index not in gone and (links or line != LOCAL_LINKS_NOTE)]
-        missing = ['- ' + link for link in links if not any(_holds_link(line, link) for line in lines)]
-        blocks, after = _list_blocks(lines)
+        blocks, after, visible = _list_blocks(lines)
+        missing = ['- ' + link for link in links if not any(_holds_link(line, link) for line in visible)]
         ends = [end for start, end in blocks if any(
-            _LIST_ITEM.match(line) and re.search(r'https?://', line, re.I) for line in lines[start:end])]
+            _LIST_ITEM.match(line) and re.search(r'https?://', line, re.I) for line in visible[start:end])]
         if ends:
             after = ends[-1]
         elif missing and any(line.strip() for line in lines):
