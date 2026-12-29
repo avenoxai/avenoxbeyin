@@ -228,7 +228,7 @@ _STATEMENT_PASSWORD = _pattern(
 # (| **şifre** | `V` |, | Wi-Fi şifresi | V |).
 _TABLE_ROW = _pattern(
     r"""(?i)(?<!\\)\|""" + _SPACE + r"""*(?:[^|\r\n\\]{1,60}?[ \t])?[*_~\x60]{0,6}""" + _NAME_START + r"""(?=\w)(?P<name>"""
-    + _SECRET_NAME + r""")[*_~\x60]{0,6}:?[*_~\x60]{0,6}""" + _SPACE + r"""*\|""" + _SPACE
+    + _SECRET_NAME + r""")(?:""" + _QUALIFIER + r""")?[*_~\x60]{0,6}:?[*_~\x60]{0,6}""" + _SPACE + r"""*\|""" + _SPACE
     + r"""*(?P<redact>(?:\\{1,8}\||(?!\\{1,8}(?-i:[nrt]))[^|\s]){8,512})(?=""" + _SPACE
     + r"""*(?:\||\r|\n|\Z|(?-i:\\{1,8}[nr])))""")
 # A label on its own line and its value alone below it: a list item after `Label:`, or anything under a heading
@@ -981,7 +981,7 @@ def _is_flag_text(raw, attached):
 _SHELL_VARIABLE = _pattern(r"\$(?:[A-Z_][A-Z0-9_]*|[a-z_]+)")
 _PASSWORD_APP = _pattern(r"(?i)1password(?:['\u2019][a-zçğıöşü]{1,12})?")  # where it is kept: 1Password'de
 _WEB_ADDRESS = _pattern(r"(?i)<?[a-z][a-z0-9+.-]{1,20}://")
-_ALGORITHM_NAME = r"(?i:argon2(?:id|i|d)|base(?:32|58|64)url|[a-z]{2,8}[0-9]{1,4}with[a-z]{2,8})"
+_ALGORITHM_NAME = r"(?i:argon2(?:id|i|d)|base(?:32|58|64)url|sha[0-9]{3}sum|[a-z]{2,8}[0-9]{1,4}with[a-z]{2,8})"
 _TABLE_WORD = _pattern(
     r"[A-Za-z]*[0-9]{0,4}|[0-9]+[A-Za-z]{0,3}|[0-9]{2}T[0-9]{2}|" + _ALGORITHM_NAME)
 
