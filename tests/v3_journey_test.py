@@ -435,6 +435,32 @@ class PublicationTest(JourneyCase):
 
 
 class CollectTest(unittest.TestCase):
+    def test_commented_card_in_active_section_does_not_count_as_closed(self):
+        lines = (
+            '## Active Threads',
+            '<!--',
+            '### Eski taslak',
+            'Status: closed (2026-04-12)',
+            '-->',
+            '### Devam eden çalışma',
+            'Status: active',
+        )
+        self.assertEqual(list(journey._threads(lines)), [(None, False, None)])
+
+    def test_commented_heading_does_not_end_the_closed_section(self):
+        lines = (
+            '## Closed Threads',
+            '### İlk teslim',
+            'Closed: 2026-05-10',
+            '<!--',
+            '## Active Threads',
+            '-->',
+            '### İkinci teslim',
+            'Closed: 2026-06-15',
+        )
+        self.assertEqual(list(journey._threads(lines)),
+                         [(None, True, date(2026, 5, 10)), (None, True, date(2026, 6, 15))])
+
     def test_companion_pages_are_structural_in_either_unicode_form(self):
         for folder_form, form in (('NFC', 'NFC'), ('NFC', 'NFD'), ('NFD', 'NFC')):
             for name, structural in (('Arşiv/eski-oturum.md', True), ('Last-Session.md', True),
