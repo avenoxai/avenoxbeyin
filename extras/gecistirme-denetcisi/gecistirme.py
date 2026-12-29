@@ -58,8 +58,11 @@ def yargica_sor(metin):
     except subprocess.TimeoutExpired:
         if windows:  # claude.cmd'nin başlattığı node da ölmeli
             taskkill = os.path.join(os.environ.get('SystemRoot') or r'C:\Windows', 'System32', 'taskkill.exe')
-            subprocess.run([taskkill, '/F', '/T', '/PID', str(surec.pid)], capture_output=True,
-                           creationflags=subprocess.CREATE_NO_WINDOW)
+            try:
+                subprocess.run([taskkill, '/F', '/T', '/PID', str(surec.pid)], capture_output=True,
+                               creationflags=subprocess.CREATE_NO_WINDOW, timeout=10)
+            except (OSError, subprocess.TimeoutExpired):
+                surec.kill()
         else:
             os.killpg(surec.pid, signal.SIGKILL)
         surec.wait()

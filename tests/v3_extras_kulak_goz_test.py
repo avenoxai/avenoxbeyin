@@ -468,5 +468,14 @@ class ErrorMessageTest(Base):
             self.assertIn("HATA: Eski kare silinemedi",
                           self.main_error("kare", video, "2", "--is", self.root / "kareler"))
 
+    def test_sureci_bitir_taskkill_passes_timeout(self):
+        from unittest.mock import Mock
+        proc = Mock(pid=4242)
+        proc.poll.return_value = None
+        with (patch.object(kg.os, "name", "nt"),
+              patch.object(kg.subprocess, "run") as run):
+            kg.sureci_bitir(proc)
+        self.assertGreater(run.call_args.kwargs.get("timeout", 0), 0)
+
 if __name__ == "__main__":
     unittest.main()

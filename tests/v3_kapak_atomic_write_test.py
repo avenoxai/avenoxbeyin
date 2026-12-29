@@ -69,6 +69,18 @@ class KapakAtomicWriteTest(unittest.TestCase):
             uret.cmd_denetle(Namespace(klasor=str(self.root), json=False))
         self.assertNotIn('manifest.json okunamadı', err.getvalue())
 
+    def test_surec_oldur_taskkill_has_timeout_and_falls_back_to_kill(self):
+        import subprocess
+        from unittest.mock import Mock
+        proc = Mock(pid=4242)
+        proc.poll.return_value = None
+        with (patch.object(uret.os, 'name', 'nt'),
+              patch.object(uret.subprocess, 'run',
+                           side_effect=subprocess.TimeoutExpired('taskkill', 10)) as run):
+            uret.surec_oldur(proc)
+        self.assertGreater(run.call_args.kwargs.get('timeout', 0), 0)
+        proc.kill.assert_called_once()
+
 
 if __name__ == '__main__':
     unittest.main()

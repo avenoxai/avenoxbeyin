@@ -1028,10 +1028,10 @@ def surec_oldur(proc):
         if os.name == 'nt':
             # Tam yol: çıplak `taskkill` System32'den önce bulunduğun klasörde (not kasası) aranır.
             taskkill = os.path.join(os.environ.get('SystemRoot') or r'C:\Windows', 'System32', 'taskkill.exe')
-            subprocess.run([taskkill, '/F', '/T', '/PID', str(proc.pid)], capture_output=True, check=False)
+            subprocess.run([taskkill, '/F', '/T', '/PID', str(proc.pid)], capture_output=True, check=False, timeout=10)
         else:
             os.killpg(proc.pid, signal.SIGKILL)
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
         try:
             proc.kill()
         except OSError:

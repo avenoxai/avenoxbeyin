@@ -144,6 +144,21 @@ class GecistirmeDenetcisiTest(unittest.TestCase):
         self.assertEqual(self.calistir('--bilinmeyen'), '')
         self.assertEqual(self.olaylar(), [])
 
+    def test_taskkill_has_bounded_timeout_and_falls_back_to_kill(self):
+        proc = mock.Mock(pid=4242)
+        proc.communicate.side_effect = subprocess.TimeoutExpired('claude', 1)
+        with (mock.patch.object(gecistirme.shutil, 'which', return_value='claude'),
+              mock.patch.object(gecistirme.os, 'name', 'nt'),
+              mock.patch.object(gecistirme.subprocess, 'CREATE_NO_WINDOW', 0x08000000, create=True),
+              mock.patch.object(gecistirme.subprocess, 'Popen', return_value=proc),
+              mock.patch.object(gecistirme.subprocess, 'run',
+                                side_effect=subprocess.TimeoutExpired('taskkill', 10)) as run):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                gecistirme.yargica_sor('test')
+        self.assertGreater(run.call_args.kwargs.get('timeout', 0), 0)
+        proc.kill.assert_called_once()
+        proc.wait.assert_called_once()
+
 class KararTest(unittest.TestCase):
     def test_durduran_yargilar(self):
         for cikti in (DUR, DUR.replace('YOK', 'TAHMİN').replace('ARAYIS', 'ARAYIŞ'),

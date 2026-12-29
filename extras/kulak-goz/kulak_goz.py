@@ -819,7 +819,7 @@ def sureci_bitir(surec):
             if os.name == "nt":
                 # Tam yol: çıplak ad önce bulunduğun klasörde (not kasası) aranır.
                 taskkill = os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", "System32", "taskkill.exe")
-                subprocess.run([taskkill, "/F", "/T", "/PID", str(surec.pid)], capture_output=True, check=False)
+                subprocess.run([taskkill, "/F", "/T", "/PID", str(surec.pid)], capture_output=True, check=False, timeout=10)
             else:
                 surec.terminate()
             surec.wait(5)
