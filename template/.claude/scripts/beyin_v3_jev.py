@@ -233,10 +233,7 @@ def read_remote_policy(vault_root):
 
 
 def _policy_key(value):
-    """_scope_key plus Turkish i: casefold keeps ı and İ apart from i, so `kaldık` missed `KALDIK`.
-
-    Folding them together can only match more paths, which keeps more notes local.
-    """
+    """_scope_key plus ı as i (`kaldık` is `KALDIK`): it can only match more paths, which keeps more notes local."""
     return _scope_key(value).replace('i\u0307', 'i').replace('ı', 'i')
 
 
@@ -616,20 +613,13 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
         context = store.context_for(harness, query, project=project, strict=True, budget_chars=budget_chars)
         strict = _unclipped(context)
     known = {r['id'] for r in strict}
-    try:
-        from beyin_v3_passage import settings as passage_settings, _matches_keep, _path_key
-        config = passage_settings(store.state_dir)
-        exclude_prefixes = tuple(_path_key(p) for p in config.get('exclude', ()))
-        keep_prefixes = config.get('strict_keep', ())
-    except ImportError:
-        exclude_prefixes = ()
-        keep_prefixes = ()
-        _path_key = lambda s: str(s).lower()
+    from beyin_v3_passage import pool, settings as passage_settings, _matches_keep, _path_key
+    config = passage_settings(store.state_dir)
+    exclude_prefixes = tuple(_path_key(p) for p in config['exclude'])
+    keep_prefixes = config.get('strict_keep', ())
 
     def loose_admissible(record):
-        source = str(record.get('source', ''))
-        return (record['id'] not in known and not source.startswith(store.STRICT_EXCLUDE)
-                and not (exclude_prefixes and _path_key(source).startswith(exclude_prefixes)))
+        return record['id'] not in known and pool(store, [record], exclude=config['exclude'], superseded=())
 
     from beyin_v3_evidence import loose_passages, loose_delivery, delivered_size, card_excerpt as passage_card
     wider = dict(getattr(context, 'wider', {}))

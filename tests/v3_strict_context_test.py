@@ -141,6 +141,18 @@ class QuestionTest(SearchCase):
         self.assertIn('proj/İstanbul Arşivi/Kurallar.md', found)
         self.assertIn('kız/not.md', found)
 
+    def test_a_folder_is_left_out_as_a_turkish_reader_spells_it(self):
+        folders = ('Işık', 'IŞIK ARŞİVİ', unicodedata.normalize('NFD', 'İş Planı'))
+        for number, folder in enumerate(folders):
+            self.ingest(f'n{number}', f'Quartz rollback amber switch {number}.', f'{folder}/not.md')
+        query = 'quartz rollback switch'
+        for excluded, kept, left in (((), (), folders), (('ışık/',), (), folders[1:]), (('ışık arşivi/',), (), folders[:1] + folders[2:]),
+                                     (('İŞ PLANI/',), (), folders[:2]),
+                                     (('ışık',), ('ışık/not.md',), folders[:1] + folders[2:])):
+            with self.subTest(excluded=excluded, kept=kept):
+                self.config.write_text(json.dumps({'strict_exclude': excluded, 'strict_keep': kept}), encoding='utf-8')
+                self.assertEqual(sorted(self.sources(query, strict=True)), sorted(f'{folder}/not.md' for folder in left))
+
     def test_explicit_and_automatic_search(self):
         for query in ('is the budget approved', 'screenshot problem and deploy calendar'):
             self.assertIn('daily/2026-09-11.md', self.sources(query))
