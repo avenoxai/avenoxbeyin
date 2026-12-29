@@ -19,16 +19,19 @@ def inventory(notes):
             line = raw.strip()
             if fence:
                 wide = raw.expandtabs(4)
-                if line.startswith(fence) and not line.strip(fence[0]):
-                    fence = ""
+                indent = len(wide) - len(wide.lstrip()) - column
+                if not line or indent >= 0:
+                    if indent <= 3 and line.startswith(fence) and not line.strip(fence[0]):
+                        fence = ""
                     continue
-                if not line or len(wide) - len(wide.lstrip()) >= column:
-                    continue
+                # A dedent ends the list item. Parse this line outside its fence.
                 fence = ""
             mark = FENCE.match(raw)
             if mark:
                 fence, column = mark[2], len(mark[1].expandtabs(4)) if mark[1].strip() else 0
-            if not MARK.search(unicodedata.normalize("NFC", line)) or DONE.match(line):
+            # A checkbox can precede a fence, but its info string is code metadata.
+            candidate = raw[:mark.start(2)].strip() if mark else line
+            if not MARK.search(unicodedata.normalize("NFC", candidate)) or DONE.match(candidate):
                 continue
             tag = hashlib.sha256(f"{key}\0{n}\0{line}".encode()).hexdigest()[:16]
             items.append(dict(id=tag,source=key,line=n))

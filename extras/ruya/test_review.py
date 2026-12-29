@@ -87,6 +87,24 @@ class Review(unittest.TestCase):
             with self.subTest(opener=opener):
                 self.assertEqual(self.lines(f"{opener}\n{inner}\n- [ ] Örnek\n{closer}\n- [ ] Gerçek iş"),[5])
 
+    def test_fence_info_is_not_a_task_but_the_list_checkbox_still_is(self):
+        for fence in ("```", "~~~"):
+            for prefix, expected in (("", [4]), ("1. ", [4]), ("- [ ] ", [1, 4]), ("- [x] ", [4])):
+                with self.subTest(fence=fence, prefix=prefix):
+                    text = f"{prefix}{fence}todo\n   - [ ] Örnek\n   {fence}\n- [ ] Gerçek iş"
+                    self.assertEqual(self.lines(text), expected)
+
+    def test_fence_closer_indentation_is_relative_to_its_list_item(self):
+        for prefix, indent in (("", "    "), ("", "\t"), ("1. ", "    ")):
+            with self.subTest(prefix=prefix, indent=indent):
+                margin = " " * len(prefix)
+                text = (f"{prefix}```md\n{margin}{indent}```\n{margin}- [ ] Örnek\n"
+                        f"{margin}   ```\n- [ ] Gerçek iş")
+                self.assertEqual(self.lines(text), [5])
+
+    def test_a_fence_outside_a_list_starts_a_new_block(self):
+        self.assertEqual(self.lines("- ~~~md\n  örnek\n~~~\n- [ ] Örnek\n~~~\n- [ ] Gerçek iş"), [6])
+
     def test_code_that_opens_on_a_list_mark_ends_at_its_own_end(self):
         self.assertEqual(self.lines("1. ```bash\n   - [ ] Örnek\n   ```\n- [ ] Gerçek iş"),[4])
         self.assertEqual(self.lines("```md\n- ```\n- [ ] Örnek\n```\n- [ ] Gerçek iş"),[5])
