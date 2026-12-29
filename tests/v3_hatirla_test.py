@@ -649,6 +649,21 @@ class WindowCallbackTest(WindowCase):
             self.assertEqual(self.listing.items, [hatirla.row_text(self.result('yeni'))])
         self.run_window(script)
 
+    def test_copy_does_not_use_a_selection_from_another_query(self):
+        def script(w):
+            self.finish(w)  # initial refresh
+            self.ask(w, 'ilk')
+            self.finish(w)
+            w.type('son')
+            w.label('Kopyala').handlers['<Button-1>'](None)
+            self.assertEqual(self.copied, [])
+            self.assertEqual(self.listing.items, [])
+            w.key('<Return>')
+            self.finish(w)
+            w.label('Kopyala').handlers['<Button-1>'](None)
+            self.assertEqual(self.copied, ['son'])
+        self.run_window(script)
+
     def test_the_query_cannot_leave_through_copy_or_cut(self):
         def script(w):
             entry = w.widget(w.Entry)
