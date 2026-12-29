@@ -1322,5 +1322,24 @@ class YakalaWindowsRunTest(YakalaCase):
             yakala._run([str(tool), META_URL], timeout=60, cwd=self.work)
         self.assertFalse(self.marker.exists())
 
+class YakalaListingHeadFilterTest(YakalaCase):
+    def test_listing_with_status_skips_full_body_parse_for_other_cards(self):
+        waiting = yakala.capture(self.vault, text='bekleyen kart', state=self.state)
+        done = yakala.capture(self.vault, text='islenmis kart', state=self.state)
+        self.edit(self.vault / done['path'], durum='islendi')
+        (self.vault / INBOX / 'plain.md').write_text('---\ntitle: Sade not\n---\nGövde.\n', encoding='utf-8')
+        long_pad = 'x' * 620
+        (self.vault / INBOX / 'long-waiting.md').write_text(
+            f'---\ntur: yakala\naciklama: "{long_pad}"\ndurum: bekliyor\nbaslik: Uzun\n---\n\nGövde.\n',
+            encoding='utf-8')
+        with patch.object(yakala, 'read_card', wraps=yakala.read_card) as reader:
+            filtered = yakala.listing(self.vault, status='bekliyor', state=self.state)
+        self.assertEqual(sorted(c['id'] for c in filtered['kartlar']), sorted([waiting['id'], 'long-waiting']))
+        self.assertEqual(filtered['bekleyen'], 2)
+        read_names = {call.args[0].name for call in reader.call_args_list}
+        self.assertEqual(read_names, {Path(waiting['path']).name, 'long-waiting.md'})
+        self.assertEqual(len(yakala.listing(self.vault, state=self.state)['kartlar']), 3)
+
+
 if __name__ == '__main__':
     unittest.main()

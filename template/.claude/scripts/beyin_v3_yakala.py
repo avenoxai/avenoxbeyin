@@ -1195,12 +1195,20 @@ def write_card(path, meta, body):
     return _atomic_text(path, _dump(meta, body, original))
 
 
-def _inbox_cards(folder, names=()):
+def _inbox_cards(folder, names=(), status=None):
     if not folder.is_dir():
         return
     for path in sorted(folder.glob('*.md')):
         if names and path.stem not in names and path.name not in names:
             continue
+        if status:
+            try:
+                head = _card_head(path)
+            except OSError:
+                continue
+            head_status = _card_head_status(head)
+            if head_status is not None and head_status != status or head_status is None and '\n---' in head[3:]:
+                continue
         try:
             meta, body = read_card(path)
         except (OSError, ValueError):
@@ -3174,7 +3182,7 @@ def finish(vault, card_id, sources=(), summary=None, state=None):
 
 def listing(vault, status=None, state=None):
     rows = []
-    for card in cards(vault, state):
+    for card in _inbox_cards(inbox(vault, state), status=status):
         meta = card['meta']
         if status and meta.get('durum') != status:
             continue
