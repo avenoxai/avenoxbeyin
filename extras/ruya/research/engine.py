@@ -110,7 +110,7 @@ def eligible(result,refs,prior=()):
         elif not target or not set(ids+[target])<=refs.keys():reason='incomplete_reference'
         elif independent(refs,[*card['source_ids'],target])<2:reason='duplicate_or_derived'
         elif card['kind']=='skill' and independent(refs,research.positive_examples(
-                cand['success_ids'],card['counter_ids']))<2:
+                cand['success_ids'],card['counter_ids'],refs))<2:
             reason='no_two_independent_successes'
         elif re.search(r'(?i)https?://|[a-z]:[\\/]|@|<[^>]+>|(?:api[_ -]?key|password)\s*=|[\x00-\x08]',dumps(card)):
             reason='unsafe_output'
