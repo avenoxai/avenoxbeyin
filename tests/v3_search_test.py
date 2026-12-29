@@ -685,6 +685,41 @@ class SearchTest(unittest.TestCase):
             with self.subTest(query=query):
                 self.assertEqual(sorted(self.ids(query)), ["projeler/Alfa/Toplantı planı", "projeler/Beta/Toplantı planı"])
 
+    def test_matching_note_names_are_not_lost_to_a_reminder_that_mentions_them(self):
+        self.write("Alfa/Kira.md", "Ödeme günü cuma.")
+        self.write("Beta/Kira.md", "Dekont bankada.")
+        wanted = ["Alfa/Kira", "Beta/Kira"]
+        self.assertEqual(sorted(self.ids("Kira notuna bak")), wanted)
+
+        question = "Kira notunda ne yazıyor"
+        self.write("Yapılacaklar.md", question + "?")
+        self.assertEqual(sorted(self.ids(question)), wanted)
+        self.assertIn("Yapılacaklar", self.ids(question, False))
+        self.assertIn(self.ids(question, limit=1)[0], wanted)
+
+    def test_distinct_turkish_names_do_not_become_exact_matches_after_folding(self):
+        self.write("Banyo/Duş.md", "Musluk değişti.")
+        self.write("Günlük/Düş.md", "Denizde yüzüyordum.")
+        self.assertEqual(self.ids("Duş notuna bak"), ["Banyo/Duş"])
+        self.assertEqual(self.ids("DÜŞ notunu aç"), ["Günlük/Düş"])
+
+    def test_shared_note_names_keep_turkish_case_variants(self):
+        for left, right in (("KITAP", "kitap"), ("İzmir", "IZMIR"), ("DİYARBAKIR", "Diyarbakır")):
+            paths = ["A/" + left, "B/" + right]
+            for path in paths:
+                self.write(path + ".md", "Yeni kayıt.")
+            for name in (left, right):
+                with self.subTest(name=name):
+                    self.assertEqual(sorted(self.ids(name + " notuna bak")), paths)
+
+    def test_duplicate_name_check_uses_only_current_visible_titles_and_aliases(self):
+        self.write("A/Ev.md", "Ödeme 1 Nisan.", title="Kira")
+        self.write("B/Ofis.md", "Ödeme 5 Nisan.", aliases=["Kira"])
+        self.write("C/Kira.md", "Eski dekont.")
+        self.write("D/Kira.md", "Gizli.", visibility="private")
+        (self.vault / "C/Kira.md").rename(self.vault / "C/Eski.md")
+        self.assertEqual(sorted(self.ids("Kira notunu aç")), ["A/Ev", "B/Ofis"])
+
     def test_exact_title_limit_applies_after_project_filtering(self):
         for n in range(64):
             self.write(f"archive-{n}/Su.md", "Eski sayaç.", project="archive")
