@@ -101,3 +101,10 @@ Kalan 11 kabul açık ve GitHub'da henüz birleşmemiş: #3746, #3760, #3780, #3
 **#3776:** İstem bütçesindeki sıra sorununu ayrıntılı test ettiğin için sağ ol. Gerçek kullanımda daha geniş bir etki görürsek tekrar değerlendirelim.
 
 Toplam 90 karar, 41 kabul (30 önceki main, 11 açık ve bu arşiv dalında), 49 bırak.
+
+
+## 29 Aralık 11:00 UTC kontrolü
+
+Main 23558e88bf4b08efba3bb9c7d740c8a9b7d60a5e. #3775 Hivemind kısa bekleme katkısı GitHub'da birleşmiş, katkıcı head e3ffcdcd91079f6e12db9deb37e897acd8a9a241 güncel main'in atası olarak doğrulandı. Diğer 10 kabul halen açık; yeni head'lerin testi Echo kapsamı. #3809 sürüm PR'ı birleşmiş; sürüm yayınını burada doğrulamadım. Bu kontrolün 14 yeni/önceki arama penceresi açık PR'ı yalnız çekirdek/test/docs kapsamındaydı. Yeni ekler işi veya kod/test çalışması yok. dot/ekler-4 arşiv ve eski kapananları içerdiğinden bütün olarak merge edilmemeli.
+
+Toplam 90 karar, 41 kabul (31 main, 10 açık), 49 bırak.
