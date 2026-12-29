@@ -211,12 +211,34 @@ class ResearchLibraryTests(unittest.TestCase):
                 result = self.reviewed(link, verdict)
                 self.assertEqual([c["status"] for c in result["candidates"]], [status])
 
+    def test_two_readers_can_recommend_different_actions_from_the_same_evidence(self):
+        def approved(author, key):
+            return _verdict(f"{author}:{key}", "approve", "İki kayıt da destekliyor.")
+
+        first = _candidate("a", "link", self.sources, target_id="ev_s1", action="Hat basıncını kontrol et")
+        for action, count in (("Vana ayarını kaydet", 2), ("Hat basıncını kontrol etme", 2),
+                              ("Hat basıncını denetle", 1)):
+            with self.subTest(action=action):
+                other = dict(first, local_id="b", action=action)
+                result = self.rehearse(
+                    [reply("candidates", [first]), reply("verdicts", [approved(B, "b")])],
+                    [reply("candidates", [other]), reply("verdicts", [approved(A, "a")])])
+                self.assertEqual([card["action"] for card in result["cards"]], [first["action"], action][:count])
+
+    def test_one_reader_can_recommend_a_second_action_on_the_same_notes(self):
+        first = _candidate("a", "link", self.sources, target_id="ev_s1", action="Hat basıncını ölç")
+        other = dict(first, local_id="b", action="Hat basıncını kaydet")
+        approvals = [_verdict(f"{A}:{key}", "approve", "İki kayıt da destekliyor.") for key in "ab"]
+        result = self.rehearse([reply("candidates", [first, other])],
+                                [reply("candidates"), reply("verdicts", approvals)])
+        self.assertEqual([card["action"] for card in result["cards"]], [first["action"], other["action"]])
+
     def test_unapproved_duplicate_does_not_suppress_approved_candidate(self):
         state = self.state()
         for chunk in self.seed:
             state.register_chunk(chunk, source="seed", shown_to=[A])
         rejected, draft, approved, repeated = candidates = [
-            dict(author=A, kind="link", target="Sera sulaması",
+            dict(author=A, kind="link", target="Sera sulaması", action="Basıncı ölç",
                  source_ids=["ev_s1", "ev_s2"], candidate_id=ident, status=status,
                  rejection_reasons=[], decision_reasons=[])
             for ident, status in [("original", "rejected"), ("provisional", "draft"),
