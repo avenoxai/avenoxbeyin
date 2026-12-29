@@ -73,6 +73,11 @@ class CodexTomlInstallRollbackTest(unittest.TestCase):
             reverted = cfg.read_text(encoding='utf-8')
             self.assertEqual(tomllib.loads(reverted), {'features': {'other': True, 'extra': 1}})
 
+    def test_rollback_passes_installed_bytes_to_avoid_duplicating_comment(self):
+        original = b'[features]\nhooks = true # user comment\n'
+        current = b'[features]\nhooks = true # user comment\nextra = 1\n'
+        self.assertEqual(managed.reverted_text('.codex/config.toml', original, current, original), current)
+
     def test_negative_control_inline_features_table_still_refused(self):
         inline = 'features = { other = true }\n'
         with self.assertRaises(ValueError):

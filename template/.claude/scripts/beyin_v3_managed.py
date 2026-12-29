@@ -514,7 +514,7 @@ def text_without_beyin(name, current, original, installed=None):
 def reverted_text(name, installed, current, target):
     """Restore the previous block while preserving user edits outside it."""
     if name == ".codex/config.toml":
-        return text_without_beyin(name, current, target)
+        return text_without_beyin(name, current, target, installed)
     plain = lambda raw: raw.replace(b"\r\n", b"\n")
     if not owned_text_unchanged(name, plain(installed), plain(current), ()):
         raise ValueError("managed block changed")
