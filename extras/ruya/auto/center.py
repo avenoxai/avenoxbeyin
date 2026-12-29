@@ -154,7 +154,7 @@ def _status(state, active, now):
     return STATUS.get(state, "bilinmiyor")
 
 
-def _next(now, mode, first):
+def _next(now, mode, first, retry=False):
     if first.get(mode) == date.max:
         return "Plan yok"
     day = now.date()
@@ -164,10 +164,11 @@ def _next(now, mode, first):
         if datetime.combine(day, hour, now.tzinfo) <= now:
             day += timedelta(days=7)
     else:
-        day = day.replace(day=1)
+        if not retry:
+            day = day.replace(day=1)
         hour = time(12, 30)
         if datetime.combine(day, hour, now.tzinfo) <= now:
-            day = (day + timedelta(days=32)).replace(day=1)
+            day = day + timedelta(days=1) if retry else (day + timedelta(days=32)).replace(day=1)
     return _clock(datetime.combine(max(day, first.get(mode, day)), hour, now.tzinfo))
 
 
@@ -478,6 +479,9 @@ def _reports(private, project, now, rows, shown):
         if not rows[title]:
             rows["last" + mode].append(summary)
         if state != "ok":
+            if (mode == "monthly" and state == "failed" and _num(status.get("attempt")) in (0, 1)
+                    and due == now.date().replace(day=1).isoformat()):
+                rows["monthly_retry"].append(due)
             rows[title].append(summary)
             continue
         fields = (("proposals", "öneri"), ("open", "açık iş"), ("uncertain", "belirsiz öneri")) if mode == "weekly" else (
@@ -560,7 +564,8 @@ def render(*, vault, private, trial, project, now, first=None, encoder=None, sta
     clock_rows = [f"| Araştırma | {last} | {upcoming} |"]
     for mode, name in (("weekly", "Haftalık"), ("monthly", "Stratejik")):
         last = next(iter(rows["last" + mode]), "Kayıt yok")
-        due = "Durduruldu" if (private / "DUR").exists() else _next(now, mode, first or {})
+        retry = mode == "monthly" and bool(rows["monthly_retry"])
+        due = "Durduruldu" if (private / "DUR").exists() else _next(now, mode, first or {}, retry)
         clock_rows.append(f"| {name} | {last} | {due} |")
 
     def group(title, key, empty="Kayıt yok."):
