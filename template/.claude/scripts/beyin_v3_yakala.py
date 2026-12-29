@@ -1936,18 +1936,20 @@ def via_defuddle(url, found, info=None, lang=None, state=None):
 def vtt_text(raw):
     """WebVTT to paragraphs that start with a timestamp roughly every 30 seconds; rolling duplicates removed."""
     from html import unescape
-    paragraphs, last, mark, stamp, cue = [], None, -999, None, False
+    paragraphs, last, mark, stamp, cue, note = [], None, -999, None, False, False
     lines = raw.splitlines()
     for line, following in zip(lines, lines[1:] + ['']):
-        cue = cue and line != ''  # only an empty line ends a cue; YouTube puts a line with one space inside
+        if line == '':  # only an empty line ends a cue or a note; YouTube puts a line with one space inside
+            cue = note = False
         line = line.strip()
         match = re.match(r'^(?:(\d+):)?(\d+):(\d+)[.,]\d+\s+-->', line)
         if match:
             hours, minutes, seconds = (int(part or 0) for part in match.groups())
-            stamp, cue = hours * 3600 + minutes * 60 + seconds, True
+            stamp, cue, note = hours * 3600 + minutes * 60 + seconds, True, False
             continue
-        # Cue numbers, comments and headers stand outside a cue; inside one, `1500` and `NOTER` are speech.
-        if not cue and (line.startswith(('WEBVTT', 'Kind:', 'Language:', 'NOTE')) or line.isdigit()):
+        note = note or not cue and line.split(None, 1)[:1] == ['NOTE']
+        # Headers and styles stand before the first cue, cue numbers and notes between cues; inside one, `1500` is speech.
+        if stamp is None or note or not cue and line.isdigit():
             continue
         # With no blank separator, a number just before a timing line is the next cue ID.
         if '-->' in line or line.isdigit() and '-->' in following:
@@ -1956,9 +1958,9 @@ def vtt_text(raw):
         if not line or line == last:
             continue
         last = line
-        if stamp is not None and stamp - mark >= 30 or not paragraphs:
-            mark = stamp if stamp is not None else mark
-            label = '%d:%02d' % divmod(stamp or 0, 60) if (stamp or 0) < 3600 else '%d:%02d:%02d' % (stamp // 3600, stamp % 3600 // 60, stamp % 60)
+        if stamp - mark >= 30:
+            mark = stamp
+            label = '%d:%02d' % divmod(stamp, 60) if stamp < 3600 else '%d:%02d:%02d' % (stamp // 3600, stamp % 3600 // 60, stamp % 60)
             paragraphs.append(['**' + label + '**', line])
         else:
             paragraphs[-1].append(line)
@@ -2451,14 +2453,17 @@ def _page_parser():
 
     class Page(HTMLParser):
         """What the page readers share: the page's own title, and table rows with a mark between their cells."""
-        svg = 0
+        hidden = 0
 
-        def __init__(self):
+        def __init__(self, page):
             super().__init__(convert_charrefs=True)
+            # A template holds text that is not on the page, except where the page is drawn from shadow roots.
+            self.unseen = {'script', 'style', 'noscript', 'svg', 'iframe'} | (
+                set() if 'shadowrootmode' in page.lower() else {'template'})
             self.parts, self.title, self.in_title, self.row_open = [], '', False, False
 
         def open_title(self, tag):
-            if tag == 'title' and not self.svg and not self.title:  # an inline SVG icon has its own <title>
+            if tag == 'title' and not self.hidden and not self.title:  # an inline SVG icon has its own <title>
                 self.in_title = True
 
         def open_row(self, tag, shown=True):
@@ -2508,10 +2513,9 @@ _KEPT = str.maketrans('\x01\x02', ' \t')
 def via_stdlib(url, info=None):
     """Plain HTML fallback when the helper cannot extract a page."""
     class Text(_page_parser()):
-        skip = {'script', 'style', 'nav', 'footer', 'noscript', 'svg', 'select', 'aside'}
-
-        def __init__(self):
-            super().__init__()
+        def __init__(self, page):
+            super().__init__(page)
+            self.skip = self.unseen | {'nav', 'footer', 'select', 'aside'}
             self.size, self.depth, self.pre = 0, 0, 0
             # A rejected form rolls back both parts and size to its opening tag.
             self.forms = []
@@ -2568,8 +2572,8 @@ def via_stdlib(url, info=None):
                 self.headers.append(not self.regions)  # an article's own header holds its title and lead
             if tag in self.skip or tag == 'header' and self.headers[-1]:
                 self.depth += 1
-            if tag == 'svg':
-                self.svg += 1
+            if tag in self.unseen:
+                self.hidden += 1
             self.open_title(tag)
             if tag == 'pre':
                 self.pre += 1
@@ -2587,8 +2591,8 @@ def via_stdlib(url, info=None):
             if (tag in self.skip or tag == 'header' and self.headers and self.headers.pop()) and self.depth:
                 self.depth -= 1
             super().handle_endtag(tag)
-            if tag == 'svg' and self.svg:
-                self.svg -= 1
+            if tag in self.unseen and self.hidden:
+                self.hidden -= 1
             if tag == 'pre' and self.pre:
                 self.pre -= 1
 
@@ -2600,13 +2604,13 @@ def via_stdlib(url, info=None):
     html = _fetch_html(url, budget=FETCH_BUDGET, info=info)
     if html is None:
         return None
-    parser = Text()
+    parser = Text(html)
     web_forms = re.search(r'<input\b[^<>]*\b(?:name|id)=["\']__VIEWSTATE["\']', html, re.I)
     if web_forms:
         # Web Forms wraps the page in a form. Ignore only balanced controls or they can swallow the page.
         low = html.lower()
-        parser.skip = (Text.skip - {'select'}) | {tag for tag in ('select', 'textarea')
-                                                if low.count('<' + tag) == low.count('</' + tag)}
+        parser.skip = (parser.skip - {'select'}) | {tag for tag in ('select', 'textarea')
+                                                    if low.count('<' + tag) == low.count('</' + tag)}
     parser.feed(html)
     while parser.forms:
         parser.end_form(closed=False)
@@ -12095,12 +12099,12 @@ def _agent_fetch_source(url):
         raise ValueError('The source body is not plain text.')
 
     class Plain(_page_parser()):
-        def __init__(self):
-            super().__init__()
+        def __init__(self, page):
+            super().__init__(page)
             self.skip, self.links = 0, []
 
         def handle_starttag(self, tag, attrs):
-            if tag in ('script', 'style', 'noscript', 'svg', 'math'):
+            if tag in self.unseen or tag == 'math':
                 self.skip += 1
             if self.skip:
                 return
@@ -12121,7 +12125,7 @@ def _agent_fetch_source(url):
                     self.links.append(value)
 
         def handle_endtag(self, tag):
-            if tag in ('script', 'style', 'noscript', 'svg', 'math') and self.skip:
+            if (tag in self.unseen or tag == 'math') and self.skip:
                 self.skip -= 1
             super().handle_endtag(tag)
 
@@ -12131,7 +12135,7 @@ def _agent_fetch_source(url):
 
     title, links = '', []
     if mime in ('text/html', 'application/xhtml+xml') or text.lstrip().lower().startswith(('<!doctype html', '<html')):
-        parsed = Plain()
+        parsed = Plain(text)
         parsed.feed(text)
         title = ' '.join(parsed.title.split())[:500]
         text, links = re.sub(r'[ \t]+', ' ', _table_text(parsed.parts)).strip(), parsed.links

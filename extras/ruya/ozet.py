@@ -18,9 +18,11 @@ from pathlib import Path
 # sık görülen anahtar biçimlerini ve uzun sayı dizilerini de özet dosyasının dışında tutar.
 # Motor bulunamazsa (kasa dışı, eski kurulum) özet yalnız bu maskeyle yazılır, Jev'e gönderim yapılmaz.
 # task-management-dashboard anahtar değildir: harfe bitişik sk- yalnız 20 harf-rakamlık kesintisiz dizi varsa sayılır.
+# Telefonda alan kodunun üç rakamı bitişik aranır: "01.12.2026 250 TL" de 0 ile başlayan on bir rakamdır.
 GIZLI = re.compile(r"((?<![^\W_])sk-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{0,40}?(?=[A-Za-z]{0,19}\d)[A-Za-z0-9]{20}"
                    r"|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
-                   r"|AIza[0-9A-Za-z_-]{30,}|AKIA[0-9A-Z]{16}|xox[abpr]-[A-Za-z0-9-]{10,}|\b\d{6,}\b)")
+                   r"|AIza[0-9A-Za-z_-]{30,}|AKIA[0-9A-Z]{16}|xox[abpr]-[A-Za-z0-9-]{10,}|\b\d{6,}\b"
+                   r"|(?i:\bTR[ \t]*\d{2}(?:[ \t]*\d){22}\b)|\+?\b(?:0|(?:00)?90)[ \u00a0(-]*[2-58]\d\d(?:[ \u00a0().-]*\d){7}\b)")
 # En içteki çift: kullanıcının yazdığı "<system-reminder>" sözcüğü, istemcinin notuna kadarki kendi metnini silmesin.
 HATIRLATMA = re.compile(r"<system-reminder>(?:(?!<system-reminder>).)*?</system-reminder>", re.S)
 ETIKET = re.compile(r"<(ide_[a-z_]+|command-[a-z-]+|local-command-[a-z]+)>.*?</\1>", re.S)

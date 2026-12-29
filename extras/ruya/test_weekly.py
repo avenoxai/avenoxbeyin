@@ -422,6 +422,25 @@ class Weekly(Project):
                 self.done(view)
         self.assertEqual(self.view(), view)
 
+    def test_turkish_iban_and_phone_are_masked_and_excluded(self):
+        iban_msg = "Ödemeyi TR330006100519786457841326 hesabına gönder"
+        spaced_iban = "IBAN olmadan tr33 0006 1005 1978 6457 8413 26 yazıldı"
+        phone_msg = "Beni +90 (532) 123-45-67 veya 0532 123 45 67 numaradan ara"
+        safe_msg = "Toplantı 2026-12-28 saat 14:30 için planlandı"
+        self.add(iban_msg)
+        self.add(spaced_iban)
+        self.add(phone_msg)
+        self.add(safe_msg)
+        view = self.view()
+        self.assertEqual([m["text"] for m in view["messages"]], [safe_msg])
+        self.assertEqual(view["skipped_private"], 3)
+        self.assertEqual(w.ozet.gizle(iban_msg), "Ödemeyi [gizlendi] hesabına gönder")
+        self.assertEqual(w.ozet.gizle(spaced_iban), "IBAN olmadan [gizlendi] yazıldı")
+        self.assertEqual(w.ozet.gizle(phone_msg), "Beni [gizlendi] veya [gizlendi] numaradan ara")
+        self.assertEqual(w.ozet.gizle(safe_msg), safe_msg)
+        dated = "01.12.2026 250 TL kira, 09-12-2026 123 numaralı oda"  # as many digits as a phone number
+        self.assertEqual(w.ozet.gizle(dated), dated)
+
 
 if __name__ == "__main__":
     unittest.main()

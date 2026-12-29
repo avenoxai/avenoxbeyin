@@ -581,11 +581,11 @@ _PARTS = re.compile(r"[+#](?=[^\W\d])|[^\w.\-/+#\u0300-\u036f\u2010\u2011\uff0e]
 
 
 def _stands(name, wanted, record):
-    """Whether a note names it: NET is not folder\\NET, NET-next, NET.txt or a part of an address."""
+    """Whether a note names it: NET is not folder\\NET, NET-next, NET.txt or a part of an address. 18.500 is 18500, not 500."""
     text = unicodedata.normalize("NFC", "\n".join((*_name_candidates(record), record["text"][:200_000])))
     plain = []
     for part in _PARTS.split(_ADDRESS.sub(" ", text)):
-        part = part.strip(".-_").replace("-", "")
+        part = re.sub(r"(?<=\d)\.(?=\d{3}(?!\d))", "", part.strip(".-_").replace("-", ""))
         plain += [piece for piece in part.split("/", part.count("/") == 1) if piece.isalnum()]
     if _LIGHT & wanted and written_names(name):  # VaR, and not every "var"
         return any(piece.startswith(name) for piece in plain)

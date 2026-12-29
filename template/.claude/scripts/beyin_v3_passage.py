@@ -497,7 +497,6 @@ def pool(store, eligible, statuses=None, exclude=DEFAULT_EXCLUDE, superseded=Non
     return result
 
 
-_NOTE_NAME = re.compile(r"(?:(?:bana|şu|lütfen|peki)\s+)*(\S.*?)(?:\.md)?\s+(?:notum?(?:n?[ua]|n?dan?)?|dosyas[ıi](?:n(?:[ıia]|dan?))?)((?:\s+\w+)*)", re.I)
 _REQUEST_WORDS = frozenset("""
     notu notum notunu notumu notuna notuma notunda notumda notundan notumdan dosyasına dosyasında dosyasından
     tamam peki ya olur evet lütfen teşekkürler şimdi sonra yine tekrar bir biraz daha
@@ -509,7 +508,12 @@ _REQUEST_WORDS = frozenset("""
     geç geçelim devam edelim tarafında ilerle dener dene neydi nedir durumdayız
 """.split())
 _CASE_SUFFIX = frozenset('i ı u ü yi yı yu yü ni nı nu nü a e ya ye na ne da de ta te nda nde dan den tan ten ndan nden '
-                         'ın in un ün nın nin nun nün la le yla yle'.split())
+                         'ın in un ün nın nin nun nün la le yla yle '
+                         'deki daki teki taki ndeki ndaki'.split())
+
+
+# "İzmir'deki notu aç" asks for İzmir, "Ali'nin Yeri notunu aç" for the whole name.
+_NOTE_NAME = re.compile(r"(?:(?:bana|şu|lütfen|peki)\s+)*(\S.*?)(?:['’](?:" + "|".join(_CASE_SUFFIX) + r"))?(?:\.md)?\s+(?:notum?(?:n?[ua]|n?dan?)?|dosyas[ıi](?:n(?:[ıia]|dan?))?)((?:\s+\w+)*)", re.I)
 
 
 def note_name(query):
