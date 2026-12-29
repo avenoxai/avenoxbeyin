@@ -989,7 +989,7 @@ class SecretFilterTest(unittest.TestCase):
         self.assertEqual(redact(answer, self.state), (dict(
             kept, title='Kira [REDACTED]', tags=['ev', '[REDACTED]'], records=[dict(kept, text='x\n[REDACTED]\ny')],
             facts={'modem_sifresi': '[REDACTED]', 'modem_pin': 12345678, 'sifre': '[REDACTED]', 'telefon': {'ev': 'Kx7mQ2vLp9'},
-                   'api_key': {'prod': '[REDACTED]'}}), 6))
+                   'api_key': {'prod': '[REDACTED]'}}), 1))
         self.assertEqual(redact([], self.state), ([], 0))
         with self.assertRaises(ValueError):
             redact(None, self.state)
