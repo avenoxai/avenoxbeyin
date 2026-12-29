@@ -1225,6 +1225,8 @@ def checkpoint_lines(result):
     lines = [f"Oturum kontrol noktası ({result.get('status', 'tamamlandı')}): {', '.join(steps) or 'adım yok'}."]
     if result.get('message'):
         lines.append('Bu oturumdan hiçbir şey kaydedilmedi: istekte card, threads, learn, receipt ya da chat_trace içeriği yok.')
+    if any(isinstance(step, dict) and step.get('message') for step in _part(result, 'steps').values()):
+        lines.append('Yazılmayan bir parça var; hangisi olduğunu aynı komut --json ile söyler.')
     if result.get('previous_card_archived') is True:
         lines.append('Bu oturumun önceki devir kartı arşivde.')
     goal, touched = _part(result, 'goal'), _part(result, 'touched')

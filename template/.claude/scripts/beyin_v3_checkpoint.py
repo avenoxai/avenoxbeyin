@@ -584,23 +584,30 @@ def _known_fields(value, known, where, state):
 
 
 _STEP_NEEDS = {
-    "card": 'card needs "label" or "body"',
-    "threads": 'every threads item needs "heading" and "next_step", or "old" and "new"',
-    "learn": 'every learn item needs "candidate"',
+    "card": 'card needs "label" (or "title", not both) or "body"',
+    "threads": 'every threads item needs "heading" and "next_step", or "old" and "new", not both',
+    "learn": 'every learn item needs "candidate" and can add only "source" and "scope"',
 }
 
 
-def _empty_step(name, data):
-    """True when a step's data holds nothing its writer would save, as after a misspelled field:
-    an empty card would replace the session's own card, and empty items are skipped in silence."""
-    def given(item, *fields):
-        return all(value.strip() if isinstance(value, str) else value for value in map(item.get, fields))
-
+def _saved_and_lost(name, item):
+    """Whether a step's writer saves this card or list item, and whether it leaves out something the item holds:
+    after a misspelled or missing field it skips the text in silence."""
+    given = {field for field, value in item.items()
+             if (value.strip() if isinstance(value, str) and field not in ("old", "new") else value)}
     if name == "card":  # include_goal adds to a card; alone it would leave an empty one when no goal is set
-        return not any(given(data, field) for field in ("label", "title", "body"))
-    if name == "learn":
-        return not any(given(item, "candidate") for item in data)
-    return not any((item.get("old") and item.get("new")) or given(item, "heading", "next_step") for item in data)
+        read = {"label", "body", "include_goal"}
+        if not item.get("label") or str(item.get("title") or "").strip() == item["label"].strip():
+            read.add("title")
+        saved = bool(given & {"label", "title", "body"})
+    elif name == "learn":
+        read, saved = {"candidate", "source", "scope"}, "candidate" in given
+    elif {"old", "new"} <= given:
+        read, saved = {"heading", "old", "new"}, True
+    else:
+        read = {"heading", "next_step"}
+        saved = read <= given
+    return saved, bool(given - read if saved else given)
 
 
 def _cited_sources(request):
@@ -715,15 +722,23 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
     def missed(step, message, status="error"):
         steps[step] = {"status": status, "message": message}
 
+    cited, incomplete = _cited_sources(request), {}
     for name, needs in _STEP_NEEDS.items():
-        if name in request and _empty_step(name, request[name]):
+        if name not in request:
+            continue
+        items = request[name] if isinstance(request[name], list) else [request[name]]
+        found = [_saved_and_lost(name, item) for item in items]
+        if not any(saved for saved, _ in found):
             missed(name, needs + "; nothing was written", "needs_attention")
             del request[name]
+        elif lost := [str(number) for number, (_, left) in enumerate(found, 1) if left]:
+            incomplete[name] = (f"text in {name} item {', '.join(lost)} was not saved: {needs}. "
+                                "Correct it and send the request again")
 
     # Handoff notes, searchable chat traces and listed learnings must not expose a withheld source.
     # Last-Session.md and Threads.md open every session in plain text. The receipt of private work is
     # withheld there; its card must not say the same thing in the open. A chat trace is a searchable note.
-    private_refs = _withheld_refs(vault, state, _cited_sources(request)) if request.keys() - {"receipt"} else []
+    private_refs = _withheld_refs(vault, state, cited) if request.keys() - {"receipt"} else []
 
     companion_dir = locate_companion(vault, strict=False)
     overrides = {} if dry_run else None
@@ -843,6 +858,11 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
 
     failures = {"error", "conflict", "needs_attention", "needs_rewrite"}
     statuses = {value["status"] if isinstance(value, dict) else value for value in steps.values()}
+    for name, message in incomplete.items():
+        step = steps[name] if isinstance(steps[name], dict) else {"status": steps[name]}
+        if step["status"] not in failures:  # a step that failed as a whole says so itself
+            steps[name] = {**step, "status": "needs_attention", "message": message}
+            statuses.add("needs_attention")
     if not request:
         status = "partial" if steps.get("compact") == "compacted" else "failed"
     elif statuses & failures:
