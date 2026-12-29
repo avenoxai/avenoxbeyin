@@ -770,7 +770,7 @@ def _decision_block(lines, index, line, moved, dated=False):
     """Keep the list below a bare decision label. A dated thread update ends the list."""
     first = line
     if first[DECISION.match(first).end():].strip():
-        return _open_text(lines, index, first, moved)
+        return _open_text(lines, index, first, moved, dated=dated)
     column = len(first) - len(first.lstrip(' \t'))
     listed = ITEM.match(first.lstrip(' \t'))
     block, blank = [first], []
@@ -867,13 +867,15 @@ def _wraps(above, line):
                 or not (line[0] in ' \t' or above.rstrip().endswith(',')))
 
 
-def _open_text(lines, index, item, moved):
+def _open_text(lines, index, item, moved, dated=False):
     if _placeholder(item):
         return item
     for following in range(index + 1, len(lines)):
         line = lines[following].rstrip('\r\n')
         if following not in moved or not _wraps(item, line):
             break
+        if dated and LEADING.match(unicodedata.normalize('NFC', line)) and stamp(line):
+            break  # A new thread update can move in the same batch as the decision.
         item = item.rstrip() + ' ' + line.strip()
     return item
 
