@@ -230,12 +230,11 @@ def _own_cards(content, short):
             yield start, end, card[1], _receipt_lf(text).strip()
 
 
-def _prepare_card(content, card, session, now, seen=None, saved=None):
-    """(the note with the card, mode, the card's (id, label, text), keys to save before and after the write)."""
-    label = (card.get("label") or card.get("title") or "").strip().removesuffix("(önceki)").strip() or "oturum"
-    if label.splitlines() != [label]:
-        raise ValueError("checkpoint card label must be one line")
-    body = _receipt_lf((card.get("body") or "").strip())
+_GOAL_QUESTION = 'Hedef tamamlandı mı? Hedef dışında neye dokunuldu?'
+
+
+def _card_body(text):
+    body = _receipt_lf(text.strip())
     # An open fence would hide the cards written below it. Close it with its own indent: at the margin it
     # would open a new fence over the rest of the file.
     if fence := _left_open(body):
@@ -243,6 +242,16 @@ def _prepare_card(content, card, session, now, seen=None, saved=None):
     # A card ends at the next `## `, so its own `#` and `##` headings become `###`.
     for start in reversed(_line_headings(body, "1,2")):
         body = body[:start] + "###" + body[start:].lstrip("#")
+    return body
+
+
+def _prepare_card(content, card, session, now, seen=None, saved=None):
+    """(the note with the card, mode, the card's (id, label, text), keys to save before and after the write)."""
+    label = (card.get("label") or card.get("title") or "").strip().removesuffix("(önceki)").strip() or "oturum"
+    if label.splitlines() != [label]:
+        raise ValueError("checkpoint card label must be one line")
+    body = _card_body(card.get("body") or "")
+    intro = _card_body(card.get("_goal_intro", ""))
     short = ((session if re.fullmatch(r"[0-9a-f]{24}", session) else receipt_session(session)) if session
              else _step_key(session, "card", label, body))[:8]
     # The id in a heading proves no ownership, and a person may have typed into the card. Only a text that is
@@ -251,13 +260,21 @@ def _prepare_card(content, card, session, now, seen=None, saved=None):
     cards = [(card[2:] == (label, body) or _step_key(session, "card", *card[2:]) in saved, *card)
              for card in _own_cards(content, short)]
     ours, start, stop, *known = max(cards, key=lambda card: card[0], default=(False, 0, 0))
+    generated = ""
     if ours and not body and card.get("body", "") is not None:
         body = known[1]  # a new label alone keeps the text
-    if intro := card.get("_goal_intro"):
+        generated = saved.get(_step_key(session, "card", *known), "")
+        if intro and generated:
+            # Remove only a prefix whose hash this machine stored when generating the previous card.
+            head, sep, tail = body.partition("\n" + _GOAL_QUESTION)
+            if sep and _step_key(session, "card-goal", head + sep) == generated:
+                body = tail.removeprefix("\n")
+    if intro:
+        generated = _step_key(session, "card-goal", intro)
         if body != intro and not body.startswith(intro + "\n"):
             body = (intro + "\n" + body).strip()
     owner, key = _step_key(session, "card-owner"), _step_key(session, "card", label, body)
-    asked = (short, label, body), {key: "", owner: saved.get(owner, "")}, {owner: key}
+    asked = (short, label, body), {key: generated, owner: saved.get(owner, "")}, {owner: key}
     if seen is not None:
         seen.append(content[start:stop].rstrip())
     if known == [label, body] or cards and not ours and saved.get(owner) == key:
@@ -790,7 +807,7 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
         lines = ['Oturum hedefi: ' + review['text']]
         if review['other_named_sources']:
             lines.append('Hedefte adı geçmeyen notlar: ' + ', '.join(review['other_named_sources']))
-        lines.append('Hedef tamamlandı mı? Hedef dışında neye dokunuldu?')
+        lines.append(_GOAL_QUESTION)
         card = dict(card, _goal_intro='\n'.join(lines))
     for step, data, filename, kind in (("card", card, "Last-Session.md", "card"),
                                         ("threads", request.get("threads"), "Threads.md", "next step")):
