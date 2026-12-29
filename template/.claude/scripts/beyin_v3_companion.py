@@ -1736,6 +1736,9 @@ THREAD_ACTION = _pattern(
     r'\bhat[ıi]rlat|\bremind\b|\bsorulacak\b)')
 THREAD_OVERVIEW_MARKER = '\n[Thread overview: history omitted; read source for details and unlabelled next steps]\n'
 THREAD_SLICE = 80
+# Code and embeds are matched too: a link inside them is no pointer, and they are not cut to save one.
+THREAD_LINK = _pattern(r'`[^`\n]+`|!?\[\[[^\[\]\n]+\]\]|!?\[[^\[\]\n]+\]\((?:[^()\s]|\([^()\s]*\))+\)')
+LINK_WORDS = 40  # a line is not cut much shorter than this to save its link
 
 
 def thread_overview(text, brief=False):
@@ -1806,6 +1809,22 @@ def thread_cards(text, brief=False):
     return text[:starts[0]], cards
 
 
+def cut_line(line, size):
+    """Shorten the words before a note link instead of the link: it names the note with the details."""
+    whole = 0  # end of the last link or code that fits
+    for link in THREAD_LINK.finditer(line) if len(line) > size else ():
+        if link.end() <= size:
+            whole = link.end()
+        elif link[0][0] == '[' and '://' not in link[0]:
+            words = size - len(link[0]) - 2
+            if words >= max(LINK_WORDS, whole):
+                # Between words: a lost Turkish suffix can turn "do not send" into "send".
+                space = line.rfind(' ', whole, words + 1)
+                return line[:space if space > 0 else words].rstrip() + '… ' + link[0]
+            break
+    return line[:size]
+
+
 def clip_threads(text, budget):
     """Share room across headings unless whole cards would show more topics with status."""
     if len(text) <= budget or not (starts := headings(text, 3)):
@@ -1838,7 +1857,7 @@ def clip_threads(text, budget):
             for j, line in enumerate(lines):
                 width = min(len(line) + 1, allowance // (len(lines) - j))
                 if width:
-                    result += line[:width - 1] + '\n'
+                    result += cut_line(line, width - 1) + '\n'
                     allowance -= width
                     room -= width
         shown += bool(result[before:].strip())
