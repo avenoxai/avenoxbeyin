@@ -146,6 +146,34 @@ class ServerSecurityTest(ServerCase):
             with self.assertRaises(panel.PanelError):
                 panel.bind(self.core, other.getsockname()[1]).server_close()
 
+    def test_concurrent_launch_token_is_consumed_at_most_once(self):
+        server = self.start()
+        token = server.new_launch_token()
+        barrier = threading.Barrier(2)
+        real_compare = panel.hmac.compare_digest
+
+        def slow_compare(a, b):
+            try:
+                barrier.wait(timeout=0.3)
+            except threading.BrokenBarrierError:
+                pass
+            return real_compare(a, b)
+
+        results = []
+
+        def hit():
+            results.append(self.request('GET', '/?token=' + token)[0].status)
+
+        with mock.patch.object(panel.hmac, 'compare_digest', side_effect=slow_compare):
+            threads = [threading.Thread(target=hit), threading.Thread(target=hit)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=10)
+        self.assertEqual(sorted(results), [303, 401])
+        self.assertEqual(len(server.sessions), 1)
+        self.assertIsNone(server.launch_token)
+
 class SlowClientTest(ServerCase):
     def setUp(self):
         super().setUp()

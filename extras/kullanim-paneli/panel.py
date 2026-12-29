@@ -327,6 +327,14 @@ class PanelServer(socketserver.ThreadingMixIn, HTTPServer):
             self.launch_token = secrets.token_urlsafe(24)
             return self.launch_token
 
+    def consume_launch_token(self, token):
+        with self._lock:
+            launch = self.launch_token
+            if not launch or not hmac.compare_digest(token.encode(), launch.encode()):
+                return False
+            self.launch_token = None
+            return True
+
     def new_session(self):
         cookie = secrets.token_urlsafe(24)
         csrf = secrets.token_urlsafe(24)
@@ -481,11 +489,9 @@ class PanelHandler(BaseHTTPRequestHandler):
 
     def _page(self, token):
         if token:
-            launch = self.server.launch_token
-            if not launch or not hmac.compare_digest(token.encode(), launch.encode()):
+            if not self.server.consume_launch_token(token):
                 self._send(401, unlock_page(True).encode('utf-8'), 'text/html; charset=utf-8')
                 return
-            self.server.launch_token = None
             clear_launch_files(self.server.core.state)  # içlerindeki her belirteç artık geçersiz
             cookie = self.server.new_session()
             self.server.touch()
