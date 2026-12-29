@@ -409,7 +409,14 @@ APP_JS = r"""
   }
   async function gorevler() {
     try { gorevVerisi = await api('/api/gorevler'); }
-    catch (error) { bosalt($('gorev-pano')).append(el('p', { class: 'bos', text: error.message })); return; }
+    catch (error) {
+      gorevVerisi = null;
+      bosalt($('proje-filtre'));
+      bosalt($('proje-onerileri'));
+      $('gorev-notu').textContent = '';
+      bosalt($('gorev-pano')).append(el('p', { class: 'bos', text: error.message }));
+      return;
+    }
     const projeler = Array.from(new Set(gorevVerisi.gorevler.map(function (g) { return g.proje; }).filter(Boolean))).sort();
     const filtre = $('proje-filtre'); const onceki = filtre.value;
     bosalt(filtre).append(el('option', { value: '', text: 'Tüm projeler' }));
