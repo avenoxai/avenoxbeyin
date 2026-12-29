@@ -139,6 +139,9 @@ def extract_docx(raw):
                         # A row can start further right: w:gridBefore columns come before its first cell.
                         cells, spanned = [], columns(row, W + 'trPr/' + W + 'gridBefore')
                         for cell in inside(row, 'tc'):
+                            if cell.find(W + 'tcPr/' + W + 'cellDel') is not None:
+                                issues.add('unsupported_content')
+                                continue  # The cell itself was removed, unlike a deletion of its text.
                             if cell.find('.//' + W + 'tbl') is not None:
                                 issues.add('nested_table')
                             texts = (' '.join(''.join(runs(p)).split()) for p in inside(cell, 'p'))
