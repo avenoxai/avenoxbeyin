@@ -1691,11 +1691,8 @@ def _settle_receipt_view(engine, db, relative, content, tracked, recover_views, 
 
 _FRONTMATTER_KEY = r'(?:^|[\s{,])["\']?%s["\']?\s*[:=]\s*'
 _FRONTMATTER_GENERATED = _pattern(_FRONTMATTER_KEY % 'generated' + r'true\b', re.M)
-_FRONTMATTER_UPDATED = _pattern(_FRONTMATTER_KEY % '(?:updated_at|updated|modified|last_modified|date_modified)' +
-                                  r'["\']?([0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?'
-                                  r'(?:Z|[+-](?:[01][0-9]|2[0-3]):?[0-5][0-9])?)?)'
-                                  # Don't salvage a shorter date/time prefix from an invalid timestamp.
-                                  r'(?![0-9T:.+\-]| [0-9])', re.M)
+_UPDATED_DATE = _pattern(r'[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?'
+                         r'(?:Z|[+-](?:[01][0-9]|2[0-3]):?[0-5][0-9])?)?')
 
 
 # Agent concepts live in knowledge/; the official template keeps human-curated notes in 500-Knowledge/.
@@ -1738,6 +1735,25 @@ def is_distillation(vault, relative):
         return False
 
 
+def _distilled_at(frontmatter, mtime):
+    """Checkout and restore reset mtime. Read the note's own date in the same order as sync."""
+    from beyin_v3 import RECENCY_ALIASES, iso_date_text
+    from beyin_v3_sync import parse
+    try:
+        fields, _ = parse('---' + frontmatter + '\n---\n')
+    except ValueError:
+        return mtime
+    for key in ('updated_at', *RECENCY_ALIASES):
+        value = iso_date_text(fields.get(key))
+        if value and _UPDATED_DATE.fullmatch(value):
+            with suppress(ValueError, OverflowError, OSError):
+                # A bare date keeps the same-day mtime, so earlier receipts do not count as later.
+                if len(value) == 10 and datetime.fromtimestamp(mtime).date().isoformat() == value:
+                    return mtime
+                return datetime.fromisoformat(value).timestamp()
+    return mtime
+
+
 def knowledge_freshness(vault, db, now=None):
     now = time.time() if now is None else now
     from beyin_v3_hygiene import _archive, note_text, private_note, sensitive_source
@@ -1758,12 +1774,8 @@ def knowledge_freshness(vault, db, now=None):
                 continue
             if _FRONTMATTER_GENERATED.search(frontmatter):
                 continue
-            # git checkout, clone and iCloud restore reset mtime; a recorded updated/modified date wins.
-            m = _FRONTMATTER_UPDATED.search(frontmatter)
-            # A bare date keeps the same-day mtime, so receipts earlier that day do not count as later.
-            if m and not (len(m.group(1)) == 10 and datetime.fromtimestamp(mtime).date().isoformat() == m.group(1)):
-                with suppress(ValueError, OverflowError, OSError):
-                    mtime = datetime.fromisoformat(m[1].replace(' ', 'T').replace('Z', '+00:00')).timestamp()
+            if frontmatter:
+                mtime = _distilled_at(frontmatter, mtime)
             if latest_mtime is None or mtime > latest_mtime:
                 latest_mtime, latest_source = mtime, relative
 
