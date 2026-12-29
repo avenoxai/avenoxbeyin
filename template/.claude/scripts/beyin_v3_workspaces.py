@@ -260,6 +260,7 @@ def _spellings(text):
     """The key as casefold() reads it (I is i) and as Turkish does (I is ı, İ is i).
 
     Typed lowercase, ı and i stay two letters: "bu tip hata" does not name the workspace "Tıp"."""
+    text = text.replace("\u2010", "-").replace("\u2011", "-")  # as in _query_mentions of beyin_v3_projects
     turkish = unicodedata.normalize("NFC", text).replace("I", "ı").replace("İ", "i")
     return _scope_key(text), _scope_key(turkish)
 
@@ -281,9 +282,7 @@ def matching_workspace_ids(vault_root, query):
                 continue
             plain = key.replace("i\u0307", "i").replace("ı", "i")
             # Casefold expands İ to i + U+0307. Both characters belong to the same word.
-            # Keep the same word boundaries as project queries for hyphenated names.
-            word = r"[\w\u0307\u2010\u2011-]"
-            patterns = [re.compile(rf"(?<!{word})" + re.escape(s) + rf"(?!{word})") for s in spellings]
+            patterns = [re.compile(r"(?<![\w\u0307-])" + re.escape(s) + r"(?![\w\u0307-])") for s in spellings]
             if patterns[0].search(queries[0]):
                 matches.add(workspace_id)
                 exact.add(plain)

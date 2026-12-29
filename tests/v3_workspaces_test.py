@@ -138,6 +138,8 @@ class WorkspacesTest(WorkspaceCase):
             self.assertEqual(runtime.context_workspaces(self.vault, query), (None, []))
             self.assertEqual(runtime.context_workspaces(self.vault, query + " ve Mobil"), ("Mobil", ["Mobil"]))
         self.assertEqual(runtime.context_workspaces(self.vault, "Atlas — Mobil"), (None, ["Atlas", "Mobil"]))
+        self.command("workspace", "create", "Atlas-Mobil")
+        self.assertEqual(runtime.context_workspaces(self.vault, "Atlas\u2011Mobil planı"), ("Atlas-Mobil", ["Atlas-Mobil"]))
 
     def test_context_scopes_a_lowercase_question_to_the_named_workspace(self):
         for ident, name, folder in (('izm-1', 'İzmir Ofisi', 'izmir'), ('ank-1', 'Ankara Ofisi', 'ankara')):
