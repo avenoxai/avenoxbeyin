@@ -334,34 +334,10 @@ class OpenCodeHarnessTest(unittest.TestCase):
 HOOK_READ_LIMIT = 1_000_000
 OPENING = 'OpenCode köprüsü kuruldu'
 
-OPENING_DRIVER = r"""
-import { createRequire, syncBuiltinESMExports } from "node:module"
-import { readFileSync } from "node:fs"
-import { pathToFileURL } from "node:url"
-const [plugin, directory, api, fail, promptFile] = process.argv.slice(1)
-const prompts = JSON.parse(readFileSync(promptFile, "utf8"))
-const childProcess = createRequire(import.meta.url)("node:child_process")
-const realExecFile = childProcess.execFile
-const calls = []
-let failures = Number(fail)
-childProcess.execFile = (file, args, options, callback) => {
-  const failed = failures > 0
-  if (failed) failures -= 1
-  const child = realExecFile(file, args, { ...options, timeout: failed ? 1 : 120000 }, callback)
-  const end = child.stdin.end.bind(child.stdin)
-  child.stdin.end = (data) => {
-    const payload = JSON.parse(String(data))
-    const prompt = typeof payload.prompt === "string" ? payload.prompt : null
-    calls.push({ event: payload.hook_event_name, size: String(data).length, failed, length: prompt?.length ?? null,
-      prompt: prompt !== null && prompt.length <= 200 ? prompt : null, head: prompt?.slice(0, 20), tail: prompt?.slice(-40) })
-    return end(data)
-  }
-  return child
-}
+OPENCODE_LOOP = r"""
 syncBuiltinESMExports()
 const mod = await import(pathToFileURL(plugin).href)
 const turns = []
-const sid = "oc-opening"
 if (api === "v1") {
   const client = { session: { get: async ({ path }) => ({ data: { id: path.id, directory } }) } }
   const hooks = await mod.BeyinV3({ client, directory })
@@ -388,6 +364,34 @@ if (api === "v1") {
     turns.push(event.system.map((part) => part.text))
   }
 }
+"""
+
+OPENING_DRIVER = r"""
+import { createRequire, syncBuiltinESMExports } from "node:module"
+import { readFileSync } from "node:fs"
+import { pathToFileURL } from "node:url"
+const [plugin, directory, api, fail, promptFile] = process.argv.slice(1)
+const prompts = JSON.parse(readFileSync(promptFile, "utf8"))
+const sid = "oc-opening"
+const childProcess = createRequire(import.meta.url)("node:child_process")
+const realExecFile = childProcess.execFile
+const calls = []
+let failures = Number(fail)
+childProcess.execFile = (file, args, options, callback) => {
+  const failed = failures > 0
+  if (failed) failures -= 1
+  const child = realExecFile(file, args, { ...options, timeout: failed ? 1 : 120000 }, callback)
+  const end = child.stdin.end.bind(child.stdin)
+  child.stdin.end = (data) => {
+    const payload = JSON.parse(String(data))
+    const prompt = typeof payload.prompt === "string" ? payload.prompt : null
+    calls.push({ event: payload.hook_event_name, size: String(data).length, failed, length: prompt?.length ?? null,
+      prompt: prompt !== null && prompt.length <= 200 ? prompt : null, head: prompt?.slice(0, 20), tail: prompt?.slice(-40) })
+    return end(data)
+  }
+  return child
+}
+""" + OPENCODE_LOOP + """
 console.log(JSON.stringify({ turns, calls }))
 process.exit(0)
 """
@@ -478,62 +482,29 @@ RETRY_DRIVER = r"""
 import { createRequire, syncBuiltinESMExports } from "node:module"
 import { pathToFileURL } from "node:url"
 const [plugin, directory, api, failCount, mode] = process.argv.slice(1)
+const sid = "oc-bridge-retry"
+const prompts = ["bir", "iki", "uc", "dort", "bes"]
 const childProcess = createRequire(import.meta.url)("node:child_process")
 const calls = []
 let remaining = Number(failCount)
-childProcess.execFile = (_file, _args, _options, callback) => {
-  const fake = {
+childProcess.execFile = (_file, _args, _options, callback) => ({
+  on() {},
+  stdin: {
     on() {},
-    stdin: {
-      on() {},
-      end(data) {
-        const payload = JSON.parse(String(data))
-        calls.push(payload.hook_event_name)
-        if (mode === "empty") {
-          callback(null, "{}")
-        } else if (remaining > 0) {
-          remaining -= 1
-          if (mode === "invalid-json") callback(null, "not json")
-          else callback(new Error("timeout"), "")
-        } else {
-          callback(null, JSON.stringify({ hookSpecificOutput: { additionalContext: "Beyin bridge active." } }))
-        }
-      },
+    end(data) {
+      calls.push(JSON.parse(String(data)).hook_event_name)
+      if (mode === "empty") callback(null, "{}")
+      else if (remaining > 0) {
+        remaining -= 1
+        if (mode === "invalid-json") callback(null, "not json")
+        else callback(new Error("timeout"), "")
+      } else {
+        callback(null, JSON.stringify({ hookSpecificOutput: { additionalContext: "Beyin bridge active." } }))
+      }
     },
-  }
-  return fake
-}
-syncBuiltinESMExports()
-const mod = await import(pathToFileURL(plugin).href)
-const turns = []
-const sid = "oc-bridge-retry"
-const prompts = ["bir", "iki", "uc", "dort", "bes"]
-if (api === "v1") {
-  const client = { session: { get: async ({ path }) => ({ data: { id: path.id, directory } }) } }
-  const hooks = await mod.BeyinV3({ client, directory })
-  for (const text of prompts) {
-    await hooks["chat.message"]({ sessionID: sid }, { message: {}, parts: [{ type: "text", text }] })
-    const out = { system: [] }
-    await hooks["experimental.chat.system.transform"]({ sessionID: sid, model: {} }, out)
-    turns.push(out.system)
-  }
-} else {
-  const hooks = {}
-  const register = (domain) => async (name, cb) => { hooks[`${domain}.${name}`] = cb }
-  const ctx = {
-    session: { hook: register("session"), get: async ({ sessionID }) => ({ id: sessionID, location: { directory } }) },
-    tool: { hook: register("tool") },
-    event: { subscribe: () => (async function* () {})() },
-    location: { directory },
-  }
-  await mod.default.setup(ctx)
-  for (const text of prompts) {
-    await hooks["session.prompt"]({ sessionID: sid, messageID: "m", prompt: { text, files: [] } })
-    const event = { sessionID: sid, system: [] }
-    await hooks["session.context"](event)
-    turns.push(event.system.map((part) => part.text))
-  }
-}
+  },
+})
+""" + OPENCODE_LOOP + """
 console.log(JSON.stringify({ calls, turns }))
 process.exit(0)
 """

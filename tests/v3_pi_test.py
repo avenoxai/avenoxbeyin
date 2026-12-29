@@ -735,12 +735,9 @@ class PiHarnessTest(unittest.TestCase):
 class PiBridgeEditWindowTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(self.enterContext(ScratchDirectory(prefix='beyin-pi-bridge-edit-')))
-        self.vault = self.tmp / 'Vault'
-        self.state = self.tmp / 'state'
-        self.project = self.tmp / 'Projects' / 'ExternalApp'
-        self.vault.mkdir(parents=True)
-        self.state.mkdir(parents=True)
-        self.project.mkdir(parents=True)
+        self.vault, self.state, self.project = self.tmp / 'Vault', self.tmp / 'state', self.tmp / 'Projects/ExternalApp'
+        for d in (self.vault, self.state, self.project):
+            d.mkdir(parents=True)
         (self.vault / 'beyin.py').write_text('# stub\n', encoding='utf-8')
         self.bridge_script = ROOT / 'template/.claude/scripts/beyin_v3_bridge.py'
         self.env = isolated_env(self.tmp / 'home')
@@ -759,18 +756,15 @@ class PiBridgeEditWindowTest(unittest.TestCase):
         import beyin_v3_bridge as bridge
         self.assertIn('PostToolUse', bridge.handled_events('pi', bridge.EVENTS))
         self.assertNotIn('PostToolUse', bridge.handled_events('pi', ('SessionStart', 'SessionEnd')))
-        self.assertIn('PostToolUse', bridge.handled_events('claude', bridge.EVENTS))
-        self.assertIn('PostToolUse', bridge.handled_events('codex', bridge.EVENTS))
-        self.assertIn('PostToolUse', bridge.handled_events('antigravity', ('SessionStart', 'Stop')))
+        for harness, events in (('claude', bridge.EVENTS), ('codex', bridge.EVENTS), ('antigravity', ('SessionStart', 'Stop'))):
+            self.assertIn('PostToolUse', bridge.handled_events(harness, events))
 
     def test_pi_external_bridge_post_tool_use_triggers_stop_receipt_reminder(self):
-        edited_file = str(self.project / 'app.py')
         base = {'session_id': 'pi-ext-edit-1', 'cwd': str(self.project)}
         self.assertEqual(self._run_bridge('pi', dict(base, hook_event_name='SessionStart')).returncode, 0)
         edit = self._run_bridge('pi', dict(base, hook_event_name='PostToolUse', tool_name='edit',
-                                         tool_input={'path': edited_file}))
-        self.assertEqual(edit.returncode, 0, edit.stderr)
-        self.assertEqual(json.loads(edit.stdout), {})
+                                         tool_input={'path': str(self.project / 'app.py')}))
+        self.assertEqual((edit.returncode, json.loads(edit.stdout)), (0, {}), edit.stderr)
         stop = self._run_bridge('pi', dict(base, hook_event_name='Stop'))
         self.assertEqual(stop.returncode, 0, stop.stderr)
         body = json.loads(stop.stdout)
@@ -781,22 +775,19 @@ class PiBridgeEditWindowTest(unittest.TestCase):
         base = {'session_id': 'pi-ext-optout-1', 'cwd': str(self.project)}
         for payload in ({'hook_event_name': 'SessionStart'},
                         {'hook_event_name': 'UserPromptSubmit', 'prompt': '[kaydetme] fix app.py'},
-                        {'hook_event_name': 'PostToolUse', 'tool_name': 'edit',
-                         'tool_input': {'path': str(self.project / 'app.py')}},
+                        {'hook_event_name': 'PostToolUse', 'tool_name': 'edit', 'tool_input': {'path': str(self.project / 'app.py')}},
                         {'hook_event_name': 'Stop'}):
             result = self._run_bridge('pi', dict(base, **payload))
             self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), {})
 
     def test_pi_external_bridge_ignores_post_tool_use_without_stop_event(self):
-        edited_file = str(self.project / 'app.py')
         base = {'session_id': 'pi-ext-no-stop-1', 'cwd': str(self.project)}
         events = ('SessionStart', 'SessionEnd')
         self.assertEqual(self._run_bridge('pi', dict(base, hook_event_name='SessionStart'), events=events).returncode, 0)
         edit = self._run_bridge('pi', dict(base, hook_event_name='PostToolUse', tool_name='write',
-                                         tool_input={'path': edited_file}), events=events)
-        self.assertEqual(edit.returncode, 0, edit.stderr)
-        self.assertEqual(json.loads(edit.stdout), {})
+                                         tool_input={'path': str(self.project / 'app.py')}), events=events)
+        self.assertEqual((edit.returncode, json.loads(edit.stdout)), (0, {}), edit.stderr)
         reminders_dir = self.state / 'receipt-reminders'
         self.assertEqual(list(reminders_dir.glob('*.edited')) if reminders_dir.is_dir() else [], [])
 
