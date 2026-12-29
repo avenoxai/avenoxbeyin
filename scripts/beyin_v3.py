@@ -2623,6 +2623,8 @@ def readable_json(value, **layout):
 
 def screened(result, vault, state):
     """An answer as it may be shown: with the secret filter on, without the secrets the notes still hold."""
+    if not os.path.lexists(vault / ".beyin-preferences.json"):  # nothing chosen: off, also for a reader without that module
+        return result
     _ensure_scripts_path()
     from beyin_v3_preferences import read as read_preferences
     with suppress(OSError, ValueError):  # an unreadable setting never turns the filter off
