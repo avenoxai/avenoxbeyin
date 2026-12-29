@@ -88,6 +88,29 @@ class StrategyTests(unittest.TestCase):
         self.assertTrue(report(data)["trajectory"])
         self.assertFalse(report(data)["stalled"])
 
+    def test_same_day_signal_recommendation_follows_input_order(self):
+        goals = [goal("2026-12-05"), goal("2026-12-05") | {"project": "beta", "id": "h"}]
+        events = [event("error", "2026-12-10", goal="h", fact="Ölçüm hatası", source="beta.md"),
+                  event("success", "2026-12-10", fact="Kontrol başarılı", source="alpha.md")]
+        for ordered_goals in (goals, goals[::-1]):
+            with self.subTest(first_goal=ordered_goals[0]["id"]):
+                memory = report(dict(goals=ordered_goals, events=events))["memory"]
+                self.assertEqual([r["fact"] for r in memory["signals"]], ["Ölçüm hatası", "Kontrol başarılı"])
+                self.assertIn("Kontrol başarılı · alpha.md · 2026-12-10", memory["answer"])
+
+    def test_signals_sort_by_date_then_interleaved_input_order(self):
+        goals = [goal("2026-12-05"), goal("2026-12-05") | {"project": "beta", "id": "h"}]
+        events = [event("error", "2026-12-12", fact="İlk hata"),
+                  event("correction", "2026-12-12", goal="h", fact="Düzeltme"),
+                  event("success", "2026-12-12", fact="Son kontrol"),
+                  event("success", "2026-12-09", goal="h", fact="Önceki kontrol")]
+        memory = report(dict(goals=goals, events=events))["memory"]
+        self.assertEqual([r["fact"] for r in memory["signals"]],
+                         ["Önceki kontrol", "İlk hata", "Düzeltme", "Son kontrol"])
+        self.assertIn("Son kontrol", memory["answer"])
+        for row in memory["signals"]:
+            self.assertEqual(set(row), {"project", "fact", "ref", "kind"})
+
     def test_pattern_compares_the_whole_reference_before_the_date(self):
         left = "Notlar · Sera.md#L5"
         right = "Notlar · Kanal.md#L7"
