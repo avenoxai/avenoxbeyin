@@ -90,6 +90,21 @@ class SearchDottedNamePriorityTest(v3_passage_test.Vault):
                     self.ingest('b' + page, f'# Zincir\n\n{site}{page} zincir ayda bir yağlanır.', f'notes/{page}.md')
                 self.assertEqual(self.sources(site + own + '&t=42s&utm_source=x')[0], f'notes/{own}.md')
 
+    def test_a_tracking_parameter_or_fragment_does_not_select_another_page(self):
+        self.ingest('right', 'https://catalog.example.com?id=AB42 Ürün: lamba.', 'notes/product.md')
+        self.ingest('other', 'https://catalog.example.com?id=CD73 Tanıtım kampanya utm_source arsiv.example.net.',
+                    'notes/campaign.md')
+        for url in ('catalog.example.com?utm_source=kampanya&id=AB42',
+                    'https://catalog.example.com?id=AB42&utm_source=arsiv.example.net',
+                    'https://catalog.example.com?id=AB42&ref=https://go.example.org/?id=CD73',
+                    'https://catalog.example.com?id=AB42#step&id=CD73'):
+            with self.subTest(url=url):
+                listed = self.store.retrieve(url, explicit=True, list_mode=True, limit=1)
+                self.assertEqual([record['id'] for record in listed['records']], ['right'])
+                self.assertEqual(self.sources(url), ['notes/product.md'])
+        self.assertEqual(passage._query_dotted_names('https://catalog.example.com/#old.md current.md'),
+                         ('catalog.example.com', 'current.md'))
+
     def test_address_noise_is_not_part_of_the_query(self):
         # Never turn a user name, secret parameter or fragment into an extra search term.
         plain = 'config.json main.py app.ts ali@example.com'

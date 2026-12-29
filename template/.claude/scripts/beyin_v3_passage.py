@@ -88,6 +88,8 @@ def _query_dotted_names(query):
     text = str(query or "")
     if "." not in text:
         return ()
+    if "?" in text or "#" in text:
+        text = _clean_query_urls(text, keep_hosts=True)
     if "://" in text and "@" in text:
         text = _URL_USERINFO.sub(r"\1", text)
     out = []
@@ -130,11 +132,11 @@ def _dotted_match_score(record, start, end, patterns):
 
 
 # watch?v=... and item?id=... name the page: a pasted link must still find the note that holds it.
-_URL_PAGE_ID = _pattern(r"[?&](?:v|id)=([\w-]+)", re.IGNORECASE)
+_URL_PAGE_ID = _pattern(r"(?:^\?|&)(?:v|id)=([\w-]+)", re.IGNORECASE)
 
 
-def _clean_query_urls(query):
-    """Strip query strings and fragments from recognized URLs, keeping page identifiers."""
+def _clean_query_urls(query, *, keep_hosts=False):
+    """Keep the page id, and the full host for dotted-name matching, without query strings or fragments."""
     pattern = re.compile(r"(?<![\w.@/-])(?:(?P<scheme>[a-z][a-z0-9+.-]{0,15}://)(?:[^\s/@?#]+@)?(?P<host>[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(?::\d+)?|(?P<bare>(?:[a-z0-9-]+\.)+[a-z]{2,6}))(?![\w-]|\.[a-z0-9])", re.IGNORECASE)
 
     def host_labels(match):
@@ -149,11 +151,12 @@ def _clean_query_urls(query):
         if "?" not in token and "#" not in token:
             return token
         for host in pattern.finditer(token):
-            if host_labels(host) and (host["scheme"] or token.startswith("/", host.end())):
+            if host_labels(host) and (host["scheme"] or token.startswith(("/", "?"), host.end())):
                 tail = re.search(r"[?#]", token[host.end():])
                 if tail:
                     start = host.end() + tail.start()
-                    page = "".join(" " + value for value in _URL_PAGE_ID.findall(token, start))
+                    params = token[start:].partition("#")[0]
+                    page = "".join(" " + value for value in _URL_PAGE_ID.findall(params))
                     return token[:start] + page + token[len(token.rstrip(")]}>\"'.,;:!")):]
                 break
         return token
@@ -170,7 +173,8 @@ def _clean_query_urls(query):
                 labels.pop()
         return " ".join(label for label in labels if label != "www") + " "
 
-    return pattern.sub(clean, re.sub(r"\S+", trim, query))
+    trimmed = re.sub(r"\S+", trim, query)
+    return trimmed if keep_hosts else pattern.sub(clean, trimmed)
 
 
 def written_names(query):
