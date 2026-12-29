@@ -798,6 +798,53 @@ class ConflictCopyTest(Base):
         self.assertEqual(synced['status'], 'degraded')
         self.assertTrue(any('file sync conflict copy' in w.get('reason', '') for w in synced['warnings']))
 
+    def test_unreadable_or_conflicted_target_isolates_fail_closed_conflict_copy(self):
+        note = self.vault / 'notes/plan.md'
+        task = self.vault / 'tasks/t1.md'
+        raw_bin = self.vault / 'notes/raw.md'
+        open_note = self.vault / 'notes/open.md'
+        open_note.write_text('---\ntitle: Open\n---\nExisting open body\n', encoding='utf-8')
+        # Enqueue while targets are absent (or open), then replace on disk with conflicted/broken files.
+        self.enqueue('note_create', 'notes/plan.md', {'text': 'Offline draft\n'}, vault=self.vault)
+        self.enqueue('task_create', 'tasks/t1.md', {'text': 'Offline task\n', 'metadata': {'id': 't1', **TASK}},
+                     vault=self.vault)
+        self.enqueue('note_create', 'notes/raw.md', {'text': 'Offline binary clash\n'}, vault=self.vault)
+        self.enqueue('note_create', 'notes/open.md', {'text': 'Offline open clash\n'}, vault=self.vault)
+        git_conflict = b'<<<<<<< HEAD\n---\nvisibility: private\n---\nSecret\n=======\nOther\n>>>>>>> branch\n'
+        broken_yaml = b'---\nbad: [unclosed\n---\nBroken\n'
+        bad_utf8 = b'\xff\xfe\x00broken'
+        note.write_bytes(git_conflict)
+        task.parent.mkdir(parents=True, exist_ok=True)
+        task.write_bytes(broken_yaml)
+        raw_bin.write_bytes(bad_utf8)
+        result = self.replay(conflicts=4)
+        self.assertEqual(result['failed'], 0)
+        self.assertEqual((note.read_bytes(), task.read_bytes(), raw_bin.read_bytes()),
+                         (git_conflict, broken_yaml, bad_utf8))
+        by_source = {m['source']: m for m in result['mutations']}
+        for src in ('notes/plan.md', 'tasks/t1.md', 'notes/raw.md'):
+            meta, _ = parse((self.vault / by_source[src]['conflict_path']).read_text(encoding='utf-8'))
+            self.assertEqual((meta.get('visibility'), meta.get('remote_allowed')), ('private', False), src)
+        # Negative control: a readable open target stays open (not forced private).
+        open_meta, open_body = parse((self.vault / by_source['notes/open.md']['conflict_path']).read_text(encoding='utf-8'))
+        self.assertEqual(open_meta.get('title'), 'Open')
+        self.assertNotIn('visibility', open_meta)
+        self.assertEqual(open_body, 'Offline open clash\n')
+
+    def test_an_update_of_a_note_with_merge_marks_is_set_aside_once_even_if_the_replay_is_killed(self):
+        note = self.vault / 'notes/plan.md'
+        note.write_bytes(b'Evde\n')
+        self.enqueue('note_update', 'notes/plan.md', {
+            'text': 'Offline plan\n', 'expected_hash': _hash('Evde\n')}, vault=self.vault)
+        note.write_bytes(b'<<<<<<< HEAD\nEv\n=======\nIs\n>>>>>>> branch\n')
+        self.crash_before_ack()
+        copies = list(note.parent.glob('plan.sync-conflict-*.md'))
+        self.assertEqual(len(copies), 1)
+        self.assertEqual(parse(copies[0].read_text(encoding='utf-8')),
+                         ({'visibility': 'private', 'remote_allowed': False}, 'Offline plan\n'))
+        self.replay(conflicts=1)
+        self.assertEqual(list(note.parent.glob('plan.sync-conflict-*.md')), copies)
+
     def conflicted_update(self):
         """Another device changed the note before this update replays: (note, mutation id, first copy)."""
         self.sync.note_edit({'source': 'notes/b.md', 'expected_sha256': None, 'content': 'one\n'})

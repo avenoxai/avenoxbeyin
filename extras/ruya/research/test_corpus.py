@@ -399,6 +399,24 @@ class TestCorpus(VaultFixture):
             self.assertTrue(self.corpus.search(word, 4))
             self.assertFalse(self.corpus.search(word, remote=True))
 
+    def test_case_and_turkish_frontmatter_keys_block_capture_receipt_and_project(self):
+        blocked = (
+            "Kind: receipt", "Type: capture", "TYPE: CAPTURE",
+            "tür: yakala", "Tur: yakala-web", "Project: gizli-proje",
+            "Type: capture\ntype: note",
+        )
+        allowed = ("Type: note", "Kind: knowledge", "tür: not", "Project:")
+        for i, front in enumerate(blocked + allowed):
+            self.note(f"knowledge/Alan{i}.md", f"---\n{front}\n---\n# Not {i}\n\nalankanarya{i}son Müşteri")
+        sent = self.packets()
+        for i, front in enumerate(blocked + allowed):
+            self.assertEqual(f"alankanarya{i}son" in sent, front in allowed, front)
+        # A vault with project folders reads the field the same way.
+        (self.vault / ".beyin-projects.json").write_text('{"folders": {"projects/sera": "sera"}}', encoding="utf-8")
+        sent = self.packets()
+        self.assertNotIn(f"alankanarya{blocked.index('Project: gizli-proje')}son", sent)
+        self.assertIn(f"alankanarya{len(blocked)}son", sent)
+
     def packets(self):
         """Every passage a prompt or a Jev request could carry now, as one text."""
         self.corpus.refresh()
@@ -418,6 +436,18 @@ class TestCorpus(VaultFixture):
         sent = self.packets()
         for i, line in enumerate(private + public):
             self.assertEqual(f"kanarya{i}son" in sent, line in public, line)
+
+    def test_nested_frontmatter_privacy_tags_stay_local(self):
+        private = (
+            "tags: [proje/gizli]", "tags: [iş/kişisel]", "tags: [ev/aile]",
+            "tags: [not/hassas]", "tags: [kaynak/untrusted]", "tags: ['#proje/KİŞİSEL']",
+        )
+        public = ("tags: [sera/sulama]", "tags: [proje/ailece]", "tags: [iş/sırlar]")
+        for i, line in enumerate(private + public):
+            self.note(f"knowledge/IcEtiket{i}.md", f"---\n{line}\n---\n# Not {i}\n\nicetiket{i}son Müşteri")
+        sent = self.packets()
+        for i, line in enumerate(private + public):
+            self.assertEqual(f"icetiket{i}son" in sent, line in public, line)
 
     def test_a_private_tag_in_the_text_keeps_its_paragraph_local(self):
         for i, tag in enumerate(("özel", "GİZLİ", "hassas/aile", "iş/kişisel", "yayınlama")):

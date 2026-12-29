@@ -1581,7 +1581,7 @@ Before cloning, installing or building code check that the target is outside the
             if original_bytes is not None:
                 if managed.comparable(outside) == managed.comparable(original_bytes.decode("utf-8", errors="replace")):
                     cleaned = original_bytes
-            elif item and (not outside.strip() or name == "CLAUDE.md" and outside.strip() == "@AGENTS.md"):
+            elif item and (managed.blank(outside) or name == "CLAUDE.md" and outside.replace("\ufeff", "").strip() == "@AGENTS.md"):
                 cleaned = None  # V3 made the file; one it only found is never deleted
             if cleaned != current_bytes:
                 planned[name] = cleaned
@@ -1600,7 +1600,7 @@ Before cloning, installing or building code check that the target is outside the
                 item = manifest["files"].get(name)
                 outside = re.sub(r"\n*" + AGENTS_BLOCK.pattern, "", text, flags=re.S | re.M)
                 # Absent, or the block-only file an earlier install created (an edited block still conflicts below).
-                if held(path) is None or (item is not None and item["original"] is None and not outside.strip()):
+                if held(path) is None or (item is not None and item["original"] is None and managed.blank(outside)):
                     add(name, managed.CLAUDE_IMPORT)
                     continue
                 if managed.AGENTS_IMPORT.search(outside):

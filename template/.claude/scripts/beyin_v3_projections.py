@@ -533,8 +533,9 @@ def withhold_private_rows(sync, records):
             sync[key + '_private_count'] = len(rows) - len(sync[key])
     if isinstance(sync.get('warnings'), list):
         # As a privacy_refused warning: it stays, without its path. A source sync could not index stays named.
-        sync['warnings'] = [{key: value for key, value in row.items() if key != 'source'}
-                            if isinstance(row, dict) and row.get('source') in hidden else row for row in sync['warnings']]
+        sync['warnings'] = [{key: [name for name in value if name not in hidden] if key == 'sources' else value
+                             for key, value in row.items() if key != 'source' or value not in hidden}
+                            if isinstance(row, dict) else row for row in sync['warnings']]
     homepages = sync.get('workspace_homepages')
     for key in ('conflicts', 'warnings') if isinstance(homepages, dict) else ():
         # The row stays, because doctor's status counts it, without the page, the field and its values.
@@ -1739,7 +1740,7 @@ def is_distillation(vault, relative):
 
 def knowledge_freshness(vault, db, now=None):
     now = time.time() if now is None else now
-    from beyin_v3_hygiene import note_text, private_note, sensitive_source
+    from beyin_v3_hygiene import _archive, note_text, private_note, sensitive_source
     from beyin_v3_index import path_excluded
     vault = Path(vault)
     excluded = _excluded_keys(db) if db is not None else (frozenset(), frozenset())
@@ -1748,7 +1749,7 @@ def knowledge_freshness(vault, db, now=None):
         for path in sorted((vault / root).rglob('*')):
             relative = path.relative_to(vault).as_posix()
             if (path.is_symlink() or not path.is_file() or not is_distilled_note(relative) or
-                    path_excluded(relative, *excluded)):
+                    path_excluded(relative, *excluded) or '/.' in relative or any(map(_archive, relative.split('/')[1:-1]))):
                 continue
             try:
                 mtime = path.stat().st_mtime

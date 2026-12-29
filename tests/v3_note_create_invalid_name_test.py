@@ -104,6 +104,25 @@ class PortableNameTest(unittest.TestCase):
         self.written('task-create', 'tasks/Görev-çığ.md')
         self.written('note-edit', 'notes/Yeni-çığ.md')
 
+    def test_note_create_refuses_managed_receipt_kinds_in_any_case(self):
+        before = self.files()
+        for kind in ('receipt', 'Receipt', 'RECEIPT', 'receipt-index', 'Receipt-Index', ' RECEIPT-INDEX '):
+            with self.subTest(kind=kind):
+                result, code = self.invoke('note-create', {
+                    'source': 'notes/managed-kind.md', 'text': TEXT, 'metadata': {'kind': kind}
+                })
+                self.assertEqual((code, result['error']), (1, 'ValueError'), result)
+                self.assertIn('managed note kinds require their dedicated command', result['message'])
+        self.assertEqual(self.files(), before)
+        self.assertFalse(list((self.state / 'markdown-journal').glob('*')))
+        # Negative control: ordinary kinds still create notes readable by note-read.
+        for index, kind in enumerate(('note', 'decision', 'receipt-summary')):
+            source = f'notes/ordinary-{index}.md'
+            result, code = self.invoke('note-create', {'source': source, 'text': TEXT, 'metadata': {'kind': kind}})
+            self.assertEqual((code, result['source']), (0, source), result)
+            read, rcode = self.invoke('note-read', None, source)
+            self.assertEqual((rcode, read['exists']), (0, True), read)
+
     @unittest.skipIf(os.name == 'nt', 'These names cannot be created on Windows.')
     def test_existing_notes_with_portable_punctuation_still_read_and_edit(self):
         # Legal on macOS and Linux, and sync already indexes them.
