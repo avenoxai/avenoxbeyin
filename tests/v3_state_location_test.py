@@ -14,8 +14,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from v3_in_process import as_text, run_here
-from v3_package_helpers import INSTALLER, ROOT, ScratchDirectory, inherited_env, install, isolated_env, run_python
+from v3_in_process import as_text, install_here, run_here
+from v3_package_helpers import INSTALLER, ROOT, ScratchDirectory, inherited_env, isolated_env, run_python
 from v3_transaction_root_test import link_directory
 
 SCRIPTS = ROOT / "template/.claude/scripts"
@@ -51,7 +51,7 @@ class StateLocationTest(unittest.TestCase):
         self.env = dict(isolated_env(base / "home"), BEYIN_UPDATES_OFF="1")
 
     def install(self, state):
-        done = install(self.vault, state, self.env)
+        done = install_here(self.vault, state, self.env, repeated=False)
         self.assertEqual(done.returncode, 0, done.stderr)
 
     def beyin(self, *args, start=run_here):
@@ -199,7 +199,7 @@ class StateLocationTest(unittest.TestCase):
     def test_installed_doctor_and_hook_keep_the_invalid_pin_fallback(self):
         self.install(self.state)
         self.pin(str(self.state / "bad") + "\0state")
-        doctor = self.beyin("doctor", start=run_python)
+        doctor = self.beyin("doctor")
         location = json.loads(doctor.stdout)["state_location"]
         self.assertIn("invalid_state_path", self.codes(location))
         self.assertIn(self.state.parent / "home", Path(location["effective_state"]).parents)

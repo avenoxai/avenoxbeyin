@@ -3,14 +3,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import subprocess
 import sys
 import time
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import (HANG_GUARD, ScratchDirectory, inherited_env, patient_hook, run_installer,
-                                 without_hook_clock)
+from v3_in_process import install_here, run_here
+from v3_package_helpers import ScratchDirectory, inherited_env, without_hook_clock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -38,30 +37,28 @@ class ParallelSessionsTest(unittest.TestCase):
         self.count = 0
         self.env = inherited_env(BEYIN_V3_NO_SPAWN='1', PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8')
         self.env.pop('BEYIN_V3_FILTER_HARNESS_TURNS', None)
-        # A real install: the hook under test is the installed copy, not the template.
-        result = run_installer(self.vault, self.state, self.env, text=True)
+        result = install_here(self.vault, self.state, self.env, text=True, repeated=False)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.launcher = patient_hook(self.root, self.vault / '.claude/scripts/beyin_v3_hook.py')
+        self.launcher = self.vault / '.claude/scripts/beyin_v3_hook.py'
 
     def cli(self, *args):
-        result = subprocess.run([sys.executable, str(self.vault / '.claude/scripts/beyin_v3_cli.py'), '--vault',
-                                 str(self.vault), '--state', str(self.state), *args], capture_output=True, text=True,
-                                encoding='utf-8', env=self.env, cwd=self.vault, timeout=HANG_GUARD)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        result = run_here(self.vault / '.claude/scripts/beyin_v3_cli.py',
+                          ['--vault', str(self.vault), '--state', str(self.state), *args],
+                          self.vault, self.env)
+        self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
         return json.loads(result.stdout)
 
-    def hook(self, event, session, harness='claude', prompt='bugun ne yapalim', **fields):
+    def hook(self, event, session, harness='claude', prompt='bugun ne yapalim', state=None, **fields):
         self.count += 1
         payload = dict({'hook_event_name': event, 'session_id': session, 'event_id': f'{session}-{self.count}',
                         'cwd': str(self.vault)}, **fields)
         if prompt is not None:
             payload['prompt'] = prompt
-        result = subprocess.run([sys.executable, str(self.launcher), '--vault',
-                                 str(self.vault), '--state', str(self.state), '--harness', harness],
-                                input=json.dumps(payload), capture_output=True, text=True, encoding='utf-8',
-                                env=self.env, cwd=self.vault, timeout=HANG_GUARD)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        lines = [line for line in result.stdout.splitlines() if line.strip()]
+        result = run_here(self.launcher,
+                          ['--vault', str(self.vault), '--state', str(state or self.state), '--harness', harness],
+                          self.vault, self.env, payload=payload)
+        self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
+        lines = [line for line in result.stdout.decode('utf-8').splitlines() if line.strip()]
         self.assertEqual(len(lines), 1, result.stdout)
         return json.loads(lines[0])
 
@@ -274,11 +271,9 @@ class ParallelSessionsTest(unittest.TestCase):
         doctor = self.cli('doctor')['parallel_sessions']
         self.assertEqual(doctor, {'enabled': True, 'valid': True, 'markers': 1, 'active': 1})
         self.assertEqual({path.name: path.read_bytes() for path in self.markers.iterdir()}, before)
-        human = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'preferences', '--human'],
-                               capture_output=True, text=True, encoding='utf-8', env=self.env, cwd=self.vault,
-                               timeout=HANG_GUARD)
-        self.assertEqual(human.returncode, 0, human.stderr)
-        self.assertIn('Paralel oturum bildirimi: açık', human.stdout)
+        human = run_here(self.vault / 'beyin.py', ['preferences', '--human'], self.vault, self.env)
+        self.assertEqual(human.returncode, 0, human.stderr.decode('utf-8', errors='replace'))
+        self.assertIn('Paralel oturum bildirimi: açık', human.stdout.decode('utf-8'))
 
     def test_prune_cleans_dead_temp_files(self):
         self.enable()
@@ -310,18 +305,8 @@ class ParallelSessionsTest(unittest.TestCase):
         self.assertEqual(pdata['harness'], 'claude')
 
         # Machine B (distinct state directory) submits a prompt on the same vault
-        payload_b = {
-            'hook_event_name': 'UserPromptSubmit', 'session_id': 'session-on-win',
-            'event_id': 'win-prompt-1', 'cwd': str(self.vault), 'prompt': 'test prompt'
-        }
-        res_b = subprocess.run(
-            [sys.executable, str(self.launcher),
-             '--vault', str(self.vault), '--state', str(state_b), '--harness', 'codex'],
-            input=json.dumps(payload_b), capture_output=True, text=True, encoding='utf-8',
-            env=self.env, cwd=self.vault, timeout=HANG_GUARD
-        )
-        self.assertEqual(res_b.returncode, 0, res_b.stderr)
-        lines_b = self.notice(json.loads(res_b.stdout.strip()))
+        lines_b = self.notice(self.hook('UserPromptSubmit', 'session-on-win', harness='codex',
+                                        prompt='test prompt', state=state_b))
         self.assertEqual(len(lines_b), 1)
         self.assertIn("1 oturum daha acik: #" + receipt_short('session-on-mac'), lines_b[0])
 
@@ -330,18 +315,8 @@ class ParallelSessionsTest(unittest.TestCase):
         self.assertFalse(presence_file.exists(), "SessionEnd must cleanly remove presence file")
 
         # Machine B submits another prompt; no parallel session notice
-        payload_b2 = {
-            'hook_event_name': 'UserPromptSubmit', 'session_id': 'session-on-win',
-            'event_id': 'win-prompt-2', 'cwd': str(self.vault), 'prompt': 'test prompt 2'
-        }
-        res_b2 = subprocess.run(
-            [sys.executable, str(self.launcher),
-             '--vault', str(self.vault), '--state', str(state_b), '--harness', 'codex'],
-            input=json.dumps(payload_b2), capture_output=True, text=True, encoding='utf-8',
-            env=self.env, cwd=self.vault, timeout=HANG_GUARD
-        )
-        self.assertEqual(res_b2.returncode, 0, res_b2.stderr)
-        lines_b2 = self.notice(json.loads(res_b2.stdout.strip()))
+        lines_b2 = self.notice(self.hook('UserPromptSubmit', 'session-on-win', harness='codex',
+                                         prompt='test prompt 2', state=state_b))
         self.assertEqual(lines_b2, [])
 
     def test_cross_machine_stale_presence_file_ignored(self):

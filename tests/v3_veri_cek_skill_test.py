@@ -6,7 +6,7 @@ import unittest
 import zipfile
 
 from v3_in_process import install_here, run_here
-from v3_package_helpers import ROOT, ScratchDirectory, build_package, isolated_env, patient_hook, released_skills, run_python
+from v3_package_helpers import ROOT, ScratchDirectory, build_package, isolated_env, released_skills
 
 SKILL = ROOT / 'template/.agents/skills/veri-cek/SKILL.md'
 ROOTS = ('.agents', '.claude', '.kiro')
@@ -81,9 +81,9 @@ class VeriCekSkillInstallTest(SkillCase):
         extracted = self.base / 'package'
         with zipfile.ZipFile(package) as archive:
             archive.extractall(extracted)
-        done = run_python(extracted / 'scripts/install_v3.py', ['--vault', self.vault, '--state', self.state],
-                          self.vault, self.env)
-        self.assertEqual(done.returncode, 0, done.stderr)
+        done = run_here(extracted / 'scripts/install_v3.py', ['--vault', self.vault, '--state', self.state],
+                        self.vault, self.env)
+        self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
         result = json.loads(done.stdout)
         self.assertIn('veri-cek', result['skills']['synced'])
         self.assertNotIn('kept_user_skills', result['skills'])
@@ -180,15 +180,15 @@ class VeriCekRawAnswerTest(SkillCase):
                    text='# Tirmanis kampi\n' + DISTILLED + '\nKaynak: [[notes/veri-cek/chatgpt-tur-01]]\n',
                    metadata=dict(kind='fact', visibility='internal')))
         self.beyin('sync')
-        hook = patient_hook(self.base, self.vault / '.claude/scripts/beyin_v3_hook.py')
+        hook = self.vault / '.claude/scripts/beyin_v3_hook.py'
         for harness in ('claude', 'codex'):
             for event in ('SessionStart', 'UserPromptSubmit'):
                 with self.subTest(harness=harness, event=event):
                     payload = dict(hook_event_name=event, session_id=f'veri-{harness}-{event}',
                                    cwd=str(self.vault), source='startup', prompt=PROMPT)
-                    result = run_python(hook, ['--vault', self.vault, '--state', self.state, '--harness', harness],
-                                        self.vault, self.env, payload)
-                    self.assertEqual(result.returncode, 0, result.stderr)
+                    result = run_here(hook, ['--vault', self.vault, '--state', self.state, '--harness', harness],
+                                      self.vault, self.env, payload)
+                    self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
                     if harness == 'claude' and event == 'UserPromptSubmit':
                         self.assertIn(b'DAMITIK_ISARET', result.stdout)
                     self.assertNotIn(b'yedek-haritasi.example', result.stdout)
