@@ -199,7 +199,7 @@ def ayar_hatasi(yol, hata):
 
 def ayarla(kur):
     """Kancayı kullanıcı ayarlarına ekler ya da çıkarır; başka hiçbir girdiye dokunmaz."""
-    yol = os.path.realpath(os.path.join(os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude'), 'settings.json'))
+    yol = os.path.realpath(os.path.join(os.path.expanduser(os.environ.get('CLAUDE_CONFIG_DIR') or '~/.claude'), 'settings.json'))
     ayar, onceki = {}, None
     if os.path.exists(yol):
         try:

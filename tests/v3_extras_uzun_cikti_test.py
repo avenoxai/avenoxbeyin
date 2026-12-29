@@ -234,6 +234,18 @@ class UzunCikti(unittest.TestCase):
         self.calistir('kaldir')
         self.assertEqual(json.loads(self.ayar.read_text(encoding='utf-8')), {})
 
+    def test_claude_config_dir_with_tilde_expands_to_home(self):
+        work = self.ev / 'calisma'
+        work.mkdir()
+        env = {**self.env, 'CLAUDE_CONFIG_DIR': '~/claude-ozel'}
+        hedef = self.ev / 'claude-ozel' / 'settings.json'
+        self.assertEqual(run_here(KISALT, ['kur'], work, env).returncode, 0)
+        self.assertTrue(hedef.is_file())
+        self.assertFalse((work / '~').exists())
+        self.assertIn('uzun-cikti/kisalt.py', hedef.read_text(encoding='utf-8'))
+        self.assertEqual(run_here(KISALT, ['kaldir'], work, env).returncode, 0)
+        self.assertEqual(json.loads(hedef.read_text(encoding='utf-8')), {})
+
     def test_unreadable_settings_name_the_file_and_the_next_step(self):
         self.ayar.parent.mkdir()
         def check():
