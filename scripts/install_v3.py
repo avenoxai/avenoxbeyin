@@ -1441,7 +1441,7 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
                                   guard=harness == "claude")
         opening_limits = [h.get("additionalContextLimit")
                           for group in hooks.get("SessionStart", []) for h in group.get("hooks", [])
-                          if h.get("command") in (posix, windows)]
+                          if h.get("command") in (posix, windows) or h.get("command") in previous]
         clean_hooks(name, hooks, slots)
         for event in ("SessionStart", "UserPromptSubmit", "Stop", "PostToolUse", "PreCompact", "SessionEnd"):
             timeout = 3 if event == "SessionEnd" else (20 if os.name == "nt" else 5)
