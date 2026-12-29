@@ -142,7 +142,7 @@ export default function (pi) {
       try {
         const child = execFile(PYTHON, args,
           { timeout: TIMEOUT, maxBuffer: 4 * 1024 * 1024, windowsHide: true,
-            env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONDONTWRITEBYTECODE: "1" } },
+            env: { ...process.env, PYTHONIOENCODING: "utf-8" } },
           (error, stdout) => {
             try { done(error ? {} : JSON.parse(String(stdout || "{}")) || {}) }
             catch { done({}) }
