@@ -17,6 +17,28 @@ def _shares(report, field, *channels):
 
 
 class TestGardenSampler(unittest.TestCase):
+    def test_future_entry_does_not_put_a_past_decision_at_risk(self):
+        plan = _row("plan", "Karar: Serada sulama haftada iki gün yapılacak.",
+                    kind="karar", date="2026-04-01")
+        future = _row("future", "Sulama hattı iptal edildi, yeni sistem devreye alındı.",
+                      date="2026-06-01")
+        _, _, prior = select([plan], "2026-05-01")
+        for history in (None, prior):
+            with self.subTest(first_scan=history is None):
+                ids, report, _ = select([plan, future], "2026-05-02", history)
+                self.assertIn("future", ids)
+                self.assertEqual(report["signals"]["meaningful_change_docs"], 0)
+                self.assertEqual(report["signals"]["invalidated_decision_candidates"], 0)
+
+    def test_future_pair_is_not_a_recent_recurrence(self):
+        rows = [
+            _row("one", "Marul parsellerinde ısırgan şerbeti denemesi.", date="2026-06-01"),
+            _row("two", "Marul yapraklarında ısırgan şerbeti denemesi.", date="2026-06-04"),
+        ]
+        _, report, _ = select(rows, "2026-05-02")
+        self.assertEqual(report["signals"]["genuine_recurring_clusters"], 2)
+        self.assertEqual(report["signals"]["recurrence_signal"], 0)
+
     def test_copies_collapse_but_separate_harvests_recur(self):
         pruning = "Elma ağaçlarında kuru dallar temizlendi ve macun sürüldü."
         paint = "Gövde güneş yanığına karşı kireçle badanalandı."
