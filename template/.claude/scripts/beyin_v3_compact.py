@@ -18,7 +18,7 @@ import unicodedata
 from urllib.parse import unquote
 
 from beyin_v3_companion import (LIMITS, PARKED_THREADS, STARTERS, THREAD_CHECKPOINT_MARKER, THREAD_FIELD, _CLOSED_THREADS, _columns, companion_chars,
-                                 directory, headings, item_line_fence, one_line, parked_sections, read_limits,
+                                 directory, fold, headings, item_line_fence, one_line, parked_sections, read_limits,
                                  thread_section, without_parked)
 from beyin_v3_note_metadata import NoteReplacementRefused, atomic_note as _write, staged_note
 from beyin_v3_notes import NoteConflict, vault_locked
@@ -553,7 +553,7 @@ def _topic_fields(lines, start):
                 own = boundary and (bare.startswith('**') or bare[0].isalpha())
                 found.setdefault((topic, label), []).append(index if own else None)
         elif field := THREAD_FIELD.match(bare):
-            label = field[1].lower()
+            label = fold(field[1])
             kind = 'status' if label in ('status', 'durum') else 'short' if label.endswith('ki') else 'next'
             own = boundary and (bare.startswith('**') or bare[0].isalpha())
             # Counted apart, `**Durum**:` or `Sonraki:` in an update never takes the topic's own field to the archive.

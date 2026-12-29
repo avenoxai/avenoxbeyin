@@ -1033,8 +1033,12 @@ _VOWEL_LOSS = {
 # A t that softens before a vowel suffix (kağıdı → kagid → kagit). A list and not a rule, because a past tense
 # ends in d too: denedi is not denetim (#209). Words that read two ways stay out: derdi (also "used to say"),
 # kurdu (also "set up"), kanadı (also "bled") and yoğurdu (also "kneaded").
-_VOWEL_LOSS.update((word, word[:-1] + "t") for word in ("kagid kilid sened aded armud simid gecid maksad yurd umud "
-                                                        "umid cild vucud taahhud mevcud").split())
+_SOFTENED = "kagid kilid sened aded armud simid gecid maksad yurd umud umid cild vucud taahhud mevcud".split()
+_VOWEL_LOSS.update((word, word[:-1] + "t") for word in _SOFTENED)
+# The letter in front of the ending is the word's own: kağıda is kağıd+a, dükkanını is dükkan+ın+ı. A list and not a
+# rule (#2753). Two readings stay out: senede (also "in a year"), danışmanın (danışma) and dokümanın (dokuma).
+_OWN_LETTER = frozenset(_SOFTENED) - {"sened"} | frozenset(("dukkan haziran apartman veritaban cuzdan merdiven ogretmen "
+                                                            "bilesen degisken antrenman").split())
 # Only the suffix distinguishes devri from devre and devrim.
 _VOWEL_LOSS_AFTER = {
     "devr": ("devir", frozenset(("i", "in", "iniz"))),
@@ -1104,7 +1108,8 @@ def _stem(word):
             if not word.endswith(suffix):
                 continue
             stem = word[:-len(suffix)]
-            if len(stem) < floor or not _attaches(stem, gate) or not _harmonizes(stem, suffix):
+            if (len(stem) < floor or not _attaches(stem, gate) or not _harmonizes(stem, suffix)
+                    or stem + suffix[0] in _OWN_LETTER):
                 continue
             if gate in ("verb", "aorist", "ed"):
                 # A case vowel after -masin/-mesin marks a verbal noun (sözleşmesini).

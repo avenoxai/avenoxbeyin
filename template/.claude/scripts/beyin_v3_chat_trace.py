@@ -141,9 +141,10 @@ def codex_meta(payload):
             return {}
         record = json.loads(line)
         meta = record.get('payload', {})
-        return meta if (record.get('type') == 'session_meta' and isinstance(meta, dict)
-                        and meta.get('id') == payload.get('session_id')) else {}
-    except (OSError, ValueError, AttributeError, RecursionError):
+        named = json.dumps(meta['id']) + ']'  # the global bridge sends json.dumps([project, id])
+        return meta if (record.get('type') == 'session_meta'
+                        and (meta['id'] == payload['session_id'] or payload['session_id'].endswith(named))) else {}
+    except (OSError, ValueError, AttributeError, RecursionError, KeyError, TypeError):
         return {}
 
 

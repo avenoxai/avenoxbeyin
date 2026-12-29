@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from contextlib import closing
 import json
 import hashlib
+import os
 import sqlite3
 from pathlib import Path
 import shutil
@@ -131,6 +132,24 @@ class ContextRefreshTest(unittest.TestCase):
         self.assertEqual([record['id'] for record in output['records']], ['public-task'])
         self.assertNotIn(token_suffix, json.dumps(output))
 
+    def test_the_words_of_a_wallet_in_the_facts_are_masked_in_every_answer(self):
+        words = 'abandon ability able about above absent absorb abstract absurd abuse access accident'.split()
+        for facts in ({'kurtarma_kelimeleri': words}, {'kurtarma_kelimeleri': ' '.join(words)},
+                      {f'kelime{at}': word for at, word in enumerate(words, 1)}):
+            with self.subTest(facts=facts):
+                self.write('Ledger in the drawer.', title='Calibration wallet', supersedes=['notes/abandon.md'],
+                           facts=dict(facts, place='drawer'))
+                self.ok('preferences', '--secret-filter', 'off')
+                before = self.ok('context', 'calibration')['records'][0]
+                self.assertEqual(before['facts'], dict(facts, place='drawer'))
+                self.ok('preferences', '--secret-filter', 'on')
+                shown = self.ok('context', 'calibration')['records'][0]
+                self.assertEqual({k: v for k, v in shown.items() if k != 'facts'},
+                                 {k: v for k, v in before.items() if k != 'facts'})
+                self.assertEqual((shown['facts'].keys(), shown['facts']['place']), (before['facts'].keys(), 'drawer'))
+                for answer in (shown['facts'], self.ok('history', 'calibration')):
+                    self.assertFalse([word for word in words[1:] if word in json.dumps(answer)])
+
     def test_every_answer_but_note_read_is_masked_and_a_filter_that_cannot_run_stops_first(self):
         key = 'ghp_' + 'A1b2' * 9
         self.write('Calibration token ' + key + '.', title='Calibration ' + key)
@@ -153,6 +172,13 @@ class ContextRefreshTest(unittest.TestCase):
             self.assertEqual(refused.returncode, 1)
             self.assertIn('secret-patterns.txt', refused.stderr)
         self.assertEqual(snapshot(self.vault), saved)
+        (self.state / 'secret-patterns.txt').write_text('abcd\n', encoding='utf-8')
+        (self.state / 'secret-patterns.txt').chmod(0)
+        if not os.access(self.state / 'secret-patterns.txt', os.R_OK):  # Windows and root read it all the same
+            for command in (('context', 'calibration'), ('sync',)):
+                error = json.loads(self.run_cli(*command).stderr)
+                self.assertEqual(Path(error['file']).name, 'secret-patterns.txt')
+                self.assertIn('okuma iznini geri verin', error['hint'])
         self.ok('note-read', 'notes/decision.md')
         self.ok('preferences', '--interval-minutes', '5')  # a setting that was written is not reported as a failure
         self.ok('preferences', '--secret-filter', 'off')

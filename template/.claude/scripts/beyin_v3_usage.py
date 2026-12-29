@@ -375,7 +375,7 @@ OPENING_MAX_FLAGGED_BYTES = 512 * 1024
 
 @_names_database
 def flagged_notes(state, store, *, max_notes=None, max_bytes=None):
-    """Notes with more wrong/stale than ok verdicts that the internal audience may still see.
+    """Notes with more wrong/stale than ok verdicts that the internal audience may still be given.
 
     With a budget (the SessionStart hint) the result is None, never a partial list, when the
     check would pass max_notes flagged notes, max_bytes of index payload or of live note files
@@ -412,7 +412,14 @@ def flagged_notes(state, store, *, max_notes=None, max_bytes=None):
                 return None
             rows = [(payload,) for n, payload in rows if n is None]
         records = [json.loads(row[0]) for row in rows]
-    records = [record for record in records if record.get("id") in counts
+        # The whole index would slow every opening: there, only the notes that replace another are read.
+        newer = [json.loads(row[0]) for row in db.execute(
+            "SELECT payload FROM records WHERE id NOT IN (SELECT value FROM json_each(?)) "
+            "AND NOT instr(payload, ?) AND instr(payload, ?)", (ids, '"supersedes":[]', '"supersedes"'))]
+    from beyin_v3 import ReadBudgetExceeded, _status_allowed
+    replaced = store._superseded_ids(None if max_bytes is None else records + newer)
+    records = [record for record in records if record.get("id") in counts and record["id"] not in replaced
+               and _status_allowed(record, None)
                and isinstance(record.get("source"), str) and not _is_private_or_sensitive(record)]
     if max_bytes is not None:
         if store._homepage_dependent(records):
@@ -425,7 +432,6 @@ def flagged_notes(state, store, *, max_notes=None, max_bytes=None):
                 continue  # the bounded read below still covers it
         if size > max_bytes:
             return None  # cheap early exit; the read itself is bounded too
-    from beyin_v3 import ReadBudgetExceeded
     try:
         eligible, _ = store._eligible("internal", records=records, max_read=max_bytes)
     except ReadBudgetExceeded:

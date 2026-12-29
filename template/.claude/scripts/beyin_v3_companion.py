@@ -1090,7 +1090,6 @@ def without_reasons(text):
 
 
 RULE = _pattern(r'^(?:[-*+]|\d+[.)])[ \t]')
-ITEM_MARK = _pattern(r'[ \t]*(?:[-*+]|\d+[.)])[ \t]+')
 # A backtick fence has no backtick after its run: a ```code``` line is an inline span.
 FENCE = _pattern(r'[ \t]{0,3}(`{3,}(?=[^`\n]*$)|~{3,})')
 ITEM_LINE_FENCE = _pattern(r'([ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]{1,4})+)(`{3,}(?=[^`\n]*$)|~{3,})')
@@ -1190,13 +1189,6 @@ def _fence_end(lines, start, mark):
     return -1
 
 
-def _item_goes_on(item, following):
-    mark = ITEM_MARK.match(item)
-    text = following.expandtabs(4)
-    return bool(mark and text.strip() and len(text) - len(text.lstrip()) >= len(mark[0].expandtabs(4))
-                and not ITEM_MARK.match(following))
-
-
 def filter_scoped_rules(text, active_project=None):
     """With an active project, drop other projects’ rules together with their examples."""
     if not active_project or not isinstance(active_project, str):
@@ -1236,7 +1228,7 @@ def filter_scoped_rules(text, active_project=None):
                 flush()
             elif current_rule and not line.strip():
                 after = next((later for later in lines[index:index + 9] if later.strip()), '')
-                if not _item_goes_on(current_rule[0], after):
+                if _columns(after) < 2:  # what is written further in still belongs to the rule
                     flush()
         (current_rule or filtered_lines).append(line)
     flush()
@@ -1743,7 +1735,7 @@ def thread_cards(text, brief=False):
         for field in fields:
             for paragraph in re.split(r'\n[ \t]*\n', field):
                 if match := THREAD_FIELD.match(paragraph):
-                    label = match[1].lower()
+                    label = fold(match[1])
                     key = 'status' if label in ('status', 'durum') else 'short' if label.endswith('ki') else 'next'
                     current.setdefault(key, paragraph.strip())
         if short := current.pop('short', None):  # `Sonraki:` of an update gives way to the topic's `Sonraki adım:`
