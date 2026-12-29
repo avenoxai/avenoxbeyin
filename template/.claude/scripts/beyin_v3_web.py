@@ -171,11 +171,12 @@ def task_view(record):
     from beyin_v3 import _status_value, _status_word
     from beyin_v3_sync import TASK_STATUSES
     word = _status_word(record)
+    is_open = _is_open_task(record)
     priority = record.get('priority')
     return {
         'id': record['id'], 'baslik': _title(record),
         'durum': word if word in TASK_STATUSES else _text(_status_value(record)),
-        'acik': _is_open_task(record),
+        'acik': is_open, 'metinden_kapali': not is_open and word in ('', 'open'),
         'proje': _text(record.get('project')), 'sorumlu': _text(record.get('owner')),
         'oncelik': None if priority is None or isinstance(priority, (dict, list)) else str(priority)[:40],
         'bitis': _due(record), 'revizyon': record.get('revision'),
