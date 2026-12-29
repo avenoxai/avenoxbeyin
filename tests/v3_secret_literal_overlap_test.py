@@ -46,6 +46,13 @@ class SecretLiteralOverlapTest(unittest.TestCase):
             self.assertNotIn("Zq7Xw9Kt2Lm4Np8R", out)
             self.assertGreaterEqual(count, 2)
 
+    def test_a_value_that_repeats_itself_and_a_line_copied_from_an_answer_stay_masked(self):
+        for listed, text, shown in (("k6Sxk6Sx\nMYjk6Sx", "MYjk6Sxk6Sxk6Sx.", "[REDACTED]."),
+                                    ("Gülşen\n[REDACTED] Yılmaz", "Gülşen Yılmaz geldi", "[REDACTED] geldi")):
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as state:
+                (Path(state) / "secret-patterns.txt").write_text(listed, encoding="utf-8")
+                self.assertEqual(secrets.redact(text, state)[0], shown)
+
     def test_plain_turkish_prose_untouched_with_custom_literals(self):
         with tempfile.TemporaryDirectory() as state:
             (Path(state) / "secret-patterns.txt").write_text(
