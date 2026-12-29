@@ -508,6 +508,26 @@ class ProjectOfFolderOrQuestionTest(ScopeFixture):
                                ('MİHENK ne durumda', 'Mihenk'), ('mihenk ne durumda', 'Mihenk'), ('izmirli ofis', None)):
             self.assertEqual(resolve_project_from_query(self.vault, query), project, query)
 
+    def test_unicode_hyphenated_project_does_not_conflict_with_its_parts(self):
+        self.folder('projects/Atlas', 'projects/Mobil')
+        for hyphen in ('\u2010', '\u2011'):
+            name = 'Atlas' + hyphen + 'Mobil'
+            self.folder('projects/' + name)
+            with self.subTest(hyphen=ascii(hyphen)):
+                query = name + ' için planı aç'
+                self.assertEqual(resolve_project_from_query(self.vault, query), name)
+                self.assertIsNone(resolve_project_from_query(self.vault, name + ' ve Atlas'))
+
+    def test_unicode_hyphens_keep_partial_project_names_from_matching(self):
+        self.folder('projects/Atlas', 'projects/Mobil')
+        for hyphen in ('-', '\u2010', '\u2011'):
+            for query in ('Atlas' + hyphen + 'Web planı', 'Yeni' + hyphen + 'Mobil planı'):
+                with self.subTest(query=ascii(query)):
+                    self.assertIsNone(resolve_project_from_query(self.vault, query))
+        self.assertEqual(resolve_project_from_query(self.vault, 'Atlas, planı aç'), 'Atlas')
+        self.assertEqual(resolve_project_from_query(self.vault, 'Mobil — son durum'), 'Mobil')
+        self.assertIsNone(resolve_project_from_query(self.vault, 'Atlas ve Mobil'))
+
     def test_query_alias_preserves_mapping_and_rejects_ambiguity(self):
         self.folder('projects/client', 'other/client')
         self.scopes({'projects/client': 'alpha'})
