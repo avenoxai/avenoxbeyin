@@ -244,6 +244,31 @@ class TaskTest(TriageCase):
         (self.state / 'secret-patterns.txt').write_text('abc\n', encoding='utf-8')  # too short: refused
         self.assertEqual((self.stale_titles(), self.tasks()['status']), (['a', 'b'], 'partial'))
 
+    def test_a_key_in_thread_or_digest_title_is_masked_as_in_context(self):
+        key_gh = 'gh' + 'p_' + 'A1b2' * 9
+        key_aws = 'AKIA' + 'IOSFODNN7EXAMPLE'
+        custom = 'Zx9CorpSecretLiteral99'
+        (self.state / 'secret-patterns.txt').write_text(custom + '\n', encoding='utf-8')
+        self.note('🔮 850-Companion/Threads.md',
+                  f'# Threads\n\n## Active Threads\n### Deploy {key_aws} {custom}\n- 2026-09-01\n')
+        self.note('knowledge/a.md', f'---\ntitle: API {key_gh}\ncreated_at: 2026-10-14\n---\nMetin\n')
+        self.note('knowledge/b.md', f'---\ncreated_at: 2026-10-14\n---\n# Modem {custom}\n')
+        # Negative control: with secret_filter off (default), raw titles stay unchanged.
+        threads_off = triage.scan_stale_threads(self.vault, self.now, state=self.state)
+        self.assertEqual([t['title'] for t in threads_off['stale_threads']], [f'Deploy {key_aws} {custom}'])
+        self.assertEqual(self.digest_titles(30), [f'API {key_gh}', f'Modem {custom}'])
+
+        self.note('.beyin-preferences.json', '{"secret_filter": true}')
+        threads_on = triage.scan_stale_threads(self.vault, self.now, state=self.state)
+        self.assertEqual([t['title'] for t in threads_on['stale_threads']], ['Deploy [REDACTED] [REDACTED]'])
+        self.assertEqual(self.digest_titles(30), ['API [REDACTED]', 'Modem [REDACTED]'])
+        # Damaged secret-patterns.txt fails closed for both threads and knowledge digest.
+        (self.state / 'secret-patterns.txt').write_text('abc\n', encoding='utf-8')
+        threads_broken = triage.scan_stale_threads(self.vault, self.now, state=self.state)
+        self.assertEqual(threads_broken['status'], 'unavailable')
+        self.assertNotIn(key_aws, json.dumps(threads_broken))
+        self.assertEqual((self.digest_titles(30), self.digest(30)['status']), (['a', 'b'], 'partial'))
+
     def test_the_heading_of_a_utf16_task_is_not_read(self):
         # Its `tags: [gizli]` cannot be read either, so the heading must not become text by dropping its NULs.
         self.note('tasks/T2.md', '---\ntags: [gizli]\n---\n\n# Ayse maas zammi\n', encoding='utf-16')
