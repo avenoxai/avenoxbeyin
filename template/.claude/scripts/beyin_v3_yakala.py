@@ -598,14 +598,6 @@ def _proxy_login_matches(head, expected):
     return scheme.lower() == 'basic' and secrets.compare_digest(value.strip().encode('latin-1'), expected)
 
 
-def _ytdlp_proxy_file(folder, url, *options):
-    """Keep the proxy login off the command line in a private yt-dlp config."""
-    handle, path = tempfile.mkstemp(prefix='vekil-', suffix='.conf', dir=folder)
-    with os.fdopen(handle, 'w', encoding='utf-8', newline='\n') as config:
-        config.write(''.join(option + ' ' + url + '\n' for option in options))
-    return path
-
-
 class _EgressGuard:
     """Authenticated loopback proxy for one helper run, one request per connection."""
 
@@ -632,9 +624,22 @@ class _EgressGuard:
                                        name='yakala-egress', daemon=True)
         self.thread.start()
 
-    def ytdlp_config(self):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    def ytdlp_config(self, *options):
+        """Keep the proxy login off the command line in a private yt-dlp config."""
         self.folder = self.folder or tempfile.mkdtemp(prefix='beyin-yakala-vekil-')  # 0700
-        return _ytdlp_proxy_file(self.folder, self.url, '--proxy')
+        handle, path = tempfile.mkstemp(prefix='vekil-', suffix='.conf', dir=self.folder)
+        with os.fdopen(handle, 'w', encoding='utf-8', newline='\n') as config:
+            config.write(''.join(option + ' ' + self.url + '\n' for option in options))
+        return path
+
+    def consume(self, amount):
+        """Called with every byte count before it is forwarded; only the music gateway has a budget."""
 
     def _track(self, sock, keep=True):
         with self.lock:
@@ -719,6 +724,7 @@ class _EgressGuard:
                 start = b''
             if early:
                 client.sendall(early)
+            self.consume(len(rest))
             upstream.sendall(start + rest)
             client.settimeout(None)
             upstream.settimeout(None)
@@ -732,13 +738,13 @@ class _EgressGuard:
                     _socket_end(sock)
                     sock.close()
 
-    @staticmethod
-    def _relay(client, upstream):
+    def _relay(self, client, upstream):
         def forward(source, target, end):
             try:
                 while data := source.recv(65536):
+                    self.consume(len(data))
                     target.sendall(data)
-            except OSError:
+            except (OSError, ValueError):
                 pass
             finally:
                 _socket_end(target, end)
@@ -766,12 +772,12 @@ class _EgressGuard:
 @contextmanager
 def _HelperNetwork(system=False):
     """Give each network helper its own guard until the child exits."""
-    guard = _HELPER_NETWORK.guard = _EgressGuard(_user_proxies(system))
-    try:
-        yield guard
-    finally:
-        _HELPER_NETWORK.guard = None
-        guard.close()
+    with _EgressGuard(_user_proxies(system)) as guard:
+        _HELPER_NETWORK.guard = guard
+        try:
+            yield guard
+        finally:
+            _HELPER_NETWORK.guard = None
 
 
 # ---------------------------------------------------------------- cards
@@ -1700,10 +1706,10 @@ def _helper_group():
             leader.wait()
 
 
-def _run_to_files(command, timeout, cwd, env, limit, **group):
-    """One helper with its output in files: a pipe would wait for descendants that keep it open."""
-    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-        owned = _OwnedProcess(command, stdout=out, stderr=err, stdin=subprocess.DEVNULL, cwd=cwd, env=env, **group)
+def _run_to_files(command, timeout, cwd, env, limit, stdin=subprocess.DEVNULL):
+    """One helper with its output in files: a pipe would wait for descendants that keep it open. They end with it."""
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err, _helper_group() as group:
+        owned = _OwnedProcess(command, stdout=out, stderr=err, stdin=stdin, cwd=cwd, env=env, **group)
         try:
             exceeded = _wait_bounded(owned.process, timeout, out, limit)
         finally:
@@ -1712,8 +1718,7 @@ def _run_to_files(command, timeout, cwd, env, limit, **group):
         err.seek(0)
         if exceeded:
             raise _HelperOutputLimit(_head_text(out.read(limit)))
-        return (owned.process.returncode, out.read().decode('utf-8', 'replace'),
-                err.read(-1 if limit is None else limit).decode('utf-8', 'replace'))
+        return owned.process.returncode, out.read(), err.read(-1 if limit is None else limit)
 
 
 def _run(command, timeout, cwd=None, limit=None):
@@ -1726,14 +1731,8 @@ def _run(command, timeout, cwd=None, limit=None):
         env = _guarded_env(env, guard.url)
     with (nullcontext(cwd) if cwd is not None else
           tempfile.TemporaryDirectory(prefix='beyin-yakala-arac-', ignore_cleanup_errors=True)) as folder:
-        if os.name == 'nt' and sys.platform == 'win32':
-            return _run_to_files(command, timeout, folder, env, limit)
-        with _helper_group() as group:  # the helper's descendants end with this run
-            if limit is not None:
-                return _run_to_files(command, timeout, folder, env, limit, **group)
-            result = subprocess.run(command, capture_output=True, timeout=timeout, cwd=folder, env=env,
-                                    stdin=subprocess.DEVNULL, creationflags=NO_WINDOW, **group)
-    return result.returncode, result.stdout.decode('utf-8', 'replace'), result.stderr.decode('utf-8', 'replace')
+        code, out, err = _run_to_files(command, timeout, folder, env, limit)
+    return code, out.decode('utf-8', 'replace'), err.decode('utf-8', 'replace')
 
 
 def _windows_job(allow_breakaway=False):
@@ -1945,7 +1944,7 @@ def _ytdlp(found, *args, timeout):
     with _HelperNetwork(system=True) as guard:
         command = [found['yt_dlp'], '--ignore-config', '--no-exec']
         if isinstance(guard, _EgressGuard):
-            command += ['--config-locations', guard.ytdlp_config()]
+            command += ['--config-locations', guard.ytdlp_config('--proxy')]
         return _run(command + list(args), timeout=timeout)
 
 
@@ -11883,92 +11882,128 @@ def _agent_public_addresses_until(url, deadline):
     raise result[0][1]
 
 
+class _AgentTransfer:
+    """One deadline for a whole transfer: every connection, handshake, header and body read.
+
+    A socket timeout bounds one read only, so a timer also shuts the open socket: a source that drips
+    bytes cannot hold the bridge, and a cut transfer is a timeout, not a shorter body.
+    """
+
+    def __init__(self, deadline):
+        self.deadline, self.expired, self.channel = deadline, False, None
+        self.timer = threading.Timer(max(0.001, deadline - time.monotonic()), self.expire)
+        self.timer.daemon = True
+
+    def __enter__(self):
+        self.timer.start()
+        return self
+
+    def __exit__(self, *_):
+        self.timer.cancel()
+
+    # The two sides store and read in opposite order: either expire() shuts the new channel, or the
+    # settimeout(left()) after `self.channel = ...` sees `expired`.
+    def expire(self):
+        self.expired = True
+        if self.channel is not None:
+            _socket_end(self.channel)
+
+    def left(self):
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0 or self.expired:
+            raise TimeoutError('Public source transfer exceeded ten seconds.')
+        return remaining
+
+    def dial(self, endpoint, hostname, tls, most=float('inf')):
+        """A socket to one checked address; TLS checks the hostname. `most` bounds the connection itself."""
+        import ssl
+        family, address, port = endpoint
+        channel = self.channel = socket.socket(family, socket.SOCK_STREAM)
+        try:
+            channel.settimeout(min(self.left(), most))
+            channel.connect((address, port, 0, 0) if family == socket.AF_INET6 else (address, port))
+            if tls:
+                # The handshake runs after the watchdog knows the TLS socket: wrap_socket detaches
+                # the plain one, and shutting that down would no longer reach the connection.
+                channel = self.channel = ssl.create_default_context().wrap_socket(
+                    channel, server_hostname=hostname, do_handshake_on_connect=False)
+                channel.settimeout(self.left())
+                channel.do_handshake()
+            channel.settimeout(self.left())
+            return channel
+        except BaseException:
+            channel.close()
+            raise
+
+    def body(self, response, limit, keep):
+        """Hand a 2xx answer of at most `limit` bytes to `keep` in chunks; return its size."""
+        import http.client
+        if not 200 <= response.status < 300:
+            raise ValueError('Source returned HTTP ' + str(response.status) + '; no login/cookies are used.')
+        if response.getheader('Content-Encoding', 'identity').strip().lower() not in ('', 'identity'):
+            raise ValueError('Compressed source bodies are not accepted by the background downloader.')
+        size = response.getheader('Content-Length')
+        if size and (not size.isdecimal() or int(size) > limit):
+            raise ValueError('Source exceeds the background transfer limit.')
+        total, failure = 0, None
+        while True:
+            self.left()
+            # The socket is not touched here: http.client closes it after a Content-Length body.
+            try:
+                chunk = response.read1(min(65536, limit + 1 - total))
+            except (OSError, http.client.HTTPException) as exc:
+                if not self.expired:
+                    raise
+                chunk, failure = b'', exc
+            if not chunk:
+                if self.expired:
+                    raise TimeoutError('Public source transfer exceeded ten seconds.') from failure
+                return total
+            total += len(chunk)
+            if total > limit:
+                raise ValueError('Source exceeds the background transfer limit.')
+            keep(chunk)
+
+
+def _agent_request(connection, parsed, body=None, **headers):
+    """Send one request without ambient headers. HTTPConnection chooses the correct IPv6 Host brackets."""
+    target = quote(parsed.path or '/', safe="/%:@!$&'()*+,;=-._~")
+    if parsed.query:
+        target += '?' + quote(parsed.query, safe="/%?:@!$&'()*+,;=-._~[]")
+    connection.request('GET' if body is None else 'POST', target, body=body, headers={
+        'User-Agent': 'avenoxbeyin-yakala/1', 'Accept': '*/*', 'Accept-Encoding': 'identity', 'Connection': 'close',
+        **headers})
+    return connection.getresponse()
+
+
 def _agent_public_get(url, byte_limit=_AGENT_NOTE_BYTES, output=None):
     """A bounded public GET: no proxy, cookies, auth or second DNS lookup after validation.
 
     Every redirect is validated again; TLS checks the hostname while the socket destination is pinned.
     Content-Encoding is refused so a compressed bomb cannot expand. One deadline covers the whole call.
-    Socket timeouts bound one read only, so a watchdog also shuts the open socket at the deadline: a
-    source that drips bytes cannot hold the bridge, and a cut transfer is a timeout, not a shorter body.
     """
     import hashlib
     import http.client
-    import ssl
     from urllib.parse import urljoin
 
     if not isinstance(url, str) or len(url) > 8192:
         raise ValueError('Source URL is missing or too long.')
-    deadline = time.monotonic() + _AGENT_FETCH_SECONDS
-    watch = {'expired': False, 'channel': None}
-
-    def timeout():
-        return TimeoutError('Public source transfer exceeded ten seconds.')
-
-    def left():
-        remaining = deadline - time.monotonic()
-        if remaining <= 0 or watch['expired']:
-            raise timeout()
-        return remaining
-
-    # The two sides store and read in opposite order: either expire() shuts the new channel, or the
-    # settimeout(left()) after watch['channel'] = ... sees `expired`.
-    def expire():
-        watch['expired'] = True
-        if watch['channel'] is not None:
-            try:
-                watch['channel'].shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-
-    class Pinned(http.client.HTTPConnection):
-        def __init__(self, parsed, address):
-            super().__init__(parsed.hostname, address[2], timeout=left())
-            self.address, self.tls = address, parsed.scheme.lower() == 'https'
-
-        def connect(self):
-            family, address, port = self.address
-            channel = socket.socket(family, socket.SOCK_STREAM)
-            try:
-                watch['channel'] = channel
-                channel.settimeout(left())
-                channel.connect((address, port, 0, 0) if family == socket.AF_INET6 else (address, port))
-                if self.tls:
-                    # The handshake runs after the watchdog knows the TLS socket: wrap_socket detaches
-                    # the plain one, and shutting that down would no longer reach the connection.
-                    channel = ssl.create_default_context().wrap_socket(channel, server_hostname=self.host,
-                                                                        do_handshake_on_connect=False)
-                    watch['channel'] = channel
-                    channel.settimeout(left())
-                    channel.do_handshake()
-                channel.settimeout(left())
-                self.sock = channel
-            except BaseException:
-                channel.close()
-                raise
-
-    guard = threading.Timer(_AGENT_FETCH_SECONDS, expire)
-    guard.daemon = True
-    guard.start()
-    try:
+    with _AgentTransfer(time.monotonic() + _AGENT_FETCH_SECONDS) as transfer:
         for redirect in range(6):
-            parsed, addresses = _agent_public_addresses_until(url, deadline)
-            target = quote(parsed.path or '/', safe="/%:@!$&'()*+,;=-._~")
-            if parsed.query:
-                target += '?' + quote(parsed.query, safe="/%?:@!$&'()*+,;=-._~[]")
+            parsed, addresses = _agent_public_addresses_until(url, transfer.deadline)
             connection, response, failure = None, None, None
             for address in addresses:
-                connection = Pinned(parsed, address)
+                transfer.left()
+                connection = http.client.HTTPConnection(parsed.hostname, address[2])
                 try:
-                    # HTTPConnection chooses the correct IPv6 Host brackets. No ambient headers are copied.
-                    connection.request('GET', target, headers={'User-Agent': 'avenoxbeyin-yakala/1',
-                                       'Accept': '*/*', 'Accept-Encoding': 'identity', 'Connection': 'close'})
-                    response = connection.getresponse()
+                    connection.sock = transfer.dial(address, parsed.hostname, parsed.scheme.lower() == 'https')
+                    response = _agent_request(connection, parsed)
                     break
                 except (OSError, http.client.HTTPException) as exc:
                     failure = exc
                     connection.close()
                     connection = None
-                    left()
+                    transfer.left()
             if response is None:
                 # Socket timeouts can fire just before left() observes the deadline.
                 # Keep trying eligible addresses, but preserve the last error's type.
@@ -11984,43 +12019,18 @@ def _agent_public_get(url, byte_limit=_AGENT_NOTE_BYTES, output=None):
                     if parsed.scheme.lower() == 'https' and urlparse(url).scheme.lower() != 'https':
                         raise ValueError('HTTPS-to-HTTP redirects are not allowed.')
                     continue
-                if not 200 <= response.status < 300:
-                    raise ValueError('Source returned HTTP ' + str(response.status) + '; no login/cookies are used.')
-                if response.getheader('Content-Encoding', 'identity').strip().lower() not in ('', 'identity'):
-                    raise ValueError('Compressed source bodies are not accepted by the background downloader.')
-                size = response.getheader('Content-Length')
-                if size and (not size.isdecimal() or int(size) > byte_limit):
-                    raise ValueError('Source exceeds the background transfer limit.')
-                pieces, total, digest = [], 0, hashlib.sha256()
-                while True:
-                    left()
-                    # The socket is not touched here: http.client closes it after a Content-Length body.
-                    try:
-                        chunk = response.read1(min(65536, byte_limit + 1 - total))
-                    except (OSError, http.client.HTTPException) as exc:
-                        if watch['expired']:
-                            raise timeout() from exc
-                        raise
-                    if not chunk:
-                        if watch['expired']:
-                            raise timeout()
-                        break
-                    total += len(chunk)
-                    if total > byte_limit:
-                        raise ValueError('Source exceeds the background transfer limit.')
+                pieces, digest = [], hashlib.sha256()
+
+                def keep(chunk):
                     digest.update(chunk)
-                    if output is None:
-                        pieces.append(chunk)
-                    else:
-                        output.write(chunk)
+                    (pieces.append if output is None else output.write)(chunk)
+                total = transfer.body(response, byte_limit, keep)
                 return {'url': url, 'content_type': response.getheader('Content-Type', '')[:512],
                         'body': b''.join(pieces) if output is None else None,
                         'bytes': total, 'sha256': digest.hexdigest()}
             finally:
                 response.close()
                 connection.close()
-    finally:
-        guard.cancel()
 
 
 # Python codec names of the web's text encodings (the WHATWG Encoding Standard, plus UTF-32 and
@@ -12539,32 +12549,12 @@ def _agent_music_allowed_url(url, platform):
 
 def _agent_music_connect(url, deadline, tls=True):
     """Reuse the bridge's public-address policy; only numeric validated IPs reach connect()."""
-    import ssl
     parsed, addresses = _agent_public_addresses_until(url, deadline)
-    for family, address, port in addresses:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError('Muzik isteginin sure siniri doldu.')
-        channel = socket.socket(family, socket.SOCK_STREAM)
-        guard = threading.Timer(max(0.001, remaining), lambda: _socket_end(channel))
-        guard.daemon = True
-        guard.start()
-        try:
-            channel.settimeout(min(remaining, 4))
-            channel.connect((address, port, 0, 0) if family == socket.AF_INET6 else (address, port))
-            if tls:
-                channel = ssl.create_default_context().wrap_socket(channel, server_hostname=parsed.hostname,
-                                                                    do_handshake_on_connect=False)
-                channel.settimeout(max(0.01, deadline - time.monotonic()))
-                channel.do_handshake()
-            if time.monotonic() >= deadline:
-                raise TimeoutError('Muzik baglantisi son tarihte durduruldu.')
-            channel.settimeout(max(0.01, deadline - time.monotonic()))
-            return channel
-        except (OSError, ValueError):
-            channel.close()
-        finally:
-            guard.cancel()
+    with _AgentTransfer(deadline) as transfer:
+        for address in addresses:
+            transfer.left()
+            with suppress(OSError, ValueError):
+                return transfer.dial(address, parsed.hostname, tls, most=4)
     raise OSError('Muzik kaynagina guvenli baglanti kurulamadi.')
 
 
@@ -12572,93 +12562,52 @@ def _agent_music_http(url, *, deadline, limit, platform=None, body=None, content
     """Bounded pinned HTTPS. AudD POST never redirects or puts credentials/URL in a query."""
     import http.client
     from urllib.parse import urljoin
-    for turn in range(4):
-        if platform:
-            parsed = _agent_music_allowed_url(url, platform)
-        else:
-            if url != 'https://api.audd.io/' or body is None:
-                raise ValueError('Muzik servis adresi sabit olmali.')
-            parsed = urlparse(url)
-        if time.monotonic() >= deadline:
-            raise TimeoutError('Muzik ag sure siniri doldu.')
-        connection = http.client.HTTPConnection(parsed.hostname, 443)
-        response, guard = None, None
-        try:
-            connection.sock = _agent_music_connect(url, deadline)
-            transport = connection.sock
-            # A socket timeout alone resets on each trickled header line. A hard watchdog shuts
-            # down the connection at the absolute deadline, including getresponse()/TLS reads.
-            guard = threading.Timer(max(0.001, deadline - time.monotonic()),
-                                    lambda: _socket_end(transport))
-            guard.daemon = True
-            guard.start()
-            target = quote(parsed.path or '/', safe="/%:@!$&'()*+,;=-._~")
-            if parsed.query:
-                target += '?' + quote(parsed.query, safe="/%?:@!$&'()*+,;=-._~[]")
-            headers = {'User-Agent': 'avenoxbeyin-yakala/1', 'Accept': '*/*',
-                       'Accept-Encoding': 'identity', 'Connection': 'close'}
-            if body is not None:
-                headers['Content-Type'] = content_type
-            connection.request('POST' if body is not None else 'GET', target, body=body, headers=headers)
-            response = connection.getresponse()
-            if response.status in (301, 302, 303, 307, 308):
-                if body is not None:
-                    raise ValueError('Tani servisi yonlendirmesi reddedildi; anahtar baska adrese gitmedi.')
-                following = response.getheader('Location')
-                if not following or turn == 3:
-                    raise ValueError('Video yonlendirme siniri doldu.')
-                url = urljoin(url, following)
-                _agent_music_allowed_url(url, platform)
-                continue
-            if not 200 <= response.status < 300:
-                raise ValueError('Muzik kaynagi HTTP ' + str(response.status) + ' dondurdu; cookie/giris kullanilmaz.')
-            if response.getheader('Content-Encoding', 'identity').strip().lower() not in ('', 'identity'):
-                raise ValueError('Muzik kaynaginin sikistirilmis aktarimi desteklenmiyor.')
-            length = response.getheader('Content-Length')
-            if length and (not length.isdecimal() or int(length) > limit):
-                raise ValueError('Muzik aktarim boyut siniri asildi.')
-            output, count = [], 0
-            while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise TimeoutError('Muzik aktarim sure siniri doldu.')
-                transport.settimeout(remaining)
-                part = response.read1(min(65536, limit + 1 - count))
-                if not part:
-                    break
-                count += len(part)
-                if count > limit:
-                    raise ValueError('Muzik aktarim boyut siniri asildi.')
-                output.append(part)
-            return {'url': url, 'body': b''.join(output),
-                    'content_type': response.getheader('Content-Type', '')[:200]}
-        except http.client.HTTPException as exc:
-            raise ValueError('Muzik kaynaginin HTTP yaniti gecersiz.') from exc
-        finally:
-            if guard is not None:
-                guard.cancel()
-            if response is not None:
-                response.close()
-            connection.close()
-    raise ValueError('Muzik yonlendirme siniri doldu.')
+    with _AgentTransfer(deadline) as transfer:
+        for turn in range(4):
+            if platform:
+                parsed = _agent_music_allowed_url(url, platform)
+            else:
+                if url != 'https://api.audd.io/' or body is None:
+                    raise ValueError('Muzik servis adresi sabit olmali.')
+                parsed = urlparse(url)
+            transfer.left()
+            connection, response = http.client.HTTPConnection(parsed.hostname, 443), None
+            try:
+                connection.sock = transfer.channel = _agent_music_connect(url, deadline)
+                transfer.left()
+                response = _agent_request(connection, parsed, body, **({} if body is None else {'Content-Type': content_type}))
+                if response.status in (301, 302, 303, 307, 308):
+                    if body is not None:
+                        raise ValueError('Tani servisi yonlendirmesi reddedildi; anahtar baska adrese gitmedi.')
+                    following = response.getheader('Location')
+                    if not following or turn == 3:
+                        raise ValueError('Video yonlendirme siniri doldu.')
+                    url = urljoin(url, following)
+                    _agent_music_allowed_url(url, platform)
+                    continue
+                pieces = []
+                transfer.body(response, limit, pieces.append)
+                return {'url': url, 'body': b''.join(pieces),
+                        'content_type': response.getheader('Content-Type', '')[:200]}
+            except http.client.HTTPException as exc:
+                raise ValueError('Muzik kaynaginin HTTP yaniti gecersiz.') from exc
+            finally:
+                if response is not None:
+                    response.close()
+                connection.close()
 
 
-class _AgentMusicProxy:
-    """Private authenticated HTTPS CONNECT gateway for the fixed yt-dlp extractors.
+class _AgentMusicProxy(_EgressGuard):
+    """The egress guard for the fixed yt-dlp extractors: HTTPS CONNECT to one platform's hosts, with a budget.
 
     TLS remains end-to-end in yt-dlp, with certificate verification enabled. The gateway pins
-    the requested public address, restricts platform/CDN host suffixes, counts BOTH directions,
-    and kills all tunnels at the shared deadline. It is not a general browser or an OS sandbox
+    the requested public address, restricts platform/CDN host suffixes and counts BOTH directions
+    of all tunnels until the shared deadline. It is not a general browser or an OS sandbox
     against a compromised installed executable; that dependency remains locally trusted.
     """
     def __init__(self, platform, deadline):
-        import base64
-        self.platform, self.deadline = platform, deadline
-        self.secret = secrets.token_hex(24)
-        self.auth = 'Basic ' + base64.b64encode(('yakala:' + self.secret).encode('ascii')).decode('ascii')
-        self.lock = threading.Lock()
-        self.requests = self.bytes = 0
-        self.channels, self.server, self.thread = set(), None, None
+        self.platform, self.deadline, self.requests, self.bytes = platform, deadline, 0, 0
+        super().__init__()
 
     def consume(self, amount=0, request=False):
         with self.lock:
@@ -12676,99 +12625,12 @@ class _AgentMusicProxy:
         _agent_music_allowed_url(url, self.platform)
         return url
 
-    def __enter__(self):
-        import select
-        import socketserver
-        owner = self
-
-        class Handler(socketserver.BaseRequestHandler):
-            def handle(self):
-                remote = None
-                try:
-                    self.request.settimeout(2)
-                    with owner.lock:
-                        owner.channels.add(self.request)
-                    raw = b''
-                    while b'\r\n\r\n' not in raw:
-                        part = self.request.recv(4096)
-                        if not part:
-                            return
-                        raw += part
-                        if len(raw) > 8192:
-                            return
-                    raw, extra = raw.split(b'\r\n\r\n', 1)
-                    lines = raw.decode('ascii', 'strict').split('\r\n')
-                    match = re.fullmatch(r'CONNECT ([^ ]+) HTTP/1\.[01]', lines[0])
-                    headers = {}
-                    for line in lines[1:]:
-                        key, separator, value = line.partition(':')
-                        key = key.lower()
-                        if not separator or key in headers:
-                            return
-                        headers[key] = value.strip()
-                    if not match or not secrets.compare_digest(
-                            headers.get('proxy-authorization', '').encode('ascii'), owner.auth.encode('ascii')):
-                        self.request.sendall(b'HTTP/1.1 407 Proxy Authentication Required\r\nConnection: close\r\n\r\n')
-                        return
-                    if 'content-length' in headers or 'transfer-encoding' in headers:
-                        return
-                    owner.consume(request=True)
-                    remote = _agent_music_connect(owner.target(match[1]), owner.deadline, tls=False)
-                    with owner.lock:
-                        owner.channels.add(remote)
-                    self.request.sendall(b'HTTP/1.1 200 Connection Established\r\n\r\n')
-                    if extra:
-                        owner.consume(len(extra))
-                        remote.sendall(extra)
-                    while True:
-                        owner.consume()
-                        ready, _, _ = select.select([self.request, remote], [], [], min(0.2, max(0, owner.deadline - time.monotonic())))
-                        for source in ready:
-                            chunk = source.recv(32768)
-                            if not chunk:
-                                return
-                            owner.consume(len(chunk))
-                            target = remote if source is self.request else self.request
-                            target.settimeout(max(0.01, owner.deadline - time.monotonic()))
-                            target.sendall(chunk)
-                except (OSError, ValueError, UnicodeError):
-                    pass  # no URLs, credentials, request/response bytes or extractor errors in logs
-                finally:
-                    with owner.lock:
-                        owner.channels.discard(self.request)
-                        if remote is not None:
-                            owner.channels.discard(remote)
-                    if remote is not None:
-                        remote.close()
-
-        class Server(socketserver.ThreadingTCPServer):
-            daemon_threads = True
-            block_on_close = False
-            allow_reuse_address = False
-
-            def handle_error(self, *_):
-                pass
-
-        self.server = Server(('127.0.0.1', 0), Handler)
-        self.thread = threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True)
-        self.thread.start()
-        self.url = 'http://yakala:' + self.secret + '@127.0.0.1:' + str(self.server.server_address[1])
-        return self
-
-    def __exit__(self, *_):
-        if self.server is not None:
-            self.server.shutdown()
-            self.server.server_close()
-        with self.lock:
-            channels = list(self.channels)
-        for channel in channels:
-            try:
-                channel.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-            channel.close()
-        if self.thread is not None:
-            self.thread.join(0.5)
+    def _open(self, head):
+        match = re.match(r'CONNECT ([^ ]+) HTTP/1\.[01]\r\n', head)
+        if not match or re.search(r'^(?:content-length|transfer-encoding)\s*:', head, re.I | re.M):
+            raise ValueError('Video vekili yalniz govdesiz CONNECT kabul eder.')
+        self.consume(request=True)
+        return _agent_music_connect(self.target(match[1]), self.deadline, tls=False), None, b''
 
 
 def _agent_music_process_env():
@@ -12793,64 +12655,16 @@ def _agent_music_executable(name, vault, state):
 
 def _agent_music_run(command, folder, timeout, limit, input_bytes=None):
     """Fixed argv only, bounded captured stdout, no stderr echo and no inherited stdin."""
-    flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000) if os.name == 'nt' else 0
-    process = subprocess.Popen(command, shell=False, cwd=str(folder), env=_agent_music_process_env(),
-                               stdin=subprocess.PIPE if input_bytes is not None else subprocess.DEVNULL,
-                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, close_fds=True, creationflags=flags)
-    exceeded, output = threading.Event(), bytearray()
-
-    def read():
+    with tempfile.TemporaryFile() as feed:
+        feed.write(input_bytes or b'')
+        feed.seek(0)
         try:
-            while True:
-                part = process.stdout.read1(65536)
-                if not part:
-                    return
-                if len(output) + len(part) > limit:
-                    exceeded.set()
-                    return
-                output.extend(part)
-        except (OSError, ValueError):
-            exceeded.set()
-
-    def feed():
-        try:
-            process.stdin.write(input_bytes)
-            process.stdin.close()
-        except (OSError, ValueError):
-            pass
-
-    reader = threading.Thread(target=read, daemon=True)
-    reader.start()
-    feeder = threading.Thread(target=feed, daemon=True) if input_bytes is not None else None
-    if feeder:
-        feeder.start()
-    deadline = time.monotonic() + timeout
-    try:
-        while process.poll() is None:
-            if exceeded.is_set() or time.monotonic() >= deadline:
-                raise TimeoutError('Yerel muzik aracinin cikti/sure siniri doldu.')
-            try:
-                process.wait(timeout=0.05)
-            except subprocess.TimeoutExpired:
-                pass
-        reader.join(1)
-        if reader.is_alive() or exceeded.is_set() or process.returncode:
-            raise ValueError('Yerel muzik araci basarisiz; guvenlik bayraklari kaldirilmadi.')
-        return bytes(output)
-    finally:
-        exceeded.set()
-        if process.poll() is None:
-            process.kill()
-        process.wait(timeout=2)
-        if feeder:
-            feeder.join(0.5)
-        reader.join(0.5)
-        # Do not close a buffered stream while its I/O thread still owns the lock
-        # (for example, a descendant process keeping the inherited pipe FD open).
-        if not reader.is_alive():
-            process.stdout.close()
-        if process.stdin is not None and (feeder is None or not feeder.is_alive()):
-            process.stdin.close()
+            code, output, _ = _run_to_files(command, timeout, folder, _agent_music_process_env(), limit, stdin=feed)
+        except (_HelperOutputLimit, subprocess.TimeoutExpired):
+            raise TimeoutError('Yerel muzik aracinin cikti/sure siniri doldu.') from None
+    if code:
+        raise ValueError('Yerel muzik araci basarisiz; guvenlik bayraklari kaldirilmadi.')
+    return output
 
 
 def _agent_music_ytdlp(vault, state, job, platform, canonical, deadline):
@@ -12859,9 +12673,8 @@ def _agent_music_ytdlp(vault, state, job, platform, canonical, deadline):
     folder = _agent_job_folder(vault, state, job['id'])
     cutoff = min(deadline, time.monotonic() + 18)
     # The gateway's URL carries its login: yt-dlp reads it from a private 0600 file, not from argv.
-    with _AgentMusicProxy(platform, cutoff) as proxy, \
-            tempfile.TemporaryDirectory(prefix='beyin-muzik-vekil-', ignore_cleanup_errors=True) as private:
-        config = _ytdlp_proxy_file(private, proxy.url, '--proxy', '--geo-verification-proxy')
+    with _AgentMusicProxy(platform, cutoff) as proxy:
+        config = proxy.ytdlp_config('--proxy', '--geo-verification-proxy')
         command = [executable, '--ignore-config', '--config-locations', config, '--no-plugin-dirs', '--no-js-runtimes',
                    '--no-remote-components', '--no-exec', '--no-playlist', '--simulate',
                    '--dump-single-json', '--no-warnings', '--no-progress', '--no-cache-dir',

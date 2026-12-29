@@ -738,17 +738,15 @@ class AgentPreflightTest(AgentFiles):
     def test_only_a_supported_claude_version_is_accepted_without_a_model_call(self):
         for output, supported in (('2.1.296 (Claude Code)', True), ('2.1.258 (Claude Code)', False),
                                   ('unexpected version output', False)):
-            done = subprocess.CompletedProcess([], 0, output.encode('utf-8'), b'')
             with self.subTest(output=output), simulated('posix', sys.platform), \
-                    patch.object(yakala.subprocess, 'run', return_value=done) as run:
+                    patch.object(yakala, '_run_to_files', return_value=(0, output.encode('utf-8'), b'')) as run:
                 if supported:
                     self.assertEqual(yakala._agent_preflight('claude', ['claude'], self.vault), ())
                 else:
                     self.assertRaises(ValueError, yakala._agent_preflight, 'claude', ['claude'], self.vault)
                 run.assert_called_once()
-                self.assertEqual(run.call_args.args, (['claude', '--version'],))
-                self.assertFalse(run.call_args.kwargs.get('shell', False))
-                self.assertEqual(run.call_args.kwargs['cwd'], str(self.vault))
+                command, _timeout, cwd = run.call_args.args[:3]
+                self.assertEqual((command, cwd), (['claude', '--version'], str(self.vault)))
 
 class AgentEventsTest(AgentFiles):
     def events(self, client, rows):
