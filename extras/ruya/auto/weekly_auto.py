@@ -161,7 +161,7 @@ def _select(view,notes):
     return selected,articles,audit,coverage
 
 
-def _verify(local,article_texts,answer):
+def _verify(local,article_texts,answer,tasks=()):
     if not isinstance(answer,dict) or set(answer)!={"candidates","audit"}:
         raise ValueError("bad_schema")
     candidates,audit=answer["candidates"],answer["audit"]
@@ -180,9 +180,16 @@ def _verify(local,article_texts,answer):
             for k in keys & {"topic","reason","action"}:
                 if MARKUP.search(row[k]) or UNSAFE.search(row[k]):
                     raise ValueError("unsafe_output")
-    for row in audit:
+    # Keep the proposal's spelling only where it cites the very note being audited.
+    sources = {task["id"]:task["source"] for task in tasks}
+    topics = {weekly._topic(c["topic"]):c for c in candidates if c["kind"]=="open"}
+    audit = list(audit)
+    for i,row in enumerate(audit):
         if row["disposition"]!="missing" and row["topic"]:
             raise ValueError("unexpected_topic")
+        proposal = topics.get(weekly._topic(row["topic"])) if row["topic"] else None
+        if proposal and sources.get(row["id"]) in proposal["source_ids"]:
+            audit[i] = dict(row, topic=proposal["topic"])
     # The model never sees earlier decisions, so repeating one is no reason to throw the paid report away.
     decided={weekly._topic(row["topic"]) for key in ("accepted","pending","rejected") for row in local[key]}
     repeated={row["topic"] for row in candidates if weekly._topic(row["topic"]) in decided}
@@ -258,7 +265,7 @@ def build(view,notes,ask,*,jev=None,tz=timezone.utc,chat_partial=False):
         answer=ask(current,_schema())
         coverage["attempts"]=attempt
         try:
-            packet,result=_verify(local,text_by_id,answer)
+            packet,result=_verify(local,text_by_id,answer,tasks)
             _check_dates(messages,articles,tasks,packet,dates)
         except (TypeError,ValueError,KeyError,IndexError) as err:
             error=str(err)
