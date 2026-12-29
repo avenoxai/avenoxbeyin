@@ -1,9 +1,11 @@
 """Loopback guards, sessions, CSRF and real vault reads and writes (#371, #423)."""
 import base64
 import contextlib
+import errno
 import sqlite3
 import hashlib
 import http.client
+from http.server import BaseHTTPRequestHandler
 import io
 import json
 import os
@@ -12,13 +14,15 @@ import re
 import select
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import threading
 import time
 import unicodedata
 from functools import cached_property, lru_cache
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.request import url2pathname
 import unittest
 from unittest.mock import patch
 
@@ -33,6 +37,10 @@ from v3_package_helpers import ScratchDirectory, clean_environ, inherited_env, i
 from v3_update_test import load, load_updater
 from v3_verify_release_tilde_test import HomeCase
 from beyin_v3_web_inventory import client_root, inventory, preview
+from local_server import HTTPServer
+
+sys.path.insert(0, str(ROOT / 'extras' / 'kullanim-paneli'))
+import panel  # noqa: E402
 
 CLI = web.load_cli()
 PRIVATE_NOTE = 'PRIVNOTE7731'
@@ -253,10 +261,8 @@ class WebGuardTest(WebFixture):
         before = self.task_files()
         body = {'baslik': 'Yazılmamalı', 'sorumlu': 'ben'}
         for headers, status in (
-                (self.write_headers(None, csrf), 401),
-                (self.write_headers(cookie, None), 403),
-                (self.write_headers(cookie, 'yanlis'), 403),
-                (self.write_headers(cookie, other_csrf), 403),
+                (self.write_headers(None, csrf), 401), (self.write_headers(cookie, None), 403),
+                (self.write_headers(cookie, 'yanlis'), 403), (self.write_headers(cookie, other_csrf), 403),
                 (self.write_headers(cookie, csrf, Origin=None), 403),
                 (self.write_headers(cookie, csrf, Origin='http://evil.example'), 403),
                 (self.write_headers(cookie, csrf, **{'Content-Type': 'text/plain'}), 415)):
@@ -585,12 +591,9 @@ class WebPrivacyTest(WebFixture):
         self.write('notes/istanbul.md', f'---\nid: tr-istanbul\ntitle: Ofis\n---\n' + ('İstanbul ' * 40) + 'Kızıltoprak şubesi.\n')
         self.core.run('sync')
         for query, expected_id, expected_text in (
-            ('ISIK', 'tr-isik', 'Işık sensörü'),
-            ('isik', 'tr-isik', 'Işık sensörü'),
-            ('sehir', 'tr-sehir', 'Şehir merkezi'),
-            ('ozet', 'tr-ozet', 'Öğle özeti'),
-            ('guncelleme', 'tr-ozet', 'güncelleme planı'),
-            ('kiziltoprak', 'tr-istanbul', 'Kızıltoprak şubesi'),
+            ('ISIK', 'tr-isik', 'Işık sensörü'), ('isik', 'tr-isik', 'Işık sensörü'),
+            ('sehir', 'tr-sehir', 'Şehir merkezi'), ('ozet', 'tr-ozet', 'Öğle özeti'),
+            ('guncelleme', 'tr-ozet', 'güncelleme planı'), ('kiziltoprak', 'tr-istanbul', 'Kızıltoprak şubesi'),
         ):
             hits = {item['id']: item['ozet'] for item in self.search(query)}
             self.assertIn(expected_text, hits[expected_id], query)
@@ -822,43 +825,37 @@ class WebReadOnlyTest(WebFixture):
 
 
 class WebSnippetTest(unittest.TestCase):
-    def test_full_date_takes_precedence_over_an_earlier_year_match(self):
-        text = '2026-02-10: Ön görüşme. ' + 'Görüşme notları. ' * 30 + '2026-04-15: Teslim günü.'
-        snippet = web._snippet(text, '2026-04-15')
-        self.assertIn('2026-04-15: Teslim günü.', snippet)
-        self.assertNotIn('2026-02-10', snippet)
+    def test_snippet_precedence_and_bounds(self):
+        cases = [
+            ('2026-02-10: Ön görüşme. ' + 'Görüşme notları. ' * 30 + '2026-04-15: Teslim günü.',
+             '2026-04-15', '2026-04-15: Teslim günü.', '2026-02-10'),
+            ('Sergi açılışı ertelendi. ' + 'Etkinlik bilgileri. ' * 30 + 'Şube açılışı cuma günü.',
+             'sube acilisi', 'Şube açılışı cuma günü.', 'Sergi açılışı'),
+        ]
+        for text, query, wanted, unwanted in cases:
+            with self.subTest(query=query):
+                snippet = web._snippet(text, query)
+                self.assertIn(wanted, snippet)
+                self.assertNotIn(unwanted, snippet)
 
-    def test_full_turkish_phrase_takes_precedence_over_an_earlier_word_match(self):
-        text = 'Sergi açılışı ertelendi. ' + 'Etkinlik bilgileri. ' * 30 + 'Şube açılışı cuma günü.'
-        snippet = web._snippet(text, 'sube acilisi')
-        self.assertIn('Şube açılışı cuma günü.', snippet)
-        self.assertNotIn('Sergi açılışı', snippet)
+        missing = 'Şube bilgileri. ' + 'Etkinlik notları. ' * 30 + 'Sergi açılışı cuma günü.'
+        self.assertEqual(web._snippet(missing, 'sube acilisi'), web._snippet(missing, 'acilisi'))
 
-    def test_missing_phrase_still_uses_the_longest_matching_word(self):
-        text = 'Şube bilgileri. ' + 'Etkinlik notları. ' * 30 + 'Sergi açılışı cuma günü.'
-        self.assertEqual(web._snippet(text, 'sube acilisi'), web._snippet(text, 'acilisi'))
-
-    def test_short_date_and_spaced_phrase_keep_their_target_in_view(self):
-        for query, earlier, target in [('5 Nisan', '2 Nisan', '5 Nisan'),
-                                       ('2026-4-1', '2026-2-1', '2026-4-1'),
+        for query, earlier, target in [('5 Nisan', '2 Nisan', '5 Nisan'), ('2026-4-1', '2026-2-1', '2026-4-1'),
                                        ('bilet  iadesi', 'ürün iadesi', 'bilet iadesi')]:
             with self.subTest(query=query):
                 text = earlier + ' ayrıntıları. ' + 'Geçmiş görüşme. ' * 30 + target + ' onaylandı.'
                 self.assertIn(target + ' onaylandı.', web._snippet(text, query))
 
-    def test_late_match_keeps_the_whole_text_when_it_fits(self):
         for count in (10, 23):
             with self.subTest(count=count):
                 text = 'Ön bilgi. ' * count + 'Işık ayarı'
                 self.assertEqual(web._snippet(unicodedata.normalize('NFD', text), 'isik'), text)
 
-    def test_late_match_uses_the_full_snippet_width(self):
-        text = 'Ön bilgi. ' * 24 + 'Işık ayarı'
-        self.assertEqual(web._snippet(text, 'isik'), '…' + text[-240:])
-
-    def test_middle_match_keeps_its_existing_context(self):
-        text = 'Ön bilgi. ' * 20 + 'Işık ayarı' + ' Son bilgi.' * 20
-        self.assertEqual(web._snippet(text, 'isik'), '…' + text[120:360] + '…')
+        late = 'Ön bilgi. ' * 24 + 'Işık ayarı'
+        self.assertEqual(web._snippet(late, 'isik'), '…' + late[-240:])
+        mid = 'Ön bilgi. ' * 20 + 'Işık ayarı' + ' Son bilgi.' * 20
+        self.assertEqual(web._snippet(mid, 'isik'), '…' + mid[120:360] + '…')
 
 
 class WebAssetTest(unittest.TestCase):
@@ -1255,11 +1252,7 @@ QUOTES = "'‘’‚‛"
 PANEL_FILES = ('panel.py', 'usage.py', 'jev.py', 'static/panel.css', 'static/panel.js')
 # Real folder names: a Turkish possessive with a typographic apostrophe, every PowerShell quote,
 # and a name that would run a statement if a quote closed the literal early.
-VAULT_NAMES = (
-    'Ayşe’nin Beyni',
-    "q ' ‘ ’ ‚ ‛ q",
-    'Ekip’; New-Item -ItemType File PWNED; & ’x',
-)
+VAULT_NAMES = ('Ayşe’nin Beyni', "q ' ‘ ’ ‚ ‛ q", 'Ekip’; New-Item -ItemType File PWNED; & ’x',)
 
 
 class UsagePanelPowerShellQuoteTest(WebCase):
@@ -1324,75 +1317,46 @@ def _filter_answer(core, handler, *arguments):
     return sent[0]
 
 
-class WebSecretFilterTests(unittest.TestCase):
-    def _seed(self, vault, state):
-        (vault / 'notes').mkdir(parents=True, exist_ok=True)
-        (vault / 'tasks').mkdir(parents=True, exist_ok=True)
-        (vault / 'notes' / 'n1.md').write_text(
-            f'---\nid: n1\ntitle: Note {SECRET_TOK}\nstatus: taslak\nvisibility: internal\n---\n\n'
-            f'Visible text {SECRET_TOK} and {CUSTOM_TOK}\n',
-            encoding='utf-8',
-        )
-        (vault / 'tasks' / 't1.md').write_text(
-            f'---\nid: t1\ntitle: Task {SECRET_TOK}\nkind: task\nstatus: active\nowner: owner1\n---\n\n'
-            f'Task details {CUSTOM_TOK}\n',
-            encoding='utf-8',
-        )
+class WebSecretFilterTests(WebCase):
+    def setUp(self):
+        super().setUp()
+        self.write('notes/n1.md', f'---\nid: n1\ntitle: Note {SECRET_TOK}\nstatus: taslak\nvisibility: internal\n'
+                   f'---\n\nVisible text {SECRET_TOK} and {CUSTOM_TOK}\n')
+        self.write('tasks/t1.md', f'---\nid: t1\ntitle: Task {SECRET_TOK}\nkind: task\nstatus: active\n'
+                   f'owner: owner1\n---\n\nTask details {CUSTOM_TOK}\n')
+        self.core = web.Core(self.vault, self.state)
 
     def test_web_endpoints_redact_when_secret_filter_enabled(self):
-        with ScratchDirectory() as tmp:
-            vault, state = Path(tmp) / 'vault', Path(tmp) / 'state'
-            vault.mkdir()
-            state.mkdir()
-            self._seed(vault, state)
-            core = web.Core(vault, state)
-            core.run('preferences', '--secret-filter', 'on')
-            (state / 'secret-patterns.txt').write_text(CUSTOM_TOK + '\n', encoding='utf-8')
-            core.sync()
-
-            for handler, *arguments in (
-                (core.tasks,),
-                (core.search, 'Visible'),
-                (core.record, 'n1'),
-                (core.record, 't1'),
-                (core.receipts,),
-                (core.review,),
-                (core.create_task, {'baslik': f'New {SECRET_TOK}', 'sorumlu': 'owner1', 'aciklama': CUSTOM_TOK}),
-            ):
-                status, payload = _filter_answer(core, handler, *arguments)
-                self.assertEqual(status, 200, payload)
-                serialized = json.dumps(payload, ensure_ascii=False)
-                self.assertNotIn(SECRET_TOK, serialized)
-                self.assertNotIn(CUSTOM_TOK, serialized)
+        self.core.run('preferences', '--secret-filter', 'on')
+        (self.state / 'secret-patterns.txt').write_text(CUSTOM_TOK + '\n', encoding='utf-8')
+        self.core.sync()
+        for handler, *arguments in (
+            (self.core.tasks,), (self.core.search, 'Visible'), (self.core.record, 'n1'),
+            (self.core.record, 't1'), (self.core.receipts,), (self.core.review,),
+            (self.core.create_task, {'baslik': f'New {SECRET_TOK}', 'sorumlu': 'owner1', 'aciklama': CUSTOM_TOK}),
+        ):
+            status, payload = _filter_answer(self.core, handler, *arguments)
+            self.assertEqual(status, 200, payload)
+            serialized = json.dumps(payload, ensure_ascii=False)
+            self.assertNotIn(SECRET_TOK, serialized)
+            self.assertNotIn(CUSTOM_TOK, serialized)
 
     def test_web_endpoints_fail_closed_on_corrupt_patterns(self):
-        with ScratchDirectory() as tmp:
-            vault, state = Path(tmp) / 'vault', Path(tmp) / 'state'
-            vault.mkdir()
-            state.mkdir()
-            self._seed(vault, state)
-            core = web.Core(vault, state)
-            core.run('preferences', '--secret-filter', 'on')
-            core.sync()
-            (state / 'secret-patterns.txt').write_bytes(b'\xff\xfe\x00invalid')
-            status, payload = _filter_answer(core, core.record, 'n1')
-            self.assertEqual(status, 500)
-            self.assertNotIn(SECRET_TOK, json.dumps(payload))
-            with patch.object(Path, 'read_text', side_effect=PermissionError(13, 'Permission denied')):
-                status, payload = _filter_answer(core, core.record, 'n1')
-            self.assertEqual(status, 500)
-            self.assertIn('secret-patterns.txt okunamadı', payload['mesaj'])
-            self.assertIn('okuma iznini geri verin', payload['mesaj'])
+        self.core.run('preferences', '--secret-filter', 'on')
+        self.core.sync()
+        (self.state / 'secret-patterns.txt').write_bytes(b'\xff\xfe\x00invalid')
+        status, payload = _filter_answer(self.core, self.core.record, 'n1')
+        self.assertEqual(status, 500)
+        self.assertNotIn(SECRET_TOK, json.dumps(payload))
+        with patch.object(Path, 'read_text', side_effect=PermissionError(13, 'Permission denied')):
+            status, payload = _filter_answer(self.core, self.core.record, 'n1')
+        self.assertEqual(status, 500)
+        self.assertIn('secret-patterns.txt okunamadı', payload['mesaj'])
+        self.assertIn('okuma iznini geri verin', payload['mesaj'])
 
     def test_web_endpoints_keep_text_when_secret_filter_disabled(self):
-        with ScratchDirectory() as tmp:
-            vault, state = Path(tmp) / 'vault', Path(tmp) / 'state'
-            vault.mkdir()
-            state.mkdir()
-            self._seed(vault, state)
-            core = web.Core(vault, state)
-            core.sync()
-            self.assertIn(SECRET_TOK, _filter_answer(core, core.record, 'n1')[1]['metin'])
+        self.core.sync()
+        self.assertIn(SECRET_TOK, _filter_answer(self.core, self.core.record, 'n1')[1]['metin'])
 
 
 RACE_NODE_SCRIPT = r"""
@@ -1671,8 +1635,7 @@ class SlowClientTest(WebFixture):
 
     def test_slow_client_does_not_monopolize_requests_or_outlive_deadline(self):
         for head, deadline in [
-            (b'GET /app.css HTTP/1.1\r\n', 1),
-            (f'GET /app.css HTTP/1.1\r\nHost: {self.host}\r\nX-Dolgu: '.encode(), 1),
+            (b'GET /app.css HTTP/1.1\r\n', 1), (f'GET /app.css HTTP/1.1\r\nHost: {self.host}\r\nX-Dolgu: '.encode(), 1),
             (f'POST /api/kapat HTTP/1.1\r\nHost: {self.host}\r\nContent-Type: application/json\r\n'
              'Content-Length: 4000\r\n\r\n'.encode(), 3),
         ]:
@@ -1739,6 +1702,229 @@ class SlowClientTest(WebFixture):
             client.join(10)
         self.assertEqual(answers, [200])
         self.assertFalse(self.thread.is_alive())
+
+
+NAVIGATION = {'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document'}
+
+
+def _liveness_req(port, method, path, headers=None, body=None):
+    response, data = exchange(port, method, path, headers, body, timeout=15)
+    return response.status, dict(response.getheaders()), data
+
+
+class Impostor:
+    def __init__(self, reset=False):
+        seen = self.seen = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def reply(self):
+                seen.append((self.command, self.path, self.headers.get('Authorization')))
+                if self.command == 'POST':
+                    self.rfile.read(int(self.headers.get('Content-Length') or 0))
+                body = json.dumps({'token': 'IMPOSTOR-CHOSEN', 'kanit': 'IMPOSTOR', 'durum': 'tamam'}).encode()
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            do_GET = do_POST = reply
+
+        class ResetServer(HTTPServer):
+            def process_request(self, request, client_address):
+                linger = struct.pack('hh' if os.name == 'nt' else 'ii', 1, 0)
+                request.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, linger)
+                self.close_request(request)
+
+        self.server = (ResetServer if reset else HTTPServer)(('127.0.0.1', 0), Handler)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(10)
+
+    def bearers(self):
+        return [auth for _, _, auth in self.seen if auth]
+
+
+class LaunchTokenBase(WebCase):
+    def follow_launch_file(self, opened, folder, port):
+        self.assertTrue(opened.startswith('file:'), opened)
+        self.assertNotIn('token=', opened)
+        path = Path(url2pathname(urlsplit(opened).path))
+        self.assertEqual(path.parent, folder)
+        if os.name != 'nt':
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        target = re.search(r'http-equiv="refresh" content="0;url=([^"]+)"', path.read_text('utf-8')).group(1).replace('&amp;', '&')
+        split = urlsplit(target)
+        self.assertEqual((split.hostname, split.port, split.path), ('127.0.0.1', port, '/'))
+        self.assertEqual(_liveness_req(port, 'GET', '/?' + split.query, {'Sec-Fetch-Site': 'cross-site'})[0], 403)
+        status, headers, body = _liveness_req(port, 'GET', '/?' + split.query, {'Sec-Fetch-Site': 'cross-site', **NAVIGATION})
+        self.assertEqual(status, 200)
+        cookie = headers['Set-Cookie']
+        self.assertIn('SameSite=Strict', cookie)
+        hop = re.search(rb'http-equiv="refresh" content="0;url=([^"]+)"', body).group(1).decode()
+        self.assertRegex(hop, r'^/s/[A-Za-z0-9_-]{16,}/$')
+        self.assertIn('Path=' + hop, cookie)
+        status, _, page = _liveness_req(port, 'GET', hop, {'Cookie': cookie.split(';')[0], 'Sec-Fetch-Site': 'same-origin', **NAVIGATION})
+        self.assertEqual(status, 200)
+        self.assertFalse(path.exists())
+        self.assertEqual(_liveness_req(port, 'GET', '/?' + split.query, {'Sec-Fetch-Site': 'cross-site', **NAVIGATION})[0], 401)
+        self.assertEqual(_liveness_req(port, 'GET', '/', {'Sec-Fetch-Site': 'cross-site', **NAVIGATION})[0], 403)
+        return page
+
+
+class WebLaunchTokenTest(LaunchTokenBase):
+    def test_web_and_panel_open_private_redirect_files(self):
+        for module, folder, marker in ((web, 'web', b'beyin-csrf'), (panel, 'kullanim-paneli', b'panel-csrf')):
+            with self.subTest(folder=folder):
+                running, opened, output = self.start(module=module)
+                address = json.loads(output.getvalue().splitlines()[0])['adres']
+                token = parse_qs(urlsplit(address).query)['token'][0]
+                (url,), _ = opened.call_args
+                self.assertNotIn(token, url)
+                self.assertIn(token, Path(url2pathname(urlsplit(url).path)).read_text('utf-8'))
+                page = self.follow_launch_file(url, self.state / folder, running['port'])
+                self.assertIn(marker, page)
+                if module is web:
+                    stream = io.StringIO()
+                    with patch.object(web.webbrowser, 'open') as reopened, contextlib.redirect_stdout(stream):
+                        code = web.main(['--json', 'ac'], vault=self.vault, state=self.state, cli=CLI)
+                    self.assertEqual((code, json.loads(stream.getvalue())['durum']), (0, 'zaten_calisiyor'))
+                    self.follow_launch_file(reopened.call_args[0][0], self.state / 'web', running['port'])
+                self.assertEqual(module.stop(self.state)['durum'], 'durduruldu')
+                self.assertEqual(list((self.state / folder).glob('ac-*.html')), [])
+
+    @unittest.skipIf(os.name == 'nt', 'Windows does not show another user the command line; the in-process test covers the redirect file there')
+    def test_a_launcher_command_line_never_carries_the_token(self):
+        record, launcher = self.root / 'argv.json', self.root / 'launcher.py'
+        launcher.write_text(f'#!{sys.executable}\nimport json, sys\nopen({str(record)!r}, "w").write(json.dumps(sys.argv[1:]))\n', encoding='utf-8')
+        launcher.chmod(0o700)
+        env = inherited_env(HOME=str(self.root / 'home'), BROWSER=str(launcher), BEYIN_V3_NO_SPAWN='1',
+                            BEYIN_V3_SKIP='1', BEYIN_V3_INTERNAL='1', PYTHONDONTWRITEBYTECODE='1')
+        server = subprocess.Popen([sys.executable, str(SCRIPTS / 'beyin_v3_web.py'), '--vault', str(self.vault),
+                                   '--state', str(self.state), 'ac'], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            wait_for(record.exists)
+            argv = wait_for(lambda: record.read_text(encoding='utf-8') and json.loads(record.read_text('utf-8')))
+            self.assertNotIn('token=', ' '.join(argv))
+            self.follow_launch_file(argv[-1], self.state / 'web', web.read_running(self.state)['port'])
+            self.assertEqual(web.stop(self.state)['durum'], 'durduruldu')
+            server.wait(30)
+        finally:
+            if server.poll() is None:
+                server.kill()
+                server.wait(10)
+
+
+class WebLivenessTest(LaunchTokenBase):
+    def record(self, port, pid):
+        (self.state / 'web').mkdir(parents=True, exist_ok=True)
+        data = {'schema': 1, 'port': port, 'pid': pid, 'token': 'STALE-BEARER', 'read_only': False, 'started_at': 1}
+        (self.state / 'web' / web.RUNNING).write_text(json.dumps(data), encoding='utf-8')
+        return data
+
+    def test_a_listener_that_cannot_prove_the_token_is_never_the_server(self):
+        impostor = Impostor()
+        self.addCleanup(impostor.close)
+        for pid in (dead_pid(), os.getpid()):
+            with self.subTest(pid=pid):
+                self.record(impostor.port, pid)
+                self.assertEqual(web.server_state(web.read_running(self.state)), 'dead')
+                self.assertEqual(self.call('durum'), (0, [{'durum': 'calismiyor', 'eski_kayit': True}]))
+                self.assertEqual(self.call('durdur'), (0, [{'durum': 'calismiyor', 'eski_kayit_temizlendi': True}]))
+                self.assertIsNone(web.read_running(self.state))
+        self.assertEqual(impostor.bearers(), [])
+        self.record(impostor.port, dead_pid())
+        running, _, output = self.start('--no-browser')
+        self.assertNotEqual(running['port'], impostor.port)
+        self.assertNotIn('IMPOSTOR', output.getvalue())
+        self.assertEqual(json.loads(output.getvalue().splitlines()[0])['durum'], 'basladi')
+        self.assertEqual(web.server_state(running), 'running')
+        self.assertEqual(web.stop(self.state)['durum'], 'durduruldu')
+        self.assertEqual(impostor.bearers(), [])
+
+    def test_a_live_owner_that_resets_the_probe_is_busy_and_keeps_its_record(self):
+        resetter = Impostor(reset=True)
+        self.addCleanup(resetter.close)
+        record = self.record(resetter.port, os.getpid())
+        self.assertEqual(web.server_state(record), 'busy')
+        self.assertEqual(self.call('durum'), (0, [{'durum': 'mesgul', 'port': resetter.port}]))
+        self.assertEqual(self.call('durdur'), (1, [{'durum': 'mesgul', 'port': resetter.port}]))
+        self.assertEqual(web.read_running(self.state), record)
+        code, lines = self.call('ac', '--no-browser')
+        self.assertEqual((code, lines[0]['durum']), (1, 'hata'))
+        self.assertEqual(web.read_running(self.state), record)
+        with patch.object(http.client.HTTPConnection, 'connect', side_effect=OSError(errno.EINVAL, 'Invalid argument')):
+            self.assertEqual(self.call('durum'), (0, [{'durum': 'mesgul', 'port': resetter.port}]))
+        self.assertEqual(web.server_state(self.record(resetter.port, dead_pid())), 'dead')
+
+
+class WebRuntimeLivenessTest(LaunchTokenBase):
+    def serve(self):
+        running, _, output = self.start('--no-browser')
+        self.assertEqual(json.loads(output.getvalue().splitlines()[0])['durum'], 'basladi')
+        return running, self.serving
+
+    def test_a_server_left_behind_by_an_update_is_not_running(self):
+        running, serving = self.serve()
+        self.assertEqual(web.server_state(running), 'running')
+        (self.vault / '.beyin-version').write_text('9.9.9\n', encoding='utf-8')
+        self.assertEqual(web.server_state(running), 'dead')
+        serving.join(30)
+        self.assertFalse(serving.is_alive())
+        self.assertIsNone(web.read_running(self.state))
+        self.assertEqual(self.call('durum')[1][0]['durum'], 'calismiyor')
+        fresh, serving = self.serve()
+        (self.vault / '.beyin-version').write_text('9.9.10\n', encoding='utf-8')
+        status, _, body = _liveness_req(fresh['port'], 'POST', '/api/ac',
+                                        {'Authorization': 'Bearer ' + fresh['token'], 'Content-Type': 'application/json'}, b'{}')
+        self.assertEqual(status, 409)
+        self.assertNotIn('token', json.loads(body))
+        serving.join(30)
+        self.assertFalse(serving.is_alive())
+
+
+class ConfinedBrowserHintTest(LaunchTokenBase):
+    def test_linux_names_manual_route_for_confined_browsers(self):
+        for linux in (True, False):
+            for module in (web, panel):
+                with self.subTest(linux=linux, module=module.__name__), patch.object(module, 'LINUX', linux):
+                    _, _, output = self.start(module=module, human=True)
+                    self.assertNotIn('token=', output.getvalue())
+                    self.assertEqual('--no-browser --json' in output.getvalue(), linux)
+                    if module is web:
+                        stream = io.StringIO()
+                        with patch.object(web.webbrowser, 'open') as opened, contextlib.redirect_stdout(stream):
+                            web.main(['ac'], vault=self.vault, state=self.state, cli=CLI)
+                        opened.assert_called_once()
+                        self.assertEqual('--no-browser --json' in stream.getvalue(), linux)
+                    self.assertEqual(module.stop(self.state)['durum'], 'durduruldu')
+                    self.serving.join(20)
+
+
+class PanelLaunchTokenTest(LaunchTokenBase):
+    def test_a_listener_that_cannot_prove_the_token_is_never_the_panel(self):
+        impostor = Impostor()
+        self.addCleanup(impostor.close)
+        folder = self.state / 'kullanim-paneli'
+        folder.mkdir()
+        (folder / panel.RUNNING).write_text(json.dumps({'schema': 1, 'port': impostor.port, 'pid': os.getpid(),
+                                                        'token': 'STALE-BEARER', 'started_at': 1}), encoding='utf-8')
+        self.assertFalse(panel.alive(panel.read_running(self.state)))
+        self.assertEqual(panel.status(self.state), {'durum': 'calismiyor', 'eski_kayit': True})
+        running, _, output = self.start('--no-browser', module=panel)
+        self.assertNotEqual(running['port'], impostor.port)
+        self.assertEqual(json.loads(output.getvalue().splitlines()[0])['durum'], 'basladi')
+        self.assertTrue(panel.alive(running))
+        self.assertEqual(panel.stop(self.state)['durum'], 'durduruldu')
+        self.assertEqual(impostor.bearers(), [])
 
 
 if __name__ == '__main__':

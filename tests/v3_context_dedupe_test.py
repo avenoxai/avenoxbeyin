@@ -524,8 +524,7 @@ class DedupeLedgerTest(unittest.TestCase):
 
     def test_later_number_match_and_explicitly_clipped_number_still_count(self):
         for shown, body in (('Gate 10 closed. Gate 1 open.', 'Gate 1'),
-                            ('21 kg and 1 kg', '1 kg'),
-                            ('Gate 1' + runtime.CONTEXT_MARKER, 'Gate 10 opens at noon.'),
+                            ('21 kg and 1 kg', '1 kg'), ('Gate 1' + runtime.CONTEXT_MARKER, 'Gate 10 opens at noon.'),
                             ('0 opens at' + runtime.CONTEXT_MARKER, 'Gate 10 opens at noon.')):
             with self.subTest(shown=shown):
                 first = self.record('a', shown, text_truncated=True)

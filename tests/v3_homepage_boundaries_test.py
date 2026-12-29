@@ -17,8 +17,7 @@ from beyin_v3_notes import NoteConflict, NotePartialWrite
 from beyin_v3_sync import SyncEngine, parse, render
 
 main = runpy.run_path(str(ROOT / 'scripts/beyin_v3.py'))['main']
-UNTRUSTED = ({'trust': 'untrusted'}, {'trusted': False},
-             {'status': 'untrusted'}, {'kind': 'untrusted'})
+UNTRUSTED = ({'trust': 'untrusted'}, {'trusted': False}, {'status': 'untrusted'}, {'kind': 'untrusted'})
 
 
 class PageCase(unittest.TestCase):

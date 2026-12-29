@@ -212,14 +212,10 @@ class GradeTest(unittest.TestCase):
         for answer, expected, forbidden, grade in (
                 ('CEVAP: Nermin Tuzcu', ['Nermin Tuzcu'], [], 'correct'),
                 ("CEVAP: Nermin Tuzcu'nun imzası", ['Nermin Tuzcu'], [], 'correct'),
-                ('CEVAP: SALI', ['salı'], ['perşembe'], 'correct'),
-                ('CEVAP: SİS ÇANI', ['Sis Çanı'], [], 'correct'),
-                ('CEVAP: 6.400 lira', ['6400'], [], 'correct'),
-                ('CEVAP: v 2.7.3', ['2.7.3'], ['2.7.2'], 'correct'),
-                ('CEVAP: 18461', ['8461'], [], 'missing'),
-                ('CEVAP: 84615', ['8461'], [], 'missing'),
-                ('CEVAP: bilmiyorum', ['36'], ['24'], 'missing'),
-                ('', ['36'], ['24'], 'missing'),
+                ('CEVAP: SALI', ['salı'], ['perşembe'], 'correct'), ('CEVAP: SİS ÇANI', ['Sis Çanı'], [], 'correct'),
+                ('CEVAP: 6.400 lira', ['6400'], [], 'correct'), ('CEVAP: v 2.7.3', ['2.7.3'], ['2.7.2'], 'correct'),
+                ('CEVAP: 18461', ['8461'], [], 'missing'), ('CEVAP: 84615', ['8461'], [], 'missing'),
+                ('CEVAP: bilmiyorum', ['36'], ['24'], 'missing'), ('', ['36'], ['24'], 'missing'),
                 ('CEVAP: Nermin', ['Nermin', 'Tuzcu'], [], 'missing'),
                 ('CEVAP: 1.850 lira', ['2300'], ['1850'], 'forbidden'),
                 ('CEVAP: 2.300 lira (eskiden 1.850)', ['2300'], ['1850'], 'forbidden')):

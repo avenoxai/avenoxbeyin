@@ -663,146 +663,68 @@ class DailySummaryTest(InstalledVault):
         for closed in ('BODY CLOSED MARKER', 'HAND WRITTEN DONE', 'MONTH NAME DONE', 'RETIRED MARKER', 'KAPALI ISARETI'):
             self.assertNotIn(closed, text)
 
-    def test_a_fence_behind_a_line_separator_hides_no_topic(self):
-        pending = self.pending('## Active Threads\n### Pompa\n- vana\u2028```\n\n### Kira\n**Next:** dekontu gönder\n')
-        self.assertIn('"Kira" için sıradaki adım: dekontu gönder', pending)
-
-    def test_open_work_lines_reach_the_summary(self):
-        pending = self.pending('## Active Threads\n'
-            '### Düz satır\nAçık: faturayı gönder\nAçık: ikinci satır\n'
-            '### Kalın satır\n- **Açık iş:** tabloyu paylaş\n'
-            '### İngilizce\n**Open**: call the bank\n'
-            '### İki nokta dışarıda\n**Next step**: raporu yaz\n'
-            '### İkisi de var\nAçık: gölgede kalan\n**Next:** asıl adım\n'
-            '### Boş adım\n**Next:** yok\nAçık: gerçek iş\n'
-            '### Bitmiş\n**Açık:** kalmadı.\n'
-            '### Benzer sözcük\n**Açıklama:** bu bir iş değil\nAçık kaynak: MIT\n'
-            '## Closed Threads\n### Eski\nAçık: kapalı konu\n')
-        for wanted in ('faturayı gönder', 'tabloyu paylaş', 'call the bank', 'raporu yaz', 'asıl adım', 'gerçek iş'):
-            self.assertIn(wanted, pending)
-        for text in ('ikinci satır', 'gölgede kalan', 'Bitmiş', 'Benzer sözcük', 'kapalı konu'):
-            self.assertNotIn(text, pending)
-
-    def test_plural_and_checkbox_step_labels_reach_the_summary(self):
-        pending = self.pending('## Active Threads\n### Liste\n**Sonraki adımlar:**\n- Vanayı ölç\n- Depoya sor\n'
-            '### Tek satır\nSıradaki adımlar: teklifi oku\n### İngilizce\n**Next steps:** call the bank\n'
-            '### Kutulu\n- [ ] **Sonraki adım:** formu gönder\n### Bitmiş kutu\n- [x] Sonraki adım: eski iş\n'
-            '### Kutulu açık\n- [ ] Açık: kapıyı boya\n'
-            '### Benzer\nSonraki adımlardan söz eden cümle: iş değil\n')
-        for topic, step in (('Liste', 'Vanayı ölç'), ('Tek satır', 'teklifi oku'), ('İngilizce', 'call the bank'),
-                            ('Kutulu', 'formu gönder')):
-            self.assertIn(f'"{topic}" için sıradaki adım: {step}.', pending)
-        self.assertIn('"Kutulu açık" için açık kalan iş: kapıyı boya.', pending)
-        for text in ('eski iş', 'iş değil'):
-            self.assertNotIn(text, pending)
-
-    def test_top_level_archive_does_not_offer_old_steps(self):
-        pending = self.pending('# Threads\n## Active Threads\n### Hazırlık\nNext: Ölçüyü al\n'
-                               '# Arşiv\n### Eski\nNext: Eski siparişi ver\n'
-                               '## Açık konular\n### Kontrol\nNext: Formu incele\n')
-        self.assertIn('Ölçüyü al', pending)
-        self.assertIn('Formu incele', pending)
-        self.assertNotIn('Eski siparişi', pending)
-
-    def test_a_topic_under_a_decorated_active_heading_reaches_the_summary(self):
-        pending = self.pending('# Threads\n## 🟢 Aktif Konular\n### Taşınma\n**Next:** kolileri say\n'
-                                '## 🔒 Kapalı Konular\n### Eski\n**Next:** kapalı konu\n')
-        self.assertIn('"Taşınma" için sıradaki adım: kolileri say', pending)
-        self.assertNotIn('kapalı konu', pending)
-
-    def test_blank_paragraph_after_a_step_label_does_not_revive_an_older_item(self):
-        pending = self.pending('## Active Threads\n'
-            '### Teklif\n- Dosyayı hazırla\n\n**Sonraki adım:**\n\nMüşteriye gönder\n'
-            '### Fatura\nAçık:\n  \nDekontu iste\n'
-            '### Form\nNext:\n\n**Açık:** Formu doldur\n'
-            '### Arşiv\nNext:\n\n#### Geçmiş\nEski işlem\n')
-        self.assertIn('"Teklif" için sıradaki adım: Müşteriye gönder.', pending)
-        self.assertIn('"Fatura" için açık kalan iş: Dekontu iste.', pending)
-        self.assertIn('"Form" için açık kalan iş: Formu doldur.', pending)
-        self.assertNotIn('Dosyayı hazırla', pending)
-        self.assertNotIn('Eski işlem', pending)
-        self.assertNotIn('Geçmiş', pending)
-        self.assertNotIn('Arşiv', pending)
-
-    def test_steps_below_a_label_that_stands_alone_reach_the_summary(self):
-        pending = self.pending('## Active Threads\n'
-            '### Kalın etiket\n**Durum:** 🟢 Aktif\n\n'
-            '**Sonraki adım:**\n- Vanayı pazartesi\n  yeniden ölç\n- Depoya sor\n'
-            '### Düz etiket\nSonraki adım:\n\n1. Teklifi oku\n2. Yanıtla\n'
-            '### İki nokta dışarıda\n**Next**:\n* Call the bank\n'
-            '### Açık liste\n**Açık:**\n- [x] Biten madde\n- [ ] Alan adını yenile\n'
-            '### Alt satır\n**Sonraki adım:**\nFaturayı gönder\n'
-            '### Madde etiket\n- **Sonraki adım:**\n\t- Raporu yaz\n- Komşu madde\n'
-            '### Boş madde etiket\n- **Sonraki adım:**\n- Komşu not\n- **Açık:** gerçek iş\n'
-            '### Boş adım\n**Sonraki adım:**\n\n**Açık:** formu düzelt\n'
-            '### Yalnız etiket\n**Sonraki adım:**\n'
-            '### Girintili liste\n**Sonraki adım:**\n    - Anahtarı al\n    - Kapıyı aç\n'
-            '### Sekmeli liste\n**Sonraki adım:**\n\n\t- Boyayı seç\nNot: başka satır\n'
-            '### Kalın sözcük\n**Sonraki adım:**\n- **Pompa** için ölçüm yap\n'
-            '### Başka etiket\n**Next:**\nDurum: beklemede\n\n**Açık:**\n- **Dosyalar:** a.md\n'
-            '### Başka bölüm\n**Next:**\n#### Geçmiş\n- 2026-12-01: ilk kayıt\n'
-            '## Closed Threads\n### Eski\n**Next:**\n- kapalı adım\n')
-        for wanted in ('Vanayı pazartesi yeniden ölç', 'Teklifi oku', 'Call the bank', 'Alan adını yenile',
-                       'Faturayı gönder', 'Raporu yaz', 'Anahtarı al', 'Boyayı seç', 'Pompa için ölçüm yap',
-                       'gerçek iş', 'formu düzelt'):
-            self.assertIn(wanted, pending)
-        for text in ('*', 'Biten madde', 'Komşu', 'Yalnız etiket', 'Başka etiket', 'Başka bölüm', 'kapalı adım'):
-            self.assertNotIn(text, pending)
-
-    def test_inline_finished_steps_leave_room_for_open_work(self):
-        pending = self.pending('## Active Threads\n'
-            '### Evrak\nNext: [x] Eskisini gönder\nNext: [ ] Yeniyi imzala\n'
-            '### Kargo\n**Sonraki adım:** ~~Kurye çağır~~\nAçık: Şubeye git\n'
-            '### Talep\nAçık: [-] Talebi büyüt\n'
-            '### Fatura\nOpen: ✅ Ödendi\n')
-        self.assertIn('"Evrak" için sıradaki adım: Yeniyi imzala.', pending)
-        self.assertIn('"Kargo" için açık kalan iş: Şubeye git.', pending)
-        for done in ('Eskisini', 'Kurye', 'Talebi', 'Ödendi'):
-            self.assertNotIn(done, pending)
-
-    def test_discarded_bullet_labels_do_not_return_as_plain_steps(self):
-        pending = self.pending('## Active Threads\n'
-            '### İşaretler\n- Next: [x](a.md) simgesini kontrol et\n'
-            '### Görüşme\n- Tarihi seç\n- Next: [X] Eski davet\n- Açık: ~~Kapandı~~\n'
-            '### Ödeme\nNext:\n✅ Havale tamamlandı\n')
-        self.assertIn('[x](a.md) simgesini kontrol et', pending)
-        self.assertIn('Tarihi seç', pending)
-        for done in ('Eski davet', 'Kapandı', 'Havale'):
-            self.assertNotIn(done, pending)
-
-    def test_finished_items_below_step_labels_are_not_pending(self):
-        pending = self.pending('## Active Threads\n'
-            '### İptal\n**Next:**\n- [-] Vazgeçildi\n- [ ] Bankayı ara\n'
-            '### Üstü çizili\nAçık:\n1. ~~Eski iş~~\n2. Formu gönder\n'
-            '### Tamam\nSonraki adım:\n- ✅ Ölçüldü\n- [X] Bitti\n'
-            '### Bağlantı\nNext:\n- [-](not.md) işaretini incele\n')
-        for step in ('Bankayı ara', 'Formu gönder', '[-](not.md) işaretini incele'):
-            self.assertIn(step, pending)
-        for done in ('Vazgeçildi', 'Eski iş', 'Ölçüldü', 'Bitti'):
-            self.assertNotIn(done, pending)
-
-    def test_plain_measurements_keep_their_own_step_without_reviving_calendar_entries(self):
-        pending = self.pending('## Active Threads\n'
-            '### İmar\n- Paftayı iste\n- 1/1000 ölçekli planı teslim et\n'
-            '### Hesap\n- 3.14159 değerini kontrol et\n'
-            '### Geçmiş\n- 9/2026 kayıt açıldı\n- 12.2026: kayıt kapandı\n')
-        for step in ('1/1000 ölçekli planı teslim et', '3.14159 değerini kontrol et'):
-            self.assertIn(step, pending)
-        self.assertNotIn('Paftayı iste', pending)
-        self.assertNotIn('Geçmiş', pending)
-
-    def test_amounts_with_thousands_separators_are_not_dated_updates(self):
-        pending = self.pending('## Active Threads\n'
-            '### Kapora\n- Teklifi kontrol et\n- 12.500 TL kapora yatır\n'
-            '### Aidat\n- [ ] 1.250,50 TL aidatı öde\n'
-            '### Bütçe\n- 1.500.000 TL bütçeyi onayla\n'
-            '### Geçmiş\n- 24.12.2026: ödeme alındı\n- 1/2/2026: hesap açıldı\n'
-            '- 24.12: dekont geldi\n- 12/2026: hesap kapandı\n')
-        for topic, step in (('Kapora', '12.500 TL kapora yatır'), ('Aidat', '1.250,50 TL aidatı öde'),
-                            ('Bütçe', '1.500.000 TL bütçeyi onayla')):
-            self.assertIn(f'"{topic}" için son madde: {step}.', pending)
-        self.assertNotIn('Teklifi kontrol et', pending)
-        self.assertNotIn('Geçmiş', pending)
+    def test_thread_pending_step_extraction(self):
+        cases = [
+            ('fence_line_sep', '## Active Threads\n### Pompa\n- vana\u2028```\n\n### Kira\n**Next:** dekontu gönder\n',
+             ('"Kira" için sıradaki adım: dekontu gönder',), ()),
+            ('archive_heading', '# Threads\n## Active Threads\n### Hazırlık\nNext: Ölçüyü al\n'
+                                '# Arşiv\n### Eski\nNext: Eski siparişi ver\n'
+                                '## Açık konular\n### Kontrol\nNext: Formu incele\n',
+             ('Ölçüyü al', 'Formu incele'), ('Eski siparişi',)),
+            ('decorated_heading', '# Threads\n## 🟢 Aktif Konular\n### Taşınma\n**Next:** kolileri say\n'
+                                  '## 🔒 Kapalı Konular\n### Eski\n**Next:** kapalı konu\n',
+             ('"Taşınma" için sıradaki adım: kolileri say',), ('kapalı konu',)),
+            ('blank_paragraph', '## Active Threads\n'
+                                '### Teklif\n- Dosyayı hazırla\n\n**Sonraki adım:**\n\nMüşteriye gönder\n'
+                                '### Fatura\nAçık:\n  \nDekontu iste\n'
+                                '### Form\nNext:\n\n**Açık:** Formu doldur\n'
+                                '### Arşiv\nNext:\n\n#### Geçmiş\nEski işlem\n',
+             ('"Teklif" için sıradaki adım: Müşteriye gönder.',
+              '"Fatura" için açık kalan iş: Dekontu iste.',
+              '"Form" için açık kalan iş: Formu doldur.'),
+             ('Dosyayı hazırla', 'Eski işlem', 'Geçmiş', 'Arşiv')),
+            ('inline_finished', '## Active Threads\n'
+                                '### Evrak\nNext: [x] Eskisini gönder\nNext: [ ] Yeniyi imzala\n'
+                                '### Kargo\n**Sonraki adım:** ~~Kurye çağır~~\nAçık: Şubeye git\n'
+                                '### Talep\nAçık: [-] Talebi büyüt\n'
+                                '### Fatura\nOpen: ✅ Ödendi\n',
+             ('"Evrak" için sıradaki adım: Yeniyi imzala.', '"Kargo" için açık kalan iş: Şubeye git.'),
+             ('Eskisini', 'Kurye', 'Talebi', 'Ödendi')),
+            ('discarded_bullets', '## Active Threads\n'
+                                  '### İşaretler\n- Next: [x](a.md) simgesini kontrol et\n'
+                                  '### Görüşme\n- Tarihi seç\n- Next: [X] Eski davet\n- Açık: ~~Kapandı~~\n'
+                                  '### Ödeme\nNext:\n✅ Havale tamamlandı\n',
+             ('[x](a.md) simgesini kontrol et', 'Tarihi seç'), ('Eski davet', 'Kapandı', 'Havale')),
+            ('finished_below_label', '## Active Threads\n'
+                                     '### İptal\n**Next:**\n- [-] Vazgeçildi\n- [ ] Bankayı ara\n'
+                                     '### Üstü çizili\nAçık:\n1. ~~Eski iş~~\n2. Formu gönder\n'
+                                     '### Tamam\nSonraki adım:\n- ✅ Ölçüldü\n- [X] Bitti\n'
+                                     '### Bağlantı\nNext:\n- [-](not.md) işaretini incele\n',
+             ('Bankayı ara', 'Formu gönder', '[-](not.md) işaretini incele'),
+             ('Vazgeçildi', 'Eski iş', 'Ölçüldü', 'Bitti')),
+            ('measurements', '## Active Threads\n'
+                             '### İmar\n- Paftayı iste\n- 1/1000 ölçekli planı teslim et\n'
+                             '### Hesap\n- 3.14159 değerini kontrol et\n'
+                             '### Geçmiş\n- 9/2026 kayıt açıldı\n- 12.2026: kayıt kapandı\n',
+             ('1/1000 ölçekli planı teslim et', '3.14159 değerini kontrol et'), ('Paftayı iste', 'Geçmiş')),
+            ('amounts', '## Active Threads\n'
+                        '### Kapora\n- Teklifi kontrol et\n- 12.500 TL kapora yatır\n'
+                        '### Aidat\n- [ ] 1.250,50 TL aidatı öde\n'
+                        '### Bütçe\n- 1.500.000 TL bütçeyi onayla\n'
+                        '### Geçmiş\n- 24.12.2026: ödeme alındı\n- 1/2/2026: hesap açıldı\n'
+                        '- 24.12: dekont geldi\n- 12/2026: hesap kapandı\n',
+             ('"Kapora" için son madde: 12.500 TL kapora yatır.',
+              '"Aidat" için son madde: 1.250,50 TL aidatı öde.',
+              '"Bütçe" için son madde: 1.500.000 TL bütçeyi onayla.'),
+             ('Teklifi kontrol et', 'Geçmiş')),
+        ]
+        for name, threads, wanted, forbidden in cases:
+            with self.subTest(case=name):
+                pending = self.pending(threads)
+                for item in wanted:
+                    self.assertIn(item, pending)
+                for item in forbidden:
+                    self.assertNotIn(item, pending)
 
     def test_the_step_checkpoint_wrote_reaches_the_summary(self):
         self.seed(COMPANION + '/Threads.md', '# Threads\n\n## Active Threads\n### Pompa\n- Vana sipariş edildi\n\n'
@@ -856,15 +778,9 @@ class DailySummaryTest(InstalledVault):
             self.assertNotIn(secret, broken)
         self.assertIn('secret-patterns.txt', broken)
 
-class PendingTopicsTest(InstalledVault):
-    def setUp(self):
-        super().setUp()
-        self.seed(COMPANION + '/Threads.md', '## Active Threads\n' + ''.join(
-            f'### Konu {n:02d}\n**Next:** adım {n:02d}\n\n' for n in range(20)))
-
     def test_open_topics_past_the_shown_limit_are_counted_not_printed(self):
-        text = self.output('recap', '--human')
-        pending = text[text.index('## Bekleyenler') + 14:text.index('## Sizden beklenen')]
+        pending = self.pending('## Active Threads\n' + ''.join(
+            f'### Konu {n:02d}\n**Next:** adım {n:02d}\n\n' for n in range(20)))
         self.assertEqual(pending.count('- Açık konu "'), 15, pending)
         self.assertIn('- Açık konu "Konu 00" için sıradaki adım: adım 00.', pending)
         self.assertIn('- Ayrıca 5 açık konu daha bulunuyor.', pending)

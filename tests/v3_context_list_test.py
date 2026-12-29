@@ -102,8 +102,7 @@ class BalancedPackTest(unittest.TestCase):
         for scores, dominant in (([3.0, 2.0, 1.9, 1.8, 1.7], True),  # exact 1.5x boundary
                                  ([10.0, 2.5, 2.0, 1.5, 1.0], True),
                                  ([2.0, 0.0, -10.0, -20.0, -30.0], True),  # the second score is not positive
-                                 ([1.0, -50.0, -50.0, -50.0, -50.0], True),
-                                 ([2.98, 2.0, 1.9, 1.8, 1.7], False),
+                                 ([1.0, -50.0, -50.0, -50.0, -50.0], True), ([2.98, 2.0, 1.9, 1.8, 1.7], False),
                                  ([0.0, 0.0, 0.0, 0.0, 0.0], False),
                                  ([-10.0, -40.0, -45.0, -50.0, -55.0], False)):
             with self.subTest(scores=scores):

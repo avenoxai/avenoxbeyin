@@ -114,8 +114,7 @@ class HomepageCreateTest(Applications):
         before = self.snapshot()
         self.assertEqual(self.create(request)['status'], 'unchanged')
         self.assertEqual(before, self.snapshot())
-        changed = self.request(selections=[request['selections'][0]],
-                               expected_sha256=request['expected_sha256'])
+        changed = self.request(selections=[request['selections'][0]], expected_sha256=request['expected_sha256'])
         self.rejected(changed)
 
     def test_existing_crlf_bom_and_last_line_survive_attachment(self):
@@ -207,8 +206,7 @@ class HomepageCreateTest(Applications):
         self.create(request)
         source = self.vault / 'notes/aksam.md'
         for path, old, new in [
-            (self.home, 'notes/aksam.md', 'notes/gunduz.md'),
-            (source, '"aksam"', '"wrong-id"'),
+            (self.home, 'notes/aksam.md', 'notes/gunduz.md'), (source, '"aksam"', '"wrong-id"'),
             (source, '"project": "kariyer"', '"project": "tarifler"'),
             (self.home, '"visibility": "internal"', '"visibility": "private"'),
             (self.home, '"workspace_homepage": true', '"workspace_homepage": false'),

@@ -623,8 +623,7 @@ class SearchDottedNamePriorityTest(Vault):
             ('example.com/path?utm_source=test', 'example /path'), ('foo.dev#başlık', 'foo #başlık'),
             ('foo.com.tr', 'foo'), ('www.example.de', 'example'),
             ('https://user.name@api.example.com/cb?access_token=abcxyz&state=qq', 'api example /cb'),
-            ('https://a.com/x?a=(b)c&token=zz', 'a /x'),
-            ('(https://a.com/item?id=77&token=zz)', '(a /item 77)'),
+            ('https://a.com/x?a=(b)c&token=zz', 'a /x'), ('(https://a.com/item?id=77&token=zz)', '(a /item 77)'),
             ('https://a.com/cb?id_token=zz&valid=1&uid=2', 'a /cb'),
             ('https://example.com/x?q=["tok"]&t=zz', 'example /x'),
             ('svn+ssh://user@example.com/path#x', 'example /path'),
@@ -632,8 +631,7 @@ class SearchDottedNamePriorityTest(Vault):
             ('https://a.com/x#v=1', 'a /x'),
             ('http://192.168.1.5:8080/x#fragment', ''),
             ('[README.md#x](https://a.com/p?token=zz)', '[README.md#x](a /p)'),
-            ('git+https://user@example.com/path?x=1', 'example /path'),
-            ('https://www.bbc.co.uk/news', 'bbc news'),
+            ('git+https://user@example.com/path?x=1', 'example /path'), ('https://www.bbc.co.uk/news', 'bbc news'),
             ('https://m.youtube.com/watch?app=desktop&v=dQw4w9WgXcQ#t=9', 'm youtube /watch dQw4w9WgXcQ'),
         ):
             with self.subTest(url=url):

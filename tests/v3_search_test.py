@@ -210,8 +210,7 @@ class SearchTest(unittest.TestCase):
     def test_a_later_note_is_not_dropped_for_being_weaker_than_the_old_decision(self):
         later = "Ketenim torba logosu 5 santime indi, film parası almadı."
         for expected, text, fields, day in (
-                (["eski", "yeni"], later, {}, None),
-                (["eski"], later, dict(updated_at="2026-03-28"), None),
+                (["eski", "yeni"], later, {}, None), (["eski"], later, dict(updated_at="2026-03-28"), None),
                 (["eski"], later, dict(visibility="private"), None),
                 (["eski"], "Torba siparişi Ketenim için iki koli.", {}, None),  # later, and about something else
                 # Without a date the day of the file counts, and a copied vault has one day for all its files.
@@ -653,14 +652,9 @@ class SearchTest(unittest.TestCase):
         self.write("KVKK.md", "Başvuru süresi otuz gün.", title="KVKK")
         self.write("notlar.md", "Log satırları ve hata sebebi.")
         for query, note in (
-            ("İş notunu oku", "notes/İş"),
-            ("İş notunu okur musun", "notes/İş"),
-            ("İş notunu bul", "notes/İş"),
-            ("İş notunu getir", "notes/İş"),
-            ("Su dosyasını bulur musun", "sayaç"),
-            ("Su notunu getirir misin", "sayaç"),
-            ("KVKK notunu oku", "KVKK"),
-            ("KVKK'yı oku", "KVKK"),
+            ("İş notunu oku", "notes/İş"), ("İş notunu okur musun", "notes/İş"), ("İş notunu bul", "notes/İş"),
+            ("İş notunu getir", "notes/İş"), ("Su dosyasını bulur musun", "sayaç"),
+            ("Su notunu getirir misin", "sayaç"), ("KVKK notunu oku", "KVKK"), ("KVKK'yı oku", "KVKK"),
         ):
             with self.subTest(query=query):
                 self.assertEqual(self.ids(query), [note])
@@ -675,22 +669,14 @@ class SearchTest(unittest.TestCase):
         self.write("sayaç.md", "Fatura ay sonunda.", title="Su")
         self.write("KVKK.md", "Başvuru süresi otuz gün.", title="KVKK")
         for query, expected in (
-            ("Su notunu GETİR", "Su"),
-            ("İş notunu AÇABİLİR MİSİN", "İş"),
-            ("KVKK notu İlgili", "KVKK"),
-            ("Su notunu KISACA AÇIKLA", "Su"),
-            ("PEKİ Su notunu GETİR", "Su"),
-            ("SU NOTUNU GETIR", "SU"),
-            ("Su notunu DEĞİŞTİR", None),
-            ("Doktorun notu İYİ değil", None),
-            ("Bu ay fatura notu GELDİ", None),
+            ("Su notunu GETİR", "Su"), ("İş notunu AÇABİLİR MİSİN", "İş"), ("KVKK notu İlgili", "KVKK"),
+            ("Su notunu KISACA AÇIKLA", "Su"), ("PEKİ Su notunu GETİR", "Su"), ("SU NOTUNU GETIR", "SU"),
+            ("Su notunu DEĞİŞTİR", None), ("Doktorun notu İYİ değil", None), ("Bu ay fatura notu GELDİ", None),
         ):
             with self.subTest(note_name=query):
                 self.assertEqual(note_name(query), expected)
         for query, note in (
-            ("Su notunu GETİR", "sayaç"),
-            ("İş notunu AÇABİLİR MİSİN", "notes/İş"),
-            ("KVKK notu İlgili", "KVKK"),
+            ("Su notunu GETİR", "sayaç"), ("İş notunu AÇABİLİR MİSİN", "notes/İş"), ("KVKK notu İlgili", "KVKK"),
             ("PEKİ Su notunu KISACA AÇIKLA", "sayaç"),
         ):
             with self.subTest(strict=query):
@@ -1080,8 +1066,7 @@ class SearchTest(unittest.TestCase):
         paras2[0] = "ortakkelime999"
         big_text2 = "\n\n".join(paras2)
         for name, text, extra in (
-            ("n1.md", "ilk not", {}),
-            ("n2.md", big_text2, {"chat_trace": True}),
+            ("n1.md", "ilk not", {}), ("n2.md", big_text2, {"chat_trace": True}),
             ("n3.md", "ortakkelime999 ucuncu notta", {}),
         ):
             (vault2 / name).write_text(text, encoding="utf-8")
@@ -1098,13 +1083,10 @@ class SearchTest(unittest.TestCase):
                          ["n3"])
 
     def test_limit_zero_returns_empty_without_leaking_unredacted_task_secrets(self):
-        (self.vault / ".beyin-preferences.json").write_text(
-            json.dumps({"secret_filter": True}), encoding="utf-8"
-        )
+        (self.vault / ".beyin-preferences.json").write_text(json.dumps({"secret_filter": True}), encoding="utf-8")
         secret = "Hunter2SuperGizli99"
         self.write(
-            "tasks/GizliGorev.md",
-            "Görev açıklaması.",
+            "tasks/GizliGorev.md", "Görev açıklaması.",
             kind="task",
             title="GizliGorev",
             next_action=f"password: {secret}",

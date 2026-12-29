@@ -463,8 +463,7 @@ class LegacyStateTest(VaultTestCase):
         source = self.vault / self.LEGACY['source']
         source.parent.mkdir(parents=True, exist_ok=True)
         source.write_text(self.LEGACY['text'], encoding='utf-8')
-        record = dict(self.LEGACY, source_sha256=hashlib.sha256(
-            source.read_bytes()).hexdigest())
+        record = dict(self.LEGACY, source_sha256=hashlib.sha256(source.read_bytes()).hexdigest())
         # Byte-for-byte the row the pre-stemmer release wrote: same schema, same payload.
         payload = json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
         with sqlite3.connect(self.store.database) as db:
@@ -500,8 +499,7 @@ class TypoToleranceTest(VaultTestCase):
     def test_typo_candidates_keep_visibility_trust_status_and_freshness_gates(self):
         query = 'cluade ankeit zmana'
         for name, metadata in (
-                ('private', {'visibility': 'private'}),
-                ('untrusted', {'trust': 'untrusted'}),
+                ('private', {'visibility': 'private'}), ('untrusted', {'trust': 'untrusted'}),
                 ('archived', {'status': 'archived'})):
             self.ingest(name, CALENDAR, f'notes/{name}.md', **metadata)
         self.ingest('stale', CALENDAR, 'notes/stale.md')
@@ -511,8 +509,7 @@ class TypoToleranceTest(VaultTestCase):
 
     def test_typo_candidates_cannot_cross_an_explicit_project(self):
         self.ingest('other', CALENDAR, 'notes/other-project.md', project='other')
-        self.assertEqual(self.sources('cluade ankeit zmana', project='other'),
-                         ['notes/other-project.md'])
+        self.assertEqual(self.sources('cluade ankeit zmana', project='other'), ['notes/other-project.md'])
 
     def test_apostrophe_note_name_lookup(self):
         from beyin_v3_passage import note_name
