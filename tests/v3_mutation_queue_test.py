@@ -286,6 +286,12 @@ class EnqueueTest(Base):
                 self.enqueue(action, source, payload)
         self.assertFalse(self.queue.exists())
 
+    def test_rejects_leading_slash_posix_rooted_source_on_all_platforms(self):
+        with self.assertRaisesRegex(ValueError, 'relative vault source required'):
+            self.enqueue('note_create', '/notes/outside.md', {'text': 'hello'})
+        self.assertIsNone(mutation._target_privacy(self.vault, 'note_create', '/notes/outside.md'))
+        self.assertFalse(self.queue.exists())
+
     def test_client_mutation_id_makes_a_resend_a_no_op_also_after_clear_applied(self):
         def send(source='notes/once.md', text='once', ident='client-0001'):
             return self.enqueue('note_create', source, {'text': text}, mutation_id=ident)

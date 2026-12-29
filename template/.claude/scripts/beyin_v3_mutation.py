@@ -144,7 +144,8 @@ def _check_payload(action, source, payload):
         raise ValueError(f"invalid mutation action: {action}; must be one of {VALID_ACTIONS}")
     if not isinstance(source, str) or not source.strip():
         raise ValueError("source must be a non-empty string path")
-    if Path(source).is_absolute() or ".." in Path(source).parts or "\\" in source or ":" in source:
+    if (PurePosixPath(source).is_absolute() or Path(source).is_absolute() or Path(source).anchor
+            or ".." in PurePosixPath(source).parts or "\\" in source or ":" in source):
         raise ValueError("relative vault source required")
     if not isinstance(payload, dict):
         raise ValueError("payload must be a dictionary")
@@ -259,8 +260,12 @@ def _target_privacy(vault, action, source):
     from beyin_v3_sync import parse
     root = Path(vault).resolve()
     path = root.joinpath(*PurePosixPath(source).parts)  # _check_payload: relative, no '..'
+    if not path.is_relative_to(root):
+        return None
     try:
         _unlinked_below(path, root)
+        if not path.resolve().is_relative_to(root):
+            return None
         raw = _bytes(path)
         return None if raw is None else _privacy_marks(parse(raw.decode("utf-8"))[0])
     except (OSError, ValueError):
