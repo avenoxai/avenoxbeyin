@@ -396,10 +396,11 @@ class TestCorpus(VaultFixture):
         private = (
             "tag: sensitive", "Tags: [sensitive]", "TAG: Gizli", "tags: sera, Kisisel", "tags: 'sera #private'",
             "tags: ['#Sensitive/aile']", "Tags:\n  - sera\n  - KİŞİSEL", "etiketler: [hassas]", "tag: local-only",
+            "tags: [mahrem]", "tags: sera, Sır", "tags: '#aile'", "tags: [Confidential]", "etiket: embargo", "tags: [remote-disabled]", "hassas: true",
             "workspace: aile", "Embargo: 2027-01-01", "kisisel: evet", "sensitivity: high",
             "remote_allowed: bazen", "type: Person", "tags: [untrusted]", "review_only: true",
         )
-        public = ("tags: [sera, sulama]", "sensitivity: internal")
+        public = ("tags: [sera, sulama]", "tags: [sırlar, ailece]", "sensitivity: internal")
         for i, line in enumerate(private + public):
             self.note(f"knowledge/Not{i}.md", f"---\n{line}\n---\n# Not {i}\n\nkanarya{i}son Müşteri")
         sent = self.packets()
