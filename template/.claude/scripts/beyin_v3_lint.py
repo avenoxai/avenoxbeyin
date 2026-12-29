@@ -95,27 +95,25 @@ def _lines_outside_code(text, *, blank_inline_code=True):
 
 
 def _heading_rows(text):
-    """(level, title without code and comments, title as written) of each ATX heading outside code and comments."""
+    """(level, title without comments, title as written) of each ATX heading outside code and comments."""
     raw = LINE_END_PATTERN.split(text)
     for line_idx, line in _lines_outside_code(text, blank_inline_code=False):
         # Match the raw line: a masked `a` span must not pass for heading indentation.
         match = HEADING_PATTERN.fullmatch(line)
         if match:
-            title = _blank_inline_code(re.sub(" +", " ", line[match.start(1):]))
+            title = re.sub(" +", " ", line[match.start(1):])
             yield line.count("#", 0, match.start(1)), title, raw[line_idx - 1][match.start(1):]
 
 
-def _loose_heading(title, blanked=False):
-    """Obsidian drops punctuation. Keep a placeholder for masked inline code."""
-    if blanked:
-        title = re.sub(" {3,}", " \0 ", title)
+def _loose_heading(title):
+    """Obsidian drops punctuation but keeps the words inside backticks."""
     return " ".join(_norm_key(HEADING_MARKS_PATTERN.sub(" ", title)).split())
 
 
 def _headings(text):
     headings = set()
     for _level, title, raw in _heading_rows(text):
-        headings |= {_loose_heading(title, blanked=True), _loose_heading(raw)}
+        headings |= {_loose_heading(title), _loose_heading(raw)}
         headings |= {_norm_key(CLOSING_HASHES_PATTERN.sub("", value)) for value in (title, raw)}
     return headings - {""}
 
@@ -186,15 +184,18 @@ def _extract(text, *, wiki=True, markdown=True):
     markdown = markdown and isinstance(text, str) and "](" in text
     if not wiki and not markdown:
         return wikilinks, markdown_links
-    for line_idx, line in _lines_outside_code(text):
+    for line_idx, shown in _lines_outside_code(text, blank_inline_code=False):
+        line = _blank_inline_code(shown)
         for match in WIKILINK_PATTERN.finditer(line) if wiki else ():
-            target, alias, display = match.group(1).strip().partition("|")
+            # Find the link and alias outside code, then recover code in the destination at the same offsets.
+            target, alias, display = match.group(1).partition("|")
+            target = shown[match.start(1):match.start(1) + len(target)].strip()
             if alias:
                 # A table row escapes the alias pipe as \| ([[note#heading\|alias]]), as Obsidian writes it.
                 target = target.removesuffix("\\").strip()
             file_target, fragment, heading = target.partition("#")
-            wikilinks.append(link(match[0], file_target.strip(), heading.strip() if fragment else None,
-                                  display.strip() if alias else None))
+            wikilinks.append(link(shown[match.start():match.end()], file_target.strip(),
+                                  heading.strip() if fragment else None, display.strip() if alias else None))
 
         for match in MARKDOWN_LINK_PATTERN.finditer(line) if markdown else ():
             if match.group(3) is not None:
@@ -480,7 +481,7 @@ def lint_vault(vault_root, folder=None, *, state=None):
         titles = parsed(path, _headings)
         if _norm_key(heading) in titles:
             return True
-        loose = _loose_heading(heading, blanked=True)
+        loose = _loose_heading(heading)
         if loose and not heading.startswith('^') and not heading.endswith('\\'):  # the odd pipe escape
             if loose in titles:
                 return True
