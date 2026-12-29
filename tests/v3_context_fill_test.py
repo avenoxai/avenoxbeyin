@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 from threading import Barrier
@@ -88,6 +89,24 @@ class ContextFillTest(ContextFillFixture):
                 cf.save_session_state(self.state, digest, dict(tokens=1, last_reminded_at=0, reminders_sent=sent))
                 self.assertEqual(self.stop(usage={'input_tokens': tokens}) is not None, expected)
                 self.assertEqual(cf.load_session_state(self.state, digest)['reminders_sent'], sent + expected)
+
+    def test_expired_session_uses_first_threshold_with_or_without_cleanup(self):
+        cf.save_config(self.state, CONFIG)
+        then = time.time() - 2 * cf.STATE_TTL_SECONDS
+        for cleanup in (False, True):
+            with self.subTest(cleanup=cleanup):
+                session = f'resumed-{cleanup}'
+                with patch.object(cf, 'time') as clock:
+                    clock.time.return_value = then
+                    self.assertReminds('150.000', session_id=session, transcript=[user('başla'), used(200000)])
+                path = self.state / cf.CONTEXT_FILL_DIR / (cf._session_digest(session) + '.json')
+                os.utime(path, (then, then))
+                if cleanup:
+                    self.assertReminds(session_id='other', transcript=[user('başla'), used(160000)])
+                    self.assertFalse(path.exists())
+                self.assertReminds('210.000', '150.000', session_id=session,
+                                   transcript=[user('devam'), used(210000)])
+                self.assertIsNone(self.stop(session_id=session, transcript=[user('devam'), used(220000)]))
 
     def test_reminder_reports_tokens_and_crossed_threshold(self):
         cf.save_config(self.state, CONFIG)
