@@ -66,10 +66,10 @@ def instruction_files(vault):
 
 
 def _note_index(vault):
-    """Index all suffixes for Obsidian's case-insensitive partial links."""
+    """Index all suffixes for Obsidian's case-insensitive partial links; a leading slash is the vault root."""
     keys, root = set(), len(vault.parts)
     for path in _walk(vault, skip_hidden=True):
-        full = path.parts[root:]
+        full = ('', *path.parts[root:])
         for start in range(len(full)):
             tail = _scope_key('/'.join(full[start:]))
             keys.add(tail)
@@ -99,43 +99,6 @@ def _exists(path):
         return False
 
 
-def _exists_folded(vault, local):
-    """Match a vault-root link component by component with case and Turkish dotted-İ folding."""
-    from beyin_v3 import _scope_key
-    try:
-        parts = Path(os.path.normpath(local)).relative_to(vault).parts
-    except ValueError:
-        return False
-    if not parts:
-        return False
-    fold = lambda value: _scope_key(value).replace('i\u0307', 'i')
-    parents = [vault]
-    for index, part in enumerate(parts):
-        wanted = {fold(part)}
-        if index == len(parts) - 1 and not part.lower().endswith('.md'):
-            wanted.add(fold(part + '.md'))
-        next_parents = []
-        for current in parents:
-            try:
-                with os.scandir(current) as entries:
-                    for entry in entries:
-                        if fold(entry.name) in wanted:
-                            entry_path = Path(entry.path)
-                            if not _inside(vault, entry_path):
-                                continue
-                            if index == len(parts) - 1:
-                                if entry_path.exists():
-                                    return True
-                            elif entry.is_dir():
-                                next_parents.append(entry_path)
-            except OSError:
-                continue
-        if not next_parents:
-            return False
-        parents = next_parents
-    return False
-
-
 def _dead(vault, source, target, index):
     """Report only missing targets with at least one in-vault interpretation."""
     if not target or PLACEHOLDER.intersection(target):
@@ -153,7 +116,7 @@ def _dead(vault, source, target, index):
         if target.startswith('/'):
             local = vault / target.lstrip('/')
             if _inside(vault, local):
-                return not (_exists(local) or _exists_folded(vault, local))
+                return not (_exists(local) or _scope_key(target) in index)
         return inside
 
     bases = [source.parent, vault]

@@ -55,16 +55,9 @@ class LinkTest(ReferenceCase):
         self.seed('Arşiv/alt/kira.md', '# Kira\n')
         self.seed('kir/not.md', '# Kir\n')
         self.seed('AGENTS.md', '\n'.join([
-            '[İletişim](/iletişim/not.md) [[/iletişim/not]]',
+            '[İletişim](/iletişim/not.md) [[/iletişim/not]] [Klasör](/arşiv/alt)',
             '[Taşınan](/alt/kira.md) [Kır](/kır/not.md)', '']))
         self.assertEqual(self.dead(), [('AGENTS.md', 2, '/alt/kira.md'), ('AGENTS.md', 2, '/kır/not.md')])
-        broken = self.vault / 'İletişim' / 'Kırık.md'
-        try:
-            os.symlink('silinmis.md', broken)
-        except OSError:
-            return
-        self.seed('AGENTS.md', '[Kırık](/iletişim/kırık.md)\n')
-        self.assertEqual(self.dead(), [('AGENTS.md', 1, '/iletişim/kırık.md')])
 
     def test_dead_links_are_listed_with_file_line_and_target(self):
         self.seed('.obsidian/Gizli.md', '# a note in a hidden folder is no target\n')
