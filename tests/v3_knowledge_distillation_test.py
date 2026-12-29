@@ -135,6 +135,18 @@ class KnowledgeDistillationTest(LintVault):
                 self.assertGreaterEqual(found['days_ago'], days - 1)
                 path.unlink()
 
+    def test_frontmatter_dates_survive_a_fresh_checkout(self):
+        now = utc(2026, 9, 25, 12)
+        day = datetime(2026, 4, 5).timestamp()
+        self.receipt('later', utc(2026, 6, 1))
+        for header in ('modified: 5.4.2026', '{"date_modified":"2026/04/05"}',
+                       'modified: 2026-09-25\nupdated_at: 2026-04-05',
+                       'title: "Example updated: 2026-09-25"\nupdated: 05/04/2026'):
+            with self.subTest(header=header):
+                self.write('knowledge/concepts/plan.md', f'---\n{header}\n---\nPlan.\n', now)
+                result = self.freshness(now)
+                self.assertEqual((result['last_distilled_at'], result['receipts_since']), (day, 1))
+
     def test_the_latest_note_in_a_sensitive_folder_is_dated_not_named(self):
         self.write('knowledge/Müşteriler/Veli Borcu.md', '# Veli\n')
         found = self.freshness()
