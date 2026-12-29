@@ -13511,9 +13511,13 @@ def _agent_batch_plan(vault, state, ids=(), request=None, use_why=False, kinds=(
         meta = card['meta']
         if meta.get('durum') != 'bekliyor' or (ids and card['id'] not in selected_ids):
             continue
-        if kinds and meta.get('kaynak_turu') not in kinds:
-            continue
         source = meta.get('url') or ''
+        kind = meta.get('kaynak_turu')
+        if not kind and isinstance(source, str):
+            with suppress(ValueError):
+                kind = kind_of(source or None, () if source else _attached_files(meta))
+        if kinds and kind not in kinds:
+            continue
         try:
             if not isinstance(source, str):
                 raise ValueError('Kartin URL alani gecersiz.')
@@ -13551,7 +13555,9 @@ def _agent_batch_plan(vault, state, ids=(), request=None, use_why=False, kinds=(
                 error = str(exc)
         rows.append({'id': card['id'], 'path': relative,
                      'baslik': str(card['meta'].get('baslik') or card['id'])[:160],
-                     'kaynak_turu': card['meta'].get('kaynak_turu'), 'istek': instruction, 'hata': error})
+                     'kaynak_turu': card['meta'].get('kaynak_turu') or kind_of(
+                         card['meta'].get('url') or None, () if card['meta'].get('url') else _attached_files(card['meta'])),
+                     'istek': instruction, 'hata': error})
     count = sum(job['state'] in AGENT_ACTIVE for job in jobs)
     source = 'neden' if use_why else 'ortak'
     payload = {'ids': sorted(selected_ids), 'kinds': sorted(set(kinds)), 'domains': sorted(normalized_domains),
