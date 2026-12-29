@@ -70,6 +70,11 @@ class MarkdownOpenerTest(LintVault):
         report = self.lint({'note.md': r'\[sample](demo.md) \\\[literal](gone.md) [real](missing.md)'})
         self.assertEqual([row['target'] for row in report['broken_links']], ['missing.md'])
 
+    def test_deseni_tek_basina_kullananlar_da_kacisli_hedefin_tamamini_gorur(self):
+        links = [r'[Sağ](Plan\).md)', r'[Sol](Plan\(.md)', r'[Çift](Plan\\(ilk).md)']
+        line = '## ' + ' ve '.join(links)
+        self.assertEqual([match[0] for match in linter.MARKDOWN_LINK_PATTERN.finditer(line)], links)
+
     def test_spaces_before_bracket_are_not_part_of_an_image_or_link(self):
         text = ' ! [link](one.png)   ![image](two.png)    [last](three.md)'
         self.assertEqual([(item['raw'], item['is_embed']) for item in linter.extract_markdown_links(text)],
