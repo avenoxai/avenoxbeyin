@@ -568,10 +568,13 @@ def _get_session_receipt(database, harness, session, since, own_id=None):
     return receipts[0][1] if receipts else None
 
 
-def _has_staged_candidates(state, session, since):
+def _has_staged_candidates(state, session, since, own_id=None):
     try:
         from beyin_v3_learning import has_candidates
-        return has_candidates(state, session, since=since, status=None)
+        names = [session]
+        if isinstance(own_id, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,24}", own_id) and own_id != session:
+            names.append(own_id)
+        return any(has_candidates(state, name, since=since, status=None) for name in names)
     except Exception:
         return False
 
@@ -916,7 +919,7 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
                       # A later 'yok (gerekçe)' answers the bare one; a declared lesson stays due.
                       if 'bare_none' in kinds and kinds[-1] != 'none' else None)
             if (reason and marker.get("knowledge") is not True and
-                    not _has_staged_candidates(state, session, since) and
+                    not _has_staged_candidates(state, session, since, session_id) and
                     not any(_has_knowledge_update(vault, receipt, since) for _, receipt in receipts)):
                 if continued:
                     return None
