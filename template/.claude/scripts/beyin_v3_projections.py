@@ -1705,7 +1705,15 @@ NOT_DISTILLATION = ('knowledge/v3/', 'knowledge/index.md', 'knowledge/log.md')
 
 
 def is_distillation_path_excluded(relative):
-    folded = relative.casefold()
+    normalized = relative.replace('\\', '/')
+    parts = normalized.split('/')
+    if any(part.startswith('.') for part in parts):
+        return True
+    if len(parts) > 2:
+        from beyin_v3_hygiene import _archive
+        if any(_archive(part) for part in parts[1:-1]):
+            return True
+    folded = normalized.casefold()
     return folded.endswith('/moc.md') or any(folded.startswith(item) if item.endswith('/') else folded == item
                                              for item in NOT_DISTILLATION)
 
