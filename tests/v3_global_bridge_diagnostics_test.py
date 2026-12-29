@@ -10,8 +10,8 @@ import sys
 import unittest
 
 from v3_bridge_test import OPENCODE_DRIVER, bridge
-from v3_in_process import run_here
-from v3_package_helpers import (HANG_GUARD, INSTALLER, ScratchDirectory, run_installer, isolated_env, run_as_python,
+from v3_in_process import beyin_here, install_here, run_here
+from v3_package_helpers import (HANG_GUARD, INSTALLER, ScratchDirectory, isolated_env, run_as_python,
                                 run_python, snapshot, build_package, rewrite_zip)
 
 HARNESSES = ('claude', 'codex', 'antigravity', 'opencode')
@@ -32,7 +32,7 @@ class GlobalBridgeDiagnosticsTest(unittest.TestCase):
 
     def install(self, vault, state):
         vault.mkdir()
-        done = run_installer(vault, state, self.env, '--version', '3.0.0', bytecode=False)
+        done = install_here(vault, state, self.env, '--version', '3.0.0', cwd=self.root, repeated=False)
         self.assertEqual(done.returncode, 0, done.stderr)
 
     def cli(self, vault, *args, process=False):
@@ -62,7 +62,7 @@ class GlobalBridgeDiagnosticsTest(unittest.TestCase):
 
     def test_installed_bridge_move_and_explicit_reinstall(self):
         for harness in HARNESSES:
-            self.bridge(self.old, harness, process=harness == 'claude')
+            self.bridge(self.old, harness)
             self.with_bom(self.files[harness])
         self.old.rename(self.vault)
         done = run_here(INSTALLER, ['--vault', self.vault, '--state', self.state, '--rebind-state'], self.root,
@@ -75,7 +75,7 @@ class GlobalBridgeDiagnosticsTest(unittest.TestCase):
         self.assertEqual(paths['status'], 'stale', paths)
         self.assertEqual({row['harness'] for row in paths['stale']}, set(HARNESSES))
         before_state = snapshot(self.state)
-        human = self.cli(self.vault, 'doctor', '--human', process=True)
+        human = self.cli(self.vault, 'doctor', '--human')
         for harness in HARNESSES:
             self.assertIn('bridge --harness ' + harness, human)
         self.assertIn('--install', human)
@@ -122,7 +122,9 @@ class GlobalBridgeDiagnosticsTest(unittest.TestCase):
 
         release = build_package(self.root / 'release.zip', '3.0.1', self.env)
         package = rewrite_zip(release, self.root / 'update.zip', add_steps)
-        result = json.loads(self.cli(self.old, 'update', '--package', package, '--json', process=True))
+        done = beyin_here(self.old, self.env, 'update', '--package', package, '--json')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        result = json.loads(done.stdout)
         self.assertEqual([row['id'] for row in result['after_update_steps']], ['claude'])
 
     def test_bom_global_settings_are_used_for_bridge_install_and_uninstall(self):

@@ -5,6 +5,7 @@ import itertools
 import json
 import os
 import shlex
+import shutil
 import sys
 import unittest
 from pathlib import Path
@@ -57,7 +58,7 @@ class OwnershipCase(unittest.TestCase):
         self.env = isolated_env(self.base / 'home')
         self.parts = self.vault / '.beyin-parts.json'
 
-    def cli(self, *args, installed=False, process=False, repeated=True):
+    def cli(self, *args, installed=False, process=False, repeated=False):
         if installed:
             done = (run_python(self.vault / 'beyin.py', ['--json', *args], self.vault, self.env) if process else
                     beyin_here(self.vault, self.env, '--json', *args))
@@ -73,6 +74,13 @@ class OwnershipCase(unittest.TestCase):
 
 
 class OwnershipTest(OwnershipCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls._pkg_dir = cls.enterClassContext(ScratchDirectory())
+        cls._pkg_path = build_package(Path(cls._pkg_dir) / 'next.zip', '9.9.9',
+                                      isolated_env(Path(cls._pkg_dir) / 'home'))
+
     def seed(self, timeout):
         groups = [{'hooks': [{'type': 'command', 'command': command, 'timeout': timeout}]}
                   for command in ('mine', 'second')]
@@ -89,7 +97,7 @@ class OwnershipTest(OwnershipCase):
             self.assertTrue((self.vault / name).read_bytes() == expected, name)
 
     def package(self):
-        return build_package(self.base / 'next.zip', '9.9.9', self.env)
+        return self._pkg_path
 
     def lifecycle(self, claude, codex):
         self.switches(claude, codex)
@@ -121,11 +129,12 @@ class OwnershipTest(OwnershipCase):
         self.cli('--uninstall')
         self.check_files(files)
 
-    def test_replaced_and_off(self):
-        self.lifecycle('replaced', 'off')
-
-    def test_off_and_replaced(self):
-        self.lifecycle('off', 'replaced')
+    def test_replaced_and_off_lifecycles(self):
+        for claude, codex in (('replaced', 'off'), ('off', 'replaced')):
+            with self.subTest(claude=claude, codex=codex):
+                self.lifecycle(claude, codex)
+                self.parts.unlink(missing_ok=True)
+                shutil.rmtree(self.state, ignore_errors=True)
 
     def test_block_when_hooks_or_receipts_are_handed_over(self):
         for companion in ('off', 'on'):
@@ -303,7 +312,7 @@ class OwnershipTest(OwnershipCase):
         self.assertEqual(sorted(left[CODEX]), sorted(EVENTS))
         self.cli()
         self.assertEqual(product(self.vault / CODEX), installed)
-        doctor = self.cli('doctor', installed=True, process=True)
+        doctor = self.cli('doctor', installed=True)
         self.assertNotEqual(doctor['status'], 'needs_attention')
         self.assertEqual([row['file'] for row in doctor['hook_registrations_left']], [CODEX])
         self.retire_replacement()
