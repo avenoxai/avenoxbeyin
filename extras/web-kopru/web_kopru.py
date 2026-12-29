@@ -366,7 +366,7 @@ def _resolve_state_dir(vault: Path, core: dict[str, ModuleType], explicit_state:
     return st_dir, None
 
 
-def _safe_rel_md_path(vault: Path, raw_rel: object) -> Path | None:
+def _safe_rel_path(vault: Path, raw_rel: object, *, require_md: bool = True) -> Path | None:
     if not isinstance(raw_rel, str) or not raw_rel.strip():
         return None
     if any(ord(ch) < 32 for ch in raw_rel):
@@ -377,7 +377,7 @@ def _safe_rel_md_path(vault: Path, raw_rel: object) -> Path | None:
     parts = [p for p in norm.split("/") if p]
     if not parts or any(p in (".", "..") or ":" in p for p in parts):
         return None
-    if not parts[-1].lower().endswith(".md"):
+    if require_md and not parts[-1].lower().endswith(".md"):
         return None
     candidate = vault.joinpath(*parts)
     if _has_link_in_chain(vault, candidate):
@@ -388,6 +388,10 @@ def _safe_rel_md_path(vault: Path, raw_rel: object) -> Path | None:
     except OSError:
         return None
     return candidate
+
+
+def _safe_rel_md_path(vault: Path, raw_rel: object) -> Path | None:
+    return _safe_rel_path(vault, raw_rel, require_md=True)
 
 
 def _dosya_mesaji(path: Path, bicim: str) -> str:
@@ -543,9 +547,22 @@ def _receipt_sources_allowed(sources: _Sources, record: dict[str, object]) -> bo
         if ref == record.get("source"):  # work outside the vault cites the receipt itself
             continue
         source = _safe_rel_md_path(vault, ref)
-        if source is None and isinstance(ref, str) and not ref.lower().endswith(".md") and (vault / ref).is_file():
-            if (core["beyin_v3"].sensitive_source(ref) or sources.local_only(ref)
-                    or core["beyin_v3_index"].path_excluded(ref, *_load_excluded_dirs(sources)[0])):
+        if source is None and isinstance(ref, str) and not ref.lower().endswith(".md"):
+            other = _safe_rel_path(vault, ref, require_md=False)
+            if other is None or not other.is_file():
+                return False
+            excluded_dirs, excluded_err = _load_excluded_dirs(sources)
+            if excluded_err:
+                return False
+            rels = [other.relative_to(vault).as_posix()]
+            try:
+                resolved_rel = other.resolve().relative_to(vault.resolve()).as_posix()
+                if resolved_rel not in rels:
+                    rels.append(resolved_rel)
+            except (OSError, ValueError):
+                return False
+            if any(core["beyin_v3"].sensitive_source(r) or sources.local_only(r)
+                   or core["beyin_v3_index"].path_excluded(r, *excluded_dirs) for r in rels):
                 return False
             continue
         if source is None or sources.reference(source) is None:
