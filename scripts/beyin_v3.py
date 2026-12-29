@@ -1393,7 +1393,7 @@ def hook_paths(vault: Path, state: Path | None = None, *, limit: int | None = 20
                     for argument, following in zip(arguments, [*arguments[1:], None]):
                         typed, inline, value = argument.partition("=")
                         if typed == option:
-                            bound = value if inline else following or bound
+                            bound = value if inline else bound if following is None else following
                     if folder is not None and bound is not None and elsewhere(bound, folder):
                         add(name, event, reason, bound)
                 if gone(arguments[0]):
