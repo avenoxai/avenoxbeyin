@@ -643,10 +643,9 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         # Nothing but the name of the project: its notes, the latest ones first.
         found = [[0, id, digest, 0, None, 0, query] for id, digest in db.execute(
             "SELECT id, digest FROM notes WHERE level <= ? AND NOT retired ORDER BY updated DESC, id", (LEVELS[audience],))]
-    fallback = []
+    fallback, cases = [], {}
     numbered = any("/" in word and word[0].isdigit() for word in asks)
     if numbered:  # another file can match all the rest of 2026/481, and D-68 beside it: the note of another case never comes
-        cases = {}
         for id, word in db.execute("SELECT DISTINCT id, word FROM postings JOIN notes ON note = passage >> ? WHERE "
                                    "word > '19' AND word < '21' AND word LIKE '____/%'", (BITS,)):
             cases[id] = cases.get(id) or word in asks
@@ -670,11 +669,23 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
     def read(rows):
         """{id: record} of those of these rows that may be delivered."""
         nonlocal stale
-        records = []
+        records, pending = [], []
         for _, id, digest, *_ in rows:
             payload = (db.execute("SELECT payload FROM vault.records WHERE id=?", (id,)).fetchone() or (None,))[0]
-            if payload and id not in gone and hashlib.sha256(payload.encode("utf-8", "surrogatepass")).digest() == digest:
+            if not payload or id in gone:
+                continue
+            if hashlib.sha256(payload.encode("utf-8", "surrogatepass")).digest() == digest:
                 records.append(stored_record(payload))
+            elif fallback and cases.get(id):
+                record = stored_record(payload)
+                if _status_allowed(record, allowed):
+                    pending.append(record)
+        if pending:
+            # The old posting cannot deliver a changed note. A case still in scope needs reindexing,
+            # not a weaker answer. Apply the current visibility and project rules before deciding.
+            visible, changed = store._eligible(audience, project, records=pending)
+            if visible or changed:
+                fallback.clear()
         fresh, old = store._eligible(audience, project, records=records)
         stale += old
         if automatic:
