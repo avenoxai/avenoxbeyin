@@ -260,7 +260,14 @@ def _step(db, seconds, rebuild=False):
         # Superseded notes leave the search; one hidden replacement needs the whole graph.
         db.execute("UPDATE notes SET retired=0 WHERE retired")
         if db.execute("SELECT 1 FROM notes WHERE replaces LIMIT 1").fetchone():
-            records = [json.loads(payload) for payload, in db.execute("SELECT payload FROM vault.records")]
+            records = []
+            for payload, in db.execute("SELECT payload FROM vault.records"):
+                try:
+                    record = json.loads(payload)
+                except (ValueError, TypeError, RecursionError):
+                    continue
+                if isinstance(record, dict):
+                    records.append(record)
             db.executemany("UPDATE notes SET retired=1 WHERE id=?", [(id,) for id in resolve_supersedes(records)[0]])
     if done == len(waiting):
         db.execute("UPDATE state SET sequence=?, event=?", _newest(db))

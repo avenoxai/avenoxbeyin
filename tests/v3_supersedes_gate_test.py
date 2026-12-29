@@ -429,6 +429,22 @@ class InstalledVaultTest(unittest.TestCase):
         self.assertEqual(self.cli('sync')['supersedes_issue_count'], 1)
         self.assertEqual(self.active(), {'n-new', 'n-self', 'a', 'b'})
 
+    def test_corrupt_record_row_does_not_crash_search_with_supersedes(self):
+        import sqlite3
+        from contextlib import closing
+        import beyin_v3_search
+        from beyin_v3_sync import SyncEngine
+        self.note('notes/old.md', 'n1', body='Eski karar zirkon.')
+        self.note('notes/new.md', 'n2', supersedes=['n1'], body='Yeni karar zirkon.')
+        engine = SyncEngine(self.vault, self.state)
+        self.addCleanup(engine.store.close)
+        engine.sync()
+        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db, db:
+            db.execute("INSERT INTO records VALUES ('odd-row', '{corrupt json')")
+        self.assertEqual(beyin_v3_search.fill(engine.store), 0)
+        found = beyin_v3_search.search(engine.store, 'zirkon')[0]
+        self.assertEqual([row[1]['source'] for row in found], ['notes/new.md'])
+
 
 if __name__ == '__main__':
     unittest.main()
