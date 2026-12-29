@@ -14,7 +14,6 @@ import sqlite3
 from collections import Counter
 from contextlib import closing
 from datetime import date, datetime, time, timedelta
-from itertools import combinations
 from pathlib import Path
 
 if __package__:
@@ -295,11 +294,18 @@ def _recommend(metrics, signals, stalled, links):
     for link in links:
         errors = [r for r in link["evidence"] if r["kind"] in ("error", "correction", "problem")]
         # A distinct source for a success in this pattern cannot corroborate a problem.
-        for left, right in combinations(errors, 2):
-            if left["project"] == right["project"] or _evidence_source(left) == _evidence_source(right):
-                continue
-            return ("İki projede tekrarlanan sorun için sonraki işte ortak bir ön kontrol deneyelim. "
-                    + link["relation"] + " · " + left["ref"] + " / " + right["ref"])
+        if not errors:
+            continue
+        first = errors[0]
+        other = next((r for r in errors if r["project"] != first["project"]), None)
+        if other is None:
+            continue
+        # If these two share a source, any different source can pair with at least one.
+        for left in (first, other):
+            for right in errors:
+                if left["project"] != right["project"] and _evidence_source(left) != _evidence_source(right):
+                    return ("İki projede tekrarlanan sorun için sonraki işte ortak bir ön kontrol deneyelim. "
+                            + link["relation"] + " · " + left["ref"] + " / " + right["ref"])
     for series in metrics.values():
         if series and series["reject"] > series["reject_with_reason"]:
             return ("Retlerin bir bölümü gerekçesiz. Sonraki incelemede tekrarları ayırmak için "
