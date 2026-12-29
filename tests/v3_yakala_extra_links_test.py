@@ -7,6 +7,20 @@ from unittest.mock import patch
 
 from v3_yakala_helpers import NO_TOOLS, YakalaCase, offline_completeness, yakala
 
+class RecaptureAddressTest(YakalaCase):
+    def test_popup_keeps_the_selected_timestamp_on_an_existing_video_card(self):
+        first = 'https://youtu.be/aaaaaaaaaaa?t=60'
+        second = 'https://www.youtube.com/watch?v=aaaaaaaaaaa&t=900'
+        saved = yakala.capture(self.vault, url=first)
+        sources = yakala.windows_sources({'url': second}, '', fresh=False)
+        again = yakala.capture(self.vault, **yakala._source_arguments(sources), why='İkinci bölüm')
+        self.assertEqual(again['id'], saved['id'])
+        card = yakala.find_card(self.vault, saved['id'])
+        self.assertEqual(card['meta']['url'], first)
+        self.assertNotIn('ek_urller', card['meta'])
+        self.assertIn('- ' + second, card['body'].splitlines())
+
+
 class LocalExtraLinkTest(YakalaCase):
     """#486: a local or private extra address never cancels the capture; it keeps the card private."""
 
