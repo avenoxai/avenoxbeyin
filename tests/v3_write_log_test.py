@@ -979,6 +979,36 @@ class ReceiptEvidenceTest(LogCase):
         self.edit_as(refs[0], 'later', 'other', 'ev-b')
         self.assertEqual(self.receipt('accepted-first', refs, 'ev-b')['evidence']['status'], 'claim_only')
 
+    def test_receipt_evidence_queries_write_log_in_batches_of_500_sources(self):
+        from contextlib import contextmanager
+        refs = [f'notes/b{i}.md' for i in range(505)]
+        for ref in refs[:2]:
+            self.create(ref, f'body {ref}', 'writer')
+        notes_dir = self.vault / 'notes'
+        for ref in refs[2:]:
+            (self.vault / ref).write_text(f'body {ref}\n', encoding='utf-8')
+        self.engine.sync()
+        receipt = self.receipt('batch-505', refs, 'writer')
+        event = self.engine._receipt_event(receipt['source'])
+        queries = []
+        real_connect = log.connect_log
+
+        @contextmanager
+        def counting_connect(*args, **kwargs):
+            with real_connect(*args, **kwargs) as db:
+                class Proxy:
+                    def execute(self, sql, params=()):
+                        if 'FROM write_log' in sql:
+                            queries.append((sql, len(params)))
+                        return db.execute(sql, params)
+                yield Proxy() if db is not None else None
+
+        with patch.object(log, 'connect_log', counting_connect):
+            evidence = log.receipt_evidence(self.engine.store, self.vault, event)
+        self.assertEqual(evidence['status'], 'partial')
+        self.assertEqual((evidence['refs'][refs[0]], evidence['refs'][refs[-1]]), ('written', 'no_row'))
+        self.assertEqual(len(queries), 2)
+
     def test_a_restored_receipt_cannot_certify_its_own_clock(self):
         from beyin_v3_sync import parse
         self.create('notes/restored.md', 'sample', 'writer')

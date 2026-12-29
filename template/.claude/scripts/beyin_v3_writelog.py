@@ -506,8 +506,19 @@ def receipt_evidence(store, vault, event, audience='internal'):
         if context is None:
             return dict(result, reason='not available')
         session, cutoff = context
-        rows = {ref: log.execute('SELECT kind, after_sha256 FROM write_log WHERE session=? AND harness IN (?,?) AND source=? '
-                                 'AND at<=?', (session, *log_clients(harness), key, cutoff)).fetchall() for ref, key in keys.items()}
+        clients = log_clients(harness)
+        by_source = {}
+        unique_keys = list(dict.fromkeys(keys.values()))
+        for start in range(0, len(unique_keys), 500):
+            batch = unique_keys[start:start + 500]
+            placeholders = ','.join('?' * len(batch))
+            for source, kind, after in log.execute(
+                f'SELECT source, kind, after_sha256 FROM write_log WHERE session=? AND harness IN (?,?) '
+                f'AND source IN ({placeholders}) AND at<=?',
+                (session, *clients, *batch, cutoff),
+            ).fetchall():
+                by_source.setdefault(source, []).append((kind, after))
+        rows = {ref: by_source.get(key, ()) for ref, key in keys.items()}
     allowed = authorized(store, vault, set(keys.values()), audience)
     if any(key not in allowed for key in keys.values()):
         return dict(result, reason='not available')
