@@ -236,6 +236,19 @@ class ResearchLibraryTests(unittest.TestCase):
                 self.assertEqual(len(result["cards"]), count)
                 self.assertFalse(result["rejected"])
 
+    def test_two_readers_merge_known_paraphrases_but_keep_the_opposite_action(self):
+        first = _candidate("first", "link", self.sources, target_id="ev_s2",
+                           action="Sulama vanasını kontrol et.")
+        for action, count in (("Sulama vanasını denetle", 1), ("Sulama vanasını denetleme", 2)):
+            with self.subTest(action=action):
+                second = dict(first, local_id="second", action=action)
+                result = self.rehearse(
+                    [reply("candidates", [first]), reply("verdicts", [
+                        _verdict("researcher_b:second", "approve", "Denetlendi.")])],
+                    [reply("candidates", [second]), reply("verdicts", [
+                        _verdict("researcher_a:first", "approve", "Denetlendi.")])])
+                self.assertEqual(len(result["cards"]), count)
+
     def test_unapproved_duplicate_does_not_suppress_approved_candidate(self):
         state = self.state()
         for chunk in self.seed:
