@@ -284,6 +284,40 @@ class WebGuardTest(WebFixture):
         self.assertFalse(self.server.idle_expired())
 
 
+class InventoryTimerTest(WebCase):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.object(Path, 'home', return_value=self.root))
+        self.system = self.enterContext(patch('beyin_v3_web_inventory.os', wraps=os))
+        self.system.environ = {'SystemRoot': str(self.root)}
+        self.runtime = self.enterContext(patch('beyin_v3_web_inventory.sys'))
+        self.enterContext(patch('beyin_v3_web_inventory.scheduled.doctor', return_value={'status': 'ok'}))
+
+    def timer_names(self, platform, os_name):
+        self.runtime.platform = platform
+        self.system.name = os_name
+        rows = inventory(self.vault, self.state)['kategoriler']['Zamanlanmış işler']
+        return [row['ad'] for row in rows if row['grup'] == 'Zamanlayıcı tanımları']
+
+    def test_windows_lists_tasks_with_dots_in_their_names(self):
+        folder = self.root / 'System32/Tasks'
+        folder.mkdir(parents=True)
+        for name in ('Rapor', 'Rapor 09.30', 'Yedekleme v2.1'):
+            (folder / name).write_text('<Task/>', encoding='utf-8')
+        (folder / 'Ekip.1').mkdir()
+        self.assertEqual(self.timer_names('win32', 'nt'), ['Rapor', 'Rapor 09.30', 'Yedekleme v2.1'])
+
+    def test_macos_and_linux_still_require_the_timer_extension(self):
+        for platform, relative, expected in (('darwin', 'Library/LaunchAgents', 'rapor.plist'),
+                                             ('linux', '.config/systemd/user', 'rapor.timer')):
+            with self.subTest(platform=platform):
+                folder = self.root / relative
+                folder.mkdir(parents=True)
+                for name in ('rapor', 'rapor.plist', 'rapor.timer', 'rapor.service'):
+                    (folder / name).write_text('Fixture text', encoding='utf-8')
+                self.assertEqual(self.timer_names(platform, 'posix'), [expected])
+
+
 class InventoryTest(WebFixture):
     def seed(self):
         self.client = self.root / 'client'
