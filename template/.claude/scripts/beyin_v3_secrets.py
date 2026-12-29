@@ -1509,10 +1509,15 @@ def _secret_field(value, state, field, key=None):
             if _secret_field(name, state, 'key'):
                 # Never echo a secret used as a key.
                 return (field or 'the request') + ' (an object key)'
-            found = _secret_field(item, state, (field + '.' if field else '') + (str(name) or "''"),
-                                  name if isinstance(name, str) else None)
+            child_field = (field + '.' if field else '') + (str(name) or "''")
+            child_key = name if isinstance(name, str) else None
+            found = _secret_field(item, state, child_field, child_key)
             if found:
                 return found
+            if key is not None and not (child_key is not None and redact(child_key + ': "Zq7Xw9Kt2Lm4"', state)[1]):
+                found = _secret_field(item, state, child_field, key)
+                if found:
+                    return found
     elif isinstance(value, (list, tuple)):
         for index, item in enumerate(value):
             found = _secret_field(item, state, f'{field}[{index}]', key)
