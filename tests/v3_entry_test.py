@@ -437,6 +437,16 @@ class LeadingGlobalOptionsTest(unittest.TestCase):
         self.assertIn('Triage', triage)
         for args in [('--vault', vault, '--state', state), (f'--vault={vault}', f'--state={state}')]:
             self.assertEqual(self.output(*args, 'triage', '--human'), triage)
+
+    def test_launcher_command_accepts_human_and_json_flags(self):
+        for args in (['--human', 'launcher'], ['--json', 'launcher'], ['launcher', '--human']):
+            with self.subTest(args=args):
+                done = self.run_entry(*args)
+                stderr = done.stderr.decode('utf-8', errors='replace')
+                self.assertEqual(done.returncode, 0, stderr)
+                self.assertNotIn('diye bir komut yok', stderr)
+                self.assertNotIn('invalid choice', stderr)
+
     def test_vault_before_note_commands_preserves_json_contract(self):
         self.assertEqual(load_entry()._scan_leading_argv(['--', 'note-read', 'notes/a.md'])[0], 'note-read')
         source = 'notes/LeadingOpt.md'
