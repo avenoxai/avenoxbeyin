@@ -129,6 +129,9 @@ class AddItemsTest(YakalaCase):
         self.assertEqual(card['meta']['kaynak_turu'], 'makale')
         self.assertEqual(card['meta']['url'], 'HTTPS://example.org/ilk')
         self.assertEqual(card['meta']['ek_urller'], ['HTTP://example.org/ikinci'])
+        card = self.add('https://example.org/yazi bunu oku', 'https://example.org/iki')
+        self.assertEqual((card['meta']['url'], yakala._section(card['body'], 'Secim')),
+                         ('https://example.org/iki', '> https://example.org/yazi bunu oku'))
 
     def test_send_to_shows_the_refusal_because_pythonw_has_no_console(self):
         folder = self.root / 'Tez'

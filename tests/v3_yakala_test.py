@@ -1076,6 +1076,12 @@ class YakalaVideoLanguageTest(YakalaCase):
         self.assertNotIn('--lang', self.calls('npx')[0])
         self.assertFalse({'dil', 'altyazi', 'uyari'} & set(meta))
 
+    def test_the_page_title_replaces_an_address_a_phone_started_with_a_capital(self):
+        page = {'title': 'Yazı', 'language': 'tr', 'content': 'Uzun makale metni. ' * 20}
+        with offline_completeness(self, 'Https://ornek.com/yazi', page['content']):
+            entry, _meta, _raw = self.isle({'defuddle': {'': page}}, url='Https://ornek.com/yazi')
+        self.assertEqual(entry['baslik'], 'Yazı')
+
     def test_turkish_manual_then_recognised_track_even_after_http_429(self):
         auto = [('tr-orig', True)]
         manual = [('tr', False)]

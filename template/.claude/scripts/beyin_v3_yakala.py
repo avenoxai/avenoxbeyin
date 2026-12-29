@@ -3065,7 +3065,7 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
         if local:
             entry['ek_urller_yerel'] = local  # references only: never fetched here, the skill says not to open them
         try:
-            if info.get('title') and (not meta.get('baslik') or str(meta.get('baslik')).startswith(('http://', 'https://'))):
+            if info.get('title') and (not meta.get('baslik') or str(meta.get('baslik')).lower().startswith(('http://', 'https://'))):
                 body = re.sub(r'^# .*$', lambda _m: '# ' + _first_line(info['title'], 160), body, count=1, flags=re.M)
                 meta['baslik'] = entry['baslik'] = _first_line(info['title'], 160)
             if text:
@@ -14007,20 +14007,17 @@ def _item_file(item):
 
 def _add_items(vault, args, state):
     """`ekle`: the first link is the source, further links join its card, files are copied, the rest is text."""
-    url, links, files, texts = None, [], [], []
+    links, files, texts = [], [], []
     for item in args.items:
-        stripped = item.strip()
-        if re.fullmatch(r'https?://\S+', stripped, re.I):
-            if not url:
-                url = stripped
-            else:
-                links.append(stripped)
+        if re.fullmatch(r'\s*https?://\S+\s*', item, re.I):
+            links.append(item.strip())
         else:
             path = _item_file(item)
             if path:
                 files.append(path)
             else:
                 texts.append(item)
+    url = links.pop(0) if links else None
     text = '\n'.join(filter(None, [args.metin] + texts))
     return capture(vault, url=url, text=text, files=files, why=args.neden, title=args.baslik, tool=args.arac,
                    state=state, extra_urls=links)
