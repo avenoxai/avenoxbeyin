@@ -32,6 +32,29 @@ class TransportGate(unittest.TestCase):
         card['kind']='skill'
         self.assertFalse(ready())
 
+    def test_report_keeps_plan_evidence_failure(self):
+        from evaluate import evaluate
+
+        refs = {i: dict(doc_id=i, path=i, start=1, end=1, text=i) for i in "abc"}
+        refs["c"]["derived"] = True
+        card = dict(source_ids=["a", "b"], target_id="a", counter_ids=["c"], target="Panel",
+                    action="Compare plans", kind="link")
+        review = dict(verdict="plan_conflict", supporting_ids=["a"], counter_ids=["c"])
+        cand = dict(card=card, status="accepted", candidate_id="c1", success_ids=[], reviews=[review],
+                    sufficiency=dict(sufficient_for_card=True))
+        ready, checks = engine.eligible(dict(candidates=[cand]), refs)
+        self.assertFalse(ready)
+        with TemporaryDirectory() as d:
+            home = Path(d).resolve()
+            trial.init(home)
+            with closing(trial.db(home)) as conn:
+                trial.begin(conn, home)
+                run, _ = trial.claim(conn, home)
+            (home / run).mkdir()
+            trial.save(home / run / "checks.json", checks)
+            report = evaluate(home)["runs"][0]
+            self.assertEqual(report["publication_checks"], {"missing_plan_evidence": 1})
+
     def test_separate_thread_stop_expiry_missing(self):
         with TemporaryDirectory() as d,ThreadPoolExecutor(1) as pool:
             h=Path(d).resolve()

@@ -58,6 +58,32 @@ class ReceiptRefFoldersTest(unittest.TestCase):
         for order in (refs, refs[::-1]):
             self.assertEqual(self.hidden(order), set(refs) - set(plain))
 
+    def test_any_failed_look_at_the_index_stops_the_reader(self):
+        self.note('Notlar/Gizli.md', 'private')
+        real = self.db.execute
+        # The rows of the refs, 500 at a time; the names in the index; the rows of the name that was found.
+        for refs, looks in (['notlar/gizli.md'], 3), ([*(f'a/{n}.md' for n in range(500)), 'notlar/gizli.md'], 4):
+            for failing in range(1, looks + 2):
+                asked = []
+
+                def execute(sql, *values):
+                    if 'FROM markdown_sources' in sql:
+                        asked.append(sql)
+                        if len(asked) == failing:
+                            raise sqlite3.OperationalError('database is locked')
+                    return real(sql, *values)
+                with self.subTest(refs=len(refs), failing=failing):
+                    if failing > looks:
+                        self.assertEqual(projections._hidden_ref_sources(mock.Mock(execute=execute), refs), {'notlar/gizli.md'})
+                    else:
+                        with self.assertRaises(sqlite3.OperationalError):
+                            projections._hidden_ref_sources(mock.Mock(execute=execute), refs)
+
+    def test_a_database_without_a_source_index_is_read(self):
+        bare = sqlite3.connect(':memory:')
+        self.addCleanup(bare.close)
+        self.assertEqual(projections._hidden_ref_sources(bare, ['notlar/a.md']), set())
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -152,7 +152,7 @@ def knowledge_check(fact):
     if not path.is_file() or path.is_symlink() or path.stat().st_size > 5_000_000: return None
     text=weekly._topic(path.read_text("utf8"))
     phrase=weekly._topic(fact)
-    # _topic joins whole tokens with spaces, including tokens ending in punctuation.
+    # _topic joins whole tokens with spaces, including C++ and C#.
     if phrase and f" {phrase} " in f" {text} ": return True
     return None
 

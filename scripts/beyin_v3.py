@@ -148,8 +148,8 @@ def mark_session_edit(state: Path, vault: Path | None = None, source: str | None
     A shell write has no editor PostToolUse event, but these clients give their shells their session ID.
     Every ID present is marked. A Claude or Antigravity write also leaves its time in a `.cli` flag: the
     next Stop of that session queues it for receipt coverage as an observed edit."""
-    candidates = [(harness, os.environ[WRITE_LOG_ENV[harness]]) for harness in ("claude", "antigravity", "pi")
-                  if os.environ.get(WRITE_LOG_ENV[harness])]
+    candidates = [(harness, session) for harness in ("claude", "antigravity", "pi")
+                  if (session := os.environ.get(WRITE_LOG_ENV[harness]))]
     if not candidates or os.environ.get("BEYIN_V3_NO_RECEIPT_REMINDER") == "1":
         return
     try:
@@ -184,11 +184,9 @@ def mark_session_edit(state: Path, vault: Path | None = None, source: str | None
                 edited = folder / (name + ".edited")
                 previous = json.loads(edited.read_text(encoding="utf-8")) if edited.exists() else None
                 # The window opened by the first edit stays, as for PostToolUse; only knowledge evidence is added.
-                marker = dict(previous) if previous is not None else {"at": now}
-                if has_knowledge:
-                    marker['knowledge'] = True
+                marker = {**(previous or {"at": now}), **({"knowledge": True} if has_knowledge else {})}
                 if marker != previous:
-                    last = edited.stat().st_mtime if previous is not None else now
+                    last = edited.stat().st_mtime if previous else now
                     put(edited, marker)
                     os.utime(edited, (last, last))  # the file's time is the last edit; the evidence alone is none
             except Exception:
@@ -249,7 +247,6 @@ def log_session_write(sync, vault=None) -> None:
         return
     harness, session = client
     try:
-        _ensure_scripts_path()
         from beyin_v3_writelog import session_key
         session = session_key(session, vault, state=sync.state, harness=harness)
         now, operation = time.time(), uuid.uuid4().hex
@@ -352,17 +349,15 @@ def _sibling_state_roots(pinned: Path) -> list:
                            for entry in sorted(packages.iterdir())]
     except OSError:
         return []
-    found = {}
+    found = []
     for candidate in candidates:
         try:
-            if (candidate / "v3-install.json").is_file():
-                # Inside the package both spellings reach one directory. Count directories, not strings.
-                identity = os.path.normcase(str(candidate.resolve()))
-                if identity not in found and not any(os.path.samefile(candidate, other) for other in found.values()):
-                    found[identity] = str(candidate)
+            # Inside the package both spellings reach one directory. Count directories, not strings.
+            if (candidate / "v3-install.json").is_file() and not any(os.path.samefile(candidate, other) for other in found):
+                found.append(str(candidate))
         except (OSError, ValueError, RuntimeError):
             continue
-    return list(found.values())
+    return found
 
 
 def _listing_refusal(folder):
@@ -388,55 +383,47 @@ def state_location(vault: Path, state: Path, windows=None) -> dict:
               "pin_status": "absent", "pinned_state": None, "pinned_resolves_here_to": None,
               "pinned_in_package_container": False, "pin_resolves_elsewhere": False,
               "installed_at_pinned_state": None, "sibling_state_roots": [], "warnings": []}
-    note_folder = vault / ".beyin-note-write"
-    if _listing_refusal(note_folder) is not None:
-        report["warnings"].append(
-            "note_folder_refused: this process may not open " + str(note_folder) + ", so note writes fail here. "
-            "Beyin creates it for the owner's account only and a sandboxed client can run without that access. "
-            "Do not widen the permissions: run the write outside the sandbox or in a normal terminal.")
-    journal = state / "markdown-journal"
-    if _listing_refusal(journal) is not None:
-        report["warnings"].append(
-            "journal_folder_refused: this process may not open " + str(journal) + ", so note-create, task-create, "
-            "task-update, receipt, observation approve and the receipt step of checkpoint fail here. sync runs, but "
-            "cannot finish a write left pending there. Do not widen the permissions: run the command outside the "
-            "sandbox or in a normal terminal.")
+    warn = report["warnings"].append
+    for folder, name, meaning in (
+            (vault / ".beyin-note-write", "note",
+             ", so note writes fail here. Beyin creates it for the owner's account only and a sandboxed client can run "
+             "without that access. Do not widen the permissions: run the write outside the sandbox or in a normal terminal."),
+            (state / "markdown-journal", "journal",
+             ", so note-create, task-create, task-update, receipt, observation approve and the receipt step of checkpoint "
+             "fail here. sync runs, but cannot finish a write left pending there. Do not widen the permissions: run the "
+             "command outside the sandbox or in a normal terminal.")):
+        if _listing_refusal(folder) is not None:
+            warn(name + "_folder_refused: this process may not open " + str(folder) + meaning)
     config = vault / ".beyin-runtime.json"
-    pinned = None
-    if config.is_file():
-        try:  # a BOM is accepted, as by beyin.py and the installer
-            data = json.loads(config.read_text(encoding="utf-8-sig"))
-            value = data.get("state") if isinstance(data, dict) else None
-        except (ValueError, OSError, RecursionError):  # RecursionError: nested past the decoder limit
-            value = None
-        pinned = value if isinstance(value, str) and value.strip() else None
-        report["pin_status"] = "present" if pinned else "unreadable"
-    if pinned is None:
+    if not config.is_file():
         return report
-    report["pinned_state"] = pinned
+    pinned = json_object(config).get("state")  # a BOM is accepted, as by beyin.py and the installer
+    if not isinstance(pinned, str) or not pinned.strip():
+        return dict(report, pin_status="unreadable")
+    report.update(pin_status="present", pinned_state=pinned)
     try:
         local_pin = Path(pinned).expanduser()
         resolved = _resolve_state_path(pinned) if local_pin.is_absolute() else None
     except (OSError, ValueError, RuntimeError):
         report["installed_at_pinned_state"] = False
-        report["warnings"].append(
+        warn(
             "invalid_state_path: the pinned state root cannot be resolved on this machine; "
             "the local default is used. Reinstall here to bind lifecycle commands.")
         return report
     if resolved is None:
-        report["warnings"].append(
+        warn(
             "pinned_state_not_absolute: the pinned state root is not an absolute path on this "
             "machine. The installer pins an absolute path, so this one was written by another OS "
             "through a synced vault or edited by hand (#249); the installed beyin.py reads this "
             "machine's default state instead. Installation files are per machine and stay out of "
             "the sync; see " + DOCS_URL + "MULTI-MACHINE.md.")
     elif resolve_state(vault, Path(pinned)) != resolved:
-        report['warnings'].append('foreign_default_state: the synced default state belongs to another user or OS; '
-                                  'this machine uses its local default. Reinstall here to bind lifecycle commands.')
+        warn("foreign_default_state: the synced default state belongs to another user or OS; "
+             "this machine uses its local default. Reinstall here to bind lifecycle commands.")
     # This advisory describes the pin text and does not require a local path.
     report["pinned_in_package_container"] = _in_package_container(pinned)
     if report["pinned_in_package_container"]:
-        report["warnings"].append(
+        warn(
             "pinned_in_package_container: the pinned state root runs through an MSIX package "
             "container (Packages\\...\\LocalCache). That path carries the package "
             "identity and goes away when the package is reset or reinstalled under another "
@@ -444,28 +431,28 @@ def state_location(vault: Path, state: Path, windows=None) -> dict:
             "see " + DOCS_URL + "UPDATE.md.")
     if resolved is None:
         return report
-    same = os.path.normcase(str(resolved)) == os.path.normcase(pinned)
-    report.update({"pinned_resolves_here_to": str(resolved), "pin_resolves_elsewhere": not same,
-                   "installed_at_pinned_state": (resolved / "v3-install.json").is_file()})
+    here = os.path.normcase(str(resolved))
+    report.update(pinned_resolves_here_to=str(resolved), pin_resolves_elsewhere=here != os.path.normcase(pinned),
+                  installed_at_pinned_state=(resolved / "v3-install.json").is_file())
     if report["pin_resolves_elsewhere"] and windows:
-        report["warnings"].append(
+        warn(
             "pin_resolves_elsewhere: this process resolves the pinned path to " + str(resolved) +
             ". A process on the other side of an MSIX redirect reads the same string and may "
             "reach a different directory; run doctor inside and outside the package and compare.")
     if not report["installed_at_pinned_state"]:
-        report["warnings"].append(
+        warn(
             "pinned_state_empty: no v3-install.json under the pinned state root as this process "
             "reads it. Either the pin names a directory this process cannot see, or the state "
             "was moved without reinstalling with the new --state.")
-    if os.path.normcase(str(resolved)) != os.path.normcase(str(state)):
-        report["warnings"].append(
+    if here != os.path.normcase(str(state)):
+        warn(
             "effective_state_differs: this run reads " + str(state) + " rather than the pinned "
             "root. Pass the pinned --state, or use the installed beyin.py, which reads the pin.")
-    report["sibling_state_roots"] = _sibling_state_roots(resolved)
-    if len(report["sibling_state_roots"]) > 1:
-        report["warnings"].append(
+    report["sibling_state_roots"] = siblings = _sibling_state_roots(resolved)
+    if len(siblings) > 1:
+        warn(
             "state_split: this vault has an installed state root on both sides of the package "
-            "redirect (" + ", ".join(report["sibling_state_roots"]) + "). Each one carries its own "
+            "redirect (" + ", ".join(siblings) + "). Each one carries its own "
             "database, so which half a session reads depends on whether it runs inside the "
             "package. Keep one and move it out of the container; see " + DOCS_URL + "UPDATE.md.")
     return report
@@ -580,10 +567,17 @@ def _files():
         return argparse.Namespace(write_file=write_file)
 
 
-def _index_uri(database):
-    """Read-only. An older beyin_v3_files.py (interrupted update, rollback) has no address for a network share."""
+def _index_value(database, query):
+    """One value read from the index file itself, without the engine; None without a row."""
+    # An older beyin_v3_files.py (interrupted update, rollback) has no address for a network share.
     sqlite_uri = lambda file: file.as_uri() + '?mode=ro'
-    return getattr(_files(), 'sqlite_uri', sqlite_uri)(database.resolve())
+    address = getattr(_files(), 'sqlite_uri', sqlite_uri)(database.resolve())
+    db = sqlite3.connect(address, uri=True, timeout=1)
+    try:
+        row = db.execute(query).fetchone()
+    finally:
+        db.close()
+    return row and row[0]
 
 
 def _ensure_scripts_path():
@@ -645,29 +639,11 @@ class JevProviders:
     def __contains__(self, value):
         return value in jev_client().PROVIDERS
 
-    def __eq__(self, other):
-        return jev_client().PROVIDERS == other
-
 
 JEV_FEATURES = ("context", "review", "answer", "auto_context")
 JEV_PROVIDERS = JevProviders()
 LAYA_MODELS = ("multilingual", "english")
-OPENROUTER_MODEL = re.compile(r"~typesafe/jev-latest|typesafe/jev-[0-9]{1,3}\.[0-9]{1,3}(?:\.[0-9]{1,3})?(?:-[0-9]{8})?")
-GOOGLE_MODEL = re.compile(r"gemini-decision-[0-9]{1,3}(?:-[0-9a-z]{1,32})?")
-OPENAI_MODEL = re.compile(r"gpt-[0-9]{1,2}(?:\.[0-9]{1,2})?-luna(?:-[0-9]{4}-[0-9]{2}-[0-9]{2})?")
-
-
 VENDOR_MODEL = re.compile(r"[a-z]{1,16}/[a-z0-9.]{1,8}(?:-[a-z0-9.]{1,8}){0,3}")
-
-
-class JevModels(tuple):
-    """`jev --model` choices: a Laya checkpoint, or a model id of OpenRouter, Google or OpenAI."""
-
-    def __contains__(self, value):
-        return tuple.__contains__(self, value) or (isinstance(value, str) and bool(
-            OPENROUTER_MODEL.fullmatch(value) or GOOGLE_MODEL.fullmatch(value) or OPENAI_MODEL.fullmatch(value)))
-
-
 JEV_NOTICE = ("auto_context is on: every turn sends the prompt plus the title and a query-selected passage of up to "
               "600 characters (from any section) of up to 8 candidate internal/public notes to ")
 JEV_NOTICE_REMOTE = JEV_NOTICE + "the provider. Private notes are never sent."
@@ -796,29 +772,16 @@ def moved_vault_hint(state, vault):
     """The way out of "runtime belongs to another vault" (#593): both folders and one next step.
 
     While the old folder still exists this one may be a copy, and the installer refuses to rebind it."""
-    def recorded_vault(name):
-        try:
-            return json.loads((Path(state) / name).read_text(encoding="utf-8-sig")).get("vault")
-        except (OSError, ValueError, AttributeError):
-            return None
-
     try:
-        database = Path(state) / "memory.sqlite3"
-        db = sqlite3.connect(_index_uri(database), uri=True, timeout=1)
-        try:
-            row = db.execute("SELECT value FROM metadata WHERE key='vault_root'").fetchone()
-        finally:
-            db.close()
-        old = row[0] if row else None
+        old = _index_value(Path(state) / "memory.sqlite3", "SELECT value FROM metadata WHERE key='vault_root'")
     except (OSError, ValueError, sqlite3.Error):
-        old = recorded_vault("last-update.json")  # before the first sync there is no index
+        old = json_object(Path(state) / "last-update.json").get("vault")  # before the first sync there is no index
     # An unfinished update, rollback or uninstall accepts only the folder it was working on.
-    journal = recorded_vault("update-journal.json")
+    journal = json_object(Path(state) / "update-journal.json").get("vault")
     stopped = isinstance(journal, str) and journal != str(vault)
     if stopped:
         old = journal
     old = old if isinstance(old, str) else None
-    vault = Path(vault)
     lines = ["Beyin'in kayıtları başka bir klasör yoluna bağlı.",
              "Eski yol: " + (old or "okunamadı"), "Yeni yol: " + str(vault)]
     rebind = python_command() + " beyin.py update --rebind-state"
@@ -826,16 +789,15 @@ def moved_vault_hint(state, vault):
         lines.append("Yarım kalan bir işlem var ve yalnız eski yolda tamamlanabilir. Önce klasöre eski adını ve yerini "
                      "geri verin, sonra o klasörde çalıştırın: " + python_command() + " beyin.py recover")
         lines.append("Klasörü bundan sonra yeniden adlandırırsanız yeni klasörde çalıştırın: " + rebind)
-        return "\n".join(lines)
-    if old and os.path.lexists(old):
+    elif old and os.path.lexists(old):
         lines.append("Eski klasör hala duruyor; bu klasör onun kopyası olabilir. Eski klasörde çalışmaya devam edin. "
                      "İkisini de ayrı ayrı kullanmak için: " + DOCS_URL + "MULTI-MACHINE.md")
         lines.append("Eski klasörü artık kullanmıyorsanız başka bir yere taşıyın, sonra bu klasörde çalıştırın: " + rebind)
-        return "\n".join(lines)
-    same_parent = old and Path(old).parent == vault.parent
-    lines.append("En kolay çözüm: " + ('klasöre eski adını geri verin ("' + Path(old).name + '").' if same_parent
-                                       else "klasörü eski yerine, eski adıyla geri taşıyın."))
-    lines.append("Klasör yeni yolunda kalacaksa bu klasörde çalıştırın: " + rebind)
+    else:
+        lines.append("En kolay çözüm: " + ('klasöre eski adını geri verin ("' + Path(old).name + '").'
+                                           if old and Path(old).parent == Path(vault).parent
+                                           else "klasörü eski yerine, eski adıyla geri taşıyın."))
+        lines.append("Klasör yeni yolunda kalacaksa bu klasörde çalıştırın: " + rebind)
     return "\n".join(lines)
 
 
@@ -990,10 +952,11 @@ def _has_conflict_markers(path):
         return False
 
 
-def damaged_entry(name, location, exc, path=None):
+def damaged_entry(path, location, exc):
     """One doctor item for a damaged file: its name, the reader's message (a parse position, never
     the file's content) and the repair step."""
-    if isinstance(exc, PermissionError) and not (path and os.path.isdir(path)):  # Windows also refuses to open a folder
+    name = Path(path).name
+    if isinstance(exc, PermissionError) and not os.path.isdir(path):  # Windows also refuses to open a folder
         return {'file': name, 'location': location, 'reason': 'PermissionError: erişim reddedildi',
                 'repair': 'Dosyanın bozuk olduğunu göstermez: silmeyin, taşımayın. İzinleri genişletmeden normal bir terminalde '
                           'yeniden deneyin: ' + python_command() + ' beyin.py doctor. Orada da açılmıyorsa dosya başka bir '
@@ -1004,7 +967,7 @@ def damaged_entry(name, location, exc, path=None):
     elif name == '.beyin-workspaces.json' and not str(exc).startswith(('invalid workspace registry', name)):
         reason = type(exc).__name__ + ': a workspace entry has a field of the wrong type'  # no entry names
     repair = DAMAGED_REPAIRS[name]
-    if path is not None and _has_conflict_markers(path):
+    if name != 'memory.sqlite3' and _has_conflict_markers(path):
         repair = GIT_CONFLICT_REPAIR + repair
     return {'file': name, 'location': location, 'reason': reason[:240], 'repair': repair}
 
@@ -1019,23 +982,20 @@ def doctor_state_json(path, damaged):
             raise ValueError('expected a JSON object, found ' + type(value).__name__)
         return value
     except (OSError, ValueError, RecursionError) as exc:
-        damaged.append(damaged_entry(Path(path).name, 'state', exc, path))
+        damaged.append(damaged_entry(path, 'state', exc))
         return None
 
 
-def damaged_index(state):
-    """True when SQLite itself finds memory.sqlite3 damaged. Only called after a DatabaseError, so
-    a healthy index never pays for the check (sync --full does); a busy or locked one is not reported as damaged."""
+def damaged_index(state, error=sqlite3.DatabaseError()):
+    """True when `error` can mean a damaged index and SQLite itself finds memory.sqlite3 damaged. A healthy index
+    never pays for the check (sync --full does); a busy or locked one is not reported as damaged."""
+    if state is None or type(error) is not sqlite3.DatabaseError:
+        return False
     database = Path(state) / 'memory.sqlite3'
     try:
         if database.is_symlink() or not database.is_file():
             return False
-        db = sqlite3.connect(_index_uri(database), uri=True, timeout=1)
-        try:
-            row = db.execute('PRAGMA quick_check(1)').fetchone()
-        finally:
-            db.close()
-        return not row or row[0] != 'ok'
+        return _index_value(database, 'PRAGMA quick_check(1)') != 'ok'
     except sqlite3.DatabaseError as exc:
         return type(exc) is sqlite3.DatabaseError
     except (OSError, ValueError):
@@ -1099,7 +1059,7 @@ def state_write_refused(exc, state):
         return False
     if getattr(exc, "winerror", None) not in (5, 19) and exc.errno not in STATE_PERMISSION_REFUSALS:
         return False
-    names = [name for name in (exc.filename, getattr(exc, "filename2", None)) if name is not None]
+    names = [name for name in (exc.filename, exc.filename2) if name is not None]
     if any(str(name).endswith((".json", ".jsonl", ".sqlite3")) and os.path.isdir(name) for name in names):
         return False  # a folder where a file belongs: Windows refuses that with the same code, explain_file names it
     return any(_at_or_around(name, state) for name in names)
@@ -1113,6 +1073,26 @@ def _report(build, **more):
         return {'status': 'unavailable', 'error': type(exc).__name__, **more}
 
 
+def json_object(path):
+    """The JSON object a file holds; {} when it is missing, damaged or something else."""
+    try:
+        value = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, RecursionError):  # RecursionError: nested past the decoder limit
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def weekly_receipts(store, vault, state):
+    """The receipts of the last seven days that doctor and learn --review may show."""
+    from beyin_v3_projections import recent_receipts
+    from beyin_v3_recap import source_filter
+    from beyin_v3_writelog import snapshot_status
+    with store._connect() as db:
+        return recent_receipts(db, days=7, limit=100, vault=vault, include_session=True,
+                               source_allowed=source_filter(vault, state),
+                               evidence_status=lambda event: snapshot_status(store, event))
+
+
 def stored_row(store, key):
     """The JSON value of one row of the index's metadata table, or None."""
     try:
@@ -1121,13 +1101,6 @@ def stored_row(store, key):
         return json.loads(row[0]) if row and row[0] else None
     except Exception:  # no index, or one before its first sync
         return None
-
-
-def _time(value):
-    try:
-        return float(value or 0.0)
-    except (TypeError, ValueError):
-        return 0.0
 
 
 def fresh_sync(sync, blocked, **options):
@@ -1179,11 +1152,13 @@ def jev_status(state: Path):
     return jev_client().status(state)
 
 
-def jev_remote_policy(vault):
-    """.beyin-remote.json for jev status and doctor: absent, its paths, or error (no remote request)."""
-    _ensure_scripts_path()
+def add_remote_policy(result, vault):
+    """.beyin-remote.json for jev status and doctor: its paths, or error (no remote request). Without the file the
+    JSON stays as before."""
     from beyin_v3_jev import remote_policy_status
-    return remote_policy_status(vault)
+    policy = remote_policy_status(vault)
+    if policy["status"] != "absent":
+        result["remote_policy"] = policy
 
 
 def jev_context_mode(vault):
@@ -1196,58 +1171,43 @@ def jev_context_mode(vault):
 
 
 def jev_advice(result):
-    provider = result.get("provider")
-    laya = provider == "laya"
-    if provider == "vercel" and "vercel" not in result:
+    """Add to a full Jev status the notices a person needs beside it."""
+    provider, used = result.get("provider"), result["mode"] != "off"
+    block = result.get(provider)
+    if provider == "vercel" and not block:
         # Saved before Vercel had its own variables: the client reads the TypeSafe ones, as then.
         result["key_variable"] = jev_client().key_variable("typesafe")
-        if result.get("mode") != "off":
+        if used:
             result["provider_notice"] = VERCEL_SAVED_NOTICE
-    if result.get("automatic_model_calls"):
-        result["notice"] = JEV_NOTICE_LAYA if laya else JEV_NOTICE_REMOTE
-        if result.get("context_mode") and result.get("context_mode") != "turn":
+    if result["automatic_model_calls"]:
+        result["notice"] = JEV_NOTICE_LAYA if provider == "laya" else JEV_NOTICE_REMOTE
+        if result.get("context_mode", "turn") not in ("turn", None):
             result["context_mode_notice"] = (
                 f"Automatic context requires context_mode 'turn', but current mode is '{result['context_mode']}'. "
                 "Enable with: beyin.py preferences --context-mode turn"
             )
-    if laya:
-        result["provider_notice"] = LAYA_NOTICE.format(base_url=result.get("laya", {}).get("base_url", "?"))
-    elif result.get("mode") != "off" and not result.get("key_present"):
+    if provider == "laya":
+        result["provider_notice"] = LAYA_NOTICE.format(base_url=block["base_url"])
+        return
+    if used and not result["key_present"]:
         key = result.get("key_variable") or jev_client().key_variable(provider or "typesafe")
         result["warning"] = f"{key} is not set; calls degrade to local results."
-    block = result.get(provider)
-    if provider == "vercel" and isinstance(block, dict) and not block.get("endpoint"):
-        if block.get("missing"):
+    if not block:
+        return
+    if not block["endpoint"]:
+        if block["missing"]:
             result["warning"] = (f"Missing or not usable: {', '.join(block['missing'])}. Nothing is sent: "
                                  "Vercel needs VERCEL_API_KEY and VERCEL_BASE_URL together.")
-    elif not laya and isinstance(block, dict):
-        endpoint, model = block.get("endpoint", "?"), block.get("model", "?")
-        result["provider_notice"] = (PROVIDER_NOTICE + PROVIDER_API.get(provider, ", model {model}.")).format(
-            provider=provider, endpoint=endpoint, model=model)
-        template = CALIBRATION.get((provider, result.get("calibration")))
-        if template:
-            measured = block.get("measured_model") or ", ".join(block.get("measured_models", [])) or "none"
-            result["calibration_notice"] = template.format(model=model, measured=measured)
-        elif result.get("auto_context_applied") is False:
-            result["calibration_notice"] = (
-                "Unmeasured model: scores are logged like shadow and never change results, even with jev on.")
-    return result
-
-
-def jev_audit_config(state: Path, mode: str, include_scores: bool, no_include_scores: bool,
-                     include_topical: bool, no_include_topical: bool) -> dict:
-    """Configure auto_context per-note audit logging (machine-local, opt-in)."""
-    _ensure_scripts_path()
-    import beyin_v3_jev as jev
-    cfg = jev.load_audit_config(state)
-    if mode != "status":
-        cfg["enabled"] = mode == "on"
-        for key, include, leave_out in (("include_scores", include_scores, no_include_scores),
-                                        ("include_topical", include_topical, no_include_topical)):
-            if include or leave_out:
-                cfg[key] = not leave_out
-        jev.save_audit_config(state, cfg)
-    return {"audit": cfg, "path": str(jev._audit_config_path(state)), "log_path": str(jev._audit_log_path(state))}
+        return
+    result["provider_notice"] = (PROVIDER_NOTICE + PROVIDER_API.get(provider, ", model {model}.")).format(
+        provider=provider, **block)
+    template = CALIBRATION.get((provider, result.get("calibration")))
+    if template:
+        measured = block.get("measured_model") or ", ".join(block.get("measured_models", [])) or "none"
+        result["calibration_notice"] = template.format(model=block["model"], measured=measured)
+    elif result.get("auto_context_applied") is False:
+        result["calibration_notice"] = (
+            "Unmeasured model: scores are logged like shadow and never change results, even with jev on.")
 
 
 ANTIGRAVITY_FILE, KIRO_FILE = ".agents/hooks.json", ".kiro/hooks/beyin-v3.json"
@@ -1280,6 +1240,10 @@ def tracked_machine_files(vault: Path) -> dict:
 
     A sparse checkout is reported as unavailable: expanding it could fetch objects."""
     report = {'status': 'ok', 'tracked': [], 'coverage': 'fixed_machine_local_installation_paths'}
+
+    def unavailable(reason):
+        return dict(report, status='unavailable', reason=reason)
+
     try:
         outside = _outside_work_tree(vault, report, 'skipped')
         if outside:
@@ -1288,28 +1252,24 @@ def tracked_machine_files(vault: Path) -> dict:
         for key in ('core.sparseCheckout', 'index.sparse'):
             sparse = doctor_git(vault, 'config', '--bool', '--get', key)
             if sparse.returncode not in (0, 1):
-                return dict(report, status='unavailable', reason='git_config_error')
+                return unavailable('git_config_error')
             if sparse.returncode == 0 and sparse.stdout.strip() != b'false':
-                return dict(report, status='unavailable', reason='sparse_checkout_or_index')
+                return unavailable('sparse_checkout_or_index')
         pathspecs = [':(literal)' + name for name in MACHINE_LOCAL_FILES]
         pathspecs += [':(exclude,glob)' + name + '/**' for name in MACHINE_LOCAL_FILES]
         indexed = doctor_git(vault, 'ls-files', '--cached', '--sparse', '-z', '--', *pathspecs)
         if indexed.returncode:
-            return dict(report, status='unavailable', reason='git_index_error')
-        # Output has only fixed paths (at most three conflict stages per path).
-        limit = 3 * sum(len(name.encode('utf-8')) + 1 for name in MACHINE_LOCAL_FILES)
-        if len(indexed.stdout) > limit:
-            return dict(report, status='unavailable', reason='unexpected_index_output')
+            return unavailable('git_index_error')
         names = {name.decode('utf-8') for name in indexed.stdout.split(b'\0') if name}
         if not names.issubset(MACHINE_LOCAL_FILES):
-            return dict(report, status='unavailable', reason='unexpected_index_output')
+            return unavailable('unexpected_index_output')
         return dict(report, status='warning' if names else 'ok', tracked=sorted(names))
     except FileNotFoundError:
         return dict(report, status='skipped', reason='git_unavailable')
     except subprocess.TimeoutExpired:
-        return dict(report, status='unavailable', reason='git_timeout')
+        return unavailable('git_timeout')
     except (OSError, UnicodeError, ValueError):
-        return dict(report, status='unavailable', reason='git_error')
+        return unavailable('git_error')
 
 
 def _hook_arguments(command: str) -> list:
@@ -1403,10 +1363,8 @@ def hook_paths(vault: Path, state: Path | None = None, *, limit: int | None = 20
     from beyin_v3_parts import unmanaged_hooks
     skipped = unmanaged_hooks(vault)
     for name in HOOK_FILES:
-        if name in skipped:
-            continue
         path = vault / name
-        if not path.is_file():
+        if name in skipped or not path.is_file():
             continue
         try:
             data = json.loads(path.read_text(encoding="utf-8-sig"))  # a BOM is valid, as for the installer
@@ -1417,34 +1375,29 @@ def hook_paths(vault: Path, state: Path | None = None, *, limit: int | None = 20
             error = ValueError(name + " must hold a JSON object")
             error.beyin_file = str(path)
             raise error
-        commands = [(event, handler[field]) for event, handler, _ in _hook_handlers(name, data)
-                    for field in ("command", "commandWindows")[:1 if name == KIRO_FILE else 2]  # Codex runs both
-                    if isinstance(handler.get(field), str)
-                    # Not a shared vault's Windows side (#1768).
-                    and not (field == "commandWindows" and _windows_side_hook(handler[field]))]
-        for event, command in commands:
-            arguments = _hook_arguments(command)
-            expected = "/beyin_v3_kiro.py" if name == KIRO_FILE else "/beyin_v3_hook.py"
-            script = next((a for a in arguments if a.replace("\\", "/").endswith(expected)), None)
-            if script is None:
-                continue
-            checked += 1
-            if not Path(script).is_file():
-                add(name, event, "hook_script_missing", script)
-            if "--vault" in arguments[:-1]:
-                bound = arguments[arguments.index("--vault") + 1]
-                if elsewhere(bound, here):
-                    add(name, event, "other_vault", bound)
-            bound = None  # read as the hook's argparse does: "--state X" or "--state=X", the last one wins
-            for index, argument in enumerate(arguments):
-                if argument == "--state" and index + 1 < len(arguments):
-                    bound = arguments[index + 1]
-                elif argument.startswith("--state="):
-                    bound = argument[len("--state="):]
-            if state is not None and bound is not None and elsewhere(bound, state):
-                add(name, event, "other_state", bound)
-            if gone(arguments[0]):
-                add(name, event, "python_missing", arguments[0])
+        runner = "/beyin_v3_kiro.py" if name == KIRO_FILE else "/beyin_v3_hook.py"
+        for event, handler, _ in _hook_handlers(name, data):
+            for field in ("command", "commandWindows")[:1 if name == KIRO_FILE else 2]:  # Codex runs both
+                command = handler.get(field)
+                if not isinstance(command, str) or field == "commandWindows" and _windows_side_hook(command):
+                    continue  # not a shared vault's Windows side (#1768)
+                arguments = _hook_arguments(command)
+                script = next((a for a in arguments if a.replace("\\", "/").endswith(runner)), None)
+                if script is None:
+                    continue
+                checked += 1
+                if not Path(script).is_file():
+                    add(name, event, "hook_script_missing", script)
+                for option, reason, folder in (("--vault", "other_vault", here), ("--state", "other_state", state)):
+                    bound = None  # read as the hook's argparse does: "--state X" or "--state=X", the last one wins
+                    for argument, following in zip(arguments, [*arguments[1:], None]):
+                        typed, inline, value = argument.partition("=")
+                        if typed == option:
+                            bound = value if inline else bound if following is None else following
+                    if folder is not None and bound is not None and elsewhere(bound, folder):
+                        add(name, event, reason, bound)
+                if gone(arguments[0]):
+                    add(name, event, "python_missing", arguments[0])
     adapters_checked = 0
     for name, _ in ADAPTER_FILES:
         path = vault / name
@@ -1470,11 +1423,9 @@ def hook_paths(vault: Path, state: Path | None = None, *, limit: int | None = 20
     if adapters_checked:
         result["adapters_checked"] = adapters_checked
     if stale:
-        first = {}
-        for item in stale:
-            first.setdefault(item["file"], item)
+        first = {item["file"]: item for item in reversed(stale)}
         if limit is not None and len(stale) > limit:  # the preview names every affected file at least once
-            stale = [*first.values(), *(item for item in stale if item not in first.values())][:limit]
+            stale = sorted(stale, key=lambda item: item is not first[item["file"]])[:limit]
         result["stale"] = stale
         result["stale_files"] = result["files"] = sorted(first)
         result["hint"] = ("A hook file cannot be read: fix the typing error in it or its access rights."
@@ -1485,18 +1436,6 @@ def hook_paths(vault: Path, state: Path | None = None, *, limit: int | None = 20
                           "--state, and --rebind-state when the installer asks for it. Keep hook files out of sync: "
                           + DOCS_URL + "MULTI-MACHINE.md")
     return result
-
-
-def global_bridge_paths(vault: Path, state: Path) -> dict | None:
-    _ensure_scripts_path()
-    from beyin_v3_bridge import global_bridge_paths as inspect
-    return inspect(vault, state)
-
-
-def antigravity_pointer(state: Path, vault: Path | None = None) -> dict | None:
-    _ensure_scripts_path()
-    from beyin_v3_bridge import antigravity_pointer as inspect
-    return inspect(state, vault=vault)
 
 
 def _hook_commands(argv, guard=False):
@@ -1540,8 +1479,9 @@ def _backup_hook_file(path, raw):
 
 
 def _write_unchanged(path, original, data, message):
+    """Write unless the file is no longer the one that was read (None: there was none)."""
     def look(_):
-        if path.read_bytes() != original:
+        if (path.read_bytes() if path.is_file() else None) != original:
             raise RuntimeError(message)
     _files().write_file(path, data, before_replace=look)
 
@@ -1558,17 +1498,12 @@ def lost_hook_entries(vault: Path, state: Path, lifecycle: dict) -> dict:
     """beyin_v3_managed.lost_registrations_in with this machine's install record and .beyin-parts.json.
 
     Only for a client that ran here: whoever never opened Codex does not miss its hooks."""
-    _ensure_scripts_path()
     try:
         from beyin_v3_managed import lost_registrations_in
         from beyin_v3_parts import unmanaged_hooks
     except ImportError:  # an interrupted update can leave an older module beside this CLI
         return {}
-    try:
-        record = json.loads((state / "v3-install.json").read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
-        return {}
-    lost = lost_registrations_in(vault, record, unmanaged_hooks(vault)) if isinstance(record, dict) else {}
+    lost = lost_registrations_in(vault, json_object(state / "v3-install.json"), unmanaged_hooks(vault))
     return {name: events for name, events in lost.items()
             if lifecycle.get("codex" if name.startswith(".codex/") else "claude", {}).get("events")}
 
@@ -1577,7 +1512,6 @@ def _restore_hook_entries(vault: Path, state: Path) -> tuple:
     """Put the hook entries a file lost back beside what the user keeps there; the same rows as hook_reconcile's
     files, and the names of files whose `hooks` has a shape no client reads: those stay as they are."""
     rows, refused = [], []
-    _ensure_scripts_path()
     from beyin_v3_hook_done import summary
     try:
         lifecycle = summary(state, ("codex", "claude"))["lifecycle"]
@@ -1597,9 +1531,7 @@ def _restore_hook_entries(vault: Path, state: Path) -> tuple:
             hooks[event] = (hooks.get(event) or []) + groups
         path.parent.mkdir(exist_ok=True)
         backup = _backup_hook_file(path, original).relative_to(vault).as_posix() if original is not None else None
-        if (path.read_bytes() if path.is_file() else None) != original:
-            raise RuntimeError("Hook configuration changed during reconciliation; preserved")
-        _write_hook_json(path, data)
+        _write_unchanged(path, original, _hook_json(data), "Hook configuration changed during reconciliation; preserved")
         rows.append({"file": name, "backup": backup, "added": list(lost),
                      "reconciled": sum(len(group["hooks"]) for groups in lost.values() for group in groups), "changes": []})
     return rows, refused
@@ -1634,37 +1566,36 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
     _local_hook_file(state, state / "v3-install.json")
     restored, refused = _restore_hook_entries(vault, state)  # first, so an old path in the record is renewed below
     paths_report = hook_paths(vault, state, limit=None)
-    if paths_report.get("status") == "not_installed":
+    if paths_report["status"] == "not_installed":
         return {"status": "not_installed", "checked": 0, "reconciled_count": 0, "files": [],
                 "message": "No installed hooks found to reconcile."}
 
-    expected_state = str(state)
-    runtime_stale = False
-    kept_pin = {}
-    runtime_path = vault / ".beyin-runtime.json"
+    expected_state, manifest_path, runtime_path = str(state), state / "v3-install.json", vault / ".beyin-runtime.json"
+    kept_pin, runtime_original, runtime = {}, b"", None
     if runtime_path.is_file():
         _local_hook_file(vault, runtime_path)
         try:
-            rdata = json.loads(runtime_path.read_text(encoding="utf-8-sig"))
-            if isinstance(rdata, dict) and rdata.get("state") != expected_state:
-                pinned = rdata.get("state")
-                # Another OS's default layout can go: that machine finds its own default again.
-                if not force and _other_os_path(pinned) and not _CONVENTIONAL_STATE.fullmatch(pinned.replace("\\", "/")):
-                    kept_pin = {"kept_state_pin": {"pinned": pinned, "hooks_state": expected_state}}
-                else:
-                    runtime_stale = True
+            runtime_original = runtime_path.read_bytes()
+            runtime = json.loads(runtime_original.decode("utf-8-sig"))
         except (OSError, ValueError):
             pass
+    runtime = runtime if isinstance(runtime, dict) else None
+    pinned = runtime.get("state") if runtime is not None else expected_state
+    runtime_stale = pinned != expected_state
+    # Another OS's default layout can go: that machine finds its own default again.
+    if not force and _other_os_path(pinned) and not _CONVENTIONAL_STATE.fullmatch(pinned.replace("\\", "/")):
+        kept_pin, runtime_stale = {"kept_state_pin": {"pinned": pinned, "hooks_state": expected_state}}, False
 
-    baselines = {}
+    recorded, manifest, baselines = b"", {}, {}
     try:
-        manifest = json.loads((state / "v3-install.json").read_text(encoding="utf-8-sig"))
+        recorded = manifest_path.read_bytes()
+        manifest = json.loads(recorded.decode("utf-8-sig"))
         baselines = {name: base64.b64decode(info.get("installed_content") or "")
                      for name, info in manifest.get("files", {}).items() if isinstance(info, dict)}
     except (OSError, ValueError):
-        pass
+        manifest = {}
     except AttributeError as exc:  # a list where an object belongs
-        exc.beyin_file = str(state / "v3-install.json")
+        exc.beyin_file = str(manifest_path)
         raise
     planned = []  # (kind, name, bytes for this machine) of every launcher and of the adapters that are here
     try:
@@ -1678,8 +1609,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
         _local_hook_file(vault, vault / name)
         try:
             adapter = _load_script_module(script_name, f"beyin_reconcile_adapter_{index}").plan_plugin(vault, state)
-            if name in adapter:
-                planned.append(("adapter", name, adapter[name]))
+            planned.append(("adapter", name, adapter[name]))
         except Exception:
             pass
 
@@ -1687,28 +1617,26 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
         """A user-edited launcher or adapter remains user-owned, including with --force."""
         return name in baselines and content.replace(b"\r\n", b"\n") == baselines[name].replace(b"\r\n", b"\n")
 
-    planned_stale = False
-    for _, name, expected in planned:
+    outdated = []  # the arguments of replace() below
+    for kind, name, expected in planned:
         try:
-            if _local_hook_file(vault, vault / name).is_file():
+            if _local_hook_file(vault, vault / name).is_file():  # the user's own link stays
                 content = (vault / name).read_bytes()
-                planned_stale = planned_stale or as_installed(name, content) and content != expected
+                if as_installed(name, content) and (force or content != expected):
+                    outdated.append((name, content, expected, kind.capitalize(), [{
+                        "event": kind, "old_command": "", "new_command": "", "old_summary": name, "new_summary": name}]))
         except (OSError, ValueError):
             pass
 
-    checked = paths_report.get("checked", 0)
-    unread = {"unreadable_files": refused} if refused else {}
-    if paths_report.get("status") != "stale" and not force and not runtime_stale and not planned_stale:
-        if restored:
-            return {"status": "reconciled", "checked": checked,
-                    "reconciled_count": sum(row["reconciled"] for row in restored), "files": restored, **kept_pin, **unread}
+    checked = paths_report["checked"]
+    if paths_report["status"] != "stale" and not (force or runtime_stale or outdated or restored):
         return {"status": "pin_kept" if kept_pin else "ok", "checked": checked, "reconciled_count": 0, "files": [],
                 "message": ("Hook paths are valid, but .beyin-runtime.json still names another operating system's state "
                             "folder. If only this machine uses the vault, run hook-reconcile --force."
                             if kept_pin else "Hook paths are already valid; no reconciliation needed."),
-                **kept_pin, **unread}
+                **kept_pin, **({"unreadable_files": refused} if refused else {})}
 
-    stale_files = set(paths_report.get("stale_files", ())) if not force else set(HOOK_FILES)
+    stale_files = HOOK_FILES if force else paths_report.get("stale_files", ())
     reconciled_files, unreadable_files, all_new_commands, reconciled_originals = [], [], [], {}
     kept_windows = {}  # (event, managed handler number): commandWindows left for the other OS, for the recorded baseline too
 
@@ -1762,7 +1690,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
         return changes
 
     for name in HOOK_FILES:
-        if name in skipped or not (vault / name).is_file() or name not in stale_files and not force:
+        if name in skipped or name not in stale_files or not (vault / name).is_file():
             continue
         try:
             original = (vault / name).read_bytes()
@@ -1776,41 +1704,27 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
         if changes:
             replace(name, original, _hook_json(data), "Hook configuration", changes)
 
-    if runtime_path.is_file() and (runtime_stale or force):
+    if runtime is not None and (runtime_stale or force):
+        old_state = str(runtime.get("state", ""))
+        outdated.insert(0, (runtime_path.name, runtime_original, _hook_json(dict(runtime, state=expected_state)),
+                            "Runtime configuration", [{
+                                "event": "runtime_state", "old_command": old_state, "new_command": expected_state,
+                                "old_summary": old_state, "new_summary": expected_state}]))
+    for each in outdated:
         try:
-            original = runtime_path.read_bytes()
-            runtime = json.loads(original.decode("utf-8-sig"))
-            old_state = str(runtime.get("state", ""))
-            runtime["state"] = expected_state
-            replace(".beyin-runtime.json", original, _hook_json(runtime), "Runtime configuration", [{
-                "event": "runtime_state", "old_command": old_state, "new_command": expected_state,
-                "old_summary": old_state, "new_summary": expected_state}])
-        except (OSError, ValueError):
-            pass
-
-    for kind, name, expected in planned:
-        if (vault / name).is_symlink() or not (vault / name).is_file():
-            continue  # the user's own link stays, as in the check above
-        try:
-            original = (vault / name).read_bytes()
-            if as_installed(name, original) and (original != expected or force):
-                replace(name, original, expected, kind.capitalize(), [{
-                    "event": kind, "old_command": "", "new_command": "", "old_summary": name, "new_summary": name}])
+            replace(*each)
         except OSError:
             pass
 
-    manifest_path = state / "v3-install.json"
-    if manifest_path.is_file() and (all_new_commands or reconciled_files):
+    if manifest and (all_new_commands or reconciled_files):
         try:
-            recorded = manifest_path.read_bytes()
-            manifest = json.loads(recorded.decode("utf-8-sig"))
             manifest["commands"] = sorted({*manifest.get("commands", []), *all_new_commands})
             files, renewed = manifest.get("files", {}), {}
             for name, original in reconciled_originals.items():
                 info = files.get(name)
                 if not isinstance(info, dict):
                     continue
-                baseline = base64.b64decode(info.get("installed_content") or "")
+                baseline = baselines[name]
                 if not baseline and hashlib.sha256(original).hexdigest() == info.get("installed_hash"):
                     baseline = original  # an older record keeps only the hash: the bytes it names
                 # Never adopt user edits as installer-owned content.
@@ -1904,28 +1818,17 @@ def reading_input(name):
 
 def read_json(filename: str):
     with reading_input(filename):
-        return _read_json(filename)
-
-
-def _read_json(filename: str):
-    try:
-        if filename == "-":
-            if hasattr(sys.stdin, "reconfigure"):
-                try:
-                    sys.stdin.reconfigure(encoding="utf-8-sig")
-                except Exception:
-                    pass
-            raw = sys.stdin.read()
-            return json.loads(raw.lstrip("\ufeff").strip() or "{}")
-        with Path(filename).open(encoding="utf-8-sig") as stream:
-            return json.load(stream)
-    except UnicodeDecodeError as exc:
-        raise not_utf8(exc, "JSON input", "send standard UTF-8 (lone surrogates and CESU-8 are rejected)") from exc
+        try:
+            if filename == "-":
+                return json.loads(sys.stdin.read().lstrip("\ufeff").strip() or "{}")
+            with Path(filename).open(encoding="utf-8-sig") as stream:
+                return json.load(stream)
+        except UnicodeDecodeError as exc:
+            raise not_utf8(exc, "JSON input", "send standard UTF-8 (lone surrogates and CESU-8 are rejected)") from exc
 
 
 def not_utf8(exc, what, step):
     """Strict, never replaced; names CESU-8 and lone surrogates instead of a codec error (#543)."""
-    _ensure_scripts_path()
     from beyin_v3_notes import Utf8InputError, utf8_problem
     return Utf8InputError(f"{what} is not valid UTF-8: {utf8_problem(exc.object, exc.start)}; nothing was written, {step}")
 
@@ -2002,19 +1905,12 @@ def state_inside_vault(state, vault):
 
 
 def outside_vault(vault):
-    """Whether this process works in a folder outside the vault.
-
-    Compared by file identity: a symlink into the vault is inside, a project linked under the vault is
-    outside. A lookup that fails cannot prove inside: it is outside."""
+    """Whether this process works in a folder outside the vault: a symlink into the vault is inside, a project
+    linked under the vault is outside. A lookup that fails cannot prove inside."""
     try:
-        target = os.stat(vault)
-        folder = Path.cwd().resolve()
-        for candidate in (folder, *folder.parents):
-            if os.path.samestat(os.stat(candidate), target):
-                return False
+        return not state_inside_vault(Path.cwd().resolve(), Path(vault))
     except (OSError, RuntimeError, ValueError):
-        pass
-    return True
+        return True
 
 
 def refuse_outside_secret(args, receipt_flags, vault, state):
@@ -2027,7 +1923,6 @@ def refuse_outside_secret(args, receipt_flags, vault, state):
     kinds = _outside_inputs(args, receipt_flags)
     if kinds is None or not outside_vault(vault):
         return {}, None
-    _ensure_scripts_path()
     # A refusal or a preflight error leaves no cache; only a request that passes turns it back on.
     bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True
     policy = None
@@ -2069,9 +1964,8 @@ def refuse_outside_secret(args, receipt_flags, vault, state):
     return inputs, policy
 
 
-def note_request(filename, args, read=read_json):
+def note_request(args, payload):
     """--idempotency-key/--evidence-ref fill the JSON request; a differing duplicate is refused."""
-    payload = read(filename)
     if not isinstance(payload, dict):
         raise ValueError(args.command + " payload must be a JSON object")
     for field in ("idempotency_key", "evidence_refs"):
@@ -2097,7 +1991,6 @@ def _body_text(payload, command):
 def skill_mirror_stopped(vault):
     """'off' when .beyin-parts.json switches jobs/skill-mirror off; raises when the file holds it: this
     release cannot tell what it says about the mirror, so nothing is written."""
-    _ensure_scripts_path()
     from beyin_v3_parts import PARTS_FILE, read_switches
     switches = read_switches(vault)
     if 'jobs/skill-mirror' in switches['off']:
@@ -2111,7 +2004,6 @@ def skill_mirror_stopped(vault):
 
 
 def load_skills():
-    _ensure_scripts_path()
     import beyin_v3_skills
     return beyin_v3_skills
 
@@ -2126,7 +2018,6 @@ def recap_bound(value: str):
 
     YYYY-MM-DD returns a date, compared with each receipt's local day. A full ISO 8601 timestamp must end in
     Z or a UTC offset and returns that instant in UTC; a zone-less time is refused instead of guessed."""
-    import re
     from datetime import date, datetime, timezone
     try:
         match = re.fullmatch(RECAP_BOUND, value, re.ASCII)
@@ -2174,16 +2065,23 @@ def ingest_token_file(value: str) -> str:
         token = sys.stdin.readline().strip()
     else:
         path = Path(value).expanduser()
-        binary = getattr(os, "O_BINARY", 0)
+
+        def refused(problem, exc=None):
+            return argparse.ArgumentTypeError(
+                f"token dosyası {problem}: {path}" + (f" ({exc.strerror or exc})" if exc else ""))
+
+        def private(name, flags):
+            return os.open(name, flags | getattr(os, "O_NONBLOCK", 0), 0o600)
+
         try:
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | binary, 0o600)
+            output = open(path, "x", encoding="ascii", newline="\n", opener=private)
         except FileExistsError:
-            fd = None
+            output = None
         except OSError as exc:
-            raise argparse.ArgumentTypeError(f"token dosyası oluşturulamadı: {path} ({exc.strerror or exc})") from None
-        if fd is not None:
+            raise refused("oluşturulamadı", exc) from None
+        if output:
             token = secrets.token_urlsafe(32)
-            with os.fdopen(fd, "w", encoding="ascii", newline="\n") as output:
+            with output:
                 output.write(token + "\n")
             utf8_output()  # argparse runs this before main() switches the streams (#594)
             # The switched stream is strict: a Linux file name that is not UTF-8 would stop the server here.
@@ -2192,33 +2090,26 @@ def ingest_token_file(value: str) -> str:
                              "Telefondaki Authorization başlığına 'Bearer ' ve bu dosyadaki değeri yazın.\n")
             return token
         try:
-            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | binary)
-        except OSError as exc:
-            raise argparse.ArgumentTypeError(f"token dosyası okunamadı: {path} ({exc.strerror or exc})") from None
-        # A directory opens fine on POSIX but cannot be wrapped, and every refusal must close the descriptor.
-        try:
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode):
-                raise argparse.ArgumentTypeError(f"token dosyası düz bir dosya olmalı: {path}")
-            if os.name != "nt" and info.st_uid != os.geteuid():
-                raise argparse.ArgumentTypeError(f"token dosyası başka bir hesaba ait: {path}")
-            if os.name != "nt" and info.st_mode & 0o077:
-                raise argparse.ArgumentTypeError(
-                    f"token dosyasını başka hesaplar da okuyabiliyor; önce şu komutu çalıştırın: chmod 600 {path}")
-            with os.fdopen(fd, "rb") as handle:
-                fd = None
+            with open(path, "rb", opener=private) as handle:
+                info = os.fstat(handle.fileno())
+                if not stat.S_ISREG(info.st_mode):
+                    raise refused("düz bir dosya olmalı")
+                if os.name != "nt" and info.st_uid != os.geteuid():
+                    raise refused("başka bir hesaba ait")
+                if os.name != "nt" and info.st_mode & 0o077:
+                    raise argparse.ArgumentTypeError(
+                        f"token dosyasını başka hesaplar da okuyabiliyor; önce şu komutu çalıştırın: chmod 600 {path}")
                 raw = handle.read(INGEST_TOKEN_FILE_MAX_BYTES + 1)
+        except IsADirectoryError:
+            raise refused("düz bir dosya olmalı") from None
         except OSError as exc:
-            raise argparse.ArgumentTypeError(f"token dosyası okunamadı: {path} ({exc.strerror or exc})") from None
-        finally:
-            if fd is not None:
-                os.close(fd)
+            raise refused("okunamadı", exc) from None
         if len(raw) > INGEST_TOKEN_FILE_MAX_BYTES:
-            raise argparse.ArgumentTypeError(f"token dosyası çok büyük: {path}")
+            raise refused("çok büyük")
         try:
             token = raw.decode("utf-8-sig").strip()
         except UnicodeDecodeError:
-            raise argparse.ArgumentTypeError(f"token dosyası UTF-8 metin değil: {path}") from None
+            raise refused("UTF-8 metin değil") from None
     if not token or "\n" in token or "\r" in token:
         raise argparse.ArgumentTypeError("token dosyası tek satırlık bir token içermeli")
     return token
@@ -2242,12 +2133,46 @@ def without_typed_values(message, typed):
     return message
 
 
-def flag(command, name, about=None):
-    command.add_argument(name, action="store_true", help=about)
+def option(name, about=None, **settings):
+    """One argument of a command; parser() adds it once the command exists."""
+    return lambda command: command.add_argument(name, help=about, **settings)
 
 
-def on_off(command, name, about=None):
-    command.add_argument(name, choices=("on", "off"), help=about)
+def choice(name, values, about=None, **settings):
+    return option(name, about, choices=values, **settings)
+
+
+def flag(name, about=None, **settings):
+    return option(name, about, action="store_true", **settings)
+
+
+def number(name, about=None, **settings):
+    return option(name, about, type=int, **settings)
+
+
+def repeated(name, about=None, **settings):
+    return option(name, about, action="append", **settings)
+
+
+def names(name, metavar, about):
+    return repeated(name, about, metavar=metavar, default=[])
+
+
+def on_off(name, about=None):
+    return choice(name, ("on", "off"), about)
+
+
+def request_file(about):
+    return option("--file", about, default="-")
+
+
+def one_of(*options, required=False):
+    """Options that exclude each other."""
+    def add(command):
+        group = command.add_mutually_exclusive_group(required=required)
+        for each in options:
+            each(group)
+    return add
 
 
 def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
@@ -2255,17 +2180,15 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
         def error(self, message):
             # Unknown options can reach the root parser after it has selected a command.
             command = getattr(note_namespace, "command", None)
-            forget = ("receipt-forget-preview", "receipt-forget")
-            if self.prog.endswith((" receipt-forget-preview", " receipt-forget")) or command in forget:
-                raise ArgumentParsingError("receipt-forget-preview requires exactly one event ID or receipt hash")
-            if self.prog.endswith(" observation") or command == "observation":
-                raise ArgumentParsingError(OBSERVATION_USAGE)
-            if self.prog.endswith(" jev") or command == "jev":
+            fixed = {"observation": OBSERVATION_USAGE, **dict.fromkeys(
+                ("receipt-forget-preview", "receipt-forget"),
+                "receipt-forget-preview requires exactly one event ID or receipt hash")}.get(command)
+            if command == "jev":
                 message = without_typed_values(message, typed)
             if command in NOTE_JSON_COMMANDS:
                 raise NoteUsageError(message)
-            if is_json:
-                raise ArgumentParsingError(message)
+            if fixed or is_json:
+                raise ArgumentParsingError(fixed or message)
             super().error(message)
 
         def print_help(self, file=None):
@@ -2282,373 +2205,336 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
     root = ResultParser(description=__doc__)
     root.add_argument("--vault", required=True, type=Path, help="Existing vault directory")
     root.add_argument("--state", type=Path, help="Local state directory outside the vault")
-    flag(root, "--json", "Format output as JSON")
+    flag("--json", "Format output as JSON")(root)
     sub = root.add_subparsers(dest="command", required=True)
-    sub.add_parser("init", help="Initialize local state; installs no hooks or services")
-    sync_parser = sub.add_parser("sync", help="Reconcile Markdown sources into local state")
-    flag(sync_parser, "--full", "Read every source instead of trusting unchanged file signatures")
-    flag(sync_parser, "--recover-views", "Archive conflicting receipt views and regenerate from immutable receipts")
-    flag(sync_parser, "--passages", "Then bring the passage cache up to date (for vaults whose own dispatcher calls hook "
-         "run prompt-context); slower, meant for the background")
-    sub.add_parser("recover-views", help="Archive conflicting receipt views and regenerate from immutable receipts")
-    sub.add_parser("skill-sync", help="Reconcile project-local shared skills")
-    doctor_parser = sub.add_parser("doctor", help="Read local hook health and pending metadata counts")
-    doctor_parser.add_argument("--harness", choices=HOOK_CLIENTS, default=None,
-                               help="Target client for read-only --query project-rule diagnosis")
-    doctor_parser.add_argument("--query", default=None,
-                               help="Sample prompt to diagnose project-rule matching and budget fit without saving or calling any model")
-    sub.add_parser("parts", help="Read-only list of the parts Beyin writes into this vault and their on/off state")
-    sub.add_parser("rehber", help="Print the beyin skill's steps for a job: beyin.py rehber <name>; no name lists them")
-    scheduled = sub.add_parser("scheduled-check", help="Sync then doctor for an OS scheduler you set up; no model call, no service")
-    flag(scheduled, "--notify", "Opt-in OS notification when the result changes; issue kinds and counts only")
-    hook = sub.add_parser("hook", help="Run an individual read-only hook job")
-    hook.add_argument("action", choices=("run",))
-    hook.add_argument("job", choices=("prompt-context",))
-    hook.add_argument("--harness", required=True, choices=HOOK_CLIENTS)
-    hook.add_argument("--budget-ms", type=int, default=None, help="Remaining time in milliseconds")
-    hook_rec = sub.add_parser("hook-reconcile", help="Reconcile stale hook paths with backup")
-    flag(hook_rec, "--force", "Reconcile hook paths even if not reported stale, and replace a state pin and Windows "
-         "commands that belong to another operating system")
-    recap = sub.add_parser("recap", help="Read recent source-linked outcomes without a model call",
-                           description="Aralık belirtmezseniz beyin.py bugün yerel saate göre yalnızca bugünü gösterir. "
-                                       "beyin.py recap ise --human ile bugünü, JSON çıktısında son 7 UTC gününü gösterir.")
-    recap.add_argument("--days", type=int, help="Bugün dahil gün sayısı (1 ile 366). Günler --human ile yerel saate, JSON çıktısında "
-                                                "UTC'ye göre sayılır. --since veya --until ile birlikte kullanılamaz.")
-    recap.add_argument("--limit", type=int, default=20, help="Maximum recent receipts to return (1..100)")
-    recap.add_argument("--since", type=recap_bound, metavar="DATE",
-                       help="Explicit range start: YYYY-MM-DD (local calendar day, as daily/v3 is named) or an "
-                            "ISO 8601 timestamp with Z or a UTC offset")
-    recap.add_argument("--until", type=recap_bound, metavar="DATE",
-                       help="Explicit range end, inclusive: YYYY-MM-DD covers that whole local day; without "
-                            "--since there is no lower bound")
-    flag(recap, "--human", "Plain-language Turkish daily summary (defaults to --days 1 unless specified)")
-    recap.set_defaults(usage_error=recap.error)  # cross-flag checks in main() report with recap's own usage
-    journey = sub.add_parser("journey", help="Monthly counts of records with verifiable dates and sources; --write publishes a private aggregate page")
-    journey.add_argument("--months", type=int, default=None,
-                         help="Optional number of recent local calendar months to include (1..120)")
-    flag(journey, "--details", "Show dated concept titles and first observed project/tag sources")
-    flag(journey, "--write", "Publish a private aggregate page and private MOC in knowledge/v3")
-    flag(journey, "--human", "Plain-language Turkish monthly summary table")
-    triage = sub.add_parser("triage", help="Vault digestion report: inbox items, stale tasks/threads, and weekly knowledge summary")
-    triage.add_argument("--stale-days", type=int, default=14, help="Age threshold for open tasks and Threads ISO date mentions (default: 14)")
-    triage.add_argument("--digest-days", type=int, default=7, help="Days to look back for knowledge notes and outcomes (default: 7)")
-    audit_parser = sub.add_parser("audit", help="Advisory memory auditor: detect near-duplicates, staleness, and contradictions")
-    audit_parser.add_argument("target", nargs="?", default=None, help="Specific markdown note to audit against vault memory (optional)")
-    audit_parser.add_argument("--threshold", type=float, default=0.60, help="Lexical overlap threshold 0.0..1.0 (default: 0.60)")
-    audit_parser.add_argument("--min-shared", type=int, default=5, help="Minimum shared topical terms (default: 5)")
-    audit_parser.add_argument("--limit", type=int, default=20, help="Maximum findings to return (default: 20)")
-    settings = sub.add_parser(
-        "preferences",
-        help="Control automatic local checks and injected context",
-        epilog=_preferences_env_epilog(),
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    settings.add_argument("--note-language", help="Vault note language tag (e.g. en); an empty value (--note-language=) clears it")
-    settings.add_argument("--profile", choices=("normal", "economical", "manual"))
-    on_off(settings, "--auto-sync")
-    settings.add_argument("--interval-minutes", type=int)
-    settings.add_argument("--context-mode", choices=("turn", "session", "off"))
-    settings.add_argument("--context-chars", type=int)
-    settings.add_argument("--companion-context-chars", type=int,
-                          help="Opening context budget (SessionStart, continuity questions), 1000..24000; 0 uses --context-chars")
-    on_off(settings, "--receipt-notice", "Show users a short notice when Stop delivers a missing-receipt reminder")
-    on_off(settings, "--context-fill", "Opt-in reminder at Stop when context tokens exceed threshold; never a preferences key")
-    settings.add_argument("--context-fill-first", type=int,
-                          help="First threshold in tokens for context-fill reminder (default 150000)")
-    settings.add_argument("--context-fill-repeat", type=int,
-                          help="Repeat threshold in tokens for context-fill reminder (default 75000)")
-    on_off(settings, "--secret-filter")
-    settings.add_argument("--daily-layout", choices=("flat", "v3", "off"),
-                          help="Vault-wide receipt views (default v3, off disables them); applied by the next sync")
-    settings.add_argument("--person-template", choices=("seed", "off"),
-                          help="off: install and update no longer create 📋 Templates/Kisi.md (an existing file is kept)")
-    on_off(settings, "--update-notifications")
-    settings.add_argument("--last-session-chars", type=int, help="Hygiene limit for Last-Session.md; 0 turns it off")
-    settings.add_argument("--threads-chars", type=int, help="Hygiene limit for Threads.md; 0 turns it off")
-    settings.add_argument("--exclude-component", action="append", default=[], metavar="COMPONENT",
-                          help="Disable/exclude a managed component or skill (repeatable)")
-    settings.add_argument("--include-component", action="append", default=[], metavar="COMPONENT",
-                          help="Re-enable a previously excluded component (repeatable)")
-    on_off(settings, "--project-context", "Inject scoped project receipt and due tasks at SessionStart")
-    on_off(settings, "--word-cap-warning", "Opt-in PostToolUse split signal for a long note (Claude, Codex, Pi, and Antigravity)")
-    settings.add_argument("--max-words", type=int, help="Word cap for --word-cap-warning (10..100000, default 500)")
-    on_off(settings, "--folder-questions", "Opt-in SessionStart question for a long-quiet top-level folder")
-    on_off(settings, "--promotion", "Opt-in touch log for the doctor's hot/cold folder report")
-    on_off(settings, "--inbox-report", "Opt-in doctor report of notes waiting in top-level inbox folders")
-    settings.add_argument("--inbox-max-items", type=int, help="Inbox report threshold in notes (1..100000, default 10)")
-    settings.add_argument("--inbox-max-days", type=int, help="Inbox report threshold in days (1..3650, default 7)")
-    settings.add_argument("--inbox-folder", action="append",
-                          help="Top-level inbox folder name for the report (repeat for several; replaces the "
-                               "generic name detection; an empty value, --inbox-folder=, returns to it)")
-    settings.add_argument("--index-exclude-dir", action="append", default=[], metavar="NAME",
-                          help="Keep directories with this bare name out of the index, at any depth (repeatable); applied by the next sync")
-    settings.add_argument("--index-include-dir", action="append", default=[], metavar="NAME",
-                          help="Remove a name from the index exclusion list (repeatable)")
-    settings.add_argument("--index-exclude-root-dir", action="append", default=[], metavar="NAME",
-                          help="Keep a top-level directory with this bare name out of the index, at the "
-                               "vault root only (repeatable); applied by the next sync")
-    settings.add_argument("--index-include-root-dir", action="append", default=[], metavar="NAME",
-                          help="Remove a name from the root-only index exclusion list (repeatable)")
-    on_off(settings, "--session-goal", "Remember a short filtered goal in local session state")
-    on_off(settings, "--parallel-sessions", "Opt-in one-line notice when another session is open on this vault")
-    on_off(settings, "--context-dedupe", "Prevent re-injecting already delivered records within the same session (#363)")
-    settings.add_argument("--context-share", choices=("top", "balanced"),
-                          help="Default budget sharing for local context searches: top (default) or balanced (#975)")
-    settings.add_argument("--hermes-attended-platform", action="append", default=[], metavar="PLATFORM",
-                          help="Treat platform as attended/interactive in Hermes (e.g. slack); repeatable")
-    settings.add_argument("--hermes-unattended-platform", action="append", default=[], metavar="PLATFORM",
-                          help="Treat platform as unattended in Hermes (e.g. custom bot); repeatable")
-    flag(settings, "--hermes-reset-platforms", "Reset Hermes platform overrides to defaults")
-    compact = sub.add_parser("companion-compact", help="Move older Last-Session/Threads entries verbatim into a private archive; deletes nothing")
-    flag(compact, "--dry-run", "Report what would move without writing")
-    state_compact = sub.add_parser("state-compact", help="Drop event snapshots past retention and stale temp files "
-                                   "from local state, then VACUUM the index; in the vault it removes only leftover staging "
-                                   "copies of interrupted writes, never a note")
-    flag(state_compact, "--dry-run", "Report what would be removed without writing")
-    trace = sub.add_parser("chat-trace", help="Opt-in short conversation checkpoints; never saves transcripts")
-    trace.add_argument("action", choices=("status", "on", "off", "write", "backfill"))
-    trace.add_argument("--harness", choices=("claude", "codex", "antigravity"))
-    trace.add_argument("--session", help="The 24-character Receipt session value shown by the hook")
-    trace_text = trace.add_mutually_exclusive_group()
-    trace_text.add_argument("--text", help="Explicit short summary; dated paragraph must fit 450 characters")
-    trace_text.add_argument("--file", help="UTF-8 summary file, or - for stdin")
-    flag(trace, "--show", "backfill: print one session's bounded, secret-filtered digest; stores nothing")
-    trace.add_argument("--page", type=int, help="backfill --show: digest page (default 1)")
-    flag(trace, "--skip", "backfill: remember that this session has nothing worth keeping")
-    trace.add_argument("--projects-dir", type=Path,
-                       help="backfill: one explicitly chosen Claude Code project folder instead of this vault's")
-    trace.add_argument("--limit", type=int, help="backfill dry run: pending sessions to list (1-200, default 20)")
-    skill = sub.add_parser("skill-import", help="Import one explicitly chosen skill directory")
-    skill.add_argument("--source", type=Path, required=True)
-    skill.add_argument("--name")
-    flag(skill, "--plan", "Read-only review of the source folder (docs/v3/DIS-PARCALAR.md); imports and writes nothing")
-    ingest = sub.add_parser("ingest", help="Ingest one JSON record or a JSON list")
-    ingest.add_argument("--file", default="-", help="JSON input path, or - for stdin")
-    note = sub.add_parser("note-create", help="Create a semantic Markdown source without overwriting")
-    note.add_argument("--file", default="-", help="JSON {source, text, metadata}")
-    note.add_argument("--idempotency-key", help="Optional retry key (1-128 of A-Z a-z 0-9 _ -), bound to this exact request")
-    note.add_argument("--evidence-ref", action="append", dest="evidence_refs", help="Existing vault source path backing the note; repeatable")
-    note_read = sub.add_parser("note-read", help="Read a human Markdown source and its byte SHA-256")
-    note_read.add_argument("source")
-    flag(note_read, "--sha-only", "Return source, exists and SHA-256 without the note content")
-    flag(note_read, "--must-exist", "Report a missing source as an error (exit 1) instead of exists: false")
-    note_edit = sub.add_parser("note-edit", help="Edit a human Markdown source with an expected SHA-256")
-    note_edit.add_argument("--file", default="-", help="JSON {source, expected_sha256, edits} or new content; - for stdin")
-    note_edit.add_argument("--idempotency-key", help="Optional retry key (1-128 of A-Z a-z 0-9 _ -), bound to this exact request")
-    note_edit.add_argument("--evidence-ref", action="append", dest="evidence_refs", help="Existing vault source path backing the edit; repeatable")
-    homepage = sub.add_parser("homepage-create", help="Create or attach a selected Workspace homepage")
-    homepage.add_argument("--file", default="-", help="JSON {source, expected_sha256, title, project, selections}; - for stdin")
-    task = sub.add_parser("task-create", help="Create and verify an explicit new task")
-    task.add_argument("--file", default="-", help="JSON {source: tasks/name.md, text, metadata: {id,status,owner}}")
-    feedback_p = sub.add_parser("feedback", help="Record feedback (ok, wrong, stale) for a note or source")
-    feedback_p.add_argument("target", nargs="?", help="Note ID, source path, or identifier")
-    feedback_p.add_argument("verdict", nargs="?", choices=["ok", "wrong", "stale"], help="Feedback verdict")
-    flag(feedback_p, "--list", "Read-only: notes with more wrong/stale than ok verdicts that the internal audience may see")
-    feedback_p.add_argument("--session", help="Session identifier or the receipt session value shown by the hook")
 
-    goal = sub.add_parser("goal", help="Inspect or change this session’s opt-in local goal")
-    goal.add_argument("--set", dest="goal_text")
-    goal.add_argument("--session", required=True)
-    goal.add_argument("--harness", required=True, choices=("claude", "codex", "pi"))
-    checkpoint_p = sub.add_parser("checkpoint", help="Execute unified session checkpoint handoff")
-    checkpoint_p.add_argument("--file", default="-", help="JSON checkpoint payload; - for stdin")
-    checkpoint_p.add_argument("--harness", default=None, help="Client harness identifier")
-    checkpoint_p.add_argument("--session", default=None, help="Session identifier")
-    flag(checkpoint_p, "--dry-run", "Plan checkpoint steps without writing")
-    mutation_queue = sub.add_parser("mutation-queue", help="Opt-in local offline mutation queue (off by default; machine-local state)")
-    queue_action = mutation_queue.add_mutually_exclusive_group()
-    flag(queue_action, "--enable", "Turn the queue on for this machine")
-    flag(queue_action, "--disable", "Turn the queue off; queued records are kept")
-    flag(queue_action, "--enqueue", "Enqueue mutation from --file")
-    flag(queue_action, "--list", "List queued mutations")
-    flag(queue_action, "--replay", "Replay pending mutations against vault")
-    flag(queue_action, "--clear-applied", "Clear applied and dismissed mutations from queue")
-    queue_action.add_argument("--retry", metavar="MUTATION_ID", help="Set a reviewed conflict or failed mutation back to pending")
-    queue_action.add_argument("--dismiss", metavar="MUTATION_ID", help="Dismiss a reviewed conflict or failed mutation")
-    mutation_queue.add_argument("--status", choices=["pending", "applied", "conflict", "failed", "dismissed"], help="Filter status for --list")
-    mutation_queue.add_argument("--file", default="-", help="JSON {action, source, payload, mutation_id?} for --enqueue, or - for stdin")
-    devices = sub.add_parser("devices", help="Opt-in staged multi-device layout (off by default): detect, plan, apply, sync-once")
-    devices_action = devices.add_mutually_exclusive_group()
-    flag(devices_action, "--detect", "Describe this machine and the levels it is ready for; writes nothing")
-    flag(devices_action, "--plan", "Show what --apply would store and the steps left to you; writes nothing")
-    flag(devices_action, "--apply", "Store the chosen level in the runtime state; writes nothing in the vault")
-    flag(devices_action, "--sync-once", "Run one bounded Git fetch/rebase + local sync turn (computers level only)")
-    devices.add_argument("--level", choices=["solo", "phone", "computers"], help="solo: one computer; phone: + phone/tablet via file sync; computers: multiple computers via Git")
-    devices.add_argument("--phone-sync", choices=["icloud", "obsidian-sync", "other"], help="How the phone sees the vault")
-    flag(devices, "--push", "With --sync-once: push local commits after a clean rebase and local sync")
-    context = sub.add_parser("context", help="Retrieve source-backed shared context")
-    flag(context, "--compact-json", "Compact UTF-8 JSON with the fields a prompt gets; without it the index fields come too")
-    context.add_argument("query", nargs="?", help="Query; alternatively use --file")
-    flag(context, "--near-name", "Expand a missing word to a unique nearby title or alias in local context")
-    context.add_argument("--also", action="append", metavar="QUERY",
-                         help="Search one additional wording in the same local scope and alternate unique results")
-    context.add_argument("--file", help="JSON retrieval arguments, or - for stdin")
-    context.add_argument("--harness", choices=RECEIPT_HARNESSES, default="codex")
-    context.add_argument("--project")
-    context.add_argument("--audience", choices=("internal", "public"), default="internal")
-    context.add_argument("--status", action="append", dest="statuses")
-    context.add_argument("--limit", type=int, default=None)
-    context.add_argument("--budget-chars", type=int, default=8000)
-    flag(context, "--no-sync", "Read an existing index without writing to the vault or runtime")
-    flag(context, "--strip-fillers", "Drop Turkish question wrappers in local context searches")
-    context.add_argument("--share", choices=("top", "balanced"), default=None,
-                         help="Budget sharing across matched records in local context: top (default) or balanced")
-    context.add_argument("--list", action="store_true", dest="list_mode", help="Return a compact candidate list with short matching snippets instead of full note bodies")
-    flag(context, "--jev", "Explicit optional remote advisor; requires state/jev.json and --project")
-    review = sub.add_parser("jev-review", help="Advisory source review; never saves or approves a candidate")
-    review.add_argument("--file", required=True, help="JSON proposal (maximum 24,000 characters)")
-    review.add_argument("--project", required=True)
-    memory = sub.add_parser("jev-memory", help="Optional typed memory triage; never writes or approves")
-    memory.add_argument("--file", required=True, help="Source-backed JSON proposal, optional prior_record_ids (max 4)")
-    memory.add_argument("--project", required=True)
-    jev = sub.add_parser("jev", help="Read or set the optional remote advisor; never accepts a key")
-    jev.add_argument("mode", choices=("status", "off", "shadow", "on"))
-    jev.add_argument("--enable", action="append", choices=JEV_FEATURES, default=[])
-    jev.add_argument("--disable", action="append", choices=JEV_FEATURES, default=[])
-    # Attached afterwards: Python 3.14 expands help during add_argument, which would load the client.
-    provider_option = jev.add_argument("--provider", metavar="PROVIDER")
-    provider_option.choices = JEV_PROVIDERS
-    provider_option.help = ("Choose explicitly: %(choices)s. Keys never select a provider. "
-                            "Unmeasured models run in shadow even with jev on.")
-    jev.add_argument("--base-url", dest="base_url",
-                     help="Laya loopback URL or OpenAI-compatible API base URL (include /v1 if required)")
-    jev.add_argument("--model", metavar="MODEL",
-                     help="Laya checkpoint, OpenRouter Jev, Google gemini-decision-2 or gemini-decision-1, "
-                     "OpenAI, Anthropic, or the model ID accepted by your OpenAI-compatible service")
-    flag(jev, "--check", "with status: one GET /health to the local Laya server")
-    jev_audit = sub.add_parser("jev-audit", help="Configure auto_context per-note audit logging (local, opt-in)")
-    jev_audit.add_argument("mode", choices=("status", "on", "off"), help="Enable, disable, or show audit status")
-    flag(jev_audit, "--include-scores", "Include per-note scores in audit log")
-    flag(jev_audit, "--no-include-scores", "Exclude per-note scores from audit log")
-    flag(jev_audit, "--include-topical", "Include topical gate score in audit log")
-    flag(jev_audit, "--no-include-topical", "Exclude topical gate score from audit log")
-    answer = sub.add_parser("jev-answer", help="Advisory answer claim verification against exact source quotes")
-    answer.add_argument("--file", required=True, help="JSON list of claims (maximum 32,000 characters)")
-    answer.add_argument("--project", required=True)
-    preview = sub.add_parser("receipt-forget-preview", help="Inspect one receipt's local footprint (read-only)")
-    forget = sub.add_parser("receipt-forget", help="Preview one receipt or explicitly forget it")
-    action = forget.add_mutually_exclusive_group()
-    flag(action, "--dry-run", "Inspect without changing anything (default)")
-    flag(action, "--apply", "Forget the selected receipt and refresh generated views")
-    for command_parser in (preview, forget):
-        selector = command_parser.add_mutually_exclusive_group(required=True)
-        selector.add_argument("--event-id", help="Exact receipt event identifier")
-        selector.add_argument("--hash", help="64-digit SHA-256 receipt filename stem")
-    receipt = sub.add_parser("receipt", help="Submit an idempotent source-linked receipt")
-    receipt.add_argument("--file", help="JSON input path, or - for stdin (default without receipt flags)")
-    receipt.add_argument("--harness", choices=RECEIPT_HARNESSES, default=None)
-    receipt.add_argument("--event-id", help="Required receipt event identifier in flag mode")
-    receipt.add_argument("--summary", help="Receipt summary text, preserving literal newlines")
-    receipt.add_argument("--summary-file", type=Path, metavar="PATH", help="Read the receipt summary from a UTF-8 file")
-    receipt.add_argument("--evidence", choices=["none"], help="Explicitly declare work outside the vault")
-    receipt.add_argument("--reason", help="A short reason for outside-vault work")
-    receipt.add_argument("--ref", action="append", help="Vault-relative source path; repeat for multiple refs")
-    receipt.add_argument("--link", action="append",
-                         help="External result as an http(s) URL (pull request, published page); repeatable, never a vault source")
-    receipt.add_argument("--session", help="Optional session identifier")
-    update = sub.add_parser("task-update", help="Update task with expected revision")
-    update.add_argument("--file", default="-", help="JSON {id, expected_revision, changes}")
-    history = sub.add_parser("history", help="Read ordered revision snapshots for a record")
-    history.add_argument("record_id")
-    for report in (recap, history, journey):
-        report.add_argument("--no-wait", action="store_true",
-                            help="Fail immediately on a busy SQLite index instead of waiting for the lock")
-    writes = sub.add_parser("session-writes", help="Read-only: sources a client session wrote, or sessions that wrote a source")
-    who = writes.add_mutually_exclusive_group(required=True)
-    who.add_argument("--session", help="Client session ID, hashed as the writer hashes it")
-    who.add_argument("--session-key", help="24-hex session key, as receipts and the write log show it")
-    who.add_argument("--harness", choices=tuple(WRITE_LOG_ENV),
-                     help="This client's own session from the environment")
-    who.add_argument("--source", help="Vault-relative note path: every session that wrote it")
-    writes.add_argument("--client", help="With --session or --session-key: only this client's rows (claude, pi, codex, ...)")
-    undo = sub.add_parser("session-undo", help="Preview session note restores and archives; apply only a reviewed plan")
-    undo_mode = undo.add_mutually_exclusive_group()
-    flag(undo_mode, "--plan", "Read-only preview (default)")
-    undo_mode.add_argument("--apply", metavar="PLAN_ID", help="Apply exactly the preview with this digest")
-    undo.add_argument("--note", help="Limit preview or application to this exact source")
-    undo_who = undo.add_mutually_exclusive_group(required=True)
-    undo_who.add_argument("--session", help="Client session ID (hashed as the writer hashes it) or 24-hex Receipt session key")
-    undo_who.add_argument("--session-key", help="24-hex session key, as receipts and the write log show it")
-    undo.add_argument("--client", help="Only this client's rows (required when the key has rows of several clients)")
+    def command(name, about, *options, **settings):
+        made = sub.add_parser(name, help=about, **settings)
+        for add in options if name in typed or not typed else ():  # only the command that was typed needs them
+            add(made)
+        return made
+
+    command("init", "Initialize local state; installs no hooks or services")
+    command("sync", "Reconcile Markdown sources into local state",
+            flag("--full", "Read every source instead of trusting unchanged file signatures"),
+            flag("--recover-views", "Archive conflicting receipt views and regenerate from immutable receipts"),
+            flag("--passages", "Then bring the passage cache up to date (for vaults whose own dispatcher calls hook "
+                 "run prompt-context); slower, meant for the background"))
+    command("recover-views", "Archive conflicting receipt views and regenerate from immutable receipts")
+    command("skill-sync", "Reconcile project-local shared skills")
+    command("doctor", "Read local hook health and pending metadata counts",
+            choice("--harness", HOOK_CLIENTS, "Target client for read-only --query project-rule diagnosis"),
+            option("--query", "Sample prompt to diagnose project-rule matching and budget fit without saving or calling any model"))
+    command("parts", "Read-only list of the parts Beyin writes into this vault and their on/off state")
+    command("rehber", "Print the beyin skill's steps for a job: beyin.py rehber <name>; no name lists them")
+    command("scheduled-check", "Sync then doctor for an OS scheduler you set up; no model call, no service",
+            flag("--notify", "Opt-in OS notification when the result changes; issue kinds and counts only"))
+    command("hook", "Run an individual read-only hook job",
+            choice("action", ("run",)), choice("job", ("prompt-context",)),
+            choice("--harness", HOOK_CLIENTS, required=True),
+            number("--budget-ms", "Remaining time in milliseconds"))
+    command("hook-reconcile", "Reconcile stale hook paths with backup",
+            flag("--force", "Reconcile hook paths even if not reported stale, and replace a state pin and Windows "
+                 "commands that belong to another operating system"))
+    no_wait = flag("--no-wait", "Fail immediately on a busy SQLite index instead of waiting for the lock")
+    recap = command(
+        "recap", "Read recent source-linked outcomes without a model call",
+        number("--days", "Bugün dahil gün sayısı (1 ile 366). Günler --human ile yerel saate, JSON çıktısında "
+               "UTC'ye göre sayılır. --since veya --until ile birlikte kullanılamaz."),
+        number("--limit", "Maximum recent receipts to return (1..100)", default=20),
+        option("--since", "Explicit range start: YYYY-MM-DD (local calendar day, as daily/v3 is named) or an "
+               "ISO 8601 timestamp with Z or a UTC offset", type=recap_bound, metavar="DATE"),
+        option("--until", "Explicit range end, inclusive: YYYY-MM-DD covers that whole local day; without "
+               "--since there is no lower bound", type=recap_bound, metavar="DATE"),
+        flag("--human", "Plain-language Turkish daily summary (defaults to --days 1 unless specified)"), no_wait,
+        description="Aralık belirtmezseniz beyin.py bugün yerel saate göre yalnızca bugünü gösterir. "
+                    "beyin.py recap ise --human ile bugünü, JSON çıktısında son 7 UTC gününü gösterir.")
+    recap.set_defaults(usage_error=recap.error)  # cross-flag checks in main() report with recap's own usage
+    command("journey", "Monthly counts of records with verifiable dates and sources; --write publishes a private aggregate page",
+            number("--months", "Optional number of recent local calendar months to include (1..120)"),
+            flag("--details", "Show dated concept titles and first observed project/tag sources"),
+            flag("--write", "Publish a private aggregate page and private MOC in knowledge/v3"),
+            flag("--human", "Plain-language Turkish monthly summary table"), no_wait)
+    command("triage", "Vault digestion report: inbox items, stale tasks/threads, and weekly knowledge summary",
+            number("--stale-days", "Age threshold for open tasks and Threads ISO date mentions (default: 14)", default=14),
+            number("--digest-days", "Days to look back for knowledge notes and outcomes (default: 7)", default=7))
+    command("audit", "Advisory memory auditor: detect near-duplicates, staleness, and contradictions",
+            option("target", "Specific markdown note to audit against vault memory (optional)", nargs="?"),
+            option("--threshold", "Lexical overlap threshold 0.0..1.0 (default: 0.60)", type=float, default=0.60),
+            number("--min-shared", "Minimum shared topical terms (default: 5)", default=5),
+            number("--limit", "Maximum findings to return (default: 20)", default=20))
+    command("preferences", "Control automatic local checks and injected context",
+            option("--note-language", "Vault note language tag (e.g. en); an empty value (--note-language=) clears it"),
+            choice("--profile", ("normal", "economical", "manual")),
+            on_off("--auto-sync"),
+            number("--interval-minutes"),
+            choice("--context-mode", ("turn", "session", "off")),
+            number("--context-chars"),
+            number("--companion-context-chars",
+                   "Opening context budget (SessionStart, continuity questions), 1000..24000; 0 uses --context-chars"),
+            on_off("--receipt-notice", "Show users a short notice when Stop delivers a missing-receipt reminder"),
+            on_off("--context-fill", "Opt-in reminder at Stop when context tokens exceed threshold; never a preferences key"),
+            number("--context-fill-first", "First threshold in tokens for context-fill reminder (default 150000)"),
+            number("--context-fill-repeat", "Repeat threshold in tokens for context-fill reminder (default 75000)"),
+            on_off("--secret-filter"),
+            choice("--daily-layout", ("flat", "v3", "off"),
+                   "Vault-wide receipt views (default v3, off disables them); applied by the next sync"),
+            choice("--person-template", ("seed", "off"),
+                   "off: install and update no longer create 📋 Templates/Kisi.md (an existing file is kept)"),
+            on_off("--update-notifications"),
+            number("--last-session-chars", "Hygiene limit for Last-Session.md; 0 turns it off"),
+            number("--threads-chars", "Hygiene limit for Threads.md; 0 turns it off"),
+            names("--exclude-component", "COMPONENT", "Disable/exclude a managed component or skill (repeatable)"),
+            names("--include-component", "COMPONENT", "Re-enable a previously excluded component (repeatable)"),
+            on_off("--project-context", "Inject scoped project receipt and due tasks at SessionStart"),
+            on_off("--word-cap-warning", "Opt-in PostToolUse split signal for a long note (Claude, Codex, Pi, and Antigravity)"),
+            number("--max-words", "Word cap for --word-cap-warning (10..100000, default 500)"),
+            on_off("--folder-questions", "Opt-in SessionStart question for a long-quiet top-level folder"),
+            on_off("--promotion", "Opt-in touch log for the doctor's hot/cold folder report"),
+            on_off("--inbox-report", "Opt-in doctor report of notes waiting in top-level inbox folders"),
+            number("--inbox-max-items", "Inbox report threshold in notes (1..100000, default 10)"),
+            number("--inbox-max-days", "Inbox report threshold in days (1..3650, default 7)"),
+            repeated("--inbox-folder", "Top-level inbox folder name for the report (repeat for several; replaces the "
+                     "generic name detection; an empty value, --inbox-folder=, returns to it)"),
+            names("--index-exclude-dir", "NAME", "Keep directories with this bare name out of the index, at any depth "
+                  "(repeatable); applied by the next sync"),
+            names("--index-include-dir", "NAME", "Remove a name from the index exclusion list (repeatable)"),
+            names("--index-exclude-root-dir", "NAME", "Keep a top-level directory with this bare name out of the index, "
+                  "at the vault root only (repeatable); applied by the next sync"),
+            names("--index-include-root-dir", "NAME", "Remove a name from the root-only index exclusion list (repeatable)"),
+            on_off("--session-goal", "Remember a short filtered goal in local session state"),
+            on_off("--parallel-sessions", "Opt-in one-line notice when another session is open on this vault"),
+            on_off("--context-dedupe", "Prevent re-injecting already delivered records within the same session (#363)"),
+            choice("--context-share", ("top", "balanced"),
+                   "Default budget sharing for local context searches: top (default) or balanced (#975)"),
+            names("--hermes-attended-platform", "PLATFORM",
+                  "Treat platform as attended/interactive in Hermes (e.g. slack); repeatable"),
+            names("--hermes-unattended-platform", "PLATFORM",
+                  "Treat platform as unattended in Hermes (e.g. custom bot); repeatable"),
+            flag("--hermes-reset-platforms", "Reset Hermes platform overrides to defaults"),
+            epilog=_preferences_env_epilog(), formatter_class=argparse.RawDescriptionHelpFormatter)
+    command("companion-compact", "Move older Last-Session/Threads entries verbatim into a private archive; deletes nothing",
+            flag("--dry-run", "Report what would move without writing"))
+    command("state-compact", "Drop event snapshots past retention and stale temp files "
+            "from local state, then VACUUM the index; in the vault it removes only leftover staging "
+            "copies of interrupted writes, never a note",
+            flag("--dry-run", "Report what would be removed without writing"))
+    command("chat-trace", "Opt-in short conversation checkpoints; never saves transcripts",
+            choice("action", ("status", "on", "off", "write", "backfill")),
+            choice("--harness", ("claude", "codex", "antigravity")),
+            option("--session", "The 24-character Receipt session value shown by the hook"),
+            one_of(option("--text", "Explicit short summary; dated paragraph must fit 450 characters"),
+                   option("--file", "UTF-8 summary file, or - for stdin")),
+            flag("--show", "backfill: print one session's bounded, secret-filtered digest; stores nothing"),
+            number("--page", "backfill --show: digest page (default 1)"),
+            flag("--skip", "backfill: remember that this session has nothing worth keeping"),
+            option("--projects-dir", "backfill: one explicitly chosen Claude Code project folder instead of this vault's", type=Path),
+            number("--limit", "backfill dry run: pending sessions to list (1-200, default 20)"))
+    command("skill-import", "Import one explicitly chosen skill directory",
+            option("--source", type=Path, required=True), option("--name"),
+            flag("--plan", "Read-only review of the source folder (docs/v3/DIS-PARCALAR.md); imports and writes nothing"))
+    command("ingest", "Ingest one JSON record or a JSON list", request_file("JSON input path, or - for stdin"))
+    retry_key = option("--idempotency-key", "Optional retry key (1-128 of A-Z a-z 0-9 _ -), bound to this exact request")
+    command("note-create", "Create a semantic Markdown source without overwriting",
+            request_file("JSON {source, text, metadata}"), retry_key,
+            repeated("--evidence-ref", "Existing vault source path backing the note; repeatable", dest="evidence_refs"))
+    command("note-read", "Read a human Markdown source and its byte SHA-256", option("source"),
+            flag("--sha-only", "Return source, exists and SHA-256 without the note content"),
+            flag("--must-exist", "Report a missing source as an error (exit 1) instead of exists: false"))
+    command("note-edit", "Edit a human Markdown source with an expected SHA-256",
+            request_file("JSON {source, expected_sha256, edits} or new content; - for stdin"), retry_key,
+            repeated("--evidence-ref", "Existing vault source path backing the edit; repeatable", dest="evidence_refs"))
+    command("homepage-create", "Create or attach a selected Workspace homepage",
+            request_file("JSON {source, expected_sha256, title, project, selections}; - for stdin"))
+    command("task-create", "Create and verify an explicit new task",
+            request_file("JSON {source: tasks/name.md, text, metadata: {id,status,owner}}"))
+    command("feedback", "Record feedback (ok, wrong, stale) for a note or source",
+            option("target", "Note ID, source path, or identifier", nargs="?"),
+            choice("verdict", ("ok", "wrong", "stale"), "Feedback verdict", nargs="?"),
+            flag("--list", "Read-only: notes with more wrong/stale than ok verdicts that the internal audience may see"),
+            option("--session", "Session identifier or the receipt session value shown by the hook"))
+    command("goal", "Inspect or change this session’s opt-in local goal",
+            option("--set", dest="goal_text"), option("--session", required=True),
+            choice("--harness", ("claude", "codex", "pi"), required=True))
+    command("checkpoint", "Execute unified session checkpoint handoff",
+            request_file("JSON checkpoint payload; - for stdin"),
+            option("--harness", "Client harness identifier"), option("--session", "Session identifier"),
+            flag("--dry-run", "Plan checkpoint steps without writing"))
+    command("mutation-queue", "Opt-in local offline mutation queue (off by default; machine-local state)",
+            one_of(flag("--enable", "Turn the queue on for this machine"),
+                   flag("--disable", "Turn the queue off; queued records are kept"),
+                   flag("--enqueue", "Enqueue mutation from --file"),
+                   flag("--list", "List queued mutations"),
+                   flag("--replay", "Replay pending mutations against vault"),
+                   flag("--clear-applied", "Clear applied and dismissed mutations from queue"),
+                   option("--retry", "Set a reviewed conflict or failed mutation back to pending", metavar="MUTATION_ID"),
+                   option("--dismiss", "Dismiss a reviewed conflict or failed mutation", metavar="MUTATION_ID")),
+            choice("--status", ("pending", "applied", "conflict", "failed", "dismissed"), "Filter status for --list"),
+            request_file("JSON {action, source, payload, mutation_id?} for --enqueue, or - for stdin"))
+    command("devices", "Opt-in staged multi-device layout (off by default): detect, plan, apply, sync-once",
+            one_of(flag("--detect", "Describe this machine and the levels it is ready for; writes nothing"),
+                   flag("--plan", "Show what --apply would store and the steps left to you; writes nothing"),
+                   flag("--apply", "Store the chosen level in the runtime state; writes nothing in the vault"),
+                   flag("--sync-once", "Run one bounded Git fetch/rebase + local sync turn (computers level only)")),
+            choice("--level", ("solo", "phone", "computers"), "solo: one computer; phone: + phone/tablet via file sync; "
+                   "computers: multiple computers via Git"),
+            choice("--phone-sync", ("icloud", "obsidian-sync", "other"), "How the phone sees the vault"),
+            flag("--push", "With --sync-once: push local commits after a clean rebase and local sync"))
+    command("context", "Retrieve source-backed shared context",
+            flag("--compact-json", "Compact UTF-8 JSON with the fields a prompt gets; without it the index fields come too"),
+            option("query", "Query; alternatively use --file", nargs="?"),
+            flag("--near-name", "Expand a missing word to a unique nearby title or alias in local context"),
+            repeated("--also", "Search one additional wording in the same local scope and alternate unique results", metavar="QUERY"),
+            option("--file", "JSON retrieval arguments, or - for stdin"),
+            choice("--harness", RECEIPT_HARNESSES, default="codex"),
+            option("--project"),
+            choice("--audience", ("internal", "public"), default="internal"),
+            repeated("--status", dest="statuses"),
+            number("--limit"),
+            number("--budget-chars", default=8000),
+            flag("--no-sync", "Read an existing index without writing to the vault or runtime"),
+            flag("--strip-fillers", "Drop Turkish question wrappers in local context searches"),
+            choice("--share", ("top", "balanced"),
+                   "Budget sharing across matched records in local context: top (default) or balanced"),
+            flag("--list", "Return a compact candidate list with short matching snippets instead of full note bodies",
+                 dest="list_mode"),
+            flag("--jev", "Explicit optional remote advisor; requires state/jev.json and --project"))
+    project = option("--project", required=True)
+    command("jev-review", "Advisory source review; never saves or approves a candidate",
+            option("--file", "JSON proposal (maximum 24,000 characters)", required=True), project)
+    command("jev-memory", "Optional typed memory triage; never writes or approves",
+            option("--file", "Source-backed JSON proposal, optional prior_record_ids (max 4)", required=True), project)
+
+    def provider(jev):
+        # Attached afterwards: Python 3.14 expands help during add_argument, which would load the client.
+        made = jev.add_argument("--provider", metavar="PROVIDER")
+        made.choices = JEV_PROVIDERS
+        made.help = ("Choose explicitly: %(choices)s. Keys never select a provider. "
+                     "Unmeasured models run in shadow even with jev on.")
+
+    command("jev", "Read or set the optional remote advisor; never accepts a key",
+            choice("mode", ("status", "off", "shadow", "on")),
+            repeated("--enable", choices=JEV_FEATURES, default=[]),
+            repeated("--disable", choices=JEV_FEATURES, default=[]),
+            provider,
+            option("--base-url", "Laya loopback URL or OpenAI-compatible API base URL (include /v1 if required)"),
+            option("--model", "Laya checkpoint, OpenRouter Jev, Google gemini-decision-2 or gemini-decision-1, "
+                   "OpenAI, Anthropic, or the model ID accepted by your OpenAI-compatible service", metavar="MODEL"),
+            flag("--check", "with status: one GET /health to the local Laya server"))
+    command("jev-audit", "Configure auto_context per-note audit logging (local, opt-in)",
+            choice("mode", ("status", "on", "off"), "Enable, disable, or show audit status"),
+            flag("--include-scores", "Include per-note scores in audit log"),
+            flag("--no-include-scores", "Exclude per-note scores from audit log"),
+            flag("--include-topical", "Include topical gate score in audit log"),
+            flag("--no-include-topical", "Exclude topical gate score from audit log"))
+    command("jev-answer", "Advisory answer claim verification against exact source quotes",
+            option("--file", "JSON list of claims (maximum 32,000 characters)", required=True), project)
+    one_receipt = one_of(option("--event-id", "Exact receipt event identifier"),
+                         option("--hash", "64-digit SHA-256 receipt filename stem"), required=True)
+    command("receipt-forget-preview", "Inspect one receipt's local footprint (read-only)", one_receipt)
+    command("receipt-forget", "Preview one receipt or explicitly forget it",
+            one_of(flag("--dry-run", "Inspect without changing anything (default)"),
+                   flag("--apply", "Forget the selected receipt and refresh generated views")), one_receipt)
+    command("receipt", "Submit an idempotent source-linked receipt",
+            option("--file", "JSON input path, or - for stdin (default without receipt flags)"),
+            choice("--harness", RECEIPT_HARNESSES),
+            option("--event-id", "Required receipt event identifier in flag mode"),
+            option("--summary", "Receipt summary text, preserving literal newlines"),
+            option("--summary-file", "Read the receipt summary from a UTF-8 file", type=Path, metavar="PATH"),
+            choice("--evidence", ("none",), "Explicitly declare work outside the vault"),
+            option("--reason", "A short reason for outside-vault work"),
+            repeated("--ref", "Vault-relative source path; repeat for multiple refs"),
+            repeated("--link", "External result as an http(s) URL (pull request, published page); repeatable, never a vault source"),
+            option("--session", "Optional session identifier"))
+    command("task-update", "Update task with expected revision", request_file("JSON {id, expected_revision, changes}"))
+    command("history", "Read ordered revision snapshots for a record", option("record_id"), no_wait)
+    session_key = option("--session-key", "24-hex session key, as receipts and the write log show it")
     # Like context: the CLI never serves the private audience.
-    undo.add_argument("--audience", choices=["public", "internal"], default="internal",
-                      help="Leave out notes above this visibility (default internal)")
-    writes.add_argument("--audience", choices=["public", "internal"], default="internal",
-                        help="Leave out notes above this visibility (default internal)")
-    pscope = sub.add_parser("project-scope", help="Manage folder project scopes in .beyin-projects.json")
-    pscope.add_argument("action", choices=["list", "add", "remove", "prune"], nargs="?", default="list",
-                        help="Action to perform: list, add, remove, prune")
-    pscope.add_argument("--folder", help="Vault-relative folder path")
-    pscope.add_argument("--project", help="Project identifier for the folder")
-    pscope.add_argument("--shared-unscoped", choices=["on", "off"],
-                        help="add only: toggle whether unassigned notes are visible in project scope")
-    selftest_parser = sub.add_parser("selftest", help="Run vault-local read-only retrieval self-test")
-    selftest_parser.add_argument("--questions", type=Path, help="Questions JSON path inside vault (default knowledge/v3/selftest.json)")
-    selftest_parser.add_argument("--limit", type=int, default=5, help="Candidate retrieval limit (default 5)")
-    selftest_parser.add_argument("--mode", choices=("candidates", "context"), default="candidates")
-    selftest_parser.add_argument("--budget", type=int, help="Context-mode character budget (default 8000)")
-    selftest_parser.add_argument("--audience", choices=("internal", "public"), default="internal", help="Retrieval audience")
-    selftest_parser.add_argument("--add-question", help="Add a test query")
-    selftest_parser.add_argument("--source", help="Vault-relative source note for --add-question")
-    selftest_parser.add_argument("--sentence", help="Optional expected sentence snippet for --add-question")
-    ingest_server = sub.add_parser("ingest-server", help="Local-first HTTP ingest server for mobile captures")
-    ingest_server.add_argument("--host", default="127.0.0.1", help="Host interface to bind (default 127.0.0.1)")
-    ingest_server.add_argument("--port", type=int, default=8484, help="Port to listen on (default 8484)")
-    ingest_server.add_argument("--token-file", dest="token", type=ingest_token_file, metavar="PATH",
-                               help="Read the Bearer token from a private file (created with a random token "
-                                    "if missing), or from stdin with '-'; BEYIN_INGEST_TOKEN also works")
-    ingest_server.add_argument("--token", dest="token", type=ingest_token_on_argv, metavar="TOKEN",
-                               help="Works, with a warning: other local accounts can read the command line; "
-                                    "prefer --token-file or BEYIN_INGEST_TOKEN")
-    bridge = sub.add_parser("bridge", help="Manage global lifecycle bridge configuration")
-    bridge.add_argument("--harness", choices=("claude", "codex", "antigravity", "opencode", "openbot"), required=True)
-    bridge.add_argument("--project-root", type=Path, action="append", help="Project root to bridge (repeatable)")
-    bridge.add_argument("--openbot-db", type=Path, help="Inspect an explicit offline, standalone OpenBot SQLite snapshot")
-    flag(bridge, "--install", "Install global bridge hooks")
-    flag(bridge, "--uninstall", "Uninstall global bridge hooks")
-    flag(bridge, "--print-config", "Print global hook JSON without installing")
-    bridge.add_argument("--event", choices=("SessionStart", "Stop", "PreCompact", "SessionEnd", "UserPromptSubmit"), action="append")
-    bridge.add_argument("--context-chars", type=int, default=1500)
-    flag(bridge, "--replace", "Overwrite an existing global bridge owned by another vault")
-    observation = sub.add_parser("observation", help="Keep what the user showed in a session, or write the user's decision on it as a note")
-    observation.add_argument("action", choices=("add", "list", "approve", "reject"))
-    observation.add_argument("id", nargs="?", help="approve/reject: the observation id that list shows")
-    observation.add_argument("--session", help="add: the Receipt session value of the hook, or the client session ID")
-    observation.add_argument("--harness", choices=RECEIPT_HARNESSES, help="add without --session: this client's session from the environment")
-    observation.add_argument("--type", dest="observation_type", choices=("tendency", "reaction", "correction"))
-    observation.add_argument("--text", help="add: your one-line reading of what the user showed (1-300 characters)")
-    observation.add_argument("--quote", help="add: the user's exact words of this session (1-500 characters)")
-    observation.add_argument("--reason", help="reject: why the user said no")
-    observation.add_argument("--confirm", help="approve: the code that list shows beside the reading and quote the user said yes to")
-    flag(observation, "--all", "list: also observations that have a decision")
-    learn = sub.add_parser("learn", help="Stage or inspect learning candidates before distillation (RFC #368)")
-    learn.add_argument("--candidate", help="Candidate learning content text")
-    learn.add_argument("--source", default=None, help="Source file or note path linking to this learning")
-    learn.add_argument("--scope", default=None, help="Scope of the learning: global or project name")
-    learn.add_argument("--session", default="", help="Session ID associated with candidate")
-    flag(learn, "--list", "List active candidates; --session limits the list to that session")
-    flag(learn, "--review", "Read recent, source-checked receipt learning gaps without changing the vault or ledger")
-    learn.add_argument("--resolve", choices=("distilled", "discarded"), default=None,
-                       help="Resolve session candidates as distilled or discarded, optionally restricted to the exact --scope and --source")
-    flag(learn, "--all", "When resolving or listing, apply across all sessions")
-    ws = sub.add_parser("workspace", help="Unified workspace registry management (RFC #368 P0-C)")
-    ws.add_argument("action", choices=["list", "create", "inspect", "connect", "disconnect", "archive", "unarchive", "plan", "provision"],
-                    nargs="?", default="list",
-                    help="Workspace action to perform (default: list)")
-    ws.add_argument("workspace_id", nargs="?", default=None, help="Workspace identifier")
-    ws.add_argument("--id", dest="explicit_id", default=None, help="Workspace identifier (flag form)")
-    ws.add_argument("--name", help="Workspace display name")
-    ws.add_argument("--kind", default=None, help="Workspace domain kind (software, learning, career, etc.)")
-    ws.add_argument("--description", help="Workspace purpose or description")
-    ws.add_argument("--rules", help="Initial custom workspace rules text for Kurallar.md")
-    ws.add_argument("--source", help="Vault-relative source folder path to connect/disconnect")
-    flag(ws, "--dry-run", "Preview workspace provisioning without making changes")
-    flag(ws, "--all", "Include archived workspaces in listing")
-    lint_parser = sub.add_parser("lint", help="Lint vault markdown notes for broken wikilinks and orphans (RFC #368 P0-E)")
-    lint_parser.add_argument("--folder", default=None, help="Vault-relative folder to lint (default: entire vault)")
-    moc_parser = sub.add_parser("moc", help="Generate or update Obsidian Map of Content (MOC) note (RFC #368 P0-E)")
-    moc_parser.add_argument("--folder", default="knowledge", help="Vault-relative folder for MOC (default: knowledge)")
-    moc_parser.add_argument("--file", default="MOC.md", help="Filename of MOC (default: MOC.md)")
+    audience = choice("--audience", ("public", "internal"), "Leave out notes above this visibility (default internal)",
+                      default="internal")
+    command("session-writes", "Read-only: sources a client session wrote, or sessions that wrote a source",
+            one_of(option("--session", "Client session ID, hashed as the writer hashes it"), session_key,
+                   choice("--harness", tuple(WRITE_LOG_ENV), "This client's own session from the environment"),
+                   option("--source", "Vault-relative note path: every session that wrote it"), required=True),
+            option("--client", "With --session or --session-key: only this client's rows (claude, pi, codex, ...)"), audience)
+    command("session-undo", "Preview session note restores and archives; apply only a reviewed plan",
+            one_of(flag("--plan", "Read-only preview (default)"),
+                   option("--apply", "Apply exactly the preview with this digest", metavar="PLAN_ID")),
+            option("--note", "Limit preview or application to this exact source"),
+            one_of(option("--session", "Client session ID (hashed as the writer hashes it) or 24-hex Receipt session key"),
+                   session_key, required=True),
+            option("--client", "Only this client's rows (required when the key has rows of several clients)"), audience)
+    command("project-scope", "Manage folder project scopes in .beyin-projects.json",
+            choice("action", ("list", "add", "remove", "prune"), "Action to perform: list, add, remove, prune",
+                   nargs="?", default="list"),
+            option("--folder", "Vault-relative folder path"),
+            option("--project", "Project identifier for the folder"),
+            on_off("--shared-unscoped", "add only: toggle whether unassigned notes are visible in project scope"))
+    command("selftest", "Run vault-local read-only retrieval self-test",
+            option("--questions", "Questions JSON path inside vault (default knowledge/v3/selftest.json)", type=Path),
+            number("--limit", "Candidate retrieval limit (default 5)", default=5),
+            choice("--mode", ("candidates", "context"), default="candidates"),
+            number("--budget", "Context-mode character budget (default 8000)"),
+            choice("--audience", ("internal", "public"), "Retrieval audience", default="internal"),
+            option("--add-question", "Add a test query"),
+            option("--source", "Vault-relative source note for --add-question"),
+            option("--sentence", "Optional expected sentence snippet for --add-question"))
+    command("ingest-server", "Local-first HTTP ingest server for mobile captures",
+            option("--host", "Host interface to bind (default 127.0.0.1)", default="127.0.0.1"),
+            number("--port", "Port to listen on (default 8484)", default=8484),
+            option("--token-file", "Read the Bearer token from a private file (created with a random token "
+                   "if missing), or from stdin with '-'; BEYIN_INGEST_TOKEN also works",
+                   dest="token", type=ingest_token_file, metavar="PATH"),
+            option("--token", "Works, with a warning: other local accounts can read the command line; "
+                   "prefer --token-file or BEYIN_INGEST_TOKEN", type=ingest_token_on_argv, metavar="TOKEN"))
+    command("bridge", "Manage global lifecycle bridge configuration",
+            choice("--harness", ("claude", "codex", "antigravity", "opencode", "openbot"), required=True),
+            repeated("--project-root", "Project root to bridge (repeatable)", type=Path),
+            option("--openbot-db", "Inspect an explicit offline, standalone OpenBot SQLite snapshot", type=Path),
+            flag("--install", "Install global bridge hooks"),
+            flag("--uninstall", "Uninstall global bridge hooks"),
+            flag("--print-config", "Print global hook JSON without installing"),
+            repeated("--event", choices=("SessionStart", "Stop", "PreCompact", "SessionEnd", "UserPromptSubmit")),
+            number("--context-chars", default=1500),
+            flag("--replace", "Overwrite an existing global bridge owned by another vault"))
+    command("observation", "Keep what the user showed in a session, or write the user's decision on it as a note",
+            choice("action", ("add", "list", "approve", "reject")),
+            option("id", "approve/reject: the observation id that list shows", nargs="?"),
+            option("--session", "add: the Receipt session value of the hook, or the client session ID"),
+            choice("--harness", RECEIPT_HARNESSES, "add without --session: this client's session from the environment"),
+            choice("--type", ("tendency", "reaction", "correction"), dest="observation_type"),
+            option("--text", "add: your one-line reading of what the user showed (1-300 characters)"),
+            option("--quote", "add: the user's exact words of this session (1-500 characters)"),
+            option("--reason", "reject: why the user said no"),
+            option("--confirm", "approve: the code that list shows beside the reading and quote the user said yes to"),
+            flag("--all", "list: also observations that have a decision"))
+    command("learn", "Stage or inspect learning candidates before distillation (RFC #368)",
+            option("--candidate", "Candidate learning content text"),
+            option("--source", "Source file or note path linking to this learning"),
+            option("--scope", "Scope of the learning: global or project name"),
+            option("--session", "Session ID associated with candidate", default=""),
+            flag("--list", "List active candidates; --session limits the list to that session"),
+            flag("--review", "Read recent, source-checked receipt learning gaps without changing the vault or ledger"),
+            choice("--resolve", ("distilled", "discarded"),
+                   "Resolve session candidates as distilled or discarded, optionally restricted to the exact --scope and --source"),
+            flag("--all", "When resolving or listing, apply across all sessions"))
+    command("workspace", "Unified workspace registry management (RFC #368 P0-C)",
+            choice("action", ("list", "create", "inspect", "connect", "disconnect", "archive", "unarchive", "plan", "provision"),
+                   "Workspace action to perform (default: list)", nargs="?", default="list"),
+            option("workspace_id", "Workspace identifier", nargs="?"),
+            option("--id", "Workspace identifier (flag form)", dest="explicit_id"),
+            option("--name", "Workspace display name"),
+            option("--kind", "Workspace domain kind (software, learning, career, etc.)"),
+            option("--description", "Workspace purpose or description"),
+            option("--rules", "Initial custom workspace rules text for Kurallar.md"),
+            repeated("--source", "Vault-relative folder; repeat for create, plan or provision. Connect/disconnect take one."),
+            flag("--dry-run", "Preview workspace provisioning without making changes"),
+            flag("--all", "Include archived workspaces in listing"))
+    command("lint", "Lint vault markdown notes for broken wikilinks and orphans (RFC #368 P0-E)",
+            option("--folder", "Vault-relative folder to lint (default: entire vault)"))
+    command("moc", "Generate or update Obsidian Map of Content (MOC) note (RFC #368 P0-E)",
+            option("--folder", "Vault-relative folder for MOC (default: knowledge)", default="knowledge"),
+            option("--file", "Filename of MOC (default: MOC.md)", default="MOC.md"))
     return root
 
 
@@ -2668,7 +2554,6 @@ def readable_json(value, **layout):
     characters such as DEL and the C1 range, bidi and other format controls, line separators), lone
     surrogates and what only looks like a plain space or letter (a no-break space, a letter with its mark
     apart: note-edit compares exactly) stay escaped, as ensure_ascii wrote them."""
-    import unicodedata
     text = json.dumps(value, ensure_ascii=False, **layout)
     # A raw line break is the layout's own: inside a string JSON writes it as \n.
     return text.translate({ord(ch): json.dumps(ch)[1:-1] for ch in set(text) - {"\n", " "}
@@ -2696,13 +2581,10 @@ def print_error(error, stream, embedded=False):
     take them. embedded (return_result): the caller's streams stay as they are."""
     if not embedded:
         utf8_output()
-    elif not writes_utf8(stream):
-        print(json.dumps(error, ensure_ascii=True), file=stream)
-        return
     try:
-        print(readable_json(error), file=stream)
+        print((json.dumps if embedded and not writes_utf8(stream) else readable_json)(error), file=stream)
     except UnicodeEncodeError:
-        print(json.dumps(error, ensure_ascii=True), file=stream)
+        print(json.dumps(error), file=stream)
 
 
 def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
@@ -2815,14 +2697,15 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
         # The local web page is the owner's own door, like Yakala: it passes outside_check=False.
         inputs, policy = refuse_outside_secret(args, receipt_flags, vault, state) if outside_check else ({}, None)
 
-        def request_json(filename):
-            return inputs.pop("--file") if "--file" in inputs else read_json(filename)
+        def read_input(option="--file", kind="json"):
+            """An input of this command: what the check above has read, or read now."""
+            return inputs.pop(option) if option in inputs else _read_input(args, kind)
 
         if args.command == "receipt":
             harness = args.harness or "codex"
             if args.harness is None and not receipt_flags:
                 # Reject an invalid JSON harness before opening the writable index.
-                payload = request_json(args.file if args.file is not None else "-")
+                payload = read_input()
                 if isinstance(payload, dict) and "harness" in payload:
                     raw_harness = payload["harness"]
                     if not isinstance(raw_harness, str) or raw_harness not in RECEIPT_HARNESSES:
@@ -2856,13 +2739,16 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             sync.secret_policy = policy
         if writes_source(args) and write_log_client() is not None:
             sync.writes = []
-        store, exit_code = None, 0
+        store, exit_code, database = None, 0, state / "memory.sqlite3"
+
+        def read_store():
+            return load_engine().MemoryStore(state, vault, read_only=True)
+
         if sync is not None:
             store = sync.store
             import beyin_v3 as engine
         else:
             engine = None if context_selftest or skill_plan or args.command in NO_STORE_COMMANDS else load_engine()
-            database = state / "memory.sqlite3"
             doctor_without_index = read_only_doctor and not (database.exists() or database.is_symlink())
             if engine and not doctor_without_index:
                 if args.command != "hook-reconcile":
@@ -2890,10 +2776,10 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                     # Never initialized is reported like a missing index; doctor must not create the schema.
                     elif not read_only_doctor or str(exc) != "read-only runtime is not initialized":
                         raise
-                    if type(exc.__cause__) is sqlite3.DatabaseError and damaged_index(state):
+                    if damaged_index(state, exc.__cause__):
                         doctor_index_damage = exc.__cause__  # named below, with the rebuild step
         if args.command == "bridge":
-            if sum([bool(args.print_config), bool(args.install), bool(args.uninstall)]) > 1:
+            if args.print_config + args.install + args.uninstall > 1:
                 argument_parser.error("--print-config, --install, and --uninstall are mutually exclusive")
             import beyin_v3_bridge as bridge_mod
             events = list(dict.fromkeys(args.event or bridge_mod.EVENTS))
@@ -2904,12 +2790,9 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             if not return_result:  # an embedded call leaves the caller's streams as they are
                 bridge_mod.utf8_result()
             if args.uninstall:
-                if args.harness == "openbot":
-                    if not args.project_root:
-                        argument_parser.error("--project-root is required with --uninstall for openbot")
-                    result = bridge_mod.uninstall_bridge(args.harness, vault=vault, state=state, roots=args.project_root)
-                else:
-                    result = bridge_mod.uninstall_bridge(args.harness, state=state, vault=vault)
+                if args.harness == "openbot" and not args.project_root:
+                    argument_parser.error("--project-root is required with --uninstall for openbot")
+                result = bridge_mod.uninstall_bridge(args.harness, vault=vault, state=state, roots=args.project_root)
             elif args.install:
                 if not args.project_root:
                     argument_parser.error("--project-root is required with --install")
@@ -2952,24 +2835,50 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             from beyin_v3 import sensitive_excluded
             from beyin_v3_bridge import project_context_settings, save_project_context
             from beyin_v3_checkpoint import goal_setting
-            try:
-                import beyin_v3_hermes as hermes_settings
-            except ImportError:
-                hermes_settings = None
-            settings_notices = []
+            import beyin_v3_hermes as hermes_settings
+            settings_notices, planned = [], {}
 
-            def chosen(**options):
+            def chosen(*same, **renamed):
                 """The options the user gave, by the name each has in its file; on and off as booleans."""
-                values = {key: getattr(args, option) for key, option in options.items()}
+                values = {key: getattr(args, option) for key, option in {**dict(zip(same, same)), **renamed}.items()}
                 return {key: {'on': True, 'off': False}.get(value, value) if isinstance(value, str) else value
                         for key, value in values.items() if value is not None}
 
-            def stored(read, name):
-                """The machine-local setting that a change starts from; an invalid file stops before anything is saved."""
-                value, valid = read(state)
-                if not valid:
-                    raise ValueError(name + ' in the runtime state is invalid; fix or remove it first')
-                return value
+            # Machine-local, because an older release rejects a new .beyin-preferences.json key. Each row: the file, how
+            # it is read, checked and saved, and what a damaged one means.
+            local = {
+                'inbox_report': ('inbox-report.json', hygiene.read_inbox_settings, hygiene.check_inbox_settings,
+                                 hygiene.save_inbox_settings, 'gelen kutusu raporu kapalı sayılıyor'),
+                'hygiene': ('hygiene.json', hygiene.read_settings, hygiene.check_settings, hygiene.save_settings,
+                            'tüm hijyen sinyalleri kapalı sayılıyor'),
+                'companion_context': (companion.CONTEXT_FILE, companion.read_context, companion.check_context,
+                                      lambda state, value: companion.save_context(state, **value),
+                                      'oturum başı bağlamı context_chars ile sınırlı'),
+                'companion_limits': ('companion-limits.json', companion.read_limits, companion.check_limits,
+                                     companion.save_limits, None),
+                'context_share': (preferences.CONTEXT_SHARE_FILE, preferences.read_context_share, None,
+                                  preferences.save_context_share, 'bağlam paylaşımı varsayılan (top) olarak kullanılıyor'),
+                'context_fill': (context_fill.CONTEXT_FILL_FILE, context_fill.read_config, context_fill.check_config,
+                                 context_fill.save_config, 'bağlam doluluk hatırlatması kapalı sayılıyor')}
+
+            def plan(name, change):
+                """Check a change to a machine-local setting; an invalid file or value stops before anything is saved."""
+                file, read, check, *_ = local[name]
+                if change:
+                    value, valid = read(state)
+                    if not valid:
+                        raise ValueError(file + ' in the runtime state is invalid; fix or remove it first')
+                    planned[name] = check(dict(value, **change)) if check else change
+
+            def settle(name):
+                """Save the planned change of a machine-local setting, or show the stored value."""
+                file, read, _, save, meaning = local[name]
+                if name in planned:
+                    result[name] = save(state, planned[name])
+                    return
+                result[name], valid = read(state)
+                if not valid and meaning:
+                    result[name + '_notice'] = file + ' geçersiz; ' + meaning + '.'
 
             def sibling_setting(read, option, name):
                 # A damaged file for a setting left alone is named instead of blocking every other change.
@@ -2989,15 +2898,11 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             daily_layout = sibling_setting(preferences.read_daily_layout, 'daily_layout', '.beyin-daily-layout.json')
             person_template = sibling_setting(preferences.read_person_template, 'person_template',
                                               '.beyin-person-template.json')
-            limits = chosen(**{'Last-Session.md': 'last_session_chars', 'Threads.md': 'threads_chars'})
-            hygiene_changes = chosen(word_cap_warning='word_cap_warning', folder_questions='folder_questions',
-                                     promotion='promotion', max_words='max_words')
             inbox_changes = chosen(enabled='inbox_report', max_items='inbox_max_items', max_days='inbox_max_days',
                                    folders='inbox_folder')
-            if inbox_changes:
-                if 'folders' in inbox_changes:
-                    inbox_changes['folders'] = [name for name in inbox_changes['folders'] if name]
-                hygiene.check_inbox_settings(dict(stored(hygiene.read_inbox_settings, 'inbox-report.json'), **inbox_changes))
+            if 'folders' in inbox_changes:
+                inbox_changes['folders'] = [name for name in inbox_changes['folders'] if name]
+            plan('inbox_report', inbox_changes)
             # A name in the built-in privacy filter stays closed whatever the user's lists say.
             filtered_names = list(dict.fromkeys(
                 name for name in (*args.index_include_dir, *args.index_include_root_dir) if sensitive_excluded(name)))
@@ -3011,22 +2916,13 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                            args.index_exclude_root_dir, args.index_include_root_dir)
             if any(index_lists):
                 index_settings.plan_lists(state, vault, *index_lists)
-            if hygiene_changes:
-                hygiene.check_settings(dict(stored(hygiene.read_settings, 'hygiene.json'), **hygiene_changes))
-            if args.companion_context_chars is not None:
-                companion.check_context(dict(stored(companion.read_context, companion.CONTEXT_FILE),
-                                             context_chars=args.companion_context_chars))
-            if limits:
-                companion.check_limits(dict(stored(companion.read_limits, 'companion-limits.json'), **limits))
-            if args.context_share is not None:
-                stored(preferences.read_context_share, preferences.CONTEXT_SHARE_FILE)
-            if args.receipt_notice == 'on':  # as receipt_notice() checks it
-                try:
-                    marker = (Path(state) / 'receipt-notice.enabled').lstat()
-                except FileNotFoundError:
-                    marker = None
-                if marker is not None and (preferences._is_redirected_or_nonregular(marker) or marker.st_size != 0):
-                    raise ValueError('receipt-notice.enabled must be an empty regular file')
+            plan('hygiene', chosen('word_cap_warning', 'folder_questions', 'promotion', 'max_words'))
+            plan('companion_context', chosen(context_chars='companion_context_chars'))
+            plan('companion_limits', chosen(**{'Last-Session.md': 'last_session_chars', 'Threads.md': 'threads_chars'}))
+            plan('context_share', args.context_share)
+            if (args.receipt_notice == 'on' and os.path.lexists(state / 'receipt-notice.enabled')
+                    and not preferences.receipt_notice(state)):  # as saving it would find
+                raise ValueError('receipt-notice.enabled must be an empty regular file')
             # Options default to None, False or an empty list; zero and an empty string are explicit values.
             changing = any(value is not None and value is not False and value != []
                            for key, value in vars(args).items() if key not in ('command', 'vault', 'state', 'json'))
@@ -3045,23 +2941,20 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             for key, option in (('first_threshold', '--context-fill-first'), ('repeat_threshold', '--context-fill-repeat')):
                 if not 1000 <= fill_changes.get(key, 1000) <= 1000000:
                     raise ValueError(option + ' must be between 1000 and 1000000')
-            if fill_changes:
-                fill_changes = dict(stored(context_fill.read_config, context_fill.CONTEXT_FILL_FILE), **fill_changes)
-                context_fill.check_config(fill_changes)
+            plan('context_fill', fill_changes)
             # These four switches also repair a damaged file (#1770), kept aside before the first state write.
             hermes_given = args.hermes_attended_platform or args.hermes_unattended_platform or args.hermes_reset_platforms
             damaged = [preferences.damaged_switch(state, name, read) for given, name, read in (
                 (args.parallel_sessions, parallel.SETTINGS_FILE, parallel.read_settings),
                 (args.context_dedupe, dedupe.SETTINGS_FILE, dedupe.read_file),
                 (args.project_context, 'project-context.json', project_context_settings)) if given is not None]
-            if hermes_given and hermes_settings:
+            if hermes_given:
                 damaged.append(preferences.damaged_switch(state, hermes_settings.SETTINGS_FILE,
                                                           hermes_settings.read_platforms))
-            changes = chosen(interval_minutes='interval_minutes', context_mode='context_mode', context_chars='context_chars',
-                             auto_sync='auto_sync', secret_filter='secret_filter')
+            changes = chosen('interval_minutes', 'context_chars', 'auto_sync', 'secret_filter')
             if args.context_mode is not None:
                 changes['context_mode'] = args.context_mode  # its 'off' is a mode, not a switch
-            exclusion_notice = None
+            exclusion_notice = current_excluded = None
             if args.exclude_component or args.include_component:
                 exclude_args = [name.replace('\\', '/') for name in args.exclude_component]
                 include_args = [name.replace('\\', '/') for name in args.include_component]
@@ -3078,7 +2971,7 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             set_aside = settings = None
             opening_was_default = companion.default_opening(state, vault)
             try:
-                if args.profile and hasattr(preferences, 'replace_invalid'):
+                if args.profile:
                     # A whole profile replaces a damaged file, which is kept beside it until the new values are
                     # written. Its secret filter choice survives when readable; an unknown one becomes on.
                     settings, set_aside = preferences.replace_invalid(vault, changes, args.profile)
@@ -3093,20 +2986,11 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                     if path.is_file() and not path.is_symlink():  # a profile replaces only a plain file
                         exc.beyin_hint = DAMAGED_REPAIRS['.beyin-preferences.json']
                 raise
-            if args.exclude_component or args.include_component:  # saved only after every value above is valid
+            if current_excluded is not None:  # saved only after every value above is valid
                 result_excluded = exclusions.save_exclusions(vault, current_excluded)
             result = {'status': 'saved' if changing else 'current',
                       'preferences': settings, 'excluded_components': result_excluded,
                       'model_calls': False, 'timer_installed': False}
-
-            def save_or_read(name, change, save, read, notice):
-                """Store a changed machine-local setting, or show the stored one and say when its file is damaged."""
-                if change:
-                    result[name] = save()
-                    return
-                result[name], valid = read(state)
-                if not valid:
-                    result[name + '_notice'] = notice
 
             def switch(name, save, read, notice):
                 if getattr(args, name) is not None:
@@ -3119,8 +3003,7 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             for path in filter(None, damaged):
                 settings_notices.append(path.name + ' bozuktu; eski hali ' + preferences._keep_beside(path, link=False).name +
                                         ' adıyla yanında saklandı.')
-            save_or_read('context_fill', fill_changes, lambda: context_fill.save_config(state, fill_changes),
-                         context_fill.read_config, 'context-fill.json geçersiz; bağlam doluluk hatırlatması kapalı sayılıyor.')
+            settle('context_fill')
             for name, value, save in (('note_language', note_language, preferences.save_note_language),
                                       ('daily_layout', daily_layout, preferences.save_daily_layout),
                                       ('person_template', person_template, preferences.save_person_template)):
@@ -3134,11 +3017,8 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 result['settings_notices'] = settings_notices
             if exclusion_notice:
                 result['exclusion_notice'] = exclusion_notice
-            # Machine-local, as every setting below: an older release rejects a new .beyin-preferences.json key.
-            result['companion_limits'] = companion.save_limits(state, limits) if limits else companion.read_limits(state)[0]
-            save_or_read('companion_context', args.companion_context_chars is not None,
-                         lambda: companion.save_context(state, args.companion_context_chars), companion.read_context,
-                         companion.CONTEXT_FILE + ' geçersiz; oturum başı bağlamı context_chars ile sınırlı.')
+            settle('companion_limits')
+            settle('companion_context')
             if args.companion_context_chars is None:
                 if companion.default_opening(state, vault):
                     result['companion_context_default'] = companion.DEFAULT_OPENING
@@ -3159,10 +3039,8 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 result['update_notifications_notice'] = release_notice
             switch('project_context', save_project_context, project_context_settings,
                    'project-context.json geçersiz; proje oturum başı bağlamı kapalı sayılıyor.')
-            save_or_read('hygiene', hygiene_changes, lambda: hygiene.save_settings(state, hygiene_changes),
-                         hygiene.read_settings, 'hygiene.json geçersiz; tüm hijyen sinyalleri kapalı sayılıyor.')
-            save_or_read('inbox_report', inbox_changes, lambda: hygiene.save_inbox_settings(state, inbox_changes),
-                         hygiene.read_inbox_settings, 'inbox-report.json geçersiz; gelen kutusu raporu kapalı sayılıyor.')
+            settle('hygiene')
+            settle('inbox_report')
             if any(index_lists):
                 index_settings.save(state, vault, *index_lists)
             index_report = index_settings.exclusions(state, vault)[1]
@@ -3172,11 +3050,10 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             if any(index_lists):
                 result['index_exclusions_notice'] = 'Klasör hariç tutma listesi kaydedildi; bir sonraki sync ile uygulanır.'
             elif index_report is not None and 'error' in index_report:
-                root_error, error = index_report.get('root_error'), index_report['error']
-                bad_file = (index_settings.CONFIG_NAME if root_error is None
-                            else index_settings.ROOT_CONFIG_NAME
-                            if error == f'{index_settings.ROOT_CONFIG_NAME}: {root_error}'
-                            else f'{index_settings.CONFIG_NAME} / {index_settings.ROOT_CONFIG_NAME}')
+                depth, root = index_settings.CONFIG_NAME, index_settings.ROOT_CONFIG_NAME
+                root_error = index_report.get('root_error')
+                bad_file = (depth if root_error is None else root if index_report['error'] == f'{root}: {root_error}'
+                            else f'{depth} / {root}')
                 result['index_exclusions_notice'] = (
                     bad_file + ' geçersiz; listede okunabilen adlar ve son taramanın '
                     'dışarıda tuttuğu klasörler indeks dışında kalmaya devam ediyor.')
@@ -3191,17 +3068,13 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             result['session_goal'] = 'on' if goal_setting(state, args.session_goal) else 'off'
             switch('context_dedupe', dedupe.save_settings, dedupe.read_settings,
                    'context-dedupe.json geçersiz; oturum içi tekrar önleme kapalı sayılıyor.')
-            save_or_read('context_share', args.context_share is not None,
-                         lambda: preferences.save_context_share(state, args.context_share), preferences.read_context_share,
-                         'context-share.json geçersiz; bağlam paylaşımı varsayılan (top) olarak kullanılıyor.')
+            settle('context_share')
             result['receipt_notice'] = 'on' if preferences.receipt_notice(state, args.receipt_notice) else 'off'
             if hermes_given:
-                if hermes_settings is None:
-                    raise ValueError("Hermes platform settings module is unavailable; reinstall the vault")
                 result['hermes_platforms'] = hermes_settings.save_platforms(
                     state, attended=args.hermes_attended_platform, unattended=args.hermes_unattended_platform,
                     reset=args.hermes_reset_platforms)
-            elif hermes_settings:
+            else:
                 platforms, valid = hermes_settings.read_platforms(state, vault)
                 result['hermes_platforms'] = {**platforms, 'effective_unattended': sorted(
                     hermes_settings.resolve_unattended_platforms(vault, state))}
@@ -3218,11 +3091,6 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 result = jev_client().status(state)
                 if args.check:
                     result["server"] = jev_client().probe(state)
-                result["context_mode"] = jev_context_mode(vault)
-                policy = jev_remote_policy(vault)
-                if policy["status"] != "absent":  # without the file the JSON stays as before
-                    result["remote_policy"] = policy
-                result = jev_advice(result)
             else:
                 if args.check:
                     raise ValueError("--check works only with jev status")
@@ -3230,21 +3098,35 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                     result = jev_client().set_mode(state, args.mode, enable=args.enable, disable=args.disable,
                                                    provider=args.provider, laya=options or None)
                 except ValueError as exc:
-                    # Unknown names keep the usage error; each provider validates its own model.
-                    if (args.model is not None and args.model not in JevModels(LAYA_MODELS)
+                    # A name no provider knows keeps the usage error; each provider validates its own model.
+                    client = jev_client()
+                    if (args.model is not None and args.model not in LAYA_MODELS
+                            and not any(known.fullmatch(args.model) for known in (
+                                client.OPENROUTER_MODEL, client.GOOGLE_MODEL, client.OPENAI_MODEL))
                             and str(exc) in ("openrouter_model_invalid", "google_model_invalid", "openai_model_invalid",
                                              "laya_option_invalid", "laya_option_requires_laya_provider")):
-                        shown = "(value not repeated)" if jev_client().is_known_key(state, args.model) else repr(args.model)
+                        shown = "(value not repeated)" if client.is_known_key(state, args.model) else repr(args.model)
                         argument_parser.error(f"argument --model: invalid choice: {shown} "
                                               "(choose from 'multilingual', 'english')")
                     raise
-                result["context_mode"] = jev_context_mode(vault)
-                result = jev_advice(result)
+            result["context_mode"] = jev_context_mode(vault)
+            if args.mode == "status":
+                add_remote_policy(result, vault)
+            jev_advice(result)
+            if args.mode != "status":
                 result["changed"] = True
         elif args.command == "jev-audit":
-            result = jev_audit_config(state, args.mode, args.include_scores, args.no_include_scores,
-                                      args.include_topical, args.no_include_topical)
-            result["changed"] = args.mode != "status"
+            import beyin_v3_jev as audit
+            config, changing = audit.load_audit_config(state), args.mode != "status"
+            if changing:
+                config["enabled"] = args.mode == "on"
+                for key in ("include_scores", "include_topical"):
+                    left_out = getattr(args, "no_" + key)
+                    if left_out or getattr(args, key):
+                        config[key] = not left_out
+                audit.save_audit_config(state, config)
+            result = {"audit": config, "path": str(audit._audit_config_path(state)),
+                      "log_path": str(audit._audit_log_path(state)), "changed": changing}
         elif args.command == "hook-reconcile":
             result = hook_reconcile(vault, state, force=args.force)
         elif args.command == "doctor":
@@ -3256,33 +3138,32 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 try:
                     done = hook_done_summary(state, HOOK_CLIENTS)
                 except sqlite3.DatabaseError as exc:
-                    if type(exc) is not sqlite3.DatabaseError or not damaged_index(state):
+                    if not damaged_index(state, exc):
                         raise
                     doctor_index_damage = exc
             if doctor_index_damage is not None:
                 store = None  # every later section reports without the index
-                damaged.append(damaged_entry('memory.sqlite3', 'state', doctor_index_damage))
+                damaged.append(damaged_entry(state / 'memory.sqlite3', 'state', doctor_index_damage))
             result = {"pending_events": len(list((state / "hook-queue").glob("*.json"))),
                       "quarantined_hook_events": sum(1 for _ in (state / "hook-queue").glob("*.invalid")),
                       **done}
             # A .beyin-parts.json this release cannot read or apply holds the parts it switches.
+            import beyin_v3_preferences as preferences
+            gate, ownership = preferences.receipt_gate_enabled(vault), None
             try:
-                import beyin_v3_parts as parts_module
-                switches = parts_module.read_switches(vault)
-                ownership = parts_module.hook_states(switches)
+                import beyin_v3_parts as parts
+                switches = parts.read_switches(vault)
+                ownership = parts.hook_states(switches)
             except Exception as exc:  # a half-applied update: reported, never hiding the rest of doctor
-                from beyin_v3_preferences import receipt_gate_enabled
-                gate = receipt_gate_enabled(vault)
                 result['parts_file'] = {'status': 'unavailable', 'error': type(exc).__name__}
             else:
-                gate = 'jobs/receipt-gate' not in parts_module.stopped(switches)
                 if ownership:
                     result['hook_ownership'] = ownership
                 if 'jobs/receipt-gate' in switches['off']:
                     result['parts_off'] = switches['off']
                 if switches['error']:
-                    damaged.append(damaged_entry(parts_module.PARTS_FILE, 'vault', ValueError(
-                        switches['error'].removeprefix(parts_module.PARTS_FILE + ': ')), vault / parts_module.PARTS_FILE))
+                    damaged.append(damaged_entry(vault / parts.PARTS_FILE, 'vault', ValueError(
+                        switches['error'].removeprefix(parts.PARTS_FILE + ': '))))
                 elif switches['held']:
                     result['parts_held'] = switches['held']
             try:  # information only (#1534); absent when no prompt ran out of time
@@ -3299,14 +3180,12 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 except Exception:  # information only: never hides the rest of doctor, never names a path
                     result['claude_hook_times'] = {'status': 'unavailable'}
             for filename in ("hook-health.json", "hook-error.json", "receipt-gaps.json"):
-                if not gate and filename == 'receipt-gaps.json':
-                    result[filename] = None
-                    continue
-                result[filename] = doctor_state_json(state / filename, damaged)
+                result[filename] = (doctor_state_json(state / filename, damaged)
+                                    if gate or filename != 'receipt-gaps.json' else None)
             # Doctor output reaches agents: only the count of such notes (#963), `sync` names the path.
             health = result["hook-health.json"] or {}
             hook_sync = health.get("sync") if isinstance(health.get("sync"), dict) else None
-            last_sync = hook_sync if hook_sync is not None else {}
+            last_sync = hook_sync or {}
             if not gate:
                 for key in ('potential_missing_receipts', 'recent_missing_receipts', 'recent_no_observed_edit'):
                     last_sync.pop(key, None)
@@ -3335,12 +3214,8 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                     last_sync.pop(key, None)
             if isinstance(homepages, dict) and (homepages.get('conflicts') or homepages.get('warnings')):
                 result['workspace_homepages'] = homepages
-            try:  # information only (#1085): whether Hermes can serve the local CLI/TUI
-                local_context = json.loads((state / 'hermes-local-context.json').read_text(encoding='utf-8-sig'))
-            except (OSError, ValueError):
-                local_context = None
-            if not isinstance(local_context, dict):
-                local_context = {}
+            # Information only (#1085): whether Hermes can serve the local CLI/TUI.
+            local_context = json_object(state / 'hermes-local-context.json')
             enabled, digest = local_context.get('enabled'), local_context.get('module_sha256')
             result['hermes_local_context'] = {'enabled': enabled} if isinstance(enabled, bool) else None
             result['hermes_module_current'] = None
@@ -3351,7 +3226,12 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 except OSError:
                     pass
             result['legacy_external_schedules'] = 'not_inspected; review custom OS/compiler schedules before migration'
-            result['scheduled_check'] = _report(lambda: importlib.import_module('beyin_v3_scheduled').doctor(state))
+
+            def section(key, module, build, **more):
+                """One part of the report, from its own runtime module; a part that fails never hides the rest."""
+                result[key] = _report(lambda: build(importlib.import_module(module)), **more)
+
+            section('scheduled_check', 'beyin_v3_scheduled', lambda part: part.doctor(state))
 
             def hook_report():
                 report = hook_paths(vault, state)
@@ -3361,21 +3241,15 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
 
             result['hook_paths'] = _report(hook_report)
             # The optional global bridge belongs to the user: only named, and absent when there is nothing to name.
-            for key, build in (('global_bridge_paths', lambda: global_bridge_paths(vault, state)),
-                               ('antigravity_pointer', lambda: antigravity_pointer(state, vault))):
-                report = _report(build)
-                if report is not None:
-                    result[key] = report
+            for key in ('global_bridge_paths', 'antigravity_pointer'):
+                section(key, 'beyin_v3_bridge', lambda part: getattr(part, key)(vault=vault, state=state))
+                if result[key] is None:
+                    del result[key]
             if store is not None:
                 from beyin_v3_notes import repeated_rules
-                from beyin_v3_projections import recent_receipts
-                from beyin_v3_recap import evidence_counts, evidence_sentence, source_filter
-                from beyin_v3_writelog import snapshot_status
+                from beyin_v3_recap import evidence_counts, evidence_sentence
                 try:
-                    with store._connect() as db:
-                        shown = recent_receipts(db, days=7, limit=100, vault=vault, include_session=True,
-                                                source_allowed=source_filter(vault, state),
-                                                evidence_status=lambda event: snapshot_status(store, event))
+                    shown = weekly_receipts(store, vault, state)
                     counts = evidence_counts(shown)
                     if counts:
                         result['weekly_write_evidence'] = {'counts': counts, 'truncated': shown['truncated'],
@@ -3396,73 +3270,68 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             result['state_location'] = _report(lambda: state_location(vault, state), warnings=[])
             manifest_data = doctor_state_json(state / 'v3-install.json', damaged) or {}
             if not isinstance(manifest_data.get('files', {}), dict):
-                damaged.append(damaged_entry('v3-install.json', 'state', ValueError('"files" is not a JSON object')))
+                damaged.append(damaged_entry(state / 'v3-install.json', 'state', ValueError('"files" is not a JSON object')))
                 manifest_data = {}
             # Only its one optional list is read on every sync; a damaged marker leaves receipt views as they are.
             doctor_state_json(state / 'v2-migration.json', damaged)
             result['kept_legacy_runners'] = manifest_data.get('kept_legacy', [])
-            result['excluded_components'] = manifest_data.get('excluded_components', [])
+            result['excluded_components'] = excluded = manifest_data.get('excluded_components', [])
             SyncEngine = load_sync()
             import beyin_v3_exclusions as exclusions
             try:
                 configured_excluded = exclusions.read_exclusions(vault)
             except (ValueError, OSError) as exc:
                 # doctor reports the broken file instead of failing; update/install stay strict.
-                configured_excluded = result['excluded_components']
+                configured_excluded = excluded
                 result['exclusions_error'] = str(exc)
-            if set(configured_excluded) != set(result['excluded_components']):
-                result['pending_exclusions'] = sorted(set(configured_excluded) ^ set(result['excluded_components']))
-                result['exclusions_pending'] = True
+            pending = sorted(set(configured_excluded) ^ set(excluded))
+            if pending:
+                result.update(pending_exclusions=pending, exclusions_pending=True)
             import beyin_v3_managed as managed
-            result['katman'] = {'degisen_yonetilen': managed.changed_files(
-                vault, manifest_data.get('files', {}), configured_excluded),
+            result['katman'] = layer = {
+                'degisen_yonetilen': managed.changed_files(vault, manifest_data.get('files', {}), configured_excluded),
                 'skill_ekleri': managed.skill_additions(vault),
                 # Information only, never part of the status: other tools' handlers on Beyin's events.
                 'diger_hooklar': managed.other_hooks_in(vault, manifest_data)}
-            if result['katman']['diger_hooklar']:
-                result['katman']['diger_hooklar_notu'] = managed.OTHER_HOOKS_NOTE
+            if layer['diger_hooklar']:
+                layer['diger_hooklar_notu'] = managed.OTHER_HOOKS_NOTE
             try:  # absent when every client that works here is still registered
                 missing = managed.missing_registrations(vault, manifest_data, done['lifecycle'],
-                                                        set(configured_excluded) | set(result['excluded_components']))
+                                                        {*configured_excluded, *excluded})
                 if missing:
                     result['hook_registrations_missing'] = missing
                 # One deleted hook file is one problem, not two; one that was moved is none.
                 named = {row['file'] for row in missing} | managed.registered_elsewhere(vault, manifest_data)
-                result['katman']['degisen_yonetilen'] = [
-                    row for row in result['katman']['degisen_yonetilen'] if row['path'] not in named]
+                layer['degisen_yonetilen'] = [row for row in layer['degisen_yonetilen'] if row['path'] not in named]
             except Exception:  # a half-applied update must never hide the rest of doctor
                 pass
-            if result.get('hook_ownership'):
-                # Information only: a client the vault keeps for itself whose file still starts Beyin.
-                import beyin_v3_parts as parts_module
-                left = [dict(row, part=part) for part in result['hook_ownership']
-                        for row in managed.beyin_registrations_in(vault, parts_module.HOOK_PARTS[part], manifest_data)]
-                if left:
-                    result['hook_registrations_left'] = left
-            import beyin_v3_preferences as preferences
-            try:
-                prefs = preferences.read(vault)
-            except (ValueError, OSError) as exc:
-                prefs = None  # the hook withholds vault context until the file is fixed or replaced
-                damaged.append(damaged_entry('.beyin-preferences.json', 'vault', exc, vault / '.beyin-preferences.json'))
-            result['preferences'] = prefs
+            # Information only: a client the vault keeps for itself whose file still starts Beyin.
+            left = [dict(row, part=part) for part in ownership or ()
+                    for row in managed.beyin_registrations_in(vault, parts.HOOK_PARTS[part], manifest_data)]
+            if left:
+                result['hook_registrations_left'] = left
+
+            def settings_file(read, folder, name):
+                """What a settings file holds; None and a row among the damaged files when it cannot be read."""
+                try:
+                    return read(folder)
+                except (ValueError, OSError, RecursionError) as exc:  # a parser gives up on deep nesting
+                    damaged.append(damaged_entry(folder / name, 'vault' if folder is vault else 'state', exc))
+
+            # None: the hook withholds vault context until the file is fixed or replaced.
+            result['preferences'] = prefs = settings_file(preferences.read, vault, '.beyin-preferences.json')
             try:
                 result['note_language'] = preferences.read_note_language(vault)
             except (ValueError, OSError):
                 result['note_language_notice'] = 'Invalid .beyin-note-language.json'
             # Vault-owned files shared between machines: a git conflict or a hand edit lands here.
-            vault_settings = [('.beyin-person-template.json', preferences.read_person_template),
-                              ('.beyin-daily-layout.json', preferences.read_daily_layout)]
             try:
                 import beyin_v3_workspaces as workspaces
-                vault_settings.insert(0, (workspaces.WORKSPACES_FILE, workspaces._read_registry))
+                settings_file(workspaces._read_registry, vault, workspaces.WORKSPACES_FILE)
             except ImportError:
                 pass
-            for name, check in vault_settings:
-                try:
-                    check(vault)
-                except (ValueError, OSError, RecursionError) as exc:  # a parser gives up on deep nesting
-                    damaged.append(damaged_entry(name, 'vault', exc, vault / name))
+            settings_file(preferences.read_person_template, vault, '.beyin-person-template.json')
+            settings_file(preferences.read_daily_layout, vault, '.beyin-daily-layout.json')
             result['env_overrides'] = read_env_overrides()
             if prefs is not None:
                 result['setup_summary'] = {
@@ -3474,78 +3343,68 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                                  'Enable with: beyin.py preferences --secret-filter on']}
             import beyin_v3_releases as releases
             result['updates'] = releases.status(vault, state)
-            try:
-                releases.preferences(state)
-            except (ValueError, OSError, RecursionError) as exc:
-                name = 'release-preferences.json'
-                damaged.append(damaged_entry(name, 'state', exc, state / name))
+            settings_file(releases.preferences, state, 'release-preferences.json')
 
             from beyin_v3_secrets import health as secret_filter_health
             result['secret_filter'] = secret_filter_health(state)
             result['secrets_redacted'] = result['secret_filter']['total']
-            result['companion_hygiene'] = _report(lambda: importlib.import_module('beyin_v3_companion').hygiene(
-                vault, state, include_projects=True))
-            result['companion_sources'] = _report(  # missing expected companion files, such as Core.md (#964)
-                lambda: importlib.import_module('beyin_v3_companion').sources_health(vault, state), missing=[])
+            section('companion_hygiene', 'beyin_v3_companion', lambda part: part.hygiene(vault, state, include_projects=True))
+            # Missing expected companion files, such as Core.md (#964).
+            section('companion_sources', 'beyin_v3_companion', lambda part: part.sources_health(vault, state), missing=[])
             unready = ('preferences_invalid' if prefs is None else 'context_off' if prefs['context_mode'] == 'off' else
                        'not_synced' if store is None and doctor_index_damage is None else None)  # no index before the first sync
-            # Information only (#374): how much of Kurallar.md the Claude Code opening shows whole.
-            try:
+
+            def openings():
+                """How much of Kurallar.md the Claude Code opening shows whole (#374), and that opening."""
                 import beyin_v3_companion as companion
+                from beyin_v3_hook import receipt_context
                 closed = unready if companion.enabled(vault) else 'off'
                 if closed:
-                    result['companion_rules_opening'] = {'status': closed}
-                    result['companion_opening'] = {'status': closed}
-                else:
-                    from beyin_v3_hook import receipt_context
-                    budget = companion.client_budget('claude', companion.opening_budget(state, prefs['context_chars'], vault, 'claude'))
-                    ro_store = engine.MemoryStore(state, vault, read_only=True)
-                    opening_receipt = receipt_context(vault, state)
-                    rules, opening = companion.opening_report(ro_store, budget, opening_receipt)
-                    result['companion_rules_opening'] = dict(
-                        rules or {}, status='stale' if rules and rules.get('stale') else
-                        'clipped' if rules and rules['clipped'] else 'ok' if rules else 'no_rules',
-                        budget=budget, harness='claude')
-                    if rules and not rules.get('stale'):
-                        result['companion_rules_opening']['measurement'] = 'reference_opening'
-                    result['companion_opening'] = opening
-                    scanned = {}
-                    project_rules = companion.project_rules_opening(ro_store, budget, opening_receipt, report=scanned)
-                    if project_rules:
-                        result['companion_rules_opening']['project_rules'] = project_rules
-                    if scanned.get('total'):
-                        # Past the per-call cap the rest are not measured; say how many.
-                        result['companion_rules_opening'].update(project_rules_checked=scanned['checked'],
-                                                                 project_rules_total=scanned['total'])
-            except Exception as exc:  # never hides the rest of doctor
-                result['companion_rules_opening'] = {'status': 'unavailable', 'error': type(exc).__name__}
-                result['companion_opening'] = {'status': 'unavailable', 'error': type(exc).__name__}
+                    return [{'status': closed}] * 2
+                budget = companion.client_budget('claude', companion.opening_budget(state, prefs['context_chars'], vault, 'claude'))
+                ro_store = read_store()
+                opening_receipt = receipt_context(vault, state)
+                rules, opening = companion.opening_report(ro_store, budget, opening_receipt)
+                shown = dict(rules or {}, status='no_rules' if not rules else 'stale' if rules.get('stale') else
+                             'clipped' if rules['clipped'] else 'ok', budget=budget, harness='claude')
+                if shown['status'] in ('clipped', 'ok'):
+                    shown['measurement'] = 'reference_opening'
+                scanned = {}
+                project_rules = companion.project_rules_opening(ro_store, budget, opening_receipt, report=scanned)
+                if project_rules:
+                    shown['project_rules'] = project_rules
+                if scanned.get('total'):
+                    # Past the per-call cap the rest are not measured; say how many.
+                    shown.update(project_rules_checked=scanned['checked'], project_rules_total=scanned['total'])
+                return shown, opening
+
+            shown = _report(openings)
+            result['companion_rules_opening'], result['companion_opening'] = [shown] * 2 if isinstance(shown, dict) else shown
+
             if args.query is not None:  # its own guard: a failed diagnosis keeps the results above
                 diagnosis = {'harness': args.harness or 'claude', 'measurement': 'reference_only'}
                 try:
-                    import beyin_v3_companion as companion
                     if unready:
                         diagnosis['status'] = unready
                     else:
+                        import beyin_v3_companion as companion
                         from beyin_v3_hook import receipt_context
                         diagnosis = companion.diagnose_project_rule_query(
-                            engine.MemoryStore(state, vault, read_only=True), diagnosis['harness'], args.query,
+                            read_store(), diagnosis['harness'], args.query,
                             prefs['context_chars'], receipt_context(vault, state),
                             context_mode=prefs['context_mode'], cwd=os.getcwd())
                 except Exception as exc:  # never hides the rest of doctor
                     diagnosis.update(status='unavailable', error=type(exc).__name__)
                 result['project_rule_diagnosis'] = diagnosis
-            result['instruction_references'] = _report(
-                lambda: importlib.import_module('beyin_v3_references').check(vault))
-            result['jev'] = jev_status(state)
-            if result['jev'].get('configured'):  # without jev.json the advisor stays unimported
-                policy = jev_remote_policy(vault)
-                if policy['status'] != 'absent':  # without the file the JSON stays as before
-                    result['jev']['remote_policy'] = policy
-            if result['jev'].get('automatic_model_calls') and (prefs or {}).get('context_mode') != 'turn':
-                result['jev']['context_mode'] = (prefs or {}).get('context_mode')
-                result['jev'] = jev_advice(result['jev'])
-            result['automatic_model_calls'] = result['jev'].get('automatic_model_calls', False)
+            section('instruction_references', 'beyin_v3_references', lambda part: part.check(vault))
+            result['jev'] = jev = jev_status(state)
+            if jev.get('configured'):  # without jev.json the advisor stays unimported
+                add_remote_policy(jev, vault)
+            context_mode = (prefs or {}).get('context_mode')
+            if jev.get('automatic_model_calls') and context_mode != 'turn':
+                jev['context_mode'] = context_mode
+                jev_advice(jev)
+            result['automatic_model_calls'] = jev.get('automatic_model_calls', False)
             import beyin_v3_context_fill as context_fill
             result['context_fill'] = context_fill.get_doctor_status(state)
             # Read-only questions about this run: can this client write the state, and was the vault ever read?
@@ -3557,7 +3416,7 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 except sqlite3.Error:
                     result['first_sync_done'] = None
             gaps_info = result['receipt-gaps.json']
-            result['potential_missing_receipts'] = gaps_info.get('potential_missing_receipts') if gaps_info is not None else None
+            result['potential_missing_receipts'] = (gaps_info or {}).get('potential_missing_receipts')
             result['receipt_coverage'] = None
             if gate and store is not None:
                 from beyin_v3_projections import hermes_without_terminal, receipt_coverage
@@ -3568,9 +3427,9 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                     result['receipt_coverage'] = coverage
                 except sqlite3.DatabaseError as exc:
                     # Damage the first index read did not reach: named once, the rest runs without it.
-                    if type(exc) is not sqlite3.DatabaseError or not damaged_index(state):
+                    if not damaged_index(state, exc):
                         raise
-                    damaged.append(damaged_entry('memory.sqlite3', 'state', exc))
+                    damaged.append(damaged_entry(state / 'memory.sqlite3', 'state', exc))
                     store = None
             from beyin_v3_projections import (check_instruction_conflicts, is_actionable_sync_warning, is_receipt_view_conflict,
                                               knowledge_freshness, LAST_SYNC_WARNINGS_ROW, UNREADABLE_SOURCES_ROW)
@@ -3588,48 +3447,36 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             if store is not None:  # old paths in receipts are expected and never raise the status (#1740)
                 result['receipt_refs'] = _report(receipt_refs)
             result['instruction_conflicts'] = check_instruction_conflicts(vault)
-            result['skill_conflicts'] = health.get('sync', {}).get('skill_conflicts', [])
-            result['skill_unmanaged'] = health.get('sync', {}).get('skill_unmanaged', [])
+            result['skill_conflicts'] = last_sync.get('skill_conflicts', [])
+            result['skill_unmanaged'] = last_sync.get('skill_unmanaged', [])
             # The last hook run can predate an edit. Copies stay behind until the next skill sync.
             try:
                 result['skill_copies_behind'] = ([] if skill_mirror_stopped(vault)
                                                  else load_skills().copies_behind(vault, state))
             except Exception:  # an unreadable copy or a held part must never hide the rest of doctor
                 result['skill_copies_behind'] = []
-            hook_at = 0.0
-            if hook_sync is not None:
-                hook_at = _time(health.get('at'))
-                try:
-                    info = (state / 'hook-health.json').lstat()
-                    if stat.S_ISREG(info.st_mode):
-                        hook_at = max(hook_at, info.st_mtime)
-                except OSError:
-                    pass
-            db_sync = stored_row(store, LAST_SYNC_WARNINGS_ROW)
-            unreadable = stored_row(store, UNREADABLE_SOURCES_ROW) if db_sync is None else None
-            use_db_sync = isinstance(db_sync, dict) and (hook_sync is None or _time(db_sync.get('at')) > hook_at)
-            # The privacy counts too: the newer of the hook's sync and the last `sync` a person ran.
-            cli_privacy = stored_row(store, PRIVACY_SYNC_ROW)
-            counts = privacy_counts(())
-            if (isinstance(cli_privacy, dict) and all(type(cli_privacy.get(key)) is int for key in counts)
-                    and type(cli_privacy.get('at')) in (int, float) and (hook_sync is None or cli_privacy['at'] > hook_at)):
-                result['sync_privacy'] = {key: cli_privacy[key] for key in counts} | {'source': 'cli'}
-            elif hook_sync is not None:
-                result['sync_privacy'] = {key: hook_sync.get(key) or 0 for key in counts} | {'source': 'hook'}
-            newest = (db_sync if use_db_sync else hook_sync) or {}
-            raw_sync_warnings = [w for w in (newest.get('warnings') or []) if is_actionable_sync_warning(w)]
-            raw_count = newest.get('count') if use_db_sync else 0
-            sync_warning_count = max(raw_count if type(raw_count) is int else 0, len(raw_sync_warnings))
+            # The newer of the hook's sync and the last one that wrote the index; for the privacy counts, of the
+            # hook's sync and the last `sync` a person ran.
+            hook_at = health.get('at') if type(health.get('at')) in (int, float) else 0
+
+            def newer(row):
+                return row is not None and (hook_sync is None or row['at'] > hook_at)
+
+            db_sync, cli_privacy = stored_row(store, LAST_SYNC_WARNINGS_ROW), stored_row(store, PRIVACY_SYNC_ROW)
+            if newer(cli_privacy) or hook_sync is not None:
+                counted, source = (cli_privacy, 'cli') if newer(cli_privacy) else (hook_sync, 'hook')
+                result['sync_privacy'] = {key: counted.get(key) or 0 for key in privacy_counts(())} | {'source': source}
+            newest = db_sync if newer(db_sync) else last_sync
+            if db_sync is hook_sync is None and (unread := stored_row(store, UNREADABLE_SOURCES_ROW)):
+                # An index last synced by 3.18.0 or older names only the notes that sync could not read.
+                newest = {'status': 'degraded', 'warnings': [{'source': name, 'reason': 'unreadable or invalid source'} for name in unread]}
+            raw_sync_warnings = [w for w in newest.get('warnings') or [] if is_actionable_sync_warning(w)]
+            sync_warning_count = max(newest.get('count', 0), len(raw_sync_warnings))
             effective_sync_status = newest.get('status')
-            if hook_sync is None and isinstance(unreadable, list) and any(isinstance(name, str) for name in unreadable):
-                raw_sync_warnings = [{'source': name, 'reason': 'unreadable or invalid source'}
-                                     for name in unreadable if isinstance(name, str)]
-                sync_warning_count, effective_sync_status = len(raw_sync_warnings), 'degraded'
-            # Only a sync that checked views may replace their diagnosis. Older rows use the hook fallback.
-            view_conflicts = db_sync.get('receipt_view_conflicts') if use_db_sync else None
-            if not isinstance(view_conflicts, list):
-                view_sync = hook_sync or {}
-                view_conflicts = (view_sync.get('conflicts') or []) + (view_sync.get('warnings') or [])
+            # Only a sync that checked views may replace their diagnosis.
+            view_conflicts = newest.get('receipt_view_conflicts')
+            if view_conflicts is None:
+                view_conflicts = (last_sync.get('conflicts') or []) + (last_sync.get('warnings') or [])
             result['receipt_view_conflicts'] = [c for c in view_conflicts if is_receipt_view_conflict(c)]
             # sync() refreshes the workspace homepages after its own row is committed.
             if ((result['receipt_view_conflicts'] or result.get('workspace_homepages'))
@@ -3663,8 +3510,7 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                                    {'status': 'unavailable', 'error': type(exc).__name__})
             # Read-only: each scan fails alone. The word cap and promotion reports follow the opt-in in
             # state/hygiene.json: a default install gets no new doctor lines and no whole-vault read.
-            def hygiene_report(key):
-                import beyin_v3_hygiene as hygiene
+            def hygiene_report(hygiene):
                 if key == 'boundary':
                     return hygiene.boundary(vault)
                 if key == 'closed_tasks':
@@ -3679,41 +3525,35 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 return hygiene.inbox_report(vault, state, opted['max_items'], opted['max_days'], folders=opted['folders'])
 
             for key in ('boundary', 'closed_tasks', 'word_cap', 'promotion', 'inbox'):
-                result[key] = _report(lambda: hygiene_report(key))
-            result['parallel_sessions'] = _report(
-                lambda: importlib.import_module('beyin_v3_parallel').doctor(state, vault=vault))
-            result['context_dedupe'] = _report(lambda: importlib.import_module('beyin_v3_dedupe').doctor(state))
-            # Reads the index, one small file and the vault's top-level listing; no vault walk.
-            try:
-                import beyin_v3_index as index_settings
-                # Before the first sync this table may be absent; any other error reaches the report below.
-                rows = []
-                if store is not None:
+                section(key, 'beyin_v3_hygiene', hygiene_report)
+            section('parallel_sessions', 'beyin_v3_parallel', lambda part: part.doctor(state, vault=vault))
+            section('context_dedupe', 'beyin_v3_dedupe', lambda part: part.doctor(state))
+
+            def exclusions_report(index_settings):
+                """Reads the index, one small file and the vault's top-level listing; no vault walk."""
+                rows, private_notes, remote_only = [], None, None
+                if result['first_sync_done']:
                     with store._connect() as db:
-                        if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'markdown_sources' COLLATE NOCASE").fetchone():
-                            rows = db.execute('SELECT m.source, r.payload FROM markdown_sources m LEFT JOIN records r ON r.id = m.id').fetchall()
-                indexed_sources = [row[0] for row in rows]
-                indexed_records = [json.loads(row[1]) if row[1] else {'source': row[0]} for row in rows]
+                        rows = db.execute('SELECT m.source, r.payload FROM markdown_sources m LEFT JOIN records r ON r.id = m.id').fetchall()
+                records = [json.loads(payload) if payload else {'source': source} for source, payload in rows]
                 # Counts and folder names only. Without a read index the notes are not counted: 0 would mislead.
-                private_notes, remote_only = (privacy_records(indexed_records, companion_name(vault))
-                                              if result['first_sync_done'] else (None, None))
+                if result['first_sync_done']:
+                    private_notes, remote_only = privacy_records(records, companion_name(vault))
                 skipped, deeper = unsearched_folders(vault)
                 result['privacy'] = {'private_notes': private_notes, 'remote_only_notes': None if remote_only is None else len(remote_only),
                                      'unsearched_folders': skipped[:20], 'unsearched_subfolder_count': deeper}
-                result['index_exclusions'] = index_settings.doctor(state, vault, indexed_sources, records=indexed_records)
-                result['index_exclusions']['always_excluded'] = sorted(sys.modules['beyin_v3_sync'].EXCLUDED_DIRS)
-            except Exception as exc:  # never hides the rest of doctor
-                result['index_exclusions'] = {'status': 'unavailable', 'error': type(exc).__name__}
+                return dict(index_settings.doctor(state, vault, [source for source, _ in rows], records=records),
+                            always_excluded=sorted(sys.modules['beyin_v3_sync'].EXCLUDED_DIRS))
+
+            section('index_exclusions', 'beyin_v3_index', exclusions_report)
             result['backup'] = backup_advisory(vault)  # information only; no network, writes or health escalation
             result['receipt_line_endings'] = receipt_line_endings(vault)  # information only: the status below is untouched
             # Information only: index size and leftover temp files (#585), and four opt-in or shared parts.
-            for key, module, read in (
-                    ('state_storage', 'retention', lambda part: part.storage_report(state)),
-                    ('project_scopes', 'projects', lambda part: part.check_project_scopes(vault)),
-                    ('mutation_queue', 'mutation', lambda part: part.doctor(state)),
-                    ('note_usage', 'usage', lambda part: part.summarize_usage(state)),
-                    ('devices', 'devices', lambda part: part.doctor(state, vault=vault))):
-                result[key] = _report(lambda: read(importlib.import_module('beyin_v3_' + module)))
+            section('state_storage', 'beyin_v3_retention', lambda part: part.storage_report(state))
+            section('project_scopes', 'beyin_v3_projects', lambda part: part.check_project_scopes(vault))
+            section('mutation_queue', 'beyin_v3_mutation', lambda part: part.doctor(state))
+            section('note_usage', 'beyin_v3_usage', lambda part: part.summarize_usage(state))
+            section('devices', 'beyin_v3_devices', lambda part: part.doctor(state, vault=vault))
             attention = (
                 effective_sync_status in ('conflict', 'degraded') or sync_warning_count > 0
                 or result['hook_paths'].get('status') == 'stale' or result['skill_conflicts']
@@ -3721,7 +3561,7 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 or result['task_completion']['strict_issue_count'] or result['task_completion'].get('error')
                 or result['validity']['ignored_rejection_count'] or result['validity'].get('error')
                 or result['project_scopes'].get('status') in ('error', 'warning')
-                or result['updates'].get('status') == 'recovery_required' or result['katman']['degisen_yonetilen']
+                or result['updates'].get('status') == 'recovery_required' or layer['degisen_yonetilen']
                 or result.get('hook_registrations_missing') or damaged or result.get('parts_held')
                 or result.get('exclusions_error'))  # update and install stop until that file is fixed
             result['status'] = ('needs_attention' if attention else 'pending' if result['pending_events'] else
@@ -3737,10 +3577,11 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 copy = Path.home() / '.omp/agent/hooks/pre/beyin-v3.ts'
                 if not copy.exists() or copy.is_symlink():
                     return None
-                if copy.read_bytes() == generated:
-                    return {'path': str(copy), 'stale': False}
-                return {'path': str(copy), 'stale': True,
-                        'note': 'global copy differs from the installed vault hook; it is not updated by install/rollback, and OMP.md advises against keeping one'}
+                report = {'path': str(copy), 'stale': copy.read_bytes() != generated}
+                if report['stale']:
+                    report['note'] = ('global copy differs from the installed vault hook; it is not updated by install/rollback, '
+                                      'and OMP.md advises against keeping one')
+                return report
 
             report = _report(omp_copy)
             if report is not None and report.get('error') != 'StopIteration':  # no planner beside this CLI
@@ -3782,15 +3623,13 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             import beyin_v3_chat_trace as chat_trace
 
             def trace_text():
-                if args.file is None:
-                    return args.text
-                return inputs.pop('--file') if '--file' in inputs else _read_input(args, 'trace')
+                return args.text if args.file is None else read_input('--file', 'trace')
 
+            summary = args.text is not None or args.file is not None
             backfill_only = (args.show or args.skip or args.page is not None
                              or args.projects_dir is not None or args.limit is not None)
             if args.action == 'backfill':
                 import beyin_v3_chat_backfill as backfill
-                summary = args.text is not None or args.file is not None
                 if args.harness not in (None, 'claude'):
                     raise ValueError('backfill reads Claude Code transcripts only')
                 if args.show + args.skip + summary > 1:
@@ -3816,11 +3655,11 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             elif backfill_only:
                 raise ValueError('--show, --skip, --page, --projects-dir and --limit are only valid with chat-trace backfill')
             elif args.action == 'write':
-                if not args.harness or not args.session or (args.text is None and args.file is None):
+                if not (args.harness and args.session and summary):
                     raise ValueError('write requires --harness, --session and --text or --file')
                 result = chat_trace.write(vault, state, args.harness, args.session, trace_text(),
                                          secret_policy=policy)
-            elif args.harness or args.session or args.text is not None or args.file is not None:
+            elif args.harness or args.session or summary:
                 raise ValueError('summary arguments are only valid with chat-trace write')
             else:
                 result = (chat_trace.settings(state) if args.action == 'status' else
@@ -3863,99 +3702,79 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             refreshed, view_conflicts = fresh_sync(
                 sync, 'Recap blocked: source sync conflict. Run sync to inspect sources.', index_only=human)
             from beyin_v3_projections import recent_receipts
-            allowed = None
+            allowed, scope = None, {'since': args.since, 'until': args.until}
             if human:
                 import beyin_v3_recap as recap_mod
                 allowed = recap_mod.source_filter(vault, state)
+            if is_daily_human:
+                from datetime import datetime, timedelta
+                from beyin_v3_writelog import snapshot_status
+                today = datetime.now().date()
+                scope = dict(since=today - timedelta(days=days - 1), until=today, include_session=True,
+                             evidence_status=lambda event: snapshot_status(store, event))
             with store._connect() as db:
+                result = recent_receipts(db, days=days, limit=args.limit, vault=vault, source_allowed=allowed, **scope)
                 if is_daily_human:
-                    from datetime import datetime, timedelta, timezone
-                    local_today = datetime.now(timezone.utc).astimezone().date()
-                    from beyin_v3_writelog import snapshot_status
-                    since_day = local_today - timedelta(days=days - 1)
-                    result = recent_receipts(db, days=days, limit=args.limit, vault=vault,
-                                             since=since_day, until=local_today, source_allowed=allowed, include_session=True,
-                                             evidence_status=lambda event: snapshot_status(store, event))
                     result = {'daily_summary': recap_mod.collect_daily_summary(
-                        vault, state, store, db, result, refreshed, allowed, days=days, today=local_today
-                    )}
-                else:
-                    bounds = {name: bound for name, bound in (('since', args.since), ('until', args.until)) if bound is not None}
-                    result = recent_receipts(db, days=days, limit=args.limit, vault=vault, source_allowed=allowed, **bounds)
+                        vault, state, store, db, result, refreshed, allowed, days=days, today=today)}
             if view_conflicts:
                 result['view_conflicts'] = view_conflicts
             if not is_daily_human and refreshed.get('status') == 'degraded':
                 result['partial'] = True
                 result['source_sync'] = degraded_sync(engine, refreshed, allowed)
-        elif args.command == "session-undo":
+        elif args.command in ("session-undo", "session-writes"):
             import beyin_v3_writelog as write_log
+            undo, key, client, has_log = args.command == "session-undo", args.session_key, args.client, database.exists()
             if args.session == "":
                 raise ValueError("--session cannot be empty")
-            if args.apply == "":  # an unset shell variable is no preview
+            if undo and args.apply == "":  # an unset shell variable is no preview
                 raise ValueError("--apply cannot be empty; pass the plan_id of the reviewed preview")
-            key = args.session_key
             if args.session is not None:
-                own = ([raw_env_session(args.client)] if args.client is not None else
+                own = ([raw_env_session(client)] if client is not None else
                        [os.environ.get(name) for name in ("BEYIN_V3_SESSION_ID", *WRITE_LOG_ENV.values())
                         if name != WRITE_LOG_ENV["opencode"]])
-                key = (args.session if re.fullmatch(r"[0-9a-f]{24}", args.session) and args.session not in own else
-                       write_log.session_key(args.session, vault, state=state, harness=args.client))
-            if not re.fullmatch(r"[0-9a-f]{24}", key):
+                shown = undo and args.session not in own and re.fullmatch(r"[0-9a-f]{24}", args.session)  # by the hook
+                key = args.session if shown else write_log.session_key(args.session, vault, state=state, harness=client)
+            elif not undo and args.harness:
+                if client is not None:
+                    raise ValueError("--harness already names the client; --client needs --session or --session-key")
+                client, raw = args.harness, os.environ.get(WRITE_LOG_ENV[args.harness])
+                if not raw:
+                    raise ValueError("no " + client + " session ID in this environment")
+                key = write_log.session_key(raw, vault, state=state, harness=client)
+            if key is not None and not re.fullmatch(r"[0-9a-f]{24}", key):
                 raise ValueError("session key must be 24 lowercase hex characters")
-            if args.client is not None and not re.fullmatch(r"[a-z]{1,32}", args.client):
-                raise ValueError("--client names a client, such as claude or pi")
-            if args.note is not None:
-                write_log.check_source(args.note)
-            if args.apply:
-                if not (state / "memory.sqlite3").is_file():
+            if client is not None and (not undo and args.source or not re.fullmatch(r"[a-z]{1,32}", client)):
+                raise ValueError("--client names a client" + ("" if undo else " of a session query") + ", such as claude or pi")
+            source = args.note if undo else args.source
+            if source is not None:
+                write_log.check_source(source)
+            if undo and args.apply:
+                if not has_log:
                     raise ValueError('no local history for the reviewed plan')
-                result = write_log.apply_restore(load_sync()(vault, state), key, args.client, args.audience,
-                                                 args.note, args.apply)
-            elif not (state / "memory.sqlite3").exists():
-                result = {"session": key, "client": args.client, "applied": False, "log": "absent",
-                          "limits": write_log.UNDO_LIMITS, "notes": []}
-            else:
-                reader = load_engine().MemoryStore(state, vault, read_only=True)
-                result = write_log.undo_plan(reader, vault, key, client=args.client, audience=args.audience)
-                if args.note:
-                    result['notes'] = [row for row in result['notes'] if row.get('source') == args.note]
-                selected = write_log.restore_selection(reader, result, args.audience, args.note)
+                result = write_log.apply_restore(load_sync()(vault, state), key, client, args.audience, source, args.apply)
+            elif not has_log:
+                result = ({"session": key, "client": client, "applied": False, "log": "absent",
+                           "limits": write_log.UNDO_LIMITS, "notes": []} if undo else
+                          {"session": key, "client": client, "source": None, "log": "absent",
+                           "limits": write_log.LIMITS, "writes": []})
+            elif undo:
+                reader = read_store()
+                result = write_log.undo_plan(reader, vault, key, client=client, audience=args.audience)
+                if source:
+                    result['notes'] = [row for row in result['notes'] if row.get('source') == source]
+                selected = write_log.restore_selection(reader, result, args.audience, source)
                 result['apply_actions'] = [{'source': row['source'], 'action': row['action']} for row in selected['entries']]
                 if selected['entries']:
                     result['plan_id'] = write_log.restore_token(selected)
                 pending, foreign = write_log.restore_journals(vault, {row['source'] for row in selected['entries']},
                                                               store=reader)
-                if pending:
-                    result['pending_transactions'] = [name for name, _ in pending]
-                if foreign:
-                    # Another device or an earlier state directory: never rerun here, so it does not block.
-                    result['foreign_pending_transactions'] = [name for name, _ in foreign]
-        elif args.command == "session-writes":
-            import beyin_v3_writelog as write_log
-            key, client = args.session_key, args.client
-            if args.session == "":
-                raise ValueError("--session cannot be empty")
-            if args.session is not None:
-                key = write_log.session_key(args.session, vault, state=state, harness=args.client)
-            elif args.harness:
-                if client is not None:
-                    raise ValueError("--harness already names the client; --client needs --session or --session-key")
-                raw = os.environ.get(WRITE_LOG_ENV[args.harness])
-                if not raw:
-                    raise ValueError("no " + args.harness + " session ID in this environment")
-                key, client = write_log.session_key(raw, vault, state=state, harness=args.harness), args.harness
-            if key is not None and not re.fullmatch(r"[0-9a-f]{24}", key):
-                raise ValueError("session key must be 24 lowercase hex characters")
-            if client is not None and (args.source or not re.fullmatch(r"[a-z]{1,32}", client)):
-                raise ValueError("--client names a client of a session query, such as claude or pi")
-            if args.source is not None:
-                write_log.check_source(args.source)
-            if not (state / "memory.sqlite3").exists():
-                result = {"session": key, "client": client, "source": None, "log": "absent",
-                          "limits": write_log.LIMITS, "writes": []}
+                # Another device's or an earlier state directory's: never rerun here, so it does not block.
+                for name, found in (('pending_transactions', pending), ('foreign_pending_transactions', foreign)):
+                    if found:
+                        result[name] = [transaction for transaction, _ in found]
             else:
-                result = write_log.report(load_engine().MemoryStore(state, vault, read_only=True), vault,
-                                          key=key, source=args.source, client=client, audience=args.audience)
+                result = write_log.report(read_store(), vault, key=key, source=source, client=client, audience=args.audience)
         elif args.command == "journey":
             if args.months is not None and not 1 <= args.months <= 120:
                 raise ValueError('journey months must be 1..120')
@@ -3979,11 +3798,7 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 result['read_only'] = False
         elif args.command == "triage":
             import beyin_v3_triage as triage_module
-            try:
-                review_store = load_engine().MemoryStore(state, vault, read_only=True)
-                review = load_sync().reader(review_store).review_health(source_verified=True)
-            except Exception as exc:
-                review = {'status': 'unavailable', 'error': type(exc).__name__}
+            review = _report(lambda: load_sync().reader(read_store()).review_health(source_verified=True))
             result = triage_module.triage(vault, state=state, stale_days=args.stale_days,
                                           digest_days=args.digest_days, review=review)
         elif args.command == "audit":
@@ -4039,9 +3854,9 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             if args.sha_only:
                 result = {key: result[key] for key in ('source', 'exists', 'sha256')}
         elif args.command == "note-edit":
-            result = sync.note_edit(note_request(args.file, args, request_json))
+            result = sync.note_edit(note_request(args, read_input()))
         elif args.command in ("note-create", "task-create"):
-            payload = note_request(args.file, args, request_json)
+            payload = note_request(args, read_input())
             source = payload.get("source")
             if not isinstance(source, str) or not source.strip():
                 raise ValueError(args.command + " requires 'source' (string path)")
@@ -4058,16 +3873,13 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                                           evidence_refs=payload.get("evidence_refs"))
         elif args.command == "homepage-create":
             from beyin_v3_homepages import create
-            result = create(sync, request_json(args.file))
+            result = create(sync, read_input())
         elif args.command == "feedback":
             import beyin_v3_usage as usage
             if args.list:
                 if args.target is not None or args.verdict is not None or args.session is not None:
                     raise ValueError("feedback --list takes no target, verdict or --session")
-                listed = []
-                if (state / "memory.sqlite3").exists():
-                    listed = usage.flagged_notes(state, load_engine().MemoryStore(state, vault, read_only=True))
-                result = {"notes": listed}
+                result = {"notes": usage.flagged_notes(state, read_store()) if database.exists() else []}
             elif args.target is None or args.verdict is None:
                 raise ValueError("feedback needs a target and a verdict, or --list")
             else:
@@ -4090,7 +3902,7 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 raise ValueError('the goal must contain 1 to 12000 characters')
             result = {'goals': session_goal(store, args.harness, key, history=True) or []}
         elif args.command == "checkpoint":
-            payload = request_json(args.file)
+            payload = read_input()
             import beyin_v3_checkpoint
             checkpoint_sync = None if dry_checkpoint else load_sync()(vault, state)
             if checkpoint_sync is not None and policy:
@@ -4108,7 +3920,7 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             if args.enable or args.disable:
                 result = mutation.set_enabled(state, args.enable)
             elif args.enqueue:
-                payload = request_json(args.file)
+                payload = read_input()
                 if not isinstance(payload, dict):
                     raise ValueError("enqueue file must be a JSON object {action, source, payload}")
                 result = mutation.enqueue_mutation(state, payload.get('action'), payload.get('source'), payload.get('payload'),
@@ -4172,8 +3984,7 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             if params["project"] is None:
                 params["project"], named_workspaces = engine.context_workspaces(vault, params["query"])
                 if also is not None:
-                    _, other_names = engine.context_workspaces(vault, also)
-                    scopes = set(named_workspaces) | set(other_names)
+                    scopes = {*named_workspaces, *engine.context_workspaces(vault, also)[1]}
                     if len(scopes) > 1:
                         raise ValueError("--also names multiple workspaces; select one with --project")
                     params["project"] = next(iter(scopes), None)
@@ -4185,25 +3996,18 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                     also = engine.strip_query_fillers(also)
             if also is not None and also.strip():
                 params["also"] = also
-            if args.list_mode:
-                if share is not None:
-                    raise ValueError("--share cannot be combined with --list")
-                params["list_mode"] = True
             if share is not None:
+                if args.list_mode:
+                    raise ValueError("--share cannot be combined with --list")
                 if args.jev:
                     raise ValueError("--share is only available for local context")
                 if share not in ("top", "balanced"):
                     raise ValueError("share must be 'top' or 'balanced'")
-            elif not args.jev:
-                share = "top"
-                # A candidate list carries no note bodies to share a budget across.
-                if not args.list_mode and os.path.lexists(state / "context-share.json"):
-                    try:
-                        import beyin_v3_preferences as preferences
-                        share = preferences.read_context_share(state)[0]
-                    except ImportError:
-                        pass
-
+            if args.list_mode:  # a candidate list carries no note bodies to share a budget across
+                params["list_mode"] = True
+            elif share is None and os.path.lexists(state / "context-share.json"):
+                import beyin_v3_preferences as preferences
+                share = preferences.read_context_share(state)[0]
             if not read_only_context and context_refusal is None:
                 try:
                     refreshed, view_conflicts = fresh_sync(
@@ -4213,12 +4017,12 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                     if args.jev or not state_write_refused(exc, state):
                         raise
                     context_refusal = exc
-                    store = engine.MemoryStore(state, vault, read_only=True)
+                    store = read_store()
             if args.jev:
                 from beyin_v3_jev import advise_context
                 result = advise_context(sync.store, **params)
             else:
-                result = store.context_for(args.harness, explicit=True, share=share, term_dictionary=True, **params)
+                result = store.context_for(args.harness, explicit=True, share=share or "top", term_dictionary=True, **params)
             if read_only_context or context_refusal is not None:
                 result['source_sync'] = {'status': 'skipped', 'reason': 'explicit_no_sync' if read_only_context
                                          else 'state_not_writable'}
@@ -4309,7 +4113,7 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             if receipt_flags:
                 summary = args.summary
                 if args.summary_file is not None:
-                    summary = inputs.pop("--summary-file") if "--summary-file" in inputs else _read_input(args, "text")
+                    summary = read_input("--summary-file", "text")
                 payload = {"event_id": args.event_id, "summary": summary, "refs": args.ref}
                 if args.evidence:
                     payload.update(evidence=args.evidence, reason=args.reason)
@@ -4318,7 +4122,7 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 if args.link:
                     payload["links"] = args.link
             elif args.harness is not None:
-                payload = request_json(args.file if args.file is not None else "-")
+                payload = read_input()
             if not isinstance(payload, dict):
                 raise ValueError("receipt payload must be a JSON object")
             # Keep client and write-log attribution together. Never lend Claude's ID to named Codex.
@@ -4376,12 +4180,7 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 result = observations.decide(sync, args.id, args.action, reason=args.reason, confirm=args.confirm)
         elif read_only_review:
             from beyin_v3_learning import learning_review
-            from beyin_v3_projections import recent_receipts
-            from beyin_v3_recap import source_filter
-            with store._connect() as db:
-                shown = recent_receipts(db, days=7, limit=100, vault=vault, include_session=True,
-                                        source_allowed=source_filter(vault, state))
-            result = learning_review(vault, shown)
+            result = learning_review(vault, weekly_receipts(store, vault, state))
             if result['pending'] or result['missing_label']:
                 result['next_step'] = ('Beyanları kaynaklarından doğrulayın. Kalıcıysa aynı kapsamdaki kavram '
                                        'notunu güncelleyin veya oluşturun. Eski iş kaydını değiştirmeyin. '
@@ -4417,7 +4216,7 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             options = {"state": state} if args.command == "lint" else {"moc_file": args.file}
             result = linter.manage(vault, args.command, folder=args.folder, **options)
         else:
-            payload = note_request(args.file, args, request_json)
+            payload = note_request(args, read_input())
             task_id = payload.get("id")
             if not isinstance(task_id, str) or not task_id.strip():
                 raise ValueError("task-update requires 'id' (string task id)")
@@ -4427,10 +4226,8 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             if not isinstance(changes, dict):
                 raise ValueError("task-update requires 'changes' object")
             result = sync.update_task(task_id, payload["expected_revision"], changes)
-        if (writes_source(args)
-                and (args.command not in ("note-edit", "homepage-create", "observation") or result.get('status') == 'written')
-                and (os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
-                     or os.environ.get("PI_SESSION_ID"))):
+        if writes_source(args) and (args.command not in ("note-edit", "homepage-create", "observation")
+                                    or result.get('status') == 'written'):
             mark_session_edit(state, vault, result.get("source"))
         if (args.command == "devices" and args.sync_once
                 and result.get("status") in ("conflict", "dirty_worktree", "busy", "push_rejected", "push_timeout",
@@ -4444,17 +4241,17 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             report = importlib.import_module("beyin_v3_" + args.command)
             report.write_human_output(report.format_human(result), stream=sys.stdout)
         else:
-            compact = args.command == "context" and (args.compact_json or args.list_mode)
-            layout = {"separators": (",", ":")} if compact else {"indent": 2}
-            if compact and args.compact_json:
+            for_prompt = args.command == "context" and args.compact_json
+            layout = {"separators": (",", ":")} if for_prompt or getattr(args, "list_mode", False) else {"indent": 2}
+            if for_prompt:
                 utf8_output()
                 result = compact_answer(engine, result)
             # Agents read this, and "\u0131" costs six characters. Another encoding (a Windows pipe) gets plain ASCII.
-            readable = writes_utf8(sys.stdout) and (compact and args.compact_json or reads_utf8(sys.stdout))
+            readable = writes_utf8(sys.stdout) and (for_prompt or reads_utf8(sys.stdout))
             print((readable_json if readable else json.dumps)(result, **layout))
         return exit_code
     except Exception as exc:
-        if args.command == "sync" and type(exc) is sqlite3.DatabaseError and state is not None and damaged_index(state):
+        if args.command == "sync" and damaged_index(state, exc):
             try:
                 aside = set_index_aside(state, vault)
             except ValueError as refused:
@@ -4464,38 +4261,33 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             else:
                 return main(argv, return_result, outside_check, rebuilt=aside)
         error = {"error": type(exc).__name__, "message": str(exc)}
-        if args.command in ("receipt-forget", "receipt-forget-preview"):
-            if type(exc).__name__ != "PreviewError":
-                error = {"error": "PreviewError", "message": "Local receipt scope could not be verified"}
-        batch = getattr(exc, "batch_ingest", None)
-        if isinstance(batch, dict):
-            error.update(batch)
-        reconciliation = getattr(exc, "workspace_reconciliation", None)
-        if isinstance(reconciliation, dict):
-            error["reconciliation"] = reconciliation
+        if args.command in ("receipt-forget", "receipt-forget-preview") and type(exc).__name__ != "PreviewError":
+            error = {"error": "PreviewError", "message": "Local receipt scope could not be verified"}
+        error.update(getattr(exc, "batch_ingest", {}))
+        if hasattr(exc, "workspace_reconciliation"):
+            error["reconciliation"] = exc.workspace_reconciliation
         code = 1
         if isinstance(exc, ArgumentParsingError):
             error["error"] = "SystemExit"
             code = 2
-        if args.command in NOTE_JSON_COMMANDS and type(exc).__name__ == "OutsideSecretRefused":
-            error['status'] = 'error'  # Before the notes import: a partial runtime still says why.
-        elif args.command in NOTE_JSON_COMMANDS:
-            from beyin_v3_notes import NoteConflict, NotePartialWrite
-            code = 2 if isinstance(exc, NoteConflict) else 1
-            error['status'] = 'conflict' if code == 2 else 'error'
-            if isinstance(exc, NotePartialWrite):
-                error.update(exc.details)
-        if type(exc) is sqlite3.DatabaseError and state is not None and damaged_index(state):
+        if args.command in NOTE_JSON_COMMANDS:
+            error['status'] = 'error'
+            if type(exc).__name__ != "OutsideSecretRefused":  # else a partial runtime still says why
+                from beyin_v3_notes import NoteConflict
+                if isinstance(exc, NoteConflict):
+                    code, error['status'] = 2, 'conflict'
+                    error.update(getattr(exc, 'details', {}))  # of a partial write
+        if damaged_index(state, exc):
             # "database disk image is malformed" names no file; this one is rebuilt from the notes.
             error["file"] = str(state / "memory.sqlite3")
             error["hint"] = DAMAGED_REPAIRS["memory.sqlite3"]
-        elif isinstance(getattr(exc, "beyin_hint", None), str):
+        elif hasattr(exc, "beyin_hint"):
             error.update(explain_file(exc) or {"hint": exc.beyin_hint})
         elif index_locked(exc):
             error["hint"] = INDEX_LOCKED_HINT
-        elif isinstance(exc, ValueError) and str(exc) == "runtime belongs to another vault" and state is not None:
+        elif str(exc) == "runtime belongs to another vault" and state is not None:
             error["hint"] = moved_vault_hint(state, vault)
-        elif isinstance(exc, ValueError) and str(exc) in ERROR_HINTS:
+        elif str(exc) in ERROR_HINTS:
             error["hint"] = ERROR_HINTS[str(exc)]
         elif args.command != "doctor" and state is not None and state_write_refused(exc, state):  # doctor only reads
             error.setdefault("hint", STATE_WRITE_REFUSED_HINT)

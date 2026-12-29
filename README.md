@@ -58,7 +58,7 @@
   </tr>
 </table>
 
-> **V3.43.4** 36 topluluk katkısı: gizli notlar için 11 düzeltme, yavaş diskte süreye takılmayan mesajlar, geciken işi atlamayan “nerede kalmıştık”. 3.43 ile ajanına “beyinle neler yapabilirim?” diye sorabilirsin. [Sürüm notu](docs/v3/releases/3.43.4.md) · [Önceki sürüm](docs/v3/releases/3.43.3.md).
+> **V3.44.0** Tek satırlık iş küçük iş oldu: ajan tarih düzeltmek için uzun kılavuz okumuyor, cevap doğrudan sonuçla başlıyor. 38 topluluk katkısı, 1.262 satır daha az kod. Ajanına “beyinle neler yapabilirim?” diye sorabilirsin. [Sürüm notu](docs/v3/releases/3.44.0.md) · [Önceki sürüm](docs/v3/releases/3.43.4.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum

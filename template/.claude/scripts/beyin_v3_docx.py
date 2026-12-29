@@ -87,7 +87,7 @@ def extract_docx(raw):
             unsupported = {'drawing', 'pict', 'object', 'altChunk', 'txbxContent',
                            'footnoteReference', 'endnoteReference', 'commentReference',
                            'fldChar', 'instrText', 'ins', 'del', 'moveFrom', 'moveTo', 'sdt', 'sym',
-                           'oMath'}
+                           'oMath', 'ruby'}
             if any(node.tag.rsplit('}', 1)[-1] in unsupported for node in root.iter()):
                 issues.add('unsupported_content')
             if any(name.startswith(('word/media/', 'word/header', 'word/footer')) or
@@ -96,7 +96,7 @@ def extract_docx(raw):
                 issues.add('additional_content')
 
             # moveFrom keeps the old copy of a tracked move as ordinary runs; pPr holds tab stops, never text.
-            skip = {W + name for name in ('del', 'moveFrom', 'txbxContent', 'drawing', 'pict', 'pPr')}
+            skip = {W + name for name in ('del', 'moveFrom', 'txbxContent', 'drawing', 'pict', 'pPr', 'rt')}
             symbols = {W + 'tab': '\t', W + 'ptab': '\t', W + 'noBreakHyphen': '-', W + 'br': '\n', W + 'cr': '\n'}
 
             def runs(item, depth=0):

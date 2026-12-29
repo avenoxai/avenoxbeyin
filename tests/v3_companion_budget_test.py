@@ -601,7 +601,7 @@ class OpeningReportTest(OpeningCase):
     def human(self, opening):
         result = {'status': 'ok', 'companion_opening': opening}
         lines = entry.human_result(result, 'doctor', '3.21.0').splitlines()
-        return [line for line in lines if line.startswith('Core.md')], entry._human_texts().doctor_attention_count(result)
+        return [line for line in lines if line.startswith('Core.md')], entry._human_texts().doctor_report(result)[0]
 
     def test_identity_share_advice(self):
         core = dict(chars=1000, clipped=True)

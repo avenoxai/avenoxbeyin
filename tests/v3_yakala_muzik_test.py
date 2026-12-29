@@ -635,7 +635,7 @@ class MusicNetworkBoundaryTest(unittest.TestCase):
                 self.assertIn(b'407', rejected.recv(1000))
             connect.assert_not_called()
             with socket.create_connection(gateway.server.server_address, timeout=2) as client:
-                header = 'CONNECT youtube.com:443 HTTP/1.1\r\nProxy-Authorization: ' + gateway.auth + '\r\n\r\n'
+                header = 'CONNECT youtube.com:443 HTTP/1.1\r\nProxy-Authorization: Basic ' + gateway.login.decode() + '\r\n\r\n'
                 client.sendall(header.encode())
                 self.assertIn(b'200', client.recv(1000))
                 client.sendall(b'fixture payload')

@@ -545,8 +545,7 @@ class Flow(unittest.TestCase):
     def test_knowledge_check_respects_token_boundaries_from_topic(self):
         index=self.dest/"knowledge/index.md"
         index.parent.mkdir()
-        # Already normalized tokens. A punctuation-bearing token is still one word.
-        with patch.object(r,"VAULT",self.dest), patch.object(r.weekly,"_topic",side_effect=str.casefold):
+        with patch.object(r,"VAULT",self.dest):
             for token in ("C++", "C#"):
                 with self.subTest(token=token):
                     index.write_text(f"Eğitim {token} örnekleri",encoding="utf8")

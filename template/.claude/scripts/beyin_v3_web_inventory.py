@@ -244,7 +244,7 @@ def inventory(vault, state):
     if safe_entry(timers.parent, timers, directory=True):
         try:
             for path in sorted(timers.iterdir()):
-                if path.suffix == suffix and safe_entry(timers, path):
+                if path.name.endswith(suffix) and safe_entry(timers, path):
                     add('Zamanlanmış işler', 'Zamanlayıcı tanımları', path.name, path, 'Yerel görev tanımı')
         except PermissionError:
             add('Zamanlanmış işler', 'Zamanlayıcı tanımları', timers.name, timers, 'Okuma izni yok')

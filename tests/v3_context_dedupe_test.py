@@ -270,6 +270,49 @@ hook.run_installed()"""), encoding='utf-8')
         self.assertTurn(ASK_A, [A], 'zebra-one', 'damaged')
         self.assertTurn(ASK_B, [B], session='damaged')
 
+    def test_where_were_we_brings_the_opening_again_only_with_something_new(self):
+        companion = self.vault / '\U0001f52e 850-Companion'
+        companion.mkdir()
+        threads, rules = companion / 'Threads.md', self.vault / 'projects/Deniz Feneri/Kurallar.md'
+        threads.write_text('# Threads\n\n## Aktif\n\n### Feribot\n\nKonu bir: bilet bekleniyor.\n', encoding='utf-8')
+        self.write_receipt('receipt-one', ZEBRA)
+        ask = 'Nerede kalm\u0131\u015ft\u0131k?'
+        for setting in (None, 'on'):
+            session = self.session_under(setting)
+            opening = self.event('SessionStart', session, source='startup')
+            self.assertIn('Konu bir', opening)
+            self.assertIn('zebra-one', opening)
+            self.assertEqual(self.turn(ask, session), '')
+            text = self.turn('GoPlus quota: nerede kalm\u0131\u015ft\u0131k?', session)
+            self.assertIn(NOTE_A, text)  # the note about the subject still comes, the opening does not
+            self.assertNotIn('Konu bir', text)
+            self.event('PreCompact', session)
+            self.assertIn('Konu bir', self.turn(ask, session))
+            self.assertEqual(self.turn(ask, session), '')
+        self.assertIn('Konu bir', self.turn(ask, 'no-opening'))
+        for change in (lambda: threads.write_text(threads.read_text(encoding='utf-8').replace('bekleniyor', 'geldi'), encoding='utf-8'),
+                       lambda: self.write_receipt('receipt-two', 'Receipt marker zebra-two: the timetable is printed.')):
+            before = threads.stat()
+            change()
+            os.utime(threads, ns=(before.st_atime_ns, before.st_mtime_ns))  # a sync service keeps the old time
+            SyncEngine(self.vault, self.state).sync()
+            text = self.turn(ask, session)
+            self.assertIn('bilet geldi', text)
+            self.assertEqual(self.turn(ask, session), '')
+        self.assertIn('zebra-two', text)
+        # What only the question brings: the rules of the project it names, a parked topic.
+        rules.parent.mkdir(parents=True)
+        rules.write_text('- Kural: fener foto\u011fraf\u0131 gece \u00e7ekilir.\n', encoding='utf-8')
+        parked = '\n## Beklemede\n\n### Kumbara\n\nSaklanan ayr\u0131nt\u0131.\n'
+        for question, brought, added in (('Deniz Feneri i\u015finde', 'fener foto', ''), ('Kumbara konusunda', 'Saklanan', parked)):
+            threads.write_text(threads.read_text(encoding='utf-8') + added, encoding='utf-8')
+            SyncEngine(self.vault, self.state).sync()
+            self.turn(ask, session)
+            self.assertEqual(self.turn(ask, session), '')
+            text = self.turn(question + ' nerede kalm\u0131\u015ft\u0131k?', session)
+            self.assertIn(brought, text)
+            self.assertIn('/Threads.md]\n', text)
+
     def test_receipt_that_did_not_fit_is_not_counted_as_delivered(self):
         self.dedupe('on')
         self.cli('preferences', '--context-chars', '1000')

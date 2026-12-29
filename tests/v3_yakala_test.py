@@ -468,9 +468,13 @@ class YakalaUnitTest(YakalaCase):
             elif command[-1] == '201326658':
                 out = self.kde_key_owner
             return CompletedProcess(command, code, out.encode(), b'')
+
+        def fake_helper(command, timeout, *_args):
+            done = fake_run(command, timeout=timeout)
+            return done.returncode, done.stdout, done.stderr
         self.gnome_list = gnome_list
         self.start(patch.object(yakala.sys, 'platform', 'linux'), patch.object(yakala.subprocess, 'run', fake_run),
-                   patch.object(subprocess, 'Popen', side_effect=FileNotFoundError),  # no group leader for fake commands
+                   patch.object(yakala, '_run_to_files', fake_helper),
                    patch.object(yakala, '_which', lambda *names: next(('/usr/bin/' + name for name in names
                                                                        if name not in self.linux_missing), None)),
                    patch.dict(yakala.os.environ, {'HOME': str(home), 'XDG_DATA_HOME': str(home / 'data'),

@@ -880,7 +880,7 @@ def window(vault, state, ui, graphical=False):
         try:
             done = copy(vault, state, result)
         except Changed:
-            say('Not bulunduktan sonra değişti; yeniden ara.', P['accent'])
+            clear('Not bulunduktan sonra değişti; yeniden ara.', P['accent'])
             return 'break'
         except Exception as exc:
             say('Kopyalanmadı: ' + str(exc)[:90], P['accent'])

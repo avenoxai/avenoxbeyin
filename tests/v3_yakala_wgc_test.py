@@ -94,12 +94,12 @@ class NativeModel:
         self.check('query:' + name)
         return self.alloc(targets[name])
 
-    def call(self, obj, slot, types=(), args=(), result='hr'):
+    def call(self, obj, slot, *args, result='i'):
         pointer = obj.value if hasattr(obj, 'value') else obj
         role = self.roles[pointer]
         assert pointer in self.refs, ('use after release', role)
         if slot == 2:
-            assert result == 'ulong'
+            assert result == 'I'
             self.refs.remove(pointer)
             self.events.append('release:' + role)
             return 0
@@ -112,7 +112,7 @@ class NativeModel:
             assert slot == 6
             args[0]._obj.value = int(self.supported)
         elif role == 'interop':
-            assert slot == 3 and args[0] == 42
+            assert slot == 3 and args[0].value == 42
             assert str(uuid.UUID(bytes_le=bytes(args[1]._obj))) == y.WGC_IIDS['IGraphicsCaptureItem']
             self.alloc('item', args[2])
         elif role == 'item':
@@ -138,7 +138,7 @@ class NativeModel:
             assert str(uuid.UUID(bytes_le=bytes(args[0]._obj))) == y.WGC_IIDS['ID3D11Texture2D']
             self.alloc('texture', args[1])
         elif role == 'texture':
-            assert slot == 10 and result == 'void'
+            assert slot == 10 and result == 'v'
             desc = args[0]._obj
             desc.Width = desc.Height = 2
             desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1
@@ -149,7 +149,7 @@ class NativeModel:
             assert desc.Usage == 3 and desc.BindFlags == 0 and desc.CPUAccessFlags == 0x20000
             self.alloc('staging', args[2])
         elif role == 'context' and slot == 47:
-            assert result == 'void'
+            assert result == 'v'
         elif role == 'context' and slot == 14:
             assert args[1:4] == (0, 1, 0)
             args[4]._obj.pData = C.addressof(self.buffer)
@@ -158,7 +158,7 @@ class NativeModel:
             if self.fail != 'context:14':
                 self.mapped += 1
         elif role == 'context' and slot == 15:
-            assert result == 'void'
+            assert result == 'v'
             self.unmapped += 1
         else:
             raise AssertionError((role, slot))
@@ -170,7 +170,7 @@ class NativeModel:
         def dll(name, **_):
             return {'combase': self.combase, 'd3d11': self.d3d}[name]
         with patch.object(C, 'WinDLL', side_effect=dll, create=True), \
-                patch.object(y, '_abi_call', side_effect=self.call), \
+                patch.object(y, '_com_call', side_effect=self.call), \
                 patch.object(y, '_abi_query', side_effect=self.query):
             yield self
 

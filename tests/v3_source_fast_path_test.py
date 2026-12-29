@@ -102,7 +102,7 @@ class SourcePathTest(unittest.TestCase):
         with self.subTest(phase="verify"), self.assertRaises(ValueError):
             engine.store._source("a.md", _resolved=resolved)
 
-    def test_change_during_alias_check_precedes_warm_signature_lookup(self):
+    def test_change_during_full_scan_alias_check_is_private(self):
         self.check_alias_replacement(fast=False)
 
     def test_change_at_combined_identity_and_signature_stat_is_private(self):
@@ -140,9 +140,8 @@ class SourcePathTest(unittest.TestCase):
                 with patch.object(sync, "source_stat", change_during_identity):
                     engine.sync()
             else:
-                with patch.object(engine, "_fast_unchanged_scan", return_value=None), \
-                        patch.object(engine, "_source_identity", change_during_identity):
-                    engine.sync()
+                with patch.object(engine, "_source_identity", change_during_identity):
+                    engine.sync(full=True)
             self.assertTrue(touched)
         with engine.store._connect() as db:
             payload = db.execute("SELECT payload FROM records WHERE id='target'").fetchone()[0]
@@ -150,6 +149,12 @@ class SourcePathTest(unittest.TestCase):
         self.assertNotIn("SYNTHETIC_SUMMARY", (self.vault / "knowledge/v3/outcomes.md").read_text(encoding="utf-8"))
 
     def test_receipt_views_do_not_double_stat_the_unrelated_notes(self):
+        self.check_receipt_stats(False)
+
+    def test_changing_exclusions_with_receipt_views_does_not_double_stat_unrelated_notes(self):
+        self.check_receipt_stats(True)
+
+    def check_receipt_stats(self, change_exclusions):
         import beyin_v3_sync as sync
         cited = self.vault / 'cited.md'
         cited.write_bytes(b'Other note.\n')
@@ -157,6 +162,8 @@ class SourcePathTest(unittest.TestCase):
         engine.receipt('done', 'Recorded.', ['cited.md'], 'codex')
         with patch.object(sync.time, 'time_ns', return_value=sync.time.time_ns() + 5_000_000_000):
             engine.sync()
+            if change_exclusions:
+                (engine.state / 'index.json').write_text('{"excluded_dirs":["archive"]}', encoding='utf-8')
             with patch.object(os, 'stat', wraps=os.stat) as stats:
                 self.assertEqual(engine.sync()['indexed'], 2)
             self.assertEqual(sum(str(call.args[0]) == str(self.path) for call in stats.call_args_list), 1)
