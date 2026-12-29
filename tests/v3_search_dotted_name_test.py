@@ -126,6 +126,17 @@ class SearchDottedNamePriorityTest(v3_passage_test.Vault):
         self.assertEqual(passage._query_dotted_names(query), ('catalog.example.com', 'b.com'))
         self.assertEqual(passage._clean_query_urls(query), '[one](catalog example )[two](b )')
 
+    def test_tracking_terms_do_not_move_the_excerpt_to_another_product(self):
+        text = ('https://catalog.example.com?id=CD73&utm_source=kampanya Lamba tükendi.\n'
+                + 'Olağan işler. ' * 42 + '\nhttps://catalog.example.com?id=AB42 Lamba stokta.')
+        self.ingest('prices', text, 'notes/catalog.md')
+        url = 'https://catalog.example.com?id=AB42&utm_source=kampanya'
+        for opts in ({'explicit': True}, {'explicit': True, 'list_mode': True}, {'strict': True}):
+            with self.subTest(opts=opts):
+                excerpt = self.store.retrieve(url, budget_chars=700, **opts)['records'][0]['text']
+                self.assertIn('AB42 Lamba stokta', excerpt)
+                self.assertNotIn('CD73', excerpt)
+
     def test_address_noise_is_not_part_of_the_query(self):
         # Never turn a user name, secret parameter or fragment into an extra search term.
         plain = 'config.json main.py app.ts ali@example.com'

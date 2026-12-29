@@ -901,6 +901,14 @@ def _originals(chosen):
     return [row for row in chosen if not copied(row[1]["source"])]
 
 
+def _excerpt_query(words):
+    """An excerpt of a matching note should not prefer a different page that shares tracking parameters."""
+    if "?" not in words and "#" not in words:
+        return words
+    from beyin_v3_passage import _clean_query_urls
+    return _clean_query_urls(words, keep_hosts=True)
+
+
 def context_for(store, harness, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000,
                 strict=False, today=None, explicit=False, share="top", list_mode=False, also=None, near_name=False,
                 term_dictionary=False, write=True):
@@ -919,8 +927,10 @@ def context_for(store, harness, query, project=None, audience="internal", status
     chosen, more = chosen[:2 * limit], len(chosen[2 * limit:]) + unread
     wording, records = {row[1]["id"]: row[4] for row in chosen}, [row[1] for row in chosen]
     # A note without the word that was typed is cut around the one that brought it.
-    around, other = dict(wording), dict(zip((query, also), fixes))
+    other = dict(zip((query, also), fixes))
     asked = {words: _question(words, project, False)[0] for words in set(wording.values())}
+    cleaned = {words: _excerpt_query(words) for words in asked}
+    around = {id: cleaned[words] for id, words in wording.items()}
     for _, record, number, _, words in chosen:
         text = record["text"][slice(*passages(record)[number])]
         held = _counts(text).keys()
@@ -967,7 +977,7 @@ def _strict_pack(chosen, limit, budget_chars, stale, project=None):
         text, spans = record["text"], passages(record)
         blocks = split_blocks(text) if len(text) < 100_000 else []
         if second == first:  # of a day only the lines that match, the rest is about other things
-            (start, end), asked = spans[first], _counts(wording).keys()
+            (start, end), asked = spans[first], _counts(_excerpt_query(wording)).keys()
             topic = asked - STOPWORDS - EVERYDAY
 
             def told(part):
@@ -1000,7 +1010,7 @@ def _strict_pack(chosen, limit, budget_chars, stale, project=None):
             wider[record["id"]].append(cut(found))
     # A passage that finds no room is cut around the words that were asked.
     packed = pack_widened(excerpts, wider, limit, budget_chars, stale, project=project,
-                          query={row[1]["id"]: row[4][:4000] for row in chosen})
+                          query={row[1]["id"]: _excerpt_query(row[4][:4000]) for row in chosen})
     packed.evidence = {r["id"]: evidence[r["id"]] for r in packed["records"]}
     packed.matching, packed.beside = matching, beside
     return packed
