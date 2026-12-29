@@ -456,6 +456,17 @@ class CheckpointTest(CheckpointFixture):
                 self.assertIn("Fatura kesildi.\n" + end.rstrip(), text)
                 self.assertNotIn("Bitti.", self.write_card("ev-pc", "Yayınlandı.", "2026-12-25T15:00:00"))
 
+    def test_a_card_right_below_the_h1_title_is_replaced_in_place(self):
+        for prefix in ("# Last-Session\n", "\ufeff# Last-Session\n"):
+            with self.subTest(prefix=prefix):
+                self.last.write_text(prefix, encoding="utf-8")
+                self.write_card("h1-s", "İlk gövde.", "2026-12-25T12:00:00", "Teklif")
+                self.last.write_text(self.card_text().replace("\n\n## ", "\n## ", 1), encoding="utf-8")
+                text = self.write_card("h1-s", "İkinci gövde.", "2026-12-25T13:00:00", "Teklif")
+                self.assertIn("İkinci gövde.", text)
+                self.assertNotIn("İlk gövde.", text)
+                self.assertNotIn("(önceki)", text)
+
     def test_only_a_card_that_changed_since_its_save_is_kept_beside_the_new_one(self):
         def checkpoint(body, now):
             return self.write_card("is-pc", body, now)
