@@ -43,16 +43,21 @@ def review_open(c, vault, state, home, encoder, current):
     rows = c.execute("SELECT id,body,snapshot FROM cards WHERE state IN ('offered','small','ready') "
                      "ORDER BY created DESC LIMIT 12").fetchall()
     remaining = 3
+    scan = None
     for key, raw, snap in rows:
         if not remaining or not current():
             break
         try:
             item = json.loads(raw)
-            # A comparison can take minutes, so every card is judged by the notes as they are then.
+            # Reuse a scan only to skip cards. A comparison always gets its own live check.
+            if scan is not None and scan.inspect(key, item, snap)["reason"] != "overlap":
+                continue
             check = _ruya3_guard(c, vault, state)
             info = check.inspect(key, item, snap)
             if info["reason"] != "overlap" or not check.comparable(info["hits"]):
+                scan = check
                 continue
+            scan = None
             remaining -= 1
             result = compare(item, info["hits"], encoder)
             if current():
@@ -60,4 +65,5 @@ def review_open(c, vault, state, home, encoder, current):
                     queue_store.record_review(c,vault,home,key,info["token"],result)
         except (OSError, ValueError, KeyError, TypeError, RuntimeError, sqlite3.Error, ArithmeticError):
             # The view already reports the unresolved match, including on timeout.
+            scan = None
             continue
