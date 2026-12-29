@@ -778,14 +778,18 @@ def python_command():
 def refuse_unscanned_copy(state, vault):
     """Before the first scan only the install record names the vault, and the first command that opens the
     index would bind it. A copy of the vault must not take these records over."""
-    if (Path(state) / "memory.sqlite3").exists() or not (Path(state) / "last-update.json").is_file():
+    state = Path(state)
+    if (state / "memory.sqlite3").exists():
+        return
+    journal = json_object(state / "update-journal.json").get("vault")
+    if not isinstance(journal, str) and not (state / "last-update.json").is_file():
         return
     try:
         _ensure_scripts_path()
         from beyin_v3_managed import installed_vault, same_spelling
     except ImportError:
         return  # deleted by hand: doctor names that, the notes stay readable
-    bound = installed_vault(Path(state), Path(vault))
+    bound = journal if isinstance(journal, str) else installed_vault(state, Path(vault))
     if bound is not None and bound != str(vault) and not same_spelling(bound, vault):
         raise ValueError("runtime belongs to another vault")
 
