@@ -1,6 +1,7 @@
 """A music helper that leaves something behind never holds the tool call: not a descendant with the inherited
 output, not an input that nobody reads."""
 import sys
+import tempfile
 import time
 import unittest
 
@@ -9,6 +10,9 @@ from v3_yakala_helpers import YakalaCase, yakala
 CHILD = 'import time; time.sleep(60)'
 
 class MusicHelperTest(YakalaCase):
+    def setUp(self):  # Windows holds the folder of a helper that was just ended for some milliseconds more
+        self.make_vault(tempfile.TemporaryDirectory(prefix='yakala-', ignore_cleanup_errors=True))
+
     def run_helper(self, code, **options):
         started = time.monotonic()
         output = yakala._agent_music_run([sys.executable, '-I', '-c', code, CHILD], self.root, timeout=30, limit=1024, **options)
