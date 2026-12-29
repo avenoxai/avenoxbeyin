@@ -143,10 +143,10 @@ class SearchTest(unittest.TestCase):
             for strict in (True, False):
                 with self.subTest(query=query, strict=strict):
                     self.assertEqual(self.ids(query, strict), [wanted])
-        for query, wanted in {"hakkım": "izin", "hattı": "otobus", "hissi": "roman"}.items():
+        for query, wanted in {"hakkım": "izin", "hakkımız": "izin", "hattı": "otobus", "hissi": "roman"}.items():
             with self.subTest(query=query):
                 self.assertEqual((self.ids(query, False), self.ids(query)), ([wanted], []))
-        for query in ("hatta", "hisse", "hakkında"):  # other words than hat, his and hak
+        for query in ("hatta", "hisse", "hakkında", "hakkımızda yazısı", "Hakkınızda"):  # other words than hat, his and hak
             with self.subTest(query=query):
                 self.assertEqual(self.ids(query, False), [])
         self.write("Zam.md", "Kira için Temmuz tablosu.")
