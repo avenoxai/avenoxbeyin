@@ -314,6 +314,18 @@ class TaskExampleTest(TriageCase):
             with self.subTest(sections=sections):
                 self.assertOpen(self.scan('# Tadilat\n' + sections), 'Tadilat')
 
+    def test_a_durum_value_below_the_label_can_confirm_closure(self):
+        for body in ('Durum:\nTamamlandı', '**Durum:**\n✅ Bitti (24 Aralık 2026)',
+                     'Durum:\n\nDurum: Kapandı', '## Banyo\nDurum: Bitti\n## Mutfak\nDurum:\nTamamlandı'):
+            with self.subTest(body=body):
+                self.assertEqual(self.scan('# Tadilat\n' + body + '\n')['open_count'], 0)
+
+    def test_a_status_section_is_not_closed_by_a_later_unrelated_marker(self):
+        for value in ('- Fayans bekleniyor', '#### Bitti', '    Bitti', '> Bitti', 'Bitti sanıldı'):
+            body = '# Tadilat\n**Durum:**\n' + value + '\nDurum: Kapandı\n'
+            with self.subTest(value=value):
+                self.assertOpen(self.scan(body), 'Tadilat')
+
     def test_a_durum_heading_preserves_explicit_and_unanimous_closure(self):
         body = '# Tadilat\n## Banyo\nDurum: Bitti\n## Mutfak\n'
         for ending in ('Durum: Tamamlandı\n', 'Durum:\nFayans döşendi.\nstatus: done\n',
