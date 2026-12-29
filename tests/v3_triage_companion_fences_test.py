@@ -223,6 +223,32 @@ class SectionTest(CompanionCase):
                     report = self.topics()
                     self.assertEqual((report['stale_count'], report['undated_count']), (1, 1))
 
+    def test_top_level_closed_headings_stop_both_counts_until_the_next_active_section(self):
+        for name in ('Closed Threads', '🔒 Kapalı konular', 'Kapananlar', 'Arşiv', 'Önceki konular'):
+            for start in ('# Threads\n', '## Active Threads\n'):
+                with self.subTest(name=name, start=start):
+                    text = f'{start}### Live\n# {name}\n### Old\n**Status:** active\n'
+                    self.assertEqual(self.open_counts(text), (1, 1))
+                    if start.startswith('##'):
+                        self.assertEqual(self.open_counts(text + '## Açık konular\n### New\n'), (2, 2))
+
+    def test_loose_topics_before_an_active_section_remain_visible_to_the_stale_scan(self):
+        for prefix in ('', '# Threads\n', '# Konular\n'):
+            report = self.topics(prefix + '### First\n## Active Threads\n### Second\n')
+            self.assertEqual([row['title'] for row in report['undated_threads']], ['First', 'Second'])
+
+    def test_top_level_sections_do_not_inherit_the_previous_section_state(self):
+        for marker in ('### ', '- '):
+            start = f'## Active Threads\n{marker}First\n'
+            for boundary in (f'# Arşiv\n{marker}Old\n# Açık konular\n', '# Closed Threads\n# Aktif Konular\n'):
+                with self.subTest(marker=marker, boundary=boundary):
+                    text = start + boundary + f'{marker}Second\n'
+                    self.assertEqual(self.open_counts(text), (2, 2))
+            for previous in ('', '## Kapalı konular\n'):
+                with self.subTest(marker=marker, previous=previous):
+                    text = start + previous + f'# Notlar\n{marker}Example\n'
+                    self.assertEqual(self.open_counts(text), (1, 1))
+
     def test_a_section_with_another_name_is_not_open(self):
         # With no recognized section, the legacy summary can still count headings.
         for name in ('Devam Eden Konular', '🟢 Devam Eden Konular', '**Notlar**', '3. Open-source projects', '🟢'):
@@ -281,6 +307,13 @@ class SummaryTest(CompanionCase):
                     self.assertEqual(self.count(newline.join(['## Active Threads', *fence, '### Real'])), 1)
                     legacy = [line for line in fence if not line.startswith('###')]
                     self.assertEqual(self.count(newline.join([*legacy, '**Durum:** 🟢 Aktif'])), 1)
+
+    def test_indented_example_and_legacy_status_around_a_top_level_boundary(self):
+        text = ('## Active Threads\n### First\n- Notes\n  ## Closed Threads\n### Second\n'
+                '# Kapalı Konular\n### Old\n## Açık konular\n### Third\n')
+        self.assertEqual(self.open_counts(text), (3, 3))
+        self.assertEqual(self.count('# Threads\n**Status:** active\n# Closed Threads\n'
+                                    '**Status:** active\n## Devam Edenler\n**Durum:** aktif\n'), 2)
 
     def test_closed_sections_hold_no_open_topic_without_an_active_heading(self):
         for heading, status in (('Closed Threads', '**Status:** active'), ('Kapalı Konular', '**Durum:** 🟢 Aktif')):
