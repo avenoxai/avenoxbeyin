@@ -121,6 +121,24 @@ class WorkspacesTest(WorkspaceCase):
         self.assertEqual(result['project'], 'full')
         self.assertEqual([r['source'] for r in result['records']], ['notes/full/k.md'])
 
+    def test_context_keeps_a_hyphenated_workspace_separate_from_its_parts(self):
+        for key, name in (("first", "Atlas"), ("last", "Mobil"), ("full", "Atlas\u2011Mobil")):
+            folder = "notes/" + key
+            self.put(folder + "/plan.md", "# Plan\nAtlas\u2011Mobil teslim tarihi\n")
+            self.command("workspace", "create", key, "--name", name, "--source", folder)
+        result = self.command("context", "Atlas\u2011Mobil teslim tarihi")
+        self.assertEqual(result["project"], "full")
+        self.assertEqual([r["source"] for r in result["records"]], ["notes/full/plan.md"])
+
+    def test_hyphens_join_workspace_words_but_an_em_dash_separates_them(self):
+        for name in ("Atlas", "Mobil"):
+            self.command("workspace", "create", name)
+        for hyphen in ("-", "\u2010", "\u2011"):
+            query = "Atlas" + hyphen + "Mobil planı"
+            self.assertEqual(runtime.context_workspaces(self.vault, query), (None, []))
+            self.assertEqual(runtime.context_workspaces(self.vault, query + " ve Mobil"), ("Mobil", ["Mobil"]))
+        self.assertEqual(runtime.context_workspaces(self.vault, "Atlas — Mobil"), (None, ["Atlas", "Mobil"]))
+
     def test_context_scopes_a_lowercase_question_to_the_named_workspace(self):
         for ident, name, folder in (('izm-1', 'İzmir Ofisi', 'izmir'), ('ank-1', 'Ankara Ofisi', 'ankara')):
             (self.vault / 'notes' / folder).mkdir(parents=True)

@@ -281,7 +281,9 @@ def matching_workspace_ids(vault_root, query):
                 continue
             plain = key.replace("i\u0307", "i").replace("ı", "i")
             # Casefold expands İ to i + U+0307. Both characters belong to the same word.
-            patterns = [re.compile(r"(?<![\w\u0307-])" + re.escape(s) + r"(?![\w\u0307-])") for s in spellings]
+            # Keep the same word boundaries as project queries for hyphenated names.
+            word = r"[\w\u0307\u2010\u2011-]"
+            patterns = [re.compile(rf"(?<!{word})" + re.escape(s) + rf"(?!{word})") for s in spellings]
             if patterns[0].search(queries[0]):
                 matches.add(workspace_id)
                 exact.add(plain)
