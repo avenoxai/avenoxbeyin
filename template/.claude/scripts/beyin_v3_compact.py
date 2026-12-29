@@ -196,7 +196,8 @@ def _records(content, source, restore=None):
             size, digest = meta['chars'], meta['sha256']
             if type(size) is not int or size < 0 or not isinstance(digest, str) or budget <= 0:
                 continue
-            closing, payload = RECORD_CLOSING.match(content, body + size), content[body:body + size]
+            stop = body + size  # a damaged header can hold a number no position can be
+            closing, payload = stop <= len(content) and RECORD_CLOSING.match(content, stop), content[body:stop]
             if closing and _hash(payload) == digest:
                 record_end = closing.end()
             else:
