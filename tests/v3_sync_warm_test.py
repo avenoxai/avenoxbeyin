@@ -535,6 +535,26 @@ class StatSignatureTest(WarmCase):
             texts = [json.loads(row[0])['text'] for row in db.execute('SELECT payload FROM records')]
         self.assertEqual(texts, ['Omega calibration.\n'] * 2)
 
+    @unittest.skipIf(os.name == 'nt', 'hard links on NTFS were never tried')
+    def test_a_receipt_view_that_became_a_hard_link_to_a_settled_note_is_noticed(self):
+        note = self.write()
+        self.engine.receipt('is', 'Kalibrasyon yapıldı.', ['notes/note.md'], 'codex')
+        with patch.object(subject, '_stat_signature', tunneled_signature):  # the change time does not tell of the link
+            for _ in range(3):
+                with self.later():
+                    self.engine.sync()
+            view, = (self.vault / 'daily/v3').glob('*.md')
+            linked = view.with_name('link')
+            try:
+                os.link(note, linked)
+            except (OSError, NotImplementedError, AttributeError):
+                self.skipTest('hard links unavailable on this filesystem')
+            os.replace(linked, view)
+            for full in (False, True):
+                with self.subTest(full=full), self.later():
+                    self.engine.sync(full=full)
+                    self.assertIsNone(self.record('note'))
+
     def test_a_note_replaced_by_a_symlink_is_rejected_on_every_sync(self):
         path = self.write()
         target = self.write('notes/target.md', id='target')
