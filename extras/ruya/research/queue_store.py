@@ -3,6 +3,7 @@ import argparse,hashlib,html,json,os,re,sqlite3,sys,time,uuid
 from pathlib import Path
 from contextlib import closing
 from ruya_files import rename_file,write_file
+from repeat_review import topic_words as _phrase
 from delivery import _ruya3_guard,_ruya3_inventory,_ruya3_policy,_ruya3_read,_ruya3_words
 
 OPEN=('ready','small','hold','offered')
@@ -126,8 +127,10 @@ def card(p,refs,docs,vault):
         sources.append(r)
     if len(evidence)<2:raise ValueError('duplicate evidence')
     target_text=clean(p['target'])
+    # Plain chat titles exclude #, but a C# lesson must not look like a C lesson.
+    title=re.sub(r'(?i)\bc#(?![^\W\d_])','C Sharp',target_text)
     item=dict(kind=kind,target=target_text,reason=clean(p['reason']),action=clean(p['action']),
-              title=re.sub(r"[^\w .,()'’+/-]",' ',target_text)[:85],refs=sources,
+              title=re.sub(r"[^\w .,()'’+/-]",' ',title)[:85],refs=sources,
               important=bool(p.get('important') or kind=='skill'),policy=_ruya3_policy(vault))
     if p.get('scope','').strip():item['scope']=clean(p['scope'])
     names=[Path(r['path']).stem.casefold() for r in sources]
@@ -146,10 +149,6 @@ def card(p,refs,docs,vault):
 # evidence validity, trial usage counters and source notes. Never send it to a model.
 RESOLUTIONS = {'reddet':'Ret', 'not':'Not alındı', 'test':'Yalnız deney',
                'kosullu':'Koşullu kullanım', 'kapsam':'Kapsam dışı'}
-
-def _phrase(value):
-    return ' '.join(re.findall(r'[^\W_]+',value.casefold().replace('\u0307','').replace('ı','i')))
-
 
 def _feedback(c, key, item, choice, note, *, origin, aliases=()):
     if choice not in RESOLUTIONS or not isinstance(note,str) or not re.fullmatch('[a-f0-9]{16}',key):
