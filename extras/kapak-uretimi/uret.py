@@ -951,12 +951,12 @@ def api_call(job, key, base, timeout, durdur):
                 return None, last
             if exc.code not in RETRY_STATUS:
                 return None, last
-        except urllib.error.URLError as exc:  # istek gönderilemedi
-            last = f'bağlantı hatası ({type(exc).__name__})'
         except (OSError, ValueError, http.client.HTTPException) as exc:
-            # İstek gitti, görsel üretilmiş olabilir: kendiliğinden ikinci kez istenmez.
-            return None, (f'yanıt yolda kesildi ({type(exc).__name__}); görsel ücretlendirilmiş olabilir. '
-                          'Yeniden üretilirse yeniden ücret yazılabilir')
+            if isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, (socket.gaierror, ConnectionRefusedError)):
+                last = f'bağlantı hatası ({type(exc).__name__})'
+            else:  # Gönderim belirsiz: ücretli işi kendiliğinden yineleme.
+                return None, (f'yanıt yolda kesildi ({type(exc).__name__}); görsel ücretlendirilmiş olabilir. '
+                              'Yeniden üretilirse yeniden ücret yazılabilir')
         if attempt < len(BACKOFF) and KESILDI.wait(BACKOFF[attempt]):
             return None, 'gönderilmedi: koşu durduruldu (Ctrl-C)'
     return None, last

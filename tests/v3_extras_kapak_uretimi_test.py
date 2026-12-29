@@ -653,6 +653,10 @@ class ApiPathTest(Base):
         with mock.patch.object(uret, "ac", side_effect=urllib.error.URLError(ConnectionRefusedError())) as opened:
             error = uret.api_call(JOB, FAKE_KEY, api.url, 5, threading.Event())[1]
         self.assertEqual((opened.call_count, error), (4, "bağlantı hatası (URLError)"))  # never sent: safe to repeat
+        with mock.patch.object(uret, "ac", side_effect=urllib.error.URLError(ConnectionResetError())) as opened:
+            error = uret.api_call(JOB, FAKE_KEY, api.url, 5, threading.Event())[1]
+        self.assertEqual(opened.call_count, 1)
+        self.assertIn("ücretlendirilmiş olabilir", error)
 
     def test_a_run_that_waited_keeps_the_rows_of_the_run_before_it(self):
         with FakeApi() as api:
