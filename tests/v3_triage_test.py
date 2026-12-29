@@ -318,6 +318,20 @@ class TaskExampleTest(TriageCase):
             for body in ('   status: done\n', '# Real task\n- Meta\n  status: done\n'):
                 self.assertEqual(self.scan(body, newline=newline)['open_count'], 0)
 
+    def test_a_durum_section_with_its_text_below_keeps_a_task_open(self):
+        finished = '## Banyo\nDurum: Bitti\n'
+        pending = '## Mutfak\nDurum:\nFayans bekleniyor.\n'
+        for sections in (finished + pending, pending + finished):
+            with self.subTest(sections=sections):
+                self.assertOpen(self.scan('# Tadilat\n' + sections), 'Tadilat')
+
+    def test_a_durum_heading_preserves_explicit_and_unanimous_closure(self):
+        body = '# Tadilat\n## Banyo\nDurum: Bitti\n## Mutfak\n'
+        for ending in ('Durum: Tamamlandı\n', 'Durum:\nFayans döşendi.\nstatus: done\n',
+                       '```text\nDurum:\n```\n'):
+            with self.subTest(ending=ending):
+                self.assertEqual(self.scan(body + ending)['open_count'], 0)
+
     def test_frontmatter_comment_is_not_a_fallback_title(self):
         self.assertOpen(self.scan('# Real task\n', header='status: open\n# yaml comment\nupdated_at: 2026-09-01'),
                         'Real task')
