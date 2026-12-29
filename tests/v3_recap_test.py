@@ -744,6 +744,19 @@ class DailySummaryTest(InstalledVault):
         for done in ('Vazgeçildi', 'Eski iş', 'Ölçüldü', 'Bitti'):
             self.assertNotIn(done, pending)
 
+    def test_amounts_with_thousands_separators_are_not_dated_updates(self):
+        pending = self.pending('## Active Threads\n'
+            '### Kapora\n- Teklifi kontrol et\n- 12.500 TL kapora yatır\n'
+            '### Aidat\n- [ ] 1.250,50 TL aidatı öde\n'
+            '### Bütçe\n- 1.500.000 TL bütçeyi onayla\n'
+            '### Geçmiş\n- 24.12.2026: ödeme alındı\n- 1/2/2026: hesap açıldı\n'
+            '- 24.12: dekont geldi\n- 12/2026: hesap kapandı\n')
+        for topic, step in (('Kapora', '12.500 TL kapora yatır'), ('Aidat', '1.250,50 TL aidatı öde'),
+                            ('Bütçe', '1.500.000 TL bütçeyi onayla')):
+            self.assertIn(f'"{topic}" için son madde: {step}.', pending)
+        self.assertNotIn('Teklifi kontrol et', pending)
+        self.assertNotIn('Geçmiş', pending)
+
     def test_the_step_checkpoint_wrote_reaches_the_summary(self):
         self.seed(COMPANION + '/Threads.md', '# Threads\n\n## Active Threads\n### Pompa\n- Vana sipariş edildi\n\n'
                   '### Yeni üstte\n- 2026-12-20: basınç ölçüldü\n- **12.12.2026:** vana söküldü\n- 1 Aralık 2026: arandı\n\n'
