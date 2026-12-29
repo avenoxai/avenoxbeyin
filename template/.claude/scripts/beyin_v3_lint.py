@@ -459,8 +459,9 @@ def lint_vault(vault_root, folder=None, *, state=None):
     receipts = vault_index.get("receipts", {})
     target_set = set(visible.values())
     if folder and folder != ".":
-        prefix = _norm_key(folder.strip().strip("/"))
-        target_set = {path for key, path in visible.items() if key == prefix or key.startswith(prefix + "/")}
+        # A folded index key can belong to two files. Filter the actual paths, including both spellings.
+        prefix = _norm_key(folder.strip().strip("/")) + "/"
+        target_set = {path for path in target_set if _norm_key(path).startswith(prefix)}
 
     broken_links = []
     ambiguous_links = []
