@@ -9,7 +9,7 @@ import sys
 import tempfile
 import unittest
 
-from v3_package_helpers import ROOT, inherited_env, isolated_env
+from v3_package_helpers import ROOT, ScratchDirectory, inherited_env, isolated_env
 from v3_in_process import install_here, run_here
 
 PAGES = ('README.md', 'README.en.md', 'beyin.md', 'SETUP-V3.md', 'SETUP-WINDOWS.md', 'docs/SETUP-WINDOWS-V2.md', 'docs/v3/KOMUTLAR.md',
@@ -105,10 +105,10 @@ class UserPagesTest(unittest.TestCase):
 
 class ShownCommandsTest(unittest.TestCase):
     def setUp(self):
-        self.base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.base = Path(self.enterContext(ScratchDirectory())).resolve()
         self.vault = self.base / 'Beynim'
         self.env = inherited_env(**isolated_env(self.base / 'ev'), BEYIN_UPDATES_OFF='1')
-        self.vault.mkdir()
+        self.vault.mkdir(exist_ok=True)
 
     def python(self, *arguments, **options):
         if arguments[0] == 'beyin.py' and not options:

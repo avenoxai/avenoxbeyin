@@ -14,7 +14,8 @@ import unittest
 from unittest import mock
 
 from v3_in_process import run_here
-from v3_package_helpers import ScratchDirectory, inherited_env, run_installer, run_python, without_hook_clock
+from v3_in_process import install_here, run_here
+from v3_package_helpers import ScratchDirectory, inherited_env, without_hook_clock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -685,7 +686,7 @@ class InstalledOpeningTest(unittest.TestCase):
         self.state = base / 'state'
         self.env = inherited_env(HOME=str(home), USERPROFILE=str(home), BEYIN_V3_NO_SPAWN='1',
                                  BEYIN_UPDATES_OFF='1', PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8')
-        installed = run_installer(self.vault, self.state, self.env, cwd=self.vault, timeout=60, text=True)
+        installed = install_here(self.vault, self.state, self.env, cwd=self.vault, text=True, repeated=False)
         self.assertEqual(installed.returncode, 0, installed.stderr)
 
     def run_cli(self, script, *args, payload=None, run=run_here):
@@ -787,7 +788,7 @@ class InstalledOpeningTest(unittest.TestCase):
     def test_doctor_names_the_opening_ceiling_and_writes_nothing(self):
         text, count = rules_file(45600)
         self.rules(text)
-        initial_context = self.session_start(run=run_python)
+        initial_context = self.session_start()
         self.assertLessEqual(len(initial_context.encode('utf-16-le')) // 2, 10000)
         shown = section(initial_context, 'Kurallar.md')
         self.assertTrue(shown.startswith(HEAD), shown[:160])
@@ -796,7 +797,7 @@ class InstalledOpeningTest(unittest.TestCase):
         numbers = [int(n) for n in re.findall(r'(?m)^- R(\d{4}) ', shown)]
         self.assertEqual(numbers, list(range(1, first)) + list(range(last + 1, count + 1)))
         before = self.tree()
-        report = self.doctor(run=run_python)
+        report = self.doctor()
         human = self.beyin('doctor', '--human')
         self.assertEqual(self.tree(), before, 'doctor must not write')
         self.assertEqual((report['status'], report['budget'], report['harness']), ('clipped', 8000, 'claude'))

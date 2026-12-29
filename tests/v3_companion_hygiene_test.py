@@ -16,7 +16,8 @@ import unicodedata
 from unittest import mock
 
 from v3_in_process import run_here
-from v3_package_helpers import inherited_env, run_python
+from v3_in_process import run_here
+from v3_package_helpers import inherited_env
 
 ROOT = Path(os.environ.get('BEYIN_TEST_REPO', Path(__file__).resolve().parents[1]))
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -167,7 +168,7 @@ class HygieneCliTest(HygieneCase):
         sizes = len(last.read_text(encoding='utf-8')), len(threads.read_text(encoding='utf-8'))
         self.assertGreater(sizes[0], 90000)
         self.assertGreater(sizes[1], 50000)
-        text = self.hook(run=run_python)
+        text = self.hook()
         self.assertTrue(text.startswith(f'Memory hygiene: Last-Session.md is {sizes[0]} chars (limit 3000); '
                                         f'Threads.md is {sizes[1]} chars (limit 8000).'), text[:300])
         self.assertEqual(text.count('Memory hygiene'), 1)
@@ -198,7 +199,7 @@ class HygieneCliTest(HygieneCase):
         path = self.write('Last-Session.md', '# Son oturum\n' + 'x' * 3100)
         threads = self.write('Threads.md', '# Threads\n## Active Threads\n### Thread: A\n**Status:** active\n')
         self.run_cli('sync')
-        text = self.hook('PostToolUse', run_python, tool_name='Edit', tool_input={'file_path': str(path)})
+        text = self.hook('PostToolUse', tool_name='Edit', tool_input={'file_path': str(path)})
         self.assertTrue(text.startswith('Memory hygiene: Last-Session.md is 3113 chars (limit 3000).'), text[:300])
         self.assertIn('companion-compact', text)
         self.assertNotIn('Threads.md is', text)
@@ -273,7 +274,7 @@ class HygieneCliTest(HygieneCase):
 
     def test_limits_are_configurable_machine_local_and_validated_before_saving(self):
         self.oversized()
-        saved = self.run_cli('preferences', '--last-session-chars', '0', '--threads-chars', '200000', run=run_python)
+        saved = self.run_cli('preferences', '--last-session-chars', '0', '--threads-chars', '200000')
         self.assertEqual(saved['status'], 'saved')
         self.assertEqual(saved['companion_limits'], {'Last-Session.md': 0, 'Threads.md': 200000})
         self.assertIn('Last-Session.md: kapalı', entry_cli.human_result(saved, 'preferences'))
@@ -285,7 +286,7 @@ class HygieneCliTest(HygieneCase):
         self.assertEqual(stored, {'schema': 1, 'Last-Session.md': 0, 'Threads.md': 200000})
         self.assertNotIn('Memory hygiene', self.hook())
         error = self.run_cli('preferences', '--context-chars', '3000', '--threads-chars', '999',
-                             ok=False, run=run_python)
+                             ok=False)
         self.assertIn('Threads.md limit', error['message'])
         self.assertFalse((self.vault / '.beyin-preferences.json').exists(), 'a rejected limit must not save other fields')
         self.run_cli('preferences', '--profile', 'economical')
@@ -299,7 +300,7 @@ class HygieneCliTest(HygieneCase):
 
     def test_doctor_reports_sizes_as_hygiene_not_as_a_sync_failure(self):
         self.oversized()
-        doctor = self.run_cli('doctor', run=run_python)
+        doctor = self.run_cli('doctor')
         hygiene = doctor['companion_hygiene']
         self.assertEqual(hygiene['status'], 'over_limit')
         self.assertEqual(hygiene['over_limit'], ['Last-Session.md', 'Threads.md'])
@@ -314,13 +315,13 @@ class HygieneCliTest(HygieneCase):
         last, threads = self.oversized()
         originals = {path.name: path.read_text(encoding='utf-8') for path in (last, threads)}
         journal = (self.directory / 'Journal.md').read_bytes()
-        plan = self.run_cli('companion-compact', '--dry-run', run=run_python)
+        plan = self.run_cli('companion-compact', '--dry-run')
         self.assertEqual(plan['status'], 'dry_run')
         self.assertIn('karakter arşive taşınacak', entry_cli.human_result(plan, 'companion-compact'))
         self.assertEqual({name: path.read_text(encoding='utf-8') for name, path in
                           (('Last-Session.md', last), ('Threads.md', threads))}, originals)
         self.assertFalse((self.directory / 'Arşiv').exists())
-        result = self.run_cli('companion-compact', run=run_python)
+        result = self.run_cli('companion-compact')
         self.assertEqual(result['status'], 'compacted')
         self.assertEqual(result['deleted_chars'], 0)
         self.assertFalse(result['model_calls'])
@@ -530,11 +531,11 @@ class HygieneCliTest(HygieneCase):
                           '## 2026-09-20 18:00 · ended · b2222222\nENDED_CARD ' + 'ended detail ' * 48 + '\n\n'
                           f'## 2026-09-20 10:00 · running · {key}\nRUNNING_CARD ' + 'running detail ' * 44 + '\n')
         companion_module.save_limits(self.state, {'Last-Session.md': 1000})
-        self.run_cli('--harness', 'claude', script=HOOK, run=run_python,
+        self.run_cli('--harness', 'claude', script=HOOK,
                      payload={'hook_event_name': 'UserPromptSubmit', 'session_id': raw_session,
                               'prompt': 'Devam et', 'cwd': str(self.vault)})
-        drained = run_python(ROOT / HOOK, ['--vault', self.vault, '--state', self.state, '--harness', 'claude',
-                                           '--drain-queue'], self.vault, self.env)
+        drained = run_here(ROOT / HOOK, ['--vault', self.vault, '--state', self.state, '--harness', 'claude',
+                                         '--drain-queue'], self.vault, self.env)
         self.assertEqual(drained.returncode, 0, drained.stderr)
         self.assertFalse((self.state / 'parallel-sessions.json').exists())
         self.assertFalse((self.state / 'session-markers').exists())

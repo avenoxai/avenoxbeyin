@@ -530,7 +530,7 @@ class HelpTest(InstalledCase):
         line = next(line for line in text.splitlines() if 'install_v3.py' in line)
         arguments = line.split('install_v3.py ', 1)[1]
         arguments = shlex.split(arguments.replace('\\', '\\\\') if os.name == 'nt' else arguments)
-        done = run_python(ROOT / 'scripts/install_v3.py', arguments, ROOT, self.env)
+        done = run_here(ROOT / 'scripts/install_v3.py', arguments, ROOT, self.env)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertFalse((self.vault / 'beyin.py').exists())
         self.assertTrue((self.vault / 'Notlar/kahve.md').is_file())

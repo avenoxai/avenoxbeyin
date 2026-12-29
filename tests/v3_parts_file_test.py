@@ -511,7 +511,7 @@ class InstalledVaultTest(unittest.TestCase):
         before = tree(self.vault, *names)
         self.assertEqual(sorted(tree(self.vault, '.beyin-note-write')),
                          ['.beyin-note-write/', '.beyin-note-write/.gitignore', '.beyin-note-write/writer.lock'])
-        done = run_python(INSTALLER, ['--vault', self.vault, '--state', self.state, '--uninstall'], ROOT, self.env)
+        done = install_here(self.vault, self.state, self.env, '--uninstall', cwd=ROOT)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(tree(self.vault, *names), before)
         self.assertEqual(tree(self.vault, '.beyin-note-write'), {})  # only the writers' lock was in it
@@ -574,7 +574,7 @@ class InstalledVaultTest(unittest.TestCase):
         names = {'\x1b[2J\x1b]8;;http://ornek.invalid\x07ad\nSahte satir: ' + '\u202e' + 'x' * 200: 'off',
                  **{'parca-' + str(index): 'off' for index in range(200)}}
         self.write(parts.PARTS_FILE, json.dumps({'parts': names}))
-        done = run_python(self.vault / 'beyin.py', ['--human', 'parts'], self.vault, self.env)
+        done = run_here(self.vault / 'beyin.py', ['--human', 'parts'], self.vault, self.env)
         self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
         text = done.stdout.decode('utf-8').replace('\r\n', '\n')
         line = next(line for line in text.split('\n') if 'yok sayılanlar' in line)

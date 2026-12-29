@@ -108,9 +108,9 @@ class FirstAnswerTest(Case):
         event = {'session_id': session, 'cwd': str(self.old), 'hook_event_name': 'SessionStart'}
         if prompt is not None:
             event.update(hook_event_name='UserPromptSubmit', prompt=prompt)
-        done = run_python(self.old / '.claude/scripts/beyin_v3_hook.py',
-                          ['--vault', self.old, '--state', self.state, '--harness', 'codex'],
-                          self.old, dict(self.env, BEYIN_V3_NO_SPAWN='1'), event)
+        done = run_here(self.old / '.claude/scripts/beyin_v3_hook.py',
+                        ['--vault', self.old, '--state', self.state, '--harness', 'codex'],
+                        self.old, dict(self.env, BEYIN_V3_NO_SPAWN='1'), event)
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout).get('hookSpecificOutput', {}).get('additionalContext', '')
 

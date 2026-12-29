@@ -21,7 +21,8 @@ import tempfile
 import unicodedata
 import unittest
 
-from v3_package_helpers import INSTALLER, ROOT, changed_runtime_release, isolated_env, run_python, snapshot
+from v3_in_process import run_here
+from v3_package_helpers import INSTALLER, ROOT, ScratchDirectory, changed_runtime_release, isolated_env, snapshot
 
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3_parts as parts  # noqa: E402
@@ -123,7 +124,7 @@ class CustomVaultContractTest(unittest.TestCase):
         self.user[name] = path.read_bytes()
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-custom-')
+        tmp = ScratchDirectory(prefix='v3-custom-')
         self.addCleanup(tmp.cleanup)
         self.base = Path(tmp.name).resolve()
         self.vault, self.state = self.base / 'Özel Kasa', self.base / 'state'
@@ -171,7 +172,7 @@ class CustomVaultContractTest(unittest.TestCase):
         self.fixture = set(self.before)
 
     def run_json(self, script, *args, payload=None):
-        done = run_python(script, args, self.vault, self.env, payload)
+        done = run_here(script, args, self.vault, self.env, payload)
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout)
 
@@ -383,7 +384,7 @@ class CustomVaultContractTest(unittest.TestCase):
             self.assertEqual(doctor['hook_ownership'], {'hooks/claude': 'replaced', 'hooks/codex': 'replaced'})
             self.assertIsNone(doctor['potential_missing_receipts'])
             self.assertEqual(doctor['katman']['diger_hooklar'], [])
-            human = run_python(cli, ['--human', 'doctor'], self.vault, self.env).stdout.decode('utf-8')
+            human = run_here(cli, ['--human', 'doctor'], self.vault, self.env).stdout.decode('utf-8')
             for line in ('Kanca kaydı hooks/claude (devralındı)', 'Kanca kaydı hooks/codex (devralındı)',
                          'Bilgi: jobs/receipt-gate kapalı.'):
                 self.assertIn(line, human)

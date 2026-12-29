@@ -84,7 +84,7 @@ class DoctorProjectRuleQueryTest(InstalledCase):
                              ('Atlas', 'other_active_project', 'Beta'))
         diag = self._assert_matches_hook('Atlas geliştirme', cwd=folder)
         self.assertEqual(diag['turn']['project'], 'Atlas')
-        wrap = run_python(self.vault / 'beyin.py', ['doctor', '--human', '--query', 'Beta geliştirme'], folder, self.env)
+        wrap = run_here(self.vault / 'beyin.py', ['doctor', '--human', '--query', 'Beta geliştirme'], folder, self.env)
         self.assertEqual(wrap.returncode, 0, wrap.stderr)
         self.assertIn('Beta tetiklendi, ancak çalışma klasörü Atlas', wrap.stdout.decode())
     def test_clients_that_open_with_the_first_prompt(self):

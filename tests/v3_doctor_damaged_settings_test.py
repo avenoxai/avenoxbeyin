@@ -18,8 +18,7 @@ class DamagedSettingsDiagnosticsTest(InstalledCase):
             '---\ntitle: Coffee\n---\n' + MARKER + ' the espresso machine lives in room 4.\n', encoding='utf-8')
         self.beyin('--json', 'sync')
     def run_command(self, *args):
-        runner = run_python if 'update' in args else run_here
-        done = runner(self.vault / 'beyin.py', args, self.vault, self.env)
+        done = run_here(self.vault / 'beyin.py', args, self.vault, self.env)
         return done.returncode, (done.stdout + done.stderr).decode('utf-8', errors='replace')
     def doctor(self):
         return json.loads(self.beyin('--json', 'doctor'))
@@ -35,9 +34,9 @@ class DamagedSettingsDiagnosticsTest(InstalledCase):
     def prompt_hook(self):
         payload = {'hook_event_name': 'UserPromptSubmit', 'session_id': 's63', 'cwd': str(self.vault),
                    'prompt': 'where is the espresso machine ' + MARKER}
-        done = run_python(patient_hook(self.root, self.vault / '.claude/scripts/beyin_v3_hook.py'),
-                          ['--vault', self.vault, '--state', self.state, '--harness', 'claude'],
-                          self.vault, self.env, payload=payload)
+        done = run_here(self.vault / '.claude/scripts/beyin_v3_hook.py',
+                        ['--vault', self.vault, '--state', self.state, '--harness', 'claude'],
+                        self.vault, self.env, payload=payload)
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout).get('hookSpecificOutput', {}).get('additionalContext', '')
 
@@ -322,7 +321,7 @@ class DamagedSettingsDiagnosticsTest(InstalledCase):
     def test_a_rebuild_that_fails_reports_only_the_error(self):
         (self.state / 'memory.sqlite3').write_bytes(b'not a database' * 40)
         moved = self.vault.rename(self.root / 'Taşınan')
-        done = run_python(moved / 'beyin.py', ['--json', 'sync'], moved, self.env)
+        done = run_here(moved / 'beyin.py', ['--json', 'sync'], moved, self.env)
         self.assertEqual((done.returncode, done.stdout), (1, b''))
         error = json.loads(done.stderr)
         self.assertIn('--rebind-state', error['hint'])

@@ -11,7 +11,8 @@ import unicodedata
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import ROOT, build_package, inherited_env, isolated_env
+from v3_in_process import as_text, install_here, run_here
+from v3_package_helpers import ROOT, ScratchDirectory, build_package, inherited_env, isolated_env
 from v3_vault_rebind_test import CLI, INSTALLER, binding
 
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -32,10 +33,10 @@ class VaultSpellingTest(unittest.TestCase):
     typed_name = 'kasa'
 
     def setUp(self):
-        self.base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.base = Path(self.enterContext(ScratchDirectory())).resolve()
         self.real = self.base / self.real_name
         self.typed = self.base / self.typed_name
-        (self.real / 'notes').mkdir(parents=True)
+        (self.real / 'notes').mkdir(parents=True, exist_ok=True)
         (self.real / 'notes/zebra.md').write_text(NOTE, encoding='utf-8')
         if not aliases(self.real, self.typed):
             self.skipTest('this file system keeps the two spellings apart')
@@ -44,11 +45,11 @@ class VaultSpellingTest(unittest.TestCase):
         for name in ('BEYIN_V3_SKIP', 'BEYIN_V3_INTERNAL'):
             env.pop(name, None)
         self.env = env
-        self.ok(INSTALLER, '--vault', self.typed, '--state', self.state)
+        done = install_here(self.typed, self.state, self.env, cwd=self.base, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
 
     def run_python(self, script, *args, stdin=''):
-        return subprocess.run([sys.executable, str(script), *map(str, args)], capture_output=True, text=True,
-                              encoding='utf-8', env=self.env, cwd=self.base, input=stdin, timeout=300)
+        return as_text(run_here(script, args, self.base, self.env, payload=json.loads(stdin) if stdin else None))
 
     def ok(self, script, *args, stdin=''):
         result = self.run_python(script, *args, stdin=stdin)

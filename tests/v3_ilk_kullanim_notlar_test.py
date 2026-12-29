@@ -53,7 +53,7 @@ class NotesCase(unittest.TestCase):
     def hook(self, event, cwd=None, prompt='zirkon mutfak boyası hangi renk seçildi?'):
         hook.drain_queue(self.vault, self.state)
         payload = {'hook_event_name': event, 'session_id': 's', 'cwd': str(cwd or self.vault), 'prompt': prompt, 'source': 'startup'}
-        proc = self.script(SCRIPTS / 'beyin_v3_hook.py', '--harness', 'claude', payload=payload, process=True)
+        proc = self.script(SCRIPTS / 'beyin_v3_hook.py', '--harness', 'claude', payload=payload)
         return json.loads(proc.stdout or '{}').get('hookSpecificOutput', {}).get('additionalContext', '')
 
 class CopiedNoteTest(NotesCase):

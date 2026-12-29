@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from v3_in_process import run_here
 from v3_package_helpers import inherited_env
 
 
@@ -350,13 +351,17 @@ lab["apply"](vault, write=True, rollback=sys.argv[5] == "rollback")
 
     def test_real_released_packages_are_upgraded_and_come_back(self):
         # Only where the release tags are present. This also proves the digests recorded above.
+        try:
+            tags = set(subprocess.check_output(["git", "-C", str(ROOT), "tag", "-l", "v*"],
+                                               text=True, encoding="utf-8", timeout=30).splitlines())
+        except (OSError, subprocess.SubprocessError):
+            self.skipTest("git is not available")
         files, seen = self.files, 0
         for release in ("3.28.2", "3.29.0", "3.30.0", *PACKAGES):
-            try:
-                found = subprocess.run(["git", "-C", str(ROOT), "archive", "--format=tar", f"v{release}", "extras/ruya"],
-                                       capture_output=True, timeout=120)
-            except OSError:
-                self.skipTest("git is not available")
+            if f"v{release}" not in tags:
+                continue
+            found = subprocess.run(["git", "-C", str(ROOT), "archive", "--format=tar", f"v{release}", "extras/ruya"],
+                                   capture_output=True, timeout=120)
             if found.returncode:
                 continue
             with self.subTest(release=release):
@@ -407,8 +412,8 @@ lab["apply"](vault, write=True, rollback=sys.argv[5] == "rollback")
         if not other.exists():
             self.skipTest("this disk tells the two spellings apart")
         self.assert_cannot_vouch(other)
-        result = self.python(self.target/"kur.py", "install", "--vault", other)
-        self.assertIn("kasa dışındaki", result.stderr)
+        result = run_here(self.target/"kur.py", ["install", "--vault", other], self.base, inherited_env())
+        self.assertIn("kasa dışındaki", result.stderr.decode("utf-8", "replace"))
         self.assert_cannot_vouch(other)
 
     def test_recovery_keeps_a_stage_the_user_touched(self):

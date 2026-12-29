@@ -7,7 +7,8 @@ import unittest
 import zipfile
 
 from v3_in_process import run_here
-from v3_package_helpers import (ScratchDirectory, inherited_env, run_installer, run_python, without_hook_client,
+from v3_in_process import install_here, run_here
+from v3_package_helpers import (ScratchDirectory, inherited_env, run_installer, without_hook_client,
                                 without_hook_clock)
 
 ROOT = Path(os.environ.get('BEYIN_TEST_REPO', Path(__file__).resolve().parents[1]))
@@ -28,7 +29,7 @@ class CompanionTest(unittest.TestCase):
         return json.loads(result.stdout)
 
     def run_process(self, script, *args):
-        return self.run_cli(script, *args, run=run_python)
+        return self.run_cli(script, *args, run=run_here)
 
     def install(self):
         result = run_installer(self.vault, self.state, self.env, '--version', '3.0.0', cwd=self.vault)
@@ -101,7 +102,7 @@ class CompanionTest(unittest.TestCase):
             budget = 5000 + len(harness) - len('CLIENT')
             (self.state / 'companion-context.json').write_text(
                 json.dumps({'schema': 1, 'context_chars': budget}), encoding='utf-8')
-            text = self.hook('PreInvocation' if harness == 'antigravity' else 'SessionStart', harness, run_python)
+            text = self.hook('PreInvocation' if harness == 'antigravity' else 'SessionStart', harness, run_here)
             for canary in ('IDENTITY_CANARY', 'STYLE_CANARY', 'CORRECTION_CANARY', 'HANDOFF_CANARY', 'THREAD_BODY_CANARY', 'LATEST_JOURNAL_CANARY'):
                 self.assertIn(canary, text)
             for noise in ('WRONG_IDENTITY_CANARY', 'CLOSED_THREAD_NOISE', 'OLD_JOURNAL_NOISE', 'OLD_SESSION_NOISE'):
@@ -226,7 +227,7 @@ class CompanionTest(unittest.TestCase):
             with self.subTest(uninstall=uninstall):
                 self.install()
                 if uninstall:
-                    done = run_installer(self.vault, self.state, self.env, '--uninstall', cwd=self.base)
+                    done = install_here(self.vault, self.state, self.env, '--uninstall', cwd=self.base, repeated=False)
                     self.assertEqual(done.returncode, 0, done.stderr)
                 shutil.rmtree(self.vault)
                 self.vault.mkdir()
