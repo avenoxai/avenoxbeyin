@@ -23,7 +23,7 @@ SECTIONS = {
 {"id":"gorev-id","expected_revision":1,"changes":{"status":"done"}}
 ```
 
-3. Değişikliği ve sonuç kaydını tek komutta gönder; görevde `note-edit` yerine `task-update` yaz. `--harness` ve `--session` hook başlığındaki değerlerdir, `--session` verilmediyse yazma:
+3. Değişikliği ve sonuç kaydını tek komutta gönder; görevde `note-edit` yerine `task-update` yaz. `--harness` ve `--session` hook başlığındaki değerlerdir, `--session` verilmediyse yazma. `&&` kabul etmeyen kabukta (Windows PowerShell 5.1) komutları sırayla ver:
 
 ```sh
 python3 beyin.py note-edit --file ISTEK_JSON && rm ISTEK_JSON && python3 beyin.py receipt --harness claude --session SESSION --event-id bu-ise-ozel-id --ref "klasor/not.md" --summary "Ne değişti ve kimin sözüyle. Öğrenilen: yok (küçük değişiklik)"

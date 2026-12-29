@@ -225,7 +225,7 @@ class ReminderTest(LearningCase):
                 reason = hook.receipt_reminder(dict(payload, hook_event_name='Stop'), self.state, harness, 'Stop',
                                                vault=self.vault)['reason']
                 self.assertEqual('end with your full answer' in reason, one_shot)
-                self.assertEqual('do not write that answer again' in reason, not one_shot)
+                self.assertEqual('do not write that answer again: end with only "Tamam."' in reason, not one_shot)
 
     def test_stop_walks_the_knowledge_tree_only_when_a_reminder_is_due(self):
         for name, summary in (('plain', 'Refactored auth module.'),
