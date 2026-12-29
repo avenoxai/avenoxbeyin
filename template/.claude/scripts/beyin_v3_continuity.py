@@ -217,6 +217,8 @@ def _delivered_literal(query, records):
     def names(text):
         for raw in unicodedata.normalize('NFC', text).split():
             word = raw.rstrip('.,:;!?…')
+            if word.startswith('(') and word.endswith(')'):
+                word = word[1:-1]
             if word.casefold() == 'sunu':
                 yield 'sunu'
             elif word == 'ONU':
