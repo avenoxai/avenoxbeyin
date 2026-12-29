@@ -79,6 +79,7 @@ class GlobalBridgeDiagnosticsTest(unittest.TestCase):
         for harness in HARNESSES:
             self.assertIn('bridge --harness ' + harness, human)
         self.assertIn('--install', human)
+        self.assertIn('beyin.py kapi kur', human)  # a bridge without project roots has no other repair
         self.assertEqual((snapshot(self.home), snapshot(self.vault), snapshot(self.state)),
                          (before_home, before_vault, before_state))
         for harness in HARNESSES:

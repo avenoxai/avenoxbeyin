@@ -350,6 +350,13 @@ class InventoryTest(WebFixture):
             rows = inventory(vault, self.state)['kategoriler']['MCP']
         self.assertEqual(sorted((row['grup'], row['ad']) for row in rows),
                          [('Claude Code', 'user-mcp'), ('Kasa', 'vault-mcp')])
+        # CLAUDE_CONFIG_DIR moves .claude.json as well; the one in the home folder is no longer read.
+        client = self.root / 'claude-is'
+        client.mkdir()
+        (client / '.claude.json').write_text(json.dumps({'mcpServers': {'work-mcp': {}}}), encoding='utf-8')
+        with patch.dict(os.environ, HOME=str(home), USERPROFILE=str(home), CLAUDE_CONFIG_DIR=str(client)):
+            rows = inventory(vault, self.state)['kategoriler']['MCP']
+        self.assertEqual([(row['grup'], row['ad']) for row in rows], [('Claude Code', 'work-mcp')])
 
     def test_inventory_lists_commands_agents_and_rules_in_subfolders(self):
         for path in ('agents/koleksiyon/inceleyici.md', 'agents/koleksiyon/.github/ISSUE_TEMPLATE/bug.md',

@@ -19,7 +19,7 @@ import unittest
 from unittest.mock import patch
 
 from v3_in_process import as_text, install_here, run_here
-from v3_package_helpers import (HANG_GUARD, ScratchDirectory, build_package, clean_environ, install, rewrite_zip,
+from v3_package_helpers import (HANG_GUARD, ScratchDirectory, build_package, clean_environ, inherited_env, install, rewrite_zip,
                                 run_as_python, run_python, snapshot)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -59,9 +59,11 @@ def no_window(text):
     raise AssertionError('the window must not open here')
 
 
+# On Windows, patch.dict can drop empty GIT_CONFIG_VALUE_n entries from the native
+# environment. Pass the mapping explicitly so Git still sees each key's value.
 def git_init(folder):
     folder.mkdir(parents=True, exist_ok=True)
-    subprocess.run(['git', 'init', '-q', str(folder)], check=True, capture_output=True)
+    subprocess.run(['git', 'init', '-q', str(folder)], check=True, capture_output=True, env=inherited_env())
     return folder
 
 
@@ -102,7 +104,8 @@ class Base(unittest.TestCase):
 
     def git(self, repo, *arguments, check=True):
         return subprocess.run(['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
-                               '-c', 'maintenance.auto=false', '-c', 'commit.gpgsign=false', *arguments], check=check, capture_output=True)
+                               '-c', 'maintenance.auto=false', '-c', 'commit.gpgsign=false', *arguments],
+                              check=check, capture_output=True, env=inherited_env())
 
     def worktree(self, folder, repo=None):
         repo = repo or self.app
@@ -240,7 +243,8 @@ class ResolverTest(Base):
         cases['copied'] = self.root / 'kopya'
         shutil.copytree(real, cases['copied'])
         cases['clone'] = self.root / 'klon'
-        subprocess.run(['git', 'clone', '-q', str(self.app), str(cases['clone'])], check=True, capture_output=True)
+        subprocess.run(['git', 'clone', '-q', str(self.app), str(cases['clone'])],
+                       check=True, capture_output=True, env=inherited_env())
         cases['clone worktree'] = self.worktree(self.root / 'klon ağacı', cases['clone'])
         cases['other'] = git_init(self.root / 'başka')
         # A submodule's git folder is under the linked .git too, but it is another repository.
@@ -718,7 +722,8 @@ class BridgeKapiTest(InstalledBase):
         self.drain()
 
     def git_status(self, folder):
-        return subprocess.check_output(['git', '-C', str(folder), 'status', '--porcelain', '--ignored'])
+        return subprocess.check_output(['git', '-C', str(folder), 'status', '--porcelain', '--ignored'],
+                                       env=inherited_env())
 
     def test_kur_installs_registry_only_hooks_and_a_skill_whose_description_names_no_path(self):
         self.kur('claude', 'codex', process=True)
@@ -1167,7 +1172,7 @@ class BridgeKapiTest(InstalledBase):
         self.assertNotIn('MAGAZA', selected['context'])
         worktree = self.root / 'ikinci çalışma'
         subprocess.run(['git', '-C', str(self.app), 'worktree', 'add', '--detach', str(worktree)],
-                       check=True, capture_output=True)
+                       check=True, capture_output=True, env=inherited_env())
         self.assertIn('MAGAZA', context(cwd=worktree)['context'])
         # A session in the worktree leaves its own receipt; the project's next session anywhere sees it.
         first, second = (re.search(r'Receipt session=([0-9a-f]{24})', self.start_text(folder, session))[1]
@@ -1337,7 +1342,7 @@ class BridgeKapiTest(InstalledBase):
         self.assertEqual(copied_status['status'], 'other_vault')
         self.assertEqual(copied_status['clients']['claude'], 'other')
         copied_human = self.cli('durum', vault=copy, code=None).stdout
-        self.assertNotIn('bridge --install ile bu kasadan yeniden kur', copied_human)
+        self.assertNotIn('bridge --install', copied_human)
         for arguments in (('kapi', 'kur', '--istemci', 'claude'), ('kapi', 'kaldir'), ('ayir',)):
             result = self.cli(*arguments, vault=copy, code=1)
             self.assertIn('başka bir kasaya ait', result.stderr)
@@ -1347,9 +1352,35 @@ class BridgeKapiTest(InstalledBase):
         self.assertEqual([path.read_bytes() for path in files], before)
         # A move (the original folder is gone) refreshes the hooks and the skill.
         shutil.rmtree(self.vault)
+        self.assertIn('Kapı ile kurduysan beyin.py kapi kur', self.cli('durum', vault=copy, code=None).stdout)
         self.kur('claude', vault=copy)
         self.assertIn(str(copy / 'beyin.py'), kapi.skill_path('claude').read_text(encoding='utf-8'))
         self.assertIn(str(copy), decoded(bridge.global_hook_path('claude')))
+
+    def test_a_moved_state_folder_does_not_make_the_bridge_another_vaults(self):
+        self.kur('claude', 'opencode')
+        self.link(self.app)
+        explicit = ('bridge', '--harness', 'codex', '--project-root', self.other, '--install')
+        self.cli(*explicit)
+        moved = self.root / 'taşınan state'
+        shutil.copytree(self.state, moved)
+        done = install(self.vault, moved, self.env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        stale = json.loads(self.cli('doctor', '--json').stdout)['global_bridge_paths']['stale']
+        self.assertEqual({(row['harness'], row['reason']) for row in stale},
+                         {(name, 'other_state') for name in ('claude', 'codex', 'opencode')})
+        self.assertEqual(json.loads(self.cli('durum', '--json').stdout)['clients']['claude'], 'other_script')
+        shutil.rmtree(self.state)
+        self.kur('claude', 'opencode')
+        self.cli(*explicit)
+        self.assertEqual(json.loads(self.cli('doctor', '--json').stdout)['global_bridge_paths']['status'], 'ok')
+        self.assertIn('Beyin bridge active', self.start_text(self.app, 'after-the-state-moved'))
+        # An uninstall before that repair leaves no hook behind either.
+        again = self.root / 'yine taşınan state'
+        shutil.copytree(moved, again)
+        self.assertEqual(install(self.vault, again, self.env).returncode, 0)
+        self.cli('kapi', 'kaldir')
+        self.assertEqual(bridge_commands(bridge.global_hook_path('claude')), [])
 
     def test_a_bridge_running_another_script_is_reported_not_promised(self):  # KR2 #9
         # A bridge installed from a source checkout never reads links; kur said "kept".

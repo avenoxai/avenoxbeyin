@@ -223,7 +223,7 @@ class MissingFileTest(ReceiptVault):  # #899
         (self.vault / removed).unlink()
         reason, = warned()
         self.assertRegex(reason, 'Restore it .*deleted on purpose')  # a lost file is not advised away first
-        command = re.search(r'`(?:python3|py -3) beyin\.py (receipt-forget --hash [0-9a-f]{64})`', reason)
+        command = re.search(r'`(?:python3?|py -3) beyin\.py (receipt-forget --hash [0-9a-f]{64})`', reason)
         self.assertIsNotNone(command, reason)
         arguments = command[1].split()
         self.assertEqual(arguments[-1], Path(removed).stem)
