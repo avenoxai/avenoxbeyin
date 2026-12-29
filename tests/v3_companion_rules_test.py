@@ -373,14 +373,14 @@ class RulesOpeningTest(unittest.TestCase):
             'Journal.md': '# Journal\n## 2026-10-16\nJOURNAL_CANARY\n',
         }
 
-    def put(self, source, body):
+    def put(self, source, body, **fields):
         # A rewrite replaces the record, as sync does: a stale copy would add a notice line.
         (self.vault / source).parent.mkdir(parents=True, exist_ok=True)
         (self.vault / source).write_text(body, encoding='utf-8', newline='\n')
         with self.store._connect() as db:
             db.execute('DELETE FROM records WHERE id=?', (source,))
         self.store.ingest({'id': source, 'kind': 'note', 'status': 'active', 'text': body,
-                           'source': source, 'updated_at': '2026-10-16T10:00:00Z'})
+                           'source': source, 'updated_at': '2026-10-16T10:00:00Z', **fields})
 
     def write(self, name, body):
         self.put(f'{COMPANION}/{name}', body)
@@ -564,6 +564,25 @@ class RulesOpeningTest(unittest.TestCase):
         self.assertEqual(companion.project_rules_opening(self.store, 5000), unshared)
         self.assertIn('knowledge', ''.join(call[1] + call[2] for call in calls))
         self.assertEqual(len(calls), len(set(calls)), calls)
+
+    def test_a_superseded_note_does_not_read_the_index_again_for_every_project(self):
+        # Once one note supersedes another, finding the retired notes reads every record.
+        self.seed('# Rules\n- Short global rule.\n')
+        self.put('notes/eski.md', '# Eski karar\n')
+        self.put('notes/yeni.md', '# Yeni karar\n', supersedes=['notes/eski.md'])
+
+        def reads(projects):
+            for n in range(projects):
+                self.put(f'projects/p{n}/Kurallar.md', rules_file(7000)[0])
+            with mock.patch.object(companion, '_SharedOpeningStore', lambda store: store):
+                unshared = companion.project_rules_opening(self.store, 5000)
+            with mock.patch.object(type(self.store), '_records', autospec=True, side_effect=type(self.store)._records) as read:
+                self.assertEqual(companion.project_rules_opening(self.store, 5000), unshared)
+            self.assertEqual(len(unshared), projects)
+            return read.call_count
+        few = reads(2)
+        self.assertGreater(few, 0)
+        self.assertEqual(reads(6), few)
 
     def test_doctor_says_how_many_project_rule_files_it_left_unmeasured(self):
         # #893: doctor measures at most max_projects project rule files per call; the cut is

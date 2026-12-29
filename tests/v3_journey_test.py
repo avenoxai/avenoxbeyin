@@ -193,6 +193,14 @@ class CountsTest(JourneyCase):
         self.assertEqual(payload['omitted']['undated']['closed_threads'], 0)
         self.assertEqual(payload['opened_threads'], {'2026-04': 1})
 
+    def test_zero_padded_version_components_are_not_journal_dates(self):
+        self.threads.with_name('Journal.md').write_text(
+            '# Journal\n## 3.01.12.2026 sürüm notu\n## 02.03.2026.7 sürüm notu\n'
+            '## 3.04.05.2026 yayımlandı (2026-06-21)\n## 07.08.2026. Gözlem\n', encoding='utf-8')
+        payload = self.run_json('journey', '--json')
+        self.assertEqual(self.months(payload, 'journal_entries'), {'2026-06': 1, '2026-08': 1})
+        self.assertEqual(payload['omitted']['undated']['journal_entries'], 2)
+
     def test_active_thread_status_handles_negation_and_decomposed_turkish(self):
         resolved = unicodedata.normalize('NFD', 'Çözüldü')
         self.threads.write_text(
@@ -435,6 +443,15 @@ class CollectTest(unittest.TestCase):
                     folders = {unicodedata.normalize(folder_form, 'kasa-Şule')}
                     source = unicodedata.normalize(form, 'kasa-Şule/' + name)
                     self.assertEqual(journey._is_companion_structural(source, folders), structural)
+
+    def test_version_checks_only_apply_to_dotted_dates_inside_text(self):
+        for version in ('09.01.2141', '01.02.2026.5', '3.01.12.2026'):
+            with self.subTest(version=version):
+                self.assertIsNone(journey._first_inline_date(version))
+        # An explicit field is unambiguous. Other inline separators keep their year range.
+        self.assertEqual(journey._closing_date('09.01.2141'), date(2141, 1, 9))
+        for text in ('Plan 09/01/2141', 'Plan 09-01-2141'):
+            self.assertEqual(journey._first_inline_date(text), date(2141, 1, 9))
 
     def test_single_digit_dotted_dates_and_nfd_month_names_parse(self):
         self.assertEqual(journey._first_inline_date('5.4.2026'), date(2026, 4, 5))

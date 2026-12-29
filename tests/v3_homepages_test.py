@@ -164,6 +164,7 @@ class HomepageTest(Applications):
 
     def test_the_same_value_on_both_sides_settles_the_row_whatever_its_type(self):
         cases = ((None, 'null', '5', 5), (None, 'null', 'true', True), (15, '15', '15.5', 15.5), (15, '15', '15,5', '15,5'),
+                 (15, '15', '18.501', 18.501), (15, '15', '-18.501', -18.501), (15, '15', '18.501', '18.501'),
                  ('on beş', 'on beş', '15', 15), ('eski', 'eski', '', None))
         for before, shown, typed, after in cases:
             with self.subTest(before=before, typed=typed):
@@ -288,6 +289,16 @@ class HomepageTest(Applications):
         self.assertEqual([conflict['reason'] for conflict in result['conflicts']], ['read_only_field'])
         self.assertEqual(self.values('tarif')['kisi'], 2)
         self.assert_replay()
+
+    def test_a_grouped_number_stays_ambiguous_when_only_its_numeric_value_matches(self):
+        self.source_edit('adres', 15)
+        self.cli('sync')
+        self.home_edit('-->15<!--', '-->18.500<!--')
+        self.source_edit('adres', 18.5)
+        conflict, = self.cli('sync')['workspace_homepages']['conflicts']
+        self.assertEqual((conflict['field'], conflict['reason']), ('facts.adres', 'invalid_value'))
+        self.assertEqual(self.values()['adres'], 18.5)
+        self.assertIn('-->18.500<!--', self.home.read_text(encoding='utf-8'))
 
     def test_a_negative_number_does_not_hold_back_the_page(self):
         self.make_page('hava', 'notes/Hava sayfasi.md', dict(derece=-3, oran=-2.5e-07, ek='a--b -->', yer='Kars'))

@@ -1011,10 +1011,11 @@ def _stamped_receipts(db):
     for (payload,) in db.execute('SELECT payload FROM receipts'):
         try:
             receipt = json.loads(payload)
-            created = datetime.fromisoformat(receipt['created_at']).timestamp()
-        except (KeyError, TypeError, ValueError, OverflowError, OSError):
+            created = _receipt_instant(receipt['created_at'])
+        except (KeyError, TypeError, ValueError):
             continue
-        yield receipt, created
+        if created is not None:
+            yield receipt, created.timestamp()
 
 
 def _latest_receipts(db):

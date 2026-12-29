@@ -1,5 +1,6 @@
 """Losing an indexed source must never make the original receipt public."""
 from contextlib import closing
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sqlite3
 from unittest.mock import patch
@@ -303,6 +304,32 @@ class ProjectionTest(VaultCase):
     def setUp(self):
         super().setUp()
         self.seed('notes/genel.md', 'Genel not.\n')
+
+    def test_receipt_coverage_treats_naive_stamps_as_utc_in_every_local_zone(self):
+        class LocalDateTime(datetime):
+            def timestamp(self):
+                if self.tzinfo is None:
+                    return self.replace(tzinfo=local).timestamp()
+                return super().timestamp()
+
+        turn = datetime(2026, 5, 1, 12, tzinfo=timezone.utc).timestamp()
+        with closing(sqlite3.connect(':memory:')) as db:
+            db.execute('CREATE TABLE receipts(id TEXT PRIMARY KEY, payload TEXT)')
+            projections._checkpoint_schema(db)
+            db.execute('INSERT INTO receipt_checkpoints(harness,session,at,turn_at,prompt_at,edit_at) '
+                       'VALUES (?,?,?,?,?,?)', ('codex', 'synthetic', turn + 60, turn, turn, turn))
+            for hours, stamp, covered in ((3, '2026-05-01T12:00:30', 1),
+                                          (-5, '2026-05-01T11:59:30', 0),
+                                          (3, '2026-05-01T15:00:30+03:00', 1),
+                                          (-5, '2026-05-01T06:59:30-05:00', 0)):
+                with self.subTest(hours=hours, stamp=stamp):
+                    local = timezone(timedelta(hours=hours))
+                    event = {'event_id': 'r1', 'harness': 'codex', 'session': 'synthetic',
+                             'summary': 'Sentetik çalışma.', 'created_at': stamp, 'refs': ['notes/genel.md']}
+                    db.execute('INSERT OR REPLACE INTO receipts VALUES (?,?)', ('r1', json.dumps(event)))
+                    with patch.object(projections, 'datetime', LocalDateTime):
+                        result = projections.receipt_coverage(db, now=turn + 120, read_only=True)
+                    self.assertEqual((result['covered'], result['missing']), (covered, 1 - covered))
 
     def test_only_an_absent_vault_path_counts_as_missing(self):
         missing = projections._vault_path_missing

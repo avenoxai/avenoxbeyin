@@ -102,6 +102,14 @@ class FrontmatterTest(TriageCase):
                 with self.subTest(value=value):
                     self.assertIsNone(triage._parse_timestamp(value))
 
+    def test_partial_dates_do_not_create_stale_tasks(self):
+        for name, value in (('day', '123.01.2026'), ('year', '03/01/20260'),
+                            ('iso', '2026-01-017'), ('prefix', 'Tarih: 12026-01-01')):
+            self.note(f'tasks/{name}.md', f'---\nstatus: open\nupdated_at: {value}\n---\nGörev.\n')
+        report = self.tasks()
+        self.assertEqual(report['stale_count'], 0)
+        self.assertEqual(report['undated_count'], 4)
+
     def test_local_dates_of_a_task_and_a_note(self):
         for date in ('5.12.2026', 'Cumartesi 05.12.2026', '05 12 2026', '(05.12.2026)', '05.12.2026',
                      '5/12/2026', '5-12-2026', '2026/12/05', '2026-12-05', '[[2026-12-05]]', '(2026-12-05)', 'Cumartesi 2026-12-05'):
@@ -197,16 +205,18 @@ class TaskTest(TriageCase):
                 ('body', {}, 'status: Tamamlandı'),
                 ('body-durum', {}, 'Durum: Tamamlandı'),
                 ('body-bold', {}, '**Durum:** ✅ Bitti (24.12.2026)'),
+                ('body-month', {}, 'Durum: Tamamlandı (24 Aralık 2026)'),
                 ('prose', {}, 'Durum: eski vana hâlâ sızdırıyor'),
+                ('prose-month', {}, 'Durum: Bitti sanıldı, fayans 24 Aralık 2026 gelecek'),
                 ('sections', {}, '## Banyo\nDurum: Bitti\n## Mutfak\nDurum: Fayans bekleniyor'),
                 ('example', {}, '```text\nstatus: Tamamlandı\n```')):
             header = dict(head, title=name, updated_at='2026-09-01')
             self.note(f'tasks/{name}.md', '---\n' + json.dumps(header) + '\n---\n' + body)
-        self.assertEqual(self.stale_titles(), ['active', 'active-done', 'example', 'prose', 'sections', 'structured',
-                                               'waiting'])
-        self.assertEqual(self.tasks()['open_count'], 7)
+        self.assertEqual(self.stale_titles(), ['active', 'active-done', 'example', 'prose', 'prose-month', 'sections',
+                                               'structured', 'waiting'])
+        self.assertEqual(self.tasks()['open_count'], 8)
         self.note('tasks/yaml.md', '---\ntitle: yaml\ndurum: Arşivlendi (2026-09-20)\n---\nBody\n')
-        self.assertEqual(self.tasks()['open_count'], 7)
+        self.assertEqual(self.tasks()['open_count'], 8)
 
     def test_titles_of_tasks_and_notes(self):
         folded = 'title: {}\n  Kira artış oranı\n  nasıl hesaplanır\n'

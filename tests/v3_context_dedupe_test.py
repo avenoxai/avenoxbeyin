@@ -430,6 +430,25 @@ class DedupeLedgerTest(unittest.TestCase):
     def receipt_seen(self, receipt, session='s', harness='claude'):
         return dedupe.receipt_delivered(self.state, harness, session, receipt)
 
+    def test_digits_inside_a_larger_number_do_not_deliver_a_second_passage(self):
+        for shown, unseen in (('Gate 10', 'Gate 1'), ('21 kg', '1 kg'), ('Gate 1', 'Gate 10')):
+            with self.subTest(shown=shown):
+                first = self.record('a', shown, text_truncated=True)
+                second = self.record('a', '## South\n\n' + unseen, text_truncated=True)
+                self.deliver([first], passages={'a': [first, second]}, session=shown)
+                self.assertEqual(self.novel(first, second, session=shown), [second])
+
+    def test_later_number_match_and_explicitly_clipped_number_still_count(self):
+        for shown, body in (('Gate 10 closed. Gate 1 open.', 'Gate 1'),
+                            ('21 kg and 1 kg', '1 kg'),
+                            ('Gate 1' + runtime.CONTEXT_MARKER, 'Gate 10 opens at noon.'),
+                            ('0 opens at' + runtime.CONTEXT_MARKER, 'Gate 10 opens at noon.')):
+            with self.subTest(shown=shown):
+                first = self.record('a', shown, text_truncated=True)
+                other = self.record('a', '## Entrance\n\n' + body, text_truncated=True)
+                self.deliver([first], passages={'a': [other]}, session=shown)
+                self.assertEqual(self.novel(other, session=shown), [])
+
     def test_a_second_passage_is_new_beside_one_already_given(self):
         first = self.record('a', 'x' * 200, text_truncated=True)
         both = self.record('a', 'x' * 200 + '\n\nsecond passage', text_truncated=True)

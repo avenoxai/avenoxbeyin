@@ -1153,6 +1153,12 @@ class NoteEditTest(unittest.TestCase):
                 self.engine.note_edit(request)
         self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
 
+    def test_an_edit_with_other_field_names_is_told_the_right_ones(self):
+        path = self.write()
+        with self.assertRaisesRegex(ValueError, r'nonempty old and string new \(fields: old, new\)$'):
+            self.engine.note_edit(dict(self.request(), edits=[{'old_text': 'alpha', 'new_text': 'x'}]))
+        self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
+
     def test_invalid_frontmatter_is_rejected_before_writing_or_consuming_idempotency(self):
         orig = b'---\ntitle: Alpha\nproject: alpha\nvisibility: internal\n---\nImportant decisions.\n'
         path = self.write('notes/alpha.md', orig)

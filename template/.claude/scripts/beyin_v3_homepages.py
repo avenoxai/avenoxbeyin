@@ -614,7 +614,7 @@ def reconcile(engine, *, on_write=None):
                     proposed = _proposed(displayed, base, value)
                     _display(proposed)
                     if (type(base) in (int, float) and GROUPED.fullmatch(displayed.strip())
-                            and not GROUPED.fullmatch(base_display)):
+                            and not GROUPED.fullmatch(base_display) and displayed != _shown(_display(value))):
                         raise ValueError('18.500 is eighteen thousand in Turkish, not 18.5')
                     problem = 'choose_value' if _json(value) != _json(base) else None
                 except ValueError:

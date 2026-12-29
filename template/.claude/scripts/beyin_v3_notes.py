@@ -970,7 +970,7 @@ def _apply(engine, request, committed, finalize=None):
                 old, new = edit.get('old'), edit.get('new')
                 empty_source_edit = raw == b'' and len(request['edits']) == 1 and old == ''
                 if not isinstance(old, str) or (not old and not empty_source_edit) or not isinstance(new, str):
-                    raise ValueError('each edit requires nonempty old and string new')
+                    raise ValueError('each edit requires nonempty old and string new (fields: old, new)')
                 matches = _anchor_matches(text, old, crlf)
                 if not matches:
                     raise NoteConflict('edit anchor not found; must occur exactly once')

@@ -281,6 +281,10 @@ class TitleTest(MocVault):
         ('number-comment', '---\ntitle: 1.20 # sürüm\n---\n# Başka\n', '1.20 # sürüm'),
         ('text-comment', '---\ntitle: Kılavuz # etiket\n---\n# Başka\n', 'Kılavuz # etiket'),
         ('boolean', '---\ntitle: false\n---\n# Başka\n', 'false'), ('null', '---\ntitle: null\n---\n# Başka\n', 'null'),
+        # In a plain label a final quote is part of the name, including an inch mark.
+        ('dialogue', '---\ntitle: Dedi ki "Merhaba"\n---\n', 'Dedi ki "Merhaba"'),
+        ('single-end', "---\ntitle: Komut 'lint'\n---\n", "Komut 'lint'"),
+        ('inches', '---\ntitle: Ekran 27"\n---\n', 'Ekran 27"'),
         # The quotes and escapes of a quoted label are syntax.
         ('double', '---\ntitle: "Toplantı \\"önemli\\""\n---\n', 'Toplantı "önemli"'),
         ('single', "---\ntitle: 'Ali''nin planı'\n---\n", "Ali'nin planı"),

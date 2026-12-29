@@ -610,8 +610,7 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
     if any(r.get('visibility') == 'private' for r in strict):
         return context
     # The gates read only the records involved: a full pass per turn would grow with the vault.
-    indexed = store._records()
-    eligible = _eligible(store, project, ids={r['id'] for r in strict}, records=indexed)
+    eligible = _eligible(store, project, ids={r['id'] for r in strict})
     if _signature(strict) != _signature(eligible.values()):
         if left() < AUTO_RESERVE + AUTO_MIN_WAIT:
             return context
@@ -633,10 +632,19 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
         return (record['id'] not in known and not source.startswith(store.STRICT_EXCLUDE)
                 and not (exclude_prefixes and _path_key(source).startswith(exclude_prefixes)))
 
-    from beyin_v3_evidence import loose_passages, loose_delivery, card_excerpt as passage_card
+    from beyin_v3_evidence import loose_passages, loose_delivery, delivered_size, card_excerpt as passage_card
     wider = dict(getattr(context, 'wider', {}))
     evidence = dict(getattr(context, 'evidence', {}))
-    whole = {r.get('id'): r for r in indexed}
+
+    import beyin_v3
+    read = getattr(beyin_v3, 'stored_record', json.loads)  # an older core reads rows as they are
+
+    @cache
+    def whole(ident):
+        """The indexed note, not the passage of it that was found."""
+        with store._connect() as db:
+            row = db.execute('SELECT payload FROM records WHERE id=?', (ident,)).fetchone()
+        return read(row[0]) if row else None
 
     def due():
         if left() < AUTO_RESERVE + AUTO_MIN_WAIT:
@@ -655,7 +663,7 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
                 continue
             ident = record['id']
             # Check the indexed note as well as any distinct passage shown on the card.
-            note = whole.get(ident, record)
+            note = whole(ident) or record
             if (_holds_secret(store, note) or
                     (_scan_text(record) != _scan_text(note) and _holds_secret(store, record))):
                 withheld = True
@@ -680,9 +688,9 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
             if ref is None:
                 return card_excerpt(record, query, project)
             found = ref['variants'][-1]
-            if ref['channel'] == 'strict' and len(found['text']) > AUTO_EXCERPT and record['id'] in whole:
+            if ref['channel'] == 'strict' and len(found['text']) > AUTO_EXCERPT and whole(record['id']):
                 # A passage of the search is longer than the card and may answer in two places.
-                ref = loose_passages(whole[record['id']], query, project, found['spans'])[2]
+                ref = loose_passages(whole(record['id']), query, project, found['spans'])[2]
             return passage_card(query, record, wider.get(record['id']), ref, AUTO_EXCERPT, project=project)
 
         cards = [dict(id=k, title=str(r.get('title') or '')[:160], excerpt=excerpt(r),
@@ -790,12 +798,14 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
         return context
     if not _fresh(store, records) or client.inspect_config(store.state_dir) != mode:
         return context
-    # Deliver the opening first, then the match if it fits.
+    # Deliver the opening first, then the match. Rescued notes share what the strict ones and the envelope leave.
+    room = budget_chars - 200 - sum(delivered_size(r) for r in keep if r['id'] in known)
+    share = room // max(1, min(AUTO_LIMIT, sum(r['id'] not in known for r in keep)))
     for i, record in enumerate(keep):
         ident = record['id']
         if ident in known:
             continue
-        narrow, broad, ref = loose_delivery(current[ident], evidence[ident], query)
+        narrow, broad, ref = loose_delivery(current[ident], evidence[ident], query, share)
         keep[i] = narrow
         evidence[ident] = ref
         wider.pop(ident, None)

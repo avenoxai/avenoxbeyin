@@ -200,6 +200,23 @@ class DocxContentTest(unittest.TestCase):
                 self.assertEqual(extract_docx(docx_bytes(body)),
                                  {'state': 'partial' if issues else 'ready', 'text': text, 'issues': issues})
 
+    def test_tracked_row_deletions_skip_only_the_deleted_rows(self):
+        def tracked_row(row, change):
+            return table(row).replace('<w:tr>', f'<w:tr><w:trPr><w:{change} w:id="1" w:author="Test"/></w:trPr>')
+        deleted = tracked_row(['Elma', '3'], 'del')
+        inserted = tracked_row(['Armut', '5'], 'ins').replace('w:id="1"', 'w:id="2"')
+        body = (table(['Ürün', 'Adet']) + deleted + inserted).replace('</w:tbl><w:tbl>', '')
+        self.assertEqual(extract_docx(docx_bytes(body)),
+                         {'state': 'partial', 'text': 'Ürün | Adet\nArmut | 5', 'issues': ['unsupported_content']})
+        self.assertEqual(extract_docx(docx_bytes(deleted)),
+                         {'state': 'partial', 'text': '', 'issues': ['no_extractable_text', 'unsupported_content']})
+
+    def test_deleted_text_in_a_cell_keeps_the_row_and_its_columns(self):
+        deleted = '<w:del w:id="1" w:author="Test"><w:r><w:delText>Eski</w:delText></w:r></w:del>'
+        body = table(['Elma', '', '3']).replace('<w:p/>', '<w:p>' + deleted + '</w:p>')
+        self.assertEqual(extract_docx(docx_bytes(body)),
+                         {'state': 'partial', 'text': 'Elma |  | 3', 'issues': ['unsupported_content']})
+
     def test_a_content_control_around_a_paragraph_or_a_table_keeps_its_text(self):
         def controlled(content):
             return f'<w:sdt><w:sdtPr/><w:sdtContent>{content}</w:sdtContent></w:sdt>'

@@ -1806,6 +1806,22 @@ def thread_cards(text, brief=False):
     return text[:starts[0]], cards
 
 
+def cut_line(line, size):
+    """Shorten the words before a note link instead of the link: it names the note with the details."""
+    whole = 0  # end of the last link that fits
+    for link in re.finditer(r'(?<!!)\[\[[^\[\]\n]+\]\]', line):
+        words = size - len(link[0]) - 2
+        if link.end() <= size:
+            whole = link.end()
+        elif words < max(40, whole):
+            break
+        else:
+            # Between words: a lost Turkish suffix can turn "do not send" into "send".
+            space = line.rfind(' ', whole, words + 1)
+            return line[:space if space > 0 else words].rstrip() + '… ' + link[0]
+    return line[:size]
+
+
 def clip_threads(text, budget):
     """Share room across headings unless whole cards would show more topics with status."""
     if len(text) <= budget or not (starts := headings(text, 3)):
@@ -1838,7 +1854,7 @@ def clip_threads(text, budget):
             for j, line in enumerate(lines):
                 width = min(len(line) + 1, allowance // (len(lines) - j))
                 if width:
-                    result += line[:width - 1] + '\n'
+                    result += cut_line(line, width - 1) + '\n'
                     allowance -= width
                     room -= width
         shown += bool(result[before:].strip())
@@ -2594,8 +2610,12 @@ class _SharedOpeningStore:
     """Reuse untransformed snapshot reads across project diagnoses. Each gets a copy."""
 
     def __init__(self, store):
-        self._store = store
+        self._store = copy.copy(store)
         self._read = {}
+        # The same for every project, and each time it reads the whole index once a note supersedes another.
+        superseded = functools.lru_cache(maxsize=None)(store._superseded_ids)
+        self._store._superseded_ids = lambda records=None: (
+            set(superseded()) if records is None else store._superseded_ids(records))
 
     def __getattr__(self, name):
         if name in ('snapshot_context', 'due_tasks_context', 'source_snapshot'):

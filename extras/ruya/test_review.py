@@ -87,6 +87,11 @@ class Review(unittest.TestCase):
             with self.subTest(opener=opener):
                 self.assertEqual(self.lines(f"{opener}\n{inner}\n- [ ] Örnek\n{closer}\n- [ ] Gerçek iş"),[5])
 
+    def test_fence_info_is_not_an_open_item(self):
+        for prefix, expected in (("", [4]), ("- [ ] ", [1, 4]), ("- [x] ", [4])):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(self.lines(f"{prefix}```todo\n   - [ ] Example\n```\n- [ ] Real"), expected)
+
     def test_code_that_opens_on_a_list_mark_ends_at_its_own_end(self):
         self.assertEqual(self.lines("1. ```bash\n   - [ ] Örnek\n   ```\n- [ ] Gerçek iş"),[4])
         self.assertEqual(self.lines("```md\n- ```\n- [ ] Örnek\n```\n- [ ] Gerçek iş"),[5])

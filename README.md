@@ -58,7 +58,7 @@
   </tr>
 </table>
 
-> **V3.43.2** 53 topluluk düzeltmesi: gizli notlar git çakışmasında da gizli kalıyor, büyük harfle yazdığın istek notu buluyor, onarımdan sonra geri alma çalışıyor. 3.43 ile ajanına “beyinle neler yapabilirim?” diye sorabilirsin. [Sürüm notu](docs/v3/releases/3.43.2.md) · [Önceki sürüm](docs/v3/releases/3.43.1.md).
+> **V3.43.3** 48 topluluk katkısı: Claude masaüstünde mesajlar hızlandı, süre uyarısı artık seni telaşlandırmıyor, alıntı sorduğun dosyanın satırını gösteriyor, elle bitirdiğin iş açık görünmüyor. 3.43 ile ajanına “beyinle neler yapabilirim?” diye sorabilirsin. [Sürüm notu](docs/v3/releases/3.43.3.md) · [Önceki sürüm](docs/v3/releases/3.43.2.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum

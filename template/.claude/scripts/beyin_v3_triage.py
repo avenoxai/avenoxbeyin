@@ -65,8 +65,9 @@ def _parse_timestamp(val: str) -> float | None:
                 return None
             moment = datetime.fromisoformat(text.replace('Z', '+00:00'))
             return (moment.replace(tzinfo=timezone.utc) if moment.tzinfo is None else moment).timestamp()
-        day = re.search(r'\d{1,2}[-/. ]\d{1,2}[-/. ]\d{4}|\d{4}[-/]\d{2}[-/]\d{2}', text)
-        match = re.match(r'(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?',
+        # A date may have a label or wiki link around it, but is no part of a longer number.
+        day = re.search(r'(?<!\d)(?:\d{1,2}[-/. ]\d{1,2}[-/. ]\d{4}|\d{4}[-/]\d{2}[-/]\d{2})(?!\d)', text)
+        match = re.match(r'(\d{4})-(\d{2})-(\d{2})(?!\d)(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?',
                          iso_date_text(text) or day and iso_date_text(day[0].replace(' ', '.')) or '')
         return datetime(*(int(part) for part in match.groups() if part),
                         tzinfo=timezone.utc if match[4] else None).timestamp() if match else None
@@ -297,6 +298,7 @@ def _closed_by_body(lines, closed):
     """One `status: done` line closes a task. `Durum:` may also head a section or a sentence ("Durum: eski vana
     sızdırıyor"), so it does only when every such line is a closed word, alone or with a date or an emoji."""
     from beyin_v3 import _marker, _status_word
+    from beyin_v3_compact import DATE
     durum = []
     for line in _unfenced_thread_lines(lines):  # four spaces or a tab: a code example, not task metadata
         if not (match := re.match(r'(?i) {0,3}\**(status|durum)\**:\**\s*(\S.*)', line)):
@@ -305,7 +307,7 @@ def _closed_by_body(lines, closed):
             if _status_word({'status': match[2]}) in closed:
                 return True
         else:
-            words = re.findall(r'[^\W\d_]+', _marker(match[2]))
+            words = re.findall(r'[^\W\d_]+', _marker(DATE.sub(' ', match[2])))  # the month is no second word
             durum.append(len(words) == 1 and words[0] in closed)
     return bool(durum) and all(durum)
 
@@ -468,6 +470,9 @@ def _heading_word(label):
     return 'active' if word.startswith('aktif') or word in ('acik', 'open') else word
 
 
+_CLOSED_SECTIONS = ('closed', 'kapan', 'kapal', 'onceki', 'arsiv')
+
+
 def _active_sections(lines):
     """Keep topic dates inside their section. Indented headings belong to a list item."""
     from beyin_v3_passage import _heading
@@ -479,7 +484,7 @@ def _active_sections(lines):
             section = []
             level, label = heading
             word = _heading_word(label)
-            active = word == 'active' if level == 2 else not (word == 'closed' or word.startswith(('kapan', 'kapali')))
+            active = word == 'active' if level == 2 else not word.startswith(_CLOSED_SECTIONS)
         elif active:
             section.append((line, heading))
     yield section
@@ -591,12 +596,14 @@ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: 
 
 def _active_thread_count(lines):
     """Prefer active ## sections. Without one, count everything outside the closed sections."""
-    words = [_heading_word(line.strip()[2:]) if re.match(r'\s*##\s+\S', line) else None for line in lines]
-    named = 'active' in words
+    words = [_heading_word(line.strip().lstrip('#')) if re.match(r'\s*##\s+\S|# +\S', line) else None for line in lines]
+    named = any(word == 'active' and not line.startswith('# ') for line, word in zip(lines, words))
     active, inside = [], not named
     for line, word in zip(lines, words):
-        if word is not None:
-            inside = word == 'active' if named else not word.startswith(('closed', 'kapan', 'kapal', 'onceki', 'arsiv'))
+        closed = (word or '').startswith(_CLOSED_SECTIONS)
+        # A file title or `# Notes` changes nothing.
+        if word is not None and (closed or word == 'active' or not line.startswith('# ')):
+            inside = word == 'active' if named else not closed
         elif inside:
             active.append(line)
     active_text = '\n'.join(active)

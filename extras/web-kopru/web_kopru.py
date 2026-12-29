@@ -989,7 +989,7 @@ def _parse_multiline_block(block: str) -> tuple[dict[str, object] | None, str]:
         if current_key in ("ozet", "kararlar"):
             lst = parsed[current_key]
             assert isinstance(lst, list)
-            if stripped.startswith(("- ", "* ")):
+            if re.match(r"[-*][ \t]", stripped):
                 lst.append(stripped[2:].strip())
             elif lst:
                 lst[-1] = f"{lst[-1]} {stripped}".strip()

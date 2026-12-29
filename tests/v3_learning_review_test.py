@@ -83,6 +83,13 @@ class DeclarationTest(unittest.TestCase):
             with self.subTest(summary=summary):
                 self.assertEqual(learning.receipt_learning(summary), (kind, tuple(lessons)))
 
+    def test_numbered_lessons_keep_original_spacing_after_no(self):
+        for space in (' ', '  ', '\t', '\u00a0', '\u202f'):
+            lesson = 'No.' + space + '5 kablo ısınıyor.'
+            for prefix in ('Learned: ', 'Priz takıldı. Öğrenilen: '):
+                with self.subTest(space=space, prefix=prefix):
+                    self.assertEqual(learning.receipt_learning(prefix + lesson), ('declared', (lesson,)))
+
     def test_no_lesson_with_a_reason_on_its_own_line_is_no_lesson(self):
         for answer, kind in (
                 ('yok, rutin iş.', 'none'), ('Yok - rutin iş', 'none'), ('yok; rutin iş', 'none'),

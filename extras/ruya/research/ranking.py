@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import importlib
 import json
+import posixpath
 import sys
 import tempfile
 import threading
@@ -54,10 +55,16 @@ def _local(corpus, embedding, focus_ids, retry_ids):
     # Every note counts, also one without passages. A link may name the note alone or with its last folders.
     for ident, title, path in corpus.db.execute("SELECT id, title, path FROM docs"):
         parts = _link_key(path).split("/")
-        for name in (_link_key(title), *("/".join(parts[i:]) for i in range(len(parts)))):
+        for name in (_link_key(title), "/" + _link_key(path), *("/".join(parts[i:]) for i in range(len(parts)))):
             path_docs[name].add(ident)
+
+    def key(source, path):
+        if path.startswith(("./", "../")):  # from the folder of this note, never a note of that name elsewhere
+            return "/" + _link_key(posixpath.normpath(posixpath.join(posixpath.dirname(source), path)))
+        return _link_key(path)
+
     for chunk in chunks.values():
-        found = (path_docs.get(_link_key(path), ()) for target in chunk.links if (path := path_link(target)))
+        found = (path_docs.get(key(chunk.path, path), ()) for target in chunk.links if (path := path_link(target)))
         links[chunk.id] = {ident for idents in found if len(idents) == 1 for ident in idents}
 
     width = max(8, min(24, round(len(chunks) ** .30)))

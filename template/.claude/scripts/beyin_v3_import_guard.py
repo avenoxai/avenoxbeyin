@@ -174,7 +174,10 @@ def cache_in(state, *vaults):
     Without a cache every prompt compiles the same modules again.
     """
     _CACHE[0] = None
-    if not state or sys.flags.dont_write_bytecode:  # python -B or PYTHONDONTWRITEBYTECODE
+    # python -B or PYTHONDONTWRITEBYTECODE. The Claude desktop app sets the variable for every hook, so there it is not
+    # the user's wish; it keeps __pycache__ out of folders, and this cache has a folder of its own.
+    by_app = os.environ.get('CLAUDE_CODE_ENTRYPOINT') == 'claude-desktop' and os.environ.get('PYTHONDONTWRITEBYTECODE')
+    if not state or sys.flags.dont_write_bytecode and not by_app:
         return False
     try:
         if not os.path.isabs(state) or not _own_folder(state):

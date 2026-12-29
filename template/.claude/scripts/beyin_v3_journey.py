@@ -104,7 +104,9 @@ def _first_inline_date(text: str) -> date | None:
     found = [(match.start(), match[1], match[2], match[3]) for match in _INLINE_ISO_DAY_RE.finditer(text)]
     found += [(match.start(), match[3], _written_month(match[2]), match[1])
               for match in _WRITTEN_DATE_RE.finditer(text) if match[1]]
-    found += [(match.start(), match[4], match[3], match[1]) for match in _DAY_FIRST_RE.finditer(text)]
+    # Dotted dates already go through compact's version-number checks above.
+    found += [(match.start(), match[4], match[3], match[1]) for match in _DAY_FIRST_RE.finditer(text)
+              if match[2] != '.']
     for _, year, month, day in sorted(found, key=lambda item: item[0]):
         try:
             return date(int(year), int(month), int(day))

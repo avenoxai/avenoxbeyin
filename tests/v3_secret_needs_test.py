@@ -70,6 +70,7 @@ class SecretNeedsTest(unittest.TestCase):
             text = 'Bugün %40 indirim konuşuldu, karar yarına kaldı.'
             self.assertEqual(secrets.redact(text, state), (text, 0))
             self.assertLess(searched.call_count, 20)
+            self.assertNotIn(secrets._BELOW_LABEL, [call.args[0] for call in searched.call_args_list])
 
 
 if __name__ == '__main__':

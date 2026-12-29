@@ -54,6 +54,15 @@ class HumanTextsTest(InstalledCase):
                 self.assertNotIn('beyin_v3_human', (done.stdout + done.stderr).decode())
         self.assertFalse((self.vault / 'beyin.py').exists())  # the only release was rolled back
 
+    def test_preferences_human_output_includes_client_context_notice(self):
+        done_json = self.run_beyin('preferences', '--context-chars', '12000', '--json')
+        self.assertEqual(done_json.returncode, 0, done_json.stderr)
+        expected = json.loads(done_json.stdout)['client_context_notice']
+        self.assertIn('9500', expected)
+        done_human = self.run_beyin('preferences', '--context-chars', '12000', '--human')
+        self.assertEqual(done_human.returncode, 0, done_human.stderr)
+        self.assertIn(expected, done_human.stdout.decode('utf-8'))
+
 
 if __name__ == '__main__':
     import unittest

@@ -640,6 +640,23 @@ class SearchTest(unittest.TestCase):
         self.write("daily/At.md", "Bugünkü antrenman.")
         self.assertEqual(self.ids("At notunu göster"), [])
 
+    def test_exact_title_limit_applies_after_project_filtering(self):
+        for n in range(64):
+            self.write(f"archive-{n}/Su.md", "Eski sayaç.", project="archive")
+        self.write("shop/Su.md", "Yeni sayaç.", project="shop")
+        for query, strict, also in (("Su", False, None), ("Su notunu göster", True, None),
+                                    ("missingterm", False, "Su")):
+            with self.subTest(query=query):
+                self.assertEqual(self.ids(query, strict, also=also, project="shop", limit=1), ["shop/Su"])
+
+    def test_a_second_visible_title_after_the_first_batch_stays_ambiguous(self):
+        self.write("a/Su.md", "Ön sayaç.", project="shop")
+        for n in range(63):
+            self.write(f"archive-{n}/Su.md", "Eski sayaç.", project="archive")
+        self.write("z/Su.md", "Arka sayaç.", project="shop")
+        self.assertEqual(self.ids("Su notunu göster", project="shop", limit=1), [])
+        self.assertEqual(self.ids("Su", False, project="shop"), ["a/Su", "z/Su"])
+
     def test_exact_note_name_is_found_even_when_many_notes_mention_its_word(self):
         for index in range(70):
             self.write(f"n{index}.md", "Bu iş bitti, su içildi, diğer iş bekliyor, iş listesi tamam.")
@@ -797,6 +814,29 @@ class SearchTest(unittest.TestCase):
                     result = self.store.retrieve(query, explicit=True, also=also, **mode)
                     self.assertEqual([r["id"] for r in result["records"]], ["hearing"])
                     self.assertIn("2026/481", result["records"][0]["text"])
+
+    def test_short_excerpts_show_the_requested_case_even_with_more_terms_elsewhere(self):
+        self.write("hearing.md", "Dosya 2026/512 zirkon kristal duruşma tutanak.\n" + LONG + "\nDosya 2026/481. Cuma.")
+        for number in ("2026/481", "2026-481", "2026_481"):
+            for mode in ({"list_mode": True}, {"budget_chars": 900}):
+                with self.subTest(number=number, mode=mode):
+                    result = self.store.retrieve(number + " zirkon kristal duruşma tutanak", explicit=True, **mode)
+                    self.assertEqual([r["id"] for r in result["records"]], ["hearing"])
+                    excerpt = result["records"][0]["text"]
+                    self.assertIn("2026/481", excerpt)
+                    self.assertNotIn("2026/512", excerpt)
+
+    def test_case_excerpts_do_not_get_stuck_on_a_summary_or_title(self):
+        # A note about one file only is still cut where most of the words are.
+        cases = (("Dosya 2026/481 özet.", "Dosya 2026/481 zirkon kristal."),
+                 ("Dosya 2026/481 özet. Dosya 2026/512.", "Dosya 2026/481 zirkon kristal."))
+        for i, (start, answer) in enumerate(cases):
+            self.write(f"hearing{i}.md", start + "\n" + "Not. " * 200 + "\n" + answer, project=f"trial{i}")
+            for query in ("2026/481 zirkon kristal", "dosya 2026/481 zirkon kristal"):
+                for mode in ({"list_mode": True}, {"budget_chars": 900}):
+                    with self.subTest(start=start, query=query, mode=mode):
+                        result = self.store.retrieve(query, explicit=True, project=f"trial{i}", **mode)
+                        self.assertIn(answer, result["records"][0]["text"])
 
     def test_file_numbers_with_hyphen_or_underscore_stay_isolated(self):
         self.write("dava.md", "Dosya 2026/481: zirkon kristal duruşma 4 Mart.")

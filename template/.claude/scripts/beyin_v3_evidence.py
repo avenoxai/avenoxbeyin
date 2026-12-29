@@ -3,6 +3,7 @@
 Offsets address indexed record text, not raw Markdown bytes. References live on
 PackedContext attributes, never in the model envelope or the remote card schema.
 """
+import json
 
 
 _GAP_MARKER = '[…]'
@@ -115,17 +116,24 @@ def loose_passages(record, query, project=None, within=None):
     return narrow, wide, ref
 
 
-def loose_delivery(record, selected, query):
+def delivered_size(record):
+    """Characters the record takes in the envelope, with its other fields and escapes."""
+    from beyin_v3 import _delivery_view
+    return len(json.dumps(_delivery_view(record), ensure_ascii=False))
+
+
+def loose_delivery(record, selected, query, share=None):
     """Reserve primary evidence alongside the opening after a source is rescued.
 
     Three standard passage windows protect the opening without making an entire
     long note the minimum delivery. Reserve 500 characters of that allowance
     for the primary matching passage. Wider alternatives keep both parts.
+    share is the part of the envelope this note may count on: the opening shrinks until the note fits,
+    because a clip starts at the end, where the match stands.
     """
     from beyin_v3 import TOP_CONTEXT_TEXT
     from beyin_v3_passage import split_blocks, _partial
     evidence_chars = 500
-    opening = ('', 0, min(len(record['text']), 3 * TOP_CONTEXT_TEXT - evidence_chars))
     broad_opening = ('', 0, min(len(record['text']), 3 * TOP_CONTEXT_TEXT))
     partial = lambda spans: _partial(record, [(record, h, s, e, '') for h, s, e in spans])
     headings = {(s, e): h for h, s, e in split_blocks(record['text'])}
@@ -136,8 +144,15 @@ def loose_delivery(record, selected, query):
         excerpt = card_excerpt(query, dict(text=body), limit=evidence_chars)
         offset = body.index(excerpt)
         windows.append((head, start + offset, start + offset + len(excerpt)))
-    ref = reference(record, [opening] + windows, 'loose')
-    narrow = dict(record, text=ref['variants'][0]['text'], text_truncated=partial([opening] + windows))
+    room, over = min(len(record['text']), 3 * TOP_CONTEXT_TEXT - evidence_chars), 0
+    while True:
+        room = max(min(room, 150), room - over)
+        opening = ('', 0, room)
+        ref = reference(record, [opening] + windows, 'loose')
+        narrow = dict(record, text=ref['variants'][0]['text'], text_truncated=partial([opening] + windows))
+        over = 0 if share is None else delivered_size(narrow) - share
+        if over <= 0 or room <= 150:
+            break
     alternatives, seen = [], {narrow['text']}
     for spans in [[('', 0, len(record['text']))], [broad_opening] + matched, [broad_opening] + windows]:
         variant = reference(record, spans, 'loose')['variants'][0]

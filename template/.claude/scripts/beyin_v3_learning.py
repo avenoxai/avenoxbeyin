@@ -44,9 +44,9 @@ _INLINE_LABEL = _pattern(
 # "yok, rutin iş" ends the answer, "yok, ama ..." and "No. 5" do not.
 _NO_LEARNING = _pattern(
     r"(?:(?:kalici\s+)?(?:öğrenim|ogrenim|ders)(?:ler)?\s+)?"
-    r"(?:yok(?:tur)?|hi[çc]\s+yok|hi[çc]biri|bulunmuyor|bulunmadi|none|nothing|no|n/?a|-+)"
+    r"(?:yok(?:tur)?|hi[çc]\s+yok|hi[çc]biri|bulunmuyor|bulunmadi|none|nothing|no(?!\.\s+\d)|n/?a|-+)"
     r"[*_`]*(?:\s*\((?P<reason>[^()]*)\))?"
-    r"(?:\s*(?P<end>[.!,;]|\s[-\u2013\u2014])\s++(?!(?<=\bno\. )\d)"
+    r"(?:\s*(?P<end>[.!,;]|\s[-\u2013\u2014])\s++"
     r"(?!(?:ama|ancak|fakat|lakin|yine\s+de|yaln[ıi]z(?:ca)?|but|except|however)\b).*)?", re.I)
 _REVIEW_LIMIT = 10
 _REVIEW_RECEIPT_CHARS = 16 * 1024

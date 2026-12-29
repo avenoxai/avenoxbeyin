@@ -217,7 +217,7 @@ def _below_label(lines: list[str], index: int) -> list[str]:
         below = dedent('\n'.join(below)).split('\n')
     items = _following_open_list(below, 0, range(len(below)))
     if items:
-        return [re.sub(r'^\[ \][ \t]+', '', item) for item in items if not re.match(_FINISHED_ITEM, item)]
+        return items
     text = below[0].strip() if below else ''
     return [] if any(other.match(text) for other in (ITEM, CARD_FIELD, RULE, _NOT_A_STEP)) else [text]
 
@@ -266,12 +266,18 @@ def _collect_thread_nexts(vault: Path, state: Path | None) -> tuple[list[dict], 
     def steps(pattern, body):
         lines = body.splitlines()
         for index, line in enumerate(lines):
+            # Do not offer a discarded label again as the last plain bullet.
+            if pattern == _PLAIN_ITEM and (re.match(_NEXT_LINE, line) or re.match(open_line, line)):
+                continue
             match = re.match(pattern, line)
             if not match:
                 continue
             step = match.group(1).strip()
             for step in [step] if step.strip('*') else _below_label(lines, index):
                 step = plain_text(re.sub(r'\*\*(?=\S)(.+?)(?<=\S)\*\*', r'\1', step).strip())
+                step = re.sub(r'^\[ \][ \t]+', '', step)
+                if re.match(_FINISHED_ITEM, step):
+                    continue
                 if step.casefold() not in _PLACEHOLDER_NEXT and not _placeholder(step):
                     yield step
 
@@ -322,6 +328,7 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
     try:
         from beyin_v3 import (CLOSED_TASK_STATUSES, RETIRED_STATUSES, _marker, _status_word, _trusted_record,
                               effective_visibility, iso_date_text)
+        from beyin_v3_compact import DATE
         from beyin_v3_hygiene import fold
         from beyin_v3_index import turkish_order
         from beyin_v3_lint import is_moc
@@ -368,7 +375,8 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
         if any(match[1].lower() == 'status' and _status_word({'status': match[2]}) in closed_statuses for match in said):
             continue
         # `Durum:` also opens a sentence or a section, and a reopened task may keep its old line.
-        said = [re.findall(r'[^\W\d_]+', _marker(match[2])) for match in said if match[1].lower() == 'durum']
+        # The month of `(24 Aralık 2026)` is no second word.
+        said = [re.findall(r'[^\W\d_]+', _marker(DATE.sub(' ', match[2]))) for match in said if match[1].lower() == 'durum']
         if _status_word(dict(record, kind='task')) in ('', 'open') and said and all(
                 len(words) == 1 and words[0] in closed_statuses for words in said):
             continue

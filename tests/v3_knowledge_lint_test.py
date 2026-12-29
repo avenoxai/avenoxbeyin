@@ -147,6 +147,22 @@ class HeadingLinkTest(LintVault):
                 self.assertEqual(sorted(link['line'] for link in report['broken_links']),
                                  list(range(len(opens) + 1, len(links) + 1)))
 
+    def test_code_in_a_heading_is_part_of_the_link_destination(self):
+        note = '## `init`: kurulum\n## Komut `lint` örneği\n## `status`\n'
+        opens = ['[[b#`init` kurulum]]', '[[b#Komut `lint` örneği]]', '[[b#`status`]]']
+        broken = ['[[b#`missing`]]', '[[b#Komut `sync` örneği]]', '[[b#kurulum]]']
+        report = self.lint({'a.md': '\n'.join(opens + broken), 'b.md': note})
+        self.assertEqual([row['line'] for row in report['broken_links']], [4, 5, 6])
+        self.assertEqual([row['raw'] for row in report['broken_links']], broken)
+
+    def test_markdown_destinations_keep_code_in_heading_fragments(self):
+        note = '## Use `x` now\n## `run`\n'
+        links = ['[guide](<b.md#Use `x` now>)', '[run](b.md#`run` "command")',
+                 '[other](<b.md#Use `y` now>)', '[absent](b.md#`absent`)']
+        report = self.lint({'a.md': '\n'.join(links + ['`[skip](missing.md)`']), 'b.md': note})
+        self.assertEqual([r['line'] for r in report['broken_links']], [3, 4])
+        self.assertEqual([r['raw'] for r in report['broken_links']], links[2:])
+
     def test_table_row_escaped_alias_pipe_is_not_part_of_the_target(self):
         # Obsidian writes [[note#heading\|alias]] inside a table so the pipe does not split the cell.
         table = ('| a | b |\n|---|---|\n| [[b\\|kisa]] | [[b#Var Olan\\|bölüm]] |\n'
@@ -225,6 +241,14 @@ class LinkTextTest(LintVault):
             with self.subTest(text):
                 self.assertEqual([link['file_target'] for link in linter.extract_wikilinks(text)], wiki)
                 self.assertEqual([link['file_target'] for link in linter.extract_markdown_links(text)], markdown)
+
+    def test_code_around_a_wikilink_and_inside_its_heading_have_different_roles(self):
+        text = ('`[[example]]` <!-- [[comment]] -->\n'
+                '![[manual#Use `a|b`|syntax]] then ``[[sample#`show`]]`` and [[manual#`run`]]')
+        links = linter.extract_wikilinks(text)
+        self.assertEqual([(r['file_target'], r['heading'], r['display'], r['is_embed'], r['line']) for r in links],
+                         [('manual', 'Use `a|b`', 'syntax', True, 2), ('manual', '`run`', None, False, 2)])
+        self.assertEqual(self.broken({'a.md': text, 'manual.md': '## Use `a|b`\n## `run`\n'}), [])
 
     def test_links_in_comments_and_nested_code_are_ignored(self):
         self.write({'b.md': '# B\n'})
@@ -356,6 +380,18 @@ class ResolveTest(LintVault):
         self.assertNotIn('notlar/Sürüm v1.2.md', result['orphans'])
         self.assertIn('notlar/Sürüm v1.md', result['orphans'])
         self.assertIn('diagram.md', result['orphans'])
+
+    def test_the_starter_notes_have_no_broken_link(self):
+        """Obsidian opens no folder: a click on [[Projects/]] creates an empty Projects.md."""
+        template = ROOT / 'template'
+        for path in template.rglob('*.md'):
+            text = path.read_text(encoding='utf-8')
+            for name in ('OS_NAME', 'USER_NAME', 'COMPANION', 'TODAY'):  # SETUP.md fills these in
+                text = text.replace('{{' + name + '}}', 'Deneme')
+            self.write({path.relative_to(template).as_posix(): text})
+        report = linter.lint_vault(self.vault)
+        self.assertEqual(report['broken_links'], [])
+        self.assertGreater(report['total_links_count'], 0, 'the starter notes were not read')
 
     def test_links_to_existing_files_that_lint_skips_are_withheld_not_broken(self):
         self.write(dict.fromkeys(('notlar/Codex.md', 'notlar/Setup.md', 'AGENTS.md', 'Arşiv/logo.png',

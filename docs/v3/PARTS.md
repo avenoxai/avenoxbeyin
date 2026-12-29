@@ -223,7 +223,7 @@ yoktur, gerekirse elle kayıt gönderin.
 kapatmaz, `on` onu geçersiz kılmaz. Kapı kapalı ya da beklemedeyken `BEYIN_V3_RECEIPT_REMINDER=context`
 dahil hiçbir hatırlatma tercihi kapıyı açmaz.
 
-**Oturumda bir kez.** Bekleyen karar uyarısı ve istem bağlamı süre sınırını aştığında gelen uyarı, geçerli
+**Oturumda bir kez.** Bekleyen karar uyarısı ve istem bağlamı süre sınırını aştığında ajana giden bilgi, geçerli
 bir oturum kimliği ve yazılabilir durum klasörü varsa oturum başına bir kez verilir. Oturum teslim kaydı
 silinir ya da süresi dolarsa tekrar gelebilir.
 

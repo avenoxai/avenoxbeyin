@@ -357,8 +357,11 @@ class FailClosedTest(LayaCase):
                     self.laya.wait.set()
                 self.assertLess(time.monotonic() - started, 5)
                 self.degraded(advice, 'deadline_exceeded')
-                for worker in set(threading.enumerate()) - before:
-                    worker.join(5)
+                # Not join(): the server may be starting a thread just now, and join() refuses one that has not begun.
+                ended = time.monotonic() + 30
+                while set(threading.enumerate()) - before and time.monotonic() < ended:
+                    time.sleep(0.01)
+                self.assertEqual(set(threading.enumerate()) - before, set(), 'a late request may still arrive')
                 self.assertLessEqual(len(self.laya.hits), 1)
 
     def test_a_guard_that_outlasts_the_deadline_sends_nothing(self):

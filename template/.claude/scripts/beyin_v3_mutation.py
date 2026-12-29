@@ -144,7 +144,8 @@ def _check_payload(action, source, payload):
         raise ValueError(f"invalid mutation action: {action}; must be one of {VALID_ACTIONS}")
     if not isinstance(source, str) or not source.strip():
         raise ValueError("source must be a non-empty string path")
-    if Path(source).is_absolute() or ".." in Path(source).parts or "\\" in source or ":" in source:
+    # A leading slash is no absolute path for Path() on Windows, where it starts at the drive.
+    if source.startswith("/") or ".." in PurePosixPath(source).parts or "\\" in source or ":" in source:
         raise ValueError("relative vault source required")
     if not isinstance(payload, dict):
         raise ValueError("payload must be a dictionary")
