@@ -2510,7 +2510,7 @@ _KEPT = str.maketrans('\x01\x02', ' \t')
 def via_stdlib(url, info=None):
     """Plain HTML fallback when the helper cannot extract a page."""
     class Text(_page_parser()):
-        skip = {'script', 'style', 'nav', 'footer', 'noscript', 'svg', 'select', 'aside'}
+        skip = {'script', 'style', 'nav', 'footer', 'noscript', 'svg', 'select', 'aside', 'template', 'iframe'}
 
         def __init__(self):
             super().__init__()
@@ -2519,6 +2519,7 @@ def via_stdlib(url, info=None):
             self.forms = []
             self.login = False  # a password box outside every form
             self.regions, self.headers = 0, []  # open article/main tags; for each open header, skipped or not
+            self.hidden_title = 0
 
         def end_form(self, closed=True):
             """Only a page wrapper may keep its contents. Login forms are always excluded."""
@@ -2568,11 +2569,14 @@ def via_stdlib(url, info=None):
                     self.forms[-1]['page'] = True
             if tag == 'header':
                 self.headers.append(not self.regions)  # an article's own header holds its title and lead
+            if tag in ('script', 'style', 'noscript', 'template', 'iframe'):
+                self.hidden_title += 1
+            if not self.hidden_title:
+                self.open_title(tag)
             if tag in self.skip or tag == 'header' and self.headers[-1]:
                 self.depth += 1
             if tag == 'svg':
                 self.svg += 1
-            self.open_title(tag)
             if tag == 'pre':
                 self.pre += 1
             if tag in ('p', 'br', 'li', 'h1', 'h2', 'h3', 'h4', 'div', 'section', 'article'):
@@ -2586,6 +2590,8 @@ def via_stdlib(url, info=None):
                 self.end_form()
             if tag in ('article', 'main') and self.regions:
                 self.regions -= 1
+            if tag in ('script', 'style', 'noscript', 'template', 'iframe') and self.hidden_title:
+                self.hidden_title -= 1
             if (tag in self.skip or tag == 'header' and self.headers and self.headers.pop()) and self.depth:
                 self.depth -= 1
             super().handle_endtag(tag)
@@ -12090,7 +12096,7 @@ def _agent_fetch_source(url):
             self.skip, self.links = 0, []
 
         def handle_starttag(self, tag, attrs):
-            if tag in ('script', 'style', 'noscript', 'svg', 'math'):
+            if tag in ('script', 'style', 'noscript', 'svg', 'math', 'template', 'iframe'):
                 self.skip += 1
             if self.skip:
                 return
@@ -12111,7 +12117,7 @@ def _agent_fetch_source(url):
                     self.links.append(value)
 
         def handle_endtag(self, tag):
-            if tag in ('script', 'style', 'noscript', 'svg', 'math') and self.skip:
+            if tag in ('script', 'style', 'noscript', 'svg', 'math', 'template', 'iframe') and self.skip:
                 self.skip -= 1
             super().handle_endtag(tag)
 
