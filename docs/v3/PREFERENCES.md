@@ -196,11 +196,11 @@ Varsayılan kapalıdır, profil değiştirmek etkilemez. Açıkken tanınan anah
 ### Neyi tanır
 
 - Bilinen sağlayıcı anahtarları (`ghp_...`, Groq, xAI, Replicate, NVIDIA, Docker Hub, Supabase, Cloudflare, Vercel, `ya29.` ve benzeri), nerede geçerse geçsin.
-- Sonu sır adı olan atamalar: `OPENAI_API_KEY=...`, `DB_PASSWORD: ...`, `DbPassword = "..."`, `export`, `set`, `$env:`, `setx`, fish `set -x`. `API_KEY_COUNT`, `SSH_PRIVATE_KEY_PATH` ve `pad_token` gibi adlar sır sayılmaz. Yalnız değişkenin adını yazan değer de kalır: `${DB_PASSWORD}`, `os.environ["DB_PASSWORD"]`, `postgres://app:${DB_PASSWORD}@db`.
+- Sonu sır adı olan atamalar: `OPENAI_API_KEY=...`, `DB_PASSWORD: ...`, `DbPassword = "..."`, `export`, `set`, `$env:`, `setx`, fish `set -x`. `API_KEY_COUNT`, `SSH_PRIVATE_KEY_PATH` ve `pad_token` gibi adlar sır sayılmaz. Yalnız değişkenin adını yazan değer de kalır: `${DB_PASSWORD}`, `os.environ["DB_PASSWORD"]`.
 - `wp-config.php` içindeki `define('DB_PASSWORD', '...')` ve SQL'de `CREATE` ya da `ALTER` ile başlayan kullanıcı komutunun tırnaklı parolası.
 - `Authorization` başlığı, `<password>...</password>` gibi XML öğeleri (değer ayrı satırda ya da CDATA içinde olsa da), `curl -u kullanici:parola` ve `--proxy-user` (aynı seçenek üç kez yazılırsa üçüncüsü kalır).
 - `sshpass -p`, bitişik `mysql -pPAROLA`, `docker login -p`, `redis-cli -a`, `sqlcmd`, `osql` ve `bcp -P`. Başka komutların `-p` bayrağı metin kalır.
-- `şifre`, `parola` ve ekli biçimleri (`Wi-Fi şifresi:`, `Parolam:`), Markdown etiketleri (`**şifre:** ...`), Dataview alanı (`şifre:: ...`) ve tablo satırı (`| api_key | ... |`, `| Wi-Fi şifresi | ... |`).
+- `şifre`, `parola` ve ekli biçimleri (`Wi-Fi şifresi:`, `Parolam:`), Markdown etiketleri (`**şifre:** ...`), Dataview alanı (`şifre:: ...`) ve tablo satırı (`| api_key | ... |`).
 - Kısa ek almış etiketler: `Wi-Fi şifresi (misafir): ...`, `Şifre 2: ...`, `AWS Secret Access Key [None]: ...`.
 - Etiketin altındaki satıra tek başına yazılan değer: `Şifre:` altında liste maddesi, `## Şifre` başlığının altında düz satır ya da madde, ikisinde de kod bloğundaki tek satır.
 - Tek etikette kullanıcı adı ve parola (`Kullanıcı adı / şifre: ahmet@ornek.com / ...`): parola maskelenir, e-posta ya da düz sözcük olan ad kalır.
@@ -212,7 +212,7 @@ Varsayılan kapalıdır, profil değiştirmek etkilemez. Açıkken tanınan anah
 - `token: sözcük`, `Şifreler: ...`, Markdown etiketinden sonra 16 harften kısa ve yalnız harften oluşan değer (`**parola:** kisaparola`) metin kalır. Ek almış etikette ve kullanıcı adıyla birlikte yazılan kısa, yalnız küçük harfli parola da kalır.
 - `DbPassword`, `ResetPassword` gibi büyük harfle başlayan birleşik adda yalnız harfle rakamı birlikte taşıyan, sözcüklerden oluşmayan değer maskelenir. Bunlar ekran ve bileşen adı da olur: `ResetPassword: ekranı bitti` metin kalır.
 - `Toplam token: 12.500.000` gibi binlik noktalı sayı kalır; noktasız sayı (`Token: 48213907`) maskelenir.
-- Tabloda `mavi-kapi-2026` gibi sözcüklü parola, boşluklu hücre ve etiketi sütun başlığında duran değer tanınmaz. Etiket hücresinde başka sözcük de varsa (`Wi-Fi şifresi`, `Input token`) yalnız rakamı harflerinin arasına en az iki kez giren değer maskelenir: `Kx7mQ2vLp9` gider, `Kedi1923` ve `$3.00/1M` kalır. Etiketin altındaki satırda da sözcüklü parola, sıradan sözcüğe benzeyen ya da yalnız rakam olan değer ve ilkinden sonraki maddeler, kod bloğunda birden çok satır kalır.
+- Tabloda `mavi-kapi-2026` gibi sözcüklü parola, boşluklu hücre ve etiketi sütun başlığında duran değer tanınmaz. Etiketin altındaki satırda da sözcüklü parola, sıradan sözcüğe benzeyen ya da yalnız rakam olan değer ve ilkinden sonraki maddeler, kod bloğunda birden çok satır kalır.
 - Kendi satırındaki `Şifre: değiştirilmedi.` ve `Parola: yenilenecek.` gibi durum cümleleri korunur; parola gerçekten böyle bir sözcükse süzgeç ayırt edemez. `parola: zorbalikxq.` maskelenir. Yanlış maskelenen durumu `Şifre değiştirilmedi.` diye yazabilirsin.
 
 ### Cüzdan kurtarma kelimeleri
