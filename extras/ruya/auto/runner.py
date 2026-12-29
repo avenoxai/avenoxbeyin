@@ -244,17 +244,17 @@ def run_review(mode,end,now,dest,*,probe=False):
         scope["guard"]=guard()
         return scope
     def ask(prompt,schema):
-        if not guard(): raise PermissionError("authorization changed")
         reader=modelio.Session(mode,None)
         reader.guard=guard
         reader.permitted=permitted
         try:
+            if not guard(): raise PermissionError("authorization changed")
             with reader:
                 result=reader.ask(prompt,schema)
                 elapsed.extend([{k:s.get(k) for k in ("seconds","input_tokens","cached_input_tokens","output_tokens")} for s in reader.stats])
                 return result
         except Exception as exc:
-            exc.unsent=not elapsed and reader.thread is None # it never reached the model
+            exc.unsent=not elapsed and not reader.turn_started
             raise
     commit_packet=None
     if mode=="weekly":

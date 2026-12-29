@@ -216,6 +216,18 @@ class Flow(unittest.TestCase):
         self.assertEqual(run(_ask=lost),("failed",2))
         self.assertEqual(lost.call_count,2)
 
+    def test_blocked_repair_still_counts_the_first_paid_turn(self):
+        notes = [dict(id="n1", date="2026-12-10", project="p1", text="İkinci sera için ölçüm tamamlandı.")]
+        view = dict(batch="notes-only", project="notes", messages=[], accepted=[], pending=[], rejected=[])
+        sample = (notes, {}, view, [], None, dict(chat_status="ok", messages_seen=0, eligible_messages=0))
+        # A malformed answer triggers a second request. Only that request fails its final quota check.
+        with patch.object(r, "inputs", return_value=sample), patch.object(r.notes_auto, "guard", return_value=True), \
+             self.session({"weekly", "astra"}), patch.object(r.modelio, "remaining", side_effect=[50, 50, 50, None]), \
+             patch.object(r.modelio, "_ask", return_value=({}, {}, "t")) as send:
+            result = r.execute("weekly", "run", self.now)
+        self.assertEqual(send.call_count, 1)
+        self.assertEqual((result["status"], result["attempt"]), ("failed", 1))
+
     def test_stop(self):
         (self.dest/"DUR").touch()
         self.assertEqual(r.execute("weekly","run",self.now)["status"],"stopped")
