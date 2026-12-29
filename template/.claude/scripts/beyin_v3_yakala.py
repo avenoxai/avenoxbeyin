@@ -1471,7 +1471,7 @@ def _capture(vault, folder, existing, url, text, files, why, app, title, tool, c
             for key, values, name in (('ek_urller', public, 'Ek bağlantılar'), ('ek_urller_yerel', local, LOCAL_LINKS)):
                 if values:
                     meta[key] = values
-                    if _section(body, name):
+                    if _link_section(body, name):
                         body = _update_links(body, name, values, previous)
                     else:
                         addition += '\n\n## ' + name + '\n\n' + _bullets(values, name == LOCAL_LINKS)
@@ -2696,8 +2696,8 @@ def _holds_link(line, link):
     return any(line.startswith(link, at) and re.match(r'[:,.;!?*_]*(?:[\s)>\]]|$)', line[at + len(link):]) for at in starts)
 
 
-def _list_blocks(lines):
-    """Outer items, insertion point and visible lines. Keep offsets into the original text."""
+def _list_visible(lines):
+    """Keep the original line numbers while hiding code examples."""
     visible, fence = list(lines), None
     for index, line in enumerate(lines):
         # A backtick fence cannot have another backtick in its info string.
@@ -2708,6 +2708,27 @@ def _list_blocks(lines):
                 fence = None
         elif mark:
             fence = mark[1]
+    return visible
+
+
+def _link_section(body, name):
+    """Both ends of a link section must be outside examples, including a sample of the section itself."""
+    lines = body.split('\n')
+    start, offset = None, 0
+    for raw, shown in zip(lines, _list_visible(lines)):
+        if shown.startswith('## '):
+            if start is not None:
+                break
+            if shown.rstrip() == '## ' + name:
+                start = offset
+        offset += len(raw) + 1
+    if start is not None:
+        return re.compile(r'## [^\n]*(.*)', re.S).match(body, start, offset)
+
+
+def _list_blocks(lines):
+    """Outer items, insertion point and visible lines. Keep offsets into the original text."""
+    visible = _list_visible(lines)
     blocks, start, level = [], None, 0
     for index, line in enumerate([*visible, '#']):
         if not line.strip():
@@ -2746,7 +2767,8 @@ def _update_links(body, name, links, old):
         lines[after:after] = missing
         text = '\n'.join(lines).strip()
         return '## ' + name + '\n\n' + text + '\n\n' if text else ''
-    return re.sub(r'^## ' + name + r'\s*$(.*?)(?=^## |\Z)', section, body, count=1, flags=re.M | re.S)
+    match = _link_section(body, name)
+    return body[:match.start()] + section(match) + body[match.end():] if match else body
 
 
 def _windows_reserved_name(part):
