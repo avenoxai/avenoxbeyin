@@ -267,6 +267,9 @@ def _quoted(command, powershell=False):
 
 
 _HERE_START = _pattern(r"(?:^|[ \t=;,(|])@([\"'])[ \t]*\r?$", re.M)
+# Consume backtick escapes in pairs. Keep only flat, single-line $(...) expressions;
+# skip an ambiguous remainder rather than treating an inner quoted example as code.
+_HERE_EXPR = _pattern(r'`[^\r\n]|\$\(([^()\r\n]*)\)|\$\([^\r\n]*')
 _STDIN_SCRIPT = _pattern(r'[ \t]*\|[ \t]*(?:pwsh|powershell)(?:\.exe)?[ \t]+'
                          r'(?:-(?:NoProfile|NonInteractive|NoLogo)[ \t]+)*-(?:Command|c)[ \t]+-(?=$|[\s;|&)])', re.I)
 
@@ -286,6 +289,10 @@ def _powershell_outer(command):
         if _INLINE_FLAG.search(command[max(0, pos - 16):pos]) or _STDIN_SCRIPT.match(command, cursor):
             continue  # a script argument or a pipeline into pwsh -Command - can name real files
         parts.append(command[start:pos])
+        if match[1] == '"' and end > match.end():
+            for expr in _HERE_EXPR.finditer(command, match.end(), end):
+                if expr[1]:
+                    parts.append(expr[0])
         start = cursor
     return ' '.join([*parts, command[start:]]) if parts else command
 
