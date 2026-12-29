@@ -306,6 +306,8 @@ class ProjectionTest(VaultCase):
         self.seed('notes/genel.md', 'Genel not.\n')
 
     def test_receipt_coverage_treats_naive_stamps_as_utc_in_every_local_zone(self):
+        from beyin_v3_hook import _get_session_receipts
+
         class LocalDateTime(datetime):
             def timestamp(self):
                 if self.tzinfo is None:
@@ -313,7 +315,8 @@ class ProjectionTest(VaultCase):
                 return super().timestamp()
 
         turn = datetime(2026, 5, 1, 12, tzinfo=timezone.utc).timestamp()
-        with closing(sqlite3.connect(':memory:')) as db:
+        database = self.root / 'receipts.sqlite3'
+        with closing(sqlite3.connect(database)) as db:
             db.execute('CREATE TABLE receipts(id TEXT PRIMARY KEY, payload TEXT)')
             projections._checkpoint_schema(db)
             db.execute('INSERT INTO receipt_checkpoints(harness,session,at,turn_at,prompt_at,edit_at) '
@@ -327,9 +330,12 @@ class ProjectionTest(VaultCase):
                     event = {'event_id': 'r1', 'harness': 'codex', 'session': 'synthetic',
                              'summary': 'Sentetik çalışma.', 'created_at': stamp, 'refs': ['notes/genel.md']}
                     db.execute('INSERT OR REPLACE INTO receipts VALUES (?,?)', ('r1', json.dumps(event)))
-                    with patch.object(projections, 'datetime', LocalDateTime):
+                    db.commit()  # Stop reads through its own read-only connection.
+                    with patch.object(projections, 'datetime', LocalDateTime), patch('datetime.datetime', LocalDateTime):
                         result = projections.receipt_coverage(db, now=turn + 120, read_only=True)
+                        found = _get_session_receipts(database, 'codex', 'synthetic', turn)
                     self.assertEqual((result['covered'], result['missing']), (covered, 1 - covered))
+                    self.assertEqual(len(found), covered)
 
     def test_only_an_absent_vault_path_counts_as_missing(self):
         missing = projections._vault_path_missing
