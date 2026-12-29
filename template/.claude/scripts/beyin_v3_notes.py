@@ -859,6 +859,19 @@ def repeated_rules(store, vault, state, *, with_evidence=False):
         if db is None or not db.execute("SELECT 1 FROM sqlite_master WHERE name='repeated_rules'").fetchone():
             return []
         rows = db.execute('SELECT source, rule, count, last_at FROM repeated_rules ORDER BY count DESC, source, rule').fetchall()
+    if not rows:
+        return []
+    screen = True  # unreadable settings never disable screening
+    with suppress(OSError, ValueError):
+        from beyin_v3_preferences import read as read_preferences
+        screen = read_preferences(vault)['secret_filter']
+    redact = None
+    if screen:
+        try:
+            from beyin_v3_secrets import redact
+            redact('', state)  # a damaged secret-patterns.txt fails closed before emitting any line
+        except (ImportError, OSError, ValueError):
+            return []
     allowed = source_filter(vault, state)
     keys = {source for source, _, _, _ in rows}
     visible = authorized(store, vault, keys, 'internal')
@@ -878,7 +891,10 @@ def repeated_rules(store, vault, state, *, with_evidence=False):
                         lines[hashlib.sha256(line.encode()).hexdigest()] = line
             by_source[source] = lines
         if key in by_source[source]:
-            entry = {'line': by_source[source][key], 'count': count}
+            line = by_source[source][key]
+            if redact is not None:
+                line = redact(line, state, preserve_status=True)[0]
+            entry = {'line': line, 'count': count}
             if with_evidence:
                 entry.update(source=source, last_at=last_at)
             matched.append(entry)
