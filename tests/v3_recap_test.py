@@ -781,6 +781,18 @@ class DailySummaryTest(InstalledVault):
         for done in ('Vazgeçildi', 'Eski iş', 'Ölçüldü', 'Bitti'):
             self.assertNotIn(done, pending)
 
+    def test_dates_on_unchecked_items_and_evening_times_are_not_log_entries(self):
+        pending = self.pending('## Active Threads\n'
+            '### Teklif\n- Taslak hazırlandı\n- [ ] 14.30 müşteriyle görüş\n'
+            '### Teslim\n- [ ] 2026-12-31 paketi gönder\n- [x] 2026-12-30 kutuyu al\n'
+            '### Toplantı\n- 16.45 sunumu yap\n'
+            '### Geçmiş\n- 29.12.2026 görüşüldü\n- 24.12: eski işlem\n- 12/2026 ödeme alındı\n')
+        for step in ('14.30 müşteriyle görüş', '2026-12-31 paketi gönder', '16.45 sunumu yap'):
+            with self.subTest(step=step):
+                self.assertIn(step, pending)
+        for ignored in ('Taslak hazırlandı', 'kutuyu al', 'Geçmiş'):
+            self.assertNotIn(ignored, pending)
+
     def test_plain_measurements_keep_their_own_step_without_reviving_calendar_entries(self):
         pending = self.pending('## Active Threads\n'
             '### İmar\n- Paftayı iste\n- 1/1000 ölçekli planı teslim et\n'
