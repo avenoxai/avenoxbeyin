@@ -23,3 +23,17 @@ verirsen ajan kasayı salt okunur görür ve okuduğu karşı tarafa giden yanı
   çalışan yol için depodaki [Hivemind paketi](../extras/hivemind/README.md) var.
 - Uçtan uca şifreleme aracın kendi iddiasıdır. README'si bu şifreleme düzeninin projeye özgü olduğunu ve bağımsız
   olarak denetlenmediğini söyler. Sınırlarını kurmadan önce aynı README'nin güvenlik bölümünden oku.
+
+## Yanıtay
+
+[fariskaya/yanitay](https://github.com/fariskaya/yanitay) · MIT · Python 3.11+ (Beyin kasasıyla) · üçüncü taraf, denetlenmedi
+
+"Kimden cevap bekliyorum, kime dönmeliyim?" listesini tutar. Kasadaki `kind: task` notlarını okur; yeni görevi ve
+değişikliği `beyin.py task-create` ve `task-update` ile yazar. Mesaj göndermez, model çağırmaz.
+[Okuma kurallarını](https://github.com/fariskaya/yanitay/blob/main/docs/UYUMLULUK.md) [Markdown sözleşmesiyle](v3/MARKDOWN.md) karşılaştır.
+
+- Kişi adresleri ve temas zamanları kasada değil, kendi yerel veritabanında durur. Listeyi bir ajan okursa kişi ve iş
+  adları o ajanın modeline gider.
+- İsteğe bağlı mail ve WhatsApp bağlantıları yalnız sahte sunucularla sınandı. macOS'ta denenmedi.
+- Aynı geliştiricinin [Yansı](https://github.com/fariskaya/yansi) aracı kuruluysa hatırlatma için üslup bilgisi ekler. Yansı
+  kasayı okumaz, tek başına da çalışır.
