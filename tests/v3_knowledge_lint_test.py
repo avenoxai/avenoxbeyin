@@ -163,6 +163,14 @@ class HeadingLinkTest(LintVault):
         self.assertEqual([r['line'] for r in report['broken_links']], [3, 4])
         self.assertEqual([r['raw'] for r in report['broken_links']], links[2:])
 
+    def test_markdown_heading_anchors_fold_turkish_dotted_i_only(self):
+        report = self.lint({
+            'plan.md': '# Plan\n\n## ilk adım\n\n## kir notu\n',
+            'ref.md': '[İlk adım](plan.md#İlk-Adım)\n[Kır notu](plan.md#kır-notu)\n',
+        })
+        self.assertEqual([(item['line'], item['raw']) for item in report['broken_links']],
+                         [(2, '[Kır notu](plan.md#kır-notu)')])
+
     def test_table_row_escaped_alias_pipe_is_not_part_of_the_target(self):
         # Obsidian writes [[note#heading\|alias]] inside a table so the pipe does not split the cell.
         table = ('| a | b |\n|---|---|\n| [[b\\|kisa]] | [[b#Var Olan\\|bölüm]] |\n'

@@ -498,7 +498,7 @@ def lint_vault(vault_root, folder=None, *, state=None):
                         return True
         if heading.startswith('^'):
             return heading[1:].lower() in parsed(path, _block_ids)
-        return markdown and unicodedata.normalize('NFC', heading).lower() in parsed(path, _heading_anchors)
+        return markdown and unicodedata.normalize('NFC', heading).lower().replace('i\u0307', 'i') in parsed(path, _heading_anchors)
 
     def links(content):
         wiki, markdown = _extract(content)
