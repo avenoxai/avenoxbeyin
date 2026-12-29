@@ -178,7 +178,7 @@ def load_turns(state):
     if path.is_symlink():
         raise OSError("turn state must not be a symlink")
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return {}
     if (not isinstance(data, dict) or type(data.get("schema")) is not int

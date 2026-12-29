@@ -15,8 +15,11 @@ import beyin_v3_hermes
 import beyin_v3_hygiene
 import beyin_v3_jev
 import beyin_v3_jev_client
+import beyin_v3_managed
 import beyin_v3_mutation
 import beyin_v3_parallel
+import beyin_v3_triage
+import beyin_v3_update
 
 
 class SettingsBomTest(unittest.TestCase):
@@ -49,6 +52,59 @@ class SettingsBomTest(unittest.TestCase):
                 self.assertEqual(reader(state), plain)
                 path.write_bytes(b'\xef\xbb\xbf' * 2 + raw)  # a second BOM is still damage
                 self.assertNotEqual(reader(state), plain)
+
+    def test_state_and_runtime_json_files_accept_one_utf8_bom(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name).resolve()
+        vault, state, other_state = root / 'vault', root / 'state', root / 'other-state'
+        companion = vault / 'Companion'
+        companion.mkdir(parents=True)
+        (companion / 'Threads.md').write_text('# Threads\n', encoding='utf-8')
+        state.mkdir()
+        other_state.mkdir()
+
+        import time
+        session_id = 'a' * 64
+        turns_raw = json.dumps({'schema': 2, 'sessions': {session_id: {'turns': 3, 'platform': 'cli',
+                                                                       'at': time.time()}}}).encode('utf-8')
+        turns = state / beyin_v3_hermes.TURNS_FILE
+        turns.write_bytes(b'\xef\xbb\xbf' + turns_raw)
+        self.assertEqual(beyin_v3_hermes.load_turns(state)[session_id]['turns'], 3)
+        turns.write_bytes(b'\xef\xbb\xbf' * 2 + turns_raw)
+        with self.assertRaises(ValueError):
+            beyin_v3_hermes.load_turns(state)
+
+        marker_raw = json.dumps({'directory': 'Companion'}).encode('utf-8')
+        marker = state / 'companion-bootstrap.json'
+        marker.write_bytes(b'\xef\xbb\xbf' + marker_raw)
+        self.assertEqual(beyin_v3_triage._threads_source(vault, state), (companion / 'Threads.md', None))
+        marker.write_bytes(b'\xef\xbb\xbf' * 2 + marker_raw)
+        self.assertEqual(beyin_v3_triage._threads_source(vault, state), (None, 'unavailable_source'))
+
+        install_raw = json.dumps({'commands': ['python beyin.py --vault /other/vault']}).encode('utf-8')
+        install = state / 'v3-install.json'
+        install.write_bytes(b'\xef\xbb\xbf' + install_raw)
+        self.assertEqual(beyin_v3_update._names_another_vault(beyin_v3_managed, vault, state), '/other/vault')
+        install.write_bytes(b'\xef\xbb\xbf' * 2 + install_raw)
+        self.assertIsNone(beyin_v3_update._names_another_vault(beyin_v3_managed, vault, state))
+
+        runtime_raw = json.dumps({'state': str(other_state)}).encode('utf-8')
+        runtime = vault / '.beyin-runtime.json'
+        runtime.write_bytes(b'\xef\xbb\xbf' + runtime_raw)
+        self.assertEqual(beyin_v3_update._rolled_back(vault, state, [], None).get('memory_left_in'), str(state))
+        runtime.write_bytes(b'\xef\xbb\xbf' * 2 + runtime_raw)
+        self.assertNotIn('memory_left_in', beyin_v3_update._rolled_back(vault, state, [], None))
+
+        plan = {'cutover_at': '2026-12-29T10:00:00Z', 'migration': 'v2'}
+        journal = state / 'update-journal.json'
+        receipt = state / 'v2-migration.json'
+        receipt_raw = json.dumps({'status': 'succeeded', **plan}).encode('utf-8')
+        journal.write_text(json.dumps({'schema': 1, 'vault': str(vault), 'operations': [], 'migration_plan': plan}),
+                           encoding='utf-8')
+        receipt.write_bytes(b'\xef\xbb\xbf' + receipt_raw)
+        beyin_v3_update.rollback(vault, state)
+        self.assertFalse(receipt.exists())
 
 
 if __name__ == '__main__':

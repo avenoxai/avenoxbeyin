@@ -1203,7 +1203,7 @@ CHANGED_HINT = ('{} son guncellemeden sonra degismis; geri alma durdu, hicbir do
 def _names_another_vault(managed, vault, state):
     other = None
     try:
-        for command in json.loads((state / 'v3-install.json').read_text(encoding='utf-8')).get('commands', []):
+        for command in json.loads((state / 'v3-install.json').read_text(encoding='utf-8-sig')).get('commands', []):
             words = managed._command_words(command)
             for flag, value in zip(words, words[1:]):
                 if flag == '--vault':
@@ -1293,7 +1293,7 @@ def _rolled_back(vault, state, kept, aside, left=()):
     if left:
         result['search_index_left'] = left
     try:
-        pinned = Path(json.loads((vault / '.beyin-runtime.json').read_text(encoding='utf-8'))['state'])
+        pinned = Path(json.loads((vault / '.beyin-runtime.json').read_text(encoding='utf-8-sig'))['state'])
         if pinned != state and not os.path.lexists(pinned / 'v3-install.json'):
             # A cancelled move: the vault names the folder its memory has already left.
             result['memory_left_in'] = str(state)
@@ -1459,7 +1459,7 @@ def rollback(vault, state):
         if not recorded and from_pending and marker.exists():
             # Stopped before the journal recorded the receipt its own cutover wrote: it goes with it.
             try:
-                receipt = json.loads(marker.read_text(encoding='utf-8'))
+                receipt = json.loads(marker.read_text(encoding='utf-8-sig'))
             except (OSError, ValueError, UnicodeError):
                 receipt = None
             if _own_cutover_receipt(receipt, original.get('migration_plan')):

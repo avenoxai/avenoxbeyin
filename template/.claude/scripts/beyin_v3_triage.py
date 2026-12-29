@@ -373,7 +373,7 @@ def _threads_source(vault, state, file='Threads.md'):
         if marker is not None and (marker.exists() or marker.is_symlink()):
             if marker.is_symlink():
                 return None, 'invalid_directory_marker'
-            data = json.loads(marker.read_text(encoding='utf-8'))
+            data = json.loads(marker.read_text(encoding='utf-8-sig'))
             name = data.get('directory') if isinstance(data, dict) else None
             if (not isinstance(name, str) or not name.strip() or name != name.strip()
                     or '\\' in name or '\0' in name or PureWindowsPath(name).drive
