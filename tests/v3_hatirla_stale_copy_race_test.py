@@ -26,6 +26,19 @@ class ChangedResultTest(WindowCase):
             self.assertEqual(self.copied, ['yeni'])
         self.run_window(script)
 
+    def test_late_refresh_does_not_restore_a_refused_selection(self):
+        def script(w):
+            self.answers['karar'] = ['eski']
+            self.ask(w, 'karar')
+            self.finish(w)
+            self.finish(w)  # sync launches a second search
+            w.label('Kopyala').handlers['<Button-1>'](None)
+            self.finish(w)
+            self.assertEqual(self.listing.items, [])
+            self.assertIn('yeniden ara', self.status(w))
+            self.assertFalse(self.copied)
+        self.run_window(script)
+
 
 class InFlightQueryTest(WindowCase):
     def change_query(self, w):
