@@ -884,9 +884,9 @@ class NamedPathTest(unittest.TestCase):
                 (r'Set-Content -Path "C:\vault\note.md" -Value "ok"', [r'C:\vault\note.md']),
                 ("Set-Content -Path 'a.md' -Value ''", ['a.md']),
                 # The quote that ends a longer text does not hide the name after it.
-                ('@"\nBir "söz"\n"@ | Out-File "notes/İş Planı.md" -Encoding utf8', ['Planı.md', 'notes/İş Planı.md']),
+                ('@"\nBir "söz"\n"@ | Out-File "notes/İş Planı.md" -Encoding utf8', ['notes/İş Planı.md']),
                 ("$t = @'\nAyşe'nin sözü\n'@; Set-Content -Path 'notes/İş Planı.md' $t",
-                 ['Planı.md', 'notes/İş Planı.md']),
+                 ['notes/İş Planı.md']),
                 ('Set-Content "notes/Ali\'\'nin.md" x', ["notes/Ali''nin.md"])):
             with self.subTest(powershell=command):
                 self.assertEqual(shell_edits.markdown_tokens(command, powershell=True), tokens)

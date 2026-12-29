@@ -266,10 +266,34 @@ def _quoted(command, powershell=False):
             dead = stop
 
 
+_HERE_START = _pattern(r"(?:^|[ \t=;,(|])@([\"'])[ \t]*\r?$", re.M)
+
+
+def _powershell_outer(command):
+    """Keep the pipeline after a here-string, not commands in its example text."""
+    if '@' not in command or '\n' not in command:
+        return command
+    parts = []
+    start = cursor = 0
+    while match := _HERE_START.search(command, cursor):
+        pos = match.start(1) - 1
+        end = command.find('\n' + match[1] + '@', match.end())
+        if end < 0:
+            break
+        cursor = end + 3
+        if _INLINE_FLAG.search(command[max(0, pos - 16):pos]):
+            continue  # a script argument can name real files
+        parts.append(command[start:pos])
+        start = cursor
+    return ' '.join([*parts, command[start:]]) if parts else command
+
+
 def markdown_tokens(command, powershell=False, *, scripts=None):
     """Quoted paths first. Collect inline scripts separately so they get their own budget."""
     found = []
 
+    if powershell:
+        command = _powershell_outer(command)
     command = (_POWERSHELL_APOSTROPHE if powershell else _POSIX_APOSTROPHE).sub(_HELD, command)
 
     def add(text):
@@ -451,7 +475,7 @@ def shell_edit(payload, vault, state=None, *, harness='claude', observed_paths=N
             if time.monotonic() > deadline:
                 break
             if powershell:
-                command = _LOCATION_OPTION.sub(r'\1 ', command)
+                command = _LOCATION_OPTION.sub(r'\1 ', _powershell_outer(command))
             bases = []
             for base in (record_cwd, cwd, *workspace_bases, str(probe.root)):
                 if not isinstance(base, str) or not base.strip() or '\0' in base:
