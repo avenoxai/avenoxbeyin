@@ -86,3 +86,52 @@ Main aynı: 2f6b73472d77e498c54d6acd76142bd68ed62602. İki yeni kapsam içi PR, 
 **#3664:** Silme onayındaki bu ayrıntıyı fark ettiğin için teşekkürler. Onay sınırını etkilediği için ayrı güvenlik incelemesine ayırıyoruz.
 
 **#3663:** Koruma tarafındaki katkın için teşekkürler. Bu davranışı bağımsız incelemede değerlendirmek daha doğru olacak.
+
+
+## 29 Aralık 07:00 UTC: main sonucu ve yeni kapsam taraması
+
+Main: c5f56da90cc6f901a24756a1223187e6f54516b9. 04:00 turunda alınan 14 katkının 8'i GitHub'da birleşmiş: #3601, #3607, #3609, #3611, #3614, #3621, #3625, #3651. Kalan 6 katkı birleşmeden kapatılmış; aşağıdaki kararlar önceki kabul ve yanıt taslaklarının yerini alır. Önceki test sonuçları kendi test ağacımız için geçerlidir, güncel main için yeniden koşulmadı. Bu dalı bütün olarak birleştirmeyin; arşiv olarak kalsın. Yeni düşük riskli katkı geldiğinde yeni main tabanlı dot/ekler-4 kullanılabilir.
+
+| PR | Yeni karar | Katkıcı head | Neden |
+| --- | --- | --- | --- |
+| #3635 | bırak | 86e41ed4507e8d25c7598b165c18daa2e06eeb8e | Ayrık Unicode için modül bazlı eklemenin gerçek kullanım kanıtı yetersiz. |
+| #3603 | bırak | 60fbe5eed0a6f764bd6be124b7c1e6390fcbddbc | Sahte kota yanıtı testi geçti, ancak gerçek hatalı sağlayıcı yanıtı örneği yok. |
+| #3626 | bırak | b068ccbafc5b80dcf1675a14ba92cb78a892d7ca | Aynı Unicode kapsamı, gerçek kullanım karşılığı doğrulanmadı. |
+| #3627 | bırak | 17ad8ea99e70f5475cae9f0d914f7864d980c462 | Çatallanan gerçek dökümde aynı mesajın farklı zaman biçimiyle yazıldığı kanıtlanmadı. |
+| #3634 | bırak | 364b3bafbc8b06c91bf1bd683a362823755d2a17 | Bir karakterlik bütçe sınırındaki etki dar, veri kaybı kanıtı yok. |
+| #3629 | bırak | e2d8af46ee81ce5c91b0cb69fb2483064de29403 | Tanı farklı ama mevcut hata satırı ve çözüm yolu değişmiyor. |
+
+Yeni 36 açık PR tarandı. Dördü kapsam içinde, tamamı gizlilik veya güvenlik sınırı davranışı içeriyor. Başlık, dosya kapsamı ve head kontrolü yapıldı; test, güvenlik açığı deneyi veya kod birleştirme yok. Diğer 32 PR, çekirdek veya web-kopru kapsamında.
+
+| PR | Karar | Katkıcı head | Neden |
+| --- | --- | --- | --- |
+| #3718 | bırak | b1ec0b91917d9ae447af609e912bd921629c84c4 | Hivemind taslaklarında anahtar maskeleme/engelleme sınırı değişiyor; ayrı güvenlik incelemesi gerekli. |
+| #3717 | bırak | f24c54b9f71031dce27dfb10aa6c8f8945f658bd | Rüya yerel gizlilik sınıflandırması etkileniyor; bağımsız inceleme gerekli. |
+| #3708 | bırak | 3c6b6ce80a117e21c7593f93cb9944ad3781d530 | Özel not ayrımını birden çok akışta etkiliyor; bu düşük riskli turda kod alınmadı. |
+| #3707 | bırak | 944852f77594125733c2f97884d12125face228b | Yerel gizlilik etiketlerinin kapsamı değişiyor; ayrı inceleme ve ürün kararı gerekli. |
+
+#3664 önceki turda ayrılmıştı, bu kontrolde GitHub main'e birleşmiş görünüyor. Dot kararı ayrı güvenlik incelemesine bırakmak olarak kalır. #3663 halen açık.
+
+### Güncel katkıcı yanıt taslakları
+
+**#3635:** Kanıt kopyalarının farklı yazımlarını fark ettiğin için teşekkürler. Gerçek kullanım örneği olmadan bu ek kodu şu an almayalım.
+
+**#3603:** Kota kontrolü için emeğine sağlık. Gerçek sağlayıcı yanıtındaki sorun doğrulanırsa tekrar değerlendirebiliriz.
+
+**#3626:** Haftalık kararların Türkçe yazım farklarına dikkat ettiğin için sağ ol. Gerçek bir kullanım örneğiyle bu duruma dönmek daha doğru olur.
+
+**#3627:** Mesaj tekrarlarını azaltmak için yaptığın çalışmaya teşekkürler. Gerçek çatallanan oturumlarda bu zaman farkını doğrulamadan ek kodu almayalım.
+
+**#3634:** Karakter hesabındaki ayrıntıyı yakaladığın için teşekkürler. Bu dar sınır durumunda mevcut davranışı koruyoruz.
+
+**#3629:** Node hata mesajına dikkat ettiğin için teşekkürler. Mevcut hata çıktısı yeterli olduğu için şimdilik ek kodu almıyoruz.
+
+**#3718:** Taslakların gizliliğine dikkat ettiğin için teşekkürler. Güvenlik sınırını etkilediği için bu değişikliği ayrı incelemeye ayırıyoruz.
+
+**#3717:** Türkçe metinlerde gizlilik davranışına dikkat ettiğin için sağ ol. Güvenli sınıflandırma için ayrıca değerlendirelim.
+
+**#3708:** Özel not etiketinin farklı akışlarda korunmasını düşünmen çok yerinde. Değişikliği ayrı gizlilik incelemesine bırakıyoruz.
+
+**#3707:** Gizlilik etiketlerine gösterdiğin özen için teşekkürler. Bu etiketlerin kapsamını ayrı değerlendirmek daha doğru olacak.
+
+Toplam 73 karar, 30 kabul (GitHub'da birleşmiş temel katkılar), 43 bırak. Bu turda yeni kod alınmadı ve yeni test çalıştırılmadı.
