@@ -1610,6 +1610,10 @@ def _first_line(text, limit=80):
     return line[:limit] or 'Not'
 
 
+def _one_line(text):
+    return re.sub(r'\s+', ' ', str(text or '')).strip()
+
+
 def _quote(text):
     return '\n'.join('> ' + line if line else '>' for line in str(text).strip().splitlines())
 
@@ -3275,9 +3279,18 @@ def _mac_rect(rectangle):
     return _mac_numbers(rectangle, 4) and rectangle[2] > 0 and rectangle[3] > 0
 
 
+def _in_box(point, box):
+    """Whether (x, y) lies in (left, top, width, height); an empty box holds nothing."""
+    left, top, width, height = box
+    return width > 0 and height > 0 and left <= point[0] < left + width and top <= point[1] < top + height
+
+
 def _mac_inside(point, rectangle):
-    return _mac_point(point) and _mac_rect(rectangle) and rectangle[0] <= point[0] < rectangle[0] + rectangle[2] and \
-        rectangle[1] <= point[1] < rectangle[1] + rectangle[3]
+    return _mac_point(point) and _mac_rect(rectangle) and _in_box(point, rectangle)
+
+
+def _mac_same_place(first, second):
+    return all(abs(one - other) <= 1 for one, other in zip(first, second))
 
 
 class _MacAX:
@@ -3519,8 +3532,7 @@ def _mac_ax_window_matches(ax, window, front):
             ax.text(window, 'AXRole') != 'AXWindow' or ax.has_sheets(window):
         return False
     bounds = ax.bounds(window)
-    return _mac_rect(bounds) and _mac_rect(front.get('mac_bounds')) and all(
-        abs(first - second) <= 1 for first, second in zip(bounds, front['mac_bounds']))
+    return _mac_rect(bounds) and _mac_rect(front.get('mac_bounds')) and _mac_same_place(bounds, front['mac_bounds'])
 
 
 def _mac_browser_script(bundle):
@@ -3563,9 +3575,9 @@ def _mac_script_result(out, front):
     if len(bounds) != 4:
         return {}
     rectangle = [bounds[0], bounds[1], bounds[2] - bounds[0], bounds[3] - bounds[1]]
-    if not _mac_rect(rectangle) or any(abs(first - second) > 1 for first, second in zip(rectangle, front['mac_bounds'])):
+    if not _mac_rect(rectangle) or not _mac_same_place(rectangle, front['mac_bounds']):
         return {}  # the browser model's front window is not the visible OS window
-    return {'url': lines[1], 'baslik': re.sub(r'\s+', ' ', lines[3] if len(lines) == 4 else '').strip()[:512],
+    return {'url': lines[1], 'baslik': _one_line(''.join(lines[3:]))[:512],
             'url_yontem': 'mac-applescript'}
 
 
@@ -3598,7 +3610,7 @@ def mac_context(front=None):
     context, page, hover = dict(front), ('url', 'baslik', 'url_yontem'), ('url_imlec', 'baslik_imlec')
     identity = _mac_identity(front)
     if bundle in MAC_AX_BROWSERS and identity and _mac_identity(mac_frontmost()) == identity:
-        result = _process_packet([sys.executable, str(Path(__file__).resolve()), '_mac-read', 'browser'],
+        result = _process_packet(_self_command('_mac-read', 'browser'),
                                  {'front': front}, min(MAC_AX_TIMEOUT, deadline - time.monotonic()))
         if result.get('status') == 'ok' and _mac_url(result.get('url')):
             keys = page + hover if _mac_url(result.get('url_imlec')) else page
@@ -3850,8 +3862,7 @@ def _post_site(url):
 
 def _post_title(post, article, link=''):
     """For X keep the handle and the text following the post's own timestamp."""
-    text = re.sub(r'\s+', ' ', article or '').strip()
-    link = re.sub(r'\s+', ' ', link or '').strip()
+    text, link = _one_line(article), _one_line(link)
     handle = re.match(r'^https://x\.com/([A-Za-z0-9_]{1,15})/status/', post or '')
     if handle and link:
         at = text.find(link)
@@ -3892,11 +3903,10 @@ def _uia_link_at_cursor(window, at=None, root=None, posts=False):
                 or upper.value != 3 or oleaut32.SafeArrayAccessData(box.v1, ctypes.byref(data)):
             return 0
         try:
-            left, top, wide, high = ctypes.cast(data, ctypes.POINTER(ctypes.c_double * 4)).contents
+            place = tuple(ctypes.cast(data, ctypes.POINTER(ctypes.c_double * 4)).contents)
         finally:
             oleaut32.SafeArrayUnaccessData(box.v1)
-        inside = wide > 0 and high > 0 and left <= point.x < left + wide and top <= point.y < top + high
-        return wide * high if inside else 0
+        return place[2] * place[3] if _in_box((point.x, point.y), place) else 0
 
     with _UIAutomation() as uia:
         element = uia.open(root or window)
@@ -4010,7 +4020,7 @@ def _msaa_document(window):
         value = _opera_url(text(11))
         if not value:
             return {}
-        return {'value': value, 'name': re.sub(r'\s+', ' ', text(10)).strip()}
+        return {'value': value, 'name': _one_line(text(10))}
     finally:
         try:
             if obj:
@@ -4063,7 +4073,7 @@ def _opera_snapshot(window, at=None):
     value = _opera_url(hovered.get('value'))
     if value:
         result['hover_value'] = value
-        result['hover_name'] = re.sub(r'\s+', ' ', str(hovered.get('name') or '')).strip()
+        result['hover_name'] = _one_line(hovered.get('name'))
         quote = _opera_url(hovered.get('quote'))
         if quote and quote != value:
             result['hover_quote'] = quote
@@ -4231,7 +4241,7 @@ def _gecko_sight(provider, node):
     value = _opera_url(provider.text(node, 11))
     if not value or not (width > 0 and height > 0):
         return None
-    return value, re.sub(r'\s+', ' ', provider.text(node, 10)).strip(), (left, top, width, height)
+    return value, _one_line(provider.text(node, 10)), (left, top, width, height)
 
 
 def _gecko_document(provider, root, limit=512):
@@ -4287,15 +4297,15 @@ def _gecko_hover(provider, target, at):
         if role == 15 and _gecko_sight(provider, node) == target:
             return found[0] if len(found) == 1 else {}
         if role == 30:  # ROLE_SYSTEM_LINK
-            left, top, width, height = provider.rectangle(node)
-            if not (width > 0 and height > 0 and left <= at[0] < left + width and top <= at[1] < top + height):
+            place = provider.rectangle(node)
+            if not _in_box(at, place):
                 return {}
             value = _opera_url(provider.text(node, 11))
             if not value or found:
                 return {}
             # Compare geometry privately so an identical link moving under the cursor invalidates the read.
-            found.append({'value': value, 'name': re.sub(r'\s+', ' ', provider.text(node, 10)).strip(),
-                          '_place': (left, top, width, height)})
+            found.append({'value': value, 'name': _one_line(provider.text(node, 10)),
+                          '_place': place})
         node = provider.parent(node)
     return {}
 
@@ -4343,10 +4353,12 @@ def _document_browser_snapshot(window, app, at=None):
     return result if _win_document_identity(window, app) == identity else {}
 
 
+def _pointer_request(window, at):
+    return {'hwnd': int(window), **({} if at is None else {'at': [int(at[0]), int(at[1])]})}
+
+
 def _windows_document_snapshot(window, app, at=None, cancel=None):
-    request = {'hwnd': int(window)}
-    if at is not None:
-        request['at'] = [int(at[0]), int(at[1])]
+    request = _pointer_request(window, at)
     budget = ADDRESS_TIMEOUT if app in WIN_GECKO else OPERA_TIMEOUT
     if app == 'opera':
         return _windows_read('opera', request, budget, cancel)
@@ -4412,9 +4424,7 @@ def windows_hovered_link(window, app, at=None, cancel=None, extra=None, posts=Fa
     """Return the link under the pointer and optionally record a quoted post in extra."""
     if not window or (app or '').lower() not in WIN_CHROMIUM:
         return None, None
-    request = {'hwnd': int(window)}
-    if at is not None:
-        request['at'] = [int(at[0]), int(at[1])]
+    request = _pointer_request(window, at)
     if posts:
         request['posts'] = True
     result = _windows_read('uia_link', request, ADDRESS_TIMEOUT, cancel)
@@ -4423,7 +4433,7 @@ def windows_hovered_link(window, app, at=None, cancel=None, extra=None, posts=Fa
         return None, None
     if isinstance(extra, dict) and quote and quote != url:
         extra['quote'] = quote
-    return url, re.sub(r'\s+', ' ', str(result.get('name') or '')).strip() or None
+    return url, _one_line(result.get('name')) or None
 
 
 WIN_BROWSERS = {'opera': 'Opera', 'chrome': 'Google Chrome', 'msedge': 'Microsoft Edge', 'brave': 'Brave',
@@ -4487,7 +4497,7 @@ def windows_enrich(context, cancel=None):
         snapshot = _windows_document_snapshot(hwnd, document_app, context.get('imlec'), cancel)
         context['url'] = _opera_url(snapshot.get('value'))
         hovered = _opera_url(snapshot.get('hover_value'))
-        hovered_title = re.sub(r'\s+', ' ', str(snapshot.get('hover_name') or '')).strip() or None
+        hovered_title = _one_line(snapshot.get('hover_name')) or None
         quote = _opera_url(snapshot.get('hover_quote')) if hovered else None
     else:
         if not context.get('url'):
@@ -5149,12 +5159,10 @@ class _LinuxX11:
         atom = self.lib.XInternAtom(self.display, name, 1)
         if not atom:
             return None
-        kind, count, rest = C.c_ulong(), C.c_ulong(), C.c_ulong()
-        form, data = C.c_int(), C.c_void_p()
+        kind, form, count, rest, data = C.c_ulong(), C.c_int(), C.c_ulong(), C.c_ulong(), C.c_void_p()
         try:
             status = self.lib.XGetWindowProperty(self.display, window, atom, 0, 1, 0, expected,
-                                                 C.byref(kind), C.byref(form), C.byref(count),
-                                                 C.byref(rest), C.byref(data))
+                                                 *map(C.byref, (kind, form, count, rest, data)))
             if status or kind.value != expected or form.value != 32 or count.value != 1 or rest.value or not data:
                 return None
             # Xlib expands protocol 32-bit values to native unsigned long on LP64 too.
@@ -5165,11 +5173,9 @@ class _LinuxX11:
 
     def parent(self, window):
         C = self.C
-        root, parent, count = C.c_ulong(), C.c_ulong(), C.c_uint()
-        children = C.POINTER(C.c_ulong)()
+        root, parent, children, count = C.c_ulong(), C.c_ulong(), C.POINTER(C.c_ulong)(), C.c_uint()
         try:
-            if not self.lib.XQueryTree(self.display, window, C.byref(root), C.byref(parent),
-                                      C.byref(children), C.byref(count)):
+            if not self.lib.XQueryTree(self.display, window, *map(C.byref, (root, parent, children, count))):
                 raise ValueError('x11-tree')
             return parent.value
         finally:
@@ -5181,11 +5187,9 @@ class _LinuxX11:
         root, child = C.c_ulong(), C.c_ulong()
         x, y = C.c_int(), C.c_int()
         width, height, border, depth = (C.c_uint() for _ in range(4))
-        if (not self.lib.XGetGeometry(self.display, window, C.byref(root), C.byref(x), C.byref(y),
-                                     C.byref(width), C.byref(height), C.byref(border), C.byref(depth)) or
+        if (not self.lib.XGetGeometry(self.display, window, *map(C.byref, (root, x, y, width, height, border, depth))) or
                 root.value != self.root or not width.value or not height.value or
-                not self.lib.XTranslateCoordinates(self.display, window, self.root, 0, 0,
-                                                   C.byref(x), C.byref(y), C.byref(child))):
+                not self.lib.XTranslateCoordinates(self.display, window, self.root, 0, 0, *map(C.byref, (x, y, child)))):
             raise ValueError('x11-rect')
         return x.value, y.value, width.value, height.value
 
@@ -5221,8 +5225,7 @@ class _LinuxX11:
             root, child = C.c_ulong(), C.c_ulong()
             x, y, local_x, local_y = (C.c_int() for _ in range(4))
             mask = C.c_uint()
-            if not self.lib.XQueryPointer(self.display, current, C.byref(root), C.byref(child),
-                                         C.byref(x), C.byref(y), C.byref(local_x), C.byref(local_y), C.byref(mask)):
+            if not self.lib.XQueryPointer(self.display, current, *map(C.byref, (root, child, x, y, local_x, local_y, mask))):
                 return None
             value = x.value, y.value
             if root.value != self.root or (point is not None and value != point):
@@ -5281,6 +5284,9 @@ class _LinuxAtspi:
             raise ValueError('atspi-call')  # No provider message or private page text in diagnostics.
         return value
 
+    def node(self, name, *args):
+        return self.own(self.call(name, *args, cleanup=self.gobject.g_object_unref))
+
     def string(self, pointer, limit=8192):
         if not pointer:
             return ''
@@ -5303,8 +5309,7 @@ class _LinuxAtspi:
             raise ValueError('atspi-child-limit')
         result = []
         for index in range(count):
-            child = self.own(self.call('accessible_get_child_at_index', node, index,
-                                      cleanup=self.gobject.g_object_unref))
+            child = self.node('accessible_get_child_at_index', node, index)
             if not child:
                 raise ValueError('atspi-child')
             result.append(child)
@@ -5359,11 +5364,10 @@ class _LinuxAtspi:
         component = self.component(node)
         if not component:
             return None
-        return self.own(self.call('component_get_accessible_at_point', component, point[0], point[1], 0,
-                                  cleanup=self.gobject.g_object_unref))
+        return self.node('component_get_accessible_at_point', component, *point, 0)
 
     def parent(self, node):
-        return self.own(self.call('accessible_get_parent', node, cleanup=self.gobject.g_object_unref))
+        return self.node('accessible_get_parent', node)
 
     def link(self, node):
         link = self.own(self.lib.atspi_accessible_get_hyperlink(node))
@@ -5377,8 +5381,7 @@ def _linux_visible(states):
 
 
 def _linux_contains(rect, point):
-    return bool(rect and rect[2] > 0 and rect[3] > 0 and
-                rect[0] <= point[0] < rect[0] + rect[2] and rect[1] <= point[1] < rect[1] + rect[3])
+    return bool(rect and _in_box(point, rect))
 
 
 def _linux_active_frame(api, pid, rect):
@@ -5520,7 +5523,7 @@ def _linux_reader_main(kind, request):
 def linux_browser_context():
     if not _linux_x11_session():
         return {}
-    result = _process_packet([sys.executable, str(Path(__file__).resolve()), '_linux-read', 'browser'],
+    result = _process_packet(_self_command('_linux-read', 'browser'),
                              {}, LINUX_BROWSER_TIMEOUT)
     if ('error' in result or result.get('uygulama') not in [name for name, _ in LINUX_BROWSERS.values()] or
             result.get('url_yontem') != 'linux-atspi-x11' or not _opera_url(result.get('url'))):
@@ -5533,7 +5536,7 @@ def linux_browser_context():
     for key in keys:
         value = result.get(key)
         if isinstance(value, str) and len(value) <= 2048:
-            context[key] = re.sub(r'\s+', ' ', value).strip()
+            context[key] = _one_line(value)
     return context
 
 
@@ -7343,6 +7346,11 @@ def _windows_python():
     return _windows_launch()[0]
 
 
+def _self_command(*arguments):
+    """This module as a child process, in the interpreter that has a console."""
+    return [_windows_python(), str(Path(__file__).resolve()), *arguments]
+
+
 def _windows_python_env(env):
     """A child environment for a command that starts with _windows_python()."""
     return dict(env, **_windows_launch()[1])
@@ -7460,8 +7468,7 @@ def _process_packet(command, request, timeout, cancel=None):
 
 
 def _windows_read(kind, request, timeout, cancel=None):
-    return _process_packet([_windows_python(), str(Path(__file__).resolve()), '_win-read', kind],
-                           request, timeout, cancel)
+    return _process_packet(_self_command('_win-read', kind), request, timeout, cancel)
 
 
 @_reader
@@ -9183,6 +9190,13 @@ def _agent_require_live_job(job):
         raise ValueError('Ajan calisani artik dogrulanamiyor; araclar kapatildi, otomatik tekrar yok.')
 
 
+def _agent_live_job(vault, state, job_id):
+    """The job as it is on disk now, while its tools are still allowed to work."""
+    job = _agent_load_job(vault, state, job_id)
+    _agent_require_live_job(job)
+    return job
+
+
 def _agent_prepare_runtime(vault, state, job):
     identity = _agent_process_identity(os.getpid())
     if identity is None:
@@ -9205,7 +9219,7 @@ class _AgentPosixProcess:
         try:
             reader, self.control = os.pipe()
             self.result, result_writer = os.pipe()
-            helper = [_windows_python(), str(Path(__file__).resolve()), '_ajan-guard', str(reader), str(result_writer)]
+            helper = _self_command('_ajan-guard', str(reader), str(result_writer))
             self.process = subprocess.Popen(helper, pass_fds=(reader, result_writer),
                                             start_new_session=True, **options)
             payload = json.dumps({'command': command, 'deadline_ns': deadline_ns}, ensure_ascii=True).encode('ascii') + b'\n'
@@ -9403,6 +9417,10 @@ def _agent_load_json(path, limit, problem, encoding='utf-8'):
     if path.stat().st_size > limit:
         raise ValueError(problem)
     return json.loads(path.read_text(encoding=encoding))
+
+
+def _agent_own_record(record, job):
+    return isinstance(record, dict) and record.get('schema') == 1 and record.get('job_id') == job['id']
 
 
 def _agent_vault_file(vault, relative):
@@ -9836,7 +9854,7 @@ def _agent_env(state, job_id=None):
 
 def _agent_spawn_worker(vault, state):
     root = _agent_private_dir(_agent_root(state))
-    command = [_windows_python(), str(Path(__file__).resolve()), '_ajan-worker', '--vault', str(vault), '--state', str(state)]
+    command = _self_command('_ajan-worker', '--vault', str(vault), '--state', str(state))
     flags = (getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000) | 0x01000000) if os.name == 'nt' else 0
     log = _agent_no_links(root / 'worker.log')
     fd = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT | _NO_FOLLOW, 0o600)
@@ -10128,8 +10146,7 @@ def _agent_toml_value(value):
 def _agent_command(vault, state, job, config):
     prefix = _agent_executable(job['client'], config.get('executable'))
     folder = _agent_job_dir(vault, state, job['id'])
-    helper = [_windows_python(), str(Path(__file__).resolve()), '_ajan-mcp', '--vault', str(vault),
-              '--state', str(state), '--job', job['id']]
+    helper = _self_command('_ajan-mcp', '--vault', str(vault), '--state', str(state), '--job', job['id'])
     if job['client'] == 'claude':
         mcp = {'mcpServers': {'yakala': {'type': 'stdio', 'command': helper[0], 'args': helper[1:]}}}
         _agent_json(folder / 'mcp.json', mcp)
@@ -10342,8 +10359,7 @@ def _agent_publish_downloads(vault, state, job, manifest):
                     raise ValueError('Indirme kopyasi boyut sinirini asti.')
                 digest.update(block)
                 outgoing.write(block)
-            outgoing.flush()
-            os.fsync(outgoing.fileno())
+            _settle(outgoing)
         if copied != item['bytes'] or digest.hexdigest() != item['sha256']:
             raise ValueError('Indirme kopyasi hash/boyut dogrulamasi basarisiz; .part korundu.')
         _agent_publish_file(partial, target, identity)
@@ -10361,7 +10377,7 @@ def _agent_finalize(vault, state, job):
     vault = Path(vault).resolve()  # note paths below are compared with the resolved bridge paths
     manifest = _agent_load_json(_agent_no_links(_agent_job_dir(vault, state, job['id']) / 'result.json'), 512 * 1024,
                                 'Sonuc manifesti gecersiz.')
-    if (not isinstance(manifest, dict) or manifest.get('schema') != 1 or manifest.get('job_id') != job['id'] or
+    if (not _agent_own_record(manifest, job) or
             manifest.get('status') not in ('completed', 'approval_required', 'failed') or
             not isinstance(manifest.get('summary'), str) or not 1 <= len(manifest['summary']) <= 4000):
         raise ValueError('Ajan sonucu sozlesmeye uymuyor.')
@@ -12030,6 +12046,12 @@ def _file_identity(info):
     return info.st_dev, info.st_ino
 
 
+def _settle(handle):
+    """The bytes reach the disk before their name is published."""
+    handle.flush()
+    os.fsync(handle.fileno())
+
+
 def _agent_discard(path, identity):
     """Remove a temporary file only while the name still holds the file this call created."""
     with suppress(FileNotFoundError):
@@ -12104,8 +12126,7 @@ def _agent_create_bytes(path, data):
         with os.fdopen(descriptor, 'wb') as handle:
             identity = _file_identity(os.fstat(handle.fileno()))
             handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
+            _settle(handle)
         _agent_publish_file(temporary, path, identity)
     finally:
         _agent_discard(temporary, identity)
@@ -12161,8 +12182,7 @@ def _agent_download(vault, state, job, url, filename):
         with _new_file(path, 0o600) as handle:  # private until the worker promotes it
             identity = _file_identity(os.fstat(handle.fileno()))
             fetched = _agent_public_get(url, byte_limit=_AGENT_MEDIA_BYTES, output=handle)
-            handle.flush()
-            os.fsync(handle.fileno())
+            _settle(handle)
         if not _agent_media_valid(path, Path(filename).suffix.lower()):
             raise ValueError('The downloaded bytes do not match the permitted file type.')
         result = {'filename': filename, 'staging_path': filename, 'sha256': fetched['sha256'],
@@ -12276,8 +12296,7 @@ def _agent_source_urls(vault, state, job):
     except FileNotFoundError:
         return urls
     manifest = json.loads(_agent_read_text(path))
-    if (not isinstance(manifest, dict) or manifest.get('schema') != 1 or manifest.get('job_id') != job['id'] or
-            not isinstance(manifest.get('urls'), list) or len(manifest['urls']) > 64):
+    if not _agent_own_record(manifest, job) or not isinstance(manifest.get('urls'), list) or len(manifest['urls']) > 64:
         raise ValueError('Invalid source URL capabilities.')
     for value in manifest['urls']:
         if not isinstance(value, str) or len(value) > 8192:
@@ -12317,8 +12336,7 @@ def _agent_spend_network_call(vault, state, job):
         used = 0
     else:
         budget = json.loads(_agent_read_text(path))
-        if (not isinstance(budget, dict) or budget.get('schema') != 1 or budget.get('job_id') != job['id'] or
-                type(budget.get('used')) is not int or not 0 <= budget['used'] <= _AGENT_NETWORK_CALLS):
+        if (not _agent_own_record(budget, job) or type(budget.get('used')) is not int or not 0 <= budget['used'] <= _AGENT_NETWORK_CALLS):
             raise ValueError('Ajan ag cagri sayaci gecersiz; ag erisimi kapatildi.')
         used = budget['used']
     if used >= _AGENT_NETWORK_CALLS:
@@ -12519,7 +12537,7 @@ def _agent_music_run(command, folder, timeout, limit, input_bytes=None):
 
 
 def _agent_music_ytdlp(vault, state, job, platform, canonical, deadline):
-    _agent_require_live_job(_agent_load_job(vault, state, job['id']))
+    _agent_live_job(vault, state, job['id'])
     executable = _agent_music_executable('yt-dlp', vault, state)
     folder = _agent_job_folder(vault, state, job['id'])
     cutoff = min(deadline, time.monotonic() + 18)
@@ -12672,7 +12690,7 @@ def _agent_music_info(vault, state, job, deadline):
         return _agent_music_none('Sayfa onceki denemede kesildi; bu iste ag denemesi tekrarlanmaz.')
     try:
         platform, _ = _agent_music_source(job['url'])
-        _agent_require_live_job(_agent_load_job(vault, state, job['id']))
+        _agent_live_job(vault, state, job['id'])
         fetched = _agent_music_http(job['url'], platform=platform,
                                    deadline=min(deadline, time.monotonic() + 7), limit=_AGENT_MUSIC_PAGE_BYTES)
         result = _agent_music_metadata(fetched['body'], fetched['content_type'], fetched['url'])
@@ -13025,7 +13043,7 @@ def _agent_music_identify(vault, state, job, deadline):
                                        'yukleme yapilmadi.', provider=None)
         else:
             platform, canonical = _agent_music_source(job['url'])
-            _agent_require_live_job(_agent_load_job(vault, state, job['id']))
+            _agent_live_job(vault, state, job['id'])
             info = _agent_music_ytdlp(vault, state, job, platform, canonical, deadline)
             track, artist = _agent_music_clean(info.get('track')), _agent_music_clean(info.get('artist'))
             if track:
@@ -13034,10 +13052,10 @@ def _agent_music_identify(vault, state, job, deadline):
             if info.get('description') and not metadata.get('description'):
                 metadata['description'] = _agent_music_clean(info.get('description'), 2000)
             media = _agent_music_media_url(info, platform)
-            _agent_require_live_job(_agent_load_job(vault, state, job['id']))
+            _agent_live_job(vault, state, job['id'])
             fetched = _agent_music_http(media, platform=platform, limit=_AGENT_MUSIC_SOURCE_BYTES,
                                        deadline=min(deadline, time.monotonic() + 10))
-            _agent_require_live_job(_agent_load_job(vault, state, job['id']))
+            _agent_live_job(vault, state, job['id'])
             sample = _agent_music_sample(vault, state, job, fetched['body'], deadline)
             del fetched, info
             if not consent['upload']:
@@ -13049,8 +13067,7 @@ def _agent_music_identify(vault, state, job, deadline):
                 # `ajan-muzik kapali` returns no POST may still start: check, debit and send under its lock.
                 credential = _agent_music_credential_path(vault, state)
                 with _AgentFileLock(credential.parent / 'audd.lock'):
-                    current = _agent_load_job(vault, state, job['id'])
-                    _agent_require_live_job(current)
+                    current = _agent_live_job(vault, state, job['id'])
                     current_settings = agent_settings(vault, state)
                     if ((folder / 'result.json').exists() or
                             _agent_music_permissions(current) != consent or current_settings['client'] == 'kapali' or
@@ -13062,7 +13079,7 @@ def _agent_music_identify(vault, state, job, deadline):
                     # Durable debit BEFORE sending. Unknown outcome (timeout/crash) is never billed again.
                     _agent_create_json(folder / 'music-provider-attempt.json', {'schema': 1, 'provider': 'audd',
                         'attempted': True, 'sample_bytes': len(sample), 'maximum_seconds': _AGENT_MUSIC_SAMPLE_SECONDS})
-                    _agent_require_live_job(_agent_load_job(vault, state, job['id']))
+                    _agent_live_job(vault, state, job['id'])
                     result = _agent_music_audd(sample, fresh_token, min(deadline, time.monotonic() + 7))
             del sample
     except (OSError, ValueError, RecursionError) as exc:
@@ -13079,8 +13096,7 @@ def _agent_music_identify(vault, state, job, deadline):
 def _agent_music_tool(vault, state, job, name):
     folder = _agent_job_folder(vault, state, job['id'])
     with _AgentFileLock(folder / 'music.lock'):
-        job = _agent_load_job(vault, state, job['id'])
-        _agent_require_live_job(job)
+        job = _agent_live_job(vault, state, job['id'])
         if (folder / 'result.json').exists():
             raise ValueError('Bu is artik calismiyor; muzik araclari kapali.')
         # Maximum stages: page 7 + yt-dlp 18 + media 10 + ffmpeg 5 + AudD 7 seconds (< MCP 60).
@@ -13133,13 +13149,12 @@ def _agent_tool_call(vault, state, job_id, name, arguments):
         value = _agent_dispatch_tool(vault, state, job_id, name, arguments)
         if name != 'complete':  # the worker may already have consumed the result and closed the job
             # A visible Windows console survives its worker: no newly read data after authority ended.
-            _agent_require_live_job(_agent_load_job(vault, state, job_id))
+            _agent_live_job(vault, state, job_id)
         return value
 
 
 def _agent_dispatch_tool(vault, state, job_id, name, arguments):
-    job = _agent_load_job(vault, state, job_id)
-    _agent_require_live_job(job)
+    job = _agent_live_job(vault, state, job_id)
     specifications = {item['name']: item['inputSchema'] for item in _agent_tool_definitions(job.get('config'))}
     if not isinstance(name, str) or name not in specifications or not isinstance(arguments, dict):
         raise ValueError('Unknown tool or invalid argument object.')
@@ -13167,7 +13182,7 @@ def _agent_dispatch_tool(vault, state, job_id, name, arguments):
     if name == 'fetch_source':
         _agent_spend_network_call(vault, state, job)
         fetched = _agent_fetch_source(arguments['url'])
-        _agent_require_live_job(_agent_load_job(vault, state, job_id))
+        _agent_live_job(vault, state, job_id)
         _agent_record_source_urls(vault, state, job, fetched)
         return fetched
     if name == 'download':
@@ -13182,7 +13197,7 @@ def _agent_dispatch_tool(vault, state, job_id, name, arguments):
 
 def _agent_mcp_main(vault, state, job_id):
     """Private newline JSON-RPC endpoint (MCP over stdio). Stdout is protocol only, including errors."""
-    _agent_require_live_job(_agent_load_job(vault, state, job_id))
+    _agent_live_job(vault, state, job_id)
     incoming = getattr(sys.stdin, 'buffer', sys.stdin)
     outgoing = getattr(sys.stdout, 'buffer', sys.stdout)
     initialized, ready, version = False, False, None
@@ -13255,7 +13270,7 @@ def _agent_mcp_main(vault, state, job_id):
                 identifier, params = message['id'], message.get('params', {})
                 if isinstance(params, dict):
                     try:
-                        _agent_require_live_job(_agent_load_job(vault, state, job_id))
+                        _agent_live_job(vault, state, job_id)
                     except (OSError, ValueError) as exc:
                         send(identifier, refuse(-32000, str(exc)[:500]))
                         return 1
