@@ -34,6 +34,7 @@ STEP_TIMEOUT = 900
 NOTIFY_TIMEOUT = 30
 MAX_FILE_BYTES = 16384
 TITLE = 'Avenox Beyin'
+REMINDER_PREFIX = 'Beyin (hatirlatma): '
 # 2 stays argparse's usage error: a typo in the scheduler command must never read as "attention".
 EXIT_CODES = {'ok': 0, 'error': 1, 'already_running': 3, 'needs_attention': 4}
 STATUSES = ('ok', 'needs_attention', 'error')
@@ -142,7 +143,7 @@ def message(status, found, reminder=False):
     if status == 'ok':
         return 'Beyin: sorunlar giderildi, kasa saglikli.'
     parts = [label + ' (' + str(found[kind]) + ')' for kind, label in ISSUE_LABELS if kind in found]
-    return ('Beyin' + (' (hatirlatma)' if reminder else '') + ': ' +
+    return ((REMINDER_PREFIX if reminder else 'Beyin: ') +
             (', '.join(parts) or 'kontrol gerektiren bir sorun') + ' - ayrinti: beyin.py doctor')
 
 
@@ -297,6 +298,10 @@ def run(vault, state, cli, notify=False, now=None, display=None):
             if notify:
                 delivery = (display or show)(text)
                 record['notification'] = delivery if delivery in DELIVERIES else 'failed'
+        elif record['status'] == 'needs_attention' and isinstance(notice.get('text'), str):
+            # Keep an unsaid line current without sending another notification or restarting the week.
+            reminder = notice['text'].startswith(REMINDER_PREFIX)
+            notice['text'] = message(record['status'], record['issues'], reminder)
         if notice != waiting:
             if 'text' in notice or 'threads' in notice:
                 _write(state / NOTICE_FILE, dict(notice, schema=1, at=record['finished_at']))
