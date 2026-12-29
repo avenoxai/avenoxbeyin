@@ -10,8 +10,9 @@ import unittest
 from unittest.mock import patch
 
 from v3_product_test import InstalledVault, load_script
-from v3_in_process import run_here
-from v3_package_helpers import run_python, snapshot
+from v3_in_process import install_here, run_here
+from v3_package_helpers import ScratchDirectory, isolated_env, snapshot
+from v3_update_test import PreparedFolder
 
 TOKEN = 'github_pat_' + 'A1b2C3d4E5' * 4
 
@@ -21,10 +22,27 @@ def session_key(raw):
 class ReceiptCliTest(InstalledVault):
     NAME = 'Beyin Ölçüm'
 
-    def setUp(self):
-        super().setUp()
+    @classmethod
+    def setUpClass(cls):
+        cls._temp = ScratchDirectory(prefix='v3-receipt-cli-')
+        cls.addClassCleanup(cls._temp.cleanup)
+        cls.root = Path(cls._temp.name).resolve()
+        cls.vault = cls.root / cls.NAME
+        cls.vault.mkdir()
+        cls.state = cls.root / 'state'
+        cls.env = isolated_env(cls.root / 'home')
+        cls.env['BEYIN_UPDATES_OFF'] = '1'
+        done = install_here(cls.vault, cls.state, cls.env, repeated=False)
+        if done.returncode:
+            raise AssertionError(done.stderr.decode('utf-8', errors='replace'))
+        notes = cls.vault / 'notes'
+        notes.mkdir(parents=True, exist_ok=True)
         for name in ('ilk.md', 'ikinci.md'):
-            self.seed('notes/' + name, '# Kaynak\n')
+            (notes / name).write_text('# Kaynak\n', encoding='utf-8')
+        cls._prepared = PreparedFolder(cls.root)
+
+    def setUp(self):
+        self._prepared.restore()
 
     def beyin(self, *args, payload=None, env=None, cwd=None, run=run_here):
         return run(self.vault / 'beyin.py', args, cwd or self.vault, env or self.env, payload)
@@ -64,7 +82,7 @@ class ReceiptCliTest(InstalledVault):
                    'refs': ['notes/ikinci.md', 'notes/ilk.md'], 'session': 'claude-session'}
         flags = self.submit('--harness', 'claude', '--session', payload['session'],
                             '--event-id', payload['event_id'], '--summary', payload['summary'],
-                            '--ref', payload['refs'][0], '--ref', payload['refs'][1], run=run_python)
+                            '--ref', payload['refs'][0], '--ref', payload['refs'][1])
         saved = self.saved(payload['event_id'])
         self.assertEqual({key: value for key, value in saved.items() if key != 'created_at'},
                          dict(payload, harness='claude'))
@@ -73,7 +91,7 @@ class ReceiptCliTest(InstalledVault):
         receipt_json = self.root / 'receipt.json'
         receipt_json.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
         self.assertEqual(self.submit('--harness', 'claude', '--file', receipt_json), flags)
-        self.assertEqual(self.submit('--harness', 'claude', payload=payload, run=run_python), flags)
+        self.assertEqual(self.submit('--harness', 'claude', payload=payload), flags)
         self.assertEqual(self.saved(payload['event_id']), saved)
         self.assertEqual(source.read_bytes(), original)
 
@@ -197,11 +215,11 @@ class ReceiptCliTest(InstalledVault):
         cases = [({k: v for k, v in good.items() if k != name}, 'event id and summary required')
                  for name in ('event_id', 'summary')]
         cases += [(value, 'receipt payload must be a JSON object') for value in (['alan'], 'alan', 5)]
-        for harness, run in (((), run_here), (('--harness', 'codex'), run_here), ((), run_python)):
-            for payload, message in cases if run is run_here else cases[:1]:
-                with self.subTest(payload=payload, harness=harness, run=run.__name__):
+        for harness in ((), ('--harness', 'codex')):
+            for payload, message in cases:
+                with self.subTest(payload=payload, harness=harness):
                     before = snapshot(self.vault)
-                    result = self.cli(*harness, '--file', '-', payload=payload, run=run)
+                    result = self.cli(*harness, '--file', '-', payload=payload)
                     self.assertEqual(result.returncode, 1, result.stdout.decode('utf-8'))
                     self.assertEqual(json.loads(result.stderr.decode('utf-8')),
                                      {'error': 'ValueError', 'message': message})
@@ -209,7 +227,7 @@ class ReceiptCliTest(InstalledVault):
         self.submit('--file', '-', payload=good)
 
     def test_help_lists_file_and_link_options(self):
-        help_text = self.cli('--help', run=run_python).stdout
+        help_text = self.cli('--help').stdout
         for flag in (b'--summary-file', b'--link'):
             self.assertIn(flag, help_text)
 
@@ -224,8 +242,8 @@ class ReceiptCliTest(InstalledVault):
             cases.append((flag[:1], flag[0].encode()))
             cases.extend((('--file', path, *flag), b'--file cannot be combined') for path in ('-', 'receipt.json'))
         before = snapshot(self.vault), snapshot(self.state)
-        for number, (args, message) in enumerate(cases):
-            result = self.cli(*args, run=run_here if number else run_python)
+        for args, message in cases:
+            result = self.cli(*args)
             self.assertEqual((result.returncode, result.stdout), (2, b''), args)
             self.assertIn(message, result.stderr, args)
             self.assertEqual((snapshot(self.vault), snapshot(self.state)), before)
@@ -244,7 +262,7 @@ class ReceiptCliTest(InstalledVault):
         changed = self.cli('--harness', 'claude', '--file', '-', payload=dict(payload, links=[pull]))
         self.assertNotEqual(changed.returncode, 0)
         self.assertIn('collision', changed.stderr.decode('utf-8') + changed.stdout.decode('utf-8'))
-        recap = self.beyin('recap', run=run_python)
+        recap = self.beyin('recap')
         self.assertEqual(recap.returncode, 0, recap.stderr.decode('utf-8'))
         item = next(item for item in json.loads(recap.stdout)['items'] if item['source'] == flags['source'])
         self.assertEqual(item['links'], saved['links'])

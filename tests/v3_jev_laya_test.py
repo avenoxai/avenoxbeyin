@@ -29,7 +29,7 @@ def closed_port():
     return port
 
 class FakeLaya:
-    def __init__(self, test):
+    def __init__(self, cleanup):
         self.hits, self.gets, self.status = [], [], {}
         self.routing, self.tokens, self.delay, self.wait = None, 50, 0, None
         self.noul = lambda state: 0.9 if 'RELEVANT' in json.dumps(state, ensure_ascii=False) else 0.1
@@ -74,9 +74,17 @@ class FakeLaya:
 
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True).start()
-        test.addCleanup(self.server.server_close)
-        test.addCleanup(self.server.shutdown)
+        cleanup(self.server.server_close)
+        cleanup(self.server.shutdown)
         self.url = 'http://127.0.0.1:%d' % self.server.server_address[1]
+
+    def reset(self):
+        self.hits.clear()
+        self.gets.clear()
+        self.status.clear()
+        self.routing, self.tokens, self.delay, self.wait = None, 50, 0, None
+        self.noul = lambda state: 0.9 if 'RELEVANT' in json.dumps(state, ensure_ascii=False) else 0.1
+        self.active = self.peak = 0
 
     def answer(self, body):
         answers = {}
@@ -105,9 +113,13 @@ class FakeLaya:
 class LayaCase(Case):
     KEYS = dict(TYPESAFE_API_KEY=TYPESAFE_KEY, TYPESAFE_BASE_URL='https://marker.invalid')
 
+    @classmethod
+    def setUpClass(cls):
+        cls.laya = FakeLaya(cls.addClassCleanup)
+
     def setUp(self):
         super().setUp()
-        self.laya = FakeLaya(self)
+        self.laya.reset()
 
     def config(self, mode='shadow', url=None, **kw):
         return client.set_mode(self.state, mode, provider='laya', laya=dict(base_url=url or self.laya.url), **kw)
@@ -211,7 +223,7 @@ class IsolationTest(LayaCase):
             self.assertNotIn(key, (self.state / 'jev-calls.jsonl').read_text(encoding='utf-8'))
 
     def test_environment_proxies_are_never_used(self):
-        proxy = FakeLaya(self)
+        proxy = FakeLaya(self.addCleanup)
         self.environ(**{name: proxy.url for name in PROXY_NAMES})
         self.config()
         advice = client.evaluate(self.state, 'MARKERQUERY', self.cards(2))

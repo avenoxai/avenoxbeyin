@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import os
+from pathlib import Path
 import sqlite3
 import sys
 import time
@@ -11,8 +12,9 @@ import unittest
 from unittest.mock import patch
 
 from v3_product_test import InstalledVault, VaultCase, load_script
-from v3_in_process import run_here
-from v3_package_helpers import ROOT, clean_environ, inherited_env, isolated_env, run_python
+from v3_in_process import install_here, run_here
+from v3_package_helpers import ROOT, ScratchDirectory, clean_environ, inherited_env, isolated_env, run_python
+from v3_update_test import PreparedFolder
 
 sys.path.insert(0, str(ROOT / 'scripts'))
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -475,10 +477,25 @@ class ReceiptScopeTest(InstalledVault):
     """Receipt reminders ignore known edits outside the vault (#567), with real installs."""
     NAME = 'Synthetic Vault'
 
+    @classmethod
+    def setUpClass(cls):
+        cls._temp = ScratchDirectory(prefix='v3-receipt-scope-')
+        cls.addClassCleanup(cls._temp.cleanup)
+        cls.root = Path(cls._temp.name).resolve()
+        cls.vault = cls.root / cls.NAME
+        cls.vault.mkdir()
+        cls.state = cls.root / 'state'
+        cls.env = isolated_env(cls.root / 'home')
+        cls.env['BEYIN_UPDATES_OFF'] = '1'
+        done = install_here(cls.vault, cls.state, cls.env, repeated=False)
+        if done.returncode:
+            raise AssertionError(done.stderr.decode('utf-8', errors='replace'))
+        cls.outside = cls.root / 'outside'
+        cls.outside.mkdir()
+        cls._prepared = PreparedFolder(cls.root)
+
     def setUp(self):
-        super().setUp()
-        self.outside = self.root / 'outside'
-        self.outside.mkdir()
+        self._prepared.restore()
 
     def invoke(self, event, session, harness='claude', run=run_here, **fields):
         result = run(self.vault / '.claude/scripts/beyin_v3_hook.py',

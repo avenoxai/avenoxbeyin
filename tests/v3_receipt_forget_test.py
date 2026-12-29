@@ -12,8 +12,9 @@ from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
-from v3_in_process import run_here
-from v3_package_helpers import ROOT, ScratchDirectory, install, isolated_env, run_python, snapshot
+from v3_in_process import install_here, run_here
+from v3_package_helpers import ROOT, ScratchDirectory, isolated_env, snapshot
+from v3_update_test import PreparedFolder
 
 SCRIPTS = ROOT / 'template' / '.claude' / 'scripts'
 HOOKS = ('post-index-change', 'reference-transaction', 'post-checkout', 'pre-commit', 'post-commit',
@@ -24,20 +25,36 @@ SECRET = 'Synthetic test detail to forget'
 DIGEST = hashlib.sha256(KEY.encode()).hexdigest()
 
 class InstalledReceipts(unittest.TestCase):
-    def setUp(self):
-        self.root = Path(self.enterContext(ScratchDirectory())).resolve()
-        self.env = isolated_env(self.root / 'home')
-        self.vault, self.state = self.make_vault('vault')
-        self.source = self.vault / 'receipts' / (DIGEST + '.md')
-        self.marker = self.source.with_suffix('.forgotten')
-        self.receipt(KEY, SECRET)
+    @classmethod
+    def setUpClass(cls):
+        cls._temp = ScratchDirectory(prefix='v3-receipt-forget-')
+        cls.addClassCleanup(cls._temp.cleanup)
+        cls.root = Path(cls._temp.name).resolve()
+        cls.env = isolated_env(cls.root / 'home')
+        cls.vault, cls.state = cls.make_vault_in(cls.root, cls.env, 'vault')
+        cls.source = cls.vault / 'receipts' / (DIGEST + '.md')
+        cls.marker = cls.source.with_suffix('.forgotten')
+        done = run_here(cls.vault / 'beyin.py', ['--json', 'receipt', '--event-id', KEY, '--ref', 'note.md', '--summary', SECRET],
+                        cls.vault, cls.env)
+        if done.returncode:
+            raise AssertionError(done.stdout + done.stderr)
+        cls._prepared = PreparedFolder(cls.root)
 
-    def make_vault(self, name):
-        vault, state = self.root / name, self.root / (name + '-state')
+    @staticmethod
+    def make_vault_in(root, env, name):
+        vault, state = root / name, root / (name + '-state')
         vault.mkdir()
-        self.assertEqual(install(vault, state, self.env).returncode, 0)
+        done = install_here(vault, state, env, repeated=False)
+        if done.returncode:
+            raise AssertionError(done.stderr)
         (vault / 'note.md').write_text('Synthetic note', encoding='utf-8')
         return vault, state
+
+    def setUp(self):
+        self._prepared.restore()
+
+    def make_vault(self, name):
+        return self.make_vault_in(self.root, self.env, name)
 
     def command(self, *args, failure=False, vault=None, run=run_here, **options):
         vault = vault or self.vault
@@ -61,12 +78,12 @@ class ReceiptForgetTest(InstalledReceipts):
 
         self.assertTrue(shown())
         before = snapshot(self.root)
-        plan = self.command('receipt-forget', '--event-id', KEY, run=run_python)
+        plan = self.command('receipt-forget', '--event-id', KEY)
         self.assertFalse(plan['marker_present'])
         self.assertEqual(plan['indexed_rows'], 1)
         self.assertNotIn(KEY, json.dumps(plan))
         self.assertEqual(snapshot(self.root), before)
-        self.assertEqual(self.forget(run=run_python)['status'], 'forgotten')
+        self.assertEqual(self.forget()['status'], 'forgotten')
         self.assertFalse(self.source.exists())
         self.assertFalse(shown())
         self.assertNotIn(SECRET.encode(), (self.state / 'memory.sqlite3').read_bytes())
@@ -105,8 +122,8 @@ class ReceiptForgetTest(InstalledReceipts):
 
     def test_outside_apply_keeps_raw_receipt_identity_out_of_outputs_and_marker(self):
         for flags in ([], ['--apply']):
-            result = run_python(self.vault / 'beyin.py', ['--json', 'receipt-forget', '--event-id', KEY, *flags],
-                                self.root, self.env)
+            result = run_here(self.vault / 'beyin.py', ['--json', 'receipt-forget', '--event-id', KEY, *flags],
+                              self.root, self.env)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertNotIn(KEY.encode(), result.stdout + result.stderr)
             self.assertNotIn(SECRET.encode(), result.stdout + result.stderr)
@@ -493,7 +510,7 @@ class ReceiptPreviewTest(unittest.TestCase):
         self.change_index('INSERT INTO receipts VALUES (?,?)', (EVENT, json.dumps(payload)))
 
     def test_installed_preview_before_and_after_source_loss(self):
-        self.assertEqual(install(self.vault, self.state, self.env).returncode, 0)
+        self.assertEqual(install_here(self.vault, self.state, self.env, repeated=False).returncode, 0)
         self.cli, self.prefix = self.vault / 'beyin.py', []
         note = self.vault / NOTE
         note.parent.mkdir(exist_ok=True)
@@ -501,7 +518,7 @@ class ReceiptPreviewTest(unittest.TestCase):
         done = run_here(self.cli, ['receipt', '--event-id', EVENT, '--ref', NOTE, '--summary', SUMMARY],
                         self.vault, self.env)
         self.assertEqual(done.returncode, 0)
-        report = self.preview('--event-id', EVENT, run=run_python)
+        report = self.preview('--event-id', EVENT)
         self.assertEqual((report['source_file_count'], report['indexed_rows']), (1, 1))
         self.assertEqual(self.preview('--hash', EVENT_DIGEST.upper()), report)
         views = report['candidate_views_from_index']
@@ -548,7 +565,7 @@ class ReceiptPreviewTest(unittest.TestCase):
     def test_private_usage_errors(self):
         for args in (('--hash', EVENT), ('--event-id', EVENT, '--apply', SUMMARY),
                      ('--event-id', EVENT, '--hash', EVENT_DIGEST)):
-            self.preview(*args, success=False, run=run_python)
+            self.preview(*args, success=False)
 
     def test_symlinked_receipt_directory(self):
         try:

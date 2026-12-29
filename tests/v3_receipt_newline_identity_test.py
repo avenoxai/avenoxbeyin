@@ -13,8 +13,9 @@ import unittest
 from unittest.mock import patch
 
 from v3_product_test import InstalledVault, load_script
-from v3_in_process import run_here
+from v3_in_process import install_here, run_here
 from v3_package_helpers import ROOT, ScratchDirectory, isolated_env, run_python
+from v3_update_test import PreparedFolder
 
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 from beyin_v3_preferences import save_daily_layout
@@ -35,12 +36,29 @@ def sha(raw):
     return hashlib.sha256(raw).hexdigest()
 
 class ReceiptNewlineIdentityTest(InstalledVault):
-    def setUp(self):
-        super().setUp()
+    @classmethod
+    def setUpClass(cls):
+        cls._temp = ScratchDirectory(prefix='v3-receipt-nl-')
+        cls.addClassCleanup(cls._temp.cleanup)
+        cls.root = Path(cls._temp.name).resolve()
+        cls.vault = cls.root / cls.NAME
+        cls.vault.mkdir()
+        cls.state = cls.root / 'state'
+        cls.env = isolated_env(cls.root / 'home')
+        cls.env['BEYIN_UPDATES_OFF'] = '1'
         if 'TZ' in os.environ:
-            self.env['TZ'] = os.environ['TZ']
-        self.seed('notes/a.md', '# Synthetic source\n')
-        self.seed('notes/b.md', '# Other source\n')
+            cls.env['TZ'] = os.environ['TZ']
+        done = install_here(cls.vault, cls.state, cls.env, repeated=False)
+        if done.returncode:
+            raise AssertionError(done.stderr.decode('utf-8', errors='replace'))
+        for source, text in (('notes/a.md', '# Synthetic source\n'), ('notes/b.md', '# Other source\n')):
+            target = cls.vault / source
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text, encoding='utf-8')
+        cls._prepared = PreparedFolder(cls.root)
+
+    def setUp(self):
+        self._prepared.restore()
 
     def cli(self, *args, payload=None, ok=True, run=run_here):
         result = run(self.vault / 'beyin.py', args, self.vault, self.env, payload)
@@ -231,7 +249,7 @@ class ReceiptNewlineIdentityTest(InstalledVault):
         summary = 'İlk satır\r\nİkinci satır\rSon satır\n'
         path = self.root / 'summary.txt'
         path.write_bytes(summary.encode())
-        first = self.cli('receipt', '--event-id', 'r1', '--summary-file', path, '--ref', 'notes/a.md', run=run_python)
+        first = self.cli('receipt', '--event-id', 'r1', '--summary-file', path, '--ref', 'notes/a.md')
         self.assertEqual(self.saved()['summary'], 'İlk satır\nİkinci satır\nSon satır\n')
         for output in [self.vault / first['source'], *self.views()]:
             self.assertNotIn(b'\r', output.read_bytes())
