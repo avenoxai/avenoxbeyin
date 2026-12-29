@@ -523,6 +523,14 @@ class DedupeLedgerTest(unittest.TestCase):
         kept, held = dedupe.drop_repeated(self.state, 'claude', 's', context, [first])
         self.assertEqual((kept['records'], held, kept.local_feedback), ([], [both], {}))
 
+    def test_restoring_the_delivered_range_without_the_cut_marker_is_a_repeat(self):
+        body = 'The meeting is in room A. ' * 32
+        first = self.record('a', body + runtime.CONTEXT_MARKER, text_truncated=True)
+        restored = self.record('a', body, text_truncated=True)
+        other = self.record('a', body + 'The venue has changed.', text_truncated=True)
+        self.deliver([first])
+        self.assertEqual(self.novel(restored, other), [other])
+
     def test_a_shared_intro_does_not_hide_a_different_decision(self):
         intro = 'Transfer checklist for the morning meeting. ' * 5
         first = self.record('a', intro + 'Move to room A.', text_truncated=True)
