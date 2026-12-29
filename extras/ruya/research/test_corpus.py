@@ -138,6 +138,27 @@ class TestCorpus(VaultFixture):
         self.assertEqual({chunks[i] for lane in lanes.values() for i in lane["links"]},
                          {"Notlar/İzmir.md", "Notlar/Ölçüm.md", "Notlar/Yeni Plan.md"})
 
+    def test_full_file_links_also_work_in_reverse(self):
+        self.note("knowledge/Plan.md", "# Plan\n\nSulamapano [[Sera.txt]] [[Bahce.markdown]].")
+        self.note("knowledge/Sera.txt", "Fidekontrol sabah yapılacak.")
+        self.note("knowledge/Bahce.markdown", "# Haftalık\n\nHasatkontrol akşam yapılacak.")
+        self.note("knowledge/Bahce.md", "Digerkontrol yarın yapılacak.")
+        self.corpus.refresh()
+        tools = ToolsRead(self.corpus)
+        plan = self.key("Sulamapano").doc_id
+
+        def links(doc_id):
+            return [(hit["doc_id"], hit["relation"])
+                    for hit in tools.call("related", {"doc_id": doc_id})["hits"]]
+
+        forward = links(plan)
+        for marker in ("Fidekontrol", "Hasatkontrol"):
+            with self.subTest(marker=marker):
+                target = self.key(marker).doc_id
+                self.assertIn((target, "linked"), forward)
+                self.assertIn((plan, "backlink"), links(target))
+        self.assertNotIn((plan, "backlink"), links(self.key("Digerkontrol").doc_id))
+
     def test_policy_rebuild_keeps_ids_and_rolls_back_on_error(self):
         c = self.corpus
         self.note("knowledge/Orchard.md","Kayısıormanı için sulama kararı onaylandı.")

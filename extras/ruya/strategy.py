@@ -188,7 +188,7 @@ def build_report(data, *, as_of=None, trial_home=None, enabled=False, tz=None):
     start = end.replace(day=1)
     goals, patterns = _index(data.get("goals", [])), _index(data.get("patterns", []))
     by_goal = {key: [] for key in goals}
-    for event in data.get("events", []):
+    for order, event in enumerate(data.get("events", [])):
         goal = _key(event["goal"])
         if goal not in goals or event["kind"] not in KINDS:
             raise ValueError("Tanınmayan hedef veya olay.")
@@ -196,7 +196,7 @@ def build_report(data, *, as_of=None, trial_home=None, enabled=False, tz=None):
         if when < _day(goals[goal]["date"]):
             raise ValueError("Olay, hedef başlangıcından önce.")
         if when <= end:
-            by_goal[goal].append((when, event))
+            by_goal[goal].append((when, order, event))
 
     uncertain, trajectory, stalled, links, lessons, signals = [], [], [], [], [], []
     groups = {}
@@ -212,7 +212,7 @@ def build_report(data, *, as_of=None, trial_home=None, enabled=False, tz=None):
         origin = _proof(goal)
         last, last_ref, closed = began, origin, False
         progress, delays, unresolved = [], [], False
-        for when, event in sorted(by_goal[key], key=lambda x: x[0]):
+        for when, order, event in sorted(by_goal[key], key=lambda x: x[0]):
             kind = event["kind"]
             if not event.get("source") or not event.get("fact"):
                 if kind in ("done", "progress", "reopen"):
@@ -235,7 +235,7 @@ def build_report(data, *, as_of=None, trial_home=None, enabled=False, tz=None):
                 continue
             observation = dict(project=project, fact=fact, ref=proof, kind=kind)
             if kind in ("correction", "error", "success"):
-                signals.append(observation)
+                signals.append((when, order, observation))
             if event.get("pattern") and not project.startswith("r_"):
                 groups.setdefault(_key(event["pattern"]), []).append(observation)
             if kind == "lesson" and event.get("knowledge_match") is not True:
@@ -275,7 +275,7 @@ def build_report(data, *, as_of=None, trial_home=None, enabled=False, tz=None):
     weeks = _weeks(data.get("weeks", []), start, end, tz)
     trial = _trial(trial_home, start, end, tz) if trial_home is not None else None
     metrics = dict(weekly=weeks, trial=trial)
-    signals.sort(key=lambda r: r["ref"][-10:])
+    signals = [row for _, _, row in sorted(signals)]
     answer = _recommend(metrics, signals, stalled, links)
     selected = {}
     for item in sorted(lessons, key=lambda x: x["date"], reverse=True):

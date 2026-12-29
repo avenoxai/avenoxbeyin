@@ -176,7 +176,8 @@ class _Row:
     is_decision: bool
     has_reversal: bool
     has_outcome: bool
-    parsed_date: date | None
+    parsed_date: date | None  # None also for a day still to come: nothing has happened then yet
+    future: bool
     area_norm: str
     kind_norm: str
     cluster: _Cluster = field(init=False, repr=False)
@@ -197,7 +198,7 @@ def _safe_str(value):
     return value if isinstance(value, str) else ""
 
 
-def _rows(rows, scores):
+def _rows(rows, scores, today):
     # Sıralama anahtarı aynı kimliğin hangi kopyasının kullanılacağını da belirler.
     keys = ("id", "date", "doc_id", "area", "kind", "event_id", "text")
     ordered = []
@@ -236,12 +237,14 @@ def _rows(rows, scores):
                     stems.add(root)
         lowered = _tr_lower(text)
         paragraphs = tuple(sorted(hashes))
+        when = _parse_iso_date(day)
+        future = bool(when and when > today)
         yield _Row(
             rid, day, doc, area, kind, _tr_lower(event.strip()), len(text), scores.get(rid),
             hashes=paragraphs, substantive=tuple(sorted(substantive)),
             full_hash=_hash_hex("|".join(paragraphs)) if paragraphs else "",
             norm_len=length, stems=stems,
-            parsed_date=_parse_iso_date(day), area_norm=area_norm, kind_norm=kind_norm,
+            parsed_date=None if future else when, future=future, area_norm=area_norm, kind_norm=kind_norm,
             is_decision=_is_decision_row(kind_norm, lowered),
             has_reversal=any(marker in lowered for marker in _REVERSAL_MARKERS),
             has_outcome=any(marker in lowered for marker in _OUTCOME_EVENT_MARKERS),
@@ -459,6 +462,7 @@ def _changes(rows, clusters, docs, today, has_history):
                 mark(max(sources, key=lambda r: (r.date_str, r.id)), score)
             continue
 
+        sources = [r for r in sources if not r.future]
         dated = [r for r in sources if r.parsed_date]
         last = max((r.parsed_date for r in dated), default=None)
         age = (today - last).days if last else 0
@@ -507,7 +511,7 @@ def _invalidation(clusters, changed):
             c.reasons.append("ayni_belgede_anlamli_degisim")
         if len(by_area[c.area_norm]) > bool(c.change_score):
             tokens, last, reversal = summaries[c.area_norm]
-            if not c.latest_date or not last or c.latest_date <= last:
+            if not c.decision.future and (not c.latest_date or not last or c.latest_date <= last):
                 overlap = len(c.stems & tokens)
                 risk = 0.55 + 0.30 * min(1.0, overlap / 2)
                 if reversal:
@@ -1042,7 +1046,7 @@ def select(
                 if math.isfinite(score):
                     clean[key] = score
 
-    parsed = list(_rows(rows, clean))
+    parsed = list(_rows(rows, clean, today))
     clusters = list(_groups(parsed))
     areas = {}
     for c in clusters:

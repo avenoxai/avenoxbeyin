@@ -775,6 +775,18 @@ class AyristirTest(WebKopruCase):
         self.assertEqual([(note["baslik"], note["ozet"]) for note in found],
                          [("Yeni kararlar: taslak", ["Satir bir devam"])])
 
+    def test_tabs_after_list_markers_start_new_summary_and_decision_items(self):
+        for mark in ("-", "*"):
+            with self.subTest(mark=mark):
+                block = (f"baslik: Sera\nozet: {mark}\tİlk madde\n{mark}\tİkinci madde\n"
+                         f"  devam satırı\nkararlar:\n{mark}\tVana al\n{mark}\t\tPompayı değiştirme\n")
+                self.assertEqual(self.fields(block, "ozet", "kararlar"),
+                                 [(["İlk madde", "İkinci madde devam satırı"], ["Vana al", "Pompayı değiştirme"])])
+
+    def test_list_markers_without_whitespace_stay_in_the_text(self):
+        block = "baslik: Ölçüm\nozet:\n- Sıcaklık\n-5 derece\n*önemli*\n-\tTekrar ölç\n"
+        self.assertEqual(self.fields(block, "ozet"), [(["Sıcaklık -5 derece *önemli*", "Tekrar ölç"],)])
+
     def test_list_items_and_fields_with_the_same_name(self):
         date = "tarih: 2026-12-24\n"
         head = date + "proje: Sera\nozet:\n"
