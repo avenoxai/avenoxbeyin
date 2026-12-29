@@ -2628,6 +2628,7 @@ def _case_hits(text, query, weight):
     number = r"(?<![\w/])((?:19|20)\d\d) ?[/_-] ?([1-9]\d{1,9})(?![\w/]|-\d)"
     asked = {match.groups() for match in re.finditer(number, query)}
     found = [(*match.span(), match.groups()) for match in re.finditer(number, text)] if len(asked) == 1 else []
+    parts = ()
     if not asked and re.search(r"\d[.-]\d", query):
         try:
             from beyin_v3_passage import _DATED, _DAY, _MONTHS
@@ -2642,14 +2643,18 @@ def _case_hits(text, query, weight):
         asked = {date_key(match) for match in _DATED.finditer(query)}
         found = [(*match.span(), date_key(match)) for match in _DATED.finditer(text)] if len(asked) == 1 else []
         if found:
+            # A list counts 03, 12 and 2026 separately. Credit all three to either spelling of this date.
+            parts = tuple({word for match in _DATED.finditer(query) for word in _tokens(match[0])})
             # Keep offsets in the original text. Folding the whole note can change its length.
             year = next(iter(asked))[0]
             for match in re.finditer(r"(?<![0-9.,:/])([0-9]{1,2} [^\W\d_]+)(?: ((?:19|20)\d\d)\b)?", text):
                 if written := _DAY.match(_fold(match[1])):
                     key = match[2] or year, _MONTHS.index(written[2][:3]) + 1, int(written[1])
                     found.append((*match.span(), key))
-    several = len({case for _, _, case in found}) > 1
-    return [(start, end, tuple(range(weight + 1))) for start, end, case in found if several and case in asked]
+    if len({case for _, _, case in found}) < 2:
+        return []
+    bonus = tuple(range(weight + 1)) + parts
+    return [(start, end, bonus) for start, end, case in found if case in asked]
 
 
 def _locate_matching_passage(text, query, project=None, reach=0):

@@ -403,10 +403,10 @@ class SearchTest(unittest.TestCase):
         start = "2026-12-03 arşiv taraması. 2026-03-12 eski teklif."
         meeting = "3 Aralık 2026 toplantı balkon korkuluğu için Kamil ustayla anlaşıldı."
         self.write("takvim.md", start + "\n" + LONG + "\n" + meeting)
-        for day in ("2026-12-03", "03.12.2026"):
+        for query in ("2026-12-03 toplantı", "2026-12-03 toplantı balkon korkuluğu", "03.12.2026 toplantı balkon korkuluğu"):
             for mode in ({"list_mode": True}, {"budget_chars": 900}):
-                with self.subTest(day=day, mode=mode):
-                    found = self.store.retrieve(day + " toplantı balkon korkuluğu", explicit=True, **mode)["records"][0]
+                with self.subTest(query=query, mode=mode):
+                    found = self.store.retrieve(query, explicit=True, **mode)["records"][0]
                     self.assertIn(meeting, found["text"])
                     self.assertNotIn("arşiv taraması", found["text"])
 
