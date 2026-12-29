@@ -3,6 +3,7 @@ import hashlib
 import json
 import re
 import unicodedata
+from datetime import date
 
 
 def phrase(text):
@@ -36,12 +37,26 @@ FILLER = {'ile','ve','için','bir','olarak','bu','et','yap','yapilmasi','edilsin
           'önce','yeniden','tekrar','kez','the','a','please','to'}
 
 
+def _calendar(match):
+    value = match[0]
+    try:
+        if '-' in value:
+            date.fromisoformat(value)
+        else:
+            day, month, year = map(int, value.split('.'))
+            date(year, month, day)
+    except ValueError:
+        return value
+    return ' tarih '
+
+
 def terms(text):
     objects,verbs = set(),set()
     negative = False
     # Moving a calendar date in the wording alone is not fresh evidence.
     # Keep other quantities (prices, counts, dimensions) significant.
-    clean=phrase(text)
+    # Recognize dates before phrase strips punctuation from dates and measurements alike.
+    clean=phrase(re.sub(r'\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}\.\d{1,2}\.\d{4})\b', _calendar, text))
     clean=re.sub(r'\b\d{1,2} (?:ocak|şubat|mart|nisan|mayis|haziran|temmuz|ağustos|eylül|ekim|kasim|aralik)(?: \d{4})?\b',' tarih ',clean)
     for word in clean.split():
         if word in FILLER:
