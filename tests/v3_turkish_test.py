@@ -74,6 +74,8 @@ class TurkishStemTest(unittest.TestCase):
             'senet senedi senedini', 'adet adedi adedini', 'armut armudu', 'simit simidi', 'geçit geçidi',
             'maksat maksadı', 'yurt yurdu yurdun yurda', 'umut umudu umudum', 'ümit ümidi', 'cilt cildi cildim',
             'vücut vücudu vücudum', 'taahhüt taahhüdü taahhüdünü', 'mevcut mevcudu',
+            'şerit şeridi', 'öğüt öğüdü', 'lütuf lütfu', 'ufuk ufku',
+            'renk rengi rengin renge', 'denk dengi', 'ahenk ahengi',
             'sistem sisteme', 'durum duruma', 'platform platforma', 'alarm alarma', 'prompt promptu',
             'backend backendi', 'trend trendi', 'build buildi', 'minimal minimali', 'anahtar anahtarı',
             'sınır sınırı', 'claude claudenin',

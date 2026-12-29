@@ -1033,7 +1033,11 @@ _VOWEL_LOSS = {
 # ends in d too: denedi is not denetim (#209). Words that read two ways stay out: derdi (also "used to say"),
 # kurdu (also "set up"), kanadı (also "bled") and yoğurdu (also "kneaded").
 _VOWEL_LOSS.update((word, word[:-1] + "t") for word in ("kagid kilid sened aded armud simid gecid maksad yurd umud "
-                                                        "umid cild vucud taahhud mevcud").split())
+                                                        "umid cild vucud taahhud mevcud serid ogud").split())
+_VOWEL_LOSS.update({
+    "reng": "renk", "deng": "denk", "aheng": "ahenk", "celeng": "celenk", "kepeng": "kepenk",
+    "lutf": "lutuf", "ufku": "ufuk", "ufkun": "ufuk", "ufka": "ufuk",
+})
 # Only the suffix distinguishes devri from devre and devrim.
 _VOWEL_LOSS_AFTER = {
     "devr": ("devir", frozenset(("i", "in", "iniz"))),
