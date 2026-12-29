@@ -2045,8 +2045,8 @@ class MemoryStore:
             return record
         return screen
 
-    def _source(self, value, *, _resolved=None):
-        """The canonical vault-relative name."""
+    def _source(self, value, *, _resolved=None, _indexed=False):
+        """The canonical vault-relative name. `_indexed`: it comes from the index, which already spells it as the disk does."""
         if not isinstance(value, str) or not value:
             raise ValueError("source must be an existing vault-relative file")
         # Canonical POSIX paths can skip parsing. Always verify the target below.
@@ -2072,7 +2072,7 @@ class MemoryStore:
         if target is None:
             target = path.resolve()
         if not target.is_relative_to(self.vault_root) or not target.is_file():
-            if not relative.isascii() and (stored := _stored_spelling(self.vault_root, relative)) != relative:
+            if not (_indexed or relative.isascii()) and (stored := _stored_spelling(self.vault_root, relative)) != relative:
                 return self._source(stored)
             raise ValueError("source missing or outside vault")
         if inside_nested_checkout(self.vault_root, target):
@@ -2534,7 +2534,7 @@ class MemoryStore:
                     continue
             try:
                 source = record["source"]
-                self._source(source)
+                self._source(source, _indexed=True)
                 check_link(source)
                 path = self.vault_root / source
                 if remaining is None:

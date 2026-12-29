@@ -450,7 +450,6 @@ def rank(db, words, level, long=False, light=frozenset(), meant={}, aside=frozen
 
 
 _ROOTS_IN_M = ("kalem", "ekim", "ilim", "izin", "hacim")  # a pen is not my castle, nor leave your trace
-_MINE = frozenset("annem babam anneannem babaannem ablam abim halam teyzem dedem ninem yengem amcam dayim kocam esim hocam arabam evim".split())
 
 
 def _without_my(stem, name=False):
@@ -477,8 +476,8 @@ def _question(query, project, automatic):
     words = {term: [{term, second.get(term, (term,))[0], _TITLE_ALSO.get(term, term)},
                     {_short_root(term), mine and _without_my(term), _DOUBLED.get(term), term in doubled and term[:-1]}
                     - own - {None, False}] for term in terms}
-    # Selman'ın is not "my Selma" in a vault that knows a Selman, though many people write Annem'in.
-    for term in {_stem(name) for name in re.findall(r"\b[a-z]{3,30}(?=['’][a-z])", _fold(query))} & words.keys() - _MINE:
+    # Selman'ın is not "your Selma" in a vault that knows a Selman. But many people write Annem'in and Kedim'in.
+    for term in {_stem(name) for name in re.findall(r"\b[a-z]{2,29}n(?=['’][a-z])", _fold(query))} & words.keys():
         words[term].append(set())
     grouped = _grouped_numbers(query)
     for term in terms:  # a note writes 18.500, a question 18500
@@ -489,10 +488,10 @@ def _question(query, project, automatic):
     for label in _folded_identifiers(_fold(query)):
         for word in {label.partition(":")[0], label.replace(":", "")} & words.keys():  # lab 4, or lab4 as one word
             words[word][0].add(label)
-    # Asked for kira, a command also finds the note called Kiram. But Ece'nin is not Ecem's.
-    for word in () if automatic else re.findall(r"\b[a-z]{3,30}[aeiou]\b(?!['’])", _fold(query)):
-        if _stem(word) in words and word + "m" not in _ROOTS_IN_M:
-            words[_stem(word)][-1].add(_whole(word + "m"))
+    # The command "kira" also finds Kiram, "anne telefonu" Annem. But "bu sene ne yaptım" is not about Senem, nor yapı about Yapım.
+    alone = "" if automatic else _ASKED_OF.sub("", _fold(query)).strip()
+    if re.fullmatch("[a-z]{3,}[aeo]", alone) and _stem(alone) in words and alone + "m" not in _ROOTS_IN_M:
+        words[_stem(alone)][-1].add(_whole(alone + "m"))
     # The project was chosen by its name: all its notes hold that, so it says nothing about any of them.
     return {word: words[word] for word in words if word not in own}, own & terms, set(_link_topic(query, terms)[1]), second
 
@@ -718,10 +717,10 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         fresh = read(rows)
         rows = [[*row, wording] for row in rows
                 if row[1] in fresh and _fold(name) in map(_fold, _name_candidates(fresh[row[1]])) and current(fresh[row[1]])]
-        if automatic and rows:
-            one = [[row[0], fresh[row[1]], row[3], row[4], query] for row in rows] if len(rows) == 1 else []
+        if automatic and len(rows) == 1:  # a name that two notes have is a question like any other
+            one = [[row[0], fresh[row[1]], row[3], row[4], query] for row in rows]
             return one[:limit], spelled, stale, 0 if limit is None else max(0, len(one) - limit)
-        exact.update((row[1], row) for row in rows if row[1] not in exact)
+        exact.update((row[1], row) for row in rows if not automatic and row[1] not in exact)
         stale = 0
         checked.clear()
     for row in exact.values():
