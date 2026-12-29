@@ -207,6 +207,94 @@ def write_file(path, data, *, mode=None, durable=True, waits=WAITS, before_repla
             pass
 
 
+# Prototypes of the native functions this module calls: the result, then the arguments, in the letters of the
+# struct module (P pointer or handle, i/I 32-bit int, l/L long, h short, B/H 8/16-bit, Q 64-bit, n/N the size of a
+# pointer, f, d, ?) and s char *, w wchar_t *, v nothing. A single letter leaves the arguments to ctypes.
+_PROTOTYPES = {
+    # kernel32
+    'AssignProcessToJobObject': 'iPP', 'CloseHandle': 'iP', 'CreateEventW': 'PPiiw', 'CreateJobObjectW': 'PPw',
+    'CreateMutexW': 'PPiw', 'CreateToolhelp32Snapshot': 'PII', 'GetCurrentThreadId': 'I', 'GetModuleHandleW': 'Pw',
+    'GetProcessTimes': 'iPPPPP', 'GlobalLock': 'PP', 'GlobalSize': 'NP', 'GlobalUnlock': 'iP', 'LocalFree': 'PP',
+    'OpenEventW': 'PIiw', 'OpenMutexW': 'PIiw', 'OpenProcess': 'PIiI', 'OpenThread': 'PIiI',
+    'QueryFullProcessImageNameW': 'iPIwP', 'ReleaseMutex': 'iP', 'ResumeThread': 'IP', 'SetEvent': 'iP',
+    'SetInformationJobObject': 'iPiPI', 'Thread32First': 'iPP', 'Thread32Next': 'iPP', 'WaitForSingleObject': 'IPI',
+    # user32, gdi32, dwmapi
+    'AllowSetForegroundWindow': 'iI', 'CallNextHookEx': 'nPiNn', 'CloseClipboard': 'i', 'EnumChildWindows': 'iPPn',
+    'FindWindowExW': 'PPPww', 'GetAncestor': 'PPI', 'GetAsyncKeyState': 'hi', 'GetClassNameW': 'iPwi',
+    'GetClipboardData': 'PI', 'GetClipboardSequenceNumber': 'I', 'GetDC': 'PP', 'GetForegroundWindow': 'P',
+    'GetKeyState': 'hi', 'GetMonitorInfoW': 'iPP', 'GetPhysicalCursorPos': 'iP', 'GetWindowLongPtrW': 'nPi',
+    'GetWindowLongW': 'nPi', 'GetWindowRect': 'iPP', 'GetWindowTextW': 'iPwi', 'GetWindowThreadProcessId': 'IPP',
+    'IsChild': 'iPP', 'IsClipboardFormatAvailable': 'iI', 'IsHungAppWindow': 'iP', 'IsIconic': 'iP', 'IsWindow': 'iP',
+    'IsWindowVisible': 'iP', 'MonitorFromWindow': 'PPI', 'MsgWaitForMultipleObjects': 'IIPiII', 'OpenClipboard': 'iP',
+    'PeekMessageW': 'iPPIII', 'PostThreadMessageW': 'iIINn', 'PrintWindow': 'iPPI', 'RegisterClipboardFormatW': 'Iw',
+    'RegisterHotKey': 'iPiII', 'ReleaseDC': 'iPP', 'SetForegroundWindow': 'iP', 'SetThreadDpiAwarenessContext': 'PP',
+    'SetWindowLongPtrW': 'nPin', 'SetWindowLongW': 'nPin', 'SetWindowPos': 'iPPiiiiI', 'SetWindowsHookExW': 'PiPPI',
+    'ShowWindow': 'iPi', 'UnhookWindowsHookEx': 'iP', 'UnregisterHotKey': 'iPi', 'WindowFromPhysicalPoint': 'P',
+    'WindowFromPoint': 'P', 'CreateCompatibleBitmap': 'PPii', 'CreateCompatibleDC': 'PP', 'DeleteDC': 'iP',
+    'DeleteObject': 'iP', 'GetDIBits': 'iPPIIPPI', 'SelectObject': 'PPP', 'DwmSetWindowAttribute': 'iPIPI',
+    # ole32, oleaut32, oleacc, shell32, shlwapi, crypt32, combase, d3d11
+    'CoCreateInstance': 'iPPIPP', 'CoInitializeEx': 'iPI', 'CoTaskMemFree': 'vP', 'CoUninitialize': 'v',
+    'SafeArrayAccessData': 'iPP', 'SafeArrayGetUBound': 'iPIP', 'SafeArrayUnaccessData': 'iP', 'SysAllocString': 'Pw',
+    'SysFreeString': 'vP', 'SysStringLen': 'IP', 'VariantClear': 'iP', 'AccessibleChildren': 'iPiiPP',
+    'AccessibleObjectFromPoint': 'i', 'AccessibleObjectFromWindow': 'iPIPP', 'DragQueryFileW': 'IPIwI',
+    'SHGetKnownFolderPath': 'iPIPP', 'SHCreateMemStream': 'P', 'CryptProtectData': 'iPPPPPIP',
+    'CryptUnprotectData': 'iPPPPPIP', 'RoGetActivationFactory': 'iPPP', 'RoInitialize': 'iI', 'RoUninitialize': 'v',
+    'WindowsCreateString': 'iwIP', 'WindowsDeleteString': 'iP', 'CreateDirect3D11DeviceFromDXGIDevice': 'iPP',
+    'D3D11CreateDevice': 'iPiPIPIIPPP',
+    # macOS: Core Foundation, Core Graphics, Accessibility, Carbon, libobjc, libproc
+    'CFArrayGetCount': 'lP', 'CFArrayGetTypeID': 'L', 'CFArrayGetValueAtIndex': 'PPl', 'CFBooleanGetTypeID': 'L',
+    'CFBooleanGetValue': '?P', 'CFDataGetBytePtr': 'PP', 'CFEqual': '?PP', 'CFGetTypeID': 'LP', 'CFNumberGetTypeID': 'L',
+    'CFNumberGetValue': '?PlP', 'CFPreferencesCopyAppValue': 'PPP', 'CFRelease': 'vP',
+    'CFStringCreateWithCString': 'PPsI', 'CFStringGetCString': '?PslI', 'CFStringGetLength': 'lP',
+    'CFStringGetTypeID': 'L', 'CFURLGetString': 'PP', 'CFURLGetTypeID': 'L', 'CGEventCreate': 'PP',
+    'CGWindowListCopyWindowInfo': 'PII', 'AXIsProcessTrusted': '?', 'AXUIElementCopyAttributeValue': 'iPPP',
+    'AXUIElementCopyAttributeValues': 'iPPllP', 'AXUIElementCopyElementAtPosition': 'iPffP',
+    'AXUIElementCreateApplication': 'Pi', 'AXUIElementCreateSystemWide': 'P', 'AXUIElementGetAttributeValueCount': 'iPPP',
+    'AXUIElementGetPid': 'iPP', 'AXUIElementGetTypeID': 'L', 'AXUIElementSetMessagingTimeout': 'iPf',
+    'AXValueGetType': 'iP', 'AXValueGetTypeID': 'L', 'AXValueGetValue': '?PiP', 'GetApplicationEventTarget': 'P',
+    'InstallEventHandler': 'iPPIPPP', 'LMGetKbdType': 'B', 'TISCopyCurrentKeyboardLayoutInputSource': 'P',
+    'TISGetInputSourceProperty': 'PPP', 'UCKeyTranslate': 'iPHHIIIPLPP', 'objc_getClass': 'Ps',
+    'sel_registerName': 'Ps', 'proc_pidinfo': 'iiiQPi',
+    # Linux: Xlib, AT-SPI, GLib
+    'XCloseDisplay': 'iP', 'XDefaultRootWindow': 'LP', 'XFree': 'iP', 'XGetGeometry': 'iPLPPPPPPP',
+    'XGetInputFocus': 'iPPP', 'XGetWindowProperty': 'iPLLlliLPPPPP', 'XInternAtom': 'LPsi', 'XOpenDisplay': 'Ps',
+    'XQueryPointer': 'iPLPPPPPPP', 'XQueryTree': 'iPLPPPP', 'XTranslateCoordinates': 'iPLLiiPPP',
+    'atspi_accessible_get_child_at_index': 'PPiP', 'atspi_accessible_get_child_count': 'iPP',
+    'atspi_accessible_get_component_iface': 'PP', 'atspi_accessible_get_document_iface': 'PP',
+    'atspi_accessible_get_hyperlink': 'PP', 'atspi_accessible_get_name': 'PPP', 'atspi_accessible_get_parent': 'PPP',
+    'atspi_accessible_get_process_id': 'IPP', 'atspi_accessible_get_role': 'iPP',
+    'atspi_accessible_get_state_set': 'PP', 'atspi_accessible_set_cache_mask': 'vPI',
+    'atspi_component_get_accessible_at_point': 'PPiiiP', 'atspi_component_get_extents': 'PPiP',
+    'atspi_document_get_document_attribute_value': 'PPsP', 'atspi_get_desktop': 'Pi',
+    'atspi_hyperlink_get_n_anchors': 'iPP', 'atspi_hyperlink_get_uri': 'PPiP', 'atspi_hyperlink_is_valid': 'iPP',
+    'atspi_set_timeout': 'vii', 'atspi_state_set_contains': 'iPi', 'g_error_free': 'vP', 'g_free': 'vP',
+    'g_object_unref': 'vP',
+}
+
+
+def _native(library, **options):
+    """A native library, by Windows name or already loaded. A function gets its prototype on first use, so a system
+    without it fails only there. Without one, ctypes cuts a 64-bit handle to an int."""
+    import ctypes as C
+    kinds = dict(P=C.c_void_p, i=C.c_int32, I=C.c_uint32, l=C.c_long, L=C.c_ulong, h=C.c_short, B=C.c_uint8, H=C.c_uint16,
+                 Q=C.c_uint64, n=C.c_ssize_t, N=C.c_size_t, f=C.c_float, d=C.c_double, s=C.c_char_p, w=C.c_wchar_p, v=None)
+    kinds['?'] = C.c_bool
+    if isinstance(library, str):
+        library = C.WinDLL(library, **options)
+
+    class Library:
+        def __getattr__(self, name):
+            function = getattr(library, name)
+            result, *arguments = [kinds[letter] for letter in _PROTOTYPES.get(name, 'i')]
+            function.restype = result
+            if arguments:
+                function.argtypes = arguments
+            setattr(self, name, function)
+            return function
+
+    return Library()
+
+
 class _LocalAddress(ValueError):
     """A well-formed HTTP(S) URL whose host is a local or private network address (#486)."""
 
@@ -1179,12 +1267,8 @@ def _WindowsCommitLock(vault):
     """Serialise local card commits; never hold this lock during browser/network/model work."""
     with _CAPTURE_LOCK:
         if os.name == 'nt' and sys.platform == 'win32':
-            import ctypes as C
             import hashlib
-            K = C.WinDLL('kernel32', use_last_error=True)
-            K.CreateMutexW.argtypes, K.CreateMutexW.restype = [C.c_void_p, C.c_int, C.c_wchar_p], C.c_void_p
-            K.WaitForSingleObject.argtypes = [C.c_void_p, C.c_uint32]
-            K.ReleaseMutex.argtypes = K.CloseHandle.argtypes = [C.c_void_p]
+            K = _native('kernel32', use_last_error=True)
             name = hashlib.sha256(str(Path(vault).resolve()).casefold().encode('utf-8')).hexdigest()
             handle, acquired = K.CreateMutexW(None, False, 'Local\\AvenoxCapture-' + name), False
             try:
@@ -1664,11 +1748,7 @@ def _windows_job(allow_breakaway=False):
     class EXTENDED(ctypes.Structure):
         _fields_ = [('basic', BASIC), ('io', ctypes.c_uint64 * 6), ('process_memory', ctypes.c_size_t),
                     ('job_memory', ctypes.c_size_t), ('peak_process', ctypes.c_size_t), ('peak_job', ctypes.c_size_t)]
-    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
-    kernel32.CreateJobObjectW.argtypes, kernel32.CreateJobObjectW.restype = [ctypes.c_void_p, wintypes.LPCWSTR], wintypes.HANDLE
-    kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
-    kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
-    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32 = _native('kernel32', use_last_error=True)
     job = kernel32.CreateJobObjectW(None, None)
     if not job:
         raise ctypes.WinError(ctypes.get_last_error())
@@ -1689,12 +1769,7 @@ def _windows_resume(pid):
     class THREADENTRY32(ctypes.Structure):
         _fields_ = [('size', wintypes.DWORD), ('usage', wintypes.DWORD), ('tid', wintypes.DWORD),
                     ('pid', wintypes.DWORD), ('base', wintypes.LONG), ('delta', wintypes.LONG), ('flags', wintypes.DWORD)]
-    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
-    kernel32.CreateToolhelp32Snapshot.argtypes, kernel32.CreateToolhelp32Snapshot.restype = [wintypes.DWORD, wintypes.DWORD], wintypes.HANDLE
-    kernel32.Thread32First.argtypes = kernel32.Thread32Next.argtypes = [wintypes.HANDLE, ctypes.POINTER(THREADENTRY32)]
-    kernel32.OpenThread.argtypes, kernel32.OpenThread.restype = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD], wintypes.HANDLE
-    kernel32.ResumeThread.argtypes, kernel32.ResumeThread.restype = [wintypes.HANDLE], wintypes.DWORD
-    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32 = _native('kernel32', use_last_error=True)
     snapshot = kernel32.CreateToolhelp32Snapshot(4, 0)  # TH32CS_SNAPTHREAD
     if snapshot == ctypes.c_void_p(-1).value:
         raise ctypes.WinError(ctypes.get_last_error())
@@ -3055,16 +3130,13 @@ def session_notice(vault, state=None):
 
 def _objc():
     import ctypes
-    objc = ctypes.CDLL('/usr/lib/libobjc.A.dylib')
+    library = ctypes.CDLL('/usr/lib/libobjc.A.dylib')
     ctypes.CDLL('/System/Library/Frameworks/AppKit.framework/AppKit')
-    objc.objc_getClass.restype = ctypes.c_void_p
-    objc.objc_getClass.argtypes = [ctypes.c_char_p]
-    objc.sel_registerName.restype = ctypes.c_void_p
-    objc.sel_registerName.argtypes = [ctypes.c_char_p]
+    objc = _native(library)
 
     def send(target, selector, restype=ctypes.c_void_p, *args):
         argtypes = [ctypes.c_void_p, ctypes.c_void_p] + [type(a) for a in args]
-        function = ctypes.CFUNCTYPE(restype, *argtypes)(('objc_msgSend', objc))
+        function = ctypes.CFUNCTYPE(restype, *argtypes)(('objc_msgSend', library))
         return function(target, objc.sel_registerName(selector), *args)
     return objc, send
 
@@ -3112,17 +3184,13 @@ MAC_AX_NODES = 256
 
 def _mac_window_cursor(pid, objc, send):
     import ctypes as C
-    cg = C.CDLL('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics')
-    cf = C.CDLL('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation')
+    cg = _native(C.CDLL('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics'))
+    cf = _native(C.CDLL('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation'))
 
     class Point(C.Structure):
         _fields_ = [('x', C.c_double), ('y', C.c_double)]
 
-    cg.CGWindowListCopyWindowInfo.argtypes = [C.c_uint32, C.c_uint32]
-    cg.CGWindowListCopyWindowInfo.restype = C.c_void_p
-    cg.CGEventCreate.argtypes, cg.CGEventCreate.restype = [C.c_void_p], C.c_void_p
     cg.CGEventGetLocation.argtypes, cg.CGEventGetLocation.restype = [C.c_void_p], Point
-    cf.CFRelease.argtypes, cf.CFRelease.restype = [C.c_void_p], None
     windows = event = None
     result = {}
 
@@ -3196,40 +3264,8 @@ class _MacAX:
     def __init__(self, pid):
         import ctypes as C
         self.C, self.owned, self.keys = C, [], {}
-        self.ax = C.CDLL('/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices')
-        self.cf = C.CDLL('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation')
-        ptr, out = C.c_void_p, C.POINTER(C.c_void_p)
-        for function, result, args in (
-                (self.ax.AXIsProcessTrusted, C.c_bool, []),
-                (self.ax.AXUIElementCreateApplication, ptr, [C.c_int]),
-                (self.ax.AXUIElementCreateSystemWide, ptr, []),
-                (self.ax.AXUIElementGetTypeID, C.c_ulong, []),
-                (self.ax.AXUIElementGetPid, C.c_int, [ptr, C.POINTER(C.c_int)]),
-                (self.ax.AXUIElementSetMessagingTimeout, C.c_int, [ptr, C.c_float]),
-                (self.ax.AXUIElementCopyAttributeValue, C.c_int, [ptr, ptr, out]),
-                (self.ax.AXUIElementGetAttributeValueCount, C.c_int, [ptr, ptr, C.POINTER(C.c_long)]),
-                (self.ax.AXUIElementCopyAttributeValues, C.c_int, [ptr, ptr, C.c_long, C.c_long, out]),
-                (self.ax.AXUIElementCopyElementAtPosition, C.c_int, [ptr, C.c_float, C.c_float, out]),
-                (self.ax.AXValueGetType, C.c_int, [ptr]),
-                (self.ax.AXValueGetTypeID, C.c_ulong, []),
-                (self.ax.AXValueGetValue, C.c_bool, [ptr, C.c_int, ptr]),
-                (self.cf.CFRelease, None, [ptr]),
-                (self.cf.CFEqual, C.c_bool, [ptr, ptr]),
-                (self.cf.CFGetTypeID, C.c_ulong, [ptr]),
-                (self.cf.CFStringGetTypeID, C.c_ulong, []),
-                (self.cf.CFURLGetTypeID, C.c_ulong, []),
-                (self.cf.CFBooleanGetTypeID, C.c_ulong, []),
-                (self.cf.CFNumberGetTypeID, C.c_ulong, []),
-                (self.cf.CFArrayGetTypeID, C.c_ulong, []),
-                (self.cf.CFBooleanGetValue, C.c_bool, [ptr]),
-                (self.cf.CFNumberGetValue, C.c_bool, [ptr, C.c_long, ptr]),
-                (self.cf.CFURLGetString, ptr, [ptr]),
-                (self.cf.CFStringCreateWithCString, ptr, [ptr, C.c_char_p, C.c_uint32]),
-                (self.cf.CFStringGetLength, C.c_long, [ptr]),
-                (self.cf.CFStringGetCString, C.c_bool, [ptr, C.c_char_p, C.c_long, C.c_uint32]),
-                (self.cf.CFArrayGetCount, C.c_long, [ptr]),
-                (self.cf.CFArrayGetValueAtIndex, ptr, [ptr, C.c_long])):
-            function.restype, function.argtypes = result, args
+        self.ax = _native(C.CDLL('/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices'))
+        self.cf = _native(C.CDLL('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation'))
         self.trusted = bool(self.ax.AXIsProcessTrusted())  # never requests a permission prompt
         self.app = self.system = None
         if self.trusted:
@@ -3606,9 +3642,7 @@ def windows_context(read_url=True):
     import ctypes
     from ctypes import wintypes
     try:
-        user32 = ctypes.WinDLL('user32')
-        user32.GetForegroundWindow.restype = wintypes.HWND
-        user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        user32 = _native('user32')
         window = user32.GetForegroundWindow()
         title = _win_title(window)
         pid = wintypes.DWORD()
@@ -3631,11 +3665,7 @@ def windows_context(read_url=True):
 
 def _win_process_path(pid):
     import ctypes as C
-    kernel = C.WinDLL('kernel32')
-    kernel.OpenProcess.argtypes, kernel.OpenProcess.restype = [C.c_uint32, C.c_int32, C.c_uint32], C.c_void_p
-    kernel.QueryFullProcessImageNameW.argtypes = [C.c_void_p, C.c_uint32, C.c_wchar_p, C.POINTER(C.c_uint32)]
-    kernel.QueryFullProcessImageNameW.restype = C.c_int32
-    kernel.CloseHandle.argtypes, kernel.CloseHandle.restype = [C.c_void_p], C.c_int32
+    kernel = _native('kernel32')
     handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
     if not handle:
         return None
@@ -3681,10 +3711,7 @@ class _UIAutomation:
         self.C = C = ctypes
         _, self.VARIANT, self.guid = _uia_types()
         self.client, self.owned = None, []
-        self.auto, self.ole = C.windll.oleaut32, C.windll.ole32
-        self.auto.SysAllocString.argtypes, self.auto.SysAllocString.restype = [C.c_wchar_p], C.c_void_p
-        self.auto.VariantClear.argtypes = [C.c_void_p]
-        self.ole.CoInitializeEx.argtypes, self.ole.CoInitializeEx.restype = [C.c_void_p, C.c_ulong], C.c_int32
+        self.auto, self.ole = _native(C.windll.oleaut32), _native(C.windll.ole32)
         self.started = self.ole.CoInitializeEx(None, 0) >= 0  # MTA; even S_FALSE requires CoUninitialize
         return self
 
@@ -3821,24 +3848,18 @@ def _uia_link_at_cursor(window, at=None, root=None, posts=False):
     """Test link rectangles even under video previews. On feeds, fall back to the innermost post."""
     import ctypes
     from ctypes import wintypes
-    user32 = ctypes.WinDLL('user32')
+    user32 = _native('user32')
     with suppress(AttributeError):
-        user32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
         user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))  # physical pixels, as UI Automation reports them
     point = wintypes.POINT()
     if at is not None:
         point.x, point.y = at  # the key press position from the listener, not where the mouse is now
     elif not user32.GetCursorPos(ctypes.byref(point)):
         return None
-    user32.WindowFromPoint.argtypes, user32.WindowFromPoint.restype = [wintypes.POINT], ctypes.c_void_p
-    user32.GetAncestor.argtypes, user32.GetAncestor.restype = [ctypes.c_void_p, ctypes.c_uint], ctypes.c_void_p
     under = user32.WindowFromPoint(point)
     if not under or user32.GetAncestor(under, 2) != window:  # GA_ROOT: the pointer must be over this window
         return None
-    oleaut32 = ctypes.windll.oleaut32
-    oleaut32.SafeArrayAccessData.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
-    oleaut32.SafeArrayUnaccessData.argtypes = [ctypes.c_void_p]
-    oleaut32.SafeArrayGetUBound.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.POINTER(ctypes.c_long)]
+    oleaut32 = _native(ctypes.windll.oleaut32)
 
     def area(box):
         upper, data = ctypes.c_long(), ctypes.c_void_p()
@@ -3888,22 +3909,13 @@ def _opera_renderer(window):
     """One visible renderer owned by this foreground Opera window; ambiguity yields nothing."""
     import ctypes as C
     from ctypes import wintypes as W
-    user = C.WinDLL('user32')
-    user.GetForegroundWindow.restype = C.c_void_p
-    user.IsWindow.argtypes, user.IsWindow.restype = [C.c_void_p], W.BOOL
-    user.IsWindowVisible.argtypes, user.IsWindowVisible.restype = [C.c_void_p], W.BOOL
-    user.IsHungAppWindow.argtypes, user.IsHungAppWindow.restype = [C.c_void_p], W.BOOL
-    user.IsChild.argtypes, user.IsChild.restype = [C.c_void_p, C.c_void_p], W.BOOL
-    user.GetAncestor.argtypes, user.GetAncestor.restype = [C.c_void_p, C.c_uint], C.c_void_p
-    user.GetClassNameW.argtypes = [C.c_void_p, C.c_wchar_p, C.c_int]
-    user.GetWindowThreadProcessId.argtypes = [C.c_void_p, C.POINTER(W.DWORD)]
+    user = _native('user32')
     if not window or not user.IsWindow(window) or user.GetForegroundWindow() != window or user.IsHungAppWindow(window):
         return None
     owner = W.DWORD()
     if not user.GetWindowThreadProcessId(window, C.byref(owner)) or not owner.value:
         return None
     found, invalid = [], []
-    callback_type = C.WINFUNCTYPE(W.BOOL, W.HWND, W.LPARAM)
 
     def visit(child, _):
         if not user.IsWindowVisible(child):
@@ -3920,8 +3932,7 @@ def _opera_renderer(window):
             found.append(int(child))
         return True
 
-    callback = callback_type(visit)
-    user.EnumChildWindows.argtypes = [W.HWND, callback_type, W.LPARAM]
+    callback = C.WINFUNCTYPE(W.BOOL, W.HWND, W.LPARAM)(visit)
     user.EnumChildWindows(window, callback, 0)
     if invalid or len(found) != 1 or user.GetForegroundWindow() != window:
         return None
@@ -3944,12 +3955,7 @@ def _msaa_document(window):
     GUID, VARIANT, guid = _uia_types()
     iid = guid('618736e0-3c3d-11cf-810c-00aa00389b71')
     out = C.POINTER(C.c_void_p)
-    ole, auto, access = C.windll.ole32, C.windll.oleaut32, C.windll.oleacc
-    ole.CoInitializeEx.argtypes, ole.CoInitializeEx.restype = [C.c_void_p, C.c_ulong], C.c_int32
-    auto.VariantClear.argtypes = [C.c_void_p]
-    auto.SysFreeString.argtypes = [C.c_void_p]
-    access.AccessibleObjectFromWindow.argtypes = [W.HWND, W.DWORD, C.POINTER(GUID), out]
-    access.AccessibleObjectFromWindow.restype = C.c_int32
+    ole, auto, access = _native(C.windll.ole32), _native(C.windll.oleaut32), _native(C.windll.oleacc)
     started = ole.CoInitializeEx(None, 0)
     if started < 0:
         return {}
@@ -4046,14 +4052,7 @@ def _opera_snapshot(window, at=None):
 def _win_document_identity(window, app):
     import ctypes as C
     import ntpath
-    user = C.WinDLL('user32')
-    user.GetForegroundWindow.restype = C.c_void_p
-    for method in ('IsWindow', 'IsHungAppWindow'):
-        getattr(user, method).argtypes = [C.c_void_p]
-        getattr(user, method).restype = C.c_int32
-    user.GetClassNameW.argtypes = [C.c_void_p, C.c_wchar_p, C.c_int32]
-    user.GetWindowThreadProcessId.argtypes = [C.c_void_p, C.POINTER(C.c_uint32)]
-    user.GetWindowThreadProcessId.restype = C.c_uint32
+    user = _native('user32')
     if not user.IsWindow(window) or user.IsHungAppWindow(window) or user.GetForegroundWindow() != window:
         return None
     name, pid = C.create_unicode_buffer(256), C.c_uint32()
@@ -4103,18 +4102,7 @@ class _WindowsMSAA:
         self.C, self.T = C, _win_msaa_types()
         self.GUID, _, guid = _uia_types()
         self.owned, self.identities = [], {}
-        self.ole, self.auto, self.access = C.WinDLL('ole32'), C.WinDLL('oleaut32'), C.WinDLL('oleacc')
-        self.ole.CoInitializeEx.argtypes, self.ole.CoInitializeEx.restype = [C.c_void_p, C.c_uint32], C.c_int32
-        self.ole.CoUninitialize.argtypes, self.ole.CoUninitialize.restype = [], None
-        self.auto.VariantClear.argtypes, self.auto.VariantClear.restype = [C.POINTER(self.T.VARIANT)], C.c_int32
-        self.auto.SysFreeString.argtypes, self.auto.SysFreeString.restype = [C.c_void_p], None
-        self.auto.SysStringLen.argtypes, self.auto.SysStringLen.restype = [C.c_void_p], C.c_uint32
-        self.access.AccessibleObjectFromWindow.argtypes = [C.c_void_p, C.c_uint32, C.POINTER(self.GUID), C.POINTER(C.c_void_p)]
-        self.access.AccessibleObjectFromWindow.restype = C.c_int32
-        self.access.AccessibleChildren.argtypes = [C.c_void_p, C.c_int32, C.c_int32, C.POINTER(self.T.VARIANT), C.POINTER(C.c_int32)]
-        self.access.AccessibleChildren.restype = C.c_int32
-        self.access.AccessibleObjectFromPoint.argtypes = [self.T.POINT, C.POINTER(C.c_void_p), C.POINTER(self.T.VARIANT)]
-        self.access.AccessibleObjectFromPoint.restype = C.c_int32
+        self.ole, self.auto, self.access = _native('ole32'), _native('oleaut32'), _native('oleacc')
         self.iid = guid('618736e0-3c3d-11cf-810c-00aa00389b71')
         self.unknown_iid = guid('00000000-0000-0000-c000-000000000046')
         self.started = self.ole.CoInitializeEx(None, 0)
@@ -4293,11 +4281,7 @@ def _gecko_document(provider, root, limit=512):
 def _win_pointer_in_window(window, at=None):
     """A physical point owned by this browser, before calling the global MSAA hit tester."""
     import ctypes as C
-    T, user = _win_msaa_types(), C.WinDLL('user32')
-    point = T.POINT()
-    user.GetPhysicalCursorPos.argtypes, user.GetPhysicalCursorPos.restype = [C.POINTER(T.POINT)], C.c_int32
-    user.WindowFromPhysicalPoint.argtypes, user.WindowFromPhysicalPoint.restype = [T.POINT], C.c_void_p
-    user.GetAncestor.argtypes, user.GetAncestor.restype = [C.c_void_p, C.c_uint32], C.c_void_p
+    user, point = _native('user32'), _win_msaa_types().POINT()
     if at is None:
         if not user.GetPhysicalCursorPos(C.byref(point)):
             return None
@@ -4436,9 +4420,7 @@ def windows_browser_url(window, app, cancel=None):
         return None
     with suppress(AttributeError):
         import ctypes
-        user = ctypes.windll.user32
-        user.IsHungAppWindow.argtypes = [ctypes.c_void_p]
-        if user.IsHungAppWindow(window):
+        if _native(ctypes.windll.user32).IsHungAppWindow(window):
             return None
     if app in WIN_DOCUMENT_BROWSERS:
         return _opera_url(_windows_document_snapshot(window, app, cancel=cancel).get('value'))
@@ -4486,15 +4468,13 @@ def _win_page_title(window_title, app):
 
 def _win_foreground(context):
     import ctypes
-    user32 = ctypes.WinDLL('user32')
-    user32.GetForegroundWindow.restype = ctypes.c_void_p
+    user32 = _native('user32')
     front = user32.GetForegroundWindow() or 0
     if context.get('hwnd'):
         if front != context['hwnd']:
             return 0
         if context.get('pid'):
             pid = ctypes.c_uint32()
-            user32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
             user32.GetWindowThreadProcessId(front, ctypes.byref(pid))
             if pid.value != context['pid']:
                 return 0
@@ -4504,10 +4484,8 @@ def _win_foreground(context):
 
 def _win_title(hwnd):
     import ctypes
-    user32 = ctypes.WinDLL('user32')
-    user32.GetWindowTextW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
     title = ctypes.create_unicode_buffer(32768)
-    user32.GetWindowTextW(hwnd, title, len(title))
+    _native('user32').GetWindowTextW(hwnd, title, len(title))
     return _extracted_unicode(title.value)  # compared with the cleaned title windows_context recorded
 
 
@@ -4570,19 +4548,7 @@ def windows_enrich(context, cancel=None):
 def _win_window_png(hwnd):
     import ctypes
     from ctypes import wintypes
-    user32, gdi32 = ctypes.WinDLL('user32'), ctypes.WinDLL('gdi32')
-    handle = ctypes.c_void_p
-    user32.GetDC.argtypes, user32.GetDC.restype = [handle], handle
-    user32.ReleaseDC.argtypes = [handle, handle]
-    user32.IsIconic.argtypes = [handle]
-    user32.GetWindowRect.argtypes = [handle, ctypes.POINTER(wintypes.RECT)]
-    gdi32.CreateCompatibleDC.argtypes, gdi32.CreateCompatibleDC.restype = [handle], handle
-    gdi32.CreateCompatibleBitmap.argtypes, gdi32.CreateCompatibleBitmap.restype = [handle, ctypes.c_int, ctypes.c_int], handle
-    gdi32.SelectObject.argtypes, gdi32.SelectObject.restype = [handle, handle], handle
-    user32.PrintWindow.argtypes = [handle, handle, wintypes.UINT]
-    user32.GetForegroundWindow.restype = handle
-    gdi32.GetDIBits.argtypes = [handle, handle, wintypes.UINT, wintypes.UINT, ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT]
-    gdi32.DeleteObject.argtypes, gdi32.DeleteDC.argtypes = [handle], [handle]
+    user32, gdi32, handle = _native('user32'), _native('gdi32'), ctypes.c_void_p
 
     class HEADER(ctypes.Structure):
         _fields_ = [('size', wintypes.DWORD), ('width', wintypes.LONG), ('height', wintypes.LONG), ('planes', wintypes.WORD),
@@ -4593,8 +4559,6 @@ def _win_window_png(hwnd):
         return None
     previous = None
     with suppress(AttributeError):
-        user32.SetThreadDpiAwarenessContext.argtypes = [handle]
-        user32.SetThreadDpiAwarenessContext.restype = handle
         previous = user32.SetThreadDpiAwarenessContext(handle(-4))  # PER_MONITOR_AWARE_V2 for this thread only
     screen = memory = bitmap = None
     try:
@@ -4667,10 +4631,7 @@ def window_image(context, cancel=None):
 
 
 def _win_focus(hwnd):
-    import ctypes
-    user32 = ctypes.WinDLL('user32')
-    user32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
-    user32.GetForegroundWindow.restype = ctypes.c_void_p
+    user32 = _native('user32')
     user32.SetForegroundWindow(hwnd)
     return user32.GetForegroundWindow() == hwnd
 
@@ -4681,9 +4642,7 @@ def _win_monitor(hwnd):
 
     class MONITORINFO(ctypes.Structure):
         _fields_ = [('size', wintypes.DWORD), ('monitor', wintypes.RECT), ('work', wintypes.RECT), ('flags', wintypes.DWORD)]
-    user32 = ctypes.WinDLL('user32')
-    user32.MonitorFromWindow.argtypes, user32.MonitorFromWindow.restype = [wintypes.HWND, wintypes.DWORD], wintypes.HANDLE
-    user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(MONITORINFO)]
+    user32 = _native('user32')
     info = MONITORINFO(size=ctypes.sizeof(MONITORINFO))
     monitor = user32.MonitorFromWindow(hwnd, 2)
     if monitor and user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
@@ -4702,10 +4661,7 @@ def _popup_bounds(work):
 
 
 def _clipboard_sequence():
-    import ctypes
-    user32 = ctypes.WinDLL('user32')
-    user32.GetClipboardSequenceNumber.restype = ctypes.c_uint32
-    return user32.GetClipboardSequenceNumber() or None
+    return _native('user32').GetClipboardSequenceNumber() or None
 
 
 def clipboard_fresh(vault, number, state=None, baseline=None, generation=None):
@@ -5001,25 +4957,12 @@ def _recall_starting(data, now=None):
     return (time.monotonic() if now is None else now) - started < RECALL_STARTUP_GRACE
 
 
-def _recall_prototypes(user32):
-    import ctypes
-    handle = ctypes.c_void_p
-    user32.FindWindowExW.argtypes = [handle, handle, ctypes.c_wchar_p, ctypes.c_wchar_p]
-    user32.FindWindowExW.restype = handle
-    user32.IsWindowVisible.argtypes, user32.IsWindowVisible.restype = [handle], ctypes.c_int
-    user32.GetWindowThreadProcessId.argtypes = [handle, ctypes.POINTER(ctypes.c_uint32)]
-    user32.GetWindowThreadProcessId.restype = ctypes.c_uint32
-
-
-def _find_recall_window(pid, user32=None, *, configure=True):
+def _find_recall_window(pid, user32=None):
     if type(pid) is not int or pid <= 0:
         return None
     try:
         import ctypes
-        if user32 is None:
-            user32 = ctypes.WinDLL('user32')
-        if configure:
-            _recall_prototypes(user32)
+        user32 = user32 or _native('user32')
         prev, seen = None, set()
         for _ in range(64):
             hwnd = user32.FindWindowExW(None, prev, 'TkTopLevel', 'Hatırla')
@@ -5042,25 +4985,21 @@ def _focus_existing_recall(pid):
     """Return the existing window even if Windows denies focus, to avoid opening another."""
     hwnd = None
     with suppress(AttributeError, OSError, TypeError, ValueError):
-        import ctypes
-        user32 = ctypes.WinDLL('user32')
+        user32 = _native('user32')
         hwnd = _find_recall_window(pid, user32)
         if not hwnd:
             return None
-        user32.IsIconic.argtypes, user32.IsIconic.restype = [ctypes.c_void_p], ctypes.c_int
         if user32.IsIconic(hwnd):
-            user32.ShowWindow.argtypes, user32.ShowWindow.restype = [ctypes.c_void_p, ctypes.c_int], ctypes.c_int
             user32.ShowWindow(hwnd, 9)  # SW_RESTORE
-        user32.SetForegroundWindow.argtypes, user32.SetForegroundWindow.restype = [ctypes.c_void_p], ctypes.c_int
         user32.SetForegroundWindow(hwnd)
     return hwnd
 
 
-def _escape_own_windows(root, user32=None, *, configure=True):
+def _escape_own_windows(root, user32=None):
     data = getattr(root, '__dict__', {})
     handles = set(data.get('_preview_windows') or ())
     if data.get('_recall_side_active'):
-        recall = _find_recall_window(data.get('_recall_pid'), user32, configure=configure)
+        recall = _find_recall_window(data.get('_recall_pid'), user32)
         if recall:
             handles.add(recall)
     return handles
@@ -5086,9 +5025,7 @@ def _win_escape_modified(event):
     if getattr(event, 'state', 0) & 0x20005:
         return True
     try:
-        import ctypes
-        user32 = ctypes.WinDLL('user32')
-        user32.GetKeyState.argtypes, user32.GetKeyState.restype = [ctypes.c_int], ctypes.c_short
+        user32 = _native('user32')
         return any(user32.GetKeyState(key) & 0x8000 for key in (0x5B, 0x5C))  # VK_LWIN, VK_RWIN
     except (AttributeError, OSError):
         return False
@@ -5097,15 +5034,8 @@ def _win_escape_modified(event):
 def _win_escape_guard(root, popup, source, dismiss):
     """Keep Esc available when the popup lacks focus and Tk will not receive the key."""
     import ctypes
-    user32 = ctypes.WinDLL('user32', use_last_error=True)
-    handle = ctypes.c_void_p
+    user32 = _native('user32', use_last_error=True)
     callback_type = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int, ctypes.c_size_t, ctypes.c_ssize_t)
-    user32.SetWindowsHookExW.argtypes, user32.SetWindowsHookExW.restype = [ctypes.c_int, callback_type, handle, ctypes.c_uint32], handle
-    user32.CallNextHookEx.argtypes, user32.CallNextHookEx.restype = [handle, ctypes.c_int, ctypes.c_size_t, ctypes.c_ssize_t], ctypes.c_ssize_t
-    user32.UnhookWindowsHookEx.argtypes = [handle]
-    user32.GetForegroundWindow.restype = handle
-    user32.GetAsyncKeyState.argtypes, user32.GetAsyncKeyState.restype = [ctypes.c_int], ctypes.c_short
-    _recall_prototypes(user32)
     pressed, hook = threading.Event(), None
     active = {'on': True}
     modifiers = set()
@@ -5131,16 +5061,14 @@ def _win_escape_guard(root, popup, source, dismiss):
             # Never poll asynchronous key state inside a low-level keyboard callback.
             if key == 0x1B and down and not modifiers and not event[2] & 0x20:
                 scope = _escape_scope(user32.GetForegroundWindow(), source, popup,
-                                      _escape_own_windows(root, user32, configure=False))
+                                      _escape_own_windows(root, user32))
                 if scope:
                     pressed.set()
                     if scope == 'consume':
                         return 1  # this Esc dismisses our popup, not the page behind it
         return user32.CallNextHookEx(hook, code, message, data)
 
-    kernel32 = ctypes.WinDLL('kernel32')
-    kernel32.GetModuleHandleW.argtypes, kernel32.GetModuleHandleW.restype = [ctypes.c_wchar_p], handle
-    hook = user32.SetWindowsHookExW(13, callback, kernel32.GetModuleHandleW(None), 0)  # WH_KEYBOARD_LL
+    hook = user32.SetWindowsHookExW(13, callback, _native('kernel32').GetModuleHandleW(None), 0)  # WH_KEYBOARD_LL
     if hook:
         # Seed held modifiers before installing the hook. Track left and right keys independently.
         for key in (0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C):
@@ -5241,25 +5169,7 @@ class _LinuxX11:
     def __init__(self):
         import ctypes as C
         self.C, self.display = C, None
-        self.lib = C.CDLL('libX11.so.6')
-        P, U, I = C.c_void_p, C.c_ulong, C.c_int
-        PU, PI = C.POINTER(U), C.POINTER(I)
-        definitions = {
-            'XOpenDisplay': ([C.c_char_p], P), 'XCloseDisplay': ([P], I),
-            'XDefaultRootWindow': ([P], U), 'XInternAtom': ([P, C.c_char_p, I], U),
-            'XFree': ([P], I),
-            'XGetWindowProperty': ([P, U, U, C.c_long, C.c_long, I, U, PU, PI, PU, PU,
-                                    C.POINTER(P)], I),
-            'XGetInputFocus': ([P, PU, PI], I),
-            'XQueryTree': ([P, U, PU, PU, C.POINTER(PU), C.POINTER(C.c_uint)], I),
-            'XQueryPointer': ([P, U, PU, PU, PI, PI, PI, PI, C.POINTER(C.c_uint)], I),
-            'XGetGeometry': ([P, U, PU, PI, PI, C.POINTER(C.c_uint), C.POINTER(C.c_uint),
-                              C.POINTER(C.c_uint), C.POINTER(C.c_uint)], I),
-            'XTranslateCoordinates': ([P, U, U, I, I, PI, PI, PU], I),
-        }
-        for name, (args, result) in definitions.items():
-            function = getattr(self.lib, name)
-            function.argtypes, function.restype = args, result
+        self.lib = _native(C.CDLL('libX11.so.6'))
         self.display = self.lib.XOpenDisplay(None)
         if not self.display:
             raise OSError('x11-display')
@@ -5365,38 +5275,9 @@ class _LinuxAtspi:
     def __init__(self):
         import ctypes as C
         self.C, self.refs, self.started = C, [], False
-        self.lib = C.CDLL('libatspi.so.0')
-        self.glib = C.CDLL('libglib-2.0.so.0')
-        self.gobject = C.CDLL('libgobject-2.0.so.0')
-        P, I, E = C.c_void_p, C.c_int, C.POINTER(C.c_void_p)
-        definitions = {
-            'atspi_init': ([], I), 'atspi_exit': ([], I), 'atspi_set_timeout': ([I, I], None),
-            'atspi_get_desktop_count': ([], I), 'atspi_get_desktop': ([I], P),
-            'atspi_accessible_set_cache_mask': ([P, C.c_uint], None),
-            'atspi_accessible_get_process_id': ([P, E], C.c_uint),
-            'atspi_accessible_get_child_count': ([P, E], I),
-            'atspi_accessible_get_child_at_index': ([P, I, E], P),
-            'atspi_accessible_get_parent': ([P, E], P),
-            'atspi_accessible_get_role': ([P, E], I),
-            'atspi_accessible_get_name': ([P, E], P),
-            'atspi_accessible_get_state_set': ([P], P),
-            'atspi_state_set_contains': ([P, I], I),
-            'atspi_accessible_get_document_iface': ([P], P),
-            'atspi_accessible_get_component_iface': ([P], P),
-            'atspi_accessible_get_hyperlink': ([P], P),
-            'atspi_document_get_document_attribute_value': ([P, C.c_char_p, E], P),
-            'atspi_component_get_extents': ([P, I, E], P),
-            'atspi_component_get_accessible_at_point': ([P, I, I, I, E], P),
-            'atspi_hyperlink_get_n_anchors': ([P, E], I),
-            'atspi_hyperlink_get_uri': ([P, I, E], P),
-            'atspi_hyperlink_is_valid': ([P, E], I),
-        }
-        for name, (args, result) in definitions.items():
-            function = getattr(self.lib, name)
-            function.argtypes, function.restype = args, result
-        self.glib.g_free.argtypes, self.glib.g_free.restype = [P], None
-        self.glib.g_error_free.argtypes, self.glib.g_error_free.restype = [P], None
-        self.gobject.g_object_unref.argtypes, self.gobject.g_object_unref.restype = [P], None
+        self.lib = _native(C.CDLL('libatspi.so.0'))
+        self.glib = _native(C.CDLL('libglib-2.0.so.0'))
+        self.gobject = _native(C.CDLL('libgobject-2.0.so.0'))
         self.lib.atspi_set_timeout(180, 180)
         if self.lib.atspi_init() != 0:
             raise OSError('atspi-init')
@@ -5895,8 +5776,7 @@ def _aa_round_rect(canvas, w, h, r, fill, outline, width, bg):
 def _win_dwm(hwnd):
     import ctypes as C
     with suppress(AttributeError, OSError):
-        dwm = C.WinDLL('dwmapi')
-        dwm.DwmSetWindowAttribute.argtypes = [C.c_void_p, C.c_uint32, C.c_void_p, C.c_uint32]
+        dwm = _native('dwmapi')
         corner = C.c_int(2)  # DWMWCP_ROUND
         dwm.DwmSetWindowAttribute(C.c_void_p(hwnd), 33, C.byref(corner), 4)  # DWMWA_WINDOW_CORNER_PREFERENCE
         dark = C.c_int(1 if PALETTE.get('bg') == PALETTES['dark']['bg'] else 0)
@@ -5907,7 +5787,7 @@ def _win_resize_png(data, width, height):
     """Scale PNG bytes in memory with GDI+ bicubic interpolation to keep small text legible."""
     import ctypes as C
     try:
-        g, shlwapi, ole32 = C.WinDLL('gdiplus'), C.WinDLL('shlwapi'), C.WinDLL('ole32')
+        g, shlwapi, ole32 = C.WinDLL('gdiplus'), _native('shlwapi'), C.WinDLL('ole32')
     except (AttributeError, OSError):
         return None
 
@@ -5915,7 +5795,6 @@ def _win_resize_png(data, width, height):
         _fields_ = [('version', C.c_uint32), ('callback', C.c_void_p), ('no_thread', C.c_int), ('no_codecs', C.c_int)]
     vp = C.c_void_p
     # Arguments here are ints, c_void_p or byref. Only pointer returns need a prototype.
-    shlwapi.SHCreateMemStream.restype = vp
     with _ComScope() as streams:  # GDI+ reads the stream while the image lives: released only after it
         stream, out = streams.own(vp(shlwapi.SHCreateMemStream(bytes(data), len(data)))), streams.out()
         if not stream or ole32.CreateStreamOnHGlobal(None, 1, C.byref(out)) or not out:
@@ -6259,16 +6138,7 @@ def snip_path(text):
 def _win_clipboard_payload():
     """Read one clipboard generation. Use CF_DIB to avoid ambiguous V5 mask offsets."""
     import ctypes
-    from ctypes import wintypes
-    user32, kernel32 = ctypes.WinDLL('user32'), ctypes.WinDLL('kernel32')  # private copies: prototypes stay local
-    user32.OpenClipboard.argtypes, user32.OpenClipboard.restype = [wintypes.HWND], wintypes.BOOL
-    user32.CloseClipboard.argtypes, user32.CloseClipboard.restype = [], wintypes.BOOL
-    user32.IsClipboardFormatAvailable.argtypes, user32.IsClipboardFormatAvailable.restype = [wintypes.UINT], wintypes.BOOL
-    user32.RegisterClipboardFormatW.argtypes, user32.RegisterClipboardFormatW.restype = [wintypes.LPCWSTR], wintypes.UINT
-    user32.GetClipboardData.argtypes, user32.GetClipboardData.restype = [wintypes.UINT], wintypes.HANDLE
-    kernel32.GlobalSize.argtypes, kernel32.GlobalSize.restype = [wintypes.HGLOBAL], ctypes.c_size_t
-    kernel32.GlobalLock.argtypes, kernel32.GlobalLock.restype = [wintypes.HGLOBAL], wintypes.LPVOID
-    kernel32.GlobalUnlock.argtypes, kernel32.GlobalUnlock.restype = [wintypes.HGLOBAL], wintypes.BOOL
+    user32, kernel32 = _native('user32'), _native('kernel32')
     for attempt in range(1, 7):
         if user32.OpenClipboard(None):
             break
@@ -6316,9 +6186,7 @@ def _win_clipboard_payload():
         found['text'] = raw.decode('utf-16le', 'replace').split('\0', 1)[0] if raw else ''
         handle = user32.GetClipboardData(15) if offered(15) else None  # CF_HDROP
         if handle:
-            shell32 = ctypes.WinDLL('shell32')
-            shell32.DragQueryFileW.argtypes = [wintypes.HANDLE, wintypes.UINT, wintypes.LPWSTR, wintypes.UINT]
-            shell32.DragQueryFileW.restype = wintypes.UINT
+            shell32 = _native('shell32')
             count = shell32.DragQueryFileW(handle, 0xFFFFFFFF, None, 0)
             files = []
             for i in range(min(count, SELECTED_FILES)):
@@ -7185,19 +7053,12 @@ KEYPAD = {65, 67, 69, 71, 75, 76, 78, 81, 82, 83, 84, 85, 86, 87, 88, 89, 91, 92
 def _mac_layout_keycode(char):
     """Physical key that types `char` on the active layout (Turkish Q puts '"' left of 1)."""
     import ctypes
-    from ctypes import POINTER, byref, c_uint8, c_uint16, c_uint32, c_ulong, c_void_p
-    carbon = ctypes.CDLL('/System/Library/Frameworks/Carbon.framework/Carbon')
-    cf = ctypes.CDLL('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation')
-    carbon.TISCopyCurrentKeyboardLayoutInputSource.restype = c_void_p
-    carbon.TISGetInputSourceProperty.restype = c_void_p
-    carbon.TISGetInputSourceProperty.argtypes = [c_void_p, c_void_p]
-    cf.CFDataGetBytePtr.restype = c_void_p
-    cf.CFDataGetBytePtr.argtypes = [c_void_p]
-    carbon.LMGetKbdType.restype = c_uint8
-    carbon.UCKeyTranslate.argtypes = [c_void_p, c_uint16, c_uint16, c_uint32, c_uint32, c_uint32,
-                                      POINTER(c_uint32), c_ulong, POINTER(c_ulong), POINTER(c_uint16)]
+    from ctypes import byref, c_uint16, c_uint32, c_ulong, c_void_p
+    library = ctypes.CDLL('/System/Library/Frameworks/Carbon.framework/Carbon')
+    carbon = _native(library)
+    cf = _native(ctypes.CDLL('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation'))
     source = carbon.TISCopyCurrentKeyboardLayoutInputSource()
-    data = carbon.TISGetInputSourceProperty(source, c_void_p.in_dll(carbon, 'kTISPropertyUnicodeKeyLayoutData'))
+    data = carbon.TISGetInputSourceProperty(source, c_void_p.in_dll(library, 'kTISPropertyUnicodeKeyLayoutData'))
     if not data:
         return None
     layout, kind = cf.CFDataGetBytePtr(data), carbon.LMGetKbdType()
@@ -7319,7 +7180,7 @@ def listen_mac(vault, script, keycode=11, modifiers=0x1000 | 0x800):
         send(app, b'setActivationPolicy:', ctypes.c_void_p, ctypes.c_long(2))  # prohibited: background daemon, no Dock icon
     except Exception:
         pass
-    carbon = ctypes.CDLL('/System/Library/Frameworks/Carbon.framework/Carbon')
+    carbon = _native(ctypes.CDLL('/System/Library/Frameworks/Carbon.framework/Carbon'))
 
     class HotKeyID(Structure):
         _fields_ = [('signature', c_uint32), ('id', c_uint32)]
@@ -7328,8 +7189,6 @@ def listen_mac(vault, script, keycode=11, modifiers=0x1000 | 0x800):
         _fields_ = [('eventClass', c_uint32), ('eventKind', c_uint32)]
 
     handler_type = CFUNCTYPE(c_int32, c_void_p, c_void_p, c_void_p)
-    carbon.GetApplicationEventTarget.restype = c_void_p
-    carbon.InstallEventHandler.argtypes = [c_void_p, handler_type, c_uint32, POINTER(EventTypeSpec), c_void_p, POINTER(c_void_p)]
     carbon.RegisterEventHotKey.argtypes = [c_uint32, c_uint32, HotKeyID, c_void_p, c_uint32, POINTER(c_void_p)]
 
     def fourcc(text):
@@ -7380,36 +7239,11 @@ _WIN32 = None
 
 
 def _win32():
-    """(user32, kernel32) with declared prototypes.
-
-    A HANDLE is pointer-sized; the default int return type cuts it to 32 bits. use_last_error keeps
-    the error of this call for ctypes.get_last_error(), whatever ctypes calls after it.
-    """
+    """(user32, kernel32). use_last_error keeps the error of a call for ctypes.get_last_error(), whatever
+    ctypes calls after it."""
     global _WIN32
     if _WIN32 is None:
-        import ctypes
-        from ctypes import wintypes
-        user32 = ctypes.WinDLL('user32', use_last_error=True)
-        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
-        name = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
-        for function, result, arguments in (
-                (kernel32.CreateMutexW, wintypes.HANDLE, [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]),
-                (kernel32.CreateEventW, wintypes.HANDLE, [wintypes.LPVOID, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]),
-                (kernel32.OpenMutexW, wintypes.HANDLE, name), (kernel32.OpenEventW, wintypes.HANDLE, name),
-                (kernel32.SetEvent, wintypes.BOOL, [wintypes.HANDLE]),
-                (kernel32.WaitForSingleObject, wintypes.DWORD, [wintypes.HANDLE, wintypes.DWORD]),
-                (kernel32.GetCurrentThreadId, wintypes.DWORD, []),
-                (kernel32.CloseHandle, wintypes.BOOL, [wintypes.HANDLE]),
-                (user32.PostThreadMessageW, wintypes.BOOL, [wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]),
-                (user32.RegisterHotKey, wintypes.BOOL, [wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT]),
-                (user32.UnregisterHotKey, wintypes.BOOL, [wintypes.HWND, ctypes.c_int]),
-                (user32.MsgWaitForMultipleObjects, wintypes.DWORD,
-                 [wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE), wintypes.BOOL, wintypes.DWORD, wintypes.DWORD]),
-                (user32.PeekMessageW, wintypes.BOOL,
-                 [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT, wintypes.UINT]),
-                (user32.AllowSetForegroundWindow, wintypes.BOOL, [wintypes.DWORD])):
-            function.restype, function.argtypes = result, arguments
-        _WIN32 = (user32, kernel32)
+        _WIN32 = _native('user32', use_last_error=True), _native('kernel32', use_last_error=True)
     return _WIN32
 
 
@@ -7911,20 +7745,10 @@ class _WGCSession:
     def __enter__(self):
         import ctypes as C
         self.types = T = _win_abi_types()
-        self.combase = B = C.WinDLL('combase')
-        D = C.WinDLL('d3d11')
+        self.combase, D = _native('combase'), _native('d3d11')
         void, out = C.c_void_p, C.POINTER(C.c_void_p)
-        for function, restype, types in (
-                (B.RoInitialize, C.c_int32, [C.c_uint32]), (B.RoUninitialize, None, []),
-                (B.WindowsCreateString, C.c_int32, [C.c_wchar_p, C.c_uint32, out]),
-                (B.WindowsDeleteString, C.c_int32, [void]),
-                (B.RoGetActivationFactory, C.c_int32, [void, C.POINTER(T.GUID), out]),
-                (D.D3D11CreateDevice, C.c_int32, [void, C.c_int32, void, C.c_uint32,
-                 C.POINTER(C.c_int32), C.c_uint32, C.c_uint32, out, C.POINTER(C.c_int32), out]),
-                (D.CreateDirect3D11DeviceFromDXGIDevice, C.c_int32, [void, out])):
-            function.restype, function.argtypes = restype, types
         try:
-            self._check(B.RoInitialize(1))  # RO_INIT_MULTITHREADED, including S_FALSE
+            self._check(self.combase.RoInitialize(1))  # RO_INIT_MULTITHREADED, including S_FALSE
             self.started = True
             supported = self._factory('Windows.Graphics.Capture.GraphicsCaptureSession', 'IGraphicsCaptureSessionStatics')
             available = C.c_ubyte()
@@ -8016,10 +7840,7 @@ class _WGCSession:
 
 
 def _win_wgc_png(hwnd, timeout=1.5):
-    import ctypes as C
-    user = C.WinDLL('user32')
-    user.IsWindow.argtypes = user.IsIconic.argtypes = [C.c_void_p]
-    user.GetForegroundWindow.restype = C.c_void_p
+    user = _native('user32')
     if not hwnd or not user.IsWindow(hwnd) or user.IsIconic(hwnd) or user.GetForegroundWindow() != hwnd:
         return None
     with _WGCSession(hwnd) as session:
@@ -8123,10 +7944,8 @@ class _JsonPipe:
 
 def _windows_window_owner(hwnd, pid):
     import ctypes as C
-    user = C.WinDLL('user32')
-    user.GetWindowThreadProcessId.argtypes = [C.c_void_p, C.POINTER(C.c_uint32)]
     actual = C.c_uint32()  # stays 0 for a window that is gone
-    user.GetWindowThreadProcessId(hwnd, C.byref(actual))
+    _native('user32').GetWindowThreadProcessId(hwnd, C.byref(actual))
     return actual.value == pid
 
 
@@ -8369,9 +8188,7 @@ def _win_dpi():
     """
     try:
         import ctypes as C
-        user = C.WinDLL('user32')
-        user.SetThreadDpiAwarenessContext.argtypes = [C.c_void_p]
-        user.SetThreadDpiAwarenessContext.restype = C.c_void_p
+        user = _native('user32')
         if not user.SetThreadDpiAwarenessContext(C.c_void_p(-5)):  # UNAWARE_GDISCALED, Windows 10 1809+
             user.SetThreadDpiAwarenessContext(C.c_void_p(-1))  # UNAWARE: bitmap-scaled, same layout
     except (OSError, AttributeError):
@@ -8380,27 +8197,21 @@ def _win_dpi():
 
 def _win_place(root, x, y, width=None, height=None):
     """Native signed screen coordinates; Tk's negative geometry means distance from an edge."""
-    import ctypes as C
-    user = C.WinDLL('user32')
-    user.SetWindowPos.argtypes = [C.c_void_p, C.c_void_p, C.c_int, C.c_int, C.c_int, C.c_int, C.c_uint32]
     flags = 0x4 | 0x10 | (0x1 if width is None else 0)  # NOZORDER, NOACTIVATE, optionally NOSIZE
-    return bool(user.SetWindowPos(_win_hwnd(root), None, int(x), int(y), width or 0, height or 0, flags))
+    return bool(_native('user32').SetWindowPos(_win_hwnd(root), None, int(x), int(y), width or 0, height or 0, flags))
 
 
 def _win_managed_chrome(root):
     """Keep Tk managed/focusable, but retain the existing drawn palette without a native title bar."""
     import ctypes as C
-    user = C.WinDLL('user32')
+    user = _native('user32')
     wide = C.sizeof(C.c_void_p) == 8
     get = user.GetWindowLongPtrW if wide else user.GetWindowLongW
     put = user.SetWindowLongPtrW if wide else user.SetWindowLongW
-    get.argtypes, get.restype = [C.c_void_p, C.c_int], C.c_ssize_t
-    put.argtypes, put.restype = [C.c_void_p, C.c_int, C.c_ssize_t], C.c_ssize_t
     hwnd = _win_hwnd(root)
     # Retain WS_SYSMENU/managed ownership (Alt+F4), remove only the drawn non-client frame.
     put(hwnd, -16, get(hwnd, -16) & ~(0x00C00000 | 0x00040000))  # CAPTION, THICKFRAME
     put(hwnd, -20, get(hwnd, -20) & ~0x08000000)  # no WS_EX_NOACTIVATE
-    user.SetWindowPos.argtypes = [C.c_void_p, C.c_void_p, C.c_int, C.c_int, C.c_int, C.c_int, C.c_uint32]
     user.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x1 | 0x2 | 0x4 | 0x10 | 0x20)
     _win_dwm(hwnd)
     return hwnd
@@ -9428,12 +9239,7 @@ def _agent_process_identity(pid):
         return None
     if os.name == 'nt' and sys.platform == 'win32':
         import ctypes as C
-        kernel = C.WinDLL('kernel32', use_last_error=True)
-        kernel.OpenProcess.argtypes, kernel.OpenProcess.restype = [C.c_uint32, C.c_int, C.c_uint32], C.c_void_p
-        kernel.WaitForSingleObject.argtypes, kernel.WaitForSingleObject.restype = [C.c_void_p, C.c_uint32], C.c_uint32
-        kernel.GetProcessTimes.argtypes = [C.c_void_p, *([C.POINTER(C.c_uint64)] * 4)]
-        kernel.GetProcessTimes.restype = C.c_int
-        kernel.CloseHandle.argtypes, kernel.CloseHandle.restype = [C.c_void_p], C.c_int
+        kernel = _native('kernel32', use_last_error=True)
         handle = kernel.OpenProcess(0x101000, False, pid)  # QUERY_LIMITED_INFORMATION | SYNCHRONIZE
         if not handle:
             code = C.get_last_error()
@@ -9482,9 +9288,7 @@ def _agent_process_identity(pid):
                         ('tpgid', C.c_uint32), ('nice', C.c_int32),
                         ('start_sec', C.c_uint64), ('start_usec', C.c_uint64)]
 
-        library = C.CDLL('/usr/lib/libproc.dylib', use_errno=True)
-        library.proc_pidinfo.argtypes = [C.c_int, C.c_int, C.c_uint64, C.c_void_p, C.c_int]
-        library.proc_pidinfo.restype = C.c_int
+        library = _native(C.CDLL('/usr/lib/libproc.dylib', use_errno=True))
         info = BsdInfo()
         C.set_errno(0)
         count = library.proc_pidinfo(pid, 3, 0, C.byref(info), C.sizeof(info))  # PROC_PIDTBSDINFO
@@ -9844,17 +9648,12 @@ def _agent_downloads():
     if os.name == 'nt' and sys.platform == 'win32':
         import ctypes as C
         folder = _abi_guid('374de290-123f-4565-9164-39c4925e467b')
-        shell = C.WinDLL('shell32', use_last_error=True)
-        shell.SHGetKnownFolderPath.argtypes = [C.c_void_p, C.c_uint32, C.c_void_p, C.POINTER(C.c_wchar_p)]
-        shell.SHGetKnownFolderPath.restype = C.c_long
         result = C.c_wchar_p()
-        if shell.SHGetKnownFolderPath(C.byref(folder), 0, None, C.byref(result)) == 0:
+        if _native('shell32', use_last_error=True).SHGetKnownFolderPath(C.byref(folder), 0, None, C.byref(result)) == 0:
             try:
                 return str(Path(result.value))
             finally:
-                ole = C.WinDLL('ole32')
-                ole.CoTaskMemFree.argtypes = [C.c_void_p]
-                ole.CoTaskMemFree(C.cast(result, C.c_void_p))
+                _native('ole32').CoTaskMemFree(C.cast(result, C.c_void_p))
     if sys.platform.startswith('linux'):
         config_home = Path(os.environ.get('XDG_CONFIG_HOME', str(Path.home() / '.config')))
         try:
@@ -10327,12 +10126,7 @@ def _agent_codex_mdm_preflight():
     # its effective policy cannot be told from the plist files.
     import ctypes
     try:
-        cf = ctypes.CDLL('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation')
-        cf.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
-        cf.CFStringCreateWithCString.restype = ctypes.c_void_p
-        cf.CFPreferencesCopyAppValue.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-        cf.CFPreferencesCopyAppValue.restype = ctypes.c_void_p
-        cf.CFRelease.argtypes = [ctypes.c_void_p]
+        cf = _native(ctypes.CDLL('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation'))
         domain = cf.CFStringCreateWithCString(None, b'com.openai.codex', 0x08000100)
         if not domain:
             raise ValueError('MDM domain')
@@ -11289,12 +11083,7 @@ def _agent_write_toast_shortcut(path, target, arguments, working_directory):
     class PROPVARIANT(C.Structure):  # `text` starts a union of two pointers
         _fields_ = [('vt', C.c_uint16), ('reserved', C.c_uint16 * 3), ('text', C.c_void_p), ('rest', C.c_void_p)]
 
-    ole = C.WinDLL('ole32')
-    ole.CoInitializeEx.argtypes, ole.CoInitializeEx.restype = [C.c_void_p, C.c_uint32], C.c_int32
-    ole.CoUninitialize.argtypes, ole.CoUninitialize.restype = [], None
-    ole.CoCreateInstance.argtypes = [C.POINTER(GUID), C.c_void_p, C.c_uint32,
-                                     C.POINTER(GUID), C.POINTER(C.c_void_p)]
-    ole.CoCreateInstance.restype = C.c_int32
+    ole = _native('ole32')
     result = ole.CoInitializeEx(None, 2)  # COINIT_APARTMENTTHREADED
     if result < 0 and (result & 0xFFFFFFFF) != 0x80010106:  # an existing apartment is usable
         raise OSError('COM HRESULT 0x%08X' % (result & 0xFFFFFFFF))
@@ -13427,20 +13216,14 @@ def _agent_music_dpapi(data, protect):
         _fields_ = [('size', C.c_uint32), ('data', C.POINTER(C.c_ubyte))]
     raw = (C.c_ubyte * len(data)).from_buffer_copy(data)
     incoming, outgoing = Blob(len(data), C.cast(raw, C.POINTER(C.c_ubyte))), Blob()
-    crypt = C.WinDLL('crypt32', use_last_error=True)
+    crypt = _native('crypt32', use_last_error=True)
     function = crypt.CryptProtectData if protect else crypt.CryptUnprotectData
-    function.argtypes = [C.POINTER(Blob), C.c_void_p, C.POINTER(Blob), C.c_void_p,
-                         C.c_void_p, C.c_uint32, C.POINTER(Blob)]
-    function.restype = C.c_int
     if not function(C.byref(incoming), None, None, None, None, 1, C.byref(outgoing)):
         raise ValueError('Windows muzik anahtari kullaniciya ozel korunamadi/acilamadi.')
-    kernel = C.WinDLL('kernel32', use_last_error=True)
-    kernel.LocalFree.argtypes = [C.c_void_p]
-    kernel.LocalFree.restype = C.c_void_p
     try:
         return C.string_at(outgoing.data, outgoing.size)
     finally:
-        kernel.LocalFree(outgoing.data)
+        _native('kernel32', use_last_error=True).LocalFree(outgoing.data)
 
 
 def _agent_music_key(vault, state):
