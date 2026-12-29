@@ -161,12 +161,27 @@ def _heading_anchors(text):
 # A destination is <angle bracketed> (group 3: may hold parentheses, a title may follow) or bare
 # (group 4: one level of balanced parentheses), as CommonMark reads it: [a](Toplantı%20(eski).md).
 # \[ opens no link; after \\ or \! one does.
-MARKDOWN_LINK_PATTERN = re.compile(r"(?:(?<!\\)|(?<=(?<!\\)\\\\))(!?)\[([^\]\r\n]{1,500}|(?<=!\[))\]\("
+MARKDOWN_LINK_PATTERN = re.compile(r"(?:(?<!\\)|(?<=(?<!\\)\\\\))(!?)\[("
+                                   # One balanced bracket pair in a label, e.g. [![map](map.png)](guide.md).
+                                   r"[^\[\]\r\n]{0,500}\[[^\[\]\r\n]{0,500}\][^\[\]\r\n]{0,500}"
+                                   r"|[^\]\r\n]{1,500}|(?<=!\[))\]\("
                                    r"(?:[ \t]{0,500}<([^<>\r\n]{1,500})>"
                                    # an optional "title", 'title' or (title) after <...> may hold parentheses
                                    r"(?:[ \t]{1,500}(?:\"[^\"\r\n]{0,500}\"|'[^'\r\n]{0,500}'|\([^()\r\n]{0,500}\)))?"
                                    r"[ \t]{0,500}"
                                    r"|((?:[^()\r\n]|\([^()\r\n]{0,500}\)){1,500}))\)")
+
+
+def _markdown_matches(line):
+    for match in MARKDOWN_LINK_PATTERN.finditer(line):
+        if "](" in match[2]:
+            inner = MARKDOWN_LINK_PATTERN.search(match[2])
+            if inner:
+                yield inner
+                if not inner[1]:
+                    continue  # a link can wrap an image but not another link
+        if len(match[2]) <= 500:
+            yield match
 
 
 def _extract(text, *, wiki=True, markdown=True):
@@ -196,7 +211,7 @@ def _extract(text, *, wiki=True, markdown=True):
             wikilinks.append(link(match[0], file_target.strip(), heading.strip() if fragment else None,
                                   display.strip() if alias else None))
 
-        for match in MARKDOWN_LINK_PATTERN.finditer(line) if markdown else ():
+        for match in _markdown_matches(line) if markdown else ():
             if match.group(3) is not None:
                 target = match.group(3).strip()
             else:
