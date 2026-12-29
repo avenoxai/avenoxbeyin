@@ -216,6 +216,28 @@ class Flow(unittest.TestCase):
         self.assertEqual(run(_ask=lost),("failed",2))
         self.assertEqual(lost.call_count,2)
 
+    def test_a_period_can_recover_after_two_empty_scans(self):
+        now = datetime(2027, 1, 3, 12, 30, tzinfo=r.TZ)
+        view = dict(batch="notes-only", project="notes", messages=[], accepted=[], pending=[], rejected=[])
+        scope = dict(notes_scan=dict(eligible_passages=1, source_read_errors=0),
+                     chat_status="FileNotFoundError", messages_seen=0, eligible_messages=0)
+        note = dict(id="n1", date="2026-12-30", project="p1", text="Vana ölçümü tamamlandı.")
+        for mode in ("monthly", "weekly"):
+            notes = []
+            reader = MagicMock(stats=[dict(seconds=1)])
+            reader.ask.return_value = (dict(goals=[], events=[], patterns=[]) if mode=="monthly"
+                                       else dict(candidates=[], audit=[]))
+            sample = (notes, {"n1":{"path":"x.md"}}, view if mode=="weekly" else None, [], None, dict(scope))
+            with self.subTest(mode=mode), patch.object(r, "inputs", return_value=sample), \
+                 patch.object(r.notes_auto, "guard", return_value=True), patch.object(r.modelio, "Session", return_value=reader):
+                empty = [r.execute(mode, "run", now) for _ in range(2)]
+                reader.ask.assert_not_called()
+                notes.append(note)
+                later = r.execute(mode, "run", now)
+                self.assertEqual((later["status"], later["attempt"]), ("ok", 1))
+                self.assertEqual([item["attempt"] for item in empty], [0, 0])
+                reader.ask.assert_called_once()
+
     def test_blocked_repair_still_counts_the_first_paid_turn(self):
         notes = [dict(id="n1", date="2026-12-10", project="p1", text="İkinci sera için ölçüm tamamlandı.")]
         view = dict(batch="notes-only", project="notes", messages=[], accepted=[], pending=[], rejected=[])
