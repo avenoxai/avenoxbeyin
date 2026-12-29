@@ -632,7 +632,7 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
         return (record['id'] not in known and not source.startswith(store.STRICT_EXCLUDE)
                 and not (exclude_prefixes and _path_key(source).startswith(exclude_prefixes)))
 
-    from beyin_v3_evidence import loose_passages, loose_delivery, card_excerpt as passage_card
+    from beyin_v3_evidence import loose_passages, loose_delivery, delivered_size, card_excerpt as passage_card
     wider = dict(getattr(context, 'wider', {}))
     evidence = dict(getattr(context, 'evidence', {}))
 
@@ -798,12 +798,14 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
         return context
     if not _fresh(store, records) or client.inspect_config(store.state_dir) != mode:
         return context
-    # Deliver the opening first, then the match if it fits.
+    # Deliver the opening first, then the match. Rescued notes share what the strict ones and the envelope leave.
+    room = budget_chars - 200 - sum(delivered_size(r) for r in keep if r['id'] in known)
+    share = room // max(1, min(AUTO_LIMIT, sum(r['id'] not in known for r in keep)))
     for i, record in enumerate(keep):
         ident = record['id']
         if ident in known:
             continue
-        narrow, broad, ref = loose_delivery(current[ident], evidence[ident], query)
+        narrow, broad, ref = loose_delivery(current[ident], evidence[ident], query, share)
         keep[i] = narrow
         evidence[ident] = ref
         wider.pop(ident, None)

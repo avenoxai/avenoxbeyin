@@ -43,6 +43,47 @@ class RescueTest(EvidenceFixture):
         _, _, ranges = self.shown(self.rescued(RESTORE, self.MARKER), 4100, self.OPENING, self.MARKER, condition)
         self.assertEqual(len(ranges), 2)
 
+    def share_the_envelope(self, count, folder, line):
+        for n in range(count):
+            self.note(f'guide-{n}', f'Restore profile {n}. ' + line * 240 +
+                      f'\n\n## Recovery\n\n{self.MARKER} Lever {n}.', source=f'{folder}guide-{n}.md')
+        text, delivered = rt.render_context(self.rescued(RESTORE, self.MARKER), 5000)
+        self.assertLessEqual(len(text), 5000)
+        self.assertGreater(len(text), 4000)  # what the matches leave free still goes to the openings
+        self.assertEqual(len(delivered['records']), count)
+        for n in range(count):
+            self.assertIn(f'Restore profile {n}.', text)
+            self.assertIn(f'{self.MARKER} Lever {n}.', text)
+
+    def test_every_rescued_note_keeps_its_match_when_they_share_the_envelope(self):
+        self.share_the_envelope(4, '', 'Unrelated background. ')
+
+    def test_long_paths_and_escaped_lines_do_not_push_the_match_out(self):
+        self.share_the_envelope(2, 'projects/' + 'long-name/' * 12, '- a "quoted" line\n')
+
+    def test_rescued_notes_share_what_the_strict_ones_leave(self):
+        self.note('strict', f'# {RESTORE}\n\n{RESTORE} {self.MARKER}')
+        for n in range(2):
+            self.note(f'guide-{n}', f'Restore profile {n}. ' + 'Unrelated background. ' * 240 +
+                      f'\n\n## Recovery\n\n{self.MARKER} Lever {n}.')
+        local = self.local(RESTORE)
+        self.assertEqual([r['id'] for r in local['records']], ['strict'])
+        text, delivered = rt.render_context(self.judge(RESTORE, local, self.MARKER), 5000)
+        self.assertEqual(len(delivered['records']), 3)
+        self.assertGreater(len(text), 4000)
+        for n in range(2):
+            self.assertIn(f'{self.MARKER} Lever {n}.', text)
+
+    def test_a_long_note_beside_short_ones_keeps_its_usual_opening(self):
+        self.note('guide-0', 'Restore profile 0. ' + 'Unrelated background. ' * 200 + f'\n\n## Recovery\n\n{self.MARKER}')
+        for n in range(1, 4):
+            self.note(f'guide-{n}', f'Restore profile {n}. {self.MARKER}')
+        text, delivered = rt.render_context(self.rescued(RESTORE, self.MARKER), 5000)
+        self.assertEqual(len(delivered['records']), 4)
+        long = next(r['text'] for r in delivered['records'] if r['id'] == 'guide-0')
+        self.assertIn(self.MARKER, long)
+        self.assertGreater(len(long), 2800)
+
     def test_rescued_loose_source_keeps_opening_and_matching_tail(self):
         source = self.guide(self.MARKER)['text']
         result = self.rescued(RESTORE, self.MARKER)
