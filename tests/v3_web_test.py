@@ -579,6 +579,7 @@ class WebPrivacyTest(WebFixture):
         self.write('notes/sehir.md', f'---\nid: tr-sehir\ntitle: Sube\n---\n{intro}Şehir merkezi şubesi açılış saati 09:00.\n')
         self.write('notes/ozet.md', f'---\nid: tr-ozet\ntitle: Rapor\n---\n{intro}Öğle özeti ve güncelleme planı burada.\n')
         self.write('notes/istanbul.md', f'---\nid: tr-istanbul\ntitle: Ofis\n---\n' + ('İstanbul ' * 40) + 'Kızıltoprak şubesi.\n')
+        self.write('notes/ev.md', f'---\nid: tr-ev\ntitle: Ev\n---\nKiraz reçeli. {intro}Aylık kira 18.500 TL.\n')
         self.core.run('sync')
         for query, expected_id, expected_text in (
             ('ISIK', 'tr-isik', 'Işık sensörü'),
@@ -587,6 +588,10 @@ class WebPrivacyTest(WebFixture):
             ('ozet', 'tr-ozet', 'Öğle özeti'),
             ('guncelleme', 'tr-ozet', 'güncelleme planı'),
             ('kiziltoprak', 'tr-istanbul', 'Kızıltoprak şubesi'),
+            ('sensorler', 'tr-isik', 'Işık sensörü'),  # found by its root, so shown there too
+            ('subesinde', 'tr-sehir', 'Şehir merkezi şubesi'),
+            ('kiram', 'tr-ev', 'Aylık kira'),
+            ('kiranin', 'tr-ev', 'Aylık kira'),
         ):
             hits = {item['id']: item['ozet'] for item in self.search(query)}
             self.assertIn(expected_text, hits[expected_id], query)
