@@ -380,6 +380,27 @@ class DateTest(Base):
                 self.assertEqual(stored.get('completed_at'), '2026-03-04' if name == 'written' else None)
         self.assertEqual(self.counted(), ({'2026-03': 1, '2026-04': 1}, 2))
 
+    def test_creation_and_refresh_compare_the_local_day_of_an_offset_timestamp(self):
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls.fromisoformat('2027-01-01T00:30:00+03:00').astimezone(tz)
+
+            def astimezone(self, tz=None):
+                return super().astimezone(tz or timezone(timedelta(hours=3)))
+
+        today = '2027-01-01'
+        with patch('beyin_v3_sync.datetime', Clock):
+            for name, stamp, same_day in (('utc', '2026-12-31T21:15:00Z', True),
+                                          ('east', '2027-01-01T00:15:00+05:00', False),
+                                          ('local', '2027-01-01T00:15:00', True)):
+                created = self.create(f'tasks/{name}.md', id=name, status='done', created_at=stamp, updated_at=stamp)
+                with self.subTest(created_at=stamp):
+                    self.assertEqual(created.get('completed_at'), today if same_day else None)
+                with self.subTest(updated_at=stamp):
+                    updated = self.update(1, name, status='waiting')
+                    self.assertEqual(updated['updated_at'], stamp if same_day else today)
+
     def test_task_create_dates_only_a_task_that_starts_and_ends_today(self):
         new = self.create(status='done')
         self.assertEqual(new['completed_at'], new['created_at'])
