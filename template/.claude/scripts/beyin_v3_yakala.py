@@ -64,6 +64,7 @@ STATUSES = ('bekliyor', 'cikarildi', 'islendi', 'hata', 'ajanda', 'onay-bekliyor
 # A new capture of the same source keeps these states: a bulk `isle` would replace `.ham/<id>.md`.
 # The user reprocesses the card by name (`yakala isle <id>`).
 DONE_STATUSES = ('cikarildi', 'islendi', 'hata')
+_QUIET = {'stdin': subprocess.DEVNULL, 'stdout': subprocess.DEVNULL, 'stderr': subprocess.DEVNULL}
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 
 
@@ -291,6 +292,11 @@ def _structure(**fields):
             return field
         return kinds[field[-1]] * int(field[:-1]) if field[1:] else kinds[field]
     return type('Structure', (C.Structure,), {'_fields_': [(name, kind(field)) for name, field in fields.items()]})
+
+
+def _native_windows():
+    """Whether Windows' own calls exist here: the tests also walk the Windows branches on other systems."""
+    return os.name == 'nt' and sys.platform == 'win32'
 
 
 def _native(library, **options):
@@ -1070,6 +1076,11 @@ def _lf(text):
     return text.replace('\r\n', '\n').replace('\r', '\n')
 
 
+def _vault_path(vault, path):
+    """How cards, links and records name a file: relative to the vault, with forward slashes."""
+    return path.relative_to(vault).as_posix()
+
+
 def _card_text(path):
     return _lf(_card_snapshot(path).decode('utf-8-sig'))
 
@@ -1302,7 +1313,7 @@ def _capture_lock_path(vault):
 def _WindowsCommitLock(vault):
     """Serialise local card commits; never hold this lock during browser/network/model work."""
     with _CAPTURE_LOCK:
-        if os.name == 'nt' and sys.platform == 'win32':
+        if _native_windows():
             import hashlib
             K = _native('kernel32', use_last_error=True)
             name = hashlib.sha256(str(Path(vault).resolve()).casefold().encode('utf-8')).hexdigest()
@@ -1372,7 +1383,7 @@ def capture(vault, url=None, text=None, files=(), why='', app=None, title=None, 
             checked = []
             for card in existing:
                 if capture_id in _capture_ids(card['meta']):
-                    return dict(status='ayni_yakalama', id=card['id'], path=card['path'].relative_to(vault).as_posix())
+                    return dict(status='ayni_yakalama', id=card['id'], path=_vault_path(vault, card['path']))
                 checked.append(card)
             existing = checked
         return _capture(Path(vault), folder, existing, url, text, files, why, app, title, tool,
@@ -1490,7 +1501,7 @@ def _capture(vault, folder, existing, url, text, files, why, app, title, tool, c
         _forget_copies(vault / item for item in copied)
         raise
     if not card:
-        return {'status': 'yakalandi', 'id': path.stem, 'kaynak_turu': kind, 'path': path.relative_to(vault).as_posix()}
+        return {'status': 'yakalandi', 'id': path.stem, 'kaynak_turu': kind, 'path': _vault_path(vault, path)}
     result = {'status': 'mevcut_karta_eklendi', 'id': card['id'], 'path': str(path.relative_to(vault)),
               'durum': meta.get('durum')}
     if result['durum'] in DONE_STATUSES:
@@ -1586,7 +1597,7 @@ def _capture_files(vault, folder, files):
                 with writer:
                     shutil.copyfileobj(reader, writer)
             shutil.copystat(source, target)
-            copied.append(target.relative_to(vault).as_posix())
+            copied.append(_vault_path(vault, target))
         return copied
     except BaseException:
         _forget_copies([Path(vault) / item for item in copied] + ([target] if target else []))
@@ -2411,6 +2422,45 @@ _BLOCKS = frozenset(('address', 'article', 'blockquote', 'dd', 'details', 'div',
                      'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'main', 'ol', 'p', 'pre', 'section', 'summary', 'ul'))
 
 
+@functools.cache  # html.parser is loaded only when a page is read
+def _page_parser():
+    from html.parser import HTMLParser
+
+    class Page(HTMLParser):
+        """What the page readers share: the page's own title, and table rows with a mark between their cells."""
+        svg = 0
+
+        def __init__(self):
+            super().__init__(convert_charrefs=True)
+            self.parts, self.title, self.in_title, self.row_open = [], '', False, False
+
+        def open_title(self, tag):
+            if tag == 'title' and not self.svg and not self.title:  # an inline SVG icon has its own <title>
+                self.in_title = True
+
+        def open_row(self, tag, shown=True):
+            if tag == 'tr':
+                self.parts.append(_ROW)
+                self.row_open = False
+            elif tag in ('td', 'th') and shown:
+                if self.row_open:
+                    self.parts.append(_CELL)  # between cells, as in DOCX tables
+                self.row_open = True
+
+        def handle_endtag(self, tag):
+            if tag == 'table':
+                self.parts.append(_ROW)
+            if tag == 'title':
+                self.in_title = False
+
+        def name(self, data):
+            """Keep text of the title; False for text of the page."""
+            if self.in_title and (self.title or not data.isspace()):  # a blank <title> names nothing
+                self.title += data
+            return self.in_title
+    return Page
+
+
 def _table_text(parts):
     lines = []
     for row in ''.join(parts).split(_ROW):
@@ -2434,17 +2484,12 @@ _KEPT = str.maketrans('\x01\x02', ' \t')
 
 def via_stdlib(url, info=None):
     """Plain HTML fallback when the helper cannot extract a page."""
-    from html.parser import HTMLParser
-
-    class Text(HTMLParser):
+    class Text(_page_parser()):
         skip = {'script', 'style', 'nav', 'footer', 'noscript', 'svg', 'select', 'aside'}
-        svg = 0
 
         def __init__(self):
             super().__init__()
-            self.parts, self.size, self.depth, self.title, self.in_title = [], 0, 0, '', False
-            self.row_open = False
-            self.pre = 0
+            self.size, self.depth, self.pre = 0, 0, 0
             # A rejected form rolls back both parts and size to its opening tag.
             self.forms = []
             self.login = False  # a password box outside every form
@@ -2501,19 +2546,12 @@ def via_stdlib(url, info=None):
                 self.depth += 1
             if tag == 'svg':
                 self.svg += 1
-            if tag == 'title' and not self.svg and not self.title:  # an inline SVG icon has its own <title>
-                self.in_title = True
+            self.open_title(tag)
             if tag == 'pre':
                 self.pre += 1
             if tag in ('p', 'br', 'li', 'h1', 'h2', 'h3', 'h4', 'div', 'section', 'article'):
                 self.parts.append('\n')
-            if tag == 'tr':
-                self.parts.append(_ROW)
-                self.row_open = False
-            elif tag in ('td', 'th') and not self.depth:
-                if self.row_open:
-                    self.parts.append(_CELL)  # between cells, as in DOCX tables
-                self.row_open = True
+            self.open_row(tag, not self.depth)
 
         def handle_endtag(self, tag):
             if tag in _BLOCKS:
@@ -2524,20 +2562,14 @@ def via_stdlib(url, info=None):
                 self.regions -= 1
             if (tag in self.skip or tag == 'header' and self.headers and self.headers.pop()) and self.depth:
                 self.depth -= 1
-            if tag == 'table':
-                self.parts.append(_ROW)
+            super().handle_endtag(tag)
             if tag == 'svg' and self.svg:
                 self.svg -= 1
-            if tag == 'title':
-                self.in_title = False
             if tag == 'pre' and self.pre:
                 self.pre -= 1
 
         def handle_data(self, data):
-            if self.in_title:
-                if self.title or not data.isspace():  # a blank <title> names nothing
-                    self.title += data
-            elif not self.depth:
+            if not self.name(data) and not self.depth:
                 self.parts.append(data.translate(_KEEP) if self.pre else data)
                 self.size += len(' '.join(data.split()))
 
@@ -2596,13 +2628,13 @@ def _clipper_text(vault, card):
     rest = clipped[pointer.end():].strip()
     raw = card['path'].parent / RAW / (card['id'] + '.md')
     try:
-        if pointer.group(1) != raw.relative_to(vault).as_posix() or raw.is_symlink() or not raw.is_file():
+        if pointer.group(1) != _vault_path(vault, raw) or raw.is_symlink() or not raw.is_file():
             return '', None
         stored = raw.read_text(encoding='utf-8').replace('\r\n', '\n')
     except (OSError, ValueError):
         return '', None
     head = stored.split('\n---\n', 1)[0] + '\n'
-    kart = card['path'].relative_to(vault).as_posix()
+    kart = _vault_path(vault, card['path'])
     boundary = re.search(r'^<!-- yakala-kaynak:([0-9a-f]{32}):baslangic -->\n', stored, re.M)
     # Older JSON paths can contain unescaped NEL, U+2028 and U+2029.
     if not boundary or not any('\nkart: ' + form + '\n' in head
@@ -2991,8 +3023,8 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
             notice = 'Kaynakta gecersiz Unicode bulundu; eslesmeyen karakterler � ile degistirildi.'
             info['uyari'], note = _notes(info.get('uyari'), notice), _notes(note, notice)
         raw = card['path'].parent / RAW / (card['id'] + '.md')
-        raw_rel = raw.relative_to(vault).as_posix()
-        entry = {'id': card['id'], 'kart': card['path'].relative_to(vault).as_posix(),
+        raw_rel = _vault_path(vault, raw)
+        entry = {'id': card['id'], 'kart': _vault_path(vault, card['path']),
                  'kaynak_turu': meta.get('kaynak_turu'), 'baslik': meta.get('baslik'),
                  'neden': _section(body, 'Neden'), 'url': meta.get('url')}
         extras, local = _extra_urls(meta.get('url'), _stored_list(meta.get('ek_urller')) +
@@ -3730,6 +3762,13 @@ WIN_DOCUMENT_BROWSERS = WIN_GECKO | WIN_DOCUMENT_CHROMIUM | {'opera'}
 ADDRESS_TIMEOUT = 1.0  # seconds; a cold first read takes ~0.5 s, a hung browser must not hold the listener longer
 
 
+def _hresult(code):
+    """Raise for a failed HRESULT; only the class of the error ever leaves a reader."""
+    if code < 0:
+        raise OSError('COM HRESULT 0x%08X' % (code & 0xffffffff))
+    return code
+
+
 def _com_call(obj, slot, *args, result='i'):
     """Call one slot of a COM interface's vtable (IUnknown takes 0-2); a failed HRESULT ('i') raises OSError.
 
@@ -3743,9 +3782,7 @@ def _com_call(obj, slot, *args, result='i'):
     types = [kinds.get(type(arg), type(arg)) for arg in args]
     table = C.cast(obj, C.POINTER(C.POINTER(C.c_void_p))).contents
     returned = C.WINFUNCTYPE(_c_kinds()[result], C.c_void_p, *types)(table[slot])(obj, *args)
-    if result == 'i' and returned < 0:
-        raise OSError('COM HRESULT 0x%08X' % (returned & 0xffffffff))
-    return returned
+    return _hresult(returned) if result == 'i' else returned
 
 
 class _UIAutomation:
@@ -4534,8 +4571,6 @@ def _win_window_png(hwnd):
     import ctypes
     from ctypes import wintypes
     user32, gdi32, handle = _native('user32'), _native('gdi32'), ctypes.c_void_p
-    bitmap_header = _structure(size='I', width='i', height='i', planes='H', bits='H', compression='I', image='I', xppm='i',
-                               yppm='i', used='I', important='I')
     if not hwnd or user32.IsIconic(hwnd) or user32.GetForegroundWindow() != hwnd:
         return None
     previous = None
@@ -4561,11 +4596,11 @@ def _win_window_png(hwnd):
         restored = gdi32.SelectObject(memory, old)
         if not restored or restored == handle(-1).value or not copied or user32.GetForegroundWindow() != hwnd:
             return None
-        header = bitmap_header(size=40, width=width, height=-height, planes=1, bits=32)  # top-down rows
+        header = ctypes.create_string_buffer(_dib_header(width, height), 40)
         pixels = ctypes.create_string_buffer(width * height * 4)
-        if gdi32.GetDIBits(memory, bitmap, 0, height, pixels, ctypes.byref(header), 0) != height:
+        if gdi32.GetDIBits(memory, bitmap, 0, height, pixels, header, 0) != height:
             return None
-        return dib_to_png(bytes(header) + pixels.raw)
+        return dib_to_png(header.raw + pixels.raw)
     finally:
         if memory:
             gdi32.DeleteDC(memory)  # also deselects the bitmap if restoration failed
@@ -4643,13 +4678,16 @@ def _clipboard_sequence():
     return _native('user32').GetClipboardSequenceNumber() or None
 
 
+def _clipboard_seen(vault, state):
+    return Path(state or resolve_state(Path(vault))) / 'yakala' / 'pano-sira.txt'
+
+
 def clipboard_fresh(vault, number, state=None, baseline=None, generation=None):
     """A listener restart creates a new baseline; cancellation never changes consumed state."""
     if not number:
         return False
     try:
-        path = Path(state or resolve_state(Path(vault))) / 'yakala' / 'pano-sira.txt'
-        stored = json.loads(path.read_text(encoding='ascii'))
+        stored = json.loads(_clipboard_seen(vault, state).read_text(encoding='ascii'))
     except (OSError, ValueError):
         stored = None
     if generation:
@@ -4663,7 +4701,7 @@ def _clipboard_saved(vault, number, state=None, generation=None):
     if not number:
         return
     with suppress(OSError):
-        path = Path(state or resolve_state(Path(vault))) / 'yakala' / 'pano-sira.txt'
+        path = _clipboard_seen(vault, state)
         path.parent.mkdir(parents=True, exist_ok=True)
         value = dict(sequence=number, generation=generation) if generation else number
         _atomic_text(path, json.dumps(value, ensure_ascii=True))
@@ -5010,15 +5048,13 @@ def _win_escape_guard(root, popup, source, dismiss):
     import ctypes
     user32 = _native('user32', use_last_error=True)
     callback_type = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int, ctypes.c_size_t, ctypes.c_ssize_t)
-    pressed, hook = threading.Event(), None
-    active = {'on': True}
-    modifiers = set()
+    pressed, hook, active, modifiers = threading.Event(), None, True, set()
     modifier_groups = ((0x10, 0xA0, 0xA1), (0x11, 0xA2, 0xA3), (0x12, 0xA4, 0xA5), (0x5B, 0x5C))
     modifier_keys = {key for group in modifier_groups for key in group}
 
     @callback_type
     def callback(code, message, data):
-        if code >= 0 and active['on'] and message in (0x100, 0x101, 0x104, 0x105):
+        if code >= 0 and active and message in (0x100, 0x101, 0x104, 0x105):
             event = ctypes.cast(data, ctypes.POINTER(ctypes.c_uint32))  # KBDLLHOOKSTRUCT DWORD fields
             key, down = event[0], message in (0x100, 0x104)
             if key in modifier_keys:
@@ -5050,15 +5086,15 @@ def _win_escape_guard(root, popup, source, dismiss):
                 modifiers.add(key)
 
     def stop():
-        nonlocal hook
-        active['on'] = False
+        nonlocal hook, active
+        active = False
         if hook:
             user32.UnhookWindowsHookEx(hook)
             hook = None
         _ = callback  # keep the native callback alive through unhook
 
     def check():
-        if not active['on']:
+        if not active:
             return
         if pressed.is_set():
             stop()
@@ -6050,6 +6086,12 @@ def _png_chunk(kind, body):
     return len(body).to_bytes(4, 'big') + kind + body + zlib.crc32(body, zlib.crc32(kind)).to_bytes(4, 'big')
 
 
+def _dib_header(width, height, size=0):
+    """BITMAPINFOHEADER of 32-bit rows, top row first."""
+    import struct
+    return struct.pack('<IiiHHIIiiII', 40, width, -height, 1, 32, 0, size, 0, 0, 0, 0)
+
+
 def dib_to_png(data, level=2):
     """Convert packed 24/32-bit DIBs to opaque PNG. Screen grabs often have a zero fourth byte."""
     import struct
@@ -6918,7 +6960,7 @@ _MAC_FALLBACK_SCRIPT = ('return text returned of (display dialog (item 1 of argv
 
 
 def _popup_fallback(vault, context, state=None):
-    if os.name == 'nt' and sys.platform == 'win32':
+    if _native_windows():
         return {'status': 'vazgecildi'}  # no dialog to confirm with: a found page or window is never saved unasked
     why = ''
     url, files, text = context.get('url'), context.get('dosyalar') or [], context.get('metin') or ''
@@ -7363,7 +7405,7 @@ class _OwnedProcess:
         self.process = self.kernel = self.job = None
         allow_breakaway = options.pop('allow_breakaway', False)
         try:
-            native = os.name == 'nt' and sys.platform == 'win32'
+            native = _native_windows()
             if native:
                 self.kernel, self.job = _windows_job(allow_breakaway=allow_breakaway)
             flags = options.pop('creationflags', 0) | (NO_WINDOW | 4 if native else 0)
@@ -7579,9 +7621,7 @@ class _ComScope:
 
     def out(self, closable=False):
         import ctypes as C
-        pointer = C.c_void_p()
-        self.items.append((pointer, closable))
-        return pointer
+        return self.own(C.c_void_p(), closable)
 
     def own(self, pointer, closable=False):
         self.items.append((pointer, closable))
@@ -7635,9 +7675,9 @@ class _WGCSession:
         string = C.c_void_p()
         out = self.scope.out()
         try:
-            self._check(self.combase.WindowsCreateString(name, len(name), C.byref(string)))
+            _hresult(self.combase.WindowsCreateString(name, len(name), C.byref(string)))
             guid = _abi_guid(WGC_IIDS[iid])
-            self._check(self.combase.RoGetActivationFactory(string, C.byref(guid), C.byref(out)))
+            _hresult(self.combase.RoGetActivationFactory(string, C.byref(guid), C.byref(out)))
             if not out:
                 raise OSError('NULL activation factory')
             return out
@@ -7645,17 +7685,12 @@ class _WGCSession:
             if string:
                 self.combase.WindowsDeleteString(string)
 
-    @staticmethod
-    def _check(hr):
-        if hr < 0:
-            raise OSError('WGC HRESULT 0x%08X' % (hr & 0xffffffff))
-
     def __enter__(self):
         import ctypes as C
         self.types = T = _win_abi_types()
         self.combase, D = _native('combase'), _native('d3d11')
         try:
-            self._check(self.combase.RoInitialize(1))  # RO_INIT_MULTITHREADED, including S_FALSE
+            _hresult(self.combase.RoInitialize(1))  # RO_INIT_MULTITHREADED, including S_FALSE
             self.started = True
             supported = self._factory('Windows.Graphics.Capture.GraphicsCaptureSession', 'IGraphicsCaptureSessionStatics')
             available = C.c_ubyte()
@@ -7664,11 +7699,11 @@ class _WGCSession:
                 raise OSError('WGC unsupported')
             self.device, self.context = self.scope.out(), self.scope.out()
             level = C.c_int32()
-            self._check(D.D3D11CreateDevice(None, 1, None, 0x20, None, 0, 7,
+            _hresult(D.D3D11CreateDevice(None, 1, None, 0x20, None, 0, 7,
                                            C.byref(self.device), C.byref(level), C.byref(self.context)))
             dxgi = self.scope.own(_abi_query(self.device, WGC_IIDS['IDXGIDevice']))
             inspectable = self.scope.out()
-            self._check(D.CreateDirect3D11DeviceFromDXGIDevice(dxgi, C.byref(inspectable)))
+            _hresult(D.CreateDirect3D11DeviceFromDXGIDevice(dxgi, C.byref(inspectable)))
             self.rt_device = self.scope.own(_abi_query(inspectable, WGC_IIDS['IDirect3DDevice']), True)
             interop = self._factory('Windows.Graphics.Capture.GraphicsCaptureItem', 'IGraphicsCaptureItemInterop')
             self.item = self.scope.out()
@@ -7692,7 +7727,6 @@ class _WGCSession:
 
     def capture(self, timeout):
         import ctypes as C
-        import struct
         T = self.types
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
@@ -7726,8 +7760,7 @@ class _WGCSession:
                     pixels = _mapped_rows(mapped.pData, mapped.RowPitch, size.width, size.height, desc.Width, desc.Height)
                 finally:
                     _com_call(self.context, WGC_SLOTS['Unmap'], staging, 0, result='v')
-                header = struct.pack('<IiiHHIIiiII', 40, size.width, -size.height, 1, 32, 0, len(pixels), 0, 0, 0, 0)
-                return dib_to_png(header + pixels)
+                return dib_to_png(_dib_header(size.width, size.height, len(pixels)) + pixels)
         return None
 
     def close(self):
@@ -8210,30 +8243,28 @@ def _collect_windows(context, vault, state, cancel=None):
 def _windows_prepare(root, context, vault, state, session=None):
     """Keep the hidden Tk message pump/Esc alive while bounded source reads are in flight."""
     cancel = session.cancel if session else threading.Event()
-    done, box = threading.Event(), {}
-    stop = [lambda: None]
+    done, value = threading.Event(), None
+    stop = lambda: None
 
     def dismiss():
         cancel.set()
         root.quit()
 
     def guard(source):
-        stop[0]()
-        try:
-            stop[0] = _win_escape_guard(root, _win_hwnd(root), source, dismiss)
-        except Exception:
-            stop[0] = lambda: None
+        nonlocal stop
+        stop()
+        stop = lambda: None
+        with suppress(Exception):
+            stop = _win_escape_guard(root, _win_hwnd(root), source, dismiss)
     guard(session.source if session else context.get('hwnd'))
     if session:
         session.focus, session.dismiss = guard, dismiss
 
     def read():
-        try:
-            box['value'] = _collect_windows(context, vault, state, cancel)
-        except Exception:
-            box['value'] = None
-        finally:
-            done.set()
+        nonlocal value
+        with suppress(Exception):
+            value = _collect_windows(context, vault, state, cancel)
+        done.set()
 
     def check():
         if done.is_set() or cancel.is_set():
@@ -8244,7 +8275,7 @@ def _windows_prepare(root, context, vault, state, session=None):
     worker.start()
     root.after(10, check)
     root.mainloop()
-    stop[0]()
+    stop()
     if session:
         session.focus = session.dismiss = None
     if not done.is_set():
@@ -8252,11 +8283,10 @@ def _windows_prepare(root, context, vault, state, session=None):
     if cancel.is_set():
         # Readers own no persistent temp files; listener also owns this process's TEMP tree.
         worker.join(timeout=2.5)
-        result = box.get('value') or {}
-        _image_done(result.get('image'))
-        _image_done(result.get('shot'))
+        for picture in ('image', 'shot'):
+            _image_done((value or {}).get(picture))
         return None
-    return box.get('value')
+    return value
 
 
 def warm_popup(vault, state, instance):
@@ -8527,12 +8557,21 @@ def _windows_listener_link(vault):
     return _windows_dirs()[2] / (WIN_LISTENER + ' ' + _windows_digest(vault)[:8] + '.lnk')
 
 
+@contextmanager
+def _windows_named(kind, name, access=0x00100000):  # SYNCHRONIZE
+    """An existing named 'Mutex' or 'Event' of this logon session; None when nobody holds one."""
+    kernel32 = _win32()[1]
+    handle = getattr(kernel32, 'Open' + kind + 'W')(access, False, name)
+    try:
+        yield handle
+    finally:
+        if handle:
+            kernel32.CloseHandle(handle)
+
+
 def _windows_listener_running(vault):
-    _user32, kernel32 = _win32()
-    handle = kernel32.OpenMutexW(0x00100000, False, _windows_mutex(vault))  # SYNCHRONIZE
-    if handle:
-        kernel32.CloseHandle(handle)
-    return bool(handle)
+    with _windows_named('Mutex', _windows_mutex(vault)) as handle:
+        return bool(handle)
 
 
 def _windows_listener_ok(vault, process, timeout=8.0):
@@ -8549,14 +8588,8 @@ def _windows_listener_ok(vault, process, timeout=8.0):
 
 
 def _windows_listener_ready(vault):
-    _user32, kernel32 = _win32()
-    handle = kernel32.OpenEventW(0x00100000, False, _windows_ready_event(vault))  # SYNCHRONIZE
-    if not handle:
-        return False
-    try:
-        return kernel32.WaitForSingleObject(handle, 0) == 0
-    finally:
-        kernel32.CloseHandle(handle)
+    with _windows_named('Event', _windows_ready_event(vault)) as handle:
+        return bool(handle) and _win32()[1].WaitForSingleObject(handle, 0) == 0
 
 
 def _windows_stop_listener(vault=None, timeout=5.0):
@@ -8566,22 +8599,18 @@ def _windows_stop_listener(vault=None, timeout=5.0):
     """
     if vault is not None and not _windows_listener_running(vault):
         return
-    _user32, kernel32 = _win32()
     name = _windows_stop_event()
-    event = kernel32.OpenEventW(0x0002, False, name)  # EVENT_MODIFY_STATE
-    if not event:
-        return
-    signalled = kernel32.SetEvent(event)
-    kernel32.CloseHandle(event)
-    if not signalled:
-        raise OSError('Yakala dinleyicisine durdurma istegi iletilemedi.')
+    with _windows_named('Event', name, 0x0002) as event:  # EVENT_MODIFY_STATE
+        if not event:
+            return
+        if not _win32()[1].SetEvent(event):
+            raise OSError('Yakala dinleyicisine durdurma istegi iletilemedi.')
     # The event lives while the listener holds it; once it is gone the next listener may start.
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        event = kernel32.OpenEventW(0x00100000, False, name)  # SYNCHRONIZE
-        if not event:
-            return
-        kernel32.CloseHandle(event)
+        with _windows_named('Event', name) as event:
+            if not event:
+                return
         time.sleep(0.05)
     raise TimeoutError('Yakala dinleyicisi zamaninda durmadi; kurulum degistirilmedi.')
 
@@ -8832,13 +8861,13 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
         left = [card for card in cards(vault, folder=vault / previous) if card['meta'].get('durum') != 'islendi']
     # A real folder inside the vault, no link on the way, or _LinkedFolder before the hotkey is touched.
     folder = _confined_folder(vault, vault / inbox_rel)
-    if hotkey and os.name == 'nt' and sys.platform == 'win32':
+    if hotkey and _native_windows():
         _windows_stop_listener()
     template = folder / (TEMPLATE_NAME.replace(' ', '-').lower() + '-web-clipper.json')
     # Replaced, never written through: a link planted under this name is swapped for the file.
     _atomic_text(template, json.dumps(clipper_template(inbox_rel), ensure_ascii=False, indent='\t') + '\n')
     script = Path(__file__).resolve()
-    done = {'status': 'kuruldu', 'klasor': inbox_rel, 'web_clipper_sablonu': template.relative_to(vault).as_posix(),
+    done = {'status': 'kuruldu', 'klasor': inbox_rel, 'web_clipper_sablonu': _vault_path(vault, template),
             'kisayol': None, 'gonder_menusu': False, 'skill': []}
     if left:
         done.update(onceki_klasor=previous, onceki_klasorde_kalan=len(left))
@@ -8849,7 +8878,7 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
     if (vault / 'beyin.py').is_file():
         prefix = 'python3 beyin.py yakala'
     elif vault in script.parents:
-        prefix = 'python3 ' + _shell_arg(script.relative_to(vault).as_posix()) + ' --vault .'
+        prefix = 'python3 ' + _shell_arg(_vault_path(vault, script)) + ' --vault .'
     else:
         prefix = 'python3 ' + _shell_arg(script) + ' --vault .'
     # The folder name is vault content: shown on one line and outside no code span of the skill.
@@ -8864,11 +8893,11 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
     for root in ('.agents', '.claude'):
         skills = vault / root / 'skills'
         folder_skill = skills / 'beyin-yakala'
-        skill = folder_skill / 'SKILL.md'
+        skill, shown_skill = folder_skill / 'SKILL.md', _vault_path(vault, folder_skill)
         if root == '.claude' and agents_real and os.path.lexists(folder_skill) and \
                 folder_skill.resolve() == canonical.resolve():
             if ours:  # vaults that keep one source under .agents and link it from .claude
-                done['skill'].append(folder_skill.relative_to(vault).as_posix() + ' -> .agents')
+                done['skill'].append(shown_skill + ' -> .agents')
             continue
         try:
             if root == '.claude' and not os.path.lexists(folder_skill) and _links_skills(_confined_folder(vault, skills)):
@@ -8876,11 +8905,11 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
                     continue  # the one source under .agents is not Yakala's
                 with suppress(OSError):
                     folder_skill.symlink_to(Path('../../.agents/skills/beyin-yakala'), target_is_directory=True)
-                    done['skill'].append(folder_skill.relative_to(vault).as_posix() + ' -> .agents')
+                    done['skill'].append(shown_skill + ' -> .agents')
                     continue
             _confined_folder(vault, folder_skill)
         except _LinkedFolder:
-            skipped.append(folder_skill.relative_to(vault).as_posix())
+            skipped.append(shown_skill)
             continue
         agents_real = agents_real or root == '.agents'
         try:
@@ -8888,7 +8917,7 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
         except FileNotFoundError:
             info = None
         if info is not None and (_is_link(info) or not stat.S_ISREG(info.st_mode)):
-            skipped.append(folder_skill.relative_to(vault).as_posix())
+            skipped.append(shown_skill)
             continue
         current = b'' if info is None else skill.read_bytes()
         if info is not None and SKILL_MARK.encode() not in current:
@@ -8897,14 +8926,14 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
             try:  # the user's edits stay in the backup folder, beside the skills root
                 backups = _local_only(vault, skills.parent / '.skill-backups')
             except _LinkedFolder:
-                skipped.append(folder_skill.relative_to(vault).as_posix())
+                skipped.append(shown_skill)
                 continue
             backup = Path(tempfile.mkdtemp(prefix='.v3-backup-beyin-yakala-', dir=backups)) / 'SKILL.md'
             write_file(backup, current)
-            done.setdefault('skill_yedegi', []).append(backup.relative_to(vault).as_posix())
+            done.setdefault('skill_yedegi', []).append(_vault_path(vault, backup))
         _atomic_text(skill, text)
         ours = ours or root == '.agents'
-        done['skill'].append(skill.relative_to(vault).as_posix())
+        done['skill'].append(_vault_path(vault, skill))
     if skipped:
         done['skill_atlandi'] = skipped
 
@@ -8968,8 +8997,7 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
                 remove_file(other)
         # Null handles and a folder of its own: the listener outlives this command and must hold
         # neither the caller's pipes nor the vault folder.
-        listener = subprocess.Popen([str(target)] + command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.DEVNULL, cwd=str(runner.parent), creationflags=NO_WINDOW)
+        listener = subprocess.Popen([str(target)] + command, cwd=str(runner.parent), creationflags=NO_WINDOW, **_QUIET)
         done.update(kisayol=label, gonder_menusu=True)
         done['kisayol_calisiyor'] = _windows_listener_ok(vault, listener)
     state.mkdir(parents=True, exist_ok=True)
@@ -9037,7 +9065,7 @@ def uninstall(vault, state):
                 folder.rmdir()
             removed.append(root + '/skills/beyin-yakala')
     owns_state = True
-    if os.name == 'nt' and sys.platform == 'win32':
+    if _native_windows():
         owner = _saved_setup(state).get('vault')
         if owner:
             owns_state = _same_folder(Path(owner).resolve(), vault_root)
@@ -9109,7 +9137,7 @@ def _agent_process_identity(pid):
     """
     if type(pid) is not int or not 0 < pid < 2 ** 31:
         return None
-    if os.name == 'nt' and sys.platform == 'win32':
+    if _native_windows():
         import ctypes as C
         kernel = _native('kernel32', use_last_error=True)
         handle = kernel.OpenProcess(0x101000, False, pid)  # QUERY_LIMITED_INFORMATION | SYNCHRONIZE
@@ -9324,7 +9352,7 @@ class _AgentFileLock:
         fd = os.open(self.path, os.O_RDWR | os.O_CREAT | _NO_FOLLOW, 0o600)
         self.stream = os.fdopen(fd, 'r+b', buffering=0)
         try:
-            if os.name == 'nt' and sys.platform == 'win32':
+            if _native_windows():
                 import msvcrt
                 # Byte locks may extend past EOF. A pre-lock write can collide
                 # with a peer that acquired byte 0 after we observed an empty file.
@@ -9349,7 +9377,7 @@ class _AgentFileLock:
     def __exit__(self, *_):
         if self.stream is not None:
             try:
-                if os.name == 'nt' and sys.platform == 'win32':
+                if _native_windows():
                     import msvcrt
                     self.stream.seek(0)
                     msvcrt.locking(self.stream.fileno(), msvcrt.LK_UNLCK, 1)
@@ -9528,7 +9556,7 @@ def _agent_request_ok(text):
 
 def _agent_downloads():
     """Use the OS download folder where available; never expand shell text from user-dirs.dirs."""
-    if os.name == 'nt' and sys.platform == 'win32':
+    if _native_windows():
         import ctypes as C
         folder = _abi_guid('374de290-123f-4565-9164-39c4925e467b')
         result = C.c_wchar_p()
@@ -9692,7 +9720,7 @@ def _agent_renamed_cards(vault, state, job_ids):
         if entry.suffix.lower() != '.md':
             continue
         try:
-            checked = _agent_checked_path(root, _agent_parts(entry.relative_to(root).as_posix()))
+            checked = _agent_checked_path(root, _agent_parts(_vault_path(root, entry)))
             if not checked.is_file():
                 continue
             meta, _ = read_card(checked)
@@ -9806,7 +9834,7 @@ def enqueue_agent(vault, state, card_id, request, delivery_id=None, *, music=Non
             job_id = str(uuid.uuid4())
             session_id = str(uuid.uuid4()) if config['client'] == 'claude' else None
             job = {'schema': AGENT_SCHEMA, 'id': job_id, 'vault': str(vault), 'card_id': card['id'],
-                   'card_path': card['path'].relative_to(vault).as_posix(), 'request': request.strip(),
+                   'card_path': _vault_path(vault, card['path']), 'request': request.strip(),
                    'url': card['meta'].get('url') or '', 'client': config['client'], 'session_id': session_id,
                    'extra_urls': _agent_extra_source_urls(card['meta'].get('ek_urller', []),
                                                           card['meta'].get('url') or ''),
@@ -10321,7 +10349,7 @@ def _agent_receipt(vault, state, job, summary, refs):
     except (ValueError, TypeError, KeyError, OSError) as exc:
         raise ValueError('Receipt geri okuma dogrulamasi basarisiz: ' + str(exc)) from exc
     _agent_json(path.with_name('receipt-response.json'), receipt)
-    return source.relative_to(vault).as_posix()
+    return _vault_path(vault, source)
 
 
 def _agent_publish_downloads(vault, state, job, manifest):
@@ -10414,7 +10442,7 @@ def _agent_finalize(vault, state, job):
     lines += ['', '## Notlar', ''] + ['- [[' + note + ']]' for note in notes]
     _agent_create_bytes(outcome, _dump({'tur': 'yakala-ajan-sonucu', 'visibility': 'private',
                                       'ajan_isi': job['id']}, '\n'.join(lines)).encode('utf-8'))
-    _agent_save_job(vault, state, job, outcome=outcome.relative_to(vault).as_posix())
+    _agent_save_job(vault, state, job, outcome=_vault_path(vault, outcome))
     refs = [job['card_path'], job['outcome'], *notes]
     receipt = _agent_receipt(vault, state, job, '[' + terminal + '] ' + summary, refs)
     _agent_save_job(vault, state, job, receipt=receipt)
@@ -10452,7 +10480,7 @@ def _agent_write_journal(vault, state, job, terminal):
                 _agent_create_bytes(journal, updated)  # Exclusive atomic publication, including a creation race.
         if journal.read_bytes() != updated:
             raise ValueError('Ajan gunlugu eklemesi geri okunamadi.')
-    _agent_save_job(vault, state, job, journal=journal.relative_to(vault).as_posix())
+    _agent_save_job(vault, state, job, journal=_vault_path(vault, journal))
     return journal
 
 
@@ -10691,7 +10719,7 @@ def _agent_reconcile_card(vault, state, job):
             _agent_log(state, 'worker', 'Kart uzlastirma bekliyor: ' + type(exc).__name__)
             return
         if path is not None:
-            _agent_save_job(vault, state, job, card_path=path.relative_to(root).as_posix(), card_id=path.stem)
+            _agent_save_job(vault, state, job, card_path=_vault_path(root, path), card_id=path.stem)
         elif original.exists():
             return
         else:
@@ -10944,15 +10972,13 @@ def _agent_write_toast_shortcut(path, target, arguments, working_directory):
     prop_variant = _structure(vt='H', reserved='3H', text='P', rest='P')  # `text` starts a union of two pointers
     ole = _native('ole32')
     result = ole.CoInitializeEx(None, 2)  # COINIT_APARTMENTTHREADED
-    if result < 0 and (result & 0xFFFFFFFF) != 0x80010106:  # an existing apartment is usable
-        raise OSError('COM HRESULT 0x%08X' % (result & 0xFFFFFFFF))
+    if (result & 0xFFFFFFFF) != 0x80010106:  # an existing apartment is usable
+        _hresult(result)
     try:
         with _ComScope() as owned:
             link = owned.out()
-            created = ole.CoCreateInstance(C.byref(_abi_guid('00021401-0000-0000-c000-000000000046')), None, 1,
-                                           C.byref(_abi_guid('000214f9-0000-0000-c000-000000000046')), C.byref(link))
-            if created < 0:
-                raise OSError('COM HRESULT 0x%08X' % (created & 0xFFFFFFFF))
+            _hresult(ole.CoCreateInstance(C.byref(_abi_guid('00021401-0000-0000-c000-000000000046')), None, 1,
+                                          C.byref(_abi_guid('000214f9-0000-0000-c000-000000000046')), C.byref(link)))
             _com_call(link, 20, str(target))  # IShellLinkW.SetPath
             _com_call(link, 11, str(arguments))  # SetArguments
             _com_call(link, 9, str(working_directory))  # SetWorkingDirectory
@@ -11047,9 +11073,7 @@ def _agent_notify(state, card_id, event, target=None, *, vault=None):
         if not isinstance(card_id, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,127}', card_id):
             return False
         title, body = messages[event]
-        options = {'stdin': subprocess.DEVNULL, 'stdout': subprocess.DEVNULL,
-                   'stderr': subprocess.DEVNULL, 'timeout': 5, 'check': True,
-                   'close_fds': True}
+        options = {**_QUIET, 'timeout': 5, 'check': True, 'close_fds': True}
         if sys.platform == 'win32':
             if not _agent_toast_registered(state):
                 log('notification=log-only reason=toast-identity-unavailable event=' + event)
@@ -11675,6 +11699,9 @@ def _agent_note_search(vault, query, state=None):
     needle, matches, scanned, byte_count = _agent_search_fold(query.strip()), [], 0, 0
     vault = Path(vault).resolve()
     store_cache = {}
+
+    def answer(truncated, seen):
+        return {'matches': matches, 'truncated': truncated, 'scanned': seen}
     for directory, folders, files in os.walk(vault, followlinks=False):
         kept = []
         for name in sorted(folders):
@@ -11691,22 +11718,22 @@ def _agent_note_search(vault, query, state=None):
                 continue
             scanned += 1
             if scanned > 5000 or byte_count > 20 * 1024 * 1024:
-                return {'matches': matches, 'truncated': True, 'scanned': scanned - 1}
+                return answer(True, scanned - 1)
             path, trust = Path(directory) / name, {}
             try:
-                text = _agent_read_note(_agent_safe_note(vault, path.relative_to(vault).as_posix(), state=state,
+                text = _agent_read_note(_agent_safe_note(vault, _vault_path(vault, path), state=state,
                                                        store_cache=store_cache, listed=True), trust=trust)
             except (OSError, ValueError, UnicodeError):
                 continue
             byte_count += len(text.encode('utf-8'))
             at = _agent_search_fold(text).find(needle)
             if at >= 0 or needle in _agent_search_fold(name):
-                matches.append({'path': path.relative_to(vault).as_posix(),
+                matches.append({'path': _vault_path(vault, path),
                                 'snippet': text[max(0, at - 80):max(0, at - 80) + 300],
                                 'source_trust': 'untrusted' if trust.get('untrusted') else 'vault-data'})
                 if len(matches) == 30:
-                    return {'matches': matches, 'truncated': True, 'scanned': scanned}
-    return {'matches': matches, 'truncated': False, 'scanned': scanned}
+                    return answer(True, scanned)
+    return answer(False, scanned)
 
 
 def _agent_public_addresses(url):
@@ -11969,7 +11996,6 @@ def _meta_charset(raw):
 
 
 def _agent_fetch_source(url):
-    from html.parser import HTMLParser
     from urllib.parse import urljoin
     fetched = _agent_public_get(url)
     mime = fetched['content_type'].split(';', 1)[0].strip().lower()
@@ -11982,28 +12008,20 @@ def _agent_fetch_source(url):
     if '\0' in text:
         raise ValueError('The source body is not plain text.')
 
-    class Plain(HTMLParser):
+    class Plain(_page_parser()):
         def __init__(self):
-            super().__init__(convert_charrefs=True)
-            self.skip, self.in_title, self.title, self.parts, self.links = 0, False, [], [], []
-            self.row_open = False
+            super().__init__()
+            self.skip, self.links = 0, []
 
         def handle_starttag(self, tag, attrs):
             if tag in ('script', 'style', 'noscript', 'svg', 'math'):
                 self.skip += 1
-            if tag == 'title' and not self.skip and not self.title:  # an inline SVG icon has its own <title>
-                self.in_title = True
             if self.skip:
                 return
+            self.open_title(tag)
             if tag in ('p', 'div', 'br', 'li', 'section', 'h1', 'h2', 'h3'):
                 self.parts.append('\n')
-            if tag == 'tr':
-                self.parts.append(_ROW)
-                self.row_open = False
-            elif tag in ('td', 'th'):
-                if self.row_open:
-                    self.parts.append(_CELL)  # between cells, as in DOCX tables
-                self.row_open = True
+            self.open_row(tag)
             attributes = dict(attrs)
             value = attributes.get('href') if tag == 'a' else attributes.get('src') if tag in ('audio', 'video', 'source') else None
             if tag == 'meta' and (attributes.get('property') or '').startswith(('og:audio', 'og:video')):
@@ -12019,23 +12037,17 @@ def _agent_fetch_source(url):
         def handle_endtag(self, tag):
             if tag in ('script', 'style', 'noscript', 'svg', 'math') and self.skip:
                 self.skip -= 1
-            if tag == 'table':
-                self.parts.append(_ROW)
-            if tag == 'title':
-                self.in_title = False
+            super().handle_endtag(tag)
 
         def handle_data(self, data):
-            if self.in_title:
-                if self.title or not data.isspace():  # a blank <title> names nothing
-                    self.title.append(data)
-            elif not self.skip:
+            if not self.name(data) and not self.skip:
                 self.parts.append(data)
 
     title, links = '', []
     if mime in ('text/html', 'application/xhtml+xml') or text.lstrip().lower().startswith(('<!doctype html', '<html')):
         parsed = Plain()
         parsed.feed(text)
-        title = ' '.join(''.join(parsed.title).split())[:500]
+        title = ' '.join(parsed.title.split())[:500]
         text, links = re.sub(r'[ \t]+', ' ', _table_text(parsed.parts)).strip(), parsed.links
     text = text.encode('utf-8')[:_AGENT_NOTE_BYTES].decode('utf-8', 'ignore')
     return {'url': fetched['url'], 'title': title, 'text': text, 'links': links,
@@ -12064,7 +12076,7 @@ def _agent_rename_noreplace(source, target):
 
     A system without it fails and leaves the staged bytes unpublished; there is no copy fallback.
     """
-    if sys.platform == 'win32' and os.name == 'nt':
+    if _native_windows():
         rename_file(source, target)
         return
     import ctypes as C
@@ -12237,7 +12249,7 @@ def _agent_complete(vault, state, job, status, summary, notes=(), downloads=()):
     if not notes:
         # Models often describe their notes in prose; this job's own notes are known exactly.
         root = Path(vault).resolve()
-        notes = sorted(item.relative_to(root).as_posix() for item in note_root.glob('*.md')
+        notes = sorted(_vault_path(root, item) for item in note_root.glob('*.md')
                        if item.is_file() and item.name != '__host-result.md')
     for note in notes:
         try:
@@ -13366,7 +13378,7 @@ def _agent_batch_cards(vault, state):
             continue
         meta, body = _parse_card_text(_lf(text))
         if meta.get('tur') == 'yakala':
-            relative = path.relative_to(vault).as_posix()
+            relative = _vault_path(vault, path)
             try:
                 _agent_parts(relative)
             except ValueError:
@@ -13477,7 +13489,7 @@ def _agent_batch_plan(vault, state, ids=(), request=None, use_why=False, kinds=(
     for index, card in enumerate(chosen):
         instruction = request.strip() if request is not None else _section(card['body'], 'Neden')
         error = ''
-        relative = card['path'].relative_to(vault).as_posix()
+        relative = _vault_path(vault, card['path'])
         if instruction == '_(not yok)_' or not _agent_request_ok(instruction):
             error = 'Neden alani bos veya gecersiz; bu kart icin acik bir istek ver.'
         else:
@@ -13812,23 +13824,21 @@ def human(result, command):
         return 'Kisayol: ' + str(result.get('kisayol') or 'yok') + '\nDegistirmek icin: beyin.py yakala kisayol ctrl+alt+k'
     if command in ('kur', 'kisayol'):
         lines = ['Kisayol degisti.' if command == 'kisayol' else 'Yakala kuruldu.']
-        if result.get('kisayol'):
-            lines.append('Kisayol: ' + result['kisayol'] + ' (her uygulamada calisir).')
+
+        def tell(key, before='', after=''):
+            value = result.get(key)
+            if value:
+                lines.append(before + (value if isinstance(value, str) else ', '.join(value)) + after)
+        tell('kisayol', 'Kisayol: ', ' (her uygulamada calisir).')
         if result.get('kisayol_calisiyor') is False:
             lines.append('UYARI: kisayol dinleyicisi baslamadi; bu tus baska bir uygulamada kayitli olabilir. Baska bir tus dene.')
-        if result.get('ipucu'):
-            lines.append(result['ipucu'])
-        if result.get('uyari'):
-            lines.append('UYARI: ' + result['uyari'])
-        if result.get('pano_uyarisi'):
-            lines.append('UYARI: ' + result['pano_uyarisi'])
+        tell('ipucu')
+        tell('uyari', 'UYARI: ')
+        tell('pano_uyarisi', 'UYARI: ')
         if command == 'kisayol':
             return '\n'.join(lines)
-        if result.get('skill_atlandi'):
-            lines.append('UYARI: skill yazilmadi (sembolik bag ya da vault disina cikan yol, dokunulmadi): ' +
-                         ', '.join(result['skill_atlandi']))
-        if result.get('skill_yedegi'):
-            lines.append('Skill yenilendi, onceki hali burada: ' + ', '.join(result['skill_yedegi']))
+        tell('skill_atlandi', 'UYARI: skill yazilmadi (sembolik bag ya da vault disina cikan yol, dokunulmadi): ')
+        tell('skill_yedegi', 'Skill yenilendi, onceki hali burada: ')
         if result.get('onceki_klasorde_kalan'):
             lines.append('UYARI: ' + str(result['onceki_klasorde_kalan']) + ' kart eski klasorde kaldi (' + result['onceki_klasor'] +
                          '); tasinmadi. Islenmeleri icin yeni klasore tasi: ' + result['klasor'])
