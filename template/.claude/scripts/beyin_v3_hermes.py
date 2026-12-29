@@ -507,10 +507,7 @@ def make_hooks(vault, state=None, python=None, session_cwd=None, submission_cwd=
 
 def register(ctx, vault=None, state=None):
     vault = vault or os.environ.get("BEYIN_VAULT")
-    if not vault:
-        return  # An unmounted or uninstalled vault must leave Hermes fully usable.
-    vault = Path(vault).expanduser()
-    if not (vault / ".beyin-runtime.json").is_file():
+    if not vault or not (Path(vault) / ".beyin-runtime.json").is_file():
         return  # An unmounted or uninstalled vault must leave Hermes fully usable.
     try:
         cwd_reader = getattr(ctx, "session_cwd", None)

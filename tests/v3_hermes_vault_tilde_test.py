@@ -1,4 +1,4 @@
-"""Expand ~ in BEYIN_VAULT and vault argument for Hermes register() and plugin shim."""
+"""Expand ~ in BEYIN_VAULT for the Hermes plugin shim."""
 from contextlib import chdir
 import importlib.util
 import json
@@ -49,34 +49,23 @@ class HermesVaultTildeTest(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, self.env, clear=True))
         self.hermes = _load(MODULE, 'test_hermes_tilde_module')
 
-    def test_register_and_plugin_shim_expand_tilde_vault(self):
-        shim_bytes = self.hermes.plan_plugin(self.vault, self.state)['.claude/hermes-plugin/__init__.py']
+    def register(self, vault):
         shim_path = self.root / 'shim_init.py'
-        shim_path.write_bytes(shim_bytes)
-
-        with chdir(self.cwd), patch.dict(os.environ, {'BEYIN_VAULT': '~/Beyin Vault'}, clear=False):
-            ctx_direct = FakeCtx()
-            self.hermes.register(ctx_direct)
-            self.assertEqual(set(ctx_direct.hooks), {'pre_llm_call', 'on_session_finalize'})
-            self.assertTrue((self.state / self.hermes.LOCAL_CONTEXT_FILE).is_file())
-
-            ctx_arg = FakeCtx()
-            self.hermes.register(ctx_arg, vault='~/Beyin Vault')
-            self.assertEqual(set(ctx_arg.hooks), {'pre_llm_call', 'on_session_finalize'})
-
-            shim = _load(shim_path, 'test_hermes_shim')
-            ctx_shim = FakeCtx()
-            shim.register(ctx_shim)
-            self.assertEqual(set(ctx_shim.hooks), {'pre_llm_call', 'on_session_finalize'})
-
+        shim_path.write_bytes(self.hermes.plan_plugin(self.root / 'baska', self.state)['.claude/hermes-plugin/__init__.py'])
+        ctx = FakeCtx()
+        with chdir(self.cwd), patch.dict(os.environ, {'BEYIN_VAULT': vault}):
+            _load(shim_path, 'test_hermes_shim').register(ctx)
         self.assertFalse((self.cwd / '~').exists())
+        return set(ctx.hooks)
+
+    def test_plugin_shim_expands_tilde_vault(self):
+        # Hermes reads its .env file as it is written, so ~ arrives unexpanded.
+        self.assertEqual(self.register('~/Beyin Vault'), {'pre_llm_call', 'on_session_finalize'})
+        self.assertEqual(self.register(str(self.vault)), {'pre_llm_call', 'on_session_finalize'})
+        self.assertTrue((self.state / self.hermes.LOCAL_CONTEXT_FILE).is_file())
 
     def test_missing_tilde_vault_stays_silent(self):
-        with chdir(self.cwd), patch.dict(os.environ, {'BEYIN_VAULT': '~/olmayan-kasa'}, clear=False):
-            ctx = FakeCtx()
-            self.hermes.register(ctx)
-            self.assertEqual(ctx.hooks, {})
-        self.assertFalse((self.cwd / '~').exists())
+        self.assertEqual(self.register('~/olmayan-kasa'), set())
 
 
 if __name__ == '__main__':

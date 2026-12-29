@@ -61,10 +61,6 @@ _real = os.path.realpath
 _I_FOLD = str.maketrans({'İ': 'i', 'I': 'i', 'ı': 'i'})
 
 
-def _target(path):
-    return os.path.expanduser(os.fspath(path)) if path is not None else os.getcwd()
-
-
 def _nfc(text):
     return unicodedata.normalize('NFC', text)
 
@@ -434,7 +430,7 @@ def project_block(vault, state, link):
 
 
 def folder_context(vault, state, target=None):
-    folder = _real(_target(target))
+    folder = _real(target if target is not None else os.getcwd())
     owner_guard(vault, state)
     links, problem = _read_registry(state, vault)
     if problem:
@@ -609,7 +605,7 @@ def _covers(outer, inner):
 def link(vault, state, target=None, name=None, confirm=ask_window):
     """Confirm a new grant locally. A path cannot inherit the previous project’s history."""
     vault, state = Path(vault), Path(state)
-    folder = _real(_target(target))
+    folder = _real(target if target is not None else os.getcwd())
     if not os.path.isdir(folder):
         raise KapiError('missing', 'Klasör bulunamadı: ' + folder)
     root = _project_root(folder)
@@ -710,7 +706,7 @@ def link(vault, state, target=None, name=None, confirm=ask_window):
 
 def unlink(state, target=None, vault=None):
     """Remove the covering grant. For a missing folder accept only the exact recorded path."""
-    raw = _target(target)
+    raw = os.fspath(target) if target is not None else os.getcwd()
     folder = _real(raw)
 
     def change(current):
@@ -811,7 +807,7 @@ def status(vault, state, target=None, everything=False):
     links, problem = _read_registry(state, vault)
     if _other_installed_vault(record.get('vault'), vault):
         links, problem = [], 'other_vault'
-    folder = _real(_target(target))
+    folder = _real(target if target is not None else os.getcwd())
     rows = []
     for entry in links if everything else ():
         current = fs_id(entry['root'])
@@ -1210,18 +1206,19 @@ def main(argv, vault, state, as_json=False):
             stream.reconfigure(encoding='utf-8', errors='replace')
     parser = argparse.ArgumentParser(prog='beyin.py', description='Kapı: proje klasörünü Beyin\'e bağla')
     sub = parser.add_subparsers(dest='command', required=True)
+    folder = {'nargs': '?', 'type': os.path.expanduser}  # PowerShell, or a quoted path, leaves ~ as typed
     add = sub.add_parser('bagla', help='Bu klasörü (ya da içinde olduğu git deposunu) bağla; onay penceresi açar')
-    add.add_argument('klasor', nargs='?', help='Bağlanacak klasör (varsayılan: bulunduğun klasör)')
+    add.add_argument('klasor', **folder, help='Bağlanacak klasör (varsayılan: bulunduğun klasör)')
     add.add_argument('--ad', help='Beyin\'deki proje adı (varsayılan: klasör adı)')
     remove = sub.add_parser('ayir', help='Bu klasörün bağını kaldır')
-    remove.add_argument('klasor', nargs='?')
+    remove.add_argument('klasor', **folder)
     show = sub.add_parser('durum', help='Bu klasör ve köprü kurulu istemciler; --hepsi bütün bağları listeler')
-    show.add_argument('klasor', nargs='?')
+    show.add_argument('klasor', **folder)
     show.add_argument('--hepsi', action='store_true', help='Bütün bağlı klasörleri yollarıyla listele')
     kapi = sub.add_parser('kapi', help='Kapı kurulumu: kur ya da kaldir')
     actions = kapi.add_subparsers(dest='islem', required=True)
     context = actions.add_parser('baglam', help='Seçilen klasörün onaylanmış son proje özetini göster')
-    context.add_argument('klasor', nargs='?', help='Proje ya da alt klasörü (varsayılan: bulunduğun klasör)')
+    context.add_argument('klasor', **folder, help='Proje ya da alt klasörü (varsayılan: bulunduğun klasör)')
     setup = actions.add_parser('kur', help='Köprü kancalarını ve beyin-bagla skill\'ini istemcilere yaz')
     setup.add_argument('--istemci', action='append', choices=HARNESSES, help='Yalnız bu istemci (tekrarlanabilir)')
     teardown = actions.add_parser('kaldir', help='kur\'un yazdıklarını ve bütün bağları kaldır')

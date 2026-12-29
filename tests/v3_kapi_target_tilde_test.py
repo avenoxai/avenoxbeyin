@@ -1,5 +1,7 @@
 """Expand ~ in target folder arguments for Kapı bagla, ayir, durum and kapi baglam."""
-from contextlib import chdir
+from contextlib import chdir, redirect_stderr, redirect_stdout
+import io
+import json
 import os
 from pathlib import Path
 import sys
@@ -32,43 +34,39 @@ class KapiTargetTildeTest(unittest.TestCase):
         has_git, above = kapi._has_git, self.root.parents
         self.enterContext(patch.object(kapi, '_has_git', lambda path: Path(path) not in above and has_git(path)))
 
-    def test_link_status_context_and_unlink_expand_tilde_target(self):
-        with chdir(self.cwd):
-            linked = kapi.link(self.vault, self.state, '~/proje-tilde', confirm=lambda _text: 'yes')
-            self.assertEqual(linked['status'], 'linked')
-            self.assertEqual(linked['root'], os.path.realpath(self.project))
+        # The confirmation window is not under test; everything else runs as typed on the command line.
+        real_link = kapi.link
+        self.enterContext(patch.object(kapi, 'link', lambda *given: real_link(*given, confirm=lambda _text: 'yes')))
+        self.enterContext(chdir(self.cwd))
 
-            state_info = kapi.status(self.vault, self.state, '~/proje-tilde')
-            self.assertEqual(state_info['here']['state'], 'linked')
-            self.assertEqual(state_info['here']['root'], os.path.realpath(self.project))
-
-            ctx = kapi.folder_context(self.vault, self.state, '~/proje-tilde')
-            self.assertEqual(ctx['project'], 'proje-tilde')
-
-            removed = kapi.unlink(self.state, '~/proje-tilde', self.vault)
-            self.assertEqual(removed['status'], 'unlinked')
-            self.assertEqual(removed['root'], os.path.realpath(self.project))
-
-            # Missing folder unlink with ~ still matches the recorded path.
-            kapi.link(self.vault, self.state, '~/proje-tilde', confirm=lambda _text: 'yes')
-            self.project.rmdir()
-            removed_missing = kapi.unlink(self.state, '~/proje-tilde', self.vault)
-            self.assertEqual(removed_missing['status'], 'unlinked')
-            self.assertEqual(removed_missing['root'], os.path.realpath(self.project))
+    def run_cli(self, *argv, code=0):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(kapi.main([*argv, '--json'], self.vault, self.state), code, err.getvalue())
         self.assertFalse((self.cwd / '~').exists())
+        return json.loads(out.getvalue())
+
+    def test_link_status_context_and_unlink_expand_tilde_target(self):
+        root = os.path.realpath(self.project)
+        self.assertEqual(self.run_cli('bagla', '~/proje-tilde')['root'], root)
+        self.assertEqual(self.run_cli('durum', '~/proje-tilde')['here']['root'], root)
+        self.assertEqual(self.run_cli('kapi', 'baglam', '~/proje-tilde')['project'], 'proje-tilde')
+        self.assertEqual(self.run_cli('ayir', '~/proje-tilde')['status'], 'unlinked')
+
+        # A missing folder still matches the recorded path.
+        self.run_cli('bagla', '~/proje-tilde')
+        self.project.rmdir()
+        self.assertEqual(self.run_cli('ayir', '~/proje-tilde')['root'], root)
 
     def test_negative_controls_missing_and_home_refused(self):
-        with chdir(self.cwd):
-            with self.assertRaises(kapi.KapiError) as missing:
-                kapi.link(self.vault, self.state, '~/olmayan-proje', confirm=lambda _text: 'yes')
-            self.assertEqual(missing.exception.code, 'missing')
-            self.assertIn(os.path.realpath(self.home / 'olmayan-proje'), str(missing.exception))
+        missing = self.run_cli('bagla', '~/olmayan-proje', code=1)
+        self.assertEqual(missing['error'], 'missing')
+        self.assertIn(os.path.realpath(self.home / 'olmayan-proje'), missing['message'])
+        # Home directory itself (~) must still be refused as too broad.
+        self.assertEqual(self.run_cli('bagla', '~', code=1)['error'], 'refused')
 
-            # Home directory itself (~) must still be refused as too broad.
-            with self.assertRaises(kapi.KapiError) as broad:
-                kapi.link(self.vault, self.state, '~', confirm=lambda _text: 'yes')
-            self.assertEqual(broad.exception.code, 'refused')
-        self.assertFalse((self.cwd / '~').exists())
+    def test_without_a_folder_the_current_one_is_used(self):
+        self.assertEqual(self.run_cli('bagla')['root'], os.path.realpath(self.cwd))
 
 
 if __name__ == '__main__':

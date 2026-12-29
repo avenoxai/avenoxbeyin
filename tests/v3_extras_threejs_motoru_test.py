@@ -107,6 +107,8 @@ class SunucuPortTest(Base):
     def test_windows_disables_so_reuseaddr_so_busy_port_is_refused(self):
         sunucu = load_module("threejs_sunucu_port", PACK / "arac/sunucu.py")
         self.assertEqual(sunucu.Sunucu.allow_reuse_address, os.name != "nt")
+        with patch.object(os, "name", "nt"):
+            self.assertFalse(load_module("threejs_sunucu_windows", PACK / "arac/sunucu.py").Sunucu.allow_reuse_address)
         first = sunucu.sunucu_kur(self.tmp, 0)
         self.addCleanup(first.server_close)
         port = first.server_address[1]
