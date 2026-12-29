@@ -123,6 +123,18 @@ class CheckpointTest(CheckpointFixture):
         patterns.unlink()
         self.assertEqual(session_goal(self.sync.store, 'claude', key), f'Ship {custom} safely')
 
+    def test_adding_the_goal_while_relabelling_a_card_keeps_its_body(self):
+        from beyin_v3_checkpoint import goal_setting, session_goal
+        key = 'a' * 24
+        goal_setting(self.state, 'on')
+        session_goal(self.sync.store, 'claude', key, 'Sergiyi hazırla')
+        body = 'Açık iş: Işıkları ayarla.'
+        self.save({'card': {'label': 'İlk', 'body': body}}, 'claude', key)
+        for name in ('Son', 'Takip'):
+            self.save({'card': {'label': name, 'include_goal': True}}, 'claude', key)
+            self.assertEqual(self.card_text().count(body), 1)
+            self.assertEqual(self.card_text().count('Sergiyi hazırla'), 1)
+
     def test_a_new_label_alone_keeps_the_text_of_the_card(self):
         def save(card):
             return self.save({"card": card}, session="kurs")["steps"]["card"]
