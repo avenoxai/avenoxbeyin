@@ -61,6 +61,15 @@ class CaseSpanTest(unittest.TestCase):
             span = passage.case_span(text, "dosya 2026/481")
             self.assertEqual(text[slice(*span)], spelling)
 
+    def test_turkish_letters_are_not_case_boundaries(self):
+        number = '2026/481'
+        for letter in ('Ş', 'ç', 'Ö', 'ü', 'ğ', 'ı', 'I\u0307', 'S\u0327'):
+            for invalid in (letter + number, number + letter):
+                with self.subTest(invalid=invalid):
+                    text = invalid + ' dosya ' + number
+                    self.assertEqual(passage.case_span(text, number), (len(text) - len(number), len(text)))
+                    self.assertIsNone(passage.case_span(invalid, number))
+
     def test_dates_other_identifiers_and_ambiguous_requests_keep_normal_centering(self):
         for query in ("2026/12", "2026/2027", "2026-12-03", "E.42/13", "2026/481 ve 2026/512"):
             self.assertIsNone(passage.case_span(query, query), query)

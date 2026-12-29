@@ -809,6 +809,18 @@ class SearchTest(unittest.TestCase):
                     self.assertIn("2026/481", excerpt)
                     self.assertNotIn("2026/512", excerpt)
 
+    def test_case_excerpts_do_not_get_stuck_on_a_summary_or_title(self):
+        query = "2026/481 zirkon kristal"
+        cases = (("Dosya 2026/481 özet.", "Dosya 2026/481 zirkon kristal."),
+                 ("# Dosya 2026/481", "Zirkon kristal ayrıntıları."),
+                 ("Dosya 2026/481 özet. Dosya 2026/512.", "Dosya 2026/481 zirkon kristal."))
+        for i, (start, answer) in enumerate(cases):
+            self.write(f"hearing{i}.md", start + "\n" + "Not. " * 200 + "\n" + answer, project=f"trial{i}")
+            for mode in ({"list_mode": True}, {"budget_chars": 900}):
+                with self.subTest(start=start, mode=mode):
+                    result = self.store.retrieve(query, explicit=True, project=f"trial{i}", **mode)
+                    self.assertIn(answer, result["records"][0]["text"])
+
     def test_file_numbers_with_hyphen_or_underscore_stay_isolated(self):
         self.write("dava.md", "Dosya 2026/481: zirkon kristal duruşma 4 Mart.")
         self.write("dava2.md", "Dosya 2026/512: zirkon kristal duruşma 9 Mart.")
