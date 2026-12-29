@@ -817,6 +817,22 @@ class WebReadOnlyTest(WebFixture):
 
 
 class WebSnippetTest(unittest.TestCase):
+    def test_full_date_takes_precedence_over_an_earlier_year_match(self):
+        text = '2026-02-10: Ön görüşme. ' + 'Görüşme notları. ' * 30 + '2026-04-15: Teslim günü.'
+        snippet = web._snippet(text, '2026-04-15')
+        self.assertIn('2026-04-15: Teslim günü.', snippet)
+        self.assertNotIn('2026-02-10', snippet)
+
+    def test_full_turkish_phrase_takes_precedence_over_an_earlier_word_match(self):
+        text = 'Sergi açılışı ertelendi. ' + 'Etkinlik bilgileri. ' * 30 + 'Şube açılışı cuma günü.'
+        snippet = web._snippet(text, 'sube acilisi')
+        self.assertIn('Şube açılışı cuma günü.', snippet)
+        self.assertNotIn('Sergi açılışı', snippet)
+
+    def test_missing_phrase_still_uses_the_longest_matching_word(self):
+        text = 'Şube bilgileri. ' + 'Etkinlik notları. ' * 30 + 'Sergi açılışı cuma günü.'
+        self.assertEqual(web._snippet(text, 'sube acilisi'), web._snippet(text, 'acilisi'))
+
     def test_late_match_keeps_the_whole_text_when_it_fits(self):
         for count in (10, 23):
             with self.subTest(count=count):
