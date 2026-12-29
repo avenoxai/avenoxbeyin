@@ -28,6 +28,9 @@ def inventory(notes):
             mark = FENCE.match(raw)
             if mark:
                 fence, column = mark[2], len(mark[1].expandtabs(4)) if mark[1].strip() else 0
+                # The info string is not a task. A checkbox before the fence still counts.
+                if not MARK.search(raw[:mark.start(2)].strip()):
+                    continue
             if not MARK.search(unicodedata.normalize("NFC", line)) or DONE.match(line):
                 continue
             tag = hashlib.sha256(f"{key}\0{n}\0{line}".encode()).hexdigest()[:16]
