@@ -427,7 +427,7 @@ def _state_mesaji(code: str | None, vault: Path, core: dict[str, ModuleType], ex
     if code == "runtime_pin_invalid":
         return _dosya_mesaji(vault / ".beyin-runtime.json", PIN_BICIM)
     if code and code.startswith("secret_patterns_"):
-        st_dir = Path(explicit_state) if explicit_state else _pinned_state(vault.resolve(), core)[0]
+        st_dir = Path(explicit_state).expanduser() if explicit_state else _pinned_state(vault.resolve(), core)[0]
         if st_dir is None:
             st_dir = Path(core["beyin_v3"].default_state(vault.resolve()))
         return _dosya_mesaji(st_dir / "secret-patterns.txt", SIR_BICIM)
