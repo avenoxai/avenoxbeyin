@@ -495,7 +495,7 @@ class HygieneCliTest(HygieneCase):
         live = last.read_bytes().decode('utf-8')
         archive = (self.vault / report['archive']).read_bytes().decode('utf-8')
         self.assertIn(card_content, live, 'the active older checkpoint card remains whole')
-        self.assertIn(f' · {receipt_key[:8]} <!-- beyin-checkpoint:', card_content)
+        self.assertIn(f' · {receipt_key[:8]}{newline}', card_content)
         self.assertIn('NEWEST_CARD', live)
         self.assertNotIn('INACTIVE_CARD', live)
         self.assertIn('INACTIVE_CARD', archive)
@@ -611,10 +611,10 @@ class HygieneCliTest(HygieneCase):
         self.assertIn('Ayşe', compact_module.decisions(text, moved, checkpoint_cards=True)[0][1])
 
     def checkpoint_decision_cards(self, newline='\n'):
-        headings = [f'## 2026-09-{day:02d} 10:00 · proje {day} · {day:08x} '
-                    f'<!-- beyin-checkpoint:{day:064x}:{day + 100:064x} -->' for day in (23, 22, 21, 20)]
+        """Cards as 3.44 wrote them, and their headings without the marks."""
+        headings = [f'## 2026-09-{day:02d} 10:00 · proje {day} · {day:08x}' for day in (23, 22, 21, 20)]
         text = '# Son oturum\n\n' + ''.join(
-            heading + '\nÖzet.\n\n## Kararlar\n**Karar:** Yayın ertelendi.\n\n' + FILLER * 12
+            f'{heading} <!-- beyin-checkpoint:{day:064x}:{day + 100:064x} -->\nÖzet.\n\n## Kararlar\n**Karar:** Yayın ertelendi.\n\n' + FILLER * 12
             + f'\n<!-- /beyin-checkpoint:{day:064x} -->\n\n' for heading, day in zip(headings, (23, 22, 21, 20)))
         return self.write('Last-Session.md', text.replace('\n', newline)), headings
 
@@ -655,7 +655,8 @@ class HygieneCliTest(HygieneCase):
     def test_move_interrupted_by_an_older_version_loses_no_checkpoint_decision(self):
         _, headings = self.checkpoint_decision_cards()
         current = compact_module.decisions
-        with mock.patch.object(compact_module, 'decisions', lambda text, moved, **_: current(text, moved)):
+        with mock.patch.object(compact_module, 'decisions',
+                               lambda text, moved, **_: [('## Kararlar', block) for _, block in current(text, moved)[:1]]):
             self.interrupt_before_live_write()
         self.assertEqual(self.ledger_headings(), ['## Kararlar'])
         compact_module.compact(self.vault, self.state, now=NOW)
@@ -919,17 +920,21 @@ class CompactionPlanTest(unittest.TestCase):
                 '## Not a dated heading\n\n'
                 f'2026-09-17 16:30 · paragraph · 12345678 {marked(owner)}\nNON_HEADING\n{closer(owner)}\n\n'
                 + old_raw)
+        text = compact_module.without_marks(text)
         result = compact_module.plan(text, 'Last-Session.md', 1, self.POINTER, {'12345678', 'abcdef12'})
-        self.assertIn(valid, result['live'])
-        self.assertIn('LEGACY_CARD', result['live'])
-        for token in ('MALFORMED_CARD', 'TRAILING_CARD', 'MISSING_CLOSER', 'WRONG_CLOSER', 'FENCED_CLOSER',
-                      'OTHER_SESSION', 'NON_HEADING'):
+        # The body heading of a whole card moves down a level, so it does not end the card.
+        self.assertIn('· valid · 12345678\nVALID_CHECKPOINT\n\n### 2026-09-12 15:00 · inside card\nVALID_CHECKPOINT_SECTION\n'
+                      f'```markdown\n{closer(owner)}\n```\n\n', result['live'])
+        # The id of a running session in the heading protects a card, whatever is left of its marks.
+        for token in ('LEGACY_CARD', 'MISSING_CLOSER', 'WRONG_CLOSER', 'FENCED_CLOSER'):
+            self.assertIn(token, result['live'])
+        for token in ('MALFORMED_CARD', 'TRAILING_CARD', 'OTHER_SESSION', 'NON_HEADING'):
             with self.subTest(card=token):
                 self.assertNotIn(token, result['live'])
                 self.assertIn(token, result['archive'])
-        self.assertNotIn('OLD_RAW_CARD', result['live'])
-        self.assertIn(old_raw, result['archive'])
-        self.assertEqual(result['moved_entries'], 8)
+        self.assertIn('## 2026-09-16 16:30 · old raw id · legacy-s\nOLD_RAW_CARD\n\n### 2026-09-11 15:00 · old raw section\n'
+                      'OLD_RAW_SECTION\n\n', result['archive'])
+        self.assertEqual(result['moved_entries'], 5)
 
     def test_written_out_and_dotted_dates_are_entries_ordered_by_their_day(self):
         for newest, older in (

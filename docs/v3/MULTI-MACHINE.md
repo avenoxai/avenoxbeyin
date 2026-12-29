@@ -212,7 +212,7 @@ receipts/** -text
 - **`-text`:** Git satır sonlarına dokunmaz. Companion arşivin `Arsiv` ya da `Archive` adlıysa aynı kuralı o adla da
   ekle. Arşivde `eol=lf` kullanma, var olan CRLF baytlarını değiştirir.
 - **`merge=union`:** iki makinenin eklediği kartlar çakışmadan yan yana kalır. Sıraları zamana göre olmayabilir;
-  sıkıştırma başlıktaki tarihe bakar. İki kart iç içe geçtiyse `checkpoint` onlara dokunmaz, yeni kartı en üste ekler.
+  sıkıştırma başlıktaki tarihe bakar. İki kart iç içe geçtiyse `checkpoint` metinlerine dokunmaz, yeni kartı en üste ekler.
 - **`**/Arşiv/*.md` için `merge=union` kullanma.** Ortak `<!-- /beyin-compact-v1 -->` kapanış satırını teke indirir ve
   arşiv doğrulaması bozulur. Varsa sil, yerine `-text` yaz.
 - `Threads.md`, `Kurallar.md` ve `Core.md` bilerek listede yoktur: iki makine aynı satırı değiştirirse görünür bir
@@ -313,16 +313,20 @@ kancalar açıksa veya normal `sync` çalışırsa kasaya yine yazılır.
 
 ### Last-Session kartlarını başka bir araçla birleştirme
 
-`checkpoint` kartının sınırları şöyledir; `kısa-id` 8, `sahip` ve `revizyon` 64 küçük onaltılık karakterdir:
+`checkpoint` kartı başlığıyla başlar, sonraki `# ` ya da `## ` başlığında biter. `kısa-id` oturum kimliğinin ilk 8 karakteridir:
 
 ```text
-## YYYY-MM-DD HH:MM · etiket · kısa-id <!-- beyin-checkpoint:sahip:revizyon -->
+## YYYY-MM-DD HH:MM · etiket · kısa-id
 kart gövdesi
-<!-- /beyin-checkpoint:sahip -->
 ```
 
-Başlığı, gövdeyi ve iki işareti birlikte taşı. Aynı sahibin revizyonları farklıysa iki metni de incelemeye bırak.
-İşareti olmayan veya eşleşmeyen kartı kendiliğinden silme.
+Başlığı ve gövdeyi birlikte taşı. Aynı `kısa-id` ile iki farklı kart varsa ikisini de incelemeye bırak, hiçbirini
+kendiliğinden silme. Etiketi `(önceki)` ile biten kart, elle düzenlendiği için yenisinin altında bırakılmış eski karttır.
+
+Bir kartın elle düzenlenip düzenlenmediğini her makine kendi durum klasöründeki `checkpoint-saved.json` dosyasından bilir.
+Bu dosya eşitlenmez: başka makinede sürdürdüğün oturum eski kartın yerine yazmaz, üstüne yeni kart açar. 3.44 ve öncesinin
+kart çevresine ve `Threads.md` başına koyduğu `<!-- beyin-checkpoint… -->` satırlarını Beyin o dosyaya bir sonraki yazışında
+kaldırır. Eski sürümde kalan makine izsiz kartını tanımaz, bir kez ikinci kart açar; makineleri birlikte güncelle.
 
 ## Aynı makinede birden çok ajan
 

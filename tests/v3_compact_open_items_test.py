@@ -121,8 +121,8 @@ class OpenItemCarryTest(CarryBase):
                            'now': f'2026-09-24T1{turn}:00:00'}
                 checkpoint_module.run_checkpoint(sync, self.vault, self.state, request, session='one')
                 live = self.read(self.last)
-                self.assertEqual((live.count(f'Adım {turn}.'), live.count('/beyin-checkpoint:')), (1, 1))
-                running.add(live.split(' <!-- beyin-checkpoint:')[0][-8:])
+                self.assertEqual((live.count(f'Adım {turn}.'), live.count('· Teklif')), (1, 1))
+                running.add(live.partition('· Teklif · ')[2][:8])
                 self.write(self.last, live.replace('.  \n', '.\n'))
         for turn in range(5):
             self.assertIn(f'Adım {turn}.', self.read(self.archive))
@@ -300,7 +300,7 @@ class OpenItemCarryTest(CarryBase):
         threads = self.read(self.threads)
         self.assertIn('- Açık: OPEN_CHECKPOINT render the cut again. (kart: 2026-09-23 10:00 · iş · 11111111; arşiv:',
                       threads)
-        self.assertNotIn('beyin-checkpoint', threads, 'the writer marker stays on the archived card')
+        self.assertNotIn('beyin-checkpoint', threads + self.read(self.last) + self.read(self.archive))
 
 class OpenItemReadingTest(CarryBase):
 
