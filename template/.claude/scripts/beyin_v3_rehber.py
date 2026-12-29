@@ -15,7 +15,7 @@ SECTIONS = {
     'kucuk': ('tek notta tek küçük değişiklik (tarih, satır, yazım, silme, tek kural) ya da görev kapatma; becerinin kalanı ve `kapanis` gerekmez', r"""Yeni oturum kartı açma; bu oturumda kart yazdıysan değişikliği o karta da işle. Threads.md'deki açık bir konu değişiklikle yanlış kalıyorsa onu da aynı yolla düzelt. Gizli nottaki bilgiyi ikisine de yazma. Her işte geçerli kuralı Kurallar.md'ye tarihiyle tek satır yaz, benzeri varsa onu düzelt.
 """, r"""Yalnız tek bir küçük değişiklik için. Mesajda başka iş de varsa ya da yeni karar (gerekçe, fiyat, kapsam, takvim), yeni not, yeni görev, kişi bilgisi geliyorsa bunu bırak, beceriyi ve `rehber kapanis` adımlarını izle. `.agents/skills-local/beyin.md` varsa ona da uy.
 
-1. `python3 beyin.py note-read "klasor/not.md"` metni ve `sha256` değerini verir. Görevde dosyayı açıp `id` ve `revision` değerini al.
+1. `python3 beyin.py note-read "klasor/not.md"` metni ve `sha256` değerini verir. `note-read` görev açmaz: `tasks/` altındaki dosyayı doğrudan oku, `id` ve `revision` değerini al.
 2. İsteği dosya yazma aracınla `.beyin-note-write/` içinde yeni bir JSON dosyasına yaz. `old` notta tam bir kez geçmeli; silerken `new` boş kalır. Not ve görev için:
 
 ```json
@@ -63,7 +63,7 @@ refs mevcut vault-relative dosyalardır. Aynı gönderimi yeniden denerken aynı
 
 Başarılı çıkışa ek olarak dönen `id`, `kind`, `revision`, `status`, `owner` ve `source` alanlarını istekle karşılaştır. Yalnız status doğruysa veya dosya oluşmuşsa tamam sayma. Aynı ID veya dosya zaten varsa üzerine yazma.
 
-Görev değişikliğinde mevcut revision'ı oku ve `python3 beyin.py task-update --file PATCH_JSON` kullan. Dosya şeması:
+Görev değişikliğinde mevcut revision'ı görevin dosyasından oku (`note-read` görev açmaz) ve `python3 beyin.py task-update --file PATCH_JSON` kullan. Dosya şeması:
 
 ```json
 {"id":"benzersiz-gorev-id","expected_revision":1,"changes":{"status":"done"}}

@@ -63,7 +63,7 @@ Kullanıcı bir çıkarımı ya da tercihi (`kind: inference`, `kind: preference
 
 ## Not ve görev yazma
 
-Kullanıcının seçtiği klasörü ve mevcut dosyaları koru. **Yeni görev için `task-create` kullan; görevi `note-create` ile oluşturma.** Var olan görevi `task-update` ile değiştir (`rehber gorev`).
+Kullanıcının seçtiği klasörü ve mevcut dosyaları koru. **Yeni görev için `task-create` kullan; görevi `note-create` ile oluşturma.** Var olan görevin dosyasını doğrudan oku (`note-read` görev açmaz), `task-update` ile değiştir (`rehber gorev`).
 
 Kullanıcı önceki bir kararını açıkça değiştirdiyse yazmadan önce eski kararın notunu ara. O not tümüyle geçersiz kaldıysa yeni nota `"supersedes":["eski-id"]` ekle (`note-create` için `metadata` içine): eski not aramadan hemen çıkar, ileri tarihli değişiklikte kullanma. Yalnız bir parçası değiştiyse ya da aynı notu düzenliyorsan eski metni koru, `note-edit` ile yanına yeni kararı tarihiyle yaz. Kapsam farklıysa ya da emin değilsen eski nota dokunma.
 
