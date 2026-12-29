@@ -61,8 +61,12 @@ def _engine():
     return beyin_v3
 
 
+def _normalized_query(text):
+    return re.sub(r'\s+', ' ', str(text or '')).strip()
+
+
 def clean_query(text):
-    return re.sub(r'\s+', ' ', str(text or '')).strip()[:QUERY_CHARS]
+    return _normalized_query(text)[:QUERY_CHARS]
 
 
 def source_line(record):
@@ -779,9 +783,10 @@ def window(vault, state, ui, graphical=False):
 
     def run_search(query=None):
         again = query is not None  # the refresh finished: the same query, on the fresh index
-        query = clean_query(entry.get()) if query is None else query
         if not again:
-            found['query'] = query
+            # An edit past the search limit still cancels Enter-to-copy.
+            found['query'] = query = _normalized_query(entry.get())
+        query = query[:QUERY_CHARS]
         if not query:
             if not again:
                 asked['number'] += 1
@@ -893,7 +898,7 @@ def window(vault, state, ui, graphical=False):
         return 'break'
 
     def on_enter(_event=None):
-        if clean_query(entry.get()) == found['query']:
+        if _normalized_query(entry.get()) == found['query']:
             if found['searching']:
                 return 'break'
             if found['results']:
