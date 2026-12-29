@@ -576,8 +576,8 @@ def _format_session_line(session: dict, *, multi_day: bool) -> str:
         summary_text = 'Kaynakları doğrulanamayan oturum özeti gizlendi'
     else:
         summary_text = '; '.join(session['summaries'])
-        if session['withheld_count']:
-            summary_text += '; ayrıca bir kayıt gizlendi'
+        if withheld := session['withheld_count']:
+            summary_text += f'; ayrıca {"bir" if withheld == 1 else withheld} kayıt gizlendi'
 
     evidence_parts = []
     refs = session['refs']

@@ -372,6 +372,23 @@ class DailySummaryTest(InstalledVault):
         self.assertIn('özel kaynak', finished.lower())
         self.assertIn('bulunamıyor', finished.lower())
 
+    def test_same_session_reports_exact_count_when_multiple_receipts_are_withheld(self):
+        self.seed('notes/acik.md', '# Açık\n\nAçık kayıt.\n')
+        self.seed('notes/gizli.md', '---\nvisibility: private\n---\nGizli içerik.\n')
+        noon = self.now.replace(hour=12, minute=30)
+        self.receipt('m-open', 'Çoklu oturum işi', ['notes/acik.md'], noon - timedelta(minutes=10), session='sess-multi')
+        self.receipt('m-priv-1', 'Gizli 1', ['notes/gizli.md'], noon - timedelta(minutes=9), session='sess-multi')
+        self.receipt('m-priv-2', 'Gizli 2', ['notes/gizli.md'], noon - timedelta(minutes=8), session='sess-multi')
+        self.receipt('s-open', 'Tekli oturum işi', ['notes/acik.md'], noon - timedelta(minutes=5), session='sess-single')
+        self.receipt('s-priv-1', 'Gizli 3', ['notes/gizli.md'], noon - timedelta(minutes=4), session='sess-single')
+        finished = self.section(self.human(), DONE)
+        lines = [line for line in finished.splitlines() if line.strip().startswith('- ')]
+        multi = next(line for line in lines if 'Çoklu oturum işi' in line)
+        single = next(line for line in lines if 'Tekli oturum işi' in line)
+        self.assertIn('ayrıca 2 kayıt gizlendi', multi)
+        self.assertNotIn('ayrıca bir kayıt gizlendi', multi)
+        self.assertIn('ayrıca bir kayıt gizlendi', single)
+
     def test_threads_next_inbox_over_limit_and_overdue_task(self):
         self.seed(COMPANION + '/Threads.md', '# Threads\n\n## Active Threads\n### Bütçe Planlaması\n**Status:** Aktif\n'
                   '**Next:** Yönetici onayını al ve tabloyu paylaş\n\n'
