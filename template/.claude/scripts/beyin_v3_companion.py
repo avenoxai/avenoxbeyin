@@ -1194,8 +1194,7 @@ def _fence_end(lines, start, mark):
 def _item_goes_on(item, following):
     mark = ITEM_MARK.match(item)
     text = following.expandtabs(4)
-    return bool(mark and text.strip() and len(text) - len(text.lstrip()) >= len(mark[0].expandtabs(4))
-                and not ITEM_MARK.match(following))
+    return bool(mark and text.strip() and len(text) - len(text.lstrip()) >= len(mark[0].expandtabs(4)))
 
 
 def filter_scoped_rules(text, active_project=None):
