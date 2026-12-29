@@ -329,7 +329,8 @@ class TestCorpus(VaultFixture):
 
     def test_names_and_personal_words_with_split_letters_are_withheld(self):
         from unicodedata import normalize
-        (self.base / "remote-identities.json").write_text('{"hard":["Ayşe"],"aliases":["Gülşen"]}', encoding="utf-8")
+        (self.base / "remote-identities.json").write_text(  # the list itself can be pasted with split letters too
+            '{"hard":["Ayşe"],"aliases":["%s"]}' % normalize("NFD", "Gülşen"), encoding="utf-8")
         self.note(normalize("NFD", "knowledge/Ayşe görüşmesi.md"), normalize("NFD", (
             "Ayşe kanaryabir.\n\nGülşen fide getirdi.\n\nSağlık kayıtları kanaryaiki.\n\ndoğum tarihim: kanaryaüç")))
         self.note(normalize("NFD", "knowledge/Aile bilgileri/doğum belgesi.md"), "kanaryadört")

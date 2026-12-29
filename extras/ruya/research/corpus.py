@@ -1128,8 +1128,8 @@ class Permissions:
                 values.extend(list_strings(contents.get(field)))
 
         def pattern(values):
-            words = "|".join(re.escape(value) for value in sorted(set(values), key=lambda value: (-len(value), value))
-                             if 2 < len(value) < 120)
+            values = sorted(set(map(composed, values)), key=lambda value: (-len(value), value))
+            words = "|".join(re.escape(value) for value in values if 2 < len(value) < 120)
             return re.compile(r"(?i)(?<!\w)(?:" + words + r")(?!\w)") if words else None
 
         return pattern(hard), pattern(aliases)
