@@ -273,20 +273,37 @@ _PROTOTYPES = {
 }
 
 
+@functools.cache
+def _c_kinds():
+    import ctypes as C
+    return {'P': C.c_void_p, 'i': C.c_int32, 'I': C.c_uint32, 'l': C.c_long, 'L': C.c_ulong, 'h': C.c_short,
+            'B': C.c_uint8, 'H': C.c_uint16, 'q': C.c_int64, 'Q': C.c_uint64, 'n': C.c_ssize_t, 'N': C.c_size_t,
+            'f': C.c_float, 'd': C.c_double, '?': C.c_bool, 'c': C.c_char, 's': C.c_char_p, 'w': C.c_wchar_p, 'v': None}
+
+
+def _structure(**fields):
+    """A C structure. A field is one of the letters above, a count and a letter for an array, or another ctypes type."""
+    import ctypes as C
+    kinds = _c_kinds()
+
+    def kind(field):
+        if not isinstance(field, str):
+            return field
+        return kinds[field[-1]] * int(field[:-1]) if field[1:] else kinds[field]
+    return type('Structure', (C.Structure,), {'_fields_': [(name, kind(field)) for name, field in fields.items()]})
+
+
 def _native(library, **options):
     """A native library, by Windows name or already loaded. A function gets its prototype on first use, so a system
     without it fails only there. Without one, ctypes cuts a 64-bit handle to an int."""
     import ctypes as C
-    kinds = dict(P=C.c_void_p, i=C.c_int32, I=C.c_uint32, l=C.c_long, L=C.c_ulong, h=C.c_short, B=C.c_uint8, H=C.c_uint16,
-                 Q=C.c_uint64, n=C.c_ssize_t, N=C.c_size_t, f=C.c_float, d=C.c_double, s=C.c_char_p, w=C.c_wchar_p, v=None)
-    kinds['?'] = C.c_bool
     if isinstance(library, str):
         library = C.WinDLL(library, **options)
 
     class Library:
         def __getattr__(self, name):
             function = getattr(library, name)
-            result, *arguments = [kinds[letter] for letter in _PROTOTYPES.get(name, 'i')]
+            result, *arguments = [_c_kinds()[letter] for letter in _PROTOTYPES.get(name, 'i')]
             function.restype = result
             if arguments:
                 function.argtypes = arguments
@@ -1739,21 +1756,13 @@ def _run(command, timeout, cwd=None, limit=None):
 def _windows_job(allow_breakaway=False):
     """An unnamed, non-inheritable job; closing it kills every helper descendant."""
     import ctypes
-    from ctypes import wintypes
-
-    class BASIC(ctypes.Structure):
-        _fields_ = [('process_time', ctypes.c_int64), ('job_time', ctypes.c_int64), ('flags', wintypes.DWORD),
-                    ('minimum', ctypes.c_size_t), ('maximum', ctypes.c_size_t), ('active', wintypes.DWORD),
-                    ('affinity', ctypes.c_size_t), ('priority', wintypes.DWORD), ('scheduling', wintypes.DWORD)]
-
-    class EXTENDED(ctypes.Structure):
-        _fields_ = [('basic', BASIC), ('io', ctypes.c_uint64 * 6), ('process_memory', ctypes.c_size_t),
-                    ('job_memory', ctypes.c_size_t), ('peak_process', ctypes.c_size_t), ('peak_job', ctypes.c_size_t)]
+    basic = _structure(process_time='q', job_time='q', flags='I', minimum='N', maximum='N', active='I', affinity='N',
+                       priority='I', scheduling='I')
+    limits = _structure(basic=basic, io='6Q', process_memory='N', job_memory='N', peak_process='N', peak_job='N')()
     kernel32 = _native('kernel32', use_last_error=True)
     job = kernel32.CreateJobObjectW(None, None)
     if not job:
         raise ctypes.WinError(ctypes.get_last_error())
-    limits = EXTENDED()
     limits.basic.flags = 0x2000 | (0x800 if allow_breakaway else 0)  # KILL_ON_JOB_CLOSE, explicit BREAKAWAY_OK
     if not kernel32.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
         error = ctypes.WinError(ctypes.get_last_error())
@@ -1765,17 +1774,13 @@ def _windows_job(allow_breakaway=False):
 def _windows_resume(pid):
     """Popen closes the primary thread handle; find that still-suspended thread by process ID."""
     import ctypes
-    from ctypes import wintypes
-
-    class THREADENTRY32(ctypes.Structure):
-        _fields_ = [('size', wintypes.DWORD), ('usage', wintypes.DWORD), ('tid', wintypes.DWORD),
-                    ('pid', wintypes.DWORD), ('base', wintypes.LONG), ('delta', wintypes.LONG), ('flags', wintypes.DWORD)]
+    thread_entry = _structure(size='I', usage='I', tid='I', pid='I', base='i', delta='i', flags='I')
     kernel32 = _native('kernel32', use_last_error=True)
     snapshot = kernel32.CreateToolhelp32Snapshot(4, 0)  # TH32CS_SNAPTHREAD
     if snapshot == ctypes.c_void_p(-1).value:
         raise ctypes.WinError(ctypes.get_last_error())
     try:
-        entry = THREADENTRY32(size=ctypes.sizeof(THREADENTRY32))
+        entry = thread_entry(size=ctypes.sizeof(thread_entry))
         more = kernel32.Thread32First(snapshot, ctypes.byref(entry))
         while more:
             if entry.pid == pid:
@@ -3199,11 +3204,7 @@ def _mac_window_cursor(pid, objc, send):
     import ctypes as C
     cg = _native(C.CDLL('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics'))
     cf = _native(C.CDLL('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation'))
-
-    class Point(C.Structure):
-        _fields_ = [('x', C.c_double), ('y', C.c_double)]
-
-    cg.CGEventGetLocation.argtypes, cg.CGEventGetLocation.restype = [C.c_void_p], Point
+    cg.CGEventGetLocation.argtypes, cg.CGEventGetLocation.restype = [C.c_void_p], _structure(x='d', y='d')
     windows = event = None
     result = {}
 
@@ -3384,14 +3385,9 @@ class _MacAX:
         return self.cf.CFGetTypeID(value) != self.cf.CFArrayGetTypeID() or self.cf.CFArrayGetCount(value) != 0
 
     def bounds(self, element):
-        C = self.C
-
-        class Pair(C.Structure):
-            _fields_ = [('first', C.c_double), ('second', C.c_double)]
-
-        result = []
+        C, pair_type, result = self.C, _structure(first='d', second='d'), []
         for name, kind in (('AXPosition', 1), ('AXSize', 2)):
-            value, pair = self.get(element, name), Pair()
+            value, pair = self.get(element, name), pair_type()
             if not value or self.cf.CFGetTypeID(value) != self.ax.AXValueGetTypeID() or \
                     self.ax.AXValueGetType(value) != kind or not self.ax.AXValueGetValue(value, kind, C.byref(pair)):
                 return None
@@ -4533,12 +4529,8 @@ def _win_window_png(hwnd):
     import ctypes
     from ctypes import wintypes
     user32, gdi32, handle = _native('user32'), _native('gdi32'), ctypes.c_void_p
-
-    class HEADER(ctypes.Structure):
-        _fields_ = [('size', wintypes.DWORD), ('width', wintypes.LONG), ('height', wintypes.LONG), ('planes', wintypes.WORD),
-                    ('bits', wintypes.WORD), ('compression', wintypes.DWORD), ('image', wintypes.DWORD),
-                    ('xppm', wintypes.LONG), ('yppm', wintypes.LONG), ('used', wintypes.DWORD), ('important', wintypes.DWORD)]
-
+    bitmap_header = _structure(size='I', width='i', height='i', planes='H', bits='H', compression='I', image='I', xppm='i',
+                               yppm='i', used='I', important='I')
     if not hwnd or user32.IsIconic(hwnd) or user32.GetForegroundWindow() != hwnd:
         return None
     previous = None
@@ -4564,7 +4556,7 @@ def _win_window_png(hwnd):
         restored = gdi32.SelectObject(memory, old)
         if not restored or restored == handle(-1).value or not copied or user32.GetForegroundWindow() != hwnd:
             return None
-        header = HEADER(size=40, width=width, height=-height, planes=1, bits=32)  # top-down rows
+        header = bitmap_header(size=40, width=width, height=-height, planes=1, bits=32)  # top-down rows
         pixels = ctypes.create_string_buffer(width * height * 4)
         if gdi32.GetDIBits(memory, bitmap, 0, height, pixels, ctypes.byref(header), 0) != height:
             return None
@@ -4623,11 +4615,9 @@ def _win_focus(hwnd):
 def _win_monitor(hwnd):
     import ctypes
     from ctypes import wintypes
-
-    class MONITORINFO(ctypes.Structure):
-        _fields_ = [('size', wintypes.DWORD), ('monitor', wintypes.RECT), ('work', wintypes.RECT), ('flags', wintypes.DWORD)]
+    monitor_info = _structure(size='I', monitor=wintypes.RECT, work=wintypes.RECT, flags='I')
     user32 = _native('user32')
-    info = MONITORINFO(size=ctypes.sizeof(MONITORINFO))
+    info = monitor_info(size=ctypes.sizeof(monitor_info))
     monitor = user32.MonitorFromWindow(hwnd, 2)
     if monitor and user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
         return info.work.left, info.work.top, info.work.right, info.work.bottom
@@ -5755,9 +5745,7 @@ def _win_resize_png(data, width, height):
         g, shlwapi, ole32 = C.WinDLL('gdiplus'), _native('shlwapi'), C.WinDLL('ole32')
     except (AttributeError, OSError):
         return None
-
-    class StartupInput(C.Structure):
-        _fields_ = [('version', C.c_uint32), ('callback', C.c_void_p), ('no_thread', C.c_int), ('no_codecs', C.c_int)]
+    startup = _structure(version='I', callback='P', no_thread='i', no_codecs='i')(1, None, 0, 0)
     vp = C.c_void_p
     # Arguments here are ints, c_void_p or byref. Only pointer returns need a prototype.
     with _ComScope() as streams:  # GDI+ reads the stream while the image lives: released only after it
@@ -5765,7 +5753,7 @@ def _win_resize_png(data, width, height):
         if not stream or ole32.CreateStreamOnHGlobal(None, 1, C.byref(out)) or not out:
             return None
         token = C.c_size_t()
-        if g.GdiplusStartup(C.byref(token), C.byref(StartupInput(1, None, 0, 0)), None):
+        if g.GdiplusStartup(C.byref(token), C.byref(startup), None):
             return None
         image, bitmap, graphics, attrs = vp(), vp(), vp(), vp()
         try:
@@ -7136,7 +7124,7 @@ def _window_context(baglam):
 def listen_mac(vault, script, keycode=11, modifiers=0x1000 | 0x800):
     """Carbon RegisterEventHotKey: global, no Accessibility permission, standard library only."""
     import ctypes
-    from ctypes import CFUNCTYPE, POINTER, Structure, byref, c_int32, c_uint32, c_void_p
+    from ctypes import CFUNCTYPE, POINTER, byref, c_int32, c_uint32, c_void_p
     try:
         objc, send = _objc()
         app = send(objc.objc_getClass(b'NSApplication'), b'sharedApplication')
@@ -7144,15 +7132,9 @@ def listen_mac(vault, script, keycode=11, modifiers=0x1000 | 0x800):
     except Exception:
         pass
     carbon = _native(ctypes.CDLL('/System/Library/Frameworks/Carbon.framework/Carbon'))
-
-    class HotKeyID(Structure):
-        _fields_ = [('signature', c_uint32), ('id', c_uint32)]
-
-    class EventTypeSpec(Structure):
-        _fields_ = [('eventClass', c_uint32), ('eventKind', c_uint32)]
-
+    hotkey_id, event_type = _structure(signature='I', id='I'), _structure(eventClass='I', eventKind='I')
     handler_type = CFUNCTYPE(c_int32, c_void_p, c_void_p, c_void_p)
-    carbon.RegisterEventHotKey.argtypes = [c_uint32, c_uint32, HotKeyID, c_void_p, c_uint32, POINTER(c_void_p)]
+    carbon.RegisterEventHotKey.argtypes = [c_uint32, c_uint32, hotkey_id, c_void_p, c_uint32, POINTER(c_void_p)]
 
     def fourcc(text):
         return int.from_bytes(text.encode('ascii'), 'big')
@@ -7175,12 +7157,12 @@ def listen_mac(vault, script, keycode=11, modifiers=0x1000 | 0x800):
 
     callback = handler_type(pressed)
     target = carbon.GetApplicationEventTarget()
-    spec = EventTypeSpec(fourcc('keyb'), 5)  # kEventClassKeyboard / kEventHotKeyPressed
+    spec = event_type(fourcc('keyb'), 5)  # kEventClassKeyboard / kEventHotKeyPressed
     handler_ref, hotkey_ref = c_void_p(), c_void_p()
     if carbon.InstallEventHandler(target, callback, 1, byref(spec), None, byref(handler_ref)):
         raise SystemExit('Kisayol dinleyicisi kurulamadi')
     # Default keycode 11 = B with controlKey 0x1000 | optionKey 0x800; `kur --tus` passes others.
-    if carbon.RegisterEventHotKey(keycode, modifiers, HotKeyID(fourcc('BYKL'), 1), target, 0, byref(hotkey_ref)):
+    if carbon.RegisterEventHotKey(keycode, modifiers, hotkey_id(fourcc('BYKL'), 1), target, 0, byref(hotkey_ref)):
         raise SystemExit('Kisayol baska bir uygulamada kayitli; beyin.py yakala kisayol ile degistir')
     carbon.RunApplicationEventLoop()
 
@@ -7564,41 +7546,23 @@ def _win_abi_types():
     import ctypes as C
     from types import SimpleNamespace
 
-    class GUID(C.Structure):
-        _fields_ = [('a', C.c_uint32), ('b', C.c_uint16), ('c', C.c_uint16), ('d', C.c_ubyte * 8)]
-
-    class SIZE(C.Structure):
-        _fields_ = [('width', C.c_int32), ('height', C.c_int32)]
-
-    class SAMPLE(C.Structure):
-        _fields_ = [('Count', C.c_uint32), ('Quality', C.c_uint32)]
-
-    class TEXTURE(C.Structure):
-        _fields_ = [('Width', C.c_uint32), ('Height', C.c_uint32), ('MipLevels', C.c_uint32),
-                    ('ArraySize', C.c_uint32), ('Format', C.c_uint32), ('SampleDesc', SAMPLE),
-                    ('Usage', C.c_uint32), ('BindFlags', C.c_uint32), ('CPUAccessFlags', C.c_uint32),
-                    ('MiscFlags', C.c_uint32)]
-
-    class MAPPED(C.Structure):
-        _fields_ = [('pData', C.c_void_p), ('RowPitch', C.c_uint32), ('DepthPitch', C.c_uint32)]
-
-    class RECORD(C.Structure):
-        _fields_ = [('v1', C.c_void_p), ('v2', C.c_void_p)]
+    guid = _structure(a='I', b='H', c='H', d='8B')
+    texture = _structure(Width='I', Height='I', MipLevels='I', ArraySize='I', Format='I',
+                         SampleDesc=_structure(Count='I', Quality='I'), Usage='I', BindFlags='I', CPUAccessFlags='I',
+                         MiscFlags='I')
 
     class PAYLOAD(C.Union):
         _anonymous_ = ('record',)
         # VT_RECORD needs two pointers. Scalar variants keep 64-bit alignment on Win32 too.
-        _fields_ = [('record', RECORD), ('scalar', C.c_uint64)]
+        _fields_ = [('record', _structure(v1='P', v2='P')), ('scalar', C.c_uint64)]
 
     class VARIANT(C.Structure):
         _anonymous_ = ('payload',)
         _fields_ = [('vt', C.c_uint16), ('r1', C.c_uint16), ('r2', C.c_uint16), ('r3', C.c_uint16),
                     ('payload', PAYLOAD)]
 
-    class POINT(C.Structure):
-        _fields_ = [('x', C.c_int32), ('y', C.c_int32)]
-
-    return SimpleNamespace(GUID=GUID, SIZE=SIZE, TEXTURE=TEXTURE, MAPPED=MAPPED, VARIANT=VARIANT, POINT=POINT)
+    return SimpleNamespace(GUID=guid, SIZE=_structure(width='i', height='i'), TEXTURE=texture, VARIANT=VARIANT,
+                           MAPPED=_structure(pData='P', RowPitch='I', DepthPitch='I'), POINT=_structure(x='i', y='i'))
 
 
 def _abi_call(obj, slot, types=(), args=(), result='hr'):
@@ -9224,17 +9188,10 @@ def _agent_process_identity(pid):
         return {'pid': pid, 'kind': 'linux-starttime', 'birth': birth, 'boot': boot}
     if sys.platform == 'darwin':
         import ctypes as C
-
-        class BsdInfo(C.Structure):
-            _fields_ = [('flags', C.c_uint32), ('status', C.c_uint32), ('xstatus', C.c_uint32),
-                        ('pid', C.c_uint32), ('ppid', C.c_uint32), ('ids', C.c_uint32 * 7),
-                        ('comm', C.c_char * 16), ('name', C.c_char * 32), ('nfiles', C.c_uint32),
-                        ('pgid', C.c_uint32), ('jobc', C.c_uint32), ('tdev', C.c_uint32),
-                        ('tpgid', C.c_uint32), ('nice', C.c_int32),
-                        ('start_sec', C.c_uint64), ('start_usec', C.c_uint64)]
-
+        bsd_info = _structure(flags='I', status='I', xstatus='I', pid='I', ppid='I', ids='7I', comm='16c', name='32c',
+                              nfiles='I', pgid='I', jobc='I', tdev='I', tpgid='I', nice='i', start_sec='Q', start_usec='Q')
         library = _native(C.CDLL('/usr/lib/libproc.dylib', use_errno=True))
-        info = BsdInfo()
+        info = bsd_info()
         C.set_errno(0)
         count = library.proc_pidinfo(pid, 3, 0, C.byref(info), C.sizeof(info))  # PROC_PIDTBSDINFO
         if count != C.sizeof(info):
@@ -11016,17 +10973,12 @@ def _agent_write_toast_shortcut(path, target, arguments, working_directory):
     PropVariantClear must not free that Python-owned buffer.
     """
     import ctypes as C
-    GUID, text = _win_abi_types().GUID, C.c_wchar_p
+    text = C.c_wchar_p
 
     def guid(value):
         return C.byref(_abi_guid(value))
-
-    class PROPERTYKEY(C.Structure):
-        _fields_ = [('fmtid', GUID), ('pid', C.c_uint32)]
-
-    class PROPVARIANT(C.Structure):  # `text` starts a union of two pointers
-        _fields_ = [('vt', C.c_uint16), ('reserved', C.c_uint16 * 3), ('text', C.c_void_p), ('rest', C.c_void_p)]
-
+    property_key = _structure(fmtid=_win_abi_types().GUID, pid='I')
+    prop_variant = _structure(vt='H', reserved='3H', text='P', rest='P')  # `text` starts a union of two pointers
     ole = _native('ole32')
     result = ole.CoInitializeEx(None, 2)  # COINIT_APARTMENTTHREADED
     if result < 0 and (result & 0xFFFFFFFF) != 0x80010106:  # an existing apartment is usable
@@ -11044,10 +10996,10 @@ def _agent_write_toast_shortcut(path, target, arguments, working_directory):
             _abi_call(link, 7, (text,), ('Beyin Yakala ajan bildirimleri',))  # SetDescription
             _abi_call(link, 15, (C.c_int32,), (7,))  # SetShowCmd: SW_SHOWMINNOACTIVE
             store = owned.own(_abi_query(link, '886d8eeb-8cf2-4446-8d02-cdba1dbdcf99'))  # IPropertyStore
-            key = PROPERTYKEY(_abi_guid('9f4c2855-9f79-4b39-a8d0-e1d42de1d5f3'), 5)
+            key = property_key(_abi_guid('9f4c2855-9f79-4b39-a8d0-e1d42de1d5f3'), 5)
             name = C.create_unicode_buffer(AGENT_TOAST_AUMID)
-            value = PROPVARIANT(vt=31, text=C.addressof(name))  # VT_LPWSTR
-            _abi_call(store, 6, (C.POINTER(PROPERTYKEY), C.POINTER(PROPVARIANT)), (C.byref(key), C.byref(value)))
+            value = prop_variant(vt=31, text=C.addressof(name))  # VT_LPWSTR
+            _abi_call(store, 6, (C.POINTER(property_key), C.POINTER(prop_variant)), (C.byref(key), C.byref(value)))
             _abi_call(store, 7)  # Commit
             persist = owned.own(_abi_query(link, '0000010b-0000-0000-c000-000000000046'))  # IPersistFile
             _abi_call(persist, 6, (text, C.c_int32), (str(path), 1))  # Save
@@ -12963,10 +12915,9 @@ def _agent_music_credential_path(vault, state):
 def _agent_music_dpapi(data, protect):
     """Windows CurrentUser DPAPI; ciphertext in state is useless to a different OS account."""
     import ctypes as C
-    class Blob(C.Structure):
-        _fields_ = [('size', C.c_uint32), ('data', C.POINTER(C.c_ubyte))]
+    blob = _structure(size='I', data='P')
     raw = (C.c_ubyte * len(data)).from_buffer_copy(data)
-    incoming, outgoing = Blob(len(data), C.cast(raw, C.POINTER(C.c_ubyte))), Blob()
+    incoming, outgoing = blob(len(data), C.addressof(raw)), blob()
     crypt = _native('crypt32', use_last_error=True)
     function = crypt.CryptProtectData if protect else crypt.CryptUnprotectData
     if not function(C.byref(incoming), None, None, None, None, 1, C.byref(outgoing)):
