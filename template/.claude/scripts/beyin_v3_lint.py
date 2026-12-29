@@ -270,12 +270,16 @@ def _read_note_text(path):
 
 def _note_metadata(vault_root, path, *, include_withheld=False, include_content=False):
     """Return visibility and content from one read. Lint also needs to know if a hidden target exists."""
+    import beyin_v3_sync
     from beyin_v3_sync import _has_conflict_markers, parse
+    # An older one beside this file (interrupted update, rollback) does not have it.
+    captured = getattr(beyin_v3_sync, '_captured_files', lambda directory: False)
     try:
         relative = path.relative_to(vault_root).as_posix()
         if path.is_symlink() or not path.resolve().is_relative_to(vault_root.resolve()):
             return None
-        if _withheld_path(relative):
+        if (_withheld_path(relative) or  # Yakala's copy of a file is as private as its card
+                any(map(captured, path.parents[:relative.count('/')]))):
             return _WITHHELD_SENTINEL if include_withheld and path.is_file() else None
         try:
             text = _read_note_text(path)

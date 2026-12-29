@@ -448,6 +448,9 @@ def cap_scan(vault, cap=DEFAULT_CAP, limit=20, state=None):
     """
     vault = Path(vault).resolve()
     from beyin_v3_companion import enabled
+    import beyin_v3_sync
+    # An older one beside this file (interrupted update, rollback) does not have it.
+    captured = getattr(beyin_v3_sync, '_captured_files', lambda directory: False)
     skip_handoffs = not enabled(vault)
     companions = companion_names(vault, state)
     skipped = _index_excluded(state, vault)
@@ -457,8 +460,8 @@ def cap_scan(vault, cap=DEFAULT_CAP, limit=20, state=None):
             truncated = True
             break
         top = directory == str(vault)
-        if not top and ('.git' in folders or '.git' in files):
-            folders[:] = []  # a nested repository is code, not notes
+        if not top and ('.git' in folders or '.git' in files or captured(directory)):
+            folders[:] = []  # a nested repository is code, and a file captured by Yakala is as private as its card
             continue
         inside = '' if top else Path(directory).relative_to(vault).as_posix() + '/'
         folders[:] = [name for name in folders if not name.startswith('.') and name not in CAP_EXCLUDED_DIRS
