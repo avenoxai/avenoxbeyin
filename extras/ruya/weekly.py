@@ -332,8 +332,8 @@ def asked_again(messages):
 def _label(raw, limit):
     if not isinstance(raw, str) or not 0 < len(raw) <= limit:
         raise ValueError("Kısa konu ve gerekçe gerekli.")
-    value = " ".join(raw.split())
-    if not value or _mask(value) != value or not _topic(value):
+    value = unicodedata.normalize("NFC", " ".join(raw.split()))
+    if not 0 < len(value) <= limit or _mask(value) != value or not _topic(value):
         raise ValueError("Karar kaydı sakıncalı ya da boş.")
     return value
 
