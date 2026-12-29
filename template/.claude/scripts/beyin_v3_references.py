@@ -9,7 +9,8 @@ from urllib.parse import unquote
 # A masked comment can occur within a Markdown label, but must not splice a link or target.
 # No class runs over the next candidate's opener ('[' in a label, '<' in <...>): a line of them stays linear.
 WIKI = re.compile(r'!?\[\[([^\[\]\n\x00]+)\]\]')
-LINK = re.compile(r'!?\[[^\[\]\n]*\]\((<[^<>\n\x00]+>|(?:[^()\s\x00]|\([^()\s\x00]*\))+)(?:\s+(?:"[^"\n]*"|\'[^\'\n]*\'))?\)')
+LINK = re.compile(r'!?\[[^\[\]\n]*\]\([ \t]*(<[^<>\n\x00]+>|(?:[^()\s\x00]|\([^()\s\x00]*\))+)'
+                  r'(?:\s+(?:"[^"\n]*"|\'[^\'\n]*\'))?[ \t]*\)')
 SCHEME = re.compile(r'^[A-Za-z][A-Za-z0-9+.-]*:')
 DRIVE = re.compile(r'^(?:[A-Za-z]:[\\/]|\\\\)')  # a drive or a UNC share, not a one-letter URI
 PLACEHOLDER = set('<>{}*$')
