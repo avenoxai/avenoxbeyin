@@ -55,6 +55,20 @@ class WorkspacesTest(WorkspaceCase):
         self.assertFalse(self.registry.exists())
         self.assertFalse(self.scopes.exists())
 
+    def test_dry_run_cannot_change_existing_sources_or_lifecycle(self):
+        self.put("papers/topic.md", "# Topic")
+        self.put("drafts/topic.md", "# Draft")
+        self.command("workspace", "create", "lab", "--source", "papers")
+        for action, extra in (("connect", ["--source", "drafts"]), ("disconnect", ["--source", "papers"]),
+                              ("archive", []), ("unarchive", [])):
+            with self.subTest(action=action):
+                if action == "unarchive":
+                    self.command("workspace", "archive", "lab")
+                before = self.registry.read_bytes(), self.scopes.read_bytes()
+                result = self.command("workspace", action, "lab", *extra, "--dry-run", code=1)
+                self.assertIn("--dry-run", result["message"])
+                self.assertEqual((self.registry.read_bytes(), self.scopes.read_bytes()), before)
+
     def test_concurrent_creates_preserve_both_workspaces(self):
         save = workspaces._save_registry
         writing, competing = Event(), Event()
