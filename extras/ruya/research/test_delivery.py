@@ -871,6 +871,36 @@ class Delivery(DeliveryFixture):
         self.assertEqual(score(hits=9),('uncertain',0))
         self.assertEqual(score(line='Kısa cümle. '*201),('uncertain',0))
 
+    def test_fresh_cards_share_one_scan_when_no_comparison_is_needed(self):
+        for i in range(3):
+            self.card.update(action=f'Mercek {i} sil')
+            self.publish()
+        model = Mock()
+        with patch.object(delivery, '_ruya3_survey', wraps=delivery._ruya3_survey) as scan:
+            semantic_review.review_open(self.c, self.v, self.s, self.h, model, lambda: True)
+        model.encode.assert_not_called()
+        self.assertEqual(scan.call_count, 1)
+
+    def test_an_overlap_after_a_fresh_card_checks_live_permissions_again(self):
+        self.card.update(target='Kule kapısı', action='Anahtarı yenile', kind='link')
+        newer, = self.publish()['ids']
+        with self.c:
+            self.c.execute('UPDATE cards SET created=created+1 WHERE id=?', (newer,))
+        (self.dir/'ledger.md').write_text('Fener kontrolü için biletler artık ayrı sayılıyor.', encoding='utf8')
+        self.sync()
+        self.assertEqual(self.inspect(newer)['reason'], 'fresh')
+        self.assertEqual(self.inspect()['reason'], 'overlap')
+        calls = []
+        def current():
+            if calls:
+                (self.v/'.beyin-preferences.json').write_text('{}')
+            calls.append(True)
+            return True
+        model = Mock()
+        semantic_review.review_open(self.c, self.v, self.s, self.h, model, current)
+        model.encode.assert_not_called()
+        self.assertEqual(self.inspect()['reason'], 'source')
+
     def test_triage_stops_with_the_window_and_skips_fresh_cards(self):
         model = Mock()
         model.encode.return_value = [[1., 0.], [0., 1.]]
