@@ -155,6 +155,8 @@ def _heading_anchors(text):
     return anchors | {anchor.replace('i\u0307', 'i') for anchor in anchors if 'i\u0307' in anchor}
 
 
+# An escaped parenthesis is text. Match backslash pairs too so that \\) still closes a link.
+MARKDOWN_ESCAPE = re.compile(r"\\([\\()])")
 # A destination is <angle bracketed> (group 3: may hold parentheses, a title may follow) or bare
 # (group 4: one level of balanced parentheses), as CommonMark reads it: [a](Toplantı%20(eski).md).
 # \[ opens no link; after \\ or \! one does.
@@ -196,7 +198,9 @@ def _extract(text, *, wiki=True, markdown=True):
             wikilinks.append(link(shown[match.start():match.end()], file_target.strip(),
                                   heading.strip() if fragment else None, display.strip() if alias else None))
 
-        for match in MARKDOWN_LINK_PATTERN.finditer(line) if markdown else ():
+        # Mask escaped delimiters without moving the offsets into the original line.
+        syntax = MARKDOWN_ESCAPE.sub("..", line) if markdown and "\\" in line else line
+        for match in MARKDOWN_LINK_PATTERN.finditer(syntax) if markdown else ():
             if match.group(3) is not None:
                 target = shown[match.start(3):match.end(3)].strip()
             else:
@@ -210,13 +214,16 @@ def _extract(text, *, wiki=True, markdown=True):
             if not target or target.startswith(("#", "//")) or re.match(r"[A-Za-z][A-Za-z0-9+.-]*:", target):
                 continue
 
+            if "\\" in target:
+                target = MARKDOWN_ESCAPE.sub(r"\1", target)
             file_target, fragment, heading = target.partition("#")
             # Strip the URI query before unquoting so %3F remains part of the filename.
             file_target = file_target.strip().partition("?")[0]
             if file_target:
                 anchor = urllib.parse.unquote(heading.strip()) if fragment else None
                 raw = shown[match.start():match.end()]
-                markdown_links.append(link(raw, urllib.parse.unquote(file_target), anchor, match[2].strip()))
+                display = line[match.start(2):match.end(2)].strip()
+                markdown_links.append(link(raw, urllib.parse.unquote(file_target), anchor, display))
     return wikilinks, markdown_links
 
 
