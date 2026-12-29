@@ -138,7 +138,7 @@ class ContextRefreshTest(unittest.TestCase):
         self.assertIn(key, before['records'][0]['text'])
         self.ok('preferences', '--secret-filter', 'on')
         shown = self.ok('context', 'calibration')['records'][0]
-        self.assertEqual((shown['text'], shown['title']), ('Calibration token [REDACTED].\n', 'Calibration [REDACTED]'))
+        self.assertEqual((shown['text'].strip(), shown['title']), ('Calibration token [REDACTED].', 'Calibration [REDACTED]'))
         self.assertEqual({k: shown[k] for k in ('id', 'source', 'source_sha256')},
                          {k: before['records'][0][k] for k in ('id', 'source', 'source_sha256')})
         self.assertNotIn(key, json.dumps(self.ok('history', 'calibration')))

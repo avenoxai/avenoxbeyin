@@ -362,7 +362,7 @@ def build_vault_index(vault_root):
         names = defaultdict(list)
         for path in paths:
             names[_norm_key(Path(path).stem)].append(path)
-        index[prefix + "by_rel"] = {key(path): path for key in (str, _norm_key) for path in paths}  # İş.md beside iş.md
+        index[prefix + "by_rel"] = {key(path): path for key in (_norm_key, str) for path in paths}  # iş.md beside İş.md
         index[prefix + "by_basename"] = dict(names)
         index[prefix + "attachments"] = dict(files)
 

@@ -826,9 +826,13 @@ class RegularFileTest(LintVault):
         self.assertIn('notes/kir.md', report['orphans'])
 
     def test_a_note_beside_its_dotted_twin_is_still_read(self):
-        report = self.lint({'notes/İş.md': '[[yok-bir]]\n', 'notes/iş.md': '[[yok-iki]]\n'})
-        self.assertEqual(report['scanned_files_count'], 2)
-        self.assertEqual({item['target'] for item in report['broken_links']}, {'yok-bir', 'yok-iki'})
+        walk = os.walk
+        for order in (False, True):  # a file system lists the two in either order
+            with patch('os.walk', lambda *args, **options: (
+                    (folder, folders, sorted(files, reverse=order)) for folder, folders, files in walk(*args, **options))):
+                report = self.lint({'notes/İş.md': '[[yok-bir]]\n', 'notes/iş.md': '[[yok-iki]]\n'})
+            self.assertEqual(report['scanned_files_count'], 2)
+            self.assertEqual({item['target'] for item in report['broken_links']}, {'yok-bir', 'yok-iki'})
 
 
 class InstalledTest(LintVault):
