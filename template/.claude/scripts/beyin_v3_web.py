@@ -313,7 +313,9 @@ class Core:
         try:
             allowed = source_filter(self.vault, self.state, index_walk_skips=EXCLUDED_DIRS)
         except (ValueError, RecursionError) as exc:
-            raise WebError(503, 'Dizin gizlilik ayarları okunamadı.') from exc
+            name = Path(getattr(exc, 'beyin_file', 'index.json ya da index-root.json')).name
+            raise WebError(503, f'Dizin gizlilik ayarları okunamadı: state klasöründeki {name} bozuk. Dosyayı düzelt, '
+                                'sonra sayfayı yenile. Ayrıntı için: beyin.py doctor') from exc
         with store._connect() as db:
             result = recent_receipts(db, days=RECEIPT_DAYS, limit=RECEIPT_LIMIT, vault=self.vault,
                                      source_allowed=allowed)

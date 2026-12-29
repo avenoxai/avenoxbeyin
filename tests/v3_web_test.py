@@ -654,6 +654,7 @@ class WebPrivacyTest(WebFixture):
             (self.state / 'index.json').write_text(bad, encoding='utf-8')
             error = self.api('makbuzlar', status=503)
             self.assertNotIn('CANARY', str(error))
+            self.assertIn('index.json', str(error))  # the page says which file to repair
             self.assertNotIn('makbuzlar', error)
 
 
