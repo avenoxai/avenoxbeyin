@@ -709,6 +709,7 @@ class SearchTest(unittest.TestCase):
     def test_duplicate_name_check_uses_only_current_visible_titles_and_aliases(self):
         self.write("A/Ev.md", "Ödeme 1 Nisan.", title="Kira")
         self.write("B/Ofis.md", "Ödeme 5 Nisan.", aliases=["Kira"])
+        self.write("Yapılacaklar.md", "Kira notunu aç?")
         self.write("C/Kira.md", "Eski dekont.")
         self.write("D/Kira.md", "Gizli.", visibility="private")
         (self.vault / "C/Kira.md").rename(self.vault / "C/Eski.md")
