@@ -7095,10 +7095,8 @@ def _feed_window(stream, data):
     except OSError:
         pass  # the window exited first
     finally:
-        try:
+        with suppress(OSError):
             stream.close()
-        except OSError:
-            pass
 
 
 def _window_context(baglam):
@@ -7120,12 +7118,10 @@ def listen_mac(vault, script, keycode=11, modifiers=0x1000 | 0x800):
     """Carbon RegisterEventHotKey: global, no Accessibility permission, standard library only."""
     import ctypes
     from ctypes import CFUNCTYPE, POINTER, byref, c_int32, c_uint32, c_void_p
-    try:
+    with suppress(Exception):
         objc, send = _objc()
         app = send(objc.objc_getClass(b'NSApplication'), b'sharedApplication')
         send(app, b'setActivationPolicy:', ctypes.c_void_p, ctypes.c_long(2))  # prohibited: background daemon, no Dock icon
-    except Exception:
-        pass
     carbon = _native(ctypes.CDLL('/System/Library/Frameworks/Carbon.framework/Carbon'))
     hotkey_id, event_type = _structure(signature='I', id='I'), _structure(eventClass='I', eventKind='I')
     handler_type = CFUNCTYPE(c_int32, c_void_p, c_void_p, c_void_p)
@@ -7135,7 +7131,7 @@ def listen_mac(vault, script, keycode=11, modifiers=0x1000 | 0x800):
         return int.from_bytes(text.encode('ascii'), 'big')
 
     def pressed(_call, _event, _data):
-        try:
+        with suppress(Exception):
             context = mac_context()
             # Prefer the vault copy so an update reaches the window without reinstalling the listener.
             current = Path(vault) / '.claude/scripts' / Path(script).name
@@ -7146,8 +7142,6 @@ def listen_mac(vault, script, keycode=11, modifiers=0x1000 | 0x800):
                                       start_new_session=True, env=dict(os.environ, **{WINDOW_CONTEXT_PIPE: '1'}))
             threading.Thread(target=_feed_window, args=(window.stdin, json.dumps(context).encode('ascii')),
                              daemon=True).start()
-        except Exception:
-            pass
         return 0
 
     callback = handler_type(pressed)
@@ -7209,13 +7203,11 @@ def _windows_stop_event():
 
 def _listener_log(state, line):
     """The listener has no console: why it left is kept next to its copy (macOS: launchd stderr)."""
-    try:
+    with suppress(OSError):
         folder = Path(state) / 'yakala'
         folder.mkdir(parents=True, exist_ok=True)
         with open(folder / 'dinleyici.log', 'a', encoding='utf-8') as out:
             out.write(_stamp() + ' ' + line + '\n')
-    except OSError:
-        pass
 
 
 WM_BROKER_FAILED = 0x8001  # WM_APP + 1, posted to the listener thread by the window owner
@@ -7460,10 +7452,8 @@ def _process_packet(command, request, timeout, cancel=None):
         if owned:
             owned.close()
             # The child has no surviving descendants. Drain only with another explicit deadline.
-            try:
+            with suppress(OSError, ValueError, subprocess.TimeoutExpired):
                 owned.process.communicate(timeout=0.3)
-            except (OSError, ValueError, subprocess.TimeoutExpired):
-                pass
             for stream in (owned.process.stdin, owned.process.stdout):
                 if stream is not None:
                     stream.close()
@@ -7605,10 +7595,8 @@ class _ComScope:
             except OSError:
                 pass  # one failed Close must not skip any remaining Release
             finally:
-                try:
+                with suppress(OSError):
                     _com_call(obj, 2, result='I')  # Release returns the count, not an HRESULT
-                except OSError:
-                    pass
 
     def __enter__(self):
         return self
@@ -7844,10 +7832,8 @@ class _JsonPipe:
             thread.join(timeout=0.2)
         for thread, stream in ((self.read_thread, self.reader), (self.write_thread, self.writer)):
             if not thread.is_alive():
-                try:
+                with suppress(OSError, ValueError):
                     stream.close()
-                except (OSError, ValueError):
-                    pass
 
 
 def _windows_window_owner(hwnd, pid):
@@ -7876,10 +7862,8 @@ class _WindowsPopupBroker:
         self.error = None
         self.owned = self.pipe = self.temp = None
         self.generation, self.baseline = secrets.token_hex(16), None
-        try:
+        with suppress(Exception):
             self.baseline = _clipboard_sequence()
-        except Exception:
-            pass
         self.thread = threading.Thread(target=self._run, name='yakala-popup-owner', daemon=True)
         self.thread.start()
 
@@ -7935,10 +7919,8 @@ class _WindowsPopupBroker:
         self.error = reason
         self.log('Yakalama penceresi: ' + reason + '; yakala kur ile dinleyiciyi yenileyin.')
         if self.on_failure:
-            try:
+            with suppress(Exception):
                 self.on_failure()  # wake the listener now, not at the next key press
-            except Exception:
-                pass
 
     def _run(self):
         failures = []
@@ -7975,17 +7957,13 @@ class _WindowsPopupBroker:
             if not self.stopping.is_set():
                 self._failure(str(exc) if isinstance(exc, ValueError) else type(exc).__name__)
         finally:
-            try:
+            with suppress(Exception):
                 self._drop()
-            except Exception:
-                pass
 
     def _hand_foreground(self, kind, latest, **fields):
         """Let the popup take the foreground, then name the window it goes over; False when the pipe refused."""
-        try:
+        with suppress(OSError):
             self.grant(self.owned.process.pid)
-        except OSError:
-            pass
         return self.pipe.send(_protocol_message(kind, self.instance, source_hwnd=latest.get('hwnd', 0), **fields))
 
     def _run_popup(self):
@@ -8010,10 +7988,8 @@ class _WindowsPopupBroker:
                         raise ValueError('READY pencere sahibi uyusmuyor')
                     stage = 'ready'
                     if self.on_ready:
-                        try:
+                        with suppress(Exception):
                             self.on_ready()
-                        except Exception:
-                            pass
                 elif message['type'] == 'ACTIVE':
                     if stage != 'activating' or message.get('capture_id') != capture_id:
                         raise ValueError('Gecersiz ACTIVE')
@@ -8091,13 +8067,11 @@ def _win_dpi():
     The windows are laid out in 96-DPI pixels while Tk sizes fonts in points: on a DPI-aware thread the
     fonts grow inside unscaled cards. So Windows scales the whole window.
     """
-    try:
+    with suppress(OSError, AttributeError):
         import ctypes as C
         user = _native('user32')
         if not user.SetThreadDpiAwarenessContext(C.c_void_p(-5)):  # UNAWARE_GDISCALED, Windows 10 1809+
             user.SetThreadDpiAwarenessContext(C.c_void_p(-1))  # UNAWARE: bitmap-scaled, same layout
-    except (OSError, AttributeError):
-        pass
 
 
 def _win_place(root, x, y, width=None, height=None):
@@ -8769,12 +8743,10 @@ def _linux_tk_python():
     for python in (sys.executable, '/usr/bin/python3'):
         if python != sys.executable and not Path(python).is_file():
             continue
-        try:
+        with suppress(OSError, subprocess.TimeoutExpired):
             result = subprocess.run([python, '-I', '-c', probe], capture_output=True, timeout=3)
             if result.returncode == 0:
                 return python
-        except (OSError, subprocess.TimeoutExpired):
-            pass
     return sys.executable
 
 
@@ -8784,11 +8756,9 @@ def _hand_over(vault, state):
     here = Path(__file__).resolve()
     current = Path(vault) / '.claude/scripts' / here.name
     if here == (Path(state) / 'yakala' / here.name).resolve() and current.is_file() and current.resolve() != here:
-        try:
+        with suppress(OSError):  # the copy still opens the window
             python = _linux_tk_python()
             os.execv(python, [python, str(current)] + sys.argv[1:])
-        except OSError:
-            pass  # the copy still opens the window
 
 
 def _linux_hotkey_install(kde, qt, gnome, command):
@@ -8897,12 +8867,10 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
             if root == '.claude' and not os.path.lexists(folder_skill) and _links_skills(_confined_folder(vault, skills)):
                 if not ours:
                     continue  # the one source under .agents is not Yakala's
-                try:
+                with suppress(OSError):
                     folder_skill.symlink_to(Path('../../.agents/skills/beyin-yakala'), target_is_directory=True)
                     done['skill'].append(folder_skill.relative_to(vault).as_posix() + ' -> .agents')
                     continue
-                except OSError:
-                    pass
             _confined_folder(vault, folder_skill)
         except _LinkedFolder:
             skipped.append(folder_skill.relative_to(vault).as_posix())
@@ -9058,10 +9026,8 @@ def uninstall(vault, state):
         skill = folder / 'SKILL.md'
         if ours(skill):
             remove_file(skill)
-            try:
+            with suppress(OSError):
                 folder.rmdir()
-            except OSError:
-                pass
             removed.append(root + '/skills/beyin-yakala')
     owns_state = True
     if os.name == 'nt' and sys.platform == 'win32':
@@ -9528,7 +9494,7 @@ def _agent_log(state, card_id, line):
     """Append local diagnostics, without ever treating a card id as a path."""
     if not isinstance(card_id, str) or Path(card_id).name != card_id or any(c in card_id for c in '\\/:\r\n\0'):
         card_id = 'worker'
-    try:
+    with suppress(OSError, ValueError):  # a missing notification or full disk must not delete a capture
         folder = _agent_private_dir(_agent_root(state))
         path = _agent_no_links(folder / (card_id + '.log'))
         if path.exists() and path.stat().st_size > AGENT_OUTPUT_LIMIT:
@@ -9536,8 +9502,6 @@ def _agent_log(state, card_id, line):
         fd = os.open(path, os.O_APPEND | os.O_WRONLY | os.O_CREAT | _NO_FOLLOW, 0o600)
         with os.fdopen(fd, 'a', encoding='utf-8', errors='replace') as output:
             output.write(_stamp() + ' ' + str(line)[:65536] + '\n')
-    except (OSError, ValueError):
-        pass  # a missing notification or full disk must not delete a capture
 
 
 def _agent_request_ok(text):
@@ -9557,13 +9521,11 @@ def _agent_downloads():
                 _native('ole32').CoTaskMemFree(C.cast(result, C.c_void_p))
     if sys.platform.startswith('linux'):
         config_home = Path(os.environ.get('XDG_CONFIG_HOME', str(Path.home() / '.config')))
-        try:
+        with suppress(OSError):
             for line in (config_home / 'user-dirs.dirs').read_text(encoding='utf-8').splitlines():
                 match = re.fullmatch(r'XDG_DOWNLOAD_DIR="(\$HOME(?:/[^"$`\\]*)?|/[^"$`\\]*)"', line.strip())
                 if match:
                     return match[1].replace('$HOME', str(Path.home()), 1)
-        except OSError:
-            pass
     return str(Path.home() / 'Downloads')
 
 
@@ -10601,7 +10563,7 @@ def _agent_run_job(vault, state, job):
         if owned is not None:
             owned.close()  # the whole owned process tree, before any result is recorded
         for name in ('stderr.log', 'events.jsonl'):
-            try:
+            with suppress(OSError):
                 with (folder / name).open('r', encoding='utf-8', errors='replace') as output:
                     _agent_log(state, job['card_id'], name + ':')
                     for _ in range(AGENT_OUTPUT_LIMIT // 65536):
@@ -10609,8 +10571,6 @@ def _agent_run_job(vault, state, job):
                         if not block:
                             break
                         _agent_log(state, job['card_id'], block)
-            except OSError:
-                pass
     _agent_end(vault, state, job, terminal, reason)
 
 
@@ -10722,15 +10682,13 @@ def _agent_reconcile_card(vault, state, job):
             _agent_save_job(vault, state, job, card_reconcile=False)
             _agent_log(state, job.get('card_id'), 'Yetim kart temizligi yapildi; kart diskte bulunamadi.')
             return
-    try:
+    with suppress(OSError, ValueError):
         current, _body = read_card(path)
         if _agent_owns_card(current, job):
             _agent_end(vault, state, job, job['state'], job['result_summary'])
         else:
             # A later owner, a user step or a pre-commit crash: keep the current card intact.
             _agent_save_job(vault, state, job, card_reconcile=False)
-    except (OSError, ValueError):
-        pass
 
 
 def _agent_worker(vault, state):
@@ -11040,10 +10998,8 @@ def _agent_register_toast(state, vault):
         return False
     finally:
         if temporary is not None:
-            try:
+            with suppress(OSError):
                 remove_file(temporary)
-            except OSError:
-                pass
 
 
 def _agent_notification_uri(vault, target):
@@ -11220,10 +11176,8 @@ def _agent_checked_path(root, parts, create=False):
     for part in parts:
         current = current / part
         if create:
-            try:
+            with suppress(FileExistsError):
                 current.mkdir(mode=0o700)
-            except FileExistsError:
-                pass
         if _agent_reparse(current):
             raise ValueError('Symlinks and junctions are not available to a background job.')
         if create and not current.is_dir():
@@ -11708,15 +11662,13 @@ def _agent_note_search(vault, query, state=None):
     for directory, folders, files in os.walk(vault, followlinks=False):
         kept = []
         for name in sorted(folders):
-            try:
+            with suppress(OSError, ValueError):
                 if (not name.startswith('.') and not _agent_private_name(name) and
                         not _agent_reparse(Path(directory) / name) and
                         not (name.casefold() == FILES.casefold() and
                              _agent_capture_folder(vault, directory, state=state, cache=store_cache,
                                                    store_name=name))):
                     kept.append(name)
-            except (OSError, ValueError):
-                pass
         folders[:] = kept
         for name in sorted(files):
             if name.startswith('.') or Path(name).suffix.lower() != '.md' or _agent_private_name(name):
@@ -12080,11 +12032,9 @@ def _file_identity(info):
 
 def _agent_discard(path, identity):
     """Remove a temporary file only while the name still holds the file this call created."""
-    try:
+    with suppress(FileNotFoundError):
         if identity == _file_identity(os.lstat(path)):
             os.unlink(path)
-    except FileNotFoundError:
-        pass
 
 
 def _agent_rename_noreplace(source, target):
@@ -12220,10 +12170,8 @@ def _agent_download(vault, state, job, url, filename):
         _agent_create_json(registry / (filename + '.json'), result)
         return result
     except BaseException:
-        try:
+        with suppress(OSError):
             _agent_discard(path, identity)
-        except OSError:
-            pass
         raise
 
 
@@ -12641,10 +12589,8 @@ def _agent_music_metadata(body, content_type, source):
     page.feed(text)
     roots = []
     if 'json' in content_type:
-        try:
+        with suppress(ValueError, RecursionError):
             roots.append(json.loads(text))
-        except (ValueError, RecursionError):
-            pass
     for script in page.scripts[:60]:
         candidate = script.strip()
         try:
@@ -13434,12 +13380,10 @@ def _agent_batch_cards(vault, state):
 
 def _agent_batch_card_order(card):
     from datetime import timezone
-    try:
+    with suppress(TypeError, ValueError, OverflowError):
         stamp = datetime.fromisoformat(card['meta'].get('yakalandi', ''))
         if stamp.tzinfo is not None:
             return 0, stamp.astimezone(timezone.utc).isoformat(), card['id']
-    except (TypeError, ValueError, OverflowError):
-        pass
     return 1, '', card['id']  # unknown timestamps come last, then the stable card id
 
 
@@ -13618,10 +13562,8 @@ def _agent_batch_commit(vault, state, batch, chosen, config, created_ns):
         _agent_json(_agent_batch_path(state, batch['id']), batch)
     except Exception as exc:
         batch.update(state='interrupted', submission_error=type(exc).__name__ + ': ' + str(exc)[:400])
-        try:
+        with suppress(OSError, ValueError):  # the preparing manifest still names every member
             _agent_json(_agent_batch_path(state, batch['id']), batch)
-        except (OSError, ValueError):
-            pass  # the preparing manifest still names every member
         return False
     return True
 
@@ -13918,14 +13860,12 @@ def _json_text(result, stream):
     """JSON for `stream`: readable where it already writes UTF-8, ASCII escapes everywhere else
     (a piped Windows console is cp1254 and cannot encode the inbox emoji)."""
     import codecs
-    try:
+    with suppress(AttributeError, LookupError, TypeError, ValueError):
         # .closed raises on a detached stream, which still reports the encoding it once had.
         if not stream.closed and codecs.lookup(stream.encoding).name == 'utf-8':
             text = json.dumps(result, ensure_ascii=False, indent=2)
             text.encode('utf-8')  # a lone surrogate (an undecodable file name) still needs the escapes
             return text
-    except (AttributeError, LookupError, TypeError, ValueError):
-        pass
     return json.dumps(result, ensure_ascii=True, indent=2)
 
 
