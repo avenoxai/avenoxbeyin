@@ -493,6 +493,20 @@ class MarkdownLabelTest(LabelCase):
             with self.subTest(safe=safe):
                 self.assertEqual(redact(safe, self.state), (safe, 0))
 
+    def test_backtick_value_does_not_swallow_adjacent_second_secret(self):
+        cases = (
+            '**API Key:** `SecretOne123`<br>**Şifre:** `SecretTwo456`',
+            'api_key: `SecretOne123`;password: `SecretTwo456`',
+            json.dumps({'content': 'api_key: `SecretOne123`\npassword: `SecretTwo456`'}),
+        )
+        for text in cases:
+            with self.subTest(text=text):
+                shown, count = redact(text, self.state)
+                self.assertEqual(count, 2, shown)
+                self.assertNotIn('SecretOne123', shown)
+                self.assertNotIn('SecretTwo456', shown)
+                self.assertEqual(redact(shown, self.state), (shown, 0))
+
     def test_a_label_or_value_with_markup_is_masked(self):
         for text, expected in ISSUE_ROWS:
             with self.subTest(text=text):

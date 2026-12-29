@@ -1211,7 +1211,7 @@ def _secret_spans(pattern, text):
                 position = start
             elif pattern.search(text, start, stop):
                 span = match.span() if pattern in _ASSIGNMENTS else (start, stop)
-        elif text[start] not in _VALUE_MARKS + '\\':
+        elif text[start] not in "\"'\\":
             cut = _next_label_at(text, start, stop)
             if cut is not None:
                 span, position = (span[0], cut), cut
