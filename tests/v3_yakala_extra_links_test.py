@@ -20,6 +20,16 @@ class RecaptureAddressTest(YakalaCase):
         self.assertNotIn('ek_urller', card['meta'])
         self.assertIn('- ' + second, card['body'].splitlines())
 
+    def test_text_link_keeps_sheet_tab_without_duplicating_it_as_an_extra(self):
+        sheet = 'https://docs.google.com/spreadsheets/d/example/edit'
+        first = yakala.capture(self.vault, text=sheet + '#gid=0')
+        tab, other = sheet + '#gid=77', 'https://example.org/reference'
+        again = yakala.capture(self.vault, text=tab, extra_urls=[other])
+        self.assertEqual(again['id'], first['id'])
+        card = yakala.find_card(self.vault, first['id'])
+        self.assertEqual(card['meta']['ek_urller'], [other])
+        self.assertEqual(card['body'].splitlines().count('- ' + tab), 1)
+
 
 class LocalExtraLinkTest(YakalaCase):
     """#486: a local or private extra address never cancels the capture; it keeps the card private."""
