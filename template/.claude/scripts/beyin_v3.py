@@ -2192,11 +2192,21 @@ class MemoryStore:
             return []
         # A deleted record's last snapshot can predate the folding of `Remote_allowed`.
         local_only = normalize_privacy_metadata(boundary)[0].get('remote_allowed') is False
-        return [{"sequence": row[0], "event_type": row[1], "record_id": row[2], "revision": row[3],
-                 "record": dict(record, remote_allowed=False) if local_only else record}
-                for row in rows if not sensitive_source((record := json.loads(row[4])).get("source")) and
-                effective_visibility(record) in allowed and
-                row[0] > quarantined.get(record.get("source"), 0) and not _untrusted(record)]
+        screen = None
+        items = []
+        for row in rows:
+            record = json.loads(row[4])
+            if (sensitive_source(record.get("source")) or effective_visibility(record) not in allowed
+                    or row[0] <= quarantined.get(record.get("source"), 0) or _untrusted(record)):
+                continue
+            if local_only:
+                record = dict(record, remote_allowed=False)
+            if _is_task(record):
+                screen = screen or self.task_screen()
+                record = screen(record)
+            items.append({"sequence": row[0], "event_type": row[1], "record_id": row[2], "revision": row[3],
+                          "record": record})
+        return items
 
     def _hidden_since(self, source, allowed):
         """An unreadable or duplicate-id source may have become private since the last indexed snapshot."""
