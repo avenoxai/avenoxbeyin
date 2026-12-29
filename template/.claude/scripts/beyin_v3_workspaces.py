@@ -784,7 +784,11 @@ def manage(vault_root, action, workspace_id=None, name=None, kind=None, descript
     if not workspace_id or needs_source and not source:
         raise ValueError(f"workspace {action} requires workspace ID" + (" and --source" if needs_source else ""))
 
-    sources = [source] if source else None
+    sources = source if isinstance(source, list) else ([source] if source else None)
+    if needs_source:
+        if len(sources) != 1:
+            raise ValueError(f"workspace {action} tek bir --source kabul eder. Her klasör için ayrı çalıştırın.")
+        source = sources[0]
     if action == "inspect":
         return inspect_workspace(vault_root, workspace_id)
     if action == "plan":
