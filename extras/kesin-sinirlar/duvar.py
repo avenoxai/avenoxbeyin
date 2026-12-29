@@ -32,7 +32,7 @@ CIT = re.compile(r'([ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*)(?:\[[^\]]\][ \t]+)?(
 KOD = frozenset('.py .pyw .js .mjs .cjs .ts .tsx .jsx .ps1 .psm1 .sh .bash .bat .cmd .go .rs .java .kt .c .cc .cpp '
                 '.h .hpp .cs .rb .php .lua .swift .ipynb'.split())
 # Sarmalayıcı ve değerini ayrı sözcükte alan seçenekleri (sudo -u kişi, timeout -k 5, env -u AD)
-SARMAL = {'sudo': '-u -g -h -p -C -D -R -T -U', 'doas': '-u -C', 'env': '-u -C -S', 'timeout': '-k -s', 'nice': '-n',
+SARMAL = {'sudo': '-u -g -h -p -C -D -R -T -U', 'doas': '-u -C', 'env': '-u -C', 'timeout': '-k -s', 'nice': '-n',
           'ionice': '-c -n -p', 'stdbuf': '-i -o -e', 'xargs': '-I -n -P -L -s -d -E -a', 'exec': '-a',
           'runuser': '-u -g -G', 'flock': '-w -E', 'systemd-run': '-p -u -E -M -H --unit --property --setenv', 'busybox': '', 'winpty': '',
           **dict.fromkeys(('command', 'builtin', 'time', 'nohup', 'setsid', 'then', 'do', 'else', 'elif', 'if', 'while',
@@ -213,6 +213,16 @@ def soy(sozcukler, powershell=False):
         ad = program(sozcuk)
         if ad in SARMAL:
             sarmal = ad
+        elif sarmal == 'env' and re.match(r'-[^-uCPS]*S|--split-string(?:=|$)', sozcuk):
+            metin = re.sub(r'^(?:-[^-S]*S|--split-string=?)', '', sozcuk)
+            if not metin and i + 1 < len(sozcukler):
+                i += 1
+                metin = sozcukler[i]
+            try:
+                parcalar = shlex.split(metin)
+            except ValueError:
+                parcalar = metin.split()
+            sozcukler = sozcukler[:i + 1] + parcalar + sozcukler[i + 1:]
         elif sarmal and sozcuk.startswith('-'):
             i += sozcuk in SARMAL[sarmal].split()
         elif not (re.match(r'\w+=', sozcuk) or not sozcuk.strip('$') or sarmal == 'timeout' and re.fullmatch(r'[\d.]+[smhd]?', sozcuk)):

@@ -393,5 +393,26 @@ class KesinSinirlarTest(unittest.TestCase):
                 self.assertIn(str(path), result.stderr.decode())
                 self.assertIn(reason, result.stderr.decode())
 
+    def test_env_split_string_does_not_bypass_guards(self):
+        self.kurallar.write_text(METIN, encoding='utf-8')
+        def run(command):
+            return self.kanca({'tool_name': 'Bash', 'tool_input': {'command': command}, 'cwd': str(self.kasa)},
+                              '--kasa', str(self.kasa))
+        for command, guard in (
+            ('env -S "git push --force"', b'git-destructive'),
+            ('env -S git push --force', b'git-destructive'),
+            ('env -S"git reset --hard"', b'git-destructive'),
+            ('env --split-string="git clean -fd"', b'git-destructive'),
+            ('env -S "tee a.py"', b'no-code-in-vault'),
+            ("env -S \"bash -c 'echo x > a.py'\"", b'no-code-in-vault'),
+        ):
+            with self.subTest(blocked=command):
+                result = run(command)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(guard, result.stderr)
+        for command in ('env -uSSH_AUTH_SOCK git status', 'env -S "git status"'):
+            with self.subTest(allowed=command):
+                self.assertEqual(run(command).returncode, 0)
+
 if __name__ == "__main__":
     unittest.main()
