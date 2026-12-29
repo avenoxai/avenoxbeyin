@@ -25,8 +25,8 @@ except ImportError:  # this file alone, or an update that is not finished
 
 
 # Match credential suffixes including Turkish possessives. Leave API_KEY_COUNT alone.
-_TURKISH_POSSESSIVE = r"[ıi](?:m[ıi]z|n[ıi]z|m|n)?"
-_TURKISH_NAME = (r"(?:(?:parola|şifre|sifre)(?:s[ıi]|m[ıi]z|n[ıi]z|m|n)?"
+_TURKISH_POSSESSIVE = r"[ıi](?:(?:m[ıi]z|n[ıi]z|m|n)[ıi]?)?"
+_TURKISH_NAME = (r"(?:(?:parola|şifre|sifre)(?:s[ıi]n?[ıi]?|(?:m[ıi]z|n[ıi]z|m|n)[ıi]?)?"
                  r"|(?:api|erişim|erisim|gizli|özel|ozel)[ _-]?anahtar(?:" + _TURKISH_POSSESSIVE + ")?"
                  r"|token['\u2019]?" + _TURKISH_POSSESSIVE + ")")
 # Bare PWD can name a directory. Require an ODBC separator for pwd and a prefix for pass.

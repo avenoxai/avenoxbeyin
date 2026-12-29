@@ -753,6 +753,15 @@ class QuotedAuthorizationTest(LabelCase):
             with self.subTest(text=text[:30], length=len(text)):
                 self.assertLess(self.seconds(text), 15.0)
 
+    def test_turkish_accusative_possessive_labels_mask_secret_and_keep_prose(self):
+        for label in ('parolamızı', 'şifremizi', 'parolamı', 'şifremi',
+                      'parolasını', 'şifresini', 'API anahtarımızı', "token'ımızı"):
+            with self.subTest(label=label):
+                shown, count = redact(f'{label}: SyntheticVal99', self.state)
+                self.assertEqual(count, 1)
+                self.assertNotIn('SyntheticVal99', shown)
+                self.assertEqual(redact(f'{label}: kısa', self.state), (f'{label}: kısa', 0))
+
 
 if __name__ == '__main__':
     unittest.main()
