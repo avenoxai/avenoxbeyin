@@ -727,6 +727,13 @@ class DecisionTest(unittest.TestCase):
             # A metadata pair is read the way it lands in front matter.
             self.assertEqual(secrets.secret_field({'metadata': {'password': 'hunter2hunter2'}}, state, ''),
                              'metadata.password')
+            # A secret key holding a nested mapping inherits the key name unless the child names one too.
+            self.assertEqual(secrets.secret_field({'metadata': {'api_key': {'prod': 'SyntheticSecretKey12345'}}}, state, ''),
+                             'metadata.api_key.prod')
+            self.assertEqual(secrets.secret_field({'metadata': {'api_key': {'env': {'prod': 'SyntheticSecretKey12345'}}}}, state, ''),
+                             'metadata.api_key.env.prod')
+            self.assertIsNone(secrets.secret_field({'metadata': {'api_key': {'note': 'bir not'}}}, state, ''))
+            self.assertIsNone(secrets.secret_field({'metadata': {'api_key': {'token': '1.500.000'}}}, state, ''))
             # A literal from secret-patterns.txt counts like a built-in pattern.
             Path(state, 'secret-patterns.txt').write_text('kurum-ici-deger-77\n', encoding='utf-8')
             self.assertEqual(secrets.secret_field(['x', 'not kurum-ici-deger-77'], state, 'refs'), 'refs[1]')
