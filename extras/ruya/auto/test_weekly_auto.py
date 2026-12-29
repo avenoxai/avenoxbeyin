@@ -89,6 +89,24 @@ class WeeklyAuto(unittest.TestCase):
                 self.assertEqual([row["topic"] for row in out["proposals"]+out["open"]],["Boya günü"])
                 self.assertEqual((out["audit"]["parked"],out["audit"]["missing"]),(1,0))
 
+    def test_audit_uses_the_same_topic_as_the_open_proposal(self):
+        notes = [note("n1", "- [ ] Kule boyasını iste.")]
+        ident = w.task_audit.inventory({"n1": notes[0]["text"]})[0]["id"]
+        audit = dict(id=ident, source_ids=["n1"], disposition="missing", topic="KULE RENGİ")
+        proposal = candidate("open", ["n1"])
+        for rejected in ([], [proposal]):
+            with self.subTest(rejected=bool(rejected)):
+                ask = Mock(return_value=answer(proposal, audit=[audit]))
+                packet, out = w.build(dict(self.view, rejected=rejected), notes, ask)
+                ask.assert_called_once()
+                self.assertEqual(packet["audit"][0]["topic"], "" if rejected else "Kule rengi")
+                self.assertEqual(out["audit"]["parked" if rejected else "missing"], 1)
+
+        # A similar title does not allow a different source to stand in for the open task.
+        ask = Mock(return_value=answer(candidate("open", ["m1"]), audit=[audit]))
+        with self.assertRaisesRegex(ValueError, "missing_open_topic"):
+            w.build(self.view, notes, ask)
+
     def test_no_model_or_closure_without_usable_evidence(self):
         filtered = [msg("m1", "password=mock_key"), msg("m2", "[private] veri")]
         assistant = [dict(msg("m1", "Kule bitti."), role="assistant")]
