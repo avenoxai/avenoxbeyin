@@ -393,13 +393,11 @@ def scan_audit_candidates(vault: Path, state: Path | None = None) -> list[dict]:
     for root_str, dirs, files in os.walk(vault, onerror=_scan_error):
         root_path = Path(root_str)
         at_root = root_path == vault
-        if not at_root and ('.git' in dirs or '.git' in files):
-            dirs.clear()
-            continue
         dirs[:] = [d for d in dirs
                    if not (d.startswith('.') or fold(d) in SYSTEM_EXCLUDED_DIRS
                            or _LEADING_NON_LETTERS.sub('', fold(d)) in _ARCHIVE_TEMPLATE_DIRS
-                           or sensitive_excluded(d) or is_index_excluded(d, at_root=at_root))]
+                           or sensitive_excluded(d) or is_index_excluded(d, at_root=at_root)
+                           or os.path.lexists(root_path / d / '.git'))]  # a checkout, left out as sync does
 
         for f in files:
             # A hidden .note is skipped like the cap scan skips it.
