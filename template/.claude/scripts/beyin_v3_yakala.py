@@ -11375,35 +11375,34 @@ def _agent_attachment_store(vault, parts, job=None, state=None, cache=None):
     return None
 
 
-def _agent_exclusions(vault, state):
+def _agent_index_excluded(vault, state):
+    """Whether a vault path lies in a folder the user keeps out of the index; without a state none does."""
     if state is None:
-        return frozenset(), frozenset()
-    from beyin_v3_index import exclusions, root_keys
+        return lambda source: False
+    from beyin_v3_index import exclusions, path_excluded, root_keys
     keys, report = exclusions(state, vault)
-    return keys, root_keys(report)
+    roots = root_keys(report)
+    return lambda source: path_excluded(source, keys, roots)
 
 
 def _agent_safe_note(vault, path, job=None, *, state=None, store_cache=None, listed=False, excluded=None):
     """`listed`: the path was taken from a directory walk, so its names are the entries' own."""
+    excluded = excluded or _agent_index_excluded(vault, state)
     parts = _agent_parts(path)
     controls = ('AGENTS.md', 'CLAUDE.md', '.agents/skills/beyin-yakala/SKILL.md',
                 '.claude/skills/beyin-yakala/SKILL.md')
     card_parts = _agent_parts(job['card_path']) if job else []
-    excluded_keys, root_excluded = _agent_exclusions(vault, state) if excluded is None else excluded
-    if excluded_keys or root_excluded:
-        from beyin_v3_index import path_excluded
 
     def check_names(names, raw=False, source=False):
         if job:
             raw = raw or names == card_parts[:-1] + [RAW, job['card_id'] + '.md']
             source = source or raw or names == card_parts or names[:-1] == card_parts[:-1] + [FILES]
-        own = source or (bool(job) and names[:-1] == card_parts[:-1] + ['Ajan', job['id']])
+        own = source or bool(job) and names[:-1] == card_parts[:-1] + ['Ajan', job['id']]
         if '/'.join(names) not in controls:
             # Only source filenames are exempt. Attachment links are checked below.
             if (any(name.startswith('.') and not (raw and name == RAW) for name in names) or
                     any(_agent_private_name(name) for name in (names[:-1] if source else names)) or
-                    (not own and (excluded_keys or root_excluded) and
-                     path_excluded('/'.join(names), excluded_keys, root_excluded))):
+                    not own and excluded('/'.join(names))):
                 raise ValueError('Hidden and sensitive notes are not available to this job.')
         if Path(names[-1]).suffix.lower() not in ('.md', '.txt'):
             raise ValueError('Only Markdown and plain-text notes can be read.')
@@ -11767,20 +11766,16 @@ def _agent_note_search(vault, query, state=None):
     from beyin_v3_source_paths import stamped_copy
     needle, matches, scanned, byte_count = _agent_search_fold(query.strip()), [], 0, 0
     vault = Path(vault).resolve()
-    store_cache = {}
-    excluded_keys, root_excluded = _agent_exclusions(vault, state)
-    if excluded_keys or root_excluded:
-        from beyin_v3_index import dir_key
+    store_cache, excluded = {}, _agent_index_excluded(vault, state)
 
     def answer(truncated, seen):
         return {'matches': matches, 'truncated': truncated, 'scanned': seen}
     for directory, folders, files in os.walk(vault, followlinks=False):
-        kept, at_root = [], Path(directory) == vault
+        kept = []
         for name in sorted(folders):
             with suppress(OSError, ValueError):
                 if (not name.startswith('.') and not _agent_private_name(name) and
-                        not ((excluded_keys or root_excluded) and
-                             (dir_key(name) in excluded_keys or at_root and dir_key(name) in root_excluded)) and
+                        not excluded(_vault_path(vault, Path(directory) / name) + '/') and
                         not _agent_reparse(Path(directory) / name) and
                         not (name.casefold() == FILES.casefold() and
                              _agent_capture_folder(vault, directory, state=state, cache=store_cache,
@@ -11798,8 +11793,7 @@ def _agent_note_search(vault, query, state=None):
             path, trust = Path(directory) / name, {}
             try:
                 text = _agent_read_note(_agent_safe_note(vault, _vault_path(vault, path), state=state,
-                                                       store_cache=store_cache, listed=True,
-                                                       excluded=(excluded_keys, root_excluded)), trust=trust)
+                                                       store_cache=store_cache, listed=True, excluded=excluded), trust=trust)
             except (OSError, ValueError, UnicodeError):
                 continue
             byte_count += len(text.encode('utf-8'))
