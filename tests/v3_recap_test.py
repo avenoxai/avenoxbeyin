@@ -671,6 +671,14 @@ class DailySummaryTest(InstalledVault):
         for text in ('eski iş', 'iş değil'):
             self.assertNotIn(text, pending)
 
+    def test_top_level_archive_does_not_offer_old_steps(self):
+        pending = self.pending('# Threads\n## Active Threads\n### Hazırlık\nNext: Ölçüyü al\n'
+                               '# Arşiv\n### Eski\nNext: Eski siparişi ver\n'
+                               '## Açık konular\n### Kontrol\nNext: Formu incele\n')
+        self.assertIn('Ölçüyü al', pending)
+        self.assertIn('Formu incele', pending)
+        self.assertNotIn('Eski siparişi', pending)
+
     def test_a_topic_under_a_decorated_active_heading_reaches_the_summary(self):
         pending = self.pending('# Threads\n## 🟢 Aktif Konular\n### Taşınma\n**Next:** kolileri say\n'
                                 '## 🔒 Kapalı Konular\n### Eski\n**Next:** kapalı konu\n')
