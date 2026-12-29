@@ -188,3 +188,18 @@ class Monthly(TestCase):
         self.assertEqual(info["invalid_goals"], 1)
         self.assertEqual(info["invalid_events"], 1)
         self.assertEqual(info["invalid_patterns"], 1)
+
+    def test_schema_contract_matches_strict_object_and_list_structure(self):
+        schema = auto._schema()
+        self.assertEqual((schema["type"], schema["additionalProperties"], schema["required"]),
+                         ("object", False, ["goals", "events", "patterns"]))
+        for key, fields in (("goals", ["id", "note", "target"]),
+                            ("events", ["goal", "note", "kind", "fact", "pattern"]),
+                            ("patterns", ["id", "relation"])):
+            prop = schema["properties"][key]
+            self.assertEqual(prop["type"], "array")
+            item = prop["items"]
+            self.assertEqual((item["type"], item["additionalProperties"], item["required"]),
+                             ("object", False, fields))
+        self.assertEqual(schema["properties"]["events"]["items"]["properties"]["kind"]["enum"],
+                         sorted(strategy.KINDS))
