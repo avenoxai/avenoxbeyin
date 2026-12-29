@@ -821,6 +821,15 @@ class SearchTest(unittest.TestCase):
             self.write(f"fener{i}.md", "Zirkon fener bakımı bekliyor. " + "Olağan işler sürüyor. " * (i + 3))
         self.assertEqual(self.ids("zirkon fener ne zaman konuşmuştuk"), ["fener0", "fener1", "fener2"])
 
+    def test_short_wording_rescues_a_service_date_from_household_chatter(self):
+        self.write("ev.md", "Evde sıcak su kesilince önce vanaya baktım. Tesisatçı alt katta kaçak buldu.")
+        self.write("duvar.md", "Usta evde su borusu değişimi için fiyat verdi.")
+        spoken = "evde sıcak su için ne zaman usta çağırmıştık bakım için fiyat neydi"
+        topic = "kombi bakımı"
+        for first, other in ((spoken, topic), (topic, spoken)):
+            with self.subTest(first=first):
+                self.assertEqual(self.ids(first, False, also=other, limit=1), ["a"])
+
     def test_two_wordings_bring_the_notes_of_both(self):
         self.assertEqual(set(self.ids("bisiklet zinciri", False, also="kombi ustası")), {"a", "b"})
         self.write("dava.md", "Dosya 2026/481: zirkon kristal platin duruşma.")

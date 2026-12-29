@@ -29,7 +29,7 @@ class AgentsPrivateSearchRuleTest(unittest.TestCase):
         block = BLOCK.findall((self.vault / 'AGENTS.md').read_text(encoding='utf-8'))[0]
         self.assertIn('private note', block)
         self.assertIn('otherwise leave it alone', block)
-        command = re.search(r'search with two wordings at once: `python3 (beyin\.py) (context) "[^"]+" (--also) "[^"]+" (--compact-json)` \(`(--list)`', block)
+        command = re.search(r'user.s words and a short note-like phrase: `python3 (beyin\.py) (context) "[^"]+" (--also) "[^"]+" (--compact-json)` \(`(--list)`', block)
         self.assertTrue(command, 'the block does not name the vault search')
         for extra in ([], [command[5]]):
             found = run_here(self.vault / command[1], [command[2], 'turmalin senedi', command[3], 'zirkon faturası', command[4], *extra],

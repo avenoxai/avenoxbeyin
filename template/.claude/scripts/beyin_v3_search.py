@@ -640,6 +640,15 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         light = linked | {word for word in words if common & (words[word][0] | {word})} - written_names(wording)
         aside, person = _asked_of(wording, words, light) if automatic else (frozenset(), False)
         rows, fixes, weights = rank(db, words, LEVELS[audience], length > LONG_CHARS or len(words) > LONG_TERMS, light, meant, aside)
+        # A longer wording has more chances to score. Divide by the square root of its indexed
+        # term count, keeping both scores and stem corrections in the first wording's units.
+        if wording == query:
+            first_terms = len(weights)
+        elif best and rows:
+            scale = math.sqrt(first_terms / len(weights))
+            for row in rows:
+                row[0] *= scale
+            weights = {word: weight * scale for word, weight in weights.items()}
         spelled.append({**meant, **{word: near for word, near in fixes.items() if near}})
         doubts += [(word, stem, test, weights[stem]) for word, (stem, test) in second.items() if stem in weights]
         for row in rows:  # a note is as good as the better wording says, and better when both bring it
