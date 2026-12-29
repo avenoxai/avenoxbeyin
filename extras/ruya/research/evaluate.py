@@ -18,7 +18,7 @@ KINDS = {"skill", "link", "finding", "dependency", "repeat", "outcome", "transfe
 CARD_STATES = {"ready", "small", "hold", "offered", "accepted", "edited", "rejected", "superseded", "stale", "closed"}
 RUN_STATUS = {"running", "ok", "blocked", "error"}
 ROUTING = {"cancelled", "disabled", "provider_not_typesafe", "provider_endpoint_mismatch", "on", "shadow", "error", "no_candidates"}
-CHECKS = {"needs_fresh_approval", "incomplete_reference", "duplicate_or_derived",
+CHECKS = {"missing_plan_evidence", "needs_fresh_approval", "incomplete_reference", "duplicate_or_derived",
           "no_two_independent_successes", "unsafe_output", "no_support", "duplicate", "ready"}
 OUTCOMES = {"faydali", "gereksiz", "yanlis", "belirsiz", "uygulandi", "degisti", "karsi_ornek"}
 DECISIONS = {"uygula", "düzenle", "duzenle", "reddet", "beklet"}
