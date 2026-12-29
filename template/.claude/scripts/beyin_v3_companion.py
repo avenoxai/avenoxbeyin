@@ -2373,7 +2373,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
     elif remaining > 200:
         if ambient_snapshot and not companion_clipped:
             ranked = store.snapshot_context(project=project, budget_chars=8000, plain_notes=False)
-        else:
+        elif hasattr(store, 'due_tasks_context'):  # not in the beyin_v3.py of 3.10.0
             ranked = store.due_tasks_context(project=project, budget_chars=8000)
     # The opening holds only the count of the parked topics: a question about one still finds it.
     parked = {r['source']: r['text'] for r in snapshot['records'] if query and
