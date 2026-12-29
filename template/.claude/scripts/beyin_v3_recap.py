@@ -334,6 +334,7 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
         from beyin_v3_lint import is_moc
         from beyin_v3_triage import _heading_title, _unfenced_thread_lines
         superseded = store._superseded_ids()
+        screen = store.task_screen()
         rows = db.execute('SELECT payload FROM records ORDER BY id').fetchall()
     except Exception:
         return [], [], True
@@ -382,6 +383,10 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
             continue
 
         title = str(record.get('title') or '').strip() or _heading_title(lines) or Path(source).stem
+        try:  # an agent reads these lines too: a key in the title is masked as in context
+            title = screen({'kind': 'task', 'title': title}).get('title') or Path(source).stem
+        except (ValueError, OSError):  # secret-patterns.txt cannot be read
+            title, incomplete = Path(source).stem, True
         # A task-update can clear the date with due_at: null while preserving a handwritten due.
         raw_due = record.get('due_at', record.get('due'))
         due_date = _parse_iso_day(iso_date_text(raw_due))
