@@ -2634,9 +2634,17 @@ def _case_hits(text, query, weight):
             return []
         languages = set(_SYMBOL.findall(_fold(query)))
         if len(languages) == 1:
+            language, = languages
+            other = language[0] + ("#" if language.endswith("++") else "++")
             bonus = tuple(range(weight + 1))
-            return [(*match.span(), bonus) for match in re.finditer(_SYMBOL.pattern, text, re.ASCII | re.I)
-                    if match[0].lower() in languages]
+            matches, ambiguous = [], False
+            for match in re.finditer(_SYMBOL.pattern, text, re.ASCII | re.I):
+                name = match[0].lower()
+                if name == language:
+                    matches.append((*match.span(), bonus))
+                elif name == other:
+                    ambiguous = True
+            return matches if ambiguous else []
     asked = {match.groups() for match in re.finditer(number, query)}
     found = [(*match.span(), match.groups()) for match in re.finditer(number, text)] if len(asked) == 1 else []
     several = len({case for _, _, case in found}) > 1
@@ -2648,6 +2656,7 @@ def _locate_matching_passage(text, query, project=None, reach=0):
     if not query or not isinstance(query, str) or not text:
         return None
     try:
+        from bisect import bisect_left
         from beyin_v3_passage import split_blocks
         ignored = STOPWORDS | _tokens(project or '')
         terms = _tokens(query) - ignored
@@ -2667,9 +2676,12 @@ def _locate_matching_passage(text, query, project=None, reach=0):
         best_score = 0
         best_span = None
         cases = _case_hits(text, query, len(terms))
+        positions = sorted(hit[0] for hit in cases)
         for head, start, end in blocks:
             score = overlap(head + ' ' + text[start:end] if head else text[start:end])
-            score += (len(terms) + 1) * any(start <= case[0] < end for case in cases)
+            at = bisect_left(positions, start)
+            if at < len(positions) and positions[at] < end:
+                score += len(terms) + 1
             if score > best_score:
                 best_score = score
                 best_span = (start, end)

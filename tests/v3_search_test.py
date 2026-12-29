@@ -872,6 +872,35 @@ class SearchTest(unittest.TestCase):
                     self.assertIn(f"{asked} dersi perşembe.", excerpt)
                     self.assertNotIn(other, excerpt)
 
+    def test_a_single_language_does_not_outweigh_the_requested_schedule(self):
+        self.write("ders.md", "C++ kursu özet.\n" + LONG + "\nDers programı: perşembe 14.00, sınıf 204.")
+        for mode in ({"list_mode": True}, {"budget_chars": 900}):
+            with self.subTest(mode=mode):
+                result = self.store.retrieve("C++ ders programı", explicit=True, **mode)
+                self.assertIn("sınıf 204", result["records"][0]["text"])
+
+    def test_repeated_languages_do_not_rescan_all_earlier_hits_for_each_block(self):
+        import beyin_v3_passage as passage
+        text = "C# dersleri.\n\n" + "C++ dersleri.\n\n" * 500 + "C++ atölyesi perşembe."
+        comparisons = 0
+
+        class Start(int):
+            def __le__(self, other):
+                nonlocal comparisons
+                comparisons += 1
+                return super().__le__(other)
+
+            def __gt__(self, other):
+                nonlocal comparisons
+                comparisons += 1
+                return super().__gt__(other)
+
+        blocks = [(head, Start(start), end) for head, start, end in passage.split_blocks(text)]
+        with patch.object(passage, "split_blocks", return_value=blocks):
+            start, end, _ = runtime._locate_matching_passage(text, "C++ atölyesi")
+        self.assertIn("perşembe", text[start:end])
+        self.assertLess(comparisons, len(blocks) * 20)
+
     def test_a_command_reads_the_notes_it_may_show_and_only_counts_the_rest(self):
         for i in range(120):
             self.write(f"elma{i:03}.md", "Elma ağacı budandı. " + "Bahçede olağan işler. " * (i % 40), project="a" if i % 2 else "b")
