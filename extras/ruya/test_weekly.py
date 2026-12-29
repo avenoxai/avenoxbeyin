@@ -297,6 +297,16 @@ class Weekly(Project):
         candidates = [dict(topic=x) for x in ("C++ örnekleri", "c-örnekleri!", "C# örnekleri")]
         self.assertEqual(w.filter_rejected(self.view(), candidates), [candidates[0], candidates[2]])
 
+    def test_version_spacing_does_not_reopen_a_rejected_language_topic(self):
+        self.add("C++20 ve C#8 sınama")
+        view = self.view()
+        ids = [view["messages"][0]["id"]]
+        self.done(view, [self.decision("reject", ids, topic="C++ 20 örnekleri")])
+        candidates = [dict(topic=x) for x in ("C++20 örnekleri", "C20 örnekleri", "C#20 örnekleri")]
+        self.assertEqual(w.filter_rejected(self.view(), candidates), candidates[1:])
+        self.assertEqual(w._topic("C# 8"), w._topic("C#8"))
+        self.assertNotEqual(w._topic("C# 8"), w._topic("C++8"))
+
     def test_cpp_and_csharp_decisions_are_independent(self):
         self.add("C++ örneklerini güncelle")
         self.add("C# örneklerini kaldır")
