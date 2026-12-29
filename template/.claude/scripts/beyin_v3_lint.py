@@ -57,7 +57,7 @@ NOTE_READ_MAX_BYTES = 32 * 1024 * 1024
 def _norm_key(text):
     if not isinstance(text, str):
         return ""
-    return unicodedata.normalize("NFC", text.replace("\\", "/")).strip().casefold()
+    return unicodedata.normalize("NFC", text.replace("\\", "/")).strip().casefold().replace("i\u0307", "i")
 
 
 def _inline_code_candidates(line):

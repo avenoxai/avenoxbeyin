@@ -805,6 +805,26 @@ class RegularFileTest(LintVault):
         self.assertNotIn('\r', text)
         self.assertFalse(text.startswith('\ufeff'))
 
+    def test_turkish_dotted_i_links_headings_attachments_and_withheld_targets_resolve(self):
+        report = self.lint({
+            'notes/İstanbul.md': '# İstanbul\n\n## İstanbul Planı\n',
+            'notes/istanbul-alt.md': '# alt\n',
+            'notes/İlaçlar.md': '---\nvisibility: private\n---\n# İlaçlar\n',
+            'notes/İletişim.png': b'png',
+            'notes/kir.md': '# Kir\n',
+            'notes/plan.md': (
+                '[[istanbul]] [[İstanbul#istanbul planı]] [link](istanbul.md) '
+                '[[İstanbul-Alt]] [[ilaçlar]] ![[iletişim.png]] [[kır]]\n'
+            ),
+        })
+        # Dotted İ/i links, heading, embed, and private target all match; dotless ı (kır) stays distinct from i (kir).
+        self.assertEqual(report['withheld_targets_count'], 1)
+        self.assertEqual([(item['target'], item['raw']) for item in report['broken_links']],
+                         [('kır', '[[kır]]')])
+        self.assertNotIn('notes/İstanbul.md', report['orphans'])
+        self.assertNotIn('notes/istanbul-alt.md', report['orphans'])
+        self.assertIn('notes/kir.md', report['orphans'])
+
 
 class InstalledTest(LintVault):
     def setUp(self):
