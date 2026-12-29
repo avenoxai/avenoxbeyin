@@ -673,7 +673,9 @@ def _shareable_rows(sources: _Sources, text: str, skipped: list[dict[str, str]])
     first = re.compile(r"\[\[([^]|#\\]+)|\]\([ \t]*(?:<([^>]+)>|<?((?:\([^()]*\)|[^)])+))")
     definition = re.compile(r"\s*\[([^][]+)\]:\s*(?:<([^>]+)>|(\S+))")
     refs = {m[1].casefold(): m[2] or m[3] for m in map(definition.match, text.splitlines()) if m}
-    opens = re.compile(r"[\s>]*(?:(#{1,6}\s)|\||(?:[-*+]|\d+[.)])\s|[^\w[]*\[)")
+    opens = re.compile(r"([\s>]*)(?:(#{1,6}\s)|\||(?:[-*+]|\d+[.)])\s|[^\w[]*\[)")
+    link_alone = re.compile(r"[\W\d_]*?(?:\[\[[^]]*\]\]|\[[^]]*\](?:\((?:[^()]|\([^()]*\))*\)|\[[^]]*\])?)[\W\d_]*")
+    rule = re.compile(r"([-*_])(?: *\1){2,} *")
 
     def inline(m):
         target = refs.get((m[2] or m[1]).casefold())
@@ -684,15 +686,17 @@ def _shareable_rows(sources: _Sources, text: str, skipped: list[dict[str, str]])
         line = re.sub(r"(?<!\[)\[([^][]+)\](?:\[([^][]*)\]|(?![(\]]))", inline, line)
         return re.sub(r"(?:\]\(<?)?obsidian:[^)>\s]*?[?&]file=((?:\([^()&#\s]*\)|(?!%23)[^)>&#\s])+)", r"](<\1>)", line)
 
-    kept, blocked, titled, above = [], None, 0, ""
+    kept, blocked, below, titled, above = [], None, (), 0, ""
     for line in text.splitlines():
         link, new = first.search(line), opens.match(line)
-        heading = len(new[1]) if new and new[1] else 0
-        if blocked and not (link and new) and (line[:1].isspace() or not line or (
-                not heading or heading > titled if titled else above and not link and not new)):
+        heading = len(new[2]) if new and new[2] else 0
+        if blocked and not rule.fullmatch(line) and (line.startswith(below) or not (link and new) and (
+                line[:1].isspace() or not line or (
+                    not heading or heading > titled if titled else above and not link and not new))):
             above = line
-            continue  # the rest of an entry that was left out: wrapped, below a blank line or under its heading
+            continue  # the rest of an entry that was left out: indented, wrapped, below a blank line or under its heading
         blocked, titled, above = None, heading, line
+        below = () if heading or not new else (new[1] + " ", new[1] + "\t")
         for link in filter(None, map(first.search, (line, plain(line)))):
             raw = link[1] or link[2] or link[3]
             # A link title and a #heading are not the name, but a name can hold their marks: the longest one that exists counts.
@@ -706,6 +710,8 @@ def _shareable_rows(sources: _Sources, text: str, skipped: list[dict[str, str]])
             kept.append(line)
         else:
             skipped.append({"source": blocked, "reason": "index_row_blocked"})
+            if heading and not link_alone.fullmatch(line):
+                blocked = None  # "## Sağlık, bkz. [[not]]" names the note, the text below it is not about it
     return "\n".join(kept)
 
 

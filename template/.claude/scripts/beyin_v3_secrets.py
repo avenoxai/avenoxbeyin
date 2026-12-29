@@ -225,12 +225,14 @@ _STATEMENT_PASSWORD = _pattern(
     r"""(?<=\s)(?:identified\s+(?:with\s+\S{1,64}\s+)?by|password)\s+)"""
     r"""(?P<quote>["'])(?P<redact>(?:\\\S|(?P=quote){2}|(?!(?P=quote))[^\\\s]){8,256})(?P=quote)""")
 # A Markdown table row: a cell that ends with a label, with its leading pipe, then a cell that is only a value
-# (| **şifre** | `V` |, | Wi-Fi şifresi | V |).
+# (| **şifre** | `V` |, | Wi-Fi şifresi | V |). Beside other words (Input token, Design token) most cells are text: there
+# only a value with digits between its letters twice (Qz7mKv2Lp9) is a secret.
 _TABLE_ROW = _pattern(
-    r"""(?i)(?<!\\)\|""" + _SPACE + r"""*(?:[^|\r\n\\]{1,60}?[ \t])?[*_~\x60]{0,6}""" + _NAME_START + r"""(?=\w)(?P<name>"""
-    + _SECRET_NAME + r""")(?:""" + _QUALIFIER + r""")?[*_~\x60]{0,6}:?[*_~\x60]{0,6}""" + _SPACE + r"""*\|""" + _SPACE
+    r"""(?i)(?<!\\)\|""" + _SPACE + r"""*(?P<words>[^|\r\n\\]{1,60}?[ \t])?[*_~\x60]{0,6}""" + _NAME_START + r"""(?=\w)"""
+    + _SECRET_NAME + r"""(?P<more>""" + _QUALIFIER + r""")?[*_~\x60]{0,6}:?[*_~\x60]{0,6}""" + _SPACE + r"""*\|""" + _SPACE
     + r"""*(?P<redact>(?:\\{1,8}\||(?!\\{1,8}(?-i:[nrt]))[^|\s]){8,512})(?=""" + _SPACE
     + r"""*(?:\||\r|\n|\Z|(?-i:\\{1,8}[nr])))""")
+_GENERATED = _pattern(r"[^\W\d_]\d+[^\W\d_]+\d+[^\W\d_]")
 # A label on its own line and its value alone below it: a list item after `Label:`, or anything under a heading
 # that ends with the label. In serialized text the value stops at the escaped break or the closing quote.
 # In a code block the value must be the only line: the closing fence follows it. A digit after the opening fence is
@@ -310,17 +312,18 @@ _ENV_REFERENCE = _pattern(
     r"""|(?:\w+\.)*(?i:env|environ|getenv|getenvironmentvariable)(?:\.(?:get|fetch))?(?:\.""" + _ENV_NAME +
     r"""|[\[(]\\{0,8}["']""" + _ENV_NAME + r"""\\{0,8}["'][\])])!?)"""
     r"""[.,;:)\]}"'\\]*""")
-_ENV_DEFAULT = _pattern(_SPACE + r"*(?:\|\||[?+]|(?:\|" + _SPACE + r"*default|or|if)\b)")
-# getenv("NAME", "") and process.env.NAME || "": the value beside the variable is empty.
-_ENV_EMPTY = _pattern(_SPACE + r"*(?:,|\|\||\?\?|or\b)" + _SPACE + r"""*(?:(\\{0,8}["'])\1|None\b|null\b)""")
+_ENV_DEFAULT = _pattern(_SPACE + r"""*(?:\|\||[?+]|\{ ?["']|(?:\|""" + _SPACE + r"*default|or|if)\b)")
+# getenv("NAME", "") and process.env.NAME || "": the value beside the variable is empty. Another one can follow it.
+_ENV_EMPTY = _pattern(_SPACE + r"*(?:,|\|\||\?\?|or\b)" + _SPACE + r"""*(?:(\\{0,8}["'])\1|None\b|null\b)"""
+                      r"""(?:[)\]}"'\\]|\.\w+\(|\s+(?=or\b|\|\||\?))*""")
 
 
 def _is_prose_token(match):
     value = match.group("value")
     line, empty = _own_line(value), _ENV_EMPTY.match(match.string, match.end())
-    if _ENV_REFERENCE.fullmatch(line + ")" if empty else line) and (
-            empty or not _ENV_DEFAULT.match(match.string, match.end())):
-        return True
+    if _ENV_REFERENCE.fullmatch(line + ")" if empty else line) and not _ENV_DEFAULT.match(match.string, (empty or match).end()):
+        rest = _own_line(match.string[empty.start():empty.start() + 256].partition("\n")[0]) if empty else ""
+        return not _GENERATED.search(rest)  # getenv("NAME", "")  # old: Qz7mKv2Lp9
     if (_is_user_name(match, value) or match.re.pattern == _UNDERSCORE_SOURCE and
             (_is_masked(value) or _is_template(value.strip("\\" + _VALUE_MARKS).rstrip('.,;:!?)')))):
         return True
@@ -1145,7 +1148,8 @@ def _match_span(pattern, text, match):
         while stop - start > 2 and text[start] == text[stop - 1] and text[start] in '*_~\x60"\'':
             start, stop = start + 1, stop - 1
         is_text = _is_table_text(text[start:stop]) or (
-            _is_pointer(text[start:stop]) if pattern is _BELOW_LABEL else _is_described(match['name'], text[start:stop]))
+            _is_pointer(text[start:stop]) if pattern is _BELOW_LABEL else
+            (match['words'] or match['more']) and not _GENERATED.search(text[start:stop]))
     elif pattern is _XML_SECRET:
         is_text = _is_placeholder(value, min_len=8)
     elif pattern is _CURL_USER or pattern is _CURL_PROXY:

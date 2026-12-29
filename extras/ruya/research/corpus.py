@@ -61,7 +61,7 @@ TAG_KEYS = {"tag", "tags", "etiket", "etiketler"}
 PRIVATE_TAGS = {"private", "local-only", "local_only", "nosave", "personal", "sensitive", "hassas",
                 "gizli", "kisisel", "remote_disabled", "remote-disabled", "blocked", "yayinlama",
                 "aile", "embargo", "mahrem", "sir", "confidential"}
-PRIVATE_KEYS = {"sensitive", "hassas", "private", "kisisel", "personal", "embargo",
+PRIVATE_KEYS = {"sensitive", "private", "kisisel", "personal", "embargo",
                 "workspace", "workspace_id", "workspace_readers", "remote_disabled"}
 PRIVATE_TYPES = {"person", "identification", "personal", "transcript",
                  "mail", "email", "account", "private", "chat_trace"}
@@ -982,6 +982,7 @@ class Permissions:
         keys = {self.policy.sensitive_fold(key).strip(): value for key, value in facts.items()}
         kinds = {self.policy._fold_privacy_token(str(keys.get(key, ""))) for key in ("kind", "type")}
         return bool(not gate(facts) or kinds & PRIVATE_TYPES or keys.keys() & PRIVATE_KEYS
+                    or self.policy._is_privacy_truthy(keys.get("hassas"))
                     or keys.get("remote_allowed", True) is not True
                     or keys.get("sensitivity", "normal") not in ("public", "internal", "normal")
                     or self.tags(facts) & PRIVATE_TAGS)

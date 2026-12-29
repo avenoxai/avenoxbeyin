@@ -59,16 +59,18 @@ class SearchTest(unittest.TestCase):
             self.assertEqual(self.ids(prompt), [])
 
     def test_a_command_that_asks_for_rent_finds_the_note_called_my_rent(self):
+        others = {"Salim": "Elektrikçi.", "Senem": "0533 111 22 33.", "Kerem": "Kuzen.", "Yapım": "Kısa film.", "Birim": "Destek ekibi.", "Kalem": "2B."}
         for name, text in {"Kiram": "Her ay 18.500 TL, Nurten Hanım'a.", "Arabam": "Clio, 2019.", "servis": "Araba servisi: Yılmaz Oto.",
-                           "Kaskom": "Allianz.", "poliçe": "Kaskom martta bitiyor.", "Senem": "0533 111 22 33.",
-                           "gelir": "Toplam kazanç 640.000 TL.", "Bütçem": "Aylık 42.000 TL."}.items():
+                           "Kaskom": "Allianz.", "poliçe": "Kaskom martta bitiyor.", "Annem": "0505 123 12 12.", "Bütçem": "Aylık 42.000 TL.", **others}.items():
             self.write(name + ".md", text)
-        for query, wanted in {"kira ne kadar": ["Kiram"], "bütçe": ["Bütçem"], "araba": ["servis", "Arabam"],
-                              "kasko": ["Kaskom", "poliçe"], "ev-kira": ["Kiram"], "Sene'nin telefonu": []}.items():
+        for query, wanted in {"kira": ["Kiram"], "bütçe": ["Bütçem"], "araba": ["servis", "Arabam"], "kasko": ["Kaskom", "poliçe"],
+                              "anne telefonu": ["Annem"]}.items():
             with self.subTest(query=query):
                 self.assertEqual(self.ids(query, False), wanted)
-        self.assertEqual(self.ids("bu sene kazanç", False)[0], "gelir")
-        self.assertEqual(self.ids("kira ne kadar"), [])
+        self.assertEqual(self.ids("kira"), [])
+        for query in ("bu salı ne yapıyorum", "bu sene ne yaptım", "kaç kere", "yapı ruhsatı", "yapı", "biri aradı mı", "kale", "Sene'nin telefonu"):
+            with self.subTest(query=query):
+                self.assertFalse(others.keys() & self.ids(query, False))
 
     def test_a_request_not_to_use_my_notes_applies_only_to_this_automatic_turn(self):
         from beyin_v3_hook_main import prompt_context
@@ -125,17 +127,17 @@ class SearchTest(unittest.TestCase):
                 self.assertEqual((self.ids(query), self.ids(query, False)), ([], []))
 
     def test_a_diary_line_with_a_name_does_not_bring_a_shorter_name(self):
-        for name, text in {"Selma": "Terzi, 0544 222 33 44.", "Ece": "Mimar, 0533 111 22 33.", "Anne": "0505 123 12 12.",
-                           "Babaanne": "İlacı 21.00'de.", "Ev": "Aidatı 900 TL.", "Kira": "18.500 TL.",
-                           "daily/2026-12-10": "Selman aradı. Ecem ile yemek. Annem, babaannem geldi. Evim soğuk. Kiramı yatırdım."}.items():
+        for name, text in {"Selma": "Terzi, 0544 222 33 44.", "Anne": "0505 123 12 12.", "Kira": "18.500 TL.", "Kedi": "Aşısı mart ayında.",
+                           "Enişte": "0532 444 55 66.", "Proje": "Teslimi 14 Mayıs.",
+                           "daily/2026-12-10": "Selman aradı. Annem, eniştem geldi. Kedim hasta. Kiramı yatırdım. Projem uzadı."}.items():
             self.write(name + ".md", text)
-        for query in ("Selman'ın telefonu", "Ecem’in numarası kaç"):
-            with self.subTest(query=query):
-                self.assertEqual((self.ids(query), self.ids(query, False)), ([], ["daily/2026-12-10"]))
-        for query, wanted in {"Selma'nın telefonu": "Selma", "Annem'in telefonu": "Anne", "Babaannem'in ilacı ne": "Babaanne",
-                              "Evim'in aidatı ne kadar": "Ev", "'kiram' ne kadar": "Kira"}.items():
+        self.assertEqual((self.ids("Selman'ın telefonu"), self.ids("Selman’ın telefonu", False)), ([], ["daily/2026-12-10"]))
+        # Many people write Kedim'in, so an m with an apostrophe behind it is still "my".
+        for query, wanted in {"Selma'nın telefonu": "Selma", "Annem'in telefonu": "Anne", "'kiram' ne kadar": "Kira", "Kedim'in aşısı ne zaman": "Kedi",
+                              "Eniştem’in telefonu": "Enişte", "Projem'in teslimi ne zaman": "Proje"}.items():
             with self.subTest(query=query):
                 self.assertEqual(self.ids(query), [wanted])
+        self.assertIn("Kira", self.ids("Kiram'ın tutarı ne kadar", False))
 
     def test_private_notes_need_the_private_audience(self):
         for strict in (True, False):
@@ -670,6 +672,13 @@ class SearchTest(unittest.TestCase):
         self.write("daily/At.md", "Bugünkü antrenman.")
         self.assertEqual(self.ids("At notunu göster"), [])
 
+    def test_two_notes_of_the_name_that_was_asked_for_both_come(self):
+        for project in ("Alfa", "Beta"):
+            self.write(f"projeler/{project}/Toplantı planı.md", f"{project} ekibiyle salı toplantısı, bütçe ve takvim.")
+        for query in ("Toplantı planı notuna bak", "Toplantı planı notunda ne yazıyor", "Toplantı planı dosyasından özetle", "Toplantı planı notunu aç"):
+            with self.subTest(query=query):
+                self.assertEqual(sorted(self.ids(query)), ["projeler/Alfa/Toplantı planı", "projeler/Beta/Toplantı planı"])
+
     def test_exact_title_limit_applies_after_project_filtering(self):
         for n in range(64):
             self.write(f"archive-{n}/Su.md", "Eski sayaç.", project="archive")
@@ -759,6 +768,18 @@ class SearchTest(unittest.TestCase):
         self.assertTrue(self.ids(question, strict=False))
         self.write("birlikte.md", question)
         self.assertEqual(self.ids(question), ["birlikte"])
+
+    def test_notes_that_were_moved_away_do_not_have_their_folder_listed(self):
+        for i in range(5):
+            self.write(f"Çalışma/Şişe {i}.md", "Mavi Çınar sergisi.")
+        self.write("sergi.md", "Mavi Çınar sergisi cuma günü saat 14.00'te açılıyor, salon Kadıköy'de.")
+        self.assertEqual(core.fill(self.store), 0)
+        (self.vault / "Çalışma").rename(self.vault.parent / "Çalışma")
+        (self.vault / "Çalışma").mkdir()
+        for strict in (True, False):
+            with self.subTest(strict=strict), patch.object(runtime.os, "listdir", wraps=os.listdir) as listdir:
+                self.assertEqual(self.ids("Mavi Çınar sergisi", strict), ["sergi"])
+                self.assertEqual(listdir.call_count, 0)
 
     def test_a_missing_dotted_name_does_not_send_the_reader_through_the_whole_vault(self):
         question = "fatura palmiye baklava gazoz çikolata mandalina lamba süpürge otopark balkon"

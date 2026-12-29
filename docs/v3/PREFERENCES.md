@@ -212,7 +212,7 @@ Varsayılan kapalıdır, profil değiştirmek etkilemez. Açıkken tanınan anah
 - `token: sözcük`, `Şifreler: ...`, Markdown etiketinden sonra 16 harften kısa ve yalnız harften oluşan değer (`**parola:** kisaparola`) metin kalır. Ek almış etikette ve kullanıcı adıyla birlikte yazılan kısa, yalnız küçük harfli parola da kalır.
 - `DbPassword`, `ResetPassword` gibi büyük harfle başlayan birleşik adda yalnız harfle rakamı birlikte taşıyan, sözcüklerden oluşmayan değer maskelenir. Bunlar ekran ve bileşen adı da olur: `ResetPassword: ekranı bitti` metin kalır.
 - `Toplam token: 12.500.000` gibi binlik noktalı sayı kalır; noktasız sayı (`Token: 48213907`) maskelenir.
-- Tabloda `mavi-kapi-2026` gibi sözcüklü parola, boşluklu hücre ve etiketi sütun başlığında duran değer tanınmaz. Etiketin altındaki satırda da sözcüklü parola, sıradan sözcüğe benzeyen ya da yalnız rakam olan değer ve ilkinden sonraki maddeler, kod bloğunda birden çok satır kalır.
+- Tabloda `mavi-kapi-2026` gibi sözcüklü parola, boşluklu hücre ve etiketi sütun başlığında duran değer tanınmaz. Etiket hücresinde başka sözcük de varsa (`Wi-Fi şifresi`, `Input token`) yalnız rakamı harflerinin arasına en az iki kez giren değer maskelenir: `Kx7mQ2vLp9` gider, `Kedi1923` ve `$3.00/1M` kalır. Etiketin altındaki satırda da sözcüklü parola, sıradan sözcüğe benzeyen ya da yalnız rakam olan değer ve ilkinden sonraki maddeler, kod bloğunda birden çok satır kalır.
 - Kendi satırındaki `Şifre: değiştirilmedi.` ve `Parola: yenilenecek.` gibi durum cümleleri korunur; parola gerçekten böyle bir sözcükse süzgeç ayırt edemez. `parola: zorbalikxq.` maskelenir. Yanlış maskelenen durumu `Şifre değiştirilmedi.` diye yazabilirsin.
 
 ### Cüzdan kurtarma kelimeleri
