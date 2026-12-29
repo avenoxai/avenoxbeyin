@@ -11072,7 +11072,8 @@ def _agent_register_toast(state, vault):
         _make_parent(path)
         marker = _agent_toast_marker(state)
         _make_parent(marker)
-        target = Path(sys.executable).resolve(strict=True)
+        # Not resolved: Microsoft Store Python is an alias that runs but cannot be resolved.
+        target = Path(sys.executable)
         script = Path(__file__).resolve(strict=True)
         arguments = subprocess.list2cmdline([str(script), '--vault', str(vault), 'ajan'])
         fd, name = tempfile.mkstemp(prefix='.yakala-agent-', suffix='.lnk', dir=path.parent)
@@ -11767,7 +11768,9 @@ def _agent_search_fold(text):
 
 
 def _agent_shown(vault, state, text):
-    """Text of the vault for the agent: with the secret filter on, without its secrets."""
+    """Text of the vault for an agent, or an answer of this command: with the secret filter on, without its secrets."""
+    if not os.path.lexists(Path(vault) / '.beyin-preferences.json'):  # nothing chosen: off, also for a copy of this file alone
+        return text
     from beyin_v3 import MemoryStore
     from types import SimpleNamespace
     screen = MemoryStore.task_screen(SimpleNamespace(vault_root=Path(vault), state_dir=state or resolve_state(vault)))
@@ -14202,11 +14205,13 @@ def main(argv=None, vault=None, state=None):
                 _send_to_refused(str(exc))
             raise
     elif command == 'isle':
-        result = process(vault, args.ids or None, allow_audio=not args.ses_yok, retry=args.tekrar, state=state)
+        _agent_shown(vault, state, '')  # a filter that cannot run says so before the work, not after it
+        result = _agent_shown(vault, state, process(vault, args.ids or None, allow_audio=not args.ses_yok,
+                                                    retry=args.tekrar, state=state))
     elif command == 'bitti':
         result = finish(vault, args.id, args.bilgi, args.ozet, state=state)
     elif command == 'liste':
-        result = listing(vault, args.durum, state)
+        result = _agent_shown(vault, state, listing(vault, args.durum, state))
     elif command == 'kur':
         if args.ajan:
             client, selection = _agent_select_client(args.ajan, as_json)

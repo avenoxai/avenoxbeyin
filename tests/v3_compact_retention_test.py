@@ -597,6 +597,21 @@ class TopicFieldTest(unittest.TestCase):
         text = topic(['- 2026-12-20: Güncelleme.\n  Sonraki: ARA_ADIM\n'], '**Sonraki adım:** SON_ADIM\n')
         self.assertIn('SON_ADIM', companion.thread_cards(text)[1][0][1])
 
+    def test_turkish_uppercase_dotted_i_short_next_labels_stay_short(self):
+        for old, last in (('**SONRAKİ:**', '**SONRAKİ ADIM:**'), ('**SIRADAKİ:**', '**SIRADAKİ ADIM:**'),
+                          ('**SONRAKİ:**', '**Sonraki adım:**')):
+            with self.subTest(old=old, last=last):
+                updates = [f'2026-12-{day:02}: Güncelleme. {DETAIL}\n\n{old} ARA_{day:02}\n\n' for day in range(20, 0, -1)]
+                result = moved(topic(updates, last + ' SON_HAL\n').replace('**Durum:** sürüyor\n', ''))
+                self.assertIn(last + ' SON_HAL', result['live'])
+                self.assertIn(old + ' ARA_01', result['archive'])
+        for short_label in ('SONRAKİ:', 'SIRADAKİ:', '**SONRAKİ:**', '**SIRADAKİ:**'):
+            with self.subTest(short_label=short_label):
+                text = topic([f'- 2026-12-20: Güncelleme.\n  {short_label} ARA_ADIM\n'], '**SONRAKİ ADIM:** SON_ADIM\n')
+                overview = companion.thread_cards(text)[1][0][1]
+                self.assertIn('SON_ADIM', overview)
+                self.assertNotIn('ARA_ADIM', overview)
+
     def test_dated_topics_under_a_decorated_active_heading_stay_live(self):
         topics = ''.join(f'- 2026-11-{day:02}: Konu {day}. {DETAIL}\n' for day in range(26, 0, -1))
         for title in ('Aktif Konular', '🟢 Aktif Konular', '**Açık**', '1. Active'):

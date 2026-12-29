@@ -118,6 +118,28 @@ class YakalaUnitTest(YakalaCase):
         self.assertEqual(again['status'], 'yakalandi')
         self.assertIsNone(yakala.extract(self.vault, yakala.find_card(self.vault, card_id), {})[0])
 
+    def test_the_answers_hide_the_secrets_of_the_cards_when_the_filter_is_on(self):
+        key = 'ghp_' + 'A1b2' * 9
+        card = yakala.capture(self.vault, text='Not metni', title='Sunucu ' + key, why='parola: ' + key, state=self.state)
+        plain = self.cli('liste')
+        self.assertIn(key, json.dumps(plain))
+        settings = self.vault / '.beyin-preferences.json'
+        settings.write_text(json.dumps({'secret_filter': False}), encoding='utf-8')
+        self.assertEqual(self.cli('liste'), plain)
+        settings.write_text(json.dumps({'secret_filter': True}), encoding='utf-8')
+        listed = self.cli('liste')
+        self.assertEqual({**plain['kartlar'][0], 'baslik': 'Sunucu [REDACTED]'}, listed['kartlar'][0])
+        self.state.mkdir(exist_ok=True)
+        (self.state / 'secret-patterns.txt').write_text('abc\n', encoding='utf-8')
+        with self.assertRaises(ValueError):  # said before the work
+            self.cli('isle')
+        self.assertEqual(yakala.find_card(self.vault, card['id'], self.state)['meta']['durum'], 'bekliyor')
+        (self.state / 'secret-patterns.txt').write_text('abcd\n', encoding='utf-8')
+        done = self.cli('isle')
+        self.assertNotIn(key, json.dumps(done))
+        self.assertEqual((done['kartlar'][0]['id'], done['kartlar'][0]['durum']), (card['id'], 'cikarildi'))
+        self.assertIn(key, (self.vault / card['path']).read_text(encoding='utf-8'))
+
     def test_only_session_and_tracking_parameters_can_change_without_splitting_a_card(self):
         base = 'https://example.org/'
         first = base + 'app/urun;id=41'

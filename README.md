@@ -58,7 +58,7 @@
   </tr>
 </table>
 
-> **V3.45.0** Uzun işin sonunda ajan artık üçte bir daha az şey okuyor, sır süzgeci açıkken notlardaki anahtar ve parolalar ajana gitmiyor. Ajanına “beyinle neler yapabilirim?” diye sorabilirsin. [Sürüm notu](docs/v3/releases/3.45.0.md) · [Önceki sürüm](docs/v3/releases/3.44.2.md).
+> **V3.45.1** Codex uygulamasında ve VS Code eklentisinde uzun cevabın yerine yalnız “Tamam.” görünmesi düzeldi. 3.45 ile uzun işin sonunda ajan üçte bir daha az şey okuyor. Ajanına “beyinle neler yapabilirim?” diye sorabilirsin. [Sürüm notu](docs/v3/releases/3.45.1.md) · [Önceki sürüm](docs/v3/releases/3.45.0.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum

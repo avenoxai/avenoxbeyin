@@ -269,7 +269,7 @@ def _prepare_card(content, card, session, now, seen=None, saved=None):
                               *([body.replace("\n", newline)] if body else ()), ""])
     # A `merge=union` pull writes the lines that two devices' cards end with only once, also the blank line
     # between cards. So below a heading without that blank line this card may hold the end of one above it.
-    if ours and not re.search(r"\S[ \t]*\r?\n## \d{4}-\d{2}-\d{2}", content[:start + 13]):
+    if ours and not re.search(r"(?m)^(?!\ufeff?#(?:\s|$)).*\S[ \t]*\r?\n## \d{4}-\d{2}-\d{2}", content[:start + 13]):
         rest = content[stop:]
         return content[:start] + card_text + (newline + rest if rest else ""), "replace", *asked
     if cards and owner in saved:

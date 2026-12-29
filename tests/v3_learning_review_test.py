@@ -244,6 +244,35 @@ class ReminderTest(LearningCase):
                 self.assertEqual('end with your full answer' in reason, one_shot)
                 self.assertEqual('do not write that answer again: end with only "Tamam."' in reason, not one_shot)
 
+    def test_a_client_window_that_folds_the_first_answer_is_asked_for_it_again(self):
+        # The Codex app and the VS Code extension keep only the last message of a turn in sight (#3938).
+        for harness, client, full in (
+                ('codex', 'Codex Desktop', True), ('codex', 'codex_work_desktop', True), ('codex', 'codex_vscode', True),
+                ('codex', 'codex_exec', True), ('codex', 'codex-tui', False), ('codex', 'codex_cli_rs', False),
+                ('codex', 'baska-istemci', False), ('codex', None, False), ('claude', 'Codex Desktop', False),
+                ('pi', 'Codex Desktop', False), ('antigravity', 'Codex Desktop', False)):
+            for kind, words in (('makbuz', 'no receipt was written'), ('bilgi', 'Learnings were reported')):
+                name = f'{harness}-{client}-{kind}'
+                with self.subTest(name):
+                    log = self.state / (name + '.jsonl')
+                    if client:
+                        log.write_text(json.dumps({'type': 'session_meta', 'payload': {'id': name, 'originator': client}}) + '\n',
+                                       encoding='utf-8')
+
+                    def event(event, **fields):
+                        payload = dict(session_id=name, hook_event_name=event, transcript_path=str(log), **fields)
+                        return hook.receipt_reminder(payload, self.state, harness, event, vault=self.vault)
+                    with mock.patch.object(time, 'time', return_value=time.time() - 2):
+                        event('PostToolUse')
+                    if kind == 'bilgi':
+                        self.engine.receipt(name, 'Bitti.\nÖğrenilen: WAL', ['notes/a.md'], harness, session=session_key(name))
+                    reason = event('Stop')['reason']
+                    self.assertIn(words, reason)
+                    self.assertEqual('end with your full answer' in reason, full)
+                    self.assertEqual('end with only "Tamam."' in reason, not full)
+                    self.assertIsNone(event('Stop', stop_hook_active=True))
+                    self.assertIsNone(event('Stop'))
+
     def test_stop_walks_the_knowledge_tree_only_when_a_reminder_is_due(self):
         for name, summary in (('plain', 'Refactored auth module.'),
                               ('explained-yok', 'Refactored auth module.\nÖğrenilen: yok (rutin)')):

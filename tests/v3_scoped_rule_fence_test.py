@@ -27,6 +27,19 @@ class ScopedRuleFenceTests(unittest.TestCase):
                     self.assertIn('Keep alpha', shown)
                     self.assertEqual(len(rule_starts(shown)), 1)
 
+    def test_indented_sub_bullets_after_a_blank_line_stay_with_the_scoped_rule(self):
+        for block in (
+            '- [scope:other] Steps:\n\n  - run other deploy\n  - verify other health',
+            '1. [kapsam: other] Adımlar:\n\n   - ilk alt adım\n   - ikinci alt adım',
+            '- [scope:other] Steps:\n\n\t- tab indented sub-bullet',
+            '1. [scope:other] Steps:\n\n  - two spaces under a number\n\n  second paragraph',
+            '12) [scope:other] Steps:\n\n  ```bash\n  ssh other\n  ```',
+        ):
+            with self.subTest(block=block):
+                text = f'# Rules\n{block}\n- [scope:alpha] Keep alpha\n'
+                self.assertEqual(filter_scoped_rules(text, 'other').strip(), '# Rules\n' + block)
+                self.assertEqual(filter_scoped_rules(text, 'alpha').strip(), '# Rules\n- [scope:alpha] Keep alpha')
+
     def test_documented_scope_is_text(self):
         for example in ('- Global rule:\n```markdown\n- [scope:other] example\n\n# heading\n```',
                         '```markdown\n- [scope:other] documented example\n```', '```inline```'):
