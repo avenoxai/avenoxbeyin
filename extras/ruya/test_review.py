@@ -38,6 +38,16 @@ class Review(unittest.TestCase):
             row = dict(self.item, kind=kind,source_ids=["x","n"])
             self.assertTrue(review.check(self.view,[row],{"n":"Kolu sarıya boya"})["excluded"])
 
+    def test_copies_with_decomposed_letters_are_one_piece_of_evidence(self):
+        self.view["messages"][0]["text"] = "Kolu yeşile boya"
+        notes = {"n": "Kolu  YES\u0327ile boya", "m": "kolu yeşile boya"}
+        for kind in ("merge", "skill", "link"):
+            for ids in (["x", "n"], ["n", "m"]):
+                with self.subTest(kind=kind, ids=ids):
+                    row = dict(self.item, kind=kind, source_ids=ids)
+                    result = review.check(self.view, [row], notes)
+                    self.assertEqual(result["excluded"], [dict(index=0, code="insufficient_evidence")])
+
     def test_request_typed_again_on_three_days_makes_a_skill(self):
         def excluded(ids, kind="skill"):
             row = dict(self.item, kind=kind, topic="Durum özeti", source_ids=ids)
