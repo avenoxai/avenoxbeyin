@@ -286,6 +286,25 @@ class RuleTextTest(unittest.TestCase):
         plain = '- **kural:** neden diye sorma, kısa yaz.\n'
         self.assertEqual(companion.without_reasons(plain), plain)
 
+    def test_decomposed_reason_labels_preserve_rule_text_and_pins(self):
+        rule = unicodedata.normalize('NFD', '- **kural:** Ölçüyü koru.')
+        for form in ('NFC', 'NFD'):
+            for label in ('**gerekçe:**', '**GEREKÇE**:'):
+                with self.subTest(form=form, label=label):
+                    marker = unicodedata.normalize(form, label)
+                    text = f'{rule} {marker} Uzun açıklama. {PIN}\n- Sonraki kural.\n'
+                    expected = (f'{rule} {PIN}\n- Sonraki kural.\n'
+                                '[1 rule reasons (**neden:**) omitted to fit the opening; read source]\n')
+                    self.assertEqual(companion.without_reasons(text), expected)
+
+    def test_decomposed_reason_label_in_inline_code_stays_literal(self):
+        marker = unicodedata.normalize('NFD', '**gerekçe:**')
+        rule = f'- Örnek etiket: `{marker}` yaz.\n'
+        self.assertEqual(companion.without_reasons(rule), rule)
+        text = rule + f'- Kısa yaz. {marker} Uzun açıklama.\n'
+        self.assertEqual(companion.without_reasons(text),
+                         rule + '- Kısa yaz.\n[1 rule reasons (**neden:**) omitted to fit the opening; read source]\n')
+
     def test_v2_window_text_is_the_only_text_dropped(self):
         own = '# Kurallar\n\n- **kural:** ilk 60 satırı okumadan özet çıkarma.\n'
         self.assertEqual(companion.excerpt('Kurallar.md', own), own)
