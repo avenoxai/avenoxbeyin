@@ -49,26 +49,20 @@ def _local(corpus, embedding, focus_ids, retry_ids):
     if not anchors:
         return chunks, {}, {}, None
 
-    exact = defaultdict(set)
     path_docs, docs, links = defaultdict(set), defaultdict(list), {}
     for chunk in chunks.values():
         docs[chunk.doc_id].append(chunk)
     # Every note counts, also one without passages. A link may name the note alone or with its last folders.
     for ident, title, path in corpus.db.execute("SELECT id, title, path FROM docs"):
         parts = _link_key(path).split("/")
-        exact[_link_key(path)].add(ident)
-        for name in (_link_key(title), *("/".join(parts[i:]) for i in range(len(parts)))):
+        for name in (_link_key(title), "/" + _link_key(path), *("/".join(parts[i:]) for i in range(len(parts)))):
             path_docs[name].add(ident)
 
     def targets(source, path):
-        # As in Corpus._link_targets, a file relative to the note and a
-        # vault-root file are both exact. Keep ties unresolved.
-        relative = posixpath.normpath(posixpath.join(posixpath.dirname(source), path))
-        nearby = exact.get(_link_key(relative), set())
-        if path.startswith(("./", "../")):
-            return nearby
-        key = _link_key(path)
-        return (nearby | exact.get(key, set())) or path_docs.get(key, ())
+        # As in Corpus._link_targets: the file at that path, from this folder or from the vault, before a namesake.
+        name = _link_key(path)
+        nearby = path_docs["/" + _link_key(posixpath.normpath(posixpath.join(posixpath.dirname(source), path)))]
+        return nearby if path.startswith(("./", "../")) else nearby | path_docs["/" + name] or path_docs[name]
 
     for chunk in chunks.values():
         found = (targets(chunk.path, path) for target in chunk.links if (path := path_link(target)))
