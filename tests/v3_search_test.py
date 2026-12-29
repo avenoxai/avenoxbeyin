@@ -379,6 +379,26 @@ class SearchTest(unittest.TestCase):
                     self.assertEqual(self.ids(query, False, also=also), expected)
         self.assertEqual(set(self.ids("D-68")), {"other", "general"})
 
+    def test_only_an_in_scope_case_can_displace_general_search_results(self):
+        self.write("hearing.md", "Dosya 2026/481. Zirkon duruşma.", project="south")
+        self.write("other.md", "Dosya 2026/512. Zirkon duruşma.", project="north")
+        self.write("guide.md", "Zirkon duruşma öncesi kontrol listesi.", project="north")
+        for query, also in (("2026/481 zirkon duruşma", None), ("zirkon duruşma", "2026/481"),
+                            ("2026/481", "zirkon duruşma")):
+            with self.subTest(query=query, also=also):
+                self.assertEqual(self.ids(query, False, also=also, project="south"), ["hearing"])
+                self.assertEqual(self.ids(query, False, also=also, project="north"), ["guide"])
+        self.assertEqual(self.ids("2026/481 zirkon duruşma", project="north"), [])
+
+    def test_the_status_filter_also_applies_before_case_fallback(self):
+        self.write("hearing.md", "Dosya 2026/481. D-68 duruşma.", status="archived")
+        self.write("other.md", "Dosya 2026/512. D-68 duruşma.")
+        self.write("guide.md", "D-68 duruşma öncesi kontrol listesi.")
+        self.write("general.md", "Duruşma öncesi hazırlık.")
+        for statuses, expected in ((None, ["guide"]), ("active", ["guide"]), ("archived", ["hearing"])):
+            with self.subTest(statuses=statuses):
+                self.assertEqual(self.ids("2026/481 D-68 duruşma", False, statuses=statuses), expected)
+
     def test_codes_names_and_grouped_numbers(self):
         self.write("2026-12-01-GÖREV-42.md", "Cuma günü kapandı.")
         self.write("karar.md", "D-68: vitrin mavi kalıyor.")
