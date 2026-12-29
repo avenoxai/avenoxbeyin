@@ -135,6 +135,11 @@ class HeadingLinkTest(LintVault):
           '[Kod](b.md#örnekyokmd-kodu)'),
          ('[Yanlış](b.md#ilkhttpsexampleorgstart-kurulum)', '[Fazla](b.md#ilk-kurulum-2)',
           '[Örnek](b.md#örnek-kodu)')),
+        ('kapanmamış açılı hedef başlıkta düz metindir',
+         '## [Example](<draft.md) notes\n## [Example]( <draft.md) notes\n## [Yayın](<c.md>) notları\n',
+         ('[Taslak](b.md#exampledraftmd-notes)', '[Boşluk](b.md#example-draftmd-notes)',
+          '[Yayın](b.md#yayın-notları)'),
+         ('[Kısa](b.md#example-notes)', '[Fazla](b.md#example-notes-1)', '[Hedef](b.md#yayıncmd-notları)')),
         ('Turkish letters in a slug', '## Şifre Yönetimi\n## İlk Kurulum\n## İlk Kurulum\n## IŞIK\n## Çıktı & Sonuç\n'
          '## Straße Guide\n## Strasse Guide\n',
          ('[Şifre](b.md#şifre-yönetimi)', '[İlk](b.md#i%CC%87lk-kurulum)', '[Alt](b.md#ilk-kurulum)',
