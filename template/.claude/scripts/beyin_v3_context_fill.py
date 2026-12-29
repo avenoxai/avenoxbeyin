@@ -89,7 +89,9 @@ def load_session_state(state_dir, session_digest):
     path = _session_state_path(state_dir, session_digest)
     empty = dict(tokens=0, last_reminded_at=0, reminders_sent=0)
     try:
-        data = None if path.is_symlink() else json.loads(path.read_text(encoding="utf-8-sig"))
+        if path.is_symlink() or path.stat().st_mtime < time.time() - STATE_TTL_SECONDS:
+            return empty
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except (ValueError, OSError):
         return empty
     if not isinstance(data, dict):
