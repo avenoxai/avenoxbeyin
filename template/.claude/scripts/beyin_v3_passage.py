@@ -66,15 +66,31 @@ _NUMBERED = re.compile(r"(?<![a-z0-9])([a-z]{2,})[ _#-]{0,2}(?=0?([1-9][0-9]?)(?
                        r"(?<![a-z0-9.,/:-])0?([1-9][0-9]?)\. ?([a-z]{2,})(?![a-z0-9])")
 
 
+def _case_number(match):
+    # Keep months (2026/12) and school years (2026/2027) as ordinary date words.
+    number = match[2] or match[3]
+    if number and int(number) > 12 and int(number) != int(match[1]) + 1:
+        return f"{match[1]}/{number}"
+
+
+def case_span(text, query):
+    """Find an unambiguous case request in the original text, preserving offsets across accent folding."""
+    wanted = {case for match in _FILE_NUMBER.finditer(_fold(query)) if (case := _case_number(match))}
+    if len(wanted) == 1:
+        for match in re.finditer(_FILE_NUMBER.pattern, text, re.I):
+            if _case_number(match) in wanted:
+                return match.span()
+
+
 def _folded_identifiers(text):
     out = {f"{day}.{month[:3]}" for day, month in _DAY.findall(text)}.union(_SYMBOL.findall(text), _GROUPED.findall(text))
     out.update(f"{int(day or first)}.{_MONTHS[int(month or second) - 1]}" for month, day, first, second in _DATED.findall(text))
     out.update(f"{_stem(word or after)}:{number or first}" for word, number, first, after in _NUMBERED.findall(text))
     for match in _FILE_NUMBER.finditer(text):
-        # Keep months (2026/12) and school years (2026/2027) as ordinary date words.
-        number = match[2] or match[3]
-        if not number or int(number) > 12 and int(number) != int(match[1]) + 1:
-            out.add(f"{match[1]}/{number}" if number else match[0])
+        if not match[1]:
+            out.add(match[0])
+        elif case := _case_number(match):
+            out.add(case)
     # ADR-0007 and ADR0007 are one code.
     return out | {code.replace("-", "") for code in _IDENTIFIER.findall(text.replace("\u2010", "-"))}
 
