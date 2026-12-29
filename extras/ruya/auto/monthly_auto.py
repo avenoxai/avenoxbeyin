@@ -107,11 +107,12 @@ def _pack(notes, end, counts):
             alias = "n" + str(len(sent)+1)
             item = dict(id=alias, project=("r" if doc["project"].startswith("r_") else "p")+str(i), date=doc["date"], text=doc["text"])
             encoded = json.dumps(item, ensure_ascii=False, separators=(",", ":"))
-            if len(encoded)+1 > budget:
+            size = len(encoded) + (1 if sent else 0)  # Commas only separate adjacent notes.
+            if size > budget:
                 continue
             sent.append(encoded)
             sources[alias] = doc
-            budget -= len(encoded)+1
+            budget -= size
     counts["verified_projects"] = len({d["project"] for d in sources.values()
                                        if not d["project"].startswith("r_")})
     counts["unassigned_sources"] = sum(d["project"].startswith("r_") for d in sources.values())
