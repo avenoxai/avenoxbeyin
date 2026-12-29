@@ -656,6 +656,27 @@ class WindowCallbackTest(WindowCase):
             self.assertNotIn('<<Paste>>', entry.handlers)
         self.run_window(script)
 
+    def test_repeat_copy_during_success_delay_writes_clipboard_and_log_once(self):
+        release = hatirla.copy
+
+        def script(w):
+            self.finish(w)
+            self.ask(w, 'karar')
+            self.finish(w)
+            click = w.label('Kopyala').handlers['<Button-1>']
+            click(None)
+            click(None)
+            w.key('<Return>')
+            self.listing.handlers['<Double-Button-1>'](None)
+            self.assertEqual(self.copied, ['metin karar'])
+            self.assertTrue(w.idle(lambda: not w.alive))
+
+        with patch.object(hatirla, 'still_current', return_value=True), \
+                patch.object(hatirla, 'set_clipboard', self.copied.append), patch.object(self, 'copy', release):
+            self.run_window(script)
+        entry = json.loads(hatirla.log_path(self.state).read_text(encoding='utf-8'))
+        self.assertEqual(entry['eylem'], hatirla.COPIED)
+
     def test_exit_by_click_or_escape(self):
         def close(w):
             if self.windows:
