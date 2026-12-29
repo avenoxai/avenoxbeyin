@@ -314,6 +314,40 @@ class StateRetentionTest(unittest.TestCase):
         self.assertEqual(retention.stale_temp_files(self.state), [temp])
         self.assertTrue(all(path.exists() for path in kept))
 
+    def test_compact_keeps_bridged_session_keys_during_the_write_log_wait(self):
+        import beyin_v3_writelog as writelog
+        marker = self.stale(self.state / 'bridged-sessions' / (HEX64 + '.json'))
+        os.utime(marker, (T0, T0))
+        with writelog.connect_log(self.store, write=True) as log:
+            log.execute('CREATE TABLE IF NOT EXISTS write_log '
+                        '(session TEXT, harness TEXT, at REAL, kind TEXT, source TEXT, '
+                        'before_sha256 TEXT, after_sha256 TEXT)')
+            log.execute("INSERT INTO write_log VALUES ('s1','claude',?,'cli','a','','b')", (T0,))
+        self.maintain(0)
+        for day, expected in ((35, 0), (36, 1)):
+            with self.subTest(day=day):
+                now = T0 + day * DAY
+                plan = retention.compact(self.store, dry_run=True, now=now)
+                self.assertTrue(marker.exists())
+                result = retention.compact(self.store, now=now)
+                self.assertEqual(result['write_log_removed'], expected)
+                self.assertEqual(result['session_markers_removed'], expected)
+                self.assertEqual(marker.exists(), expected == 0)
+                self.assertEqual(plan['write_log_prunable'], expected)
+                self.assertEqual(plan['stale_session_markers'], expected)
+
+    def test_busy_compact_keeps_session_markers_until_it_can_check_the_date(self):
+        marker = self.stale(self.state / 'bridged-sessions' / (HEX64 + '.json'))
+        os.utime(marker, (T0, T0))
+        self.maintain(0)
+        store = runtime.MemoryStore(self.state, self.vault, busy_timeout=0.05)
+        with self.db() as holder:
+            holder.execute('BEGIN IMMEDIATE')
+            result = retention.compact(store, now=T0 + 35 * DAY)
+        self.assertEqual(result['status'], 'busy')
+        self.assertEqual(result['session_markers_removed'], 0)
+        self.assertTrue(marker.exists())
+
     def test_session_marker_sweep_ignores_missing_and_linked_folders(self):
         self.assertEqual(retention.sweep_session_markers(self.state), 0)
         if os.name == 'nt':
