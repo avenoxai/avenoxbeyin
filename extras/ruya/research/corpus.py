@@ -973,8 +973,9 @@ class Permissions:
             if isinstance(value, (list, tuple, set, dict)):
                 queue.extend(value)
             elif isinstance(value, str):
-                found.update(self.policy.sensitive_fold(tag.lstrip("#").split("/", 1)[0])
-                             for tag in re.split(r"[\s,;]+", value) if tag)
+                found.update(self.policy.sensitive_fold(part)
+                             for tag in re.split(r"[\s,;]+", value) if tag
+                             for part in tag.lstrip("#").split("/") if part)
         return found
 
     def withheld(self, facts, gate):
