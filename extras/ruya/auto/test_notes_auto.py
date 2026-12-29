@@ -271,6 +271,17 @@ class NoteBoundary(unittest.TestCase):
             self.add("850-Companion/Core.md","Yeni havuz projesi düzeltildi.")
             self.assertFalse(n.guard(*self.args,notes,links))
 
+    def test_weekly_focus_matches_dotted_capital_i_in_notes_and_messages(self):
+        self.add("850-Companion/Journal.md","10.03.2026 · İncir hasadı ertelendi.",modified="")
+        self.add("850-Companion/Threads.md","10.03.2026 · Kiraz hasadı tamamlandı.",modified="")
+        with patch.object(n,"EXPANDED",True):
+            for question,expected in (("incir hasadı ne oldu?","10.03.2026 · İncir hasadı ertelendi."),
+                                      ("KİRAZ hasadı ne oldu?","10.03.2026 · Kiraz hasadı tamamlandı.")):
+                with self.subTest(question=question):
+                    notes,links,_=n.collect(*self.args,"2026-12-16","weekly",messages=messages(question))
+                    self.assertEqual([row["text"] for row in notes],[expected])
+                    self.assertTrue(n.guard(*self.args,notes,links))
+
     def test_focused_evidence_preserves_permission_boundaries(self):
         import corpus
         self.add("850-Companion/Journal.md","10.03.2026 · Oyunvitrini patates üretimi reddedildi.",modified="")
