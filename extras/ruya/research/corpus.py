@@ -1844,10 +1844,12 @@ class Corpus(Permissions):
         for target in json.loads(doc["links"]):
             for candidate in self._link_targets(doc, target):
                 candidates[candidate["id"]] = (candidate, "linked")
+        path = Path(doc["path"])
+        names = {canonical(path.name), canonical(path.stem), canonical(doc["title"])}
         for candidate in self.db.execute("SELECT * FROM docs WHERE links <> '[]' AND id <> ?", (doc_id,)):
-            names = {canonical(Path(doc["path"]).stem), canonical(doc["title"])}
-            if any(canonical(Path(path_link(link)).name).removesuffix(".md") in names for link in json.loads(candidate["links"])):
-                for link in json.loads(candidate["links"]):
+            links = json.loads(candidate["links"])
+            if any(canonical(Path(path_link(link)).name).removesuffix(".md") in names for link in links):
+                for link in links:
                     matches = self._link_targets(candidate, link)
                     if any(target["id"] == doc_id for target in matches):
                         candidates.setdefault(candidate["id"], (candidate, "backlink"))
