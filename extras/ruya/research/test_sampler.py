@@ -123,6 +123,13 @@ class TestGardenSampler(unittest.TestCase):
                 _, report, _ = select([cold], "2026-05-02", history)
                 self.assertEqual(report["signals"]["meaningful_change_docs"], 1)
 
+    def test_keep_signed_measurements_separate_without_counting_typographic_copies(self):
+        rows = [_row("warm", "Gece ölçümü 4,5 derece."),
+                _row("cold", "Gece ölçümü -4,5 derece."),
+                _row("copy", "Gece ölçümü −4,5 derece.")]
+        _, report, _ = select(rows, "2026-05-02")
+        self.assertEqual(report["signals"]["unique_events"], 2)
+
     def test_quiet_and_busy_budgets(self):
         areas = ["sera", "meyvelik", "bostan", "kompost", "fidanlik", "tohumluk"]
         rows, scores = [], {}
