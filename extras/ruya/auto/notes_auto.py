@@ -280,6 +280,9 @@ def _select(rows, limit, weekly_mode):
             text = note["text"]
             cost = len(text)
             digest = " ".join(text.split()).casefold()
+            # The monthly report follows each verified project's goal separately.
+            if not weekly_mode and note["project"].startswith("p"):
+                digest = (note["project"], digest)
             if (budget + cost > limit or counts[note["project"]] >= cap or digest in seen
                     or (weekly_mode and audits + markers > 30)):
                 continue
