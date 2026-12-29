@@ -412,9 +412,10 @@ def _project_rule_triggers(store, query):
 
 def _query_mentions(key, query):
     # casefold() keeps İ as i + U+0307 and ı apart from i: "izmir", "İZMİR" and "İzmir" name one project.
-    key, query = (text.replace('i\u0307', 'i').replace('ı', 'i') for text in (key, query))
-    # Hyphen and non-breaking hyphen join name components just like ASCII '-'.
-    return len(key) >= 3 and re.search(r'(?<![\w\u2010\u2011-])' + re.escape(key) + r'(?![\w\u2010\u2011-])', query)
+    # Text pasted from a chat answer may hold U+2010 or U+2011 for the hyphen of "Atlas-Web".
+    key, query = (text.replace('i\u0307', 'i').replace('ı', 'i').replace('\u2010', '-').replace('\u2011', '-')
+                  for text in (key, query))
+    return len(key) >= 3 and re.search(r'(?<![\w\-])' + re.escape(key) + r'(?![\w\-])', query)
 
 
 def _collect_known_projects(vault_root):

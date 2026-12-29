@@ -509,14 +509,14 @@ class ProjectOfFolderOrQuestionTest(ScopeFixture):
             self.assertEqual(resolve_project_from_query(self.vault, query), project, query)
 
     def test_unicode_hyphenated_project_does_not_conflict_with_its_parts(self):
-        self.folder('projects/Atlas', 'projects/Mobil')
-        for hyphen in ('\u2010', '\u2011'):
-            name = 'Atlas' + hyphen + 'Mobil'
-            self.folder('projects/' + name)
-            with self.subTest(hyphen=ascii(hyphen)):
-                query = name + ' için planı aç'
-                self.assertEqual(resolve_project_from_query(self.vault, query), name)
-                self.assertIsNone(resolve_project_from_query(self.vault, name + ' ve Atlas'))
+        # The folder may have the pasted hyphen itself, or the question about a folder with the plain one.
+        self.folder('projects/Atlas', 'projects/Mobil', 'projects/Atlas\u2011Mobil', 'projects/Atlas-Web')
+        for hyphen in ('-', '\u2010', '\u2011'):
+            for part, project in (('Mobil', 'Atlas\u2011Mobil'), ('Web', 'Atlas-Web')):
+                with self.subTest(hyphen=ascii(hyphen), part=part):
+                    name = 'Atlas' + hyphen + part
+                    self.assertEqual(resolve_project_from_query(self.vault, name + ' için planı aç'), project)
+                    self.assertIsNone(resolve_project_from_query(self.vault, name + ' ve Atlas'))
 
     def test_unicode_hyphens_keep_partial_project_names_from_matching(self):
         self.folder('projects/Atlas', 'projects/Mobil')
