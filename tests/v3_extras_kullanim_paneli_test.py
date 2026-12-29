@@ -330,6 +330,21 @@ class JevStatsTest(PanelCase):
                 self.assertAlmostEqual(stats['usd'], usd)
                 self.assertEqual((stats['durum']['mod'], stats['durum']['saglayici']), ('on', 'typesafe'))
 
+    def test_jev_read_calls_and_summary_tolerate_bom_line_separators_and_bad_numbers(self):
+        raw = '\n'.join((
+            '{"at": %d, "purpose": "context", "note": "a\u2028b", "latency_ms": 120}' % (NOW - 60),
+            '{"at": 1e20, "purpose": "context"}',
+            '{"at": Infinity, "purpose": "context"}',
+            '{"at": %d, "purpose": "review", "latency_ms": NaN, "input_tokens": Infinity}' % (NOW - 30),
+        )) + '\n'
+        (self.state / jev.LOG_NAME).write_bytes(b'\xef\xbb\xbf' + raw.encode('utf-8'))
+        self.assertGreaterEqual(len(jev.read_calls(self.state)), 2)
+        stats = jev.summary(self.state, now=NOW)
+        self.assertEqual(stats['pencere_cagri'], 2)
+        self.assertEqual(stats['gecikme_medyan_ms'], 120)
+        self.assertEqual(stats['gecikme_p95_ms'], 120)
+        self.assertEqual(stats['input_token'], 0)
+
 class PanelCommandTest(PanelCase):
     def setUp(self):
         super().setUp()

@@ -6,7 +6,7 @@ Durum: salt okunur jev.json / jev.disabled denetimi; sağlayıcı kimliğine (en
 from collections import Counter, defaultdict
 from datetime import datetime
 import json
-from math import ceil
+from math import ceil, isfinite
 import os
 from pathlib import Path
 from statistics import median
@@ -24,7 +24,7 @@ MAX_CONFIG_BYTES = 16000
 
 
 def _num(value):
-    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) and isfinite(value) else None
 
 
 class DosyaHatasi(Exception):
@@ -35,7 +35,7 @@ def read_calls(state):
     """Geçerli Jev çağrı satırlarını okur; bozuk satırı, kalibrasyon olaylarını ve yokluğu atlar."""
     path = Path(state) / LOG_NAME
     try:
-        lines = path.read_text(encoding='utf-8').splitlines()
+        lines = path.read_text(encoding='utf-8-sig').split('\n')
     except OSError:
         return []
     except UnicodeError:
@@ -144,6 +144,13 @@ def _finish(row, price):
     return row
 
 
+def _local_dt(ts):
+    try:
+        return datetime.fromtimestamp(ts)
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
 def summary(state, cli=None, days=DAYS, now=None, day=None, hour=None, price_path=None):
     """day (YYYY-MM-DD) ve hour (0-23) yalnız kartları ve alt listeleri süzer; günlük ve saatlik seri süzülmez."""
     now = time.time() if now is None else now
@@ -151,14 +158,13 @@ def summary(state, cli=None, days=DAYS, now=None, day=None, hour=None, price_pat
     first = today.fromordinal(today.toordinal() - days + 1)
     price = load_price(price_path=price_path)
     calls = read_calls(state)
-    window = [c for c in calls if first <= datetime.fromtimestamp(c['at']).date() <= today]
+    window = [(c, dt) for c in calls if (dt := _local_dt(c['at'])) is not None and first <= dt.date() <= today]
     per_day = defaultdict(lambda: {**_bucket(), 'amac': {}})
     per_hour = defaultdict(_bucket)
     by_purpose = defaultdict(_bucket)
     sel = []
     purposes = set()
-    for c in window:
-        dt = datetime.fromtimestamp(c['at'])
+    for c, dt in window:
         date = dt.strftime('%Y-%m-%d')
         purpose = str(c['purpose'])
         purposes.add(purpose)
@@ -211,7 +217,7 @@ def summary(state, cli=None, days=DAYS, now=None, day=None, hour=None, price_pat
         'cache_oran': hits / n if n else None,
         'input_token': inp,
         'output_token': out,
-        'output_kayitli': any(_num(c.get('output_tokens')) is not None for c in window),
+        'output_kayitli': any(_num(c.get('output_tokens')) is not None for c, _ in window),
         'usd': _cost(inp, out, price),
         'fiyat_var': price['input'] is not None,
         'fiyat': {'input': price['input'], 'output': price['output'], 'dosya': PRICE_NAME},
