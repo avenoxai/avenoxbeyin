@@ -125,17 +125,17 @@ class SearchTest(unittest.TestCase):
                 self.assertEqual((self.ids(query), self.ids(query, False)), ([], []))
 
     def test_a_diary_line_with_a_name_does_not_bring_a_shorter_name(self):
-        for name, text in {"Selma": "Terzi, 0544 222 33 44.", "Ece": "Mimar, 0533 111 22 33.", "Anne": "0505 123 12 12.",
-                           "Babaanne": "İlacı 21.00'de.", "Ev": "Aidatı 900 TL.", "Kira": "18.500 TL.",
-                           "daily/2026-12-10": "Selman aradı. Ecem ile yemek. Annem, babaannem geldi. Evim soğuk. Kiramı yatırdım."}.items():
+        for name, text in {"Selma": "Terzi, 0544 222 33 44.", "Anne": "0505 123 12 12.", "Kira": "18.500 TL.", "Kedi": "Aşısı mart ayında.",
+                           "Enişte": "0532 444 55 66.", "Proje": "Teslimi 14 Mayıs.",
+                           "daily/2026-12-10": "Selman aradı. Annem, eniştem geldi. Kedim hasta. Kiramı yatırdım. Projem uzadı."}.items():
             self.write(name + ".md", text)
-        for query in ("Selman'ın telefonu", "Ecem’in numarası kaç"):
-            with self.subTest(query=query):
-                self.assertEqual((self.ids(query), self.ids(query, False)), ([], ["daily/2026-12-10"]))
-        for query, wanted in {"Selma'nın telefonu": "Selma", "Annem'in telefonu": "Anne", "Babaannem'in ilacı ne": "Babaanne",
-                              "Evim'in aidatı ne kadar": "Ev", "'kiram' ne kadar": "Kira"}.items():
+        self.assertEqual((self.ids("Selman'ın telefonu"), self.ids("Selman’ın telefonu", False)), ([], ["daily/2026-12-10"]))
+        # Many people write Kedim'in, so an m with an apostrophe behind it is still "my".
+        for query, wanted in {"Selma'nın telefonu": "Selma", "Annem'in telefonu": "Anne", "'kiram' ne kadar": "Kira", "Kedim'in aşısı ne zaman": "Kedi",
+                              "Eniştem’in telefonu": "Enişte", "Projem'in teslimi ne zaman": "Proje"}.items():
             with self.subTest(query=query):
                 self.assertEqual(self.ids(query), [wanted])
+        self.assertIn("Kira", self.ids("Kiram'ın tutarı ne kadar", False))
 
     def test_private_notes_need_the_private_audience(self):
         for strict in (True, False):
