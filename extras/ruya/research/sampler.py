@@ -148,6 +148,12 @@ def _normalize_paragraph(para: str) -> tuple[str, list[str]]:
     no_labels = _RE_TIME_LABEL.sub(" ", lowered)
     no_times = _RE_DATE_TIME.sub(" ", no_labels)
     words = _RE_WORD.findall(no_times)
+    # Preserve a unary minus in the fingerprint, without adding a
+    # shared keyword to every cold reading or splitting hyphenated IDs.
+    if "-" in no_times or "−" in no_times:
+        signed = re.sub(r"(?<!\w)[-−](?=\d)", " eksi ", no_times)
+        if signed != no_times:
+            return " ".join(_RE_WORD.findall(signed)), words
     return " ".join(words), words
 
 
