@@ -196,6 +196,10 @@ TEXT = (
     '| password | ******** |', '| password | Kx7m |', '| password | |', '| password |\n| ' + V + ' |',
     '| token sayısı | ' + V + ' |', '| public_key | ' + V + ' |', '| pad_token | ' + V + ' |',
     '| Harcanan token | 1.2M/gün |', "| Kaybolan şifre | 24.12.2026'da |", '| Stripe API key | sk-...4f2a |',
+    # With other words in the label cell only a value that looks generated goes.
+    '| Input token | $3.00/1M |', '| Girdi token | 0,25$/1M |', '| Design token | spacing-4xl2 |', '| Token (aylık) | $0.25/1M |',
+    '| Aktivasyon için gereken parola | 8-16karakter |', '| POST /reset password | 204NoContent |',
+    '| Rapor: harcanan token | %35-azaldı |', '| Design token | spacing4xl2 |', '| Wi-Fi şifresi | kasada-2.çekmece |',
     '| Token (günlük) | 1.2M/gün |', '| Şifre (son değişim) | 24.12.2026 |', 'cat .env | grep -i token | sha256sum',
     'cat liste | grep token ' + V, '\\| token | ' + V + ' |',
 )
