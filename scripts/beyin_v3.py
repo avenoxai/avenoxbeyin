@@ -1888,7 +1888,8 @@ def own_request(args, receipt_flags, vault):
         info = path.lstat()
         if (path.suffix == ".json" and stat.S_ISREG(info.st_mode) and folder.resolve() == folder
                 and os.path.samefile(path.parent, folder)):
-            return path, (info.st_ino, info.st_size, info.st_mtime_ns)
+            # With its bytes: a coarse clock (HFS+, exFAT) gives a file saved again within the second the same time.
+            return path, (info.st_ino, info.st_mtime_ns, path.read_bytes())
     except (OSError, RuntimeError, ValueError):
         pass
     return None

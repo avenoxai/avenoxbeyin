@@ -134,6 +134,21 @@ class RequestFileTest(unittest.TestCase):
             self.assertNotIn('request_file', self.cli('note-create', '--file', path))
         self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['source'], 'notes/iki.md')
 
+    def test_a_request_of_the_same_length_saved_within_one_clock_tick_stays(self):
+        path = self.request({'source': 'notes/bir.md', 'text': 'Bir'})
+        self.cli('sync')
+        from beyin_v3_sync import SyncEngine
+        create, clock = SyncEngine.note_create, path.stat()
+
+        def slow(engine, *args, **kwargs):
+            self.request({'source': 'notes/iki.md', 'text': 'Iki'}, path)
+            os.utime(path, ns=(clock.st_atime_ns, clock.st_mtime_ns))  # as HFS+ and exFAT round it
+            return create(engine, *args, **kwargs)
+        with patch.object(SyncEngine, 'note_create', slow):
+            self.assertNotIn('request_file', self.cli('note-create', '--file', path))
+        self.assertEqual((path.stat().st_ino, path.stat().st_size), (clock.st_ino, clock.st_size))
+        self.assertIn('Iki', path.read_text(encoding='utf-8'))
+
     def test_the_same_request_sent_again_is_answered_without_a_second_write(self):
         edit = self.edit('Pazartesi', 'Salı', idempotency_key='bir-kez')
         for command, data in (('note-edit', edit), ('receipt', RECEIPT)):
