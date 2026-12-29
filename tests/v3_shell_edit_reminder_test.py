@@ -941,7 +941,11 @@ class NamedPathTest(unittest.TestCase):
                 # An empty word beside another one, and an apostrophe in double quotes.
                 ("sed -i '' 's/a/b/' 'notes/a.md'", ['notes/a.md']),
                 ('cat "notes/Ali\'nin.md"', ["notes/Ali'nin.md"]),
-                ('echo "bir\niki" >> "notes/İş Planı.md"', ['Planı.md', 'notes/İş Planı.md'])):
+                ('echo "bir\niki" >> "notes/İş Planı.md"', ['Planı.md', 'notes/İş Planı.md']),
+                (r'echo x >> "notes\a.md"', [r'notes\a.md']),
+                (r'echo x >> "C:\vault\notes\a.md"', [r'C:\vault\notes\a.md']),
+                (r'echo x >> "notes/a\"b.md"', ['notes/a"b.md']),
+                (r'echo x >> "notes/a\\b.md"', [r'notes/a\b.md'])):
             with self.subTest(command):
                 self.assertEqual(shell_edits.markdown_tokens(command), tokens)
         for command, tokens in (
