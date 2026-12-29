@@ -8,10 +8,8 @@ import tempfile
 import types
 import unittest
 from unittest import mock
-
 from v3_extras_kapak_uretimi_test import uret
 from v3_package_helpers import ROOT, inherited_env, isolated_path
-
 KULAK = ROOT / "extras/kulak-goz/kulak_goz.py"
 KAPAK = ROOT / "extras/kapak-uretimi/uret.py"
 THREEJS = ROOT / "extras/threejs-motoru/arac/kontrol.py"
@@ -59,20 +57,16 @@ class PlantedToolTest(unittest.TestCase):
         self.safe = base / "araclar"  # an absolute PATH folder with the real tools
         self.marker = base / "PWNED"
         self.cwd.mkdir()
-
     def plant(self, *names):
         for name in names:
             write_tool(self.cwd, name, f"{name} version planted", self.marker)
-
     def install(self, outputs):
         for name, output in outputs.items():
             write_tool(self.safe, name, output)
-
     def path_value(self, *extra):
         # "." and an empty entry are relative and mean the current folder; the absolute PATH
         # folder must still win, and the current folder must not be searched on Windows either.
         return os.pathsep.join([".", "", str(self.safe), *map(str, extra), isolated_path()])
-
     def run_extra(self, argv, extra_path=()):
         env = inherited_env(PATH=self.path_value(*extra_path), PYTHONIOENCODING="utf-8",
                             PYTHONDONTWRITEBYTECODE="1", NODE_PATH="")
@@ -83,19 +77,15 @@ class PlantedToolTest(unittest.TestCase):
         self.assertNotIn("Traceback", result.stderr)
         self.assertEqual(self.planted_ran(), [], "a tool planted in the working folder ran")
         return json.loads(result.stdout)
-
     def checks(self, script, *args, extra_path=()):
         report = self.run_extra([script, *(() if script == THREEJS else ("kontrol",)), "--json", *args], extra_path)
         if script == KAPAK:
             return {row["name"]: dict(row, ayrinti=row["detail"]) for row in report["checks"]}
         return {row["ad"]: row for row in report["kontroller"]}
-
     def planted_ran(self):
         return self.marker.read_text(encoding="utf-8", errors="replace").split() if self.marker.exists() else []
-
     def test_kontrol_runs_only_path_tools(self):
-        for script, planted, shown, args in (
-                (KULAK, ("ffmpeg", "ffprobe", "agy"), ("ffmpeg", "ffprobe", "agy"), ()),
+        for script, planted, shown, args in ((KULAK, ("ffmpeg", "ffprobe", "agy"), ("ffmpeg", "ffprobe", "agy"), ()),
                 (KAPAK, ("codex", "agy", "ffmpeg"), ("codex",), ()),
                 # `--codex-bin codex` names a program, not a file in the current folder.
                 (KAPAK, ("codex",), ("codex",), ("--codex-bin", "codex"))):
@@ -106,7 +96,6 @@ class PlantedToolTest(unittest.TestCase):
                 rows = self.checks(script, *args)
                 for name in shown:
                     self.assertIn("safe", rows[name]["ayrinti"], rows[name])
-
     def npm_layout(self, *names):
         npm_dir, node_dir = self.cwd.parent / "npm", self.cwd.parent / "nodejs"
         for name in names:
@@ -114,7 +103,6 @@ class PlantedToolTest(unittest.TestCase):
         write_tool(node_dir, "node", "1.0.0 safe")
         self.plant("node")
         return [npm_dir, node_dir]
-
     def test_an_npm_launcher_on_path_starts_node_from_path(self):
         for script, name in ((KAPAK, "codex"), (KULAK, "agy"), (THREEJS, "npm")):
             with self.subTest(script=script.name):
@@ -123,7 +111,6 @@ class PlantedToolTest(unittest.TestCase):
                     self.install({"ffmpeg": "ffmpeg version safe", "ffprobe": "ffprobe version safe"})
                 rows = self.checks(script, extra_path=self.npm_layout(name))
                 self.assertIn("safe", rows[name]["ayrinti"], rows[name])
-
     @unittest.skipUnless(WINDOWS, "cmd.exe's current-folder lookup exists only on Windows")
     def test_kapak_child_from_inside_a_planted_folder_does_not_start_its_node(self):
         self.new_folders()
@@ -136,7 +123,6 @@ class PlantedToolTest(unittest.TestCase):
         self.assertEqual(self.planted_ran(), [], text)
         self.assertEqual(code, 0, text)
         self.assertIn("safe", text)
-
     def test_kapak_jpg_converter_is_absolute_path_tool(self):
         self.new_folders()
         self.plant("ffmpeg")
@@ -149,7 +135,6 @@ class PlantedToolTest(unittest.TestCase):
         self.assertEqual(tool, "ffmpeg")
         self.assertTrue(os.path.isabs(binary), binary)
         self.assertEqual(Path(binary).resolve().parent, self.safe)
-
     def test_threejs_kontrol_runs_only_path_tools(self):
         self.new_folders()
         self.plant("node", "npm", "chromium")
@@ -170,8 +155,7 @@ class KapakAgyEnvTest(unittest.TestCase):
         with mock.patch.dict(os.environ, environ, clear=True):
             env = uret.agy_ortami()
         path_key = next(k for k in env if k.upper() == "PATH")
-        self.assertEqual(env[path_key].split(os.pathsep), [safe])
-        self.assertEqual(env.get("GEMINI_API_KEY"), "agy")
+        self.assertEqual((env[path_key].split(os.pathsep), env.get('GEMINI_API_KEY')), ([safe], 'agy'))
         self.assertFalse({"GH_TOKEN", "OPENAI_API_KEY"} & env.keys())
         for key in env.keys() - {"NoDefaultCurrentDirectoryInExePath"}:
             self.assertTrue(key.upper() in uret.AGY_ORTAM_ADLARI or key.upper().startswith(uret.AGY_ORTAM_ONEKLERI))
@@ -187,12 +171,10 @@ class KapakStopTest(unittest.TestCase):
             uret.surec_oldur(proc)
         run.assert_called_once()
         return run.call_args.args[0]
-
     def test_taskkill_is_named_by_its_system32_path(self):
         for environ, windows in (({"SystemRoot": "D:\\Win"}, "D:\\Win"), ({}, "C:\\Windows")):
             argv = self.stop_argv(environ)
             self.assertEqual(argv[:4], [windows + "\\System32\\taskkill.exe", "/F", "/T", "/PID"])
-
     @unittest.skipUnless(WINDOWS, "taskkill exists only on Windows")
     def test_taskkill_path_stops_a_real_process_tree(self):
         proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], **uret._ayri_grup())
@@ -203,6 +185,3 @@ class KapakStopTest(unittest.TestCase):
             if proc.poll() is None:
                 proc.kill()
                 proc.wait()
-
-if __name__ == "__main__":
-    unittest.main()

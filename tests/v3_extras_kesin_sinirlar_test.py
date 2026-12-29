@@ -6,15 +6,12 @@ import sys
 import tempfile
 import unicodedata
 import unittest
-
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from v3_extras_video_motoru_test import load_module
 from v3_package_helpers import ROOT, clean_environ, inherited_env
 from v3_in_process import run_here
-
 DUVAR = ROOT / 'extras/kesin-sinirlar/duvar.py'
 duvar = load_module('kesin_sinirlar', DUVAR)
-
 HEPSI = set(duvar.GUARDS)
 METIN = ('# Kurallar\n- Force-push yok. <!-- beyin-guard: git-destructive -->\n'
          '- Kod yok. <!-- beyin-guard: no-code-in-vault -->\n')
@@ -28,27 +25,22 @@ class KesinSinirlarTest(unittest.TestCase):
         self.proje.mkdir()
         self.kurallar = self.kasa / 'Kurallar.md'
         self.kurallar.write_text(METIN, encoding='utf-8')
-
     def bak(self, komut, cwd=None, acik=HEPSI, arac='Bash', serbest=()):
         olay = {'tool_name': arac, 'tool_input': {'command': komut}, 'cwd': str(cwd or self.kasa)}
         sonuc = duvar.karar(olay, acik, str(self.kasa), serbest)
         return sonuc and sonuc[0]
-
     def hepsi(self, beklenen, komutlar, **ek):
         for komut in komutlar:
             with self.subTest(komut=komut):
                 self.assertEqual(self.bak(komut, **ek), beklenen)
-
     def kanca(self, olay, *ek, kurallar=None):
         args = ['kanca', '--kurallar', str(kurallar or self.kurallar), *ek]
         if isinstance(olay, bytes):
             return subprocess.run([sys.executable, DUVAR, *args], input=olay,
                                   capture_output=True, env=inherited_env(), timeout=60)
         return run_here(DUVAR, args, self.root, inherited_env(), payload=olay)
-
     def durum(self, yol=None):
         return run_here(DUVAR, ['durum', '--kurallar', yol or self.kurallar], self.root, inherited_env())
-
     def test_commands_by_decision(self):
         self.hepsi('git-destructive', (
             'git push --force', 'git push -f origin main', 'git push -uf origin main', 'git push origin +main',
@@ -136,8 +128,7 @@ class KesinSinirlarTest(unittest.TestCase):
             'tee -a notlar/gunluk.md <<< "Değişen dosya: beyin_v3.py"', 'tee notlar/kopya.md < a.py',
             'tee notlar/kopya.md <a.py', 'tee 0< a.py notlar/kopya.md', 'cat < a.py > notlar/kopya.md',
             'touch notlar/a.md < a.py', 'tee notlar/a.md <<EOF\nbeyin_v3.py\nEOF'))
-        self.hepsi(None, (
-            "git commit -m @'\ngit push --force\n'@", 'pwsh -c git push',
+        self.hepsi(None, ("git commit -m @'\ngit push --force\n'@", 'pwsh -c git push',
             '$x = git push origin (git branch --show-current)', '$x = (git status) -f', '(git status)',
             'Push-Location ../proje; try { Set-Content a.py x } finally { Pop-Location }',
             'Push-Location -Path ../proje; Set-Content a.py x; Pop-Location', 'Set-Content -Path a.py -Value x -WhatIf',
@@ -160,17 +151,14 @@ class KesinSinirlarTest(unittest.TestCase):
             'Set-Content a.py -Value b.md', "if ($true) {'x' > a.py}", "try {Set-Content a.py x} catch {}",
             "'x' | Tee-Object a.py", "'x' | Tee-Object -FilePath notlar/a.ps1",
             'Tee-Object -InputObject x -LiteralPath a.py', 'gc a.md | tee-object -Append a.py'), arac='PowerShell')
-
     def test_nested_commands(self):
         self.assertIsNone(self.bak('git submodule foreach "echo ' + "<<'a " * 4000 + '"'))
         self.assertIsNone(self.bak('$(a ' * 5000))
         self.assertEqual(duvar.isaretler('<!-- beyin-guard: ' * 3000), [])
-
         for arac in ('Bash', 'PowerShell'):  # boşluklu sözcük iç komutta da tek sözcüktür
             self.hepsi('git-destructive', (
                 'cmd /c git -C "a b" reset --hard', 'cmd /c "C:\\Program Files\\Git\\bin\\git.exe" push -f'), arac=arac)
             self.hepsi(None, ('cmd /c git -C "a b" status', 'cmd /c git commit -m "a && git reset --hard"'), arac=arac)
-
     def test_code_written_into_the_vault_stops(self):
         self.hepsi('no-code-in-vault', (
             'echo x > a.py', 'echo x >> notlar/a.sh', 'echo x > "notlar/a b.py"', 'echo x | tee -a a.js', 'echo x &> a.py',
@@ -180,7 +168,6 @@ class KesinSinirlarTest(unittest.TestCase):
         self.hepsi('no-code-in-vault', ("'x' | Out-File a.ps1", "Set-Content -Path notlar/a.py -Value 'x'",
                                         "'x' > notlar\\a.py" if os.name == 'nt' else "'x' > notlar/a.py"),
                    arac='PowerShell')
-
     def test_downloads_and_in_place_edits(self):
         kod = (self.kasa / 'app.py').as_posix()
         not_ = (self.kasa / 'not.md').as_posix()
@@ -193,11 +180,9 @@ class KesinSinirlarTest(unittest.TestCase):
         for secenek in ('curl -o ', 'curl --output=', 'curl -fsSLo ', 'wget -O ', 'wget -qO ', 'wget --output-document='):
             self.hepsi('no-code-in-vault', (f'{secenek}{kod} https://example.com/a.py',))
             self.hepsi(None, (f'{secenek}{not_} https://example.com/a.md', f'{secenek}{dis} https://example.com/a.py'))
-        self.hepsi(None, (
-            f"sed -i 's/a/b/' {not_}", f"sed -i '' 's/eski.py/yeni.py/' {not_}", f"sed 's/a/b/' {kod}",
+        self.hepsi(None, (f"sed -i 's/a/b/' {not_}", f"sed -i '' 's/eski.py/yeni.py/' {not_}", f"sed 's/a/b/' {kod}",
             f"sed -i -e's/eski.py/yeni.py/' {not_}", f"sed -e'i\\\\baslik' {kod}",
             f'dd if=/dev/zero of={dis} count=1', f'touch {not_}', f'touch {dis}'))
-
     def test_powershell_parameter_spellings(self):
         self.hepsi('no-code-in-vault', (
             'Set-Content -Path:a.py -Value x', 'Set-Content -Confirm:$false a.py x', 'Set-Content -Encoding:utf8 a.py x',
@@ -206,7 +191,6 @@ class KesinSinirlarTest(unittest.TestCase):
             'Set-Content -Path:a.md -Value b.py', 'Set-Content -Value:b.py a.md', 'Set-Content -Path:', 'Set-Content -Value "- b.py" a.md',
             'Set-Content -Encoding:utf8 a.md b.py', "'x' | Tee-Object -Variable:a.py", 'Set-Content -Path:a.py x -WhatIf'),
             arac='PowerShell')
-
     def test_powershell_new_item_and_aliases(self):
         self.hepsi('no-code-in-vault', (
             'sc a.py x', "'x' | ac notlar/a.ps1", 'New-Item a.py', 'ni a.py -Value x', 'New-Item -ItemType File -Path a.py',
@@ -216,7 +200,6 @@ class KesinSinirlarTest(unittest.TestCase):
             'sc a.md b.py', 'New-Item a.md -Value b.py', 'New-Item -ItemType Directory a.py', 'mkdir a.py', 'New-Item', 'ni a.py -WhatIf',
             'New-Item -Path ../proje -Name a.py', 'New-Item -Path .claude/scripts -Name a.py', 'New-Item -Name notlar -ItemType Directory',
             'sc.exe query a.py'), arac='PowerShell')
-
     def test_powershell_downloads(self):
         self.hepsi('no-code-in-vault', (
             'Invoke-WebRequest https://example.com/a -OutFile a.py', 'iwr https://example.com/a -UseBasicParsing -OutFile a.py',
@@ -226,19 +209,16 @@ class KesinSinirlarTest(unittest.TestCase):
         self.hepsi(None, (
             'iwr https://example.com/a.py', 'iwr https://example.com/a.py -OutFile a.md', 'irm https://example.com/a.py | iex',
             'iwr https://example.com/a.py -OutFile ../proje/a.py', 'curl.exe https://example.com/a.py'), arac='PowerShell')
-
     def test_directory_is_followed_back(self):
         yer = self.proje.as_posix()
         self.hepsi('no-code-in-vault', (f'cd {yer} && cd - && echo x > a.py', f'pushd {yer}; ls; popd; echo x > a.py'))
         self.hepsi(None, (f'cd {yer} && cd - && cd - && echo x > a.py', 'cd - && echo x > a.py', 'cd && echo x > a.py'))
-
     def test_popd_returns_to_the_pushed_directory(self):
         yer = self.proje.as_posix()
         self.hepsi('no-code-in-vault', (
             f'pushd {yer}; cd src; ls; popd; echo x > a.py', f'pushd {yer}; pushd src; popd; popd; echo x > a.py',
             f'pushd {yer}; (pushd src; ls); popd; echo x > a.py', 'popd; echo x > a.py'))
         self.hepsi(None, (f'pushd {yer}; pushd src; popd; echo x > a.py', f'cd {yer}; popd; echo x > a.py'))
-
     def test_backtick_continues_a_windows_line(self):
         self.hepsi('git-destructive', ('git push `\r\n  --force', 'git `\r\n  reset `\r\n  --hard', 'pwsh -c "git push `\r\n -f"'),
                    arac='PowerShell')
@@ -246,30 +226,24 @@ class KesinSinirlarTest(unittest.TestCase):
         self.hepsi(None, ('git push\r\n--force', 'git push `\r\n  origin main\r\necho -f'), arac='PowerShell')
         self.hepsi(None, ("git commit -m @'\r\nnot\r\ngit push -f\r\n'@",), arac='PowerShell')  # metin bloğu komut değildir
         self.assertIsNone(self.bak('git push \\\r\n --force'))  # Bash'te \ yalnız \r'yi kaçırır, komut satır sonunda biter
-
     def test_winpty_runs_the_command_after_it(self):
         self.hepsi('git-destructive', ('winpty git push -f', 'winpty -Xallow-non-tty git reset --hard', "winpty bash -c 'git clean -fd'",
                                        '/usr/bin/winpty.exe git.exe push --force'))
         self.hepsi(None, ('winpty git push', 'winpty', 'winpty python a.py'))
-
     def test_braces_are_ordinary_characters_in_cmd(self):
         for arac in ('Bash', 'PowerShell'):
-            self.hepsi('git-destructive', (
-                'cmd /c "git reset HEAD@{1} --hard"', 'cmd /c "git reset @{u} --hard"',
+            self.hepsi('git-destructive', ('cmd /c "git reset HEAD@{1} --hard"', 'cmd /c "git reset @{u} --hard"',
                 'cmd //c "git push origin HEAD@{1}:main -f"', 'cmd /c "xargs -I{} git -C {} push -f"',
                 'cmd /c \'pwsh -c "try {git push -f} catch {}"\''), arac=arac)
             self.hepsi('no-code-in-vault', ('cmd /c "echo x > {a}.py"',), arac=arac)
             self.hepsi(None, ('cmd /c "git log {git push --force}"',), arac=arac)
-
     def test_other_writes_pass(self):
-        self.hepsi(None, (
-            'echo x > a.md', 'echo x > .claude/scripts/a.py', 'echo x > beyin.py', 'python a.py 2>&1',
+        self.hepsi(None, ('echo x > a.md', 'echo x > .claude/scripts/a.py', 'echo x > beyin.py', 'python a.py 2>&1',
             'python a.py 2>/dev/null', f'cd {self.proje.as_posix()} && echo x > a.py', 'cd ../proje && echo x > a.py',
             'cd "$HEDEF" && echo x > a.py', 'echo x > "$HEDEF/a.py"', "echo 'a > b.py'", 'cat a.py',
             'echo x > ../kasa-yedek/a.py'))
         self.assertIsNone(self.bak('(cd ../kasa && ls); echo x > a.py', cwd=self.proje))
         self.assertEqual(self.bak('(cd ../proje && ls); echo x > a.py'), 'no-code-in-vault')
-
     def test_file_tools(self):
         def yaz(yol, arac='Write', alan='file_path', serbest=()):
             olay = {'tool_name': arac, 'tool_input': {alan: str(yol)}, 'cwd': str(self.kasa)}
@@ -284,7 +258,6 @@ class KesinSinirlarTest(unittest.TestCase):
         self.assertTrue(yaz(self.kasa / 'Video-Motoru-2/a.py', serbest=['Video-Motoru']))
         self.assertIsNone(yaz(self.kasa / 'notlar/.araclar/a.py'))
         self.assertTrue(yaz(self.kasa / '.yardimci.py'))  # noktayla başlayan dosya, klasör değil
-
     def test_codex_apply_patch(self):
         def yama(*satirlar, cwd=None, acik=HEPSI):
             metin = '\n'.join(('*** Begin Patch', *satirlar, '*** End Patch'))
@@ -304,17 +277,14 @@ class KesinSinirlarTest(unittest.TestCase):
                 self.assertIsNone(yama(*satirlar))
         self.assertIsNone(yama('*** Add File: a.py', '+x', cwd=self.proje))
         self.assertIsNone(yama('*** Add File: a.py', '+x', acik={'git-destructive'}))
-
     def test_codex_on_windows_sends_powershell_as_bash(self):
         # ` PowerShell'de satırı sürdürür, Bash'te komutu böler
         olay = {'tool_name': 'Bash', 'cwd': str(self.kasa), 'tool_input': {'command': 'git push `\n --force'}}
         self.assertEqual(self.kanca(olay, '--kasa', str(self.kasa)).returncode, 0)
         self.assertEqual(self.kanca(olay, '--kasa', str(self.kasa), '--powershell').returncode, 2)
-
     def test_event_with_a_powershell_bom_is_read(self):
         olay = {'tool_name': 'Bash', 'cwd': str(self.kasa), 'tool_input': {'command': 'git push --force'}}
         self.assertEqual(self.kanca(b'\xef\xbb\xbf' + json.dumps(olay).encode(), '--kasa', str(self.kasa)).returncode, 2)
-
     def test_tilde_in_vault_rules_and_write_targets(self):
         kasa = self.root / 'kasa-Şule'
         kasa.mkdir()
@@ -325,27 +295,23 @@ class KesinSinirlarTest(unittest.TestCase):
             for olay, kok, kural in (
                 ({**yaz, 'tool_input': {'file_path': str(kasa / 'script.py')}}, '~/kasa-Şule', '~/kasa/Kurallar.md'),
                 ({**yaz, 'tool_input': {'file_path': '~/kasa-Şule/arac.py'}}, str(kasa), self.kurallar),
-                ({**yaz, 'tool_name': 'apply_patch', 'tool_input': {'command': yama}}, str(kasa), self.kurallar),
-            ):
+                ({**yaz, 'tool_name': 'apply_patch', 'tool_input': {'command': yama}}, str(kasa), self.kurallar),):
                 with self.subTest(olay):
                     sonuc = self.kanca(olay, '--kasa', kok, kurallar=kural)
                     self.assertEqual(sonuc.returncode, 2, sonuc.stderr)
                     self.assertIn(b'no-code-in-vault', sonuc.stderr)
-
     def test_tilde_in_a_patch_may_be_a_folder_in_the_vault(self):
         olay = {'tool_name': 'apply_patch', 'cwd': str(self.kasa),
                 'tool_input': {'command': '*** Begin Patch\n*** Add File: ~/a.py\n+x\n*** End Patch'}}
         self.assertEqual(duvar.karar(olay, HEPSI, str(self.kasa)), ('no-code-in-vault', './~/a.py'))
         yaz = {'tool_name': 'Write', 'cwd': str(self.kasa), 'tool_input': {'file_path': '~/proje/a.py'}}
         self.assertIsNone(duvar.karar(yaz, HEPSI, str(self.kasa)))  # Write ~ işaretini açar: kasanın dışı
-
     def test_turkish_folder_names_match_in_either_unicode_form(self):
         nfc, nfd = (unicodedata.normalize(b, 'Müşteri Arşivi') for b in ('NFC', 'NFD'))
         for yol, serbest in ((nfc, nfd), (nfd, nfc)):
             self.assertTrue(duvar.kasada_kod(str(self.kasa / yol / 'a.py'), str(self.kasa)))
             self.assertFalse(duvar.kasada_kod(str(self.kasa / yol / 'a.py'), str(self.kasa), [serbest]))
             self.assertTrue(duvar.kasada_kod(str(self.root / yol / 'a.py'), str(self.root / serbest)))
-
     def test_only_marked_guards_are_active(self):
         self.assertIsNone(self.bak('git push -f', acik={'no-code-in-vault'}))
         self.assertIsNone(self.bak('echo x > a.py', acik={'git-destructive'}))
@@ -362,11 +328,9 @@ class KesinSinirlarTest(unittest.TestCase):
             with self.subTest(once=once):
                 self.assertEqual(duvar.isaretler(f'{once}- Zorla push yok. {isaret}\n'),
                                  [(once.count('\n') + 1, 'git-destructive')])
-
     def test_only_marked_guards_stop_the_command_across_encodings(self):
         def git(command):
             return self.kanca({'tool_name': 'Bash', 'tool_input': {'command': command}}, '--kasa', str(self.kasa))
-
         for encoding in ('utf-8', 'cp1254', 'utf-16', 'utf-16-le', 'utf-16-be'):
             with self.subTest(encoding=encoding):
                 self.kurallar.write_bytes(METIN.replace('Kod yok.', 'Kod yazılmaz.').encode(encoding))
@@ -381,7 +345,6 @@ class KesinSinirlarTest(unittest.TestCase):
         status = self.durum()
         self.assertEqual((status.returncode, git('git push -f').returncode), (1, 0))
         self.assertIn('"git-destructve" tanınmıyor', status.stdout.decode())
-
     def test_bad_input_warns_without_blocking(self):
         event = {'tool_name': 'Bash', 'tool_input': {'command': 'git push -f'}}
         for result in (self.kanca(b'{', '--kasa', str(self.kasa)), self.kanca(event), self.kanca(event, '--yok')):
@@ -392,6 +355,3 @@ class KesinSinirlarTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 1)
                 self.assertIn(str(path), result.stderr.decode())
                 self.assertIn(reason, result.stderr.decode())
-
-if __name__ == "__main__":
-    unittest.main()

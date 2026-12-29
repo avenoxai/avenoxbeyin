@@ -27,12 +27,10 @@ class KanitDenetcisiTest(unittest.TestCase):
                  'kanit': 'posta-kontrol', 'mod': mod}
         kural.update(ek)
         self.kurallar.write_text(json.dumps({'kurallar': [kural]}, ensure_ascii=False), encoding='utf-8')
-
     def test_a_rule_file_saved_with_a_bom_is_read(self):
         beklenen = kanit.kurallari_oku(self.kurallar)
         self.kurallar.write_bytes(b'\xef\xbb\xbf' + self.kurallar.read_bytes())
         self.assertEqual(kanit.kurallari_oku(self.kurallar), beklenen)
-
     def dokum(self, istek=GIZLI_ISTEK, yanit='Gmail boş.', ek=()):
         yol = self.root / 'oturum.jsonl'
         kayitlar = [{'type': 'user', 'timestamp': iso(self.istek_zamani - timedelta(hours=1)),
@@ -55,7 +53,6 @@ class KanitDenetcisiTest(unittest.TestCase):
         return kanit.stop(olay, self.kurallar, self.durum)
     def olaylar(self):
         return kanit.satirlar(self.durum / kanit.OLAY_DOSYASI)
-
     def test_niyet_yoksa_sessiz_ve_kayitsiz(self):
         self.yaz_kurallar('engelle')
         for istek in ['bugün ne yapıyoruz', 'şu mail var mı diye bakıp cevabı gönder']:
@@ -72,25 +69,21 @@ class KanitDenetcisiTest(unittest.TestCase):
             with self.subTest(ayirici=hex(ord(ayirici))):
                 cikti = self.calistir(self.dokum(istek='şunu yapıştırdım' + ayirici + 'fatura geldi mi'))
                 self.assertEqual(cikti.get('decision'), 'block')
-
     def ozet(self, metin):
         return {'type': 'user', 'timestamp': iso(self.istek_zamani + timedelta(seconds=20)), 'isCompactSummary': True,
                 'message': {'role': 'user', 'content': metin}}
-
     def test_sikistirma_ozeti_kanit_durumunu_degistirmez(self):
         self.yaz_kurallar('engelle')
         self.assertEqual(self.calistir(self.dokum(ek=[self.ozet('Önceki konuşmanın devamı.')]))['decision'], 'block')
         self.kanit_yaz(self.istek_zamani + timedelta(seconds=7))
         self.assertEqual(self.calistir(self.dokum(ek=[self.ozet(GIZLI_ISTEK)])), {})
         self.assertEqual([o['sonuc'] for o in self.olaylar()], ['eksik', 'tamam'])
-
     def test_alt_ajan_istegi_kullanicinin_istegini_gizlemez(self):
         self.yaz_kurallar('engelle', niyet=['geldi mi'])
         ek = {'type': 'user', 'isSidechain': True, 'timestamp': iso(self.istek_zamani + timedelta(seconds=5)),
               'message': {'content': 'Dosyaları özetle'}}
         olay = self.dokum(istek='Mail geldi mi kontrol et', ek=[ek])
         self.assertEqual(self.calistir(olay).get('decision'), 'block')
-
     def test_ikinci_stopta_engellemez(self):
         self.yaz_kurallar('engelle')
         self.assertEqual(self.calistir(self.dokum())['decision'], 'block')
@@ -117,7 +110,6 @@ class KanitDenetcisiTest(unittest.TestCase):
     def test_istekle_ayni_saniyede_kaydedilen_kanit_gecer(self):
         istek = self.istek_zamani.replace(microsecond=600000)
         self.istek_zamani = istek
-
         class Saat(datetime):
             @classmethod
             def now(cls, tz=None):
@@ -155,12 +147,10 @@ class KanitDenetcisiTest(unittest.TestCase):
         self.assertEqual(self.calistir(self.dokum(yanit="Gmail boş; outlook'a ulaşılamadı.")), {})
         # Son yanıt döküme henüz yazılmamış
         self.assertEqual(self.calistir({**self.dokum(yanit='Bakıyorum.'), 'last_assistant_message': "Outlook'a ulaşılamadı."}), {})
-
     def test_ayri_kaydedilen_parca_oncekinin_hatasini_gizlemez(self):
         self.yaz_kurallar('engelle')
         hata, gmail, duzeldi = {'Outlook': 'hata'}, {'Gmail': 'tamam'}, {'Outlook': 'tamam'}
-        for ad, kayitlar, sonuc in [
-                ('hata önce', [(5, hata), (7, gmail)], 'bildirilmedi'),
+        for ad, kayitlar, sonuc in [('hata önce', [(5, hata), (7, gmail)], 'bildirilmedi'),
                 ('hata sonra', [(5, gmail), (7, hata)], 'bildirilmedi'),
                 ('dosyada ters sıra', [(7, gmail), (5, hata)], 'bildirilmedi'),
                 ('yeniden denendi', [(5, hata), (6, gmail), (7, duzeldi)], 'tamam'),
@@ -173,11 +163,9 @@ class KanitDenetcisiTest(unittest.TestCase):
                 cikti = self.calistir(self.dokum(yanit='Yeni mail yok.'))
                 self.assertEqual(self.olaylar()[-1]['sonuc'], sonuc)
                 self.assertEqual('Outlook' in cikti.get('reason', ''), sonuc == 'bildirilmedi')
-
     def kuyruk(self, yazi, saniye, koken='human', **ek):
         return {'type': 'attachment', 'timestamp': iso(self.istek_zamani + timedelta(seconds=saniye)), **ek,
                 'attachment': {'type': 'queued_command', 'prompt': yazi, 'origin': {'kind': koken}}}
-
     def test_ajan_calisirken_yazilan_istek_denetlenir(self):
         self.yaz_kurallar('engelle')
         for yazi in ('yeni mail var mı kontrol et', [{'type': 'text', 'text': 'yeni mail var mı kontrol et'}]):
@@ -223,7 +211,6 @@ class KanitDenetcisiTest(unittest.TestCase):
         ev, calisma = self.root / 'ev ığ', self.root / 'calisma'
         calisma.mkdir()
         env = inherited_env(HOME=str(ev), USERPROFILE=str(ev))
-
         def kos(*args):
             return subprocess.run([sys.executable, str(KANIT), *args], cwd=calisma, env=env,
                                   capture_output=True, encoding='utf-8', timeout=30, check=True).stdout
@@ -232,7 +219,6 @@ class KanitDenetcisiTest(unittest.TestCase):
         self.assertFalse((calisma / '~').exists())
         kanit.ekle(ev / 'kanit', kanit.OLAY_DOSYASI, {'kural': 'posta', 'sonuc': 'eksik'})
         self.assertEqual(json.loads(kos('rapor', '--durum', '~/kanit'))['posta']['eksik'], 1)
-
     def komut(self, *args, girdi='', durum=None):
         return subprocess.run([sys.executable, str(KANIT), *args, '--durum', str(durum or self.durum)], input=girdi,
                               capture_output=True, encoding='utf-8', env=inherited_env(), cwd=self.root, timeout=30)
@@ -241,10 +227,8 @@ class KanitDenetcisiTest(unittest.TestCase):
         self.assertEqual((sonuc.returncode, json.loads(sonuc.stdout)), (0, {}), sonuc.stderr)
         self.assertNotIn('Traceback', sonuc.stderr)
         return sonuc.stderr
-
     def test_acilamayan_tilde_kancayi_cokertmez(self):
         self.sessiz_stop('{}', '--kurallar', str(self.kurallar), durum='~boyle-kullanici-yok/kanit')
-
     def test_kaydet_dogrular_ve_yazar(self):
         kanit.kaydet(self.durum, 'posta-kontrol', ['Gmail=tamam', 'Outlook=hata'])
         kayit = kanit.satirlar(self.durum / kanit.KANIT_DOSYASI)[-1]
@@ -253,18 +237,14 @@ class KanitDenetcisiTest(unittest.TestCase):
             kanit.kaydet(self.durum, 'posta-kontrol', ['Gmail=belki'])
         with self.assertRaises(ValueError):
             kanit.kaydet(self.durum, '../kacis', [])
-
     def test_stop_olayi_bom_ile_okunur(self):
         self.yaz_kurallar('engelle')
         olay = json.dumps(self.dokum(), ensure_ascii=False)
         sonuc = self.komut('stop', '--kurallar', str(self.kurallar), girdi='\ufeff' + olay)
-        self.assertEqual((sonuc.returncode, sonuc.stderr), (0, ''))
-        self.assertEqual(json.loads(sonuc.stdout)['decision'], 'block')
-
+        self.assertEqual(((sonuc.returncode, sonuc.stderr), json.loads(sonuc.stdout)['decision']), ((0, ''), 'block'))
     def kanca_cp1252(self, *args, girdi=b''):
         return subprocess.run([sys.executable, str(KANIT), *args], input=girdi, capture_output=True, timeout=30,
                               env=inherited_env(PYTHONIOENCODING='cp1252', PYTHONUTF8='0'))
-
     def test_yerel_kod_sayfasinda_turkce_yol_ve_mesaj(self):
         self.yaz_kurallar('engelle')
         olay, klasor = self.dokum(), self.root / 'Işık Günlüğü'
@@ -288,7 +268,6 @@ class KanitDenetcisiTest(unittest.TestCase):
         for kurallar in ('{bozuk', '{"kurallar": ["metin"]}', '{"kurallar": [{"ad": "a", "kanit": "b", "niyet": [1]}]}'):
             self.kurallar.write_text(kurallar, encoding='utf-8')
             self.assertIn('kanit-denetcisi', self.sessiz_stop(olay, '--kurallar', str(self.kurallar)))
-
     def test_bozuk_dosyanin_adi_nedeni_ve_sonraki_adim_yazilir(self):
         olay = json.dumps(self.dokum())
         for veri, neden in ((b'', 'boş.'), (b'{"kurallar": [\n"gizli-metin', 'geçerli JSON değil (satır 2)'),
@@ -356,5 +335,4 @@ class KanitDenetcisiTest(unittest.TestCase):
     def test_buyuk_dokumun_sonu_okunur(self):
         with mock.patch.object(kanit, 'OKUMA_SINIRI', 2048):
             olay = self.dokum(ek=[{'type': 'assistant', 'message': {'content': 'x' * 100}}] * 50)
-            self.assertEqual(self.calistir(olay), {})
-            self.assertEqual(self.olaylar(), [])
+            self.assertEqual((self.calistir(olay), self.olaylar()), ({}, []))

@@ -8,12 +8,10 @@ import sys
 import tempfile
 import time
 import unittest
-
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from v3_extras_video_motoru_test import broken_json
 from v3_package_helpers import ROOT, inherited_env
 from v3_in_process import run_here
-
 KISALT = ROOT / 'extras/uzun-cikti/kisalt.py'
 UZUN = ''.join(f'satır {n} derleniyor\n' for n in range(1000))  # 12.000 karakterin üstünde, hatasız
 
@@ -29,12 +27,10 @@ class UzunCikti(unittest.TestCase):
         taban = self.ev / ('Library/Caches' if sys.platform == 'darwin' else 'onbellek')
         self.klasor = taban / 'beyin-uzun-cikti'
         self.ayar = self.ev / 'claude/settings.json'
-
     def calistir(self, *arg, girdi=b''):
         if girdi:
             return subprocess.run([sys.executable, KISALT, *arg], input=girdi, capture_output=True, env=self.env, timeout=60)
         return run_here(KISALT, arg, self.ev, self.env)
-
     def kanca(self, tool_response, komut='make', arac='Bash'):
         """Ajanın göreceği stdout; kanca çıktıya dokunmadıysa None."""
         olay = {'hook_event_name': 'PostToolUse', 'tool_name': arac, 'tool_input': {'command': komut}, 'tool_response': tool_response}
@@ -47,10 +43,8 @@ class UzunCikti(unittest.TestCase):
         self.assertEqual(ozel['hookEventName'], 'PostToolUse')
         self.yeni = ozel['updatedToolOutput']
         return self.yeni['stdout']
-
     def dosyalar(self):
         return sorted(self.klasor.iterdir()) if self.klasor.exists() else []
-
     def test_long_output_is_saved_whole_and_shortened_visibly(self):
         gorunen = self.kanca(yanit(UZUN, stderr='uyarı', bashEditDiff={'files': []}))
         dosya, = self.dosyalar()
@@ -66,27 +60,20 @@ class UzunCikti(unittest.TestCase):
         self.assertEqual(cikan + len(kalan), len(UZUN))  # söylenen sayı doğru
         self.assertEqual({k: v for k, v in self.yeni.items() if k != 'stdout'},
                          {k: v for k, v in yanit('', stderr='uyarı', bashEditDiff={'files': []}).items() if k != 'stdout'})
-
     def test_everything_else_passes_unchanged(self):
-        for ad, durum in {
-            'kısa': (yanit('a' * 12000),),
+        for ad, durum in {'kısa': (yanit('a' * 12000),),
             'istemci zaten kaydetti': (yanit(UZUN, persistedOutputPath='/x', persistedOutputSize=99999),),
-            'yarıda kesildi': (yanit(UZUN, interrupted=True),),
-            'görsel': (yanit(UZUN, isImage=True),),
-            'hata metni': ('Exit code 1\n' + UZUN,),
-            'başka araç': (yanit(UZUN), 'make', 'Monitor'),
-            'kayıtlı dosyayı açıyor': (yanit(UZUN), f'cat {self.klasor}/cikti-1.txt'),
-        }.items():
+            'yarıda kesildi': (yanit(UZUN, interrupted=True),), 'görsel': (yanit(UZUN, isImage=True),),
+            'hata metni': ('Exit code 1\n' + UZUN,), 'başka araç': (yanit(UZUN), 'make', 'Monitor'),
+            'kayıtlı dosyayı açıyor': (yanit(UZUN), f'cat {self.klasor}/cikti-1.txt'),}.items():
             with self.subTest(ad):
                 self.assertIsNone(self.kanca(*durum))
                 self.assertEqual(self.sonuc.returncode, 0, self.sonuc.stderr)
                 self.assertEqual(self.dosyalar(), [])
-
     def test_event_with_a_powershell_bom_is_read(self):
         olay = {'tool_name': 'Bash', 'tool_input': {'command': 'make'}, 'tool_response': yanit(UZUN)}
         s = self.calistir(girdi=b'\xef\xbb\xbf' + json.dumps(olay).encode())
         self.assertIn(b'KISALTILDI', s.stdout, s.stderr)
-
     def test_error_lines_in_the_middle_stay_visible(self):
         for hata in ('src/a.c:3: error: x', 'Traceback (most recent call last):', 'ValueError: x', '2 FAILED', 'npm ERR! x',
                      'npm \x1b[31mERR!\x1b[39m x', '\x1b[31mHata\x1b[0m: yazılamadı',
@@ -99,18 +86,15 @@ class UzunCikti(unittest.TestCase):
                 gorunen = self.kanca(yanit(UZUN[:9000] + '\n' + hata + '\nsonraki satır\n' + UZUN[9000:]))
                 self.assertIn(hata, gorunen)
                 self.assertIn('sonraki satır', gorunen)
-
     def test_too_many_error_lines_leave_the_output_alone(self):
         self.assertIsNone(self.kanca(yanit(''.join(f'error {n}: bozuk dosya\n' for n in range(1000)))))
         self.assertEqual(self.dosyalar(), [])
-
     def test_error_word_split_by_the_cut_of_one_long_line_is_found(self):
         for yer in (3997, 20000 - 2003):  # sözcük tam kesim yerine denk gelir
             satir = 'x' * yer + ' error ' + 'y' * (20000 - yer - 7)
             gorunen = self.kanca(yanit(satir))
             self.assertTrue(gorunen is None or ' error ' in gorunen)
         self.assertLess(len(self.kanca(yanit('x' * 20000))), 7000)
-
     @unittest.skipIf(os.name == 'nt', 'POSIX izinleri')
     def test_saved_files_are_private(self):
         self.klasor.mkdir(parents=True, mode=0o755)
@@ -118,7 +102,6 @@ class UzunCikti(unittest.TestCase):
         self.kanca(yanit(UZUN))
         self.assertEqual(stat.S_IMODE(self.klasor.stat().st_mode), 0o700)
         self.assertEqual(stat.S_IMODE(self.dosyalar()[0].stat().st_mode), 0o600)
-
     def test_old_files_go_after_three_days_even_on_a_short_command(self):
         self.klasor.mkdir(parents=True)
         eski, yeni, baska = (self.klasor / ad for ad in ('cikti-1.txt', 'cikti-2.txt', 'benim.txt'))
@@ -127,7 +110,6 @@ class UzunCikti(unittest.TestCase):
             os.utime(dosya, (time.time() - gun * 86400,) * 2)
         self.assertIsNone(self.kanca(yanit('kısa')))
         self.assertEqual(self.dosyalar(), [baska, yeni])
-
     def test_total_size_is_limited_oldest_first(self):
         self.klasor.mkdir(parents=True)
         for n in range(3):
@@ -139,7 +121,6 @@ class UzunCikti(unittest.TestCase):
         self.assertLessEqual(sum(d.stat().st_size for d in self.dosyalar()), 50_000_000)
         self.assertNotIn('cikti-0.txt', [d.name for d in self.dosyalar()])
         self.assertIn('cikti-2.txt', [d.name for d in self.dosyalar()])
-
     def test_failed_save_passes_the_output_through(self):
         self.klasor.parent.mkdir(parents=True)
         self.klasor.write_text('klasör değil', encoding='utf-8')
@@ -147,7 +128,6 @@ class UzunCikti(unittest.TestCase):
         self.assertEqual(self.sonuc.returncode, 1)
         self.assertIn('uzun-cikti', self.sonuc.stderr.decode())
         self.assertEqual(self.calistir(girdi=b'{bozuk').returncode, 1)
-
     def test_linked_folder_and_vault_are_refused(self):
         self.klasor.parent.mkdir(parents=True)
         (self.ev / '.beyin-runtime.json').write_text('{}')
@@ -162,14 +142,11 @@ class UzunCikti(unittest.TestCase):
             self.skipTest('sembolik bağlantı kurulamıyor')
         self.assertIsNone(self.kanca(yanit(UZUN)))
         self.assertEqual(list(hedef.iterdir()), [])
-
     def test_vault_root_folder_itself_is_refused(self):
         self.klasor.mkdir(parents=True)
         (self.klasor / '.beyin-runtime.json').write_text('{}', encoding='utf-8')
         self.assertIsNone(self.kanca(yanit(UZUN)))
-        self.assertEqual(self.sonuc.returncode, 1)
-        self.assertEqual([d.name for d in self.dosyalar()], ['.beyin-runtime.json'])
-
+        self.assertEqual((self.sonuc.returncode, [d.name for d in self.dosyalar()]), (1, ['.beyin-runtime.json']))
     @unittest.skipUnless(os.name == 'nt', 'Windows junction')
     def test_windows_junction_folder_is_refused_for_cleanup_and_save(self):
         self.klasor.parent.mkdir(parents=True)
@@ -185,7 +162,6 @@ class UzunCikti(unittest.TestCase):
         self.assertEqual([p.name for p in hedef.iterdir()], ['cikti-1.txt'])
         self.assertEqual(self.calistir('kaldir').returncode, 0)
         self.assertTrue(eski.exists())
-
     def test_remove_does_not_claim_to_have_emptied_a_linked_folder(self):
         self.klasor.parent.mkdir(parents=True)
         hedef = self.ev / 'hedef'
@@ -201,7 +177,6 @@ class UzunCikti(unittest.TestCase):
         self.assertTrue((hedef / 'cikti-1.txt').exists())
         self.assertIn('silinmedi', s.stdout.decode('utf-8'))
         self.assertNotIn('çıktılar silindi', s.stdout.decode('utf-8'))
-
     def test_install_and_remove_keep_the_users_settings(self):
         self.ayar.parent.mkdir()
         once = {'model': 'x', 'hooks': {'PostToolUse': [{'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': 'benim'}]}]}}
@@ -224,16 +199,13 @@ class UzunCikti(unittest.TestCase):
         bicim = self.ayar.read_bytes() + b'  \n'
         self.ayar.write_bytes(bicim)
         self.assertEqual(self.calistir('kaldir').returncode, 0)  # kurulu değilse dosyaya dokunmaz
-        self.assertEqual(self.ayar.read_bytes(), bicim)
-        self.assertEqual([d.name for d in self.dosyalar()], ['benim.txt'])
-
+        self.assertEqual((self.ayar.read_bytes(), [d.name for d in self.dosyalar()]), (bicim, ['benim.txt']))
     def test_install_creates_and_remove_empties_a_missing_settings_file(self):
         self.assertEqual(self.calistir('kaldir').returncode, 0)
         self.assertFalse(self.ayar.exists())
         self.calistir('kur')
         self.calistir('kaldir')
         self.assertEqual(json.loads(self.ayar.read_text(encoding='utf-8')), {})
-
     def test_unreadable_settings_name_the_file_and_the_next_step(self):
         self.ayar.parent.mkdir()
         def check():
@@ -242,6 +214,3 @@ class UzunCikti(unittest.TestCase):
             return result.stderr.decode('utf-8')
         broken_json(self, self.ayar, check, b'{"a": 1,}', b'{"hooks": []}', '{}'.encode('utf-16'),
                     b'["gizli-metin"]', b'{"hooks": {"PostToolUse": [{"a": "gizli-metin"}]}}')
-
-if __name__ == '__main__':
-    unittest.main()

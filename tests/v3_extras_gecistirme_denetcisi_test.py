@@ -48,8 +48,7 @@ class GecistirmeDenetcisiTest(unittest.TestCase):
         args = secenek or ('--durum', str(self.durum), '--mod', 'engelle')
         env = inherited_env(PATH=path or str(self.bin), **(ortam or {}))
         if process or girdi is not None:
-            sonuc = subprocess.run(
-                [sys.executable, str(BETIK), *args],
+            sonuc = subprocess.run([sys.executable, str(BETIK), *args],
                 input=json.dumps(olay).encode() if girdi is None else girdi, capture_output=True, cwd=self.root,
                 env=env)
             self.assertEqual(sonuc.returncode, 0, sonuc.stderr)
@@ -62,7 +61,6 @@ class GecistirmeDenetcisiTest(unittest.TestCase):
     def olaylar(self):
         yol = self.durum / 'olaylar.jsonl'
         return [json.loads(s) for s in yol.read_text(encoding='utf-8').splitlines()] if yol.exists() else []
-
     def test_engelle_modu_nedensiz_arizayi_geri_cevirir(self):
         cikti = json.loads(self.calistir(process=True))
         self.assertEqual(cikti['decision'], 'block')
@@ -75,8 +73,7 @@ class GecistirmeDenetcisiTest(unittest.TestCase):
         self.calistir(last_assistant_message='x' * 9000 + MESAJ, ortam={'CLAUDE_CODE_EFFORT_LEVEL': 'max'})
         girdi = (self.bin / 'girdi.txt').read_text(encoding='utf-8')
         self.assertTrue(girdi.startswith('MESAJ:\nxxx') and girdi.endswith(MESAJ))
-        self.assertEqual(len(girdi), len('MESAJ:\n') + 6000)
-        self.assertEqual((self.bin / 'ortam.txt').read_text(), '1 medium')
+        self.assertEqual((len(girdi), (self.bin / 'ortam.txt').read_text()), (len('MESAJ:\n') + 6000, '1 medium'))
         kayit = (self.durum / 'olaylar.jsonl').read_text(encoding='utf-8')
         self.assertEqual(set(json.loads(kayit)), {'zaman', 'oturum', 'sonuc', 'mod', 'sn'})
     def test_gec_karari_turu_bitirir(self):
@@ -89,8 +86,7 @@ class GecistirmeDenetcisiTest(unittest.TestCase):
                             ('ikinci Stop', {'stop_hook_active': True}), ('mesaj yok', {'last_assistant_message': None}),
                             ('susturulmuş oturum', {'ortam': {'BEYIN_V3_SKIP': '1'}})):
             with self.subTest(ad):
-                self.assertEqual(self.calistir(**secenek), '')
-                self.assertEqual(self.olaylar(), [])
+                self.assertEqual((self.calistir(**secenek), self.olaylar()), ('', []))
     def test_ekli_hata_sozcugu_de_sorulur(self):
         for mesaj in ('Lint hataları ana dalda da var.', 'Bu hatanın bizimle ilgisi yok.', 'Uygulama ana dalda da çöküyor.',
                       'Lint hatalarını geçtim, eskiden kalma.', 'Bir hatayla karşılaştım, ikinci denemede geçti.',
@@ -149,8 +145,7 @@ class GecistirmeDenetcisiTest(unittest.TestCase):
         self.assertIn(f'Klasörün iznini düzelt: {self.durum}', str(hata.exception))
     def test_bozuk_girdi_ve_yanlis_secenek_turu_durdurmaz(self):
         self.assertEqual((self.calistir(girdi=b'{bozuk'), self.calistir(girdi=b'[]')), ('', ''))
-        self.assertEqual(self.calistir('--bilinmeyen'), '')
-        self.assertEqual(self.olaylar(), [])
+        self.assertEqual((self.calistir('--bilinmeyen'), self.olaylar()), ('', []))
 
 class KararTest(unittest.TestCase):
     def test_durduran_yargilar(self):

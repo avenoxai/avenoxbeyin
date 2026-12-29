@@ -11,18 +11,14 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
-
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from v3_extras_video_motoru_test import load_module
 from v3_package_helpers import ROOT, inherited_env
 from v3_in_process import as_text, run_here
-
 KAPI = ROOT / 'extras/silme-kapisi/kapi.py'
 sys.path.insert(0, str(KAPI.parent))  # kabuk.py
 kapi = load_module('silme_kapisi', KAPI)
-
 CWD = '/home/x/proje'
-
 INSAN = {'origin': {'kind': 'human'}}
 
 def kullanici(yazi, rol='user', **ek):
@@ -38,22 +34,15 @@ def arac(kimlik, ad):
 def sonuc(kimlik, metin, **ek):
     return {'type': 'user', 'message': {'role': 'user', 'content': [
         {'type': 'tool_result', 'tool_use_id': kimlik, 'content': metin}]}, **ek}
-
-DOKUM = [
-    kullanici('Eski yedek kopyalarını SİL, kullanmadığım olanları'),
-    kullanici([{'type': 'text', 'text': "Ayşe'nin taslağını da kaldır"}]),
-    kullanici('Bu yedekleri silme, ama ???? ne'),
+DOKUM = [kullanici('Eski yedek kopyalarını SİL, kullanmadığım olanları'),
+    kullanici([{'type': 'text', 'text': "Ayşe'nin taslağını da kaldır"}]), kullanici('Bu yedekleri silme, ama ???? ne'),
     kullanici('Zeynep’in “eski” taslağını at', textNotTyped=True, mayNotBeTyped=True),  # telefon klavyesi
-    kullanici('meta kaydın cümlesi', isMeta=True),
-    kullanici('özetin kendi cümlesi', isCompactSummary=True),
+    kullanici('meta kaydın cümlesi', isMeta=True), kullanici('özetin kendi cümlesi', isCompactSummary=True),
     kullanici('alt ajana yazılan istem', isSidechain=True),
     kullanici('<task-notification>bildirimdeki cümle</task-notification>'),
-    kullanici('başka kaynaktan cümle', origin={'kind': 'task-notification'}),
-    kullanici('YAPILANLARI KALDIR artık'),
-    kullanici('<my-icon /> simgeden sonraki söz'),
-    kullanici('kökeni yazmayan cümle', origin=None),
-    kullanici('sistem rolündeki cümle', rol='system'),
-    kullanici('yapay mesajın cümlesi', isSynthetic=True),
+    kullanici('başka kaynaktan cümle', origin={'kind': 'task-notification'}), kullanici('YAPILANLARI KALDIR artık'),
+    kullanici('<my-icon /> simgeden sonraki söz'), kullanici('kökeni yazmayan cümle', origin=None),
+    kullanici('sistem rolündeki cümle', rol='system'), kullanici('yapay mesajın cümlesi', isSynthetic=True),
     kullanici('istemcinin doldurduğu cümle', hostSaysNotTyped=True, textNotTyped=True, mayNotBeTyped=True),
     kullanici('telefondan yazılan cümle', textNotTyped=True, mayNotBeTyped=True),
     kullanici('düğmenin gönderdiği cümle', textNotTyped=True),
@@ -69,15 +58,12 @@ DOKUM = [
     kullanici('merhaba <system-reminder>hatırlatmadaki cümle</system-reminder>'),
     kullanici('selam <system-reminder id="a1">kimlikli hatırlatma</system-reminder id="a1"> nasılsın'),
     kullanici('şuna bak <pasted_content id="b2">yapıştırılan belgedeki cümle</pasted_content id="b2">'),
-    kullanici('[Request interrupted by user for tool use]'),
-    kuyruk('evet onu da silebilirsin'),
-    kuyruk('kuyruktaki bildirim cümlesi', 'task-notification'),
-    kuyruk('kuyruktaki meta cümle', isMeta=True),
+    kullanici('[Request interrupted by user for tool use]'), kuyruk('evet onu da silebilirsin'),
+    kuyruk('kuyruktaki bildirim cümlesi', 'task-notification'), kuyruk('kuyruktaki meta cümle', isMeta=True),
     {'type': 'attachment', 'attachment': {'type': 'queued_command', 'prompt': 'kuyruktaki düğme cümlesi', 'origin': {'kind': 'human'}, 'textNotTyped': True}},
     {'type': 'attachment', 'attachment': {'type': 'queued_command', 'prompt': 'kuyruğa telefondan yazılan', 'origin': {'kind': 'human'}, 'textNotTyped': True, 'mayNotBeTyped': True}},
     {'type': 'attachment', 'attachment': {'type': 'queued_command', 'prompt': 'kökeni belirsiz kuyruk'}},
-    arac('a1', 'Bash'),
-    sonuc('a1', 'araç çıktısındaki cümle', toolUseResult={'answers': {'s': 'sahte kart cevabı'}}),
+    arac('a1', 'Bash'), sonuc('a1', 'araç çıktısındaki cümle', toolUseResult={'answers': {'s': 'sahte kart cevabı'}}),
     arac('k1', 'AskUserQuestion'),
     sonuc('k1', 'cevap alındı', toolUseResult={'questions': [{'question': 'Klasör silinsin mi?'}],
                                                'answers': {'Klasör silinsin mi?': 'Klasörü sil (Önerilen)'}}),
@@ -85,11 +71,9 @@ DOKUM = [
     sonuc('k1', 'x', toolUseResult={'answers': {'s': 'bildirimden gelen kart cevabı'}}, origin={'kind': 'task-notification'}),
     sonuc('k1', 'x', toolUseResult={'answers': {'s': ['bildirimden gelen çoklu cevap']}}, origin={'kind': 'task-notification'}),
     sonuc('k1', 'x', toolUseResult={'answers': {'s': 'tamam <system-reminder>karttaki hatırlatma</system-reminder>'}}),
-    arac('', 'AskUserQuestion'),
-    sonuc('', 'x', toolUseResult={'answers': {'s': 'kimliksiz kart cevabı'}}),
+    arac('', 'AskUserQuestion'), sonuc('', 'x', toolUseResult={'answers': {'s': 'kimliksiz kart cevabı'}}),
     {'type': 'assistant', 'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': 'asistanın cümlesi'}]}},
 ]
-
 # Aynı komut iki dizide denenir: gerçekten çalıştığı biçimlerin hepsi durmalı, yalnız yazı olarak geçtiği biçimlerin hepsi geçmeli.
 SILMELER = ['rm -rf ~/x', 'rm b.txt', 'sudo rm -f /srv/x', 'git reset --hard HEAD~1', 'git clean -fd', 'git push --force', 'git branch -D a',
             'git checkout -- a.py', 'git stash drop', 'systemctl --user stop x.timer', 'crontab -r', 'shred -u a', 'find . -name a -delete',
@@ -125,7 +109,6 @@ TEK_GECEN = ['rm -f /tmp/a 2>/dev/null', 'rm -f /tmp/a > /dev/null 2>&1', 'rm -r
              'command -v rm', 'rm --help', 'rm --version | head -1', 'git push --force-if-includes origin a', 'sqlite3 /tmp/a.db "delete from a"',
              'sqlite3 /tmp/a.db <<E\nDELETE FROM k;\nE', "sh -c 'ls; rm -f /tmp/a/s_1'", 'cd "/tmp/d" && rm -f a', 'touch "yok1.txt" && rm "yok1.txt"',
              'gh run view 1 --log > "log.txt"; rm "log.txt"']
-
 # #1707 incelemesinde bulunanlar ve aynı ailenin öbür biçimleri
 INCELEME_DURAN = [
     'git commit -m "$(rm data)"', 'KULLANICI_SOZU="$(rm x)" git status', 'cat <<E\n$(rm data)\nE', 'cat > a.md <<E\n`rm data`\nE',
@@ -194,25 +177,20 @@ class SilmeKapisiTest(unittest.TestCase):
         cls.dokum = cls.root / 'oturum.jsonl'
         cls.dokum.write_text('\n'.join(json.dumps(k, ensure_ascii=False) for k in DOKUM) + '\nbozuk satır\n[]\n',
                              encoding='utf-8')
-
     def hepsi(self, komutlar, takilir):
         for komut in komutlar:
             with self.subTest(komut):
                 self.assertEqual(bool(kapi.neden(komut, CWD)), takilir)
-
     def kos(self, girdi, *argv):
         if isinstance(girdi, str) and girdi:
             return subprocess.run([sys.executable, KAPI, *argv], input=girdi, capture_output=True,
                                   encoding='utf-8', env=inherited_env(), timeout=30)
         return as_text(run_here(KAPI, argv, self.root, inherited_env(), payload=girdi or None))
-
     def olay(self, komut, arac_adi='Bash', dokum=None):
         return {'tool_name': arac_adi, 'tool_input': {'command': komut}, 'cwd': CWD,
                 'transcript_path': str(dokum or self.dokum)}
-
     def test_commands_by_decision(self):
-        self.hepsi([
-            'rm a.txt', 'rm -rf ~/eski', 'cd x && rm -r build', 'cd x\nrm b', 'sudo rm /etc/x', '/bin/rm ~/x',
+        self.hepsi(['rm a.txt', 'rm -rf ~/eski', 'cd x && rm -r build', 'cd x\nrm b', 'sudo rm /etc/x', '/bin/rm ~/x',
             'command rm ~/x', '\\rm ~/x', 'if a; then rm ~/x; fi', '{ rm ~/x; }', 'ls | xargs rm',
             'bash -c "rm /home/x"', "bash <<'E'\nrm -rf ~/x\nE", "find . -name '*.bak' -delete", 'shred x',
             'git reset --hard HEAD~1', 'git -C /r reset --hard', "git -C '/r a' reset --hard", 'git clean -fd',
@@ -292,26 +270,20 @@ class SilmeKapisiTest(unittest.TestCase):
             'D=$(mktemp -d); cp -r ~/a $D/a; rm -rf $D', 'S=/tmp/is; mkdir -p $S; rm -f ${S}/x-*.txt',
             'touch .kilit; make; rm -f .kilit', "cat > g.json <<'E'\n{}\nE\npython3 b.py g.json; rm g.json",
             'cp /tmp/z.ts tests/; npx t tests/z.ts; rm -f tests/z.ts'], False)
-
     def test_winpty_runs_the_command_after_it(self):
         self.hepsi(('winpty rm -r a', 'winpty git push -f', 'winpty -Xallow-non-tty rm a', "winpty bash -c 'rm a'"), True)
         self.hepsi(('winpty', 'winpty rm /tmp/a', 'winpty git push', 'winpty python3 a.py --note "rm a"'), False)
-
     def test_windows_program_names_ignore_case(self):
         self.hepsi(('CMD /C DEL a.txt', 'CMD.EXE /c rd /s /q data', '/c/Windows/System32/CMD.exe /c "if exist a rd /s /q a"',
                     'PowerShell -c "ri a"', 'POWERSHELL.EXE -Command "ri a"', 'Pwsh -c "ri a"', 'Remove-Item a'), True)
         self.hepsi(('CMD /C dir', 'PowerShell -c "ri a -WhatIf"', 'PowerShell -Command "Get-Content del.txt"'), False)
-
     def test_dd_only_stops_for_devices(self):
-        self.hepsi([
-            'dd if=/dev/zero of=/dev/sda bs=1M', 'dd if=/dev/zero of=/dev/nvme0n1',
+        self.hepsi(['dd if=/dev/zero of=/dev/sda bs=1M', 'dd if=/dev/zero of=/dev/nvme0n1',
             'dd if=/dev/urandom of=/dev/disk0', 'dd of=/dev/sdb if=/tmp/image.iso status=progress',
             'sudo dd if=/dev/zero of=/dev/sda', "bash -c 'dd if=/dev/zero of=/dev/sda'"], True)
-        self.hepsi([
-            'dd if=/dev/zero of=disk.img bs=1M count=10', 'dd if=/dev/zero of=/dev/shm/deneme bs=1M count=1',
+        self.hepsi(['dd if=/dev/zero of=disk.img bs=1M count=10', 'dd if=/dev/zero of=/dev/shm/deneme bs=1M count=1',
             'dd if=/dev/zero of=/dev/null bs=1M count=1', 'dd if=/dev/urandom of=/dev/stdout bs=16 count=1',
             'dd if=/dev/zero of=/tmp/test.img bs=1M count=1', 'dd if=/tmp/in.bin bs=1024 count=2', 'dd --help'], False)
-
     def test_sqlite_options_are_not_the_database(self):
         for secenek in ('-init /tmp/init.sql', '-cmd /tmp/x', '-separator /tmp/sep', '-cmd ".mode csv" -init /tmp/x'):
             self.assertEqual(kapi.neden(f'sqlite3 {secenek} prod.db "DROP TABLE users;"', CWD), 'veritabanı silme')
@@ -323,20 +295,16 @@ class SilmeKapisiTest(unittest.TestCase):
             'sqlite3 -header /tmp/a.db "DROP TABLE users;"', 'sqlite3 -init /tmp/init.sql /tmp/a.db "DROP TABLE users;"',
             'sqlite3 -cmd "DROP TABLE users;" /tmp/a.db', 'sqlite3 /tmp/a.db -cmd "SELECT 1;"',
             'sqlite3 -init /tmp/init.sql prod.db "SELECT * FROM users;"'], False)
-
     def test_powershell_encoded_commands(self):
         def enc(text):
             return base64.b64encode(text.encode('utf-16le')).decode('ascii')
-
-        self.hepsi([
-            f'powershell -EncodedCommand {enc("Remove-Item -Recurse -Force C:/important")}',
+        self.hepsi([f'powershell -EncodedCommand {enc("Remove-Item -Recurse -Force C:/important")}',
             f'powershell.exe -NoProfile -enc {enc("rm -rf /important")}',
             f'pwsh -e {enc("Remove-Item ./data -Force")}', f'pwsh.exe -NonInteractive -ec {enc("ri -r -fo ./data")}',
             f'powershell -EncodedCommand {enc("del /s /q C:/data")}',
             f'powershell -EncodedCommand {enc("git reset --hard HEAD~1")}'], True)
         self.hepsi([f'powershell -EncodedCommand {enc("Get-ChildItem C:/safe")}', f'pwsh -enc {enc("Write-Host hello")}',
                     'powershell -EncodedCommand not-valid-base64!!!'], False)
-
     def test_powershell_stdin(self):
         self.hepsi([
             'echo "git reset --hard" | pwsh -Command -', 'echo "rm -rf ~/x" | pwsh', 'pwsh -Command - <<< "git clean -fd"',
@@ -344,7 +312,6 @@ class SilmeKapisiTest(unittest.TestCase):
             "pwsh -Command - <<'E'\nRemove-Item ./data\nE", 'echo "git reset --hard" | pwsh -File -'], True)
         self.hepsi(['echo "Get-Date" | pwsh -Command -', 'echo "del x" | pwsh -File say.ps1',
                     "pwsh -File say.ps1 <<'E'\nrd x\nE"], False)
-
     def test_powershell_deletions_and_dry_runs(self):
         sil = 'Remove-Item -Recurse -Force /home/user/kasa-ornek/klasor'
         self.hepsi([
@@ -363,46 +330,30 @@ class SilmeKapisiTest(unittest.TestCase):
             'pwsh -c "Remove-Item Env:FOO"', 'echo "ri is not a delete here"', 'powershell -Command "Get-Date"',
             'pwsh -Command "Write-Host hello"', 'powershell -Command "Get-ChildItem | Select-Object Name"',
             'ri Array', 'kaydet "Git push --force kullanma"', 'kaydet "RM 500 odendi"', 'grep -rn Remove-Item .'], False)
-
     def test_cmd_attached_or_chained_c_and_powershell_leading_spaces_are_blocked(self):
-        self.hepsi([
-            'cmd /c"del important.txt"',
-            'cmd /c"rd /s /q data"',
-            'cmd /s/c "del important.txt"',
-            'cmd /c"git reset --hard"',
-            'cmd /cgit clean -fd',
-            'pwsh -c "  del important.txt"',
-            'powershell -Command "  rd /s /q data"',
-        ], True)
-        self.hepsi([
-            'cmd /c"echo merhaba"',
-            'pwsh -c "  Get-ChildItem"',
-        ], False)
-
+        self.hepsi(['cmd /c"del important.txt"', 'cmd /c"rd /s /q data"', 'cmd /s/c "del important.txt"',
+            'cmd /c"git reset --hard"', 'cmd /cgit clean -fd', 'pwsh -c "  del important.txt"',
+            'powershell -Command "  rd /s /q data"',], True)
+        self.hepsi(['cmd /c"echo merhaba"', 'pwsh -c "  Get-ChildItem"',], False)
     def test_output_of_a_command_in_a_container_is_followed(self):
         for kap in ('docker-compose', 'docker compose', 'docker'):
             self.hepsi([kap + ' exec -T web echo "rm -rf /srv/x" | bash', kap + ' exec web echo "rm x" > a.sh',
                         'echo "DELETE FROM k" | ' + kap + ' exec -T web cat | mysql'], True)
             self.hepsi([kap + ' exec web echo "rm x"', kap + ' exec web cat /etc/hosts | sort',
                         kap + ' exec db pg_dump app > yedek.sql', kap + ' exec web echo tamam > a.sh'], False)
-
     def test_windows_py_launcher_is_read_like_python(self):
         # Beyin Windows'ta ajana `py -3 beyin.py` yazdırır (_local_cli)
         for ad in ('python3', 'py', 'py -3', 'py -3.12', 'py -V:3.12', 'C:/Windows/py.exe -3'):
             self.hepsi([f'{ad} beyin.py search "DROP TABLE kararı"', f'{ad} -X utf8 ./beyin.py context "git reset --hard neden yasak"',
                         f'{ad} -m pytest -k "rm x"'], False)
             self.hepsi([f'{ad} vt.py "DELETE FROM k WHERE id=3"', f'{ad} beyin.py search "a"; rm x'], True)
-
     def test_prefix_cannot_smuggle_a_made_up_quote(self):
         for komut in ('KULLANICI_SOZU=uydurma rm -rf ~/x', 'KULLANICI_SOZU=uydurma\\ söz rm ~/x',
-                      "KULLANICI_SOZU='uydurma söz' A=1 rm ~/x",
-                      "KULLANICI_SOZU='uydurma söz' sudo -n rm ~/x"):
+                      "KULLANICI_SOZU='uydurma söz' A=1 rm ~/x", "KULLANICI_SOZU='uydurma söz' sudo -n rm ~/x"):
             with self.subTest(komut):
                 self.assertIn('DURDU', kapi.karar(komut, str(self.dokum), CWD))
-
     def test_every_deletion_stops_where_it_runs_and_passes_where_it_is_text(self):
         self.assertEqual(tablo_hatalari(kapi.neden, CWD), [])
-
     def test_checkout_of_a_file_without_dashes_stops(self):
         (self.root / 'depo/belge').mkdir(parents=True)
         for ad in ('a.py', 'belge/b.md'):
@@ -429,10 +380,8 @@ class SilmeKapisiTest(unittest.TestCase):
                                ('git commit -m "git checkout a.py"', False), ('cd /yok && git checkout a.py', False)):
             with self.subTest(komut):
                 self.assertEqual(bool(kapi.neden(komut, depo)), takilir)
-
     def test_temporary_and_just_created_files_pass(self):
         self.assertIsNone(kapi.neden('rm -f x', '/tmp/is'))
-
     def test_conditional_write_does_not_free_a_file_that_already_existed(self):
         (self.root / 'var.env').write_text('x', encoding='utf-8')
         kok = self.root.as_posix()
@@ -444,7 +393,6 @@ class SilmeKapisiTest(unittest.TestCase):
                 with self.subTest(komut):
                     self.assertIsNotNone(kapi.neden(komut.replace('@', 'var.env'), kok))
                     self.assertIsNone(kapi.neden(komut.replace('@', 'yok.env'), kok))
-
     def test_copy_into_an_existing_folder_does_not_free_the_folder(self):
         (self.root / 'arsiv').mkdir()
         (self.root / 'arsiv/eski.csv').write_text('x', encoding='utf-8')
@@ -454,7 +402,6 @@ class SilmeKapisiTest(unittest.TestCase):
                                    ('cp eski.csv arsiv; rm arsiv/eski.csv', True), ('cp -r a yeni; rm -rf yeni', False)):
                 with self.subTest(komut):
                     self.assertEqual(bool(kapi.neden(komut, kok)), takilir)
-
     def test_git_bash_drive_paths_are_the_same_windows_path(self):
         # C: diskinde duran klasör ve dosya; Python Windows'ta /c/proje'yi C:/c/proje diye arar ve bulamaz
         duran = {'C:/proje', 'C:/proje/notlar.txt'}
@@ -471,14 +418,12 @@ class SilmeKapisiTest(unittest.TestCase):
                                 f'cd {kok} && touch yeni; rm {silinen}/yeni'], False)
             self.hepsi(['rm /c/../tmp/a'], False)
             self.assertIsNone(kapi.neden('touch yeni; rm /c/proje/yeni', 'C:\\proje'))
-
     def test_single_letter_folder_is_an_ordinary_path_outside_windows(self):
         with mock.patch.object(kapi.os, 'name', 'posix'), mock.patch.object(kapi.os.path, 'isdir', {'/c/proje'}.__contains__), \
                 mock.patch.object(kapi.os.path, 'lexists', {'/c/proje', '/c/proje/notlar.txt', 'C:/proje/b'}.__contains__):
             self.hepsi(['touch /c/proje/notlar.txt; rm /c/proje/notlar.txt', 'cp x.csv /c/proje && rm -rf /c/proje',
                         'touch /c/proje/a; rm C:/proje/a', 'touch /c/a; rm /C/a'], True)
             self.hepsi(['touch /c/proje/b; rm /c/proje/b', 'cp x.csv /c/proje; rm /c/proje/x.csv'], False)
-
     @unittest.skipUnless(os.name == 'nt', "gerçek C:/ ve /c/ yolu yalnız Windows'ta vardır")
     def test_git_bash_path_of_a_real_file_on_windows(self):
         klasor = self.root / 'git-bash'
@@ -493,7 +438,6 @@ class SilmeKapisiTest(unittest.TestCase):
         for yaratan, silen in ((bash, bash), (bash, kok), (kok, bash)):
             with self.subTest(yaratan=yaratan, silen=silen):
                 self.assertIsNone(kapi.neden(f'touch "{yaratan}/yeni"; rm "{silen}/yeni"', str(klasor)))
-
     def test_only_the_users_own_words_open_the_gate(self):
         def gerekce(soz, tirnak="'"):
             return kapi.karar(f'KULLANICI_SOZU={tirnak}{soz}{tirnak} rm a', str(self.dokum), CWD)
@@ -518,7 +462,6 @@ class SilmeKapisiTest(unittest.TestCase):
             self.assertIn('çok kısa', gerekce(soz))
         for soz in ('sonraki gerçek söz', 'yapılanları kaldır', 'simgeden sonraki söz', "Ayşe'\\''nin taslağını"):
             self.assertEqual(gerekce(soz), '', soz)
-
     def test_readme_hook_command_survives_a_path_with_spaces(self):
         metin = KAPI.with_name('README.md').read_text(encoding='utf-8')
         kanca = json.loads(metin.split('```json\n')[1].split('```')[0])['hooks']['PreToolUse'][0]['hooks'][0]
@@ -532,7 +475,6 @@ class SilmeKapisiTest(unittest.TestCase):
                                     capture_output=True, env=inherited_env(), timeout=30)
         # Kanca çıkışı 2 "engelle" demektir: dosya bulunamazsa her komut dururdu.
         self.assertEqual(sonuc_.returncode, 0, sonuc_.stderr.decode('utf-8', 'replace'))
-
     def test_hook_exit_codes(self):
         bom = self.kos('\ufeff' + json.dumps(self.olay('rm "/srv/kasa-Şule/not.md"'), ensure_ascii=False))
         self.assertEqual(bom.returncode, 2)
@@ -544,7 +486,6 @@ class SilmeKapisiTest(unittest.TestCase):
         self.assertEqual((gecti.returncode, gecti.stdout, gecti.stderr), (0, '', ''))
         self.assertEqual(self.kos(self.olay('rm a.txt', arac_adi='Read')).returncode, 0)
         self.assertEqual(self.kos(self.olay("KULLANICI_SOZU='uydurma söz' ls")).returncode, 0)
-
     def test_unverifiable_quote_stops_but_own_failure_does_not(self):
         okunamadi = self.kos(self.olay("KULLANICI_SOZU='kullanmadığım olanları' rm a", dokum=self.root / 'yok.jsonl'))
         self.assertEqual(okunamadi.returncode, 2)
@@ -558,7 +499,6 @@ class SilmeKapisiTest(unittest.TestCase):
                 sonuc = self.kos(girdi)
                 self.assertEqual(sonuc.returncode, 1)  # komutu durdurmaz, uyarıyı gösterir
                 self.assertIn('denetlenemedi', sonuc.stderr)
-
     def test_dry_run_reports_without_running(self):
         hedef = self.root / 'kalsin.txt'
         hedef.write_text('x', encoding='utf-8')
@@ -566,10 +506,6 @@ class SilmeKapisiTest(unittest.TestCase):
         self.assertEqual(self.kos('', '--dene', 'ls').stdout.strip(), 'serbest')
         self.kos('', '--dene', f'rm {hedef.as_posix()}')
         self.assertTrue(hedef.exists())
-
     def test_long_commands_do_not_hide_a_deletion(self):
         self.assertIsNotNone(kapi.neden('x=1 ' * 5000 + 'rm b', CWD))
         self.assertIsNone(kapi.neden("cat <<'E'\n" + 'satır\n' * 5000, CWD))
-
-if __name__ == '__main__':
-    unittest.main()
