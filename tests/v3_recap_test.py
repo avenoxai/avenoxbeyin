@@ -434,6 +434,16 @@ class DailySummaryTest(InstalledVault):
         for title in ('Aidat', 'Sigorta'):  # a day-first date is read
             self.assertIn(f'"{title}" görevinin son tarihi 2020-12-24 idi', attention)
 
+    def test_a_key_in_the_title_of_a_task_is_masked_as_in_context(self):
+        key = 'gh' + 'p_' + 'A1b2' * 9
+        self.output('preferences', '--secret-filter', 'on')
+        self.task('Kira ' + key, 'due_at: 2020-01-15')
+        self.seed('tasks/modem.md', '---\nkind: task\nstatus: active\n---\n# Modem ' + key + '\n')
+        text = self.human()
+        self.assertNotIn(key, text)
+        self.assertIn('"Modem [REDACTED]"', self.section(text, PENDING))
+        self.assertIn('"Kira [REDACTED]" görevinin son tarihi', self.section(text, ATTENTION))
+
     def test_tasks_of_one_day_follow_the_turkish_alphabet(self):
         words = ['Ada', 'Çilek', 'Demir', 'Işık', 'İzmir', 'Öneri', 'Zeytin']
         for due in ('2020-01-15', '2999-01-15'):

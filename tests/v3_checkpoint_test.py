@@ -1288,6 +1288,24 @@ class CheckpointTest(CheckpointFixture):
         self.assertNotIn("already holds", str(step))
         self.assertEqual(self.save(card("İki."), session="s")["steps"]["card"], "written")
 
+    def test_a_password_already_in_the_file_is_not_blamed_on_a_clean_topic_or_a_project_folder(self):
+        from beyin_v3_preferences import save
+        request = {"card": {"label": "Teklif", "body": "Temiz."}, "threads": [{"heading": "Teklif", "next_step": "Gönder"}]}
+        for path in (self.last, self.threads):
+            path.write_text(path.read_text(encoding="utf-8") + "\n## Modem\nŞifre: Qz7mKv2Lp9Wx\n", encoding="utf-8")
+        for policy in ("mask", "refuse"):  # refuse: from a project folder while the filter is off
+            save(self.vault, {"secret_filter": policy == "mask"})
+            self.sync.secret_policy = policy
+            steps = self.save(request, session="s")["steps"]
+            for step, name in (("card", "Last-Session.md"), ("threads", "Threads.md")):
+                with self.subTest(policy=policy, step=step):
+                    self.assertEqual(steps[step]["status"], "needs_attention")
+                    self.assertIn(name + " already holds", steps[step]["message"])
+                    self.assertNotIn("Qz7m", steps[step]["message"])
+            for heading, step in (("Teklif", "Şifre: Qz7mKv2Lp9Wx"), ("Modem şifresi", "Qz7mKv2Lp9Wx")):
+                dirty = {"threads": [{"heading": heading, "next_step": step}]}
+                self.assertNotIn("already holds", str(self.save(dirty, session="s")["steps"]["threads"]))
+
     def test_learning_rejects_direct_indirect_and_hidden_sources_before_sync(self):
         private = "---\nvisibility: private\n---\n# Hidden"
         sources = {"Müşteri Kayıtları/not.md": "# Sensitive", "knowledge/özel not.md": private,

@@ -38,6 +38,10 @@ from beyin_v3 import (
 from beyin_v3_lint import is_moc
 from beyin_v3_sync import _hash, parse as _parse_note
 from beyin_v3_triage import _heading_title
+try:
+    from beyin_v3_sync import _captured_files
+except ImportError:  # an older one beside this file (interrupted update, rollback)
+    def _captured_files(directory): return False
 
 
 _WORD_RE = re.compile(r'\w+', re.UNICODE)
@@ -103,10 +107,12 @@ def _auditable(path: Path, rel_path: str) -> tuple[dict, str] | None:
     """(metadata, body) when a note may appear in the report, else None.
 
     The context boundary, not a looser copy of it: no symlink (the folder check would name
-    one file and the read would open another), no kasa-class folder, frontmatter the engine
-    can parse, visibility public or internal (missing means internal) and a trusted record.
+    one file and the read would open another), no kasa-class folder, no copy of a captured
+    file (it is as private as its card), frontmatter the engine can parse, visibility public
+    or internal (missing means internal) and a trusted record.
     """
-    if path.is_symlink() or sensitive_source(rel_path):
+    if (path.is_symlink() or sensitive_source(rel_path)
+            or any(map(_captured_files, path.parents[:rel_path.count('/')]))):
         return None
     try:
         info = os.lstat(path)
@@ -371,6 +377,7 @@ def _index_excluded_predicate(state: Path | None, vault: Path):
 
 def scan_audit_candidates(vault: Path, state: Path | None = None) -> list[dict]:
     """Scan eligible notes; an unreadable file or folder is an error, not a shorter list."""
+    from beyin_v3_source_paths import stamped_copy
     vault = Path(vault).resolve()
     candidates = []
     is_index_excluded = _index_excluded_predicate(state, vault)
@@ -387,7 +394,7 @@ def scan_audit_candidates(vault: Path, state: Path | None = None) -> list[dict]:
             # A hidden .note is skipped like the cap scan skips it.
             if not f.lower().endswith('.md') or f.startswith('.'):
                 continue
-            if fold(f) in SYSTEM_EXCLUDED_FILES:
+            if fold(f) in SYSTEM_EXCLUDED_FILES or stamped_copy(f):  # sync reports a conflict copy
                 continue
 
             full_path = root_path / f

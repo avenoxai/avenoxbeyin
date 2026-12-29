@@ -2233,19 +2233,28 @@ class MemoryStore:
     def _hidden_since(self, source, allowed):
         """An unreadable or duplicate-id source may have become private since the last indexed snapshot."""
         from beyin_v3_sync import _marks_private, note_text, raw_header_hides
-        try:
-            raw = (self.vault_root / self._source(source)).read_bytes()
-        except (ValueError, OSError):
-            return self._in_sensitive_folder(source)  # moved there; a deleted note keeps its audit trail
-        return raw_header_hides(raw, allowed, trust=True) or _marks_private(note_text(raw))
 
-    def _in_sensitive_folder(self, source):
+        def hides(path):
+            raw = Path(path).read_bytes()
+            return raw_header_hides(raw, allowed, trust=True) or _marks_private(note_text(raw))
+        try:
+            return hides(self.vault_root / self._source(source))
+        except (ValueError, OSError):
+            return self._moved_out_of_sight(source, hides)  # a deleted note keeps its audit trail
+
+    def _moved_out_of_sight(self, source, hides):
+        """The file now lies in a sensitive folder, or somewhere else with a header that hides it."""
         from beyin_v3_source_paths import EXCLUDED_DIRS
         name = posixpath.basename(source)
         for folder, folders, files in os.walk(self.vault_root):
             folders[:] = [f for f in folders if not f.startswith(".") and f.casefold() not in EXCLUDED_DIRS]
-            if name in files and sensitive_source(os.path.join(os.path.relpath(folder, self.vault_root), name)):
-                return True
+            if name in files:
+                moved = os.path.join(folder, name)
+                try:
+                    if sensitive_source(os.path.relpath(moved, self.vault_root)) or hides(moved):
+                        return True
+                except OSError:
+                    return True
         return False
 
     def submit_receipt(self, event_id, summary, refs, harness, links=None):

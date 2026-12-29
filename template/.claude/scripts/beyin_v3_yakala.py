@@ -12032,6 +12032,7 @@ def _agent_note_search(vault, query, state=None):
     """Bound the scan itself, not just its answer; os.walk never follows a symlink/junction."""
     if not isinstance(query, str) or not 2 <= len(query.strip()) <= 200:
         raise ValueError('Search query must contain 2 to 200 characters.')
+    from beyin_v3_source_paths import stamped_copy
     needle, matches, scanned, byte_count = _agent_search_fold(query.strip()), [], 0, 0
     vault = Path(vault).resolve()
     store_cache = {}
@@ -12050,6 +12051,8 @@ def _agent_note_search(vault, query, state=None):
         folders[:] = kept
         for name in sorted(files):
             if name.startswith('.') or Path(name).suffix.lower() != '.md' or _agent_private_name(name):
+                continue
+            if stamped_copy(name):  # as in V3's own search: a conflict copy can be older than the private mark
                 continue
             scanned += 1
             if scanned > 5000 or byte_count > 20 * 1024 * 1024:

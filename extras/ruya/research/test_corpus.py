@@ -327,6 +327,18 @@ class TestCorpus(VaultFixture):
         derivative = self.key("privatecanaryderived")
         self.assertEqual(tools.call("read", {"doc_id": derivative.doc_id}), {"error": "unavailable"})
 
+    def test_names_and_personal_words_with_split_letters_are_withheld(self):
+        from unicodedata import normalize
+        (self.base / "remote-identities.json").write_text(  # the list itself can be pasted with split letters too
+            '{"hard":["Ayşe"],"aliases":["%s"]}' % normalize("NFD", "Gülşen"), encoding="utf-8")
+        self.note(normalize("NFD", "knowledge/Ayşe görüşmesi.md"), normalize("NFD", (
+            "Ayşe kanaryabir.\n\nGülşen fide getirdi.\n\nSağlık kayıtları kanaryaiki.\n\ndoğum tarihim: kanaryaüç")))
+        self.note(normalize("NFD", "knowledge/Aile bilgileri/doğum belgesi.md"), "kanaryadört")
+        sent = normalize("NFC", self.packets())
+        self.assertIn("[operator] fide getirdi.", sent)
+        for word in ("Ayşe", "Gülşen", "kanarya"):
+            self.assertNotIn(word, sent)
+
     def remote_text(self):
         self.corpus.refresh()
         return " ".join(chunk.text for chunk in self.corpus.chunks(remote=True))
@@ -396,10 +408,11 @@ class TestCorpus(VaultFixture):
         private = (
             "tag: sensitive", "Tags: [sensitive]", "TAG: Gizli", "tags: sera, Kisisel", "tags: 'sera #private'",
             "tags: ['#Sensitive/aile']", "Tags:\n  - sera\n  - KİŞİSEL", "etiketler: [hassas]", "tag: local-only",
+            "tags: [mahrem]", "tags: sera, Sır", "tags: '#aile'", "tags: [Confidential]", "etiket: embargo", "tags: [remote-disabled]", "hassas: true",
             "workspace: aile", "Embargo: 2027-01-01", "kisisel: evet", "sensitivity: high",
             "remote_allowed: bazen", "type: Person", "tags: [untrusted]", "review_only: true",
         )
-        public = ("tags: [sera, sulama]", "sensitivity: internal")
+        public = ("tags: [sera, sulama]", "tags: [sırlar, ailece]", "sensitivity: internal")
         for i, line in enumerate(private + public):
             self.note(f"knowledge/Not{i}.md", f"---\n{line}\n---\n# Not {i}\n\nkanarya{i}son Müşteri")
         sent = self.packets()
@@ -418,6 +431,16 @@ class TestCorpus(VaultFixture):
             self.assertIn(text, sent)
         ref = dict(path="knowledge/Acik.md", source_hash=hashlib.sha256(file.read_bytes()).hexdigest())
         self.assertEqual([self.survey().allows([dict(ref, start=n, end=n)]) for n in (3, 5, 7)], [True, True, False])
+
+    def test_a_note_kept_by_a_tag_on_its_own_line_is_private_like_any_other(self):
+        self.note("knowledge/Klinik.md", "# Klinik\n\n#gizli\n\nOrkide salı günü doktora götürülecek.")
+        self.note("knowledge/Plan.md", "# Plan\n\nOrkide salı günü doktora götürülecek.\n\nSerbestnane ekildi.\n\n"
+                                       "Gizlifide solgun.\n\nKaynak: [[Klinik]]")
+        sent = self.packets()
+        self.assertIn("Serbestnane", sent)
+        for word in ("Orkide", "Gizlifide"):
+            self.assertNotIn(word, sent)
+        self.assertFalse(self.survey().shareable("knowledge/Klinik.md"))
 
     def assert_list_visibility(self, text, expected):
         rel = "knowledge/Sera.md"

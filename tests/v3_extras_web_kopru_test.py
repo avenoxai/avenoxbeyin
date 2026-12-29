@@ -430,10 +430,13 @@ class PrivacyGateTest(WebKopruCase):
             "- [Gün](obsidian://open?vault=Kasa&file=knowledge%2Fconcepts%2F%C3%96zel%20g%C3%BCn%23KANARYA) KANARYA",
             "- obsidian://open?file=Klinik%2Fdoktor.md&vault=Kasa KANARYA", "[g]: <concepts/Özel gün.md> \"KANARYA\"",
             "[Tahlil]: concepts/tahlil.md 'KANARYA'", "[r]: concepts/renk.md", "- [[doktor]] KANARYA",
-            "  KANARYA ikinci satır", "", "  KANARYA ikinci paragraf", "", "- Kendi satırım", "", "  devamı")))
+            "  KANARYA ikinci satır", "", "  KANARYA ikinci paragraf", "", "- Kendi satırım", "", "  devamı",
+            "- [Doktor](../Klinik/doktor.md) KANARYA", "KANARYA girintisiz satır", "- [[tahlil]] uzun", "  satır, [[renk]] ile KANARYA",
+            "", "Yeni paragraf", "### [[tahlil]]", "KANARYA özet, [[renk]] ile", "", "- KANARYA madde", "#### KANARYA alt başlık", "KANARYA", "📌 [[renk]] maddesi", "### Renkler", "[[tahlil]] KANARYA", "[[renk]] düz satır")))
         info, text = self.ozet()
         self.assertNotIn("KANARYA", text)
-        self.assertLessEqual({"# Bilgi dizini", *rows, "- Kendi satırım", "  devamı"}, set(text.splitlines()))
+        self.assertLessEqual({"# Bilgi dizini", *rows, "- Kendi satırım", "  devamı", "Yeni paragraf", "📌 [[renk]] maddesi", "### Renkler",
+                              "[[renk]] düz satır"}, set(text.splitlines()))
         self.assertEqual(reasons(info), dict.fromkeys(hidden, "index_row_blocked"))
 
     def test_inline_link_titles_on_private_or_local_only_index_rows_are_blocked(self):
