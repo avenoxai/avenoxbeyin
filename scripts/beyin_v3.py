@@ -218,6 +218,17 @@ def mark_session_edit(state: Path, vault: Path | None = None, source: str | None
         pass  # reminder bookkeeping never costs the write that already succeeded
 
 
+# What the guides show and hooks print where a session ID belongs, and what agents write when they have none.
+SESSION_PLACEHOLDERS = {"", "session", "sessionid", "receiptsession", "unknown", "none", "null", "id", "oturum", "oturumid",
+                        "oturumkimligi", "kimlik", "hamkimlik", "deger", "anahtar"}
+
+
+def placeholder_session(value):
+    """Whether --session holds a stand-in such as SESSION or <oturum kimliği>: agents that send it share no session."""
+    plain = unicodedata.normalize("NFKD", value.casefold().replace("ı", "i"))
+    return re.sub(r"[^a-z0-9]", "", plain) in SESSION_PLACEHOLDERS
+
+
 def raw_env_session(harness=None):
     """Session ID of the agent whose shell runs this command, as its hooks key it (#212).
 
@@ -2659,6 +2670,10 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                              typed=args_list)
     try:
         args = argument_parser.parse_args(args_list, namespace=args)
+        # As if none was given. The two write log commands only look a session up, so they answer for what they were asked.
+        if (getattr(args, "session", None) and placeholder_session(args.session)
+                and args.command not in ("session-undo", "session-writes")):
+            args.session = None
         receipt_flags = args.command == "receipt" and any(
             getattr(args, name) is not None for name in ("event_id", "summary", "summary_file", "ref", "link", "session", "evidence", "reason"))
         if receipt_flags:

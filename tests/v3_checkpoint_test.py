@@ -1711,6 +1711,53 @@ class CheckpointTest(CheckpointFixture):
         self.assertEqual(data["status"], "succeeded")
         self.assertEqual(data["session"], hashlib.sha256(b"checkpoint-test-session").hexdigest()[:24])
 
+    def test_two_agents_that_copy_a_placeholder_keep_both_cards(self):
+        hook_key = receipt_session("unknown")  # printed for a client that sends no session ID
+        for number, name in enumerate(("SESSION", "unknown", "<oturum kimliği>", "OTURUM_KİMLİĞİ", "$SESSION_ID", "...", hook_key)):
+            with self.subTest(session=name):
+                for agent in ("bir", "iki"):
+                    result = self.cli({"card": {"label": "iş", "body": f"{agent} {number}."}}, "claude", "--session", name)
+                    self.assertEqual((result["steps"]["card"], result["session"]), ("written", name if name == hook_key else "cli"))
+                self.assertEqual([self.card_text().count(f"{agent} {number}.") for agent in ("bir", "iki")], [1, 1])
+        # The shell knows the session better than the copied word, and a real ID stays one.
+        for args, shell in ((["--session", "SESSION"], {"CLAUDE_CODE_SESSION_ID": "gercek"}), (["--session", "session-7"], {})):
+            for body in ("ilk hali", "son hali"):
+                self.cli({"card": {"label": "iş", "body": body}}, "claude", *args, **shell)
+        self.assertEqual((self.card_text().count("ilk hali"), self.card_text().count("son hali")), (0, 2))
+
+    def test_every_placeholder_the_guides_show_is_known(self):
+        engine = runpy.run_path(str(ROOT / "scripts/beyin_v3.py"))["placeholder_session"]
+        files = [ROOT / "template/.claude/scripts/beyin_v3_rehber.py", *(ROOT / "docs/v3").glob("*.md"),
+                 *(path for path in (ROOT / "template").rglob("*.md"))]
+        shown = {word for path in files for word in re.findall(r"--session[ =]([A-ZÇĞİÖŞÜ_]{2,}|<[^>]+>)", path.read_text(encoding="utf-8"))}
+        self.assertLessEqual({"SESSION", "OTURUM_KIMLIGI", "HAM_KİMLİK"}, shown)
+        self.assertEqual([word for word in sorted(shown) if not engine(word)], [])
+        for real in ("ab" * 12, "0199c1f2-7d1e-7f10-a3c4-5a7f3d9b2e61", "ses_4f1c", "session-7", "gercek-oturum"):
+            self.assertFalse(engine(real), real)
+
+    def test_a_receipt_with_a_placeholder_takes_the_session_of_the_shell(self):
+        from v3_in_process import run_here
+        for shell, stored in (({"CLAUDE_CODE_SESSION_ID": "gercek"}, receipt_session("gercek")), ({}, None)):
+            args = ["--vault", self.vault, "--state", self.state, "receipt", "--harness", "claude", "--session", "SESSION",
+                    "--event-id", f"yer-{len(shell)}", "--ref", "knowledge/test.md", "--summary", "Bitti."]
+            proc = run_here(ROOT / "scripts/beyin_v3.py", args, self.vault, inherited_env(**shell))
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            text = next(path.read_text(encoding="utf-8") for path in (self.vault / "receipts").glob("*.md")
+                        if f"yer-{len(shell)}" in path.read_text(encoding="utf-8"))
+            self.assertNotIn('"SESSION"', text)
+            self.assertEqual(f'"session": "{stored}"' in text, bool(stored))
+
+    def test_a_folder_in_the_place_of_the_record_costs_one_card_not_one_per_save(self):
+        record = self.state / "checkpoint-saved.json"
+        self.write_card("engel", "sıfır.", "2026-11-22T10:00:00")
+        record.unlink()
+        record.mkdir()
+        (record / "yabanci.txt").write_text("dursun", encoding="utf-8")
+        for word in ("bir.", "iki.", "üç."):
+            text = self.write_card("engel", word, "2026-11-22T10:10:00")
+        self.assertEqual([text.count(word) for word in ("sıfır.", "bir.", "iki.", "üç.")], [1, 0, 0, 1])
+        self.assertEqual([path.read_text(encoding="utf-8") for path in self.state.glob("checkpoint-saved.json.*/yabanci.txt")], ["dursun"])
+
     def test_dry_run_leaves_entire_tree_unchanged(self):
         root = Path(self.test_dir)
         source = ROOT

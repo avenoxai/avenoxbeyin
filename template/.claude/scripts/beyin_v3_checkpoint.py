@@ -137,6 +137,8 @@ def _saved_keys(state, new=None):
     if new and new != {key: keys.get(key, 0) for key in new}:
         keys = {**new, **{key: value for key, value in keys.items() if key not in new}}
         with suppress(OSError):  # costs a second card later, never this one
+            if path.is_dir():  # nothing of Beyin's; it would block the record for good
+                path.rename(path.with_name(path.name + "." + os.urandom(4).hex()))
             write_file(path, json.dumps(dict(list(keys.items())[:_SAVED_KEYS])).encode("utf-8"), durable=False)
     return keys
 
@@ -763,6 +765,8 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
     card = request.get("card")
     evidence = review = None
     saved = _saved_keys(state)
+    # The hook prints one fixed key for every client that sends no session ID: a card under it is nobody's own.
+    owner = None if session in (receipt_session("unknown"), receipt_session("")) else session
     if log_key and goal_setting(state):
         with suppress(Exception):  # The optional goal must never prevent a checkpoint.
             from beyin_v3 import MemoryStore
@@ -795,7 +799,7 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
             for attempt in range(3):
                 try:
                     steps[step], extra = _handoff(
-                        sync, vault, state, companion_dir / filename, data, session, now_dt, overrides, seen, saved)
+                        sync, vault, state, companion_dir / filename, data, owner, now_dt, overrides, seen, saved)
                     break
                 except NoteConflict:
                     if dry_run or attempt == 2:
