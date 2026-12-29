@@ -120,12 +120,15 @@ def _headings(text):
 def _heading_paths(text):
     """Last title -> the titles above each heading that has it, for [[note#Heading#Subheading]]."""
     paths, above = defaultdict(list), []
-    for level, _shown, raw in _heading_rows(text):
+    for level, shown, raw in _heading_rows(text):
         while above and above[-1][0] >= level:
             above.pop()
-        key = _loose_heading(raw)
-        paths[key].append([title for _, title in above])
-        above.append((level, key))
+        # As for a direct link, the title may be written with or without its comments.
+        names = {_loose_heading(raw), _loose_heading(shown)}
+        parents = [titles for _, titles in above]
+        for name in names:
+            paths[name].append(parents)
+        above.append((level, names))
     return paths
 
 
@@ -493,7 +496,7 @@ def lint_vault(vault_root, folder=None, *, state=None):
                 *above, last = [part for part in map(_loose_heading, heading.split('#')) if part] or [None]
                 for titles in parsed(path, _heading_paths).get(last, ()):
                     rest = iter(titles)
-                    if all(part in rest for part in above):
+                    if all(any(part in names for names in rest) for part in above):
                         return True
         if heading.startswith('^'):
             return heading[1:].lower() in parsed(path, _block_ids)
