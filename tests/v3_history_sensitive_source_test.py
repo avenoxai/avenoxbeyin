@@ -1,5 +1,6 @@
 """History filters sensitive sources even after deletion or a move."""
 import hashlib
+import importlib.util
 import json
 import sys
 import tempfile
@@ -12,6 +13,10 @@ from v3_package_helpers import ROOT
 sys.path.insert(0, str(ROOT / "template/.claude/scripts"))
 from beyin_v3 import MemoryStore
 from beyin_v3_sync import SyncEngine
+
+SPEC = importlib.util.spec_from_file_location("history_cli", ROOT / "scripts/beyin_v3.py")
+cli = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(cli)
 
 
 class HistorySensitiveSourceTest(unittest.TestCase):
@@ -88,6 +93,12 @@ class HistorySensitiveSourceTest(unittest.TestCase):
                  if self.store.history("md-" + hashlib.sha256((name + ".md").encode()).hexdigest()[:24])]
         self.assertEqual(shown, ["open"])
 
+    def shown(self, name):
+        result, code = cli.main(["--vault", str(self.vault), "--state", str(self.store.state_dir), "history", name],
+                                return_result=True)
+        self.assertEqual(code, 0, result)
+        return result
+
     def test_history_masks_task_secrets_when_secret_filter_is_on(self):
         engine = SyncEngine(self.vault, self.store.state_dir)
         secret = "Hunter2SuperGizli99"
@@ -109,13 +120,13 @@ class HistorySensitiveSourceTest(unittest.TestCase):
         prefs = self.vault / ".beyin-preferences.json"
         # Negative control: secret_filter off leaves task fields untouched.
         prefs.write_text('{"secret_filter": false}', encoding="utf-8")
-        unfiltered = self.store.history("t1")
+        unfiltered = self.shown("t1")
         self.assertEqual(len(unfiltered), 2)
         self.assertIn(secret, unfiltered[0]["record"]["title"])
         self.assertIn(secret, unfiltered[0]["record"]["next_action"])
         # secret_filter on masks every snapshot's task fields.
         prefs.write_text('{"secret_filter": true}', encoding="utf-8")
-        filtered = self.store.history("t1")
+        filtered = self.shown("t1")
         self.assertEqual(len(filtered), 2)
         for entry in filtered:
             self.assertIn("Aidat", entry["record"]["title"])
@@ -123,12 +134,10 @@ class HistorySensitiveSourceTest(unittest.TestCase):
             self.assertIn("[REDACTED]", entry["record"]["next_action"])
         self.assertIn("[REDACTED]", filtered[0]["record"]["completion_criterion"])
         self.assertNotIn(secret, json.dumps(filtered))
-        # Unreadable preferences fail closed: title masked, task search fields dropped.
+        # Unreadable preferences count as on.
         prefs.write_text("{broken", encoding="utf-8")
-        damaged = self.store.history("t1")
+        damaged = self.shown("t1")
         self.assertEqual(len(damaged), 2)
-        self.assertNotIn("next_action", damaged[0]["record"])
-        self.assertNotIn("completion_criterion", damaged[0]["record"])
         self.assertNotIn(secret, json.dumps(damaged))
 
 

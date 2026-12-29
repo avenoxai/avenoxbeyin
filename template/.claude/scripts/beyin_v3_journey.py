@@ -396,30 +396,15 @@ def collect_journey(vault: Path, state: Path | None, store, db, *, months: int |
     return result
 
 
-def _detail_screen(vault, state):
-    """Mask journey --details text when secret_filter is on; fail closed on invalid settings or patterns."""
-    try:
-        from beyin_v3_preferences import read as read_preferences
-        if not read_preferences(vault)['secret_filter']:
-            return lambda text: text
-    except (ImportError, OSError, ValueError):
-        pass  # unreadable settings fail closed so secrets are never echoed unmasked
-    from beyin_v3_secrets import redact
-    target = state or vault
-    redact('', target)
-    return lambda text: redact(text, target)[0]
-
-
 def live_details(vault, state, store, window, first_clients):
     from beyin_v3 import _list_title
     from beyin_v3_notes import repeated_rules
 
-    screen = _detail_screen(vault, state or getattr(store, 'state_dir', None))
     allowed = source_filter(vault, state)
     records, _ = store._eligible()
     superseded = store._superseded_ids()
     concepts = []
-    earliest = {('receipt_client', plain_text(screen(name))): seen for name, seen in first_clients.items()}
+    earliest = {('receipt_client', plain_text(name)): seen for name, seen in first_clients.items()}
 
     def in_window(day):
         return window['months'] is None or window['from'] <= day[:7] <= window['through']
@@ -433,24 +418,22 @@ def live_details(vault, state, store, window, first_clients):
         if not day:
             continue
         if is_distilled_note(source) and in_window(day):
-            concepts.append({'date': day, 'title': plain_text(screen(_list_title(record))), 'source': source})
+            concepts.append({'date': day, 'title': plain_text(_list_title(record)), 'source': source})
         tags = record.get('tags', [])
         names = [('project', record.get('project'))]
         if isinstance(tags, list):
             names.extend(('tag', tag) for tag in tags)
         for kind, name in names:
             if isinstance(name, str) and name.strip():
-                key = (kind, plain_text(screen(name)))
+                key = (kind, plain_text(name))
                 if key not in earliest or (day, source) < earliest[key]:
                     earliest[key] = (day, source)
-    repeats = [dict(entry, line=screen(entry['line']))
-               for entry in repeated_rules(store, vault, state, with_evidence=True)]
     return {
         'concepts': sorted(concepts, key=lambda item: (item['date'], item['source'])),
         'first_observed': sorted(({'kind': kind, 'name': name, 'date': day, 'source': source}
                                   for (kind, name), (day, source) in earliest.items() if in_window(day)),
                                  key=lambda item: (item['date'], item['kind'], item['name'])),
-        'last_observed_rule_repeats': repeats,
+        'last_observed_rule_repeats': repeated_rules(store, vault, state, with_evidence=True),
         'basis': 'Earliest explicitly dated record among currently visible, source-verified records.',
         'rule_history': 'unavailable: retained snapshots do not establish dated monthly changes',
         'nonrecurrence': 'unavailable: local repeated-rule counts do not establish coverage of all later edits',

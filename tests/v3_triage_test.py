@@ -1,5 +1,6 @@
 """#288. Tasks, new notes and inbox scans must report errors without leaking the sources."""
 from datetime import datetime, timezone
+import importlib.util
 import io
 import json
 import os
@@ -9,15 +10,19 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-from v3_package_helpers import ScratchDirectory
+from v3_package_helpers import ROOT, ScratchDirectory
 
-SCRIPTS = Path(__file__).resolve().parents[1] / 'template/.claude/scripts'
+SCRIPTS = ROOT / 'template/.claude/scripts'
 sys.path.insert(0, str(SCRIPTS))
 import beyin_v3
 import beyin_v3_hygiene as hygiene
 import beyin_v3_triage as triage
 from beyin_v3_projections import is_distilled_note, knowledge_freshness
 from beyin_v3_sync import SyncEngine, parse
+
+SPEC = importlib.util.spec_from_file_location('triage_cli', ROOT / 'scripts/beyin_v3.py')
+cli = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(cli)
 
 
 class TriageCase(unittest.TestCase):
@@ -50,6 +55,11 @@ class TriageCase(unittest.TestCase):
 
     def digest_titles(self, days=7):
         return sorted(item['title'] for item in self.digest(days)['items'])
+
+    def command(self):
+        """(answer, exit code) of the triage command, with every date inside its window."""
+        return cli.main(['--vault', str(self.vault), '--state', str(self.state), 'triage', '--stale-days', '0',
+                         '--digest-days', '36500'], return_result=True)
 
     def inbox(self):
         return triage.scan_inbox(self.vault, self.now, self.state)
@@ -238,11 +248,12 @@ class TaskTest(TriageCase):
         task = '---\n{}status: active\nupdated_at: 2026-09-17\n---\n# Modem ' + key + '\n'
         self.note('tasks/a.md', task.format('title: Kira ' + key + '\n'))
         self.note('tasks/b.md', task.format(''))
-        self.assertEqual(self.stale_titles(), ['Kira ' + key, 'Modem ' + key])
+        titles = lambda: sorted(task['title'] for task in self.command()[0]['tasks']['stale_tasks'])
+        self.assertEqual(titles(), ['Kira ' + key, 'Modem ' + key])
         self.note('.beyin-preferences.json', '{"secret_filter": true}')
-        self.assertEqual(self.stale_titles(), ['Kira [REDACTED]', 'Modem [REDACTED]'])
+        self.assertEqual(titles(), ['Kira [REDACTED]', 'Modem [REDACTED]'])
         (self.state / 'secret-patterns.txt').write_text('abc\n', encoding='utf-8')  # too short: refused
-        self.assertEqual((self.stale_titles(), self.tasks()['status']), (['a', 'b'], 'partial'))
+        self.assertEqual((self.command()[1], self.command()[0]['message']), (1, 'invalid secret literal at line 1'))
 
     def test_a_key_in_thread_or_digest_title_is_masked_as_in_context(self):
         key_gh = 'gh' + 'p_' + 'A1b2' * 9
@@ -254,20 +265,20 @@ class TaskTest(TriageCase):
         self.note('knowledge/a.md', f'---\ntitle: API {key_gh}\ncreated_at: 2026-10-14\n---\nMetin\n')
         self.note('knowledge/b.md', f'---\ncreated_at: 2026-10-14\n---\n# Modem {custom}\n')
         # Negative control: with secret_filter off (default), raw titles stay unchanged.
-        threads_off = triage.scan_stale_threads(self.vault, self.now, state=self.state)
-        self.assertEqual([t['title'] for t in threads_off['stale_threads']], [f'Deploy {key_aws} {custom}'])
-        self.assertEqual(self.digest_titles(30), [f'API {key_gh}', f'Modem {custom}'])
+        def titles():
+            report = self.command()[0]
+            return ([topic['title'] for topic in report['threads']['stale_threads']],
+                    sorted(item['title'] for item in report['digest']['items']))
+        self.assertEqual(titles(), ([f'Deploy {key_aws} {custom}'], [f'API {key_gh}', f'Modem {custom}']))
 
         self.note('.beyin-preferences.json', '{"secret_filter": true}')
-        threads_on = triage.scan_stale_threads(self.vault, self.now, state=self.state)
-        self.assertEqual([t['title'] for t in threads_on['stale_threads']], ['Deploy [REDACTED] [REDACTED]'])
-        self.assertEqual(self.digest_titles(30), ['API [REDACTED]', 'Modem [REDACTED]'])
+        self.assertEqual(titles(), (['Deploy [REDACTED] [REDACTED]'], ['API [REDACTED]', 'Modem [REDACTED]']))
         # Damaged secret-patterns.txt fails closed for both threads and knowledge digest.
         (self.state / 'secret-patterns.txt').write_text('abc\n', encoding='utf-8')
-        threads_broken = triage.scan_stale_threads(self.vault, self.now, state=self.state)
-        self.assertEqual(threads_broken['status'], 'unavailable')
-        self.assertNotIn(key_aws, json.dumps(threads_broken))
-        self.assertEqual((self.digest_titles(30), self.digest(30)['status']), (['a', 'b'], 'partial'))
+        broken, code = self.command()
+        self.assertEqual(code, 1)
+        for secret in (key_gh, key_aws, custom):
+            self.assertNotIn(secret, json.dumps(broken))
 
     def test_the_heading_of_a_utf16_task_is_not_read(self):
         # Its `tags: [gizli]` cannot be read either, so the heading must not become text by dropping its NULs.

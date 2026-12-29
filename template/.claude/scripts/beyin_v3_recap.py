@@ -223,19 +223,6 @@ def _below_label(lines: list[str], index: int) -> list[str]:
     return [] if any(other.match(text) for other in (ITEM, CARD_FIELD, RULE, _NOT_A_STEP)) else [text]
 
 
-def _thread_secret_filter(vault: Path, state: Path | None):
-    """Mask secrets in Threads.md when secret_filter is on; invalid preferences fail closed."""
-    try:
-        from beyin_v3_preferences import read as read_preferences
-        if not read_preferences(vault)['secret_filter']:
-            return None
-    except (ImportError, OSError, ValueError):
-        pass  # invalid preferences fail closed
-    from beyin_v3_secrets import redact
-    target_state = state or vault
-    return lambda value: redact(value, target_state, preserve_status=True)[0]
-
-
 def _collect_thread_nexts(vault: Path, state: Path | None) -> tuple[list[dict], bool]:
     """Prefer Next, then the first open item, then the last plain one. Keep every item carried over by compact."""
     try:
@@ -262,16 +249,13 @@ def _collect_thread_nexts(vault: Path, state: Path | None) -> tuple[list[dict], 
         text = unicodedata.normalize('NFC', source.read_text(encoding='utf-8').lstrip('\ufeff'))
         # Re-check full frontmatter so private/untrusted Threads.md never leaks.
         try:
-            meta, body = parse(text)
+            meta, _ = parse(text)
         except Exception:
             return [], True
         if isinstance(meta, dict):
             from beyin_v3 import _untrusted, effective_visibility
             if effective_visibility(meta) not in ('public', 'internal') or _untrusted(meta):
                 return [], False
-        screen = _thread_secret_filter(vault, state)
-        if screen is not None:
-            text = text[:len(text) - len(body)] + screen(body)
     except (OSError, ValueError, UnicodeError):
         return [], True
 
@@ -352,7 +336,6 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
         from beyin_v3_lint import is_moc
         from beyin_v3_triage import _heading_title, _unfenced_thread_lines
         superseded = store._superseded_ids()
-        screen = store.task_screen()
         rows = db.execute('SELECT payload FROM records ORDER BY id').fetchall()
     except Exception:
         return [], [], True
@@ -402,10 +385,6 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
             continue
 
         title = str(record.get('title') or '').strip() or _heading_title(lines) or Path(source).stem
-        try:  # an agent reads these lines too: a key in the title is masked as in context
-            title = screen({'kind': 'task', 'title': title}).get('title') or Path(source).stem
-        except (ValueError, OSError):  # secret-patterns.txt cannot be read
-            title, incomplete = Path(source).stem, True
         # A task-update can clear the date with due_at: null while preserving a handwritten due.
         raw_due = record.get('due_at', record.get('due'))
         due_date = _parse_iso_day(iso_date_text(raw_due))

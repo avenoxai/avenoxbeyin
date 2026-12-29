@@ -851,10 +851,10 @@ class DailySummaryTest(InstalledVault):
         self.assertIn('Açık konu "Deploy [REDACTED]" için sıradaki adım: Token [REDACTED] ve [REDACTED] yenile.', pending)
         # Damaged secret-patterns.txt fails closed instead of exposing unmasked thread items.
         (self.state / 'secret-patterns.txt').write_text('abc\n', encoding='utf-8')
-        broken = self.section(self.human(), PENDING)
+        broken = self.output('recap', '--human', code=1)
         for secret in (key_aws, key_gh, custom):
             self.assertNotIn(secret, broken)
-        self.assertIn('Açık konular kontrol edilemedi.', broken)
+        self.assertIn('secret-patterns.txt', broken)
 
 if __name__ == '__main__':
     unittest.main()

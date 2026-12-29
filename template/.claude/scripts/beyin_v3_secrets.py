@@ -1331,13 +1331,41 @@ def _holds_only_masks(text, result):
 
 
 def redact(text, state, *, preserve_status=False, late=True):
-    if not isinstance(text, str):
+    if not isinstance(text, (str, dict, list)):
         raise ValueError('secret filter input must be text')
     literals = _custom_literals(state)
-    try:
-        return _redact_text(text, literals, preserve_status, late)
-    finally:
-        _found.cache_clear()
+
+    def read(value):
+        try:
+            return _redact_text(value, literals, preserve_status, late)
+        finally:
+            _found.cache_clear()
+    return read(text) if isinstance(text, str) else _redact_answer(text, read)
+
+
+# With these masked, an answer no longer leads to its note.
+_KEPT_FIELD = _pattern('(?:^|_)(?:id|sha256|hash|source|path|file|folder|dir|vault|state|ref|yol|kaynak)(?:s|lar)?$')
+
+
+@functools.lru_cache(maxsize=1024)
+def _names_a_secret(name):
+    return _redact_text(name + ': Zq7Xw9Kt2Lm4', (), False, True)[1]
+
+
+def _redact_answer(value, read, name=''):
+    """An answer about to be shown: every text in it, except the names, paths and hashes that lead to a note."""
+    if isinstance(value, dict):
+        found = {key: _redact_answer(item, read, str(key)) for key, item in value.items()}
+        return {key: item for key, (item, _) in found.items()}, sum(count for _, count in found.values())
+    if isinstance(value, (list, tuple)):
+        found = [_redact_answer(item, read, name) for item in value]
+        return [item for item, _ in found], sum(count for _, count in found)
+    if value is None or isinstance(value, bool) or _KEPT_FIELD.search(name):
+        return value, 0
+    shown, count = read(value) if isinstance(value, str) else (value, 0)
+    if not count and _names_a_secret(name) and read(f'{name}: {value}')[1]:  # `wifi_sifresi: ...` in the facts of a note
+        return '[REDACTED]', 1
+    return shown, count
 
 
 def _redact_text(text, literals, preserve_status, late):
