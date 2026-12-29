@@ -2864,9 +2864,14 @@ def _extracted_unicode(text):
 def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
     vault = Path(vault)
     found = tools()
+
+    def queued(meta):
+        status = meta.get('durum')
+        return status == 'bekliyor' or retry and (
+            status == 'hata' or status == 'cikarildi' and _page_missing(meta))
+
     targets = [find_card(vault, cid, state) for cid in card_ids] if card_ids else \
-        [c for c in cards(vault, state) if c['meta'].get('durum') == 'bekliyor' or retry and (
-            c['meta'].get('durum') == 'hata' or c['meta'].get('durum') == 'cikarildi' and _page_missing(c['meta']))]
+        [c for c in cards(vault, state) if queued(c['meta'])]
     results = []
     for card in targets:
         try:  # a sync can replace a listed card while earlier cards are extracted
@@ -2882,6 +2887,8 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
             results.append({'id': card['id'], 'durum': card['meta']['durum'],
                             'not': 'Ajan karti ayirdi; normal isleme icin once ajan-serbest kullan.'})
             continue
+        if not card_ids and not queued(meta):
+            continue  # another session handled it while we worked on earlier cards
         try:
             info = {}
             text, method, note = extract(vault, card, found, allow_audio, info, state)
