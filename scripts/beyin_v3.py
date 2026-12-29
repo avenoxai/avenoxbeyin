@@ -3432,7 +3432,7 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                     damaged.append(damaged_entry(state / 'memory.sqlite3', 'state', exc))
                     store = None
             from beyin_v3_projections import (check_instruction_conflicts, is_actionable_sync_warning, is_receipt_view_conflict,
-                                              knowledge_freshness, LAST_SYNC_WARNINGS_ROW)
+                                              knowledge_freshness, LAST_SYNC_WARNINGS_ROW, UNREADABLE_SOURCES_ROW)
 
             def freshness():
                 with nullcontext() if store is None else store._connect() as db:
@@ -3467,6 +3467,9 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 counted, source = (cli_privacy, 'cli') if newer(cli_privacy) else (hook_sync, 'hook')
                 result['sync_privacy'] = {key: counted.get(key) or 0 for key in privacy_counts(())} | {'source': source}
             newest = db_sync if newer(db_sync) else last_sync
+            if db_sync is hook_sync is None and (unread := stored_row(store, UNREADABLE_SOURCES_ROW)):
+                # An index last synced by 3.18.0 or older names only the notes that sync could not read.
+                newest = {'status': 'degraded', 'warnings': [{'source': name, 'reason': 'unreadable or invalid source'} for name in unread]}
             raw_sync_warnings = [w for w in newest.get('warnings') or [] if is_actionable_sync_warning(w)]
             sync_warning_count = max(newest.get('count', 0), len(raw_sync_warnings))
             effective_sync_status = newest.get('status')
