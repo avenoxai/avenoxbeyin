@@ -141,7 +141,7 @@ def _automated(harness, payload):
         return ((os.environ.get('CLAUDE_CODE_ENTRYPOINT', '') == 'sdk-cli'
                  or os.environ.get('CLAUDE_CODE_SESSION_ATTENDED', '').lower() in ('0', 'false'))
                 and not _remote_control(payload))
-    return False
+    return harness == 'pi' and payload.get('one_shot') is True  # its extension sends it at Stop
 
 
 def _receipt_opt_out(state, raw):

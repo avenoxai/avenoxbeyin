@@ -271,3 +271,12 @@ class AgentNoteGatesTest(fixtures.AgentFiles):
         expected = {relative: 'untrusted' for relative in marked}
         expected.update({'web/sade.md': 'vault-data', clipped_path: 'untrusted'})
         self.assertEqual(labels, expected)
+
+    def test_frontmatterless_projection_note_is_refused_in_read_and_search(self):
+        job = self.running()
+        self.note('Pano.md', '# Pano\n\n<!-- beyin-field:durum -->\nGIZLI_YANSITMA_KANARYA\n<!-- /beyin-field -->\n')
+        self.note('Acik.md', '# Acik\n\nGIZLI_YANSITMA_KANARYA normal not.\n')
+        with self.assertRaisesRegex(ValueError, 'workspace homepages|repeat other notes'):
+            self.read(job, 'Pano.md')
+        self.assertEqual([m['path'] for m in self.search(job, 'GIZLI_YANSITMA_KANARYA')['matches']], ['Acik.md'])
+        self.assertIn('normal not.', self.read(job, 'Acik.md')['text'])

@@ -23,6 +23,7 @@ if __name__ == '__main__' and sys.path and not getattr(sys.flags, 'safe_path', F
     else:
         sys.path.append(_folder)
     del _guarded, _folder, _first
+sys.dont_write_bytecode = True  # before the first import: no __pycache__ in the vault
 import base64
 import contextlib
 import glob
@@ -53,8 +54,6 @@ except ImportError:  # an older one or none beside this file (interrupted update
 
     def remove_file(path, **_):
         Path(path).unlink(missing_ok=True)
-
-sys.dont_write_bytecode = True
 
 EVENTS = ('SessionStart', 'Stop', 'PreCompact', 'SessionEnd')
 # Edit observation for the Stop receipt reminder. No --event choice: an older bridge would refuse it.
@@ -354,6 +353,10 @@ def project_context(vault, state, project_id, project_name, budget=1200, today_i
                 else:
                     match = bool(wanted and _name_key(str(record.get('project') or '').strip()) == wanted)
                 if match:
+                    if not str(record.get('title') or '').strip():  # as recap names it
+                        from beyin_v3_triage import _heading_title
+                        record['title'] = (_heading_title(str(record.get('text') or '').splitlines())
+                                           or Path(record['source']).stem)
                     # The title too: this text goes into the session of another project.
                     title, action = (screen(dict(record, next_action=record.get(key))).get('next_action')
                                      for key in ('title', 'next_action'))
@@ -1201,7 +1204,7 @@ function runHook(_state, { hook_event_name, session_id, cwd }) {
   return new Promise((resolve) => {
     try {
       const child = execFile(bridge.python, bridge.command, { timeout: TIMEOUT, maxBuffer: 4 * 1024 * 1024, windowsHide: true,
-        env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONDONTWRITEBYTECODE: "1" } },
+        env: { ...process.env, PYTHONIOENCODING: "utf-8" } },
         (error, stdout) => {
           try {
             const text = error ? "" : JSON.parse(String(stdout || "{}"))?.hookSpecificOutput?.additionalContext

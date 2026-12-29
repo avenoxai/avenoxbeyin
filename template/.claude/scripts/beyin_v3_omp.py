@@ -96,7 +96,7 @@ function send(state, event, payload) {
     try {
       const child = execFile(PYTHON, [HOOK, "--vault", VAULT, "--state", state, "--harness", "omp"],
         { timeout: TIMEOUT, maxBuffer: 4 * 1024 * 1024, windowsHide: true,
-          env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONDONTWRITEBYTECODE: "1" } },
+          env: { ...process.env, PYTHONIOENCODING: "utf-8" } },
         (error, stdout) => {
           try {
             const text = error ? "" : JSON.parse(String(stdout || "{}"))?.hookSpecificOutput?.additionalContext
