@@ -1010,7 +1010,7 @@ def _adjudicate_candidate(cand, state):
 
 
 def _deduplicate_candidates(candidates, state):
-    from repeat_review import terms
+    from repeat_review import phrase, terms
 
     seen, accepted = {}, {}
     for cand in sorted(candidates, key=lambda c: c["status"] != "accepted"):
@@ -1020,7 +1020,7 @@ def _deduplicate_candidates(candidates, state):
         # Use the queue's vocabulary: “kontrol et” and “denetle” agree, “kontrol etme” does not.
         objects, verbs, negative = terms(cand["action"])
         signature = (cand["kind"], _normalize_text(cand["target"]), events,
-                     frozenset(objects), frozenset(verbs), negative)
+                     phrase(cand["scope"]), frozenset(objects), frozenset(verbs), negative)
         key = cand["author"], signature
         if events and key in seen:
             cand["status"] = "rejected"
