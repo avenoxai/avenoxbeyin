@@ -391,6 +391,8 @@ def write(vault, state, harness, session, text, *, day=None, record=None, checkp
                     separator = ('' if content.endswith(newline * 2) else
                                  newline if content.endswith(newline) else newline * 2)
                     expected = content + separator + paragraph + newline
+                    if len(expected.encode('utf-8')) > MAX_NOTE_BYTES:
+                        raise ValueError('monthly trace note is full; review it before adding more')
                     result = engine.note_edit({'source': source, 'expected_sha256': previous['sha256'],
                                                'edits': [{'old': content, 'new': expected}]})
             if result.get('status') not in ('written', 'unchanged'):
