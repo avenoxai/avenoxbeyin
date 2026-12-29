@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import importlib.util
+import itertools
 import json
 import os
 import re
@@ -662,26 +663,22 @@ def _trim_heading(text: str, pattern: re.Pattern[str]) -> str:
 
 def _shareable_rows(sources: _Sources, text: str, skipped: list[dict[str, str]]) -> str:
     """A row of knowledge/index.md repeats the title and the summary of the note it links first."""
-    def key(value):
-        return unicodedata.normalize("NFC", value).casefold().replace("i\u0307", "i").replace("ı", "i")
-
-    def fold(value):
-        return key(value).removesuffix(".md")
-
+    same = lambda value: unicodedata.normalize("NFC", value).casefold()
+    keys = same, sources.key  # "kır" names its own note before "kir"; any Turkish i counts where there is none
     notes: dict[str, list[str]] = {}
     for path in sources.vault.rglob("*.md"):
         rel = "/" + path.relative_to(sources.vault).as_posix()
         if "/." not in rel:
-            notes.setdefault(fold(path.name), []).append(rel)
+            notes.setdefault(sources.key(path.name).removesuffix(".md"), []).append(rel)
     first = re.compile(r"\[\[([^]|#\\]+)|\]\([ \t]*(?:<([^>]+)>|<?((?:\([^()]*\)|[^)])+))")
     definition = re.compile(r"\s*\[([^][]+)\]:\s*(?:<([^>]+)>|(\S+))")
-    refs = {key(m[1]): m[2] or m[3] for m in map(definition.match, text.splitlines()) if m}
+    refs = {key(m[1]): m[2] or m[3] for key in reversed(keys) for m in map(definition.match, text.splitlines()) if m}
     opens = re.compile(r"([\s>]*)(?:(#{1,6}\s)|\||(?:[-*+]|\d+[.)])\s|(?:[^\w\s>[][^\w[]*)?\[)")
     link_alone = re.compile(r"[\W\d_]*?(?:\[\[[^]]*\]\]|\[[^]]*\](?:\((?:[^()]|\([^()]*\))*\)|\[[^]]*\])?)[\W\d_]*")
     rule = re.compile(r"([-*_])(?: *\1){2,} *")
 
     def inline(m):
-        target = refs.get(key(m[2] or m[1]))
+        target = refs.get(same(m[2] or m[1])) or refs.get(sources.key(m[2] or m[1]))
         return f"](<{target}>)" if target else m[0]
 
     def plain(line):
@@ -703,9 +700,11 @@ def _shareable_rows(sources: _Sources, text: str, skipped: list[dict[str, str]])
         for link in filter(None, map(first.search, (line, plain(line)))):
             raw = link[1] or link[2] or link[3]
             # A link title and a #heading are not the name, but a name can hold their marks: the longest one that exists counts.
-            for end in (len(raw), *(m.start() for m in reversed([*re.finditer(r"""[ \t]+["'(]|[#)]""", raw)]))):
-                target = "/" + fold(unquote(raw[:end]).strip().lstrip("./"))
-                named = [rel[1:] for rel in notes.get(target.rpartition("/")[2], ()) if fold(rel).endswith(target)]
+            ends = len(raw), *(m.start() for m in reversed([*re.finditer(r"""[ \t]+["'(]|[#)]""", raw)]))
+            for end, key in itertools.product(ends, keys):
+                target = key("/" + unquote(raw[:end]).strip().lstrip("./")).removesuffix(".md")
+                named = [rel[1:] for rel in notes.get(sources.key(target).rpartition("/")[2], ())
+                         if key(rel).removesuffix(".md").endswith(target)]
                 if named:
                     blocked = blocked or next((rel for rel in named if sources.reference(sources.vault / rel) is None), None)
                     break

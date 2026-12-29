@@ -471,6 +471,17 @@ class PrivacyGateTest(WebKopruCase):
         self.assertLessEqual(set(kept_rows), set(text.splitlines()))
         self.assertEqual(reasons(info), dict.fromkeys(hidden, "index_row_blocked"))
 
+    def test_an_index_row_belongs_to_the_note_spelled_like_its_link_before_the_dotless_twin(self):
+        self.write("Klinik/kır.md", "---\nvisibility: private\n---\nx\n")
+        self.write("knowledge/concepts/kir.md", "Acik.\n")
+        shown = ("- [[kir]] açık", "- [[Kir]] açık", "- [kir] açık")
+        self.write("knowledge/index.md", "\n".join((
+            "# Bilgi dizini", *shown, "- [[kır]] KANARYA", "- [[klinik/KIR]] KANARYA", "- [kır] KANARYA",
+            "[kır]: ../Klinik/kır.md", "[kir]: concepts/kir.md")))
+        info, text = self.ozet()
+        self.assertNotIn("KANARYA", text)
+        self.assertLessEqual(set(shown), set(text.splitlines()))
+
     def test_a_heading_that_only_mentions_a_private_note_hides_nothing_but_itself(self):
         self.write("knowledge/concepts/tahlil.md", "---\nvisibility: private\n---\nx\n")
         self.write("knowledge/concepts/renk.md", "Mor.\n")
