@@ -60,3 +60,9 @@ Main değişmedi: 93e6e304561c8ff8d096506f74d6b9269a30ff8b. Yeni açık PR yok. 
 Dot/ekler-5 artık rapor arşividir; geçmişinde geri çekilen #3929 ve tamamlayıcı commit var, bütünü main'e merge etmeyin. #3861 kendi PR'ı üzerinden Echo tarafından ayrı değerlendirilebilir. Yeni uygun PR gelirse güncel main'den temiz dot/ekler-6 açılır; yeni iş yokken dal açılmaz. Diğer önceki bıraklar aynı head'de açık. Yeni test/ürün kodu yok.
 
 Toplam 97 karar, 42 kabul (41 main, 1 açık), 55 bırak.
+
+## 29 Aralık 17:00 UTC kontrolü
+
+Main aca89af29e26e03a54d65b23a74f3434f84791c5. #3861 GitHub'da birleşti; katkıcının önceki head'i a06638c2d1a34f6450760acff97b2f6be32587e1. Önceki bırak kararlarındaki #3888, #3889, #3900, #3930 da Echo tarafından aynı main commit'inde birleştirilmiş görünüyor; ayrı kararlar, Dot kabul sayısını değiştirmez. #3929 geri çekilmiş ve kapalı; bu dal arşiv ve bütün olarak merge edilmemeli. #3933–3936 çekirdek/test/docs kapsamı. Yeni uygun ekler PR'ı ve yeni test çalışması yok. Yeni uygun katkı gelirse güncel main'den temiz dot/ekler-6.
+
+Toplam 97 karar, 42 kabul (42 main, 0 açık), 55 bırak.
