@@ -1419,7 +1419,7 @@ def set_mode(vault, mode=None, enable=(), disable=(), provider=None, laya=None):
         try:
             supplied[name] = _model_block(spec, dict(supplied.get(name, {}), **options))
         except ValueError as exc:
-            if str(exc) != 'credential_in_setting':
+            if str(exc) not in ('credential_in_setting', 'endpoint_invalid'):
                 raise ValueError(name + '_model_invalid' if set(options) == {'model'} else 'config_invalid') from None
             if not disabling: raise
         options = {}

@@ -444,6 +444,20 @@ class ReceiptTest(LearningCase):
         self.assertTrue(self.ledger.read_bytes().startswith(before))
         self.assertEqual((len(self.texts('here')), len(self.texts('there'))), (3, 1))
 
+    def test_turkish_dotted_i_source_resolution_and_privacy_keep_dotless_i_distinct(self):
+        self.note('İletişim/not.md', '# İletişim\n')
+        self.note('İletişim/gizli.md', '---\nvisibility: private\n---\n# Gizli\n')
+        self.note('kir.md', '# Kir\n')
+        self.cli('sync')
+        self.stage('turkish', 'İletişim dersi', 'İletişim/not.md', vault=self.vault)
+        self.stage('turkish', 'Kir dersi', 'kir.md', vault=self.vault)
+        # Dotted İ/i matches across case; dotless ı (kır.md) stays distinct from i (kir.md).
+        self.assertEqual(learning.resolve_candidates(self.state, 'turkish', sources=['iletişim/not.md'], vault=self.vault), 1)
+        self.assertEqual(learning.resolve_candidates(self.state, 'turkish', sources=['kır.md'], vault=self.vault), 0)
+        self.assertEqual(self.texts('turkish'), ['Kir dersi'])
+        self.assertIn(learning._source_key('iletişim/gizli.md'), learning._hidden_sources(self.state, ['iletişim/gizli.md']))
+        self.assertEqual(learning._hidden_sources(self.state, ['kır.md']), set())
+
     def test_the_session_variable_of_a_client_joins_a_candidate_and_its_receipt(self):
         for variable, harness, thread in (('CLAUDE_CODE_SESSION_ID', 'claude', '123e4567-e89b-12d3-a456-426614174000'),
                                           ('CODEX_THREAD_ID', 'codex', 'synthetic-codex-thread'),

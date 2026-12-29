@@ -24,8 +24,8 @@ from beyin_v3 import (
     _status_value,
     _status_word,
     _trusted_record,
-    _link_fold,
     _link_keys,
+    _scope_key,
     RECENCY_ALIASES,
     RETIRED_STATUSES,
     iso_date_text,
@@ -149,7 +149,7 @@ def _link_keys_from_body(body: str, rel_path: str) -> tuple[tuple[bool, str], ..
     """
     keys = []
     for raw, key in _link_keys({'text': body, 'source': rel_path}):
-        folded = _link_fold(key)
+        folded = _scope_key(key).removesuffix('.md')
         if folded:
             keys.append((raw.startswith('[['), folded))
     return tuple(dict.fromkeys(keys))
@@ -164,7 +164,7 @@ def _resolve_links(pool: list[dict]) -> None:
     """
     by_path, by_name = {}, {}
     for c in pool:
-        key = _link_fold(c['path'])
+        key = _scope_key(c['path']).removesuffix('.md')
         by_path[key] = c['path']
         by_name.setdefault(key.rsplit('/', 1)[-1], []).append((key, c['path']))
     for c in pool:
@@ -620,9 +620,9 @@ def audit_memory(
 
         # Find or construct target candidate. macOS and Windows open a note typed in another letter case
         # or Unicode form: it is the scanned note under its disk name, not a copy of it.
-        target_key = _link_fold(target_rel)
+        target_key = _scope_key(target_rel)
         for c in candidates:
-            if c['path'] == target_rel or (_link_fold(c['path']) == target_key and
+            if c['path'] == target_rel or (_scope_key(c['path']) == target_key and
                                            os.path.samefile(vault / c['path'], target_path)):
                 target_candidate, target_rel = c, c['path']
                 break
