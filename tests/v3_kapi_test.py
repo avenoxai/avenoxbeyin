@@ -1485,6 +1485,38 @@ class UpdateNoticeTest(InstalledBase):
         self.assertEqual([step['id'] for step in result['after_update_steps']], ['hep'])
         self.assertEqual((self.vault / '.beyin-version').read_text(encoding='utf-8').strip(), '3.0.1')
 
+    def test_utf8_bom_registry_and_install_record_keep_links_and_owner_guard(self):
+        other_vault = self.root / 'Diğer Kasa'
+        other_vault.mkdir()
+        (other_vault / '.beyin-runtime.json').write_text('{}', encoding='utf-8')
+        link_root = self.root / 'app'
+        link_root.mkdir()
+        registry = self.state / kapi.REGISTRY
+        record = self.state / kapi.RECORD
+        reg_raw = json.dumps({'schema': 1, 'vault': str(other_vault),
+                              'links': [{'id': 'prj_' + 'a' * 24, 'project': 'app',
+                                         'root': str(link_root), 'fs_id': [1, 1]}]}).encode('utf-8')
+        rec_raw = json.dumps({'schema': 1, 'vault': str(other_vault), 'hooks': {}, 'skills': {}}).encode('utf-8')
+
+        registry.write_bytes(b'\xef\xbb\xbf' + reg_raw)
+        record.write_bytes(b'\xef\xbb\xbf' + rec_raw)
+        links, error = kapi._read_registry(self.state)
+        self.assertIsNone(error)
+        self.assertEqual(len(links), 1)
+        self.assertEqual(kapi._stored_vault(self.state, kapi.REGISTRY), str(other_vault))
+        self.assertEqual(kapi._stored_vault(self.state, kapi.RECORD), str(other_vault))
+        with self.assertRaises(kapi.KapiError) as caught:
+            kapi.owner_guard(self.vault, self.state)
+        self.assertEqual(caught.exception.code, 'other_vault')
+        self.assertEqual(kapi._read_record(self.state)['vault'], str(other_vault))
+
+        registry.write_bytes(b'\xef\xbb\xbf' * 2 + reg_raw)
+        record.write_bytes(b'\xef\xbb\xbf' * 2 + rec_raw)
+        self.assertEqual(kapi._read_registry(self.state), ([], 'unreadable'))
+        with self.assertRaises(kapi.KapiError) as caught:
+            kapi._read_record(self.state)
+        self.assertEqual(caught.exception.code, 'unreadable')
+
 
 @unittest.skipUnless(os.environ.get('BEYIN_TEST_PENCERE') == '1', 'opens a real window; set BEYIN_TEST_PENCERE=1')
 class RealWindowTest(unittest.TestCase):
