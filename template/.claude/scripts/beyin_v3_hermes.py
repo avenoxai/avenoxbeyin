@@ -530,7 +530,7 @@ def plan_plugin(vault, state):
         '"""Hermes plugin shim for Beyin V3; the implementation lives in the vault."""\n'
         "import importlib.util, os\n"
         "from pathlib import Path\n\n"
-        f"VAULT = Path(os.environ.get('BEYIN_VAULT') or {str(vault)!r})\n\n\n"
+        f"VAULT = Path(os.environ.get('BEYIN_VAULT') or {str(vault)!r}).expanduser()\n\n\n"
         "def register(ctx):\n"
         "    module_path = VAULT / '.claude/scripts/beyin_v3_hermes.py'\n"
         "    if not module_path.is_file():\n"

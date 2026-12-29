@@ -117,6 +117,22 @@ class AddItemsTest(YakalaCase):
         self.assertEqual(yakala._section(self.add(note)['body'], 'Secim'), '> ' + note)
         self.assertRaisesRegex(ValueError, 'Yakalanacak bir sey yok', self.add, '')
 
+    def test_text_starting_with_url_stays_text_and_uppercase_or_padded_links_capture(self):
+        # Negative control: a single-token local or invalid URL is still refused as a URL.
+        self.refuse('yerel IP', 'HTTPS://127.0.0.1/gizli')
+        for note in ('https://example.org/yazi buradaki fikri not et', 'https://example.org/yazi\nikinci satir'):
+            with self.subTest(note=note):
+                card = self.add(note)
+                self.assertEqual(card['meta']['kaynak_turu'], 'metin')
+                self.assertEqual(yakala._section(card['body'], 'Secim'), yakala._quote(note))
+        card = self.add('  HTTPS://example.org/ilk  ', '  HTTP://example.org/ikinci  ')
+        self.assertEqual(card['meta']['kaynak_turu'], 'makale')
+        self.assertEqual(card['meta']['url'], 'HTTPS://example.org/ilk')
+        self.assertEqual(card['meta']['ek_urller'], ['HTTP://example.org/ikinci'])
+        card = self.add('https://example.org/yazi bunu oku', 'https://example.org/iki')
+        self.assertEqual((card['meta']['url'], yakala._section(card['body'], 'Secim')),
+                         ('https://example.org/iki', '> https://example.org/yazi bunu oku'))
+
     def test_send_to_shows_the_refusal_because_pythonw_has_no_console(self):
         folder = self.root / 'Tez'
         folder.mkdir()

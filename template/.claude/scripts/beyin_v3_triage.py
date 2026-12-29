@@ -462,16 +462,16 @@ def _bullet_topics(lines):
 
 
 def _heading_word(label):
+    from beyin_v3_companion import _CLOSED_THREADS
+    closed = _CLOSED_THREADS.match('## ' + unicodedata.normalize('NFC', label).strip())
     label = fold(label).strip()
     word = re.search(r'[^\W\d_](?:\S*[^\W\d_])?', label)
-    # "Aktif olmayan konular" and a crossed out heading hold what is no longer open.
-    if label.startswith('~~') or word and re.match(r'(?:aktif|acik)\W+(?:olmayan|degil)', label[word.start():]):
+    # The opening does not know these: previous, archive, "Aktif olmayan konular" and a crossed out heading.
+    if closed or label.startswith('~~') or word and re.match(
+            r'onceki|arsiv|(?:aktif|acik)\W+(?:olmayan|degil)', label[word.start():]):
         return 'kapali'
     word = word[0] if word else ''
     return 'active' if word.startswith('aktif') or word in ('acik', 'open') else word
-
-
-_CLOSED_SECTIONS = ('closed', 'kapan', 'kapal', 'onceki', 'arsiv')
 
 
 def _active_sections(lines):
@@ -485,7 +485,7 @@ def _active_sections(lines):
             section = []
             level, label = heading
             word = _heading_word(label)
-            active = word == 'active' if level == 2 else not word.startswith(_CLOSED_SECTIONS)
+            active = word == 'active' if level == 2 else word != 'kapali'
         elif active:
             section.append((line, heading))
     yield section
@@ -601,7 +601,7 @@ def _active_thread_count(lines):
     named = any(word == 'active' and not line.startswith('# ') for line, word in zip(lines, words))
     active, inside = [], not named
     for line, word in zip(lines, words):
-        closed = (word or '').startswith(_CLOSED_SECTIONS)
+        closed = word == 'kapali'
         # A file title or `# Notes` changes nothing.
         if word is not None and (closed or word == 'active' or not line.startswith('# ')):
             inside = word == 'active' if named else not closed

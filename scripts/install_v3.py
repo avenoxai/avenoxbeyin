@@ -530,7 +530,9 @@ def codex_hooks_enabled(text):
     if found:
         section, stop = found
         body = text[section.end():stop]
-        body = re.sub(r"(?m)^hooks\s*=.*$", "hooks = true", body) if re.search(r"(?m)^hooks\s*=", body) else "\nhooks = true\n" + body
+        body, found = re.subn(r"(?m)^([ \t]*)hooks\s*=.*$", r"\1hooks = true", body)
+        if not found:
+            body = "\nhooks = true\n" + body
         edited = text[:section.end()] + body + text[stop:]
     elif before is not None and "features" in before:
         # Dotted keys belong before any table. Verify the edit below, including for inline tables.
@@ -1441,7 +1443,7 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
                                   guard=harness == "claude")
         opening_limits = [h.get("additionalContextLimit")
                           for group in hooks.get("SessionStart", []) for h in group.get("hooks", [])
-                          if h.get("command") in (posix, windows)]
+                          if h.get("command") in (posix, windows, *previous)]
         clean_hooks(name, hooks, slots)
         for event in ("SessionStart", "UserPromptSubmit", "Stop", "PostToolUse", "PreCompact", "SessionEnd"):
             timeout = 3 if event == "SessionEnd" else (20 if os.name == "nt" else 5)
@@ -1581,7 +1583,7 @@ Before cloning, installing or building code check that the target is outside the
             if original_bytes is not None:
                 if managed.comparable(outside) == managed.comparable(original_bytes.decode("utf-8", errors="replace")):
                     cleaned = original_bytes
-            elif item and (not outside.strip() or name == "CLAUDE.md" and outside.strip() == "@AGENTS.md"):
+            elif item and (managed.blank(outside) or name == "CLAUDE.md" and outside.replace("\ufeff", "").strip() == "@AGENTS.md"):
                 cleaned = None  # V3 made the file; one it only found is never deleted
             if cleaned != current_bytes:
                 planned[name] = cleaned
@@ -1600,7 +1602,7 @@ Before cloning, installing or building code check that the target is outside the
                 item = manifest["files"].get(name)
                 outside = re.sub(r"\n*" + AGENTS_BLOCK.pattern, "", text, flags=re.S | re.M)
                 # Absent, or the block-only file an earlier install created (an edited block still conflicts below).
-                if held(path) is None or (item is not None and item["original"] is None and not outside.strip()):
+                if held(path) is None or (item is not None and item["original"] is None and managed.blank(outside)):
                     add(name, managed.CLAUDE_IMPORT)
                     continue
                 if managed.AGENTS_IMPORT.search(outside):

@@ -24,11 +24,12 @@ from beyin_v3 import (
     _status_value,
     _status_word,
     _trusted_record,
-    _link_fold,
     _link_keys,
+    _scope_key,
     RECENCY_ALIASES,
     RETIRED_STATUSES,
     iso_date_text,
+    inside_nested_checkout,
     resolve_supersedes,
     STOPWORDS,
     _strict_terms,
@@ -148,7 +149,7 @@ def _link_keys_from_body(body: str, rel_path: str) -> tuple[tuple[bool, str], ..
     """
     keys = []
     for raw, key in _link_keys({'text': body, 'source': rel_path}):
-        folded = _link_fold(key)
+        folded = _scope_key(key).removesuffix('.md')
         if folded:
             keys.append((raw.startswith('[['), folded))
     return tuple(dict.fromkeys(keys))
@@ -163,7 +164,7 @@ def _resolve_links(pool: list[dict]) -> None:
     """
     by_path, by_name = {}, {}
     for c in pool:
-        key = _link_fold(c['path'])
+        key = _scope_key(c['path']).removesuffix('.md')
         by_path[key] = c['path']
         by_name.setdefault(key.rsplit('/', 1)[-1], []).append((key, c['path']))
     for c in pool:
@@ -395,7 +396,8 @@ def scan_audit_candidates(vault: Path, state: Path | None = None) -> list[dict]:
         dirs[:] = [d for d in dirs
                    if not (d.startswith('.') or fold(d) in SYSTEM_EXCLUDED_DIRS
                            or _LEADING_NON_LETTERS.sub('', fold(d)) in _ARCHIVE_TEMPLATE_DIRS
-                           or sensitive_excluded(d) or is_index_excluded(d, at_root=at_root))]
+                           or sensitive_excluded(d) or is_index_excluded(d, at_root=at_root)
+                           or os.path.lexists(root_path / d / '.git'))]  # a checkout, left out as sync does
 
         for f in files:
             # A hidden .note is skipped like the cap scan skips it.
@@ -618,9 +620,9 @@ def audit_memory(
 
         # Find or construct target candidate. macOS and Windows open a note typed in another letter case
         # or Unicode form: it is the scanned note under its disk name, not a copy of it.
-        target_key = _link_fold(target_rel)
+        target_key = _scope_key(target_rel)
         for c in candidates:
-            if c['path'] == target_rel or (_link_fold(c['path']) == target_key and
+            if c['path'] == target_rel or (_scope_key(c['path']) == target_key and
                                            os.path.samefile(vault / c['path'], target_path)):
                 target_candidate, target_rel = c, c['path']
                 break
@@ -634,6 +636,8 @@ def audit_memory(
             is_index_excluded = _index_excluded_predicate(state, vault)
             if any(is_index_excluded(part, at_root=(i == 0)) for i, part in enumerate(parts[:-1])):
                 raise ValueError("audit target is in an index-excluded folder")
+            if inside_nested_checkout(vault, target_path):
+                raise ValueError("audit target is inside a nested git repository")
             checked = _auditable(given, target_rel)
             if checked is None:
                 raise ValueError("audit target is private, untrusted, retired, generated, a symlink or unreadable")

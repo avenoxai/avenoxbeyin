@@ -461,6 +461,22 @@ class ProjectOfFolderOrQuestionTest(ScopeFixture):
         if not tried:
             self.skipTest('this volume tells letter case and Unicode forms apart')
 
+    def test_external_folder_resolves_turkish_dotted_i_and_keeps_dotless_i_distinct(self):
+        self.folder('\U0001f3f0 300-Projects/İzmir', '\U0001f3f0 300-Projects/kir')
+        self.assertEqual(self.active(self.outside('kod/izmir')), 'İzmir')
+        self.assertEqual(self.active(self.outside('kod/İZMİR')), 'İzmir')
+        # Dotless ı stays distinct from i.
+        self.assertIsNone(self.active(self.outside('kod/kır')))
+        # Ambiguous siblings differing only by Turkish İ/i resolve only on exact spelling.
+        try:
+            self.folder('\U0001f3f0 300-Projects/izmir')
+        except OSError:
+            return
+        if len([entry for entry in (self.vault / '\U0001f3f0 300-Projects').iterdir()
+                if entry.name in ('İzmir', 'izmir')]) == 2:
+            self.assertEqual(self.active(self.outside('kod/izmir')), 'izmir')
+            self.assertIsNone(self.active(self.outside('kod/İZMİR')))
+
     def test_symlink_loop(self):
         loop = self.folder('projects/dongu')
         try:

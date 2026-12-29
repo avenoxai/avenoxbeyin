@@ -544,7 +544,8 @@ def _receipt_sources_allowed(sources: _Sources, record: dict[str, object]) -> bo
             continue
         source = _safe_rel_md_path(vault, ref)
         if source is None and isinstance(ref, str) and not ref.lower().endswith(".md") and (vault / ref).is_file():
-            if (core["beyin_v3"].sensitive_source(ref) or sources.local_only(ref)
+            if (".." in Path(ref).parts or _has_link_in_chain(vault, vault / ref)  # it may lead to an excluded file
+                    or core["beyin_v3"].sensitive_source(ref) or sources.local_only(ref)
                     or core["beyin_v3_index"].path_excluded(ref, *_load_excluded_dirs(sources)[0])):
                 return False
             continue

@@ -1502,7 +1502,7 @@ def _redact_secrets(text, literals, preserve_status, collect=None, *, prepared=N
     if basic_spans:
         result, matches = _restore_original(result, basic_spans, collect)
         count += matches
-    literal_probe = basic if not basic_spans else None
+    literal_probe, spans = basic if not basic_spans else None, []
     for literal in literals:
         normalized = _without_format(literal, kept=kept)
         if (len(normalized) >= 4 and '[REDACTED]' not in normalized
@@ -1511,18 +1511,19 @@ def _redact_secrets(text, literals, preserve_status, collect=None, *, prepared=N
                 literal_probe = _prepare(result, kept)
             # The literal as written too: its last letter may stand before a mark in the text.
             pattern = re.compile(re.escape(normalized) + '|' + re.escape(literal))
-            result, matches = _redact(result, (pattern,), collect=collect, prepared=literal_probe)
+            for reading, positions in _readings(result, literal_probe):
+                spans += _token_spans(reading, positions, (pattern,))
         else:
             # Unsafe normalized values must retain only their original exact match.
-            matches = result.count(literal)
-            if matches:
-                if collect is not None:
-                    collect([(m.start(), m.end(), '[REDACTED]')
-                             for m in re.finditer(re.escape(literal), result)])
-                result = result.replace(literal, '[REDACTED]')
-        if matches:
-            literal_probe = None
+            spans += _token_spans(result, range(len(result)), (re.compile(re.escape(literal)),))
+    if spans:  # at once: a short literal masked first would leave the rest of a longer one readable
+        result, matches = _restore_original(result, spans, collect)
+        literal_probe = None
         count += matches
+        for literal in literals:
+            if '[REDACTED]' in literal:  # copied from an answer: the mask of another literal stands in it
+                result, matches = _redact(result, (re.compile(re.escape(literal)),), collect=collect, prepared=(result, ()))
+                count += matches
     if not late:
         return result, count
     probe = prepared[0] if prepared else text

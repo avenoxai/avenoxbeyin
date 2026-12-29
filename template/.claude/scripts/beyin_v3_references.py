@@ -66,10 +66,10 @@ def instruction_files(vault):
 
 
 def _note_index(vault):
-    """Index all suffixes for Obsidian's case-insensitive partial links."""
+    """Index all suffixes for Obsidian's case-insensitive partial links; a leading slash is the vault root."""
     keys, root = set(), len(vault.parts)
     for path in _walk(vault, skip_hidden=True):
-        full = path.parts[root:]
+        full = ('', *path.parts[root:])
         for start in range(len(full)):
             tail = _scope_key('/'.join(full[start:]))
             keys.add(tail)
@@ -116,7 +116,7 @@ def _dead(vault, source, target, index):
         if target.startswith('/'):
             local = vault / target.lstrip('/')
             if _inside(vault, local):
-                return not _exists(local)
+                return not (_exists(local) or _scope_key(target) in index)
         return inside
 
     bases = [source.parent, vault]
