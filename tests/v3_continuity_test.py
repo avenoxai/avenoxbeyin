@@ -371,6 +371,31 @@ class FollowUpTopicTest(ContinuityCase):
         self.remember('ONU kontrol et', {'records': [partial]}, now=101)
         self.assertFalse(self.resolve('Şuna da bak.')[1])
 
+    def test_linked_topic_refs_folder_never_writes_reads_or_evicts_outside(self):
+        import shutil
+        outside = self.root / 'outside-topic-refs'
+        outside.mkdir()
+        for i in range(128):
+            (outside / f'user-data-{i:03d}.json').write_text(json.dumps({'important': i}), encoding='utf-8')
+        link = self.store.state_dir / 'topic-refs'
+        if link.exists():
+            shutil.rmtree(link)
+        if os.name == 'nt':
+            import _winapi
+            _winapi.CreateJunction(str(outside), str(link))
+            self.addCleanup(lambda: link.rmdir() if os.path.lexists(link) else None)
+        else:
+            try:
+                os.symlink(outside, link, target_is_directory=True)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest('symlinks unavailable: ' + str(exc))
+            self.addCleanup(lambda: link.unlink() if os.path.lexists(link) else None)
+        delivered = self.rendered('quartz rollback switch')[1]
+        self.remember('quartz rollback switch', delivered, session='linked-sess')
+        self.assertFalse(self.resolve('bunu detaylandır', session='linked-sess')[1])
+        self.assertEqual(sorted(p.name for p in outside.iterdir()),
+                         [f'user-data-{i:03d}.json' for i in range(128)])
+
 class NoteTitleTest(ContinuityCase):
     def test_non_string_frontmatter_title_keeps_continuity_working(self):
         for number, (header, title) in enumerate((
