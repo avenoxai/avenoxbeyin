@@ -145,15 +145,15 @@ class ArchiveReuseTest(ArchiveFixture):
     def test_edit_during_prior_archive_scan_is_a_conflict_not_a_reused_backup(self):
         self.compact()
         stored = self.october.read_bytes()
-        original = compact_module._previous_backup
+        original = compact_module._archive_history
 
-        def scan_then_edit(*args):
-            found = original(*args)
+        def scan_then_edit(*args, **options):
+            found = original(*args, **options)
             with self.live.open('ab') as handle:
                 handle.write(b'CONCURRENT_EDIT\n')
             return found
 
-        with mock.patch.object(compact_module, '_previous_backup', scan_then_edit):
+        with mock.patch.object(compact_module, '_archive_history', scan_then_edit):
             result = compact_module.compact(self.vault, self.state, now=NOVEMBER)
         report = result['files']['Threads.md']
         self.assertEqual(result['status'], 'conflict')

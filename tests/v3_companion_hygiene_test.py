@@ -741,7 +741,7 @@ class HygieneCliTest(HygieneCase):
                 ('Receipt session', (skill, router)),
                 ('companion-compact', (skill,)),
                 # The block sends the agent to those steps and keeps the one rule that protects other sessions.
-                ('(not every reply, ', (installer,)),
+                ('When larger work ends (not an answer), ', (installer,)),
                 ("follow `python3 beyin.py rehber kapanis`: your own card on top of Last-Session.md, never another session's", (installer,))):
             for text in texts:
                 with self.subTest(phrase=phrase, text=text[:40]):

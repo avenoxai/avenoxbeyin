@@ -1525,9 +1525,9 @@ with locked(engine):
         def invoke(request):
             with patch.object(sys, 'stdin', io.StringIO(json.dumps(request))):
                 return cli.main(args, return_result=True)
+        self.assertEqual(invoke(self.request())[1], 0)
+        self.assertFalse((self.state / 'receipt-reminders').exists())  # no session, no marker
         with patch.object(cli, 'mark_session_edit') as mark:
-            self.assertEqual(invoke(self.request())[1], 0)
-            mark.assert_not_called()
             os.environ['CLAUDE_CODE_SESSION_ID'] = 'synthetic-note-session'
             self.assertEqual(invoke(self.request('ALPHA', 'ALPHA'))[0]['status'], 'unchanged')
             mark.assert_not_called()
@@ -1722,6 +1722,14 @@ with locked(engine):
             self.engine.note_edit({'source': '🔐 Kasa/Gizli.md', 'expected_sha256': None, 'content': '# X'})
 
 
+
+    def test_a_captured_file_outside_the_index_is_edited_without_a_false_failure(self):
+        copy = self.write('Yakala/dosyalar/rapor.md', 'Eski satır.\n'.encode())
+        request = dict(self.request('Eski', 'Yeni', 'Yakala/dosyalar/rapor.md'), idempotency_key='rapor-1')
+        self.assertEqual(self.engine.note_edit(request)['status'], 'written')
+        self.assertTrue(self.engine.note_edit(request)['idempotent'])
+        self.assertEqual(copy.read_bytes(), 'Yeni satır.\n'.encode())
+        self.assertEqual(self.engine.sync()['indexed'], 0)
 
     def run_raw(self, *args, data=None):
         return subprocess.run(self.command(*args), input=data, capture_output=True,

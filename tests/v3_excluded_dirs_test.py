@@ -372,7 +372,8 @@ class ArchiveHintTest(unittest.TestCase):
     def test_doctor_omits_excluded_trees_from_both_hints(self):
         state = Path(self.enterContext(ScratchDirectory()))
         sources = ['proje/3rdparty/SDL2/README.md', 'go/vendor/pkg/README.md']
-        records = [('📦 900-Archive/a.md', False), {'source': 'archive/b.md'}, ('archive/old.md', True), ()]
+        records = [{'source': '📦 900-Archive/a.md'}, {'source': 'archive/b.md'},
+                   {'source': 'archive/old.md', 'status': 'archived'}, {}]
         for excluded, vendors, archives in [([], ['3rdparty', 'vendor'], ['archive', '📦 900-Archive']),
             (['3RDPARTY', '📦 900-Archive'], ['vendor'], ['archive']),
             (['3rdparty', 'vendor', '📦 900-Archive', 'archive'], [], [])]:

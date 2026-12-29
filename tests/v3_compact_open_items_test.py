@@ -9,10 +9,11 @@ import os
 from pathlib import Path
 import re
 import sys
-import tempfile
 import unicodedata
 import unittest
 from unittest import mock
+
+from v3_package_helpers import ScratchDirectory
 
 ROOT = Path(os.environ.get('BEYIN_TEST_REPO', Path(__file__).resolve().parents[1]))
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -42,7 +43,7 @@ def in_topic(text):
 
 class CarryBase(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='compact-open-items-')
+        tmp = ScratchDirectory(prefix='compact-open-items-')
         self.addCleanup(tmp.cleanup)
         self.vault = Path(tmp.name).resolve() / 'vault'
         self.directory = self.vault / COMPANION

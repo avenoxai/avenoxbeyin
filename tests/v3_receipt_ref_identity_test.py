@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sqlite3
 import sys
 import unittest
 from unittest.mock import patch
@@ -562,6 +563,15 @@ class ReceiptOpeningTest(ReceiptIdentityFixture):
         self.assert_openings(visible=False)
         self.note.unlink()
         self.assert_openings(visible=False)
+
+    def test_an_opening_goes_on_without_a_receipt_while_the_index_cannot_be_asked(self):
+        from beyin_v3_hook import receipt_context
+        self.write('public', identity='live')
+        self.submit()
+        self.assertIn(SUMMARY, receipt_context(self.vault, self.state))
+        with patch.object(projections, '_rows_in', side_effect=sqlite3.OperationalError('database is locked')) as asked:
+            self.assertEqual(receipt_context(self.vault, self.state, own='synthetic'), '')
+        asked.assert_called_once()
 
     def test_openings_recheck_the_receipt_itself_before_showing_the_indexed_summary(self):
         self.write('public', identity='live')
