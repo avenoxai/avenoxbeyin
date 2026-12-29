@@ -294,6 +294,15 @@ def _structure(**fields):
     return type('Structure', (C.Structure,), {'_fields_': [(name, kind(field)) for name, field in fields.items()]})
 
 
+def _win_error():
+    import ctypes
+    return ctypes.WinError(ctypes.get_last_error())
+
+
+def _on_linux():
+    return sys.platform.startswith('linux')
+
+
 def _native_windows():
     """Whether Windows' own calls exist here: the tests also walk the Windows branches on other systems."""
     return os.name == 'nt' and sys.platform == 'win32'
@@ -938,13 +947,18 @@ MAIL_HOSTS = ('mail.google.com', 'outlook.live.com', 'outlook.office.com', 'outl
 YANDEX_MAIL = re.compile(r'mail\.yandex\.(?:com?\.)?[a-z]{2,3}')  # one host per country: .com, .com.tr, .ru
 
 
+def _site(host):
+    """A host name without the prefixes that lead to the same site."""
+    return (host or '').lower().rstrip('.').removeprefix('www.').removeprefix('m.')
+
+
 def kind_of(url=None, files=(), app=None):
     if files:
         return 'dosya'
     if not url:
         return 'mail' if app and re.search(r'mail|outlook|spark|thunderbird', app, re.I) else 'metin'
     parsed = urlparse(url)
-    host = (parsed.hostname or '').lower().rstrip('.').removeprefix('www.').removeprefix('m.')
+    host = _site(parsed.hostname)
     path = parsed.path.lower()
     if host in ('youtube.com', 'youtu.be', 'music.youtube.com'):
         return 'youtube'
@@ -975,7 +989,7 @@ def canonical(url):
         return 'gecersiz:' + url.strip()
     path = re.sub(r';jsessionid=[^/;]*', '', parts.path, flags=re.I)  # differs on every visit to the same page
     parts = parts._replace(path=_encoded(path), query=_encoded(parts.query), fragment=_encoded(parts.fragment))
-    host = (parts.hostname or '').lower().rstrip('.').removeprefix('www.').removeprefix('m.')
+    host = _site(parts.hostname)
     try:
         port = parts.port
     except ValueError:
@@ -1284,6 +1298,10 @@ def _local_only(vault, folder):
             with _new_file(ignore) as stream:
                 stream.write(b'*\n')
     return folder
+
+
+def _make_parent(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
 
 
 def _unique(path):
@@ -1783,10 +1801,10 @@ def _windows_job(allow_breakaway=False):
     kernel32 = _native('kernel32', use_last_error=True)
     job = kernel32.CreateJobObjectW(None, None)
     if not job:
-        raise ctypes.WinError(ctypes.get_last_error())
+        raise _win_error()
     limits.basic.flags = 0x2000 | (0x800 if allow_breakaway else 0)  # KILL_ON_JOB_CLOSE, explicit BREAKAWAY_OK
     if not kernel32.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
-        error = ctypes.WinError(ctypes.get_last_error())
+        error = _win_error()
         kernel32.CloseHandle(job)
         raise error
     return kernel32, job
@@ -1799,7 +1817,7 @@ def _windows_resume(pid):
     kernel32 = _native('kernel32', use_last_error=True)
     snapshot = kernel32.CreateToolhelp32Snapshot(4, 0)  # TH32CS_SNAPTHREAD
     if snapshot == ctypes.c_void_p(-1).value:
-        raise ctypes.WinError(ctypes.get_last_error())
+        raise _win_error()
     try:
         entry = thread_entry(size=ctypes.sizeof(thread_entry))
         more = kernel32.Thread32First(snapshot, ctypes.byref(entry))
@@ -1807,10 +1825,10 @@ def _windows_resume(pid):
             if entry.pid == pid:
                 thread = kernel32.OpenThread(2, False, entry.tid)  # THREAD_SUSPEND_RESUME
                 if not thread:
-                    raise ctypes.WinError(ctypes.get_last_error())
+                    raise _win_error()
                 try:
                     if kernel32.ResumeThread(thread) == 0xFFFFFFFF:
-                        raise ctypes.WinError(ctypes.get_last_error())
+                        raise _win_error()
                     return
                 finally:
                     kernel32.CloseHandle(thread)
@@ -1851,10 +1869,14 @@ def _grant_defuddle_approval(state):
            json.dumps({'schema': 1, 'approved': True, 'version': DEFUDDLE}, ensure_ascii=False))
 
 
+def _at_terminal():
+    return bool(sys.stdin and sys.stdin.isatty())
+
+
 def _prompt_defuddle_approval(state):
     with suppress(EOFError, KeyboardInterrupt, OSError, ValueError):
         # Only a terminal can grant initial consent. Never consume piped input.
-        if sys.stdin is None or not sys.stdin.isatty():
+        if not _at_terminal():
             print('Defuddle ilk onayı etkileşimli terminal gerektirir; npx çalıştırılmadı.', file=sys.stderr)
             return False
         print(f'\nYakala, web sayfalarından metin çıkarmak için "npx -y {DEFUDDLE}" paketini indirip çalıştırmak istiyor.\n'
@@ -2522,19 +2544,20 @@ def via_stdlib(url, info=None):
                     self.forms[-1]['field'] = True
 
         def handle_starttag(self, tag, attrs):
+            fields = dict(attrs)
             if tag in _BLOCKS:
                 self.parts.append(_EDGE)
             if tag == 'form':
                 self.forms.append(dict(start=len(self.parts), size=self.size, page=False, asks=False, field=False, message=False))
             if self.forms and tag == 'input':
-                self.form_field(dict(attrs))
-            elif tag == 'input' and (dict(attrs).get('type') or '').strip().lower() == 'password':
+                self.form_field(fields)
+            elif tag == 'input' and (fields.get('type') or '').strip().lower() == 'password':
                 self.login = True
-            if self.forms and not self.depth and any(key == 'data-sitekey' for key, _ in attrs):
+            if self.forms and not self.depth and 'data-sitekey' in fields:
                 self.forms[-1]['field'] = True  # a captcha box: reCAPTCHA, hCaptcha or Turnstile
-            if self.forms and not self.depth and tag == 'textarea' and not {'readonly', 'disabled'} & dict(attrs).keys():
+            if self.forms and not self.depth and tag == 'textarea' and not {'readonly', 'disabled'} & fields.keys():
                 self.forms[-1]['message'] = True  # a read-only one holds terms to accept
-            if self.forms and (tag == 'button' or tag == 'input' and (dict(attrs).get('type') or '').lower() in ('submit', 'image')):
+            if self.forms and (tag == 'button' or tag == 'input' and (fields.get('type') or '').lower() in ('submit', 'image')):
                 self.end_fields()
             if tag in ('article', 'main'):
                 self.regions += 1
@@ -3008,7 +3031,7 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
         card = dict(card, meta=meta, body=body)
         raw_write = None
         if meta.get('durum') in AGENT_CARD_BUSY:
-            results.append({'id': card['id'], 'durum': card['meta']['durum'],
+            results.append({'id': card['id'], 'durum': meta['durum'],
                             'not': 'Ajan karti ayirdi; normal isleme icin once ajan-serbest kullan.'})
             continue
         try:
@@ -3126,9 +3149,9 @@ def finish(vault, card_id, sources=(), summary=None, state=None):
     vault = Path(vault).resolve()
     with _WindowsCommitLock(vault):
         card = find_card(vault, card_id, state)
-        if card['meta'].get('durum') in AGENT_CARD_BUSY:
+        meta, body = card['meta'], card['body'].rstrip()
+        if meta.get('durum') in AGENT_CARD_BUSY:
             raise ValueError('Ajan karti ayirdi; once is durumunu incele ve ajan-serbest kullan.')
-        meta, body = dict(card['meta']), card['body'].rstrip()
         links = []
         for source in sources:
             source = str(source).replace('\\', '/')
@@ -3146,8 +3169,7 @@ def listing(vault, status=None, state=None):
         meta = card['meta']
         if status and meta.get('durum') != status:
             continue
-        rows.append({'id': card['id'], 'durum': meta.get('durum'), 'kaynak_turu': meta.get('kaynak_turu'),
-                     'baslik': meta.get('baslik'), 'url': meta.get('url'), 'ham': meta.get('ham'),
+        rows.append({'id': card['id'], **{key: meta.get(key) for key in ('durum', 'kaynak_turu', 'baslik', 'url', 'ham')},
                      **{key: meta[key] for key in ('ajan', 'ajan_isi', 'ajan_oturum', 'ajan_notu', 'ajan_sonuc') if key in meta}})
     return {'status': 'tamam', 'kartlar': rows, 'bekleyen': sum(1 for r in rows if r['durum'] == 'bekliyor')}
 
@@ -3469,13 +3491,10 @@ def _mac_ax_document(ax, window):
         if not isinstance(role, str) or not role or role == 'AXUnknown':
             raise ValueError('ax-role-unknown')  # a role-less document must not promote its iframe
         if role == 'AXWebArea':
-            rectangle = ax.bounds(element)
-            window_bounds = ax.bounds(window)
-            if not rectangle or not window_bounds:
+            page, frame = ax.bounds(element), ax.bounds(window)
+            if not page or not frame:
                 raise ValueError('ax-document-bounds')
-            if rectangle[0] < window_bounds[0] + window_bounds[2] and \
-                    rectangle[0] + rectangle[2] > window_bounds[0] and rectangle[1] < window_bounds[1] + window_bounds[3] and \
-                    rectangle[1] + rectangle[3] > window_bounds[1]:
+            if all(page[i] < frame[i] + frame[i + 2] and page[i] + page[i + 2] > frame[i] for i in (0, 1)):  # they overlap
                 found.append(element)
             continue  # do not mistake nested frame URLs for the top-level document
         queue.extend((child, depth + 1) for child in ax.children(element))
@@ -4630,7 +4649,7 @@ def window_image(context, cancel=None):
         if not hwnd:
             return None
         for kind, timeout in (('wgc', WGC_TIMEOUT), ('printwindow', PRINTWINDOW_TIMEOUT)):
-            if cancel and cancel.is_set():
+            if _cancelled(cancel):
                 return None
             if _win_foreground(context) != hwnd:
                 return None
@@ -4639,7 +4658,7 @@ def window_image(context, cancel=None):
             info = png_info(raw) if isinstance(raw, (bytes, bytearray)) else None
             if not info or info[:2] != (result.get('width'), result.get('height')):
                 continue
-            if _win_foreground(context) != hwnd or (cancel and cancel.is_set()):
+            if _win_foreground(context) != hwnd or _cancelled(cancel):
                 return None
             return dict(_temp_picture('pencere-', raw[:info[2]], *info[:2]),
                         method='WGC' if kind == 'wgc' else 'PrintWindow')
@@ -4702,7 +4721,7 @@ def _clipboard_saved(vault, number, state=None, generation=None):
         return
     with suppress(OSError):
         path = _clipboard_seen(vault, state)
-        path.parent.mkdir(parents=True, exist_ok=True)
+        _make_parent(path)
         value = dict(sequence=number, generation=generation) if generation else number
         _atomic_text(path, json.dumps(value, ensure_ascii=True))
 
@@ -4835,8 +4854,7 @@ def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt',
     P, (height, gap) = PALETTE, layout
     compact = height < 50
     name_font, detail_font, badge_font = _font(12, 'bold'), _font(11), _font(10, 'bold')
-    badge_measure = tkfont.Font(root=root, font=badge_font).measure
-    name_measure = tkfont.Font(root=root, font=name_font).measure
+    badge_measure, name_measure = _measure(root, badge_font), _measure(root, name_font)
     icons = _check_glyph_font(set(getattr(tkfont, 'families', lambda **_options: ())(root=root)))
     mark = 9 if height >= 40 else 8
 
@@ -4953,23 +4971,17 @@ RECALL_WATCH_MS = 200
 
 
 def _recall_process_alive(proc):
-    poll = getattr(proc, 'poll', None)
-    if not callable(poll):
-        return False
-    try:
-        return poll() is None
-    except OSError:
-        return False
+    with suppress(AttributeError, TypeError, OSError):
+        return proc.poll() is None
+    return False
 
 
 def _recall_starting(data, now=None):
     """A process can outlive its window during sync. Wait only until the first window appears."""
     started = data.get('_recall_started')
-    if data.get('_recall_seen') or not isinstance(started, (int, float)):
-        return False
-    if not _recall_process_alive(data.get('_recall_process')):
-        return False
-    return (time.monotonic() if now is None else now) - started < RECALL_STARTUP_GRACE
+    return (not data.get('_recall_seen') and isinstance(started, (int, float)) and
+            _recall_process_alive(data.get('_recall_process')) and
+            (time.monotonic() if now is None else now) - started < RECALL_STARTUP_GRACE)
 
 
 def _find_recall_window(pid, user32=None):
@@ -5149,7 +5161,7 @@ LINUX_BROWSERS = {
 
 def _linux_x11_session():
     """Never mistake an XWayland DISPLAY for the whole desktop's foreground/pointer."""
-    return (sys.platform.startswith('linux') and bool(re.fullmatch(r':\d+(?:\.\d+)?', os.environ.get('DISPLAY', ''))) and
+    return (_on_linux() and bool(re.fullmatch(r':\d+(?:\.\d+)?', os.environ.get('DISPLAY', ''))) and
             os.environ.get('XDG_SESSION_TYPE', '').lower() == 'x11' and not os.environ.get('WAYLAND_DISPLAY'))
 
 
@@ -5551,7 +5563,7 @@ def _linux_browser_snapshot():
 
 @_reader
 def _linux_reader_main(kind, request):
-    if not sys.platform.startswith('linux') or kind != 'browser' or request != {}:
+    if not _on_linux() or kind != 'browser' or request != {}:
         raise ValueError('request-browser')
     return _linux_browser_snapshot()
 
@@ -5586,9 +5598,13 @@ LINUX_CONCEALED_TYPES = frozenset({'x-kde-passwordManagerHint'})
 WIN_CONCEALED_FORMATS = ('ExcludeClipboardContentFromMonitorProcessing', 'Clipboard Viewer Ignore')
 
 
+def _wayland_paste():
+    return _which('wl-paste') if os.environ.get('WAYLAND_DISPLAY') else None
+
+
 def _linux_clipboard_targets():
     """Return a read command and available formats. xsel cannot list them."""
-    tool = _which('wl-paste') if os.environ.get('WAYLAND_DISPLAY') else None
+    tool = _wayland_paste()
     if tool:
         listing, read = [tool, '--list-types'], [tool, '--no-newline', '--type']
     else:
@@ -5630,7 +5646,7 @@ def _clipboard_concealed(root=None):
     """Look for password manager opt-outs, including on the Tk clipboard fallback."""
     if sys.platform == 'darwin':
         return bool(MAC_CONCEALED_TYPES & _mac_pasteboard_types())
-    if sys.platform.startswith('linux'):
+    if _on_linux():
         targets = _linux_clipboard_targets()
         offered = (targets[1] if targets else set()) or _tk_clipboard_targets(root)
         return bool(LINUX_CONCEALED_TYPES & offered)
@@ -5685,7 +5701,7 @@ def linux_context():
 def gather_context():
     if sys.platform == 'darwin':
         return mac_context()
-    if sys.platform.startswith('linux'):
+    if _on_linux():
         return linux_context()
     if os.name == 'nt':
         return windows_context()
@@ -5864,9 +5880,11 @@ def _preview_photo(root, picture, scale):
     data = _checked_png(picture)
     if data is None:
         return None
+    def scaled(*sizes):
+        return [max(1, int(size * scale)) for size in sizes]
     image = None
     if scale < 1 and os.name == 'nt':
-        width, height = max(1, int(picture['width'] * scale)), max(1, int(picture['height'] * scale))
+        width, height = scaled(picture['width'], picture['height'])
         small = _win_resize_png(data, width, height)
         info = png_info(small)
         if info and info[:2] == (width, height):
@@ -5879,7 +5897,7 @@ def _preview_photo(root, picture, scale):
         if scale >= 2:
             image = image.zoom(2)
         elif scale < 1:
-            width, height = max(1, int(fw * scale)), max(1, int(fh * scale))
+            width, height = scaled(fw, fh)
             best = (1, max(2, -(-fw // width), -(-fh // height)))
             for up in (2, 3):
                 if up * up * fw * fh > 16_000_000:  # keep the intermediate image's memory bounded
@@ -5971,7 +5989,7 @@ def _font(size, weight='normal'):
 
 
 def _serif(size, weight='normal'):
-    family = 'DejaVu Serif' if sys.platform.startswith('linux') else 'Georgia'
+    family = 'DejaVu Serif' if _on_linux() else 'Georgia'
     return (family, size, weight)
 
 
@@ -6024,12 +6042,16 @@ def _label(canvas, x, y, text, color, font, anchor='w', room=None):
                               fill=PALETTE[color], font=font)
 
 
-def _fit(canvas, text, font, width):
+def _measure(root, font):
     import tkinter.font as tkfont
+    return tkfont.Font(root=root, font=font).measure
+
+
+def _fit(canvas, text, font, width):
     fonts = canvas.__dict__.setdefault('_fit_fonts', {})  # dies with its canvas, never shared between Tk roots
     if font not in fonts:  # building a Font is the expensive part; one per window and description
-        fonts[font] = tkfont.Font(root=canvas, font=font)
-    measure = fonts[font].measure
+        fonts[font] = _measure(canvas, font)
+    measure = fonts[font]
     if measure(text) <= width:
         return text
     low, high = 0, len(text)  # longest prefix that fits with the ellipsis
@@ -6217,7 +6239,7 @@ def _win_clipboard_payload():
 def _linux_image_payload(limit=IMAGE_LIMIT):
     """Read at most `limit` Wayland PNG bytes; stop a stalled or oversized clipboard owner."""
     import selectors
-    tool = _which('wl-paste') if os.environ.get('WAYLAND_DISPLAY') else None
+    tool = _wayland_paste()
     if not tool:
         return None
     process = None
@@ -6254,7 +6276,7 @@ def _linux_image_payload(limit=IMAGE_LIMIT):
 
 
 def _clipboard_payload():
-    return _linux_image_payload() if sys.platform.startswith('linux') else None
+    return _linux_image_payload() if _on_linux() else None
 
 
 def _windows_clipboard(cancel=None):
@@ -6300,9 +6322,8 @@ def _image_thumb(root, image, box=(112, 54)):
 
 
 def _chip(canvas, root, x, y, text):
-    import tkinter.font as tkfont
     font = _font(10, 'bold')
-    width = tkfont.Font(root=root, font=font).measure(text) + 18
+    width = _measure(root, font)(text) + 18
     box = _round_rect(canvas, x, y - 11, x + width, y + 11, 8, fill=PALETTE['chip'], outline='')
     label = canvas.create_text(x + width / 2, y, text=text, fill=PALETTE['chip_text'], font=font)
     return box, label, x + width + 12
@@ -6381,7 +6402,7 @@ def _tool_text(command):
 
 
 def _wl_paste():
-    tool = _which('wl-paste') if os.environ.get('WAYLAND_DISPLAY') else None
+    tool = _wayland_paste()
     # Without --type text wl-paste hands over whatever is offered, image bytes included.
     return _tool_text([tool, '--no-newline', '--type', 'text']) if tool else None
 
@@ -6400,7 +6421,7 @@ def _clipboard(root):
 
 
 def _clipboard_warning():
-    if sys.platform.startswith('linux') and os.environ.get('WAYLAND_DISPLAY') and not _which('wl-paste'):
+    if _on_linux() and os.environ.get('WAYLAND_DISPLAY') and not _which('wl-paste'):
         return 'Wayland panosu icin wl-paste yok; baglanti/metin gelmeyebilir. wl-clipboard kur.'
     return None
 
@@ -6616,10 +6637,9 @@ def popup(vault, context=None, state=None, root=None, session=None):
     right = W - pad
 
     def keycap(x_right, key, label):
-        import tkinter.font as tkfont
-        label_w = tkfont.Font(root=root, font=_font(12)).measure(label)
+        label_w = _measure(root, _font(12))(label)
         _label(canvas, x_right, footer_y, label, 'soft', _font(12), anchor='e')
-        key_w = tkfont.Font(root=root, font=_font(11, 'bold')).measure(key) + 14
+        key_w = _measure(root, _font(11, 'bold'))(key) + 14
         x2 = x_right - label_w - 8
         _round_rect(canvas, x2 - key_w, footer_y - 11, x2, footer_y + 11, 6, fill=P['key'], outline=P['key_line'])
         canvas.create_text(x2 - key_w / 2, footer_y, text=key, fill=P['soft'], font=_font(11, 'bold'))
@@ -6978,7 +6998,7 @@ def _popup_fallback(vault, context, state=None):
         why = _osascript(_MAC_FALLBACK_SCRIPT, timeout=300, args=(prompt,))
         if why is None:  # Cancel, timeout or a dialog error is never an empty confirmation.
             return {'status': 'vazgecildi'}
-    elif sys.platform.startswith('linux'):
+    elif _on_linux():
         why = _linux_ask(' · '.join(filter(None, (_linux_described(url, files, text), _left_out_note(left_out)))))
         if why is None:
             return {'status': 'vazgecildi'}
@@ -7087,18 +7107,22 @@ def mac_hotkey(spec):
     return code, bits, label
 
 
-def windows_hotkey(spec):
-    """Start-menu shortcut keys accept Ctrl/Alt/Shift with a letter, digit or F-key; no Windows key."""
+def _windows_keys(spec):
     mods, key = parse_hotkey(spec)
     if 'cmd' in mods:
         raise ValueError('Windows kisayolunda Win/Cmd tusu kullanilamaz; ctrl, alt ve shift kullan')
+    return mods, key
+
+
+def windows_hotkey(spec):
+    """Start-menu shortcut keys accept Ctrl/Alt/Shift with a letter, digit or F-key; no Windows key."""
+    mods, key = _windows_keys(spec)
     if not re.fullmatch(r'[a-z0-9]|f\d{1,2}', key.lower()):
         raise ValueError('Windows kisayolunda yalniz harf, rakam ya da F tusu olabilir')
-    if len([m for m in mods if m in ('ctrl', 'alt')]) == 0:
+    if not {'ctrl', 'alt'} & set(mods):
         raise ValueError('Windows kisayolu Ctrl ya da Alt icermeli')
-    names = {'ctrl': 'CTRL', 'alt': 'ALT', 'shift': 'SHIFT'}
-    value = '+'.join([names[m] for m in mods] + [key.upper()])
-    return value, '+'.join([m.capitalize() for m in mods] + [key.upper()])
+    label = '+'.join([m.capitalize() for m in mods] + [key.upper()])
+    return label.upper(), label
 
 
 QT_MODS = {'ctrl': 0x04000000, 'alt': 0x08000000, 'shift': 0x02000000, 'cmd': 0x10000000}
@@ -7117,7 +7141,7 @@ def linux_hotkey(spec):
         name, code, accel = key.upper(), 0x01000030 + int(key[1:]) - 1, key.upper()
     else:
         raise ValueError('Linux kisayolunda yalniz harf, rakam, bosluk ya da F1-F12 tusu olabilir')
-    if not [m for m in mods if m in ('ctrl', 'alt', 'cmd')]:
+    if not {'ctrl', 'alt', 'cmd'} & set(mods):
         raise ValueError('Linux kisayolu Ctrl, Alt ya da Super icermeli')
     qt = sum(QT_MODS[m] for m in mods) + code
     kde = '+'.join([KDE_MODS[m] for m in mods] + [name])
@@ -7202,9 +7226,7 @@ def listen_mac(vault, script, keycode=11, modifiers=0x1000 | 0x800):
 
 
 def _windows_hotkey_vk(spec):
-    mods, key = parse_hotkey(spec)
-    if 'cmd' in mods:
-        raise ValueError('Windows kisayolunda Win/Cmd tusu kullanilamaz; ctrl, alt ve shift kullan')
+    mods, key = _windows_keys(spec)
     fs_modifiers = 0x4000 + sum({'alt': 1, 'ctrl': 2, 'shift': 4}[m] for m in mods)  # MOD_NOREPEAT and the keys
     if re.fullmatch(r'f\d{1,2}', key):
         return fs_modifiers, 0x6F + int(key[1:])
@@ -7411,9 +7433,8 @@ class _OwnedProcess:
             flags = options.pop('creationflags', 0) | (NO_WINDOW | 4 if native else 0)
             self.process = subprocess.Popen(command, creationflags=flags, **options)
             if native:
-                import ctypes
                 if not self.kernel.AssignProcessToJobObject(self.job, int(self.process._handle)):
-                    raise ctypes.WinError(ctypes.get_last_error())
+                    raise _win_error()
                 _windows_resume(self.process.pid)
         except BaseException:
             self.close()
@@ -7474,12 +7495,16 @@ def _parse_read_packet(raw):
         return {}
 
 
+def _cancelled(cancel):
+    return cancel is not None and cancel.is_set()
+
+
 def _process_packet(command, request, timeout, cancel=None):
     """No long-lived reader gate. A timeout/cancellation kills and reaps this one child."""
     owned = None
     try:
         data = json.dumps(request, ensure_ascii=True).encode('ascii')
-        if len(data) > WIN_MESSAGE_LIMIT or timeout <= 0 or (cancel and cancel.is_set()):
+        if len(data) > WIN_MESSAGE_LIMIT or timeout <= 0 or _cancelled(cancel):
             return {'error': 'cancelled'}
         deadline = time.monotonic() + timeout
         owned = _OwnedProcess(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -7487,8 +7512,8 @@ def _process_packet(command, request, timeout, cancel=None):
                                                            PYTHONDONTWRITEBYTECODE='1')))
         while True:
             left = deadline - time.monotonic()
-            if left <= 0 or (cancel and cancel.is_set()):
-                return {'error': 'cancelled' if cancel and cancel.is_set() else 'timeout'}
+            if left <= 0 or _cancelled(cancel):
+                return {'error': 'cancelled' if _cancelled(cancel) else 'timeout'}
             try:
                 raw, _ = owned.process.communicate(input=data, timeout=min(left, 0.05))
                 if owned.process.returncode:
@@ -8223,7 +8248,7 @@ def _collect_windows(context, vault, state, cancel=None):
         if image and snip_path(clip):
             clip = ''
         context = windows_enrich(context, cancel)
-        if cancel and cancel.is_set():
+        if _cancelled(cancel):
             return None
         copied_files = [p for p in payload.get('dosyalar', []) if not (image and snip_path(p))]
         if copied_files and not context.get('dosyalar'):
@@ -8235,7 +8260,7 @@ def _collect_windows(context, vault, state, cancel=None):
         success = True
         return dict(context=context, clip=clip, image=image, shot=shot, sequence=sequence, sources=sources)
     finally:
-        if not success or (cancel and cancel.is_set()):
+        if not success or _cancelled(cancel):
             _image_done(image)
             _image_done(shot)
 
@@ -8641,7 +8666,7 @@ def _windows_shortcut(destination, target, arguments):
     code page, so a vault under `Şifre 📥` was stored as `Sifre ??`."""
     import base64
     destination = Path(destination)
-    destination.parent.mkdir(parents=True, exist_ok=True)
+    _make_parent(destination)
     # Built in the OS temp directory: ParseName() returns null for a new 0-byte file inside a virtualized
     # folder like Start Menu\Programs. From an empty file, because the link object keeps every property
     # that is not set here (3.9.0 stored the key in the Start menu entry).
@@ -8767,7 +8792,7 @@ def _kde_active():
 def _linux_tk_python():
     """The current Python unless its Tk has no usable font: some bundled builds only know `fixed`
     and draw Unicode as escape sequences. The distribution Python may have no Tk at all."""
-    if not sys.platform.startswith('linux'):
+    if not _on_linux():
         return sys.executable
     # The engine needs Python 3.11+: an older system Python (Ubuntu 22.04 ships 3.10) must not take
     # over the window. -I keeps the probe from importing a tkinter.py out of the current folder.
@@ -8829,7 +8854,7 @@ def _hotkey_registered(vault):
     vault = str(Path(vault).resolve())
     if sys.platform == 'darwin':
         return _agent_vault() == vault
-    if sys.platform.startswith('linux'):
+    if _on_linux():
         return _desktop_owner(_desktop_file()) == vault
     if os.name == 'nt':
         return _windows_listener_link(vault).exists()
@@ -8849,7 +8874,7 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
     # Validate before anything is written, so a bad key or folder changes nothing.
     if hotkey and sys.platform == 'darwin':
         keycode, modifiers, label = mac_hotkey(key)
-    elif hotkey and sys.platform.startswith('linux'):
+    elif hotkey and _on_linux():
         kde_key, qt_key, gnome_key, label = linux_hotkey(key)
     elif hotkey and os.name == 'nt':
         win_value, label = windows_hotkey(key)
@@ -8940,7 +8965,7 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
     def copy_out():
         """The key starts a copy outside the vault: a synced folder may evict the original."""
         runner = state / 'yakala' / script.name
-        runner.parent.mkdir(parents=True, exist_ok=True)
+        _make_parent(runner)
         write_file(runner, script.read_bytes())
         return runner
 
@@ -8956,18 +8981,18 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
                  'EnvironmentVariables': {'PATH': _mac_path(), 'LANG': 'en_US.UTF-8'}}
         agent = _launch_agent()
         moves_from(_agent_vault())
-        agent.parent.mkdir(parents=True, exist_ok=True)
-        _launch_log().parent.mkdir(parents=True, exist_ok=True)
+        _make_parent(agent)
+        _make_parent(_launch_log())
         _launchctl('bootout', _launch_domain() + '/' + LAUNCH_LABEL)
         write_file(agent.resolve(), plistlib.dumps(plist))
         _bootstrap_with_retry(_launch_domain(), agent)
         done['kisayol'] = label
         done['kisayol_calisiyor'] = _listener_ok()
-    elif hotkey and sys.platform.startswith('linux'):
+    elif hotkey and _on_linux():
         argv = [sys.executable, str(copy_out()), 'pencere', '--vault', str(vault)]
         entry = _desktop_file()
         moves_from(_desktop_owner(entry))
-        entry.parent.mkdir(parents=True, exist_ok=True)
+        _make_parent(entry)
         write_file(entry.resolve(), _desktop_entry(argv, vault).encode('utf-8'))  # a link into dotfiles stays one
         import shlex
         command = shlex.join(argv)
@@ -9020,7 +9045,7 @@ def uninstall(vault, state):
         _launchctl('bootout', _launch_domain() + '/' + LAUNCH_LABEL)
         remove_file(_launch_agent())
         removed.append('LaunchAgent')
-    elif sys.platform.startswith('linux') and _hotkey_registered(vault):
+    elif _on_linux() and _hotkey_registered(vault):
         remove_file(_desktop_file())
         removed.append(DESKTOP_NAME)
         desktop = _linux_desktop()
@@ -9127,6 +9152,7 @@ AGENT_CARD_BUSY = ('ajanda', 'onay-bekliyor')
 # is applied or the user releases, retries or finishes it, a late reconcile only clears its flag.
 AGENT_CARD_RESULT = {'completed': 'islendi', 'failed': 'hata', 'approval_required': 'onay-bekliyor'}
 AGENT_MAX_REQUEST = 16000
+_AGENT_BAD_RECORD = (OSError, ValueError, KeyError, TypeError)  # missing, damaged or of another shape
 AGENT_OUTPUT_LIMIT = 16 * 1024 * 1024
 
 
@@ -9159,7 +9185,7 @@ def _agent_process_identity(pid):
         finally:
             kernel.CloseHandle(handle)
     # Termux reports 'android' (Python 3.13+); its kernel serves the same procfs fields.
-    if sys.platform.startswith('linux') or sys.platform == 'android':
+    if _on_linux() or sys.platform == 'android':
         try:
             # comm (field 2) can hold spaces and parentheses; after its last `)` the start time is index 19.
             raw = Path('/proc', str(pid), 'stat').read_text(encoding='ascii', errors='replace')
@@ -9394,6 +9420,10 @@ def _agent_root(state):
     return Path(state).resolve() / 'yakala' / 'ajan'
 
 
+def _agent_queue_lock(state):
+    return _AgentFileLock(_agent_root(state) / 'queue.lock')
+
+
 def _agent_local_path(text):
     """A drive path, also with the long-path prefix (\\\\?\\C:\\...) that an MSIX Python resolves to.
 
@@ -9474,13 +9504,17 @@ def _agent_job_dir(vault, state, job_id):
     return _agent_no_links(path)
 
 
+def _agent_url_fits(value):
+    return isinstance(value, str) and len(value) <= 8192
+
+
 def _agent_extra_source_urls(values, primary=''):
     """Bound the card's selected URLs (hand-edited metadata too) before a job grants them authority."""
     if not isinstance(primary, str) or not isinstance(values, (list, tuple)) or len(values) > 63:
         raise ValueError('Ek kaynak URL listesi gecersiz veya cok buyuk.')
     result = []
     for value in values:
-        if not isinstance(value, str) or len(value) > 8192:
+        if not _agent_url_fits(value):
             raise ValueError('Ek kaynak URL alani gecersiz veya cok uzun.')
         value = _safe_source_url(value)
         if value != primary and value not in result:
@@ -9565,7 +9599,7 @@ def _agent_downloads():
                 return str(Path(result.value))
             finally:
                 _native('ole32').CoTaskMemFree(C.cast(result, C.c_void_p))
-    if sys.platform.startswith('linux'):
+    if _on_linux():
         config_home = Path(os.environ.get('XDG_CONFIG_HOME', str(Path.home() / '.config')))
         with suppress(OSError):
             for line in (config_home / 'user-dirs.dirs').read_text(encoding='utf-8').splitlines():
@@ -9798,7 +9832,7 @@ def enqueue_agent(vault, state, card_id, request, delivery_id=None, *, music=Non
 
     def answer(status, job_id, **more):
         return {'status': status, 'id': card_id, 'job_id': job_id, **more}
-    with _AgentFileLock(_agent_root(state) / 'queue.lock'):
+    with _agent_queue_lock(state):
         config = agent_settings(vault, state)  # the off switch may have changed while waiting
         if config['client'] == 'kapali':
             raise ValueError('Ajan kapali; kart yalniz kaydedildi.')
@@ -9848,7 +9882,7 @@ def enqueue_agent(vault, state, card_id, request, delivery_id=None, *, music=Non
     try:
         _agent_spawn_worker(vault, state)
     except Exception as exc:
-        with _AgentFileLock(_agent_root(state) / 'queue.lock'):
+        with _agent_queue_lock(state):
             job = _agent_load_job(vault, state, job_id)
             if job['state'] != 'queued':
                 return answer('ayni_ajan_isi', job_id, session_id=job.get('session_id'))
@@ -10424,7 +10458,7 @@ def _agent_finalize(vault, state, job):
     if terminal == 'completed':
         try:
             _agent_publish_downloads(vault, state, job, manifest)  # extends `publications`
-        except (OSError, ValueError, KeyError, TypeError) as exc:
+        except _AGENT_BAD_RECORD as exc:
             terminal = 'approval_required'
             summary = ('Indirme yayini tamamlanamadi; gercek dosyalar ve .part kayitlari korundu. ' +
                        type(exc).__name__ + ': ' + str(exc)[:500] + '\n\nAjan sonucu: ' + summary)[:4000]
@@ -10436,9 +10470,8 @@ def _agent_finalize(vault, state, job):
     lines = ['# Yakala sonuc kaydi', '', '- Durum: ' + terminal, '', summary, '', '- Kart: [[' + job['card_path'] + ']]',
              '- Istemci: ' + job['client'], '- Oturum: ' + job['session_id'], '- Is: ' + job['id'],
              '', '## Kullanici istegi', '', _quote(job['request']), '', '## Kaynak', '', job['url'] or 'Yerel kart']
-    lines += ['', '## Uretilen dosyalar', ''] + [json.dumps(item, ensure_ascii=False) for item in publications]
-    lines += ['', '## Yayin gunlugu', ''] + [json.dumps(item, ensure_ascii=False)
-                                             for item in job.get('publication_intents', [])]
+    for title, items in (('## Uretilen dosyalar', publications), ('## Yayin gunlugu', job.get('publication_intents', []))):
+        lines += ['', title, '', *(json.dumps(item, ensure_ascii=False) for item in items)]
     lines += ['', '## Notlar', ''] + ['- [[' + note + ']]' for note in notes]
     _agent_create_bytes(outcome, _dump({'tur': 'yakala-ajan-sonucu', 'visibility': 'private',
                                       'ajan_isi': job['id']}, '\n'.join(lines)).encode('utf-8'))
@@ -10715,7 +10748,7 @@ def _agent_reconcile_card(vault, state, job):
             root = Path(vault).resolve()
             original = _agent_no_links(root.joinpath(*_agent_parts(job['card_path'])))
             path = _agent_find_renamed_card(vault, state, job)
-        except (OSError, ValueError, KeyError, TypeError) as exc:
+        except _AGENT_BAD_RECORD as exc:
             _agent_log(state, 'worker', 'Kart uzlastirma bekliyor: ' + type(exc).__name__)
             return
         if path is not None:
@@ -10740,7 +10773,7 @@ def _agent_worker(vault, state):
     try:
         with _AgentFileLock(_agent_root(state) / 'worker.lock'):
             while True:
-                with _AgentFileLock(_agent_root(state) / 'queue.lock'):
+                with _agent_queue_lock(state):
                     jobs = _agent_jobs(vault, state)
                     for job in jobs:
                         if job.get('card_reconcile'):  # the loader refuses it for an active job
@@ -10811,7 +10844,7 @@ def _agent_select_client(client, as_json):
         return installed[0], 'tek-kurulu'
     if not installed:
         raise ValueError('Ajan istemcisi bulunamadi; Claude Code veya Codex CLI kur.')
-    if as_json or not sys.stdin or not sys.stdin.isatty():
+    if as_json or not _at_terminal():
         raise ValueError('Iki istemci de kurulu; --ajan claude veya --ajan codex sec.')
     try:
         answer = input('Ctrl+Enter ajani hangi istemciyi kullansin?\n'
@@ -10828,7 +10861,7 @@ def _agent_select_client(client, as_json):
 
 def _agent_ask_view(client, as_json):
     """At a person's terminal, kur asks how the agent should look; agents pass --ajan-gorunum."""
-    if client not in ('claude', 'codex') or not _agent_window_supported() or as_json or not sys.stdin or not sys.stdin.isatty():
+    if client not in ('claude', 'codex') or not _agent_window_supported() or as_json or not _at_terminal():
         return None
     answer = input('Ctrl+Enter ajani nasil calissin?\n'
                    '  1) gizli   - arka planda calisir, bitince bildirim gelir\n'
@@ -10846,7 +10879,7 @@ def _agent_waiting_cards(vault, state, jobs):
             continue
         try:
             owned.append((job, _agent_card_path(vault, job)))  # also a card left in a previous inbox
-        except (OSError, ValueError, KeyError, TypeError):
+        except _AGENT_BAD_RECORD:
             unresolved.append(job)
     if unresolved:
         try:
@@ -11015,9 +11048,9 @@ def _agent_register_toast(state, vault):
             return False
         if path.is_symlink():
             return False
-        path.parent.mkdir(parents=True, exist_ok=True)
+        _make_parent(path)
         marker = _agent_toast_marker(state)
-        marker.parent.mkdir(parents=True, exist_ok=True)
+        _make_parent(marker)
         target = Path(sys.executable).resolve(strict=True)
         script = Path(__file__).resolve(strict=True)
         arguments = subprocess.list2cmdline([str(script), '--vault', str(vault), 'ajan'])
@@ -11470,6 +11503,10 @@ def _agent_read_text(path, limit=_AGENT_NOTE_BYTES):
     return data.decode('utf-8-sig', 'strict')
 
 
+def _agent_read_json(path, limit=_AGENT_NOTE_BYTES):
+    return json.loads(_agent_read_text(path, limit))
+
+
 def _agent_yaml_scalar(raw):
     """Only unambiguous scalar syntax; unsupported YAML fails closed without a YAML dependency."""
     raw = raw.strip()
@@ -11890,7 +11927,7 @@ def _agent_public_get(url, byte_limit=_AGENT_NOTE_BYTES, output=None):
     import http.client
     from urllib.parse import urljoin
 
-    if not isinstance(url, str) or len(url) > 8192:
+    if not _agent_url_fits(url):
         raise ValueError('Source URL is missing or too long.')
     with _AgentTransfer(time.monotonic() + _AGENT_FETCH_SECONDS) as transfer:
         for redirect in range(6):
@@ -12271,7 +12308,7 @@ def _agent_complete(vault, state, job, status, summary, notes=(), downloads=()):
         if len(_agent_parts(filename)) != 1 or filename != item.get('staging_path'):
             raise ValueError('Completion download has an invalid staging path.')
         registered = _agent_checked_path(folder, ['download-manifests', filename + '.json'])
-        expected = json.loads(_agent_read_text(registered))
+        expected = _agent_read_json(registered)
         if item != expected:
             raise ValueError('Completion download differs from the returned descriptor.')
         path = _agent_checked_path(folder, ['downloads', filename])
@@ -12285,7 +12322,7 @@ def _agent_complete(vault, state, job, status, summary, notes=(), downloads=()):
     try:
         _agent_create_json(target, manifest)
     except FileExistsError:
-        if _agent_reparse(target) or json.loads(_agent_read_text(target)) != manifest:
+        if _agent_reparse(target) or _agent_read_json(target) != manifest:
             raise ValueError('This job already has a different completion; it cannot be replaced.')
     return {'accepted': True, 'status': 'submitted', 'requested_status': status,
             'completion_verified': False, 'job_id': job['id']}
@@ -12306,11 +12343,11 @@ def _agent_source_urls(vault, state, job):
         path = _agent_checked_path(folder, ['source-urls.json'])
     except FileNotFoundError:
         return urls
-    manifest = json.loads(_agent_read_text(path))
+    manifest = _agent_read_json(path)
     if not _agent_own_record(manifest, job) or not isinstance(manifest.get('urls'), list) or len(manifest['urls']) > 64:
         raise ValueError('Invalid source URL capabilities.')
     for value in manifest['urls']:
-        if not isinstance(value, str) or len(value) > 8192:
+        if not _agent_url_fits(value):
             raise ValueError('Invalid source URL capability.')
         _safe_source_url(value)
         if value not in urls:
@@ -12324,7 +12361,7 @@ def _agent_record_source_urls(vault, state, job, fetched):
     urls = _agent_source_urls(vault, state, job)
     manifest = {'schema': 1, 'job_id': job['id'], 'urls': urls}
     for value in [fetched['url'], *fetched.get('links', [])]:
-        if (not isinstance(value, str) or len(value) > 8192 or value in urls or len(urls) >= 64):
+        if not _agent_url_fits(value) or value in urls or len(urls) >= 64:
             continue
         _safe_source_url(value)
         urls.append(value)
@@ -12346,7 +12383,7 @@ def _agent_spend_network_call(vault, state, job):
     except FileNotFoundError:
         used = 0
     else:
-        budget = json.loads(_agent_read_text(path))
+        budget = _agent_read_json(path)
         if (not _agent_own_record(budget, job) or type(budget.get('used')) is not int or not 0 <= budget['used'] <= _AGENT_NETWORK_CALLS):
             raise ValueError('Ajan ag cagri sayaci gecersiz; ag erisimi kapatildi.')
         used = budget['used']
@@ -12397,7 +12434,7 @@ _AGENT_MUSIC_SOURCES = (
 
 def _agent_music_source(value):
     """Only a captured single-video URL, never a model-supplied search, playlist or path."""
-    if not isinstance(value, str) or len(value) > 8192:
+    if not _agent_url_fits(value):
         raise ValueError('Bu kartta desteklenen tek video baglantisi yok.')
     _safe_source_url(value)
     parsed = urlparse(value)
@@ -12680,7 +12717,7 @@ def _agent_music_cached(folder, name):
     path = _agent_no_links(folder / name)
     if not path.exists():
         return None
-    value = json.loads(_agent_read_text(path, 64 * 1024))
+    value = _agent_read_json(path, 64 * 1024)
     if not isinstance(value, dict):
         raise ValueError('Muzik sonuc onbellegi gecersiz.')
     return value
@@ -12722,7 +12759,7 @@ def _agent_music_media_url(info, platform):
         if item.get('protocol') not in (None, 'https', 'http') or item.get('fragments') or item.get('manifest_url'):
             continue
         url = item.get('url')
-        if not isinstance(url, str) or len(url) > 8192:
+        if not _agent_url_fits(url):
             continue
         try:
             parsed = _agent_music_allowed_url(url, platform)
@@ -12890,7 +12927,7 @@ def _agent_music_key(vault, state):
     info = path.stat()
     if os.name != 'nt' and (stat.S_IMODE(info.st_mode) & 0o077 or info.st_uid != os.getuid()):
         raise ValueError('Muzik anahtar dosyasi yalniz bu kullaniciya okunur olmali (0600).')
-    value = json.loads(_agent_read_text(path, 4096))
+    value = _agent_read_json(path, 4096)
     if (not isinstance(value, dict) or set(value) != {'schema', 'provider', 'protection', 'data'} or
             value.get('schema') != 1 or value.get('provider') != 'audd'):
         raise ValueError('Muzik anahtar kaydi gecersiz.')
@@ -12930,7 +12967,7 @@ def configure_agent_music(vault, state, provider='durum', key_file=None):
             raise ValueError('Anahtar giris dosyasi vault disinda olmali.')
         token = _agent_read_text(source, 1024).strip()
     else:
-        if sys.stdin is None or not sys.stdin.isatty():
+        if not _at_terminal():
             raise ValueError('Etkilesimsiz giriste vault disi --anahtar-dosyasi kullan; anahtari argv/env icine yazma.')
         import warnings
         with warnings.catch_warnings():
@@ -13283,7 +13320,7 @@ def _agent_mcp_main(vault, state, job_id):
 
 
 def release_agent_card(vault, state, card_id):
-    with _AgentFileLock(_agent_root(state) / 'queue.lock'):
+    with _agent_queue_lock(state):
         if any(job['card_id'] == card_id and job['state'] in AGENT_ACTIVE for job in _agent_jobs(vault, state)):
             raise ValueError('Is hala aktif; once ajan-devam ile durumu incele. Calisan kart serbest birakilamaz.')
         with _WindowsCommitLock(vault):
@@ -13350,7 +13387,7 @@ def _agent_batch_jobs(vault, state):
                     if job['state'] in AGENT_ACTIVE:
                         _agent_card_path(vault, job)
                     jobs.append(job)
-            except (OSError, ValueError, KeyError, TypeError) as exc:
+            except _AGENT_BAD_RECORD as exc:
                 errors.append({'kayit': entry.name, 'hata': type(exc).__name__})
     return sorted(jobs, key=lambda job: (job['created_ns'], job['id'])), errors
 
@@ -13439,7 +13476,7 @@ def _agent_batch_plan(vault, state, ids=(), request=None, use_why=False, kinds=(
                 domain != domain.strip()):
             raise ValueError('Alan adi filtresi yalniz sunucu adi olmali.')
         _safe_source_url('https://' + domain)
-        normalized_domains.add(domain.lower().rstrip('.').removeprefix('www.').removeprefix('m.'))
+        normalized_domains.add(_site(domain))
     config = agent_settings(vault, state)
     jobs, job_errors = _agent_batch_jobs(vault, state)
     all_cards, unreadable = _agent_batch_cards(vault, state)
@@ -13469,7 +13506,7 @@ def _agent_batch_plan(vault, state, ids=(), request=None, use_why=False, kinds=(
                 raise ValueError('Kartin URL alani gecersiz.')
             if source:
                 _safe_source_url(source)
-            host = (urlparse(source).hostname or '').lower().rstrip('.').removeprefix('www.').removeprefix('m.')
+            host = _site(urlparse(source).hostname)
         except ValueError as exc:
             # A Web Clipper card may hold a local or malformed address, which the worker refuses.
             if not normalized_domains:
@@ -13544,7 +13581,7 @@ def agent_batch_status(vault, state, batch_id):
             reconciles += bool(job.get('card_reconcile'))
         except FileNotFoundError:
             row.update(durum='kayit_yok', ozet='Is veya kart kaydi yok; calisma sonucu dogrulanamadi.')
-        except (OSError, ValueError, KeyError, TypeError) as exc:
+        except _AGENT_BAD_RECORD as exc:
             row.update(durum='kayit_gecersiz', ozet='Is kaydi dogrulanamadi: ' + type(exc).__name__)
         counts[row['durum']] += 1
         rows.append(row)
@@ -13597,7 +13634,7 @@ def enqueue_agent_batch(vault, state, ids=(), request=None, use_why=False, kinds
                          'kartlari ve istekleri incele, sonra --gonder --plan <plan> ver. Hicbir is gonderilmedi.')
     if not send:
         return _agent_batch_plan(vault, state, **options)[0]
-    with _AgentFileLock(_agent_root(state) / 'queue.lock'), _WindowsCommitLock(vault):
+    with _agent_queue_lock(state), _WindowsCommitLock(vault):
         plan, chosen, jobs, config = _agent_batch_plan(vault, state, **options)
         if not secrets.compare_digest(expected_plan, plan['plan']):
             raise ValueError('Onizleme plani degisti; kartlari ve ayarlari yeniden incele.')
@@ -13623,7 +13660,7 @@ def enqueue_agent_batch(vault, state, ids=(), request=None, use_why=False, kinds
         try:
             _agent_spawn_worker(vault, state)
         except Exception as exc:
-            with _AgentFileLock(_agent_root(state) / 'queue.lock'):
+            with _agent_queue_lock(state):
                 batch = _agent_batch_load(vault, state, batch_id)
                 batch['worker_error'] = 'Kuyruk uyandirilamadi; kayitli isler korundu. ajan-devam kullan. ' + type(exc).__name__
                 _agent_json(_agent_batch_path(state, batch_id), batch)
@@ -13668,7 +13705,7 @@ def cancel_agent_batch(vault, state, batch_id):
     """Cancel queued members only; a running claim and all completed results remain untouched."""
     vault, state = Path(vault).resolve(), Path(state).resolve()
     cancelled, skipped = [], []
-    with _AgentFileLock(_agent_root(state) / 'queue.lock'):
+    with _agent_queue_lock(state):
         batch = _agent_batch_load(vault, state, batch_id)
         for item in batch['items']:
             try:
@@ -13680,7 +13717,7 @@ def cancel_agent_batch(vault, state, batch_id):
                     continue
                 _agent_end_cancelled(vault, state, job, 'Kullanici toplu kuyruktaki baslamamis isi iptal etti.')
                 cancelled.append(item['card_id'])
-            except (OSError, ValueError, KeyError, TypeError) as exc:
+            except _AGENT_BAD_RECORD as exc:
                 skipped.append({'id': item['card_id'], 'neden': 'Guvenli iptal dogrulanamadi: ' + type(exc).__name__})
         batch['cancel_requested'] = _stamp()
         _agent_json(_agent_batch_path(state, batch_id), batch)
@@ -14083,7 +14120,7 @@ def main(argv=None, vault=None, state=None):
     elif command == 'hatirla-yaninda':
         result = configure_recall_side(state, args.mode)
     elif command == 'pencere':
-        if argv is None and sys.platform.startswith('linux'):
+        if argv is None and _on_linux():
             _hand_over(vault, state)  # started by the hotkey from the state copy
         if getattr(args, 'hazir', False):
             result = warm_popup(vault, state, getattr(args, 'instance', None))
