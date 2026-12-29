@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from v3_in_process import run_here
 from v3_jev_openrouter_test import CLI, CommandCase, client, load_module
-from v3_package_helpers import ROOT, run_python
+from v3_package_helpers import ROOT
 
 class RegistryTest(unittest.TestCase):
     def setUp(self):
@@ -447,10 +447,10 @@ class ProviderCommandTest(CommandCase):
         return super().cli(*arguments, **{name: 'SYNTHETIC_' + name + '_MARKER' for name in keys}, **options)
 
     def test_help_tracks_providers_and_unknown_names_fail_before_writing(self):
-        help_text = self.cli('--help', run=run_python).stdout.decode()
+        help_text = self.cli('--help').stdout.decode()
         for provider in client.PROVIDERS:
             self.assertIn(provider, help_text)
-        self.assertEqual(self.cli('shadow', '--provider', 'not-a-provider', run=run_python).returncode, 2)
+        self.assertEqual(self.cli('shadow', '--provider', 'not-a-provider').returncode, 2)
         self.assertFalse((self.state / 'jev.json').exists())
 
     def test_keys_do_not_select_or_replace_a_provider(self):

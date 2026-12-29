@@ -11,7 +11,7 @@ from unittest.mock import patch
 from v3_line_endings_test import module
 from v3_in_process import run_here
 from v3_jev_auto_context_test import DeploymentCase, StoreCase, advisor, client, restricted_notes
-from v3_package_helpers import ROOT, isolated_env, run_python, windows_runtime_env
+from v3_package_helpers import ROOT, isolated_env, windows_runtime_env
 
 CLI = ROOT / 'scripts/beyin_v3.py'
 ENTRY = ROOT / 'scripts/beyin_entry.py'
@@ -538,7 +538,7 @@ class EngineTest(EngineCase):
 
 class CommandTest(CommandCase, Case):
     def test_saved_provider_stays_when_its_key_disappears(self):
-        first = self.ok('on', '--provider', 'openrouter', run=run_python, OPENROUTER_API_KEY=OR_KEY)
+        first = self.ok('on', '--provider', 'openrouter', OPENROUTER_API_KEY=OR_KEY)
         for part in (client.OPENROUTER_ENDPOINT, '--provider openrouter', MEASURED):
             self.assertIn(part, first['provider_notice'])
         status = self.ok('status', OPENROUTER_API_KEY=OR_KEY)

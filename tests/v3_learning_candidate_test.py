@@ -21,7 +21,7 @@ import unittest
 from unittest.mock import patch
 
 from v3_in_process import install_here, run_here
-from v3_package_helpers import ROOT, ScratchDirectory, clean_environ, isolated_env, run_python
+from v3_package_helpers import ROOT, ScratchDirectory, clean_environ, isolated_env
 
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3_learning as learning
@@ -51,7 +51,7 @@ class LearningCase(unittest.TestCase):
         self.note('notes/a.md', '# Bir')
         self.note('notes/b.md', '# İki')
         if self.installed:
-            done = install_here(self.vault, self.state, self.env)
+            done = install_here(self.vault, self.state, self.env, repeated=False)
             self.assertEqual(done.returncode, 0, done.stderr)
 
     @cached_property
@@ -739,11 +739,10 @@ class CommandTest(LearningCase):  # #151. Only files shipped in a release are av
     installed = True
 
     def test_real_process_stages_lists_and_refuses_conflicting_actions(self):
-        staged = self.cli('learn', '--candidate', 'Kurulu kasada aday', '--source', 'notes/a.md', '--scope', 'infra',
-                          start=run_python)
+        staged = self.cli('learn', '--candidate', 'Kurulu kasada aday', '--source', 'notes/a.md', '--scope', 'infra')
         self.assertEqual((staged['candidate'], staged['scope'], staged['session']),
                          ('Kurulu kasada aday', 'infra', 'cli'))
-        self.assertEqual(self.cli('learn', '--list', start=run_python), {'candidates': [staged]})
+        self.assertEqual(self.cli('learn', '--list'), {'candidates': [staged]})
         ledger = self.ledger.read_bytes()
         for arguments in (['--list', '--resolve', 'discarded'], ['--candidate', 'Yeni ders', '--resolve', 'distilled'],
                           ['--candidate', 'Yeni ders', '--list']):

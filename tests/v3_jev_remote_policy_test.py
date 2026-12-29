@@ -12,7 +12,7 @@ from unittest.mock import patch
 from v3_in_process import run_here
 from v3_jev_test import AdvisorVault, advisor, client, runtime
 from beyin_v3_memory_assessment import assess_memory
-from v3_package_helpers import ROOT, isolated_env, run_python
+from v3_package_helpers import ROOT, isolated_env
 
 POLICY = '.beyin-remote.json'
 TEXT = 'Quartz project prefers short notes.'
@@ -374,13 +374,13 @@ class PolicyStatusTest(unittest.TestCase):
         # A renamed note and a folder written as a file entry, next to two entries that do match.
         self.policy({'local_only_folders': ['Yerell'],
                      'local_only_files': ['Notlar/Taslak.md', 'Kartal', 'acik/OPEN.md', 'kök.md']})
-        status = self.cli('jev', 'status', runner=run_python)
+        status = self.cli('jev', 'status')
         expected = {'status': 'ok', 'local_only_folders': ['Yerell'],
                     'local_only_files': ['Notlar/Taslak.md', 'Kartal', 'acik/OPEN.md', 'kök.md'],
                     'missing_folders': ['Yerell'], 'missing_files': ['Notlar/Taslak.md', 'Kartal'],
                     'files_naming_folders': ['Kartal']}
         self.assertEqual(status['remote_policy'], expected)
-        self.assertEqual(self.cli('doctor', runner=run_python)['jev']['remote_policy'], expected)
+        self.assertEqual(self.cli('doctor')['jev']['remote_policy'], expected)
         self.assertIn('Yalnız yerelde kalan (.beyin-remote.json): 1 klasör, 4 dosya; bulunamayan: 3',
                       self.human(status))
         self.policy({'local_only_folders': 'Yerel'})

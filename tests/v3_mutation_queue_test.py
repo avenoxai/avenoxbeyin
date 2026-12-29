@@ -22,8 +22,8 @@ import beyin_v3_mutation as mutation
 import beyin_v3_parallel as parallel
 from beyin_v3_preferences import save
 from beyin_v3_sync import SyncEngine, _hash, parse, render
-from v3_in_process import as_text, run_here
-from v3_package_helpers import inherited_env, install, isolated_env, run_python
+from v3_in_process import as_text, install_here, run_here
+from v3_package_helpers import inherited_env, isolated_env
 
 CLI = ROOT / "scripts/beyin_v3.py"
 TASK = {'owner': 'test', 'status': 'inbox'}
@@ -149,7 +149,7 @@ class QueueFileTest(Base):
             self.assertEqual(self.queue.read_bytes(), original)
 
     def test_replay_isolates_a_pending_entry_with_a_missing_field(self):
-        for missing, run in (('action', run_python), ('source', run_here)):
+        for missing in ('action', 'source'):
             with self.subTest(missing=missing):
                 broken_source, valid_source = f'notes/broken-{missing}.md', f'notes/valid-{missing}.md'
                 broken = self.enqueue('note_create', broken_source, {'text': 'Malformed queued note'})
@@ -158,7 +158,7 @@ class QueueFileTest(Base):
                 next(row for row in rows if row['mutation_id'] == broken['mutation_id']).pop(missing)
                 self.queue.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
 
-                result = self.cli('--replay', run=run)
+                result = self.cli('--replay', run=run_here)
                 self.assertEqual((result['replayed'], result['applied'], result['failed']), (2, 1, 1))
                 saved = {row['mutation_id']: row for row in self.items()}
                 failed = saved[broken['mutation_id']]
@@ -543,10 +543,10 @@ class ReplayTest(Base):
         self.assertEqual(mutation.clear_applied(self.state), {'status': 'succeeded', 'pruned': 1, 'remaining': 0})
 
     def test_cli_mutation_queue_commands(self):
-        status = self.cli(run=run_python)
+        status = self.cli()
         self.assertEqual((status['enabled'], status['pending_count']), (True, 0))
         self.assertNotIn('machine_id', status)
-        queued = self.cli('--enqueue', '--file', self.request_file('notes/cli-note.md', 'From CLI'), run=run_python)
+        queued = self.cli('--enqueue', '--file', self.request_file('notes/cli-note.md', 'From CLI'))
         self.assertEqual((queued['status'], queued['source']), ('pending', 'notes/cli-note.md'))
         self.assertEqual(len(self.cli('--list')), 1)
         self.assertEqual(self.cli('--replay')['applied'], 1)
@@ -1139,10 +1139,10 @@ class FinalSyncTest(Base):
 
     def test_installed_replay_reconciles_and_reports_a_sync_error_without_exception_contents(self):
         env = isolated_env(self.tmp / 'home')
-        installed = install(self.vault, self.state, env)
+        installed = install_here(self.vault, self.state, env, repeated=False)
         self.assertEqual(installed.returncode, 0, installed.stderr)
 
-        def beyin(*args, run=run_python):
+        def beyin(*args, run=run_here):
             done = as_text(run(self.vault / 'beyin.py', args, self.vault, env))
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertNotIn('synthetic private source text', done.stdout + done.stderr)

@@ -13,8 +13,8 @@ import time
 import unittest
 from unittest.mock import patch
 
-from v3_in_process import fresh_runtime, run_here
-from v3_package_helpers import ROOT, ScratchDirectory, install, isolated_env, run_python
+from v3_in_process import fresh_runtime, install_here, run_here
+from v3_package_helpers import ROOT, ScratchDirectory, isolated_env
 
 CLI = ROOT / 'scripts/beyin_v3.py'
 ENTRY = ROOT / 'scripts/beyin_entry.py'
@@ -79,7 +79,7 @@ class JevToggleTest(unittest.TestCase):
 
     def test_install_leaves_no_advisor_state_and_no_key_anywhere(self):
         env = dict(self.env, TYPESAFE_API_KEY=KEY, TYPESAFE_BASE_URL='https://marker.invalid')
-        installed = install(self.vault, self.state, env)
+        installed = install_here(self.vault, self.state, env, repeated=False)
         self.assertEqual(installed.returncode, 0, installed.stderr)
         for name in ('jev.json', 'jev.disabled', 'jev-calls.jsonl'):
             self.assertFalse((self.state / name).exists(), name)
@@ -120,8 +120,8 @@ class JevToggleTest(unittest.TestCase):
                 request.assert_not_called()
 
     def test_on_then_status_keeps_auto_context_off(self):
-        self.assertTrue(self.jev('on', runner=run_python)['changed'])
-        current = self.jev('status', runner=run_python)
+        self.assertTrue(self.jev('on')['changed'])
+        current = self.jev('status')
         self.assertEqual((current['mode'], current['saved_mode']), ('on', 'on'))
         self.assertEqual(current['features'], dict(context=True, review=True, answer=True, auto_context=False))
         self.assertIs(current['automatic_model_calls'], False)
@@ -129,7 +129,7 @@ class JevToggleTest(unittest.TestCase):
         self.assertIn('TYPESAFE_API_KEY', current['warning'])
 
     def test_auto_context_is_announced_and_off_keeps_the_feature_list(self):
-        before = self.answer('doctor', runner=run_python)
+        before = self.answer('doctor')
         enabled = self.jev('on', '--enable', 'auto_context')
         after = self.answer('doctor')
         self.assertEqual((after['status'], after['jev']['mode']), (before['status'], 'on'))

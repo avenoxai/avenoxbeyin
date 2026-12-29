@@ -12,8 +12,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from v3_in_process import run_here
-from v3_package_helpers import ROOT, install, isolated_env, run_python, unhurried_advisor
+from v3_in_process import install_here, run_here
+from v3_package_helpers import ROOT, isolated_env, unhurried_advisor
 
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3 as runtime
@@ -333,7 +333,7 @@ class InstalledAdvisorTest(unittest.TestCase):
             vault = root / 'vault'
             vault.mkdir()
             env = isolated_env(root / 'home')
-            installed = install(vault, root / 'state', env)
+            installed = install_here(vault, root / 'state', env, repeated=False)
             self.assertEqual(installed.returncode, 0, installed.stderr)
             source = vault / 'notes' / 'demo.md'
             source.parent.mkdir(exist_ok=True)
@@ -347,7 +347,7 @@ class InstalledAdvisorTest(unittest.TestCase):
                 self.assertEqual(source.read_bytes(), before)
                 return json.loads(output.stdout)
 
-            local = run('context', 'short demo notes', runner=run_python)
+            local = run('context', 'short demo notes')
             self.assertNotIn('jev', local)
             advised = run('context', 'short demo notes', '--jev')
             self.assertEqual((advised['records'], advised['jev']['mode']), (local['records'], 'off'))
@@ -370,6 +370,32 @@ class InstalledAdvisorTest(unittest.TestCase):
                     claim, = checked['claims']
                     self.assertEqual((claim['verdict'], claim['mechanical_verified']), ('uncertain', True))
                     self.assertFalse(checked['memory_written'])
+
+
+class JevCompatibleEndpointErrorTest(unittest.TestCase):
+    def test_missing_or_invalid_base_url_raises_endpoint_invalid_not_model_invalid(self):
+        with tempfile.TemporaryDirectory() as td:
+            state = Path(td)
+            with self.assertRaisesRegex(ValueError, '^endpoint_invalid$'):
+                client.set_mode(state, 'shadow', provider='openai-compatible', laya={'model': 'org/gpt-4o'})
+            self.assertFalse((state / 'jev.json').exists())
+
+            with self.assertRaisesRegex(ValueError, '^endpoint_invalid$'):
+                client.set_mode(
+                    state,
+                    'shadow',
+                    provider='openai-compatible',
+                    laya={'model': 'org/gpt-4o', 'base_url': 'http://example.invalid/v1'},
+                )
+            self.assertFalse((state / 'jev.json').exists())
+
+    def test_negative_control_invalid_model_still_reports_model_invalid(self):
+        with tempfile.TemporaryDirectory() as td:
+            state = Path(td)
+            with self.assertRaisesRegex(ValueError, '^openai-compatible_model_invalid$'):
+                client.set_mode(state, 'shadow', provider='openai-compatible', laya={'model': 'bad model with spaces'})
+            with self.assertRaisesRegex(ValueError, '^google_model_invalid$'):
+                client.set_mode(state, 'shadow', provider='google', laya={'model': 'english'})
 
 
 if __name__ == '__main__':
