@@ -101,6 +101,7 @@ def request_bytes(url, limit, etag=None):
     if etag:
         headers['If-None-Match'] = etag
     opener = globals().get('OfficialRedirect') or __getattr__('OfficialRedirect')
+    import http.client
     request = urllib.request.Request(safe_url(url), headers=headers)
     try:
         with urllib.request.build_opener(opener()).open(request, timeout=5) as response:
@@ -119,7 +120,7 @@ def request_bytes(url, limit, etag=None):
                 if math.isfinite(delay):
                     retry = delay
             raise ReleaseError('http_' + str(exc.code), max(0, retry)) from None
-    except OSError:
+    except (OSError, http.client.HTTPException):
         raise ReleaseError('network_unavailable') from None
 
 
