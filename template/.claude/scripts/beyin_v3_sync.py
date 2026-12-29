@@ -1019,6 +1019,15 @@ def _check_task_dates(fields):
             raise ValueError(field + ' must be an ISO date or timestamp') from exc
 
 
+def _task_day(value):
+    """Compare a validated task timestamp with the local calendar. A date alone has no offset."""
+    stamp = datetime.fromisoformat(value)
+    if stamp.tzinfo is not None:
+        with suppress(ValueError, OverflowError, OSError):  # outside the system's local time range
+            return stamp.astimezone().date().isoformat()
+    return value[:10]
+
+
 def _date_completion(metadata, old_status):
     from beyin_v3_journey import COMPLETED_TASK_STATUSES, _TASK_DATE_KEYS
     was_completed = _status_word(dict(metadata, status=old_status)) in COMPLETED_TASK_STATUSES
@@ -2507,7 +2516,7 @@ class SyncEngine:
                 try:
                     # A timestamp of today says more than the day, and recency would rank the bare day below it.
                     _check_task_dates({'updated_at': metadata['updated_at']})
-                    current = metadata['updated_at'][:10] >= today
+                    current = _task_day(metadata['updated_at']) >= today
                 except ValueError:
                     current = False
                 if not current:
@@ -2809,7 +2818,7 @@ class SyncEngine:
         metadata, meta_redacted = self._protect_metadata(metadata)
         redacted += meta_redacted
         metadata.update(kind='task', revision=1)
-        if metadata['status'] == 'done' and metadata['created_at'][:10] == now_date:
+        if metadata['status'] == 'done' and _task_day(metadata['created_at']) == now_date:
             metadata['completed_at'] = now_date  # an older created_at does not say when it was finished
         issue = self._completion_issue(metadata, source, linked=set())
         if issue:
