@@ -75,9 +75,13 @@ def without_os_link():
             os.link = saved
 
 
-class MissingOsLinkTest(unittest.TestCase):
+class _TempRoot(unittest.TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.vault, self.state = self.root / 'vault', self.root / 'state'
+
+
+class MissingOsLinkTest(_TempRoot):
 
     def test_note_edit_on_a_fresh_state_finishes_and_adopts_homepages(self):
         from beyin_v3_homepages import SELECTIONS
@@ -212,9 +216,7 @@ _kapak_spec.loader.exec_module(uret)
 KAPAK_IMAGE = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGMQ0bCBIwbiOADAtAeBXFuxlwAAAABJRU5ErkJggg==')
 
 
-class KapakAtomicWriteTest(unittest.TestCase):
-    def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+class KapakAtomicWriteTest(_TempRoot):
 
     def test_api_accepts_auto_size_and_empty_usage(self):
         uret.check_size('auto')
@@ -263,19 +265,16 @@ class KapakAtomicWriteTest(unittest.TestCase):
         self.assertNotIn('manifest.json okunamadı', err.getvalue())
 
 
-class HookFuzzingTest(unittest.TestCase):
+class HookFuzzingTest(_TempRoot):
     def test_hook_malformed_inputs_never_crash(self):
-        hook_script = SCRIPTS / 'beyin_v3_hook.py'
-        with tempfile.TemporaryDirectory() as tmp:
-            vault, state = Path(tmp) / 'vault', Path(tmp) / 'state'
-            vault.mkdir()
-            state.mkdir()
-            command = [sys.executable, hook_script, '--vault', vault, '--state', state, '--harness', 'codex']
-            for payload in (b'', b'{', b'\xef\xbb\xbf{}', b'{"foo": "' + b'a' * 1100000 + b'"}'):
-                with self.subTest(size=len(payload)):
-                    result = subprocess.run(command, input=payload, capture_output=True, env=inherited_env(), timeout=60)
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertIsInstance(json.loads(result.stdout), dict)
+        self.vault.mkdir()
+        self.state.mkdir()
+        command = [sys.executable, SCRIPTS / 'beyin_v3_hook.py', '--vault', self.vault, '--state', self.state, '--harness', 'codex']
+        for payload in (b'', b'{', b'\xef\xbb\xbf{}', b'{"foo": "' + b'a' * 1100000 + b'"}'):
+            with self.subTest(size=len(payload)):
+                result = subprocess.run(command, input=payload, capture_output=True, env=inherited_env(), timeout=60)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIsInstance(json.loads(result.stdout), dict)
 
 
 class KulakGozStateTest(unittest.TestCase):
@@ -414,120 +413,76 @@ class HumanTextsTest(InstalledCase):
         self.assertIn(expected, done_human.stdout.decode('utf-8'))
 
 
-class FreshnessArchiveSkipTest(unittest.TestCase):
+class FreshnessArchiveSkipTest(_TempRoot):
     def test_knowledge_freshness_skips_archive_and_hidden_subdirs(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            vault = Path(tmp)
-            now = time.time()
-            active = vault / 'knowledge' / 'concepts' / 'gercek.md'
-            active.parent.mkdir(parents=True)
-            active.write_text('# Gercek kavram\n', encoding='utf-8')
-            os.utime(active, (now - 30 * 86400,) * 2)
-
-            for rel in (
-                'knowledge/Arşiv/eski.md',
-                'knowledge/Archive/old.md',
-                '500-Knowledge/📦 900-Arşiv/eski.md',
-                'knowledge/.trash/silinen.md',
-                'knowledge/.draft.md',
-            ):
-                p = vault / rel
-                p.parent.mkdir(parents=True, exist_ok=True)
-                p.write_text('# Eski\n', encoding='utf-8')
-                os.utime(p, (now - 60,) * 2)
-
-            report = knowledge_freshness(vault, None, now=now)
-            self.assertEqual(report['latest_source'], 'knowledge/concepts/gercek.md')
-            self.assertEqual(report['days_ago'], 30)
+        now = time.time()
+        active = self.vault / 'knowledge' / 'concepts' / 'gercek.md'
+        active.parent.mkdir(parents=True)
+        active.write_text('# Gercek kavram\n', encoding='utf-8')
+        os.utime(active, (now - 30 * 86400,) * 2)
+        for rel in ('knowledge/Arşiv/eski.md', 'knowledge/Archive/old.md', '500-Knowledge/📦 900-Arşiv/eski.md',
+                    'knowledge/.trash/silinen.md', 'knowledge/.draft.md'):
+            p = self.vault / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text('# Eski\n', encoding='utf-8')
+            os.utime(p, (now - 60,) * 2)
+        report = knowledge_freshness(self.vault, None, now=now)
+        self.assertEqual((report['latest_source'], report['days_ago']), ('knowledge/concepts/gercek.md', 30))
 
     def test_note_named_archive_outside_archive_dir_still_counts(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            vault = Path(tmp)
-            now = time.time()
-            note = vault / 'knowledge' / 'concepts' / 'archive-strategy.md'
-            note.parent.mkdir(parents=True)
-            note.write_text('# Archive Strategy\n', encoding='utf-8')
-            os.utime(note, (now - 2 * 86400,) * 2)
-
-            self.assertTrue(is_distilled_note('knowledge/concepts/archive-strategy.md'))
-            report = knowledge_freshness(vault, None, now=now)
-            self.assertEqual(report['latest_source'], 'knowledge/concepts/archive-strategy.md')
-            self.assertEqual(report['days_ago'], 2)
+        now = time.time()
+        note = self.vault / 'knowledge' / 'concepts' / 'archive-strategy.md'
+        note.parent.mkdir(parents=True)
+        note.write_text('# Archive Strategy\n', encoding='utf-8')
+        os.utime(note, (now - 2 * 86400,) * 2)
+        self.assertTrue(is_distilled_note('knowledge/concepts/archive-strategy.md'))
+        report = knowledge_freshness(self.vault, None, now=now)
+        self.assertEqual((report['latest_source'], report['days_ago']), ('knowledge/concepts/archive-strategy.md', 2))
 
 
-class GrafKontrolTurkishITest(unittest.TestCase):
+class GrafKontrolTurkishITest(_TempRoot):
+    def setUp(self):
+        super().setUp()
+        (self.vault / 'knowledge').mkdir(parents=True)
+        (self.vault / 'knowledge/İstanbul.md').write_text('# İstanbul\n', encoding='utf-8')
+
     def test_turkish_i_wikilinks_resolve_and_clear_orphans(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            vault = Path(tmp) / 'vault'
-            (vault / 'knowledge').mkdir(parents=True)
-            (vault / 'knowledge' / 'İstanbul.md').write_text('# İstanbul\n', encoding='utf-8')
-            (vault / 'knowledge' / 'Iğdır.md').write_text('# Iğdır\n', encoding='utf-8')
-            (vault / 'knowledge' / 'a.md').write_text(
-                '[[istanbul]] [[İSTANBUL]] [[iğdır]] [[ığdır]]\n', encoding='utf-8'
-            )
-
-            total, broken, orphans = graf_kontrol.tara(vault)
-            self.assertEqual(total, 3)
-            self.assertEqual([target for _, target in broken], ['ığdır'])
-            self.assertEqual(orphans, [])
+        (self.vault / 'knowledge/Iğdır.md').write_text('# Iğdır\n', encoding='utf-8')
+        (self.vault / 'knowledge/a.md').write_text('[[istanbul]] [[İSTANBUL]] [[iğdır]] [[ığdır]]\n', encoding='utf-8')
+        total, broken, orphans = graf_kontrol.tara(self.vault)
+        self.assertEqual((total, [target for _, target in broken], orphans), (3, ['ığdır'], []))
 
     def test_missing_turkish_target_still_reported_via_cli(self):
-        script = SCRIPTS / 'graf_kontrol.py'
-        with tempfile.TemporaryDirectory() as tmp:
-            vault = Path(tmp) / 'vault'
-            (vault / 'knowledge').mkdir(parents=True)
-            (vault / 'knowledge' / 'İstanbul.md').write_text('# İstanbul\n', encoding='utf-8')
-            (vault / 'knowledge' / 'a.md').write_text(
-                '[[istanbul]] [[olmayan-istanbul]]\n', encoding='utf-8'
-            )
-
-            proc = run_here(script, ['--tam'], vault, inherited_env())
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            out = proc.stdout.decode('utf-8')
-            self.assertIn('kirik baglanti: 1', out)
-            self.assertIn('[[olmayan-istanbul]]', out)
-            self.assertNotIn('[[istanbul]]', out)
+        (self.vault / 'knowledge/a.md').write_text('[[istanbul]] [[olmayan-istanbul]]\n', encoding='utf-8')
+        proc = run_here(SCRIPTS / 'graf_kontrol.py', ['--tam'], self.vault, inherited_env())
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        out = proc.stdout.decode('utf-8')
+        self.assertIn('kirik baglanti: 1', out)
+        self.assertIn('[[olmayan-istanbul]]', out)
+        self.assertNotIn('[[istanbul]]', out)
 
 
-class LintYakalaAjanTest(unittest.TestCase):
+class LintYakalaAjanTest(_TempRoot):
     def test_yakala_ajan_journal_not_reported_as_orphan_or_unlinked(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            vault = Path(tmp)
-            ajan_dir = vault / 'Gelen Kutusu' / 'Yakala' / 'Ajan'
-            ajan_dir.mkdir(parents=True)
-            (vault / 'knowledge').mkdir()
-
-            journal = ajan_dir / 'Gunluk-2026-12.md'
-            journal.write_text(
-                '---\ntur: yakala-ajan-gunlugu\nvisibility: internal\n---\n# Yakala ajan gunlugu\n',
-                encoding='utf-8')
-            target = vault / 'knowledge' / 'hedef.md'
-            target.write_text('# Hedef\n', encoding='utf-8')
-            orphan = vault / 'knowledge' / 'yetim.md'
-            orphan.write_text('# Yetim\n', encoding='utf-8')
-
-            report = beyin_v3_lint.lint_vault(vault)
-            self.assertEqual(report['orphans'], ['knowledge/hedef.md', 'knowledge/yetim.md'])
-            self.assertEqual(report['unlinked'], [])
-
-            journal.write_text(
-                '---\ntur: yakala-ajan-gunlugu\nvisibility: internal\n---\n'
-                '# Yakala ajan gunlugu\n- [[knowledge/hedef]]\n',
-                encoding='utf-8')
-            report_linked = beyin_v3_lint.lint_vault(vault)
-            self.assertEqual(report_linked['orphans'], ['knowledge/yetim.md'])
-            self.assertEqual(report_linked['unlinked'], [])
+        ajan_dir = self.vault / 'Gelen Kutusu' / 'Yakala' / 'Ajan'
+        ajan_dir.mkdir(parents=True)
+        (self.vault / 'knowledge').mkdir()
+        journal = ajan_dir / 'Gunluk-2026-12.md'
+        journal.write_text('---\ntur: yakala-ajan-gunlugu\nvisibility: internal\n---\n# Yakala ajan gunlugu\n', encoding='utf-8')
+        (self.vault / 'knowledge/hedef.md').write_text('# Hedef\n', encoding='utf-8')
+        (self.vault / 'knowledge/yetim.md').write_text('# Yetim\n', encoding='utf-8')
+        report = beyin_v3_lint.lint_vault(self.vault)
+        self.assertEqual((report['orphans'], report['unlinked']), (['knowledge/hedef.md', 'knowledge/yetim.md'], []))
+        journal.write_text('---\ntur: yakala-ajan-gunlugu\nvisibility: internal\n---\n# Yakala ajan gunlugu\n- [[knowledge/hedef]]\n', encoding='utf-8')
+        report_linked = beyin_v3_lint.lint_vault(self.vault)
+        self.assertEqual((report_linked['orphans'], report_linked['unlinked']), (['knowledge/yetim.md'], []))
 
 
-class ManagedInstalledVaultTest(unittest.TestCase):
+class ManagedInstalledVaultTest(_TempRoot):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        root = Path(self.tmp.name)
-        self.state = root / 'state'
+        super().setUp()
         self.state.mkdir()
-        self.vault_a = root / 'vault-a'
-        self.vault_b = root / 'vault-b'
+        self.vault_a, self.vault_b = self.root / 'vault-a', self.root / 'vault-b'
         self.vault_a.mkdir()
         self.vault_b.mkdir()
 
