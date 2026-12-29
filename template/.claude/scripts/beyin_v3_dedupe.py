@@ -114,6 +114,14 @@ def _exact(record):
     return '=' + receipt_key(str(record.get('text')))[:16]
 
 
+def _seen(record, windows):
+    from beyin_v3 import CONTEXT_MARKER
+    text = str(record.get('text'))
+    # Only an explicit cut needs prefix matching. Two full passages can share a long template.
+    return _exact(record) in windows or (
+        (len(text) <= WINDOW_PREFIX or text.endswith(CONTEXT_MARKER)) and _window(record) in windows)
+
+
 def _holds(record, passage):
     """A shared heading alone does not count as a delivered passage."""
     from beyin_v3 import CONTEXT_MARKER
@@ -179,14 +187,14 @@ def drop_delivered(state, harness, session, context, now=None):
         given = []
         if rid in passages and WHOLE not in windows:
             exact = _exact(r) in windows
-            given = [p for p in passages[rid] if _window(p) in windows or exact and _holds(r, p)]
+            given = [p for p in passages[rid] if _seen(p, windows) or exact and _holds(r, p)]
         if given:
             missing = [p for p in context.matching[rid] if p not in given]
             if missing:
                 unseen[rid] = missing[0]
                 wider[rid] = [w for w in wider.get(rid, ()) if not any(_holds(w, p) for p in given)]
                 continue
-        if given or rid and entry['sha'] and (WHOLE in windows or _window(r) in windows):
+        if given or rid and entry['sha'] and (WHOLE in windows or _seen(r, windows)):
             duplicates.append(r)
     if unseen:
         context = copy(context)
@@ -267,7 +275,7 @@ def record_delivered(state, harness, session, records, now=None, receipt=None, n
         before = existing.pop(r['id'], None)  # re-insert: the dict order is the drop order
         windows = before['windows'] if before is not None and before['sha'] == r['source_sha256'] else []
         whole = r.get('text_truncated') is False and harness not in SILENT_COMPACTION
-        held = [_window(p) for p in (passages or {}).get(r['id'], ()) if _holds(r, p)]
+        held = [_exact(p) for p in (passages or {}).get(r['id'], ()) if _holds(r, p)]
         keys = [WHOLE] if whole else list(dict.fromkeys([*held, _window(r), _exact(r)]))
         windows = ([w for w in windows if w not in keys] + keys)[-MAX_WINDOWS:]
         existing[r['id']] = {'sha': r['source_sha256'], 'windows': windows}
