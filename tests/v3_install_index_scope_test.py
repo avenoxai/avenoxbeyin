@@ -57,7 +57,6 @@ class SensitiveFoldersTest(unittest.TestCase):
         self.assertEqual(report['sensitive_review'],
                          {'dirs': [{'dir': 'Wallet', 'notes': 2}, {'dir': '🔐 400-Vault', 'notes': 0}]})
         self.assertNotIn('sensitive_review', beyin_v3_index.doctor(state, None, sources))
-
 HOSTILE_NAMES = ('Tax $(touch pwned)', 'Wallet `id`', 'My "Finance" $HOME', "Taha's Vault", '-Wallet',
                  'Finance ’25', 'Wallet; rm -rf x', 'Banka & Kart', 'Cüzdan *', 'Finance\u2028Eski')
 _SINGLE_QUOTES = "'\u2018\u2019\u201a\u201b"
@@ -146,13 +145,11 @@ class InstallerTest(unittest.TestCase):
         scope = self.installer('--plan', '--index-exclude-dir', '🔐 400-Vault')['index_scope']
         self.assertEqual((scope['excluded_dirs'], scope['review']), (['🔐 400-Vault'], ['Personal-Finance']))
         self.assertFalse(self.state.exists(), 'a plan writes nothing')
-
         names = ('Tax $(touch pwned) Wallet', 'Wallet `id`', "Taha's Vault", '-Wallet')
         self.new_vault(*names, name='hostile')
         scope = self.installer('--plan')['index_scope']
         self.assertCountEqual(scope['review'], names)
         self.assertEqual(sorted(suggested_values(scope['notice'], ': ', '\n')[0]), sorted(names))
-
         self.new_vault('Projects', name='ordinary')
         self.assertNotIn('index_scope', self.installer('--plan'))
 
@@ -199,7 +196,6 @@ class InstallerTest(unittest.TestCase):
                          ('installed', {'excluded_dirs': ['🔐 400-Vault']}))
         self.assertEqual(self.saved(), {'schema': 1, 'excluded_dirs': ['🔐 400-Vault']})
         self.assertFalse((self.state / 'memory.sqlite3').exists(), 'the installer itself never scans')
-
         self.beyin('sync', process=True)
         sources = self.indexed()
         self.assertIn('Wallet/icerik.md', sources)
@@ -209,7 +205,6 @@ class InstallerTest(unittest.TestCase):
         human = self.beyin('doctor', human=True)
         self.assertIn('Wallet (1 not)', human)
         self.assertIn('beyin.py preferences --index-exclude-dir=Wallet, ardından ', human)
-
         result = self.installer('--index-exclude-dir', 'wallet')
         self.assertEqual(result['index_exclusions'], {'excluded_dirs': ['🔐 400-Vault', 'wallet']})
         self.assertNotIn('sensitive_review', self.beyin('doctor')['index_exclusions'])
@@ -221,7 +216,6 @@ class InstallerTest(unittest.TestCase):
         planned = self.installer('--plan', *options)['index_scope']
         self.assertEqual((planned['root_excluded_dirs'], planned['review']), (['tmp', 'Wallet'], ['Personal-Finance']))
         self.assertFalse(self.state.exists(), '--plan writes nothing')
-
         result = self.installer(*options)
         self.assertEqual((result['status'], result['index_exclusions']),
                          ('installed', {'excluded_dirs': [], 'root_excluded_dirs': ['tmp', 'Wallet']}))
@@ -229,7 +223,6 @@ class InstallerTest(unittest.TestCase):
         self.assertFalse((self.state / 'index.json').exists(), 'root-only option must leave index.json untouched')
         after = self.installer('--plan')['index_scope']  # a plain plan reads the saved list
         self.assertEqual((after['root_excluded_dirs'], after['review']), (['tmp', 'Wallet'], ['Personal-Finance']))
-
         synced = self.beyin('sync')['index_exclusions']
         self.assertEqual(synced['root_excluded_dirs'], ['tmp', 'Wallet'])
         self.assertEqual(sorted(synced['pruned_dirs']), ['Wallet', 'tmp'])
@@ -304,7 +297,6 @@ raise SystemExit(install_v3.main())
                                    '--state', str(self.state), '--version', '3.0.0', *options],
                                   capture_output=True, env=self.env, cwd=str(self.base), timeout=120)
             self.assertEqual(done.returncode, 9, done.stderr)
-
         stopped_at('.claude/settings.local.json')
         self.assertTrue((self.state / 'update-journal.json').exists())
         other = self.base / 'baska-kasa'
@@ -345,7 +337,6 @@ raise SystemExit(install_v3.main())
         self.assertFalse((self.state / 'index.json').exists())
         self.assertFalse((self.state / 'index-root.json').exists())
         self.assertEqual(snapshot(self.state), state_before)
-
         bad_component = run_here(
             INSTALLER,
             ['--vault', self.vault, '--state', self.state, '--version', '3.0.0',
@@ -355,6 +346,5 @@ raise SystemExit(install_v3.main())
         self.assertNotEqual(bad_component.returncode, 0, bad_component.stdout + bad_component.stderr)
         self.assertFalse((self.state / 'index.json').exists())
         self.assertEqual(snapshot(self.state), state_before)
-
 if __name__ == '__main__':
     unittest.main()

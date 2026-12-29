@@ -96,7 +96,6 @@ class ResumedInstallEpilogueTest(InstallCase):
         self.assertEqual(resumed['status'], 'recovered')
         self.assertEqual(self.stored(), ['skills/beyin-guncelle'])
         self.assertEqual(self.skill_files('beyin-guncelle'), [])
-
         self.interrupted('--include-component', 'skills/beyin-guncelle')
         resumed = self.run_installer('--include-component', 'skills/beyin-guncelle')
         self.assertEqual(resumed['status'], 'recovered')
@@ -149,6 +148,5 @@ class ResumedInstallEpilogueTest(InstallCase):
         error = self.cli('--exclude-component', 'core', code=1)
         self.assertIn('Unknown or core component', error['message'])
         self.assertEqual((self.state / 'update-journal.json').read_bytes(), journal)
-
 if __name__ == '__main__':
     unittest.main()

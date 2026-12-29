@@ -20,9 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 from v3_in_process import install_here, run_here
 from v3_package_helpers import (ROOT, build_package, changed_runtime_release, clean_environ, isolated_env, rewrite_zip,
                                  run_installer, run_python, snapshot)
-
 MODULE = ROOT / 'template/.claude/scripts/beyin_v3_update.py'
-
 
 def load(path, name):
     spec = importlib.util.spec_from_file_location(name, path)
@@ -31,10 +29,8 @@ def load(path, name):
     spec.loader.exec_module(module)
     return module
 
-
 def load_updater():
     return load(MODULE, 'beyin_v3_update_test_subject')
-
 
 def release_file(name, data):
     def change(files):
@@ -44,16 +40,12 @@ def release_file(name, data):
         files['manifest.json'] = json.dumps(manifest).encode()
     return change
 
-
 def writable(path):
     """The owner's write bit; os.access answers True to root whatever the mode says."""
     return bool(os.stat(path).st_mode & stat.S_IWRITE)
-
-
 _STAGES = None
 _PROVEN = {}
 _PROVING = threading.Lock()
-
 
 def prove_releases_once(module):
     """Probe each distinct release once. Failed probes never populate the cache."""
@@ -78,11 +70,9 @@ def prove_releases_once(module):
             if directory.is_relative_to(stage):
                 directory = kept / directory.relative_to(stage)
         return guard(vault, state, directory, *original)
-
     module._preflight = preflight_once
     module._release_install = lambda stage, *args, **options: install_from(proven[stage], *args, **options)
     module._migration_guard = migration_guard
-
 
 class PreparedFolder:
     """Reset changed files, modes and times between tests without recopying the installation."""
@@ -137,7 +127,6 @@ class PreparedFolder:
                     os.utime(path, ns=(changed, changed))
                 if stat.S_IMODE(os.lstat(path).st_mode) != mode:  # last: it may lock the file
                     os.chmod(path, mode)
-
 
 class InstalledUpdate(unittest.TestCase):
     changed = True
@@ -206,7 +195,6 @@ class InstalledUpdate(unittest.TestCase):
         result = runner(self.vault / 'beyin.py', ['--json', *args], self.vault, self.env)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
-
 
 class OfflineUpdateTest(InstalledUpdate):
     def snapshot(self):
@@ -316,7 +304,6 @@ class OfflineUpdateTest(InstalledUpdate):
         del data['files'][unmanaged]
         manifest.write_text(json.dumps(data), encoding='utf-8')
         (self.vault / unmanaged).write_bytes(b'# user-owned file\n')
-
         before = self.snapshot()
         for flags in (['--plan'], []):
             with self.subTest(flags=flags):
@@ -347,7 +334,6 @@ class OfflineUpdateTest(InstalledUpdate):
                 edited = True
                 target.write_bytes(appended)
             return read(path, *args, **kw)
-
         for when, change in [('during', patch.object(Path, 'open', during)),
                              ('after', patch.object(self.module, '_installation_plan', after))]:
             with self.subTest(when=when), patch.dict(os.environ, self.env, clear=True):
@@ -405,7 +391,6 @@ class OfflineUpdateTest(InstalledUpdate):
             self.assertEqual(self.module.rollback(vault, state)['status'], 'rolled_back')
             self.assertTrue(stamp.is_symlink())
             self.assertEqual(stamp.read_bytes(), b'3.0.0\n')
-
 
     def test_a_package_of_the_installed_version_is_not_tried_out(self):
         same = rewrite_zip(self.package, self.base / 'same.zip', lambda files: files.update(
@@ -468,27 +453,25 @@ class OfflineUpdateTest(InstalledUpdate):
 
         class Stopped(BaseException):
             pass
-        waiting, first, last = 'waiting for a held file', 'first file', 'last file'
-        for moment in (waiting, first, updater.name, last):
+        for moment in ('waiting for a held file', 'first file', updater.name, 'last file'):
             index = self.update_that_brought_the_index()
             new, journal, names = updater.read_bytes(), self.state / 'update-journal.json', []
 
             def stop(event, at):
-                if not names:  # megabytes, and the same list at every file
+                if not names:
                     names.extend(item['name'] for item in json.loads(journal.read_text(encoding='utf-8'))['operations'])
-                if moment in (first if at == 0 else None, last if at == len(names) - 2 else None, Path(names[at]).name):
+                if moment in ('first file' if at == 0 else None, 'last file' if at == len(names) - 2 else None, Path(names[at]).name):
                     raise Stopped
-            held = patch.object(self.module, '_remove_search_index', side_effect=Stopped) if moment == waiting else \
-                patch.object(self.module, 'transaction_hook', stop)
-            with self.subTest(moment):
-                with held, self.assertRaises(Stopped):
-                    self.rollback()
-                if store.exists():  # a prompt before the recovery builds an index: its updater must still be here
-                    self.assertEqual(updater.read_bytes(), new)
-                else:
-                    self.assertEqual([path.exists() for path in index], [False] * 4)
-                self.recover()
-                self.assertEqual((self.version(), [path.exists() for path in index]), ('3.0.0', [False] * 4))
+            held = (patch.object(self.module, '_remove_search_index', side_effect=Stopped)
+                    if moment == 'waiting for a held file' else patch.object(self.module, 'transaction_hook', stop))
+            with self.subTest(moment), held, self.assertRaises(Stopped):
+                self.rollback()
+            if store.exists():
+                self.assertEqual(updater.read_bytes(), new)
+            else:
+                self.assertEqual([path.exists() for path in index], [False] * 4)
+            self.recover()
+            self.assertEqual((self.version(), [path.exists() for path in index]), ('3.0.0', [False] * 4))
 
     def test_rollback_leaves_the_index_to_a_release_that_has_one(self):
         index = self.update_that_brought_the_index(knows=True)
@@ -774,17 +757,21 @@ class OfflineUpdateTest(InstalledUpdate):
                 self.assert_rejected(release_file(name, data), errors=errors)
         self.assertFalse((self.base / 'escaped.txt').exists())
 
+    def _hook_op(self, name, old, new):
+        texts = [json.dumps({'hooks': h}).encode() for h in (old, new)]
+        return dict(scope='vault', name=name, old=self.module.encode(texts[0]), new=self.module.encode(texts[1]))
+
+    def _write_backup(self, op):
+        self.backup.write_text(json.dumps(dict(
+            schema=1, vault=str(self.vault.resolve()), direction='update', operations=[op])), encoding='utf-8')
+
     def test_rollback_keeps_user_hook_edits(self):
         def group(command, **fields):
             return {'hooks': [dict(type='command', command=command, **fields)]}
         name = '.claude/settings.local.json'
         old = {'SessionStart': [group('old'), group('kept')]}
         new = {'SessionStart': old['SessionStart'] + [group('beyin-start')], 'Stop': [group('beyin-stop', timeout=5)]}
-        # One operation is the whole update here, so only the merge of this file is under test.
-        texts = [json.dumps({'hooks': hooks}).encode() for hooks in (old, new)]
-        operation = dict(scope='vault', name=name, old=self.module.encode(texts[0]), new=self.module.encode(texts[1]))
-        self.backup.write_text(json.dumps(
-            dict(schema=1, vault=str(self.vault.resolve()), direction='update', operations=[operation])), encoding='utf-8')
+        self._write_backup(self._hook_op(name, old, new))
         edited = {'SessionStart': [group('kept'), group('beyin-start'), group('new')],
                   'Stop': [group('beyin-stop', timeout=1), group('mine')]}
         (self.vault / name).write_text(json.dumps({'hooks': edited}), encoding='utf-8')
@@ -796,61 +783,34 @@ class OfflineUpdateTest(InstalledUpdate):
         def group(command, **fields):
             return {'hooks': [dict(type='command', command=command, **fields)]}
         name = '.claude/settings.local.json'
-        old = {'SessionStart': [group('beyin-old'), group('my-tool')]}
-        new = {'SessionStart': [group('my-tool'), group('beyin-new')]}
-        texts = [json.dumps({'hooks': hooks}).encode() for hooks in (old, new)]
-        operation = dict(scope='vault', name=name, old=self.module.encode(texts[0]), new=self.module.encode(texts[1]))
-        self.backup.write_text(json.dumps(
-            dict(schema=1, vault=str(self.vault.resolve()), direction='update', operations=[operation])), encoding='utf-8')
-        # Case A: user removed beyin-new while keeping my-tool; rollback must keep my-tool and not resurrect beyin-old.
-        (self.vault / name).write_text(json.dumps({'hooks': {'SessionStart': [group('my-tool')]}}), encoding='utf-8')
-        self.rollback()
-        self.assertEqual(json.loads((self.vault / name).read_bytes()),
-                         {'hooks': {'SessionStart': [group('my-tool')]}})
-        # Case B: user edited beyin-new -> beyin-custom while keeping my-tool; rollback must keep both.
-        self.backup.write_text(json.dumps(
-            dict(schema=1, vault=str(self.vault.resolve()), direction='update', operations=[operation])), encoding='utf-8')
-        (self.vault / name).write_text(json.dumps(
-            {'hooks': {'SessionStart': [group('my-tool'), group('beyin-custom')]}}), encoding='utf-8')
-        self.rollback()
-        self.assertEqual(json.loads((self.vault / name).read_bytes()),
-                         {'hooks': {'SessionStart': [group('my-tool'), group('beyin-custom')]}})
-        # Case C: user kept beyin-new and added extra-tool; rollback restores beyin-old and keeps both user hooks.
-        self.backup.write_text(json.dumps(
-            dict(schema=1, vault=str(self.vault.resolve()), direction='update', operations=[operation])), encoding='utf-8')
-        (self.vault / name).write_text(json.dumps(
-            {'hooks': {'SessionStart': [group('my-tool'), group('beyin-new'), group('extra-tool')]}}), encoding='utf-8')
-        self.rollback()
-        self.assertEqual(json.loads((self.vault / name).read_bytes()),
-                         {'hooks': {'SessionStart': [group('beyin-old'), group('my-tool'), group('extra-tool')]}})
+        op = self._hook_op(name, {'SessionStart': [group('beyin-old'), group('my-tool')]},
+                           {'SessionStart': [group('my-tool'), group('beyin-new')]})
+        for current, expected in (
+            ([group('my-tool')], [group('my-tool')]),
+            ([group('my-tool'), group('beyin-custom')], [group('my-tool'), group('beyin-custom')]),
+            ([group('my-tool'), group('beyin-new'), group('extra-tool')],
+             [group('beyin-old'), group('my-tool'), group('extra-tool')]),
+        ):
+            self._write_backup(op)
+            (self.vault / name).write_text(json.dumps({'hooks': {'SessionStart': current}}), encoding='utf-8')
+            self.rollback()
+            self.assertEqual(json.loads((self.vault / name).read_bytes()), {'hooks': {'SessionStart': expected}})
 
     def test_rollback_preserves_codex_user_hook_when_command_windows_was_rewritten(self):
         def group(command, windows=None):
-            handler = {'type': 'command', 'command': command}
+            h = {'type': 'command', 'command': command}
             if windows is not None:
-                handler['commandWindows'] = windows
-            return {'hooks': [handler]}
+                h['commandWindows'] = windows
+            return {'hooks': [h]}
         name = '.codex/hooks.json'
         (self.vault / '.codex').mkdir(parents=True, exist_ok=True)
-        old = {'SessionStart': [group('beyin-old', 'win-old'), group('my-tool')]}
-        new = {'SessionStart': [group('my-tool'), group('beyin-new', 'win-new')]}
-        texts = [json.dumps({'hooks': hooks}).encode() for hooks in (old, new)]
-        operation = dict(scope='vault', name=name, old=self.module.encode(texts[0]), new=self.module.encode(texts[1]))
-        # Case A: user removed beyin-new while keeping my-tool.
-        self.backup.write_text(json.dumps(
-            dict(schema=1, vault=str(self.vault.resolve()), direction='update', operations=[operation])), encoding='utf-8')
-        (self.vault / name).write_text(json.dumps({'hooks': {'SessionStart': [group('my-tool')]}}), encoding='utf-8')
-        self.rollback()
-        self.assertEqual(json.loads((self.vault / name).read_bytes()),
-                         {'hooks': {'SessionStart': [group('my-tool')]}})
-        # Case B: user edited beyin-new/win-new -> beyin-custom/win-custom while keeping my-tool.
-        self.backup.write_text(json.dumps(
-            dict(schema=1, vault=str(self.vault.resolve()), direction='update', operations=[operation])), encoding='utf-8')
-        (self.vault / name).write_text(json.dumps(
-            {'hooks': {'SessionStart': [group('my-tool'), group('beyin-custom', 'win-custom')]}}), encoding='utf-8')
-        self.rollback()
-        self.assertEqual(json.loads((self.vault / name).read_bytes()),
-                         {'hooks': {'SessionStart': [group('my-tool'), group('beyin-custom', 'win-custom')]}})
+        op = self._hook_op(name, {'SessionStart': [group('beyin-old', 'win-old'), group('my-tool')]},
+                           {'SessionStart': [group('my-tool'), group('beyin-new', 'win-new')]})
+        for current in ([group('my-tool')], [group('my-tool'), group('beyin-custom', 'win-custom')]):
+            self._write_backup(op)
+            (self.vault / name).write_text(json.dumps({'hooks': {'SessionStart': current}}), encoding='utf-8')
+            self.rollback()
+            self.assertEqual(json.loads((self.vault / name).read_bytes()), {'hooks': {'SessionStart': current}})
 
     def test_rollback_restores_the_old_block_around_the_users_router_text(self):
         start, end = b'<!-- beyin-v3:start -->', b'<!-- beyin-v3:end -->'
@@ -921,7 +881,6 @@ class OfflineUpdateTest(InstalledUpdate):
             waiting.set()
             with self.module.locked(self.vault, self.state):
                 return
-
         with ThreadPoolExecutor(max_workers=1) as pool:
             with self.module.locked(self.vault, self.state):
                 next_writer = pool.submit(acquire)
@@ -1109,7 +1068,6 @@ class OfflineUpdateTest(InstalledUpdate):
         self.assertEqual(self.version(), '3.0.0')
         self.assertEqual([path.name for path in locked if writable(path)], [])
 
-
 class UpdateAfterStepsTest(InstalledUpdate):
     changed = False
 
@@ -1188,7 +1146,6 @@ class UpdateAfterStepsTest(InstalledUpdate):
         res = self.update()
         self.assertEqual(res['status'], 'updated')
         self.assertNotIn('after_update_steps', res)
-
 
 class HomepageRollbackGuardTest(unittest.TestCase):
     def setUp(self):
@@ -1313,7 +1270,5 @@ class HomepageRollbackGuardTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'rollback blocked') as caught:
             self.updater.rollback(self.vault, self.state)
         self.assertIn('notes/Ana.md', str(caught.exception))
-
-
 if __name__ == '__main__':
     unittest.main()

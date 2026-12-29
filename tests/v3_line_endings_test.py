@@ -19,13 +19,11 @@ ROOT = Path(os.environ.get('BEYIN_TEST_REPO', Path(__file__).resolve().parents[1
 REWRITTEN = b'kullanici bu dosyayi bastan yazdi\n'
 CASES = {'edited': 'content differs', 'edited_crlf': 'content differs', 'deleted': 'deleted'}
 
-
 def module(path, name):
     spec = importlib.util.spec_from_file_location(name, path)
     loaded = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(loaded)
     return loaded
-
 
 def copied(value):
     """A copy of parsed JSON, so that no gate run sees what another one changed in it."""
@@ -33,14 +31,12 @@ def copied(value):
         return {key: copied(item) for key, item in value.items()}
     return [copied(item) for item in value] if isinstance(value, list) else value
 
-
 def remember_conversions(cleanup):
     """Cache conversions of identical inputs. Vault and state bytes still come from disk on each call."""
     def once(convert):
         # Whole install records take megabytes each: only the last few of them are kept.
         small, large = lru_cache(maxsize=4096)(convert), lru_cache(maxsize=4)(convert)
         return lambda value, *args, **options: (small if len(value) < 10 ** 6 else large)(value, *args, **options)
-
     loads, read_bytes, read_text = json.loads, Path.read_bytes, Path.read_text
     parsed = once(loads)
     text = once(lambda data, *options: io.TextIOWrapper(io.BytesIO(data), *options).read())
@@ -57,7 +53,6 @@ def remember_conversions(cleanup):
         if encoding is None:
             return read_text(path)
         return text(path.read_bytes(), encoding, errors, newline)
-
     for owner, name, convert in (
             *((owner, name, once(getattr(owner, name)))
               for owner, name in ((base64, 'b64encode'), (base64, 'b64decode'), (json.encoder, 'encode_basestring'))),
@@ -66,7 +61,6 @@ def remember_conversions(cleanup):
         patcher = patch.object(owner, name, convert)
         patcher.start()
         cleanup(patcher.stop)
-
 
 class LineEndingGateTest(unittest.TestCase):
     @classmethod
@@ -224,7 +218,5 @@ class LineEndingGateTest(unittest.TestCase):
         self.assertEqual(self.uninstall()['status'], 'uninstalled')
         for name in self.managed:
             self.assertFalse((self.vault / name).exists(), name)
-
-
 if __name__ == '__main__':
     unittest.main()

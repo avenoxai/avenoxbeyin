@@ -22,7 +22,6 @@ from v3_line_endings_test import module, remember_conversions
 from v3_in_process import beyin_here, install_here, run_here
 from v3_package_helpers import (INSTALLER, ROOT, ScratchDirectory, build_package, clean_environ, inherited_env,
                                 isolated_env, run_installer, run_python, snapshot)
-
 FIXTURES = Path(__file__).resolve().parent / 'fixtures/v3'
 RELEASED = FIXTURES / 'released-skills'
 TAGS = ('v3.0.0', 'v3.0.1', 'v3.0.2')
@@ -223,7 +222,6 @@ class StockFilesTest(InstallCase):
                        release, self.env)
             self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
             return json.loads(done.stdout)
-
         for tag in TAGS:
             with self.subTest(tag=tag):
                 self.new_vault('package-' + tag)
@@ -376,7 +374,6 @@ class CustomizedRunnerTest(InstallCase):
                     commands = all_commands(self.vault / name)
                     self.assertIn(entries[0], commands)
                     self.assertIn(entries[2], commands)
-
         done = self.cli(KEEP, FLUSH.replace('/', '\\'), KEEP, SESSION_END, process=True)
         assert_kept()
         self.assertEqual(sorted(done['kept_legacy']), sorted(kept))
@@ -387,7 +384,6 @@ class CustomizedRunnerTest(InstallCase):
         doctor = run_python(self.vault / 'beyin.py', ['doctor'], self.vault, self.env)
         self.assertEqual(doctor.returncode, 0, doctor.stderr)
         self.assertEqual(sorted(json.loads(doctor.stdout)['kept_legacy_runners']), sorted(kept))
-
         package = build_package(self.base / 'upgrade.zip', UPGRADE_VERSION, self.env)
         update = beyin_here(self.vault, self.env, 'update', '--package', package)
         self.assertEqual(update.returncode, 0, update.stderr)
@@ -428,7 +424,6 @@ class CustomizedRunnerTest(InstallCase):
                 for group in groups:
                     change(group['hooks'], 'session-end.sh' in json.dumps(group))
             settings.write_text(json.dumps(data), encoding='utf-8')
-
         edit(lambda handlers, kept: [handler.update(timeout=30) for handler in handlers if kept])
         self.cli()
         self.assertIn('"timeout": 30', settings.read_text(encoding='utf-8'))
@@ -500,7 +495,6 @@ class RunningV2Test(InstallCase):
         self.assert_stopped(r'legacy writer lock directory in \.claude/scripts/\.state/prompt_count\.a{64}\.lock'
                             r' is less than 8 days old.*so rerun\..*remove that empty directory and rerun')
         self.assertTrue(lock.is_dir())
-
 # #1588: a cloud copy of the vault keeps its own registration, whose state another shell resolves.
 CLOUDS = ['[ "$CLAUDE_CODE_REMOTE" = "true" ] || exit 0; python3 .claude/scripts/beyin_v3_hook.py '
           '--vault "$CLAUDE_PROJECT_DIR" ' + flag + value + ' --harness claude'
@@ -646,8 +640,6 @@ class UninstallReadsTheRecordTest(InstallCase):
         alias.unlink()
         self.cli('--uninstall')
         self.assertEqual(settings.read_bytes(), original)
-
-
 _INSTALL_PS1 = ROOT / 'scripts/install.ps1'
 _SESSION_START_PS1 = ROOT / 'template/.claude/hooks/session-start.ps1'
 _LAST_SESSION_SEED = ROOT / 'template/🔮 850-Companion/Last-Session.md'
@@ -656,7 +648,6 @@ _V3_ONLY = ('note-read', 'note-edit', 'daily/v3/', 'knowledge/v3/outcomes.md', '
 _PLACEHOLDERS = {'{{OS_NAME}}': 'AylinOS', '{{USER_NAME}}': 'Aylin', '{{USER_BIO}}': 'Urun tasarimcisi',
                  '{{COMPANION}}': 'Echo', '{{TODAY}}': '2026-12-19'}
 _POWERSHELL = shutil.which("pwsh") or shutil.which("powershell")
-
 
 class InstallPs1V2LayoutTest(unittest.TestCase):
     def setUp(self):
@@ -759,7 +750,6 @@ class InstallPs1V2LayoutTest(unittest.TestCase):
             for forbidden in ('\u2014', '\u2013', '\u00e2'):
                 self.assertNotIn(forbidden, text)
 
-
 class ElevatedShellTest(InstallCase):
     def run_main(self, elevated, *args):
         out, err = io.StringIO(), io.StringIO()
@@ -800,7 +790,6 @@ class ElevatedShellTest(InstallCase):
                     patch.object(self.installer.os, 'name', platform):
                 self.assertIs(detect(), expected)
 
-
 class InstallPathsTest(InstallCase):
     def command(self, vault, state, *options):
         args = ['--vault', vault, '--state', state, *options]
@@ -831,29 +820,26 @@ class InstallPathsTest(InstallCase):
         self.assertEqual(list(self.vault.iterdir()), [])
         for name in ('.omp/hooks/pre/beyin-v3.ts', '.pi/extensions/beyin-v3.ts'):
             self.assertIn(json.dumps(str(vault)), (vault / name).read_text(encoding='utf-8'), name)
-
-
 _SYM_ROOTS = ('.claude', '.kiro')
 
-
 class SymlinkMirrorUninstallTest(InstallCase):
-    def setUp(self):
-        super().setUp()
-        self.installer.install(self.vault, self.state)
-        self.links = []
-        self.manifest = self.state / 'v3-install.json'
-        for root, skill in product(_SYM_ROOTS, SKILLS):
-            mirror = self.vault / root / 'skills' / skill
+    def _link_mirrors(self, skills):
+        for root, skill in product(_SYM_ROOTS, skills):
+            mirror, canonical = self.vault / root / 'skills' / skill, self.vault / '.agents/skills' / skill
             shutil.rmtree(mirror)
-            canonical = self.vault / '.agents/skills' / skill
             try:
                 mirror.symlink_to(os.path.relpath(canonical, mirror.parent), target_is_directory=True)
             except OSError:
                 if os.name != 'nt':
                     raise
-                subprocess.run(['cmd', '/c', 'mklink', '/J', str(mirror), str(canonical)],
-                               check=True, capture_output=True)
+                subprocess.run(['cmd', '/c', 'mklink', '/J', str(mirror), str(canonical)], check=True, capture_output=True)
             self.links.append(mirror)
+
+    def setUp(self):
+        super().setUp()
+        self.installer.install(self.vault, self.state)
+        self.links, self.manifest = [], self.state / 'v3-install.json'
+        self._link_mirrors(SKILLS)
 
     def damage(self, stale):
         record = self.record()
@@ -908,23 +894,11 @@ class SymlinkMirrorUninstallTest(InstallCase):
         self.uninstall()
 
     def test_uninstall_with_embedded_skill_mirrors(self):
-        for root, skill in product(_SYM_ROOTS, ('beyin-kontrol', 'veri-cek')):
-            mirror = self.vault / root / 'skills' / skill
-            shutil.rmtree(mirror)
-            canonical = self.vault / '.agents/skills' / skill
-            try:
-                mirror.symlink_to(os.path.relpath(canonical, mirror.parent), target_is_directory=True)
-            except OSError:
-                if os.name != 'nt':
-                    raise
-                subprocess.run(['cmd', '/c', 'mklink', '/J', str(mirror), str(canonical)],
-                               check=True, capture_output=True)
-            self.links.append(mirror)
+        self._link_mirrors(('beyin-kontrol', 'veri-cek'))
         self.uninstall()
         self.assertFalse((self.state / 'update-journal.json').exists())
         for skill in ('beyin-kontrol', 'veri-cek'):
             self.assertFalse((self.vault / '.agents/skills' / skill / 'SKILL.md').exists())
-
 
 class LinkedSkillsRootTest(InstallCase):
     def setUp(self):
@@ -1014,7 +988,5 @@ class LinkedSkillsRootTest(InstallCase):
                 self.assertIn(name, shown)
                 link.unlink()
         self.assertEqual((outside / 'CLAUDE.md').read_text(encoding='utf-8'), '# Benim kurallarım\n')
-
-
 if __name__ == '__main__':
     unittest.main()

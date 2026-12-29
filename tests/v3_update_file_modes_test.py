@@ -19,10 +19,8 @@ PRIVATE = {
     'AGENTS.md': ('# Synthetic private agent notes\n', 'Synthetic private agent notes'),
 }
 
-
 def mode(path):
     return stat.S_IMODE(path.stat().st_mode)
-
 
 @unittest.skipIf(os.name == 'nt', 'POSIX permission bits')
 class ModeCase(unittest.TestCase):
@@ -68,7 +66,6 @@ class ModeCase(unittest.TestCase):
         self.assertEqual(self.updater.rollback(self.vault, self.state)['status'], 'rolled_back')
         self.assertEqual(oct(mode(locked)), oct(0o444))
 
-
 class UpdateFileModesTest(ModeCase):
     def setUp(self):
         super().setUp()
@@ -99,7 +96,6 @@ class UpdateFileModesTest(ModeCase):
         self.install()
         self.assert_private('by reinstall')
         self.assertEqual(mode(hooks), 0o600)
-
         report = self.preview()
         for name in [*PRIVATE, '.codex/hooks.json']:
             self.assertNotEqual(report.get(name), 'updated', name)
@@ -123,10 +119,7 @@ class UpdateFileModesTest(ModeCase):
         self.assertEqual(self.preview()[name], 'updated')
         self.assertEqual(self.updater.update(self.vault, self.state, self.package)['status'], 'updated')
         self.assertEqual(oct(mode(launcher)), oct(0o700))
-
-
 CONFIGS = ('.claude/settings.local.json', '.codex/config.toml', '.codex/hooks.json', 'AGENTS.md')
-
 
 class UpdatePlanModesTest(ModeCase):
     def setUp(self):
@@ -187,7 +180,5 @@ class UpdatePlanModesTest(ModeCase):
         self.assertEqual(plan['modes']['Private/agents.md'], 0o600)
         for name in launchers:
             self.assertEqual(plan['modes'][name], 0o700, name)
-
-
 if __name__ == '__main__':
     unittest.main()

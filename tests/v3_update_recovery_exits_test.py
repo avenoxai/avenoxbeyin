@@ -17,7 +17,6 @@ from v3_in_process import run_here
 from v3_package_helpers import INSTALLER, ROOT, rewrite_zip, run_python, snapshot
 from v3_update_test import InstalledUpdate, PreparedFolder, release_file
 
-
 def release(version, marker):
     """The shared 3.0.1 fixture, re-stamped as another version with one more runtime change."""
     def change(files):
@@ -28,8 +27,6 @@ def release(version, marker):
         manifest['version'] = version
         files['manifest.json'] = json.dumps(manifest).encode()
     return change
-
-
 # Runs the real installer and stops the process for good at its last step, after the cutover
 # receipt, the version stamp and last-update.json are written: a closed terminal or power loss.
 KILLED_INSTALL = r'''
@@ -43,7 +40,6 @@ os.unlink = unlink
 sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name='__main__')
 '''
-
 
 class RecoveryExitsTest(InstalledUpdate):
     cutover_note = True
@@ -262,12 +258,10 @@ class RecoveryExitsTest(InstalledUpdate):
         self.assertNotIn('migration_result', self.journal())
         self.assertEqual(json.loads((self.state / 'v2-migration.json').read_text(encoding='utf-8'))['cutover_at'],
                          self.journal()['migration_plan']['cutover_at'])
-
         interrupted = PreparedFolder(self.base)
         self.note.write_text('# Proje\nEdited after the interruption.\n', encoding='utf-8')
         self.assertEqual(self.recover()['status'], 'recovered')
         self.assertEqual(self.version(), '3.0.1')
-
         interrupted.restore()
         self.assertEqual(self.rollback()['status'], 'rolled_back')
         self.assertEqual(self.version(), '3.0.0')
@@ -283,7 +277,6 @@ class RecoveryExitsTest(InstalledUpdate):
         self.assertEqual(self.backup.read_bytes(), backup)
         self.assertEqual(self.rollback()['version'], '3.0.0')
         self.assertFalse(self.backup.exists())
-
         updated.restore()
         real = os.unlink
         def unlink(path, *args, **kwargs):
@@ -421,10 +414,7 @@ class RecoveryExitsTest(InstalledUpdate):
         base, target = config(Stop='new'), config(UserPromptSubmit='old')
         current = config(Stop='new', Notification='new')
         self.assertEqual(self.module._with_old_commands(base, current, target), (base, current))
-
-
 RECOVER = 'beyin.py recover'
-
 
 class PendingJournalEntryTest(InstalledUpdate):
     def setUp(self):
@@ -500,7 +490,5 @@ class PendingJournalEntryTest(InstalledUpdate):
                 self.assertEqual(result.stdout.decode('utf-8').strip(), '{}')
                 self.assertNotIn(b'Traceback', result.stderr)
         self.assertEqual(json.loads((self.state / 'hook-error.json').read_text(encoding='utf-8'))['error'], 'ImportError')
-
-
 if __name__ == '__main__':
     unittest.main()

@@ -12,7 +12,6 @@ from v3_update_test import load, load_updater, prove_releases_once
 
 ORIGINAL_RESOLVE = Path.resolve
 
-
 class RedirectedChildrenTest(unittest.TestCase):
     def setUp(self):
         self.updater = load_updater()
@@ -152,7 +151,5 @@ class RedirectedChildrenTest(unittest.TestCase):
         with self.redirected():
             with self.assertRaisesRegex(ValueError, 'transaction target escapes root'):
                 self.updater._destination(self.vault, self.state, {'scope': 'state', 'name': 'junction/v3-install.json'})
-
-
 if __name__ == '__main__':
     unittest.main()

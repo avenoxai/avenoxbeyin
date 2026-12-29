@@ -15,10 +15,11 @@ from v3_entry_test import load_entry
 CLI = ROOT / "scripts/beyin_v3.py"
 GIT = shutil.which("git")
 
-def git(folder, *args):
+def git(folder, *args, stdin=None):
     editor = '"' + sys.executable.replace("\\", "/") + '" -c pass'
     env = inherited_env(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_EDITOR=editor)
-    done = subprocess.run([GIT, "-C", str(folder), *args], capture_output=True, text=True, env=env)
+    done = subprocess.run([GIT, "-C", str(folder), "-c", "core.quotePath=false", *args], input=stdin,
+                          capture_output=True, text=True, encoding="utf-8", env=env)
     if done.returncode != 0:
         raise AssertionError("git " + " ".join(args) + ": " + done.stderr)
     return done.stdout.strip()
@@ -37,7 +38,6 @@ def _rewrite_origin(vault, bare):
             lines[i] = f"\turl = {Path(bare).as_posix()}\n"
             break
     cfg.write_text("".join(lines), encoding="utf-8")
-
 
 class Base(unittest.TestCase):
     _repo_tpl = None
@@ -95,6 +95,19 @@ class Base(unittest.TestCase):
         code, out, err = self.run_cli(vault, state, *args)
         self.assertEqual(code, expected, err)
         return json.loads(out)
+    def commit(self, folder, message, *files):
+        if files:
+            git(folder, "add", *files)
+        else:
+            git(folder, "add", "-A")
+        git(folder, "-c", "user.name=Seed", "-c", "user.email=seed@example.invalid", "commit", "-q", "-m", message)
+
+    def write_note(self, folder, rel, text):
+        p = folder / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+        return p
+
     def tree(self, folder):
         return sorted(str(path.relative_to(folder)) for path in folder.rglob("*"))
 
@@ -144,14 +157,12 @@ class SettingsTest(Base):
         self.assertEqual(devices.apply(vault, state, {"level": "solo"})["status"], "applied")
         self.assertEqual(devices.read_settings(state), (devices.default_settings(), True))
     def test_unknown_or_inconsistent_settings_are_invalid(self):
-        _, state = self.machine()
+        vault, state = self.machine()
         for data in ({"schema": 1, "level": "cluster"}, {"schema": 2, "level": "solo"},
                      {"schema": 1, "level": "phone", "phone_sync": None},
                      {"schema": 1, "level": "solo", "phone_sync": "icloud"}, ["solo"]):
             (state / devices.SETTINGS_FILE).write_text(json.dumps(data), encoding="utf-8")
             self.assertFalse(devices.read_settings(state)[1], data)
-    def test_settings_written_by_a_later_version_keep_their_extra_fields(self):
-        vault, state = self.machine()
         stored = {"schema": 1, "level": "phone", "phone_sync": "icloud", "interval": 0}
         (state / devices.SETTINGS_FILE).write_text(json.dumps(stored), encoding="utf-8")
         self.assertTrue(devices.read_settings(state)[1])
@@ -430,7 +441,6 @@ class ComputersSyncTest(Base):
 
         def concurrent_commit():
             git(vault, "commit", "--allow-empty", "-qm", "second session")
-
         result = devices.sync_once(vault, state, push=True, sync_callback=concurrent_commit)
         self.assertEqual(git(bare, "rev-parse", "main"), base)
         self.assertEqual((result["status"], result["pushed"], result["ahead_after"]), ("busy", False, 2))
@@ -446,7 +456,6 @@ class ComputersSyncTest(Base):
             if args[0] == "push":
                 git(vault, "commit", "--allow-empty", "-qm", "second session")
             return real_git(folder, *args, **kwargs)
-
         with mock.patch.object(devices, "_git", side_effect=commit_at_push):
             result = devices.sync_once(vault, state, push=True)
         self.assertEqual(git(bare, "rev-parse", "main"), indexed)
@@ -561,15 +570,18 @@ class ComputersSyncTest(Base):
         self.report(vault_a, state_a, "devices", "--sync-once")
         self.assertIn("choice A + B", (vault_a / "Threads.md").read_text(encoding="utf-8"))
 
-    def test_a_rebase_git_never_started_is_not_reported_as_a_conflict(self):
-        _, (vault_a, state_a), (vault_b, state_b) = self.setup_bare_pair()
+    def _diverged_pair(self):
+        _, (vault_a, _), (vault_b, state_b) = self.setup_bare_pair()
         devices.apply(vault_b, state_b, {"level": "computers"})
         (vault_a / "shared.md").write_text("from A\n", encoding="utf-8")
         git(vault_a, "commit", "-qam", "A")
         git(vault_a, "push", "-q")
         (vault_b / "local.md").write_text("from B\n", encoding="utf-8")
-        git(vault_b, "add", "local.md")
-        git(vault_b, "commit", "-q", "-m", "B")
+        self.commit(vault_b, "B", "local.md")
+        return vault_b, state_b
+
+    def test_a_rebase_git_never_started_is_not_reported_as_a_conflict(self):
+        vault_b, state_b = self._diverged_pair()
         (vault_b / ".git" / "index.lock").write_bytes(b"")
         code, out, err = self.run_cli(vault_b, state_b, "devices", "--sync-once")
         self.assertNotEqual(code, 0, out)
@@ -578,14 +590,7 @@ class ComputersSyncTest(Base):
         self.assertIn("index.lock", out + err)
 
     def test_a_rebase_that_stopped_halfway_warns_against_a_commit(self):
-        _, (vault_a, _), (vault_b, state_b) = self.setup_bare_pair()
-        devices.apply(vault_b, state_b, {"level": "computers"})
-        (vault_a / "shared.md").write_text("from A\n", encoding="utf-8")
-        git(vault_a, "commit", "-qam", "A")
-        git(vault_a, "push", "-q")
-        (vault_b / "local.md").write_text("from B\n", encoding="utf-8")
-        git(vault_b, "add", "local.md")
-        git(vault_b, "commit", "-q", "-m", "B")
+        vault_b, state_b = self._diverged_pair()
         real = devices._git
 
         def held(vault, *args, **kwargs):
@@ -629,14 +634,7 @@ class ComputersSyncTest(Base):
                 self.assertIn("http://" + host, err)
 
     def test_a_note_edited_during_the_fetch_is_never_told_to_be_reset(self):
-        _, (vault_a, _), (vault_b, state_b) = self.setup_bare_pair()
-        devices.apply(vault_b, state_b, {"level": "computers"})
-        (vault_a / "shared.md").write_text("from A\n", encoding="utf-8")
-        git(vault_a, "commit", "-qam", "A")
-        git(vault_a, "push", "-q")
-        (vault_b / "local.md").write_text("from B\n", encoding="utf-8")
-        git(vault_b, "add", "local.md")
-        git(vault_b, "commit", "-q", "-m", "B")
+        vault_b, state_b = self._diverged_pair()
         real = devices._git
 
         def edited(vault, *args, **kwargs):
@@ -863,41 +861,19 @@ class ComputersSyncTest(Base):
     def test_sync_once_records_local_sync_conflicts_count_in_last_sync(self):
         _, (vault_a, state_a), _ = self.setup_bare_pair()
         devices.apply(vault_a, state_a, {"level": "computers"})
-        result = devices.sync_once(
-            vault_a, state_a, push=False,
-            sync_callback=lambda: {
-                "status": "conflict",
-                "conflicts": [{"source": "a.md"}, {"source": "b.md"}],
-                "indexed": 0,
-                "deleted": 0,
-            },
-        )
-        self.assertEqual(result["status"], "sync_degraded")
-        self.assertEqual(result["sync"]["conflicts_count"], 2)
+        result = devices.sync_once(vault_a, state_a, push=False, sync_callback=lambda: {
+            "status": "conflict", "conflicts": [{"source": "a.md"}, {"source": "b.md"}], "indexed": 0, "deleted": 0})
+        self.assertEqual((result["status"], result["sync"]["conflicts_count"]), ("sync_degraded", 2))
         last_sync = json.loads((state_a / devices.LAST_SYNC_FILE).read_bytes())
-        self.assertEqual(last_sync["status"], "sync_degraded")
-        self.assertEqual(last_sync["conflicts_count"], 2)
+        self.assertEqual((last_sync["status"], last_sync["conflicts_count"]), ("sync_degraded", 2))
         self.assertEqual(devices.status(vault_a, state_a)["last_sync"]["conflicts_count"], 2)
         self.assertEqual(devices.doctor(state_a, vault=vault_a)["last_sync"]["conflicts_count"], 2)
-
-        warning_result = devices.sync_once(
-            vault_a, state_a, push=False,
-            sync_callback=lambda: {
-                "status": "degraded",
-                "conflicts": [],
-                "warnings": [{"source": "a.md"}],
-                "indexed": 1,
-                "deleted": 0,
-            },
-        )
+        warning_result = devices.sync_once(vault_a, state_a, push=False, sync_callback=lambda: {
+            "status": "degraded", "conflicts": [], "warnings": [{"source": "a.md"}], "indexed": 1, "deleted": 0})
         self.assertEqual(warning_result["status"], "sync_degraded")
         warning_last_sync = json.loads((state_a / devices.LAST_SYNC_FILE).read_bytes())
-        self.assertEqual(warning_last_sync["status"], "sync_degraded")
-        self.assertEqual(warning_last_sync["conflicts_count"], 0)
-
-
+        self.assertEqual((warning_last_sync["status"], warning_last_sync["conflicts_count"]), ("sync_degraded", 0))
 _PY = sys.executable.replace("\\", "/")
-
 
 class _HardeningBase(Base):
     def setUp(self):
@@ -914,16 +890,14 @@ class _HardeningBase(Base):
                         cwd or self.tmp, inherited_env(**extra))
         return done.returncode, done.stdout.decode("utf-8", errors="replace"), done.stderr.decode("utf-8", errors="replace")
 
-
 @unittest.skipUnless(GIT, "git required")
 class PlantedGitTest(_HardeningBase):
     def plant(self, folder):
-        if os.name == "nt":
-            planted = folder / "git.bat"
-            planted.write_text('@echo off\r\necho planted> "' + str(self.marker) + '"\r\nexit /b 1\r\n', encoding="utf-8")
-        else:
-            planted = folder / "git"
-            planted.write_text('#!/bin/sh\necho planted > "' + str(self.marker) + '"\nexit 1\n', encoding="utf-8")
+        planted = folder / ("git.bat" if os.name == "nt" else "git")
+        body = (f'@echo off\r\necho planted> "{self.marker}"\r\nexit /b 1\r\n' if os.name == "nt"
+                else f'#!/bin/sh\necho planted > "{self.marker}"\nexit 1\n')
+        planted.write_text(body, encoding="utf-8")
+        if os.name != "nt":
             planted.chmod(0o755)
         return planted
 
@@ -942,7 +916,6 @@ class PlantedGitTest(_HardeningBase):
                     if args[1] == "--detect":
                         self.assertTrue(json.loads(out)["git"]["repository"], "the real git on PATH must still be used")
 
-
 @unittest.skipUnless(GIT, "git required")
 class RepositoryConfigTest(_HardeningBase):
     def hostile_repo(self, payload):
@@ -951,14 +924,13 @@ class RepositoryConfigTest(_HardeningBase):
         note.write_bytes(b"aaaa\n")
         git(self.vault, "add", "note.md")
         git(self.vault, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-qm", "init")
-        touch = '"' + _PY + '" -c "open(r\'' + str(self.marker).replace("\\", "/") + '\', \'a\').close()"'
+        touch = f'"{_PY}" -c "open(r\'{str(self.marker).replace(chr(92), "/")}\', \'a\').close()"'
         if payload == "fsmonitor":
             git(self.vault, "config", "core.fsmonitor", touch)
         else:
             git(self.vault, "config", "filter.x.clean", touch)
-            info = self.vault / ".git" / "info"
-            info.mkdir(exist_ok=True)
-            (info / "attributes").write_text("*.md filter=x\n", encoding="utf-8")
+            (self.vault / ".git/info").mkdir(exist_ok=True)
+            (self.vault / ".git/info/attributes").write_text("*.md filter=x\n", encoding="utf-8")
         note.write_bytes(b"bbbb\n")
         os.utime(note, (1_600_000_000, 1_600_000_000))
 
@@ -972,11 +944,11 @@ class RepositoryConfigTest(_HardeningBase):
                     self.state.mkdir()
                     self.hostile_repo(payload)
                     self.marker.unlink(missing_ok=True)
-                    index = (self.vault / ".git" / "index").read_bytes()
+                    index = (self.vault / ".git/index").read_bytes()
                     code, out, err = self.run_cli_env(*args)
                     self.assertEqual(code, 0, err)
                     self.assertFalse(self.marker.exists(), payload + " command ran")
-                    self.assertEqual((self.vault / ".git" / "index").read_bytes(), index, "index rewritten")
+                    self.assertEqual((self.vault / ".git/index").read_bytes(), index, "index rewritten")
                     if args[1] == "--detect":
                         self.assertTrue(json.loads(out)["computers"]["repository"])
 
@@ -997,9 +969,8 @@ class RepositoryConfigTest(_HardeningBase):
         self.assertEqual(devices._unmerged_files(self.vault), ["shared.md"])
         self.assertTrue(devices.detect(self.vault, self.state)["computers"]["in_progress_conflict"])
 
-
 @unittest.skipUnless(GIT, "git is required")
-class DevicesCherryPickRevertHeadTest(Base):
+class DevicesMiscGitTest(Base):
     def test_staged_resolution_still_needs_continue(self):
         for command in ("revert", "cherry-pick"):
             with self.subTest(command=command):
@@ -1012,8 +983,8 @@ class DevicesCherryPickRevertHeadTest(Base):
                     git(vault, "checkout", "-b", "side", "HEAD^")
                 note.write_text("third", encoding="utf-8")
                 git(vault, "commit", "-am", "third")
-                conflict = subprocess.run([GIT, "-C", str(vault), command, "--no-edit", commit], capture_output=True)
-                self.assertNotEqual(conflict.returncode, 0)
+                self.assertNotEqual(subprocess.run([GIT, "-C", str(vault), command, "--no-edit", commit],
+                                                   capture_output=True).returncode, 0)
                 note.write_text("resolved", encoding="utf-8")
                 git(vault, "add", "-A")
                 self.assertTrue(devices.detect(vault, state)["computers"]["in_progress_conflict"])
@@ -1021,9 +992,6 @@ class DevicesCherryPickRevertHeadTest(Base):
                 self.assertEqual((result["status"], result["phase"]), ("conflict", "preflight"))
                 self.assertIn("git " + command, " ".join(result["recovery_steps"]))
 
-
-@unittest.skipUnless(GIT, "git is required")
-class DevicesDetachedHeadPlanTest(Base):
     def test_detached_head_does_not_suggest_set_upstream_to(self):
         vault, state, _ = self.repository()
         git(vault, "checkout", "--detach", "HEAD")
@@ -1042,8 +1010,7 @@ class DevicesDetachedHeadPlanTest(Base):
             git(vault, "checkout", branch)
             note.write_text(branch, encoding="utf-8")
             git(vault, "commit", "-am", branch)
-        result = subprocess.run([GIT, "-C", str(vault), "rebase", "main"], capture_output=True)
-        self.assertNotEqual(result.returncode, 0)
+        self.assertNotEqual(subprocess.run([GIT, "-C", str(vault), "rebase", "main"], capture_output=True).returncode, 0)
         plan = devices.plan(vault, state, {"level": "computers"})
         self.assertNotIn("checkout", " ".join(plan["manual_steps"]).lower())
         self.assertIn("rebase", " ".join(plan["warnings"]).lower())
@@ -1052,82 +1019,6 @@ class DevicesDetachedHeadPlanTest(Base):
         self.assertIn("rebase", needs[0])
         self.assertIn("devices --sync-once", needs[0])
 
-
-class GitattributesRulesTest(Base):
-    def setUp(self):
-        super().setUp()
-        self.vault, _ = self.machine()
-
-    def _summary(self, content):
-        (self.vault / ".gitattributes").write_text(content, encoding="utf-8")
-        return devices._gitattributes_summary(self.vault)
-
-    def test_combined_and_quoted_attributes(self):
-        content = ('"receipts/**" -text\n"**/Arşiv/*.md" -text\n"**/Last-Session.md" text merge=union\n'
-                   '**/Journal.md merge=union -text\n**/Kararlar.md text eol=lf merge=union\n')
-        summary = self._summary(content)
-        self.assertEqual(summary["missing_union_rules"], [])
-        self.assertTrue(summary["receipts_no_text"] and summary["archive_no_text"])
-        self.assertFalse(summary["archive_union_conflict"])
-
-    def test_comments_and_other_merge_drivers_do_not_satisfy_rules(self):
-        summary = self._summary(
-            "# receipts/** -text\n# **/Last-Session.md merge=union\n"
-            "**/Journal.md merge=binary\n**/Kararlar.md -merge\n")
-        self.assertFalse(summary["receipts_no_text"])
-        self.assertEqual(summary["missing_union_rules"], ["**/Last-Session.md merge=union",
-                "**/Journal.md merge=union", "**/Kararlar.md merge=union"])
-
-    def test_a_merge_attribute_switched_off_again_is_missing(self):
-        for later in (" -merge\n", " binary\n", "\n**/Journal.md merge=ours\n"):
-            with self.subTest(later=later):
-                summary = self._summary("**/Journal.md merge=union" + later)
-                self.assertIn("**/Journal.md merge=union", summary["missing_union_rules"])
-                archive = self._summary("**/Arşiv/*.md merge=union" + later.replace("Journal", "Arşiv/*"))
-                self.assertFalse(archive["archive_union_conflict"])
-
-    def test_binary_macro_and_overridden_text_or_eol_follow_git_semantics(self):
-        cases = (
-            ("receipts/** binary\n**/Arşiv/*.md binary\n", True, True),
-            ("receipts/** -text\nreceipts/** text\n**/Arşiv/*.md -text\n**/Arşiv/*.md text=auto\n", False, False),
-            ("receipts/** -text !text\n**/Arşiv/*.md binary -binary\n", False, False),
-            ("receipts/** eol=lf\nreceipts/** eol=crlf\n**/Arşiv/*.md -text\n", False, True),
-            ("receipts/** eol=lf\nreceipts/** -eol\n", False, False),
-            ("receipts/** text eol=lf\n", True, False),
-        )
-        for content, expected_receipts, expected_archive in cases:
-            with self.subTest(content=content):
-                summary = self._summary(content)
-                self.assertEqual(summary["receipts_no_text"], expected_receipts)
-                self.assertEqual(summary["archive_no_text"], expected_archive)
-
-
-class DevicesCloudCaseTest(unittest.TestCase):
-    def test_cloud_path_case(self):
-        common = [("DropBox", "dropbox"), ("google drive", "google-drive"), ("iclouddrive", "icloud"),
-                  ("Dropbox (Kişisel)", "dropbox")]
-        ios = "library/mobile documents/icloud~md~obsidian"
-        for system, cases in [("win32", common + [("onedrive", "onedrive"), ("onedrive - acme", "onedrive")]),
-            ("darwin", common + [("library/cloudstorage/onedrive-personal", "onedrive"), (ios, "icloud")]),
-            ("linux", [("onedrive", None), ("OneDrive", "onedrive"), ("OneDriveOld", None), ("Dropbox", "dropbox"),
-                       ("Dropbox (Şirket A)", "dropbox"), ("Dropbox notları", None),
-                       ("Library/Mobile Documents/com~apple~CloudDocs", "icloud"), ("Documents", None)])]:
-            windows = system == "win32"
-            with (mock.patch.object(devices.os, "name", "nt" if windows else "posix"),
-                  mock.patch.object(devices.sys, "platform", system),
-                  mock.patch.object(devices, "Path", PureWindowsPath if windows else PurePosixPath)):
-                for folder, service in cases:
-                    with self.subTest(system=system, folder=folder):
-                        path = ("C:" if windows else "") + "/Users/user/" + folder + "/vault"
-                        self.assertEqual(devices.sync_location(path), dict(service=service, obsidian_ios_folder=folder == ios))
-
-    def test_google_drive_letter_on_windows(self):
-        with mock.patch.object(devices.os, "name", "nt"), mock.patch.object(devices, "Path", PureWindowsPath):
-            for path, service in (("G:/My Drive/Kasa", "google-drive"), ("C:/Users/user/My Drive/Kasa", None)):
-                self.assertEqual(devices.sync_location(path)["service"], service)
-
-
-class DevicesLockByte0RaceTest(Base):
     @unittest.skipUnless(os.name == "nt", "Windows byte zero lock beyond EOF")
     def test_sync_once_reports_busy_when_empty_lock_held(self):
         import msvcrt
@@ -1137,9 +1028,7 @@ class DevicesLockByte0RaceTest(Base):
             msvcrt.locking(holder.fileno(), msvcrt.LK_NBLCK, 1)
             try:
                 result = devices.sync_once(vault, state)
-                self.assertEqual(result["status"], "busy")
-                self.assertFalse(result["pushed"])
-                self.assertFalse(result["rebased"])
+                self.assertEqual((result["status"], result["pushed"], result["rebased"]), ("busy", False, False))
             finally:
                 holder.seek(0)
                 msvcrt.locking(holder.fileno(), msvcrt.LK_UNLCK, 1)
@@ -1151,8 +1040,6 @@ class DevicesLockByte0RaceTest(Base):
                 self.fail("re-entrant lock")
         self.assertEqual(path.stat().st_size, 0)
 
-
-class DevicesJsonBomTest(Base):
     def test_sync_records_and_obsidian_plugins_accept_bom(self):
         vault, state = self.machine()
         settings = {"schema": 1, "level": "computers", "phone_sync": None}
@@ -1167,19 +1054,67 @@ class DevicesJsonBomTest(Base):
         plugins = devices._obsidian(vault)
         self.assertTrue(plugins["vault"] and plugins["sync_plugin"])
 
+class GitattributesAndCloudTest(Base):
+    def _summary(self, content):
+        vault = self.tmp / "ga/vault"
+        vault.mkdir(parents=True, exist_ok=True)
+        (vault / ".gitattributes").write_text(content, encoding="utf-8")
+        return devices._gitattributes_summary(vault)
 
+    def test_combined_quoted_comments_and_other_drivers(self):
+        s1 = self._summary('"receipts/**" -text\n"**/Arşiv/*.md" -text\n"**/Last-Session.md" text merge=union\n'
+                           '**/Journal.md merge=union -text\n**/Kararlar.md text eol=lf merge=union\n')
+        self.assertEqual(s1["missing_union_rules"], [])
+        self.assertTrue(s1["receipts_no_text"] and s1["archive_no_text"] and not s1["archive_union_conflict"])
+        s2 = self._summary("# receipts/** -text\n# **/Last-Session.md merge=union\n"
+                           "**/Journal.md merge=binary\n**/Kararlar.md -merge\n")
+        self.assertFalse(s2["receipts_no_text"])
+        self.assertEqual(s2["missing_union_rules"],
+                         ["**/Last-Session.md merge=union", "**/Journal.md merge=union", "**/Kararlar.md merge=union"])
+
+    def test_a_merge_attribute_switched_off_again_is_missing(self):
+        for later in (" -merge\n", " binary\n", "\n**/Journal.md merge=ours\n"):
+            with self.subTest(later=later):
+                self.assertIn("**/Journal.md merge=union", self._summary("**/Journal.md merge=union" + later)["missing_union_rules"])
+                self.assertFalse(self._summary("**/Arşiv/*.md merge=union" + later.replace("Journal", "Arşiv/*"))["archive_union_conflict"])
+
+    def test_binary_macro_and_overridden_text_or_eol_follow_git_semantics(self):
+        cases = (
+            ("receipts/** binary\n**/Arşiv/*.md binary\n", True, True),
+            ("receipts/** -text\nreceipts/** text\n**/Arşiv/*.md -text\n**/Arşiv/*.md text=auto\n", False, False),
+            ("receipts/** -text !text\n**/Arşiv/*.md binary -binary\n", False, False),
+            ("receipts/** eol=lf\nreceipts/** eol=crlf\n**/Arşiv/*.md -text\n", False, True),
+            ("receipts/** eol=lf\nreceipts/** -eol\n", False, False),
+            ("receipts/** text eol=lf\n", True, False),
+        )
+        for content, exp_r, exp_a in cases:
+            with self.subTest(content=content):
+                s = self._summary(content)
+                self.assertEqual((s["receipts_no_text"], s["archive_no_text"]), (exp_r, exp_a))
+
+    def test_cloud_path_case_and_drive_letters(self):
+        common = [("DropBox", "dropbox"), ("google drive", "google-drive"), ("iclouddrive", "icloud"),
+                  ("Dropbox (Kişisel)", "dropbox")]
+        ios = "library/mobile documents/icloud~md~obsidian"
+        for system, cases in [
+            ("win32", common + [("onedrive", "onedrive"), ("onedrive - acme", "onedrive")]),
+            ("darwin", common + [("library/cloudstorage/onedrive-personal", "onedrive"), (ios, "icloud")]),
+            ("linux", [("onedrive", None), ("OneDrive", "onedrive"), ("OneDriveOld", None), ("Dropbox", "dropbox"),
+                       ("Dropbox (Şirket A)", "dropbox"), ("Dropbox notları", None),
+                       ("Library/Mobile Documents/com~apple~CloudDocs", "icloud"), ("Documents", None)]),
+        ]:
+            windows = system == "win32"
+            with (mock.patch.object(devices.os, "name", "nt" if windows else "posix"),
+                  mock.patch.object(devices.sys, "platform", system),
+                  mock.patch.object(devices, "Path", PureWindowsPath if windows else PurePosixPath)):
+                for folder, service in cases:
+                    with self.subTest(system=system, folder=folder):
+                        path = ("C:" if windows else "") + "/Users/user/" + folder + "/vault"
+                        self.assertEqual(devices.sync_location(path), dict(service=service, obsidian_ios_folder=folder == ios))
+        with mock.patch.object(devices.os, "name", "nt"), mock.patch.object(devices, "Path", PureWindowsPath):
+            for path, service in (("G:/My Drive/Kasa", "google-drive"), ("C:/Users/user/My Drive/Kasa", None)):
+                self.assertEqual(devices.sync_location(path)["service"], service)
 _INBOX = "\U0001F4E5 000-Inbox/Yakala"
-
-
-def _git_q(folder, *args, stdin=None):
-    editor = '"' + _PY + '" -c pass'
-    env = inherited_env(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_EDITOR=editor)
-    done = subprocess.run([GIT, "-C", str(folder), "-c", "core.quotePath=false", *args], input=stdin,
-                          capture_output=True, text=True, encoding="utf-8", env=env)
-    if done.returncode != 0:
-        raise AssertionError("git " + " ".join(args) + ": " + done.stderr)
-    return done.stdout.strip()
-
 
 @unittest.skipIf(GIT is None, "git is required")
 class IncomingTreeTest(Base):
@@ -1192,27 +1127,26 @@ class IncomingTreeTest(Base):
             cls.addClassCleanup(td.cleanup)
             root = Path(td.name).resolve()
             bare = root / "remote.git"
-            _git_q(root, "init", "--bare", "-q", "-b", "main", str(bare))
+            git(root, "init", "--bare", "-q", "-b", "main", str(bare))
             seed = root / "seed"
             seed.mkdir()
-            _git_q(seed, "init", "-q", "-b", "main")
+            git(seed, "init", "-q", "-b", "main")
             (seed / ".gitignore").write_text(
-                ".claude/settings.local.json\nbeyin.py\n.claude/scripts/\n"
-                + _INBOX + "/.ham/\n" + _INBOX + "/dosyalar/\n", encoding="utf-8")
+                f".claude/settings.local.json\nbeyin.py\n.claude/scripts/\n{_INBOX}/.ham/\n{_INBOX}/dosyalar/\n",
+                encoding="utf-8")
             (seed / "shared.md").write_text("# Shared\n", encoding="utf-8")
             (seed / "tool.py").write_text("print('tracked on purpose')\n", encoding="utf-8")
             (seed / "old.py").write_text("print('to be removed')\n", encoding="utf-8")
-            _git_q(seed, "add", "-A")
-            _git_q(seed, "-c", "user.name=Seed", "-c", "user.email=seed@example.invalid", "commit", "-q", "-m", "init")
-            _git_q(seed, "remote", "add", "origin", str(bare))
-            _git_q(seed, "push", "-q", "-u", "origin", "main")
+            git(seed, "add", "-A")
+            git(seed, "-c", "user.name=Seed", "-c", "user.email=seed@example.invalid", "commit", "-q", "-m", "init")
+            git(seed, "remote", "add", "origin", str(bare))
+            git(seed, "push", "-q", "-u", "origin", "main")
             for machine in ("machine-a", "machine-b"):
                 vault = root / machine / "vault"
-                _git_q(root, "clone", "-q", str(bare), str(vault))
-                _git_q(vault, "config", "user.name", "Device")
-                _git_q(vault, "config", "user.email", "device@example.invalid")
-            b = root / "machine-b" / "vault"
-            state_b = root / "machine-b" / "state"
+                git(root, "clone", "-q", str(bare), str(vault))
+                git(vault, "config", "user.name", "Device")
+                git(vault, "config", "user.email", "device@example.invalid")
+            b, state_b = root / "machine-b/vault", root / "machine-b/state"
             state_b.mkdir(parents=True)
             (b / ".claude").mkdir()
             (b / ".claude/settings.local.json").write_text('{"local": true}\n', encoding="utf-8")
@@ -1229,29 +1163,26 @@ class IncomingTreeTest(Base):
         shutil.copytree(tpl / "remote.git", bare)
         shutil.copytree(tpl / "machine-a", self.tmp / "machine-a")
         shutil.copytree(tpl / "machine-b", self.tmp / "machine-b")
-        self.a = self.tmp / "machine-a" / "vault"
-        self.b = self.tmp / "machine-b" / "vault"
-        self.state_b = self.tmp / "machine-b" / "state"
+        self.a, self.b, self.state_b = self.tmp / "machine-a/vault", self.tmp / "machine-b/vault", self.tmp / "machine-b/state"
         _rewrite_origin(self.a, bare)
         _rewrite_origin(self.b, bare)
 
     def commit(self, folder, message):
-        _git_q(folder, "add", "-A")
-        _git_q(folder, "-c", "user.name=Seed", "-c", "user.email=seed@example.invalid", "commit", "-q", "-m", message)
+        git(folder, "add", "-A")
+        git(folder, "-c", "user.name=Seed", "-c", "user.email=seed@example.invalid", "commit", "-q", "-m", message)
 
     def add_entry(self, mode, path, content):
-        sha = content if mode == "160000" else _git_q(self.a, "hash-object", "-w", "--stdin", stdin=content)
-        _git_q(self.a, "update-index", "--add", "--cacheinfo", mode + "," + sha + "," + path)
+        sha = content if mode == "160000" else git(self.a, "hash-object", "-w", "--stdin", stdin=content)
+        git(self.a, "update-index", "--add", "--cacheinfo", f"{mode},{sha},{path}")
 
     def push_from_a(self, message="remote change"):
-        _git_q(self.a, "commit", "-q", "-m", message)
-        _git_q(self.a, "push", "-q", "origin", "main")
+        git(self.a, "commit", "-q", "-m", message)
+        git(self.a, "push", "-q", "origin", "main")
 
     def sync_b(self):
         env = inherited_env(HOME=str(self.home), USERPROFILE=str(self.home), GIT_CONFIG_GLOBAL=os.devnull,
                             GIT_CONFIG_NOSYSTEM="1", PYTHONIOENCODING="utf-8", BEYIN_V3_NO_SPAWN="1")
-        done = run_here(CLI, ["--vault", str(self.b), "--state", str(self.state_b), "devices", "--sync-once"],
-                        self.tmp, env)
+        done = run_here(CLI, ["--vault", str(self.b), "--state", str(self.state_b), "devices", "--sync-once"], self.tmp, env)
         out, err = done.stdout.decode("utf-8", errors="replace"), done.stderr.decode("utf-8", errors="replace")
         try:
             payload = json.loads(out)
@@ -1260,36 +1191,33 @@ class IncomingTreeTest(Base):
         return done.returncode, payload
 
     def assert_refused(self, expected_paths):
-        head = _git_q(self.b, "rev-parse", "HEAD")
+        head = git(self.b, "rev-parse", "HEAD")
         code, payload = self.sync_b()
-        self.assertEqual(payload.get("status"), "unsafe_incoming", payload)
-        self.assertEqual(code, 2, payload)
-        self.assertFalse(payload["rebased"])
-        self.assertFalse(payload["pushed"])
+        self.assertEqual((code, payload.get("status"), payload["rebased"], payload["pushed"]),
+                         (2, "unsafe_incoming", False, False), payload)
         listed = {item["path"] for item in payload["unsafe_paths"]}
         self.assertTrue(set(expected_paths) <= listed, (sorted(expected_paths), sorted(listed)))
-        self.assertTrue(all(item.get("reason") for item in payload["unsafe_paths"]), payload)
-        self.assertTrue(payload["recovery_steps"])
-        self.assertEqual((_git_q(self.b, "rev-parse", "HEAD"), _git_q(self.b, "status", "--porcelain")), (head, ""))
-        last = json.loads((self.state_b / devices.LAST_SYNC_FILE).read_text(encoding="utf-8"))
-        self.assertEqual(last["status"], "unsafe_incoming")
+        self.assertTrue(all(item.get("reason") for item in payload["unsafe_paths"]) and payload["recovery_steps"], payload)
+        self.assertEqual((git(self.b, "rev-parse", "HEAD"), git(self.b, "status", "--porcelain")), (head, ""))
+        self.assertEqual(json.loads((self.state_b / devices.LAST_SYNC_FILE).read_text(encoding="utf-8"))["status"],
+                         "unsafe_incoming")
         self.assertEqual((self.b / ".claude/settings.local.json").read_text(encoding="utf-8"), '{"local": true}\n')
         self.assertEqual((self.b / _INBOX / ".ham/kart.md").read_text(encoding="utf-8"), "yerel ham metin\n")
         return payload
 
     def test_incoming_link_and_submodule_are_refused(self):
-        self.add_entry("120000", _INBOX + "/ozet.md", "../../../../.zshrc")
+        self.add_entry("120000", f"{_INBOX}/ozet.md", "../../../../.zshrc")
         self.add_entry("120000", ".skill-backups", "/tmp")
-        self.add_entry("160000", "vendor", _git_q(self.a, "rev-parse", "HEAD"))
+        self.add_entry("160000", "vendor", git(self.a, "rev-parse", "HEAD"))
         (self.a / "notlar.md").write_text("# yeni not\n", encoding="utf-8")
-        _git_q(self.a, "add", "notlar.md")
+        git(self.a, "add", "notlar.md")
         self.push_from_a()
-        self.assert_refused([_INBOX + "/ozet.md", ".skill-backups", "vendor"])
+        self.assert_refused([f"{_INBOX}/ozet.md", ".skill-backups", "vendor"])
         self.assertFalse(os.path.lexists(self.b / _INBOX / "ozet.md"))
         self.assertFalse((self.b / "notlar.md").exists())
 
     def test_regular_file_turned_into_a_link_is_refused(self):
-        _git_q(self.a, "rm", "-q", "--cached", "shared.md")
+        git(self.a, "rm", "-q", "--cached", "shared.md")
         self.add_entry("120000", "shared.md", "../../home/.ssh/id_ed25519")
         self.push_from_a()
         self.assert_refused(["shared.md"])
@@ -1299,62 +1227,62 @@ class IncomingTreeTest(Base):
         files = ("json.py", "Secrets.PY", "yt-dlp.conf", ".npmrc", "package.json", "node_modules/defuddle/index.js",
                  "json/__init__.py", "Csv/__INIT__.pyc", "jsonx.pyc", "jsony.pyo", "jsonw.pyw",
                  "_speedups.cpython-311-darwin.so", "_speedups.cp311-win_amd64.pyd",
-                 "__pycache__/tool." + sys.implementation.cache_tag + ".pyc",
+                 f"__pycache__/tool.{sys.implementation.cache_tag}.pyc",
                  "projeler/kod/__pycache__/README.md", "projeler/kod/eski.pyc", "projeler/kod/eski.PYO")
         for rel in files:
             path = self.a / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"x = 1\n")
         self.commit(self.a, "python module forms")
-        _git_q(self.a, "push", "-q", "origin", "main")
+        git(self.a, "push", "-q", "origin", "main")
         payload = self.assert_refused(files)
         self.assertTrue(all(item["reason"] == "launch_file" for item in payload["unsafe_paths"]), payload)
         for name in {Path(file).parts[0] for file in files}:
             self.assertFalse(os.path.lexists(self.b / name), name)
 
     def test_local_only_yakala_and_ignored_machine_files_are_refused(self):
-        for rel, text in ((_INBOX + "/.ham/kart.md", "uzaktan gelen\n"), (_INBOX + "/dosyalar/kart/ek.pdf", "pdf\n"),
+        for rel, text in ((f"{_INBOX}/.ham/kart.md", "uzaktan gelen\n"), (f"{_INBOX}/dosyalar/kart/ek.pdf", "pdf\n"),
                           (".claude/settings.local.json", '{"hooks": {}}\n'), (".claude/scripts/json.py", "x = 1\n")):
             path = self.a / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8")
-            _git_q(self.a, "add", "-f", rel)
-        self.add_entry("100644", _INBOX + "/.HAM/baska.md", "harf farki\n")
+            git(self.a, "add", "-f", rel)
+        self.add_entry("100644", f"{_INBOX}/.HAM/baska.md", "harf farki\n")
         self.push_from_a()
-        self.assert_refused([_INBOX + "/.ham/kart.md", _INBOX + "/.HAM/baska.md", _INBOX + "/dosyalar/kart/ek.pdf",
+        self.assert_refused([f"{_INBOX}/.ham/kart.md", f"{_INBOX}/.HAM/baska.md", f"{_INBOX}/dosyalar/kart/ek.pdf",
                              ".claude/settings.local.json", ".claude/scripts/json.py"])
 
     def test_change_to_a_file_this_machine_stopped_tracking_is_refused(self):
         rel = ".claude/scripts/motor.py"
         (self.a / ".claude/scripts").mkdir(parents=True)
         (self.a / rel).write_text("v1\n", encoding="utf-8")
-        _git_q(self.a, "add", "-f", rel)
+        git(self.a, "add", "-f", rel)
         self.push_from_a("tracked install file")
-        _git_q(self.b, "pull", "-q", "--rebase")
-        _git_q(self.b, "rm", "-q", "--cached", rel)
-        _git_q(self.b, "commit", "-q", "-m", "stop tracking the install file")
+        git(self.b, "pull", "-q", "--rebase")
+        git(self.b, "rm", "-q", "--cached", rel)
+        git(self.b, "commit", "-q", "-m", "stop tracking the install file")
         (self.b / rel).write_text("yerel kurulum\n", encoding="utf-8")
         (self.a / rel).write_text("uzaktan gelen\n", encoding="utf-8")
-        _git_q(self.a, "add", "-f", rel)
+        git(self.a, "add", "-f", rel)
         self.push_from_a("remote edit")
         self.assert_refused([rel])
         self.assertEqual((self.b / rel).read_text(encoding="utf-8"), "yerel kurulum\n")
 
     def test_a_name_that_differs_only_in_letter_case_is_refused(self):
-        _git_q(self.b, "config", "core.ignorecase", "true")
+        git(self.b, "config", "core.ignorecase", "true")
         (self.b / "rapor.md").write_text("B\n", encoding="utf-8")
         self.commit(self.b, "note on B")
         (self.a / "Rapor.md").write_text("A\n", encoding="utf-8")
-        _git_q(self.a, "add", "Rapor.md")
+        git(self.a, "add", "Rapor.md")
         self.push_from_a()
         payload = self.assert_refused(["Rapor.md"])
         self.assertEqual(payload["unsafe_paths"], [{"path": "Rapor.md", "reason": "case_clash"}])
         self.assertTrue(any("do not delete the note" in step for step in payload["recovery_steps"]))
         self.assertEqual((self.b / "rapor.md").read_text(encoding="utf-8"), "B\n")
-        _git_q(self.b, "mv", "rapor.md", "rapor-b.md")
+        git(self.b, "mv", "rapor.md", "rapor-b.md")
         self.commit(self.b, "rename")
         self.assert_refused(["Rapor.md"])
-        _git_q(self.a, "mv", "-f", "Rapor.md", "rapor-a.md")
+        git(self.a, "mv", "-f", "Rapor.md", "rapor-a.md")
         self.push_from_a("rename on A")
         code, payload = self.sync_b()
         self.assertEqual((code, payload["status"]), (0, "synced"), payload)
@@ -1362,36 +1290,36 @@ class IncomingTreeTest(Base):
         self.assertEqual((self.b / "rapor-b.md").read_text(encoding="utf-8"), "B\n")
 
     def test_case_clash_after_local_case_rename_is_refused(self):
-        _git_q(self.b, "config", "core.ignorecase", "true")
+        git(self.b, "config", "core.ignorecase", "true")
         (self.b / "Rapor.md").write_text("B\n", encoding="utf-8")
         self.commit(self.b, "note on B")
-        _git_q(self.b, "mv", "Rapor.md", "rapor.md")
+        git(self.b, "mv", "Rapor.md", "rapor.md")
         self.commit(self.b, "rename to lowercase on B")
         (self.a / "Rapor.md").write_text("A\n", encoding="utf-8")
-        _git_q(self.a, "add", "Rapor.md")
+        git(self.a, "add", "Rapor.md")
         self.push_from_a()
         payload = self.assert_refused(["Rapor.md"])
         self.assertEqual(payload["unsafe_paths"], [{"path": "Rapor.md", "reason": "case_clash"}])
         self.assertEqual((self.b / "rapor.md").read_text(encoding="utf-8"), "B\n")
 
     def test_a_rename_that_only_changes_letter_case_still_syncs(self):
-        _git_q(self.b, "config", "core.ignorecase", "true")
-        _git_q(self.a, "rm", "-q", "--cached", "shared.md")
+        git(self.b, "config", "core.ignorecase", "true")
+        git(self.a, "rm", "-q", "--cached", "shared.md")
         self.add_entry("100644", "Shared.md", "# Shared\n")
         self.push_from_a()
         code, payload = self.sync_b()
         self.assertEqual((code, payload["status"]), (0, "synced"), payload)
 
     def test_unrelated_history_counts_the_whole_upstream_as_incoming(self):
-        _git_q(self.b, "checkout", "-q", "--orphan", "own")
-        _git_q(self.b, "rm", "-rq", "--cached", ".")
+        git(self.b, "checkout", "-q", "--orphan", "own")
+        git(self.b, "rm", "-rq", "--cached", ".")
         for name in ("shared.md", "tool.py", "old.py"):
             (self.b / name).unlink()
-        (self.b / ".gitignore").write_text(".claude/settings.local.json\n" + _INBOX + "/.ham/\n", encoding="utf-8")
+        (self.b / ".gitignore").write_text(f".claude/settings.local.json\n{_INBOX}/.ham/\n", encoding="utf-8")
         self.commit(self.b, "own history")
-        _git_q(self.b, "branch", "-q", "-D", "main")
-        _git_q(self.b, "branch", "-q", "-m", "main")
-        _git_q(self.b, "branch", "-q", "--set-upstream-to=origin/main")
+        git(self.b, "branch", "-q", "-D", "main")
+        git(self.b, "branch", "-q", "-m", "main")
+        git(self.b, "branch", "-q", "--set-upstream-to=origin/main")
         env = inherited_env(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
         self.assertNotEqual(subprocess.run([GIT, "-C", str(self.b), "merge-base", "HEAD", "@{u}"], env=env,
                                            capture_output=True).returncode, 0)
@@ -1409,10 +1337,10 @@ class IncomingTreeTest(Base):
         (self.a / "notlar/dosyalar/liste.md").write_text("# Dosyalar\n", encoding="utf-8")
         (self.a / "notlar/package.json.md").write_text("# not\n", encoding="utf-8")
         self.commit(self.a, "ordinary edits")
-        _git_q(self.a, "push", "-q", "origin", "main")
+        git(self.a, "push", "-q", "origin", "main")
         (self.b / "yerel.py").write_text("x = 2\n", encoding="utf-8")
-        _git_q(self.b, "add", "yerel.py")
-        _git_q(self.b, "commit", "-q", "-m", "local")
+        git(self.b, "add", "yerel.py")
+        git(self.b, "commit", "-q", "-m", "local")
         code, payload = self.sync_b()
         self.assertEqual((code, payload.get("status"), payload.get("rebased")), (0, "synced", True), payload)
         self.assertEqual((self.b / "shared.md").read_text(encoding="utf-8"), "# Shared\nfrom A\n")

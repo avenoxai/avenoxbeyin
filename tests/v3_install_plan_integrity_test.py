@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 from v3_in_process import as_text, install_here, run_here
 from v3_line_endings_test import module, remember_conversions
+import v3_package_helpers as helpers
 from v3_package_helpers import isolated_env, ScratchDirectory, clean_environ, run_installer
 
 ROOT = Path(os.environ.get('BEYIN_TEST_REPO', Path(__file__).resolve().parents[1]))
@@ -139,7 +140,6 @@ class AgentsBlockMarkersTest(InstallerCase):
         self.assertEqual(path.read_text(encoding='utf-8'), after)
         self.installed(vault, state, '--uninstall')
         self.assertEqual(path.read_text(encoding='utf-8'), original)
-
         vault, state = self.next_case(installed=True)
         path = vault / 'AGENTS.md'
         added = USER_RULES + lines + '\n\n' + START + ' satırı Beyin bloğunu başlatır.\n'
@@ -318,7 +318,6 @@ class CodexConfigTomlTest(InstallerCase):
         before = tree(vault)
         self.assertIn(CONFIG, self.refused(vault, state, '--uninstall'))
         self.assertEqual(tree(vault), before)
-
         vault, state = self.next_case()
         config = vault / '.codex/config.toml'
         config.parent.mkdir()
@@ -357,7 +356,6 @@ class PlanUnderLockTest(InstallerCase):
         self.installed(vault, state)
         self.assertTrue(stamp.is_symlink())
         self.assertEqual(stamp.read_bytes(), b'3.0.0\n')
-
     OLDER = ('beyin_v3.py', 'beyin_v3_writelog.py')
 
     def test_install_refuses_a_plan_that_another_updater_overtook(self):
@@ -370,7 +368,6 @@ class PlanUnderLockTest(InstallerCase):
                 (vault / name).write_bytes(content)
                 rewrite_record(state, name, content)
                 return content
-
             first, second = ['.claude/scripts/' + name for name in self.OLDER]
             older = replace(first, (vault / first).read_bytes() + b'\n# older\n')
             replace(second, (vault / second).read_bytes() + b'\n# older\n')
@@ -388,7 +385,6 @@ class PlanUnderLockTest(InstallerCase):
                         return locked(*args)
                     module.locked = overtaken
                 return module
-
             with patch.object(installer, 'load_module', load_with_race), \
                     self.assertRaisesRegex(ValueError, 'changed while this install was planned'):
                 installer.install(vault, state, version='3.0.1')
@@ -648,7 +644,6 @@ class DeletedManagedFilesTest(InstallerCase):
 
         def hidden(vault):
             return [path.name for path in vault.iterdir() if path.name.startswith('.')]
-
         for off in (False, True):
             with self.subTest(codex_off=off):
                 vault, state = self.next_case()
@@ -741,6 +736,92 @@ class StateOutsideVaultByIdentityTest(InstallerCase):
                 with self.assertRaisesRegex(ValueError, 'outside vault'):
                     beyin_v3_bridge.install_bridge(vault, state, 'claude', [project], home=self.home)
                 self.assertFalse((vault / '.beyin-state').exists())
+
+
+class InstallationTakenBackTest(unittest.TestCase):
+    def setUp(self):
+        self.base = Path(self.enterContext(ScratchDirectory(prefix='v3-helpers-'))).resolve()
+        self.saved, self.outside = self.base / 'saved', self.base / 'outside'
+        for name in ('vault/.claude/scripts/a.py', 'vault/.claude/scripts/b.py', 'vault/.claude/settings.json',
+                     'vault/beyin.py', 'state/v3-install.json'):
+            path = self.saved / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(name, encoding='utf-8')
+            os.utime(path, (1_700_000_000, 1_700_000_000))
+        shutil.copytree(self.saved / 'vault', self.outside)
+        self.others = self.state(self.outside)
+        self.names = sorted(os.path.relpath(path, self.saved) for path in helpers._tree(self.saved)
+                            if path != str(self.saved / 'vault'))
+
+    def next_test(self, change):
+        used, root = self.base / 'used', self.base / 'next'
+        shutil.copytree(self.saved, used)
+        change(used)
+        (root / 'vault').mkdir(parents=True)
+        missing = helpers._take_back(self.names, str(self.saved), str(used), str(root))
+        helpers._copy_paths(missing, self.saved, root)
+        self.assertFalse(used.exists())
+        self.assertEqual((self.state(root), self.state(self.outside)), (self.state(self.saved), self.others))
+        return missing
+
+    @staticmethod
+    def state(root):
+        return {os.path.relpath(path, root): (entry, Path(path).read_bytes() if entry[0] == 'file' else b'')
+                for path, entry in helpers._tree(root).items() if os.path.basename(path) != 'vault'}
+
+    def test_an_untouched_installation_is_moved_not_copied(self):
+        self.assertEqual(self.next_test(lambda used: None), [])
+
+    def test_every_change_is_undone(self):
+        def change(used):
+            scripts = used / 'vault/.claude/scripts'
+            (scripts / 'a.py').write_text('VAULT/.claude/scripts/a.py', encoding='utf-8')
+            os.utime(scripts / 'a.py', (1_700_000_000, 1_700_000_000))
+            (scripts / 'b.py').unlink()
+            (scripts / 'new').mkdir()
+            (scripts / 'new/note.md').write_text('note', encoding='utf-8')
+            (used / 'vault/note.md').write_text('note', encoding='utf-8')
+            os.utime(used / 'vault/beyin.py', (1, 1))
+            shutil.rmtree(used / 'state')
+            (used / 'state').write_text('a file now', encoding='utf-8')
+        self.next_test(change)
+
+    def test_a_link_to_another_folder_is_never_followed(self):
+        for name, target in (('vault/.claude', self.outside / '.claude'), ('vault', self.outside)):
+            with self.subTest(link=name):
+                def change(used):
+                    os.rename(used / name, used / 'moved')
+                    try:
+                        os.symlink(target, used / name, target_is_directory=True)
+                    except OSError:
+                        pass
+                self.next_test(change)
+                os.rename(self.base / 'next', self.base / ('done-' + name.replace('/', '-')))
+
+
+class ScratchCleanupTest(unittest.TestCase):
+    def test_windows_waits_for_a_file_that_an_ended_process_still_holds(self):
+        import tempfile
+        folder = helpers.ScratchDirectory(prefix='v3-helpers-held-')
+        self.addCleanup(folder.cleanup)
+        held = PermissionError(13, 'The process cannot access the file')
+        pending = OSError('Directory not empty')
+        pending.winerror = 145
+        other = OSError('Unrelated error')
+        for name, answers, waits in (('nt', [held, held, None], 2), ('nt', [held] * 4, 3), ('posix', [held], 0),
+                                     ('nt', [pending, None], 1), ('nt', [pending] * 4, 3), ('posix', [pending], 0),
+                                     ('nt', [other], 0)):
+            with self.subTest(system=name, answers=len(answers)), \
+                    patch.object(tempfile.TemporaryDirectory, 'cleanup', side_effect=answers) as cleanup, \
+                    patch.object(helpers.os, 'name', name), patch.object(helpers.time, 'sleep') as sleep:
+                if answers[-1] is None:
+                    folder.cleanup()
+                else:
+                    with self.assertRaises(type(answers[-1])) as raised:
+                        folder.cleanup()
+                    self.assertIs(raised.exception, answers[-1])
+                self.assertEqual((cleanup.call_count, sleep.call_count), (len(answers), waits))
+
 
 if __name__ == '__main__':
     unittest.main()

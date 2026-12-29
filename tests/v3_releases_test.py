@@ -426,11 +426,9 @@ class ReleasesTest(ProductCase):
         self.assertEqual(releases.installed_version(self.vault), '3.0.2')
         self.seed_cache(now=time.time(), v='3.1.0')
         self.assertEqual(releases.status(self.vault, self.state)['status'], 'available')
-
 _SYNCED_BLOCK = (ROOT / 'tests/fixtures/v3/agents-block-3.20.0.md').read_bytes().replace(b'\r\n', b'\n').rstrip(b'\n')
 _BLOCK_RE = re.compile(rb'(?ms)^<!-- beyin-v3:start -->.*?^<!-- beyin-v3:end -->')
 _ABOVE, _BELOW = '# Kendi kurallar\u0131m\n\n'.encode(), '\n\n\u0130mza: Defne\n'.encode()
-
 
 class ReleasedAgentsBlockTest(InstalledVault):
     def setUp(self):
@@ -443,9 +441,9 @@ class ReleasedAgentsBlockTest(InstalledVault):
 
     def test_the_shipped_block_is_listed_for_the_next_release(self):
         self.assertNotEqual(self.current, _SYNCED_BLOCK)
-        listed = (ROOT / 'scripts/install_v3.py').read_text(encoding='utf-8')
         value = hashlib.sha256(self.current).hexdigest()
-        self.assertIn('"' + value + '"', listed, 'the AGENTS.md block changed: append this digest to RELEASED_AGENTS_BLOCKS')
+        self.assertIn(f'"{value}"', (ROOT / 'scripts/install_v3.py').read_text(encoding='utf-8'),
+                      'the AGENTS.md block changed: append this digest to RELEASED_AGENTS_BLOCKS')
 
     def test_a_block_synced_from_another_release_is_replaced_and_rolled_back(self):
         package = build_package(self.root / 'update.zip', '9.9.9', self.env)
@@ -468,7 +466,8 @@ class ReleasedAgentsBlockTest(InstalledVault):
         edited = _SYNCED_BLOCK.replace(b'## V3 companion', b'## Benim companion')
         self.assertNotEqual(edited, _SYNCED_BLOCK)
         for name, body in (('edited', edited), ('added line', _SYNCED_BLOCK.replace(b'\n', b'\nEk kural.\n', 1)),
-                           ('two blocks', _SYNCED_BLOCK + b'\n\n' + _SYNCED_BLOCK), ('trailing space', _SYNCED_BLOCK.replace(b'\n', b' \n', 1))):
+                           ('two blocks', _SYNCED_BLOCK + b'\n\n' + _SYNCED_BLOCK),
+                           ('trailing space', _SYNCED_BLOCK.replace(b'\n', b' \n', 1))):
             with self.subTest(case=name):
                 self.router.write_bytes(_ABOVE + body + _BELOW)
                 before = snapshot(self.vault), snapshot(self.state)
@@ -481,6 +480,4 @@ class ReleasedAgentsBlockTest(InstalledVault):
         self.router.write_bytes(_ABOVE + _SYNCED_BLOCK + _BELOW)
         rows = self.beyin('doctor')['katman']['degisen_yonetilen']
         self.assertEqual([row['path'] for row in rows], ['AGENTS.md'])
-
-
 if __name__ == '__main__': unittest.main()

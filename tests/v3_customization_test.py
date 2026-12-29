@@ -106,7 +106,6 @@ class ExclusionTest(VaultTest):
 
     def test_an_excluded_skill_goes_and_comes_back(self):
         name = 'skills/beyin-guncelle'
-
         def check(excluded):
             self.assertEqual(self.present('beyin-guncelle'), not excluded)
             self.assertTrue(self.present('beyin') and self.present('beyin-doktor'))
@@ -300,7 +299,6 @@ class ExclusionTest(VaultTest):
                 self.assertEqual(self.config.read_bytes(), payload)
         self.config.unlink()
         self.config.mkdir()
-        # Windows may report PermissionError for a directory; keep the OS kind.
         with self.assertRaises(OSError) as expected:
             self.config.read_text(encoding='utf-8')
         with self.assertRaises(type(expected.exception)) as caught:

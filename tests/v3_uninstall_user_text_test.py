@@ -27,7 +27,6 @@ IMPORT = '@AGENTS.md\n'
 CREATED = ('AGENTS.md', 'CLAUDE.md', LOCAL, CODEX, AGENTS, CONFIG)
 CONFLICT = 'Uninstall conflict: managed file changed; preserve and reconcile '
 
-
 class UninstallKeepsUserTextTest(InstallerCase):
     own_process = False
     _upgrade_pkg = None
@@ -89,7 +88,6 @@ class UninstallKeepsUserTextTest(InstallerCase):
             if os.path.basename(path) == name or path == name:
                 raise PermissionError('in use')
             return unlink(path, *args, **kwargs)
-
         installer = (INSTALLER, '--vault', self.vault, '--uninstall')
         with patch.object(os, 'unlink', blocked):
             self.assertEqual(self.run_cli(*installer).returncode, 1)
@@ -218,13 +216,13 @@ class UninstallKeepsUserTextTest(InstallerCase):
                         record = self.record(name)
                         self.assertIsNone(record['original'])
                         self.assertIn(NOTE.encode(), base64.b64decode(record['installed_content']))
-                self.assertEqual(self.uninstall()['kept_user_text'], sorted(CREATED))
-                self.assertEqual(self.path('AGENTS.md').read_bytes(), NOTE.encode())
-                self.assertEqual(self.path('CLAUDE.md').read_bytes(), (IMPORT + NOTE).encode())
-                self.assertEqual(self.path(CONFIG).read_bytes().strip(), PROFILE.encode().strip())
-                self.assertEqual(self.read_json(LOCAL), {'permissions': permissions})
-                self.assertEqual(self.read_json(CODEX), {'hooks': {'SessionStart': [GROUP]}})
-                self.assertEqual(self.read_json(AGENTS), {'kendi': {'Stop': [OWN]}})
+        self.assertEqual(self.uninstall()['kept_user_text'], sorted(CREATED))
+        for p, exp in (('AGENTS.md', NOTE.encode()), ('CLAUDE.md', (IMPORT + NOTE).encode())):
+            self.assertEqual(self.path(p).read_bytes(), exp)
+        self.assertEqual(self.path(CONFIG).read_bytes().strip(), PROFILE.encode().strip())
+        for p, exp in ((LOCAL, {'permissions': permissions}), (CODEX, {'hooks': {'SessionStart': [GROUP]}}),
+                       (AGENTS, {'kendi': {'Stop': [OWN]}})):
+            self.assertEqual(self.read_json(p), exp)
 
     def test_reinstall_keeps_router_and_codex_edits(self):
         for crlf, hooks, profile in ((False, 'hooks = false\n', PROFILE), (True, '', '')):
@@ -280,11 +278,9 @@ class UninstallKeepsUserTextTest(InstallerCase):
         for via in ('none', 'update'):
             with self.subTest(via=via):
                 self.reset_vault()
-                # Such an editor saves the user's files before install, or V3's between install and update.
                 seeded = {name: (bom if via == 'none' else b'') + data for name, data in plain.items()}
                 for name, data in seeded.items():
-                    self.path(name).parent.mkdir(parents=True, exist_ok=True)
-                    self.path(name).write_bytes(data)
+                    self.seed(name, data.decode('utf-8'))
                 self.install()
                 if via == 'update':
                     for name in seeded:
@@ -298,7 +294,7 @@ class UninstallKeepsUserTextTest(InstallerCase):
                         continue
                     handlers = [h for group in data['hooks']['Stop'] for h in group['hooks']]
                     self.assertIn(OWN, handlers, name)
-                    if name != '.claude/settings.json':  # V3 adds its own hooks to the other two
+                    if name != '.claude/settings.json':
                         self.assertEqual(len(handlers), 2, name)
                         self.assertEqual(set(data['hooks']), {'SessionStart', 'UserPromptSubmit', 'Stop',
                                                               'PostToolUse', 'PreCompact', 'SessionEnd'}, name)
@@ -317,8 +313,7 @@ class UninstallKeepsUserTextTest(InstallerCase):
         self.install()
         self.uninstall()
         self.assertEqual(self.path(CODEX).read_bytes(), untouched)
-        self.assertEqual(self.read_json(LOCAL),
-                         dict(legacy, permissions={'allow': ['Bash(ls)', 'Bash(git status)']}))
+        self.assertEqual(self.read_json(LOCAL), dict(legacy, permissions={'allow': ['Bash(ls)', 'Bash(git status)']}))
 
     def test_an_empty_hook_list_from_before_does_not_stop_the_uninstall(self):
         mine = {'hooks': [{'type': 'command', 'command': 'echo benim'}]}
@@ -513,7 +508,6 @@ class UninstallKeepsUserTextTest(InstallerCase):
                 else:
                     module.transaction_hook = stop
             return module
-
         installer.load_module = interrupt
         with patch.dict(os.environ, self.env), self.assertRaisesRegex(OSError, 'stopped'):
             installer.install(self.vault, self.state, uninstall=True)
@@ -588,7 +582,6 @@ class UninstallKeepsUserTextTest(InstallerCase):
                     db.execute('BEGIN IMMEDIATE')
                 self.assertEqual(error.exception.sqlite_errorcode & 0xff, sqlite3.SQLITE_BUSY)
             return planned(*args, **kwargs)
-
         with patch.object(installer, 'uninstalled_content', side_effect=planning) as probe:
             installer._install(self.vault, self.state, uninstall=True)
             probe.assert_called()
@@ -614,12 +607,9 @@ class UninstallKeepsUserTextTest(InstallerCase):
                 self.path(name).write_bytes(saved)
         self.uninstall()
         self.assertEqual(agents.read_text(encoding='utf-8'), NOTE)
-
-
 VERSION = (ROOT / 'VERSION').read_text(encoding='utf-8-sig').strip()
 SKILL = '.agents/skills/beyin/SKILL.md'
 OLD_ENGINE = '.claude/scripts/beyin_v3_hook.py'
-
 
 class UnrecordedVaultTest(InstallerCase):
     def test_moving_the_listed_files_out_is_enough(self):
@@ -632,11 +622,9 @@ class UnrecordedVaultTest(InstallerCase):
             result = install_here(vault, self.base / state, self.env, '--version', VERSION, *flags, repeated=False)
             self.assertEqual(result.returncode, code, result.stderr)
             return json.loads(result.stderr if code else result.stdout)
-
         install(self.other, 'other state')
         self.vault = self.base / 'here/vault'
         shutil.copytree(self.other, self.vault, symlinks=True)
-
         # One user edit and one engine file of another release, besides the files that pin paths.
         for name, line in ((SKILL, '\nKullanıcının kendi satırı\n'), (OLD_ENGINE, '# another release\n')):
             path = self.vault / name
@@ -661,7 +649,5 @@ class UnrecordedVaultTest(InstallerCase):
         for name in listed:
             text = (self.vault / name).read_text(encoding='utf-8')
             self.assertFalse(any(path in text or json.dumps(path)[1:-1] in text for path in old), name)
-
-
 if __name__ == '__main__':
     unittest.main()

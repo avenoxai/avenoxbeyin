@@ -115,7 +115,6 @@ class InstallRecipeVerifiedPackageTest(unittest.TestCase):
         (victim / '.claude/scripts/argparse.py').write_text(line + 'from importlib import import_module\n',
                                                              encoding='utf-8')
         self.assertTrue((victim / '.beyin-version').read_text(encoding='utf-8').startswith('3.'))
-
         self.assertIn('Unmanaged file conflict', self.refused(victim, self.env('alici')))
         self.assertFalse(marker.exists())
 
@@ -125,7 +124,6 @@ class InstallRecipeVerifiedPackageTest(unittest.TestCase):
         env = self.env(vault.name)
         self.assertEqual((vault / '.beyin-version').read_text(encoding='utf-8').strip(), '3.0.0')
         note = (vault / 'notes/merhaba.md').read_bytes()
-
         self.installed(vault, env)
         self.assertEqual((vault / '.beyin-version').read_text(encoding='utf-8').strip(), self.version)
         self.assertEqual((vault / 'notes/merhaba.md').read_bytes(), note)
@@ -139,7 +137,6 @@ class InstallRecipeVerifiedPackageTest(unittest.TestCase):
         vault, _ = self.author_vault('guncel')
         before = (vault / 'notes/merhaba.md').read_bytes()
         engine = (vault / '.claude/scripts/beyin_v3.py').read_bytes()
-
         self.installed(vault, self.env(vault.name))
         self.assertEqual((vault / '.beyin-version').read_text(encoding='utf-8').strip(), self.version)
         self.assertEqual((vault / 'notes/merhaba.md').read_bytes(), before)
@@ -176,7 +173,6 @@ class InstallRecipeVerifiedPackageTest(unittest.TestCase):
             for conflict in names:
                 (victim / conflict).unlink()
         self.fail('the received copy never passed the plan')
-
     TAG = sys.implementation.cache_tag
     MODULES = ('beyin_v3', 'beyin_v3_cli', 'beyin_v3_import_guard')
 
@@ -213,7 +209,6 @@ class InstallRecipeVerifiedPackageTest(unittest.TestCase):
         os.utime(padded, (mtime, mtime))
         py_compile.compile(str(padded), cfile=str(paths[0]), doraise=True,
                            invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP)
-
         self.check_removal(victim, env, paths)
         self.assertEqual(list((scripts / '__pycache__').glob('*.pyc')), [])
 
@@ -253,7 +248,6 @@ class InstallRecipeVerifiedPackageTest(unittest.TestCase):
             f"open({str(marker)!r}, 'a', encoding='utf-8').write(__name__ + '\\n')\n", encoding='utf-8')
         native = scripts / 'beyin_v3_import_guard.abi3.so'
         native.write_bytes(b'\x7fELF')
-
         message = self.refused(victim, env)
         self.assertEqual(message.split('; '), ['Unmanaged file conflict .claude/scripts/beyin_v3',
                                                'Unmanaged file conflict .claude/scripts/beyin_v3_import_guard.abi3.so'])
@@ -311,6 +305,5 @@ class InstallRecipeVerifiedPackageTest(unittest.TestCase):
             self.assertFalse(command in install, 'beyin.md step 3 tells the agent to run ' + command)
         rules = section(text, '## Degismez kurallar', '## 1.')
         self.assertIn('install_v3.py', rules)
-
 if __name__ == '__main__':
     unittest.main()

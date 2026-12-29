@@ -18,14 +18,12 @@ SCRIPTS = ROOT / 'template/.claude/scripts'
 GONE = '.claude/scripts/beyin_v3_eski.py'
 SOURCE = b'"""A module an older release shipped."""\n'
 
-
 def add_module(files):
     """rewrite_zip edit: the package also ships GONE."""
     files['template/' + GONE] = SOURCE
     manifest = json.loads(files['manifest.json'])
     manifest['files']['template/' + GONE] = hashlib.sha256(SOURCE).hexdigest()
     files['manifest.json'] = json.dumps(manifest).encode()
-
 
 class ShippedModulesTest(unittest.TestCase):
     def test_no_shipped_module_is_named_only_by_its_own_test(self):
@@ -37,7 +35,6 @@ class ShippedModulesTest(unittest.TestCase):
         unused = [module.name for module in modules
                   if not any(module.stem in found for path, found in words.items() if path != module)]
         self.assertEqual(unused, [])
-
 
 class WithdrawnModuleTest(unittest.TestCase):
     """A vault whose release shipped GONE meets a release that does not."""
@@ -170,7 +167,5 @@ class WithdrawnModuleTest(unittest.TestCase):
         self.assertEqual((result['removed'], self.module.exists()), ([GONE], False))
         self.beyin('rollback')
         self.assertEqual(self.module.read_bytes(), SOURCE)
-
-
 if __name__ == '__main__':
     unittest.main()
