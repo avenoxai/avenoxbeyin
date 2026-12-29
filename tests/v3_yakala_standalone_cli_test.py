@@ -1,7 +1,6 @@
 """Actual single-file CLI contract; no GUI/listener or distribution-policy claim (#501)."""
 import json
 import unittest
-
 from v3_package_helpers import snapshot
 from v3_yakala_helpers import CopiedCliCase, yakala
 

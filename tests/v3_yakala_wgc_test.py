@@ -1,12 +1,11 @@
 """Portable COM/D3D lifecycle models; actual WGC is an explicit desktop acceptance test."""
+from unittest.mock import Mock, patch
 import contextlib
 import ctypes as C
 import os
 import types
 import unittest
 import uuid
-from unittest.mock import Mock, patch
-
 from v3_yakala_helpers import yakala as y
 from v3_yakala_pano_test import decode_png
 from v3_yakala_post_test import UIAModel

@@ -1,33 +1,26 @@
-import base64
 from functools import partial
+from pathlib import Path
+from unittest.mock import Mock, patch
+import base64
 import ctypes
 import errno
 import io
 import json
 import os
-from pathlib import Path
+import queue
 import re
 import subprocess
 import sys
 import tempfile
 import threading
 import time
-import unittest
-from unittest.mock import Mock, patch
-from v3_in_process import run_here
-from v3_package_helpers import ScratchDirectory, inherited_env, snapshot
-from v3_yakala_window_helpers import listen, read_packet, seen
-from v3_yakala_helpers import SCRIPTS, WINDOWS, InstalledCase, YakalaCase, yakala
-from unittest.mock import patch
-from v3_package_helpers import inherited_env
-from v3_yakala_helpers import YakalaCase
-from v3_yakala_window_helpers import listen, seen
-from v3_yakala_helpers import SCRIPTS, yakala
-import queue
 import types
-from v3_yakala_window_helpers import listen
+import unittest
+from v3_in_process import run_here
+from v3_package_helpers import inherited_env, ScratchDirectory, snapshot
+from v3_yakala_helpers import InstalledCase, SCRIPTS, WINDOWS, yakala, YakalaCase
+from v3_yakala_window_helpers import listen, read_packet, seen
 
-# --- from v3_yakala_windows_test.py ---
 MODULE = SCRIPTS / 'beyin_v3_yakala.py'
 
 y = yakala
@@ -936,7 +929,6 @@ class WindowsInstalledTest(InstalledCase):
         self.assertIsNone(self.entry('durum')['dinleyici_calisiyor'])
         self.assertEqual(self.entry('kaldir')['kaldirilan'], [])  # twice is harmless
 
-# --- from v3_yakala_windows_venv_test.py ---
 class WindowsVenvCommandTest(YakalaCase):
     def setUp(self):
         super().setUp()
@@ -1039,7 +1031,6 @@ class RealWindowsVenvTest(YakalaCase):
         self.assertEqual(os.path.normcase(child['prefix']), os.path.normcase(result['prefix']))
         self.assertEqual(child['pid'], result['started'])
 
-# --- from v3_yakala_pipe_test.py ---
 CHILD = r"""
 import sys, time
 sys.path.insert(0, sys.argv[1])
@@ -1087,7 +1078,6 @@ class RealPipeTest(unittest.TestCase):
         self.assertEqual(child.wait(timeout=10), 0)
         self.assertTrue(pipe.failed.wait(5))
 
-# --- from v3_yakala_broker_test.py ---
 RELEASED_3_12_0 = {'schema': 3, 'version': 'win-capture-2026.10.13-r2'}
 
 CURRENT_MESSAGE, CURRENT_VALID = y._protocol_message, y._protocol_valid

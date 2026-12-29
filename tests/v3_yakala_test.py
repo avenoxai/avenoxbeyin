@@ -1,4 +1,7 @@
 """Capture, extract, install and uninstall in disposable vaults."""
+from pathlib import Path
+from subprocess import CompletedProcess
+from unittest.mock import MagicMock, Mock, patch
 import ast
 import contextlib
 import ctypes
@@ -7,24 +10,19 @@ import io
 import itertools
 import json
 import os
-from pathlib import Path
 import plistlib
 import random
 import re
 import shlex
 import shutil
 import subprocess
-from subprocess import CompletedProcess
 import sys
 import unicodedata
 import unittest
-from unittest.mock import MagicMock, Mock, patch
-
 from v3_in_process import run_here
-from v3_yakala_pano_gizli_test import linux_clipboard
-from v3_package_helpers import ScratchDirectory, clean_environ
-from v3_yakala_helpers import (NO_TOOLS, SCRIPTS, InstalledCase, YakalaCase, approved_test_state, fake_dns,
-                               offline_completeness, source_text, yakala)
+from v3_package_helpers import clean_environ, ScratchDirectory
+from v3_yakala_helpers import (approved_test_state, fake_dns, InstalledCase, NO_TOOLS, offline_completeness, SCRIPTS, source_text, yakala, YakalaCase)
+from v3_yakala_pano_test import linux_clipboard
 
 INBOX = '📥 000-Inbox/Yakala'
 

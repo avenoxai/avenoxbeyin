@@ -1,46 +1,33 @@
-import base64
-import json
-import io
-import os
-import socket
-import select
-import unittest
-from unittest.mock import patch
-from urllib.parse import urlparse
-from v3_package_helpers import inherited_env
-from v3_yakala_helpers import (NO_TOOLS, PUBLIC, PageHandler, YakalaCase, approved_test_state, dns_rows, fake_dns,
-                               helper_starts, internet, serve, yakala)
-import socketserver
-import sys
-import threading
-import time
+from contextlib import nullcontext
+from email.message import Message
 from pathlib import Path
-from v3_yakala_helpers import PUBLIC, YakalaCase, yakala
+from unittest.mock import Mock, patch
+from urllib.parse import urlparse
+import base64
+import importlib.util
+import io
+import json
+import os
+import re
+import select
 import shutil
+import signal
+import socket
+import socketserver
 import ssl
 import subprocess
-from v3_yakala_helpers import PageHandler, PUBLIC, YakalaCase, serve, yakala
-import importlib.util
-import re
-import types
-import warnings
-from v3_yakala_helpers import NO_TOOLS, PUBLIC, ROOT, YakalaCase, dns_rows, fake_dns, yakala
-from v3_yakala_window_helpers import seen
-from email.message import Message
-from v3_yakala_helpers import dns_rows, fake_dns, serve, yakala
-from unittest.mock import Mock, patch
-from v3_yakala_helpers import NO_TOOLS, YakalaCase, approved_test_state, internet, yakala as y
-from contextlib import nullcontext
-from v3_yakala_helpers import NO_TOOLS, PageHandler, YakalaCase, dns_rows, internet, serve, source_text, yakala
-import urllib.request
-from v3_yakala_helpers import NO_TOOLS, YakalaCase, internet, yakala
-from v3_yakala_helpers import (NO_TOOLS, WINDOWS, YakalaCase, approved_test_state, docx_bytes, fake_dns, helper_starts,
-                               yakala)
-import signal
+import sys
 import textwrap
-from v3_yakala_helpers import SCRIPTS, YakalaCase, yakala
+import threading
+import time
+import types
+import unittest
+import urllib.request
+import warnings
+from v3_package_helpers import inherited_env
+from v3_yakala_helpers import (approved_test_state, dns_rows, docx_bytes, fake_dns, helper_starts, internet, NO_TOOLS, PageHandler, PUBLIC, ROOT, SCRIPTS, serve, source_text, WINDOWS, yakala, yakala as y, YakalaCase)
+from v3_yakala_window_helpers import seen
 
-# --- from v3_yakala_egress_test.py ---
 def without_proxies():
     """os.environ for a helper run: the suite's environment with no proxy or bypass list of its own."""
     env = {key: value for key, value in inherited_env().items()
@@ -1882,7 +1869,6 @@ class FetchDeadlineTest(YakalaCase):
         self.assertTrue(text.startswith('# Buyuk sayfa\n\nUzun makale metni.'))
         self.assertLess(len(text), 5_000_000)
 
-# --- from v3_yakala_helper_launch_test.py ---
 VIDEO = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'
 
 PAGE = 'https://example.com/makale'
@@ -2046,7 +2032,6 @@ class HelperLaunchTest(YakalaCase):
         self.assertIn('Belge paragrafı', raw)
         self.assertIn('output_text_limit', entry['not'])
 
-# --- from v3_yakala_helper_group_test.py ---
 POSIX = os.name != 'nt'
 
 CHILD = """

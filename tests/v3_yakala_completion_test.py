@@ -1,20 +1,19 @@
+from pathlib import Path
+from unittest.mock import Mock, patch
+import base64
 import os
 import struct
 import sys
+import tempfile
 import threading
 import time
 import types
 import unittest
-from unittest.mock import Mock, patch
-from v3_yakala_helpers import YakalaCase, yakala as y
-import base64
-from pathlib import Path
-import tempfile
 import zlib
-import v3_yakala_pano_test as pano
+from v3_yakala_helpers import yakala as y, YakalaCase
 from v3_yakala_window_helpers import fake_tkinter, seen, y
+import v3_yakala_pano_test as pano
 
-# --- from v3_yakala_completion_test.py ---
 png = lambda *a, **kw: png_bytes(*a, **kw)
 
 def windows_os():
@@ -319,16 +318,12 @@ class BrokerPipeTest(unittest.TestCase):
         self.assertLess(time.monotonic() - before, 4)
         self.assertFalse(broker.thread.is_alive())
 
-# --- from v3_yakala_image_preview_test.py ---
 PAGE = 'https://example.org/page'
 
 class PreviewFitTest(unittest.TestCase):
-    def test_fits_both_axes_and_enlarges_small_pictures(self):
+    def test_preview_fit_and_escape_scope(self):
         self.assertEqual(y._preview_fit(800, 400, 800, 100), 0.25)
         self.assertEqual(y._preview_fit(80, 40, 800, 100), 2)
-
-class EscapeScopeTest(unittest.TestCase):
-    def test_esc_in_a_preview_window_is_left_to_the_preview(self):
         self.assertIsNone(y._escape_scope(77, 42, 99, own={77}))
         self.assertEqual(y._escape_scope(50, 42, 99, own={77}), 'pass')
         self.assertEqual(y._escape_scope(42, 42, 99, own={77}), 'consume')
@@ -558,18 +553,14 @@ class PreviewWindowTest(unittest.TestCase):
 
 @unittest.skipUnless(os.name == 'nt', 'GDI+ yalniz Windows ta var')
 class RealGdiInMemoryTest(unittest.TestCase):
-    def test_gdi_returns_a_png_of_the_target_size(self):
-        # Parallel test workers create their own beyin-* directories in the OS
-        # temp root. Check only this call's workspace, regardless of filename.
+    def test_gdi_returns_a_png_or_none_for_non_image(self):
+        self.assertIsNone(y._win_resize_png(b'not an image at all', 10, 10))
         with tempfile.TemporaryDirectory() as scratch, patch.object(tempfile, 'tempdir', scratch), \
                 patch.dict(os.environ, TMPDIR=scratch, TEMP=scratch, TMP=scratch):
             out = y._win_resize_png(png_bytes(640, 360), 198, 111)
             self.assertIsInstance(out, bytes)
             self.assertEqual(y.png_info(out)[:2], (198, 111))
             self.assertEqual(os.listdir(scratch), [])
-
-    def test_gdi_returns_nothing_for_bytes_that_are_not_an_image(self):
-        self.assertIsNone(y._win_resize_png(b'not an image at all', 10, 10))
 
 if __name__ == '__main__':
     unittest.main()

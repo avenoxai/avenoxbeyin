@@ -1,15 +1,15 @@
 """The hook reader must keep the standalone source's implementation and globals."""
+from pathlib import Path
+from unittest.mock import patch
 import builtins
 import json
-from pathlib import Path
 import symtable
 import sys
 import unittest
-from unittest.mock import patch
-
 from v3_in_process import run_here
-from v3_yakala_helpers import ROOT, InstalledCase, YakalaCase, yakala
+from v3_yakala_helpers import InstalledCase, ROOT, yakala, YakalaCase
 import beyin_v3_yakala_notice as reader
+
 with patch.object(sys, 'path', [str(ROOT / 'scripts'), *sys.path]):
     from generate_v3_yakala_notice import DIRECTORY, render
 

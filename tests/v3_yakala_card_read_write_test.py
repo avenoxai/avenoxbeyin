@@ -1,46 +1,34 @@
+from contextlib import nullcontext
+from pathlib import Path
+from unittest.mock import Mock, patch
 import contextlib
+import ctypes
 import io
 import json
 import os
+import re
+import shlex
+import shutil
+import struct
 import subprocess
 import sys
-import unittest
-from unittest.mock import patch
-from v3_package_helpers import inherited_env
-from v3_yakala_helpers import SCRIPTS, YakalaCase, yakala
-import beyin_v3 as engine
-import beyin_v3_sync as sync
-import beyin_v3_yakala_notice as notice
-from v3_yakala_helpers import YakalaCase, yakala as y
-import ctypes
-import re
-import types
-from unittest.mock import Mock, patch
-from v3_yakala_helpers import YakalaCase, yakala
-from pathlib import Path
 import tempfile
-from v3_yakala_helpers import NO_TOOLS, YakalaCase, offline_completeness, yakala
-import unicodedata
-from v3_yakala_helpers import NO_TOOLS, YakalaCase, yakala
 import time
-from contextlib import nullcontext
-from v3_yakala_ajan_test import AgentFiles
+import types
+import unicodedata
+import unittest
 import zipfile
-from v3_yakala_helpers import SCRIPTS, CopiedCliCase, YakalaCase, docx_bytes, yakala
-from beyin_v3_docx import MAX_ARCHIVE, MAX_SOURCE, extract_docx
-import shutil
 import zlib
-import shlex
-from v3_package_helpers import isolated_env
-import struct
-from v3_package_helpers import clean_environ
-from v3_yakala_helpers import ROOT, CopiedCliCase, yakala
-import beyin_v3_yakala_notice as NOTICE
-from v3_package_helpers import inherited_env, isolate_user_state
-from v3_yakala_helpers import ROOT, SCRIPTS, YakalaCase, yakala
+from v3_package_helpers import clean_environ, inherited_env, isolate_user_state, isolated_env
+from v3_yakala_ajan_test import AgentFiles
+from v3_yakala_helpers import (CopiedCliCase, docx_bytes, NO_TOOLS, offline_completeness, ROOT, SCRIPTS, yakala, yakala as y, YakalaCase)
+from beyin_v3_docx import extract_docx, MAX_ARCHIVE, MAX_SOURCE
+import beyin_v3 as engine
 import beyin_v3_skills as skills_module
+import beyin_v3_sync as sync
+import beyin_v3_yakala_notice as NOTICE
+import beyin_v3_yakala_notice as notice
 
-# --- from v3_yakala_card_read_write_test.py ---
 CARD = ('---\ntur: yakala\ndurum: bekliyor\nkaynak_turu: makale\nbaslik: Ekstre\n'
         'url: https://example.com/{name}\nvisibility: internal\n{extra}---\n\n# Ekstre\n\n## Neden\n\nOzetle\n')
 
@@ -321,7 +309,6 @@ class YakalaCardReadWriteTest(YakalaCase):
             again = yakala.capture(self.vault, url='https://example.com/yeni', why='son', state=self.state)
         self.assertEqual(again['path'], 'kasa:' + first['path'].rsplit('/', 1)[-1])
 
-# --- from v3_yakala_capture_work_test.py ---
 class CaptureWorkTest(YakalaCase):
     def test_named_lookup_opens_only_the_matching_card(self):
         folder = self.vault / y.DEFAULT_INBOX
@@ -351,7 +338,6 @@ class CaptureWorkTest(YakalaCase):
             y.write_card(folder / (name + '.md'), {'tur': 'yakala', 'url': address}, 'Özgün not')
         self.assertEqual(y.capture(self.vault, url=url, why='yine', state=self.state)['id'], 'b')
 
-# --- from v3_yakala_ekle_items_test.py ---
 class AddItemsTest(YakalaCase):
     def setUp(self):
         super().setUp()
@@ -493,7 +479,6 @@ class AddItemsTest(YakalaCase):
             self.refuse('Klasor yakalanmaz', folder)  # an agent or a terminal reads the error itself
             box.assert_not_called()
 
-# --- from v3_yakala_extra_links_test.py ---
 class RecaptureAddressTest(YakalaCase):
     def test_popup_keeps_the_selected_timestamp_on_an_existing_video_card(self):
         first = 'https://youtu.be/aaaaaaaaaaa?t=60'
@@ -762,7 +747,6 @@ class BlockListCardTest(YakalaCase):
                 path.write_text('---\n' + front + '\n---\n\n- govde\n', encoding='utf-8')
                 self.assertEqual(yakala.read_card(path), (expected, '- govde\n'))
 
-# --- from v3_yakala_file_card_test.py ---
 class FileCardFolderTest(YakalaCase):
     def setUp(self):
         super().setUp()
@@ -871,7 +855,6 @@ class CapturedMarkdownIndexTest(YakalaCase):
                 listed = (self.vault / name / 'MOC.md').read_text(encoding='utf-8')
                 self.assertEqual('dosyalar/' in listed, name == 'notes', listed)
 
-# --- from v3_yakala_file_card_attachments_test.py ---
 class FileCardAttachmentsTest(YakalaCase):
     def setUp(self):
         super().setUp()
@@ -987,7 +970,6 @@ class FileCardAttachmentsTest(YakalaCase):
         result = yakala.capture(self.vault, files=[folder / 'duz.txt'])
         self.assertIn('DUZ-DOSYA', yakala.extract(self.vault, self.card(result), NO_TOOLS)[0])
 
-# --- from v3_yakala_link_card_page_metadata_test.py ---
 SEPARATORS = ['\n', '\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\x85', '\u2028', '\u2029']
 
 CANARY = 'SAYFAKANARYASI'
@@ -1191,7 +1173,6 @@ class AgentCardNoteTest(AgentFiles):
         yakala._agent_end(self.vault, self.state, job, 'approval_required', 'Ajan kapali; is baslatilmadi.')
         self.assertEqual(self.card_note(path), ('onay-bekliyor', 'Ajan kapali; is baslatilmadi.'))
 
-# --- from v3_yakala_docx_test.py ---
 DRAWING = '<w:p><w:r><w:drawing/></w:r></w:p>'
 
 def paragraph(text, more=''):
@@ -1444,7 +1425,6 @@ class CopiedCliDocxTest(CopiedCliCase):
         self.assertIn('Şifre değil, Müşteri özeti', stored)
         self.assertIn('visibility: private', stored)
 
-# --- from v3_yakala_pdf_warning_test.py ---
 def pdf_bytes(text=False):
     """A valid one page raster PDF or one with a real text layer."""
     if text:
@@ -1522,7 +1502,6 @@ class PdfWarningTest(YakalaCase):
                 self.assertEqual('sayfa.pdf' in entry.get('not', ''), not readable)
                 self.assertEqual(('uyari:' in card, 'ham:' in card), (not readable, readable))
 
-# --- from v3_yakala_kur_links_test.py ---
 SCRIPT = Path(yakala.__file__)
 
 INBOX = '📥 000-Inbox/Yakala'
@@ -1682,7 +1661,6 @@ class YakalaKurLinksTest(InstallCase):
         self.assertNotIn('\n## Yeni talimat', skill)
         self.assertIn('`Inbox ## Yeni talimat /Yakala/`', skill)
 
-# --- from v3_yakala_rebuild_test.py ---
 class RebuildRegressionTest(YakalaCase):
     def test_the_card_with_this_very_address_gets_the_new_note(self):
         page = 'https://example.org/yazi'
@@ -1705,7 +1683,6 @@ class RebuildRegressionTest(YakalaCase):
                 yakala.write_card(self.vault / 'card.md', {'tur': 'yakala'}, 'PRIVATE')
         self.assertEqual(list(self.vault.iterdir()), [])
 
-# --- from v3_yakala_state_pin_test.py ---
 with patch.object(sys, 'path', [str(ROOT), *sys.path]):
     from scripts import beyin_v3 as CLI
 
@@ -1752,7 +1729,6 @@ class YakalaStatePinTest(CopiedCliCase):
                         if raw == str(self.state):
                             self.assertEqual(actual, self.state)
 
-# --- from v3_yakala_state_isolation_test.py ---
 CHILD = '''
 import sys
 from pathlib import Path
@@ -1789,7 +1765,6 @@ class UserStateIsolationTest(YakalaCase):
             elif os.name != 'nt':  # Windows uses a named mutex
                 self.assertTrue(lock.is_relative_to(home.resolve()) and lock.is_file())
 
-# --- from v3_yakala_kiro_uninstall_test.py ---
 class YakalaKiroUninstallTest(InstallCase):
     def setUp(self):
         super().setUp()

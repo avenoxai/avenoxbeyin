@@ -1,38 +1,26 @@
-import contextlib
-import ctypes as C
-import types
-import unittest
-from unittest.mock import Mock, patch
-from v3_yakala_helpers import yakala as y
-from v3_yakala_window_helpers import read_packet
-import threading
-from v3_yakala_window_helpers import read_packet, y
-import copy
+from contextlib import redirect_stdout
 from pathlib import Path
-import subprocess
-from v3_yakala_window_helpers import dialog_prompt, read_packet, y
-import os
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock, patch
+from urllib.parse import quote
+import contextlib
+import copy
+import ctypes
+import ctypes as C
+import io
 import json
 import manual_browser_capture as probe
-import ctypes
-import io
-import tempfile
-from unittest.mock import MagicMock, patch
-from urllib.parse import quote
-from v3_yakala_helpers import yakala
+import os
+import subprocess
 import sys
-from v3_yakala_helpers import SCRIPTS, YakalaCase, yakala
-from v3_yakala_window_helpers import dialog_prompt
-from contextlib import redirect_stdout
-from unittest.mock import patch
-from types import SimpleNamespace
-from v3_yakala_helpers import YakalaCase, yakala
-from v3_yakala_window_helpers import escape_guard
-from v3_yakala_window_helpers import y
+import tempfile
+import threading
+import types
+import unittest
+from v3_yakala_helpers import fake_dns, helper_starts, NO_TOOLS, SCRIPTS, yakala, yakala as y, YakalaCase
+from v3_yakala_window_helpers import dialog_prompt, escape_guard, read_packet, y
 import v3_yakala_pano_test as pano
-from v3_yakala_helpers import NO_TOOLS, YakalaCase, fake_dns, helper_starts, yakala
 
-# --- from v3_yakala_post_test.py ---
 POST = 'https://x.com/Avenoxai/status/2111140017993310368'
 
 QUOTE = 'https://x.com/thsottiaux/status/2111244596131111253'
@@ -189,7 +177,6 @@ class PostTitleTest(unittest.TestCase):
         self.assertEqual(y._post_title('https://www.instagram.com/p/abcde/', 'Photo by VL STUDIO', 'x'), 'Photo by VL STUDIO')
         self.assertEqual(len(y._post_title('https://www.instagram.com/p/abcde/', 'a' * 500)), 200)
 
-# --- from v3_yakala_browser_windows_test.py ---
 WIN_PAGE = 'http://example.com/current'
 
 WIN_LINK = 'https://example.org/link'
@@ -658,7 +645,6 @@ class NativeDocumentTest(unittest.TestCase):
         auto.SysFreeString.assert_called_once()
         ole.CoUninitialize.assert_called_once()
 
-# --- from v3_yakala_browser_mac_test.py ---
 MAC_FRONT = {'bundle': 'org.mozilla.firefox', 'uygulama': 'Firefox', 'pid': 41,
          'mac_window': 77, 'mac_bounds': [0, 0, 800, 600], 'imlec': [40, 125]}
 
@@ -1013,7 +999,6 @@ class NativeAXTest(unittest.TestCase):
         self.assertNotIn(2, released)
         self.assertNotIn(5, released)
 
-# --- from v3_yakala_browser_linux_test.py ---
 LIN_PAGE = 'https://example.com/page'
 
 LIN_LINK = 'https://example.com/target'
@@ -1372,7 +1357,6 @@ class LinuxNativeAbiTest(unittest.TestCase):
         objects.g_object_unref.assert_called_with(13)
         api.close()
 
-# --- from v3_yakala_browser_probe_test.py ---
 class BrowserProbeTest(unittest.TestCase):
     def test_urls_and_titles_are_not_logged_by_default(self):
         context = {'url': 'https://example.org/private?secret=123',
@@ -1384,7 +1368,6 @@ class BrowserProbeTest(unittest.TestCase):
         self.assertTrue(result['page_matches'])
         self.assertEqual(probe.record(context, 0, show_urls=True)['page'], context['url'])
 
-# --- from v3_yakala_opera_test.py ---
 OPERA_PAGE = 'https://www.youtube.com/'
 
 OPERA_LINK = 'https://www.youtube.com/watch?v=video'
@@ -1610,7 +1593,6 @@ class OperaUIARootTest(unittest.TestCase):
             self.assertIsNone(y._uia_link_at_cursor(42, [10, 20], root=55))
         com.assert_not_called()
 
-# --- from v3_yakala_desktop_context_input_test.py ---
 PLAIN_TYPES = ['TIMESTAMP', 'TARGETS', 'MULTIPLE', 'UTF8_STRING', 'COMPOUND_TEXT', 'TEXT', 'STRING',
                'text/plain;charset=utf-8', 'text/plain']
 
@@ -1815,7 +1797,6 @@ class LoneSurrogateTest(FolderCase):
         self.assertEqual(context.get('pencere'), 'Haber � basligi - Google Chrome')
         json.dumps(context, ensure_ascii=False).encode('utf-8')
 
-# --- from v3_yakala_hotkey_context_test.py ---
 SECRET = 'HOTKEYCANARY7731'
 
 CONTEXT = {'uygulama': 'Safari', 'bundle': 'com.apple.Safari', 'schema': 2,
@@ -1933,7 +1914,6 @@ class NoTkinterDialogTest(YakalaCase):
         self.assertEqual(prompt, 'Neden kaydediyorsun?\n' + Path(hostile).name)
         self.assertEqual((save.call_args.kwargs['files'], save.call_args.kwargs['why']), ([hostile], 'bir neden'))
 
-# --- from v3_yakala_hotkey_opt_out_test.py ---
 class HotkeyOptOut:
     def setUp(self):
         super().setUp()
@@ -2049,7 +2029,6 @@ class LinuxHotkeyOptOutTest(HotkeyOptOut, YakalaCase):
 class WindowsHotkeyOptOutTest(HotkeyOptOut, YakalaCase):
     platform = 'win32'
 
-# --- from v3_yakala_escape_modifiers_test.py ---
 class EscapeHookTest(unittest.TestCase):
     def test_modified_escape_passes_without_dismissing(self):
         combos = [(0x11, 0x10), (0x11,), (0x12,), (0xA2,), (0xA3,), (0xA0,), (0xA1,), (0x5B,), (0x5C,)]
@@ -2100,7 +2079,6 @@ class EscapeHookTest(unittest.TestCase):
                 self.assertEqual(dismiss.call_args_list, [()] * dismissed)
             user.UnhookWindowsHookEx.assert_called_once_with(100)
 
-# --- from v3_yakala_klavye_test.py ---
 UNICODE = 0x1000000  # X11 keysym of a Unicode character: this offset plus its code point
 
 class TypedCharTest(unittest.TestCase):
@@ -2173,7 +2151,6 @@ class PopupKeyTest(pano.ScreenshotFiles, unittest.TestCase):
         self.assertIn('## Neden\n\n?? ğı?', body)
         self.assertEqual(root.entry.calls, [])
 
-# --- from v3_yakala_live_stream_test.py ---
 VIDEO = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'
 
 SKIPPED = '[download] Canli Yayin does not pass filter (!is_live), skipping ..\n'

@@ -5,20 +5,19 @@ A loopback-only Responses fixture drives the real CLI and real Yakala MCP bridge
 Default repository CI skips this test because Codex is not a project dependency.
 Windows uses a read-only compatibility profile, not the read-deny contract tested here.
 """
+from local_server import ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import patch
 import hashlib
 import http.server
 import json
 import os
-from pathlib import Path
 import queue
 import shlex
 import subprocess
 import sys
 import threading
 import unittest
-from unittest.mock import patch
-
-from local_server import ThreadingHTTPServer
 from tests.v3_yakala_ajan_test import AgentFiles, yakala
 
 @unittest.skipUnless(os.environ.get('BEYIN_CODEX_BINARY'), 'Optional official Codex binary not configured')

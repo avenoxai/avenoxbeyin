@@ -1,10 +1,9 @@
-import contextlib
-import ctypes
 from itertools import product
-import json
 from pathlib import Path
 from unittest.mock import Mock, patch
-
+import contextlib
+import ctypes
+import json
 from tests.v3_yakala_ajan_test import AgentFiles, simulated, yakala
 
 CONFIG_FILES = yakala._agent_codex_config_files

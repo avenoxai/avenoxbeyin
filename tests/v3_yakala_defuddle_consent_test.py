@@ -1,4 +1,5 @@
 from contextlib import nullcontext
+from unittest.mock import Mock, patch
 import io
 import json
 import os
@@ -6,17 +7,11 @@ import socket
 import subprocess
 import sys
 import unittest
-from unittest.mock import Mock, patch
-from v3_package_helpers import inherited_env
-from v3_yakala_helpers import (SCRIPTS, TerminalInput, YakalaCase, approved_test_state,  # noqa: F401 (for other tests)
-                               fake_dns, yakala as y)
-from unittest.mock import patch
 import zipfile
 from v3_in_process import run_here
 from v3_package_helpers import build_package, inherited_env
-from v3_yakala_helpers import NO_TOOLS, ROOT, TerminalInput, YakalaCase, fake_dns, yakala
+from v3_yakala_helpers import (approved_test_state, fake_dns, NO_TOOLS, ROOT, SCRIPTS, TerminalInput, yakala, yakala as y, YakalaCase)
 
-# --- from v3_yakala_defuddle_consent_test.py ---
 class DefuddleConsentTest(YakalaCase):
     def setUp(self):
         super().setUp()
@@ -176,7 +171,6 @@ class DefuddleConsentTest(YakalaCase):
                     self.assertEqual(stdin.read(), pending)
         self.assertFalse(self.path.exists())
 
-# --- from v3_yakala_web_approval_test.py ---
 ARTICLE = 'Synthetic article text with no external data. ' * 8
 
 FALLBACK = 'Synthetic standard-library fallback text. ' * 8
