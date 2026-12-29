@@ -133,6 +133,20 @@ def _block_ids(text):
     return {match[1].lower() for _, line in _lines_outside_code(text) for match in BLOCK_ID_PATTERN.finditer(line)}
 
 
+def _markdown_target(match, shown):
+    """Recover a destination from its original line, including any code hidden during matching."""
+    if match[3] is not None:
+        return shown[match.start(3):match.end(3)].strip()
+    target = shown[match.start(4):match.end(4)].strip()
+    # An unclosed <draft.md is an unfinished edit, not a bare destination.
+    if target.startswith("<"):
+        return ""
+    parts = target.split(None, 1)
+    if len(parts) == 2 and parts[1].startswith(('"', "'", "(")):
+        return parts[0]
+    return target
+
+
 def _heading_label(title):
     """Keep inline link labels, not destinations or optional titles, in Markdown heading slugs."""
     if "](" not in title:
@@ -140,7 +154,7 @@ def _heading_label(title):
     parts, kept = [], 0
     # Code may be the label, or it may quote an entire example link.
     for match in MARKDOWN_LINK_PATTERN.finditer(_blank_inline_code(title)):
-        if not match[1]:
+        if not match[1] and _markdown_target(match, title):
             parts.extend((title[kept:match.start()], title[match.start(2):match.end(2)]))
             kept = match.end()
     return "".join(parts) + title[kept:]
@@ -211,16 +225,7 @@ def _extract(text, *, wiki=True, markdown=True):
                                   heading.strip() if fragment else None, display.strip() if alias else None))
 
         for match in MARKDOWN_LINK_PATTERN.finditer(line) if markdown else ():
-            if match.group(3) is not None:
-                target = shown[match.start(3):match.end(3)].strip()
-            else:
-                target = shown[match.start(4):match.end(4)].strip()
-                # An unclosed <draft.md is not a destination in CommonMark (an unfinished edit).
-                if target.startswith("<"):
-                    continue
-                parts = target.split(None, 1)
-                if len(parts) == 2 and parts[1].startswith(('"', "'", "(")):
-                    target = parts[0]
+            target = _markdown_target(match, shown)
             if not target or target.startswith(("#", "//")) or re.match(r"[A-Za-z][A-Za-z0-9+.-]*:", target):
                 continue
 
