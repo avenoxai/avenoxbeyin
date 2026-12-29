@@ -744,6 +744,18 @@ class DailySummaryTest(InstalledVault):
         for done in ('Vazgeçildi', 'Eski iş', 'Ölçüldü', 'Bitti'):
             self.assertNotIn(done, pending)
 
+    def test_plain_measurements_keep_their_own_step_without_reviving_calendar_entries(self):
+        pending = self.pending('## Active Threads\n'
+            '### İmar\n- Paftayı iste\n- 1/1000 ölçekli planı teslim et\n'
+            '### Hesap\n- 3.14159 değerini kontrol et\n'
+            '### Stok\n- 25.2026 kodlu parçayı sipariş et\n'
+            '### Geçmiş\n- 9/2026 kayıt açıldı\n- 12.2026: kayıt kapandı\n')
+        for step in ('1/1000 ölçekli planı teslim et', '3.14159 değerini kontrol et',
+                     '25.2026 kodlu parçayı sipariş et'):
+            self.assertIn(step, pending)
+        self.assertNotIn('Paftayı iste', pending)
+        self.assertNotIn('Geçmiş', pending)
+
     def test_amounts_with_thousands_separators_are_not_dated_updates(self):
         pending = self.pending('## Active Threads\n'
             '### Kapora\n- Teklifi kontrol et\n- 12.500 TL kapora yatır\n'
