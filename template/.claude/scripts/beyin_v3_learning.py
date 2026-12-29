@@ -306,7 +306,7 @@ def _normalize_session(session: str | None) -> str:
 
 def _source_key(source: str) -> str:
     """Compare source identities across Windows separators and Unicode filename forms."""
-    return unicodedata.normalize("NFC", posixpath.normpath(source.strip().replace("\\", "/"))).casefold()
+    return unicodedata.normalize("NFC", posixpath.normpath(source.strip().replace("\\", "/"))).casefold().replace("i\u0307", "i")
 
 
 def _current_identity(root, record):
