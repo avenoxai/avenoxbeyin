@@ -49,7 +49,7 @@ class WithholdDuplicateSourcesTest(unittest.TestCase):
 
         private_row, open_row, other_row = sync["warnings"]
         self.assertNotIn("source", private_row)
-        self.assertNotIn("sources", private_row)
+        self.assertEqual(private_row["sources"], ["notes/Acik.md"])
         self.assertEqual(open_row["source"], "notes/Acik.md")
         self.assertEqual(open_row["sources"], ["notes/Acik.md"])
         self.assertEqual(other_row["source"], "notes/Acik.md")

@@ -533,15 +533,9 @@ def withhold_private_rows(sync, records):
             sync[key + '_private_count'] = len(rows) - len(sync[key])
     if isinstance(sync.get('warnings'), list):
         # As a privacy_refused warning: it stays, without its path. A source sync could not index stays named.
-        def safe_warning(row):
-            if not isinstance(row, dict):
-                return row
-            if row.get('source') in hidden:
-                return {key: value for key, value in row.items() if key not in ('source', 'sources')}
-            if isinstance(row.get('sources'), list) and any(item in hidden for item in row['sources']):
-                return {**row, 'sources': [item for item in row['sources'] if item not in hidden]}
-            return row
-        sync['warnings'] = [safe_warning(row) for row in sync['warnings']]
+        sync['warnings'] = [{key: [name for name in value if name not in hidden] if key == 'sources' else value
+                             for key, value in row.items() if key != 'source' or value not in hidden}
+                            if isinstance(row, dict) else row for row in sync['warnings']]
     homepages = sync.get('workspace_homepages')
     for key in ('conflicts', 'warnings') if isinstance(homepages, dict) else ():
         # The row stays, because doctor's status counts it, without the page, the field and its values.
