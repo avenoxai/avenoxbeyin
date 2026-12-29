@@ -42,7 +42,7 @@ def setup(home):
     if not (env/"pyvenv.cfg").is_file() or exe.resolve() != exe:
         raise ValueError("Expected dedicated venv")
     subprocess.run([str(exe), "-I", "-m", "pip", "install", "--only-binary=:all:",
-                    *PACKAGES], check=True)
+                    *PACKAGES], check=True, timeout=600)
     folder.mkdir(exist_ok=True)
     for name, (source, digest) in FILES.items():
         target = folder/name

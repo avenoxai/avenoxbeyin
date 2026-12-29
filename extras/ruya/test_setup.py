@@ -312,3 +312,28 @@ class Setup(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             kur.prepare(True)
         self.assertEqual(config.read_text(), "preserved")
+
+    def test_setup_and_install_subprocesses_use_explicit_timeouts(self):
+        with patch.object(kur.subprocess, "run") as run, contextlib.redirect_stdout(io.StringIO()):
+            kur.install(self.vault, True)
+        self.assertEqual(run.call_count, 2)
+        for call in run.call_args_list:
+            self.assertGreater(call.kwargs.get("timeout", 0), 0)
+
+        home = self.base/".ruya"
+        (home/"e5").mkdir(parents=True)
+        digest = hashlib.sha256(b"fixture").hexdigest()
+        for name in ("model.onnx", "tokenizer.json"):
+            (home/"e5"/name).write_bytes(b"fixture")
+        def fake_venv(path, with_pip=False):
+            (path/"Scripts").mkdir(parents=True)
+            (path/"pyvenv.cfg").write_text("home = fixture\n", encoding="utf8")
+            (path/"Scripts/python.exe").write_bytes(b"")
+        with patch.object(e5.sys, "platform", "win32"), \
+             patch.object(e5.venv, "create", side_effect=fake_venv), \
+             patch.object(e5.subprocess, "run") as run, \
+             patch.object(e5.urllib.request, "urlopen", side_effect=AssertionError("network")), \
+             patch.dict(e5.FILES, {"model.onnx": ("m", digest), "tokenizer.json": ("t", digest)}, clear=True), \
+             contextlib.redirect_stdout(io.StringIO()):
+            e5.setup(home)
+        self.assertGreater(run.call_args.kwargs.get("timeout", 0), 0)

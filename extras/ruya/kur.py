@@ -61,9 +61,9 @@ def install(vault, apply):
     else:
         args = [sys.executable, "-B", "-X", "utf8", str(vault/"beyin.py"),
                 "skill-import", "--source", str(HERE)]
-        subprocess.run(args + ["--plan"], cwd=vault, check=True)
+        subprocess.run(args + ["--plan"], cwd=vault, check=True, timeout=120)
         if apply:
-            subprocess.run(args, cwd=vault, check=True)
+            subprocess.run(args, cwd=vault, check=True, timeout=120)
     print("Paket:", target, "• otomasyon ayrıca seçilir. Bkz. README.md")
 
 
@@ -235,7 +235,7 @@ def main():
         trial.init()
         trial.start()
         subprocess.run([sys.executable,"-E","-s","-B","-X","utf8",
-                        str(HERE/"research/engine.py"),"cycle"],check=True)
+                        str(HERE/"research/engine.py"),"cycle"],check=True,timeout=600)
 
 
 if __name__ == "__main__":
@@ -243,5 +243,7 @@ if __name__ == "__main__":
         main()
     except subprocess.CalledProcessError as exc:
         sys.exit(f"Alt komut tamamlanamadı (çıkış kodu {exc.returncode}). Yukarıdaki iletiye bakın.")
+    except subprocess.TimeoutExpired as exc:
+        sys.exit(f"Alt komut zaman aşımına uğradı ({exc.timeout} sn).")
     except (OSError, ValueError, RuntimeError) as exc:
         sys.exit(str(exc))
