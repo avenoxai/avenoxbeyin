@@ -1016,7 +1016,8 @@ _SUFFIXES_BY_LAST = {
 # Vowel loss (#430): a few roots drop their last vowel before a vowel suffix, so peeling
 # "metni" stops at "metn" while "metin" stays whole. The peeled short form is mapped back
 # to the root, on both sides. Forms that are often another word stay out: resmi (official)
-# for resim, emre (the name Emre) for emir, and al-in (take) for alin.
+# for resim, emre (the name Emre) for emir, and al-in (take) for alin;
+# so do sabri (Sabri) for sabir, sahsi (personal) for sahis and zehra (Zehra) for zehir.
 _VOWEL_LOSS = {
     "sehr": "sehir", "fikr": "fikir", "beyn": "beyin", "metn": "metin", "kism": "kisim",
     "hukm": "hukum", "nehr": "nehir", "zihn": "zihin", "vakt": "vakit", "nesl": "nesil",
@@ -1028,6 +1029,7 @@ _VOWEL_LOSS = {
     "oglun": "ogul", "omru": "omur", "omrun": "omur", "emri": "emir", "emrin": "emir",
     "izni": "izin", "iznin": "izin", "iznim": "izin", "izne": "izin", "hacm": "hacim", "nakl": "nakil",
     "vakf": "vakif", "kesf": "kesif", "omzu": "omuz", "omzun": "omuz", "omzum": "omuz", "omza": "omuz",
+    "nabz": "nabiz", "tavr": "tavir",
 }
 # A t that softens before a vowel suffix (kağıdı → kagid → kagit). A list and not a rule, because a past tense
 # ends in d too: denedi is not denetim (#209). Words that read two ways stay out: derdi (also "used to say"),

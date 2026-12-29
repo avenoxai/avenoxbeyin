@@ -94,9 +94,10 @@ _LIGHT = EVERYDAY | CODE
 # A note about Türkan need not call her Hanım, nor hold what is asked about her: her number, or where she lives.
 _TITLE = re.compile(r"(?:hanim|bey|hanimefendi|beyefendi|efendi|abi|abla|hoca|dayi|amca|teyze|yenge|eniste|usta|mudur)"
                     r"(?:n?[iu]n|[yn]?[aeiu]|[dt][ae]n?|y?l[ae])?")
-_TITLE_ALSO = {"doktor": "dr", "avukat": "av", "profesor": "prof"}
+# boynum asks for boyun, but is no such stem: boyun is "your height" too, and would find Boy: 180.
+_TITLE_ALSO = {"doktor": "dr", "avukat": "av", "profesor": "prof", "boyn": "boyun"}
 # zammı is zam and reddi ret, in a vault that writes only the other one.
-_DOUBLED = {"zamm": "zam", "zam": "zamm", "redd": "ret", "ret": "redd"}
+_DOUBLED = {"zamm": "zam", "zam": "zamm", "redd": "ret", "ret": "redd", "boyun": "boyn"}
 # hakkım is hak, hattı hat and hissi his. Not hatta, hisse and hakkında; and Hakkı is a man too, so only for a command.
 _DOUBLED_ENDING = re.compile(r"\b(hakk(?=i(?!n?m?(?:iz)?da(?!n)))|hatt(?=i)|hiss(?=i)|sirr(?=i))")
 _ASKS = frozenset(map(_stem, "kim kimdi kimin kime kac kaca kacta kacti kadar kadardi zaman zamandi nerede nere nereye lira tl kisi".split()))
@@ -112,7 +113,7 @@ _REMEMBERED = re.compile(r"\b(?!(?:artik|plastik|klasik|otomatik|grafik|pratik|e
 INDEX = "search.sqlite3"
 # Another way to read words is another index: the version holds what this release makes of a few. Not the Unicode
 # version: with two Pythons on one computer each would build the index of the other again.
-_PROBE = "Kütüphanesindeki notlarımızı güncellediler, kutudakini; running tests İstanbul ŞEHİR 2026 kurulmalı D-68 2026_481 2026-12-03 3 ocakta lab 4 plan-2026-11-04 izni kağıdı kilide cüzdanını"
+_PROBE = "Kütüphanesindeki notlarımızı güncellediler, kutudakini; running tests İstanbul ŞEHİR 2026 kurulmalı D-68 2026_481 2026-12-03 3 ocakta lab 4 plan-2026-11-04 izni kağıdı kilide cüzdanını nabzım"
 PASSAGE = 900  # characters
 TEXT_CHARS = 3_600_000  # leading text of a note that is searched
 BITS = 13  # a passage is note << BITS | its number
