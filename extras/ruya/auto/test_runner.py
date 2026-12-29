@@ -40,6 +40,19 @@ class Flow(unittest.TestCase):
         # weekly, monthly and astra are allowed here; center is not.
         self.assertEqual(r.refresh(self.now), dict(status="disabled"))
 
+    def test_center_shows_only_the_reports_that_can_run(self):
+        import center
+        for grants, weekly, monthly in (
+            (("astra", "monthly"), "Plan yok", "2027-01-01 12.30"),
+            (("astra", "weekly"), "2026-12-27 12.00", "Plan yok"),
+            (("weekly", "monthly"), "Plan yok", "Plan yok"),
+        ):
+            with self.subTest(grants=grants), self.only("center", *grants), patch.object(center, "refresh") as refresh:
+                r.refresh(self.now)
+                first = refresh.call_args.kwargs["first"]
+                self.assertEqual(center._next(self.now, "weekly", first), weekly)
+                self.assertEqual(center._next(self.now, "monthly", first), monthly)
+
     def test_a_broken_status_file_is_named_beside_the_error_type(self):
         folder=self.dest/"weekly-2026-12-20"
         folder.mkdir()

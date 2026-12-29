@@ -291,6 +291,24 @@ class CenterTests(unittest.TestCase):
         self.assertIn("2028-12-24](%s) · Saksı" % (older/"REPORT.md").as_uri(), pages[center.PENDING])
         self.assertEqual(pages[center.PENDING].count("Saksı"), 1)
 
+    def test_monthly_retry_is_due_at_the_next_daily_check(self):
+        folder = self.private / "monthly-2028-12-01"
+        folder.mkdir()
+        now = datetime(2028, 12, 11, 17, tzinfo=timezone.utc)
+        for attempts, first, expected in (
+            (0, date(2028,12,1), "2028-12-12 12.30"),
+            (1, date(2028,12,1), "2028-12-12 12.30"),
+            (2, date(2028,12,1), "2029-01-01 12.30"),
+            (1, date.max, "Plan yok"),
+        ):
+            save(folder / "status.json", dict(mode="monthly", scheduled_for="2028-12-01",
+                 status="failed", attempt=attempts, start="2028-12-11T12:30:00+00:00"))
+            for current in (now, now.replace(day=12, hour=10)):
+                with self.subTest(attempts=attempts, first=first, now=current):
+                    args = dict(self.args, now=current, first={"monthly": first})
+                    page = center.render(**args)[center.HOME]
+                    self.assertIn(f"| Stratejik | 2028-12-11 12.30 · başarısız | {expected} |", page)
+
     def test_failed_status_never_reads_report_or_packet(self):
         self.weekly(status="failed")
         merged = self.all_pages()
@@ -445,6 +463,15 @@ class CenterTests(unittest.TestCase):
             center.render(**self.args, encoder=model)
         self.assertEqual(model.encode.call_count, 12)
 
+    def test_research_date_disappears_when_the_next_cycle_is_no_longer_permitted(self):
+        self.trial_db(interval_hours=48, continuous=True)
+        enabled = dict(astra=True, research=True, continuous=True)
+        for grant in ("research", "astra"):
+            with self.subTest(grant=grant), patch.object(ruya_settings, "SETTINGS", enabled), \
+                 patch.object(ruya_settings, "read", return_value={**enabled, grant:False}):
+                page = center.render(**self.args)[center.HOME]
+                self.assertIn("| Araştırma | Kayıt yok | Plan yok |", page)
+
     def test_next_research_time_follows_the_cadence_and_the_continuous_grant(self):
         old = self.now.timestamp() - 8 * 86400 - 3600
         later = "2029-01-02 16.00"
@@ -460,8 +487,9 @@ class CenterTests(unittest.TestCase):
             with self.subTest(meta=meta, granted=granted):
                 (self.trial / "trial.db").unlink(missing_ok=True)
                 self.trial_db(**meta)
-                with patch.object(ruya_settings, "SETTINGS", {"continuous": True}), \
-                     patch.object(ruya_settings, "read", return_value={"continuous": granted}):
+                enabled = dict(astra=True, research=True, continuous=True)
+                with patch.object(ruya_settings, "SETTINGS", enabled), \
+                     patch.object(ruya_settings, "read", return_value=dict(enabled, continuous=granted)):
                     self.assertIn(f"| Araştırma | Kayıt yok | {expected} |", center.render(**self.args)[center.HOME])
                     if meta.get("continuous") and not granted and "start" not in meta:
                         later_args = dict(self.args, now=datetime(2029, 1, 6, 17, tzinfo=timezone.utc))
