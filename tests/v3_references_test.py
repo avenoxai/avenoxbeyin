@@ -363,6 +363,18 @@ class InstalledDoctorTest(InstalledVault):  # #587, #995
             return lambda: path.chmod(mode)
         self.skipTest('current user bypasses permissions')
 
+    def test_installed_doctor_checks_skill_root_links_in_nested_mirrors(self):
+        for root in ('.agents', '.kiro'):
+            self.seed(root + '/skills/compass/SKILL.md', '[Guide](docs/guide.md)\n')
+            self.seed(root + '/skills/compass/docs/guide.md', '[Use](scripts/example.py)\n')
+        self.seed('.agents/skills/compass/scripts/example.py')
+        before = snapshot(self.vault)
+        self.assertEqual(self.links()['dead'], [{'file': '.kiro/skills/compass/docs/guide.md',
+                                                  'line': 1, 'target': 'scripts/example.py'}])
+        self.assertEqual(snapshot(self.vault), before)
+        self.seed('.kiro/skills/compass/scripts/example.py')
+        self.assertEqual(self.links()['dead_count'], 0)
+
     def test_dead_links_and_an_invalid_file_are_reported_without_writes(self):
         source = self.vault / 'AGENTS.md'
         healthy = source.read_bytes()
