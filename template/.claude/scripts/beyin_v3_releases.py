@@ -326,11 +326,22 @@ def coordination(state):
         yield db
 
 
+def _cache_or_empty(state):
+    try:
+        return cache(state)
+    except ReleaseError as exc:
+        if exc.code == 'unsafe_state_file':
+            raise
+        return {}
+    except (ValueError, UnicodeError, RecursionError):
+        return {}
+
+
 def claim_worker(state, now=None, vault=None):
     now = time.time() if now is None else now
     try:
         if pending_transaction(state) or not preferences(state)['effective']: return False
-        value = cache(state)
+        value = _cache_or_empty(state)
         # Clock reversal resets cadence, never suppresses checks indefinitely.
         due = value.get('next_check_at', 0)
         if (value.get('attempted_at', value.get('checked_at', 0)) <= now < due
@@ -351,7 +362,7 @@ def refresh(state, now=None):
     if not preferences(state)['effective']: return
     previous = {}
     try:
-        previous = cache(state)
+        previous = _cache_or_empty(state)
         metadata, etag = fetch_metadata(previous.get('etag') if previous.get('release') else None)
         if metadata is None:
             metadata = previous.get('release')

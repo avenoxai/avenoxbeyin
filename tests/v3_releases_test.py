@@ -271,6 +271,34 @@ class ReleasesTest(ProductCase):
         self.assertEqual(releases.session_start(self.vault, self.state), '')
         self.assertEqual(releases.status(self.vault, self.state)['status'], 'unavailable')
 
+    def test_corrupt_release_cache_is_healed_by_claim_worker_and_refresh(self):
+        cache_path = self.state / 'release-cache.json'
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        for raw in (b'{bad', b'{"schema": 99}', b'\xff\xfe'):
+            with self.subTest(raw=raw):
+                cache_path.write_bytes(raw)
+                self.assertEqual(releases.status(self.vault, self.state)['status'], 'unavailable')
+                self.assertTrue(releases.claim_worker(self.state, now=2000))
+                with patch.object(
+                    releases, 'fetch_metadata', return_value=(releases.release_metadata(fixture()), '"etag-fresh"')
+                ) as fetch:
+                    releases.refresh(self.state, now=2000)
+                    fetch.assert_called_once_with(None)
+                self.assertEqual(releases.status(self.vault, self.state, now=2001)['status'], 'available')
+                with releases.coordination(self.state) as db:
+                    db.execute("DELETE FROM claims WHERE name='worker'")
+        target = self.root / 'other-cache.json'
+        target.write_text('{}', encoding='utf-8')
+        cache_path.unlink()
+        try:
+            cache_path.symlink_to(target)
+        except (OSError, NotImplementedError):
+            return
+        self.assertFalse(releases.claim_worker(self.state, now=3000))
+        with self.assertRaises(releases.ReleaseError) as caught:
+            releases.refresh(self.state, now=3000)
+        self.assertEqual(caught.exception.code, 'unsafe_state_file')
+
     def test_disabled_and_corrupt_preferences_fail_closed(self):
         self.seed_cache()
         releases.preferences(self.state, False)
