@@ -450,7 +450,7 @@ def rank(db, words, level, long=False, light=frozenset(), meant={}, aside=frozen
 
 
 _ROOTS_IN_M = ("kalem", "ekim", "ilim", "izin", "hacim")  # a pen is not my castle, nor leave your trace
-_FAMILY = frozenset("annem babam ablam abim halam teyzem dedem ninem yengem amcam dayim kocam hocam esim kardesim".split())
+_MINE = frozenset("annem babam anneannem babaannem ablam abim halam teyzem dedem ninem yengem amcam dayim kocam esim hocam arabam evim".split())
 
 
 def _without_my(stem, name=False):
@@ -478,7 +478,7 @@ def _question(query, project, automatic):
                     {_short_root(term), mine and _without_my(term), _DOUBLED.get(term), term in doubled and term[:-1]}
                     - own - {None, False}] for term in terms}
     # Selman'ın is not "my Selma" in a vault that knows a Selman, though many people write Annem'in.
-    for term in {_stem(name) for name in re.findall(r"\b[a-z]{3,30}(?=['’][a-z])", _fold(query))} & words.keys() - _FAMILY:
+    for term in {_stem(name) for name in re.findall(r"\b[a-z]{3,30}(?=['’][a-z])", _fold(query))} & words.keys() - _MINE:
         words[term].append(set())
     grouped = _grouped_numbers(query)
     for term in terms:  # a note writes 18.500, a question 18500
