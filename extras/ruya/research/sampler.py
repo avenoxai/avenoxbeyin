@@ -93,7 +93,8 @@ _RE_DATE_TIME = re.compile(
     r")\b"
 )
 _RE_BLANK_LINES = re.compile(r"\n\s*\n+")
-_RE_WORD = re.compile(r"[a-zçğıöşü0-9]+")
+# Keep Unicode letters and numbers; underscores still separate words.
+_RE_WORD = re.compile(r"[^\W_]+")
 
 _MAX_TOKENS_PER_ROW = 48
 _MAX_PARA_MERGE_FREQ = 32
