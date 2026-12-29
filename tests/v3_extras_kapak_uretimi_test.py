@@ -165,6 +165,8 @@ class FakeApi:
                 if api.hold:
                     api.hold.wait(90)
                     return
+                if not status:  # the connection drops while the image is being made
+                    return
                 if payload is None:
                     payload = {"data": [{"b64_json": encoded(png_bytes(64, 36, rgba=hashlib.md5(raw).digest()))}],
                                "size": "64x36",
@@ -642,6 +644,15 @@ class ApiPathTest(Base):
             self.assertNotIn("aynı komut ", told.lower())
             self.assertIn("aynı komutu --yeniden olmadan çalıştır", told)
             self.rerun(api, 0, 9)
+
+    def test_a_request_that_got_no_answer_is_not_sent_again(self):
+        with FakeApi() as api:
+            api.script["side view"] = [(None, None)]
+            self.assertIn("ücretlendirilmiş olabilir", self.rerun(api, 1, 3))
+            self.rerun(api, 0, 4)
+        with mock.patch.object(uret, "ac", side_effect=urllib.error.URLError(ConnectionRefusedError())) as opened:
+            error = uret.api_call(JOB, FAKE_KEY, api.url, 5, threading.Event())[1]
+        self.assertEqual((opened.call_count, error), (4, "bağlantı hatası (URLError)"))  # never sent: safe to repeat
 
     def test_a_run_that_waited_keeps_the_rows_of_the_run_before_it(self):
         with FakeApi() as api:

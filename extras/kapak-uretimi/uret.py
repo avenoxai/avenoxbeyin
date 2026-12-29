@@ -930,12 +930,7 @@ def api_call(job, key, base, timeout, durdur):
                                      headers={'Authorization': 'Bearer ' + key, 'Content-Type': kind})
         try:
             with ac(req, timeout) as resp:
-                try:
-                    data = resp.read()
-                except (OSError, http.client.HTTPException) as exc:  # görsel üretildi: kendiliğinden ikinci kez istenmez
-                    return None, (f'yanıt yolda kesildi ({type(exc).__name__}); görsel ücretlendirilmiş olabilir. '
-                                  'Yeniden üretilirse yeniden ücret yazılabilir')
-                return json.loads(data), None
+                return json.loads(resp.read()), None
         except urllib.error.HTTPError as exc:
             try:
                 err = json.loads(exc.read()).get('error')
@@ -956,8 +951,12 @@ def api_call(job, key, base, timeout, durdur):
                 return None, last
             if exc.code not in RETRY_STATUS:
                 return None, last
-        except (OSError, ValueError, http.client.HTTPException) as exc:
+        except urllib.error.URLError as exc:  # istek gönderilemedi
             last = f'bağlantı hatası ({type(exc).__name__})'
+        except (OSError, ValueError, http.client.HTTPException) as exc:
+            # İstek gitti, görsel üretilmiş olabilir: kendiliğinden ikinci kez istenmez.
+            return None, (f'yanıt yolda kesildi ({type(exc).__name__}); görsel ücretlendirilmiş olabilir. '
+                          'Yeniden üretilirse yeniden ücret yazılabilir')
         if attempt < len(BACKOFF) and KESILDI.wait(BACKOFF[attempt]):
             return None, 'gönderilmedi: koşu durduruldu (Ctrl-C)'
     return None, last
