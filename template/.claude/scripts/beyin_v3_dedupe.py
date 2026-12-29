@@ -111,7 +111,9 @@ def _window(record):
 
 
 def _exact(record):
-    return '=' + receipt_key(str(record.get('text')))[:16]
+    # Continuity restores the delivered range without the renderer's cut marker.
+    from beyin_v3 import CONTEXT_MARKER
+    return '=' + receipt_key(str(record.get('text')).removesuffix(CONTEXT_MARKER))[:16]
 
 
 def _seen(record, windows):
