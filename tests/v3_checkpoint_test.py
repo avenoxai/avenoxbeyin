@@ -1302,8 +1302,9 @@ class CheckpointTest(CheckpointFixture):
                     self.assertEqual(steps[step]["status"], "needs_attention")
                     self.assertIn(name + " already holds", steps[step]["message"])
                     self.assertNotIn("Qz7m", steps[step]["message"])
-            dirty = {"threads": [{"heading": "Teklif", "next_step": "Şifre: Qz7mKv2Lp9Wx"}]}
-            self.assertNotIn("already holds", str(self.save(dirty, session="s")["steps"]["threads"]))
+            for heading, step in (("Teklif", "Şifre: Qz7mKv2Lp9Wx"), ("Modem şifresi", "Qz7mKv2Lp9Wx")):
+                dirty = {"threads": [{"heading": heading, "next_step": step}]}
+                self.assertNotIn("already holds", str(self.save(dirty, session="s")["steps"]["threads"]))
 
     def test_learning_rejects_direct_indirect_and_hidden_sources_before_sync(self):
         private = "---\nvisibility: private\n---\n# Hidden"

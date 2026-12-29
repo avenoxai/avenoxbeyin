@@ -783,9 +783,10 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
             # The filter reads the whole file. A clean step must not be blamed for what is in there already.
             from beyin_v3_secrets import redact
             refused = str(exc).startswith("secret_filter rejected") or type(exc).__name__ == "OutsideSecretRefused"
-            sent = ([data.get("label") or data.get("title"), data.get("body")] if step == "card" else
-                    [item.get(field) for item in data for field in ("heading", "new", "next_step")])
-            if refused and not redact("\n".join(map(str, sent)), state, preserve_status=True)[1]:
+            # A heading as it is written: under `### Modem şifresi` a word alone is the password.
+            sent = "\n".join(f"{'### ' * (field == 'heading')}{item[field]}" for item in (data if step == "threads" else [data])
+                             for field in ("label", "title", "body", "heading", "new", "next_step") if item.get(field))
+            if refused and not redact(sent, state, preserve_status=True)[1]:
                 steps[step] = {"status": "needs_attention", "message": (
                     f"The {kind} was not written: {filename} already holds a password or key, and this file "
                     f"opens in every session. Ask the user to take it out of that file, then send the same {kind} again.")}
