@@ -6,16 +6,17 @@ import subprocess
 import tempfile
 import unittest
 
-from v3_package_helpers import HANG_GUARD, isolated_env, run_installer, run_python
+from v3_in_process import as_text, install_here, run_here
+from v3_package_helpers import HANG_GUARD, ScratchDirectory, isolated_env
 
 
 class CursorHooksTest(unittest.TestCase):
     def setUp(self):
-        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        root = Path(self.enterContext(ScratchDirectory())).resolve()
         self.vault, self.state = root / 'Ada Kasa', root / 'state'
         self.vault.mkdir()
         self.env = isolated_env(root / 'home')
-        run_installer(self.vault, self.state, self.env).check_returncode()
+        install_here(self.vault, self.state, self.env, cwd=self.vault, repeated=False).check_returncode()
         self.hooks = json.loads((self.vault / '.claude/settings.local.json').read_bytes())['hooks']
         self.env.update(CURSOR_PROJECT_DIR=str(self.vault), CLAUDE_PROJECT_DIR=str(self.vault), CURSOR_VERSION='3.35.0')
         self.note = self.vault / 'Turnusol.md'
@@ -45,7 +46,7 @@ class CursorHooksTest(unittest.TestCase):
         (self.vault / 'Kapali.md').write_text(
             '---\nvisibility: private\n---\n# Turnusol\nTurnusol feneri PRIVATE_MARKER\n', encoding='utf-8')
         cli = self.vault / 'beyin.py'
-        run_python(cli, ['sync'], self.vault, self.env).check_returncode()
+        run_here(cli, ['sync'], self.vault, self.env).check_returncode()
         opening = self.send('SessionStart', 'sessionStart', session_id='kule', is_background_agent=False,
                             composer_mode='agent')
         answer = self.send('UserPromptSubmit', 'beforeSubmitPrompt', prompt='Turnusol feneri hangi renge boyanacak?',
@@ -66,11 +67,11 @@ class CursorHooksTest(unittest.TestCase):
         self.assertIn('Receipt session=' + session, context)
         self.assertEqual(stop['decision'], 'block')
         self.assertIn('--session ' + session, stop['reason'])
-        run_python(self.vault / '.claude/scripts/beyin_v3_hook.py',
-                   ['--vault', self.vault, '--state', self.state, '--harness', 'claude', '--drain-queue'],
-                   self.vault, self.env).check_returncode()
-        receipt = run_python(cli, ['receipt', '--harness', 'claude', '--session', session, '--event-id', 'paint',
-                                   '--summary', 'Fener boyandı.', '--ref', self.note.name], self.vault, self.env)
+        run_here(self.vault / '.claude/scripts/beyin_v3_hook.py',
+                 ['--vault', self.vault, '--state', self.state, '--harness', 'claude', '--drain-queue'],
+                 self.vault, self.env).check_returncode()
+        receipt = as_text(run_here(cli, ['receipt', '--harness', 'claude', '--session', session, '--event-id', 'paint',
+                                         '--summary', 'Fener boyandı.', '--ref', self.note.name], self.vault, self.env))
         receipt.check_returncode()
         self.assertEqual(json.loads(receipt.stdout)['evidence']['refs'], {self.note.name: 'observed'})
 
