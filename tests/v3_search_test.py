@@ -697,6 +697,15 @@ class SearchTest(unittest.TestCase):
         self.assertEqual(self.ids("Duş notuna bak"), ["Banyo/Duş"])
         self.assertEqual(self.ids("DÜŞ notunu aç"), ["Günlük/Düş"])
 
+    def test_shared_note_names_keep_turkish_case_variants(self):
+        for left, right in (("KITAP", "kitap"), ("İzmir", "IZMIR"), ("DİYARBAKIR", "Diyarbakır")):
+            paths = ["A/" + left, "B/" + right]
+            for path in paths:
+                self.write(path + ".md", "Yeni kayıt.")
+            for name in (left, right):
+                with self.subTest(name=name):
+                    self.assertEqual(sorted(self.ids(name + " notuna bak")), paths)
+
     def test_duplicate_name_check_uses_only_current_visible_titles_and_aliases(self):
         self.write("A/Ev.md", "Ödeme 1 Nisan.", title="Kira")
         self.write("B/Ofis.md", "Ödeme 5 Nisan.", aliases=["Kira"])

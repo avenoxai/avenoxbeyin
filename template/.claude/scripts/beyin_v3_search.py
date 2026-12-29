@@ -269,7 +269,7 @@ def _step(db, seconds, rebuild=False):
 
 
 def _name_spelling(name):
-    return unicodedata.normalize("NFC", name).replace("İ", "i").casefold()
+    return unicodedata.normalize("NFC", name).replace("İ", "i").replace("ı", "i").casefold()
 
 
 def _whole(name):
@@ -730,8 +730,9 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
                 if _tokens(name) - STOPWORDS - _STOCK - _LIGHT else []
         if automatic and rows:
             matches = [[row[0], fresh[row[1]], row[3], row[4], query] for row in rows]
-            matches.sort(key=lambda row: (statuses is None and _is_closed_task(row[1]), -row[0],
-                                          not is_due_task(row[1], today)))
+            if len(matches) > 1:
+                matches.sort(key=lambda row: (statuses is None and _is_closed_task(row[1]), -row[0],
+                                              not is_due_task(row[1], today)))
             return matches[:limit], spelled, stale, 0 if limit is None else max(0, len(matches) - limit)
         exact.update((row[1], row) for row in rows if not automatic and row[1] not in exact)
         stale = 0
