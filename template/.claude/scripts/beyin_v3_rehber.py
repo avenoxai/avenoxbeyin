@@ -16,7 +16,7 @@ SECTIONS = {
 """, r"""Yalnız tek bir küçük değişiklik için. Mesajda başka iş de varsa ya da yeni karar (gerekçe, fiyat, kapsam, takvim), yeni not, yeni görev, kişi bilgisi geliyorsa bunu bırak, beceriyi ve `rehber kapanis` adımlarını izle. `.agents/skills-local/beyin.md` varsa ona da uy.
 
 1. `python3 beyin.py note-read "klasor/not.md"` metni ve `sha256` değerini verir. Görevde dosyayı açıp `id` ve `revision` değerini al.
-2. İsteği dosya yazma aracınla `.beyin-note-write/` içinde yeni bir JSON dosyasına yaz. `old` notta tam bir kez geçmeli; silerken `new` boş kalır. Not ve görev için:
+2. İsteği dosya yazma aracınla `.beyin-note-write/` içinde yeni bir JSON dosyasına yaz; klasör hazır, kabukta `mkdir` ve `cat >` izne takılır. `old` notta tam bir kez geçmeli; silerken `new` boş kalır. Not ve görev için:
 
 ```json
 {"source":"klasor/not.md","expected_sha256":"note-read-sha256","edits":[{"old":"mevcut metin","new":"yeni metin"}]}
@@ -26,7 +26,7 @@ SECTIONS = {
 3. Değişikliği ve sonuç kaydını tek komutta gönder; görevde `note-edit` yerine `task-update` yaz. `--harness` ve `--session` hook başlığındaki değerlerdir, `--session` verilmediyse yazma. `&&` kabul etmeyen kabukta (Windows PowerShell 5.1) komutları sırayla ver:
 
 ```sh
-python3 beyin.py note-edit --file ISTEK_JSON && rm ISTEK_JSON && python3 beyin.py receipt --harness claude --session SESSION --event-id bu-ise-ozel-id --ref "klasor/not.md" --summary "Ne değişti ve kimin sözüyle. Öğrenilen: yok (küçük değişiklik)"
+python3 beyin.py note-edit --file ISTEK_JSON && python3 beyin.py receipt --harness claude --session SESSION --event-id bu-ise-ozel-id --ref "klasor/not.md" --summary "Ne değişti ve kimin sözüyle. Öğrenilen: yok (küçük değişiklik)"
 ```
 
 Çıkış 2 çakışmadır: notu yeniden oku, isteği yeniden kur. Notun adı değişiyorsa dosyayı `mv -n` ile taşı, `python3 beyin.py sync` çalıştır; `python3 beyin.py lint` eski ada giden bağlantıları `broken_links` içinde gösterir.
@@ -51,9 +51,9 @@ summary içinde kalıcı öğrenimi ayrı bir satırda `Öğrenilen: <tek cümle
 
 Hook bağlamında `Receipt session=...` verilmişse `--session` ile (JSON modunda `session` alanına) bu değeri aynen ekle; değer yoksa session uydurma. Bu, sonucun doğru istemci oturumuna bağlanmasını sağlar.
 
-refs mevcut vault-relative dosyalardır. Aynı gönderimi yeniden denerken aynı event_id ve gövdeyi kullan; farklı sonuç için yeni ID seç. Geçici JSON'u kullanıcı içerik klasörüne dağıtma. Günlük/knowledge otomatik görünümlerini CLI/worker üretir; kaynağını düzenle. Son kaydı ve gerektiğinde `doctor` çıktısını kontrol et; failed/pending/conflict durumunu başarı diye sunma.
+refs mevcut vault-relative dosyalardır. Aynı gönderimi yeniden denerken aynı event_id ve gövdeyi kullan; farklı sonuç için yeni ID seç. Geçici JSON'u `.beyin-note-write/` içine yaz. Günlük/knowledge otomatik görünümlerini CLI/worker üretir; kaynağını düzenle. Son kaydı ve gerektiğinde `doctor` çıktısını kontrol et; failed/pending/conflict durumunu başarı diye sunma.
 """),
-    'gorev': ('görev ekleme, değiştirme, kapatma; iş bitince `kapanis` da gerekir', '', r"""Dosya yazma aracınla geçici UTF-8 JSON dosyası hazırla ve `python3 beyin.py task-create --file TASK_JSON` çalıştır. Windows'ta `py -3 beyin.py task-create --file TASK_JSON` eşdeğerdir.
+    'gorev': ('görev ekleme, değiştirme, kapatma; iş bitince `kapanis` da gerekir', '', r"""Dosya yazma aracınla `.beyin-note-write/` içinde UTF-8 JSON dosyası hazırla ve `python3 beyin.py task-create --file TASK_JSON` çalıştır. Windows'ta `py -3 beyin.py task-create --file TASK_JSON` eşdeğerdir.
 
 ```json
 {"source":"tasks/ornek-gorev.md","text":"Görevin kullanıcının istediği gerçek açıklaması.","metadata":{"id":"benzersiz-gorev-id","title":"Görev başlığı","kind":"task","revision":1,"status":"active","owner":"kullanıcının belirttiği sorumlu","visibility":"internal","project":"proje-adi"}}

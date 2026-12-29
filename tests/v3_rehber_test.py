@@ -172,10 +172,11 @@ class RehberTest(unittest.TestCase):
         edit, close = (json.loads(line) for line in guide.splitlines() if line.startswith('{'))
         edit['expected_sha256'] = run('note-read', edit['source'])['sha256']
         steps = [shlex.split(step)[2:] for step in re.search(r'```sh\n(.*)\n```', guide)[1].split(' && ')]
-        self.assertEqual([step[0] for step in steps if step], ['note-edit', 'receipt'])
+        self.assertEqual([step[0] for step in steps], ['note-edit', 'receipt'])
         for command, sample in (('note-edit', edit), ('task-update', close)):
             request.write_text(json.dumps(sample), encoding='utf-8')
             run(command, *[str(request) if part == 'ISTEK_JSON' else part for part in steps[0][1:]])
+            self.assertFalse(request.exists())  # no step of the guide deletes it
         record = run(*steps[-1])
         self.assertNotIn('hint', record.get('learning') or {})  # its learning line is recognised
         self.assertIn('yeni metin', note.read_text(encoding='utf-8'))
