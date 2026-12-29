@@ -61,6 +61,11 @@ def _names(values):
     return ', '.join(plain_text(value) for value in values)
 
 
+def _named(result, key, text):
+    """A new line with the names a result lists under key, in the place of {}; nothing without them."""
+    return '\n' + text.format(_names(result[key])) if result.get(key) else ''
+
+
 def update_lines(result):
     status = result.get('status', 'unknown')
     command = python_command()
@@ -98,33 +103,22 @@ def turkish_to_ascii(value):
     return ''.join(kept)
 
 
-def stream_supports_turkish(stream=None):
-    """Return True when stream can encode Turkish diacritics without replacement."""
-    target = sys.stdout if stream is None else stream
-    encoding = getattr(target, 'encoding', None)
-    if not encoding:
-        return True
-    try:
-        _TURKISH_SAMPLE.encode(encoding)
-        return True
-    except (LookupError, UnicodeEncodeError):
-        return False
-
-
 def safe_stream_text(text, stream=None):
     """Adapt text for stream encoding: keep UTF-8 Turkish when supported, else transliterate safely."""
-    target = sys.stdout if stream is None else stream
-    encoding = getattr(target, 'encoding', None)
+    encoding = getattr(sys.stdout if stream is None else stream, 'encoding', None)
     if not encoding:
         return text
-    adapted = text if stream_supports_turkish(target) else turkish_to_ascii(text)
     try:
-        adapted.encode(encoding)
-        return adapted
+        _TURKISH_SAMPLE.encode(encoding)
+    except (LookupError, UnicodeEncodeError):
+        text = turkish_to_ascii(text)
+    try:
+        text.encode(encoding)
+        return text
     except LookupError:
-        return adapted.encode('ascii', 'replace').decode('ascii')
+        return text.encode('ascii', 'replace').decode('ascii')
     except UnicodeEncodeError:  # composing first keeps decomposed Turkish letters on cp1254/cp857
-        return unicodedata.normalize('NFC', adapted).encode(encoding, 'replace').decode(encoding)
+        return unicodedata.normalize('NFC', text).encode(encoding, 'replace').decode(encoding)
 
 
 def print_human(text, stream=None):
@@ -155,11 +149,9 @@ def terminal_text(value):
 
 def search_index_left_line(result):
     """What a rollback says about a search index it could neither delete nor empty."""
-    if not result.get('search_index_left'):
-        return ''
-    return ('\nArama dizini silinemedi, başka bir program onu açık tutuyor. İçinde notlarının kelimeleri var ve bu sürüm'
-            ' onu temizlemez. Açık istemcileri kapatıp bu dosyayı elle sil: ' +
-            ', '.join(plain_text(name) for name in result['search_index_left']))
+    return _named(result, 'search_index_left',
+                  'Arama dizini silinemedi, başka bir program onu açık tutuyor. İçinde notlarının kelimeleri var ve bu sürüm'
+                  ' onu temizlemez. Açık istemcileri kapatıp bu dosyayı elle sil: {}')
 
 
 MOVED_VAULT_ERRORS = ('runtime belongs to another vault', 'journal belongs to another vault', 'backup belongs to another vault')
@@ -193,26 +185,27 @@ def update_conflict_text(message):
                 '. Beyin bu dosyayı değiştirmedi. ' + step + ' güncellemeyi yeniden çalıştırın.')
     if not message.startswith(('Reinstall conflict', 'Unmanaged file conflict')):
         return None
-    rows, unmanaged = [], False
+    rows, cases, unmanaged = [], set(), 'kurulum kaydında yok'
     for part in message.split('. Nothing was changed', 1)[0].split('; '):
         if part.startswith('Reinstall conflict: managed file changed ') and part.endswith(')'):
             path, _, case = part[len('Reinstall conflict: managed file changed '):-1].rpartition(' (')
-            rows.append('  - ' + plain_text(path) + (' (silinmiş)' if case == 'deleted' else ' (değişmiş)'))
+            case = 'silinmiş' if case == 'deleted' else 'değişmiş'
         elif part.startswith('Unmanaged file conflict '):
-            unmanaged = True
-            rows.append('  - ' + plain_text(part[len('Unmanaged file conflict '):]) + ' (kurulum kaydında yok)')
+            path, case = part[len('Unmanaged file conflict '):], unmanaged
         else:
             return None
+        rows.append('  - ' + plain_text(path) + ' (' + case + ')')
+        cases.add(case)
     lines = ['Güncelleme durdu, kasada hiçbir dosya değişmedi. Kurulu sürümden farklı dosyalar:', *rows,
              'Bir beceriye kendi metninizi eklediyseniz o metni .agents/skills-local/<beceri-adı>.md '
              'dosyasına taşıyın; hangi satırların ek olduğunu beyin.py doctor --human gösterir. '
              'Dosyaların hepsi kurulu haline dönünce güncellemeyi yeniden çalıştırın.']
-    if any(not row.endswith(' (kurulum kaydında yok)') for row in rows):
+    if cases != {unmanaged}:
         lines += ["Ya da Beyin'in metnini tek komutla geri koyun: " + python_command() + ' beyin.py update --restore-changed',
                   'Değiştirdiğiniz hal silinmez, bir kopyası kayıt klasöründe kalır.']
-    if any(row.endswith(' (silinmiş)') for row in rows):
+    if 'silinmiş' in cases:
         lines.append('Silinmiş dosyalar da aynı komutla geri gelir; notlarınıza dokunmaz.')
-    if unmanaged:
+    if unmanaged in cases:
         lines.append('Kurulum kaydında olmayan dosyayı kasanın dışına taşıyın; güncelleme yerine kendi dosyasını kurar.')
         if any('.beyin-runtime.json' in row for row in rows):
             lines.append('Aynı kasa klasörünü iki işletim sistemi kullanıyorsa dosyaları taşımayın; güncellemeyi '
@@ -280,9 +273,7 @@ def human_result(result, command, installed_version=None, *, brief=False):
                 lines.append(f"{part} ({entry['state']}) {name} — {actions.get(action, action)}")
             for name, events in entry.get('registered', {}).items():
                 lines.append(f"{part} ({entry['state']}) {name} — Beyin kaydı hala çalışıyor ({', '.join(events)})")
-        if result.get('trust_review_files'):
-            lines.append('Kanca onayı gerekecek: ' + ', '.join(result['trust_review_files']))
-        return '\n'.join(lines)
+        return '\n'.join(lines) + _named(result, 'trust_review_files', 'Kanca onayı gerekecek: {}')
     if status == 'updated':
         changed = result.get('from_version') != result['version']
         message = ('Beyin güncellendi: ' + str(result.get('from_version', installed_version or '?')) + ' -> ' + str(result['version'])
@@ -291,8 +282,8 @@ def human_result(result, command, installed_version=None, *, brief=False):
         if isinstance(rebound, dict):  # update --rebind-state
             message += ('\nKayıtlar bu klasöre bağlandı: ' + plain_text(rebound.get('from')) + ' -> ' + plain_text(rebound.get('to')) +
                         ('\nEski dizinin yedeği: ' + plain_text(rebound['backup']) if rebound.get('backup') else ''))
-        launcher = result.get('launcher')
-        if isinstance(launcher, dict) and launcher.get('message'):  # the `beyin` command of a moved vault
+        launcher = _part(result, 'launcher')
+        if launcher.get('message'):  # the `beyin` command of a moved vault
             message += '\n' + plain_text(launcher['message'])
         for step in result.get('rebound_next') or ():  # what outside the vault still names the old folder
             message += '\n' + plain_text(step)
@@ -300,8 +291,7 @@ def human_result(result, command, installed_version=None, *, brief=False):
         if restored.get('files'):
             message += ('\nKurulumdaki haline döndü: ' + _names(restored['files']) +
                         '. Sizin değiştirdiğiniz hali duruyor: ' + plain_text(restored.get('folder', '')))
-        if restored.get('put_back'):
-            message += '\nSilinmisti, geri kondu: ' + _names(restored['put_back'])
+        message += _named(restored, 'put_back', 'Silinmisti, geri kondu: {}')
 
         def step_text(step):
             return (step.get('text') or step.get('summary', '')) + (f" ({step['command']})" if step.get('command') else '')
@@ -315,10 +305,9 @@ def human_result(result, command, installed_version=None, *, brief=False):
         others = [step for step in steps if step not in privacy]
         if others:
             message += '\n' + '\n'.join(['Güncelleme sonrası adımlar:'] + ['  - ' + step_text(step) for step in others])
-        if result.get('removed'):
-            message += '\nHariç tutulan ya da artık kullanılmayan dosyalar kaldırıldı: ' + ', '.join(result['removed']) + '.'
-        if result.get('preserved_excluded'):
-            message += '\nHariç tutulan ya da artık kullanılmayan, ancak değiştirilmiş dosyalar korundu: ' + ', '.join(result['preserved_excluded']) + '.'
+        message += _named(result, 'removed', 'Hariç tutulan ya da artık kullanılmayan dosyalar kaldırıldı: {}.')
+        message += _named(result, 'preserved_excluded',
+                          'Hariç tutulan ya da artık kullanılmayan, ancak değiştirilmiş dosyalar korundu: {}.')
         if result.get('orphaned_legacy_state'):
             message += ('\nYarıda kesilmiş ' + str(len(result['orphaned_legacy_state'])) + ' V2 flush kaydı var (durumu inflight,'
                         ' yazan süreç artık çalışmıyor); engel sayılmadı, dosyalara dokunulmadı.'
@@ -341,15 +330,13 @@ def human_result(result, command, installed_version=None, *, brief=False):
         kapi = _part(result, 'kapi')
         if kapi.get('hooks') or kapi.get('skills'):
             message += '\nKapı da istemcilerden kaldırıldı.'
-        if kapi.get('kept'):
-            message += '\nKapıdan geride kalan dosyalar: ' + _names(kapi['kept'])
+        message += _named(kapi, 'kept', 'Kapıdan geride kalan dosyalar: {}')
         if result.get('notice'):  # the hooks that came back name a folder the vault has left
             message += '\n' + plain_text(result['notice'])
-        if result.get('kept_user_text'):
-            message += '\nKendi eklediğiniz satırlar bu dosyalarda kaldı: ' + _names(result['kept_user_text'])
+        message += _named(result, 'kept_user_text', 'Kendi eklediğiniz satırlar bu dosyalarda kaldı: {}')
         if result.get('kept_conflicts'):
             message += ('\nYarım kalan işlemden sonra değişmiş olduğu için dokunulmayan dosyalar: ' + _names(result['kept_conflicts']) +
-                        '. İşlem kaydı state klasöründe saklandı: ' + plain_text(str(result.get('abandoned_journal', ''))))
+                        '. İşlem kaydı state klasöründe saklandı: ' + plain_text(result.get('abandoned_journal', '')))
         if result.get('memory_left_in'):
             folder = plain_text(result['memory_left_in'])
             message += ('\nHafıza şu klasörde duruyor, ama kasa eski yerini gösteriyor: ' + folder +
@@ -405,12 +392,11 @@ def with_recovery_hint(error):
             or error.get('error') not in ('ImportError', 'ModuleNotFoundError', 'FileNotFoundError')):
         return error
     try:
-        config = read_runtime_pin(Path(__file__).resolve().parent)  # bounded, never blocks, BOM accepted
-        raw_state = config.get('state') if isinstance(config, dict) else None
-        state = Path(raw_state).expanduser() if isinstance(raw_state, str) and raw_state else None
         import os
-        pending = state is not None and state.is_absolute() and os.path.lexists(state / 'update-journal.json')
-    except (OSError, ValueError, RuntimeError):
+        # Bounded, never blocks, BOM accepted.
+        state = Path(read_runtime_pin(Path(__file__).resolve().parent)['state']).expanduser()
+        pending = state.is_absolute() and os.path.lexists(state / 'update-journal.json')
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError):
         pending = False
     if not pending:
         # Suggest reinstalling only for a missing Beyin module in the installed scripts folder.
@@ -603,14 +589,11 @@ def _refuse_other_vaults_state(cli, vault, state):
                          'bir klasör ya da bu kasanın klasörünü verin.')
 
 
-def _known_command(cli, name):
-    if name in _CLI_COMMANDS:
-        return True
+def _cli_commands(cli):
+    """The command names of the installed CLI, asked from the file itself: an interrupted update can mix versions."""
     import argparse
-    try:
-        return any(name in action.choices for action in cli.parser()._actions if isinstance(action, argparse._SubParsersAction))
-    except (AttributeError, TypeError):  # an older CLI file: let it answer
-        return True
+    actions = cli.parser(typed=('',))._actions  # '' is no command: their options are left out
+    return [name for action in actions if isinstance(action, argparse._SubParsersAction) for name in action.choices]
 
 
 _EVERYDAY = (
@@ -638,14 +621,6 @@ _ENTRY_ONLY = (('launcher', 'her klasörden çalışan `beyin` komutu: install, 
 _HELP_WORDS = frozenset(('help', 'yardim', 'yardım'))
 _REMOVE_WORDS = frozenset(('kaldir', 'kaldır', 'uninstall'))
 _ALL_FLAGS = ('--tum', '--tüm')
-# Check unfamiliar names against the live parser too. An interrupted update may mix versions.
-_CLI_COMMANDS = frozenset((
-    'audit', 'bridge', 'chat-trace', 'checkpoint', 'companion-compact', 'context', 'devices', 'doctor', 'feedback', 'goal',
-    'history', 'homepage-create', 'hook', 'hook-reconcile', 'ingest', 'ingest-server', 'init', 'jev', 'jev-answer', 'jev-audit',
-    'jev-memory', 'jev-review', 'journey', 'learn', 'lint', 'moc', 'mutation-queue', 'note-create', 'note-edit', 'note-read',
-    'observation', 'parts', 'preferences', 'project-scope', 'recap', 'receipt', 'receipt-forget', 'receipt-forget-preview',
-    'recover-views', 'rehber', 'scheduled-check', 'selftest', 'session-undo', 'session-writes', 'skill-import', 'skill-sync',
-    'state-compact', 'sync', 'task-create', 'task-update', 'triage', 'workspace'))
 _MEANT = {**_TURKISH_NAMES, 'arama': 'context', 'search': 'context', 'bul': 'context', 'senkron': 'sync', 'onar': 'doctor',
           'status': 'doctor', 'upgrade': 'update', 'ozet': 'recap', 'ayar': 'preferences',
           'settings': 'preferences', 'geri-al': 'rollback', 'gerial': 'rollback', 'kurtar': 'recover',
@@ -660,11 +635,11 @@ def help_lines():
             'Bir komutun seçenekleri: ' + py + '<komut> --help', 'Bütün komutlar: ' + py + '--help --tum']
 
 
-def unknown_command_lines(name):
+def unknown_command_lines(name, commands):
     """A mistyped command: the closest real one, then the everyday list."""
     import difflib
     typed = turkish_to_ascii(name).lower()
-    names = {**{command: command for command in (*_CLI_COMMANDS, *(row[0] for row in _EVERYDAY))}, **_MEANT}
+    names = {**{command: command for command in (*commands, *(row[0] for row in _EVERYDAY))}, **_MEANT}
     close = difflib.get_close_matches(typed, names, n=1, cutoff=0.6)
     lines = ["'" + plain_text(name)[:60] + "' diye bir komut yok."]
     if close:
@@ -701,15 +676,12 @@ def rollback_removes_beyin(state):
     for name in ('update-journal.json', 'last-update.json'):  # the order updater.rollback reads them in
         try:
             record = json.loads((Path(state) / name).read_text(encoding='utf-8-sig'))
+            side = 'new' if record.get('direction') == 'rollback' else 'old'
+            return next(item[side] for item in record['operations'] if item['name'] == '.beyin-version') is None
         except FileNotFoundError:
             continue
-        except (OSError, ValueError):
-            return False  # the rollback itself names the problem
-        if not isinstance(record, dict) or not isinstance(record.get('operations'), list):
-            return False
-        side = 'new' if record.get('direction') == 'rollback' else 'old'
-        stamp = next((item for item in record['operations'] if isinstance(item, dict) and item.get('name') == '.beyin-version'), {})
-        return side in stamp and stamp[side] is None
+        except (OSError, ValueError, AttributeError, KeyError, TypeError, StopIteration):
+            return False  # no version in it, or damaged: the rollback itself names the problem
     return False
 
 
@@ -882,11 +854,9 @@ def main(argv=None):
             argv = rest
             if '--state' in given:
                 # These commands bypass cli.main and must also work during an interrupted update.
-                import os
-                import re
-                if os.name != 'nt' and re.match(r'(?:[A-Za-z]:|\\|%\w+%(?:$|[\\/]))', given['--state']):
-                    raise ValueError('--state cannot be a Windows drive or network path on POSIX. Pass a local --state path.')
                 cli = load_cli(directory)
+                if cli._foreign_windows_drive_state(given['--state']):
+                    raise ValueError('--state cannot be a Windows drive or network path on POSIX. Pass a local --state path.')
                 state = state.expanduser().resolve()
                 if cli.state_inside_vault(state, vault):
                     raise ValueError('--state must be outside the vault')
@@ -908,7 +878,7 @@ def main(argv=None):
         if own_command in ('bagla', 'ayir', 'durum', 'kapi'):
             import beyin_v3_kapi as kapi
             return kapi.main(argv, vault=vault, state=state, as_json=force_json)
-        if argv and argv[0] == 'web':
+        if own_command == 'web':
             import beyin_v3_web as web
             return web.main(own_args, vault=vault, state=state, cli=cli)
         if own_command in ('update', 'rollback', 'recover'):
@@ -934,15 +904,15 @@ def main(argv=None):
             parser.add_argument('--restore-changed', action='store_true',
                                 help='put changed Beyin files back to the installed text, keeping a copy of each')
             args = parser.parse_args(argv)
-            repairs = {name: True for name in ('rebind_state', 'restore_changed') if getattr(args, name)}
-            if args.command != 'update' and (args.check or args.plan or args.package or args.metadata_only or args.dismiss is not None
-                                             or repairs):
+            chosen = {name for name, value in vars(args).items() if value not in (None, False)} - {'command'}
+            repairs = dict.fromkeys(chosen & {'rebind_state', 'restore_changed'}, True)
+            if args.command != 'update' and chosen:
                 parser.error('update options require the update command')
-            if repairs and (args.check or args.metadata_only or args.dismiss is not None):
+            if repairs and chosen & {'check', 'metadata_only', 'dismiss'}:
                 parser.error('--rebind-state and --restore-changed cannot use --check, --metadata-only or --dismiss')
-            if args.metadata_only and (not args.check or args.package or args.dismiss is not None):
+            if args.metadata_only and (not args.check or chosen & {'package', 'dismiss'}):
                 parser.error('--metadata-only requires --check and cannot use --package or --dismiss')
-            if args.dismiss is not None and (args.check or args.plan or args.package):
+            if 'dismiss' in chosen and chosen & {'check', 'plan', 'package'}:
                 parser.error('--dismiss cannot use --check, --plan or --package')
             if args.command == 'update':
                 import beyin_v3_releases as releases
@@ -964,14 +934,16 @@ def main(argv=None):
                 print(json.dumps(result, ensure_ascii=True, indent=2))
             return 0
         cli = cli or load_cli(directory)
-        if found_command is not None and not force_json and not everything and not _known_command(cli, found_command):
-            print_human('\n'.join(unknown_command_lines(found_command)), sys.stderr)
-            return 2
+        if found_command is not None and not force_json and not everything:
+            commands = _cli_commands(cli)
+            if found_command not in commands:
+                print_human('\n'.join(unknown_command_lines(found_command, commands)), sys.stderr)
+                return 2
         cli_args = (['--vault', str(vault)] + ([] if '--state' in given else ['--state', str(state)]) +
                     (['--json'] if force_json else []) + argv + (['doctor'] if default_doctor else []))
         if command in ('recap', 'journey') and human:
             cli_args.append('--human')
-        if not human or 'return_result' not in cli.main.__code__.co_varnames:  # half way back to 3.8.1 or older: JSON
+        if not human:
             return cli.main(cli_args)
         result, code = cli.main(cli_args, return_result=True)
         try:
@@ -988,11 +960,11 @@ def main(argv=None):
         error = {'error': type(exc).__name__, 'message': str(exc)}
         if command in ('receipt-forget-preview', 'receipt-forget'):
             error = {'error': 'PreviewError', 'message': 'Could not load local receipt preview configuration'}
-        elif state is not None and str(exc).startswith(MOVED_VAULT_ERRORS) and hasattr(cli, 'moved_vault_hint'):
+        elif cli and state is not None and str(exc).startswith(MOVED_VAULT_ERRORS):
             hint = cli.moved_vault_hint(state, vault)
             if not str(exc).startswith('backup') or 'Eski yol: ' + str(vault) + '\n' not in hint:
                 error['hint'] = hint  # records bound here with only an older backup elsewhere have no such way out
-        elif state is not None and hasattr(cli, 'state_write_refused') and cli.state_write_refused(exc, state):
+        elif cli and state is not None and cli.state_write_refused(exc, state):
             error['hint'] = cli.STATE_WRITE_REFUSED_HINT  # update, rollback and the other commands that never reach the CLI
         for key, value in explain_file(exc, vault).items():
             error.setdefault(key, value)
