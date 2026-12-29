@@ -329,14 +329,15 @@ def record_feedback(state, target, verdict, *, session):
         normalized = target.replace("\\", "/")
         matches = [(note_id, source) for note_id, source in targets.items()
                    if note_id == target or source.replace("\\", "/") == normalized]
-        if not matches and normalized.startswith("./") and not normalized.startswith(".//"):
-            normalized = normalized[2:]
-            matches = [(note_id, source) for note_id, source in targets.items()
-                       if source.replace("\\", "/") == normalized]
-        if not matches:  # a decomposed (NFD) file name looks the same as the typed path
-            normalized = unicodedata.normalize("NFC", normalized)
-            matches = [(note_id, source) for note_id, source in targets.items()
-                       if unicodedata.normalize("NFC", source.replace("\\", "/")) == normalized]
+        if not matches:  # Keep literal matches first. Never resolve '..' or absolute paths.
+            def comparable(path):
+                path = path.replace("\\", "/")
+                if path.startswith("./") and not path.startswith(".//"):
+                    path = path[2:]
+                return unicodedata.normalize("NFC", path)
+
+            key = comparable(normalized)
+            matches = [(note_id, source) for note_id, source in targets.items() if comparable(source) == key]
         if len(matches) != 1:
             raise ValueError(left_out or "Geri bildirim hedefi bu oturumda sunulan tek bir notla eşleşmeli.")
         note_id, source = matches[0]

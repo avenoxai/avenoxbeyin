@@ -58,6 +58,24 @@ class TestBeyinV3UsageFeedback(unittest.TestCase):
                     u.record_feedback(self.state, target, "wrong", session="session")
         self.assertEqual(self.rows(), {"meeting": (1, 0, 0, 0, 0)})
 
+    def test_feedback_preserves_unicode_equivalence_with_relative_sources(self):
+        source = unicodedata.normalize("NFD", "./notes/görüşme.md")
+        u.record_injected(self.state, [dict(id="meeting", source=source)], session="session", turn="one")
+        for target in ("./notes/görüşme.md", "notes/görüşme.md"):
+            with self.subTest(target=target):
+                result = u.record_feedback(self.state, target, "ok", session="session")
+                self.assertEqual(result["target"], "meeting")
+
+    def test_feedback_refuses_ambiguous_equivalent_paths_with_relative_prefix(self):
+        path = "notes/görüşme.md"
+        records = [dict(id="one", source="./" + path), dict(id="two", source=unicodedata.normalize("NFD", path))]
+        u.record_injected(self.state, records, session="session", turn="one")
+        with self.assertRaisesRegex(ValueError, "tek bir notla"):
+            u.record_feedback(self.state, "notes/go\u0308rüşme.md", "wrong", session="session")
+        for record in records:
+            exact = u.record_feedback(self.state, record["source"], "ok", session="session")
+            self.assertEqual(exact["target"], record["id"])
+
     def test_feedback_finds_a_note_whose_stored_name_is_decomposed(self):
         state = self.state
         stored, typed = (unicodedata.normalize(form, "notes/görüşme özeti.md") for form in ("NFD", "NFC"))
