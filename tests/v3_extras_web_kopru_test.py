@@ -447,7 +447,7 @@ class PrivacyGateTest(WebKopruCase):
             "# Dizin ([[tahlil]] hariç)", "", shown[0], "", "## Sağlık, bkz. [[tahlil]]", shown[1], *shown[2:4],
             "## 🔒 **[[tahlil|Tahlil]]**", "KANARYA", "", "---", "", shown[4], "- [[tahlil]] uzun", "***", shown[5],
             "- [[tahlil]]", "  - KANARYA, bkz. [[renk]]", "", "    KANARYA ([kaynak](https://example.com/x))", shown[6],
-            "> - [[tahlil]]", ">   - KANARYA [[renk]]")))
+            "> - [[tahlil]]", ">   - KANARYA [[renk]]", "## [[tahlil]]: kontrol", "  KANARYA girintili")))
         _info, text = self.ozet()
         self.assertNotIn("KANARYA", text)
         self.assertLessEqual(set(shown), set(text.splitlines()))
