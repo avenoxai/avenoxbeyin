@@ -883,7 +883,8 @@ def canonical(url):
     query = '&'.join(part for part in parts.query.split('&') if not _TRACKING.fullmatch(part))
     key += '?' + query if query else ''
     routed = parts.fragment and (parts.fragment[0] in '/!' or host == 'web.telegram.org' or
-                                 host != 'mail.google.com' and kind_of(url.strip()) == 'mail')
+                                 (host != 'mail.google.com' or parts.fragment.startswith(('search/', 'label/')))
+                                 and kind_of(url.strip()) == 'mail')
     return key + ('#' + parts.fragment if routed else '')
 
 

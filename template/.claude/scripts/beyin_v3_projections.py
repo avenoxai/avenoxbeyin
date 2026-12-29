@@ -1800,11 +1800,11 @@ def is_distillation(vault, relative):
 
 def knowledge_freshness(vault, db, now=None):
     now = time.time() if now is None else now
-    from beyin_v3_hygiene import private_note, sensitive_source
+    from beyin_v3_hygiene import note_text, private_note, sensitive_source
     from beyin_v3_index import path_excluded
     vault = Path(vault)
     excluded = _excluded_keys(db) if db is not None else (frozenset(), frozenset())
-    latest_mtime = latest_source = latest_header = None
+    latest_mtime = latest_source = latest_path = None
     for root in DISTILLATION_ROOTS:
         knowledge_dir = vault / root
         if not knowledge_dir.is_dir():
@@ -1830,10 +1830,15 @@ def knowledge_freshness(vault, db, now=None):
                     mtime = datetime.fromisoformat(m[1].replace(' ', 'T').replace('Z', '+00:00')).timestamp()
             if latest_mtime is None or mtime > latest_mtime:
                 latest_mtime = mtime
-                latest_source, latest_header = relative, frontmatter
+                latest_source, latest_path = relative, path
 
-    if latest_header and private_note('---' + latest_header + '\n---\n'):
-        latest_source = None  # the date is enough; doctor does not name a private note
+    if latest_path:
+        try:
+            with latest_path.open('rb') as handle:  # not the header cut above: one that never closes is private too
+                if private_note(note_text(handle.read(1024 * 1024))):
+                    latest_source = None  # the date is enough; doctor does not name a private note
+        except OSError:
+            latest_source = None
     total = since = 0
     # A store error propagates: doctor reports "unavailable" instead of a silent zero.
     for _, created in _stamped_receipts(db) if db is not None else ():

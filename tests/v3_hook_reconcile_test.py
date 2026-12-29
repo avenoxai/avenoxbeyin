@@ -448,6 +448,22 @@ class HookReconcileTest(unittest.TestCase):
         # #353 A reconciled installation must still uninstall.
         self.assertEqual(self.install('--uninstall')['status'], 'uninstalled')
 
+    def test_a_rollback_after_a_reconcile_still_undoes_the_update(self):
+        self.install('--version', '3.0.1')
+        launcher, plugin = (self.vault / name for name in (LAUNCHER, '.opencode/plugins/beyin-v3.js'))
+        first = launcher.read_bytes(), plugin.read_bytes()
+        self.install('--version', '3.0.2')
+        settings = self.vault / CLAUDE
+        data = json.loads(settings.read_bytes())
+        data['permissions'] = {'allow': ['Bash(ls:*)']}
+        settings.write_text(json.dumps(data), encoding='utf-8')
+        with mock.patch.object(sys, 'executable', str(self.root / 'new python' / 'python3')):
+            self.assertEqual(self.cli('hook-reconcile')['status'], 'reconciled')
+        self.assertNotEqual(plugin.read_bytes(), first[1])
+        self.assertEqual(self.installed('rollback')['version'], '3.0.1')
+        self.assertEqual((launcher.read_bytes(), plugin.read_bytes()), first)
+        self.assertEqual(json.loads(settings.read_bytes())['permissions'], {'allow': ['Bash(ls:*)']})
+
     def test_linked_launcher_stays_and_the_rest_is_reconciled_with_its_record(self):
         self.install()
         launcher, own = self.vault / LAUNCHER, self.root / 'own launcher'

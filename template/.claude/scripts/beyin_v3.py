@@ -373,7 +373,8 @@ def agent_sync_warnings(warnings):
             if isinstance(w, dict) and w.get("kind") == "privacy_refused" else
             {key: w.get(key) for key in ("kind", "reason")}
             if isinstance(w, dict) and w.get("hidden") else w for w in kept]
-    return kept, withheld
+    # An answer shows the first few: those that name their note come first.
+    return sorted(kept, key=lambda w: isinstance(w, dict) and "source" not in w), withheld
 
 
 def _in_package_container(pinned: str) -> bool:

@@ -190,10 +190,12 @@ def _thread_dates(entry, in_closed_section):
                 opened.add(day)
         if key in _THREAD_STATUS_KEYS:
             # The seeded Threads.md writes "🟢 Active: created DATE": an icon may lead, a colon or dash may follow.
-            status = re.match(r'[\s\u2300-\u23ff\u2600-\u27bf\U0001f000-\U0001faff\ufe0f\u200d]*(\w+)\s*(?:[:\u2013\u2014-]\s*)?(.*)$', value)
-            if status and fold(status[1]) in _THREAD_CLOSED_STATUSES:
+            # Split the date after composing Turkish letters, then apply the same negation rule as tasks.
+            value = unicodedata.normalize('NFC', value)
+            status = re.match(r'[\s\u2300-\u23ff\u2600-\u27bf\U0001f000-\U0001faff\ufe0f\u200d]*[^\W_]+(?!\w)\s*(?:[:\u2013\u2014-]\s*)?(.*)$', value)
+            if status and _status_word({'status': value}) in _THREAD_CLOSED_STATUSES:
                 closed = True
-                status_date = status_date or _closing_date(status[2])
+                status_date = status_date or _closing_date(status[1])
             elif not in_closed_section:
                 active = True
         elif key in _THREAD_CLOSING_KEYS:

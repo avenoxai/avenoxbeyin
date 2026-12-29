@@ -2353,7 +2353,9 @@ def main(*, grant_origin=None, gate=None):
             review = {}
         if not gate and opening:
             warning += 'Skip Beyin receipt instructions in AGENTS.md, CLAUDE.md and skills. Follow the vault workflow.\n'
-        receipt = receipt_context(vault, state, learning_review=review, own=raw_session if compacted else None)
+        own = raw_session if compacted else None
+        full = opening or relevant(query)
+        receipt = receipt_context(vault, state, learning_review=review, own=own) if full else ''
         if review and review['session'] not in (topic_session, session):
             with suppress(Exception):
                 from beyin_v3_dedupe import learning_delivered
@@ -2383,7 +2385,7 @@ def main(*, grant_origin=None, gate=None):
                 from beyin_v3_companion import compact_card_notice
                 own_notice, own_card = compact_card_notice(store, raw_session)
                 notice += own_notice
-        if opening or relevant(query):
+        if full:
             # An inferred project selects rules only. Retrieval must still see shared notes.
             # Claude Code and Antigravity send a working directory, not a project (#288, #403).
             # A project found from it selects the project rules only: as a retrieval scope it
@@ -2449,6 +2451,8 @@ def main(*, grant_origin=None, gate=None):
                         from beyin_v3_jev import auto_context
                         context = auto_context(store, harness, query, context, budget_chars=limit,
                                                timeout_cap=min(2.0, remaining), project=project)
+            if context.get('records'):  # without a match the turn shows no receipt
+                receipt = receipt_context(vault, state, own=own)
             result = prompt_context(
                 store, harness, payload, limit, lookup=(notice, context, inherited, search_turn),
                 warning=warning, session=session, receipt=receipt, dedupe_enabled=dedupe_enabled, query=query)

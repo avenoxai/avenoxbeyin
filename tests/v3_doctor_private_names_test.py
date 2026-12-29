@@ -128,3 +128,23 @@ class DoctorPrivateNamesTest(unittest.TestCase):
             'legacy_done': [{'id': 'g1', 'source': 'tasks/biten.md'}], 'truncated': False})
         self.assertEqual(sorted(report['review']), ['due', 'due_count', 'invalid', 'invalid_count', 'truncated'])
         self.assertNotIn('özel not', self.human(report))
+
+    def test_knowledge_freshness_hides_private_note_with_unterminated_or_dashed_frontmatter(self):
+        for name, content in (
+            ('unterminated', '---\nvisibility: private\ntitle: Therapy\nSecret body\n'),
+            ('dashes', '---\ntitle: Therapy\n----\nvisibility: private\n---\nSecret\n'),
+        ):
+            with self.subTest(case=name):
+                path = self.vault / 'knowledge/concepts' / f'{SECRET}-{name}.md'
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content, encoding='utf-8')
+                os.utime(path, (time.time() - 86400,) * 2)
+                report = self.cli('doctor')
+                self.assertNotIn(SECRET, json.dumps(report, ensure_ascii=False))
+                self.assertIsNone(report['knowledge_freshness']['latest_source'])
+                self.assertIsNotNone(report['knowledge_freshness']['days_ago'])
+                path.unlink()
+        acik = self.note('knowledge/concepts/acik.md', 'kind: concept\n', 'Acik.')
+        os.utime(acik, (time.time() - 3600,) * 2)
+        report = self.cli('doctor')
+        self.assertEqual(report['knowledge_freshness']['latest_source'], 'knowledge/concepts/acik.md')

@@ -135,6 +135,17 @@ class YakalaUnitTest(YakalaCase):
         sources = yakala.windows_sources({'url': first}, second, fresh=True)
         self.assertEqual({s['key']: (s['value'], s['on']) for s in sources}, {'s': (first, True), 'p': (second, False)})
 
+    def test_gmail_search_and_label_pages_do_not_share_a_thread_or_the_inbox(self):
+        base = 'https://mail.google.com/mail/u/0/#'
+        token = 'A1234567890123456'
+        routes = ['inbox', 'search/one', 'search/two', 'label/one', 'inbox/' + token]
+        ids = [yakala.capture(self.vault, url=base + route)['id'] for route in routes]
+        self.assertEqual(len(set(ids)), len(routes))
+        for folder in ('search/one/', 'label/one/'):
+            saved = yakala.capture(self.vault, url=base + folder + token)
+            self.assertEqual(saved['id'], ids[-1])
+        self.assertEqual(yakala.capture(self.vault, url=base + 'search/one')['id'], ids[1])
+
     def test_mail_selection_from_a_later_capture_is_extracted(self):
         url = 'https://mail.google.com/mail/u/0/#inbox/FMfcgz'
         card_id = yakala.capture(self.vault, url=url, why='bak')['id']
