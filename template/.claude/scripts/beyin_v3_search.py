@@ -698,10 +698,11 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
                 else:
                     rows.append([*row, wording])
             if len(rows) >= 64:
+                rows = rows[:64]
                 break
         if one:
             return one[:limit], spelled, stale, 0 if limit is None else max(0, len(one) - limit)
-        exact.update((row[1], row) for row in rows[:64] if row[1] not in exact)
+        exact.update((row[1], row) for row in rows if row[1] not in exact)
         stale = 0
     for row in exact.values():
         row[0] += 2 * BY_NAME + max((other[0] for other in found), default=0)
