@@ -23,10 +23,14 @@ from beyin_v3_writelog import _regular_bytes, receipt_evidence_for, session_key,
 from beyin_v3_parallel import receipt_session
 import beyin_v3_chat_trace
 try:
-    from beyin_v3_files import remove_file
+    from beyin_v3_files import remove_file, write_file
 except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
     def remove_file(path):
         Path(path).unlink(missing_ok=True)
+
+    def write_file(path, data, **_):
+        from beyin_v3_update import atomic
+        atomic(path, data)
 
 _MAX_PREVIEW_BYTES = 8 * 1024 * 1024
 _SAVED_KEYS = 300
@@ -132,8 +136,7 @@ def _saved_keys(state, new=None):
         keys = dict(json.loads(_regular_bytes(path, _MAX_PREVIEW_BYTES)))
     if new and new != {key: keys.get(key, 0) for key in new}:
         keys = {**new, **{key: value for key, value in keys.items() if key not in new}}
-        with suppress(OSError, ImportError):  # costs a second card later, never this one
-            from beyin_v3_files import write_file
+        with suppress(OSError):  # costs a second card later, never this one
             write_file(path, json.dumps(dict(list(keys.items())[:_SAVED_KEYS])).encode("utf-8"), durable=False)
     return keys
 

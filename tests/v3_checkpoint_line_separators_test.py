@@ -7,9 +7,9 @@ SEP = "\u2028"
 
 
 class CheckpointLineSeparatorTest(CheckpointFixture):
-    def run_request(self, request):
+    def run_request(self, request, session="123456789012345678901234"):
         self.sync.sync()
-        return self.save(request, harness="claude", session="123456789012345678901234")
+        return self.save(request, harness="claude", session=session)
 
     def test_next_step_does_not_promote_a_pseudo_closed_heading(self):
         self.threads.write_bytes(("# Threads\n\n## Active Threads\n### Konu\n- eski adım" + SEP
@@ -70,7 +70,7 @@ class CheckpointLineSeparatorTest(CheckpointFixture):
                                               "### Alt\n- alt iş\n\n## Closed Threads\n### Bitti\n- biten iş\n")
                                              .replace("\n", newline).encode())
                     self.run_request({"threads": [{"heading": "Konu", "next_step": "bir adım"},
-                                                  {"heading": "Alt", "next_step": "iki adım"}]})
+                                                  {"heading": "Alt", "next_step": "iki adım"}]}, session=repr(newline + sep))
                     text = self.threads.read_bytes().decode("utf-8")
                     self.assertIn(f"```python{newline}- bir adım{newline}", text)
                     self.assertEqual(text.count("### Alt"), 1)
