@@ -42,9 +42,11 @@ _SERVICES = (
     ('Library/CloudStorage/GoogleDrive', 'google-drive', False),
     ('/iCloudDrive/', 'icloud', False),
     ('/Dropbox/', 'dropbox', False),
+    ('/Dropbox (', 'dropbox', False),  # "Dropbox (Kişisel)", "Dropbox (Şirket)" beside a second account
     ('/OneDrive/', 'onedrive', False),
     ('/OneDrive - ', 'onedrive', False),
     ('/Google Drive/', 'google-drive', False),
+    (':/My Drive/', 'google-drive', False),  # Drive for desktop on Windows is a drive letter
 )
 
 
