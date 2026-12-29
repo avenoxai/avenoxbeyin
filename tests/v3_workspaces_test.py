@@ -163,18 +163,19 @@ class WorkspacesTest(WorkspaceCase):
 
     def test_empty_sources_are_rejected_before_creating_writer_files(self):
         # A legacy mapping can exist before the first workspace command.
-        self.put(".beyin-projects.json", '{"folders":{"papers":"lab"}}')
-        self.put("papers/log.md", "# Log")
-        original = self.scopes.read_bytes()
         for action in ("connect", "disconnect", "create", "provision"):
             target = "lab" if action in ("connect", "disconnect") else "new"
-            for sources in (["--source", ""], ["--source", "papers", "--source", "  "]):
+            for n, sources in enumerate((["--source", ""], ["--source", "papers", "--source", "  "])):
                 with self.subTest(action=action, sources=sources):
+                    self.vault = self.base / f"{action}-{n}"
+                    scopes = self.put(".beyin-projects.json", '{"folders":{"papers":"lab"}}')
+                    self.put("papers/log.md", "# Log")
+                    original = scopes.read_bytes()
                     result = self.command("workspace", action, target, *sources, code=1)
                     self.assertFalse((self.vault / ".beyin-note-write").exists())
                     self.assertIn("--source", result["message"])
-                    self.assertEqual(self.scopes.read_bytes(), original)
-                    self.assertFalse(self.registry.exists())
+                    self.assertEqual(scopes.read_bytes(), original)
+                    self.assertFalse((self.vault / workspaces.WORKSPACES_FILE).exists())
                     self.assertFalse((self.vault / "projects").exists())
 
     def test_create_checks_all_sources_before_registering_any(self):
