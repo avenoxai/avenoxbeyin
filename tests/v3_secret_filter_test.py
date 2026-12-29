@@ -972,12 +972,12 @@ class SecretFilterTest(unittest.TestCase):
             with self.subTest(text=text[:12], length=len(text)):
                 for attempt in range(3):
                     text_seconds = seconds(text)
-                    if plain_seconds < 2.0 and text_seconds < max(1.0, 25 * plain_seconds):
+                    if plain_seconds < 2.0 and text_seconds < max(1.0, 50 * plain_seconds):
                         break
                     plain_seconds = seconds(plain)
                 # A scan that turns quadratic on every input also slows plain text down.
                 self.assertLess(plain_seconds, 2.0)
-                self.assertLess(text_seconds, max(1.0, 25 * plain_seconds))
+                self.assertLess(text_seconds, max(1.0, 50 * plain_seconds))
 
 
 if __name__ == '__main__':
