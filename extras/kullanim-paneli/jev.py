@@ -25,7 +25,10 @@ MAX_CONFIG_BYTES = 16000
 
 
 def _num(value):
-    return value if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) else None
+    try:
+        return value if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) else None
+    except OverflowError:
+        return None
 
 
 class DosyaHatasi(Exception):

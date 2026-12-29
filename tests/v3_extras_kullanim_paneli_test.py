@@ -471,6 +471,7 @@ class PanelCommandTest(PanelCase):
             '\n'.join([
                 json.dumps({'at': 1e20, 'purpose': 'context', 'input_tokens': 10}),
                 json.dumps({'at': -1e20, 'purpose': 'review', 'input_tokens': 10}),
+                json.dumps({'at': 10**400, 'purpose': 'context', 'input_tokens': 10}),
                 '{"at": NaN, "purpose": "context"}',
                 json.dumps({'at': now, 'purpose': 'context', 'input_tokens': 123, 'latency_ms': 45}),
             ]) + '\n',
