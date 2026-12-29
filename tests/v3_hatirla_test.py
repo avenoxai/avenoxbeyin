@@ -669,6 +669,24 @@ class WindowCallbackTest(WindowCase):
             self.assertEqual(self.copied, ['karar'])
         self.run_window(script)
 
+    def test_refresh_repeats_the_submitted_query_not_the_unsubmitted_edit(self):
+        prefix = 'Taslak üzerinde son kontrol. ' * 9
+        query = hatirla.clean_query(prefix)
+        self.answers[query] = ['karar']
+
+        def script(w):
+            self.ask(w, prefix + 'Tarih?')
+            self.finish(w)
+            w.type(prefix + 'Kim?')
+            self.finish(w)  # sync
+            self.finish(w)  # repeat search
+            self.assertEqual(self.listing.chosen, (0,))
+            w.key('<Return>')
+            self.assertFalse(self.copied)
+            self.finish(w)
+            self.assertEqual(self.asked, [query] * 3)
+        self.run_window(script)
+
     def test_the_query_cannot_leave_through_copy_or_cut(self):
         def script(w):
             entry = w.widget(w.Entry)
