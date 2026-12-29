@@ -101,7 +101,7 @@ Hiçbir metin silinmez ve model çağrılmaz. Arka planda kendiliğinden çalı�
 - Eski kayıtlar olduğu gibi companion klasöründeki `Arşiv/<Dosya>-YYYY-AA.md` dosyasına gider (yalnız `../` ve `./` ile
   başlayan bağlantılar yeni yere göre düzeltilir). Klasörün adı `Arsiv` veya `Archive` ise o kullanılır.
 - `Last-Session.md`, yeni kartlara yer kalsın diye sınırın %70'ine indirilir. En yeni kart, her konunun en yeni kaydı ve
-  `**Durum:**` / `**Sonraki adım:**` alanları yerinde kalır. Kart bölünmez.
+  `**Durum:**` / `**Sonraki adım:**` / `**Açık:**` alanları yerinde kalır. Kart bölünmez.
 - Yalnız tarihli kayıtlar (`2026-10-12`, `12 Ekim 2026` veya `12.10.2026` ile başlayan başlık, paragraf, madde) ile
   `## Önceki` ve `## Kapalı` gibi bölümler taşınır. Konunun içindeki ileri tarihli kayıt (son tarih, planlanan adım) kalır.
 - Arşiv `visibility: private` işaretlidir: aramaya girmez, gerekince dosyayı açarsın. Bu işareti kaldırırsan komut
