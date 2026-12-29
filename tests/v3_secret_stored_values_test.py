@@ -183,6 +183,12 @@ class SecretWriteTest(SecretCase):
         self.assertEqual(result['facts'], {'Şifre': '[REDACTED]'})
         self.assertEqual(result['secrets_redacted'], 1)
 
+    def test_a_value_below_a_secret_name_is_masked_when_it_is_written(self):
+        self.filter_on()
+        result = self.task('nested', facts={'wifi_sifresi': {'ev': 'Kx7mQ2vLp9', 'kat': {'alt': 'Zr4tBn8Wd3'}}, 'telefon': {'ev': 'Kx7mQ2vLp9'}})
+        self.assertEqual(result['facts'], {'wifi_sifresi': {'ev': '[REDACTED]', 'kat': {'alt': '[REDACTED]'}},
+                                           'telefon': {'ev': 'Kx7mQ2vLp9'}})
+
     def test_structural_fields_keep_their_value(self):
         self.filter_on()
         result = self.task('sk-quarterly-planning-review', title='Setup postgres://admin:dbpass123@host:5432/db',

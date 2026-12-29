@@ -422,6 +422,67 @@ class HookInstallerTest(unittest.TestCase):
         (self.vault / 'receipts' / (hashlib.sha256(b'visible').hexdigest() + '.md')).unlink()
         self.assertEqual(self.hook.receipt_context(self.vault, self.state), '')
 
+    def test_session_start_receipt_masks_secrets_and_fails_closed(self):
+        engine = self.seed()
+        key = 'sk-ant-api03-' + 'Ab3dE5fG7h' * 4
+        custom = 'KASA-OZEL-SIR-9988'
+        engine.receipt('with-secret', f'Deployed with {key} and {custom}', ['notes/task.md'], 'codex')
+        prefs = self.vault / '.beyin-preferences.json'
+        patterns = self.state / 'secret-patterns.txt'
+        # Negative control: with secret_filter off, the receipt summary stays intact.
+        prefs.write_text('{"secret_filter": false}', encoding='utf-8')
+        def opening():
+            return self.invoke(dict(self.payload, hook_event_name='SessionStart'))['hookSpecificOutput']['additionalContext']
+        off = opening()
+        self.assertIn(key, off)
+        self.assertIn(custom, off)
+        # With secret_filter on, built-in secrets and custom secret-patterns.txt literals are masked.
+        prefs.write_text('{"secret_filter": true}', encoding='utf-8')
+        patterns.write_text(custom + '\n', encoding='utf-8')
+        text = opening()
+        self.assertIn('Deployed with [REDACTED] and [REDACTED]', text)
+        self.assertNotIn(key[:20], text)
+        self.assertNotIn(custom, text)
+        self.assertNotIn('Receipt source differs from index', text)
+        # Even if the receipt file on disk diverges from the index, the fallback summary is still masked.
+        receipt_path = self.vault / 'receipts' / (hashlib.sha256(b'with-secret').hexdigest() + '.md')
+        receipt_path.write_text(receipt_path.read_text(encoding='utf-8') + '\nextra line\n', encoding='utf-8')
+        diverged = opening()
+        self.assertIn('Receipt source differs from index', diverged)
+        self.assertIn('Deployed with [REDACTED] and [REDACTED]', diverged)
+        self.assertNotIn(key[:20], diverged)
+        self.assertNotIn(custom, diverged)
+        # Damaged secret-patterns.txt or preferences fails closed instead of leaking the unscreened summary.
+        patterns.write_text('abc\n', encoding='utf-8')
+        paused = opening()
+        self.assertIn('V3 secret filter is on but cannot run', paused)
+        self.assertNotIn('Deployed', paused)
+        patterns.unlink()
+        prefs.write_text('{broken', encoding='utf-8')
+        self.assertNotIn('Deployed', opening())
+        # A summary longer than its share is masked before the cut: half of a key is not recognized.
+        prefs.write_text('{"secret_filter": true}', encoding='utf-8')
+        engine.receipt('long', 'x' * 1000 + ' ' + key, ['notes/task.md'], 'codex')
+        self.assertNotIn(key[:20], self.hook.receipt_context(self.vault, self.state))
+
+    def test_the_context_of_a_prompt_is_masked_as_a_whole(self):
+        engine = self.seed()
+        key, custom = 'ghp_' + 'A1b2' * 9, 'KASA-OZEL-SIR-9988'
+        note = self.vault / 'knowledge/kuvars.md'
+        note.parent.mkdir(parents=True, exist_ok=True)
+        note.write_text(f'---\nfacts:\n  modem_sifresi: Kx7mQ2vLp9\n---\n# Kuvars yedekleri\n\nKuvars yedekleri {key} ile alınır, {custom}.\n'
+                        'Wi-Fi şifresi: Zr4tBn8Wd3\n', encoding='utf-8')
+        engine.sync()
+        (self.state / 'secret-patterns.txt').write_text(custom + '\n', encoding='utf-8')
+        prompt = dict(self.payload, hook_event_name='UserPromptSubmit', prompt='Kuvars yedekleri nasıl alınır?')
+        secrets = (key, custom, 'Kx7mQ2vLp9', 'Zr4tBn8Wd3')
+        for number, setting in enumerate(('false', 'true')):
+            (self.vault / '.beyin-preferences.json').write_text('{"secret_filter": %s}' % setting, encoding='utf-8')
+            text = self.invoke(dict(prompt, session_id=f's{number}'))['hookSpecificOutput']['additionalContext']
+            self.assertEqual([secret in text for secret in secrets], [setting == 'false'] * 4, text)
+            record, = json.loads(text[text.index('{"records"'):text.rindex('}') + 1])['records'][:1]
+            self.assertEqual(record['source'], 'knowledge/kuvars.md')
+
     def test_latest_receipt_follows_created_at_not_file_mtime(self):
         # #112: git pull and sync clients rewrite mtimes; the receipt's own stamp decides.
         engine = self.seed()

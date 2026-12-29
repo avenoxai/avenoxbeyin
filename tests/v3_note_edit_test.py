@@ -207,6 +207,40 @@ class NoteEditTest(unittest.TestCase):
         self.assertEqual(res['similar_rule']['count'], 2)
         self.assertEqual(self.rule_counts(), before)
 
+    def test_repeated_rules_masks_secrets_when_secret_filter_is_on(self):
+        source = 'companion/Kurallar.md'
+        token = 'ghp_1234567890abcdef1234567890abcdef1234'
+        custom = 'AcmeProdSecret9988'
+        rule = f'- Deploy icin {token} ve {custom} kullanma'
+        prefs = self.vault / '.beyin-preferences.json'
+        prefs.write_text('{"secret_filter": false}', encoding='utf-8')
+        self.write(source, (rule + '\n').encode())
+        self.engine.note_edit(self.request(rule, rule + '\n' + rule, source))
+        # Negative control: secret_filter off keeps the rule text as written.
+        self.assertEqual(self.rule_counts(), {rule: 2})
+
+        (self.state / 'secret-patterns.txt').write_text(custom + '\n', encoding='utf-8')
+        prefs.write_text('{"secret_filter": true}', encoding='utf-8')
+        def doctor():
+            done = self.run_cli('doctor')
+            return done.returncode, done.stdout + done.stderr
+        code, shown = doctor()
+        shown, = (rule['line'] for rule in json.loads(shown)['repeated_rules'])
+        self.assertEqual(code, 0)
+        self.assertIn('[REDACTED]', shown)
+        self.assertNotIn(token, shown)
+        self.assertNotIn(custom, shown)
+        # Unreadable preferences fail closed as secret_filter on.
+        prefs.write_text('{broken', encoding='utf-8')
+        code, shown = doctor()
+        self.assertIn('repeated_rules', shown)
+        self.assertNotIn(token, shown)
+        # Damaged secret-patterns.txt fails closed instead of leaking raw rule text.
+        (self.state / 'secret-patterns.txt').write_bytes(b'\xff\xfe')
+        code, shown = doctor()
+        self.assertEqual(code, 1)
+        self.assertNotIn(token, shown)
+
     def test_a_deletion_and_an_unrelated_append_in_one_request_move_no_count(self):
         source = 'companion/Kurallar.md'
         encrypt = '- Encrypt payroll exports'

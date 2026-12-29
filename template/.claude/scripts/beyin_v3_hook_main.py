@@ -340,6 +340,27 @@ def output_context(harness, event, text):
     return {"injectSteps": [{"ephemeralMessage": text}]} if harness == "antigravity" else {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}
 
 
+def screened(text, vault, state, settings=None):
+    """The last step of every text for a client: with the secret filter on, without the secrets the notes still hold."""
+    from beyin_v3_preferences import read
+    with suppress(OSError, ValueError):  # an unreadable setting never turns the filter off
+        if not (settings or read(vault))["secret_filter"]:
+            return text
+    try:
+        from beyin_v3_secrets import redact
+        start, parts = text.find('{"records": ['), [text]
+        with suppress(ValueError):  # the notes of a prompt stand in JSON, which hides where a line starts
+            found, end = json.JSONDecoder().raw_decode(text, max(start, 0))
+            parts = [text[:start], found, text[end:]]
+        shown = [redact(part, state, preserve_status=True)[0] for part in parts]
+        # A mask can be longer than what it covers; the client's own limit stays.
+        return "".join(part if isinstance(part, str) else json.dumps(part, ensure_ascii=False) for part in shown)[:len(text)]
+    except (ImportError, OSError, ValueError) as exc:
+        record_error(state, exc)
+        return ("V3 secret filter is on but cannot run, so automatic vault context is paused. Run `beyin.py doctor`: "
+                "it names the file to fix, usually secret-patterns.txt. Verify current Markdown sources.")
+
+
 def quiet(harness, event):
     return '{"decision":"stop"}' if harness == "antigravity" and event == "Stop" else "{}"
 
@@ -566,7 +587,7 @@ def receipt_context(vault, state, *, learning_review=None, own=None):
             status = 'unknown'
         content = 'Referenced writes at submission: ' + status + '\n' + content
     if len(content) > budget:
-        content = content[:budget - len(marker)] + marker
+        content = screened(content, vault, state)[:budget - len(marker)] + marker  # before a cut hides half of a secret
     # The source stands in the header because callers clip this block from the end (#147).
     return f"\nLatest receipt ({one_line(source)}; historical agent claim, not independently verified):\n" + content
 
@@ -1833,7 +1854,7 @@ def run_prompt_context(vault, state, harness, budget_ms, started):
             if turn.delivered.get('records') or turn.abstained:
                 text += turn.text
             shown = fit_client(harness, text[:turn.limit])
-            result.update(context=_CLIENT_TAG.sub('[', shown),
+            result.update(context=screened(_CLIENT_TAG.sub('[', shown), vault, state, settings),
                           truncated=bool(turn.delivered.get('truncated') or shown != text))
 
     if time.monotonic() < deadline:
@@ -1987,7 +2008,7 @@ def main(*, grant_origin=None, gate=None):
     copilot = harness == 'claude' and 'COPILOT_HOOK_DEPTH' in os.environ
 
     def response(text):
-        result = output_context(harness, event, text)
+        result = output_context(harness, event, screened(text, vault, state, settings))
         if copilot and event in ('SessionStart', 'PostToolUse'):
             return {'additionalContext': result['hookSpecificOutput']['additionalContext']}
         if warnings and harness in ('claude', 'codex'):
@@ -2002,7 +2023,7 @@ def main(*, grant_origin=None, gate=None):
             return "V3 source sync is pending. Verify current Markdown sources before using prior context."
         return skip_notice + ". Read current sources or use beyin.py context for fresh information." + skip_hint
 
-    notice, event = '', None
+    notice, event, settings = '', None, None
     pending = deferred = False
     sync_note = ''  # set when a client refuses the state write or the sync worker spawn
     # Opt-in capture queue (beyin.py yakala kur): one directory listing, never a model call.

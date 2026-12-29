@@ -131,6 +131,32 @@ class ContextRefreshTest(unittest.TestCase):
         self.assertEqual([record['id'] for record in output['records']], ['public-task'])
         self.assertNotIn(token_suffix, json.dumps(output))
 
+    def test_every_answer_but_note_read_is_masked_and_a_filter_that_cannot_run_stops_first(self):
+        key = 'ghp_' + 'A1b2' * 9
+        self.write('Calibration token ' + key + '.', title='Calibration ' + key)
+        before = self.ok('context', 'calibration')
+        self.assertIn(key, before['records'][0]['text'])
+        self.ok('preferences', '--secret-filter', 'on')
+        shown = self.ok('context', 'calibration')['records'][0]
+        self.assertEqual((shown['text'], shown['title']), ('Calibration token [REDACTED].\n', 'Calibration [REDACTED]'))
+        self.assertEqual({k: shown[k] for k in ('id', 'source', 'source_sha256')},
+                         {k: before['records'][0][k] for k in ('id', 'source', 'source_sha256')})
+        self.assertNotIn(key, json.dumps(self.ok('history', 'calibration')))
+        self.assertIn(key, self.ok('note-read', 'notes/decision.md')['content'])  # note-edit compares this text
+        self.write_task('t1', revision=1, status='active')
+        self.ok('sync')
+        (self.state / 'secret-patterns.txt').write_text('abc\n', encoding='utf-8')
+        task = self.vault / 'tasks/t1.md'
+        saved = snapshot(self.vault)
+        for command in (('context', 'calibration'), ('doctor',), ('sync',)):
+            refused = self.run_cli(*command)
+            self.assertEqual(refused.returncode, 1)
+            self.assertIn('secret-patterns.txt', refused.stderr)
+        self.assertEqual(snapshot(self.vault), saved)
+        self.ok('note-read', 'notes/decision.md')
+        self.ok('preferences', '--secret-filter', 'off')
+        self.assertIn(key, json.dumps(self.ok('context', 'calibration')))
+
     def test_explicit_typo_diagnostics_report_the_expansion_used_by_search(self):
         self.write('Zorblat pump manual. Operating pressure is 4 bar.')
         for query, flags, unmatched, correction in (

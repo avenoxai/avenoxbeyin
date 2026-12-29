@@ -96,6 +96,30 @@ class CheckpointTest(CheckpointFixture):
         session_goal(self.sync.store, 'claude', key2, 'Keep goal', replace=True)
         self.assertEqual(session_goal(self.sync.store, 'claude', key2), 'Keep goal')
 
+    def test_session_goal_rescreens_new_secret_patterns_on_read_and_fails_closed(self):
+        from beyin_v3_checkpoint import goal_setting, session_goal
+        goal_setting(self.state, 'on')
+        key = 'b' * 24
+        custom = 'KASA-YENI-SIR-7744'
+        self.assertEqual(session_goal(self.sync.store, 'claude', key, f'Ship {custom} safely'), f'Ship {custom} safely')
+        # Negative control: ordinary text stays intact before any matching pattern exists.
+        self.assertEqual(session_goal(self.sync.store, 'claude', key), f'Ship {custom} safely')
+        patterns = self.state / 'secret-patterns.txt'
+        patterns.write_text(custom + '\n', encoding='utf-8')
+        self.assertEqual(session_goal(self.sync.store, 'claude', key), 'Ship [REDACTED] safely')
+        self.assertEqual(session_goal(self.sync.store, 'claude', key, history=True), ['Ship [REDACTED] safely'])
+        result = self.save({'card': {'label': 'Ozet', 'body': 'Bitti', 'include_goal': True}}, 'claude', key)
+        self.assertEqual(result['goal']['text'], 'Ship [REDACTED] safely')
+        self.assertIn('Oturum hedefi: Ship [REDACTED] safely', self.card_text())
+        self.assertNotIn(custom, self.card_text())
+        # Damaged secret-patterns.txt fails closed rather than exposing an unscreened stored goal.
+        patterns.write_text('abc\n', encoding='utf-8')
+        for history in (False, True):
+            with self.assertRaisesRegex(ValueError, 'secret literal'):
+                session_goal(self.sync.store, 'claude', key, history=history)
+        patterns.unlink()
+        self.assertEqual(session_goal(self.sync.store, 'claude', key), f'Ship {custom} safely')
+
     def test_a_new_label_alone_keeps_the_text_of_the_card(self):
         def save(card):
             return self.save({"card": card}, session="kurs")["steps"]["card"]

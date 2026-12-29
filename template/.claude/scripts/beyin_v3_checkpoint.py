@@ -100,7 +100,9 @@ def session_goal(store, harness, key, text=None, *, replace=False, history=False
             db.execute("INSERT INTO session_goals VALUES (?,?,?,?,CAST(strftime('%s','now') AS INTEGER))",
                        (harness, key, revision, text))
             return text
-        return [row[1] for row in reversed(rows)] if history else rows[0][1] if rows else None
+        # A value may have joined secret-patterns.txt after the goal was saved.
+        goals = [redact(row[1], store.state_dir)[0] for row in (reversed(rows) if history else rows[:1])]
+        return goals if history else goals[0] if goals else None
 
 
 def goal_review(goal, observations):

@@ -1988,7 +1988,8 @@ class MemoryStore:
         return _search_module().context_for(self, harness, query, write=write_passages, **kwargs)
 
     def task_screen(self):
-        """A function that takes secrets out of the fields of a task before an explicit search shows them."""
+        """A function that takes secrets out of the fields of a task before an explicit search shows them. Given a
+        list, it takes them out of every text in it that does not lead to a note (redact)."""
         redact, withheld = None, ()
         try:
             from beyin_v3_preferences import read as read_preferences
@@ -2002,6 +2003,8 @@ class MemoryStore:
             pass  # standalone readers cannot safely expose the title either
 
         def screen(record):
+            if isinstance(record, list):
+                return redact(record, self.state_dir, preserve_status=True)[0]
             if not _is_task(record):
                 return record
             # Hand-edited Markdown can carry unscreened metadata in an existing index.

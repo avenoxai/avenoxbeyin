@@ -1331,13 +1331,50 @@ def _holds_only_masks(text, result):
 
 
 def redact(text, state, *, preserve_status=False, late=True):
-    if not isinstance(text, str):
+    if not isinstance(text, (str, dict, list)):
         raise ValueError('secret filter input must be text')
     literals = _custom_literals(state)
-    try:
-        return _redact_text(text, literals, preserve_status, late)
-    finally:
-        _found.cache_clear()
+
+    def read(value):
+        try:
+            return _redact_text(value, literals, preserve_status, late)
+        finally:
+            _found.cache_clear()
+    if isinstance(text, str):
+        return read(text)
+    shown = _redact_answer(text, read)
+    return shown, int(shown != text)
+
+
+# With these masked, an answer no longer leads to its note.
+_KEPT_FIELD = _pattern('(?:^|_)(?:id|sha256|hash|source|path|file|folder|dir|vault|state|ref|supersede|yol|kaynak)(?:s|lar)?$')
+
+
+@functools.lru_cache(maxsize=1024)
+def _names_a_secret(name):
+    return isinstance(name, str) and _redact_text(name + ': Zq7Xw9Kt2Lm4', (), False, True)[1] > 0
+
+
+def _name_below(name, above):
+    """`api_key: {prod: ...}`: a field that names no secret of its own takes the name it stands under."""
+    return above if _names_a_secret(above) and not _names_a_secret(name) else name
+
+
+def _redact_answer(value, read, name=''):
+    """An answer about to be shown: every text in it, except the names, paths and hashes that lead to a note."""
+    if isinstance(value, dict):
+        return {key: _redact_answer(item, read, str(_name_below(key, name))) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_redact_answer(item, read, name) for item in value]
+    if value is None or isinstance(value, bool) or _KEPT_FIELD.search(name):
+        return value
+    shown, count = read(value) if isinstance(value, str) else (value, 0)
+    named = not count and _names_a_secret(name) and read(f'{name}: {value}')[1]  # `wifi_sifresi: ...` in the facts
+    return '[REDACTED]' if named else shown
+
+
+# `one`;password: `two`: what stands right behind the closing backtick, when a label may follow.
+_AFTER_CODE = _pattern(r'(`[^`\n]+`)(\\[nrt]|[^\w\s])(?=[^\n]{0,80}[:=])')
 
 
 def _redact_text(text, literals, preserve_status, late):
@@ -1347,12 +1384,16 @@ def _redact_text(text, literals, preserve_status, late):
     for kind, pattern in (('named', _NAMED_ENTITY), ('coded', _CODED)):
         if pattern.search(text):
             readings += [kept + (kind,) for kept in readings]
-    if len(readings) == 1:
+    # The value in backticks would take the next label along. Read once more with a line break between them, at the
+    # same length: what the text hides as written stays hidden.
+    apart = _AFTER_CODE.sub(lambda code: code[1] + '\n' * len(code[2]), text)
+    if len(readings) == 1 and apart == text:
         result, count = _redact_reading(text, literals, preserve_status, late)
     else:
         masks = []
-        for kept in readings:
-            _redact_reading(text, literals, preserve_status, late, kept, masks)
+        for form in dict.fromkeys((text, apart)):
+            for kept in readings:
+                _redact_reading(form, literals, preserve_status, late, kept, masks)
         result, count = _restore_original(text, masks)
     # Keep old field names only when masking again found nothing else in the entire text.
     if count and '[REDACTED]' in text and _holds_only_masks(text, result):
@@ -1510,7 +1551,7 @@ def _secret_field(value, state, field, key=None):
                 # Never echo a secret used as a key.
                 return (field or 'the request') + ' (an object key)'
             found = _secret_field(item, state, (field + '.' if field else '') + (str(name) or "''"),
-                                  name if isinstance(name, str) else None)
+                                  _name_below(name if isinstance(name, str) else None, key))
             if found:
                 return found
     elif isinstance(value, (list, tuple)):

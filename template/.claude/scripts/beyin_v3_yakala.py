@@ -11762,6 +11762,14 @@ def _agent_search_fold(text):
     return text.translate(_AGENT_SEARCH_FOLD).lower()
 
 
+def _agent_shown(vault, state, text):
+    """Text of the vault for the agent: with the secret filter on, without its secrets."""
+    from beyin_v3 import MemoryStore
+    from types import SimpleNamespace
+    screen = MemoryStore.task_screen(SimpleNamespace(vault_root=Path(vault), state_dir=state or resolve_state(vault)))
+    return screen([text])[0]
+
+
 def _agent_note_search(vault, query, state=None):
     """Bound the scan itself, not just its answer; os.walk never follows a symlink/junction."""
     if not isinstance(query, str) or not 2 <= len(query.strip()) <= 200:
@@ -11802,6 +11810,10 @@ def _agent_note_search(vault, query, state=None):
             byte_count += len(text.encode('utf-8'))
             at = _agent_search_fold(text).find(needle)
             if at >= 0 or needle in _agent_search_fold(name):
+                text = _agent_shown(vault, state, text)
+                at = _agent_search_fold(text).find(needle)
+                if at < 0 and needle not in _agent_search_fold(name):
+                    continue  # only a secret matched: the answer would confirm a guess
                 matches.append({'path': _vault_path(vault, path),
                                 'snippet': text[max(0, at - 80):max(0, at - 80) + 300],
                                 'source_trust': 'untrusted' if trust.get('untrusted') else 'vault-data'})
@@ -13250,7 +13262,7 @@ def _agent_dispatch_tool(vault, state, job_id, name, arguments):
         path = _agent_safe_note(vault, arguments['path'], job, state=state)
         origin, trust = _agent_note_origin(vault, path, job), {}
         text = _agent_read_note(path, own=origin != 'vault', trust=trust)
-        return {'path': arguments['path'], 'text': text,
+        return {'path': arguments['path'], 'text': _agent_shown(vault, state, text),
                 'source_trust': 'untrusted' if origin == 'source' or trust.get('untrusted') else 'vault-data'}
     if name == 'search_notes':
         return _agent_note_search(vault, arguments['query'], state=state)

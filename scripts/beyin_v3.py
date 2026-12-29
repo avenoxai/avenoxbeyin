@@ -42,7 +42,7 @@ if _folder is not None:
 
 import argparse
 import base64
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 import errno
 import functools
 import hashlib
@@ -2621,6 +2621,19 @@ def readable_json(value, **layout):
                            if unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Zl", "Zp", "Zs") or "\u0300" <= ch <= "\u036f"})
 
 
+def screened(result, vault, state):
+    """An answer as it may be shown: with the secret filter on, without the secrets the notes still hold."""
+    if not os.path.lexists(vault / ".beyin-preferences.json"):  # nothing chosen: off, also for a reader without that module
+        return result
+    _ensure_scripts_path()
+    from beyin_v3_preferences import read as read_preferences
+    with suppress(OSError, ValueError):  # an unreadable setting never turns the filter off
+        if not read_preferences(vault)["secret_filter"]:
+            return result
+    from beyin_v3_secrets import redact
+    return redact(result, state, preserve_status=True)[0]
+
+
 def writes_utf8(stream):
     import codecs
     try:
@@ -2758,6 +2771,9 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
         # Before any index, engine or queue is opened; after the bytecode switch, since it imports modules.
         # The local web page is the owner's own door, like Yakala: it passes outside_check=False.
         inputs, policy = refuse_outside_secret(args, receipt_flags, vault, state) if outside_check else ({}, None)
+
+        if args.command not in ("note-read", "preferences"):
+            screened([], vault, state)  # a filter that cannot run says so before the work, not after it
 
         def read_input(option="--file", kind="json"):
             """An input of this command: what the check above has read, or read now."""
@@ -4310,6 +4326,8 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 result["request_file"] = REQUEST_REMOVED
             except OSError:
                 pass  # held open or a read-only folder: the write itself succeeded
+        if args.command != "note-read":  # its text goes back into note-edit, which compares it exactly
+            result = screened(result, vault, state)
         if return_result:
             return result, exit_code
         if (args.command == "recap" and "daily_summary" in result or args.command == "journey") and args.human and not args.json:

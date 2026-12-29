@@ -33,6 +33,7 @@ import secrets
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unicodedata
 import urllib.parse
 import webbrowser
@@ -251,6 +252,10 @@ class Core:
         roots = root_keys(report)
         return store._eligible('internal', records=[r for r in records if not path_excluded(r['source'], keys, roots)])
 
+    def shown(self, values):
+        """A list as the page may show it: with the secret filter on, without the secrets the notes still hold."""
+        return self.engine.MemoryStore.task_screen(SimpleNamespace(vault_root=self.vault, state_dir=self.state))(values)
+
     def _visible(self, ident):
         """The record only when retrieval itself would deliver it: never a private or stale one."""
         store = self.store()
@@ -274,7 +279,7 @@ class Core:
         eligible.sort(key=lambda r: (not _is_open_task(r), _due(r) or '9999',
                                      order.get(_status_word(r), len(order)), turkish_order(_title(r))))
         open_counts = Counter(_status_word(r) for r in eligible if _is_open_task(r))
-        return {'gorevler': [task_view(r) for r in eligible[:MAX_TASKS]], 'toplam': len(eligible),
+        return {'gorevler': [task_view(r) for r in self.shown(eligible[:MAX_TASKS])], 'toplam': len(eligible),
                 'acik_sayilari': {'toplam': open_counts.total(), 'aktif': open_counts['active'],
                                  'engellenmis': open_counts['blocked']},
                 'kisaltildi': len(eligible) > MAX_TASKS, 'eski': stale, 'durumlar': list(self.statuses)}
@@ -286,7 +291,7 @@ class Core:
         store = self.store()
         # More than are shown: notes of a folder excluded since the last sync drop out here.
         found, _ = self._eligible(store, store.candidates(query, audience='internal', limit=128))
-        found = found[:SEARCH_LIMIT]
+        found = self.shown(found[:SEARCH_LIMIT])  # before a snippet cuts through one
         return {'sonuclar': [{'id': r['id'], 'baslik': _title(r), 'kaynak': r.get('source'),
                               'tur': _text(r.get('kind')), 'durum': _text(r.get('status')),
                               'ozet': _snippet(r.get('text'), query)} for r in found]}
@@ -666,7 +671,7 @@ class Handler(LocalHandler):
         if handler is None:
             return self._fail(404, 'Bulunamadı')
         try:
-            self._json(200, handler(*arguments))
+            self._json(200, self.server.core.shown([handler(*arguments)])[0])
         except WebError as exc:
             self._fail(exc.status, exc.message)
         except Exception as exc:  # the page shows a short reason; nothing else leaves the process
