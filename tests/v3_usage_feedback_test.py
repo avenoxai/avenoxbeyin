@@ -679,6 +679,17 @@ class TestBeyinV3UsageFeedback(unittest.TestCase):
         with patch.object(MemoryStore, "_records", side_effect=AssertionError("whole index read")):
             self.assertIsNone(u.flagged_notes(fixture.state, store, max_notes=8, max_bytes=10 ** 6))
 
+    def test_the_opening_byte_limit_includes_replacement_payloads(self):
+        self.flag(1)
+        replacement = self.vault / "knowledge/Next.md"
+        replacement.write_text("---\nid: updated\nsupersedes: [flagged000]\n---\n" + "x" * 30000,
+                               encoding="utf-8")
+        SyncEngine(self.vault, self.state).sync()
+        with closing(MemoryStore(self.state, self.vault, read_only=True)) as store:
+            self.assertIsNone(u.flagged_notes(self.state, store, max_bytes=10000))
+            self.assertEqual(u.flagged_notes(self.state, store, max_bytes=500000), [])
+            self.assertEqual(u.flagged_notes(self.state, store), [])
+
     def test_session_start_omits_the_flagged_count_when_the_notes_exceed_the_byte_budget(self):
         self.flag(1, body=" " + "x" * u.OPENING_MAX_FLAGGED_BYTES)
         opening = self.hook("session-p", "p-1", "", event="SessionStart")
