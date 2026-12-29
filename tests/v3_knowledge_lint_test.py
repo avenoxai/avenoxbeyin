@@ -147,6 +147,18 @@ class HeadingLinkTest(LintVault):
                 self.assertEqual(sorted(link['line'] for link in report['broken_links']),
                                  list(range(len(opens) + 1, len(links) + 1)))
 
+    def test_ust_bilgideki_yorum_ve_ornekler_baslik_ya_da_blok_hedefi_degildir(self):
+        note = ('---\n# Eski bölüm\n# Yeni bölüm\n'
+                'description: |\n  ## Örnek\n  bir satır ^ornek\n'
+                'up: "[[Dizin]]"\n---\n'
+                '# Yeni bölüm\n## İçerik\nsonuç ^sonuc\n')
+        report = self.lint({'Plan.md': note, 'Dizin.md': (
+            '[[Plan#Yeni bölüm]] [[Plan#Yeni bölüm#İçerik]] [git](Plan.md#yeni-bölüm) [[Plan#^sonuc]]\n'
+            '[[Plan#Eski bölüm]] [[Plan#Örnek]] [[Plan#^ornek]] [tekrar](Plan.md#yeni-bölüm-1)\n')})
+        self.assertEqual([item['raw'] for item in report['broken_links']],
+                         ['[[Plan#Eski bölüm]]', '[[Plan#Örnek]]', '[[Plan#^ornek]]', '[tekrar](Plan.md#yeni-bölüm-1)'])
+        self.assertEqual((report['total_links_count'], report['unlinked']), (9, []))
+
     def test_code_in_a_heading_is_part_of_the_link_destination(self):
         note = '## `init`: kurulum\n## Komut `lint` örneği\n## `status`\n'
         opens = ['[[b#`init` kurulum]]', '[[b#Komut `lint` örneği]]', '[[b#`status`]]']
