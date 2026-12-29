@@ -1097,6 +1097,7 @@ class SearchTest(unittest.TestCase):
         ctx = self.store.context_for("claude", "18500 TL ne kadardı?", strict=True)
         self.assertFalse(ctx["abstained"])
         self.assertEqual([r["source"] for r in ctx["records"]], ["knowledge/Fatura.md"])
+        self.assertEqual(self.ids("500 TL neydi"), [])  # the end of 18.500 is no amount of its own
 
 
 if __name__ == "__main__":
