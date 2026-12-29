@@ -84,3 +84,33 @@ class CapturedMarkdownIndexTest(YakalaCase):
             with self.subTest(inbox=name):
                 found = engine.store.retrieve('zirkon', explicit=True)['records']
                 self.assertEqual([item['source'] for item in found], ['notes/dosyalar/liste.md'])
+
+    def test_reports_leave_out_the_copy_of_a_captured_note(self):
+        from beyin_v3_audit import audit_memory
+        from beyin_v3_hygiene import cap_scan
+        from beyin_v3_lint import generate_moc, lint_vault
+        words = 'Kolesterol ferritin tiroid hemoglobin trigliserit sonucu. [[Zirkon]]\n'
+        own = self.vault / 'notes/dosyalar/liste.md'  # the person's own folder of that name stays in
+        own.parent.mkdir(parents=True)
+        own.write_text('# Listem\n\n' + words, encoding='utf-8')
+        self.state.mkdir(exist_ok=True)
+        inboxes = ('Yakala', 'Gelenler')  # the second is named with `kur --klasor`
+        for name in inboxes:
+            (self.vault / name).mkdir()
+            (self.state / yakala.STATE_FILE).write_text(json.dumps({'klasor': name}), encoding='utf-8')
+            yakala.capture(self.vault, files=[self.file('Tahlil.md', f'# {name}\n\n' + words)], state=self.state)
+            self.assertTrue((self.vault / name / 'dosyalar/Tahlil.md').is_file())
+            with self.subTest(inbox=name), self.assertRaisesRegex(ValueError, 'target is private'):
+                audit_memory(self.vault, self.state, f'{name}/dosyalar/Tahlil.md')
+        reports = {'lint': lint_vault(self.vault, state=self.state), 'cap': cap_scan(self.vault, 3, state=self.state),
+                   'audit': audit_memory(self.vault, self.state, threshold=0.1, min_shared=1)}
+        for name, report in reports.items():
+            with self.subTest(report=name):
+                self.assertNotIn('Tahlil', json.dumps(report, ensure_ascii=False))
+        self.assertEqual([row['source'] for row in reports['lint']['broken_links']], ['notes/dosyalar/liste.md'])
+        self.assertIn('notes/dosyalar/liste.md', [row['file'] for row in reports['cap']['over']])
+        for name in ('notes', *inboxes):
+            generate_moc(self.vault, name)
+            with self.subTest(moc=name):
+                listed = (self.vault / name / 'MOC.md').read_text(encoding='utf-8')
+                self.assertEqual('dosyalar/' in listed, name == 'notes', listed)
