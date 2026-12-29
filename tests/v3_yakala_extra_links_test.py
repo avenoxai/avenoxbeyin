@@ -209,6 +209,17 @@ class BlockListCardTest(YakalaCase):
         self.assertIn('## ' + yakala.LOCAL_LINKS + '\n\nParolası Ayşe’de.\n', body)
         self.assertNotIn('http://10.', body)
 
+    def test_yeniden_yakalama_liste_cevresindeki_markdown_bosluklarini_korur(self):
+        url, a, b = 'https://example.com/sayfa', 'https://example.org/a', 'https://example.org/b'
+        first = yakala.capture(self.vault, url=url, extra_urls=[a])
+        path = self.vault / first['path']
+        head = '## Ek bağlantılar\n\n    örnek komut\n\n  - ' + a
+        tail = '\n\nKarşılaştırma notu.  \n\n## Sonra\n\nDevam.\n'
+        text = path.read_text(encoding='utf-8').replace('## Ek bağlantılar\n\n- ' + a, head + tail)
+        path.write_text(text, encoding='utf-8', newline='\n')
+        yakala.capture(self.vault, url=url, extra_urls=[b])
+        self.assertIn(head + '\n- ' + b + tail, yakala.read_card(path)[1])
+
     def test_a_new_link_goes_below_the_note_of_the_last_one(self):
         a, b, c = ('https://example.org/' + name for name in 'abc')
         for note in ('  - Ayşe önerdi, fiyat listesi burada', 'Ayşe önerdi', '  > Ayşe: buna bak',
