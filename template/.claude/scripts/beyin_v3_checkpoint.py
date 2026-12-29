@@ -610,6 +610,10 @@ def _cited_sources(request):
     return list(dict.fromkeys(ref.strip() for ref in named if isinstance(ref, str) and ref.strip()))
 
 
+def _fold_name(name):
+    return unicodedata.normalize("NFC", name).casefold().replace("i\u0307", "i")
+
+
 def _ref_paths(vault, ref):
     """Also check wikilinks, omitted extensions, anchors and Unicode aliases for privacy."""
     link = re.fullmatch(r"!?\[\[([^\]|#]+)[^\]]*\]\]", ref)
@@ -619,10 +623,26 @@ def _ref_paths(vault, ref):
     names = [unicodedata.normalize(form, name) for name in names if name for form in ("NFC", "NFD")]
     found = [vault / name for name in dict.fromkeys(names) if (vault / name).is_file()]
     if not found and link and "/" not in plain:  # Obsidian's short link: the name alone, in any folder
-        wanted = {unicodedata.normalize("NFC", name).casefold() for name in names}
+        wanted = {_fold_name(name) for name in names}
         for folder, folders, files in os.walk(vault):
             folders[:] = [name for name in folders if not name.startswith(".")]
-            found += [Path(folder) / name for name in files if unicodedata.normalize("NFC", name).casefold() in wanted]
+            found += [Path(folder) / name for name in files if _fold_name(name) in wanted]
+    elif not found:
+        for name in dict.fromkeys(names):
+            parts = Path(name.replace("\\", "/")).parts
+            if not parts or Path(name).is_absolute() or ".." in parts:
+                continue
+            matches = [vault]
+            for part in parts:
+                wanted_part = _fold_name(part)
+                next_matches = []
+                for base in matches:
+                    with suppress(OSError):
+                        next_matches += [entry for entry in base.iterdir() if _fold_name(entry.name) == wanted_part]
+                matches = next_matches
+                if not matches:
+                    break
+            found += [path for path in matches if path.is_file()]
     return [vault / ref, *found]
 
 
