@@ -574,13 +574,19 @@ def encoded_script(command):
         return ""
 
 
+def _unescape_powershell(word):
+    for quote in "'‘’‚‛":
+        word = word.replace(quote * 2, quote)
+    return word
+
+
 def _command_words(text):
     """Handle PowerShell EncodedCommand before normalizing slashes."""
     script = encoded_script(text)
     if script is None:
         return hook_words(text)
     quoted = re.findall(r"'((?:[^']|'')*)'", script)
-    return [word.replace("''", "'").replace("\\", "/") for word in quoted] or script.replace("\\", "/").split()
+    return [_unescape_powershell(word).replace("\\", "/") for word in quoted] or script.replace("\\", "/").split()
 
 
 def hook_commands(argv, guard=False):

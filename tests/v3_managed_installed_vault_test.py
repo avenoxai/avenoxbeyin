@@ -55,6 +55,16 @@ class ManagedInstalledVaultTest(unittest.TestCase):
         (self.state / 'v3-install.json').write_text(json.dumps({'commands': [repointed]}), encoding='utf-8')
         self.assertEqual(managed.installed_vault(self.state, self.vault_b), str(self.vault_b))
 
+    def test_windows_encoded_command_unescapes_typographic_single_quotes(self):
+        vault_quote = self.vault_a.parent / 'O\u2019Connor'
+        vault_quote.mkdir()
+        self.write_owner(self.vault_a)
+        _, win_cmd = managed.hook_commands(
+            ['python.exe', str(vault_quote / '.claude/scripts/beyin_v3_hook.py'), '--vault', str(vault_quote)]
+        )
+        (self.state / 'v3-install.json').write_text(json.dumps({'commands': [win_cmd]}), encoding='utf-8')
+        self.assertEqual(managed.installed_vault(self.state, vault_quote), str(vault_quote))
+
 
 if __name__ == '__main__':
     unittest.main()
