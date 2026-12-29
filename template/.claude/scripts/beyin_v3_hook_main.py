@@ -264,23 +264,36 @@ def record_error(state, exc):
 TIMEOUT_LOG = "context-timeouts.json"
 TIMEOUT_LOG_DAYS = 7
 TIMEOUT_LOG_LIMIT = 200  # times kept; the count doctor shows stops here
+TIMEOUT_ASK_COUNT, TIMEOUT_ASK_DAYS = 3, 30  # from the third in a week the agent asks the user, once a month
+
+
+def _timeout_log(state):
+    with suppress(OSError, ValueError, RecursionError):
+        saved = json.loads((Path(state) / TIMEOUT_LOG).read_bytes().decode("utf-8"))
+        return saved if isinstance(saved, dict) else {}
+    return {}
 
 
 def recent_timeouts(state, now=None):
     """Times of the last week's prompts that got no automatic context, oldest first; never raises."""
     now = time.time() if now is None else now
-    try:
-        saved = json.loads((Path(state) / TIMEOUT_LOG).read_bytes().decode("utf-8"))["at"]
-        return sorted(at for at in saved if isinstance(at, (int, float)) and now - TIMEOUT_LOG_DAYS * 86400 < at <= now)
-    except (OSError, ValueError, KeyError, TypeError, RecursionError):
-        return []
+    saved = _timeout_log(state).get("at")
+    return sorted(at for at in (saved if isinstance(saved, list) else ())
+                  if isinstance(at, (int, float)) and now - TIMEOUT_LOG_DAYS * 86400 < at <= now)
 
 
 def record_timeout(state):
-    """Outlive hook-error.json for doctor: the next good sync removes that file (#1534)."""
-    with suppress(OSError):
-        now = time.time()
-        atomic(Path(state) / TIMEOUT_LOG, {"at": (recent_timeouts(state, now) + [now])[-TIMEOUT_LOG_LIMIT:]})
+    """Outlive hook-error.json for doctor: the next good sync removes that file (#1534).
+
+    Returns the week's count when the agent should offer to look into it, once in TIMEOUT_ASK_DAYS, or 0."""
+    now = time.time()
+    at, asked = [*recent_timeouts(state, now), now], _timeout_log(state).get("asked")
+    waiting = isinstance(asked, (int, float)) and now - TIMEOUT_ASK_DAYS * 86400 < asked <= now
+    ask = len(at) >= TIMEOUT_ASK_COUNT and not waiting
+    with suppress(OSError):  # a log that cannot be written would ask on every prompt
+        atomic(Path(state) / TIMEOUT_LOG, {"at": at[-TIMEOUT_LOG_LIMIT:], "asked": now if ask else asked})
+        return len(at) if ask else 0
+    return 0
 
 
 def _start_worker(vault, state, harness, *, warm=False, maintenance=False, metadata_only=False):
@@ -1560,7 +1573,15 @@ def _opening_parts(vault, state, harness, session):
                      'Dosyayı düzeltip beyin.py doctor ile doğrulayın.')
 
 
-def _prompt_lookup(store, harness, payload, query, project, limit, notice, *, cache, deadline=None, warnings=None):
+TIMEOUT_QUESTION = (
+    ' Bu hafta {0} kez oldu. İşi bitirince kullanıcıya bir kez sor: "Beyin bu hafta {0} kez notlara yetişemedi, bakıp '
+    'hızlandırayım mı?" Kabul ederse beyin.py sync --passages çalıştır, beyin.py doctor --human ile süre aşımlarına bak. Neden '
+    'bilgisayarın o anki yükü olabilir, öyleyse öyle söyle. Sürerse aranmayan büyük bir klasörü '
+    'beyin.py preferences --index-exclude-dir ile dizinden çıkarmayı öner: o klasör hiçbir aramada çıkmaz, ayrıca onay al. '
+    'Not silme, taşıma.')
+
+
+def _prompt_lookup(store, harness, payload, query, project, limit, notice, *, cache, deadline=None):
     vault, state = store.vault_root, store.state_dir
     topic_session = payload.get('session_id', 'unknown')
     if query and project is None:
@@ -1612,12 +1633,11 @@ def _prompt_lookup(store, harness, payload, query, project, limit, notice, *, ca
                 # Only lifecycle hooks may record timeouts. Standalone lookups are read-only.
                 if cache:
                     record_error(state, exc)
-                    record_timeout(state)
-                    if warnings is not None and _first_warning(state, harness, topic_session, 'context-timeout'):
-                        message = ('Beyin: süre sınırı aşıldı, bu isteme otomatik not bağlamı eklenemedi. '
-                                   'Tekrarlanırsa beyin.py doctor ile kontrol edin.')
-                        warnings.append(message)
-                        notice = message + '\n' + notice
+                    count = record_timeout(state)
+                    if count or _first_warning(state, harness, topic_session, 'context-timeout'):
+                        # For the agent: the user cannot act on one late search, and is asked when it repeats.
+                        notice = ('Beyin: süre sınırı aşıldı, bu isteme otomatik not bağlamı eklenemedi. Not gerekiyorsa '
+                                  'beyin.py context ile ara.' + (TIMEOUT_QUESTION.format(count) if count else '') + '\n' + notice)
             except (ValueError, OSError):
                 pass  # Optional local continuity cannot break basic retrieval.
     return notice, context, inherited, search_turn
@@ -2443,7 +2463,7 @@ def main(*, grant_origin=None, gate=None):
             from beyin_v3_continuity import remember
             notice, context, inherited, search_turn = _prompt_lookup(
                 store, harness, payload, query, project, limit, notice, cache=True,
-                deadline=started + HOOK_BUDGET, warnings=warnings)
+                deadline=started + HOOK_BUDGET)
             if search_turn and (state / 'jev.json').exists():
                 remaining = HOOK_BUDGET - (time.monotonic() - started)
                 if remaining >= 0.8:

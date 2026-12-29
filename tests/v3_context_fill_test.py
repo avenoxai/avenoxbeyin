@@ -355,6 +355,7 @@ class ContextTimeoutsTest(unittest.TestCase):
         started = time.time()
         first, second = (prompt(number, spent, scripts) for number in (1, 2))
         self.assertIn('süre sınırı', json.loads(first)['hookSpecificOutput']['additionalContext'])
+        self.assertNotIn('systemMessage', first)  # the agent is told, the user is not alarmed
         self.assertNotIn('süre sınırı', second)  # the notice comes once per session, the count does not
         self.assertEqual(json.loads(error.read_text(encoding='utf-8'))['error'], 'ContextDeadlineExceeded')
         worker()
@@ -368,6 +369,9 @@ class ContextTimeoutsTest(unittest.TestCase):
         self.assertEqual(report['status'], healthy['status'])  # information, not a fault
         human = run_ok(vault / 'beyin.py', 'doctor', '--human')
         self.assertIn('Süre sınırı (bilgi): son 7 günde 2 isteme otomatik not bağlamı yetişmedi', human)
+        third, fourth = (prompt(number, spent, scripts) for number in (3, 4))
+        self.assertIn('Bu hafta 3 kez oldu', json.loads(third)['hookSpecificOutput']['additionalContext'])
+        self.assertNotIn('kez oldu', fourth)
 
     def write(self, value):
         self.log.write_text(json.dumps({'at': value}), encoding='utf-8')
@@ -388,6 +392,15 @@ class ContextTimeoutsTest(unittest.TestCase):
         saved = self.recorded()
         self.assertEqual(len(saved), hook.TIMEOUT_LOG_LIMIT)
         self.assertGreaterEqual(saved[-1], now)
+
+    def test_the_agent_offers_help_from_the_third_timeout_once_a_month(self):
+        self.state.mkdir()
+        self.assertEqual([hook.record_timeout(self.state) for _ in range(4)], [0, 0, 3, 0])
+        for days, answer in ((29, 0), (31, 4)):
+            with self.subTest(days=days):
+                now = time.time()
+                self.log.write_text(json.dumps({'at': [now - 60] * 3, 'asked': now - days * DAY}), encoding='utf-8')
+                self.assertEqual(hook.record_timeout(self.state), answer)
 
     def test_a_damaged_log_or_refused_write_never_reaches_the_prompt(self):
         self.state.mkdir()
