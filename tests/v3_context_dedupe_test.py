@@ -523,6 +523,15 @@ class DedupeLedgerTest(unittest.TestCase):
         kept, held = dedupe.drop_repeated(self.state, 'claude', 's', context, [first])
         self.assertEqual((kept['records'], held, kept.local_feedback), ([], [both], {}))
 
+    def test_a_shared_intro_does_not_hide_a_different_decision(self):
+        intro = 'Transfer checklist for the morning meeting. ' * 5
+        first = self.record('a', intro + 'Move to room A.', text_truncated=True)
+        second = self.record('a', intro + 'Move to room B.', text_truncated=True)
+        self.deliver([first])
+        self.assertEqual(self.novel(first, second), [second])
+        self.deliver([second])
+        self.assertEqual(self.novel(first, second), [])
+
     def test_another_window_of_a_seen_note_is_still_delivered(self):
         # Turn context is passage based (#83): one id answers different prompts with different windows.
         first = self.record('a', 'Heading\n\n' + 'alpha section ' * 40)
