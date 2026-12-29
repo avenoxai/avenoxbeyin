@@ -738,17 +738,15 @@ class AgentPreflightTest(AgentFiles):
     def test_only_a_supported_claude_version_is_accepted_without_a_model_call(self):
         for output, supported in (('2.1.296 (Claude Code)', True), ('2.1.258 (Claude Code)', False),
                                   ('unexpected version output', False)):
-            done = subprocess.CompletedProcess([], 0, output.encode('utf-8'), b'')
             with self.subTest(output=output), simulated('posix', sys.platform), \
-                    patch.object(yakala.subprocess, 'run', return_value=done) as run:
+                    patch.object(yakala, '_run_to_files', return_value=(0, output.encode('utf-8'), b'')) as run:
                 if supported:
                     self.assertEqual(yakala._agent_preflight('claude', ['claude'], self.vault), ())
                 else:
                     self.assertRaises(ValueError, yakala._agent_preflight, 'claude', ['claude'], self.vault)
                 run.assert_called_once()
-                self.assertEqual(run.call_args.args, (['claude', '--version'],))
-                self.assertFalse(run.call_args.kwargs.get('shell', False))
-                self.assertEqual(run.call_args.kwargs['cwd'], str(self.vault))
+                command, _timeout, cwd = run.call_args.args[:3]
+                self.assertEqual((command, cwd), (['claude', '--version'], str(self.vault)))
 
 class AgentEventsTest(AgentFiles):
     def events(self, client, rows):
@@ -1241,7 +1239,7 @@ class AgentPlatformTest(unittest.TestCase):
         ole.CoCreateInstance.side_effect = create
         handles = iter((2, 3))
         released, saved, names = [], [], []
-        def call(obj, slot, types=(), args=(), **options):
+        def call(obj, slot, *args, **_options):
             if slot == 0:
                 args[-1]._obj.value = next(handles)
             elif slot == 2:
@@ -1251,7 +1249,7 @@ class AgentPlatformTest(unittest.TestCase):
             elif slot == 6 and obj.value == 3:
                 saved.append(args[0])
 
-        with patch.object(C, 'WinDLL', return_value=ole, create=True), patch.object(yakala, '_abi_call', call):
+        with patch.object(C, 'WinDLL', return_value=ole, create=True), patch.object(yakala, '_com_call', call):
             yakala._agent_write_toast_shortcut('test.lnk', 'python.exe', 'args', '.')
         self.assertEqual((names, saved, released), ([yakala.AGENT_TOAST_AUMID], ['test.lnk'], [3, 2, 1]))
         ole.CoUninitialize.assert_called_once()
@@ -1261,7 +1259,7 @@ class AgentPlatformTest(unittest.TestCase):
         table = (C.c_void_p * 1)(C.cast(fail, C.c_void_p))
         instance = (C.c_void_p * 1)(C.cast(table, C.c_void_p))
         with patch.object(C, 'WINFUNCTYPE', C.CFUNCTYPE, create=True):
-            self.assertRaisesRegex(OSError, '80004005', yakala._abi_call, instance, 0)
+            self.assertRaisesRegex(OSError, '80004005', yakala._com_call, instance, 0)
 
     def test_registered_toast_uses_a_static_script_and_private_stdin(self):
         target = 'Notlar/sonuç & #100% +.md'
