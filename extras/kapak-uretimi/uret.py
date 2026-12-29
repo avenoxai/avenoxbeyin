@@ -401,13 +401,14 @@ def ref_sorunu(path):
 
 def check_size(size):
     if size == 'auto':
-        return
+        return 'auto'
     try:
         w, h = (int(x) for x in size.lower().split('x'))
     except ValueError:
         die(f'boyut GENİŞLİKxYÜKSEKLİK ya da auto olmalı: {size}')
-    if w % 16 or h % 16 or max(w, h) > 3840 or max(w, h) / min(w, h) > 3 or not 655_360 <= w * h <= 8_294_400:
+    if min(w, h) <= 0 or w % 16 or h % 16 or max(w, h) > 3840 or max(w, h) / min(w, h) > 3 or not 655_360 <= w * h <= 8_294_400:
         die(f'geçersiz boyut {size}: kenarlar 16 katı, en uzun 3840, oran en çok 3:1, 655.360-8.294.400 piksel')
+    return f'{w}x{h}'
 
 
 def api_model_adi(name):
@@ -530,7 +531,7 @@ def build_jobs(args, yol):
             problem = ref_sorunu(ref)  # referans olduğu gibi yüklenir: görsel olmayan dosya gitmesin
             if problem:
                 die(f'{safe}: referans kullanılamaz: {ref} ({problem})')
-        check_size(job['size'])
+        job['size'] = check_size(job['size'])
     return jobs
 
 
@@ -1874,7 +1875,7 @@ def cmd_kontrol(args):
 
 def oran_coz(text):
     try:
-        a, b = (float(x) for x in re.split(r'[:x]', str(text)))
+        a, b = (float(x) for x in re.split(r'[:xX]', str(text)))
         if a > 0 and b > 0 and math.isfinite(a / b):
             return a / b
     except (ValueError, ZeroDivisionError, OverflowError):
@@ -1922,7 +1923,7 @@ def cmd_denetle(args):
         actual = info['genislik'] / info['yukseklik']
         if target and abs(actual / target - 1) > ORAN_TOLERANS:
             findings.append(('hata', rid, f'oran tutmuyor: {size} ({actual:.3f}, beklenen {target:.3f})'))
-        if wanted and wanted != 'auto' and wanted != size:
+        if wanted and wanted != 'auto' and re.sub(r'\s+', '', wanted).lower() != size:
             findings.append(('uyari', rid, f'istenen {wanted}, gerçek {size} (istenen boyut kanıt değildir)'))
         if info['alfa']:
             findings.append(('uyari', rid, 'alfa kanalı var: saydam bölge olabilir; teslim kopyası opak zemine '

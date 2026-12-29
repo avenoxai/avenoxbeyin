@@ -305,6 +305,29 @@ class JobsTest(Base):
             with self.subTest(rows), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 self.build(**self.jsonl(*rows))
 
+    def test_zero_and_negative_sizes_are_refused_and_uppercase_size_works_in_denetle(self):
+        _, temel, _, acilar = example_args(self.tmp)
+        for bad in ("0x1024", "1024x0", "0x0", "-1024x-1024", "-2048x1152"):
+            with self.subTest(bad=bad), redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as stop:
+                self.build(temel=temel, acilar=acilar, boyut=bad)
+            self.assertEqual(stop.exception.code, 2)
+            self.assertIn("geçersiz boyut", err.getvalue())
+        jobs = self.build(temel=temel, acilar=acilar, boyut="2048 X 1152")
+        self.assertEqual(jobs[0]["size"], "2048x1152")
+        folder = self.folder("upper-size")
+        (folder / "v01.png").write_bytes(png_bytes(64, 36))
+        (folder / "manifest.json").write_text(
+            json.dumps({"isler": [{"id": "v01", "durum": "tamam", "istenen_boyut": "2048X1152"}]}), encoding="utf-8")
+        code, out, err = run_main(["denetle", str(folder), "--oran", "2048X1152", "--json"])
+        self.assertEqual(code, 0, out + err)
+        (folder / "v01.png").write_bytes(png_bytes(64, 36))
+        (folder / "manifest.json").write_text(
+            json.dumps({"isler": [{"id": "v01", "durum": "tamam", "istenen_boyut": "64X36"}]}), encoding="utf-8")
+        code, out, err = run_main(["denetle", str(folder), "--json"])
+        bulgular = json.loads(out)["bulgular"]
+        self.assertEqual(code, 0, out + err)
+        self.assertFalse(any("istenen" in b["mesaj"] for b in bulgular), bulgular)
+
     def test_common_brief_does_not_fill_in_a_missing_prompt(self):
         brief, blank = self.file("brif.txt", b"brief"), self.file("bos.txt", b"\n")
         for case in (self.jsonl({"promt": "typo"}), dict(prompts=[str(blank)])):
