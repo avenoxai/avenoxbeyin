@@ -215,7 +215,7 @@ def _records(path, counts, wanted):
                 continue
             try:
                 record = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):
                 counts['malformed_lines'] += 1
                 continue
             if isinstance(record, dict):
@@ -453,7 +453,7 @@ def _read_ledger(state):
         raise ValueError('chat trace backfill ledger is unreadable; review ' + LEDGER + ' in state')
     try:
         value = json.loads(raw) if len(raw) <= MAX_LEDGER_BYTES else None
-    except ValueError:
+    except (ValueError, RecursionError):
         value = None
     sessions = value.get('sessions') if isinstance(value, dict) else None
     if (not isinstance(sessions, dict) or set(value) != {'schema', 'sessions'} or value['schema'] != 1

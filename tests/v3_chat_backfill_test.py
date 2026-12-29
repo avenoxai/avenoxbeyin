@@ -650,6 +650,20 @@ class EnabledBackfillTest(BackfillFixture):
                 self.backfill.skip(self.vault, self.state, self.s1)
             self.assertEqual(ledger.read_text(encoding='utf-8'), raw)
 
+    def test_deeply_nested_json_line_and_ledger_do_not_crash_with_recursion_error(self):
+        deep = '[' * 400_000 + ']' * 400_000
+        chat = Transcript('9a9a9a9a-aaaa-4aaa-8aaa-00000000009a', self.vault, '2026-09-14')
+        chat.user('Geçerli soru.').raw('{"type":"user","x":' + deep + '}')
+        session = h(chat.save(self.folder, self.base + 95).stem)
+        self.assertIn(session, [item['session'] for item in self.plan()['pending']])
+        self.assertEqual(self.show(session)['skipped_records'], {'malformed_lines': 1})
+        ledger = self.state / self.backfill.LEDGER
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        ledger.write_text(deep, encoding='utf-8')
+        with self.assertRaisesRegex(ValueError, 'chat trace backfill ledger is invalid'):
+            self.plan()
+        self.assertEqual(ledger.read_text(encoding='utf-8'), deep)
+
     def test_ledger_with_utf8_bom_is_read(self):
         ledger = self.state / self.backfill.LEDGER
         ledger.write_bytes(b'\xef\xbb\xbf' + json.dumps({'schema': 1, 'sessions': {self.s1: 'skipped'}}).encode('utf-8'))
