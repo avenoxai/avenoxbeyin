@@ -900,7 +900,7 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
             folder.mkdir(parents=True, exist_ok=True)
             turn = str(payload.get("turn_id"))  # a message sent into a running Codex turn starts none
             if not prompt_seen.is_file() or prompt_seen.read_text(encoding="utf-8") != turn:
-                prompt_seen.write_text(turn, encoding="utf-8")
+                write_file(prompt_seen, turn.encode("utf-8"), durable=False)
         deferred = context_mode and (bridge_cli is None or prompt_seen.is_file())
         if event == "Stop" and harness in ("claude", "antigravity"):
             _queue_observed_edit(vault, state, payload, harness, grant_origin, cli_flag=base.with_suffix(".cli"))
