@@ -822,6 +822,34 @@ class OfflineUpdateTest(InstalledUpdate):
         self.assertEqual(json.loads((self.vault / name).read_bytes()),
                          {'hooks': {'SessionStart': [group('beyin-old'), group('my-tool'), group('extra-tool')]}})
 
+    def test_rollback_preserves_codex_user_hook_when_command_windows_was_rewritten(self):
+        def group(command, windows=None):
+            handler = {'type': 'command', 'command': command}
+            if windows is not None:
+                handler['commandWindows'] = windows
+            return {'hooks': [handler]}
+        name = '.codex/hooks.json'
+        (self.vault / '.codex').mkdir(parents=True, exist_ok=True)
+        old = {'SessionStart': [group('beyin-old', 'win-old'), group('my-tool')]}
+        new = {'SessionStart': [group('my-tool'), group('beyin-new', 'win-new')]}
+        texts = [json.dumps({'hooks': hooks}).encode() for hooks in (old, new)]
+        operation = dict(scope='vault', name=name, old=self.module.encode(texts[0]), new=self.module.encode(texts[1]))
+        # Case A: user removed beyin-new while keeping my-tool.
+        self.backup.write_text(json.dumps(
+            dict(schema=1, vault=str(self.vault.resolve()), direction='update', operations=[operation])), encoding='utf-8')
+        (self.vault / name).write_text(json.dumps({'hooks': {'SessionStart': [group('my-tool')]}}), encoding='utf-8')
+        self.rollback()
+        self.assertEqual(json.loads((self.vault / name).read_bytes()),
+                         {'hooks': {'SessionStart': [group('my-tool')]}})
+        # Case B: user edited beyin-new/win-new -> beyin-custom/win-custom while keeping my-tool.
+        self.backup.write_text(json.dumps(
+            dict(schema=1, vault=str(self.vault.resolve()), direction='update', operations=[operation])), encoding='utf-8')
+        (self.vault / name).write_text(json.dumps(
+            {'hooks': {'SessionStart': [group('my-tool'), group('beyin-custom', 'win-custom')]}}), encoding='utf-8')
+        self.rollback()
+        self.assertEqual(json.loads((self.vault / name).read_bytes()),
+                         {'hooks': {'SessionStart': [group('my-tool'), group('beyin-custom', 'win-custom')]}})
+
     def test_rollback_restores_the_old_block_around_the_users_router_text(self):
         start, end = b'<!-- beyin-v3:start -->', b'<!-- beyin-v3:end -->'
         before = b'ust\n\n' + start + b'\neski\n' + end + b'\n'

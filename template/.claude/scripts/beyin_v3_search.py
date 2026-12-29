@@ -112,7 +112,7 @@ _REMEMBERED = re.compile(r"\b(?!(?:artik|plastik|klasik|otomatik|grafik|pratik|e
 INDEX = "search.sqlite3"
 # Another way to read words is another index: the version holds what this release makes of a few. Not the Unicode
 # version: with two Pythons on one computer each would build the index of the other again.
-_PROBE = "Kütüphanesindeki notlarımızı güncellediler, kutudakini; running tests İstanbul ŞEHİR 2026 kurulmalı D-68 2026_481 2026-12-03 3 ocakta lab 4 plan-2026-11-04 izni"
+_PROBE = "Kütüphanesindeki notlarımızı güncellediler, kutudakini; running tests İstanbul ŞEHİR 2026 kurulmalı D-68 2026_481 2026-12-03 3 ocakta lab 4 plan-2026-11-04 izni kağıdı"
 PASSAGE = 900  # characters
 TEXT_CHARS = 3_600_000  # leading text of a note that is searched
 BITS = 13  # a passage is note << BITS | its number
@@ -719,9 +719,10 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         fresh = read(rows)
         rows = [[*row, wording] for row in rows
                 if row[1] in fresh and _fold(name) in map(_fold, _name_candidates(fresh[row[1]])) and current(fresh[row[1]])]
-        if automatic and len(rows) == 1:  # a name that two notes have is a question like any other
-            one = [[row[0], fresh[row[1]], row[3], row[4], query] for row in rows]
-            return one[:limit], spelled, stale, 0 if limit is None else max(0, len(one) - limit)
+        # Up to three notes called Kira all answer "Kira notuna bak". Kurallar, which every project has, is a question.
+        if automatic and (len(rows) == 1 or len(rows) in (2, 3) and _tokens(name) - STOPWORDS - _STOCK - _LIGHT):
+            called = [[row[0], fresh[row[1]], row[3], row[4], query] for row in rows]
+            return called[:limit], spelled, stale, 0 if limit is None else max(0, len(called) - limit)
         exact.update((row[1], row) for row in rows if not automatic and row[1] not in exact)
         stale = 0
         checked.clear()

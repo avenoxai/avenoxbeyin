@@ -260,6 +260,7 @@ def _spellings(text):
     """The key as casefold() reads it (I is i) and as Turkish does (I is ı, İ is i).
 
     Typed lowercase, ı and i stay two letters: "bu tip hata" does not name the workspace "Tıp"."""
+    text = text.replace("\u2010", "-").replace("\u2011", "-")  # as in _query_mentions of beyin_v3_projects
     turkish = unicodedata.normalize("NFC", text).replace("I", "ı").replace("İ", "i")
     return _scope_key(text), _scope_key(turkish)
 
@@ -775,6 +776,8 @@ def manage(vault_root, action, workspace_id=None, name=None, kind=None, descript
            rules=None, source=None, dry_run=False, include_archived=False):
     """Dispatcher for beyin.py workspace actions."""
     vault_root = Path(vault_root)
+    if source and action in ("list", "inspect", "archive", "unarchive"):
+        raise ValueError(f"workspace {action} does not take --source")
     if action == "list":
         workspaces = list_workspaces(vault_root, include_archived=include_archived, kind=kind)
         return {"status": "ok", "action": "list", "workspaces": workspaces, "count": len(workspaces)}

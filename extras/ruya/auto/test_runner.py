@@ -542,6 +542,16 @@ class Flow(unittest.TestCase):
                     index.write_text(text,encoding="utf8")
                     self.assertIsNone(r.knowledge_check(fact))
 
+    def test_knowledge_check_respects_token_boundaries_from_topic(self):
+        index=self.dest/"knowledge/index.md"
+        index.parent.mkdir()
+        with patch.object(r,"VAULT",self.dest):
+            for token in ("C++", "C#"):
+                with self.subTest(token=token):
+                    index.write_text(f"Eğitim {token} örnekleri",encoding="utf8")
+                    self.assertIsNone(r.knowledge_check("Eğitim C"))
+                    self.assertIs(r.knowledge_check(f"Eğitim {token}"),True)
+
     def test_knowledge_check_still_finds_whole_phrases(self):
         index=self.dest/"knowledge/index.md"
         index.parent.mkdir()

@@ -1029,6 +1029,11 @@ _VOWEL_LOSS = {
     "izni": "izin", "iznin": "izin", "iznim": "izin", "izne": "izin", "hacm": "hacim", "nakl": "nakil",
     "vakf": "vakif", "kesf": "kesif", "omzu": "omuz", "omzun": "omuz", "omzum": "omuz", "omza": "omuz",
 }
+# A t that softens before a vowel suffix (kağıdı → kagid → kagit). A list and not a rule, because a past tense
+# ends in d too: denedi is not denetim (#209). Words that read two ways stay out: derdi (also "used to say"),
+# kurdu (also "set up"), kanadı (also "bled") and yoğurdu (also "kneaded").
+_VOWEL_LOSS.update((word, word[:-1] + "t") for word in ("kagid kilid sened aded armud simid gecid maksad yurd umud "
+                                                        "umid cild vucud taahhud mevcud").split())
 # Only the suffix distinguishes devri from devre and devrim.
 _VOWEL_LOSS_AFTER = {
     "devr": ("devir", frozenset(("i", "in", "iniz"))),
@@ -2208,11 +2213,10 @@ class MemoryStore:
     def _moved_out_of_sight(self, source, hides):
         """The file now lies in a sensitive folder, or somewhere else with a header that hides it."""
         from beyin_v3_source_paths import EXCLUDED_DIRS
-        name = posixpath.basename(source)
+        name = unicodedata.normalize("NFC", posixpath.basename(source))
         for folder, folders, files in os.walk(self.vault_root):
             folders[:] = [f for f in folders if not f.startswith(".") and f.casefold() not in EXCLUDED_DIRS]
-            if name in files:
-                moved = os.path.join(folder, name)
+            for moved in (os.path.join(folder, file) for file in files if unicodedata.normalize("NFC", file) == name):
                 try:
                     if sensitive_source(os.path.relpath(moved, self.vault_root)) or hides(moved):
                         return True

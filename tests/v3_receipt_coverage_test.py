@@ -73,6 +73,27 @@ class CoverageFixture(VaultCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout)
 
+class DoctorGapListTest(CoverageFixture):
+    """An agent reads the whole doctor report, so a long list must not push the rest out of its sight."""
+
+    def test_doctor_shows_edited_sessions_first_then_the_newest_and_the_file_keeps_all(self):
+        # The two sessions with a seen edit are the oldest.
+        for n in range(14):
+            self.turn(f's{n:02}', self.now - 100 * (n + 1), edit=n > 11)
+        kept = self.drain()
+        shown = self.doctor()['receipt-gaps.json']
+        self.assertEqual([row['session'] for row in shown['checkpoints']], ['s12', 's13', *(f's{n:02}' for n in range(8))])
+        self.assertEqual((shown['potential_missing_receipts'], len(kept['checkpoints'])), (14, 14))
+        self.assertEqual(shown['checkpoints'][0], kept['checkpoints'][0])
+        self.assertEqual(self.gaps(), kept)
+
+    def test_a_damaged_list_does_not_stop_doctor(self):
+        self.engine_with_note()
+        for value in (None, 'x' * 50, {'a': 1}, 3, [], [None, 'x', 7]):
+            with self.subTest(value=value):
+                (self.state / 'receipt-gaps.json').write_text(json.dumps({'checkpoints': value}), encoding='utf-8')
+                self.assertEqual(self.doctor()['receipt-gaps.json'], {'checkpoints': value})
+
 class ReceiptCoverageTest(CoverageFixture):
     def test_two_workers_can_prepare_a_new_index_at_the_same_time(self):
         connect, raced = sqlite3.connect, []

@@ -4,6 +4,7 @@ import json
 import sys
 import tempfile
 import unittest
+import unicodedata
 from pathlib import Path
 
 from v3_package_helpers import ROOT
@@ -61,6 +62,16 @@ class HistorySensitiveSourceTest(unittest.TestCase):
         engine.sync()
         self.assertEqual(self.store.history("maas"), [])
         self.assertEqual([row["event_type"] for row in self.store.history("silinen")], ["ingest", "delete"])
+
+    def test_a_moved_note_keeps_its_history_policy_across_unicode_spellings(self):
+        old = "Görüşme.md"
+        moved = self.vault / "notes" / unicodedata.normalize("NFD", old)
+        moved.parent.mkdir()
+        self.event("meeting", old, "delete")
+        moved.write_text("---\nvisibility: private\n---\nSynthetic\n", encoding="utf-8")
+        self.assertEqual(self.store.history("meeting"), [])
+        moved.write_text("Synthetic\n", encoding="utf-8")
+        self.assertEqual(len(self.store.history("meeting")), 1)
 
     def test_a_note_made_private_where_it_was_moved_takes_its_history_along(self):
         engine = SyncEngine(self.vault, self.store.state_dir)

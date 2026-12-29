@@ -3441,6 +3441,8 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 except sqlite3.Error:
                     result['first_sync_done'] = None
             gaps_info = result['receipt-gaps.json']
+            if isinstance((gaps_info or {}).get('checkpoints'), list):
+                del gaps_info['checkpoints'][10:]  # an agent reads this report, and hundreds of rows hid what follows them
             result['potential_missing_receipts'] = (gaps_info or {}).get('potential_missing_receipts')
             result['receipt_coverage'] = None
             if gate and store is not None:

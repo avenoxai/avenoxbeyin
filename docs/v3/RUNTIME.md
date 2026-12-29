@@ -251,6 +251,8 @@ Bütün aramalar (otomatik bağlam, `context`, panel, Hatırla) durum klasörün
 - `slow: true`, en az 20 ölçümün en az yüzde 5'i 3,8 saniyeye ulaştıysa ve son 20 istemin içinde böyle biri varsa çıkar; yanında tek cümlelik öneri gelir.
 - Kayıt yoksa veya biçimi tanınmıyorsa tek bilgi satırı çıkar. Bu biçim belgelenmemiştir; Claude Code 2.1.107 ile 2.1.358 arasında denendi.
 
+`doctor` JSON'unda `receipt-gaps.json.checkpoints` en çok 10 oturum gösterir: önce düzenleme görülenler, sonra en yeniler. Toplam sayı `potential_missing_receipts` alanındadır, tam liste state klasöründeki `receipt-gaps.json` dosyasında durur.
+
 ## Otomatik arama
 
 Otomatik bağlam (`UserPromptSubmit`) açık aramayla aynı dizine sorar ama yalnız çok emin olduğunda konuşur ve en çok üç not getirir. Kısa not bütün gelir, uzun nottan eşleşen bölüm ve çevresi. Gerisini ajan kendisi arar: `context "..." --also "..."`. Eşik ve ayarlar: [PREFERENCES.md](PREFERENCES.md#tur-başı-bağlam-pasaj-düzeyinde-strict-arama).
@@ -263,7 +265,7 @@ Otomatik bağlam (`UserPromptSubmit`) açık aramayla aynı dizine sorar ama yal
 - **Codex.** IDE bağlamı açıkken eklenen etkin dosya, seçim ve sekmeler aranmaz, yalnız senin mesajın aranır. Yanıt açıklamalarında yalnız yorumların ve isteğin aranır; ikisi de yoksa seçilen metin.
 - **`unmatched_terms`** getirilen kayıtlarda geçmeyen en çok sekiz soru kelimesidir. Yer yoksa yazılmaz, kayıtlardan yer almaz. `BEYIN_V3_ABSTAIN_COVERAGE` ile zayıf eşleşmeyi tümüyle tutabilirsin: [eşik ve bedeli](PREFERENCES.md#eşleşmeyen-terimler-ve-isteğe-bağlı-çekimserlik-909).
 
-**Türkçe ekler.** Kelimeler aramadan önce sözlüksüz bir ek ayırıcıyla köke indirgenir: `farkı` `fark` notunu, `kitabı` `kitap` notunu, `kaydı` `kayıt` notunu bulur. Bilinen sınırlar: t/d ve nk/ng yumuşaması (`ümit`/`ümidi`, `renk`/`rengi`), ünsüz ikizleşmesi (`hak`/`hakkı`; açık arama çoğunu bulur) ve kısa köklere gelen çoğu ek (`ev`/`evden`) buluşmaz. Fiil çekimlerinin yalnız bir bölümü buluşur (`kaydediyor`/`kaydetti` evet, `yazıyor`/`yazdım` hayır). Birkaç İngilizce kelime karışır (`quota`/`quote`).
+**Türkçe ekler.** Kelimeler aramadan önce sözlüksüz bir ek ayırıcıyla köke indirgenir: `farkı` `fark` notunu, `kitabı` `kitap` notunu, `kaydı` `kayıt` notunu bulur. t/d yumuşaması yalnız sık geçen on beş kelimede tanınır (`kağıdı`/`kağıt`, `kilidi`/`kilit`, `cildim`/`cilt`). Bilinen sınırlar: öteki t/d kelimeleri (`kanat`/`kanadı`), nk/ng yumuşaması (`renk`/`rengi`), ünsüz ikizleşmesi (`hak`/`hakkı`; açık arama çoğunu bulur) ve kısa köklere gelen çoğu ek (`ev`/`evden`) buluşmaz. Fiil çekimlerinin yalnız bir bölümü buluşur (`kaydediyor`/`kaydetti` evet, `yazıyor`/`yazdım` hayır). Birkaç İngilizce kelime karışır (`quota`/`quote`).
 
 ### GitHub Copilot ile açılış
 
