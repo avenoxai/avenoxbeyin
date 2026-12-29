@@ -12,11 +12,9 @@ import time
 import unicodedata
 import unittest
 from unittest import mock
-
 from v3_in_process import run_here
 from v3_in_process import install_here, run_here
 from v3_package_helpers import ScratchDirectory, inherited_env, without_hook_clock
-
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3 as engine
@@ -24,7 +22,6 @@ import beyin_v3_companion as companion
 import beyin_v3_recap as recap
 from beyin_v3_projects import resolve_active_project
 from beyin_v3_sync import SyncEngine
-
 COMPANION = '🔮 850-Companion'
 HEAD = '# Kullanıcının düzeltmeleri\n\n## Özet\nSUMMARY_CANARY: kısa yaz, kaynak göster.\n\n## Kurallar\n'
 MARKER = re.compile(r'\[truncated: rules (\d+)-(\d+) \((\d+) of (\d+)\) omitted here; read source\]')
@@ -50,7 +47,6 @@ def timed(call, *args):
     started = time.monotonic()
     result = call(*args)
     return result, time.monotonic() - started
-
 V2_HEAD = ('# Echo Kuralları\n\nAyşe bu dosyaya koyduğu kurallar bağlayıcıdır. Oturum başında ilk 60 satırı otomatik\n'
            'olarak bağlama girer, yani buraya yazılan şey bir daha unutulmaz.\n\n## Kurallar\n\n')
 V2_TAIL = ('## Nasıl büyür\n\nAyşe seni düzelttiğinde ("bunu böyle yapma", "şunu bir daha yapma", "böyle istemiyorum")\n'
@@ -62,69 +58,35 @@ RULES = [f'- **kural:** KURAL-{i:02d} Şifre ve müşteri verisini arşive taş�
          + '**neden:** ' + 'Kullanıcı bu tarihte bu cümleyle düzeltti, şu hata olmuştu. ' * 6 + '\n\n'
          for i in range(1, 19)]
 KURALLAR = V2_HEAD + ''.join(RULES) + V2_TAIL
-OTHERS = {
-    'Core.md': '# Core\n\n' + 'Kimlik ve çalışma biçimi. ' * 45,
+OTHERS = {'Core.md': '# Core\n\n' + 'Kimlik ve çalışma biçimi. ' * 45,
     'Last-Session.md': '# Son oturum\n\n## 2026-10-01 10:00 · deneme · abcd1234\nHANDOFF_CANARY ' + 'Devir kartı. ' * 180,
     'Threads.md': '# Threads\n\n## Active Threads\n' + ''.join(
         f'### Thread: Konu {i}\n**Status:** active\n' + 'Açık iş, sıradaki adım. ' * 60 + '\n' for i in range(5)),
-    'Journal.md': '# Journal\n\n## 2026-10-01\n' + 'Gözlem. ' * 300,
-}
+    'Journal.md': '# Journal\n\n## 2026-10-01\n' + 'Gözlem. ' * 300, }
 
-def norm(text):
-    return re.sub(r'\s+', ' ', text).strip()
-
-INLINE = (
-    ('{m}', True),
-    ('`{m}`', False),
-    ('``{m}``', False),
-    ('```{m}```', False),
-    ('` {m} `', False),
-    ('`` ` {m} ``', False),
-    ('`a` {m}', True),
-    ('{m} `b`', True),
-    ('`a`{m}`b`', True),
-    ('`x {m}', True),
-    ('``{m}`', True),
-    ('`**neden:** x {m}`', False),
-    ('``a **neden:** {m}``', False),
-    ('`{m} **neden:** x`', False),
-    ('` **neden:** x ` {m} `', True),
-    ('`{m}` {m}', True),
-    ('<!--beyin:PIN-->', True),
-)
-HOSTS = (
-    '- Kural metni {c}\n',
-    '- {c} kural metni\n',
-    '- **kural:** Pin yazımı {c} sonra.\n',
-    '- Kural metni\n  devam {c}\n',
-    '- **kural:** Kural. **neden:** gerekçe {c}\n',
-    '- **kural:** Kural. **neden:** gerekçe\n  devam {c}\n',
-    '- **kural:** Kural {c} **neden:** gerekçe\n',
-)
+def norm(text): return re.sub(r'\s+', ' ', text).strip()
+INLINE = (('{m}', True), ('`{m}`', False), ('``{m}``', False), ('```{m}```', False), ('` {m} `', False),
+    ('`` ` {m} ``', False), ('`a` {m}', True), ('{m} `b`', True), ('`a`{m}`b`', True), ('`x {m}', True),
+    ('``{m}`', True), ('`**neden:** x {m}`', False), ('``a **neden:** {m}``', False), ('`{m} **neden:** x`', False),
+    ('` **neden:** x ` {m} `', True), ('`{m}` {m}', True), ('<!--beyin:PIN-->', True), )
+HOSTS = ('- Kural metni {c}\n', '- {c} kural metni\n', '- **kural:** Pin yazımı {c} sonra.\n',
+    '- Kural metni\n  devam {c}\n', '- **kural:** Kural. **neden:** gerekçe {c}\n',
+    '- **kural:** Kural. **neden:** gerekçe\n  devam {c}\n', '- **kural:** Kural {c} **neden:** gerekçe\n', )
 
 def blocks(indent):
     p = ' ' * indent
-    return (
-        ((f'{p}```', f'{p}{{m}}', f'{p}```'), False),
-        ((f'{p}~~~', f'{p}{{m}}', f'{p}~~~'), False),
-        ((f'{p}```md', f'{p}{{m}}', f'{p}```'), False),
-        ((f'{p}````', f'{p}{{m}}', f'{p}```', f'{p}````'), False),
-        ((f'{p}~~~', f'{p}{{m}}', f'{p}```', f'{p}~~~'), False),
-        ((f'{p}```', f'{p}{{m}}'), False),
-        ((f'{p}```', f'{p}x', f'{p}```', f'{p}{{m}}'), True),
-        ((f'{p}``` a`b', f'{p}{{m}}'), True),
-    )
-
+    return (((f'{p}```', f'{p}{{m}}', f'{p}```'), False), ((f'{p}~~~', f'{p}{{m}}', f'{p}~~~'), False),
+        ((f'{p}```md', f'{p}{{m}}', f'{p}```'), False), ((f'{p}````', f'{p}{{m}}', f'{p}```', f'{p}````'), False),
+        ((f'{p}~~~', f'{p}{{m}}', f'{p}```', f'{p}~~~'), False), ((f'{p}```', f'{p}{{m}}'), False),
+        ((f'{p}```', f'{p}x', f'{p}```', f'{p}{{m}}'), True), ((f'{p}``` a`b', f'{p}{{m}}'), True), )
 BLOCK_HOSTS = ('- Kural metni:\n{b}\n', '- **kural:** Kural. **neden:** örnek:\n{b}\n')
 
 def grid():
     for template, pins in INLINE:
-        for host in HOSTS:
-            yield host.format(c=template.format(m=PIN)), pins
+        for host in HOSTS: yield host.format(c=template.format(m=PIN)), pins
     for indent in (0, 2, 3, 4, 6, 8):
         for lines, pins in blocks(indent):
-            for host in BLOCK_HOSTS:
-                yield host.format(b='\n'.join(lines).format(m=PIN)), pins
+            for host in BLOCK_HOSTS: yield host.format(b='\n'.join(lines).format(m=PIN)), pins
 
 class PinTest(unittest.TestCase):
     def test_every_marker_place_crossed_with_every_code_context(self):
@@ -137,9 +99,7 @@ class PinTest(unittest.TestCase):
                     self.assertEqual(companion._is_pinned(item), pins)
                     stripped = companion.without_reasons(item)
                     self.assertEqual(companion._is_pinned(stripped), pins, stripped)
-                    if '**neden:**' in item:
-                        self.assertNotIn('gerekçe', stripped)
-
+                    if '**neden:**' in item: self.assertNotIn('gerekçe', stripped)
     def test_dropping_reasons_preserves_rule_boundaries_and_pins(self):
         # #924. A quoted example must neither pin its rule nor hide the next real pin.
         def pins(text):
@@ -147,12 +107,9 @@ class PinTest(unittest.TestCase):
             return [companion._is_pinned(text[a:b]) for a, b in zip(starts, starts[1:] + [len(text)])]
         for quote in (f'`{PIN}`', f'``a ` {PIN}``', f'\n  ```md\n  {PIN}\n  ```'):
             rules = f'- First. **neden:** {quote}\n- Second. **neden:** briefly {PIN}\n- Third.\n'
-            for text in (rules, companion.without_reasons(rules)):
-                self.assertEqual(pins(text), [False, True, False])
-
+            for text in (rules, companion.without_reasons(rules)): self.assertEqual(pins(text), [False, True, False])
     def test_quoted_reason_is_kept_and_real_reason_is_dropped(self):
-        cases = (
-            ('- Biçim: `**neden:** ... ' + PIN + '` ile yazılır.\n',
+        cases = (('- Biçim: `**neden:** ... ' + PIN + '` ile yazılır.\n',
              '- Biçim: `**neden:** ... ' + PIN + '` ile yazılır.\n'),
             ('- Biçim: `- kural ' + PIN + ' **neden:** gerekçe` diye. **neden:** asıl gerekçe\n',
              '- Biçim: `- kural ' + PIN + ' **neden:** gerekçe` diye.\n'
@@ -160,8 +117,7 @@ class PinTest(unittest.TestCase):
             ('- Kural. **neden:** örnek:\n  ```\n  - a\n\n  - b\n  ```\n- Sonraki ' + PIN + '\n',
              '- Kural.\n- Sonraki ' + PIN + '\n'
              '[1 rule reasons (**neden:**) omitted to fit the opening; read source]\n'),
-            ('- Kural. **neden:** kısa.\n\n  ```\n  make test\n  ```\n',
-             '- Kural.\n\n  ```\n  make test\n  ```\n'
+            ('- Kural. **neden:** kısa.\n\n  ```\n  make test\n  ```\n', '- Kural.\n\n  ```\n  make test\n  ```\n'
              '[1 rule reasons (**neden:**) omitted to fit the opening; read source]\n'),
             ('- Kural:\n  ```\n  make test\n  ```\n  **neden:** CI ister. ' + PIN + '\n',
              '- Kural:\n  ```\n  make test\n  ```\n  ' + PIN + '\n'
@@ -171,14 +127,12 @@ class PinTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(companion.without_reasons(text), expected)
                 self.assertEqual(companion._is_pinned(expected), companion._is_pinned(text))
-
     def test_pinned_rules_take_at_most_half_the_room_in_both_orders(self):
         # #890: pinned rules from the omitted range come before the marker, whole; the
         # marker and report count only what is left out; pins past half the room clip.
         text, count = rules_file(12000)
         pins = {7, 40, 90, 120}
-        for n in pins:
-            text = text.replace(f'- R{n:04d} ', f'- R{n:04d} <!-- beyin:pin --> ')
+        for n in pins: text = text.replace(f'- R{n:04d} ', f'- R{n:04d} <!-- beyin:pin --> ')
         for latest in (False, True):
             source = (companion.LATEST_RULES + '\n' if latest else '') + text
             for budget in (900, 1500, 2600, 4000):
@@ -198,15 +152,13 @@ class PinTest(unittest.TestCase):
                     gap = len(f'\n[truncated: rules {total}-{total} ({total} of {total}) omitted here; read source]\n')
                     pinned_chars = sum(len(re.search(rf'(?m)^- R{n:04d} .*\n', source)[0]) for n in inside)
                     self.assertLessEqual(pinned_chars, (budget - gap) // 2)
-                    if budget >= 1500:
-                        self.assertTrue(pins & set(numbers) >= {7, 40}, numbers)
+                    if budget >= 1500: self.assertTrue(pins & set(numbers) >= {7, 40}, numbers)
         # Without a pin the cut is the one before #890.
         report = {}
         plain = companion.clip(rules_file(12000)[0], 1500, both=True, tail=True, rules_report=report)
         first, last, omitted, total = map(int, MARKER.search(plain).groups())
         self.assertEqual(omitted, last - first + 1)
         self.assertNotIn('pinned_omitted', report)
-
     def test_pin_written_after_the_reason_survives_dropping_reasons(self):
         # #890: the installed template writes `- **kural:** ... **neden:** ...`; a pin at the
         # end of that item, or on its reason line, must stay when the reasons go.
@@ -230,10 +182,8 @@ class PinTest(unittest.TestCase):
                 self.assertTrue(first < 20 < last, (first, last))
                 self.assertEqual((omitted, total), (last - first, 40))
                 self.assertNotIn('pinned_omitted', report)
-
     def test_pinned_rule_alone_in_the_cut_names_no_empty_rule_range(self):
-        items = ''.join(f'- X{i:03d} ' + 'k' * 60 + (' <!-- beyin:pin -->' if i == 0 else '') + '\n'
-                        for i in range(5))
+        items = ''.join(f'- X{i:03d} ' + 'k' * 60 + (' <!-- beyin:pin -->' if i == 0 else '') + '\n' for i in range(5))
         for latest in (False, True):
             text = (companion.LATEST_RULES + '\n' if latest else '') + '# Kurallar\n' + 'giriş metni ' * 30 + '\n' + items
             with self.subTest(latest=latest):
@@ -245,11 +195,9 @@ class PinTest(unittest.TestCase):
                 self.assertEqual(report, {})
 
 class RuleTextTest(unittest.TestCase):
-
     def test_blank_runs_stay_linear(self):
         for blank in (' ', '\t'):
-            for text in ('- kural' + blank * 50000 + 'x\n',
-                         '# Kurallar\n\n- a\n' + blank * 50000 + '\n- b\n',
+            for text in ('- kural' + blank * 50000 + 'x\n', '# Kurallar\n\n- a\n' + blank * 50000 + '\n- b\n',
                          '- a |' + blank * 50000 + '| **neden:** y\n- b\n'):
                 with self.subTest(blank=repr(blank), size=len(text)):
                     result, elapsed = timed(companion.without_reasons, text)
@@ -259,7 +207,6 @@ class RuleTextTest(unittest.TestCase):
             self.assertLess(elapsed, FAST)
             self.assertEqual(result, '- kural\n- ikinci\n'
                                      '[1 rule reasons (**neden:**) omitted to fit the opening; read source]\n')
-
     def test_unmatched_backtick_runs_stay_linear(self):
         ladder = ''.join('`' * j + 'a' for j in range(1414, 0, -1))
         for text in ('- Örnek: ' + ladder + '\n', '- a ' + ladder + ' **neden:** y\n- b\n',
@@ -271,14 +218,10 @@ class RuleTextTest(unittest.TestCase):
                 pinned, elapsed = timed(companion._is_pinned, text.rstrip('\n') + ' <!-- beyin:pin -->')
                 self.assertLess(elapsed, FAST)
                 self.assertTrue(pinned)
-
     def test_reason_forms(self):
-        cases = [
-            ('- **kural:** A. **neden:** x\n  devamı.\n- **kural:** B.\n', '- **kural:** A.\n- **kural:** B.\n'),
+        cases = [('- **kural:** A. **neden:** x\n  devamı.\n- **kural:** B.\n', '- **kural:** A.\n- **kural:** B.\n'),
             ('- **kural:** A.\n  **Neden:** x\n\n1. **kural:** B. **gerekçe:** y\n## Son\n',
-             '- **kural:** A.\n\n1. **kural:** B.\n## Son\n'),
-            ('- **kural:** A. **neden**: x', '- **kural:** A.'),
-        ]
+             '- **kural:** A.\n\n1. **kural:** B.\n## Son\n'), ('- **kural:** A. **neden**: x', '- **kural:** A.'), ]
         for text, expected in cases:
             with self.subTest(text=text):
                 result = companion.without_reasons(text)
@@ -286,49 +229,30 @@ class RuleTextTest(unittest.TestCase):
                 self.assertRegex(result, r'\n\[\d rule reasons \(\*\*neden:\*\*\) omitted')
         plain = '- **kural:** neden diye sorma, kısa yaz.\n'
         self.assertEqual(companion.without_reasons(plain), plain)
-
     def test_v2_window_text_is_the_only_text_dropped(self):
         own = '# Kurallar\n\n- **kural:** ilk 60 satırı okumadan özet çıkarma.\n'
         self.assertEqual(companion.excerpt('Kurallar.md', own), own)
         kept = companion.excerpt('Kurallar.md', KURALLAR)
         self.assertTrue(kept.startswith('# Echo Kuralları\n\n' + companion.V2_WINDOW_NOTE + '\n\n## Kurallar\n\n'))
         self.assertTrue(kept.endswith(RULES[-1].rstrip('\n')), kept[-200:])
-        self.assertEqual(kept.count(companion.V2_WINDOW_NOTE), 1)
-        self.assertEqual(companion.excerpt('Core.md', V2_HEAD), V2_HEAD)
+        self.assertEqual((kept.count(companion.V2_WINDOW_NOTE), companion.excerpt('Core.md', V2_HEAD)), (1, V2_HEAD))
         seed = (ROOT / 'template' / COMPANION / 'Kurallar.md').read_text(encoding='utf-8')
         self.assertNotIn('60 sat', seed + companion.STARTERS['Kurallar.md'])
-
     def test_scope_tags(self):
-        cases = {
-            '- Genel kural': set(),
-            '- [scope: global] Genel': set(),
-            '- [kapsam: herkes, all] Genel': set(),
-            '- x kapsam: genel': set(),
-            '- [scope: ]': set(),
-            '- [scope:]': set(),
-            '- [kapsam: frontend, ui] UI kuralı': {'frontend', 'ui'},
-            '- scope: mobile Mobil': {'mobile'},
+        cases = {'- Genel kural': set(), '- [scope: global] Genel': set(), '- [kapsam: herkes, all] Genel': set(),
+            '- x kapsam: genel': set(), '- [scope: ]': set(), '- [scope:]': set(),
+            '- [kapsam: frontend, ui] UI kuralı': {'frontend', 'ui'}, '- scope: mobile Mobil': {'mobile'},
             '- [Scope:  Backend ] x': {'backend'},
             '- [kapsam: a,b] ve [scope: c] ve scope: d, e': {'a', 'b', 'c', 'd', 'e'},
-            '- [KAPSAM: İstanbul] x': {'istanbul'},
-            '- [scope: a\n b, c] x': {'a\n b', 'c'},
-            '- [scope: a[b] x': {'a'},
-            '- myscope: a': set(),
-            '- x kapsam: Şirket': {'sirket'},
-            '- x KAPSAM: ÜRETİM-HATTI': {'uretim-hatti'},
-            '- x scope: Özel, Çalışma': {'ozel', 'calisma'},
-            '- x kapsam: Ğ2_proje': {'g2_proje'},
-            unicodedata.normalize('NFD', '- x kapsam: İnşaat'): {'insaat'},
-            '- x kapsam: ali.veli': {'ali.veli'},
-            '- x kapsam: backend.': {'backend'},
-            '- x [kapsam: Şirket] y': {'sirket'},
-        }
+            '- [KAPSAM: İstanbul] x': {'istanbul'}, '- [scope: a\n b, c] x': {'a\n b', 'c'}, '- [scope: a[b] x': {'a'},
+            '- myscope: a': set(), '- x kapsam: Şirket': {'sirket'}, '- x KAPSAM: ÜRETİM-HATTI': {'uretim-hatti'},
+            '- x scope: Özel, Çalışma': {'ozel', 'calisma'}, '- x kapsam: Ğ2_proje': {'g2_proje'},
+            unicodedata.normalize('NFD', '- x kapsam: İnşaat'): {'insaat'}, '- x kapsam: ali.veli': {'ali.veli'},
+            '- x kapsam: backend.': {'backend'}, '- x [kapsam: Şirket] y': {'sirket'}, }
         for text, scopes in cases.items():
-            with self.subTest(text=text):
-                self.assertEqual(companion.rule_scopes(text), scopes)
+            with self.subTest(text=text): self.assertEqual(companion.rule_scopes(text), scopes)
         self.assertEqual(companion.SCOPE_TAG.sub('', '- kural kapsam: Şirket'), '- kural ')
         self.assertEqual(companion.SCOPE_TAG.sub('', '- [scope: a, b] kural'), '-  kural')
-
     def test_scope_tag_scans_stay_linear(self):
         for text in ('[scope: ' * 10000, '- [kapsam:' + ' ' * 40000, '- [scope: a' + '[' * 20000,
                      '- ' + '[scope: x ' * 8000 + ']', '- kapsam: ' + 'ş, ' * 20000, '- kapsam: ' + 'ş.' * 20000 + '!',
@@ -346,7 +270,6 @@ class CheckpointHeadingScanTest(unittest.TestCase):
         card, elapsed = timed(companion.own_handoff_card, text, 'abcdef12')
         self.assertLess(elapsed, FAST)
         self.assertEqual(card, '## 2026-11-01 10:00 · iş · abcdef12\nOWN\n')
-
     def test_many_headings_stay_linear(self):
         for sep in ('\n', '\r', '\u2028', '\x0c', '\x85'):
             filler = '## a\n' * 100000 if sep == '\n' else f'## 2026-12-01 10:00 · iş{sep}' * 8000
@@ -367,38 +290,26 @@ class RulesOpeningTest(unittest.TestCase):
         self.vault = root / 'vault'
         (self.vault / COMPANION).mkdir(parents=True)
         self.store = engine.MemoryStore(root / 'runtime', self.vault)
-        self.bodies = {
-            'Core.md': '# Kimlik\nIDENTITY_CANARY\n',
+        self.bodies = {'Core.md': '# Kimlik\nIDENTITY_CANARY\n',
             'Last-Session.md': '# Son oturum\n' + 'Devir kartı satırı.\n' * 120,
             'Threads.md': '# Threads\n## Active Threads\n' + 'Aktif konu satırı.\n' * 200,
-            'Journal.md': '# Journal\n## 2026-10-16\nJOURNAL_CANARY\n',
-        }
-
+            'Journal.md': '# Journal\n## 2026-10-16\nJOURNAL_CANARY\n', }
     def put(self, source, body, **fields):
         # A rewrite replaces the record, as sync does: a stale copy would add a notice line.
         (self.vault / source).parent.mkdir(parents=True, exist_ok=True)
         (self.vault / source).write_text(body, encoding='utf-8', newline='\n')
-        with self.store._connect() as db:
-            db.execute('DELETE FROM records WHERE id=?', (source,))
+        with self.store._connect() as db: db.execute('DELETE FROM records WHERE id=?', (source,))
         self.store.ingest({'id': source, 'kind': 'note', 'status': 'active', 'text': body,
                            'source': source, 'updated_at': '2026-10-16T10:00:00Z', **fields})
-
-    def write(self, name, body):
-        self.put(f'{COMPANION}/{name}', body)
-
+    def write(self, name, body): self.put(f'{COMPANION}/{name}', body)
     def seed(self, rules, others=()):
-        for name, body in {**self.bodies, **dict(others), 'Kurallar.md': rules}.items():
-            self.write(name, body)
-
+        for name, body in {**self.bodies, **dict(others), 'Kurallar.md': rules}.items(): self.write(name, body)
     def opening(self, budget, harness='claude', **options):
         return companion.context(self.store, budget, '0' * 24, harness, **options)
-
     def snapshot(self, budget):
         return self.store.source_snapshot(list(companion.NAMES), budget_chars=budget, source_directory=COMPANION)
-
     def text(self, snapshot, name):
         return next(r['text'] for r in snapshot['records'] if r['source'].endswith('/' + name))
-
     def test_stale_diagnostic_is_specific_to_eligible_rules(self):
         self.write('Threads.md', '# Threads\nold\n')
         (self.vault / COMPANION / 'Threads.md').write_text('changed', encoding='utf-8')
@@ -420,7 +331,6 @@ class RulesOpeningTest(unittest.TestCase):
                 finally:
                     with self.store._connect() as db:
                         db.execute('UPDATE records SET payload=? WHERE id=?', (original, rules))
-
     def test_every_rule_sentence_arrives_before_any_reason(self):
         self.seed(KURALLAR, OTHERS)
         source = (self.vault / COMPANION / 'Kurallar.md').read_bytes()
@@ -430,20 +340,15 @@ class RulesOpeningTest(unittest.TestCase):
                 self.assertLessEqual(len(text), budget)
                 self.assertLessEqual(companion.client_size('claude', text), companion.CLIENT_TEXT_LIMITS['claude'][0])
                 shown = section(text, 'Kurallar.md')
-                for rule in RULES:
-                    self.assertIn(norm(rule.split('**neden:**')[0]), norm(shown))
+                for rule in RULES: self.assertIn(norm(rule.split('**neden:**')[0]), norm(shown))
                 self.assertIn('[18 rule reasons (**neden:**) omitted to fit the opening; read source]', shown)
-                self.assertNotIn('Kullanıcı bu tarihte', shown)
-                self.assertNotIn('60 satır', shown)
-                self.assertNotIn('Nasıl büyür', shown)
-                self.assertIn(companion.V2_WINDOW_NOTE, shown)
-                self.assertIn('# Echo Kuralları', shown)
+                for s in ('Kullanıcı bu tarihte', '60 satır', 'Nasıl büyür'): self.assertNotIn(s, shown)
+                for s in (companion.V2_WINDOW_NOTE, '# Echo Kuralları'): self.assertIn(s, shown)
                 self.assertIn('HANDOFF_CANARY', text)
         self.assertEqual((self.vault / COMPANION / 'Kurallar.md').read_bytes(), source)
         short = '# Kurallar\n\n' + ''.join(RULES[:2])
         self.write('Kurallar.md', short)
         self.assertEqual(norm(section(self.opening(12000, 'codex'), 'Kurallar.md')), norm(short))
-
     def test_bom_first_rule_obeys_project_scope_in_opening(self):
         sync = SyncEngine(self.vault, self.store.state_dir)
         path = self.vault / COMPANION / 'Kurallar.md'
@@ -458,26 +363,20 @@ class RulesOpeningTest(unittest.TestCase):
                     text = companion.context(sync.store, 12000, '0' * 24, 'codex', rules_project=project)
                     self.assertEqual(norm(section(text, 'Kurallar.md')), norm(expected))
                 self.assertEqual(path.read_bytes(), original)
-
     def test_project_owned_rules_keep_prose_scope_notes(self):
         self.seed('# Kurallar\n\n- **genel:** Her zaman kisa yaz.\n- [scope: beta] Sadece beta kurali.\n')
         self.put('projects/alpha/Kurallar.md', '# Alpha Kurallari\n\n'
                  '- **2026-10-11 · API kurali:** Istekleri kuyruga al. Kapsam: Faz 2.\n'
                  '- **2026-10-12 · Pencere kurali:** Kisa pencere kullan. Scope: staging.\n')
         text = self.opening(9500, rules_project='alpha')
-        self.assertIn('[projects/alpha/Kurallar.md]', text)
-        self.assertIn('API kurali', text)
-        self.assertIn('Pencere kurali', text)
+        for s in ('[projects/alpha/Kurallar.md]', 'API kurali', 'Pencere kurali'): self.assertIn(s, text)
         self.assertNotIn('Sadece beta kurali', text)
         self.assertIn('Her zaman kisa yaz', text)
-
     def test_opening_keeps_turkish_scoped_rules_in_their_own_project(self):
-        self.seed('# Kurallar\n'
-                  '- SIRKET-MARKER fatura her ay 5inde kesilir kapsam: Şirket\n'
+        self.seed('# Kurallar\n' '- SIRKET-MARKER fatura her ay 5inde kesilir kapsam: Şirket\n'
                   '- INSAAT-MARKER iskele siparişi cuma verilir kapsam: İnşaat\n'
                   '- OZEL-MARKER rapor PDF olsun scope: Özel, Çalışma\n'
-                  '- ASCII-MARKER yalnız muhasebe kapsam: Muhasebe\n'
-                  '- GLOBAL-MARKER herkes için\n')
+                  '- ASCII-MARKER yalnız muhasebe kapsam: Muhasebe\n' '- GLOBAL-MARKER herkes için\n')
         scoped = {'SIRKET', 'INSAAT', 'OZEL', 'ASCII'}
         for project, own in (('Muhasebe', {'ASCII'}), ('Şirket', {'SIRKET'}), ('şirket', {'SIRKET'}),
                              ('Sirket', {'SIRKET'}), ('İnşaat', {'INSAAT'}), ('insaat', {'INSAAT'}),
@@ -486,7 +385,6 @@ class RulesOpeningTest(unittest.TestCase):
                 text = self.opening(8000, project=project)
                 self.assertIn('GLOBAL-MARKER', text)
                 self.assertEqual({name for name in scoped if name + '-MARKER' in text}, own)
-
     def test_crlf_files_open_like_lf_ones(self):
         v2 = '# Kurallar\n\nİlk 60 satır her oturumda yüklenir.\n\n- RULE_ONE asla silme.\n- RULE_TWO önce sor.\n'
         latest = companion.LATEST_RULES + '\n' + rules_file(6000)[0]
@@ -503,10 +401,8 @@ class RulesOpeningTest(unittest.TestCase):
                 self.assertEqual(*map(without_hook_clock, shown))
                 if rules == v2:
                     text = section(shown[1], 'Kurallar.md')
-                    self.assertIn('RULE_ONE', text)
-                    self.assertIn('RULE_TWO', text)
+                    for s in ('RULE_ONE', 'RULE_TWO'): self.assertIn(s, text)
                     self.assertNotIn('60 satır', text)
-
     def test_a_long_rule_file_keeps_its_head_and_its_tail(self):
         rules, count = rules_file(45600)
         self.seed(rules)
@@ -524,7 +420,6 @@ class RulesOpeningTest(unittest.TestCase):
         kept = self.text(self.snapshot(30000), 'Journal.md')
         self.assertTrue(kept.startswith('[truncated]\n'))
         self.assertTrue(kept.endswith('NEWEST_JOURNAL_LINE\n'))
-
     def test_opening_report_matches_final_hygiene_budget(self):
         # The clipped notice consumes opening budget. The report and its notice must
         # describe the final render, not the pre-notice allocation (#689).
@@ -541,40 +436,33 @@ class RulesOpeningTest(unittest.TestCase):
                 self.assertEqual(companion.rules_opening(self.store, budget), rules)
                 expected = companion.clip(rules_file(45600)[0], rules['share'], both=True, tail=True)
                 self.assertEqual(section(text, 'Kurallar.md'), expected)
-
     def test_doctor_reads_what_every_project_opening_shares_once(self):
         # #893: doctor measures each project's rules with SessionStart's own context(). The
         # knowledge map and the unqueried retrieval in it are the same for every project, so
         # each distinct read reaches the store once, and the report is the unshared one.
         self.seed('# Rules\n- Short global rule.\n')
         self.put('knowledge/index.md', '# Index\n- [[Kart]]\n')
-        for n in range(4):
-            self.put(f'projects/p{n}/Kurallar.md', rules_file(2000 + 5000 * n)[0])
+        for n in range(4): self.put(f'projects/p{n}/Kurallar.md', rules_file(2000 + 5000 * n)[0])
         with mock.patch.object(companion, '_SharedOpeningStore', lambda store: store):
             unshared = companion.project_rules_opening(self.store, 5000)
         self.assertEqual([e['source'] for e in unshared], [f'projects/p{n}/Kurallar.md' for n in (1, 2, 3)])
         calls = []
         for name in ('snapshot_context', 'due_tasks_context', 'source_snapshot'):
             real = getattr(self.store, name)
-
             def counted(*args, _name=name, _real=real, **kwargs):
-                if kwargs.get('text_transform') is None:
-                    calls.append((_name, repr(args), repr(sorted(kwargs.items()))))
+                if kwargs.get('text_transform') is None: calls.append((_name, repr(args), repr(sorted(kwargs.items()))))
                 return _real(*args, **kwargs)
             setattr(self.store, name, counted)
         self.assertEqual(companion.project_rules_opening(self.store, 5000), unshared)
         self.assertIn('knowledge', ''.join(call[1] + call[2] for call in calls))
         self.assertEqual(len(calls), len(set(calls)), calls)
-
     def test_a_superseded_note_does_not_read_the_index_again_for_every_project(self):
         # Once one note supersedes another, finding the retired notes reads every record.
         self.seed('# Rules\n- Short global rule.\n')
         self.put('notes/eski.md', '# Eski karar\n')
         self.put('notes/yeni.md', '# Yeni karar\n', supersedes=['notes/eski.md'])
-
         def reads(projects):
-            for n in range(projects):
-                self.put(f'projects/p{n}/Kurallar.md', rules_file(7000)[0])
+            for n in range(projects): self.put(f'projects/p{n}/Kurallar.md', rules_file(7000)[0])
             with mock.patch.object(companion, '_SharedOpeningStore', lambda store: store):
                 unshared = companion.project_rules_opening(self.store, 5000)
             with mock.patch.object(type(self.store), '_records', autospec=True, side_effect=type(self.store)._records) as read:
@@ -584,19 +472,16 @@ class RulesOpeningTest(unittest.TestCase):
         few = reads(2)
         self.assertGreater(few, 0)
         self.assertEqual(reads(6), few)
-
     def test_doctor_says_how_many_project_rule_files_it_left_unmeasured(self):
         # #893: doctor measures at most max_projects project rule files per call; the cut is
         # reported (JSON counts and one --human line) instead of being silent.
         self.write('Kurallar.md', '# Rules\n- Short global rule.\n')
-        for n in range(3):
-            self.put(f'projects/p{n}/Kurallar.md', rules_file(16000)[0])
+        for n in range(3): self.put(f'projects/p{n}/Kurallar.md', rules_file(16000)[0])
         for cap, checked in ((2, 2), (50, 3)):
             with self.subTest(cap=cap):
                 scanned = {}
                 results = companion.project_rules_opening(self.store, 5000, max_projects=cap, report=scanned)
-                self.assertEqual(scanned, {'checked': checked, 'total': 3})
-                self.assertEqual(len(results), checked)
+                self.assertEqual((scanned, len(results)), ({'checked': checked, 'total': 3}, checked))
         spec = importlib.util.spec_from_file_location('beyin_entry_rules', ROOT / 'scripts/beyin_entry.py')
         entry = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(entry)
@@ -606,7 +491,6 @@ class RulesOpeningTest(unittest.TestCase):
         opening.update(project_rules_checked=57)
         self.assertNotIn('Proje Kurallar.md ölçümü', entry.human_result(
             {'status': 'ok', 'companion_rules_opening': opening}, 'doctor'))
-
     def test_recap_over_limit_scan_keeps_warning_when_project_rules_are_cut(self):
         self.write('Kurallar.md', '# Rules\n- Short global rule.\n')
         for n in range(3):
@@ -615,22 +499,18 @@ class RulesOpeningTest(unittest.TestCase):
             items, incomplete = recap._collect_over_limit_files(
                 self.vault, self.store.state_dir, self.store, lambda p: True, **options)
             self.assertEqual(([item['path'] for item in items], bool(incomplete)), expected)
-
     def measured(self, **options):
         scanned = {}
         results = companion.project_rules_opening(self.store, 5000, report=scanned, **options)
         return sorted((e['project'], e['source'], e['status']) for e in results), (scanned['checked'], scanned['total'])
-
     def test_doctor_measures_a_scope_named_project_folder_once(self):
         self.write('Kurallar.md', '# Rules\n- Short global rule.\n')
         sources = ['projects/p01/Kurallar.md', 'projects/p02/Kurallar.md']
-        for source in sources:
-            self.put(source, rules_file(16000)[0])
+        for source in sources: self.put(source, rules_file(16000)[0])
         (self.vault / '.beyin-projects.json').write_text(
             json.dumps({'folders': {'projects/p01': 'Birinci Proje'}}), encoding='utf-8')
         self.assertEqual(self.measured(max_projects=2), (
             [('Birinci Proje', sources[0], 'clipped'), ('p02', sources[1], 'clipped')], (2, 2)))
-
     def test_doctor_measures_the_folder_name_that_opens_with_less_room(self):
         self.write('Kurallar.md', '# Rules\n' + ''.join(
             f'- Proje kuralı {i}: uzun bir yönetim kuralı. [scope: p01]\n' for i in range(1, 120)))
@@ -649,7 +529,6 @@ class RulesOpeningTest(unittest.TestCase):
             self.opening(5000, project=name, report=opening)
             shares[name] = [r['clipped'] for r in opening.get('project_rules', []) if r['source'] == source]
         self.assertEqual(shares, {'Birinci Proje': [False], 'p01': [True]})
-
     def test_doctor_keeps_folders_that_differ_by_dotless_i_apart(self):
         self.write('Kurallar.md', '# Rules\n- Short global rule.\n')
         sources = ['projects/kir/Kurallar.md', 'projects/kır/Kurallar.md']
@@ -657,15 +536,11 @@ class RulesOpeningTest(unittest.TestCase):
         folders[0].mkdir(parents=True)
         try:
             folders[1].mkdir()
-        except FileExistsError:
-            self.skipTest('file system treats ı and i as the same letter')
-        if os.path.samefile(*folders):
-            self.skipTest('file system treats ı and i as the same letter')
-        for source in sources:
-            self.put(source, rules_file(16000)[0])
+        except FileExistsError: self.skipTest('file system treats ı and i as the same letter')
+        if os.path.samefile(*folders): self.skipTest('file system treats ı and i as the same letter')
+        for source in sources: self.put(source, rules_file(16000)[0])
         self.assertEqual(self.measured(), (
             sorted([('kir', sources[0], 'clipped'), ('kır', sources[1], 'clipped')]), (2, 2)))
-
     def test_rules_notice_keeps_long_receipt_within_total_budget(self):
         self.seed(rules_file(45600)[0])
         receipt = 'Receipt (historical):\n' + 'x' * 3000
@@ -688,36 +563,26 @@ class InstalledOpeningTest(unittest.TestCase):
                                  BEYIN_UPDATES_OFF='1', PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8')
         installed = install_here(self.vault, self.state, self.env, cwd=self.vault, text=True, repeated=False)
         self.assertEqual(installed.returncode, 0, installed.stderr)
-
     def run_cli(self, script, *args, payload=None, run=run_here):
         result = run(script, args, self.vault, self.env, payload)
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout.decode('utf-8')
-
-    def beyin(self, *args, **options):
-        return self.run_cli(self.vault / 'beyin.py', *args, **options)
-
+    def beyin(self, *args, **options): return self.run_cli(self.vault / 'beyin.py', *args, **options)
     def doctor(self, part='companion_rules_opening', **options):
         return json.loads(self.beyin('doctor', '--json', **options))[part]
-
     def rules(self, text, folder=COMPANION, sync=True):
         path = self.vault / folder / 'Kurallar.md'
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding='utf-8', newline='\n')
-        if sync:
-            self.beyin('sync')
-
+        if sync: self.beyin('sync')
     def session_start(self, cwd=None, **options):
         payload = {'hook_event_name': 'SessionStart', 'session_id': 'issue-374', 'source': 'startup',
                    'cwd': str(cwd or self.vault)}
         output = json.loads(self.run_cli(self.vault / '.claude/scripts/beyin_v3_hook.py', '--vault', self.vault,
                                          '--state', self.state, '--harness', 'claude', payload=payload, **options))
         return output['hookSpecificOutput']['additionalContext']
-
-    def tree(self):
-        return {str(path): hashlib.sha256(path.read_bytes()).hexdigest()
+    def tree(self): return {str(path): hashlib.sha256(path.read_bytes()).hexdigest()
                 for root in (self.vault, self.state) for path in sorted(root.rglob('*')) if path.is_file()}
-
     def test_doctor_distinguishes_stale_rules_without_writing_or_disclosing_text(self):
         self.rules('# Rules\n- Initial rule.\n')
         self.rules('# Rules\n- STALE_PRIVATE_CANARY.\n', sync=False)
@@ -730,7 +595,6 @@ class InstalledOpeningTest(unittest.TestCase):
         self.assertNotIn('STALE_PRIVATE_CANARY', self.session_start())
         self.beyin('sync')
         self.assertEqual(self.doctor()['status'], 'ok')
-
     def test_pinned_rules_remain_visible_when_rules_clipped(self):
         text, count = rules_file(25000)
         text = text.replace('- R0200 ', '- R0200 <!-- beyin:pin --> ')
@@ -739,8 +603,7 @@ class InstalledOpeningTest(unittest.TestCase):
         self.assertLessEqual(len(context), 8000)
         self.assertLessEqual(len(context.encode('utf-16-le')) // 2, 10000)
         shown = section(context, 'Kurallar.md')
-        self.assertIn('R0200', shown)
-        self.assertIn('<!-- beyin:pin -->', shown)
+        for s in ('R0200', '<!-- beyin:pin -->'): self.assertIn(s, shown)
         # The marker counts only the rules really left out: the pinned one is shown (#890).
         first, last, omitted, total = map(int, MARKER.search(shown).groups())
         self.assertTrue(first < 200 < last, (first, last))
@@ -748,7 +611,6 @@ class InstalledOpeningTest(unittest.TestCase):
         report = self.doctor()
         self.assertEqual(report['omitted_rules'], {'first': first, 'last': last, 'count': omitted, 'total': total})
         self.assertNotIn('pinned_omitted', report)
-
     def test_doctor_reports_pins_past_their_cap_for_main_and_project_rules(self):
         # Pinning every rule cannot bring the clipping back (#890): pins take at most half
         # the rule room, the rest clip as usual and doctor counts them.
@@ -762,8 +624,7 @@ class InstalledOpeningTest(unittest.TestCase):
         report = self.doctor()
         human = self.beyin('doctor', '--human')
         self.assertEqual(self.tree(), before, 'doctor must not write')
-        self.assertEqual(report['status'], 'clipped')
-        self.assertEqual(report['pinned_omitted'], report['omitted_rules']['count'])
+        self.assertEqual((report['status'], report['pinned_omitted']), ('clipped', report['omitted_rules']['count']))
         self.assertIn(f'Sabitlenmiş (beyin:pin) {report["pinned_omitted"]} kural açılış payına sığmıyor (bilgi)', human)
         project = report['project_rules'][0]
         self.assertEqual((project['source'], project['status']), ('projects/alpha/Kurallar.md', 'clipped'))
@@ -771,7 +632,6 @@ class InstalledOpeningTest(unittest.TestCase):
         self.assertNotIn('ile işaretleyebilirsiniz', human)
         self.assertIn(f'Sabitlenmiş (beyin:pin) {project["pinned_omitted"]} kural açılış payına sığmıyor '
                       '(projects/alpha/Kurallar.md) (bilgi)', human)
-
     def test_latest_rule_order_preserves_complete_newest_items(self):
         raw, count = rules_file(15600)
         self.rules('<!-- beyin:rules-order=latest -->\n' + raw)
@@ -784,7 +644,6 @@ class InstalledOpeningTest(unittest.TestCase):
         self.assertEqual(numbers, list(range(last + 1, count + 1)))
         self.assertTrue(numbers)
         self.assertNotIn('beyin:rules-order', shown)
-
     def test_doctor_names_the_opening_ceiling_and_writes_nothing(self):
         text, count = rules_file(45600)
         self.rules(text)
@@ -803,10 +662,9 @@ class InstalledOpeningTest(unittest.TestCase):
         self.assertEqual((report['status'], report['budget'], report['harness']), ('clipped', 8000, 'claude'))
         self.assertEqual(report['omitted_rules'], {'first': first, 'last': last, 'count': omitted, 'total': total})
         self.assertEqual(report['measurement'], 'reference_opening')
-        self.assertIn('Oturuma özel bildirimler gerçek açılışta bu payı azaltabilir.', human)
-        self.assertIn(f'Gösterilmeyen kural sıraları {first}-{last} ({omitted}/{total}).', human)
-        self.assertIn('Kurallar-Detay.md', human)
-        self.assertIn('<!-- beyin:pin -->', human)
+        for s in ('Oturuma özel bildirimler gerçek açılışta bu payı azaltabilir.',
+                  f'Gösterilmeyen kural sıraları {first}-{last} ({omitted}/{total}).', 'Kurallar-Detay.md',
+                  '<!-- beyin:pin -->'): self.assertIn(s, human)
         self.assertIn(f'Kurallar.md açılışta kırpılıyor: kural metni {report["chars"]} karakter; '
                       f'Claude Code açılışı bu ayarlarla (8000 karakter) en fazla {report["share"]} karakterini tam gösterir',
                       human)
@@ -821,7 +679,6 @@ class InstalledOpeningTest(unittest.TestCase):
         self.assertNotIn('Memory hygiene: Kurallar.md opens clipped', whole_context)
         self.assertEqual(self.doctor()['status'], 'ok')
         self.assertNotIn('Kurallar.md açılışta kırpılıyor', self.beyin('doctor', '--human'))
-
     def test_doctor_reports_clipped_and_stale_project_rules_without_disclosing_private(self):
         self.rules('# Rules\n- Short global rule.\n')
         self.rules('---\nvisibility: private\n---\n' + rules_file(16000)[0], 'projects/gizli')
@@ -840,8 +697,7 @@ class InstalledOpeningTest(unittest.TestCase):
         self.assertEqual((report['project_rules_checked'], report['project_rules_total']), (1, 1))
         self.assertNotIn('Proje Kurallar.md ölçümü', human)
         self.assertNotIn('gizli', raw)
-        self.assertIn('projects/alpha/Kurallar.md', human)
-        self.assertIn('Proje Kurallar.md açılışta kırpılıyor', human)
+        for s in ('projects/alpha/Kurallar.md', 'Proje Kurallar.md açılışta kırpılıyor'): self.assertIn(s, human)
         self.rules('# Rules\n- STALE_PROJECT_CANARY.\n', 'projects/alpha', sync=False)
         stale_raw = self.beyin('doctor', '--json')
         self.assertNotIn('STALE_PROJECT_CANARY', stale_raw)
@@ -849,26 +705,19 @@ class InstalledOpeningTest(unittest.TestCase):
         self.assertEqual([(e['project'], e['status']) for e in stale_entries], [('alpha', 'stale')])
         self.rules('# Rules\n- Short project rule.\n', 'projects/alpha')
         self.assertNotIn('project_rules', self.doctor())
-
     def test_doctor_reports_project_rules_under_the_parent_folder_real_spelling(self):
         # On a case-insensitive file system (macOS, Windows) `projects` opens `Projects/` and
         # `Projeler` opens `projeler/`; doctor must still use the spelling SessionStart labels
         # the rules with (#893).
         self.rules('# Rules\n- Short global rule.\n')
         folders = 'Projects/alpha', 'projeler/beta'
-        for folder in folders:
-            self.rules(rules_file(16000)[0], folder)
+        for folder in folders: self.rules(rules_file(16000)[0], folder)
         expected = sorted(f'{folder}/Kurallar.md' for folder in folders)
-        for source in expected:
-            self.assertIn(f'[{source}]', self.session_start(cwd=self.vault / Path(source).parent))
-
-        def project_rules():
-            return sorted((e['source'], e['status']) for e in self.doctor().get('project_rules') or [])
+        for source in expected: self.assertIn(f'[{source}]', self.session_start(cwd=self.vault / Path(source).parent))
+        def project_rules(): return sorted((e['source'], e['status']) for e in self.doctor().get('project_rules') or [])
         self.assertEqual(project_rules(), [(source, 'clipped') for source in expected])
-        for folder in folders:
-            self.rules('# Rules\n- STALE_PROJECT_CANARY.\n', folder, sync=False)
+        for folder in folders: self.rules('# Rules\n- STALE_PROJECT_CANARY.\n', folder, sync=False)
         self.assertEqual(project_rules(), [(source, 'stale') for source in expected])
-
     def test_doctor_reports_companion_opening_and_warns_when_identity_is_short(self):
         # #916: when Kurallar + Last-Session + Threads fill the opening budget, Journal.md drops to
         # an omission pointer (not a half heading) and doctor reports it. Core.md keeps its floor
@@ -891,8 +740,7 @@ class InstalledOpeningTest(unittest.TestCase):
         human = self.beyin('doctor', '--human')
         self.assertEqual(self.tree(), before, 'doctor must not write')
         opening = json.loads(raw)['companion_opening']
-        self.assertEqual(opening['status'], 'clipped')
-        self.assertEqual(opening['identity'], 'Core.md')
+        self.assertEqual((opening['status'], opening['identity']), ('clipped', 'Core.md'))
         self.assertTrue(opening['files']['Core.md']['clipped'])
         self.assertFalse(opening['files']['Core.md']['omitted'])
         self.assertGreaterEqual(opening['files']['Core.md']['source_chars'], opening['identity_warn_share'])

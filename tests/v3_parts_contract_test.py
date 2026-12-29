@@ -1,5 +1,4 @@
 """Part registry contract (docs/v3/PARTS.md).
-
 The registry is data: it must match what a real install, a hook turn and the worker write into a
 vault, the existing exclusion mechanism and the documented table. `beyin.py parts` only reads.
 """
@@ -13,10 +12,8 @@ import sys
 import tempfile
 import unicodedata
 import unittest
-
 from v3_in_process import install_here, run_here
 from v3_package_helpers import (INSTALLER, ROOT, ScratchDirectory, inherited_env, isolated_env, run_installer)
-
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3  # noqa: E402
 import beyin_v3_companion as companion  # noqa: E402
@@ -28,12 +25,10 @@ from parts_area import owners, part_for  # noqa: E402
 import beyin_v3_preferences as preferences  # noqa: E402
 import beyin_v3_skills as skills  # noqa: E402
 import beyin_v3_update as updater  # noqa: E402
-
 SPEC = importlib.util.spec_from_file_location('parts_contract_installer', INSTALLER)
 INSTALL = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(INSTALL)
 BY_ID = {part['id']: part for part in parts.PARTS}
-
 
 def tree(root):
     """Vault-relative NFC path -> digest for files, symlinks and empty folders (a folder ends in /)."""
@@ -42,19 +37,14 @@ def tree(root):
         for name in dirs + files:
             path = Path(folder) / name
             rel = unicodedata.normalize('NFC', path.relative_to(root).as_posix())
-            if path.is_symlink():
-                found[rel] = 'link:' + os.readlink(path)
-            elif path.is_file():
-                found[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
+            if path.is_symlink(): found[rel] = 'link:' + os.readlink(path)
+            elif path.is_file(): found[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
             elif not any(path.iterdir()):
                 found[rel + '/'] = 'folder'
     return found
 
-
-def switched_off(names):
-    return {part['id'] for part in parts.PARTS if part['switch'] == 'exclusion'
+def switched_off(names): return {part['id'] for part in parts.PARTS if part['switch'] == 'exclusion'
             and (part['id'] in names or part['group'] in names)}
-
 
 class RegistryTest(unittest.TestCase):
     def test_ids_kinds_and_switches(self):
@@ -70,7 +60,6 @@ class RegistryTest(unittest.TestCase):
                                                'seed/companion', 'jobs/skill-mirror', 'jobs/receipt-gate'))
         entries = [entry for part in parts.PARTS for entry in part['paths']]
         self.assertEqual(len(entries), len(set(entries)), 'two parts declare the same path')
-
     def test_registry_is_the_exclusion_mechanism_not_a_copy(self):
         # Every excludable name is a part or a group; every exclusion part is reachable by one.
         groups = {part['group'] for part in parts.PARTS if part['group']}
@@ -92,8 +81,7 @@ class RegistryTest(unittest.TestCase):
                     if not entry.endswith('/'):
                         self.assertTrue(managed.is_component_excluded(entry + '.bak', {name}))
                         self.assertEqual(owners(entry + '.bak'), [], entry)
-            else:
-                self.assertIn(name, groups, 'an excludable path without a part: ' + name)
+            else: self.assertIn(name, groups, 'an excludable path without a part: ' + name)
         planned = launchers.plan_launchers(Path(tempfile.gettempdir()), Path(tempfile.gettempdir()))
         self.assertTrue(set(planned) <= set(parts.LAUNCHERS), planned)
         # Excluding a name removes exactly the installed files of the parts it switches off.
@@ -104,12 +92,10 @@ class RegistryTest(unittest.TestCase):
             for part in parts.PARTS:
                 for entry in part['paths']:
                     sample = entry + 'SKILL.md' if entry.endswith('/') else entry
-                    if part['id'] in regions or owners(sample) != [part['id']]:
-                        continue
+                    if part['id'] in regions or owners(sample) != [part['id']]: continue
                     with self.subTest(name=name, path=sample):
                         self.assertEqual(managed.is_component_excluded(sample, {name}),
                                          part['id'] in switched_off({name}))
-
     def test_seed_and_skill_names_follow_their_sources(self):
         self.assertEqual(parts.PERSON_TEMPLATE, INSTALL.PERSON_TEMPLATE_PATH)
         self.assertEqual(beyin_v3.MemoryStore.PERSON_TEMPLATE, INSTALL.PERSON_TEMPLATE_PATH)
@@ -117,7 +103,6 @@ class RegistryTest(unittest.TestCase):
         self.assertEqual(set(parts.COMPANION_STARTERS), set(companion.STARTERS))
         self.assertEqual(parts.SKILLS, INSTALL.STARTER_SKILLS + tuple(name for name, _ in INSTALL.EMBEDDED_SKILLS))
         self.assertEqual(parts.LEGACY_RUNNERS, INSTALL.LEGACY_RUNNERS)
-
     def test_ownership_of_single_paths(self):
         cases = {'.claude/scripts/beyin_v3_hook.py': 'core/runtime',
                  '.claude/scripts/beyin_v3_hermes_compat.py': 'adapters/hermes',
@@ -130,18 +115,14 @@ class RegistryTest(unittest.TestCase):
                  '.claude/hooks/session-start.sh': 'legacy/v2-runners'}
         cases.update({'daily/v3/2026-12-13.md': 'jobs/receipt-gate', 'knowledge/v3/outcomes.md': 'jobs/receipt-gate',
                       'daily/2026-12-13.md': None, 'receipts/manual.md': None})
-        for path, expected in cases.items():
-            self.assertEqual(part_for(path), expected, path)
-
+        for path, expected in cases.items(): self.assertEqual(part_for(path), expected, path)
     def test_documented_table_lists_the_registry(self):
         text = (ROOT / 'docs/v3/PARTS.md').read_text(encoding='utf-8')
         table = re.search(r'<!-- parts-table:start -->\n(.*?)<!-- parts-table:end -->', text, re.S).group(1)
         rows = re.findall(r'(?m)^\| `([^`]+)` \| .* \| ([^|]+) \|$', table)
         self.assertEqual(rows, [(part['id'], parts.switch_text(part)) for part in parts.PARTS])
-
     def test_new_module_travels_with_old_updaters(self):
         self.assertTrue(updater.allowed('template/.claude/scripts/beyin_v3_parts.py'))
-
 
 class SourceCommandTest(unittest.TestCase):
     def setUp(self):
@@ -151,21 +132,18 @@ class SourceCommandTest(unittest.TestCase):
         self.vault = self.base / 'vault'
         self.vault.mkdir()
         self.env = inherited_env(**isolated_env(self.base / 'home'))
-
     def parts_json(self):
         done = run_here(ROOT / 'scripts/beyin_v3.py', ['--vault', self.vault, '--state', self.base / 'missing',
                                                        'parts'], self.vault, self.env)
         self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
         return json.loads(done.stdout)
-
     def test_runs_without_state_and_reports_broken_switch_files(self):
         self.assertEqual({part['state'] for part in self.parts_json()['parts']}, {'on'})
         for content in ('{"excluded_components": ["nope"]}', '{bozuk', '﻿["skills"'):
             (self.vault / '.beyin-exclusions.json').write_text(content, encoding='utf-8', newline='\n')
             (self.vault / '.beyin-person-template.json').write_text(content, encoding='utf-8', newline='\n')
             result = self.parts_json()
-            self.assertIn('exclusions_error', result)
-            self.assertIn('person_template_error', result)
+            for s in ('exclusions_error', 'person_template_error'): self.assertIn(s, result)
             unknown = {part['id'] for part in result['parts'] if part['state'] == 'unknown'}
             self.assertEqual(unknown, switched_off(exclusions.EXCLUDABLE_COMPONENTS) | {'seed/person-template'})
             human = parts.format_human(result)
@@ -173,7 +151,6 @@ class SourceCommandTest(unittest.TestCase):
             self.assertRegex(human, r'bilinmiyor +adapters/hermes ')
         self.assertFalse((self.base / 'missing').exists())
         self.assertEqual(sorted(os.listdir(self.vault)), ['.beyin-exclusions.json', '.beyin-person-template.json'])
-
 
 class InstalledVaultTest(unittest.TestCase):
     def setUp(self):
@@ -183,12 +160,10 @@ class InstalledVaultTest(unittest.TestCase):
         self.vault, self.state = self.base / 'Örnek Kasa', self.base / 'state'
         self.vault.mkdir()
         self.env = inherited_env(**isolated_env(self.base / 'home'))
-
     def write(self, name, text):
         path = self.vault / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding='utf-8', newline='\n')
-
     def install_and_run_hooks(self, *flags):
         done = run_installer(self.vault, self.state, self.env, *flags, bytecode=False)
         self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
@@ -206,35 +181,29 @@ class InstalledVaultTest(unittest.TestCase):
         drained = json.loads(done.stdout)
         self.assertGreaterEqual(drained['processed'], 1)
         self.assertEqual(drained['failed'], 0)
-
     def beyin(self, *args):
         done = run_here(self.vault / 'beyin.py', args, self.vault, self.env)
         self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
         return done.stdout.decode('utf-8')
-
     def assert_written_paths_have_one_part(self, before, launchers=True):
         after = tree(self.vault)
         self.assertEqual(set(before) - set(after), set())
         written = {path for path, digest in after.items() if before.get(path) != digest}
-        for path in sorted(written):
-            self.assertEqual(len(owners(path)), 1, path + ' -> ' + repr(owners(path)))
+        for path in sorted(written): self.assertEqual(len(owners(path)), 1, path + ' -> ' + repr(owners(path)))
         found = {path for path in written if part_for(path) == 'launchers'}
         expected = ({'Beyni Guncelle.cmd'} if os.name == 'nt' else {'Beyni Güncelle.command'}
                     if sys.platform == 'darwin' else {'Beyni Güncelle.sh', 'Beyni Güncelle.desktop'})
         self.assertEqual(found, expected if launchers else set())
         return after
-
     def test_every_written_path_belongs_to_one_part_and_user_files_to_none(self):
         # Files of the user's own beside Beyin's, in every root Beyin writes into.
         own = ('Notlarım/kahve.md', 'beyin.py-notlar.md', 'AGENTS.md.bak', 'Beyni Guncelle notlari.md',
                '📋 Templates/Toplanti.md', '.claude/notlar.md', '.claude/scripts/kendi_araci.py',
                '.agents/notlar.md', '.codex/notlar.md', '.kiro/notlar.md', '🔮 850-Companion/Fikirler.md')
-        for name in own:
-            self.write(name, '# Kendi notum\n')
+        for name in own: self.write(name, '# Kendi notum\n')
         user = {'AGENTS.md': '# Kurallarım\n', '.claude/settings.json': '{"permissions": {"allow": []}}',
                 '.claude/skills/kendi-skill/SKILL.md': '---\nname: kendi-skill\ndescription: Kendi.\n---\n'}
-        for name, text in user.items():
-            self.write(name, text)
+        for name, text in user.items(): self.write(name, text)
         before = tree(self.vault)
         self.install_and_run_hooks()
         after = self.assert_written_paths_have_one_part(before)
@@ -248,7 +217,6 @@ class InstalledVaultTest(unittest.TestCase):
         self.assertIn('# Kurallarım', (self.vault / 'AGENTS.md').read_text(encoding='utf-8'))
         owned = {part for path in after for part in owners(path)}
         self.assertEqual(owned, set(BY_ID) - {'legacy/v2-runners', 'jobs/receipt-gate'})
-
     def test_copy_mode_mirror_writes_only_its_own_area(self):
         # Windows always copies; elsewhere a copy replaces a link that cannot be made. A copy parks
         # backups beside every root it writes, which the default POSIX run above never does.
@@ -260,21 +228,16 @@ class InstalledVaultTest(unittest.TestCase):
         self.assertEqual(result['conflicts'], [])
         after = tree(self.vault)
         written = {path for path, digest in after.items() if before.get(path) != digest}
-        self.assertIn('.kiro/.skill-backups/.gitignore', written)
-        self.assertIn('.agents/skills/kendi-skill/SKILL.md', written)
-        for path in sorted(written):
-            self.assertEqual(owners(path), ['jobs/skill-mirror'], path)
-
+        for s in ('.kiro/.skill-backups/.gitignore', '.agents/skills/kendi-skill/SKILL.md'): self.assertIn(s, written)
+        for path in sorted(written): self.assertEqual(owners(path), ['jobs/skill-mirror'], path)
     def test_v2_runners_retired_by_a_migration_belong_to_the_legacy_part(self):
-        for name in parts.LEGACY_RUNNERS:
-            self.write(name, (ROOT / 'template' / name).read_text(encoding='utf-8'))
+        for name in parts.LEGACY_RUNNERS: self.write(name, (ROOT / 'template' / name).read_text(encoding='utf-8'))
         before = tree(self.vault)
         self.install_and_run_hooks()
         after = self.assert_written_paths_have_one_part(before)
         for name in parts.LEGACY_RUNNERS:
             self.assertNotEqual(after[name], before[name], name)
             self.assertEqual(owners(name), ['legacy/v2-runners'])
-
     def test_status_follows_exclusions_and_the_person_template(self):
         names = ['adapters', 'launchers', 'skills/beyin-doktor', 'agents_block', 'harnesses/antigravity']
         preferences.save_person_template(self.vault, 'off')
@@ -294,7 +257,4 @@ class InstalledVaultTest(unittest.TestCase):
         self.assertEqual(set(BY_ID) - off - present, {'jobs/skill-mirror', 'legacy/v2-runners', 'jobs/receipt-gate'})
         self.assertRegex(human, r'kapalı +launchers ')
         self.assertIn('pending_exclusions', human)
-
-
-if __name__ == '__main__':
-    unittest.main()
+if __name__ == '__main__': unittest.main()

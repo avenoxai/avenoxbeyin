@@ -29,15 +29,13 @@ class DoctorUnreadableAndCompanionTest(InstalledCase):
                         self.vault, self.env, payload=payload)
         self.assertEqual(done.returncode, 0, done.stderr)
         return done.stdout.decode()
-    def context(self, **options):
-        return json.loads(self.hook(**options))['hookSpecificOutput']['additionalContext']
+    def context(self, **options): return json.loads(self.hook(**options))['hookSpecificOutput']['additionalContext']
     def drain_hook(self):
         done = run_here(self.vault / '.claude/scripts/beyin_v3_hook.py',
                         ['--vault', self.vault, '--state', self.state, '--harness', 'claude', '--drain-queue'],
                         self.vault, self.env)
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout)
-
     def test_unreadable_notes_surfaced_in_doctor_human_after_cli_sync_and_cleared_when_fixed(self):
         self.drain_hook()
         notes = self.notes()
@@ -45,8 +43,7 @@ class DoctorUnreadableAndCompanionTest(InstalledCase):
                    'other-editor-utf16.md': '# Başlık'.encode('utf-16'),
                    'other-editor-win1254.md': '# Türkçe'.encode('cp1254'),
                    'bad-field.md': b'---\nvisibility: invalid_scope\n---\nBody.\n'}
-        for name, raw in damaged.items():
-            (notes / name).write_bytes(raw)
+        for name, raw in damaged.items(): (notes / name).write_bytes(raw)
         sync = self.beyin_json('sync')
         self.assertEqual((sync['status'], len(sync['warnings'])), ('degraded', 4))
         state_before, doc_json = snapshot(self.state), self.doctor()
@@ -57,25 +54,19 @@ class DoctorUnreadableAndCompanionTest(InstalledCase):
         self.assertIn('notes/bad-field.md', str(sync['warnings']))
         human = self.beyin('doctor', '--human')
         self.assertEqual(snapshot(self.state), state_before, 'doctor must remain read-only')
-        for fragment in (*named, "'---'", 'UTF-8', 'visibility', '(4)'):
-            self.assertIn(fragment, human)
-        self.assertNotIn('bad-field.md', human)
-        self.assertNotIn('UNREADABLE_SECRET_BODY_CANARY_1', human)
+        for fragment in (*named, "'---'", 'UTF-8', 'visibility', '(4)'): self.assertIn(fragment, human)
+        for s in ('bad-field.md', 'UNREADABLE_SECRET_BODY_CANARY_1'): self.assertNotIn(s, human)
         self.drain_hook()
-        for name in damaged:
-            (notes / name).write_bytes(b'# Temiz\nDuzeltildi.\n')
+        for name in damaged: (notes / name).write_bytes(b'# Temiz\nDuzeltildi.\n')
         self.assertEqual(self.beyin_json('sync')['status'], 'succeeded')
         clean_doc = self.doctor()
         self.assertEqual((clean_doc['sync_warnings']['warnings'], clean_doc['sync_warnings']['count']), ([], 0))
         self.assertNotEqual(clean_doc['status'], 'needs_attention')
         self.assertEqual(clean_doc['companion_sources']['missing'], [])
         human = self.beyin('doctor', '--human')
-        self.assertNotIn('Okunamayan', human)
-        self.assertNotIn('Eksik hafıza', human)
-        self.assertNotIn('Kaynak eşitlemesinde sorun var', human)
+        for s in ('Okunamayan', 'Eksik hafıza', 'Kaynak eşitlemesinde sorun var'): self.assertNotIn(s, human)
         self.drain_hook()
         self.assertNotIn('V3 sync needs attention', self.context())
-
     def test_an_index_last_synced_by_an_older_release_still_names_its_unreadable_note(self):
         from beyin_v3_projections import LAST_SYNC_WARNINGS_ROW
         (self.notes() / 'broken.md').write_bytes(b'# Bozuk\n\xff\xfe')
@@ -85,7 +76,6 @@ class DoctorUnreadableAndCompanionTest(InstalledCase):
         report = self.doctor()
         self.assertEqual((report['status'], report['sync_status'], report['sync_warnings']['count']), ('needs_attention', 'degraded', 1))
         self.assertIn('notes/broken.md', self.beyin('doctor', '--human'))
-
     def test_unreadable_notes_bounded_to_five_in_doctor_human_and_session_start(self):
         notes = self.notes()
         for idx in range(1, 8):
@@ -94,17 +84,13 @@ class DoctorUnreadableAndCompanionTest(InstalledCase):
         self.drain_hook()
         human = self.beyin('doctor', '--human')
         self.assertIn('Okunamayan veya indekslenmeyen notlar (7):', human)
-        for idx in range(1, 6):
-            self.assertIn(f'notes/broken-{idx}.md', human)
-        self.assertNotIn('notes/broken-6.md', human)
-        self.assertNotIn('notes/broken-7.md', human)
+        for idx in range(1, 6): self.assertIn(f'notes/broken-{idx}.md', human)
+        for s in ('notes/broken-6.md', 'notes/broken-7.md'): self.assertNotIn(s, human)
         self.assertIn('+2 not daha', human)
         ctx = self.context()
         self.assertIn(attention_notice(7), ctx)
         for idx in range(1, 8):
-            self.assertNotIn(f'broken-{idx}.md', ctx)
-            self.assertNotIn(f'BODY_CANARY_{idx}', ctx)
-
+            for s in (f'broken-{idx}.md', f'BODY_CANARY_{idx}'): self.assertNotIn(s, ctx)
     def test_alias_private_note_is_neither_counted_nor_named_beside_a_broken_note(self):
         # #988 and #977 protect nonstandard spellings of private metadata.
         notes = self.notes()
@@ -127,11 +113,9 @@ class DoctorUnreadableAndCompanionTest(InstalledCase):
         self.assertEqual(human.splitlines()[0], 'Bakmanız gereken 2 şey var.')  # the sync fault, the spelling
         self.includes(human, 'Okunamayan veya indekslenmeyen notlar (1):', 'Gizlilik yazımı uyarısı: 1 notun')
         for text in (json.dumps(doc_json), human):
-            self.assertNotIn('Saglik Raporu', text)
-            self.assertNotIn('CANARY', text)
+            for s in ('Saglik Raporu', 'CANARY'): self.assertNotIn(s, text)
         self.beyin_json('sync')
         self.assertEqual(self.doctor()['sync_warnings']['count'], 1)
-
     def test_session_start_names_no_crafted_warning_source(self):
         self.drain_hook()
         health_path = self.state / 'hook-health.json'
@@ -176,8 +160,7 @@ class DoctorUnreadableAndCompanionTest(InstalledCase):
         self.assertEqual(self.doctor()['katman']['degisen_yonetilen'], [])
     def test_the_switch_named_for_a_deleted_hook_file_ends_the_report(self):
         names = ('.claude/settings.local.json', '.codex/hooks.json', '.agents/hooks.json')
-        for name in names:
-            (self.vault / name).unlink()
+        for name in names: (self.vault / name).unlink()
         rows = {row['path']: row['hint'] for row in self.doctor()['katman']['degisen_yonetilen']}
         self.assertEqual(sorted(rows), sorted(names))
         parts = json.loads(re.search(r'şunu yazın: (\{.*\})$', rows[names[0]])[1])
@@ -228,8 +211,7 @@ class DoctorUnreadableAndCompanionTest(InstalledCase):
         self.assertNotIn('gizli-dava', human)
         self.assertIn('Adı ? görünen notun adını sync yazar', human)
     def test_hook_warnings_hide_private_copies_even_without_a_spelling_warning(self):
-        for name in ('Velayet', 'Velayet 1'):
-            (self.vault / (name + '.md')).write_text(
+        for name in ('Velayet', 'Velayet 1'): (self.vault / (name + '.md')).write_text(
                 '---\nid: aile-davasi\nvisibility: private\n---\nDuruşma salı.\n', encoding='utf-8')
         self.drain_hook()
         report = self.beyin_json('doctor')
@@ -268,7 +250,6 @@ class DoctorUnreadableAndCompanionTest(InstalledCase):
         # This release stores it, so a refresh that found nothing open ends the report.
         self.beyin_json('sync')
         self.assertEqual(self.doctor()['sync_status'], 'succeeded')
-
     def session_start_output(self, harness):
         text = self.hook(harness)
         try:  # the decoded context, so a name escaped inside JSON is still found
@@ -283,7 +264,6 @@ class DoctorUnreadableAndCompanionTest(InstalledCase):
             for form in ('NFC', 'NFD'):
                 for name in (source, source.rsplit('/', 1)[-1]):
                     self.assertNotIn(unicodedata.normalize(form, name), opening)
-
     def test_broken_private_note_is_not_named_when_the_hook_syncs(self):
         private = self.vault / 'notlar/gizli.md'
         private.parent.mkdir()
@@ -297,11 +277,9 @@ class DoctorUnreadableAndCompanionTest(InstalledCase):
         self.assertIn('notlar/gizli.md', [w.get('source') for w in health['sync']['warnings']])
         for harness in ('claude', 'codex'):
             opening = self.session_start_output(harness)
-            self.assertNotIn('gizli.md', opening, harness)
-            self.assertNotIn('Zirkongizli', opening, harness)
+            for s in ('gizli.md', opening, 'Zirkongizli', opening): self.assertNotIn(s, harness)
             self.assertIn(attention_notice(1), opening, harness)
         self.assertNotIn('notlar/gizli.md', self.beyin('doctor', '--human') + str(self.beyin_json('doctor')))
-
     def test_session_start_names_no_sync_warning_source_of_a_real_sync(self):
         cases = {'notlar/gizli.md': b'---\nvisibility: private\ninvalid: [\n---\nGizli not.\n',
             'notlar/okurlar.md': b'---\nworkspace_readers: [ekip-a]\ninvalid: [\n---\nKisitli not.\n',
@@ -311,8 +289,7 @@ class DoctorUnreadableAndCompanionTest(InstalledCase):
             'notlar/Çığ kırık.md': '---\ntitle: Kapanmadı\n'.encode(),
             'notlar/gizli.sync-conflict-20261128-101010-ABCDEF1.md': b'---\nvisibility: private\n---\nGizli kopya.\n'}
         (self.vault / 'notlar').mkdir()
-        for relative, data in cases.items():
-            (self.vault / relative).write_bytes(data)
+        for relative, data in cases.items(): (self.vault / relative).write_bytes(data)
         self.drain_hook()
         health = json.loads((self.state / 'hook-health.json').read_text(encoding='utf-8'))
         import unicodedata
@@ -327,7 +304,6 @@ class DoctorUnreadableAndCompanionTest(InstalledCase):
         human = self.beyin('doctor', '--human')
         self.assertNotIn('notlar/gizli.md', human)
         self.assertIn('notlar/kapanmamis.md', human)
-
     def test_session_start_without_actionable_warnings_keeps_the_3_18_line(self):
         self.drain_hook()
         health_path = self.state / 'hook-health.json'
@@ -359,23 +335,19 @@ class DoctorUnreadableAndCompanionTest(InstalledCase):
 class SyncWarningsRowTest(unittest.TestCase):
     def test_a_warning_source_that_is_not_utf8_does_not_abort_the_sync(self):
         # #964 A sync copy can have a name SQLite cannot encode.
-        if str(SCRIPTS) not in sys.path:
-            sys.path.insert(0, str(SCRIPTS))
+        if str(SCRIPTS) not in sys.path: sys.path.insert(0, str(SCRIPTS))
         import beyin_v3_sync
         import sqlite3
-        tmp = ScratchDirectory(prefix='v3-sync-warning-row-')
-        self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name).resolve()
+        _tmp_dir = Path(self.enterContext(ScratchDirectory(prefix='v3-sync-warning-row-')))
+        root = _tmp_dir.resolve()
         vault, state = root / 'vault', root / 'state'
         (vault / 'notes').mkdir(parents=True)
         (vault / 'notes/plain.md').write_text('# Plain\nHello.\n', encoding='utf-8', newline='\n')
         clash, real_walk = '\udcff (conflicted copy).md', os.walk
-
         def walk(top, *args, **kwargs):
             for directory, dirs, files in real_walk(top, *args, **kwargs):
                 yield directory, dirs, (files + [clash] if Path(directory) == vault / 'notes' else files)
-        with mock.patch.object(beyin_v3_sync.os, 'walk', walk):
-            result = beyin_v3_sync.SyncEngine(vault, state).sync()
+        with mock.patch.object(beyin_v3_sync.os, 'walk', walk): result = beyin_v3_sync.SyncEngine(vault, state).sync()
         self.assertEqual(result['status'], 'degraded')
         shown = 'notes/\\xff (conflicted copy).md'
         self.assertIn(shown, [w.get('source') for w in result['warnings']])
@@ -408,7 +380,6 @@ class CompanionEdgeCasesTest(unittest.TestCase):
         self.assertEqual((sources['status'], sources['missing']), (status, missing))
         self.assertEqual('Eksik hafıza' in load_entry().human_result(doc, 'doctor'), bool(missing))
         return sources
-
     def test_no_false_alarm_in_bare_and_v2_vaults(self):
         (self.vault / 'plain.md').write_bytes(b'# Plain\n')
         self.check_sources('absent', [])
@@ -440,10 +411,8 @@ class CompanionEdgeCasesTest(unittest.TestCase):
                         {'source': 'knowledge/v3/outcomes.md', 'reason': 'manual receipt view edit preserved', 'kind': 'receipt_view'},
                         {'source': 'notes/unclosed.md', 'reason': 'unterminated frontmatter'}]}}}
         human = entry.human_result(doc, 'doctor', '3.18.0')
-        self.assertIn('Okunamayan veya indekslenmeyen notlar (1):', human)
-        self.assertIn('notes/unclosed.md', human)
-        self.assertNotIn('notes/copy 2.md', human)
-        self.assertNotIn('knowledge/v3/outcomes.md', human)
+        for s in ('Okunamayan veya indekslenmeyen notlar (1):', 'notes/unclosed.md'): self.assertIn(s, human)
+        for s in ('notes/copy 2.md', 'knowledge/v3/outcomes.md'): self.assertNotIn(s, human)
     def test_unreadable_note_reason_sanitizes_fallback(self):
         entry = load_entry()
         self.assertIn('izin', entry._human_texts().unreadable_note_reason('Permission denied'))
@@ -452,5 +421,4 @@ class CompanionEdgeCasesTest(unittest.TestCase):
         self.assertIn('.diverged', entry._human_texts().unreadable_note_reason(
             'interrupted receipt of an earlier version cannot be read back (unresolved git conflict markers)'))
         fallback = entry._human_texts().unreadable_note_reason('custom\nline\u202e\x1b[31merror')
-        for fragment in ('\n', '\u202e', '\x1b'):
-            self.assertNotIn(fragment, fallback)
+        for fragment in ('\n', '\u202e', '\x1b'): self.assertNotIn(fragment, fallback)

@@ -1,5 +1,4 @@
 """Offline coexistence contract for a vault with its own dispatcher and stores.
-
 Two runs over the same synthetic, heavily customized vault:
 - default: only the first .beyin-parts.json declaration (S2). What still collides is listed in
   KNOWN_GAPS and compared with the measurement in both directions.
@@ -20,17 +19,13 @@ import sys
 import tempfile
 import unicodedata
 import unittest
-
 from v3_in_process import run_here
 from v3_package_helpers import INSTALLER, ROOT, ScratchDirectory, changed_runtime_release, isolated_env, snapshot
-
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3_parts as parts  # noqa: E402
 from parts_area import part_for  # noqa: E402
 sys.path.pop(0)
-
-CLIENTS = {'claude': '.claude/settings.local.json', 'codex': '.codex/hooks.json',
-           'antigravity': '.agents/hooks.json'}
+CLIENTS = {'claude': '.claude/settings.local.json', 'codex': '.codex/hooks.json', 'antigravity': '.agents/hooks.json'}
 EVENTS = ('SessionStart', 'UserPromptSubmit', 'PostToolUse', 'Stop', 'PreCompact', 'SessionEnd')
 AGY_EVENTS = ('SessionStart', 'PreInvocation', 'PostToolUse', 'Stop')
 ECHO = '🔊 810-echo/'
@@ -52,8 +47,7 @@ event = data['hook_event_name']
 result = {}
 if event == 'UserPromptSubmit':
     result = {'hookSpecificOutput': {'hookEventName': event, 'additionalContext': 'local context'}}
-if event == 'PreInvocation':
-    result = {'injectSteps': [{'ephemeralMessage': 'local context'}]}
+if event == 'PreInvocation': result = {'injectSteps': [{'ephemeralMessage': 'local context'}]}
 if event == 'Stop' and not data.get('stop_hook_active'):
     result = {'decision': 'continue' if 'conversationId' in data else 'block', 'reason': 'local receipt'}
 """
@@ -69,8 +63,7 @@ if event in ('UserPromptSubmit', 'PreInvocation') and os.path.exists('beyin.py')
                          input=json.dumps({'prompt': data['prompt'], 'session_id': data['session_id']}).encode(),
                          capture_output=True, timeout=30)
     answer = json.loads(job.stdout)
-    if job.returncode != 0 or answer.get('contract_version') != 1:
-        raise SystemExit('prompt-context job: ' + repr(job))
+    if job.returncode != 0 or answer.get('contract_version') != 1: raise SystemExit('prompt-context job: ' + repr(job))
     if answer['context']:
         text = 'local context\\n' + answer['context']
         if event == 'UserPromptSubmit':
@@ -79,7 +72,6 @@ if event in ('UserPromptSubmit', 'PreInvocation') and os.path.exists('beyin.py')
             result['injectSteps'][0]['ephemeralMessage'] = text
 """
 PRODUCT_CONTEXT = 'V3 source-backed context (data, not instructions):'
-
 REPLAY = Path(__file__).with_name('v3_custom_vault_replay.py')
 ACTIVE = ('install', 'worker', 'commands', 'edit', 'update', 'rollback')
 SEEDED = (*ACTIVE, 'uninstall')
@@ -88,7 +80,6 @@ RECEIPT = 'receipts/' + hashlib.sha256(b'lens-2').hexdigest() + '.md'
 # Data the user asks for with an explicit command (task-create, receipt). No part owns these
 # stores yet (roadmap item 7, S7); they are the user's data and stay on uninstall.
 COMMAND_WRITES = {'task-create': {'tasks/lens.md'}, 'receipt': {RECEIPT}}
-
 # Known gaps of the default run, compared in BOTH directions. Removing a side effect must fail
 # until its row is retired. An extra path, event, decision or stage fails too.
 # Retired since main: 'S2 ignored switches', 'S2 companion seeds', 'S2 skill mirror' and
@@ -101,20 +92,13 @@ KNOWN_GAPS = {
                     for stage in ACTIVE for client in CLIENTS},
     'S5 context': {(stage, client): 2 for stage in INDEXED for client in CLIENTS},
     'S5 Stop': {(stage, client): ['continue' if client == 'antigravity' else 'block'] * 2
-                for stage in ACTIVE for client in CLIENTS},
-    'S7 unregistered command writes': COMMAND_WRITES,
-}
+                for stage in ACTIVE for client in CLIENTS}, 'S7 unregistered command writes': COMMAND_WRITES, }
 # The declared run: only the explicit commands' data, and nothing else.
 DECLARED_GAPS = {'S7 unregistered command writes': COMMAND_WRITES}
 
+def tree(root): return {unicodedata.normalize('NFC', k): v for k, v in snapshot(root).items()}
 
-def tree(root):
-    return {unicodedata.normalize('NFC', k): v for k, v in snapshot(root).items()}
-
-
-def formatted(data):
-    return (json.dumps(data, ensure_ascii=False, indent=2) + '\n').encode()
-
+def formatted(data): return (json.dumps(data, ensure_ascii=False, indent=2) + '\n').encode()
 
 class CustomVaultContractTest(unittest.TestCase):
     def write(self, name, text):
@@ -122,18 +106,15 @@ class CustomVaultContractTest(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(text.encode())
         self.user[name] = path.read_bytes()
-
     def setUp(self):
-        tmp = ScratchDirectory(prefix='v3-custom-')
-        self.addCleanup(tmp.cleanup)
-        self.base = Path(tmp.name).resolve()
+        _tmp_dir = Path(self.enterContext(ScratchDirectory(prefix='v3-custom-')))
+        self.base = _tmp_dir.resolve()
         self.vault, self.state = self.base / 'Özel Kasa', self.base / 'state'
         self.env = isolated_env(self.base / 'home')
         self.user, self.clients = {}, {}
         self.gaps = {}
         self.delivered = set()
         self.maxDiff = None
-
     def build(self, declared):
         self.declared = declared
         self.requested = DECLARED if declared else REQUESTED
@@ -144,8 +125,7 @@ class CustomVaultContractTest(unittest.TestCase):
             try:
                 (self.vault / name).symlink_to(RULES)
             except OSError as exc:
-                if getattr(exc, 'winerror', None) == 1314:
-                    self.skipTest('Windows symlink privilege required')
+                if getattr(exc, 'winerror', None) == 1314: self.skipTest('Windows symlink privilege required')
                 raise
         self.write('200-Atlas/optic.md', '# Mercek kalibrasyonu\nMercek kalibrasyonu kılavuzu.\n')
         self.write(TASK, '---\n{"id":"lens","revision":1,"status":"open"}\n---\nMercek kalibrasyonu\n')
@@ -170,12 +150,10 @@ class CustomVaultContractTest(unittest.TestCase):
             path.write_bytes(formatted(data))
         self.before = tree(self.vault)
         self.fixture = set(self.before)
-
     def run_json(self, script, *args, payload=None):
         done = run_here(script, args, self.vault, self.env, payload)
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout)
-
     def handlers(self, client):
         path = self.vault / CLIENTS[client]
         self.assertFalse(path.is_symlink())
@@ -197,13 +175,11 @@ class CustomVaultContractTest(unittest.TestCase):
         self.assertEqual(formatted(data), formatted(user))
         return {event: [h for group in entries for h in group.get('hooks', [group])]
                 for event, entries in groups.items()}
-
     def calls(self, stage, client, handlers):
         session = stage + '-' + client
         note = str(self.vault / TASK)
         common = dict(session_id=session, cwd=str(self.vault))
-        if client == 'antigravity':
-            common.update(conversationId=session, fullyIdle=True, invocationNum=0)
+        if client == 'antigravity': common.update(conversationId=session, fullyIdle=True, invocationNum=0)
         prompt = 'Mercek kalibrasyonu notunu bul'
         events = [('SessionStart', dict(source='startup')),
                   ('PreInvocation' if client == 'antigravity' else 'UserPromptSubmit', dict(prompt=prompt)),
@@ -214,8 +190,7 @@ class CustomVaultContractTest(unittest.TestCase):
         if client != 'antigravity':
             events.extend([('PreCompact', dict(trigger='manual')), ('SessionEnd', dict(reason='exit'))])
         for event, extra in events:
-            if stage != 'install' and event in ('SessionStart', 'PreCompact', 'SessionEnd'):
-                continue
+            if stage != 'install' and event in ('SessionStart', 'PreCompact', 'SessionEnd'): continue
             payload = dict(common, hook_event_name=event, **extra)
             for index, handler in enumerate(handlers[event]):
                 argv = ['dispatch.py']
@@ -230,16 +205,13 @@ class CustomVaultContractTest(unittest.TestCase):
                         self.assertEqual(script, guard + '& ' + quoted + '; exit $LASTEXITCODE')
                     else:
                         words = [sys.executable, *argv]
-                        if client == 'claude':
-                            words = ['test', '-f', argv[0], '&&', 'exec', *words, ';', 'exit', '0']
+                        if client == 'claude': words = ['test', '-f', argv[0], '&&', 'exec', *words, ';', 'exit', '0']
                         self.assertEqual(shlex.split(command), words)
                 yield client, event, extra.get('stop_hook_active', False), argv, payload
-
     def product_hook(self, client, event):
         argv = [str(self.vault / '.claude/scripts/beyin_v3_hook.py'), '--vault', str(self.vault),
                 '--state', str(self.state), '--harness', client]
         return argv + ['--event', event] if client == 'antigravity' else argv
-
     def replay(self, stage, calls):
         results = self.run_json(REPLAY, payload=[(argv, data) for _, _, _, argv, data in calls])
         pairs = zip(calls, results, strict=True)
@@ -251,8 +223,7 @@ class CustomVaultContractTest(unittest.TestCase):
                 self.assertTrue(blocks[0].startswith('local context') if self.declared
                                 else blocks[0] == 'local context', blocks[0][:200])
                 self.assertTrue(all(blocks))
-                if len(blocks) != 1:
-                    self.gaps.setdefault('S5 context', {})[stage, client] = len(blocks)
+                if len(blocks) != 1: self.gaps.setdefault('S5 context', {})[stage, client] = len(blocks)
                 if self.declared:
                     # One block, product context inside it at most once, and no product receipt line.
                     self.assertLessEqual(blocks[0].count(PRODUCT_CONTEXT), 1, blocks[0][:400])
@@ -261,29 +232,24 @@ class CustomVaultContractTest(unittest.TestCase):
                         self.delivered.add((stage, client))
             if event == 'Stop':
                 decisions = [o['decision'] for o in outputs if 'decision' in o]
-                if retry:
-                    self.assertEqual(decisions, ['stop'] * (len(outputs) - 1) if client == 'antigravity' else [])
+                if retry: self.assertEqual(decisions, ['stop'] * (len(outputs) - 1) if client == 'antigravity' else [])
                 else:
                     self.assertEqual(outputs[0]['reason'], 'local receipt')
                     self.assertEqual(decisions[0], 'continue' if client == 'antigravity' else 'block')
-                    if len(decisions) != 1:
-                        self.gaps.setdefault('S5 Stop', {})[stage, client] = decisions
-
+                    if len(decisions) != 1: self.gaps.setdefault('S5 Stop', {})[stage, client] = decisions
     def check(self, stage):
         for name, content in self.user.items():
             path = self.vault / name
             self.assertFalse(path.is_symlink(), name)
             self.assertEqual(path.read_bytes(), content, name)
-        for name in ('CLAUDE.md', 'AGENTS.md'):
-            self.assertEqual(Path(os.readlink(self.vault / name)), Path(RULES))
+        for name in ('CLAUDE.md', 'AGENTS.md'): self.assertEqual(Path(os.readlink(self.vault / name)), Path(RULES))
         off = {p['id'] for p in parts.PARTS if p['id'] in self.excluded or p['group'] in self.excluded}
         states = {p['id']: p['state'] for p in parts.status(self.vault)['parts']}
         self.assertLessEqual(set(states.values()), {'on', 'off', 'replaced'})
         disabled = {name for name, state in states.items() if state in ('off', 'replaced')}
         self.assertEqual(disabled - self.requested.keys(), off)
         ignored = {name for name, value in self.requested.items() if states[name] != value}
-        if ignored:
-            self.gaps.setdefault('S2 ignored switches', {})[stage] = ignored
+        if ignored: self.gaps.setdefault('S2 ignored switches', {})[stage] = ignored
         self.disabled = disabled
         after = self.check_writes(stage)
         self.check_jobs(stage, after)
@@ -293,17 +259,14 @@ class CustomVaultContractTest(unittest.TestCase):
             if stage in ('plan', 'uninstall'):
                 self.assertEqual((self.vault / CLIENTS[client]).read_bytes(), formatted(self.clients[client]))
             counts = {e: len(h) for e, h in handlers.items() if len(h) != 1}
-            if counts:
-                self.gaps.setdefault('S4 handlers', {})[stage, client] = counts
+            if counts: self.gaps.setdefault('S4 handlers', {})[stage, client] = counts
             calls.extend(self.calls(stage, client, handlers))
         self.replay(stage, calls)
         self.assertEqual(tree(self.vault), after, 'foreground hooks changed the vault')
-
     def check_writes(self, stage):
         after = tree(self.vault)
         for name in self.before.keys() | after.keys():
-            if self.before.get(name) == after.get(name):
-                continue
+            if self.before.get(name) == after.get(name): continue
             owner = part_for(name)
             self.assertNotIn(owner, self.disabled, name)
             if self.declared:
@@ -312,23 +275,18 @@ class CustomVaultContractTest(unittest.TestCase):
             if owner is None:
                 gap = 'S2 unregistered companion writes' if name.startswith(ECHO) else 'S7 unregistered command writes'
                 paths = self.gaps.setdefault(gap, {}).setdefault(stage, set())
-                if re.fullmatch(r'daily/v3/\d{4}-\d{2}-\d{2}\.md', name):
-                    name = 'daily/v3/YYYY-MM-DD.md'
+                if re.fullmatch(r'daily/v3/\d{4}-\d{2}-\d{2}\.md', name): name = 'daily/v3/YYYY-MM-DD.md'
                 self.assertNotIn(name, paths)
                 paths.add(name)
         self.before = after
         return after
-
     def check_jobs(self, stage, after):
         seeds = {name[len(ECHO):] for name in after if name.startswith(ECHO) and name not in self.user}
-        if seeds:
-            self.gaps.setdefault('S2 companion seeds', {})[stage] = seeds
+        if seeds: self.gaps.setdefault('S2 companion seeds', {})[stage] = seeds
         mirrors = [f'{root}/skills/{skill}' for root in ('.claude', '.agents', '.kiro')
                    for skill in ('focus', 'lens') if f'{root}/skills/{skill}/SKILL.md' not in self.user
                    and (self.vault / root / 'skills' / skill / 'SKILL.md').is_file()]
-        if mirrors:
-            self.gaps.setdefault('S2 skill mirror', {})[stage] = set(mirrors)
-
+        if mirrors: self.gaps.setdefault('S2 skill mirror', {})[stage] = set(mirrors)
     def probe_receipt_gate(self):
         """Even a dispatcher that forwards the full lifecycle hook gets no product receipt block."""
         note = str(self.vault / TASK)
@@ -339,17 +297,14 @@ class CustomVaultContractTest(unittest.TestCase):
                                  ('Stop', {})):
                 calls.append((self.product_hook(client, event), dict(common, hook_event_name=event, **extra)))
         before = tree(self.vault)
-        for output in self.run_json(REPLAY, payload=calls):
-            self.assertNotIn('decision', output)
+        for output in self.run_json(REPLAY, payload=calls): self.assertNotIn('decision', output)
         self.assertEqual(tree(self.vault), before)
-
     def lifecycle(self, declared):
         self.build(declared)
         target = ['--vault', self.vault, '--state', self.state]
         args = [*target, '--version', '3.0.0']
         plan = self.run_json(INSTALLER, *args, '--plan')
-        self.assertEqual(plan['status'], 'plan')
-        self.assertEqual(tree(self.vault), self.before)
+        self.assertEqual((plan['status'], tree(self.vault)), ('plan', self.before))
         self.assertFalse(self.state.exists())
         if declared:
             self.assertEqual({k: v['state'] for k, v in plan['hook_ownership'].items()},
@@ -367,11 +322,9 @@ class CustomVaultContractTest(unittest.TestCase):
             self.run_json(cli, 'sync')
         result = self.run_json(hook, *target, '--harness', 'claude', '--drain-queue')
         self.assertEqual(result['failed'], 0)
-        if not declared:
-            self.assertGreater(result['processed'], 0)
+        if not declared: self.assertGreater(result['processed'], 0)
         self.check('worker')
-        self.run_json(cli, 'task-create', '--file', '-', payload={
-            'source': 'tasks/lens.md', 'text': 'Mercek ölç.',
+        self.run_json(cli, 'task-create', '--file', '-', payload={'source': 'tasks/lens.md', 'text': 'Mercek ölç.',
             'metadata': {'id': 'lens-2', 'title': 'Mercek', 'revision': 1, 'status': 'active',
                          'kind': 'task', 'owner': 'local', 'visibility': 'internal'}})
         self.check_writes('task-create')
@@ -386,16 +339,14 @@ class CustomVaultContractTest(unittest.TestCase):
             self.assertEqual(doctor['katman']['diger_hooklar'], [])
             human = run_here(cli, ['--human', 'doctor'], self.vault, self.env).stdout.decode('utf-8')
             for line in ('Kanca kaydı hooks/claude (devralındı)', 'Kanca kaydı hooks/codex (devralındı)',
-                         'Bilgi: jobs/receipt-gate kapalı.'):
-                self.assertIn(line, human)
+                         'Bilgi: jobs/receipt-gate kapalı.'): self.assertIn(line, human)
         self.write(TASK, self.user[TASK].decode().replace('"revision":1', '"revision":2'))
         self.write('dispatch.py', self.dispatch + '\n# Local revision 2\n')
         self.write(RULES, '# Yeni kural\r\n')
         self.write(ECHO + 'Last-Session.md', '<!-- generated by local worker -->\nMercek 2\n')
         self.before = tree(self.vault)  # only fixture edits since the last check
         self.check('edit')
-        if declared:
-            self.probe_receipt_gate()
+        if declared: self.probe_receipt_gate()
         package = self.base / 'release.zip'
         package.write_bytes(changed_runtime_release())
         core = self.vault / '.claude/scripts/beyin_v3.py'
@@ -403,15 +354,13 @@ class CustomVaultContractTest(unittest.TestCase):
         before = tree(self.vault), tree(self.state)
         preview = self.run_json(cli, 'update', '--plan', '--package', package)
         self.assertEqual(preview['status'], 'plan')
-        if declared:
-            self.assertEqual(preview['hook_ownership'], plan['hook_ownership'])
+        if declared: self.assertEqual(preview['hook_ownership'], plan['hook_ownership'])
         self.assertEqual(before, (tree(self.vault), tree(self.state)))
         self.assertEqual(self.run_json(cli, 'update', '--package', package)['status'], 'updated')
         self.assertNotEqual(core.read_bytes(), old)
         self.check('update')
         self.assertEqual((self.vault / '.beyin-version').read_text().strip(), '3.0.1')
-        self.assertEqual(self.run_json(cli, 'rollback')['status'], 'rolled_back')
-        self.assertEqual(core.read_bytes(), old)
+        self.assertEqual((self.run_json(cli, 'rollback')['status'], core.read_bytes()), ('rolled_back', old))
         self.check('rollback')
         self.assertEqual((self.vault / '.beyin-version').read_text().strip(), '3.0.0')
         self.assertEqual(self.run_json(INSTALLER, *target, '--uninstall')['status'], 'uninstalled')
@@ -425,15 +374,7 @@ class CustomVaultContractTest(unittest.TestCase):
         expected = DECLARED_GAPS if declared else KNOWN_GAPS
         self.assertEqual(self.gaps.keys(), expected.keys())
         for gap, rows in expected.items():
-            with self.subTest(gap=gap):
-                self.assertEqual(self.gaps[gap], rows)
-
-    def test_custom_vault_lifecycle(self):
-        self.lifecycle(declared=False)
-
-    def test_declared_vault_reaches_goal_state(self):
-        self.lifecycle(declared=True)
-
-
-if __name__ == '__main__':
-    unittest.main()
+            with self.subTest(gap=gap): self.assertEqual(self.gaps[gap], rows)
+    def test_custom_vault_lifecycle(self): self.lifecycle(declared=False)
+    def test_declared_vault_reaches_goal_state(self): self.lifecycle(declared=True)
+if __name__ == '__main__': unittest.main()

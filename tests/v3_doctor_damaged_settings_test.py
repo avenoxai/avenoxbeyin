@@ -39,35 +39,26 @@ class DamagedSettingsDiagnosticsTest(InstalledCase):
                         self.vault, self.env, payload=payload)
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout).get('hookSpecificOutput', {}).get('additionalContext', '')
-
     def test_access_denied_is_not_damage(self):
         manifest = self.state / 'v3-install.json'
         updates = self.state / 'release-preferences.json'
         updates.write_bytes(b'{"schema":1,"notifications":false}')
         before = {path: path.read_bytes() for path in (manifest, updates)}
         read = Path.open
-
         def denied(path, *args, **kwargs):
-            if path in before:
-                raise PermissionError(13, 'Access is denied', str(path), 5)
+            if path in before: raise PermissionError(13, 'Access is denied', str(path), 5)
             return read(path, *args, **kwargs)
-
         with patch.object(Path, 'open', denied):
             report = self.doctor()
             self.assertEqual(report['status'], 'needs_attention')
-            for path in before:
-                self.assertNotIn('başka bir yere taşıyın', self.damaged(report, path.name)['repair'])
+            for path in before: self.assertNotIn('başka bir yere taşıyın', self.damaged(report, path.name)['repair'])
             self.assertNotIn(self.state.parent.name, json.dumps(report['damaged_files']))
             human = self.human_doctor()
-            for path in before:
-                self.assertIn(path.name, human)
+            for path in before: self.assertIn(path.name, human)
             self.assertIn('erişim', human.lower())
-            self.assertNotIn('Bozuk dosya', human)
-            self.assertNotIn(self.state.parent.name, human)
-
+            for s in ('Bozuk dosya', self.state.parent.name): self.assertNotIn(s, human)
         self.assertEqual({path: path.read_bytes() for path in before}, before)
         self.assertNotIn('damaged_files', self.doctor())
-
     def test_damaged_release_preferences_are_readable_and_reported(self):
         path = self.state / 'release-preferences.json'
         path.write_bytes(b'{broken')
@@ -75,14 +66,12 @@ class DamagedSettingsDiagnosticsTest(InstalledCase):
         self.assertIn(path.name, self.beyin('--human', 'preferences'))
         self.damaged(self.doctor(), path.name)
         human = self.human_doctor()
-        for fragment in (path.name, '--update-notifications off'):
-            self.assertIn(fragment, human)
+        for fragment in (path.name, '--update-notifications off'): self.assertIn(fragment, human)
         for flags in (('--update-notifications', 'on'), ('--interval-minutes', '0')):
             code, out = self.run_command('--json', 'preferences', *flags)
             self.assertEqual(code, 1, out)
             self.assertIn(path.name, out)
         self.assertEqual(path.read_bytes(), b'{broken')
-
     def test_damaged_preferences_are_named_and_a_profile_replaces_them(self):
         self.beyin('--json', 'preferences', '--profile', 'normal')
         self.assertIn(MARKER, self.prompt_hook())
@@ -111,12 +100,10 @@ class DamagedSettingsDiagnosticsTest(InstalledCase):
         self.assertTrue(result['preferences']['secret_filter'])  # unknown choice: the safe side
         self.assertIn(MARKER, self.prompt_hook())
         self.assertNotIn('damaged_files', self.doctor())
-
     def test_an_update_names_the_damaged_state_file_and_the_repair_works(self):
         package = changed_runtime_release()
         (self.root / 'next.zip').write_bytes(package)
         update = ('--json', 'update', '--package', self.root / 'next.zip')
-
         def stops(name, damage):
             path = self.state / name
             whole = path.read_bytes()
@@ -149,7 +136,6 @@ class DamagedSettingsDiagnosticsTest(InstalledCase):
         self.assertNotIn('damaged_files', self.doctor())
         out = self.beyin(*update)
         self.assertEqual(json.loads(out)['status'], 'updated')
-
     def test_a_full_state_disk_is_not_called_busy(self):
         spec = importlib.util.spec_from_file_location('beyin_full_disk_updater',
                                                       ROOT / 'template/.claude/scripts/beyin_v3_update.py')
@@ -159,9 +145,7 @@ class DamagedSettingsDiagnosticsTest(InstalledCase):
             error = sqlite3.OperationalError('synthetic')
             error.sqlite_errorcode = code
             with self.assertRaisesRegex(ValueError, said):
-                with updater.locked(self.vault, self.state):
-                    raise error
-
+                with updater.locked(self.vault, self.state): raise error
     def damage_chosen_preferences(self):
         out = self.beyin('--json', 'preferences', '--profile', 'manual', '--secret-filter', 'on')
         prefs = self.vault / '.beyin-preferences.json'
@@ -170,9 +154,7 @@ class DamagedSettingsDiagnosticsTest(InstalledCase):
         prefs.write_text(damaged, encoding='utf-8', newline='\n')
         self.assertNotIn(MARKER, self.prompt_hook())
         return prefs, damaged
-    def kept_copies(self):
-        return sorted(path.name for path in self.vault.glob('.beyin-preferences.json.invalid-*'))
-
+    def kept_copies(self): return sorted(path.name for path in self.vault.glob('.beyin-preferences.json.invalid-*'))
     def test_refused_profile_value_leaves_the_damaged_preferences_in_place(self):
         prefs, damaged = self.damage_chosen_preferences()
         for extra in (['--context-chars', '500'], ['--interval-minutes', '5000']):
@@ -180,29 +162,23 @@ class DamagedSettingsDiagnosticsTest(InstalledCase):
                 code, out = self.run_command('--json', 'preferences', '--profile', 'economical', *extra)
                 self.assertNotEqual(code, 0, out)
                 self.assertIn('--profile', json.loads(out).get('hint', ''))  # the file is still damaged
-                self.assertEqual(prefs.read_text(encoding='utf-8'), damaged)
-                self.assertEqual(self.kept_copies(), [])
+                self.assertEqual((prefs.read_text(encoding='utf-8'), self.kept_copies()), (damaged, []))
                 self.assertNotIn(MARKER, self.prompt_hook())
                 self.damaged(self.doctor(), '.beyin-preferences.json')
-
     def run_with_swap(self, mode, *args):
         seen, replace_file = [], os.replace
         def swap(src, dst, *rest, **kwargs):
             path = Path(dst)
             if path.name == '.beyin-preferences.json':
                 seen.append(path.read_bytes().decode() if path.exists() else None)
-                if mode == 'fail':
-                    raise OSError(28, 'No space left on device')
+                if mode == 'fail': raise OSError(28, 'No space left on device')
             return replace_file(src, dst, *rest, **kwargs)
-        with patch.object(os, 'replace', swap):
-            return *self.run_command(*args), seen
-
+        with patch.object(os, 'replace', swap): return *self.run_command(*args), seen
     def test_profile_replacement_never_leaves_the_vault_without_preferences(self):
         prefs, damaged = self.damage_chosen_preferences()
         code, out, seen = self.run_with_swap('fail', '--json', 'preferences', '--profile', 'normal')
         self.assertNotEqual(code, 0, out)
-        self.assertEqual((seen, prefs.read_text(encoding='utf-8')), ([damaged], damaged))
-        self.assertEqual(self.kept_copies(), [])
+        self.assertEqual(((seen, prefs.read_text(encoding='utf-8')), self.kept_copies()), (([damaged], damaged), []))
         self.assertNotIn(MARKER, self.prompt_hook())
         code, out, seen = self.run_with_swap('pass', '--json', 'preferences', '--profile', 'normal')
         self.assertEqual(code, 0, out)
@@ -214,8 +190,7 @@ class DamagedSettingsDiagnosticsTest(InstalledCase):
     def test_doctor_names_each_damaged_file_and_keeps_going(self):
         state = {'hook-health.json': b'', 'hook-error.json': b'{"at": ', 'receipt-gaps.json': b'[]',
                  'v3-install.json': b'\xff\xfe', 'v2-migration.json': b'{"historical_receipts": ['}
-        for name, raw in state.items():
-            (self.state / name).write_bytes(raw)
+        for name, raw in state.items(): (self.state / name).write_bytes(raw)
         report, human = self.doctor(), self.human_doctor()
         self.assertIn('preferences', report)
         for name in state:
@@ -224,20 +199,17 @@ class DamagedSettingsDiagnosticsTest(InstalledCase):
     def test_damaged_vault_settings_leave_other_preferences_writable(self):
         names = ['.beyin-workspaces.json', '.beyin-person-template.json', '.beyin-daily-layout.json']
         for cases in [(b'{"a":' * 50000, b'[' * 1000, b'{"a":' * 50000), (CONFLICT, b'{"schema": 1,', CONFLICT)]:
-            for name, raw in zip(names, cases):
-                (self.vault / name).write_bytes(raw)
+            for name, raw in zip(names, cases): (self.vault / name).write_bytes(raw)
             report, human = self.doctor(), self.human_doctor()
             for name, raw in zip(names, cases):
                 item = self.damaged(report, name)
                 self.assertEqual(item['location'], 'vault')
-                if raw == CONFLICT:
-                    self.assertIn('git', item['repair'])
+                if raw == CONFLICT: self.assertIn('git', item['repair'])
                 self.assertIn(name, human)
             out = self.beyin('--json', 'preferences', '--context-mode', 'session')
             self.assertEqual(json.loads(out)['preferences']['context_mode'], 'session')
             self.assertNotEqual(self.run_command('--json', 'preferences', '--person-template', 'off')[0], 0)
-            for name, raw in zip(names, cases):
-                self.assertEqual((self.vault / name).read_bytes(), raw)
+            for name, raw in zip(names, cases): self.assertEqual((self.vault / name).read_bytes(), raw)
     def test_damaged_index_is_named_with_the_rebuild_step(self):
         database = self.state / 'memory.sqlite3'
         data = database.read_bytes()
@@ -248,7 +220,6 @@ class DamagedSettingsDiagnosticsTest(InstalledCase):
             context = self.prompt_hook()
             self.assertIn('memory.sqlite3', context)
             self.assertNotIn('sync failed', context)
-
     def test_sync_rebuilds_a_damaged_index_and_keeps_every_text(self):
         receipt = self.root / 'receipt.json'
         receipt.write_text(json.dumps({'event_id': 'ozet-1', 'summary': 'Kahve makinesi onarildi',
@@ -256,7 +227,6 @@ class DamagedSettingsDiagnosticsTest(InstalledCase):
         self.beyin('--json', 'receipt', '--file', str(receipt))
         (self.vault / 'notes/private.md').write_text('---\nvisibility: private\n---\n' + MARKER + ' gizli\n', encoding='utf-8')
         self.beyin('--json', 'sync')
-
         def texts():
             return {path.relative_to(self.vault).as_posix(): path.read_bytes() for path in self.vault.rglob('*.md')}
         before, database = texts(), self.state / 'memory.sqlite3'
@@ -275,7 +245,6 @@ class DamagedSettingsDiagnosticsTest(InstalledCase):
                 self.assertEqual([record['source'] for record in found['records']], ['notes/coffee.md'])
                 self.assertEqual(self.doctor().get('damaged_files') or [], [])
                 self.assertNotIn('bozuk', self.run_command('--human', 'sync')[1])
-
     def test_a_rebuild_never_lets_an_excluded_folder_in(self):
         (self.vault / 'hobi').mkdir()
         (self.vault / 'hobi/uc.md').write_text('---\ntitle: Hobi\n---\nHARICSIR\n', encoding='utf-8')
@@ -314,8 +283,7 @@ class DamagedSettingsDiagnosticsTest(InstalledCase):
         database.write_bytes(b'not a database' * 40)
         other = self.root / 'other'
         other.mkdir()
-        with self.assertRaises(OSError):
-            cli.set_index_aside(self.state, other)
+        with self.assertRaises(OSError): cli.set_index_aside(self.state, other)
         self.assertTrue(database.exists())
         self.assertEqual(list(self.state.glob('memory.sqlite3.bozuk*')), [])
     def test_a_rebuild_that_fails_reports_only_the_error(self):
@@ -338,7 +306,6 @@ class DamagedSettingsDiagnosticsTest(InstalledCase):
         stamp.write_bytes(stamp.read_bytes().strip() + b'\xff\n')
         self.doctor()
         self.beyin('--json', 'sync')
-
     @unittest.skipUnless(hasattr(os, 'mkfifo'), 'named pipes are POSIX only')
     def test_a_pipe_under_a_vault_settings_name_never_stops_doctor_or_the_hooks(self):
         def bounded(script, args, payload=None):
@@ -349,23 +316,19 @@ class DamagedSettingsDiagnosticsTest(InstalledCase):
         hook = (self.vault / '.claude/scripts/beyin_v3_hook.py',
                 ['--vault', self.vault, '--state', self.state, '--harness', 'claude'])
         settings = ('.beyin-workspaces.json', '.beyin-daily-layout.json', '.beyin-preferences.json')
-        for name in (*settings, '.beyin-projects.json', '.beyin-exclusions.json'):
-            os.mkfifo(self.vault / name)
+        for name in (*settings, '.beyin-projects.json', '.beyin-exclusions.json'): os.mkfifo(self.vault / name)
         entry = self.vault / 'beyin.py'
         code, out = bounded(entry, ['--json', 'doctor'])
         self.assertEqual(code, 0, out)
         report = json.loads(out)
         self.assertIn('.beyin-projects.json', report['project_scopes']['error'])
         self.assertIn('.beyin-exclusions.json', report['exclusions_error'])
-        for name in settings:
-            self.assertIn('regular', self.damaged(report, name)['reason'])
+        for name in settings: self.assertIn('regular', self.damaged(report, name)['reason'])
         code, out = bounded(*hook, payload=payload)
         self.assertEqual(code, 0, out)
         self.assertIn('.beyin-preferences.json', str(json.loads(out)))
         self.assertNotIn(MARKER, out)
-        for args in (['sync'], ['context', 'espresso'], ['preferences'], ['parts']):
-            bounded(entry, ['--json', *args])
-
+        for args in (['sync'], ['context', 'espresso'], ['preferences'], ['parts']): bounded(entry, ['--json', *args])
     def test_damaged_migration_marker_leaves_views_alone_and_keeps_receipts_working(self):
         marker = self.state / 'v2-migration.json'
         self.assertTrue(marker.is_file())
