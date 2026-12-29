@@ -165,6 +165,8 @@ class FakeApi:
                 if api.hold:
                     api.hold.wait(90)
                     return
+                if not status:  # the connection drops while the image is being made
+                    return
                 if payload is None:
                     payload = {"data": [{"b64_json": encoded(png_bytes(64, 36, rgba=hashlib.md5(raw).digest()))}],
                                "size": "64x36",
@@ -413,6 +415,14 @@ class ApiPathTest(Base):
         if self.real_converter()[0]:
             self.assertEqual(uret.gorsel_bilgi(out / "onizleme/v01.jpg")["bicim"], "jpeg")
 
+    def test_the_total_cost_includes_the_image_that_was_made_again(self):
+        with FakeApi() as api:
+            self.rerun(api, 0, 3)
+            (self.out / "v01.png").rename(self.tmp / "v01-eski.png")
+            self.rerun(api, 0, 4)
+        manifest = json.loads((self.out / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual((manifest["usd_toplam"], [k["usd"] for k in manifest["kosular"]]), (0.122, [0.0915, 0.0305]))
+
     def test_rerun_keeps_a_finished_image_that_was_edited_by_hand(self):
         edited = {"v02.png": png_bytes(64, 36, rgba=(10, 20, 30, 255))}
         with FakeApi() as api:
@@ -457,6 +467,43 @@ class ApiPathTest(Base):
                 self.rerun(api, 130, 11, "--yeniden", "--paralel", "1")
             self.assertIn("üstüne yazılmadı", self.rerun(api, 0, 12))  # v03 only
             self.assert_kept(edited)
+
+    def assert_unsent_kept(self, *unsent):
+        manifest = json.loads((self.out / "manifest.json").read_text(encoding="utf-8"))
+        rows = {r["id"]: r for r in manifest["isler"]}
+        self.assertEqual([(rows[rid].get("usd"), rows[rid].get("gercek_boyut")) for rid in unsent],
+                         [(0.0305, [64, 36])] * len(unsent))
+        self.assertTrue(all("gönderilmedi" in rows[rid]["hata"] for rid in unsent), rows)
+        self.assertEqual(manifest["kosular"][-1]["usd"], 0)  # the old price is not a cost of this run
+
+    def test_a_forced_run_stopped_while_it_waits_to_retry_keeps_the_old_records(self):
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
+        with FakeApi() as api:
+            self.rerun(api, 0, 3)
+            api.posted.clear()
+            api.script["desk"] = [(503, {"error": {"message": "busy"}})] * 9
+
+            def stop():
+                if api.posted.wait(HANG_GUARD):
+                    signal.raise_signal(signal.SIGINT)
+            stopper = threading.Thread(target=stop, daemon=True)
+            stopper.start()
+            with mock.patch.object(uret, "BACKOFF", (HANG_GUARD,) * 3):
+                self.rerun(api, 130, 4, "--yeniden", "--paralel", "1")
+            stopper.join()
+            self.assert_unsent_kept("v01", "v02", "v03")
+            self.assertNotIn("görsel yok", (self.out / "index.html").read_text(encoding="utf-8"))
+            api.script.clear()
+            self.rerun(api, 0, 7)  # still not taken for finished
+
+    def test_a_forced_run_ended_by_the_quota_keeps_the_records_of_what_it_did_not_send(self):
+        with FakeApi() as api:
+            self.rerun(api, 0, 3)
+            api.script["desk"] = [(429, {"error": {"code": "insufficient_quota", "message": "no credit"}})]
+            output = self.rerun(api, 1, 4, "--yeniden", "--paralel", "1")
+            self.assertIn("v01, v02, v03", output)  # all three are listed as left to do
+            self.assert_unsent_kept("v02", "v03")
+            self.rerun(api, 0, 7)
 
     def test_untracked_images_survive_repeated_runs_until_forced(self):
         for ext, first in (("jpeg", jpeg_header(1280, 720)), ("webp", WEBP), ("png", png_bytes(8, 8))):
@@ -605,6 +652,15 @@ class ApiPathTest(Base):
             self.assertNotIn("aynı komut ", told.lower())
             self.assertIn("aynı komutu --yeniden olmadan çalıştır", told)
             self.rerun(api, 0, 9)
+
+    def test_a_request_that_got_no_answer_is_not_sent_again(self):
+        with FakeApi() as api:
+            api.script["side view"] = [(None, None)]
+            self.assertIn("ücretlendirilmiş olabilir", self.rerun(api, 1, 3))
+            self.rerun(api, 0, 4)
+        with mock.patch.object(uret, "ac", side_effect=urllib.error.URLError(ConnectionRefusedError())) as opened:
+            error = uret.api_call(JOB, FAKE_KEY, api.url, 5, threading.Event())[1]
+        self.assertEqual((opened.call_count, error), (4, "bağlantı hatası (URLError)"))  # never sent: safe to repeat
 
     def test_a_run_that_waited_keeps_the_rows_of_the_run_before_it(self):
         with FakeApi() as api:

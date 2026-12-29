@@ -93,7 +93,9 @@ class KanitDenetcisiTest(unittest.TestCase):
 
     def test_ikinci_stopta_engellemez(self):
         self.yaz_kurallar('engelle')
+        self.assertEqual(self.calistir(self.dokum())['decision'], 'block')
         self.assertEqual(self.calistir(dict(self.dokum(), stop_hook_active=True)), {})
+        self.assertEqual(kanit.rapor(self.durum)['posta']['istek'], 1)  # geri çevrilen tur ikinci kez sayılmaz
     def test_istemcinin_ondeki_blogu_istegi_gizlemez(self):
         self.yaz_kurallar('engelle', niyet=['fatura geldi mi'])
         ek = '<ide_opened_file>Kullanıcı a.md dosyasını açtı.</ide_opened_file>'

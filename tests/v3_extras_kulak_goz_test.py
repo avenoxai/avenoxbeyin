@@ -271,6 +271,18 @@ class FlowWithoutFfmpegTest(Base):
         self.plan["imza"] = {"kaynak": "a.wav", "boyut": 2}  # the source changed: its old answers are not used
         self.assertEqual(self.run_inspect(respond, istek="dinle-tekrar")[2], self.BOTH)
 
+    def test_a_checked_finding_stays_checked_when_the_rest_is_asked(self):
+        findings = {"dilim-01.mp4": answer(finding("0:10", note="ilk")), "dilim-02.mp4": answer(finding("1:20", note="son"))}
+        code, _, _ = self.run_inspect(lambda name: findings[name] if name == "dilim-01.mp4" else "yarım", istek="izle-soguk")
+        self.assertEqual(code, 2)
+        path = next(self.folder.glob("izle-soguk-*/bulgular.json"))
+        report = json.loads(path.read_text(encoding="utf-8"))
+        report["bulgular"][0]["dogrulama"] = "yanlis"
+        path.write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8-sig")  # Windows editors add a BOM
+        self.assertEqual(self.run_inspect(findings.get, istek="izle-soguk")[::2], (0, ["dilim-02.mp4"]))
+        found = json.loads(path.read_text(encoding="utf-8"))["bulgular"]
+        self.assertEqual([(b["not"], b["dogrulama"]) for b in found], [("ilk", "yanlis"), ("son", "bekliyor")])
+
     def test_style_file_with_a_bom_reaches_the_prompt_without_it(self):
         style = self.root / "tarz.txt"
         style.write_bytes("Sade kurgu.\n".encode("utf-8-sig"))
@@ -313,6 +325,21 @@ class FlowWithoutFfmpegTest(Base):
         self.assertEqual(code, 2)
         self.assertIn("okunmadi", output)
         self.assertEqual(self.run_inspect(answer(summary="ok"), soru="List the dogs.")[::2], (0, self.BOTH))
+
+    def test_a_failed_refresh_keeps_the_answers_already_paid_for(self):
+        def ask(response, **extra):
+            code, output, calls = self.run_inspect(response, istek="izle-soguk", paralel=1, **extra)
+            report = json.loads(next(self.folder.glob("izle-soguk-*/bulgular.json")).read_text(encoding="utf-8"))
+            return code, output, calls, [b["not"] for b in report["bulgular"]]
+        self.assertEqual(ask(answer(finding("0:50", note="eski")))[::3], (0, ["eski"]))
+        for response, sent in ((("quota reached. Resets in 2h.", "ERROR"), self.BOTH[:1]), (("offline", "ERROR"), self.BOTH),
+                               ("not JSON", self.BOTH)):
+            with self.subTest(response=response):
+                code, output, calls, notes = ask(response, yeniden=True)
+                self.assertEqual((code, calls, notes), (2, sent, ["eski"]))
+                self.assertIn("eski cevap kullanıldı", output)
+                self.assertEqual(ask("never asked")[::2], (0, []))
+        self.assertEqual(ask(answer(finding("0:50", note="yeni")), yeniden=True)[::3], (0, ["yeni"]))
 
 class CheckCommandTest(Base):
     def run_check(self, tools=("ffmpeg", "ffprobe", "agy"), signed_in=True, model="gemini-4-neon-high"):

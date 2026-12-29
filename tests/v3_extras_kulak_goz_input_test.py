@@ -310,6 +310,8 @@ class MediaInputFfmpegTest(Base):
         frames = kg.kare_cikar(video, [3.0], self.root / "kareler", cevre=1.0)
         self.assertEqual([f["an"] for f in frames], ["0:02", "0:03", "0:04"])
         self.assertTrue(all(Path(f["dosya"]).stat().st_size > 0 for f in frames))
+        frames = kg.kare_cikar(video, [3.0], self.root / "kareler", cevre=0.04)  # frame by frame at 25 fps
+        self.assertEqual(len({f["dosya"] for f in frames}), 3)
 
     def picture_and_sound(self, name, fps, sound):
         video = self.root / name
@@ -322,12 +324,22 @@ class MediaInputFfmpegTest(Base):
             with self.subTest(fps=fps, sound=sound, kind=kind):
                 video = self.picture_and_sound(f"v{fps}-{sound}.{kind}", fps, sound)
                 found = self.frame(video, sound)
-                self.assertEqual(found, self.frame(video, 3.99 - 1 / fps))
+                self.assertEqual(found, self.frame(video, 4 - 0.5 / fps))
         self.assertNotEqual(found, self.frame(video, 2.0))
         # A container that does not say where the picture ends: the last frame is 8 seconds before the asked time.
         video.write_bytes(video.read_bytes().replace(b"DURATION", b"DURATIOX"))
         self.assertIsNone(kg.kaynak_bilgisi(video)["goruntu_sonu"])
         self.assertEqual(self.frame(video, 12.0), found)
+
+    def test_a_frame_is_the_one_on_screen_not_the_next_change(self):
+        # A screen recorder writes a frame only when the picture changes: here at 0, 10 and 20 seconds.
+        for name, options in (("ekran.mp4", ()), ("ekran.webm", ("-f", "matroska", "-live", "1"))):
+            with self.subTest(name=name):
+                video = self.root / name
+                self.ffmpeg("-f", "lavfi", "-i", "testsrc=s=96x64:r=1:d=25", "-vf", "select=not(mod(n\\,10))",
+                            "-fps_mode", "vfr", "-c:v", "mpeg4", *options, video)
+                self.assertEqual(self.frame(video, 19.0), self.frame(video, 10.0))
+                self.assertNotEqual(self.frame(video, 19.0), self.frame(video, 20.0))
 
     def test_frames_go_to_the_work_folder_not_the_current_one(self):
         # The skill runs the command from the vault root; full frames of an unpublished video must not land there.
