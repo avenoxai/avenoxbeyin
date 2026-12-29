@@ -152,6 +152,21 @@ class LinkTest(ReferenceCase):
         self.assertEqual(self.dead(), [('AGENTS.md', 1, 'docs/ilk.md'), ('AGENTS.md', 2, 'docs/son.md'),
                                        ('AGENTS.md', 3, 'docs/Kayıp Not.md'), ('AGENTS.md', 4, 'ekler/resim (1).png')])
 
+    def test_parenthesized_titles_do_not_hide_dead_markdown_links(self):
+        self.seed('AGENTS.md', '\n'.join([
+            '[Kurulum](docs/kurulum.md (Windows rehberi))',
+            '[Not](<docs/Kayıp Not.md#özet> (Ayrıntılar))',
+            '![Şema](ekler/sema.png (Genel görünüm)) [diğer](docs/diger.md)', '']))
+        self.assertEqual(self.dead(), [('AGENTS.md', 1, 'docs/kurulum.md'), ('AGENTS.md', 2, 'docs/Kayıp Not.md'),
+                                       ('AGENTS.md', 3, 'ekler/sema.png'), ('AGENTS.md', 3, 'docs/diger.md')])
+
+    def test_parenthesized_titles_preserve_parentheses_in_filenames(self):
+        self.seed('ekler/Plan(1).md', 'x')
+        self.seed('AGENTS.md', '\n'.join([
+            '[var](ekler/Plan(1).md (İlk sürüm))', '[yok](ekler/Plan(2).md (İkinci sürüm))',
+            '[bitişik](ekler/Plan(3))', '[geçersiz](docs/iki kelime.md)', '']))
+        self.assertEqual(self.dead(), [('AGENTS.md', 2, 'ekler/Plan(2).md'), ('AGENTS.md', 3, 'ekler/Plan(3)')])
+
     def test_padded_links_keep_existing_target_rules(self):
         self.seed('AGENTS.md', '\n'.join([
             '[var]( <knowledge/concepts/Var Olan Not.md> )', '[dış]( https://example.com/x.md )',
