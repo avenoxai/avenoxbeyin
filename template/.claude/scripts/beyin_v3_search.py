@@ -33,8 +33,8 @@ from beyin_v3 import (CONTEXT_MARKER, CONTEXT_SHARE_MODES, HARNESSES, STOPWORDS,
                       pack_context, pack_list_context, pack_widened, resolve_supersedes, sensitive_source,
                       _allowed_statuses, _check_deadline, _context_deadline, _delivered_text, _dictation_aliases,
                       _dictionary_expansion, _fold, _folded_counts, _grouped_numbers, _is_closed_task, _is_task,
-                      _link_topic, _name_candidates, _rejected_inference, _ROOTS_IN_N, _short_root, _status_allowed,
-                      _stem, _term_dictionary, _tokens, _untrusted)
+                      _link_topic, _name_candidates, _rejected_inference, _ROOTS_IN_N, _scope_key, _short_root,
+                      _status_allowed, _stem, _term_dictionary, _tokens, _untrusted)
 try:
     from beyin_v3_files import remove_file, sqlite_uri
 except ImportError:  # an older one or none beside this file (interrupted update, rollback)
@@ -887,16 +887,16 @@ def search(store, query, project=None, audience="internal", statuses=None, limit
 def _originals(chosen):
     """Without the sync copy ("Kira 2.md") of a note that came too: only a command shows both sides of a clash. A person
     names notes like that as well, so a copy says nearly the same; "Toplantı 2" with a text of its own stays."""
-    from beyin_v3_index import dir_key
     lines = {row[1]["source"]: set(filter(str.strip, row[1]["text"].splitlines())) for row in chosen}
-    folded = {dir_key(source): source for source in lines}  # "kira.md" is the original of "Kira 2.md" too
+    names = set(map(_scope_key, lines))  # "kira.md" is the original of "Kira 2.md" too
 
     def copied(source):
-        name = dir_key(source)
-        if not any(other != name and name.startswith(other[:-3]) for other in folded):
+        name = _scope_key(source)
+        if not any(other != name and name.startswith(other[:-3]) for other in names):
             return False
+        from beyin_v3_index import dir_key
         from beyin_v3_sync import numbered_copy_of
-        first = numbered_copy_of(source, folded)
+        first = numbered_copy_of(source, {key(other): other for key in (dir_key, str.casefold) for other in lines})
         return first and (re.search("-(DESKTOP|LAPTOP)-", source) or 3 * len(lines[source] & lines[first]) >= 2 * len(lines[source]))
     return [row for row in chosen if not copied(row[1]["source"])]
 

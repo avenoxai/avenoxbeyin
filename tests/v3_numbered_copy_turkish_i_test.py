@@ -73,6 +73,30 @@ class NumberedCopyTurkishITest(unittest.TestCase):
             self.assertEqual(len(warnings), 2)
             self.assertTrue(all(w.get("hidden") is True for w in warnings))
 
+    def test_a_copy_belongs_to_the_note_spelled_like_it_before_its_dotless_twin(self):
+        for private, open_note in (("kır", "kir"), ("kir", "kır"), ("ısı", "isi"), ("isi", "ısı")):
+            with self.subTest(private=private), tempfile.TemporaryDirectory() as tmp:
+                vault = Path(tmp) / "vault"
+                (vault / "notes").mkdir(parents=True)
+                for name, header in ((private, "---\nvisibility: private\n---\n"), (open_note, "")):
+                    for suffix in ("", " 2", " (conflicted copy 2026-12-29)", ".sync-conflict-20261229-101010-ABCDEF1"):
+                        (vault / "notes" / f"{name}{suffix}.md").write_text(
+                            (header if not suffix else "") + "Zirkon.\n", encoding="utf-8")
+                warnings = beyin_v3_sync.SyncEngine(vault, Path(tmp) / "state").sync()["warnings"]
+                self.assertEqual(len(warnings), 6)
+                self.assertEqual({w["source"][6:9] for w in warnings if w.get("hidden")}, {private})
+                self.assertEqual({w["source"][6:9] for w in warnings if not w.get("hidden")}, {open_note})
+
+    def test_a_copy_with_the_id_of_a_private_note_keeps_its_name_out_in_any_spelling(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = Path(tmp) / "vault"
+            for source, header in (("notes/Işık.md", "visibility: private\n"), ("arka/ışık 1.md", ""), ("notes/renk.md", "")):
+                (vault / source).parent.mkdir(parents=True, exist_ok=True)
+                (vault / source).write_text(f"---\nid: ayni\n{header}---\nZirkon.\n", encoding="utf-8")
+            warnings = beyin_v3_sync.SyncEngine(vault, Path(tmp) / "state").sync()["warnings"]
+            shown = {w["source"]: w["sources"] for w in warnings if w.get("id") == "ayni" and not w.get("hidden")}
+            self.assertEqual(shown, {"notes/renk.md": ["notes/renk.md"]})
+
     def test_distinct_content_and_unrelated_numbered_note_stay_kept(self):
         with tempfile.TemporaryDirectory() as tmp:
             vault = Path(tmp) / "vault"
