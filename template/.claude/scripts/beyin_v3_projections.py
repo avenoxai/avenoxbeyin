@@ -126,21 +126,12 @@ def _add_proof(private, ref, record):
     private[ref] = proof if private.get(ref, proof) == proof else '-'
 
 
-def _hidden_ref_sources(db, refs, vault=None, *, unresolved=None, may_be_missing=(), private=None, indexed_hashes=None,
-                        redirected=None):
+def _hidden_ref_sources(db, refs, vault=None, *, unresolved=None, may_be_missing=(), private=None, indexed_hashes=None):
     """Withhold unsafe refs. Only external self-references may be missing from both index and disk."""
     refs = sorted(set(refs))
     from beyin_v3_hygiene import sensitive_source
     from beyin_v3_index import path_excluded
     hidden = {ref for ref in refs if sensitive_source(ref)}
-    redirect_cache = {} if redirected is None else redirected
-
-    def is_redirected(path):
-        key = os.path.normcase(os.fspath(path))
-        if key not in redirect_cache:
-            redirect_cache[key] = _path_redirected(path)
-        return redirect_cache[key]
-
     if vault is not None:
         root = Path(vault).resolve()
         def outside(target):
@@ -150,7 +141,7 @@ def _hidden_ref_sources(db, refs, vault=None, *, unresolved=None, may_be_missing
             try:
                 # Many notes, few folders. A link, a missing file and an unusual name are resolved in full.
                 folder, _, name = ref.rpartition('/')
-                plain = ref[:1] != '/' and re.fullmatch(r'[^\\:]*[^\\:. ]', name) and not is_redirected(f'{root}/{ref}')
+                plain = ref[:1] != '/' and re.fullmatch(r'[^\\:]*[^\\:. ]', name) and not _path_redirected(f'{root}/{ref}')
                 if folder_outside(folder) if plain else outside((root / ref).resolve()):
                     hidden.add(ref)
             except (OSError, RuntimeError, ValueError):
@@ -191,22 +182,21 @@ def _hidden_ref_sources(db, refs, vault=None, *, unresolved=None, may_be_missing
             indexed_hashes[source] = record.get('source_sha256')
     if vault is not None:
         gone = {ref for ref in set(refs).difference(hidden, (source for source, _ in rows), may_be_missing)
-                if not _plain_vault_file(root, ref, redirected=is_redirected)}
+                if not _plain_vault_file(root, ref)}
         hidden.update(gone)
         if unresolved is not None:
             unresolved.update(gone)
     return hidden
 
 
-def _plain_vault_file(root, relative, redirected=None):
+def _plain_vault_file(root, relative):
     relative = Path(relative)
     if not relative.parts or relative.anchor or '..' in relative.parts:
         return False
-    check = _path_redirected if redirected is None else redirected
     try:
         for part in relative.parts:
             root = root / part
-            if check(root):
+            if _path_redirected(root):
                 return False
         return root.is_file()
     except (OSError, ValueError):
@@ -1324,9 +1314,9 @@ def historical_receipts(state):
     return {name for name in historical if not re.fullmatch(r'receipts/[0-9a-f]{64}\.md', name)}
 
 
-def receipt_view_plan(engine, db, warnings, *, events=None):
+def receipt_view_plan(engine, db, warnings):
     """Before the source scan, plan paths with every claim withheld. Never publish stale evidence."""
-    return _receipt_view_contents(engine, db, warnings, plan_only=True, events=events)
+    return _receipt_view_contents(engine, db, warnings, plan_only=True)
 
 
 _VOID_HTML_TAGS = frozenset({'br', 'hr'})
@@ -1373,7 +1363,7 @@ def _close_fence(entry):
 
 
 def _receipt_view_contents(engine, db, warnings=None, *, include_human_daily=False, receipt_sources=None,
-                           released_format=False, plan_only=False, events=None, redirected=None):
+                           released_format=False, plan_only=False):
     """Only ownership comparisons may include human daily paths or reproduce V3.10–12 bytes.
     Never write those comparisons: legacy views did not redact private claims."""
     from beyin_v3_preferences import read_daily_layout
@@ -1384,17 +1374,13 @@ def _receipt_view_contents(engine, db, warnings=None, *, include_human_daily=Fal
     historical = historical_receipts(engine.state)
     zone = _local_zone()
     grouped = defaultdict(list)
-    if events is None:
-        events = [json.loads(payload) for event_id, payload in db.execute('SELECT id, payload FROM receipts ORDER BY id')
-                  if receipt_sources is None or _receipt_source(event_id) in receipt_sources]
-    elif receipt_sources is not None:
-        events = [event for event in events if _receipt_source(event['event_id']) in receipt_sources]
+    events = [json.loads(payload) for event_id, payload in db.execute('SELECT id, payload FROM receipts ORDER BY id')
+              if receipt_sources is None or _receipt_source(event_id) in receipt_sources]
     hidden, protected = set(), {}
     if not (released_format or plan_only):
         hidden = _hidden_ref_sources(
             db, [ref for event in events for ref in _event_refs(event)], engine.root,
-            may_be_missing={_receipt_source(event['event_id']) for event in events if external_work_reason(event)},
-            redirected=redirected)
+            may_be_missing={_receipt_source(event['event_id']) for event in events if external_work_reason(event)})
         protected = protected_receipt_refs(db, events, engine.root, hidden)
     for event in events:
         source = _receipt_source(event['event_id'])
