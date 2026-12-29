@@ -163,14 +163,12 @@ class AutoContextTest(DeploymentCase):
         for mode, features in [('on', []), ('off', ['auto_context'])]:
             self.config(mode, features)
             self.assertEqual(self.filtered(), self.local())
-        self.assertFalse(self.calls)
-        self.assertFalse(self.log())
+        self.assertFalse(self.calls or self.log())
 
     def test_on_drops_off_topic_note_and_keeps_citations_in_step(self):
         self.config()
         result = self.filtered(timeout_cap=DEFAULT_CAP)
-        self.assertEqual(self.ids(result), ['deploy'])
-        self.assertEqual([c['id'] for c in result['citations']], ['deploy'])
+        self.assertEqual((self.ids(result), [c['id'] for c in result['citations']]), (['deploy'], ['deploy']))
         self.assertEqual(result['jev'], dict(dropped=1, added=0))
         self.assertFalse(result['abstained'])
         body, timeout = self.calls[0]
@@ -213,8 +211,7 @@ class AutoContextTest(DeploymentCase):
 
     def test_shadow_calls_but_changes_nothing_and_logs_counters(self):
         self.config('shadow')
-        self.assertEqual(self.filtered(), self.local())
-        self.assertEqual(len(self.calls), 1)
+        self.assertEqual((self.filtered(), len(self.calls)), (self.local(), 1))
         scored = [row for row in self.log() if row.get('event') == 'auto_context']
         self.assertEqual({k: scored[0][k] for k in ('strict', 'loose', 'dropped', 'rescued', 'gate_passed')},
                          dict(strict=2, loose=1, dropped=1, rescued=0, gate_passed=True))
@@ -274,8 +271,7 @@ class AutoContextTest(DeploymentCase):
         self.answers.update(rollback=0.9)
         self.config()
         query = 'how to undo what went live'
-        self.assertEqual(self.ids(self.local(query)), [])
-        self.assertEqual(self.ids(self.filtered(query)), ['rollback'])
+        self.assertEqual((self.ids(self.local(query)), self.ids(self.filtered(query))), ([], ['rollback']))
         self.assertEqual(self.sent_titles(), ['rollback'])
 
     def long_note_vault(self):
@@ -294,14 +290,12 @@ class AutoContextTest(DeploymentCase):
     def test_a_long_note_answering_in_one_section_reaches_a_card(self):
         query = self.long_note_vault()
         self.config()
-        self.assertEqual(self.ids(self.local(query)), [])
-        self.assertEqual(self.ids(self.filtered(query)), ['handbook'])
+        self.assertEqual((self.ids(self.local(query)), self.ids(self.filtered(query))), ([], ['handbook']))
         sent = self.sent_titles()
         self.assertEqual(len(sent), advisor.AUTO_POOL)
         self.assertIn('handbook', sent)
         for note in self.calls[0][0]['state']['notes'].values():
             self.assertLessEqual(len(note['excerpt']), advisor.AUTO_EXCERPT)
-
 
     def test_full_pool_stops_screening_but_rechecks_sent_notes(self):
         query = self.long_note_vault()
@@ -312,12 +306,10 @@ class AutoContextTest(DeploymentCase):
         def screen(record):
             checked.append(record['title'])
             return gate(record)
-
         with patch.object(advisor, 'advisor_gate', return_value=screen):
             self.filtered(query)
         sent = self.sent_titles()
-        self.assertEqual(len(sent), advisor.AUTO_POOL)
-        self.assertEqual(set(checked), set(sent))
+        self.assertEqual((len(sent), set(checked)), (advisor.AUTO_POOL, set(sent)))
         self.assertTrue(all(checked.count(title) > 1 for title in sent))
 
 def run_hook(vault, state, prompt):
@@ -436,7 +428,6 @@ class SyncedRecheckTest(StoreCase):
             change()
             answered.append(True)
             return self.transport(*args)
-
         context = self.store.context_for('claude', QUERY, project='alpha', strict=True, budget_chars=6000)
         self.assertIn('deploy', self.ids(context))
         with patch.object(self.store, '_records', counted):
@@ -448,8 +439,7 @@ class SyncedRecheckTest(StoreCase):
     def test_no_full_read_before_or_after_the_answer(self):
         self.seed()
         result, reads = self.run_auto()
-        self.assertEqual(self.ids(result), ['deploy'])
-        self.assertEqual(reads, (0, 0))
+        self.assertEqual((self.ids(result), reads), (['deploy'], (0, 0)))
         for ids in (set(), {'deploy', 'pricing', 'gone'}):
             self.assertEqual(advisor._eligible(self.store, 'alpha', ids),
                              advisor._eligible(self.store, 'alpha', ids, self.store._records()))
@@ -459,8 +449,7 @@ class SyncedRecheckTest(StoreCase):
         self.note('newer', 'Unrelated replacement.', supersedes='["old"]')
         self.seed()
         result, reads = self.run_auto()
-        self.assertEqual(self.ids(result), ['deploy'])
-        self.assertEqual(reads, (1, 1))
+        self.assertEqual((self.ids(result), reads), (['deploy'], (1, 1)))
 
     def rewrite_row(self, **fields):
         with self.store._connect() as db:
@@ -493,7 +482,6 @@ class SyncedRecheckTest(StoreCase):
         def delete():
             (self.vault / 'deploy.md').unlink()
             self.sync()
-
         for name, change in [('private', lambda: rewrite(visibility='private')),
                              ('moved', lambda: rewrite(project='beta')), ('deleted', delete)]:
             with self.subTest(name):
@@ -552,13 +540,11 @@ class AuditTest(StoreCase):
         advisor._write_audit_log(self.state, {'at': 'ş2'})
         self.assertEqual(log_path.read_bytes(),
                          '{"at": "2026-01-01", "no\n{"at": "ş1"}\n{"at": "ş2"}\n'.encode('utf-8'))
-
         calls = self.state / 'jev-calls.jsonl'
         calls.write_bytes(b'{"purpose": "retrieval", "at"')
         for _ in range(2):
             client.log_event(self.state, dict(purpose='retrieval', mode='on', latency_ms=5, network_requests=1))
-        self.assertEqual(client._recent(self.state)['calls'], 2)
-        self.assertEqual(calls.read_bytes().count(b'\n'), 3)
+        self.assertEqual((client._recent(self.state)['calls'], calls.read_bytes().count(b'\n')), (2, 3))
 
 if __name__ == '__main__':
     unittest.main()

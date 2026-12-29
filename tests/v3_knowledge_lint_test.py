@@ -297,7 +297,6 @@ class LinkTextTest(LintVault):
         self.write({'AGENTS.md': pasted + '\n[[Yok Not]] [r](docs/yok.md) [[Var]]\n'})
         report = references.check(self.vault)
         self.assertEqual(sorted(row['target'] for row in report['dead']), ['Yok Not', 'docs/yok.md'])
-
         rejected = {'id': 'eski', 'source': 'profil/eski.md', 'kind': 'inference', 'validity': 'rejected',
                     'text': 'Synthetic claim.'}
         records = [rejected,
@@ -572,7 +571,6 @@ class ReceiptTest(LintVault):
         def read(path, *args, **kwargs):
             self.assertNotEqual(path, self.vault / name, 'receipt bodies must not be read for a heading')
             return original(path, *args, **kwargs)
-
         with patch.object(Path, 'read_text', read):
             report = linter.lint_vault(self.vault)
         self.assertEqual((report['status'], report['broken_links_count'], report['scanned_files_count']), ('ok', 0, 1))
@@ -615,8 +613,7 @@ class WithheldTest(LintVault):  # #915. An archived target is withheld, never br
         self.assertEqual([link['target'] for link in result['broken_links']], ['yok'])
         self.assertEqual((result['withheld_targets_count'], result['scanned_files_count'], result['total_links_count']),
                          (5, 1, 6))
-        self.assertEqual(result['orphans'], ['a.md'])
-        self.assertEqual((self.vault / 'ansi.md').read_bytes(), ansi)
+        self.assertEqual((result['orphans'], (self.vault / 'ansi.md').read_bytes()), (['a.md'], ansi))
 
     def test_an_unreadable_note_is_not_called_missing(self):
         self.write({'a.md': '# A\n\n[[bulut]]\n', 'bulut.md': '# Bulut\n'})
@@ -707,8 +704,7 @@ class IndexExclusionTest(LintVault):
             with self.subTest(config=value):
                 self.exclude(value)
                 unchanged = snapshot(self.root)
-                self.assertEqual(self.lint_cli(), before)
-                self.assertEqual(snapshot(self.root), unchanged)
+                self.assertEqual((self.lint_cli(), snapshot(self.root)), (before, unchanged))
         self.state = self.root / 'no-state'
         self.assertEqual(self.lint_cli(), before)
         self.assertFalse(self.state.exists())
@@ -738,7 +734,6 @@ class LostSourceTest(LintVault):
             self.assertIn('note.md', result['by_rel'])
             mutate(note)
             return result
-
         with patch.object(linter, 'build_vault_index', indexed_then_changed), self.assertRaises(OSError) as caught:
             linter.lint_vault(self.vault)
         self.assertEqual(str(caught.exception), 'lint source read failed')
@@ -793,7 +788,6 @@ class RegularFileTest(LintVault):
             with open(note, 'ab') as handle:
                 handle.write((self.BODY * 20).encode('utf-8'))
             return info
-
         for limit in (1024 * 1024, 1024):
             self.write({'a.md': '# A\n'})
             with self.subTest(limit=limit), patch.object(linter, 'NOTE_READ_MAX_BYTES', limit), \
@@ -827,8 +821,7 @@ class RegularFileTest(LintVault):
         })
         # Dotted İ/i links, heading, embed, and private target all match; dotless ı (kır) stays distinct from i (kir).
         self.assertEqual(report['withheld_targets_count'], 1)
-        self.assertEqual([(item['target'], item['raw']) for item in report['broken_links']],
-                         [('kır', '[[kır]]')])
+        self.assertEqual([(item['target'], item['raw']) for item in report['broken_links']], [('kır', '[[kır]]')])
         self.assertNotIn('notes/İstanbul.md', report['orphans'])
         self.assertNotIn('notes/istanbul-alt.md', report['orphans'])
         self.assertIn('notes/kir.md', report['orphans'])
@@ -863,7 +856,6 @@ class InstalledTest(LintVault):
         self.assertEqual(report['folder_counts'], [
             {'folder': 'knowledge/summary-fixture', 'broken_links': 2, 'orphans': 1, 'unlinked': 0}])
         self.assertNotIn('folder_counts_remaining', report)
-
         self.run_ok('--json', 'preferences', '--index-exclude-dir', 'capture', here=True)
         unchanged = snapshot(self.root)
         for state_args, expected in (([], (0, 0)), (['--state', str(self.root / 'other-state')], (1, 1))):
@@ -884,7 +876,6 @@ class InstalledTest(LintVault):
                 (self.vault / 'capture/a.md').unlink()
                 return result
             lint.build_vault_index = changed
-
         done = run_here(self.vault / 'beyin.py', ['lint', '--json'], self.vault, self.env, prepare=prepare)
         self.assertEqual((done.returncode, done.stdout), (1, b''))
         self.assertEqual(json.loads(done.stderr), {'error': 'OSError', 'message': 'lint source read failed'})
@@ -1005,8 +996,7 @@ class KnowledgeDistillationTest(LintVault):
         v3_note = self.vault / 'knowledge/concepts/created-by-v3.md'
         os.utime(v3_note, (now, now))
         found = self.freshness(now)
-        self.assertEqual(found['latest_source'], 'knowledge/concepts/created-by-v3.md')
-        self.assertEqual(found['days_ago'], 107)
+        self.assertEqual((found['latest_source'], found['days_ago']), ('knowledge/concepts/created-by-v3.md', 107))
         v3_note.unlink()
         for name, header, days in (
             ('updated-at', 'updated_at: 2026-06-12', 105),
@@ -1137,7 +1127,6 @@ class LongFrontmatterTest(LintVault):
                 self.assertEqual(report['undated_tasks'], [])
                 self.assertEqual([(row['title'], round(row['age_days'])) for row in report['stale_tasks']],
                                  [('Teklif', 90)])
-
                 self.note('knowledge/old.md', fmt, size, title='Old', created=OLD)
                 self.note('knowledge/a.md', fmt, size, title='Kavram', created='2026-12-22')
                 self.note('knowledge/b.md', fmt, size, body='# Gövde başlığı\n', created='2026-12-22')
@@ -1145,7 +1134,6 @@ class LongFrontmatterTest(LintVault):
                 self.assertEqual({(item['path'], item['title'], item['date_source']) for item in items},
                                  {('knowledge/a.md', 'Kavram', 'created'),
                                   ('knowledge/b.md', 'Gövde başlığı', 'created')})
-
                 self.note('Inbox/done.md', fmt, size, tur='yakala', durum='islendi', created=OLD)
                 self.note('Inbox/waiting.md', fmt, size, created=OLD, bom='\ufeff' if size == 5000 else '')
                 (row,) = hygiene.inbox_report(self.vault, now=NOW)['folders']

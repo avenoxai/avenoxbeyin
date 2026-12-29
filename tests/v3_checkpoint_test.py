@@ -1,6 +1,5 @@
 """Unit tests for unified session checkpoint handoff (Issue #767)."""
 import unittest
-import tempfile
 import unicodedata
 import hashlib
 import itertools
@@ -139,7 +138,6 @@ class CheckpointTest(CheckpointFixture):
     def test_a_new_label_alone_keeps_the_text_of_the_card(self):
         def save(card):
             return self.save({"card": card}, session="kurs")["steps"]["card"]
-
         text = "Ayşe cuma sınava girecek.\n2. servisi ara."
         save({"label": "Kurs", "body": text})
         for card in ({"title": "Kurs saati"}, {"label": "Sınav", "body": "  "}):
@@ -160,7 +158,6 @@ class CheckpointTest(CheckpointFixture):
 
         def send(**request):
             return self.save(request, session=session)["steps"]["card"]
-
         for name in ("ilk", "başka"):
             self.assertEqual(send(card={"label": name, "body": None}), "written")
         self.assertEqual(send(card=card), "written")
@@ -178,9 +175,8 @@ class CheckpointTest(CheckpointFixture):
         cases.extend({"card": dict(card, body=body)} for body in (5, 0, False, []))
         for bad in cases:
             for action in (self.save, self.preview):
-                with self.subTest(bad=bad, action=action.__name__):
-                    with self.assertRaises(ValueError):
-                        action({"card": dict(card, body="yazılmamalı"), **bad}, session=session)
+                with self.subTest(bad=bad, action=action.__name__), self.assertRaises(ValueError):
+                    action({"card": dict(card, body="yazılmamalı"), **bad}, session=session)
                     self.assertEqual((self.last.read_bytes(), self.threads.read_bytes()), before)
 
     def test_checkpoint_creates_all_steps_and_replays_via_cli(self):
@@ -194,8 +190,7 @@ class CheckpointTest(CheckpointFixture):
             "chat_trace": "Bugün checkpoint tamamlandı."
         }
         res = self.save(req, harness="antigravity", session=session_id)
-        self.assertEqual(res["status"], "succeeded")
-        self.assertEqual(res["steps"]["receipt"], "succeeded")
+        self.assertEqual((res['status'], res['steps']['receipt']), ('succeeded', 'succeeded'))
         for key in ("threads", "card", "chat_trace"):
             self.assertEqual(res["steps"][key], "written")
         self.assertEqual(res["steps"]["learn"]["status"], "recorded")
@@ -204,8 +199,7 @@ class CheckpointTest(CheckpointFixture):
             self.assertIn(part, text)
         self.assertIn("yeni adım", self.thread_text())
         data = self.cli(req, "antigravity", "--session", session_id)
-        self.assertEqual(data["status"], "succeeded")
-        self.assertEqual(data["steps"]["chat_trace"], "unchanged")
+        self.assertEqual((data['status'], data['steps']['chat_trace']), ('succeeded', 'unchanged'))
         self.assertEqual(data["steps"]["compact"], "skipped_within_limit")
         self.assertFalse(self.archive.parent.exists())
 
@@ -345,8 +339,7 @@ class CheckpointTest(CheckpointFixture):
         self.save(request, session="elle")
         self.last.write_text(self.card_text().replace("Gövde.\n", "Gövde.\nElle not.\n"), encoding="utf-8")
         before = self.card_text()
-        self.assertEqual(self.save(request, session="elle")["steps"]["card"], "unchanged")
-        self.assertEqual(self.card_text(), before)
+        self.assertEqual((self.save(request, session='elle')['steps']['card'], self.card_text()), ('unchanged', before))
 
     def test_a_first_card_cut_off_after_the_note_is_still_this_sessions_card(self):
         import beyin_v3_checkpoint
@@ -645,12 +638,10 @@ class CheckpointTest(CheckpointFixture):
         self.last.write_bytes(original)
         req = {"card": {"label": "fresh", "body": "FRESH " + "x" * 2000}, "now": "2026-11-21T10:05:00"}
         preview = self.preview(req, session=session)
-        self.assertEqual(preview["steps"]["compact"], "needs_rewrite")
-        self.assertEqual(self.last.read_bytes(), original)
+        self.assertEqual((preview['steps']['compact'], self.last.read_bytes()), ('needs_rewrite', original))
         for action in ("written", "unchanged"):
             result = self.save(req, session=session)
-            self.assertEqual(result["steps"]["card"], action)
-            self.assertEqual(result["steps"]["compact"], "needs_rewrite")
+            self.assertEqual((result['steps']['card'], result['steps']['compact']), (action, 'needs_rewrite'))
             live = self.last.read_bytes()
             self.assertTrue(live.startswith(b"\xef\xbb\xbf## 2026-11-21"))
             self.assertIn(b"FRESH", live)
@@ -695,8 +686,7 @@ class CheckpointTest(CheckpointFixture):
         self.assertIn("güncel gövde", content)
         self.assertNotIn("birinci gövde", content)
         result = self.save(dict(request, now="2026-11-23T10:12:00"), session=session)
-        self.assertEqual(result["steps"]["card"], "unchanged")
-        self.assertEqual(self.card_text(), content)
+        self.assertEqual((result['steps']['card'], self.card_text()), ('unchanged', content))
 
     def test_without_one_companion_folder_the_reason_is_named_and_the_receipt_is_kept(self):
         request = {"card": {"body": "Kart"}, "threads": [{"heading": "Pompa", "next_step": "Ölç"}],
@@ -767,8 +757,7 @@ class CheckpointTest(CheckpointFixture):
                     self.assertLess(text.index(kept), text.index("Eski kart gövdesi"))
                     live = self.write_card(session, "Üçüncü gövde.", "2026-11-22T11:00:00")
                     self.assertNotIn("İkinci gövde.", live)
-                    self.assertEqual(live.count("Üçüncü gövde."), 1)
-                    self.assertEqual(live.count(kept), 1)
+                    self.assertEqual((live.count('Üçüncü gövde.'), live.count(kept)), (1, 1))
                     self.assertIn("## Açık\nTeklif", live)
 
     def test_level_two_headings_in_a_card_body_do_not_end_it_in_the_opening(self):
@@ -832,8 +821,7 @@ class CheckpointTest(CheckpointFixture):
                         encoding="utf-8", newline="\n")
         request["card"]["body"] = "Gövde.\nElle not."
         result = self.save(request, session="typed-note")
-        self.assertEqual(result["steps"]["card"], "unchanged")
-        self.assertEqual(self.card_text().count("Elle not."), 1)
+        self.assertEqual((result['steps']['card'], self.card_text().count('Elle not.')), ('unchanged', 1))
         self.write_card("typed-note", "Sonraki.", "2026-11-22T10:30:00", "Teklif")  # the session knew the line
         self.assertNotIn("Elle not.", self.card_text())
 
@@ -871,8 +859,7 @@ class CheckpointTest(CheckpointFixture):
             "now": "2026-11-18T12:00:00",
         }
         first = self.save(old, "claude", "archive-owner")
-        self.assertEqual(first["steps"]["card"], "written")
-        self.assertEqual(first["steps"]["receipt"], "succeeded")
+        self.assertEqual((first['steps']['card'], first['steps']['receipt']), ('written', 'succeeded'))
         newer = {"card": {"body": "Synthetic filler. " * 128}, "now": "2026-11-18T14:01:00"}
         moved = self.save(newer, "claude", "other-owner")
         self.assertEqual(moved["steps"]["compact"], "compacted")
@@ -883,8 +870,7 @@ class CheckpointTest(CheckpointFixture):
     def test_checkpoint_reports_its_different_archived_revision_without_card_text(self):
         old, archive = self._archive_checkpoint_card()
         retry = self.save(old, "claude", "archive-owner")
-        self.assertEqual(retry["steps"]["card"], "unchanged")
-        self.assertEqual(retry["steps"]["receipt"], "succeeded")
+        self.assertEqual((retry['steps']['card'], retry['steps']['receipt']), ('unchanged', 'succeeded'))
         self.assertNotIn("previous_card_archived", retry)
         new = {"card": {"body": "Synthetic returned card."}, "now": "2026-11-18T14:02:00"}
         other = self.save(new, "claude", "unrelated-owner")
@@ -962,8 +948,7 @@ class CheckpointTest(CheckpointFixture):
     def test_invalid_limits_report_partial_without_archiving(self):
         (self.state / "companion-limits.json").write_text('{"Last-Session.md": "yanlış"}', encoding="utf-8")
         result = self.save({"card": {"body": "İş tamamlandı"}})
-        self.assertEqual(result["steps"]["compact"], "needs_attention")
-        self.assertEqual(result["steps"]["card"], "written")
+        self.assertEqual((result['steps']['compact'], result['steps']['card']), ('needs_attention', 'written'))
         self.assertEqual(result["status"], "partial")
         self.assertFalse((self.comp / "Arşiv").exists())
 
@@ -1067,14 +1052,12 @@ class CheckpointTest(CheckpointFixture):
             raise OSError("injected interruption after candidate append")
         with patch("beyin_v3_checkpoint.stage_candidate", side_effect=write_then_fail):
             result = self.save(request, session="checkpoint-retry")
-        self.assertEqual(result["status"], "partial")
-        self.assertEqual(result["steps"]["threads"], "written")
+        self.assertEqual((result['status'], result['steps']['threads']), ('partial', 'written'))
         self.assertEqual(result["steps"]["learn"]["status"], "error")
         request["threads"][0]["next_step"] = " Şifreyi yenile "
         request["learn"][0]["candidate"] = " İstanbul ılık "
         retry = self.save(request, session="checkpoint-retry")
-        self.assertEqual(retry["status"], "succeeded")
-        self.assertEqual(retry["steps"]["learn"], {"status": "unchanged", "count": 0})
+        self.assertEqual((retry['status'], retry['steps']['learn']), ('succeeded', {'status': 'unchanged', 'count': 0}))
         threads = self.thread_text()
         records = [json.loads(line) for line in
                    (self.state / "learning-state.jsonl").read_text(encoding="utf-8").splitlines()]
@@ -1099,8 +1082,7 @@ class CheckpointTest(CheckpointFixture):
         committed = note.read_bytes()
         self.assertIn("İndeks onarılsın".encode(), committed)
         retry = self.save(request, session="repair")
-        self.assertEqual(retry["steps"]["threads"], "unchanged")
-        self.assertEqual(note.read_bytes(), committed)
+        self.assertEqual((retry['steps']['threads'], note.read_bytes()), ('unchanged', committed))
         with self.sync.store._connect() as db:
             payload, = db.execute(
                 "SELECT r.payload FROM records r JOIN markdown_sources m ON r.id=m.id WHERE m.source=?",
@@ -1127,8 +1109,7 @@ class CheckpointTest(CheckpointFixture):
         self.assertEqual(written.count("- ılık\r\n".encode()), 1)
         self.assertNotIn(b"\n", written.replace(b"\r\n", b""))
         second = self.save(request, session="threads")
-        self.assertEqual(second["steps"]["threads"], "unchanged")
-        self.assertEqual(self.threads.read_bytes(), written)
+        self.assertEqual((second['steps']['threads'], self.threads.read_bytes()), ('unchanged', written))
 
     sessions = itertools.count()  # a session that repeats a step whose line is gone does not write it again
 
@@ -1424,8 +1405,7 @@ class CheckpointTest(CheckpointFixture):
                     before = self.threads.read_bytes()
                     for _ in range(2):
                         retry = self.save({"threads": edits}, session=session)
-                        self.assertEqual(retry["steps"]["threads"], "unchanged")
-                        self.assertEqual(self.threads.read_bytes(), before)
+                        self.assertEqual((retry['steps']['threads'], self.threads.read_bytes()), ('unchanged', before))
                         named = retry.get("threads_not_written", [])
                         self.assertEqual([missing in text for text in named], [True] if missing else [])
 
@@ -1457,8 +1437,7 @@ class CheckpointTest(CheckpointFixture):
                         self.threads.write_bytes(("# Threads\n\n" + since).replace("\n", newline).encode())
                     before = self.threads.read_bytes()
                     retry = run()
-                    self.assertEqual(self.threads.read_bytes(), before)
-                    self.assertEqual(retry["steps"]["threads"], "unchanged")
+                    self.assertEqual((self.threads.read_bytes(), retry['steps']['threads']), (before, 'unchanged'))
                     self.assertEqual(len(retry.get("threads_not_written", [])), missing)
 
     def test_a_removed_step_that_is_asked_for_again_is_named(self):
@@ -1519,8 +1498,7 @@ class CheckpointTest(CheckpointFixture):
         self.assertEqual(first["steps"]["threads"], "written")
         limits.unlink()
         retry = self.save(request, session="archive")
-        self.assertEqual(retry["steps"]["compact"], "compacted")
-        self.assertEqual(retry["steps"]["threads"], "unchanged")
+        self.assertEqual((retry['steps']['compact'], retry['steps']['threads']), ('compacted', 'unchanged'))
 
     def test_trace_retry_across_month_boundary(self):
         beyin_v3_chat_trace.configure(self.state, True)
@@ -1705,8 +1683,7 @@ class CheckpointTest(CheckpointFixture):
         payload = json.loads(section.split("```json\n", 1)[1].split("\n```", 1)[0])
         (self.vault / payload["receipt"]["refs"][0]).write_text("# Kaynak\n", encoding="utf-8")
         result = self.save(payload, harness="claude", session="123456789012345678901234")
-        self.assertEqual(result["status"], "succeeded")
-        self.assertEqual(result["steps"]["receipt"], "succeeded")
+        self.assertEqual((result['status'], result['steps']['receipt']), ('succeeded', 'succeeded'))
 
     def test_a_checkpoint_receipt_resolves_only_earlier_candidates_even_on_retry(self):
         session, source = "1" * 24, "knowledge/test.md"
@@ -1722,8 +1699,7 @@ class CheckpointTest(CheckpointFixture):
             resolved, = list_candidates(self.state, status="distilled")
             self.assertEqual(resolved["id"], prior["id"])
         later = self.sync.receipt("later", "Yeni ders nota damıtıldı.", [source], "claude", session=session)
-        self.assertEqual(later["candidates_resolved"], 1)
-        self.assertEqual(list_candidates(self.state, status="candidate"), [])
+        self.assertEqual((later['candidates_resolved'], list_candidates(self.state, status='candidate')), (1, []))
 
     def test_later_checkpoint_receipt_distills_learning_for_invalid_short_session(self):
         source = "knowledge/test.md"
@@ -1916,8 +1892,7 @@ class CheckpointTest(CheckpointFixture):
         preview = self.preview(request, session=session)
         status = "partial" if expected == "needs_rewrite" else "succeeded"
         self.assertEqual(preview["steps"]["compact"], "planned" if expected == "compacted" else expected)
-        self.assertEqual(preview["status"], status)
-        self.assertEqual(path.read_bytes(), initial.encode())
+        self.assertEqual((preview['status'], path.read_bytes()), (status, initial.encode()))
         self.assertEqual(self.archive.read_bytes() if self.archive.exists() else None, before)
         res = self.save(request, harness="claude", session=session)
         self.assertEqual(res["status"], status, res)
@@ -1975,14 +1950,12 @@ class CheckpointTest(CheckpointFixture):
 
         def compact_last(dry):
             return compact(self.vault, self.state, dry_run=dry, now=now)["files"]["Last-Session.md"]
-
         peer = active("peer")
         self.last.write_bytes((f"# Last-Session\n\n## 2026-11-21 09:50 · paralel · {peer}\nPEER " + "a" * 2000).encode())
         req = {"card": {"body": "MINE " + "b" * 1300}, "now": now.isoformat()}
         for action in (self.preview, self.save):
             result = action(req, session="second")
-            self.assertEqual(result["steps"]["compact"], "deferred_active_sessions")
-            self.assertEqual(result["status"], "succeeded")
+            self.assertEqual((result['steps']['compact'], result['status']), ('deferred_active_sessions', 'succeeded'))
         self.assertFalse(self.archive.exists())
         active("second")
         self.assertEqual(compact_last(True)["protected_cards"], 2)
@@ -1995,8 +1968,7 @@ class CheckpointTest(CheckpointFixture):
         self.last.write_bytes(live.replace("## Önceki", "## 2026-10-01 · old\nOLD_CARD\n\n## Önceki").encode())
         for dry in (True, False):
             entry = compact_last(dry)
-            self.assertEqual(entry["status"], "planned" if dry else "compacted")
-            self.assertEqual(entry["protected_cards"], 3)
+            self.assertEqual((entry['status'], entry['protected_cards']), ('planned' if dry else 'compacted', 3))
             self.assertFalse(entry["within_limit_after"])
             self.assertNotIn("backup", entry)
         for tag in (b"MINE", b"THIRD", b"PEER"):
@@ -2021,8 +1993,7 @@ class CheckpointTest(CheckpointFixture):
         for dry in (True, False):
             result = companion_compact(self.vault, self.state, dry_run=dry, now=now)
             entry = result["files"]["Last-Session.md"]
-            self.assertEqual(entry["status"], "deferred_active_sessions")
-            self.assertEqual(entry["protected_cards"], 2)
+            self.assertEqual((entry['status'], entry['protected_cards']), ('deferred_active_sessions', 2))
             self.assertNotIn("backup", entry)
             self.assertEqual(self.last.read_bytes(), original)
             self.assertFalse((self.comp / "Arşiv").exists())
@@ -2053,8 +2024,7 @@ class CheckpointTest(CheckpointFixture):
         limits.unlink()
         # First live retry compacts the old oversized card into Arşiv.
         first = self.save(dict(old, now="2026-11-21T12:00:00"), session="archived-replay")
-        self.assertEqual(first["steps"]["compact"], "compacted")
-        self.assertEqual(first["steps"]["card"], "unchanged")
+        self.assertEqual((first['steps']['compact'], first['steps']['card']), ('compacted', 'unchanged'))
         # Subsequent dry-run and live replay recognize the archived card without over-limit false alarms.
         replay_req = dict(old, now="2026-11-21T13:00:00")
         content = self.card_text()
@@ -2062,8 +2032,7 @@ class CheckpointTest(CheckpointFixture):
         self.assertNotIn("Eski arşivlik kart.", content)
         for action in (self.preview, self.save):
             replay = action(replay_req, session="archived-replay")
-            self.assertEqual(replay["steps"]["compact"], "skipped_within_limit")
-            self.assertEqual(replay["status"], "succeeded")
+            self.assertEqual((replay['steps']['compact'], replay['status']), ('skipped_within_limit', 'succeeded'))
         self.assertEqual(replay["steps"]["card"], "unchanged")
 
     def _own_card(self, req, session):
@@ -2093,13 +2062,10 @@ class CheckpointTest(CheckpointFixture):
         preview = self.preview(req, session="retry-own-card")
         self.assertEqual(preview["steps"]["compact"], "needs_rewrite")
         retry = self.save(req, session="retry-own-card")
-        self.assertEqual(retry["steps"]["card"], "unchanged")
-        self.assertEqual(retry["steps"]["compact"], "needs_rewrite")
+        self.assertEqual((retry['steps']['card'], retry['steps']['compact']), ('unchanged', 'needs_rewrite'))
         live = self.card_text()
-        self.assertIn("ILERI_KART", live)
-        self.assertIn("TAZE_KART", live)
-        self.assertIn(marker, live)
-        self.assertIn(end, live)
+        for item in ('ILERI_KART', 'TAZE_KART', marker, end):
+            self.assertIn(item, live)
         self.assertFalse(any(marker in moved for moved in self._archive_moves()))
 
     def test_retry_after_interrupted_compaction_reuses_the_committed_move(self):
@@ -2116,8 +2082,7 @@ class CheckpointTest(CheckpointFixture):
             return real_write(path, text)
         with patch.object(beyin_v3_compact, "_write", crash_before_live_replace):
             first = self.save(req, session="interrupted")
-        self.assertEqual(first["steps"]["card"], "written")
-        self.assertEqual(first["steps"]["compact"]["status"], "error")
+        self.assertEqual((first['steps']['card'], first['steps']['compact']['status']), ('written', 'error'))
         self.assertEqual(len(self._archive_moves()), 1)
         retry = self.save(req, session="interrupted")
         self.assertEqual(retry["steps"]["card"], "unchanged")
@@ -2246,8 +2211,7 @@ class CheckpointLineSeparatorTest(CheckpointFixture):
         text = self.last.read_bytes().decode("utf-8")
         self.assertIn("satir" + SEP + "```python\n", text)
         self.assertNotIn("\n```\n", text)
-        self.assertEqual(len(headings(text, 2, lf_only=True)), 3)
-        self.assertEqual(len(headings(text, 2)), 3)
+        self.assertEqual((len(headings(text, 2, lf_only=True)), len(headings(text, 2))), (3, 3))
         shown = excerpt("Last-Session.md", text)
         self.assertIn("Eski kart", shown)
         self.assertNotIn("## Önceki oturumlar", shown)
@@ -2298,9 +2262,8 @@ class CheckpointThreadsHeadingNfdTest(unittest.TestCase):
                 content = f"# Threads\n\n## Aktif Konular\n\n### {heading}\n- yeni\n\n{closed}### {nfd}\n- eski\n"
                 steps = [{"heading": heading, "next_step": "sonraki"}, {"heading": "Başka", "next_step": "ayrı"}]
                 updated, *_ = checkpoint._prepare_threads(content, steps, "session-split-test")
-                self.assertIn(f"### {heading}\n- yeni\n- sonraki\n", updated)
-                self.assertIn(f"### {nfd}\n- eski\n", updated)
-                self.assertIn("### Başka\n- ayrı\n", updated)
+                for item in (f'### {heading}\n- yeni\n- sonraki\n', f'### {nfd}\n- eski\n', '### Başka\n- ayrı\n'):
+                    self.assertIn(item, updated)
                 self.assertIn("- yeni", checkpoint._changed_topics(content, steps)[0])
 
     def test_an_exact_closed_topic_is_not_opened_by_its_other_spelling(self):

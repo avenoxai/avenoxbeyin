@@ -110,7 +110,6 @@ class WarmCase(unittest.TestCase):
         def counted(path):
             calls.append(Path(path).name)
             return original(path)
-
         with patch.object(Path, 'read_bytes', counted):
             yield calls
 
@@ -121,8 +120,7 @@ class WarmCase(unittest.TestCase):
                 result = self.engine.sync()
             expected = self.oracle.sync(full=True)
         self.last_reads = calls
-        self.assertEqual(result, expected)
-        self.assertEqual(self.snapshot(self.engine), self.snapshot(self.oracle))
+        self.assertEqual((result, self.snapshot(self.engine)), (expected, self.snapshot(self.oracle)))
         self.assert_index_is_fresh()
         return result
 
@@ -171,8 +169,7 @@ class StatSignatureTest(WarmCase):
         for i in range(5):
             self.write(f'notes/note-{i}.md', id=f'note-{i}')
         for reads in (10, 10, 0):
-            self.assertEqual(self.sync_both()['indexed'], 5)
-            self.assertEqual(len(self.last_reads), reads)
+            self.assertEqual((self.sync_both()['indexed'], len(self.last_reads)), (5, reads))
 
     def test_one_late_edit_checks_reads_and_hashes_each_note_once(self):
         # #1534: the sync a prompt waits for checked all parents of all notes once any note had changed.
@@ -189,8 +186,7 @@ class StatSignatureTest(WarmCase):
               patch.object(subject.os, 'scandir', wraps=os.scandir) as listings,
               patch.object(subject, '_hash', wraps=subject._hash) as hashes, self.later()):
             result = self.engine.sync()
-        self.assertEqual(self.record('n-39')['text'], 'Omega calibration.\n')
-        self.assertEqual(self.record('n-39')['revision'], 2)
+        self.assertEqual((self.record('n-39')['text'], self.record('n-39')['revision']), ('Omega calibration.\n', 2))
         self.assertEqual(sum(str(call.args[0]) == str(edited.parent) for call in listings.call_args_list), 1)
         self.assertLessEqual(stats.call_count, len(paths) + 1)
         self.assertLessEqual(hashes.call_count, len(paths) + 4)
@@ -215,7 +211,6 @@ class StatSignatureTest(WarmCase):
             if isinstance(value, dict) and 'source_sha256' in value:
                 decoded.append(value['id'])
             return value
-
         with patch.object(json, 'loads', observe), self.later():
             self.assertEqual(self.engine.sync()['indexed'], 2)
         self.assertEqual(set(decoded), {'note'})
@@ -234,7 +229,6 @@ class StatSignatureTest(WarmCase):
             return SimpleNamespace(st_size=st.st_size, st_mtime_ns=st.st_mtime_ns,
                                    st_ctime_ns=before.st_ctime_ns, change_time=False,
                                    st_ino=st.st_ino, st_mode=st.st_mode)
-
         with patch.object(subject, 'source_stat', weak_stat):
             self.settle()
             path.write_bytes(path.read_bytes().replace(b'public', b'private').replace(b'Alpha', b'Beta'))
@@ -257,7 +251,6 @@ class StatSignatureTest(WarmCase):
             backup.write_bytes(backup.read_bytes().replace(b'Alpha', b'Omega'))
             self.put_back(backup, path.stat())
             shutil.copy2(backup, path)
-
         for change in (self.edit, edit_outside_the_vault, restore_a_backup):
             with self.subTest(change=change.__name__):
                 path = self.write()
@@ -319,11 +312,9 @@ class StatSignatureTest(WarmCase):
         self.settle()
         with evicted(path), self.later():
             result = self.engine.sync()
-        self.assertEqual(result['status'], 'succeeded')
-        self.assertEqual(self.record('note')['text'], 'Alpha calibration.\n')
+        self.assertEqual((result['status'], self.record('note')['text']), ('succeeded', 'Alpha calibration.\n'))
         with self.engine.store._connect() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM events WHERE event_type='delete'").fetchone()[0], 0)
-
         before = path.stat()
         os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 5_000_000_000))
         with evicted(path):
@@ -403,8 +394,7 @@ class StatSignatureTest(WarmCase):
             signatures = self.signatures()
             with self.later(), patch.object(subject._SignatureCache, 'save'):
                 self.engine.sync(full=True)
-            self.assertEqual(self.signatures(), signatures)
-            self.assertEqual(self.record('note')['text'], 'Omega calibration.\n')
+            self.assertEqual((self.signatures(), self.record('note')['text']), (signatures, 'Omega calibration.\n'))
             path.write_bytes(original)
             os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
             with self.reads() as calls, self.later():
@@ -478,8 +468,7 @@ class StatSignatureTest(WarmCase):
             plain_id, = db.execute("SELECT id FROM markdown_sources WHERE source='notes/plain.md'").fetchone()
         os.rename(labelled, labelled.with_name('moved.md'))
         os.rename(plain, plain.with_name('plain-moved.md'))
-        self.assertEqual(self.sync_both()['deleted'], 1)
-        self.assertEqual(self.record('labelled')['source'], 'notes/moved.md')
+        self.assertEqual((self.sync_both()['deleted'], self.record('labelled')['source']), (1, 'notes/moved.md'))
         self.assertIsNone(self.record(plain_id))
         self.assertEqual(set(self.signatures()), {'notes/moved.md', 'notes/plain-moved.md'})
         self.settle()
@@ -498,8 +487,7 @@ class StatSignatureTest(WarmCase):
         self.settle()
         os.rename(path, path.with_name('note.md'))
         self.sync_both()
-        self.assertEqual(self.record('note')['source'], 'notes/note.md')
-        self.assertEqual(set(self.signatures()), {'notes/note.md'})
+        self.assertEqual((self.record('note')['source'], set(self.signatures())), ('notes/note.md', {'notes/note.md'}))
         self.settle()
 
     def test_a_note_moved_out_and_back_is_read_again(self):
@@ -509,8 +497,7 @@ class StatSignatureTest(WarmCase):
             self.settle()
             away = self.root / 'away.md'
             os.rename(path, away)
-            self.assertEqual(self.sync_both()['deleted'], 1)
-            self.assertEqual(set(self.signatures()), {'notes/other.md'})
+            self.assertEqual((self.sync_both()['deleted'], set(self.signatures())), (1, {'notes/other.md'}))
             self.edit(away)
             os.rename(away, path)
             self.sync_both()
@@ -529,8 +516,7 @@ class StatSignatureTest(WarmCase):
         self.sync_both()
         self.assertEqual(self.last_reads, [])
         first.write_bytes(first.read_bytes().replace(b'Alpha', b'Omega'))
-        self.assertEqual(self.sync_both()['indexed'], 2)
-        self.assertEqual(sorted(set(self.last_reads)), ['first.md', 'second.md'])
+        self.assertEqual((self.sync_both()['indexed'], sorted(set(self.last_reads))), (2, ['first.md', 'second.md']))
         with self.engine.store._connect() as db:
             texts = [json.loads(row[0])['text'] for row in db.execute('SELECT payload FROM records')]
         self.assertEqual(texts, ['Omega calibration.\n'] * 2)
@@ -576,8 +562,7 @@ class StatSignatureTest(WarmCase):
         self.settle()
         for old, new in ((b'Alpha', b'Omega'), (b'Omega', b'Gamma')):
             self.sync_both()
-            self.assertEqual(sorted(set(self.last_reads)), ['note.md'])
-            self.assertEqual(self.signatures()['notes/note.md'][0], '')
+            self.assertEqual((sorted(set(self.last_reads)), self.signatures()['notes/note.md'][0]), (['note.md'], ''))
             self.edit(path, old, new)
         self.sync_both()
         self.assertEqual(self.record('note')['text'], 'Gamma calibration.\n')
@@ -592,14 +577,12 @@ class StatSignatureTest(WarmCase):
             os.rename(self.vault / 'notes/pkg', self.vault / 'notes/node_modules')
             result = self.sync_both()
             self.assertEqual((result['indexed'], result['deleted']), (1, 2))
-            self.assertEqual(set(self.signatures()), {'notes/keep.md'})
-            self.assertEqual(self.last_reads, [])
+            self.assertEqual((set(self.signatures()), self.last_reads), ({'notes/keep.md'}, []))
             self.edit(self.vault / 'notes/node_modules/note.md')
             for _ in range(2):
                 self.sync_both()
             os.rename(self.vault / 'notes/node_modules', self.vault / 'notes/pkg')
-            self.assertEqual(self.sync_both()['indexed'], 3)
-            self.assertEqual(sorted(set(self.last_reads)), ['inner.md', 'note.md'])
+            self.assertEqual((self.sync_both()['indexed'], sorted(set(self.last_reads))), (3, ['inner.md', 'note.md']))
             self.assertEqual(self.record('note')['text'], 'Omega calibration.\n')
             self.settle()
             self.sync_both()
@@ -652,8 +635,7 @@ class StatSignatureTest(WarmCase):
         self.settle()
         with self.later():
             updated = self.engine.update_task('task', 1, {'status': 'waiting'})
-        self.assertEqual(updated['revision'], 2)
-        self.assertEqual(self.signatures()['notes/task.md'][0], '')
+        self.assertEqual((updated['revision'], self.signatures()['notes/task.md'][0]), (2, ''))
         with self.later():
             self.oracle.sync(full=True)
         self.assertEqual(self.snapshot(self.engine), self.snapshot(self.oracle))
@@ -673,8 +655,7 @@ class StatSignatureTest(WarmCase):
                 for statement in statements:
                     db.execute(statement)
             self.sync_both()
-            self.assertEqual(self.last_reads, ['note.md', 'note.md'])
-            self.assertEqual(self.signatures()['notes/note.md'][0], '')
+            self.assertEqual((self.last_reads, self.signatures()['notes/note.md'][0]), (['note.md', 'note.md'], ''))
 
     def test_signatures_are_saved_without_sqlite_json_functions(self):
         cache = subject._SignatureCache
@@ -685,7 +666,6 @@ class StatSignatureTest(WarmCase):
                     raise sqlite3.OperationalError('no such table: json_each')
                 return db.execute(sql, *params)
             return cache(SimpleNamespace(execute=execute, executemany=db.executemany), *args, **kwargs)
-
         self.write()
         gone = self.write('notes/gone.md', id='gone')
         with patch.object(subject, '_SignatureCache', without_json):
@@ -693,8 +673,7 @@ class StatSignatureTest(WarmCase):
             self.assertEqual({source: len(row[0]) for source, row in self.signatures().items()},
                              {'notes/note.md': 64, 'notes/gone.md': 64})
             gone.unlink()
-            self.assertEqual(self.sync_both()['deleted'], 1)
-            self.assertEqual(self.last_reads, [])
+            self.assertEqual((self.sync_both()['deleted'], self.last_reads), (1, []))
             self.assertEqual(set(self.signatures()), {'notes/note.md'})
 
     def test_a_sync_that_fails_before_commit_leaves_no_signature_behind(self):
@@ -706,8 +685,7 @@ class StatSignatureTest(WarmCase):
         crash = RuntimeError('crash after the signatures')
         with patch.object(subject, 'project_receipts', side_effect=crash), self.later(), self.assertRaises(RuntimeError):
             self.engine.sync()
-        self.assertEqual(self.snapshot(self.engine), before)
-        self.assertEqual(self.signatures(), settled)
+        self.assertEqual((self.snapshot(self.engine), self.signatures()), (before, settled))
         self.sync_both()
         self.assertEqual(self.record('note')['text'], 'Omega calibration.\n')
 
@@ -748,15 +726,13 @@ class StatSignatureTest(WarmCase):
             self.edit(path)
             with self.reads() as calls, self.later():
                 self.engine.sync()
-            self.assertEqual(calls, [])
-            self.assertEqual(self.record('note')['text'], 'Alpha calibration.\n')
+            self.assertEqual((calls, self.record('note')['text']), ([], 'Alpha calibration.\n'))
             self.assertEqual(self.engine.store._eligible()[1], 1)
             with self.later():
                 self.oracle.sync(full=True)
             with self.reads() as calls, self.later():
                 result = self.engine.sync(full=True)
-            self.assertEqual(sorted(set(calls)), ['note.md', 'other.md'])
-            self.assertEqual(result['status'], 'succeeded')
+            self.assertEqual((sorted(set(calls)), result['status']), (['note.md', 'other.md'], 'succeeded'))
             self.assertEqual(self.snapshot(self.engine), self.snapshot(self.oracle))
             self.assert_index_is_fresh()
             self.assertEqual(self.engine.store._eligible()[1], 0)
@@ -773,7 +749,6 @@ class StatSignatureTest(WarmCase):
                               cwd=self.root, env=inherited_env())
             self.assertEqual(result.returncode, 0, result.stderr)
             return json.loads(result.stdout)
-
         self.assertEqual(run()['indexed'], 1)
         path.write_bytes(path.read_bytes().replace(b'Alpha', b'Omega'))
         self.assertEqual(run('--full')['status'], 'succeeded')
@@ -809,13 +784,11 @@ class ScanTest(WarmCase):
         def counted(file, *args, **kwargs):
             resolutions.append(file)
             return resolve(file, *args, **kwargs)
-
         with patch.object(subject, '_path_redirected', return_value=True), \
                 patch('beyin_v3._path_redirected', return_value=True), \
                 patch.object(Path, 'resolve', counted):
             records, warnings, conflicts = self.engine._scan()
-        self.assertEqual(list(records), ['note'])
-        self.assertEqual((warnings, conflicts), ([], []))
+        self.assertEqual((list(records), (warnings, conflicts)), (['note'], ([], [])))
         self.assertGreaterEqual(resolutions.count(path), 2)
 
     def test_revalidation_after_the_first_read(self):
@@ -845,13 +818,11 @@ class ScanTest(WarmCase):
                             if action.endswith('file'):
                                 self.link(path, target / 'note.md')
                     return raw
-
                 try:
                     with patch.object(Path, 'read_bytes', read):
                         records, warnings, conflicts = self.engine._scan()
                     self.assertTrue(calls)
-                    self.assertEqual(list(records), [] if reason else ['note'])
-                    self.assertEqual(conflicts, [])
+                    self.assertEqual((list(records), conflicts), ([] if reason else ['note'], []))
                     self.assertEqual(warnings, [{'source': 'notes/note.md', 'reason': reason}] if reason else [])
                 finally:
                     if path.parent.is_symlink():
@@ -942,8 +913,7 @@ class FastWalkTest(WarmCase):
         self.addCleanup(fresh.store.close)
         with self.reads() as calls:
             fast = fresh.sync()
-        self.assertEqual(calls, [])
-        self.assertEqual(fast['index_exclusions']['pruned_dirs'], ['Arşiv'])
+        self.assertEqual((calls, fast['index_exclusions']['pruned_dirs']), ([], ['Arşiv']))
         self.assertEqual(fresh.source_ids, {'notes/note.md': 'note'})
 
     @unittest.skipIf(os.name != 'posix', 'directory symlinks need privileges on Windows')
@@ -1003,8 +973,7 @@ class FastWalkTest(WarmCase):
         self.settle()
         view = self.vault / 'daily/2026-01-01.md'
         view.parent.mkdir()
-        view.write_text(subject.render({'generated': True, 'kind': 'receipt-index'}, 'Makbuzlar.\n'),
-                        encoding='utf-8')
+        view.write_text(subject.render({'generated': True, 'kind': 'receipt-index'}, 'Makbuzlar.\n'), encoding='utf-8')
         result = self.engine.sync()
         self.assertIn('daily/2026-01-01.md', self.engine.discovered_receipt_views, result['warnings'])
 

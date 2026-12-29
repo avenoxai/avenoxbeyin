@@ -104,14 +104,12 @@ class QueueFileTest(Base):
                 self.assertEqual(mutation.get_machine_id(state, create=False), device_id)
                 self.assertEqual(mutation.get_machine_id(state, create=True), device_id)
         self.assertEqual(parallel._state_key(state), device_id)
-
         row = {'schema': 1, 'mutation_id': 'm1234567', 'action': 'note_create', 'source': 'notes/bom.md',
                'payload': {'text': 'Türkçe içerik'}, 'status': 'pending'}
         self.queue.write_bytes(BOM + (json.dumps(row, ensure_ascii=False) + '\n').encode('utf-8'))
         item, = self.items()
         self.assertEqual((item['mutation_id'], item['payload']['text']), ('m1234567', 'Türkçe içerik'))
         self.assertEqual(mutation.status(self.state)['pending_count'], 1)
-
         entry = {'mutation_id': 't1234567', 'action': 'note_create', 'source': 'notes/eski.md',
                  'status': 'applied', 'payload_sha256': '0' * 64}
         (self.state / mutation.TOMBSTONE_FILE).write_bytes(BOM + json.dumps([entry]).encode('utf-8'))
@@ -157,7 +155,6 @@ class QueueFileTest(Base):
                 rows = self.items()
                 next(row for row in rows if row['mutation_id'] == broken['mutation_id']).pop(missing)
                 self.queue.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
-
                 result = self.cli('--replay', run=run_here)
                 self.assertEqual((result['replayed'], result['applied'], result['failed']), (2, 1, 1))
                 saved = {row['mutation_id']: row for row in self.items()}
@@ -224,19 +221,15 @@ class SwitchTest(Base):  # #409. Off by default, stored only on the current mach
     def test_queue_is_off_by_default_and_writes_nothing(self):
         state = self.tmp / 'fresh-state'
         self.assertEqual(mutation.doctor(state), {'enabled': False})
-        self.assertFalse(mutation.status(state)['identity'])
-        self.assertFalse(state.exists())
+        self.assertFalse(mutation.status(state)['identity'] or state.exists())
         state.mkdir()
         for operation in (
                 lambda: mutation.enqueue_mutation(state, 'note_create', 'notes/off.md', {'text': 'off'}),
                 lambda: mutation.replay_mutations(self.vault, state, self.sync)):
             with self.assertRaisesRegex(ValueError, 'mutation queue is off'):
                 operation()
-        self.assertEqual(mutation.doctor(state), {'enabled': False})
-        self.assertEqual(mutation.clear_applied(state)['pruned'], 0)
-        self.assertEqual(mutation.list_mutations(state), [])
-        self.assertEqual(list(state.iterdir()), [])
-
+        self.assertEqual((mutation.doctor(state), mutation.clear_applied(state)['pruned']), ({'enabled': False}, 0))
+        self.assertEqual((mutation.list_mutations(state), list(state.iterdir())), ([], []))
         for args in (('--enqueue', '--file', self.request_file('notes/off.md', 'off')), ('--replay',)):
             self.assertIn('mutation queue is off', self.cli(*args, state=state, code=1)['message'])
         status = self.cli(state=state)
@@ -307,8 +300,7 @@ class EnqueueTest(Base):
         (self.vault / 'notes/once.md').unlink()  # The person deletes the note after the first replay.
         self.sync.sync()
         again = send()
-        self.assertEqual((again.get('duplicate'), again['status']), (True, 'applied'))
-        self.assertEqual(self.items(), [])
+        self.assertEqual(((again.get('duplicate'), again['status']), self.items()), ((True, 'applied'), []))
         self.replay()
         self.assertFalse((self.vault / 'notes/once.md').exists())
         with self.assertRaisesRegex(ValueError, 'different mutation'):
@@ -375,8 +367,7 @@ class VaultBindingTest(Base):
             return mutation.enqueue_mutation(state, 'note_create', 'notes/bound.md', {'text': 'Once'},
                                              vault=vault, mutation_id='client-bound-1')
         enqueue(self.vault / '.')
-        before = {name: (state / name).read_bytes()
-                  for name in (mutation.MUTATION_QUEUE_FILE, mutation.DEVICE_FILE)}
+        before = {name: (state / name).read_bytes() for name in (mutation.MUTATION_QUEUE_FILE, mutation.DEVICE_FILE)}
         # Even a duplicate client id must not accept the wrong vault.
         with self.refused():
             enqueue(self.other)
@@ -424,7 +415,6 @@ class VaultBindingTest(Base):
                 return vault, None
             except ValueError as exc:
                 return vault, str(exc)
-
         with patch.object(MemoryStore, '_connect', connect), ThreadPoolExecutor(max_workers=2) as pool:
             outcomes = list(pool.map(enqueue, (self.vault, self.other)))
         (winner, ok), (other, error) = sorted(outcomes, key=lambda pair: pair[1] is not None)
@@ -449,12 +439,10 @@ class ReplayTest(Base):
         for status in (None, 'pending'):
             self.assertEqual([item['mutation_id'] for item in self.items(status=status)],
                              [first['mutation_id'], second['mutation_id']])
-        self.assertEqual(self.items(status='applied'), [])
-        self.assertEqual(self.replay(applied=2)['status'], 'succeeded')
+        self.assertEqual((self.items(status='applied'), self.replay(applied=2)['status']), ([], 'succeeded'))
         self.assertIn('Hello offline world', (self.vault / 'notes/test-note.md').read_text(encoding='utf-8'))
         self.assertTrue((self.vault / 'receipts' / f"{_hash('rec-test-1')}.md").is_file())
         self.assertEqual(len(self.items(status='applied')), 2)
-
         task = {'text': 'Task description', 'metadata': {
             'id': 'offline-task-1', 'title': 'Offline Task', 'project': 'core', 'visibility': 'internal', **TASK}}
         self.enqueue('task_create', 'tasks/offline-task.md', task)
@@ -548,8 +536,7 @@ class ReplayTest(Base):
         self.assertNotIn('machine_id', status)
         queued = self.cli('--enqueue', '--file', self.request_file('notes/cli-note.md', 'From CLI'))
         self.assertEqual((queued['status'], queued['source']), ('pending', 'notes/cli-note.md'))
-        self.assertEqual(len(self.cli('--list')), 1)
-        self.assertEqual(self.cli('--replay')['applied'], 1)
+        self.assertEqual((len(self.cli('--list')), self.cli('--replay')['applied']), (1, 1))
         self.assertTrue((self.vault / 'notes/cli-note.md').is_file())
         self.assertEqual(self.cli('--clear-applied')['pruned'], 1)
 
@@ -568,7 +555,6 @@ class ReplayTest(Base):
         self.assertEqual((conflict['applied'], conflict['conflicts']), (0, 1))
         saved = conflict['mutations'][0]['conflict_path']
         self.assertTrue((self.vault / saved).is_file())
-
         self.sync.note_edit({'source': source, 'expected_sha256': _hash((self.vault / source).read_bytes()),
                              'edits': [{'old': 'initial', 'new': 'queued'}]})
         self.replay_cli('retry-only', False, '--retry', ident)
@@ -584,7 +570,6 @@ class ReplayTest(Base):
         before = (self.vault / source).read_bytes()
         receipt = {'event_id': 'queue-window', 'summary': 'done', 'refs': [source]}
         receipt_source = 'receipts/' + _hash(receipt['event_id']) + '.md'
-
         self.enqueue('receipt', receipt_source, receipt)
         self.assertEqual(self.replay_cli('new-receipt', True)['applied'], 1)
         original_receipt = (self.vault / receipt_source).read_bytes()
@@ -593,7 +578,6 @@ class ReplayTest(Base):
         self.enqueue('note_update', source, {'text': 'same', 'expected_hash': '0' * 64})
         self.assertEqual(self.replay_cli('unchanged-mixed', False)['applied'], 3)
         self.assertEqual((self.vault / receipt_source).read_bytes(), original_receipt)
-
         self.enqueue('receipt', receipt_source, receipt)
         self.enqueue('note_create', source, {'text': 'same'})
         self.enqueue('note_create', 'notes/fresh.md', {'text': 'new source'})
@@ -619,7 +603,6 @@ class NoteUpdateTest(Base):
         with patch.object(self.sync, 'note_edit', side_effect=intervening_edit):
             self.replay(conflicts=1)
         self.assertEqual(self.path.read_text(encoding='utf-8'), 'Newer live note')
-
         self.path.write_bytes(b'')
         self.update('notes/plan.md', 'Recovered note', b'')
         self.replay(applied=1)
@@ -866,13 +849,11 @@ class ConflictCopyTest(Base):
         path.write_bytes(b'---\nproject: beta\n---\nthree\n')  # Now the copy carries other metadata.
         self.retry(ident, conflicts=1)
         record, = self.items()
-        self.assertEqual(len(self.copies()), 2)
-        self.assertEqual(record['conflict_paths'][0], first)
+        self.assertEqual((len(self.copies()), record['conflict_paths'][0]), (2, first))
         self.assertEqual(sorted(record['conflict_paths']), self.copies())
         self.assertEqual(record['conflict_path'], record['conflict_paths'][-1])
         path.write_bytes(b'---\nproject: alpha\n---\nfour\n')  # Back to the first metadata.
-        self.assertEqual(self.retry(ident, conflicts=1)['conflict_path'], first)
-        self.assertEqual(len(self.copies()), 2)
+        self.assertEqual((self.retry(ident, conflicts=1)['conflict_path'], len(self.copies())), (first, 2))
         (self.vault / first).unlink()  # A copy the person deleted is not a read error.
         self.retry(ident, conflicts=1)
         self.assertEqual(len(self.copies()), 2)
@@ -952,8 +933,7 @@ class CrashTest(Base):
                 self.assertEqual((self.vault / source).read_bytes(), written)
                 metadata = parse(written.decode('utf-8'))[0]
                 self.assertEqual({name: metadata[name] for name in stored}, stored)
-        self.assertEqual(self.copies() + self.copies('tasks'), [])
-        self.assertEqual(self.replay()['replayed'], 0)
+        self.assertEqual((self.copies() + self.copies('tasks'), self.replay()['replayed']), ([], 0))
 
     def test_crash_inside_task_write_before_sync_is_recovered_and_reconciled(self):
         path = self.task()
@@ -973,7 +953,6 @@ class CrashTest(Base):
         self.replay(conflicts=1)
         self.assertIn('"status": "waiting"', path.read_text(encoding='utf-8'))
         self.assertEqual(self.copies('tasks'), [])
-
         for name in ('first', 'second'):
             (self.vault / f'notes/{name}.md').write_text('Synthetic evidence\n', encoding='utf-8')
         source, metadata = 'tasks/evidence.md', {'id': 'different-evidence', **TASK}
@@ -982,9 +961,7 @@ class CrashTest(Base):
         self.sync.task_create(source, 'Task body', {**metadata, 'evidence_refs': ['notes/second.md']})
         written = (self.vault / source).read_bytes()
         self.replay(conflicts=1)
-        self.assertEqual((self.vault / source).read_bytes(), written)
-        self.assertEqual(len(self.copies('tasks', 'evidence')), 1)
-
+        self.assertEqual(((self.vault / source).read_bytes(), len(self.copies('tasks', 'evidence'))), (written, 1))
         # #443. A different note at the same source is still isolated as a conflict.
         self.enqueue('note_create', 'notes/other.md', {'text': 'body', 'metadata': {'idempotency_key': 'retry-3'}})
         (self.vault / 'notes/other.md').write_text('someone else\n', encoding='utf-8')
@@ -1020,8 +997,7 @@ class CrashTest(Base):
                 path.write_bytes(crlf)
                 self.enqueue(action, source, {'text': text, 'metadata': fields})
                 item = self.replay(applied=not differs, conflicts=differs)['mutations'][0]
-                self.assertEqual(bool(item.get('idempotent')), not differs)
-                self.assertEqual(path.read_bytes(), crlf)
+                self.assertEqual((bool(item.get('idempotent')), path.read_bytes()), (not differs, crlf))
                 self.assertEqual(len(self.copies(path.parent.name)), differs)
 
     def test_note_create_replay_reports_source_disappearing_before_read(self):
@@ -1036,7 +1012,6 @@ class CrashTest(Base):
             if exists and candidate.resolve() == path:
                 candidate.unlink()
             return exists
-
         with patch.object(Path, 'is_file', remove_after_check):
             result = self.replay(failed=1)
         self.assertTrue(result['mutations'][0]['error'].startswith('FileNotFoundError:'))
@@ -1054,7 +1029,6 @@ class CrashTest(Base):
             expected = created_note(*args)
             path.write_bytes(b'Edited externally\r\n')
             return expected
-
         with patch.object(mutation, '_created_note', render_during_external_edit):
             self.replay(conflicts=1)
         self.assertEqual(path.read_bytes(), b'Edited externally\r\n')
@@ -1104,7 +1078,6 @@ class FinalSyncTest(Base):
         self.assertEqual((details['status'], details['warning_count'], len(details['warnings']), details['truncated']),
                          ('degraded', 25, 5, True))
         self.assertNotIn('source_sync', self.queue.read_text())
-
         for index in range(25):
             (self.vault / f'notes/unreadable-{index}.md').unlink()
             for copy in ('a', 'b'):
@@ -1147,7 +1120,6 @@ class FinalSyncTest(Base):
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertNotIn('synthetic private source text', done.stdout + done.stderr)
             return done.stdout
-
         # A task text that ends with a bare CR reaches the file as CRLF.
         metadata, text = {'id': 't-trailing-cr', 'title': 'Trailing CR Task', **TASK}, 'Task line 1\nTask line 2\r'
         self.enqueue('task_create', 'tasks/t-trailing-cr.md', {'text': text, 'metadata': metadata})
@@ -1158,7 +1130,6 @@ class FinalSyncTest(Base):
         self.assertEqual((result['applied'], result['conflicts'], result['failed']), (1, 0, 0), result)
         self.assertTrue(result['mutations'][0]['idempotent'])
         self.assertEqual(self.copies('tasks'), [])
-
         with self.sync.store._connect() as db:
             db.execute("""CREATE TRIGGER synthetic_sync_failure BEFORE INSERT ON metadata
                 WHEN NEW.key='last_sync_time' BEGIN

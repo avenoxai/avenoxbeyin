@@ -128,8 +128,7 @@ class AdvisorTest(AdvisorVault):
     def test_off_has_no_calls_or_cache(self):
         local = self.store.retrieve('short notes', project='quartz')
         self.assertEqual(self.context()['records'], local['records'])
-        self.assertFalse(self.calls)
-        self.assertFalse((self.state / '.cache').exists())
+        self.assertFalse(self.calls or (self.state / '.cache').exists())
 
     def test_shadow_retains_order_on_reranks_same_set(self):
         self.config()
@@ -189,8 +188,7 @@ class AdvisorTest(AdvisorVault):
                 (self.vault / 'a.md').write_bytes(source)
                 self.config('on')
                 result = self.context(transport=transport)
-                self.assertEqual([r['id'] for r in result['records']], delivered)
-                self.assertEqual(result['jev']['scores'], {})
+                self.assertEqual(([r['id'] for r in result['records']], result['jev']['scores']), (delivered, {}))
                 self.assertNotIn('must not appear', json.dumps(result))
                 if name != 'mode':
                     self.assertTrue(result['jev']['degraded'])
@@ -199,9 +197,7 @@ class AdvisorTest(AdvisorVault):
         self.config()
         before = self.store.database.read_bytes()
         result = self.review()
-        self.assertFalse(result['memory_written'])
-        self.assertFalse(result['approved'])
-        self.assertFalse(result['jev']['degraded'])
+        self.assertFalse(result['memory_written'] or result['approved'] or result['jev']['degraded'])
         self.assertEqual(before, self.store.database.read_bytes())
         self.assertEqual(hashlib.sha256((self.vault / 'a.md').read_bytes()).hexdigest(), self.a['source_sha256'])
 
@@ -248,9 +244,7 @@ class AdvisorTest(AdvisorVault):
         self.assertEqual((jev['packages'], jev['http_requests']), (len(self.calls), len(self.calls)))
         self.assertTrue(all(call['chars'] <= 24000 for call in self.calls))
         sent = [ident for call in self.calls for ident in call['ids']]
-        self.assertEqual(len(sent), advisor.MANUAL_POOL)
-        self.assertEqual(len(set(sent)), len(sent))
-        self.assertEqual(set(jev['scores']), set(sent))
+        self.assertEqual((len(sent), len(set(sent)), set(jev['scores'])), (advisor.MANUAL_POOL, len(sent), set(sent)))
         self.assertEqual(result['records'][0]['id'], 'n15')
 
     def test_failed_package_keeps_local_order_without_retry(self):
@@ -311,8 +305,7 @@ class UnscoredStrictRankTest(AdvisorVault):
         self.scored('l1', 0.90, 'Undo a previous release and deploy safely.')
         self.scored('l2', 0.82, 'Check rollback health and deploy again.')
         _local, delivered, jev = self.deliver('s_secret')
-        self.assertEqual(delivered, ['s1', 's_secret', 'l1', 'l2', 's2'])
-        self.assertEqual((jev['added'], jev['dropped']), (2, 0))
+        self.assertEqual((delivered, (jev['added'], jev['dropped'])), (['s1', 's_secret', 'l1', 'l2', 's2'], (2, 0)))
 
     def test_policy_local_and_secret_withheld_strict_records_keep_strict_order(self):
         self.note('s_policy', 'Quartz deploy pipeline steps policy local note.', remote_allowed=False)
@@ -329,8 +322,7 @@ class UnscoredStrictRankTest(AdvisorVault):
         self.scored('s2', 0.8, 'Quartz deploy pipeline steps remote two.')
         self.scores['topical'] = 0.05
         _local, delivered, jev = self.deliver('s_secret')
-        self.assertEqual(delivered, ['s_secret'])
-        self.assertEqual(jev, {'dropped': 2, 'added': 0})
+        self.assertEqual((delivered, jev), (['s_secret'], {'dropped': 2, 'added': 0}))
 
 
 class InstalledAdvisorTest(unittest.TestCase):
@@ -353,7 +345,6 @@ class InstalledAdvisorTest(unittest.TestCase):
                 self.assertEqual(output.returncode, 0, output.stderr)
                 self.assertEqual(source.read_bytes(), before)
                 return json.loads(output.stdout)
-
             local = run('context', 'short demo notes')
             self.assertNotIn('jev', local)
             advised = run('context', 'short demo notes', '--jev')
@@ -386,7 +377,6 @@ class JevCompatibleEndpointErrorTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '^endpoint_invalid$'):
                 client.set_mode(state, 'shadow', provider='openai-compatible', laya={'model': 'org/gpt-4o'})
             self.assertFalse((state / 'jev.json').exists())
-
             with self.assertRaisesRegex(ValueError, '^endpoint_invalid$'):
                 client.set_mode(
                     state,
@@ -465,11 +455,9 @@ class AnswerTest(unittest.TestCase):
     def test_off_and_shadow_cannot_verify_semantics(self):
         self.config('off')
         self.assertEqual(self.verify()['claims'][0]['verdict'], 'uncertain')
-        self.assertFalse(self.calls)
-        self.assertFalse((self.store.state_dir / '.cache').exists())
+        self.assertFalse(self.calls or (self.store.state_dir / '.cache').exists())
         self.config('shadow')
-        self.assertEqual(self.verify()['claims'][0]['verdict'], 'uncertain')
-        self.assertEqual(len(self.calls), 1)
+        self.assertEqual((self.verify()['claims'][0]['verdict'], len(self.calls)), ('uncertain', 1))
 
     def test_invalid_evidence_is_not_sent(self):
         for field, value in [('record_id', 'absent'), ('source_sha256', 'wrong'), ('quote', 'invented')]:
@@ -528,8 +516,7 @@ class AnswerTest(unittest.TestCase):
     def test_twenty_claims_fit_in_batches_of_eight(self):
         with patch.object(self.store, '_eligible', wraps=self.store._eligible) as eligible:
             result = self.verify(self.many(20))
-        self.assertEqual(eligible.call_count, 2)
-        self.assertEqual([r['verdict'] for r in result['claims']], ['supported'] * 20)
+        self.assertEqual((eligible.call_count, [r['verdict'] for r in result['claims']]), (2, ['supported'] * 20))
         self.assertEqual(sorted(len(body['questions']) for body in self.calls), [4, 8, 8])
         for body in self.calls:
             self.assertEqual(set(body['questions']), set(body['state']['items']))
@@ -608,7 +595,6 @@ class AnswerTest(unittest.TestCase):
         def check(row, text):
             ref = dict(record_id=row['id'], source_sha256=row['source_sha256'], quote=text)
             return self.verify([dict(text='Claim.', citations=[ref])])['claims'][0]
-
         crlf = 'First line.\r\nSecond line.'
         lf = crlf.replace('\r', '')
         (self.vault / 'crlf.md').write_bytes(b'---\r\nid: crlf\r\nproject: quartz\r\n---\r\n' + crlf.encode())
@@ -653,12 +639,10 @@ class ClientTests(unittest.TestCase):
             if path.name == 'jev.json':
                 path.write_text('{"mode":"off"}', encoding='utf-8')
             return data
-
         with patch.object(Path, 'read_text', switch_after_read):
             status = j.status(self.vault)
         self.assertEqual((status['saved_mode'], status['mode']), ('shadow', 'shadow'))
-        self.assertEqual(status['laya']['model'], 'multilingual')
-        self.assertEqual(j.status(self.vault)['mode'], 'off')
+        self.assertEqual((status['laya']['model'], j.status(self.vault)['mode']), ('multilingual', 'off'))
 
     def test_cache_source_and_scope_binding(self):
         self.config()
@@ -781,8 +765,7 @@ class ClientTests(unittest.TestCase):
             self.assertFalse(result['degraded']);self.assertFalse(result['cache_hit'])
             self.assertEqual(result['purpose'],purpose)
             self.assertTrue(self.run_client(purpose=purpose,facets=['Requested relationship'])['cache_hit'])
-        self.assertEqual(len(self.calls),2)
-        self.assertEqual(self.calls[0]['questions']['f0_c0']['criteria'],j.CRITERIA)
+        self.assertEqual((len(self.calls), self.calls[0]['questions']['f0_c0']['criteria']), (2, j.CRITERIA))
         self.assertEqual(self.calls[1]['questions']['f0_c0']['criteria'],j.REVIEW_CRITERIA)
 
     def answer_items(self):
@@ -808,13 +791,11 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(body['state'],dict(items=dict(
             k0=dict(claim='Notes are short.',evidence=dict(quotes=['prefers short notes'],source_context=['Quartz prefers short notes. Agreed in March.'])),
             k1=dict(claim='Notes are long.',evidence=dict(quotes=['prefers short notes'])))))
-        self.assertEqual(set(body['questions']),{'k0','k1'})
-        self.assertEqual(body['questions']['k1']['criteria'],j.RELATIONS)
+        self.assertEqual((set(body['questions']), body['questions']['k1']['criteria']), ({'k0', 'k1'}, j.RELATIONS))
         self.assertIn('`items.k1.evidence`',body['questions']['k1']['instructions'])
         self.assertIn('`items.k1.claim`',body['questions']['k1']['instructions'])
         self.assertTrue(self.answer_client()['cache_hit'])
-        self.assertEqual(self.answer_client()['relations'],result['relations'])
-        self.assertEqual(len(self.calls),1)
+        self.assertEqual((self.answer_client()['relations'], len(self.calls)), (result['relations'], 1))
     def test_answer_check_rejects_bad_payloads_before_network(self):
         self.config()
         item=self.answer_items()[0]
@@ -945,8 +926,7 @@ class ChatTest(unittest.TestCase):
                 schema = wire['output_config']['format']['schema']
                 self.assertNotIn('logprobs', wire)
             else:
-                self.assertTrue(wire['logprobs'])
-                self.assertTrue(wire['response_format']['json_schema']['strict'])
+                self.assertTrue(wire['logprobs'] and wire['response_format']['json_schema']['strict'])
                 schema = wire['response_format']['json_schema']['schema']
             self.assertNotIn('private note', json.dumps(schema))
 
@@ -1062,8 +1042,7 @@ class RemotePolicyTest(AdvisorVault):
         result = self.manual(self.refuse)
         self.assertFalse(self.calls)
         self.assertTrue(result['jev']['degraded'])
-        self.assertEqual(result['jev']['diagnostics'], ['remote_policy_invalid'])
-        self.assertEqual(self.status()['status'], 'error')
+        self.assertEqual((result['jev']['diagnostics'], self.status()['status']), (['remote_policy_invalid'], 'error'))
         return result
 
     def test_manual_context_never_sends_a_listed_folder_but_keeps_it_local(self):
@@ -1184,8 +1163,7 @@ class RemotePolicyTest(AdvisorVault):
         self.policy({'local_only_folders': ['Yerel']})
         self.note('deploy-new', 'Yerel/new/deploy.md', 'Quartz site deploy: the server pulls main at night.')
         result = self.per_turn()
-        self.assertEqual(len(self.calls), 1)
-        self.assertEqual(self.sent_titles() - {'open'}, {'deploy'})
+        self.assertEqual((len(self.calls), self.sent_titles() - {'open'}), (1, {'deploy'}))
         self.assertNotIn(MARKER, self.sent())
         # A local-only strict match is still delivered locally.
         self.assertIn('deploy-private', {r['id'] for r in result['records']})
@@ -1281,8 +1259,7 @@ class RemotePolicyTest(AdvisorVault):
             if len(seen) == 1:
                 return result
             # The second look at the same handle sees a newer write.
-            return SimpleNamespace(st_mode=result.st_mode, st_size=result.st_size,
-                                   st_mtime_ns=result.st_mtime_ns + 1)
+            return SimpleNamespace(st_mode=result.st_mode, st_size=result.st_size, st_mtime_ns=result.st_mtime_ns + 1)
         for change in (patch.object(advisor.os, 'fstat', later_fstat),
                        patch.object(advisor.os.path, 'samestat', return_value=False)):
             with change:
@@ -1356,8 +1333,7 @@ class PolicyStatusTest(unittest.TestCase):
                     'local_only_files': ['Notlar/Taslak.md', 'Kartal', 'acik/OPEN.md', 'kök.md'],
                     'missing_folders': ['Yerell'], 'missing_files': ['Notlar/Taslak.md', 'Kartal'],
                     'files_naming_folders': ['Kartal']}
-        self.assertEqual(status['remote_policy'], expected)
-        self.assertEqual(self.cli('doctor')['jev']['remote_policy'], expected)
+        self.assertEqual((status['remote_policy'], self.cli('doctor')['jev']['remote_policy']), (expected, expected))
         self.assertIn('Yalnız yerelde kalan (.beyin-remote.json): 1 klasör, 4 dosya; bulunamayan: 3',
                       self.human(status))
         self.policy({'local_only_folders': 'Yerel'})

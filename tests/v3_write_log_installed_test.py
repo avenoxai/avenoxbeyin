@@ -12,7 +12,7 @@ import time
 import unicodedata
 import unittest
 from v3_in_process import as_text, install_here, run_here
-from v3_package_helpers import HANG_GUARD, INSTALLER, ROOT, ScratchDirectory, install, isolated_env, run_python
+from v3_package_helpers import HANG_GUARD, INSTALLER, ROOT, ScratchDirectory, isolated_env, run_python
 from v3_write_log_test import session_key
 from v3_update_test import PreparedFolder
 
@@ -169,7 +169,6 @@ class InstalledWriteLogTest(unittest.TestCase):
         index = self.state / 'memory.sqlite3'
         original_index = self.root / 'original-index.sqlite3'
         index.rename(original_index)
-
         with closing(sqlite3.connect(original_log)) as locked:
             locked.execute('BEGIN EXCLUSIVE')
             self.create('notes/rebuilt.md', 'rebuilt', session='fresh-writer')
@@ -178,14 +177,12 @@ class InstalledWriteLogTest(unittest.TestCase):
             self.assertEqual(self.json('session-writes', '--session', 'original-writer')['writes'], [])
             self.assertEqual(self.receipt('fresh', ['notes/rebuilt.md'], 'fresh-writer')['evidence']['status'], 'verified')
         self.assertEqual(original_log.read_bytes(), original_bytes)
-
         rebuilt_index = self.root / 'rebuilt-index.sqlite3'
         index.rename(rebuilt_index)
         original_index.rename(index)
         rows = self.json('session-writes', '--session', 'original-writer')['writes']
         self.assertEqual([r['source'] for r in rows], ['notes/original.md'])
         self.assertEqual(self.json('session-writes', '--session', 'fresh-writer')['writes'], [])
-
         index.rename(original_index)
         rebuilt_index.rename(index)
         moved = self.root / 'recovered-move'
@@ -324,8 +321,7 @@ class InstalledWriteLogTest(unittest.TestCase):
         self.assertEqual(self.evidence('elsewhere', 'raw-one', 'notes/pompa.md', session='raw-one', cwd=other), 'claim_only')
         self.create('notes/codex-notu.md', 'codex', env={'CODEX_THREAD_ID': 'raw-one'})
         rows = self.json('session-writes', '--source', 'notes/codex-notu.md')['writes']
-        self.assertEqual([(row['session'], row['harness']) for row in rows],
-                         [(session_key('raw-one'), 'codex')])
+        self.assertEqual([(row['session'], row['harness']) for row in rows], [(session_key('raw-one'), 'codex')])
         # A session the bridge never opened keeps the vault's own key.
         self.create('notes/yerel.md', 'yerel', session='raw-local')
         self.assertEqual(self.evidence('local', session_key('raw-local'), 'notes/yerel.md',
@@ -346,8 +342,7 @@ class InstalledWriteLogTest(unittest.TestCase):
         self.create(source, 'synthetic', env=env)
         env['CLAUDE_CODE_SESSION_ID'] = 'inner-claude'
         payload = {'summary': 'synthetic', 'refs': [source]}
-        implicit = self.json('receipt', '--file', '-', env=env,
-                             request=dict(payload, event_id='implicit'))
+        implicit = self.json('receipt', '--file', '-', env=env, request=dict(payload, event_id='implicit'))
         self.assertEqual(implicit['evidence']['status'], 'unknown')
         with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
             saved, = db.execute('SELECT payload FROM receipts WHERE id=?', ('implicit',)).fetchone()
@@ -452,7 +447,6 @@ class InstalledWriteLogTest(unittest.TestCase):
             (self.vault / source).write_bytes(b'# Sulama\n' + session.encode() + b'\n')
             self.observed(self.vault / source, session, 'Edit')
             self.hook('--drain-queue')
-
         for number, (path, ref) in enumerate(((typed, typed), (stored, typed), (typed, stored))):
             session = f'editor-{number}'
             with self.subTest(path=ascii(path), ref=ascii(ref)):
@@ -476,8 +470,7 @@ class InstalledWriteLogTest(unittest.TestCase):
             self.skipTest('case-sensitive volume: the two spellings are different files')
         self.observed(spelled, 'case-s')
         entries = [json.loads(p.read_text(encoding='utf-8')) for p in (self.state / 'hook-queue').glob('*.json')]
-        self.assertTrue(entries)
-        self.assertTrue(all('writes' not in entry for entry in entries))
+        self.assertTrue(entries and all(('writes' not in entry for entry in entries)))
         self.hook('--drain-queue')
         self.assertEqual(self.json('session-writes', '--session', 'case-s')['writes'], [])
         with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:

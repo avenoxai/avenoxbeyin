@@ -84,9 +84,8 @@ class CreateTest(Base):
                 ('Task body', {'due_at': '2026-10-10 sabah'}, 'due_at must be an ISO date or timestamp'),
                 ('Task body', {'due_at': '2026-10-15T24:00:00'}, 'due_at must be an ISO date or timestamp'),
                 ('Task body', {'due_at': '2025-13-45'}, 'due_at must be an ISO date or timestamp')):
-            with self.subTest(text=text, metadata=metadata):
-                with self.assertRaisesRegex(ValueError, message):
-                    self.create('tasks/bad.md', text, **metadata)
+            with self.subTest(text=text, metadata=metadata), self.assertRaisesRegex(ValueError, message):
+                self.create('tasks/bad.md', text, **metadata)
                 self.assertFalse((self.vault / 'tasks/bad.md').exists())
                 self.assertEqual(self.engine.sync()['status'], 'succeeded')
                 self.assertFalse((self.vault / 'tasks/bad.md').exists())
@@ -139,7 +138,6 @@ class CreateTest(Base):
 
                 def astimezone(self, tz=None):
                     return super().astimezone(tz or timezone(timedelta(hours=hours)))
-
             with self.subTest(hours=hours):
                 source = 'tasks/local-day%d.md' % hours
                 with patch('beyin_v3_sync.datetime', Clock):
@@ -191,11 +189,9 @@ class UpdateTest(Base):
                 ({'due_at': '2025-13-45'}, 'due_at must be an ISO date or timestamp'),
                 ({'updated_at': '2025-13-45'}, 'updated_at must be an ISO date or timestamp'),
                 ({'facts': {'visibility': 'internal'}}, 'nested visibility')):
-            with self.subTest(changes=changes):
-                with self.assertRaisesRegex(ValueError, message):
-                    self.update(1, **changes)
-                self.assertEqual(path.read_bytes(), before)
-                self.assertEqual(self.engine.sync()['status'], 'succeeded')
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, message):
+                self.update(1, **changes)
+                self.assertEqual((path.read_bytes(), self.engine.sync()['status']), (before, 'succeeded'))
                 self.assertEqual(path.read_bytes(), before)
                 with self.engine.store._connect() as db:
                     payload, = db.execute('SELECT payload FROM records WHERE id=?', ('atlas-task',)).fetchone()
@@ -220,8 +216,7 @@ class UpdateTest(Base):
                 revision = next(r for r in self.engine.store._records() if r['id'] == 'atlas-task')['revision']
                 self.engine.update_task('atlas-task', revision, {'status': 'waiting'})
                 text = path.read_bytes().decode('utf-8')
-                self.assertEqual(text.startswith('\ufeff'), bool(bom))
-                self.assertEqual(text.count('\ufeff'), len(bom))
+                self.assertEqual((text.startswith('\ufeff'), text.count('\ufeff')), (bool(bom), len(bom)))
                 self.assertEqual(text.count('\r\n'), text.count('\n') if newline == '\r\n' else 0)
                 self.assertTrue(text.endswith('---' + newline + body.replace('\n', newline)))
                 self.assertEqual(parse(text)[0]['status'], 'waiting')
@@ -304,7 +299,6 @@ class DateTest(Base):
     def test_clearing_a_due_alias_applies_to_recap_and_web(self):
         from beyin_v3_recap import _collect_tasks
         from beyin_v3_web import task_view
-
         self.write('legacy', 'title: Legacy\nstatus: active\ndue: 24.12.2020\n')
         self.engine.sync()
         for revision, expected in ((1, '2020-12-24'), (2, None), (3, '2027-05-01')):
@@ -333,8 +327,7 @@ class DateTest(Base):
         before = today()
         updated = self.update(1, status='waiting')
         self.assertIn(updated['updated_at'], (before, today()))
-        self.assertEqual(updated['created_at'], '2026-01-05')
-        self.assertEqual(self.stored()['updated_at'], updated['updated_at'])
+        self.assertEqual((updated['created_at'], self.stored()['updated_at']), ('2026-01-05', updated['updated_at']))
         self.assertEqual(self.update(2, updated_at='2026-02-01')['updated_at'], '2026-02-01')
 
     def test_task_update_keeps_a_timestamp_that_is_not_older_than_today(self):
@@ -415,8 +408,7 @@ class TaskCompletionTest(Base):
         self.assertEqual(result['status'], 'succeeded')
 
     def close(self, refs, revision=1, **fields):
-        return self.engine.update_task('synthetic-task', revision,
-                                       {'status': 'done', 'evidence_refs': refs, **fields})
+        return self.engine.update_task('synthetic-task', revision, {'status': 'done', 'evidence_refs': refs, **fields})
 
     def edit_by_hand(self, **fields):
         metadata, body = parse(self.task.read_text(encoding='utf-8'))
@@ -469,8 +461,7 @@ class TaskCompletionTest(Base):
                          (2, 'done', ['notes/result.md']))
         metadata, body = parse(self.task.read_text(encoding='utf-8'))
         self.assertEqual(metadata['completion_criterion'], self.metadata['completion_criterion'])
-        self.assertEqual(body, 'Inspect calibration.\n')
-        self.assertEqual(self.doctor()[1]['strict_issue_count'], 0)
+        self.assertEqual((body, self.doctor()[1]['strict_issue_count']), ('Inspect calibration.\n', 0))
 
     def test_criterion_cannot_change_in_the_update_that_marks_strict_task_done(self):
         self.create()
@@ -517,8 +508,7 @@ class TaskCompletionTest(Base):
         current = self.engine.store.retrieve('Inspect calibration')['records'][0]
         reopened = self.engine.update_task('synthetic-task', current['revision'],
                                            {'status': 'active', 'evidence_refs': []})
-        self.assertEqual(reopened['status'], 'active')
-        self.assertEqual(self.doctor()[1]['strict_issue_count'], 0)
+        self.assertEqual((reopened['status'], self.doctor()[1]['strict_issue_count']), ('active', 0))
 
     def test_doctor_reports_corrupt_index_without_changing_source(self):
         self.create()
@@ -540,7 +530,6 @@ class TaskCompletionTest(Base):
             if relative == 'tasks/synthetic.md':
                 raise ValueError('symlink source rejected')
             return original_path(relative, existing=existing)
-
         with patch.object(self.engine, '_path', side_effect=unavailable_task_source):
             report = self.engine.completion_health()
         self.assertEqual(report['strict_issue_count'], 1)

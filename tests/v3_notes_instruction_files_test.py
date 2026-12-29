@@ -312,8 +312,7 @@ class ConflictCopyPrivacyTest(_Vault):
         self.enqueue_update(note)
         note.write_text(note.read_text(encoding='utf-8') + 'baska cihaz\n', encoding='utf-8')
         metadata = self.replay_copy()
-        self.assertEqual(metadata.get('visibility'), 'internal')
-        self.assertEqual(metadata.get('project'), 'plan')
+        self.assertEqual((metadata.get('visibility'), metadata.get('project')), ('internal', 'plan'))
         self.assertNotIn('remote_allowed', metadata)
 
 

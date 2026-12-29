@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 from v3_product_test import InstalledVault, load_script
 from v3_in_process import install_here, run_here
-from v3_package_helpers import ROOT, ScratchDirectory, isolated_env, run_python
+from v3_package_helpers import ROOT, ScratchDirectory, isolated_env
 from v3_update_test import PreparedFolder
 
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -158,9 +158,7 @@ class ReceiptNewlineIdentityTest(InstalledVault):
             self.sync()
             self.assertEqual(self.view_snapshot(), before, 'LF saves must not cause another replacement')
         self.receipt(harness='codex')
-        self.assertEqual(self.view_snapshot(), before)
-        self.assertEqual(source.read_bytes(), source_bytes)
-        self.assertEqual(self.payload(), payload)
+        self.assertEqual((self.view_snapshot(), source.read_bytes(), self.payload()), (before, source_bytes, payload))
 
     def test_legacy_views_migrate_to_lf_once_and_lf_saves_are_stable(self):
         self.assert_legacy_lf_migration()
@@ -232,8 +230,7 @@ class ReceiptNewlineIdentityTest(InstalledVault):
             self.assertNotIn(b'First line', path.read_bytes())
             self.assertIn(WITHHELD, path.read_bytes())
             self.assertNotIn(b'\r', path.read_bytes())
-        self.assertEqual(source.read_bytes(), before)
-        self.assertEqual(self.saved(), indexed)
+        self.assertEqual((source.read_bytes(), self.saved()), (before, indexed))
 
     def test_changed_privacy_cannot_prove_drifted_legacy_view(self):
         self.seed_legacy()
@@ -261,8 +258,7 @@ class ReceiptNewlineIdentityTest(InstalledVault):
         before, indexed = source.read_bytes(), self.saved()
         self.receipt(summary='First line\nSecond line', harness='codex')
         self.receipt(summary='First line\rSecond line')
-        self.assertEqual(source.read_bytes(), before)
-        self.assertEqual(self.saved(), indexed)
+        self.assertEqual((source.read_bytes(), self.saved()), (before, indexed))
 
     def assert_new_receipt_reaches_the_views(self, *shown):
         """Views that lost their CRLF spelling are proven, so a new receipt rewrites them at once."""
@@ -290,8 +286,7 @@ class ReceiptNewlineIdentityTest(InstalledVault):
         before = source.read_bytes()
         self.sync()
         self.receipt(harness='codex')
-        self.assertEqual(source.read_bytes(), before)
-        self.assertEqual(self.saved()['summary'], LEGACY)
+        self.assertEqual((source.read_bytes(), self.saved()['summary']), (before, LEGACY))
 
     def test_full_crlf_checkout_and_state_reset_replay(self):
         summary = 'First line\nSecond line\n'
@@ -302,8 +297,7 @@ class ReceiptNewlineIdentityTest(InstalledVault):
         self.receipt(summary=summary)
         self.reset_index()
         self.receipt(summary=summary, harness='codex')
-        self.assertEqual(source.read_bytes(), before)
-        self.assertEqual(self.saved()['harness'], 'claude')
+        self.assertEqual((source.read_bytes(), self.saved()['harness']), (before, 'claude'))
 
     def assert_edited_views_stay(self, change):
         written = self.rewrite(self.views(), lambda raw: change(lf(raw)))
@@ -347,8 +341,7 @@ class ReceiptNewlineIdentityTest(InstalledVault):
         source.write_bytes(spellings[0])
         self.reset_index()
         self.receipt(summary='Trailing line\r')
-        self.assertEqual(self.saved()['summary'], 'Trailing line\r')
-        self.assertEqual(source.read_bytes(), spellings[0])
+        self.assertEqual((self.saved()['summary'], source.read_bytes()), ('Trailing line\r', spellings[0]))
 
     def test_newline_only_stale_daily_is_retired_on_layout_change(self):
         self.seed_legacy()
@@ -379,7 +372,6 @@ class ReceiptNewlineIdentityTest(InstalledVault):
             if candidate.resolve() == target and raw == before:
                 candidate.write_bytes(concurrent)
             return raw
-
         with engine.store._connect() as db:
             replaced = not stale and not newline_only
             if replaced:
@@ -417,8 +409,7 @@ class ReceiptNewlineIdentityTest(InstalledVault):
         indexed, before = self.saved(), source.read_bytes()
         self.receipt(summary=text, harness='codex')
         self.receipt(summary='İlk satır\r\nİkinci satır\r\n')
-        self.assertEqual(source.read_bytes(), before)
-        self.assertEqual(self.saved(), indexed)
+        self.assertEqual((source.read_bytes(), self.saved()), (before, indexed))
         for ending in ('.', '\n\n', ' '):
             with self.subTest(ending=ending):
                 self.assert_collision(summary=text + ending)
@@ -544,11 +535,9 @@ class ReceiptLineEndingsTest(unittest.TestCase):
         self.git('config', 'core.autocrlf', 'true')
         warned = doctor()
         self.assertEqual((warned['receipt_line_endings']['status'], warned['status']), ('warning', quiet['status']))
-
         for data, count in [(quiet, 0), (warned, 1)]:
             human = ENTRY.human_result(data, 'doctor')
-            self.assertEqual(human.count('receipts/** -text'), count)
-            self.assertEqual(human.count(self.GUIDE), count)
+            self.assertEqual((human.count('receipts/** -text'), human.count(self.GUIDE)), (count, count))
 
 
 if __name__ == '__main__':

@@ -110,11 +110,9 @@ class TaskDuePriorityTest(SearchCase):
         self.task('alpha-oldest', due_at='2026-02-01', project='alpha')
         self.task('alpha-mid', due_at='2026-10-20', project='alpha')
         self.task('alpha-today', due_at=TODAY, project='alpha')
-
         expected_all = ids(self.store.due_tasks_context(limit=2, today=TODAY))
         self.assertEqual(expected_all, ['other-proj-oldest', 'alpha-today'])
         self.assertEqual(ids(self.store.snapshot_context(limit=2, today=TODAY)), expected_all)
-
         expected_alpha = ['alpha-oldest', 'alpha-today']
         self.assertEqual(ids(self.store.due_tasks_context(limit=2, project='alpha', today=TODAY)), expected_alpha)
         self.assertEqual(ids(self.store.snapshot_context(limit=2, project='alpha', today=TODAY)), expected_alpha)

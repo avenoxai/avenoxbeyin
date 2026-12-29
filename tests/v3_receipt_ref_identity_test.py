@@ -107,8 +107,7 @@ class ReceiptIdentityFixture(unittest.TestCase):
         self.assertNotIn(LINK, recent)
         item = next(row for row in json.loads(recent) if DIGEST in row['source'])
         self.assertTrue(item['summary_withheld'])
-        self.assertEqual(item['refs'], list(visible_refs))
-        self.assertEqual(item['refs_withheld'], {'private': 1, 'missing': 0})
+        self.assertEqual((item['refs'], item['refs_withheld']), (list(visible_refs), {'private': 1, 'missing': 0}))
         self.assertNotRegex(self.views(), f'{SUMMARY}|{IDENT}')
 
 class ReceiptIdentityTest(ReceiptIdentityFixture):
@@ -200,8 +199,7 @@ class ReceiptIdentityTest(ReceiptIdentityFixture):
         with patch.object(sync, 'atomic', side_effect=OSError('no space')) as writer:
             self.assertRaises(OSError, self.submit)
         self.assertIn('.md.private-', writer.call_args.args[0].name)
-        self.assertFalse(self.source.exists())
-        self.assertFalse(list(self.engine.journal.glob('*.json')))
+        self.assertFalse(self.source.exists() or list(self.engine.journal.glob('*.json')))
         self.write('public', body='Reused.')
         self.engine.sync()
         with self.engine.store._connect() as db:
@@ -216,8 +214,7 @@ class ReceiptIdentityTest(ReceiptIdentityFixture):
                     raise OSError('directory full')
             with self.subTest(directory=directory), patch.object(notes, '_fsync_parent', side_effect=full):
                 self.assertRaisesRegex(OSError, 'directory full', self.submit)
-                self.assertFalse(self.source.exists())
-                self.assertFalse(list(self.engine.journal.glob('*.json')))
+                self.assertFalse(self.source.exists() or list(self.engine.journal.glob('*.json')))
                 marker, = self.markers()
                 marker.unlink()
 
@@ -304,8 +301,7 @@ class ReceiptIdentityTest(ReceiptIdentityFixture):
         self.assertIn(SUMMARY, self.views())
         self.assertEqual(self.markers(), [])
         latest, recent = self.read()
-        self.assertEqual(json.loads(latest)[0][1]['summary'], SUMMARY)
-        self.assertEqual(json.loads(recent)[0]['links'], [LINK])
+        self.assertEqual((json.loads(latest)[0][1]['summary'], json.loads(recent)[0]['links']), (SUMMARY, [LINK]))
         with self.engine.store._connect() as db:
             with patch('beyin_v3_projections._hidden_ref_sources', side_effect=AssertionError):
                 plan = projections.receipt_view_plan(self.engine, db, [])
@@ -325,7 +321,6 @@ class ReceiptIdentityTest(ReceiptIdentityFixture):
                 if len(calls) > 1:
                     raise PermissionError('transient failure')
             return original(path)
-
         with patch.object(os, 'listdir', side_effect=deny_after_import):
             result = rebuilt.sync()
         self.assertEqual(result['status'], 'degraded')
@@ -510,7 +505,6 @@ class ReceiptIdentityTest(ReceiptIdentityFixture):
             result = (run_python if process else run_here)(self.vault / script, arguments, self.vault, env, data)
             self.assertEqual(result.returncode, 0, result.stderr)
             return result.stdout.decode('utf-8')
-
         self.write()
         run('receipt', '--event-id', 'control', '--ref', OTHER, '--summary', CONTROL, process=False)
         run('receipt', '--event-id', IDENT, '--ref', REF, '--summary', SUMMARY, '--link', LINK, process=False)
@@ -628,7 +622,6 @@ class ReceiptOpeningTest(ReceiptIdentityFixture):
         def assert_closed():
             with patch.object(Path, 'open', checked(real_path_open)), patch('builtins.open', checked(real_open)):
                 self.assertNotIn(SUMMARY, self.openings()[0])
-
         self.config.write_text('{"excluded_dirs": ["vendor"]}', encoding='utf-8')
         assert_closed()
         self.config.unlink()
@@ -645,14 +638,12 @@ class ReceiptViewSummaryTest(ReceiptIdentityFixture):
         self.engine.receipt('synthetic-later', later, ['notes/sonra.md'], 'codex', session='synthetic')
         self.sync_hidden()
         for text in (self.read()[1], self.views()):
-            self.assertIn(CONTROL, text)
-            self.assertIn(later, text)
-            self.assertIn(WITHHELD_SUMMARY, text)
+            for item in (CONTROL, later, WITHHELD_SUMMARY):
+                self.assertIn(item, text)
         # The link alias shows the event id (#514), which names the same work as the summary:
         # a withheld receipt keeps the bare hash link, like recap, which shows no event id.
         self.assertIn('.md|synthetic-general]]', self.views())
         self.assertIn('.md|synthetic-later]]', self.views())
-
         self.write(path=path)
         self.assertEqual(self.engine.sync()['status'], 'succeeded')
         for text in (*self.read(), self.views()):
@@ -673,7 +664,6 @@ class ReceiptViewSummaryTest(ReceiptIdentityFixture):
             if kind == 'excluded' or self.config.exists():
                 self.config.write_text(json.dumps(
                     {'schema': 1, 'excluded_dirs': ['vendor'] if kind == 'excluded' else []}), encoding='utf-8')
-
         for transition in ('public-private', 'private-public', 'private-unreadable', 'public-excluded',
                            'private-excluded', 'unreadable-public', 'excluded-public'):
             with self.subTest(transition=transition):

@@ -104,8 +104,7 @@ class SourceSyncTest(SyncCase):
             self.assertIn(relative, _hidden_ref_sources(db, [relative], self.vault))
         result = self.engine.sync()
         self.assertGreaterEqual(result['deleted'], 1)
-        self.assertEqual([r['id'] for r in self.engine.store._records()], ['own'])
-        self.assertEqual(source.read_bytes(), original)
+        self.assertEqual(([r['id'] for r in self.engine.store._records()], source.read_bytes()), (['own'], original))
         self.note('sibling-worktree/.git', 'gitdir: ../code/existing/.git/worktrees/sibling\n')
         self.note('sibling-worktree/docs/decision.md', 'Nebula calibration.', id='other')
         self.engine.sync()
@@ -113,8 +112,7 @@ class SourceSyncTest(SyncCase):
 
     def test_sensitive_folder_sources_are_not_read_or_indexed(self):
         safe = self.write('notes/normal.md', id='safe')
-        sensitive = ('🔐 Kasa', '410-Şifreler', 'MÜŞTERİLER', 'Private',
-                     'notes/Secret', 'Kimlik Belgeleri')
+        sensitive = ('🔐 Kasa', '410-Şifreler', 'MÜŞTERİLER', 'Private', 'notes/Secret', 'Kimlik Belgeleri')
         for index, folder in enumerate(sensitive):
             self.write(folder + '/hidden.md', id='secret-' + str(index), body='Nebula calibration PRIVATE_ONLY.\\n')
         result = self.engine.sync()
@@ -160,8 +158,7 @@ class SourceSyncTest(SyncCase):
         self.assertEqual((record['revision'], record['facts']['owner']), (2, 'New Reviewer'))
         self.assertNotIn('Synthetic Reviewer', record['text'])
         path.unlink()
-        self.assertEqual(self.engine.sync()['deleted'], 1)
-        self.assertEqual(self.records(), [])
+        self.assertEqual((self.engine.sync()['deleted'], self.records()), (1, []))
         history = self.engine.store.history('nebula-task')
         self.assertEqual([e['event_type'] for e in history], ['ingest', 'update', 'delete'])
         self.assertEqual(history[-1]['record'], history[-2]['record'])
@@ -325,8 +322,7 @@ class ConflictAndCopyTest(SyncCase):
         self.note('notes/Sezon.md', 'Nebula sezon bir ozeti.\n')
         self.engine.sync()
         created = self.engine.note_create('notes/Sezon 2.md', 'Nebula sezon iki ozeti.')
-        self.assertEqual(created['status'], 'succeeded')
-        self.assertEqual(created['source_sync']['status'], 'succeeded')
+        self.assertEqual((created['status'], created['source_sync']['status']), ('succeeded', 'succeeded'))
         self.assertIn('possible file sync copy', created['source_sync']['warnings'][0]['reason'])
         # Held open by a sync client, the copy may be a private one: an agent is not told its name.
         with patch.object(self.module, '_note_says_private', side_effect=PermissionError(13, 'busy')):
@@ -520,8 +516,7 @@ class TaskWriteTest(SyncCase):
         path.chmod(0o640)
         self.engine.sync()
         self.engine.update_task('nebula-task', 1, {'status': 'waiting'})
-        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)
-        self.assertEqual(list(self.engine.journal.glob('*.json')), [])
+        self.assertEqual((stat.S_IMODE(path.stat().st_mode), list(self.engine.journal.glob('*.json'))), (416, []))
         with patch('beyin_v3_note_metadata._apply_permissions_and_attributes', side_effect=OSError('refused')):
             with self.assertRaisesRegex(OSError, 'refused'):
                 self.engine.update_task('nebula-task', 2, {'status': 'done'})
@@ -531,8 +526,7 @@ class TaskWriteTest(SyncCase):
         journal, = self.engine.journal.glob('*.json')
         self.assertEqual(stat.S_IMODE(journal.stat().st_mode), 0o600)
         path.chmod(0o604)
-        self.assertEqual(self.engine.sync()['status'], 'succeeded')
-        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o604)
+        self.assertEqual((self.engine.sync()['status'], stat.S_IMODE(path.stat().st_mode)), ('succeeded', 388))
         self.assertEqual(self.records()[0]['revision'], 3)
         self.assertFalse(journal.exists())
 
@@ -548,16 +542,12 @@ class TaskWriteTest(SyncCase):
             atomic(target, *args, **kwargs)
             if target.parent == self.engine.journal:
                 path.chmod(0o600)
-
         with patch.object(self.module, 'atomic', side_effect=change_mode_after_journaling):
             with self.assertRaisesRegex(OSError, 'changed before replacement'):
                 self.engine.update_task('nebula-task', 1, {'status': 'waiting'})
-        self.assertEqual(list(self.engine.journal.glob('*.json')), [])
-        self.assertEqual(path.read_bytes(), original)
-        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
-        self.assertEqual(self.engine.sync()['status'], 'succeeded')
-        self.assertEqual(self.records()[0]['revision'], 1)
-        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual((list(self.engine.journal.glob('*.json')), path.read_bytes()), ([], original))
+        self.assertEqual((stat.S_IMODE(path.stat().st_mode), self.engine.sync()['status']), (384, 'succeeded'))
+        self.assertEqual((self.records()[0]['revision'], path.read_bytes()), (1, original))
 
     def test_source_replace_failure_recovers_consistently(self):
         path = self.write()
@@ -565,14 +555,12 @@ class TaskWriteTest(SyncCase):
         original = path.read_bytes()
         with self.interrupted(path):
             self.engine.update_task('nebula-task', 1, {'status': 'waiting'})
-        self.assertEqual(path.read_bytes(), original)
-        self.assertEqual(self.records()[0]['revision'], 1)
+        self.assertEqual((path.read_bytes(), self.records()[0]['revision']), (original, 1))
         getattr(self.engine.store, 'close', lambda: None)()
         self.engine = self.module.SyncEngine(self.vault, self.state)
         self.engine.sync()
         recovered = self.records()[0]
-        self.assertEqual(recovered['revision'], 2)
-        self.assertEqual(recovered['status'], 'waiting')
+        self.assertEqual((recovered['revision'], recovered['status']), (2, 'waiting'))
         self.engine.sync()
         self.assertEqual(self.records()[0]['revision'], 2)
 
@@ -785,8 +773,7 @@ class ReceiptTest(SyncCase):
         self.assertIsNotNone(datetime.fromisoformat(created.replace('Z', '+00:00')).tzinfo)
         with self.assertRaises(ValueError):
             self.submit('synthetic-event', 'Different summary.')
-        self.assertEqual(source.read_bytes(), original)
-        self.assertEqual(len(list(self.receipts.glob('*.md'))), 1)
+        self.assertEqual((source.read_bytes(), len(list(self.receipts.glob('*.md')))), (original, 1))
         self.engine.sync()
         found = self.engine.store.retrieve('Nebula reviewed')['records']
         self.assertNotIn('receipt', [record.get('kind') for record in found])
@@ -894,11 +881,9 @@ class ReceiptTest(SyncCase):
         drive = self.vault.drive
         for ref in (drive + 'notes/task.md', drive.lower() + 'notes\\task.md',
                     str(self.vault / 'notes/task.md')[len(drive):]):
-            with self.subTest(ref=ref):
-                with self.assertRaisesRegex(ValueError, 'without a drive letter or a leading slash'):
-                    self.engine.receipt('event ' + ref, 'Work done.', [self.REF, ref], 'codex')
-                self.assertEqual(list(self.vault.glob('receipts/*')), [])
-                self.assertEqual(list(self.engine.journal.iterdir()), [])
+            with self.subTest(ref=ref), self.assertRaisesRegex(ValueError, 'without a drive letter or a leading slash'):
+                self.engine.receipt('event ' + ref, 'Work done.', [self.REF, ref], 'codex')
+                self.assertEqual((list(self.vault.glob('receipts/*')), list(self.engine.journal.iterdir())), ([], []))
         self.assertEqual(self.submit('event-drive')['status'], 'succeeded')
 
     @unittest.skipIf(os.name == 'nt', 'C:note.md is an ordinary file name only outside Windows')
@@ -936,8 +921,7 @@ class ReceiptTest(SyncCase):
             self.assertEqual(rows, {'stored': [ref], 'interrupted': [ref]})
             for name in events:
                 self.assertEqual(current.receipt(name, f'Legacy {name}.', [ref], 'codex')['status'], 'succeeded')
-        self.assertEqual(list(self.engine.journal.glob('*.json')), [])
-        self.assertEqual(stored.read_bytes(), before)
+        self.assertEqual((list(self.engine.journal.glob('*.json')), stored.read_bytes()), ([], before))
 
     def age_folder(self):
         os.utime(self.receipts, ns=(self.past, self.past))
@@ -959,7 +943,6 @@ class ReceiptTest(SyncCase):
         self.assertEqual(self.submit('event-2', 'Second device.', other)['status'], 'succeeded')
         self.assertEqual(self.engine.sync()['conflicts'], [])
         self.assertIn('Second device.', self.outcomes.read_text(encoding='utf-8'))
-
         # A receipt is found also where a filesystem keeps the folder's mtime.
         self.age_folder()
         self.engine.sync()
@@ -994,8 +977,7 @@ class ReadHeaderTest(SyncCase):
             ('tags: []', {'tags': []}),
             ('facts: {"nested": [1, true]}\ntags: [["a"], {"b": "c"}]',
              {'facts': {'nested': [1, True]}, 'tags': [['a'], {'b': 'c'}]}),
-            ('aliases: ["Foo, Bar", \'baz\', \'it\'\'s fine\']',
-             {'aliases': ['Foo, Bar', 'baz', "it's fine"]}),
+            ('aliases: ["Foo, Bar", \'baz\', \'it\'\'s fine\']', {'aliases': ['Foo, Bar', 'baz', "it's fine"]}),
             (r'aliases: ["quote: \"x\"", "back\\slash", "line\nfeed", "\u00e7"]',
              {'aliases': ['quote: "x"', 'back\\slash', 'line\nfeed', 'ç']}),
             ('tags: [1, true, null, word]', {'tags': ['1', 'true', 'null', 'word']}),
@@ -1003,11 +985,9 @@ class ReadHeaderTest(SyncCase):
             ('tags:\n  - a\n  - "b c"', {'tags': ['a', 'b c']}),
             ('aliases:\n    - "Foo, Bar"\n    - \'it\'\'s fine\'\n    - plain, comma',
              {'aliases': ['Foo, Bar', "it's fine", 'plain, comma']}),
-            (r'aliases:' + '\n  - "line\\nfeed"\n  - "\\u00e7"',
-             {'aliases': ['line\nfeed', 'ç']}),
+            (r'aliases:' + '\n  - "line\\nfeed"\n  - "\\u00e7"', {'aliases': ['line\nfeed', 'ç']}),
             ('tags:\n  - 1\n  - true\n  - null', {'tags': ['1', 'true', 'null']}),
-            ('tags:\n  - a\naliases:\n    - b\ntitle:',
-             {'tags': ['a'], 'aliases': ['b'], 'title': None}),
+            ('tags:\n  - a\naliases:\n    - b\ntitle:', {'tags': ['a'], 'aliases': ['b'], 'title': None}),
             ('title:\naliases: []', {'title': None, 'aliases': []}),
             ('title:   ', {'title': None}),
             ('tags:\naliases:', {'tags': None, 'aliases': None}),
@@ -1023,8 +1003,7 @@ class ReadHeaderTest(SyncCase):
              {'facts': {'owner': 'Synthetic Reviewer', 'priority': 1, 'verified': True, 'notes': None}}),
             ('custom:\n  quoted: "value with spaces"\n  single: \'another value\'\n  tags: [a, b]',
              {'custom': {'quoted': 'value with spaces', 'single': 'another value', 'tags': ['a', 'b']}}),
-            ('metadata:\n  empty:\n  active: true',
-             {'metadata': {'empty': None, 'active': True}}),
+            ('metadata:\n  empty:\n  active: true', {'metadata': {'empty': None, 'active': True}}),
             ('info:\n    indented_4_spaces: value\n    another: 123',
              {'info': {'indented_4_spaces': 'value', 'another': 123}}),
             ('kaynak: olcum   # not', {'kaynak': 'olcum'}),
@@ -1093,8 +1072,7 @@ class ReadHeaderTest(SyncCase):
         body = 'Nebula calibration canonical JSON fixture.\n'
         rendered = self.module.render(metadata, body)
         (self.vault / 'canonical.md').write_text(rendered, encoding='utf-8')
-        self.assertEqual(self.module.parse(rendered), (metadata, body))
-        self.assertEqual(self.engine.sync()['status'], 'succeeded')
+        self.assertEqual((self.module.parse(rendered), self.engine.sync()['status']), ((metadata, body), 'succeeded'))
         record = self.records()[0]
         self.assertEqual({key: record[key] for key in metadata}, metadata)
 
@@ -1203,8 +1181,7 @@ class ReadHeaderTest(SyncCase):
         (self.vault / 'private_bom.md').write_bytes(content.encode('utf-8'))
         metadata, parsed_body = self.module.parse(content)
         self.assertEqual((metadata['visibility'], metadata['id'], parsed_body), ('private', 'secret-note', body))
-        self.assertEqual(self.engine.sync()['status'], 'succeeded')
-        self.assertEqual(self.records(audience='internal'), [])
+        self.assertEqual((self.engine.sync()['status'], self.records(audience='internal')), ('succeeded', []))
         self.assertEqual([record['visibility'] for record in self.records(audience='private')], ['private'])
 
 class FlowListTest(SyncCase):
@@ -1226,8 +1203,7 @@ class FlowListTest(SyncCase):
             self.assertEqual(self.tags(value), ['a', 'b'])
         self.assertEqual(self.tags('[a b, c]'), ['a b', 'c'])
         self.assertEqual(self.tags('[GİZLİ, private/banka]'), ['GİZLİ', 'private/banka'])
-        self.assertEqual(self.tags('["#private"]'), ['#private'])
-        self.assertEqual(self.tags('[\'a\' ,  "b" ,c]'), ['a', 'b', 'c'])
+        self.assertEqual((self.tags('["#private"]'), self.tags('[\'a\' ,  "b" ,c]')), (['#private'], ['a', 'b', 'c']))
 
     def test_malformed_flow_lists_are_still_rejected(self):
         for value in ('[a, b,]', '[a,,b]', '[,a]', '[a, [b]]', '[a, {b}]', '["a" b, c]', "['a' b]",
@@ -1241,7 +1217,6 @@ class FlowListTest(SyncCase):
         for deepest, header in ((63, 'tags: {}'), (62, 'meta:\n  key: {}'), (63, '{{"a": {}}}')):
             def parse(value):
                 return self.module.parse('---\n' + header.format(value) + '\n---\nBody.\n')
-
             with self.subTest(header=header, depth=deepest):
                 parse('[' * deepest + ']' * deepest)
             for depth in (deepest + 1, 100, 100_000):
@@ -1323,9 +1298,8 @@ class RewriteHeaderTest(SyncCase):
             revision = self.records()[0]['revision']
             for field in ('status', 'visibility'):
                 for value in (None, ['waiting']):
-                    with self.subTest(field=field, value=value):
-                        with self.assertRaises(ValueError):
-                            self.engine.update_task('yaml-task', revision, {field: value})
+                    with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                        self.engine.update_task('yaml-task', revision, {field: value})
                         self.assertEqual(source.read_bytes(), before)
             updated = self.engine.update_task('yaml-task', revision, {'status': 'waiting'})
             expected = dict(original, status='waiting', revision=revision + 1)

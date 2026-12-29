@@ -34,8 +34,7 @@ class RescueTest(EvidenceFixture):
     def test_rescued_long_match_uses_card_sized_window_from_spare_room(self):
         self.guide('Background detail. ' * 20 + self.MARKER + ' Adjacent explanation. ' * 28)
         _, _, ranges = self.shown(self.rescued(RESTORE, self.MARKER), 4500, self.OPENING, self.MARKER)
-        self.assertEqual(len(ranges), 2)
-        self.assertEqual(ranges[1][1] - ranges[1][0], 500)
+        self.assertEqual((len(ranges), ranges[1][1] - ranges[1][0]), (2, 500))
 
     def test_rescue_reserves_primary_evidence_before_the_opening_fills_the_envelope(self):
         condition = 'This is temporary; do not publish.'
@@ -298,8 +297,7 @@ class ManualPassageTest(StoreCase):
             with self.subTest(query=query, project=project):
                 text = '# General\n\n' + ('Unrelated furniture records. ' * 45)
                 text += '\n\n## Detail\n\n' + tail
-                self.assertEqual(jev.card_excerpt({'text': text}, query, project),
-                                 text[:jev.AUTO_EXCERPT])
+                self.assertEqual(jev.card_excerpt({'text': text}, query, project), text[:jev.AUTO_EXCERPT])
 
 if __name__ == '__main__':
     unittest.main()

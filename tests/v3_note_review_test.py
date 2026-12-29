@@ -12,9 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-import base64
 import csv
-import runpy
 import shutil
 import time
 import unicodedata
@@ -26,7 +24,6 @@ sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3_note_metadata as note_metadata
 import beyin_v3_notes as notes
 import beyin_v3_sync as sync
-import beyin_v3_sync
 import beyin_v3_notes
 import beyin_v3_companion as companion
 import beyin_v3_index as index_settings
@@ -34,7 +31,7 @@ import beyin_v3_projects as projects
 import beyin_v3_workspaces as workspaces
 from beyin_v3 import default_state
 from beyin_v3_sync import SyncEngine
-from beyin_v3_notes import LOCAL_DIRECTORY, NoteConflict, locked
+from beyin_v3_notes import LOCAL_DIRECTORY, NoteConflict
 from v3_package_helpers import clean_environ, inherited_env, isolated_env
 from v3_in_process import as_text, install_here, run_here
 from v3_package_helpers import ScratchDirectory
@@ -103,8 +100,7 @@ print(json.dumps(result))
         self.assertEqual(child.returncode, 0, child.stderr)
         self.assertEqual(json.loads(child.stdout), {'error': 'NoteConflict', 'lock_calls': 1})
         self.assertFalse((self.vault / 'notes/new.md').exists())
-        self.engine.note_edit({'source': 'notes/new.md', 'expected_sha256': None,
-                               'content': 'note-edit writer'})
+        self.engine.note_edit({'source': 'notes/new.md', 'expected_sha256': None, 'content': 'note-edit writer'})
         with self.assertRaisesRegex(ValueError, 'source exists'):
             self.engine.note_create('notes/new.md', 'competing writer')
         self.assertEqual((self.vault / 'notes/new.md').read_bytes(), b'note-edit writer')
@@ -131,8 +127,7 @@ with open(sys.argv[1], 'a+b') as handle:
                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE, text=True, env=self.env)
         try:
-            self.assertEqual(child.stdout.readline().strip(), 'locked-empty')
-            self.assertEqual(lock.stat().st_size, 0)
+            self.assertEqual((child.stdout.readline().strip(), lock.stat().st_size), ('locked-empty', 0))
             with self.assertRaisesRegex(notes.NoteConflict, 'writer busy'):
                 with notes.locked(self.engine, timeout=0.1):
                     self.fail('the empty lock was held by another process')
@@ -197,14 +192,12 @@ print(json.dumps(result))
         with notes.locked(self.engine):
             # The child holds its DB transaction when it tries the note lock.
             # Waiting for the normal 15-second timeout would invert lock order.
-            result = subprocess.run(self.command('sync'), text=True, capture_output=True,
-                                    env=self.env, timeout=5)
+            result = subprocess.run(self.command('sync'), text=True, capture_output=True, env=self.env, timeout=5)
         self.assertEqual(result.returncode, 0, result.stderr)
         report = json.loads(result.stdout)
         # Deferring a live writer's journal is not a conflict: a hook sync running beside
         # note-create would otherwise drop SessionStart context and record hook-error.json.
-        self.assertEqual(report['status'], 'succeeded')
-        self.assertEqual(report['conflicts'], [])
+        self.assertEqual((report['status'], report['conflicts']), ('succeeded', []))
         self.assertFalse(path.exists())
         self.assertEqual(len(list(self.engine.journal.glob('*.json'))), 1)
         self.assertEqual(self.engine.sync()['status'], 'succeeded')
@@ -337,9 +330,8 @@ print(json.dumps(result))
                 patch.object(self.engine, 'sync') as refresh, \
                 patch.object(os, 'replace', wraps=os.replace) as replace:
             for requested in (source, 'DAILY/2026-10-19.md'):
-                with self.subTest(source=requested):
-                    with self.assertRaisesRegex(ValueError, 'managed source'):
-                        self.engine.note_read(requested)
+                with self.subTest(source=requested), self.assertRaisesRegex(ValueError, 'managed source'):
+                    self.engine.note_read(requested)
                     with self.assertRaisesRegex(ValueError, 'managed source'):
                         self.engine.note_edit(self.request(requested))
         self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
@@ -380,8 +372,7 @@ print(json.dumps(result))
         path.write_bytes((token + '\r\n').encode())
         request = {'source': source, 'expected_sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
                    'edits': [{'old': token, 'new': '[removed]'}]}
-        self.assertEqual(self.engine.note_edit(request)['status'], 'written')
-        self.assertEqual(path.read_bytes(), b'[removed]\r\n')
+        self.assertEqual((self.engine.note_edit(request)['status'], path.read_bytes()), ('written', b'[removed]\r\n'))
         save(self.vault, {'secret_filter': False})
         self.assertEqual(self.engine.note_edit({'source': 'notes/opt-out.md',
                          'expected_sha256': None, 'content': token})['status'], 'written')
@@ -411,8 +402,7 @@ print(json.dumps(result))
                 patch.object(os, 'replace', wraps=os.replace) as replace:
             with self.assertRaisesRegex(ValueError, 'managed source'):
                 self.engine.note_edit(self.request(source))
-        self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
-        self.assertEqual(list(path.parent.glob('.beyin-note-*')), [])
+        self.assertEqual((path.read_bytes(), list(path.parent.glob('.beyin-note-*'))), (b'alpha\nbeta\n', []))
         refresh.assert_not_called()
         self.assertNotIn(path, [Path(call.args[1]) for call in replace.call_args_list])
 
@@ -504,7 +494,6 @@ print(json.dumps(result))
             if stat.S_ISDIR(os.fstat(fd).st_mode):
                 raise OSError(errno.ENOTSUP, 'Operation not supported')
             return original(fd)
-
         with patch.object(os, 'fsync', side_effect=fsync):
             self.assertEqual(self.engine.note_edit(self.request())['status'], 'written')
             self.assertEqual(self.engine.note_create('notes/yeni.md', '# Yeni\n')['status'], 'succeeded')
@@ -518,11 +507,9 @@ print(json.dumps(result))
             if backups.is_dir():
                 raise OSError('disk full')
             return original(fd)
-
         with patch.object(os, 'fsync', side_effect=full_disk), self.assertRaisesRegex(OSError, 'disk full'):
             self.engine.note_edit(self.request())
-        self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
-        self.assertEqual(list(backups.iterdir()), [])
+        self.assertEqual((path.read_bytes(), list(backups.iterdir())), (b'alpha\nbeta\n', []))
 
     def test_an_empty_ignore_file_of_a_killed_writer_is_filled_and_own_rules_stay(self):
         self.write()
@@ -554,11 +541,9 @@ print(json.dumps(result))
         path = self.write()
         with self.alias_lookup({'project': 'Project', 'threads.md': 'Threads.md'}):
             read = self.engine.note_read('project/threads.md')
-            self.assertEqual(read['source'], 'Project/Threads.md')
-            self.assertEqual(read['content'], 'alpha\nbeta\n')
+            self.assertEqual((read['source'], read['content']), ('Project/Threads.md', 'alpha\nbeta\n'))
             result = self.engine.note_edit(self.request('project/threads.md'))
-        self.assertEqual(result['status'], 'written')
-        self.assertEqual(result['source'], 'Project/Threads.md')
+        self.assertEqual((result['status'], result['source']), ('written', 'Project/Threads.md'))
         self.assertEqual(path.read_bytes(), b'ALPHA\nbeta\n')
         backup = json.loads((self.vault / result['backup']).read_text(encoding='utf-8'))
         self.assertEqual(backup['source'], 'Project/Threads.md')
@@ -566,10 +551,8 @@ print(json.dumps(result))
     def test_new_note_canonicalizes_existing_ancestor(self):
         (self.vault / 'Project').mkdir()
         with self.alias_lookup({'project': 'Project'}):
-            result = self.engine.note_edit({'source': 'project/new.md', 'expected_sha256': None,
-                                            'content': 'new note'})
-        self.assertEqual(result['status'], 'written')
-        self.assertEqual(result['source'], 'Project/new.md')
+            result = self.engine.note_edit({'source': 'project/new.md', 'expected_sha256': None, 'content': 'new note'})
+        self.assertEqual((result['status'], result['source']), ('written', 'Project/new.md'))
         self.assertEqual((self.vault / 'Project/new.md').read_bytes(), b'new note')
 
     def test_short_name_alias_cannot_bypass_hidden_or_managed_paths(self):
@@ -580,9 +563,8 @@ print(json.dumps(result))
                 ('SETUP~1.MD', {'SETUP~1.MD': 'setup-client.md'})):
             actual = '/'.join(aliases.get(part, part) for part in source.split('/'))
             path = self.write(actual)
-            with self.subTest(source=source), self.alias_lookup(aliases):
-                with self.assertRaises(ValueError):
-                    self.engine.note_read(source)
+            with self.subTest(source=source), self.alias_lookup(aliases), self.assertRaises(ValueError):
+                self.engine.note_read(source)
                 with self.assertRaises(ValueError):
                     self.engine.note_edit(self.request(source))
             self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
@@ -594,8 +576,7 @@ print(json.dumps(result))
             self.skipTest('case-insensitive filesystem; live alias regression runs separately')
         second = self.write('project/threads.md')
         result = self.engine.note_edit(self.request('project/threads.md'))
-        self.assertEqual(result['source'], 'project/threads.md')
-        self.assertEqual(first.read_bytes(), b'alpha\nbeta\n')
+        self.assertEqual((result['source'], first.read_bytes()), ('project/threads.md', b'alpha\nbeta\n'))
         self.assertEqual(second.read_bytes(), b'ALPHA\nbeta\n')
 
     def test_case_insensitive_filesystem_live_readback(self):
@@ -605,24 +586,20 @@ print(json.dumps(result))
             self.skipTest('case-sensitive filesystem; alias lookup regression runs separately')
         self.assertEqual(self.engine.note_read('project/threads.md')['source'], 'Project/Threads.md')
         result = self.engine.note_edit(self.request('project/threads.md'))
-        self.assertEqual(result['status'], 'written')
-        self.assertEqual(result['source'], 'Project/Threads.md')
+        self.assertEqual((result['status'], result['source']), ('written', 'Project/Threads.md'))
         self.assertEqual(path.read_bytes(), b'ALPHA\nbeta\n')
 
     def test_note_usage_errors_are_json_exit_64(self):
         for args in (('note-read',), ('note-read', 'Project/Threads.md', '--unknown'),
                      ('note-edit', '--file'), ('note-edit', 'unexpected')):
             with self.subTest(args=args):
-                result = subprocess.run(self.command(*args), text=True, capture_output=True,
-                                        env=self.env, timeout=20)
+                result = subprocess.run(self.command(*args), text=True, capture_output=True, env=self.env, timeout=20)
                 self.assertEqual(result.returncode, 64, result.stderr + result.stdout)
-                self.assertEqual(json.loads(result.stdout)['status'], 'usage_error')
-                self.assertEqual(result.stderr, '')
+                self.assertEqual((json.loads(result.stdout)['status'], result.stderr), ('usage_error', ''))
 
     def test_note_usage_missing_global_argument_and_return_result(self):
         result, code = cli.main(['--state', str(self.state), 'note-read', 'Threads.md'], return_result=True)
-        self.assertEqual(code, 64)
-        self.assertEqual(result['status'], 'usage_error')
+        self.assertEqual((code, result['status']), (64, 'usage_error'))
         self.assertIn('--vault', result['message'])
 
     def test_installed_note_usage_keeps_json_in_human_mode(self):
@@ -630,8 +607,7 @@ print(json.dumps(result))
         self.assertEqual(installed.returncode, 0, installed.stderr + installed.stdout)
         result = as_text(run_here(self.vault / 'beyin.py', ['note-read', '--human'], self.vault, self.env))
         self.assertEqual(result.returncode, 64, result.stderr + result.stdout)
-        self.assertEqual(json.loads(result.stdout)['status'], 'usage_error')
-        self.assertEqual(result.stderr, '')
+        self.assertEqual((json.loads(result.stdout)['status'], result.stderr), ('usage_error', ''))
 
 
 TEXT = 'Synthetic calibration rule.\n'
@@ -789,7 +765,6 @@ class PortableNameTest(unittest.TestCase):
                 self.refused(command, source, repr(existing) + ' already exists in another Unicode form')
         self.assertEqual((self.vault / folder / 'var.md').read_text(encoding='utf-8'), 'Var olan not.\n')
         self.assertEqual((self.vault / note).read_bytes(), 'Var olan ozet.\n'.encode('utf-8'))
-
         source = nfd(folder) + '/yeni.md'
         result, code = self.invoke('note-edit', self.request('note-edit', source))
         if os.path.lexists(self.vault / nfd(folder)):
@@ -816,7 +791,6 @@ class InstalledTest(unittest.TestCase):
             done = as_text(run(vault / 'beyin.py', [*args, '--json'], vault, env, payload))
             self.assertEqual(done.returncode, code, done.stdout + done.stderr)
             return json.loads(done.stderr if code else done.stdout)
-
         (vault / 'ilk.md').write_bytes('Önceki not.\n'.encode('utf-8'))
         self.assertEqual(beyin('note-read', 'ilk.md')['content'], 'Önceki not.\n')
         source = 'knowledge/İş-çığ.md'
@@ -829,8 +803,7 @@ class InstalledTest(unittest.TestCase):
         self.assertIn(b'calibration updated', (vault / source).read_bytes())
         task = {'source': 'tasks/a.md:akis.md', 'text': TEXT, 'metadata': {'id': 'a', 'owner': 'a', 'status': 'active'}}
         self.assertIn('Windows cannot store (:)', beyin('task-create', payload=task, code=1)['message'])
-        self.assertEqual(list((state / 'markdown-journal').glob('*')), [])
-        self.assertEqual(beyin('sync')['status'], 'succeeded')
+        self.assertEqual((list((state / 'markdown-journal').glob('*')), beyin('sync')['status']), ([], 'succeeded'))
         self.assertIn(source, json.dumps(beyin('context', 'Synthetic calibration'), ensure_ascii=False))
 
 
@@ -861,15 +834,13 @@ class NoteCreateProjectPathsTest(unittest.TestCase):
         (self.vault / 'projects').mkdir()
         source = 'projects/kitchen/Kurallar.md'
         result = self.engine.note_create(source, '# Kitchen Rules\n- Keep counters clear.\n', {})
-        self.assertEqual(result['status'], 'succeeded')
-        self.assertEqual(result['source'], source)
+        self.assertEqual((result['status'], result['source']), ('succeeded', source))
         self.assertTrue((self.vault / source).is_file())
         record = self.indexed_record(source)
         self.assertIsNotNone(record)
         self.assertEqual(record['source'], source)
         self.assertIn('Keep counters clear.', record['text'])
         self.assert_no_journal()
-
         # Existing file still cannot be overwritten by note-create.
         with self.assertRaisesRegex(ValueError, 'source exists'):
             self.engine.note_create(source, 'Overwrite attempt.\n', {})
@@ -883,7 +854,6 @@ class NoteCreateProjectPathsTest(unittest.TestCase):
         (comp_dir / 'Threads.md').write_text('## Active Threads\n', encoding='utf-8')
         (comp_dir / 'Journal.md').write_text('# Journal\n', encoding='utf-8')
         (self.vault / 'projects').mkdir()
-
         created = self.engine.note_create(
             'projects/kitchen/Kurallar.md',
             '# Kitchen Rules\n- Kitchen specific rule marker.\n',
@@ -910,8 +880,7 @@ class NoteCreateProjectPathsTest(unittest.TestCase):
                     f'Project rule body {index}.\n',
                     {'project': 'kitchen', 'kind': 'rule'},
                 )
-                self.assertEqual(res['status'], 'succeeded')
-                self.assertEqual(res['source'], source)
+                self.assertEqual((res['status'], res['source']), ('succeeded', source))
                 self.assertTrue((self.vault / source).is_file())
                 record = self.indexed_record(source)
                 self.assertIsNotNone(record)
@@ -924,7 +893,6 @@ class NoteCreateProjectPathsTest(unittest.TestCase):
         res = self.engine.note_create(source, 'Discovered project parent rule.\n', {})
         self.assertEqual(res['status'], 'succeeded')
         self.assertIsNotNone(self.indexed_record(source))
-
         # A non-standard project-like folder name that does not exist in the vault is rejected.
         missing_parent = 'ghost-projects/kitchen/Kurallar.md'
         with self.assertRaisesRegex(ValueError, 'note-edit'):
@@ -935,24 +903,20 @@ class NoteCreateProjectPathsTest(unittest.TestCase):
     def test_note_create_inside_registered_workspace_source_folder_succeeds(self):
         (self.vault / 'areas/kitchen').mkdir(parents=True)
         workspaces.create_workspace(self.vault, 'kitchen', sources=['areas/kitchen'])
-
         for source in ('areas/kitchen/Kurallar.md', 'areas/kitchen/sub/design.md'):
             with self.subTest(source=source):
                 res = self.engine.note_create(source, 'Workspace note body.\n', {'project': 'kitchen'})
                 self.assertEqual(res['status'], 'succeeded')
                 self.assertIsNotNone(self.indexed_record(source))
-
         # Path boundary must hold: sibling prefix and sibling file are rejected.
         for outside in ('areas/kitchen-extra/Kurallar.md', 'areas/kitchen.md'):
-            with self.subTest(outside=outside):
-                with self.assertRaisesRegex(ValueError, 'note-edit'):
-                    self.engine.note_create(outside, 'Outside workspace.\n', {})
+            with self.subTest(outside=outside), self.assertRaisesRegex(ValueError, 'note-edit'):
+                self.engine.note_create(outside, 'Outside workspace.\n', {})
                 self.assertFalse((self.vault / outside).exists())
 
     def test_note_create_inside_single_segment_registered_workspace_folder_succeeds(self):
         (self.vault / 'team').mkdir()
         workspaces.create_workspace(self.vault, 'team-ws', sources=['team'])
-
         res = self.engine.note_create('team/Kurallar.md', 'Team rules.\n', {})
         self.assertEqual(res['status'], 'succeeded')
         self.assertIsNotNone(self.indexed_record('team/Kurallar.md'))
@@ -964,15 +928,12 @@ class NoteCreateProjectPathsTest(unittest.TestCase):
             note_roots=['custom-notes/gamma'],
             rules_file='custom-rules/gamma/Kurallar.md',
         )
-
         res_note = self.engine.note_create('custom-notes/gamma/finding.md', 'Gamma finding.\n', {})
         self.assertEqual(res_note['status'], 'succeeded')
         self.assertIsNotNone(self.indexed_record('custom-notes/gamma/finding.md'))
-
         res_rules = self.engine.note_create('custom-rules/gamma/Kurallar.md', 'Gamma rules.\n', {})
         self.assertEqual(res_rules['status'], 'succeeded')
         self.assertIsNotNone(self.indexed_record('custom-rules/gamma/Kurallar.md'))
-
         # Arbitrary sibling beside rules_file is still not opened.
         with self.assertRaisesRegex(ValueError, 'note-edit'):
             self.engine.note_create('custom-rules/gamma/other.md', 'Not rules file.\n', {})
@@ -988,9 +949,8 @@ class NoteCreateProjectPathsTest(unittest.TestCase):
             'knowledge/v3/outcomes.md',
         )
         for source in managed:
-            with self.subTest(source=source):
-                with self.assertRaises(ValueError) as ctx:
-                    self.engine.note_create(source, 'Reserved path.\n', {})
+            with self.subTest(source=source), self.assertRaises(ValueError) as ctx:
+                self.engine.note_create(source, 'Reserved path.\n', {})
                 msg = str(ctx.exception)
                 self.assertIn('new semantic notes belong under', msg)
                 self.assertNotIn('note-edit', msg)
@@ -1009,21 +969,18 @@ class NoteCreateProjectPathsTest(unittest.TestCase):
             '🔮 850-Companion/Last-Session.md',
         )
         for source in human_paths:
-            with self.subTest(source=source):
-                with self.assertRaises(ValueError) as ctx:
-                    self.engine.note_create(source, 'Human path note.\n', {})
+            with self.subTest(source=source), self.assertRaises(ValueError) as ctx:
+                self.engine.note_create(source, 'Human path note.\n', {})
                 msg = str(ctx.exception)
-                self.assertIn('new semantic notes belong under', msg)
-                self.assertIn('note-edit', msg)
-                self.assertIn('expected_sha256: null', msg)
+                for item in ('new semantic notes belong under', 'note-edit', 'expected_sha256: null'):
+                    self.assertIn(item, msg)
                 self.assertFalse((self.vault / source).exists())
         self.assert_no_journal()
 
     def test_note_create_rejects_non_markdown_extensions(self):
         for source in ('notes/plain.txt', 'projects/kitchen/Kurallar.txt'):
-            with self.subTest(source=source):
-                with self.assertRaises(ValueError):
-                    self.engine.note_create(source, 'Plain text.\n', {})
+            with self.subTest(source=source), self.assertRaises(ValueError):
+                self.engine.note_create(source, 'Plain text.\n', {})
                 self.assertFalse((self.vault / source).exists())
         self.assert_no_journal()
 
@@ -1038,9 +995,8 @@ class NoteCreateProjectPathsTest(unittest.TestCase):
             'projects/kitchen/../../escape.md',
         )
         for source in bad:
-            with self.subTest(source=source):
-                with self.assertRaises(ValueError):
-                    self.engine.note_create(source, 'Unsafe path.\n', {})
+            with self.subTest(source=source), self.assertRaises(ValueError):
+                self.engine.note_create(source, 'Unsafe path.\n', {})
         self.assertEqual(list(self.vault.iterdir()), [])
         self.assert_no_journal()
 
@@ -1058,9 +1014,8 @@ class NoteCreateProjectPathsTest(unittest.TestCase):
             'projects/kitchen/MÜŞTERİLER/client.md',
         )
         for source in sensitive:
-            with self.subTest(source=source):
-                with self.assertRaisesRegex(ValueError, 'sensitive directory'):
-                    self.engine.note_create(source, 'Sensitive body.\n', {})
+            with self.subTest(source=source), self.assertRaisesRegex(ValueError, 'sensitive directory'):
+                self.engine.note_create(source, 'Sensitive body.\n', {})
                 self.assertFalse((self.vault / source).exists())
         self.assert_no_journal()
 
@@ -1069,13 +1024,11 @@ class NoteCreateProjectPathsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'excluded from the index'):
             self.engine.note_create('projects/kitchen/arşiv/old.md', 'Excluded note.\n', {})
         self.assertFalse((self.vault / 'projects').exists())
-
         index_settings.save(self.state, self.vault, add=['projects'])
         with self.assertRaisesRegex(ValueError, 'excluded from the index'):
             self.engine.note_create('projects/kitchen/Kurallar.md', 'Excluded parent.\n', {})
         self.assertFalse((self.vault / 'projects').exists())
         index_settings.save(self.state, self.vault, remove=['projects'])
-
         config_and_builtin_excluded = (
             'projects/kitchen/AGENTS.md',
             'projects/kitchen/CLAUDE.md',
@@ -1085,9 +1038,8 @@ class NoteCreateProjectPathsTest(unittest.TestCase):
             'projects/kitchen/receipts/item.md',
         )
         for source in config_and_builtin_excluded:
-            with self.subTest(source=source):
-                with self.assertRaisesRegex(ValueError, 'excluded'):
-                    self.engine.note_create(source, 'Excluded source.\n', {})
+            with self.subTest(source=source), self.assertRaisesRegex(ValueError, 'excluded'):
+                self.engine.note_create(source, 'Excluded source.\n', {})
                 self.assertFalse((self.vault / source).exists())
         self.assert_no_journal()
 
@@ -1110,11 +1062,9 @@ class NoteCreateProjectPathsTest(unittest.TestCase):
             encoding='utf-8',
         )
         for source in ('Kurallar.md', 'tasks/x.md', 'receipts/x.md', 'daily/x.md', 'raw/x.md', '.hidden/x.md'):
-            with self.subTest(source=source):
-                with self.assertRaises(ValueError):
-                    self.engine.note_create(source, 'Bypass attempt.\n', {})
+            with self.subTest(source=source), self.assertRaises(ValueError):
+                self.engine.note_create(source, 'Bypass attempt.\n', {})
                 self.assertFalse((self.vault / source).exists())
-
         # Duplicate/conflicting or missing scope folders fail closed for note-create.
         (self.vault / 'areas/dup').mkdir(parents=True)
         (self.vault / workspaces.WORKSPACES_FILE).unlink()
@@ -1130,21 +1080,16 @@ class NoteCreateProjectPathsTest(unittest.TestCase):
             encoding='utf-8',
         )
         for source in ('areas/dup/Kurallar.md', 'areas/missing/Kurallar.md'):
-            with self.subTest(source=source):
-                with self.assertRaisesRegex(ValueError, 'note-edit'):
-                    self.engine.note_create(source, 'Blocked scope.\n', {})
+            with self.subTest(source=source), self.assertRaisesRegex(ValueError, 'note-edit'):
+                self.engine.note_create(source, 'Blocked scope.\n', {})
                 self.assertFalse((self.vault / source).exists())
-
         # Corrupted workspace/scope files fail closed for custom folders without breaking notes/ or projects/.
         (self.vault / 'projects').mkdir()
         (self.vault / workspaces.WORKSPACES_FILE).write_text('{broken json', encoding='utf-8')
         (self.vault / projects.PROJECT_SCOPES_FILE).write_text('{broken json', encoding='utf-8')
         with self.assertRaisesRegex(ValueError, 'note-edit'):
             self.engine.note_create('areas/kitchen/Kurallar.md', 'Should fail closed.\n', {})
-        self.assertEqual(
-            self.engine.note_create('notes/healthy.md', 'Still works.\n', {})['status'],
-            'succeeded',
-        )
+        self.assertEqual(self.engine.note_create('notes/healthy.md', 'Still works.\n', {})['status'], 'succeeded',)
         self.assertEqual(
             self.engine.note_create('projects/kitchen/Kurallar.md', 'Still works.\n', {})['status'],
             'succeeded',
@@ -1163,13 +1108,11 @@ class NoteCreateProjectPathsTest(unittest.TestCase):
             if getattr(exc, 'winerror', None) != 1314:  # ERROR_PRIVILEGE_NOT_HELD
                 raise
             self.skipTest('symlink not permitted here: ' + str(exc))
-
         with self.assertRaisesRegex(ValueError, 'symlink'):
             self.engine.note_create('projects/linked/Kurallar.md', 'Escape attempt.\n', {})
         with self.assertRaisesRegex(ValueError, 'symlink'):
             self.engine.note_create('projects/linked-inside/Kurallar.md', 'In-vault symlink.\n', {})
-        self.assertEqual(list(outside.iterdir()), [])
-        self.assertEqual(list(inside.iterdir()), [])
+        self.assertEqual((list(outside.iterdir()), list(inside.iterdir())), ([], []))
         self.assert_no_journal()
 
     @unittest.skipUnless(os.name == 'nt', 'Windows junction test')
@@ -1178,19 +1121,13 @@ class NoteCreateProjectPathsTest(unittest.TestCase):
         real.mkdir()
         (self.vault / 'projects').mkdir()
         junction = self.vault / 'projects/junction'
-        done = subprocess.run(
-            ['cmd', '/c', 'mklink', '/J', str(junction), str(real)],
-            capture_output=True,
-            timeout=10,
-        )
+        done = subprocess.run(['cmd', '/c', 'mklink', '/J', str(junction), str(real)], capture_output=True, timeout=10,)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.addCleanup(lambda: os.rmdir(junction))
-
         with self.assertRaisesRegex(ValueError, 'symlink|junction'):
             self.engine.note_create('projects/junction/Kurallar.md', 'Junction escape.\n', {})
         self.assertEqual(list(real.iterdir()), [])
         self.assert_no_journal()
-
         # Even a Windows junction named like a discovered '-Projects' root folder must be rejected.
         root_junction = self.vault / 'Evil-Projects'
         done_root = subprocess.run(
@@ -1232,16 +1169,10 @@ class NoteCreateProjectPathsTest(unittest.TestCase):
         )
         self.assertEqual(ok.returncode, 0, ok.stderr)
         out = json.loads(ok.stdout)
-        self.assertEqual(out['status'], 'succeeded')
-        self.assertEqual(out['source'], 'projects/kitchen/Kurallar.md')
-
+        self.assertEqual((out['status'], out['source']), ('succeeded', 'projects/kitchen/Kurallar.md'))
         rejected = subprocess.run(
             cmd,
-            input=json.dumps({
-                'source': 'daily/2026-11-28.md',
-                'text': 'Daily entry.\n',
-                'metadata': {},
-            }),
+            input=json.dumps({'source': 'daily/2026-11-28.md', 'text': 'Daily entry.\n', 'metadata': {},}),
             text=True,
             encoding='utf-8',
             capture_output=True,
@@ -1261,7 +1192,6 @@ class NoteCreateProjectPathsTest(unittest.TestCase):
         self.assertIn("project parent folder 'projects' does not exist", str(caught.exception))
         self.assertIn('note-edit (expected_sha256: null and content)', str(caught.exception))
         self.assertEqual(list(self.vault.iterdir()), [])
-
         (self.vault / '🏰 300-Projects').mkdir()
         with self.assertRaises(ValueError) as caught:
             self.engine.note_create('projects/kitchen/Kurallar.md', 'Second root.\n', {})
@@ -1277,8 +1207,7 @@ class NoteCreateProjectPathsTest(unittest.TestCase):
         # Windows the alias used to land in the existing folder and then fail its readback.
         (self.vault / 'Projects' / 'Kitchen').mkdir(parents=True)
         (self.vault / 'Work').mkdir()
-        workspaces.create_workspace(self.vault, 'work', note_roots=['Work/Notes'],
-                                    rules_file='Work/Kurallar.md')
+        workspaces.create_workspace(self.vault, 'work', note_roots=['Work/Notes'], rules_file='Work/Kurallar.md')
         (self.vault / 'Work' / 'Kurallar.md').write_text('# Work rules\n', encoding='utf-8', newline='\n')
         cases = (
             ('projects/kitchen/Kurallar.md', "'Projects' already exists"),
@@ -1288,14 +1217,11 @@ class NoteCreateProjectPathsTest(unittest.TestCase):
         )
         before = sorted(path.relative_to(self.vault).as_posix() for path in self.vault.rglob('*'))
         for source, message in cases:
-            with self.subTest(source=source):
-                with self.assertRaisesRegex(ValueError, message + ' with another spelling'):
-                    self.engine.note_create(source, 'Alias body.\n', {})
-        self.assertEqual(sorted(path.relative_to(self.vault).as_posix() for path in self.vault.rglob('*')),
-                         before)
+            with self.subTest(source=source), self.assertRaisesRegex(ValueError, message + ' with another spelling'):
+                self.engine.note_create(source, 'Alias body.\n', {})
+        self.assertEqual(sorted(path.relative_to(self.vault).as_posix() for path in self.vault.rglob('*')), before)
         self.assert_no_journal()
-        self.assertEqual(
-            self.engine.note_create('Projects/Kitchen/Kurallar.md', 'Rules.\n', {})['status'], 'succeeded')
+        self.assertEqual(self.engine.note_create('Projects/Kitchen/Kurallar.md', 'Rules.\n', {})['status'], 'succeeded')
         self.assertEqual(self.engine.note_create('Work/Notes/a.md', 'Note.\n', {})['status'], 'succeeded')
 
     def test_note_create_uses_the_stored_spelling_of_a_notes_or_knowledge_folder(self):
@@ -1370,9 +1296,8 @@ class NoteCreateProjectPathsTest(unittest.TestCase):
                 raise
             self.skipTest('symlink not permitted here: ' + str(exc))
         for source in ('projects/linked/private-plan.md', 'projects/linked/sub/Kurallar.md'):
-            with self.subTest(source=source):
-                with self.assertRaisesRegex(ValueError, 'symlink') as caught:
-                    self.engine.note_create(source, 'Body.\n', {})
+            with self.subTest(source=source), self.assertRaisesRegex(ValueError, 'symlink') as caught:
+                self.engine.note_create(source, 'Body.\n', {})
                 self.assertNotIn('Private-Plan', str(caught.exception))
         self.assertEqual([path.name for path in outside.iterdir()], ['Private-Plan.md'])
         self.assert_no_journal()
@@ -1386,8 +1311,7 @@ class NoteCreateProjectPathsTest(unittest.TestCase):
 
 
 def record_path(vault, key):
-    return (vault / LOCAL_DIRECTORY / 'idempotency' /
-            (hashlib.sha256(key.encode('ascii')).hexdigest() + '.json'))
+    return (vault / LOCAL_DIRECTORY / 'idempotency' / (hashlib.sha256(key.encode('ascii')).hexdigest() + '.json'))
 
 
 class NoteFixture(unittest.TestCase):
@@ -1416,8 +1340,7 @@ class NoteFixture(unittest.TestCase):
 
 class NotePolicyTest(NoteFixture):
     def test_replay_rechecks_source_after_sync(self):
-        request = dict(source='notes/replay.md', expected_sha256=None,
-                       content='original', idempotency_key='replay')
+        request = dict(source='notes/replay.md', expected_sha256=None, content='original', idempotency_key='replay')
         self.engine.note_edit(request)
         original_sync = self.engine.sync
         def external_edit():
@@ -1447,8 +1370,7 @@ class NotePolicyTest(NoteFixture):
             (cache / 'key.tmp').symlink_to(outside)
         except OSError:
             self.skipTest('symlink unavailable')
-        self.engine.note_edit(dict(source='notes/key.md', expected_sha256=None,
-                                   content='hello', idempotency_key='key'))
+        self.engine.note_edit(dict(source='notes/key.md', expected_sha256=None, content='hello', idempotency_key='key'))
         self.assertEqual(outside.read_text(), 'preserve')
 
     def test_note_create_rejects_linked_idempotency_directory(self):
@@ -1478,8 +1400,7 @@ class NotePolicyTest(NoteFixture):
         self.assertTrue(result['idempotent'])
 
     def test_edit_retry_recovers_interruption_after_source_write(self):
-        request = dict(source='notes/recover.md', expected_sha256=None,
-                       content='durable', idempotency_key='recover')
+        request = dict(source='notes/recover.md', expected_sha256=None, content='durable', idempotency_key='recover')
         with patch.object(self.engine, 'sync', side_effect=OSError('synthetic interruption')):
             with self.assertRaises(NoteConflict):
                 self.engine.note_edit(request)
@@ -1528,14 +1449,11 @@ class NotePolicyTest(NoteFixture):
         res1 = self.engine.note_edit(req)
         self.assertEqual(res1['status'], 'written')
         self.assertNotIn('idempotent', res1)
-
         # Second call with the same request & key: returns cached success instead of NoteConflict
         res2 = self.engine.note_edit(req)
-        self.assertEqual(res2['status'], 'written')
-        self.assertEqual(res2['source'], 'notes/idemp.md')
+        self.assertEqual((res2['status'], res2['source']), ('written', 'notes/idemp.md'))
         self.assertEqual(res2['sha256'], res1['sha256'])
         self.assertTrue(res2.get('idempotent'))
-
         # Check that idempotency record exists on disk, without the request body
         idemp_file = record_path(self.vault, key)
         self.assertTrue(idemp_file.is_file())
@@ -1555,7 +1473,6 @@ class NotePolicyTest(NoteFixture):
         }
         res1 = self.engine.note_edit(req1)
         self.assertEqual(res1['status'], 'written')
-
         # Attempt to reuse the same key for a different source
         req2 = {
             'source': 'notes/second.md',
@@ -1580,8 +1497,7 @@ class NotePolicyTest(NoteFixture):
             'evidence_refs': refs
         }
         res = self.engine.note_edit(req)
-        self.assertEqual(res['status'], 'written')
-        self.assertEqual(res.get('evidence_refs'), refs)
+        self.assertEqual((res['status'], res.get('evidence_refs')), ('written', refs))
         self.assertIsNotNone(res.get('backup'))
         backup_path = self.vault / res['backup']
         self.assertTrue(backup_path.is_file())
@@ -1595,22 +1511,14 @@ class NotePolicyTest(NoteFixture):
         refs = ['receipts/session-abc-1.md']
         self.write(source=refs[0], raw=b'receipt\n')
         metadata = {'project': 'alpha', 'kind': 'concept'}
-        res1 = self.engine.note_create(
-            source, body, metadata=metadata, idempotency_key=key, evidence_refs=refs
-        )
-        self.assertEqual(res1['status'], 'succeeded')
-        self.assertEqual(res1['source'], source)
-        self.assertEqual(res1.get('evidence_refs'), refs)
-
+        res1 = self.engine.note_create(source, body, metadata=metadata, idempotency_key=key, evidence_refs=refs)
+        self.assertEqual((res1['status'], res1['source'], res1.get('evidence_refs')), ('succeeded', source, refs))
         # Verify frontmatter has evidence_refs
         content = (self.vault / source).read_text(encoding='utf-8')
         self.assertIn('evidence_refs', content)
         self.assertIn('receipts/session-abc-1.md', content)
-
         # Retry with same idempotency key returns cached success without failing on 'source exists'
-        res2 = self.engine.note_create(
-            source, body, metadata=metadata, idempotency_key=key, evidence_refs=refs
-        )
+        res2 = self.engine.note_create(source, body, metadata=metadata, idempotency_key=key, evidence_refs=refs)
         self.assertEqual(res2['status'], 'succeeded')
         self.assertTrue(res2.get('idempotent'))
 
@@ -1620,11 +1528,7 @@ class NotePolicyTest(NoteFixture):
         self.write(source=source, raw=b'hello cli\n')
         self.write(source='notes/cli-ref-1.md', raw=b'evidence\n')
         h = self.engine.note_read(source)['sha256']
-        edit_payload = {
-            'source': source,
-            'expected_sha256': h,
-            'edits': [{'old': 'hello cli', 'new': 'HELLO CLI'}]
-        }
+        edit_payload = {'source': source, 'expected_sha256': h, 'edits': [{'old': 'hello cli', 'new': 'HELLO CLI'}]}
         cmd = [
             sys.executable, str(ROOT / 'scripts/beyin_v3.py'),
             '--vault', str(self.vault),
@@ -1635,22 +1539,15 @@ class NotePolicyTest(NoteFixture):
             '--file', '-'
         ]
         env = inherited_env(BEYIN_UPDATES_OFF='1')
-        proc = subprocess.run(
-            cmd, input=json.dumps(edit_payload), text=True, capture_output=True, env=env
-        )
+        proc = subprocess.run(cmd, input=json.dumps(edit_payload), text=True, capture_output=True, env=env)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         data = json.loads(proc.stdout)
-        self.assertEqual(data['status'], 'written')
-        self.assertEqual(data.get('evidence_refs'), ['notes/cli-ref-1.md'])
-
+        self.assertEqual((data['status'], data.get('evidence_refs')), ('written', ['notes/cli-ref-1.md']))
         # Re-run identical CLI command with same idempotency key
-        proc2 = subprocess.run(
-            cmd, input=json.dumps(edit_payload), text=True, capture_output=True, env=env
-        )
+        proc2 = subprocess.run(cmd, input=json.dumps(edit_payload), text=True, capture_output=True, env=env)
         self.assertEqual(proc2.returncode, 0, proc2.stderr)
         data2 = json.loads(proc2.stdout)
         self.assertTrue(data2.get('idempotent'))
-
         # The same field on both sides must agree; a different key is refused before any write.
         proc3 = subprocess.run(
             cmd, input=json.dumps(dict(edit_payload, idempotency_key='other-key')), text=True,
@@ -1685,8 +1582,7 @@ class NoteEvidenceContractTest(NoteFixture):
         with self.assertRaisesRegex(ValueError, 'existing vault source'):
             self.engine.note_edit(dict(source='notes/b.md', expected_sha256=None, content='x',
                                        evidence_refs=['session-7f3a']))
-        self.assertFalse((self.vault / 'notes/a.md').exists())
-        self.assertFalse((self.vault / 'notes/b.md').exists())
+        self.assertFalse((self.vault / 'notes/a.md').exists() or (self.vault / 'notes/b.md').exists())
 
     def test_invalid_shapes_and_sources_are_rejected_before_any_write(self):
         self.write('notes/target.md', b'alpha\n')
@@ -1707,10 +1603,9 @@ class NoteEvidenceContractTest(NoteFixture):
             (['notes/evidence.md', 'notes/./evidence.md'], 'repeat'),
         ]
         for refs, message in cases:
-            with self.subTest(refs=refs):
-                with self.assertRaisesRegex(ValueError, message):
-                    self.engine.note_edit(dict(source='notes/target.md', expected_sha256=h,
-                                               edits=[dict(old='alpha', new='ALPHA')], evidence_refs=refs))
+            with self.subTest(refs=refs), self.assertRaisesRegex(ValueError, message):
+                self.engine.note_edit(dict(source='notes/target.md', expected_sha256=h,
+                                           edits=[dict(old='alpha', new='ALPHA')], evidence_refs=refs))
         self.assertEqual((self.vault / 'notes/target.md').read_bytes(), b'alpha\n')
         self.assertFalse((self.vault / LOCAL_DIRECTORY / 'backups').exists())
         with self.assertRaisesRegex(ValueError, 'sensitive directory'):
@@ -1736,8 +1631,7 @@ class NoteEvidenceContractTest(NoteFixture):
         with self.assertRaisesRegex(ValueError, 'given twice'):
             self.engine.note_create('notes/a.md', 'body', {'idempotency_key': 'one'}, idempotency_key='two')
         with self.assertRaisesRegex(ValueError, 'given twice'):
-            self.engine.note_create('notes/a.md', 'body', {'evidence_refs': []},
-                                    evidence_refs=['notes/evidence.md'])
+            self.engine.note_create('notes/a.md', 'body', {'evidence_refs': []}, evidence_refs=['notes/evidence.md'])
         result = self.engine.note_create('notes/a.md', 'body', {'idempotency_key': 'one'}, idempotency_key='one')
         self.assertEqual(result['status'], 'succeeded')
         self.assertNotIn('idempotency_key', (self.vault / 'notes/a.md').read_text(encoding='utf-8'))
@@ -1810,8 +1704,7 @@ class NoteRetryJournalTest(NoteFixture):
             return original(path, details, fingerprint)
         with patch.object(beyin_v3_notes, '_save_idempotency', full_disk):
             result = self.edit('notes/seal.md', 'alpha', 'ALPHA', 'seal')
-        self.assertEqual(result['status'], 'written')
-        self.assertEqual(result['idempotency_journal'], 'pending')
+        self.assertEqual((result['status'], result['idempotency_journal']), ('written', 'pending'))
         h = json.loads(record_path(self.vault, 'seal').read_text())
         self.assertEqual(h['state'], 'pending')
         retry = self.engine.note_edit(dict(source='notes/seal.md', expected_sha256=hashlib.sha256(b'alpha\n').hexdigest(),
@@ -1838,10 +1731,9 @@ class NoteRetryJournalTest(NoteFixture):
 
     def test_invalid_keys_are_rejected(self):
         for key in ('', 'a b', 'x' * 129, '../escape', 'ş', 7):
-            with self.subTest(key=key):
-                with self.assertRaisesRegex(ValueError, 'idempotency_key'):
-                    self.engine.note_edit(dict(source='notes/k.md', expected_sha256=None, content='k',
-                                               idempotency_key=key))
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'idempotency_key'):
+                self.engine.note_edit(dict(source='notes/k.md', expected_sha256=None, content='k',
+                                           idempotency_key=key))
         self.assertFalse((self.vault / 'notes/k.md').exists())
 
     def test_unreadable_record_is_an_error_not_a_crash(self):
@@ -1871,8 +1763,7 @@ class NoteRetryJournalTest(NoteFixture):
                        idempotency_key='archive')
         self.assertEqual(self.engine.note_edit(request)['status'], 'written')
         with self.engine.store._connect() as db:
-            self.assertIsNone(db.execute('SELECT 1 FROM markdown_sources WHERE source=?',
-                                         ('Arşiv/old.md',)).fetchone())
+            self.assertIsNone(db.execute('SELECT 1 FROM markdown_sources WHERE source=?', ('Arşiv/old.md',)).fetchone())
         self.assertTrue(self.engine.note_edit(request)['idempotent'])
 
     def test_journal_is_bounded_by_count_and_age(self):
@@ -1886,8 +1777,7 @@ class NoteRetryJournalTest(NoteFixture):
         self.assertTrue(record_path(self.vault, 'k5').is_file())
         # A pruned key only loses its replay answer; the late retry cannot write twice.
         with self.assertRaisesRegex(NoteConflict, 'source changed'):
-            self.engine.note_edit(dict(source='notes/n0.md', expected_sha256=None, content='0',
-                                       idempotency_key='k0'))
+            self.engine.note_edit(dict(source='notes/n0.md', expected_sha256=None, content='0', idempotency_key='k0'))
         old = time.time() - beyin_v3_notes.IDEMPOTENCY_MAX_AGE - 60
         for name in records:
             os.utime(directory / name, (old, old))
@@ -1895,8 +1785,7 @@ class NoteRetryJournalTest(NoteFixture):
         leftover.write_text('{}', encoding='utf-8')
         foreign = directory / 'notes.txt'
         foreign.write_text('keep', encoding='utf-8')
-        self.engine.note_edit(dict(source='notes/fresh.md', expected_sha256=None, content='f',
-                                   idempotency_key='fresh'))
+        self.engine.note_edit(dict(source='notes/fresh.md', expected_sha256=None, content='f', idempotency_key='fresh'))
         remaining = sorted(path.name for path in directory.iterdir())
         self.assertEqual(remaining, sorted([record_path(self.vault, 'fresh').name, 'notes.txt']))
 
@@ -1913,8 +1802,7 @@ class NoteRetryJournalTest(NoteFixture):
             self.skipTest('symlink unavailable')
         old = time.time() - beyin_v3_notes.IDEMPOTENCY_MAX_AGE - 60
         os.utime(victim, (old, old))
-        self.engine.note_edit(dict(source='notes/link.md', expected_sha256=None, content='l',
-                                   idempotency_key='link'))
+        self.engine.note_edit(dict(source='notes/link.md', expected_sha256=None, content='l', idempotency_key='link'))
         self.assertEqual(victim.read_text(encoding='utf-8'), 'keep')
         self.assertTrue((directory / ('b' * 64 + '.json')).is_symlink())
 
@@ -1950,7 +1838,6 @@ class WindowsNoteAccessMetadataTest(unittest.TestCase):
         """The primary group SID of a file."""
         import ctypes
         from ctypes import wintypes
-
         advapi = ctypes.WinDLL('advapi32', use_last_error=True)
         size = wintypes.DWORD()
         advapi.GetFileSecurityW(ctypes.c_wchar_p(str(path)), 0x02, None, 0, ctypes.byref(size))
@@ -1968,7 +1855,6 @@ class WindowsNoteAccessMetadataTest(unittest.TestCase):
         """The owner SID of a file."""
         import ctypes
         from ctypes import wintypes
-
         advapi = ctypes.WinDLL('advapi32', use_last_error=True)
         kernel = ctypes.WinDLL('kernel32', use_last_error=True)
         get_security = advapi.GetFileSecurityW
@@ -1986,7 +1872,6 @@ class WindowsNoteAccessMetadataTest(unittest.TestCase):
         local_free = kernel.LocalFree
         local_free.argtypes = [ctypes.c_void_p]
         local_free.restype = ctypes.c_void_p
-
         size = wintypes.DWORD()
         get_security(str(path), 0x01, None, 0, ctypes.byref(size))
         buffer = ctypes.create_string_buffer(size.value)
@@ -2005,8 +1890,7 @@ class WindowsNoteAccessMetadataTest(unittest.TestCase):
             local_free(ptr)
 
     def set_owner(self, path, account):
-        return subprocess.run(['icacls', str(path), '/setowner', account],
-                              capture_output=True, text=True, timeout=60)
+        return subprocess.run(['icacls', str(path), '/setowner', account], capture_output=True, text=True, timeout=60)
 
     def restore_privilege(self, enabled, undo=True):
         """Turn SeRestorePrivilege on or off in this process and put it back after the test.
@@ -2021,7 +1905,6 @@ class WindowsNoteAccessMetadataTest(unittest.TestCase):
         class Privileges(ctypes.Structure):
             _pack_ = 4
             _fields_ = [('count', wintypes.DWORD), ('luid', ctypes.c_int64), ('attributes', wintypes.DWORD)]
-
         advapi = ctypes.WinDLL('advapi32', use_last_error=True)
         kernel = ctypes.WinDLL('kernel32', use_last_error=True)
         kernel.GetCurrentProcess.restype = wintypes.HANDLE
@@ -2051,8 +1934,7 @@ class WindowsNoteAccessMetadataTest(unittest.TestCase):
             kernel.CloseHandle(token)
 
     def current_user(self):
-        result = subprocess.run(['whoami', '/user', '/fo', 'csv', '/nh'],
-                                capture_output=True, text=True, timeout=60)
+        result = subprocess.run(['whoami', '/user', '/fo', 'csv', '/nh'], capture_output=True, text=True, timeout=60)
         if result.returncode:
             self.skipTest(f'could not query current user: {(result.stderr or result.stdout).strip()}')
         rows = list(csv.reader(result.stdout.strip().splitlines()))
@@ -2067,8 +1949,7 @@ class WindowsNoteAccessMetadataTest(unittest.TestCase):
                   "$acl.SetGroup([System.Security.Principal.NTAccount]'{group}'); "
                   "Set-Acl -LiteralPath '{path}' -AclObject $acl").format(path=literal, group=FOREIGN_GROUP)
         shell = shutil.which('pwsh') or shutil.which('powershell')
-        result = subprocess.run([shell, '-NoProfile', '-Command', script],
-                                capture_output=True, text=True, timeout=120)
+        result = subprocess.run([shell, '-NoProfile', '-Command', script], capture_output=True, text=True, timeout=120)
         if result.returncode:
             self.skipTest(f'could not set a foreign primary group: {result.stderr.strip()}')
         if self.primary_group(path) != FOREIGN_GROUP_SID:
@@ -2081,12 +1962,10 @@ class WindowsNoteAccessMetadataTest(unittest.TestCase):
     def test_a_note_with_another_sessions_primary_group_is_edited(self):
         self.foreign_primary_group(self.note)
         self.engine.note_edit(self.request())
-        self.assertEqual(self.note.read_bytes(), b'ALPHA\nbeta\n')
-        self.assertEqual(self.primary_group(self.note), FOREIGN_GROUP_SID)
+        self.assertEqual((self.note.read_bytes(), self.primary_group(self.note)), (b'ALPHA\nbeta\n', FOREIGN_GROUP_SID))
 
     def test_the_staged_file_adopts_the_notes_primary_group(self):
         from beyin_v3_bridge import _copy_windows_security_metadata
-
         self.foreign_primary_group(self.note)
         staged = self.vault / '.beyin-note-test.tmp'
         staged.write_bytes(b'alpha\n')
@@ -2095,14 +1974,12 @@ class WindowsNoteAccessMetadataTest(unittest.TestCase):
 
     def test_the_staged_file_keeps_the_notes_access_rules(self):
         from beyin_v3_bridge import _copy_windows_security_metadata, _windows_security_descriptor
-
         self.foreign_primary_group(self.note)
         staged = self.vault / '.beyin-note-test.tmp'
         staged.write_bytes(b'alpha\n')
         _copy_windows_security_metadata(self.note, staged)
         # Same owner, group and DACL: the replacement keeps the note's own access metadata.
-        self.assertEqual(_windows_security_descriptor(self.note, 0x07),
-                         _windows_security_descriptor(staged, 0x07))
+        self.assertEqual(_windows_security_descriptor(self.note, 0x07), _windows_security_descriptor(staged, 0x07))
 
     def test_a_note_owned_by_system_is_refused(self):
         original_owner = self.owner_sid(self.note)
@@ -2113,12 +1990,10 @@ class WindowsNoteAccessMetadataTest(unittest.TestCase):
         if self.owner_sid(self.note) != SYSTEM_OWNER_SID:
             self.skipTest('this host does not keep the SYSTEM owner that was set')
         self.restore_privilege(False)
-
         with self.assertRaisesRegex(OSError, 'different owner') as caught:
             self.engine.note_edit(self.request())
         self.assertIn(str(self.note.resolve()), str(caught.exception))
-        self.assertEqual(self.note.read_bytes(), b'alpha\nbeta\n')
-        self.assertEqual(self.owner_sid(self.note), SYSTEM_OWNER_SID)
+        self.assertEqual((self.note.read_bytes(), self.owner_sid(self.note)), (b'alpha\nbeta\n', SYSTEM_OWNER_SID))
 
     def test_a_note_owned_by_system_keeps_its_owner_when_the_session_may_set_it(self):
         original_owner = self.owner_sid(self.note)
@@ -2130,10 +2005,8 @@ class WindowsNoteAccessMetadataTest(unittest.TestCase):
             self.skipTest('this host does not keep the SYSTEM owner that was set')
         if not self.restore_privilege(True):
             self.skipTest('this session does not hold SeRestorePrivilege')
-
         self.engine.note_edit(self.request())
-        self.assertEqual(self.note.read_bytes(), b'ALPHA\nbeta\n')
-        self.assertEqual(self.owner_sid(self.note), SYSTEM_OWNER_SID)
+        self.assertEqual((self.note.read_bytes(), self.owner_sid(self.note)), (b'ALPHA\nbeta\n', SYSTEM_OWNER_SID))
 
     def test_a_note_owned_by_the_user_is_edited_from_an_elevated_session(self):
         user_account, user_sid = self.current_user()
@@ -2145,10 +2018,8 @@ class WindowsNoteAccessMetadataTest(unittest.TestCase):
             self.skipTest(f'could not set note owner to {user_account}: {(result.stderr or result.stdout).strip()}')
         self.addCleanup(self.set_owner, self.note, '*' + default_owner)
         self.assertEqual(self.owner_sid(self.note), user_sid)
-
         self.engine.note_edit(self.request())
-        self.assertEqual(self.note.read_bytes(), b'ALPHA\nbeta\n')
-        self.assertEqual(self.owner_sid(self.note), user_sid)
+        self.assertEqual((self.note.read_bytes(), self.owner_sid(self.note)), (b'ALPHA\nbeta\n', user_sid))
 
 
 class CopyWindowsSecurityMetadataTest(unittest.TestCase):
@@ -2158,14 +2029,12 @@ class CopyWindowsSecurityMetadataTest(unittest.TestCase):
         import ctypes
         from unittest.mock import patch
         import beyin_v3_bridge as bridge
-
         calls = []
         descriptors = {'note.md': source, 'staged.tmp': staged}
 
         def descriptor(path, parts):
             # Both files have the same owner: these tests are about the group and DACL.
             return b'owner' if parts == 0x01 else descriptors[path]
-
         fake = type('Advapi', (), {'SetFileSecurityW': staticmethod(lambda *args: calls.append(args) or 1)})
         with patch.object(bridge, '_windows_security_descriptor', side_effect=descriptor), \
              patch.object(ctypes, 'WinDLL', create=True, return_value=fake):

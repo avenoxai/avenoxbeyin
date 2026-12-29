@@ -69,12 +69,10 @@ class ProviderRules:
                 sent, = provider.calls
                 self.assertEqual((sent['endpoint'], sent['key']), (self.ENDPOINT, self.KEY))
                 body, original = sent['body'], native.calls[0]['body']
-                self.assertEqual(set(body), {'model', 'input', 'questions'})
-                self.assertEqual(body['model'], self.MODEL)
+                self.assertEqual((set(body), body['model']), ({'model', 'input', 'questions'}, self.MODEL))
                 self.assertEqual(json.loads(body['input']), original['state'])
                 self.check_questions(body['questions'], original['questions'])
-                self.assertEqual(result['usage'], dict(input_tokens=318, output_tokens=0))
-                self.assertEqual(result['mode'], 'shadow')
+                self.assertEqual((result['usage'], result['mode']), (dict(input_tokens=318, output_tokens=0), 'shadow'))
                 if request[0] == 'auto_context':
                     self.assertEqual(result['scores'], dict(topical=0.9, k0=0.9, k1=0.9))
                 if request[0] == 'retrieval':
@@ -99,8 +97,7 @@ class ProviderRules:
                 client.set_mode(self.state, 'on', provider=name)
                 fake = self.Fake()
                 self.assertEqual(self.evaluate(transport=fake)['diagnostics'], ['credentials_missing'])
-                self.assertFalse(fake.calls)
-                self.assertFalse(client.status(self.state)['key_present'])
+                self.assertFalse(fake.calls or client.status(self.state)['key_present'])
 
     def test_env_file_supplies_the_key_only_for_this_provider(self):
         self.environ()

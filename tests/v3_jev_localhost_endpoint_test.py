@@ -145,8 +145,7 @@ class LocalhostEndpointTest(unittest.TestCase):
         lookups, dials = hijack_resolution(self)
         advice = self.evaluate(base_url='http://localhost:%d' % port)
         self.assertFalse(advice['degraded'], advice['diagnostics'])
-        self.assertEqual([hit['who'] for hit in hits], ['v6-bridge'])
-        self.assertEqual((lookups, dials), ([], ['127.0.0.1', '::1']))
+        self.assertEqual(([hit['who'] for hit in hits], (lookups, dials)), (['v6-bridge'], ([], ['127.0.0.1', '::1'])))
 
     def test_redirect_off_loopback_is_not_followed(self):
         port = serve(self, 'redirect', self.hits, redirect='http://%s:%d/v1/systemone' % (PUBLIC, 80))
@@ -214,8 +213,7 @@ class KapakApiUrlTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(lookups, [])
         self.assertTrue(dials)
-        self.assertEqual(set(dials), {'127.0.0.1'})
-        self.assertEqual([hit['who'] for hit in hits], ['bridge'])
+        self.assertEqual((set(dials), [hit['who'] for hit in hits]), ({'127.0.0.1'}, ['bridge']))
         self.assertIn(KEY, hits[0]['auth'])
         self.assertTrue(hits[0]['host'].startswith('localhost:'), hits[0]['host'])
 

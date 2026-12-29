@@ -232,7 +232,6 @@ class ValidationTest(Case):
                 self.assertEqual((result['answer_issue'], result['scores']), (issue, {}))
                 self.assertNotIn('DO NOT KEEP', json.dumps(result))
         self.assertEqual(self.cache_text(), '')
-
         self.environ(TYPESAFE_API_KEY=TS_KEY)
         client.set_mode(self.state, 'on', provider='typesafe')
         self.assertEqual(self.evaluate(transport=answering(dict(type='refusal')))['answer_issue'], 'answer_type')
@@ -345,8 +344,7 @@ class CacheAndLogTest(Case):
         ]:
             client.set_mode(self.state, 'on', provider=provider, laya=dict(model=version) if version else None)
             fake = Fake(reported)
-            self.assertEqual([self.evaluate(transport=fake)['cache_hit'] for _ in hits], hits)
-            self.assertEqual(len(fake.calls), 1)
+            self.assertEqual(([self.evaluate(transport=fake)['cache_hit'] for _ in hits], len(fake.calls)), (hits, 1))
         rows = self.log()
         self.assertEqual([(r['provider'], r['cost'], r['reported_model'], r['reported_provider']) for r in rows[1:3]],
                          [('openrouter', 1.932e-05, MEASURED, 'TypeSafe'), ('openrouter', None, MEASURED, 'TypeSafe')])
@@ -471,8 +469,7 @@ class EngineTest(EngineCase):
         row = [r for r in self.log() if r.get('event') == 'auto_context'][-1]
         self.assertEqual((row['outcome'], row['dropped'], row['rescued']), ('scored', 1, 1))
         moved = self.scored(values, model=MOVED)
-        self.assertEqual(self.auto(moved, DEPLOY + ' again'), self.local(DEPLOY + ' again'))
-        self.assertEqual(len(moved.calls), 1)
+        self.assertEqual((self.auto(moved, DEPLOY + ' again'), len(moved.calls)), (self.local(DEPLOY + ' again'), 1))
         row = [r for r in self.log() if r.get('event') == 'auto_context'][-1]
         self.assertEqual((row['outcome'], row['mode']), ('scored_unverified', 'on'))
 

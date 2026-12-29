@@ -95,11 +95,9 @@ class RefusedSourceTest(BoundaryCase):
                                  ({'revision': 0}, 'positive revision required'),
                                  ({'id': 'a', 'supersedes': 'a'}, 'cannot supersede itself'),
                                  ({'supersedes': {'a': 1}}, 'supersedes must contain record ids')):
-            with self.subTest(metadata=metadata):
-                with self.assertRaisesRegex(ValueError, reason):
-                    self.engine.note_create(source, 'gövde', metadata, idempotency_key=key)
-                self.assertFalse((self.vault / source).exists())
-                self.assertFalse(list(self.vault.rglob('*.json')))
+            with self.subTest(metadata=metadata), self.assertRaisesRegex(ValueError, reason):
+                self.engine.note_create(source, 'gövde', metadata, idempotency_key=key)
+                self.assertFalse((self.vault / source).exists() or list(self.vault.rglob('*.json')))
                 self.assertFalse(list(self.engine.journal.glob('*.json')))
                 self.assertEqual(self.engine.sync()['status'], 'succeeded')
         self.engine.note_create(source, 'gövde', {'kind': 'inference', 'facts': {'status': 'open'}}, idempotency_key=key)
@@ -129,8 +127,7 @@ class RefusedSourceTest(BoundaryCase):
         with mock.patch.object(beyin_v3_sync, 'SOURCE_MAX_BYTES', len(rendered)):
             with self.assertRaisesRegex(ValueError, 'source too large'):
                 self.engine.note_create(source, 'çığx', meta, idempotency_key=key)
-            self.assertFalse((self.vault / source).exists())
-            self.assertFalse(list(self.vault.rglob('*.json')))
+            self.assertFalse((self.vault / source).exists() or list(self.vault.rglob('*.json')))
             self.assertFalse(list(self.engine.journal.glob('*.json')))
             self.engine.note_create(source, 'çığ', meta, idempotency_key=key)
             self.assertEqual((self.vault / source).read_bytes(), rendered)
@@ -187,7 +184,6 @@ class RefusedSourceTest(BoundaryCase):
             if Path(path).name == 'zeros.md':
                 raise AssertionError('an oversized source was read whole')
             return original(path)
-
         with mock.patch.object(Path, 'read_bytes', guarded):
             result = self.engine.sync()
         self.assert_only_these_refused(result, {'notes/zeros.md'}, 'too large')
@@ -211,7 +207,6 @@ class RefusedSourceTest(BoundaryCase):
             db = connect(*args, **kwargs)
             db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 200_000)
             return db
-
         with mock.patch.object(beyin_v3.sqlite3, 'connect', limited):
             result = self.engine.sync()
         self.assert_only_these_refused(result, {'notes/long.md', 'notes/long-new.md'}, 'too large')
@@ -396,7 +391,6 @@ class NonUtf8NameTest(BoundaryCase):
                     files = list(files) + ['caf\udce9.md', 'lone\ud800.md']
                     dirs.append('klas\udcf6r')
                 yield directory, dirs, files
-
         with mock.patch.object(beyin_v3_sync.os, 'walk', walk):
             result = self.engine.sync()
         self.check(result, {'notes/caf\\xe9.md', 'notes/lone\\ud800.md', 'notes/klas\\xf6r'})
@@ -577,7 +571,6 @@ class PublishedIntentTest(BoundaryCase):
             if Path(dst).resolve() == path.resolve():
                 raise PermissionError(13, 'synthetic sharing violation', str(dst))
             return original(src, dst)
-
         with mock.patch.object(os, 'replace', side_effect=refused):
             with self.assertRaises(PermissionError):
                 self.engine.update_task('synthetic-task', revision, {'status': 'done'})
@@ -598,8 +591,7 @@ class PublishedIntentTest(BoundaryCase):
             self.assertEqual(path.read_bytes() if path.exists() else None, undone)
             source = path.relative_to(self.vault).as_posix()
             self.assertEqual(any(item.get('source') == source for item in result['conflicts']), not again, result)
-            self.assertEqual(self.entries(), [])
-            self.assertEqual(len(list(self.engine.journal.glob('*.diverged'))), reported + 1)
+            self.assertEqual((self.entries(), len(list(self.engine.journal.glob('*.diverged')))), ([], reported + 1))
         self.assertEqual(result['status'], 'succeeded', result)
 
     def assert_completes_quietly(self, path):
@@ -608,10 +600,8 @@ class PublishedIntentTest(BoundaryCase):
         os.utime(path, (1_600_000_000, 1_600_000_000))
         modified = path.stat().st_mtime_ns
         result = self.engine.sync()
-        self.assertEqual((result['status'], result['conflicts']), ('succeeded', []))
-        self.assertEqual(path.read_bytes(), written)
-        self.assertEqual(path.stat().st_mtime_ns, modified)
-        self.assertEqual(list(self.engine.journal.iterdir()), [])
+        self.assertEqual(((result['status'], result['conflicts']), path.read_bytes()), (('succeeded', []), written))
+        self.assertEqual((path.stat().st_mtime_ns, list(self.engine.journal.iterdir())), (modified, []))
 
     def test_what_a_killed_writer_left_and_the_person_undid_stays_undone(self):
         for op in (dict(kind='note', source='notes/agent-draft.md'), dict(kind='task-create', source='tasks/t2.md'),
@@ -652,7 +642,6 @@ class PublishedIntentTest(BoundaryCase):
             if path.read_bytes() == before:
                 path.write_bytes(saved)
             return snapshot(target)
-
         with mock.patch.object(beyin_v3_note_metadata, '_snapshot', save_first):
             result = self.engine.sync()
         self.assertEqual(path.read_bytes(), saved)
@@ -699,7 +688,6 @@ class PublishedIntentTest(BoundaryCase):
             if Path(dst).parent.resolve() == (self.vault / 'receipts').resolve():
                 raise OSError('synthetic interrupted receipt')
             return original(src, dst)
-
         with mock.patch.object(beyin_v3_note_metadata, 'publish_new', side_effect=interrupted):
             with self.assertRaisesRegex(OSError, 'synthetic interrupted receipt'):
                 self.engine.receipt('synthetic-event', 'Reviewed.', ['notes/ref.md'], 'codex')
@@ -709,7 +697,6 @@ class PublishedIntentTest(BoundaryCase):
         entry.write_text(json.dumps(intent), encoding='utf-8')
         source = self.vault / intent['source']
         self.assertFalse(source.exists())
-
         self.assertEqual(self.engine.sync()['status'], 'conflict')
         self.assertFalse(source.exists())
         self.assertTrue(entry.exists())
@@ -781,7 +768,6 @@ class UnreadableDirectoryTest(unittest.TestCase):
         self.beyin('receipt', '--event-id', 'synthetic-general', '--summary', self.GENERAL, '--ref', 'genel/genel.md')
         self.beyin('receipt', '--event-id', 'synthetic-private', '--summary', self.PRIVATE, '--ref', self.SOURCE)
         self.assert_withheld('the indexed private record withholds its receipt')
-
         for attempt in ('first', 'second'):
             # The second sync finds no record left to remember the path by: the list is carried over.
             sync = sync_closed()
@@ -823,7 +809,6 @@ class UnreadableDirectoryTest(unittest.TestCase):
                 return self.beyin('sync')
             finally:
                 folder.chmod(0o700)
-
         self.check_closed_directory(sync_closed)
         self.check_reopened()
 

@@ -57,7 +57,6 @@ class LearningJourneyTest(LearningCase):
         self.assertEqual((report['pending'], report['items'][0]['session_count']), (1, 2))
         self.assertNotIn('CSV', json.dumps(report))
         self.assertEqual(snapshot(self.vault), before)
-
         # Explicit authoring: a concept closes this exact group. A change edits
         # that one concept, leaving the earlier evidence and its history intact.
         concept = 'knowledge/concepts/digest.md'
@@ -69,7 +68,6 @@ class LearningJourneyTest(LearningCase):
         self.submit('correction', 'Öğrenilen: Haftalık rapor biçimi PDF.', evidence, concept)
         self.assertEqual(self.cli('learn', '--review')['pending'], 0)
         self.assertEqual(list(target.parent.glob('digest*.md')), [target])
-
         # One shared evidence path must not let the receipt decide two scopes.
         rule = 'projects/liman/export.md'
         self.note(rule, 'Liman aktarım kodu PORTCONTROL.')
@@ -84,13 +82,11 @@ class LearningJourneyTest(LearningCase):
         self.assertEqual(self.cli('learn', '--resolve', 'distilled', '--scope', 'liman',
                                   '--session', 'project')['resolved_count'], 1)
         self.assertEqual([row['scope'] for row in self.cli('learn', '--list')['candidates']], ['global'])
-
         # Opting out delivers nothing and cannot add a candidate or a note.
         before = snapshot(self.vault)
         raw = self.ledger.read_bytes()
         self.assertFalse(self.hook('transient', prompt='Haftalık rapor biçimi UNUSED_CANARY', no_memory=True))
-        self.assertEqual(raw, self.ledger.read_bytes())
-        self.assertEqual(snapshot(self.vault), before)
+        self.assertEqual((raw, snapshot(self.vault)), (self.ledger.read_bytes(), before))
         # Different client. Current knowledge and local scope must survive,
         # while historical claims are not automatic evidence.
         fresh = self.hook('fresh', prompt='Haftalık rapor biçimi nedir?')
@@ -129,14 +125,12 @@ class LearningJourneyTest(LearningCase):
         old, new = 'knowledge/concepts/rapor-bicimi.md', 'knowledge/concepts/rapor-bicimi-yeni.md'
         rule = 'projects/liman/Kurallar.md'
         self.assertEqual(self.authored(), ['notes/a.md', 'notes/b.md'])
-
         # 1: a preference becomes one note. The stored goal proves that the byte scan sees a prompt.
         self.hook('one', prompt='Haftalık rapor biçimi CSV olsun OPEN_CANARY')
         self.assertTrue(self.holding('OPEN_CANARY'))
         self.cli('note-create', request=dict(source=old, text='Haftalık rapor biçimi CSV.',
                                              metadata=dict(id='rapor-csv', kind='preference')))
         self.submit('one', 'Tercih kaydedildi.\nÖğrenilen: Haftalık rapor biçimi CSV.', old)
-
         # 2: the same preference again. The prompt already brings the note, a second one under its
         # path or id is refused, and the targeted edit leaves the count at one.
         self.assertIn(old, self.delivered(self.hook('two', prompt='Haftalık rapor biçimi yine CSV olsun')))
@@ -148,13 +142,11 @@ class LearningJourneyTest(LearningCase):
             source=old, expected_sha256=self.cli('note-read', old)['sha256'],
             edits=[dict(old='CSV.', new='CSV. İkinci oturumda yinelendi.')]))
         self.assertEqual(self.authored(), [old, 'notes/a.md', 'notes/b.md'])
-
         # 3: the preference changes. A new note names the one it replaces; the old source stays.
         self.hook('three', prompt='Haftalık rapor biçimi artık PDF olsun')
         retired = (self.vault / old).read_bytes()
         self.cli('note-create', request=dict(source=new, text='Haftalık rapor biçimi PDF.', metadata=dict(
             id='rapor-pdf', kind='preference', supersedes=['rapor-csv'])))
-
         # 4: a rule for one of two projects.
         for name in ('liman', 'park'):
             (self.vault / 'projects' / name).mkdir(parents=True, exist_ok=True)
@@ -163,14 +155,12 @@ class LearningJourneyTest(LearningCase):
         self.cli('note-create', request=dict(source=rule, text='# Kurallar\n\n- Aktarım kodu PORTCONTROL olsun.',
                                              metadata={}))
         before = snapshot(self.vault)
-
         # 5: [NoSave] once, in mixed case, covers the later untagged turn and an explicit chat trace
         # of this session.
         self.hook('five', prompt='[NoSave] Haftalık rapor biçimi XLSX SECRET_CANARY')
         self.hook('five', event_id='five-later', prompt='Haftalık rapor alıcısı SECRET_CANARY')
         self.refused('[kaydetme]', 'chat-trace', 'write', '--harness', 'codex', '--session',
                      session_key('five'), '--text', 'SECRET_CANARY')
-
         # 6: new sessions. The replacement is the only current answer; the first receipt may
         # still say CSV, but only below its historical label.
         fresh = self.hook('six', prompt='Haftalık rapor biçimi nedir?')
@@ -189,8 +179,7 @@ class LearningJourneyTest(LearningCase):
                                     cwd=str(self.vault / folder))
                 self.assertEqual('PORTCONTROL' in opening, expected)
         self.assertEqual(self.authored(), sorted([old, new, rule, 'notes/a.md', 'notes/b.md']))
-        self.assertEqual(self.holding('SECRET_CANARY'), [])
-        self.assertEqual(snapshot(self.vault), before)
+        self.assertEqual((self.holding('SECRET_CANARY'), snapshot(self.vault)), ([], before))
 
 
 class FiveSessionsTest(LearningCase):
@@ -230,7 +219,6 @@ class FiveSessionsTest(LearningCase):
             answer = self.cli('context', query, '--harness', 'codex', *options)
             self.assertNotIn('PRIVATE_LIFECYCLE_CANARY', json.dumps(answer))
             return next((row['text'] for row in answer['records'] if row['source'] == source), None)
-
         architecture, preference, _, rule, task = [source for source, *_ in self.SESSIONS]
         self.assertIn('SQLite WAL mode with synchronous=NORMAL', recall('SQLite WAL mode synchronous', architecture))
         self.assertIn('keyword arguments', recall('keyword arguments tip doğrulaması', preference))
@@ -333,8 +321,7 @@ class LearningSourceMapTest(unittest.TestCase):
         self.assertEqual(self.check('notes/main.md'), {'notes/main.md'})
         with self.db:
             self.db.executemany("INSERT OR REPLACE INTO metadata VALUES (?,?)", saved)
-        self.assertEqual(self.check('notes/main.md'), {'notes/main.md'})
-        self.assertEqual(self.continuation('sample')[0], [])
+        self.assertEqual((self.check('notes/main.md'), self.continuation('sample')[0]), ({'notes/main.md'}, []))
         with self.assertRaises(ValueError):
             learning.stage_candidate(self.state, 'gate', 'no', 'notes/main.md', vault=self.vault)
         self.assertFalse((self.state / learning.LEARNING_STATE_FILE).exists())
@@ -368,8 +355,7 @@ class LearningSourceMapTest(unittest.TestCase):
             payload.update(source='notes/main.md', supersedes=['sample'])
             self.db.execute("UPDATE records SET payload=? WHERE id='hidden'", (json.dumps(payload),))
             self.db.execute(learning._MAP_TRIGGERS[name])
-        self.assertEqual(self.check('notes/main.md'), {'notes/main.md'})
-        self.assertEqual(self.continuation('sample')[0], [])
+        self.assertEqual((self.check('notes/main.md'), self.continuation('sample')[0]), ({'notes/main.md'}, []))
         with self.assertRaises(ValueError):
             learning.stage_candidate(self.state, 'sample', 'stay hidden', 'notes/main.md', vault=self.vault)
         self.assertEqual(self.engine.sync()['status'], 'succeeded')
@@ -412,12 +398,10 @@ class LearningSourceMapTest(unittest.TestCase):
             self.assertTrue(ready)
             self.path.write_text('---\nid: sample\nvisibility: private\n---\n# Changed\n', encoding='utf-8')
             return ready
-
         with patch.object(learning, '_current_map', side_effect=observe) as observed:
             self.assertEqual(self.check('notes/main.md'), {'notes/main.md'})
             self.path.write_text(self.original, encoding='utf-8')
-            self.assertEqual(self.continuation('sample'), ([], ['sample']))
-            self.assertEqual(observed.call_count, 2)
+            self.assertEqual((self.continuation('sample'), observed.call_count), (([], ['sample']), 2))
 
     def test_continuation_decodes_only_saved_ids_and_rechecks_live_policy(self):
         initial = self.db.execute('PRAGMA data_version').fetchone()
@@ -443,8 +427,7 @@ class LearningSourceMapTest(unittest.TestCase):
         value = self.db.execute('SELECT value FROM metadata WHERE key=?', (learning._MAP_KEY,)).fetchone()[0]
         self.blocked.write_text('---\nid: hidden\nvisibility: private\nsupersedes: ["sample"]\n---\n# New\n',
                                 encoding='utf-8')
-        self.assertEqual(self.engine.sync()['status'], 'succeeded')
-        self.assertEqual(learning._current_map(self.db), 'directory')
+        self.assertEqual((self.engine.sync()['status'], learning._current_map(self.db)), ('succeeded', 'directory'))
         with self.db:
             self.db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)', (learning._MAP_KEY, value))
         self.assertIsNone(learning._current_map(self.db))
@@ -461,7 +444,6 @@ class LearningSourceMapTest(unittest.TestCase):
                 new = dict(previous, title='Changed in another transaction')
                 self.db.execute("UPDATE records SET payload=? WHERE id='sample'", (json.dumps(new),))
             return result
-
         with patch.object(learning, '_current_map', update):
             self.assertEqual(learning.topic_records(self.engine.store, {'sample'}), [previous])
         self.assertIsNone(learning.topic_records(self.engine.store, {'sample'}))
@@ -474,8 +456,7 @@ class LearningSourceMapTest(unittest.TestCase):
                             "WHERE key=?", (schema, learning._MAP_KEY))
         self.assertEqual(learning._current_map(self.db), 'directory')
         ids, seen = self.continuation('sample')
-        self.assertEqual((ids, len(seen)), (['sample'], 21))
-        self.assertEqual(self.engine.sync()['status'], 'succeeded')
+        self.assertEqual(((ids, len(seen)), self.engine.sync()['status']), ((['sample'], 21), 'succeeded'))
         self.assertEqual(self.continuation('sample'), (['sample'], ['sample']))
 
     def test_only_a_recognized_generation_certifies_an_independent_lookup(self):
@@ -639,11 +620,9 @@ class ReminderTest(LearningCase):
         self.assertIsNone(self.stop('told'))
         # #757. The command as told, with the two placeholders filled in; the next receipt that cites the source closes it.
         staged = self.cli('learn', '--session', key, '--candidate', 'Sentetik ders', '--source', 'notes/a.md')
-        self.assertEqual(staged['source'], 'notes/a.md')
-        self.assertEqual(self.texts(session=key), ['Sentetik ders'])
+        self.assertEqual((staged['source'], self.texts(session=key)), ('notes/a.md', ['Sentetik ders']))
         later = self.receipt('told-2', 'Notu damıttım.\nÖğrenilen: yok (rutin)', session=key)
-        self.assertEqual(later.get('candidates_resolved'), 1)
-        self.assertEqual(self.texts(session=key), [])
+        self.assertEqual((later.get('candidates_resolved'), self.texts(session=key)), (1, []))
 
     def test_every_vault_reminder_names_the_windows_launcher_and_the_bridge_keeps_its_own(self):
         windows = functools.partial(hook._local_cli, platform='nt', which=str)
@@ -662,7 +641,6 @@ class ReminderTest(LearningCase):
         for reason in reasons['bridge']:
             self.assertIn('BRIDGE_CLI', reason)
             self.assertNotIn('beyin.py', reason)
-
         # The opening line of a session, through the hook's own entry point.
         self.assertEqual(self.engine.sync()['status'], 'succeeded')
         self.stage('earlier', 'Sentetik ders', 'notes/a.md')
@@ -760,8 +738,7 @@ class ReminderTest(LearningCase):
                     self.assertIn(words, reason)
                     self.assertEqual('end with your full answer' in reason, full)
                     self.assertEqual('end with only "Tamam."' in reason, not full)
-                    self.assertIsNone(event('Stop', stop_hook_active=True))
-                    self.assertIsNone(event('Stop'))
+                    self.assertEqual((event('Stop', stop_hook_active=True), event('Stop')), (None, None))
 
     def test_stop_walks_the_knowledge_tree_only_when_a_reminder_is_due(self):
         for name, summary in (('plain', 'Refactored auth module.'),
@@ -832,8 +809,7 @@ class ReviewTest(ReviewCase):
         self.submit('none', 'Learned: none (routine)')
         self.submit('rutin', 'Yedek alındı.\nÖğrenilen: yok, rutin iş.')
         report = self.review()
-        self.assertEqual(report['reviewed'], 12)
-        self.assertEqual((report['missing_label'], report['empty_label']), (1, 1))
+        self.assertEqual((report['reviewed'], (report['missing_label'], report['empty_label'])), (12, (1, 1)))
         self.assertEqual((report['declared'], report['with_concept_ref'], report['pending']), (8, 1, 4))
         self.assertEqual((report['missing_sources'], report['items'][0]['source']), ([missing], newest))
         self.assertEqual((report['items'][0]['occurrences'], report['items'][0]['session_count']), (3, 2))
@@ -894,12 +870,10 @@ class ReviewTest(ReviewCase):
         self.assertFalse(opening())
 
     def test_coverage_and_learning_notice_survive_each_other_and_store_no_claims(self):
-
         args = self.state, 'claude', 'session-one'
         dedupe.record_delivered(*args, [], learning=True)
         dedupe.record_delivered(*args, [], notice='coverage')
-        self.assertTrue(dedupe.learning_delivered(*args))
-        self.assertTrue(dedupe.notice_delivered(*args, 'coverage'))
+        self.assertTrue(dedupe.learning_delivered(*args) and dedupe.notice_delivered(*args, 'coverage'))
         self.assertFalse(dedupe.learning_delivered(self.state, 'codex', 'session-one'))
         saved = json.loads(dedupe._session_file(*args).read_text(encoding='utf-8'))
         self.assertIs(saved['learning'], True)
@@ -943,15 +917,12 @@ class ReviewTest(ReviewCase):
         self.assertEqual((report['reviewed'], report['declared'], report['pending']), (2, 2, 2))
         self.assertFalse(report['truncated'])
         self.assertTrue(learning.opening_review(self.vault, self.state, sources['ev-naive-stamp'], ev_naive))
-        self.assertTrue(learning._current_receipt(
-            self.vault, dict(ev_custom, source=sources['ev-custom-client'])))
+        self.assertTrue(learning._current_receipt(self.vault, dict(ev_custom, source=sources['ev-custom-client'])))
         tampered = self.vault / sources['ev-custom-client']
         tampered.write_text(tampered.read_text(encoding='utf-8') + '\nextra\n', encoding='utf-8')
-        self.assertFalse(learning._current_receipt(
-            self.vault, dict(ev_custom, source=sources['ev-custom-client'])))
+        self.assertFalse(learning._current_receipt(self.vault, dict(ev_custom, source=sources['ev-custom-client'])))
 
     def test_receipt_advice_obeys_committed_attribution_live_gates_and_ref_bounds(self):
-
         receipt = self.engine.receipt('accepted', 'Öğrenilen: Tek satır', ['notes/a.md'], 'claude')
         self.assertEqual(learning.receipt_advice(self.engine, receipt)['reason'], 'no_concept_ref')
         with mock.patch.object(projections, 'protected_receipt_refs', create=True, return_value={'accepted'}):
@@ -978,7 +949,6 @@ class InstalledReviewTest(ReviewCase):
         def submit(name):
             return self.cli('receipt', '--event-id', name, '--summary', 'Öğrenilen: Ortak ders',
                             '--ref', 'notes/a.md', '--ref', 'knowledge/concepts/' + name + '.md')
-
         self.assertEqual(submit('auto')['learning']['reason'], 'no_concept_ref')
         self.assertNotIn('learning', submit('real'))
         self.assertNotIn('learning', submit('hidden'))
@@ -997,7 +967,6 @@ class InstalledReviewTest(ReviewCase):
 
         def human(*args):
             return self.run_cli(*args, '--human').stdout.decode('utf-8')
-
         missing = self.cli('receipt', '--event-id', 'omitted', '--summary', 'İş tamamlandı.', '--ref', 'notes/a.md')
         self.assertEqual(missing['learning']['reason'], 'missing_label')
         submitted = self.cli('receipt', '--event-id', 'positive', '--harness', 'claude', '--session',

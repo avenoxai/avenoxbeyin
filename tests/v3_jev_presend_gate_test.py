@@ -160,7 +160,6 @@ class AutoContextBudgetTest(BudgetCase):
                 def candidates(*args, **kwargs):
                     clock.monotonic.return_value = 100 + spent
                     return real(*args, **kwargs)
-
                 with patch.object(self.store, 'candidates', candidates):
                     result = self.filtered(QUERY, local, timeout_cap=3)
                 if spent > 3:
@@ -237,7 +236,6 @@ class ChangedBetweenCheckAndDispatchTest(SourceCase):
         def capture(*args, **kwargs):
             results.append(evaluate(*args, **kwargs))
             return results[-1]
-
         with patch.object(advisor, '_source_guard', guard), \
                 patch('beyin_v3_memory_assessment._source_guard', guard), patch.object(client, 'evaluate', capture):
             self.paths()[path]()
@@ -370,7 +368,6 @@ class HomepageStaysOnTheBudgetPathTest(BudgetCase):
     def test_homepage_strict_hit_makes_no_full_index_pass(self):
         self.assertIn(self.page['id'], self.ids(self.check_work(self.QUERY)))
         self.assertIn('Quartz deploy rollback dashboard', self.sent_titles())
-
         # Stale source must also stop the card when the homepage still matches.
         (self.vault / 'notes/source.md').unlink()
         self.calls.clear()
@@ -409,7 +406,6 @@ class SecretScanKeepsTheBudgetTest(GateCase):
                 if not release.wait(10):
                     workers.append(None)  # caller waited for the scan, past the deadline
             return real(text, *args, **kwargs)
-
         with patch.object(advisor, 'redact', slow):
             try:
                 self.assertEqual(self.filtered(self.query, local, timeout_cap=1), local)
@@ -418,8 +414,7 @@ class SecretScanKeepsTheBudgetTest(GateCase):
                 if workers and workers[0] is not threading.current_thread():
                     workers[0].join(10)
         self.assertEqual(len(workers), 1)
-        self.assertFalse(workers[0].is_alive())
-        self.assertFalse(self.calls)
+        self.assertFalse(workers[0].is_alive() or self.calls)
 
 if __name__ == '__main__':
     unittest.main()

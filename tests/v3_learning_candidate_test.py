@@ -109,8 +109,7 @@ class LedgerTest(LearningCase):
         self.ledger.write_text(other * 100 + r'{"session":"\u0074oday","status":"candidate"}', encoding='utf-8')
         with patch.object(json, 'loads', wraps=json.loads) as loads:
             rows = learning.list_candidates(self.state, 'today', include_cli_fallback=False)
-        self.assertEqual(rows, [{'session': 'today', 'status': 'candidate'}])
-        self.assertEqual(loads.call_count, 1)
+        self.assertEqual((rows, loads.call_count), ([{'session': 'today', 'status': 'candidate'}], 1))
 
     def test_an_empty_text_is_refused(self):
         with self.assertRaises(ValueError):
@@ -277,8 +276,7 @@ class SourceTest(LearningCase):
             self.stage('one', 'Visible ' + str(i), source, vault=self.vault)
         self.assertEqual(self.engine.sync()['status'], 'succeeded')
         with patch.object(sqlite3, 'connect', wraps=sqlite3.connect) as opened:
-            self.assertEqual(len(self.texts(vault=self.vault)), 4)
-            self.assertEqual(opened.call_count, 1)
+            self.assertEqual((len(self.texts(vault=self.vault)), opened.call_count), (4, 1))
         (self.state / 'index.json').write_text(json.dumps({'excluded_dirs': ['Arşiv']}), encoding='utf-8')
         self.refused(source, vault=self.vault)
         self.assertEqual(self.texts(vault=self.vault), [])
@@ -328,10 +326,8 @@ class InstalledSourceTest(LearningCase):
 
         def listed(*options):
             return self.cli('learn', '--list', *options)['candidates']
-
         self.cli('sync')
-        self.assertEqual(stage('notes/örnek.md').returncode, 0)
-        self.assertEqual(stage('sample-id').returncode, 0)
+        self.assertEqual((stage('notes/örnek.md').returncode, stage('sample-id').returncode), (0, 0))
         self.cli('learn', '--candidate', 'Unsourced', '--session', 'check')
         before = self.ledger.read_bytes()
         for header in ('visibility: private', 'trusted: false', 'visibility: unknown'):
@@ -386,7 +382,6 @@ class InstalledSourceTest(LearningCase):
             self.assertNotIn('Open learning candidates:', shown)
             self.assertNotIn('SENTINEL', shown)
             return shown
-
         self.stage('previous', 'ID_SENTINEL', 'topic-id')
         self.assertIn('learn --list --all', start('id-only'))
         self.stage('previous', 'PATH_SENTINEL', 'topic.md')
@@ -516,7 +511,6 @@ class OpeningTest(LearningCase):
             def execute(self, statement, *args):
                 sql.append(statement)
                 return super().execute(statement, *args)
-
         with patch.object(sqlite3, 'connect', lambda *a, **kw: connect(*a, factory=Traced, **kw)):
             self.assertEqual(learning.open_candidates_summary(self.state, vault=self.vault), (None, None))
         self.assertTrue(sql)
@@ -591,7 +585,6 @@ class ErrorsTest(ErrorsCase):
                 yield self.original.decode('utf-8')
                 raise OSError('Private candidate canary and private path')
             yield lines()
-
         for name, failure in (('open', PermissionError(13, 'canary', str(self.ledger))), ('read', interrupted)):
             with self.subTest(name), patch('builtins.open', side_effect=failure):
                 self.assertEqual(self.listed(strict=False), [])
@@ -630,8 +623,7 @@ class ErrorsTest(ErrorsCase):
             self.ledger.symlink_to(target)
         except (OSError, NotImplementedError):
             self.skipTest('symlink creation is unavailable')
-        self.assertEqual(self.listed(), [self.record])
-        self.assertEqual(self.resolved(), 1)
+        self.assertEqual((self.listed(), self.resolved()), ([self.record], 1))
         # The replacement takes the place of the link and leaves its original target intact.
         self.assertFalse(self.ledger.is_symlink())
         self.assertEqual(target.read_bytes(), self.original)
@@ -652,8 +644,7 @@ class ErrorsTest(ErrorsCase):
         replay = self.receipt('event', 'Saved synthetic note', session='one')
         self.assertEqual((replay['status'], replay['source']), ('succeeded', result['source']))
         self.assertNotIn('candidates_resolved', replay)
-        self.assertEqual(source.read_bytes(), before)
-        self.assertEqual(self.ledger.read_bytes(), self.original)
+        self.assertEqual((source.read_bytes(), self.ledger.read_bytes()), (before, self.original))
 
     def test_the_embedded_command_returns_its_error_without_printing(self):
         self.enterContext(patch.dict(sys.modules))
@@ -677,8 +668,7 @@ class ErrorsTest(ErrorsCase):
                     patch('builtins.open', side_effect=unreadable):
                 result, code = main(['--vault', str(self.vault), '--state', str(state), 'learn', '--list'],
                                     return_result=True)
-            self.assertEqual((len(blocked), code), (1, 1))
-            self.assertEqual(result, {'error': 'OSError', 'message': self.LISTING})
+            self.assertEqual(((len(blocked), code), result), ((1, 1), {'error': 'OSError', 'message': self.LISTING}))
             self.assertEqual((stdout.getvalue(), stderr.getvalue()), ('', ''))
         self.assertEqual(self.ledger.read_bytes(), self.original)
 
@@ -758,7 +748,6 @@ class CommandTest(LearningCase):  # #151. Only files shipped in a release are av
 
         def lines_by_id():
             return {json.loads(line)['id']: line for line in self.ledger.read_bytes().splitlines(keepends=True)}
-
         session = 'synthetic-session-to-normalize-past-24-characters'
         own = self.cli('learn', '--candidate', 'Target session candidate', '--session', session)['id']
         other = self.cli('learn', '--candidate', 'Another session candidate', '--session', 'synthetic-other')['id']
@@ -766,16 +755,14 @@ class CommandTest(LearningCase):  # #151. Only files shipped in a release are av
         before = lines_by_id()
         self.assertEqual(listed(), {own, other, unscoped})
         self.assertEqual(listed('--session', session, '--all'), {own, other, unscoped})
-        self.assertEqual(listed('--session', 'cli'), {unscoped})
-        self.assertEqual(listed('--session', session), {own})
+        self.assertEqual((listed('--session', 'cli'), listed('--session', session)), ({unscoped}, {own}))
         self.assertEqual(lines_by_id(), before, 'listing must not rewrite the ledger')
         resolved = self.cli('learn', '--resolve', 'distilled', '--session', session)
         self.assertEqual((resolved['status'], resolved['resolved_count']), ('succeeded', 1))
         after = lines_by_id()
         self.assertEqual(json.loads(after[own])['status'], 'distilled')
         self.assertEqual((after[other], after[unscoped]), (before[other], before[unscoped]))
-        self.assertEqual(listed('--session', session), set())
-        self.assertEqual(listed(), {other, unscoped})
+        self.assertEqual((listed('--session', session), listed()), (set(), {other, unscoped}))
         self.assertEqual(self.cli('learn', '--resolve', 'discarded', '--session', 'cli')['resolved_count'], 1)
         self.assertEqual(listed(), {other})
 
@@ -789,18 +776,14 @@ class CommandTest(LearningCase):  # #151. Only files shipped in a release are av
 
         def discard(*options):
             return self.cli('learn', '--resolve', 'discarded', *options)['resolved_count']
-
         for scope in ('one', 'two'):
             visible = learning.list_candidates(self.state, scope=scope)
             self.assertCountEqual([item['scope'] for item in visible], [scope, 'global'] * 2)
         blank = self.run_cli('learn', '--resolve', 'discarded', '--scope', ' ', '--all')
         self.assertNotEqual(blank.returncode, 0)
-        self.assertEqual(len(scopes()), 6)
-        self.assertEqual(discard('--scope', 'one', '--session', 'here'), 1)
-        self.assertEqual(scopes('here'), ['global', 'two'])
-        self.assertEqual(discard('--scope', 'two', '--all'), 2)
-        self.assertEqual(scopes(), ['global', 'global', 'one'])
-        self.assertEqual(discard('--all'), 3)
+        self.assertEqual((len(scopes()), discard('--scope', 'one', '--session', 'here')), (6, 1))
+        self.assertEqual((scopes('here'), discard('--scope', 'two', '--all')), (['global', 'two'], 2))
+        self.assertEqual((scopes(), discard('--all')), (['global', 'global', 'one'], 3))
         self.assertEqual(len(self.texts(status='discarded')), 6)
 
     def test_resolve_with_source_leaves_other_sources_open(self):
@@ -814,8 +797,7 @@ class CommandTest(LearningCase):  # #151. Only files shipped in a release are av
                 self.assertEqual(refused.returncode, 1, refused.stdout)
                 self.assertIn(b'learning source cannot be empty', refused.stderr)
         self.assertEqual(self.cli(*discard, 'notes/missing.md')['resolved_count'], 0)
-        self.assertEqual(self.ledger.read_bytes(), before)
-        self.assertEqual(self.cli(*discard, 'notes\\a.md')['resolved_count'], 1)
+        self.assertEqual((self.ledger.read_bytes(), self.cli(*discard, 'notes\\a.md')['resolved_count']), (before, 1))
         left = self.cli('learn', '--list', '--session', 'one')['candidates']
         self.assertEqual([row['candidate'] for row in left], ['Other source', 'No source'])
 

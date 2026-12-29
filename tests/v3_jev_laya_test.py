@@ -71,7 +71,6 @@ class FakeLaya:
                     with outer.lock:
                         outer.active -= 1
                 self.reply(code, payload)
-
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True).start()
         cleanup(self.server.server_close)
@@ -229,14 +228,11 @@ class IsolationTest(LayaCase):
         advice = client.evaluate(self.state, 'MARKERQUERY', self.cards(2))
         self.assertFalse(advice['degraded'], advice['diagnostics'])
         self.assertTrue(client.probe(self.state)['reachable'])
-        self.assertEqual((len(self.laya.hits), len(self.laya.gets)), (2, 1))
-        self.assertEqual((proxy.hits, proxy.gets), ([], []))
+        self.assertEqual(((len(self.laya.hits), len(self.laya.gets)), (proxy.hits, proxy.gets)), ((2, 1), ([], [])))
 
 class SplitTest(LayaCase):
     def test_digits_and_dense_text_cost_more_than_turkish_letters(self):
-        self.assertEqual(laya.size_units('ışğ'), 3)
-        self.assertEqual(laya.size_units('2026'), 8)
-        self.assertEqual(laya.size_units('日'), 4)
+        self.assertEqual((laya.size_units('ışğ'), laya.size_units('2026'), laya.size_units('日')), (3, 8, 4))
 
     def test_a_long_prompt_is_clipped_but_each_note_is_whole_and_alone(self):
         notes = self.notes(3)
@@ -351,8 +347,7 @@ class FailClosedTest(LayaCase):
         self.laya.status = {2: 500}
         advice = client.evaluate(self.state, 'q', self.cards(5))
         self.degraded(advice, 'http_server_error')
-        self.assertEqual((len(self.laya.hits), advice['http_requests']), (3, 3))
-        self.assertEqual(self.cache_files(), [])
+        self.assertEqual(((len(self.laya.hits), advice['http_requests']), self.cache_files()), ((3, 3), []))
 
     def test_one_deadline_covers_preparation_and_all_requests(self):
         self.config()
@@ -521,8 +516,7 @@ class AnswerTest(StoreCase):
         result = assess_memory(self.store, proposal, project='quartz')
         self.assertEqual(result['calibration'], 'unverified_for_provider')
         self.assertEqual((result['diagnostics'], result['dimensions'], result['route']), (['shadow_not_applied'], {}, 'local_source_review'))
-        self.assertEqual(result['jev']['relations']['support']['confidence'], 0.8)
-        self.assertEqual(len(self.laya.hits), 3)
+        self.assertEqual((result['jev']['relations']['support']['confidence'], len(self.laya.hits)), (0.8, 3))
         self.assertFalse(result['memory_written'])
 
     def test_memory_assessment_reports_each_oversized_record_size_without_calling_provider(self):
@@ -551,7 +545,6 @@ class HookTest(unittest.TestCase):
     def test_hook_with_laya_down_keeps_local_context(self):
         from v3_jev_auto_context_test import run_hook
         from beyin_v3_sync import SyncEngine
-
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         vault, state = root / 'vault', root / 'state'
         (vault / 'notes').mkdir(parents=True)
@@ -594,7 +587,6 @@ class LayaProbeTest(Case):
                         conn.sendall(data[80:])
                 except OSError:
                     pass  # the probe may reject the response early
-
             thread = threading.Thread(target=reply, daemon=True)
             thread.start()
             started = time.monotonic()

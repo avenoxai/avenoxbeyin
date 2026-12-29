@@ -101,17 +101,14 @@ class NoteVisibilityTest(unittest.TestCase):
             path = self.vault / '🏰 300-Projects' / project / 'Last-Session.md'
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes((header + body).encode())
-
         sizes = {'Sinirda': 65536, 'BirFazla': 65537}
         for project in ('KapaliKart', *sizes):
             handoff(project)
         self.command('sync')
-
         handoff('KapaliKart', '---\ntrust: untrusted\n---\n')
         # End the closing dashes at the last character read, then one past it.
         for project, size in sizes.items():
             handoff(project, '---\ntitle: '.ljust(size - len('\n---'), 'x') + '\n---\n')
-
         args = ['--vault', self.vault, '--state', self.state, '--harness', 'claude']
         event = {'hook_event_name': 'SessionStart', 'session_id': 'devir', 'cwd': str(self.vault)}
         result = run_here(ROOT / 'template/.claude/scripts/beyin_v3_hook.py', args, self.vault,
@@ -147,10 +144,7 @@ class NoteVisibilityTest(unittest.TestCase):
         self.assertEqual(self.command('history', 'boya'), [])
 
     def test_task_update_leaves_one_unambiguous_trust_marker(self):
-        cases = {
-            'kesit': {'tur': 'yakala', 'arac': 'web-clipper'},
-            'kart': {'Trust': 'trusted', 'untrusted': True},
-        }
+        cases = {'kesit': {'tur': 'yakala', 'arac': 'web-clipper'}, 'kart': {'Trust': 'trusted', 'untrusted': True},}
         for key, fields in cases.items():
             task = dict(fields, id=key, kind='task', status='active', revision=1)
             self.note(key + '.md', json.dumps(task))
@@ -209,11 +203,9 @@ class NoteWorkflowTest(unittest.TestCase):
             report = sync(engine, *args, **kwargs)
             path.write_bytes(b'Yeni plan')
             return report
-
         with patch.object(SyncEngine, 'sync', edit_after_sync):
             error = self.cli('note-create', data=request, expect=1)
-        self.assertEqual(error['error'], 'NoteConflict')
-        self.assertEqual(path.read_bytes(), b'Yeni plan')
+        self.assertEqual((error['error'], path.read_bytes()), ('NoteConflict', b'Yeni plan'))
 
     def test_task_update_preserves_each_comment_and_distinguishes_one_from_true(self):
         path = Path('notes/teklif.md')
@@ -280,8 +272,7 @@ class NoteWorkflowTest(unittest.TestCase):
             changed[args.index(flag) + 1] = value
             self.assertIn('does not match', self.cli(*changed, expect=1)['message'])
             self.assertFalse(Path(a).exists())
-        self.assertEqual(self.cli(*args)['status'], 'rolled_back')
-        self.assertEqual(Path(a).read_bytes(), original)
+        self.assertEqual((self.cli(*args)['status'], Path(a).read_bytes()), ('rolled_back', original))
 
     def test_occupied_archive_blocks_undo_before_any_writes(self):
         os.environ['CLAUDE_CODE_SESSION_ID'] = 'work'
@@ -294,8 +285,7 @@ class NoteWorkflowTest(unittest.TestCase):
         archive = folder / (sha256(source.encode()).hexdigest() + '.md')
         archive.write_bytes(b'Older draft')
         self.cli('session-undo', '--session', 'work', '--apply', token, expect=1)
-        self.assertEqual(archive.read_bytes(), b'Older draft')
-        self.assertEqual(Path(source).read_bytes(), original)
+        self.assertEqual((archive.read_bytes(), Path(source).read_bytes()), (b'Older draft', original))
         self.assertEqual(list(folder.iterdir()), [archive])
 
 
@@ -346,7 +336,6 @@ class CreateNeverReplacesTest(_Case):
                 self.assertIsNone(info)
                 path.write_bytes(other)
             return info
-
         return patch.object(note_metadata, '_snapshot', snapshot)
 
     def test_a_file_published_after_the_last_check_survives(self):
@@ -359,8 +348,7 @@ class CreateNeverReplacesTest(_Case):
                             self.engine.note_edit({'source': source, 'expected_sha256': None, 'content': 'mine\n'})
                         else:
                             self.engine.note_create(source, 'mine')
-                self.assertEqual((self.vault / source).read_bytes(), b'published by Yakala\n')
-                self.assertEqual(self.stages(), [])
+                self.assertEqual(((self.vault / source).read_bytes(), self.stages()), (b'published by Yakala\n', []))
         self.assertEqual(list(self.engine.journal.glob('*.json')), [])
 
     def test_a_new_note_is_one_complete_ordinary_file(self):
@@ -370,9 +358,7 @@ class CreateNeverReplacesTest(_Case):
                 self.assertEqual(self.engine.note_edit(
                     {'source': source, 'expected_sha256': None, 'content': 'içerik\n'})['status'], 'written')
                 note = self.vault / source
-                self.assertEqual(note.read_bytes(), 'içerik\n'.encode())
-                self.assertEqual(note.stat().st_nlink, 1)
-                self.assertEqual(self.stages(), [])
+                self.assertEqual((note.read_bytes(), note.stat().st_nlink, self.stages()), ('içerik\n'.encode(), 1, []))
 
     def test_publishing_takes_the_staged_name_away_at_once(self):
         for index, links in enumerate(VOLUMES):
@@ -393,7 +379,6 @@ class CreateNeverReplacesTest(_Case):
         def full(fd):
             self.assertEqual(os.fstat(fd).st_size, len(text.encode()))
             raise OSError('disk full')
-
         with patch.object(os, 'fsync', side_effect=full), self.assertRaisesRegex(OSError, 'disk full'):
             note_metadata.create_note(path, text)
         self.assertFalse(path.exists())
@@ -419,13 +404,11 @@ class CreatedCompleteTest(_Case):
             if 'x' in mode and path.suffix == '.md':
                 seen.append(path.name)
             return handle
-
         with patch.object(Path, 'open', opened):
             yield seen
 
     def test_companion_starters(self):
         import beyin_v3_companion as companion
-
         with self.visible_while_empty() as seen:
             created = companion.initialize(self.vault, self.state)['created']
         self.assertEqual(seen, [])
@@ -437,17 +420,14 @@ class CreatedCompleteTest(_Case):
 
     def test_companion_keeps_an_existing_note(self):
         import beyin_v3_companion as companion
-
         folder = companion.directory(self.vault)
         folder.mkdir(parents=True)
         (folder / 'Threads.md').write_bytes(b'mine\n')
         self.assertNotIn('Threads.md', companion.initialize(self.vault, self.state)['created'])
-        self.assertEqual((folder / 'Threads.md').read_bytes(), b'mine\n')
-        self.assertEqual(self.stages(), [])
+        self.assertEqual(((folder / 'Threads.md').read_bytes(), self.stages()), (b'mine\n', []))
 
     def test_mutation_conflict_copy(self):
         import beyin_v3_mutation as mutation
-
         (self.vault / 'notes').mkdir()
         (self.vault / 'notes/plan.md').write_bytes(b'live\n')
         record = {'action': 'note_create', 'source': 'notes/plan.md', 'payload': {'text': 'satır\r\nson'}}
@@ -459,7 +439,6 @@ class CreatedCompleteTest(_Case):
     def test_moc_and_workspace_templates(self):
         import beyin_v3_lint as lint
         import beyin_v3_workspaces as workspaces
-
         (self.vault / 'knowledge').mkdir()
         (self.vault / 'knowledge/a.md').write_text('# A\n', encoding='utf-8')
         with self.visible_while_empty() as seen:
@@ -575,8 +554,7 @@ class NoteCompactLockTest(unittest.TestCase):
         finally:
             resume.set()
         slow.join(20)
-        self.assertEqual(slow.exitcode, 0)
-        self.assertEqual(output.get(timeout=2), 'compacted')
+        self.assertEqual((slow.exitcode, output.get(timeout=2)), (0, 'compacted'))
         engine = self.engine(self.state)
         request['expected_sha256'] = engine.note_read(source)['sha256']
         self.assertEqual(engine.note_edit(request)['status'], 'written')
@@ -606,7 +584,6 @@ class NoteCompactLockTest(unittest.TestCase):
 
         def bounded(vault):
             return original(vault, timeout=0.1)
-
         with patch.object(compact, 'vault_locked', bounded), patch.object(notes, 'vault_locked', bounded):
             self.assertEqual(compact.compact(self.vault, self.state)['status'], 'conflict')
             with self.assertRaises(notes.NoteConflict):
@@ -721,7 +698,6 @@ class AndroidNoteMetadataTest(unittest.TestCase):
     @unittest.skipUnless(BIONIC_CALLS, 'the descriptor-based xattr calls bionic provides')
     def test_note_edit_writes_a_note_on_the_android_platform(self):
         from beyin_v3_sync import SyncEngine
-
         with tempfile.TemporaryDirectory() as folder:
             vault = Path(folder) / 'vault'
             vault.mkdir()
@@ -748,7 +724,6 @@ class AndroidNoteMetadataTest(unittest.TestCase):
         """The ctypes backend must really read and write attributes, or every check passes vacuously."""
         import struct
         from beyin_v3_sync import SyncEngine
-
         with tempfile.TemporaryDirectory() as folder:
             vault = Path(folder) / 'vault'
             vault.mkdir()
@@ -766,11 +741,8 @@ class AndroidNoteMetadataTest(unittest.TestCase):
                            'edits': [{'old': old, 'new': new}]}
                 with patch.object(metadata.sys, 'platform', 'android'):
                     return engine.note_edit(request)
-
             edit('alpha', 'ALPHA')
-            self.assertEqual(note.read_bytes(), b'ALPHA\nbeta\n')
-            self.assertEqual(os.getxattr(note, 'user.beyin-test'), b'kept')
-
+            self.assertEqual((note.read_bytes(), os.getxattr(note, 'user.beyin-test')), (b'ALPHA\nbeta\n', b'kept'))
             # An extended POSIX ACL (an extra named user entry) is still refused on Android.
             entries = [(0x01, 6, 0xFFFFFFFF), (0x02, 4, os.getuid() + 1), (0x04, 4, 0xFFFFFFFF),
                        (0x10, 4, 0xFFFFFFFF), (0x20, 4, 0xFFFFFFFF)]
@@ -792,7 +764,6 @@ class AndroidNoteMetadataTest(unittest.TestCase):
             names = staticmethod(lambda fd: set(files[fd]))
             get = staticmethod(lambda fd, name: files[fd][name])
             set = staticmethod(lambda fd, name, value: files[fd].__setitem__(name, value))
-
         with patch.object(os, 'fchmod', create=True):
             metadata._apply_permissions_and_attributes(Fake(), 1, 2, 0o600)
             self.assertEqual(files[2][b'user.tag'], b'x')
@@ -807,7 +778,6 @@ class AndroidNoteMetadataTest(unittest.TestCase):
         def flistxattr(fd, buffer, size):
             sizes.append(size)
             return 1024 * 1024 + 1
-
         backend.lib = type('Lib', (), {'flistxattr': staticmethod(flistxattr)})
         with self.assertRaisesRegex(OSError, 'exceeds the supported copy size'):
             backend.names(3)

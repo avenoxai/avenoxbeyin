@@ -30,7 +30,7 @@ from beyin_v3_index import dir_key
 import beyin_v3_projections as projections
 from beyin_v3_projections import _hidden_ref_sources, latest_receipts, recent_receipts, receipt_coverage, _checkpoint_schema
 from beyin_v3_sync import SyncEngine
-from v3_sync_test import MODULE, load_module
+from v3_sync_test import load_module
 
 import beyin_v3_chat_trace as chat_trace
 DAY = 86400
@@ -93,8 +93,7 @@ class DoctorGapListTest(CoverageFixture):
         shown = self.doctor()['receipt-gaps.json']
         self.assertEqual([row['session'] for row in shown['checkpoints']], ['s12', 's13', *(f's{n:02}' for n in range(8))])
         self.assertEqual((shown['potential_missing_receipts'], len(kept['checkpoints'])), (14, 14))
-        self.assertEqual(shown['checkpoints'][0], kept['checkpoints'][0])
-        self.assertEqual(self.gaps(), kept)
+        self.assertEqual((shown['checkpoints'][0], self.gaps()), (kept['checkpoints'][0], kept))
 
     def test_a_damaged_list_does_not_stop_doctor(self):
         self.engine_with_note()
@@ -120,7 +119,6 @@ class ReceiptCoverageTest(CoverageFixture):
                             if 'locked' not in str(exc):
                                 raise
                 return super().execute(sql, *args)
-
         database = self.state / 'memory.sqlite3'
         self.enqueue('UserPromptSubmit', 'f' * 24, self.now)
         with patch.object(sqlite3, 'connect', lambda *args, **kwargs: connect(*args, **dict(kwargs, factory=Worker))):
@@ -170,8 +168,7 @@ class ReceiptCoverageTest(CoverageFixture):
 
     def test_doctor_without_a_gaps_file_reports_none_and_creates_nothing(self):
         doc = self.doctor()
-        self.assertIsNone(doc.get('potential_missing_receipts'))
-        self.assertIsNone(doc.get('receipt_coverage'))
+        self.assertEqual((doc.get('potential_missing_receipts'), doc.get('receipt_coverage')), (None, None))
         self.assertEqual(list(self.state.iterdir()), [])
 
     def test_doctor_does_not_migrate_legacy_checkpoint_schema(self):
@@ -275,8 +272,7 @@ class ReceiptCoverageTest(CoverageFixture):
         self.edit_session('late_thanks', 0, [True, False], harness)
         data = self.edit_session('two_edit_turns', 1, [True, True, False], harness)
         coverage = data['receipt_coverage']
-        self.assertEqual(data['potential_missing_receipts'], 0)
-        self.assertEqual((coverage['covered'], coverage['total']), (2, 2))
+        self.assertEqual((data['potential_missing_receipts'], (coverage['covered'], coverage['total'])), (0, (2, 2)))
         self.assertNotIn(harness, data['scope_limits'])
         data = self.edit_session('next_edit', 0, [True, True], harness)
         coverage, (gap,) = data['receipt_coverage'], data['checkpoints']
@@ -305,7 +301,6 @@ class ReceiptCoverageTest(CoverageFixture):
             # Written after the edit of turn 1, but before the "thanks" of turn 2.
             cov = receipt_coverage(db, now=now + 200)
         self.assertEqual((cov['covered'], cov['missing']), (0, 1))
-
         done = self.state / 'hook-done'
         done.mkdir(parents=True, exist_ok=True)
         for index, (event, at) in enumerate((('UserPromptSubmit', now), ('PostToolUse', now + 10),
@@ -893,8 +888,7 @@ class ReceiptHeadTest(unittest.TestCase):
         self.add('a', '2026-05-06T00:00:00')
         self.sync()
         self.db.execute('PRAGMA query_only=ON')
-        self.assertEqual(self.latest(reads=1), 'c')
-        self.assertEqual(self.latest({'beta'}, reads=1), 'c')
+        self.assertEqual((self.latest(reads=1), self.latest({'beta'}, reads=1)), ('c', 'c'))
         self.assertEqual(self.latest({'alpha'}), 'b-039')
         self.assertIsNone(self.latest(set()))
 
@@ -946,8 +940,7 @@ class ReceiptHeadTest(unittest.TestCase):
             self.assertEqual(self.latest(), 'earlier')  # the stored hint still names the other one
             self.add('today', '2026-05-05T16:00:00Z')
             self.engine.sync(full=True)  # reports the stored sync time in the future once
-            self.assertEqual(self.latest(reads=1), 'today')
-            self.assertEqual(self.latest({'alpha'}), 'today')
+            self.assertEqual((self.latest(reads=1), self.latest({'alpha'})), ('today', 'today'))
         with patch.object(projections.time, 'time', lambda: now - 7 * 365 * 86400):
             self.assertIsNotNone(self.latest())  # a clock that runs behind still shows a receipt
 
@@ -1071,8 +1064,7 @@ class ReceiptCliTest(InstalledVault):
         receipt_json.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
         self.assertEqual(self.submit('--harness', 'claude', '--file', receipt_json), flags)
         self.assertEqual(self.submit('--harness', 'claude', payload=payload), flags)
-        self.assertEqual(self.saved(payload['event_id']), saved)
-        self.assertEqual(source.read_bytes(), original)
+        self.assertEqual((self.saved(payload['event_id']), source.read_bytes()), (saved, original))
 
     def test_long_raw_session_uses_the_checkpoint_key_in_flags_and_json(self):
         # #1415 uses the same session id as checkpoint.
@@ -1084,8 +1076,7 @@ class ReceiptCliTest(InstalledVault):
         result = self.submit('--harness', 'hermes', '--session', raw,
                              '--event-id', payload['event_id'], '--summary', payload['summary'],
                              '--ref', payload['refs'][0])
-        self.assertEqual(self.saved(payload['event_id'])['session'], session_key(raw))
-        self.assertEqual(submit(), result)
+        self.assertEqual((self.saved(payload['event_id'])['session'], submit()), (session_key(raw), result))
         self.assertEqual(submit(session=session_key(raw)), result)
         accepted = 'a_b-' * 16
         submit(event_id='session-at-limit', session=accepted)
@@ -1249,7 +1240,6 @@ class ReceiptCliTest(InstalledVault):
         rebuilt = self.beyin('sync')
         self.assertEqual(rebuilt.returncode, 0, rebuilt.stderr.decode('utf-8'))
         self.assertEqual(self.saved('linked')['links'], saved['links'])
-
         plain = self.submit('--event-id', 'no-links', '--summary', 'Öğrenilen: yok', '--ref', 'notes/ilk.md')
         self.assertNotIn('links', self.saved('no-links'))
         self.assertNotIn('"links"', (self.vault / plain['source']).read_text(encoding='utf-8'))
@@ -1282,8 +1272,7 @@ class ReceiptCliTest(InstalledVault):
         before = snapshot(receipts)
         result = self.beyin('sync')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout)['status'], 'degraded')
-        self.assertEqual(snapshot(receipts), before)
+        self.assertEqual((json.loads(result.stdout)['status'], snapshot(receipts)), ('degraded', before))
         with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM receipts').fetchone()[0], 0)
         recap = self.beyin('recap')

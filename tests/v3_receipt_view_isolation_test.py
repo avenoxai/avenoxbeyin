@@ -139,8 +139,7 @@ class ReceiptViewIsolationTest(ReceiptViewFixture):
         warnings = self.assert_view_warning(self.engine.sync())
         self.assertIn(VIEW, [w['source'] for w in warnings])
         self.assertEqual({w['reason'] for w in warnings}, {'untracked receipt view preserved'})
-        self.assertEqual(self.view.read_bytes(), original)
-        self.assertEqual(self.sources(), [TASK])
+        self.assertEqual((self.view.read_bytes(), self.sources()), (original, [TASK]))
         self.assertEqual(self.receipt('next')['status'], 'succeeded')
 
     def test_stripped_private_and_untrusted_views_never_become_context(self):
@@ -228,8 +227,7 @@ class ReceiptViewIsolationTest(ReceiptViewFixture):
         self.assertIn(b'Verified new outcome.', before)
         (payload,), = self.rows("SELECT payload FROM receipts WHERE id='new'")
         self.assertEqual(json.loads(payload)['summary'], 'Verified new outcome.')
-        self.assertEqual(self.receipt('new', 'Verified new outcome.'), result)
-        self.assertEqual(source.read_bytes(), before)
+        self.assertEqual((self.receipt('new', 'Verified new outcome.'), source.read_bytes()), (result, before))
         self.assertEqual(self.view.read_bytes(), original)
         result = self.engine.update_task('calibration-task', 1, {'status': 'waiting'})
         self.assertEqual((result['revision'], result['status']), (2, 'waiting'))
@@ -404,8 +402,7 @@ class ReceiptScanTest(ReceiptViewFixture):
         self.incoming('mtime-put-back')
         os.utime(directory, ns=(settled, settled))
         self.engine.sync()
-        self.assertTrue(self.indexed('just-now'))
-        self.assertTrue(self.indexed('mtime-put-back'))
+        self.assertTrue(self.indexed('just-now') and self.indexed('mtime-put-back'))
 
     @unittest.skipUnless(hasattr(os, 'mkfifo'), 'named pipes unavailable')
     def test_a_view_that_became_a_pipe_is_not_opened(self):
@@ -537,7 +534,6 @@ class ReceiptViewPrivacyTest(ReceiptViewFixture):
         self.engine.sync()
         self.assertNotIn(name, self.sources())
         self.assertNotIn(hidden, self.context(hidden))
-
         removed_alias.write_bytes(original)
         old_read_bytes = Path.read_bytes
 
@@ -597,9 +593,7 @@ class ReceiptViewPrivacyTest(ReceiptViewFixture):
             result = self.engine.sync(recover_views=True)
         self.assertEqual(result['status'], 'degraded')
         self.assertIn('receipt view recovery failed; preserved', [w['reason'] for w in result['warnings']])
-        self.assertEqual(self.view.read_bytes(), original)
-        self.assertEqual(alias.read_bytes(), original)
-        self.assertEqual(self.tracked(), tracked)
+        self.assertEqual((self.view.read_bytes(), alias.read_bytes(), self.tracked()), (original, original, tracked))
 
 def retire(test, source):
     """Keep a receipt out of the views, as the V2 history does; a V3 receipt is never on that list."""
@@ -638,7 +632,6 @@ class ConflictTest(ReceiptViewFixture):
             result = run_here(vault / 'beyin.py', args, self.root, env, payload)
             self.assertEqual(result.returncode, 0, result.stderr)
             return json.loads(result.stdout)
-
         beyin('receipt', payload={'event_id': 'installed-seed', 'summary': 'Installed outcome',
                                   'refs': ['Paylaşım/Özet.md']})
         view = vault / VIEW
@@ -647,7 +640,6 @@ class ConflictTest(ReceiptViewFixture):
         result = beyin('context', 'Nebula memory canary')
         self.assertIn('Paylaşım/Özet.md', [row['source'] for row in result['records']])
         self.assertEqual(result['source_sync']['warnings'][0]['source'], VIEW)
-
         scripts = vault / '.claude/scripts'
         worker = run_here(scripts / 'beyin_v3_hook.py',
                           ['--vault', vault, '--state', state, '--harness', 'codex', '--worker'], self.root, env)
@@ -683,8 +675,7 @@ class ReceiptSubmissionTest(ReceiptViewFixture):
             ('é' * (8 * 1024 * 1024), 'source too large to index'),):
             with self.subTest(message):
                 self.assertRaisesRegex(ValueError, message, self.receipt, 'invalid', summary)
-                self.assertFalse((self.vault / receipt_path('invalid')).exists())
-                self.assertFalse(self.indexed('invalid'))
+                self.assertFalse((self.vault / receipt_path('invalid')).exists() or self.indexed('invalid'))
                 self.assertEqual(list(self.engine.journal.glob('*.json')), [])
 
     def interrupt(self, event_id, summary):
@@ -702,8 +693,7 @@ class ReceiptSubmissionTest(ReceiptViewFixture):
         self.assertFalse(source.exists())
         # Refusing it here would leave a conflict in every sync, and with it no other receipt
         # could be submitted on this machine.
-        self.assertEqual(self.engine.sync()['conflicts'], [])
-        self.assertEqual((source.exists(), journal.exists()), (True, False))
+        self.assertEqual((self.engine.sync()['conflicts'], (source.exists(), journal.exists())), ([], (True, False)))
         self.assertEqual(self.receipt('after-update')['status'], 'succeeded')
 
     def test_a_pending_receipt_that_cannot_be_read_back_is_set_aside_and_does_not_block_later_ones(self):
@@ -720,9 +710,7 @@ class ReceiptSubmissionTest(ReceiptViewFixture):
         self.assertIn('unresolved git conflict markers', warning['reason'])
         self.assertEqual((self.engine.journal / warning['journal']).read_bytes(), before)
         self.assertEqual(list(self.engine.journal.glob('*.json')), [])
-        self.assertEqual((unreadable.exists(), healthy.exists()), (False, True))
-
-        self.assertEqual(self.engine.sync()['warnings'], [])
+        self.assertEqual(((unreadable.exists(), healthy.exists()), self.engine.sync()['warnings']), ((False, True), []))
         for event_id in ('after-update', 'legacy-markers'):
             self.assertEqual(self.receipt(event_id)['status'], 'succeeded')
 
@@ -781,9 +769,7 @@ class ReceiptViewRecoveryTest(ReceiptViewFixture):
             self.skipTest('symlinks unavailable')
         result = self.engine.sync(recover_views=True)
         self.assert_not_recovered(result)
-        self.assertEqual(self.view.read_bytes(), before)
-        self.assertEqual(list(outside.iterdir()), [])
-        self.assertEqual(result['recovered_views'], [])
+        self.assertEqual((self.view.read_bytes(), list(outside.iterdir()), result['recovered_views']), (before, [], []))
 
     def test_recovery_preserves_user_edit_during_archive(self):
         raw = self.annotate(b'First user annotation')

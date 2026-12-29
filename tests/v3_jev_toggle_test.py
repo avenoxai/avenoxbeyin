@@ -95,7 +95,6 @@ class JevToggleTest(unittest.TestCase):
             if kwargs.get('choices') is not None:
                 tuple(kwargs['choices'])  # eager inspection in some Python releases
             return original(parser, *args, **kwargs)
-
         for mode in ('hook', 'doctor', 'eager'):
             with self.subTest(mode), fresh_runtime(ROOT, self.env, SCRIPTS), \
                     patch.object(socket.socket, 'connect') as connect, \
@@ -114,8 +113,7 @@ class JevToggleTest(unittest.TestCase):
                         result, code = runpy.run_path(str(CLI))['main']([*args, 'doctor'], return_result=True)
                     self.assertEqual((code, result['jev']), (0, {'mode': 'off', 'configured': False}))
                     self.assertIs(result['automatic_model_calls'], False)
-                self.assertFalse(self.config.exists())
-                self.assertFalse({'beyin_v3_jev_client', 'beyin_v3_laya'} & sys.modules.keys())
+                self.assertFalse(self.config.exists() or {'beyin_v3_jev_client', 'beyin_v3_laya'} & sys.modules.keys())
                 connect.assert_not_called()
                 request.assert_not_called()
 
@@ -191,8 +189,7 @@ class JevToggleTest(unittest.TestCase):
                 self.assertIn('laya_shadow_only', self.entry['human_result'](error, 'jev'))
         self.jev('shadow', '--provider', 'laya')
         before = self.config.read_bytes()
-        self.assertEqual(self.refused('on')['message'], 'laya_shadow_only')
-        self.assertEqual(self.config.read_bytes(), before)
+        self.assertEqual((self.refused('on')['message'], self.config.read_bytes()), ('laya_shadow_only', before))
         self.assertEqual(self.jev('on', '--provider', 'typesafe')['mode'], 'on')
 
     def test_check_probes_only_a_configured_laya(self):

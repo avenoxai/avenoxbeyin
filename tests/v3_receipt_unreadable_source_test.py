@@ -84,13 +84,11 @@ class UnreadablePrivateRefTest(ReceiptVault):
         warning, = [item for item in sync['warnings'] if item['source'] == warned]
         self.assertIn(reason, warning['reason'])
         self.assertNotIn(str(self.vault), json.dumps(sync['warnings']))
-        self.assertEqual(self.indexed('notlar/'), [])
-        self.assertEqual(self.stored(), [(json.dumps([self.SOURCE]),)])
+        self.assertEqual((self.indexed('notlar/'), self.stored()), ([], [(json.dumps([self.SOURCE]),)]))
         self.assert_withheld('a source the sync could not read has unknown visibility: withheld')
 
     def check_readable_again(self):
-        self.assertEqual(self.beyin('sync')['status'], 'succeeded')
-        self.assertEqual(self.indexed('notlar/'), [self.SOURCE])
+        self.assertEqual((self.beyin('sync')['status'], self.indexed('notlar/')), ('succeeded', [self.SOURCE]))
         self.assertEqual(self.stored(), [])
         self.assert_withheld('the private record is back and withholds its receipt itself')
 
@@ -189,8 +187,7 @@ class MissingFileTest(ReceiptVault):  # #899
         sync = self.beyin('sync')
         self.assertEqual(sync['status'], 'succeeded')
         warnings = [item['source'] for item in sync['warnings'] if item.get('kind') == 'missing_receipt_source']
-        self.assertEqual(warnings, expected)
-        self.assertEqual(self.lint(), 0)
+        self.assertEqual((warnings, self.lint()), (expected, 0))
         return self.views()
 
     def test_a_missing_receipt_file_leaves_no_broken_link_and_recovers_when_restored(self):
@@ -219,7 +216,6 @@ class MissingFileTest(ReceiptVault):  # #899
     def test_the_warning_names_the_command_that_ends_it(self):
         def warned():
             return [item['reason'] for item in self.beyin('sync')['warnings'] if item.get('kind') == 'missing_receipt_source']
-
         kept, removed = (self.receipt(event, 'Sentetik is.') for event in ('kept-receipt', 'removed-receipt'))
         (self.vault / removed).unlink()
         reason, = warned()
@@ -229,10 +225,8 @@ class MissingFileTest(ReceiptVault):  # #899
         arguments = command[1].split()
         self.assertEqual(arguments[-1], Path(removed).stem)
         # As printed the command only previews: nothing is dropped and the warning stays.
-        self.assertEqual(self.beyin(*arguments)['indexed_rows'], 1)
-        self.assertEqual(warned(), [reason])
-        self.assertEqual(self.beyin(*arguments, '--apply')['status'], 'forgotten')
-        self.assertEqual(warned(), [])
+        self.assertEqual((self.beyin(*arguments)['indexed_rows'], warned()), (1, [reason]))
+        self.assertEqual((self.beyin(*arguments, '--apply')['status'], warned()), ('forgotten', []))
         views = self.views()
         self.assertNotIn(removed, views)
         self.assertIn(f'[[{kept}|kept-receipt]]', views)
@@ -280,7 +274,6 @@ class MissingFileTest(ReceiptVault):  # #899
                 self.assertNotIn(name, json.dumps(result) + human)
             counts = result['receipt_refs']
             return result['status'], human, (counts['refs'], counts['missing'], counts['receipts'])
-
         self.receipt('r1', 'İş bitti.', 'genel/genel.md', self.SOURCE)
         self.receipt('r2', 'İş bitti.', 'genel/genel.md')
         self.receipt('r3', 'İş bitti.', self.SOURCE)
@@ -290,7 +283,6 @@ class MissingFileTest(ReceiptVault):  # #899
         self.assertEqual(counts, (4, 0, 0))
         self.assertNotIn('Oturum kayıtlarındaki yollar', before)
         receipts = {path.name: path.read_bytes() for path in (self.vault / 'receipts').iterdir()}
-
         (self.vault / 'genel/genel.md').rename(self.vault / 'genel/yeni-ad.md')
         self.assertEqual(doctor()[::2], (status, (4, 2, 2)))
         (self.vault / self.SOURCE).unlink()
@@ -311,7 +303,6 @@ class ProjectionTest(VaultCase):
                 if self.tzinfo is None:
                     return self.replace(tzinfo=local).timestamp()
                 return super().timestamp()
-
         turn = datetime(2026, 5, 1, 12, tzinfo=timezone.utc).timestamp()
         with closing(sqlite3.connect(':memory:')) as db:
             db.execute('CREATE TABLE receipts(id TEXT PRIMARY KEY, payload TEXT)')
@@ -403,7 +394,6 @@ class MovedPrivateRefTest(ReceiptVault):
             self.receipt(f'moved-{number}', summary, ref)
         self.beyin('sync')
         self.assert_withheld('the indexed private records withhold their receipts')
-
         (self.vault / 'notlar/gizli-a.md').rename(self.vault / 'notlar/gizli-a-2026.md')
         (self.vault / 'notlar/gizli-b.md').unlink()
         # A folder moved with a link left at its old name: the old ref still reaches the private

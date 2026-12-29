@@ -54,8 +54,7 @@ class RegistryTest(unittest.TestCase):
                 for command in (dict(mode='on'), dict(enable=['auto_context'])):
                     with self.assertRaisesRegex(ValueError, 'provider_not_chosen'):
                         client.set_mode(self.state, **command)
-                self.assertEqual(self.saved(), saved)
-                self.assertEqual(client.set_mode(self.state, 'off')['mode'], 'off')
+                self.assertEqual((self.saved(), client.set_mode(self.state, 'off')['mode']), (saved, 'off'))
                 self.assertTrue(client.status(self.state)['config_valid'])
                 self.assertNotIn(provider, self.saved())
                 with self.assertRaisesRegex(ValueError, 'provider_not_chosen'):
@@ -122,8 +121,7 @@ class RegistryTest(unittest.TestCase):
                     named = refused.exception.beyin_hint.partition('. ')[0]
                     self.assertEqual([name for name in self.OWN_ENV if name in named],
                                      [name for name, value in self.OWN_ENV.items() if env.get(name) != value])
-                    self.assertEqual((self.state / 'jev.json').read_bytes(), original)
-                    self.assertEqual(self.sent()[0], working)
+                    self.assertEqual(((self.state / 'jev.json').read_bytes(), self.sent()[0]), (original, working))
 
     def test_leaving_an_older_vercel_file_hands_its_address_to_nobody(self):
         os.environ.update(TYPESAFE_API_KEY='old')
@@ -135,8 +133,7 @@ class RegistryTest(unittest.TestCase):
         self.save(dict(mode='on', provider='vercel', base_url='https://gateway-a.invalid'))
         client.set_mode(self.state, provider='openrouter')
         client.set_mode(self.state, provider='vercel')
-        self.assertEqual(self.sent()[0], [])
-        self.assertEqual(client.status(self.state)['vercel']['missing'], list(self.OWN_ENV))
+        self.assertEqual((self.sent()[0], client.status(self.state)['vercel']['missing']), ([], list(self.OWN_ENV)))
 
     def test_no_spelling_of_the_typesafe_host_gets_the_vercel_key(self):
         # urllib or the name lookup turns each of these into api.typesafe.ai.
@@ -225,8 +222,7 @@ class RegistryTest(unittest.TestCase):
     def check_shadow(self, provider):
         opts = dict(base_url='http://127.0.0.1:8123/v1/', model='org/test') if provider == 'openai-compatible' else {}
         status = client.set_mode(self.state, 'on', provider=provider, laya=opts)
-        self.assertEqual(status['mode'], 'shadow')
-        self.assertEqual(client.thresholds(provider, 'test'), {'verified': False})
+        self.assertEqual((status['mode'], client.thresholds(provider, 'test')), ('shadow', {'verified': False}))
         calls = []
         os.environ[client.key_variable(provider)] = 'fixture-' + provider
 
@@ -239,7 +235,6 @@ class RegistryTest(unittest.TestCase):
                 dict(token=str(i), logprob=math.log(p)) for i, p in enumerate([.1, .2, .7])]), dict(token=']}')]
             return dict(choices=[dict(message=dict(content='{"answers":[2]}'), finish_reason='stop',
                                       logprobs=dict(content=tokens))], usage=dict(prompt_tokens=42, completion_tokens=3))
-
         first = self.evaluate(send)
         self.assertFalse(first['degraded'], first)
         self.assertEqual(first['usage'], dict(input_tokens=42, output_tokens=3))
@@ -260,10 +255,9 @@ class RegistryTest(unittest.TestCase):
         for base in ('http://example.invalid/v1', 'http://sub.localhost:8123/v1',
                      'ftp://example.invalid/v1', 'file:///tmp/v1',
                      'https://example%2einvalid/v1', 'https://\uff45xample.invalid/v1'):
-            with self.subTest(base=base):
-                with self.assertRaises(ValueError):
-                    client.set_mode(self.state, 'shadow', provider='openai-compatible',
-                                    laya=dict(base_url=base, model='org/test'))
+            with self.subTest(base=base), self.assertRaises(ValueError):
+                client.set_mode(self.state, 'shadow', provider='openai-compatible',
+                                laya=dict(base_url=base, model='org/test'))
                 self.assertFalse((self.state / 'jev.json').exists())
                 (self.state / 'jev.json').write_text(json.dumps(
                     {'mode': 'shadow', 'provider': 'openai-compatible',
@@ -328,9 +322,8 @@ class RegistryTest(unittest.TestCase):
         for form in (key, key.replace('sk-', '%73k%2d'), key.replace('sk-', '%2573k%252d')):
             for block in (dict(good, base_url='https://gateway.invalid/' + form + '/v1'),
                           dict(good, base_url='https://' + key + '.gateway.invalid/v1'), dict(good, model='org/' + key)):
-                with self.subTest(block=block):
-                    with self.assertRaisesRegex(ValueError, '^credential_in_setting$'):
-                        client.set_mode(self.state, 'shadow', provider=name, laya=block)
+                with self.subTest(block=block), self.assertRaisesRegex(ValueError, '^credential_in_setting$'):
+                    client.set_mode(self.state, 'shadow', provider=name, laya=block)
                     self.assertFalse((self.state / 'jev.json').exists())
                     (self.state / 'jev.json').write_text(json.dumps({'mode': 'shadow', 'provider': name, name: block}))
                     calls, result = self.sent()

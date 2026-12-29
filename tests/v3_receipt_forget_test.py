@@ -75,23 +75,18 @@ class ReceiptForgetTest(InstalledReceipts):
 
         def shown():
             return any(SECRET in path.read_text(encoding='utf-8') for path in views if path.exists())
-
         self.assertTrue(shown())
         before = snapshot(self.root)
         plan = self.command('receipt-forget', '--event-id', KEY)
         self.assertFalse(plan['marker_present'])
         self.assertEqual(plan['indexed_rows'], 1)
         self.assertNotIn(KEY, json.dumps(plan))
-        self.assertEqual(snapshot(self.root), before)
-        self.assertEqual(self.forget()['status'], 'forgotten')
-        self.assertFalse(self.source.exists())
-        self.assertFalse(shown())
+        self.assertEqual((snapshot(self.root), self.forget()['status']), (before, 'forgotten'))
+        self.assertFalse(self.source.exists() or shown())
         self.assertNotIn(SECRET.encode(), (self.state / 'memory.sqlite3').read_bytes())
-        self.assertEqual(self.marker.read_bytes(), b'')
-        self.assertEqual(self.forget()['source_removed'], False)
+        self.assertEqual((self.marker.read_bytes(), self.forget()['source_removed']), (b'', False))
         self.receipt(KEY, SECRET, failure=True)
         self.assertFalse(self.source.exists())
-
         other, state = self.make_vault('other')
         target = other / 'receipts' / self.source.name
         target.parent.mkdir(exist_ok=True)
@@ -103,8 +98,7 @@ class ReceiptForgetTest(InstalledReceipts):
             preview = self.command('receipt-forget-preview', '--hash', DIGEST, vault=other)
             self.assertEqual(preview['indexed_rows'], 0 if marked else 1)
         self.assertNotIn(SECRET.encode(), (state / 'memory.sqlite3').read_bytes())
-        self.assertEqual(target.read_bytes(), original)
-        self.assertEqual(self.forget(vault=other)['source_removed'], True)
+        self.assertEqual((target.read_bytes(), self.forget(vault=other)['source_removed']), (original, True))
         self.assertEqual((other / 'note.md').read_text(encoding='utf-8'), 'Synthetic note')
 
     def test_the_kept_journal_of_a_receipt_goes_with_it(self):
@@ -136,8 +130,7 @@ class ReceiptForgetTest(InstalledReceipts):
         pending.mkdir()
         self.source.rename(pending / 'source')
         self.assertEqual(self.forget()['status'], 'forgotten')
-        self.assertFalse(pending.exists())
-        self.assertFalse(self.source.exists())
+        self.assertFalse(pending.exists() or self.source.exists())
         self.assertTrue(self.marker.is_file())
 
     def test_changed_source_preserved_and_unknown_refused(self):
@@ -358,14 +351,11 @@ class ReceiptForgetResidueTest(InstalledReceipts):
         self.command('sync', vault=other)
         for state in (self.state, other_state):
             self.assertIn('table:receipt_view_receipts', _state_hits(state, 'CANARYID8'))
-
         result = self.forget('--event-id', key)
         self.assertEqual(result['status'], 'forgotten')
         self.assertNotIn('CANARYID8', json.dumps(result))
-        self.assertEqual(_state_hits(self.state, 'CANARYID8'), [])
-        self.assertEqual(_state_hits(self.state, 'CANARYSUM8'), [])
+        self.assertEqual((_state_hits(self.state, 'CANARYID8'), _state_hits(self.state, 'CANARYSUM8')), ([], []))
         self.assertNotIn('receipt_forgotten_by_marker', json.dumps(self.command('sync', '--full')))
-
         shutil.copy2(source.with_suffix('.forgotten'), other / 'receipts')
         out = self.command('sync', vault=other)
         reported = [w for w in out['warnings'] if w.get('kind') == 'receipt_forgotten_by_marker']
@@ -443,7 +433,6 @@ class ReceiptForgetResidueTest(InstalledReceipts):
             return [path for path in self.vault.rglob('*.md') if path.parent.name != 'receipts'
                     and SECRET in path.read_text(encoding='utf-8', errors='replace')]
         self.assertTrue(views())
-
         holder = subprocess.Popen([sys.executable, '-c', 'import sys; sys.path.insert(0, sys.argv[1]);'
              'from beyin_v3_mutation import _queue_lock;'
              'lock = _queue_lock(sys.argv[2]); lock.__enter__(); print("held", flush=True); sys.stdin.read()',

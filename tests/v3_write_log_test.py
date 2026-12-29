@@ -242,7 +242,6 @@ class WriteLogTest(LogCase):
             with self.log() as db:
                 return [db.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0]
                         for table in ('write_log', 'receipt_write_context')]
-
         write('before', now)
         write('ahead', now + 365 * 86400)
         write('ahead-2', now + 365 * 86400 + 3600)
@@ -312,8 +311,7 @@ class WriteLogTest(LogCase):
             db.execute('UPDATE write_log SET at=at-31*86400')
         engine = self.engine
         self.assertEqual(compact(engine.store, dry_run=True)['write_log_prunable'], 1)
-        self.assertEqual(maintain(engine.store)['write_log_removed'], 1)
-        self.assertEqual(self.rows(), [])
+        self.assertEqual((maintain(engine.store)['write_log_removed'], self.rows()), (1, []))
 
 
 class EditorWriteLogTest(LogCase):
@@ -359,8 +357,7 @@ class EditorWriteLogTest(LogCase):
         root_alias = self.vault / 'alias-root'
         root_alias.symlink_to(self.vault, target_is_directory=True)
         for path in (alias / 'real.md', root_alias / 'notes/real.md'):
-            result = self.hook._editor_writes(self.vault, self.state, {
-                'tool_input': {'file_path': str(path)}})
+            result = self.hook._editor_writes(self.vault, self.state, {'tool_input': {'file_path': str(path)}})
             self.assertEqual(result, [])
 
     def test_queue_and_replay_store_only_path_key_and_hash(self):
@@ -401,7 +398,6 @@ class EditorWriteLogTest(LogCase):
                 fields[6] = 1  # st_size as it was before the file grew
                 return os.stat_result(fields)
             return result
-
         with patch.object(self.hook, 'EDITOR_WRITE_MAX_BYTES', 4), patch.object(Path, 'stat', stale_stat):
             self.assertEqual(self.hook._editor_writes(self.vault, self.state, {'tool_input': {'file_path': str(path)}}), [])
 
@@ -447,7 +443,6 @@ class SessionWritesTest(LogCase):
             self.assertTrue(visible)
             change(record_id, visible)
             return visible
-
         with patch.object(store, 'history', side_effect=concurrent_edit) as read:
             result = log.report(store, self.vault, key=session_key(session))
         read.assert_called_once()
@@ -466,7 +461,6 @@ class SessionWritesTest(LogCase):
                 db.executemany('DELETE FROM events WHERE sequence=?', [(event['sequence'],) for event in visible])
                 retained = db.execute('SELECT COUNT(*) FROM events WHERE record_id=?', (record_id,)).fetchone()[0]
             self.assertEqual(retained, len(visible))
-
         self.assert_hidden_during_report('expired', prune)
 
     def test_a_row_with_an_unreadable_time_is_left_out_alone(self):
@@ -530,7 +524,6 @@ class SessionWritesTest(LogCase):
         def hide(record_id, visible):
             note = self.vault / 'notes/open.md'
             note.write_bytes(render({'visibility': 'private'}, 'open body\n').encode('utf-8'))
-
         self.assert_hidden_during_report('reader-p', hide)
         self.assertEqual(self.read('--session', 'reader-p')['writes'], [])
 
@@ -632,7 +625,6 @@ class SessionUndoPlanTest(LogCase):
             if failing.call_count == 2:
                 raise OSError('simulated disk error')
             return rewrite(*args)
-
         with patch.object(log, '_rewrite', side_effect=fail_second) as failing, self.assertRaisesRegex(OSError, 'simulated'):
             self.apply('undo', token)
         self.assertEqual(self.current(), originals)
@@ -766,8 +758,7 @@ log.apply_restore(engine, sys.argv[5], 'claude', 'internal', None, sys.argv[4])
         source = 'notes/replaced.md'
         self.create(source, 'former', 'same-writer', metadata=dict(id='former', visibility='private'))
         raw = (self.vault / source).read_bytes().decode('utf-8')
-        self.edit_as(source, raw, render({'id': 'current', 'visibility': 'internal'}, 'current body\n'),
-                     'same-writer')
+        self.edit_as(source, raw, render({'id': 'current', 'visibility': 'internal'}, 'current body\n'), 'same-writer')
         note, = self.plan('--session', 'same-writer')['notes']
         self.assertEqual((note['writes'], note['action']), (1, 'skip'))
         self.assertNotIn('target_sha256', note)
@@ -782,11 +773,9 @@ log.apply_restore(engine, sys.argv[5], 'claude', 'internal', None, sys.argv[4])
                 path = vault / first
                 path.write_bytes(path.read_bytes().replace(b'changed', b'hand edit'))
             return backup(vault, source, sha256, allowed)
-
         with patch.object(log, '_backup', side_effect=change_first_note):
             plan = log.undo_plan(self.engine.store, self.vault, session_key('undo-s'))
-        self.assertEqual(plan['notes'][0],
-                         {'action': 'skip', 'reason': 'a note changed while the plan was made'})
+        self.assertEqual(plan['notes'][0], {'action': 'skip', 'reason': 'a note changed while the plan was made'})
         self.assertEqual(plan['notes'][1]['action'], 'candidate')
 
     def test_a_foreign_row_between_own_writes_marks_the_partial_chain(self):
@@ -831,13 +820,11 @@ log.apply_restore(engine, sys.argv[5], 'claude', 'internal', None, sys.argv[4])
         hook_key = session_key('raw-hook-session')
         by_key = self.plan('--session-key', hook_key)
         by_session = self.plan('--session', hook_key)
-        self.assertEqual(by_session, by_key)
-        self.assertEqual([n['source'] for n in by_session['notes']], ['notes/h.md'])
+        self.assertEqual((by_session, [n['source'] for n in by_session['notes']]), (by_key, ['notes/h.md']))
         self.assertIn('plan_id', by_session)
         applied = self.plan('--session', hook_key, '--apply', by_session['plan_id'])
         self.assertEqual((applied['status'], applied['restored']), ('committed', ['notes/h.md']))
         self.assertTrue((self.vault / 'notes/h.md').read_bytes().rstrip().endswith(b'before'))
-
         # A raw 24-hex client session matching the active environment variable is still hashed as raw.
         raw_hex = '2b' * 12
         self.create('notes/rawhex.md', 'initial', 'seed')
@@ -856,10 +843,8 @@ log.apply_restore(engine, sys.argv[5], 'claude', 'internal', None, sys.argv[4])
             db.execute("UPDATE write_log SET harness='pi' WHERE session=? AND source=?",
                        (key, log.source_key('notes/omp-note.md')))
         omp_plan = log.undo_plan(self.engine.store, self.vault, key, client='omp')
-        self.assertEqual([(n['source'], n['action']) for n in omp_plan['notes']],
-                         [('notes/omp-note.md', 'candidate')])
+        self.assertEqual([(n['source'], n['action']) for n in omp_plan['notes']], [('notes/omp-note.md', 'candidate')])
         self.assertEqual(log.undo_plan(self.engine.store, self.vault, key, client='claude')['notes'], [])
-
         # Case 2: Same OMP session wrote both an 'omp' row and a later 'pi' row on the same note.
         self.edit_as('notes/omp-note.md', 'v2', 'v3', 'omp-one')
         with self.log() as db, db:
@@ -874,7 +859,6 @@ log.apply_restore(engine, sys.argv[5], 'claude', 'internal', None, sys.argv[4])
         self.assertEqual(both_auto['client'], 'omp')
         self.assertEqual([(n['source'], n['action'], n['writes']) for n in both_auto['notes']],
                          [('notes/omp-note.md', 'candidate', 2)])
-
         # Case 3: 'pi' does not claim 'omp' rows; mixed 'claude' + 'pi' still requires --client.
         pi_plan = log.undo_plan(self.engine.store, self.vault, key, client='pi')
         self.assertEqual([(n['source'], n['action'], n['writes']) for n in pi_plan['notes']],
@@ -903,8 +887,7 @@ class ReceiptEvidenceTest(LogCase):
         with engine.store._connect() as db:
             shown = recent_receipts(db, vault=self.vault, source_allowed=source_filter(self.vault, self.state),
                                     evidence_status=lambda event: snapshot_status(engine.store, event))
-        self.assertEqual(shown['items'][0]['refs'], [])
-        self.assertEqual(shown['items'][0]['write_evidence'], 'external')
+        self.assertEqual((shown['items'][0]['refs'], shown['items'][0]['write_evidence']), ([], 'external'))
         self.assertIn('Remote report', shown['items'][0]['summary'])
         with self.assertRaises(ValueError):
             engine.receipt(*args, evidence='none', reason='')
@@ -994,8 +977,7 @@ class ReceiptEvidenceTest(LogCase):
             db.commit()
         # Adoption on replay reproduces a receipt arriving from another device.
         replay = self.receipt('restored', ['notes/restored.md'], 'writer')
-        self.assertEqual(replay['status'], 'succeeded')
-        self.assertEqual(replay['evidence']['status'], 'unknown')
+        self.assertEqual((replay['status'], replay['evidence']['status']), ('succeeded', 'unknown'))
         self.assertNotIn('refs', replay['evidence'])
 
     def test_a_private_ref_gives_unknown_with_no_detail(self):
@@ -1041,7 +1023,6 @@ class CheckpointTouchedTest(LogCase):
             self.create(source, 'sample', raw)
             result = self.checkpoint(raw, '--session', raw)
             self.assertEqual([item['source'] for item in result['touched']['notes']], [source])
-
         project = self.root / 'project'
         project.mkdir()
         source = 'notes/outside.md'
@@ -1076,12 +1057,10 @@ class CheckpointTouchedTest(LogCase):
 
         def fake_resolve(path, *args, **kwargs):
             return Path('/fake-other-spelling') if path == alias_vault else real_resolve(path, *args, **kwargs)
-
         real_stat = os.stat
 
         def fake_stat(path, *args, **kwargs):
             return vault_stat if str(path) in ('/fake-other-spelling', '\\fake-other-spelling') else real_stat(path, *args, **kwargs)
-
         with patch.object(Path, 'resolve', fake_resolve), patch.object(os, 'stat', fake_stat):
             self.assertEqual(scoped_session('sess-1', vault=alias_vault, cwd=sub), 'sess-1')
             self.assertEqual(session_key('sess-1', vault=alias_vault, cwd=sub), expected_key)
