@@ -326,6 +326,7 @@ def _unreadable_day(raw) -> str | None:
 def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], list[dict], bool]:
     """Split trusted open tasks by due date."""
     try:
+        import beyin_v3
         from beyin_v3 import (CLOSED_TASK_STATUSES, RETIRED_STATUSES, _marker, _status_word, _trusted_record,
                               effective_visibility, iso_date_text)
         from beyin_v3_compact import DATE
@@ -334,6 +335,7 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
         from beyin_v3_lint import is_moc
         from beyin_v3_triage import _heading_title, _unfenced_thread_lines
         superseded = store._superseded_ids()
+        screen = store.task_screen()
         rows = db.execute('SELECT payload FROM records ORDER BY id').fetchall()
     except Exception:
         return [], [], True
@@ -341,6 +343,7 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
     closed_statuses = CLOSED_TASK_STATUSES | RETIRED_STATUSES
     open_tasks, overdue_tasks = {}, {}
     incomplete = False
+    is_form = getattr(beyin_v3, 'is_task_form', lambda record: False)  # an older core
     for (payload,) in rows:
         try:
             record = json.loads(payload)
@@ -349,7 +352,7 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
         if not isinstance(record, dict):
             incomplete = True
             continue
-        if (record.get('id') in superseded or not _trusted_record(record)
+        if (record.get('id') in superseded or is_form(record) or not _trusted_record(record)
                 or effective_visibility(record) not in ('public', 'internal')):
             continue
 
@@ -382,6 +385,10 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
             continue
 
         title = str(record.get('title') or '').strip() or _heading_title(lines) or Path(source).stem
+        try:  # an agent reads these lines too: a key in the title is masked as in context
+            title = screen({'kind': 'task', 'title': title}).get('title') or Path(source).stem
+        except (ValueError, OSError):  # secret-patterns.txt cannot be read
+            title, incomplete = Path(source).stem, True
         # A task-update can clear the date with due_at: null while preserving a handwritten due.
         raw_due = record.get('due_at', record.get('due'))
         due_date = _parse_iso_day(iso_date_text(raw_due))

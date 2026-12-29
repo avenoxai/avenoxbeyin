@@ -90,8 +90,8 @@ class SourceSnapshotTest(unittest.TestCase):
         def read(path):
             return self.virtual[path] if path in self.virtual else read_bytes(path)
 
-        def verify(source):
-            return source if self.vault / source in self.virtual else source_check(source)
+        def verify(source, **options):
+            return source if self.vault / source in self.virtual else source_check(source, **options)
 
         with patch.object(Path, 'read_bytes', read), patch.object(self.store, '_source', verify):
             expected = ['a-tie', 'public', 'Güncel.md', 'Arşiv', 'Arşiv.md', 'quote',
