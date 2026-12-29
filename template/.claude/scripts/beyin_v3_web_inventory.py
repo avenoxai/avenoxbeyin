@@ -237,14 +237,14 @@ def inventory(vault, state):
         suffix = '.plist'
     elif os.name == 'nt':
         timers = Path(os.environ.get('SystemRoot', 'C:/Windows')) / 'System32/Tasks'
-        suffix = ''
+        suffix = None  # Windows task names may contain dots and have no required extension.
     else:
         timers = home / '.config/systemd/user'
         suffix = '.timer'
     if safe_entry(timers.parent, timers, directory=True):
         try:
             for path in sorted(timers.iterdir()):
-                if path.suffix == suffix and safe_entry(timers, path):
+                if (suffix is None or path.suffix == suffix) and safe_entry(timers, path):
                     add('Zamanlanmış işler', 'Zamanlayıcı tanımları', path.name, path, 'Yerel görev tanımı')
         except PermissionError:
             add('Zamanlanmış işler', 'Zamanlayıcı tanımları', timers.name, timers, 'Okuma izni yok')
