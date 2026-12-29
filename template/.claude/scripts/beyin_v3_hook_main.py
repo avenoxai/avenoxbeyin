@@ -473,6 +473,23 @@ def goal_context(vault, state, harness, event, payload):
         return ''
 
 
+def _opening_key(session):
+    """The delivery ledger of a session's opening, apart from the one its ordinary turns write."""
+    return session + ' opening' if isinstance(session, str) and session not in ('', 'unknown') else None
+
+
+def _opening_holds(vault, state, harness, session, receipt):
+    """True while this session's opening still says what a second one would: same newest receipt, no companion file changed."""
+    with suppress(Exception):
+        from beyin_v3_companion import directory
+        from beyin_v3_dedupe import _session_file, receipt_delivered
+        key = _opening_key(session)
+        if receipt_delivered(state, harness, key, receipt):
+            given = _session_file(state, harness, key).stat().st_mtime
+            return all(path.stat().st_mtime < given for path in directory(vault).glob('*.md'))
+    return False
+
+
 def receipt_context(vault, state, *, learning_review=None, own=None):
     """The newest receipt by its created_at stamp (#112). own is a session ID: its newest receipt goes before
     a newer one of a parallel session. Its claims remain unverified."""
@@ -2132,7 +2149,8 @@ def main(*, grant_origin=None, gate=None):
                     if ((state / 'context-dedupe.json').is_file() or (state / 'session-delivery').is_dir()
                             or os.environ.get('BEYIN_V3_CONTEXT_DEDUPE') == '1'):
                         from beyin_v3_dedupe import reset_session
-                        reset_session(state, harness, raw_session)
+                        for key in (raw_session, _opening_key(raw_session)):
+                            reset_session(state, harness, key)
                     if harness in ('claude', 'antigravity') and (state / 'context-fill').is_dir():
                         from beyin_v3_context_fill import reset_session_state
                         if isinstance(raw_session, str):
@@ -2366,6 +2384,8 @@ def main(*, grant_origin=None, gate=None):
                     record_delivered(state, harness, topic_session, [], receipt=said,
                                      notice=COVERAGE_NOTICE_KEY if coverage else None,
                                      **({'learning': True} if learned else {}))
+                    if opening and said:
+                        record_delivered(state, harness, _opening_key(topic_session), [], receipt=said)
         from beyin_v3_companion import (context as companion_context, relevant, opening_budget, client_budget,
                                         client_rebudget, client_size, fit_client, fit_opening_overflow)
         # Both budgets stop below a client's own cut-off; past it the client files the text away (#175).
@@ -2380,6 +2400,9 @@ def main(*, grant_origin=None, gate=None):
         own = raw_session if compacted else None
         full = opening or relevant(query)
         receipt = receipt_context(vault, state, learning_review=review, own=own) if full else ''
+        if full and not opening and _opening_holds(vault, state, harness, topic_session, receipt):
+            from beyin_v3_companion import recall_topic
+            full, receipt, query = False, '', recall_topic(query)  # only the notes about the subject are new
         if review and review['session'] not in (topic_session, session):
             with suppress(Exception):
                 from beyin_v3_dedupe import learning_delivered
