@@ -1,6 +1,7 @@
 """Unit tests for unified session checkpoint handoff (Issue #767)."""
 import unittest
 import tempfile
+import unicodedata
 import hashlib
 import json
 import re
@@ -1456,6 +1457,20 @@ class CheckpointTest(CheckpointFixture):
         }, harness='claude', session='tr-open')
         self.assertEqual(ok['steps']['card'], 'written')
         self.assertIn('OPEN_KIR_CANARY', self.card_text())
+
+    def test_any_spelling_of_a_private_note_is_withheld_and_its_dotless_twin_is_not(self):
+        from beyin_v3_checkpoint import _withheld_refs
+        vault = self.vault.resolve()
+        (vault / 'notes').mkdir(exist_ok=True)
+        for name in ('Sınav', 'İlaç', 'kır'):
+            (vault / f'notes/{name}.md').write_text('---\nvisibility: private\n---\nGizli.\n', encoding='utf-8')
+        (vault / 'proje').mkdir()
+        (vault / 'proje/kir.md').write_text('Açık.\n', encoding='utf-8')
+        withheld = ['[[SINAV]]', '[[sınav]]', '[[sinav#Konu|not]]', '[[notes/SINAV]]', 'notes/SINAV.md', './notes/sınav.md',
+                    'notes/sınav', str(vault / 'notes/sınav.md'), unicodedata.normalize('NFD', '[[İLAÇ]]'), '[[ILAÇ]]',
+                    'NOTES/ilaç.md', '[[kır]]']
+        shown = ['[[kir]]', '[[Kir]]', 'proje/kir.md', '[[yok]]', 'notes/kir-yok.md', 'https://ornek.com/kır']
+        self.assertEqual(_withheld_refs(vault, self.state, withheld + shown), withheld)
 
     def test_quickstart_checkpoint_example(self):
         quickstart = Path(__file__).resolve().parents[1] / "docs" / "v3" / "QUICKSTART.md"

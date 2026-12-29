@@ -617,10 +617,6 @@ def _cited_sources(request):
     return list(dict.fromkeys(ref.strip() for ref in named if isinstance(ref, str) and ref.strip()))
 
 
-def _fold_name(name):
-    return unicodedata.normalize("NFC", name).casefold().replace("i\u0307", "i")
-
-
 def _ref_paths(vault, ref):
     """Also check wikilinks, omitted extensions, anchors and Unicode aliases for privacy."""
     link = re.fullmatch(r"!?\[\[([^\]|#]+)[^\]]*\]\]", ref)
@@ -629,27 +625,17 @@ def _ref_paths(vault, ref):
     names += [name + ".md" for name in names if name and not name.casefold().endswith(".md")]
     names = [unicodedata.normalize(form, name) for name in names if name for form in ("NFC", "NFD")]
     found = [vault / name for name in dict.fromkeys(names) if (vault / name).is_file()]
-    if not found and link and "/" not in plain:  # Obsidian's short link: the name alone, in any folder
-        wanted = {_fold_name(name) for name in names}
-        for folder, folders, files in os.walk(vault):
+    if not found:
+        # Another spelling: the closest one there is. Obsidian's short link names a note in any folder.
+        from beyin_v3_index import dir_key
+        names = [str(Path("/", name)) if link else os.path.normpath(vault / name) for name in names]
+        files = []
+        for folder, folders, entries in os.walk(vault):
             folders[:] = [name for name in folders if not name.startswith(".")]
-            found += [Path(folder) / name for name in files if _fold_name(name) in wanted]
-    elif not found:
-        for name in dict.fromkeys(names):
-            parts = Path(name.replace("\\", "/")).parts
-            if not parts or Path(name).is_absolute() or ".." in parts:
-                continue
-            matches = [vault]
-            for part in parts:
-                wanted_part = _fold_name(part)
-                next_matches = []
-                for base in matches:
-                    with suppress(OSError):
-                        next_matches += [entry for entry in base.iterdir() if _fold_name(entry.name) == wanted_part]
-                matches = next_matches
-                if not matches:
-                    break
-            found += [path for path in matches if path.is_file()]
+            files += [os.path.join(folder, name) for name in entries]
+        for key in (lambda path: unicodedata.normalize("NFC", path).casefold(), dir_key):
+            wanted = tuple(map(key, names))
+            found = found or [Path(file) for file in files if key(file).endswith(wanted)]
     return [vault / ref, *found]
 
 
