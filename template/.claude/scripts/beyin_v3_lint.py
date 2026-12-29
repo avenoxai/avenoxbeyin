@@ -904,12 +904,15 @@ def _generate_moc(vault_root, target_folder, moc_filename):
     generated_block = "\n".join(generated_lines)
 
     if snapshot is not None:
-        newline = "\r\n" if "\r\n" in existing_text else "\n"
-        new_text = (existing_text[:region[0]] + generated_block.replace("\n", newline)
-                    + existing_text[region[1]:])
-        if new_text == existing_text:
+        start, end = region
+        block = existing_text[start:end]
+        if LINE_END_PATTERN.sub("\n", block) == generated_block:
             action_status = "unchanged"
         else:
+            # Follow the block's own first line ending. Only an inline marker pair needs the file's style.
+            first = LINE_END_PATTERN.search(block) or LINE_END_PATTERN.search(existing_text)
+            newline = first[0] if first else "\n"
+            new_text = existing_text[:start] + generated_block.replace("\n", newline) + existing_text[end:]
             _replace_if_unchanged(moc_path, bom + new_text.encode("utf-8"), identity)
             action_status = "updated"
     else:
