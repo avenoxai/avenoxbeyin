@@ -1010,15 +1010,18 @@ def _adjudicate_candidate(cand, state):
 
 
 def _deduplicate_candidates(candidates, state):
+    from repeat_review import phrase, terms
+
     seen, accepted = {}, {}
     for cand in sorted(candidates, key=lambda c: c["status"] != "accepted"):
         if cand["status"] == "rejected":
             continue
         events = frozenset(state.evidence[k]["text_hash"] for k in cand["source_ids"] if k in state.evidence)
-        # Match the action and scope distinguished by the publication queue.
-        # Two independent recommendations can rely on exactly the same passages.
+        # Keep the same exact object, verb, polarity and scope comparison as
+        # open cards in repeat_review. A shared source alone is insufficient.
+        objects, verbs, negative = terms(cand.get("action", ""))
         signature = (cand["kind"], _normalize_text(cand["target"]), events,
-                     _normalize_text(cand.get("action", "")), _normalize_text(cand.get("scope", "")))
+                     frozenset(objects), frozenset(verbs), negative, phrase(cand.get("scope", "")))
         key = cand["author"], signature
         if events and key in seen:
             cand["status"] = "rejected"
