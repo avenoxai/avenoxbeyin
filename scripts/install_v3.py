@@ -247,7 +247,7 @@ def managed_handler(handler, previous, kept=(), vault=None, foreign=None, resolv
     if not found and encoded:
         script = encoded_script(command)
         if script:
-            found = _runner(hook_words(script), vault, kept, resolve, legacy=False)
+            found = _runner(managed._command_words(command), vault, kept, resolve, legacy=False)
     if found and not found[1] and foreign is not None:
         foreign(found[0])
     return found is not None

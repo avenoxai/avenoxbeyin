@@ -578,13 +578,23 @@ def encoded_script(command):
         return ""
 
 
+_PS_QUOTES = "'‘’‚‛"
+
+
 def _command_words(text):
     """Handle PowerShell EncodedCommand before normalizing slashes."""
     script = encoded_script(text)
     if script is None:
         return hook_words(text)
     quoted = re.findall(r"'((?:[^']|'')*)'", script)
-    return [word.replace("''", "'").replace("\\", "/") for word in quoted] or script.replace("\\", "/").split()
+    if not quoted:
+        return script.replace("\\", "/").split()
+    words = []
+    for word in quoted:
+        for quote in _PS_QUOTES:
+            word = word.replace(quote * 2, quote)
+        words.append(word.replace("\\", "/"))
+    return words
 
 
 def hook_commands(argv, guard=False):
@@ -597,7 +607,7 @@ def hook_commands(argv, guard=False):
         posix = "test -f " + shlex.quote(portable_argv[1]) + " && exec " + posix + " ; exit 0"
     # EncodedCommand keeps cmd.exe from evaluating metacharacters in paths. PowerShell also treats
     # typographic quotes as delimiters.
-    quote_map = str.maketrans({quote: quote * 2 for quote in "'‘’‚‛"})
+    quote_map = str.maketrans({quote: quote * 2 for quote in _PS_QUOTES})
     script = "& " + " ".join("'" + str(value).translate(quote_map) + "'" for value in argv)
     script += "; exit $LASTEXITCODE"
     if guard:
