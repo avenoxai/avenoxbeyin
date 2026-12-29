@@ -128,6 +128,13 @@ class HeadingLinkTest(LintVault):
          '## Use `beyin lint`: v2.0!\n```md\n## Fenced heading\n```\n',
          ('[Kılavuz](b.md#use-beyin-lint-v20)', '[Komut](b.md#beyin-run)', '[Tekrar](b.md#use-beyin-lint-v20-1)'),
          ('[Eksik](b.md#use-beyin-lint-v20-2)', '[Çit içi](b.md#fenced-heading)', '[[b#use-beyin-lint-v20]]')),
+        ('başlık adresine bağlantının görünen metni girer',
+         '## [İlk](https://example.org/start) kurulum\n## İlk kurulum\n'
+         '## [`lint`](c.md) ile [hata](<c.md> "Bilgi") bul\n## `[örnek](yok.md)` kodu\n',
+         ('[İlk](b.md#ilk-kurulum)', '[Tekrar](b.md#ilk-kurulum-1)', '[Komut](b.md#lint-ile-hata-bul)',
+          '[Kod](b.md#örnekyokmd-kodu)'),
+         ('[Yanlış](b.md#ilkhttpsexampleorgstart-kurulum)', '[Fazla](b.md#ilk-kurulum-2)',
+          '[Örnek](b.md#örnek-kodu)')),
         ('Turkish letters in a slug', '## Şifre Yönetimi\n## İlk Kurulum\n## İlk Kurulum\n## IŞIK\n## Çıktı & Sonuç\n'
          '## Straße Guide\n## Strasse Guide\n',
          ('[Şifre](b.md#şifre-yönetimi)', '[İlk](b.md#i%CC%87lk-kurulum)', '[Alt](b.md#ilk-kurulum)',
