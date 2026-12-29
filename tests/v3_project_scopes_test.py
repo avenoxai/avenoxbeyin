@@ -608,6 +608,12 @@ class SharedOptionTest(InstalledVault):
         self.assertIn("--project", done.stderr)
         self.assertEqual(self.filesystem(), before)
 
+    def test_remove_with_matching_project_keeps_other_bindings(self):
+        self.scopes(True)
+        result = json.loads(self.accepted("remove", "--folder", FOLDER, "--project", PROJECT, "--json"))
+        self.assertEqual(result["folders"], {"Projeler/Kayip": "kayip"})
+        self.assertTrue(result["shared_unscoped"])
+
     def test_only_add_accepts_a_sharing_choice(self):
         self.assertIn('add only:', self.cli('--help', run=run_python).stdout)
         for shared in (False, True, None):
