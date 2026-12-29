@@ -44,7 +44,7 @@ PS_INDIREN = {'invoke-webrequest', 'iwr', 'invoke-restmethod', 'irm'}  # adsız 
 # tee, PowerShell'de Tee-Object'tir
 YAZAN = {'out-file', 'set-content', 'sc', 'add-content', 'ac', 'tee-object', 'new-item', 'ni'} | PS_INDIREN
 PS_YOL = ('-filepath', '-path', '-literalpath', '-outfile')
-PS_ANAHTAR = {'-append', '-asbytestream', '-confirm', '-force', '-noclobber', '-nonewline', '-passthru', '-usebasicparsing'}  # değer almaz
+PS_ANAHTAR = {'-append', '-asbytestream', '-confirm', '-force', '-noclobber', '-nonewline', '-passthru', '-usebasicparsing', '-whatif'}  # değer almaz
 GIT_DEGERLI = {'-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env'}
 # Sonlandırıcı her sözcük olabilir (<<\EOF, <<'SON-NOT'). Kapanış satırı ona eşittir; yalnız <<- baştaki sekmeleri atar.
 HEREDOC = re.compile(r"""^(?P<bas>[^\n]*?)(?<!<)<<(?!<)(?P<sekme>-)?[ \t]*"""
@@ -338,7 +338,7 @@ def yazma_hedefleri(ad, argumanlar):
     if ad in YAZAN:
         degerler, adsiz = ps_ayir(argumanlar)
         tur = degerler.get('-itemtype') or degerler.get('-type') or 'file'
-        if '-whatif' in degerler or tur.lower() != 'file':  # New-Item ile klasör ya da bağlantı
+        if degerler.get('-whatif', 'false').lower() in ('', '$true', '1') or tur.lower() != 'file':  # New-Item ile klasör ya da bağlantı
             return []
         yol = next((degerler[p] for p in PS_YOL if p in degerler), '' if ad in PS_INDIREN else ''.join(adsiz[:1]))
         return [os.path.join(y, degerler['-name']) if '-name' in degerler else y for y in yol.split(',')]

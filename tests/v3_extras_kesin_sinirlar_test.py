@@ -201,10 +201,15 @@ class KesinSinirlarTest(unittest.TestCase):
     def test_powershell_parameter_spellings(self):
         self.hepsi('no-code-in-vault', (
             'Set-Content -Path:a.py -Value x', 'Set-Content -Confirm:$false a.py x', 'Set-Content -Encoding:utf8 a.py x',
-            'Set-Content -Value "- madde" a.py', "'x' | Tee-Object -FilePath:a.py", 'Set-Content -Path:a.md,b.py -Value x'), arac='PowerShell')
+            'Set-Content -Value "- madde" a.py', "'x' | Tee-Object -FilePath:a.py", 'Set-Content -Path:a.md,b.py -Value x',
+            'Set-Content -Path a.py -Value x -WhatIf:$false', 'New-Item -Path app.py -ItemType File -WhatIf:$false',
+            'Out-File -FilePath app.py -WhatIf:$false', 'Set-Content -Path a.py -Value x -WhatIf:0',
+            'Set-Content -Path a.py -Value x -WhatIf:false'), arac='PowerShell')
         self.hepsi(None, (
             'Set-Content -Path:a.md -Value b.py', 'Set-Content -Value:b.py a.md', 'Set-Content -Path:', 'Set-Content -Value "- b.py" a.md',
-            'Set-Content -Encoding:utf8 a.md b.py', "'x' | Tee-Object -Variable:a.py", 'Set-Content -Path:a.py x -WhatIf'),
+            'Set-Content -Encoding:utf8 a.md b.py', "'x' | Tee-Object -Variable:a.py", 'Set-Content -Path:a.py x -WhatIf',
+            'Set-Content -WhatIf a.py x', 'Set-Content -Path a.py -Value x -WhatIf:$true',
+            'Set-Content -Path a.py -Value x -WhatIf:1'),
             arac='PowerShell')
 
     def test_powershell_new_item_and_aliases(self):
