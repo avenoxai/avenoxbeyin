@@ -56,6 +56,27 @@ class DailyLocalDayProjectionTest(unittest.TestCase):
         self.assertIn('## ' + LATE_UTC, view)  # the stamp itself stays as written
         outcomes = (self.vault / 'knowledge/v3/outcomes.md').read_text(encoding='utf-8')
         self.assertIn('- 2026-09-29: Late night outcome.', outcomes)
+    def test_web_receipts_start_at_the_first_local_midnight(self):
+        from beyin_v3_web import Core
+
+        class Noon(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2026, 9, 29, 12, tzinfo=tz)
+
+        # September 16 is the first of the 14 days on both machines.
+        self.receipt_file('early', '2026-09-15T21:30:00Z', 'Early')
+        self.receipt_file('late', '2026-09-16T04:30:00Z', 'Late')
+        self.receipt_file('current', '2026-09-29T09:00:00Z', 'Current')
+        self.engine.sync()
+        web = Core(self.vault, self.root / 'state')
+        for hours, expected in ((3, ['Current', 'Late', 'Early']), (-5, ['Current'])):
+            with self.subTest(hours=hours), self.zone(timezone(timedelta(hours=hours))), \
+                    patch.object(projections, 'datetime', Noon), patch('datetime.datetime', Noon):
+                result = web.receipts()
+                self.assertEqual([item['ozet'] for item in result['makbuzlar']], expected)
+                self.assertEqual(result['toplam'], len(expected))
+
     def test_untouched_utc_named_view_is_retired_so_no_outcome_is_listed_twice(self):
         self.receipt_file('ev-late', LATE_UTC, 'Late night outcome.')
         self.receipt_file('ev-noon', '2026-09-28T09:00:00+00:00', 'Noon outcome.')
