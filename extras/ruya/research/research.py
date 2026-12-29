@@ -1015,7 +1015,10 @@ def _deduplicate_candidates(candidates, state):
         if cand["status"] == "rejected":
             continue
         events = frozenset(state.evidence[k]["text_hash"] for k in cand["source_ids"] if k in state.evidence)
-        signature = cand["kind"], _normalize_text(cand["target"]), events
+        # Match the action and scope distinguished by the publication queue.
+        # Two independent recommendations can rely on exactly the same passages.
+        signature = (cand["kind"], _normalize_text(cand["target"]), events,
+                     _normalize_text(cand.get("action", "")), _normalize_text(cand.get("scope", "")))
         key = cand["author"], signature
         if events and key in seen:
             cand["status"] = "rejected"
