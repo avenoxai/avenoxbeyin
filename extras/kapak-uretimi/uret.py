@@ -1998,7 +1998,7 @@ def cmd_teslim(args):
         die('JPG dönüştürücü yok: ffmpeg kur (macOS\'ta sips de olur, ama saydam görseli düzleştiremez)')
     failed = 0
     for raw in args.idler:
-        rid = Path(raw).stem if raw.lower().endswith('.png') else raw
+        rid = raw[:-4] if raw.lower().endswith('.png') else raw
         if not rid or rid in ('.', '..') or any(c in rid for c in '/\\:'):
             print(f'  {raw}: HATA geçersiz ad: klasördeki dosyanın adını ver (örnek v01), yol değil')
             failed += 1

@@ -799,13 +799,22 @@ class ImageCheckTest(Base):
     def test_teslim_never_writes_outside_the_folder(self):
         folder = self.folder("a/b/set")
         self.file("a/outside.png", png_bytes(64, 36))
+        (folder / "outside.png").write_bytes(png_bytes(64, 36))
         with mock.patch.object(uret, "donusturucu", return_value=("ffmpeg", "ffmpeg")), \
                 mock.patch.object(uret, "jpg_yap", return_value=(True, "ffmpeg")) as convert:
-            code, out, _ = run_main(["teslim", str(folder), "../../outside", "..\\..\\outside"])
+            code, out, _ = run_main(["teslim", str(folder), "../../outside", "..\\..\\outside",
+                                     "../../outside.png", "..\\..\\outside.png", "other/outside.png", ".png"])
         self.assertEqual(code, 1, out)
-        self.assertIn("geçersiz ad", out)
+        self.assertEqual(out.count("geçersiz ad"), 6, out)
         convert.assert_not_called()
-        self.assertEqual([p.name for p in self.tmp.rglob("*") if p.is_file()], ["outside.png"])
+        self.assertEqual(sorted(p.name for p in self.tmp.rglob("*") if p.is_file()), ["outside.png", "outside.png"])
+        # Plain file name with .png/.PNG extension inside the target folder still works.
+        with mock.patch.object(uret, "donusturucu", return_value=("ffmpeg", "ffmpeg")), \
+                mock.patch.object(uret, "jpg_yap", side_effect=lambda src, dst, *a, **kw: (
+                    dst.parent.mkdir(parents=True, exist_ok=True) or dst.write_bytes(jpeg_header(1280, 720)) or True, "ffmpeg")):
+            code, out, _ = run_main(["teslim", str(folder), "outside.PNG"])
+        self.assertEqual(code, 0, out)
+        self.assertTrue((folder / "teslim/outside.jpg").is_file())
 
 if __name__ == "__main__":
     unittest.main()
