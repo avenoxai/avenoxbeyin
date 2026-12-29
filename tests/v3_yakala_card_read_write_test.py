@@ -277,3 +277,14 @@ class YakalaCardReadWriteTest(YakalaCase):
         self.assertIn('Kart islenirken degisti', rows[first.stem]['not'])
         self.assertEqual(first.read_bytes(), plain)
         self.assertEqual(yakala.find_card(self.vault, second.stem, self.state)['meta']['durum'], 'cikarildi')
+
+    def test_recapture_returns_posix_vault_path_matching_initial_capture(self):
+        first = yakala.capture(self.vault, url='https://example.com/yeni', why='ilk', state=self.state)
+        again = yakala.capture(self.vault, url='https://example.com/yeni', why='ikinci', state=self.state)
+        other = yakala.capture(self.vault, url='https://example.com/baska', why='farkli', state=self.state)
+        self.assertEqual(again['status'], 'mevcut_karta_eklendi')
+        self.assertEqual(again['path'], first['path'])
+        self.assertNotIn('\\', again['path'])
+        self.assertEqual(yakala._agent_parts(again['path']), again['path'].split('/'))
+        self.assertNotEqual(other['path'], first['path'])
+        self.assertNotIn('\\', other['path'])
