@@ -507,7 +507,10 @@ def make_hooks(vault, state=None, python=None, session_cwd=None, submission_cwd=
 
 def register(ctx, vault=None, state=None):
     vault = vault or os.environ.get("BEYIN_VAULT")
-    if not vault or not (Path(vault) / ".beyin-runtime.json").is_file():
+    if not vault:
+        return  # An unmounted or uninstalled vault must leave Hermes fully usable.
+    vault = Path(vault).expanduser()
+    if not (vault / ".beyin-runtime.json").is_file():
         return  # An unmounted or uninstalled vault must leave Hermes fully usable.
     try:
         cwd_reader = getattr(ctx, "session_cwd", None)
@@ -530,7 +533,7 @@ def plan_plugin(vault, state):
         '"""Hermes plugin shim for Beyin V3; the implementation lives in the vault."""\n'
         "import importlib.util, os\n"
         "from pathlib import Path\n\n"
-        f"VAULT = Path(os.environ.get('BEYIN_VAULT') or {str(vault)!r})\n\n\n"
+        f"VAULT = Path(os.environ.get('BEYIN_VAULT') or {str(vault)!r}).expanduser()\n\n\n"
         "def register(ctx):\n"
         "    module_path = VAULT / '.claude/scripts/beyin_v3_hermes.py'\n"
         "    if not module_path.is_file():\n"
