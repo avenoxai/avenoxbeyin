@@ -115,6 +115,18 @@ class FrontmatterTest(TriageCase):
 
 
 class ScanOrderTest(TriageCase):
+    def test_normalized_ties_keep_original_paths_and_same_file_topic_order(self):
+        for name in ('Ödev', 'O\u0308dev'):
+            items = [(None, {'path': f'tasks/{name}.md'}), (None, {'path': 'tasks/Plan.md'}),
+                     (self.now - 20 * 86400, {'path': 'tasks/A.md'}),
+                     (self.now - 30 * 86400, {'path': 'tasks/Z.md'})]
+            report = triage._stale_report(items, self.now, 14, 'tasks')
+            self.assertEqual([row['path'] for row in report['undated_tasks']], ['tasks/Plan.md', f'tasks/{name}.md'])
+            self.assertEqual([row['path'] for row in report['stale_tasks']], ['tasks/Z.md', 'tasks/A.md'])
+        topics = [(self.now - 20 * 86400, {'path': 'Threads.md', 'title': title}) for title in ('Z', 'A')]
+        report = triage._stale_report(topics, self.now, 14, 'threads')
+        self.assertEqual([row['title'] for row in report['stale_threads']], ['Z', 'A'])
+
     def test_equal_age_items_show_the_same_first_five_in_either_walk_order(self):
         walk = os.walk
 
