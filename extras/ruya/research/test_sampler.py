@@ -17,6 +17,15 @@ def _shares(report, field, *channels):
 
 
 class TestGardenSampler(unittest.TestCase):
+    def test_same_caption_does_not_merge_different_measurements(self):
+        rows = [_row("open", "Kuzey serası havalandırma kaydı 開始"),
+                _row("closed", "Kuzey serası havalandırma kaydı 停止")]
+        _, report, _ = select(rows, "2026-05-02")
+        self.assertEqual(report["signals"]["unique_events"], 2)
+        rows.append(dict(rows[0], id="duplicate"))
+        _, repeated, _ = select(rows, "2026-05-02")
+        self.assertEqual(repeated["signals"]["unique_events"], 2)
+
     def test_changed_cyrillic_paragraph_is_visible_in_history(self):
         before = _row("pump", "Насос работает нормально.")
         _, _, history = select([before], "2026-05-01")
