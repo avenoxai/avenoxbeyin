@@ -344,6 +344,7 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
     open_tasks, overdue_tasks = {}, {}
     incomplete = False
     is_form = getattr(beyin_v3, 'is_task_form', lambda record: False)  # an older core
+    archived = getattr(beyin_v3, 'is_archived_task', lambda record: False)
     for (payload,) in rows:
         try:
             record = json.loads(payload)
@@ -352,7 +353,7 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
         if not isinstance(record, dict):
             incomplete = True
             continue
-        if (record.get('id') in superseded or is_form(record) or not _trusted_record(record)
+        if (record.get('id') in superseded or is_form(record) or archived(record) or not _trusted_record(record)
                 or effective_visibility(record) not in ('public', 'internal')):
             continue
 
