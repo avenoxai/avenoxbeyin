@@ -721,6 +721,28 @@ class LaunchTest(unittest.TestCase):
         self.assertTrue(flags & 0x01000000 and flags & 0x08000000)  # BREAKAWAY_FROM_JOB, NO_WINDOW
         self.assertNotIn('start_new_session', self.popen.call_args.kwargs)
 
+    def test_windows_falls_back_without_breakaway_when_job_denies_it(self):
+        (self.vault / 'beyin.py').write_text('', encoding='utf-8')
+        system = types.SimpleNamespace(**{**vars(os), 'name': 'nt'})
+        started = unittest.mock.Mock()
+        popen = unittest.mock.Mock(side_effect=[PermissionError('job denies breakaway'), started])
+        with patch.object(hatirla, 'os', system), patch.object(hatirla.sys, 'platform', 'win32'):
+            self.assertIs(hatirla.launch(self.vault, self.state, popen=popen, return_process=True), started)
+        self.assertEqual(popen.call_count, 2)
+        first = popen.call_args_list[0].kwargs['creationflags']
+        second = popen.call_args_list[1].kwargs['creationflags']
+        self.assertTrue(first & 0x01000000 and first & 0x08000000)
+        self.assertFalse(second & 0x01000000)
+        self.assertTrue(second & 0x08000000)
+        # Negative controls: retry PermissionError and non-PermissionError fail cleanly without hanging.
+        for errors, expected_calls in (
+                ([PermissionError('breakaway'), PermissionError('still denied')], 2),
+                ([FileNotFoundError('missing python')], 1)):
+            failing = unittest.mock.Mock(side_effect=errors)
+            with patch.object(hatirla, 'os', system), patch.object(hatirla.sys, 'platform', 'win32'):
+                self.assertFalse(hatirla.launch(self.vault, self.state, popen=failing))
+            self.assertEqual(failing.call_count, expected_calls)
+
     def test_gui_reports_missing_or_unusable_tk(self):
         broken = types.SimpleNamespace(Tk=unittest.mock.Mock(side_effect=RuntimeError("init.tcl")), TclError=RuntimeError)
         for tk in (None, broken):

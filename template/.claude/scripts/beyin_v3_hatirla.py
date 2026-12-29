@@ -521,6 +521,14 @@ def launch(vault, state, popen=None, env=None, return_process=False):
         options['start_new_session'] = True
     try:
         proc = (popen or subprocess.Popen)(argv, **options)
+    except PermissionError:
+        if not (os.name == 'nt' and sys.platform == 'win32' and options.get('creationflags', 0) & 0x01000000):
+            return None if return_process else False
+        options['creationflags'] &= ~0x01000000  # this job cannot be left
+        try:
+            proc = (popen or subprocess.Popen)(argv, **options)
+        except OSError:
+            return None if return_process else False
     except OSError:
         return None if return_process else False
     return proc if return_process else True
