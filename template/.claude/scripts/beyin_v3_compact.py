@@ -953,7 +953,8 @@ def _line_starts(content, offsets):
 
 
 def _placeholder(item):
-    value = item.replace('İ', 'i').replace('I', 'i').replace('ı', 'i').lower().rstrip('.!?… ')
+    value = unicodedata.normalize('NFC', item)
+    value = value.replace('İ', 'i').replace('I', 'i').replace('ı', 'i').lower().rstrip('.!?… ')
     if value.startswith('(') and value.endswith(')'):
         value = value[1:-1].strip().rstrip('.!?… ')
     label = OPEN_PLACEHOLDER_LABEL.match(value)
