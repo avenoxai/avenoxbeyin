@@ -345,6 +345,49 @@ class CrossPlatformPinTest(InstalledCase):
         self.assertFalse(same({'state': str(self.root / 'moved-state'), 'schema': 1}))
         self.assertFalse(same({'schema': 1}))
 
+class OlderCliTest(InstalledCase):
+    """An interrupted update can leave this beyin.py beside the CLI of any older release: here one with the few names
+    that 3.8.1 had."""
+    CLI = '''
+import importlib.util, pathlib
+spec = importlib.util.spec_from_file_location('newer_cli', pathlib.Path(__file__).with_name('yeni_cli.py'))
+newer = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(newer)
+load_engine, resolve_state, default_state = newer.load_engine, newer.resolve_state, newer.default_state
+def parser():
+    return newer.parser()
+def main(argv=None):
+    return newer.main(argv)
+'''
+    def setUp(self):
+        super().setUp()
+        (self.vault / 'kahve.md').write_text('# Kahve\n\nOn beş gram.\n', encoding='utf-8')
+        self.beyin('sync')
+        cli = self.vault / '.claude/scripts/beyin_v3_cli.py'
+        cli.replace(cli.with_name('yeni_cli.py'))
+        cli.write_text(self.CLI, encoding='utf-8')
+    def refusal(self, *args):
+        done = run_here(self.vault / 'beyin.py', [*args, '--json'], self.vault, self.env)
+        self.assertEqual(done.returncode, 1, done.stdout)
+        return json.loads(done.stderr)
+    def test_the_older_cli_answers_the_commands_it_knows(self):
+        for args in (['doctor'], ['doctor', '--human'], ['context', 'kahve', '--human'], ['ara', 'kahve'], ['note-read', 'kahve.md']):
+            with self.subTest(args=args):
+                self.assertIn('kahve.md' if 'doctor' not in args else 'status', self.beyin(*args))
+    def test_recovery_works_with_the_state_it_is_given(self):
+        for args in (['recover'], ['durum']):
+            with self.subTest(args=args):
+                self.beyin('--state', str(self.state), *args)
+        self.assertIn('outside the vault', self.refusal('--state', str(self.vault / 'alt'), 'recover')['message'])
+        if os.name != 'nt':
+            self.assertIn('Windows drive', self.refusal('--state', 'C:/yok', 'recover')['message'])
+    def test_a_moved_vault_and_a_refused_write_are_named(self):
+        journal = self.state / 'update-journal.json'
+        journal.write_text(json.dumps({'vault': str(self.root / 'eski'), 'operations': []}), encoding='utf-8')
+        self.assertIn('belongs to another vault', self.refusal('recover')['message'])
+        journal.write_text('{', encoding='utf-8')
+        self.assertIn('error', self.refusal('recover'))
+
 class DoctorEnvOverridesTest(InstalledCase):
     """#961: report only allowlisted toggles."""
     def setUp(self):

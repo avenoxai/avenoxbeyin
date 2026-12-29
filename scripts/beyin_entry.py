@@ -965,11 +965,11 @@ def main(argv=None):
         error = {'error': type(exc).__name__, 'message': str(exc)}
         if command in ('receipt-forget-preview', 'receipt-forget'):
             error = {'error': 'PreviewError', 'message': 'Could not load local receipt preview configuration'}
-        elif cli and state is not None and str(exc).startswith(MOVED_VAULT_ERRORS):
+        elif state is not None and str(exc).startswith(MOVED_VAULT_ERRORS) and hasattr(cli, 'moved_vault_hint'):
             hint = cli.moved_vault_hint(state, vault)
             if not str(exc).startswith('backup') or 'Eski yol: ' + str(vault) + '\n' not in hint:
                 error['hint'] = hint  # records bound here with only an older backup elsewhere have no such way out
-        elif cli and state is not None and cli.state_write_refused(exc, state):
+        elif state is not None and hasattr(cli, 'state_write_refused') and cli.state_write_refused(exc, state):
             error['hint'] = cli.STATE_WRITE_REFUSED_HINT  # update, rollback and the other commands that never reach the CLI
         for key, value in explain_file(exc, vault).items():
             error.setdefault(key, value)
