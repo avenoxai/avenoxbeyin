@@ -310,16 +310,16 @@ _ENV_REFERENCE = _pattern(
     r"""|(?:\w+\.)*(?i:env|environ|getenv|getenvironmentvariable)(?:\.(?:get|fetch))?(?:\.""" + _ENV_NAME +
     r"""|[\[(]\\{0,8}["']""" + _ENV_NAME + r"""\\{0,8}["'][\])])!?)"""
     r"""[.,;:)\]}"'\\]*""")
-_ENV_DEFAULT = _pattern(_SPACE + r"*(?:\|\||[?+]|(?:\|" + _SPACE + r"*default|or|if)\b)")
-# getenv("NAME", "") and process.env.NAME || "": the value beside the variable is empty.
-_ENV_EMPTY = _pattern(_SPACE + r"*(?:,|\|\||\?\?|or\b)" + _SPACE + r"""*(?:(\\{0,8}["'])\1|None\b|null\b)""")
+_ENV_DEFAULT = _pattern(_SPACE + r"""*(?:\|\||[?+]|\{ ?["']|(?:\|""" + _SPACE + r"*default|or|if)\b)")
+# getenv("NAME", "") and process.env.NAME || "": the value beside the variable is empty. Another one can follow it.
+_ENV_EMPTY = _pattern(_SPACE + r"*(?:,|\|\||\?\?|or\b)" + _SPACE + r"""*(?:(\\{0,8}["'])\1|None\b|null\b)"""
+                      r"""(?:[)\]}"'\\]|\.\w+\(|\s+(?=or\b|\|\||\?))*""")
 
 
 def _is_prose_token(match):
     value = match.group("value")
     line, empty = _own_line(value), _ENV_EMPTY.match(match.string, match.end())
-    if _ENV_REFERENCE.fullmatch(line + ")" if empty else line) and (
-            empty or not _ENV_DEFAULT.match(match.string, match.end())):
+    if _ENV_REFERENCE.fullmatch(line + ")" if empty else line) and not _ENV_DEFAULT.match(match.string, (empty or match).end()):
         return True
     if (_is_user_name(match, value) or match.re.pattern == _UNDERSCORE_SOURCE and
             (_is_masked(value) or _is_template(value.strip("\\" + _VALUE_MARKS).rstrip('.,;:!?)')))):
