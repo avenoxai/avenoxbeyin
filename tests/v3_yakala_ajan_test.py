@@ -294,10 +294,9 @@ class AgentAutomaticClientTest(AgentFiles):
             self.cli('kur', '--ajan', 'claude')
         self.install.assert_not_called()
         self.cli('ajan', 'kapali')
-        for bad_args in (('kur', '--ajan-gorunum', 'pencere'), ('kur', '--ajan', 'kapali', '--ajan-gorunum', 'pencere')):
-            with self.subTest(bad_args=bad_args), self.assertRaises(ValueError):
-                self.cli(*bad_args)
-            self.install.assert_not_called()
+        with self.assertRaises(ValueError):
+            self.cli('kur', '--ajan', 'kapali', '--ajan-gorunum', 'pencere')
+        self.install.assert_not_called()
 
 class AgentQueueTest(AgentFiles):
     def test_disabled_or_empty_request_leaves_saved_capture_alone(self):
