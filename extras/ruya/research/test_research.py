@@ -223,6 +223,19 @@ class ResearchLibraryTests(unittest.TestCase):
                               [first["action"], second["action"]])
         self.assertFalse(result["rejected"])
 
+    def test_two_readers_merge_identical_actions_only_in_the_same_scope(self):
+        first = _candidate("first", "link", self.sources, target_id="ev_s2", scope="Birinci sera")
+        for scope, count in (("İkinci sera", 2), ("birinci   sera", 1)):
+            with self.subTest(scope=scope):
+                second = dict(first, local_id="second", scope=scope)
+                result = self.rehearse(
+                    [reply("candidates", [first]), reply("verdicts", [
+                        _verdict("researcher_b:second", "approve", "Denetlendi.")])],
+                    [reply("candidates", [second]), reply("verdicts", [
+                        _verdict("researcher_a:first", "approve", "Denetlendi.")])])
+                self.assertEqual(len(result["cards"]), count)
+                self.assertFalse(result["rejected"])
+
     def test_unapproved_duplicate_does_not_suppress_approved_candidate(self):
         state = self.state()
         for chunk in self.seed:
