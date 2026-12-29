@@ -93,8 +93,8 @@ _RE_DATE_TIME = re.compile(
     r")\b"
 )
 _RE_BLANK_LINES = re.compile(r"\n\s*\n+")
-# Keep Unicode letters and numbers; underscores still separate words.
-_RE_WORD = re.compile(r"[^\W_]+")
+# Letters and digits of every alphabet; the minus of a measurement counts as a word.
+_RE_WORD = re.compile(r"(?<!\w)-(?=\d)|[^\W_]+")
 
 _MAX_TOKENS_PER_ROW = 48
 _MAX_PARA_MERGE_FREQ = 32
@@ -147,13 +147,7 @@ def _normalize_paragraph(para: str) -> tuple[str, list[str]]:
     lowered = _tr_lower(para)
     no_labels = _RE_TIME_LABEL.sub(" ", lowered)
     no_times = _RE_DATE_TIME.sub(" ", no_labels)
-    words = _RE_WORD.findall(no_times)
-    # Preserve a unary minus in the fingerprint, without adding a
-    # shared keyword to every cold reading or splitting hyphenated IDs.
-    if "-" in no_times or "−" in no_times:
-        signed = re.sub(r"(?<!\w)[-−](?=\d)", " eksi ", no_times)
-        if signed != no_times:
-            return " ".join(_RE_WORD.findall(signed)), words
+    words = _RE_WORD.findall(no_times.replace("−", "-"))
     return " ".join(words), words
 
 
