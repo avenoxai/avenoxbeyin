@@ -1502,16 +1502,18 @@ def _redact_secrets(text, literals, preserve_status, collect=None, *, prepared=N
     if basic_spans:
         result, matches = _restore_original(result, basic_spans, collect)
         count += matches
-    literal_probe, spans = basic if not basic_spans else None, []
+    literal_probe, literal_readings, spans = basic if not basic_spans else None, None, []
     for literal in literals:
         normalized = _without_format(literal, kept=kept)
         if (len(normalized) >= 4 and '[REDACTED]' not in normalized
                 and normalized not in '[REDACTED]'):
             if literal_probe is None:
                 literal_probe = _prepare(result, kept)
+            if literal_readings is None:
+                literal_readings = tuple(_readings(result, literal_probe))
             # The literal as written too: its last letter may stand before a mark in the text.
             pattern = re.compile(re.escape(normalized) + '|' + re.escape(literal))
-            for reading, positions in _readings(result, literal_probe):
+            for reading, positions in literal_readings:
                 spans += _token_spans(reading, positions, (pattern,))
         else:
             # Unsafe normalized values must retain only their original exact match.

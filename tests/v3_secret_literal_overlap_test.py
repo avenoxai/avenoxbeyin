@@ -1,6 +1,7 @@
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -63,6 +64,17 @@ class SecretLiteralOverlapTest(unittest.TestCase):
             out, count = secrets.redact(prose, state)
             self.assertEqual(out, prose)
             self.assertEqual(count, 0)
+
+    def test_custom_literals_compute_readings_once(self):
+        with tempfile.TemporaryDirectory() as state:
+            (Path(state) / "secret-patterns.txt").write_text(
+                "\n".join(f"custom_secret_{i:03d}" for i in range(10)) + "\n",
+                encoding="utf-8",
+            )
+            with patch.object(secrets, "_readings", wraps=secrets._readings) as readings:
+                out, count = secrets.redact("Merhaba dünya, custom_secret_003 burada.", state)
+            self.assertEqual((out, count), ("Merhaba dünya, [REDACTED] burada.", 1))
+            self.assertLessEqual(readings.call_count, 3)
 
 
 if __name__ == "__main__":
