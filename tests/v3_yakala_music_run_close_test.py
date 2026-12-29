@@ -1,40 +1,39 @@
-from pathlib import Path
-from types import SimpleNamespace
-import threading
+"""A music helper that leaves something behind never holds the tool call: not a descendant with the inherited
+output, not an input that nobody reads."""
+import sys
+import tempfile
+import time
 import unittest
-from unittest.mock import Mock, patch
 
-from v3_yakala_helpers import yakala
+from v3_yakala_helpers import YakalaCase, yakala
 
-class TestAgentMusicRunStreamClose(unittest.TestCase):
-    def test_only_finished_streams_are_closed(self):
-        class Worker(threading.Thread):
-            def join(self, timeout=None):
-                super().join(min(timeout, 0.05) if timeout else timeout)
+CHILD = 'import time; time.sleep(60)'
 
-        for blocked in ('stdin', 'stdout'):
-            entered, release = threading.Event(), threading.Event()
-            def wait(*args):
-                entered.set()
-                release.wait(10)
-                return b''
+class MusicHelperTest(YakalaCase):
+    def setUp(self):  # Windows holds the folder of a helper that was just ended for some milliseconds more
+        self.make_vault(tempfile.TemporaryDirectory(prefix='yakala-', ignore_cleanup_errors=True))
 
-            proc = Mock(returncode=0)
-            proc.poll.return_value = 0
-            proc.stdout.read1.return_value = b''
-            stream = getattr(proc, blocked)
-            (stream.read1 if blocked == 'stdout' else stream.write).side_effect = wait
-            with self.subTest(blocked=blocked), patch.object(yakala.subprocess, 'Popen', return_value=proc), \
-                    patch.object(yakala, 'threading', SimpleNamespace(Thread=Worker, Event=threading.Event)):
-                try:
-                    def run():
-                        yakala._agent_music_run(['tool'], Path.cwd(), timeout=1, limit=1024, input_bytes=b'abc')
-                    if blocked == 'stdout':
-                        self.assertRaises(ValueError, run)
-                    else:
-                        run()
-                        proc.stdout.close.assert_called_once()
-                    self.assertTrue(entered.is_set())
-                    stream.close.assert_not_called()
-                finally:
-                    release.set()
+    def run_helper(self, code, **options):
+        started = time.monotonic()
+        output = yakala._agent_music_run([sys.executable, '-I', '-c', code, CHILD], self.root, timeout=30, limit=1024, **options)
+        self.assertLess(time.monotonic() - started, 25)
+        return output
+
+    def test_a_descendant_that_keeps_the_output_open_does_not_hold_the_call(self):
+        code = ('import os, subprocess, sys; os.write(1, b"ses"); '
+                'subprocess.Popen([sys.executable, "-I", "-c", sys.argv[1]], stdin=subprocess.DEVNULL)')
+        self.assertEqual(self.run_helper(code), b'ses')
+
+    def test_the_input_arrives_whole_and_may_be_left_unread(self):
+        sample = bytes(range(256)) * 4096
+        self.assertEqual(self.run_helper('import sys; print(len(sys.stdin.buffer.read()), end="")', input_bytes=sample), b'1048576')
+        self.assertEqual(self.run_helper('print("tamam", end="")', input_bytes=sample), b'tamam')
+
+    def test_a_flood_a_failure_and_a_late_helper_are_refused(self):
+        for code, error, timeout in (('import os; os.write(1, b"x" * 4096)', TimeoutError, 30),
+                                     ('raise SystemExit(3)', ValueError, 30), (CHILD, TimeoutError, 0.3)):
+            with self.subTest(code=code), self.assertRaises(error):
+                yakala._agent_music_run([sys.executable, '-I', '-c', code], self.root, timeout, 1024)
+
+if __name__ == '__main__':
+    unittest.main()

@@ -233,6 +233,17 @@ class TaskTest(TriageCase):
                     self.assertEqual(titles(), [expected])
                     path.unlink()
 
+    def test_a_key_in_the_title_of_a_task_is_masked_as_in_context(self):
+        key = 'gh' + 'p_' + 'A1b2' * 9
+        task = '---\n{}status: active\nupdated_at: 2026-09-17\n---\n# Modem ' + key + '\n'
+        self.note('tasks/a.md', task.format('title: Kira ' + key + '\n'))
+        self.note('tasks/b.md', task.format(''))
+        self.assertEqual(self.stale_titles(), ['Kira ' + key, 'Modem ' + key])
+        self.note('.beyin-preferences.json', '{"secret_filter": true}')
+        self.assertEqual(self.stale_titles(), ['Kira [REDACTED]', 'Modem [REDACTED]'])
+        (self.state / 'secret-patterns.txt').write_text('abc\n', encoding='utf-8')  # too short: refused
+        self.assertEqual((self.stale_titles(), self.tasks()['status']), (['a', 'b'], 'partial'))
+
     def test_the_heading_of_a_utf16_task_is_not_read(self):
         # Its `tags: [gizli]` cannot be read either, so the heading must not become text by dropping its NULs.
         self.note('tasks/T2.md', '---\ntags: [gizli]\n---\n\n# Ayse maas zammi\n', encoding='utf-16')

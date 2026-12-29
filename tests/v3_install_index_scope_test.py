@@ -59,7 +59,7 @@ class SensitiveFoldersTest(unittest.TestCase):
         self.assertNotIn('sensitive_review', beyin_v3_index.doctor(state, None, sources))
 
 HOSTILE_NAMES = ('Tax $(touch pwned)', 'Wallet `id`', 'My "Finance" $HOME', "Taha's Vault", '-Wallet',
-                 'Finance ’25', 'Wallet; rm -rf x', 'Banka & Kart', 'Cüzdan *')
+                 'Finance ’25', 'Wallet; rm -rf x', 'Banka & Kart', 'Cüzdan *', 'Finance\u2028Eski')
 _SINGLE_QUOTES = "'\u2018\u2019\u201a\u201b"
 
 def powershell_words(command):

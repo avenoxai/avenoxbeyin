@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from datetime import date, datetime
 import functools
@@ -92,10 +92,8 @@ def _privacy_name(key):
 
 def _is_privacy_truthy(value):
     """True unless the flag is missing or an explicit no; unknown values fail closed (#963)."""
-    if value is None or value is False:
+    if value is None:
         return False
-    if value is True:
-        return True
     if isinstance(value, (int, float)):
         return value != 0
     if isinstance(value, str):
@@ -303,9 +301,7 @@ def _trust_variant(entries):
         if folded in ("trust", "status", "durum", "kind"):
             if any(_marker(item) == "untrusted" for item in _trust_items(value)):
                 return key
-            if folded == "trust" and _trust_denied(value):
-                return key
-        elif folded == "trusted" and _trust_denied(value):
+        if folded in ("trust", "trusted") and _trust_denied(value):
             return key
         elif folded == "untrusted" and _is_privacy_truthy(value):
             return key
@@ -395,43 +391,11 @@ def default_state(vault: Path) -> Path:
     return base / "beyin-v3" / key
 
 
-def _is_absolute_cross_platform(raw: str) -> bool:
-    """True if a path is absolute on any supported platform (Windows or POSIX)."""
-    return bool(re.match(r"^([A-Za-z]:[/\\]|[/\\])", raw))
-
-
-def _resolve_state_path(pinned: Path) -> Path:
-    """Validate a pin even when non-strict realpath suppresses invalid-path errors."""
-    if "\0" in str(pinned):
-        raise ValueError("embedded null character in state path")
-    resolved = Path(pinned).expanduser().resolve()
-    try:
-        resolved.stat()
-    except FileNotFoundError:
-        pass  # A valid state directory may not have been created yet.
-    return resolved
-
-
-def _relative_on_posix(pinned: Path) -> bool:
-    try:
-        return os.name != "nt" and not Path(pinned).expanduser().is_absolute()
-    except RuntimeError:  # "~name" of an unknown user
-        return True
-
-
 def resolve_state(vault: Path, pinned: Path) -> Path:
     """Resolve a foreign OS/user's conventional default; preserve custom and local pins."""
     expected = default_state(vault).resolve()
     raw = str(pinned)
-    if not raw.strip() or _relative_on_posix(pinned):
-        return expected
-    if _in_package_container(raw):
-        try:
-            resolved = _resolve_state_path(pinned)
-            if _is_absolute_cross_platform(str(resolved)):
-                return resolved
-        except (OSError, ValueError, RuntimeError):
-            pass
+    if not raw.strip() or "\0" in raw:
         return expected
     portable = raw.replace("\\", "/")
     conventional = re.fullmatch(
@@ -442,13 +406,14 @@ def resolve_state(vault: Path, pinned: Path) -> Path:
     if conventional and portable.rsplit("/", 1)[0].casefold() != local_parent:
         return expected
     try:
-        resolved = _resolve_state_path(pinned)
+        path = Path(pinned).expanduser()
+        if not path.is_absolute() and (os.name != "nt" or raw.startswith(("/", "\\")) and not _in_package_container(raw)):
+            return expected
+        resolved = path.resolve()
+        with suppress(FileNotFoundError):  # The state directory may be new.
+            resolved.stat()
     except (OSError, ValueError, RuntimeError):
         return expected
-
-    if not Path(pinned).expanduser().is_absolute():
-        if re.match(r"^[A-Za-z]:[/\\]", raw) or (sys.platform == "win32" and raw.startswith(("/", "\\"))):
-            return expected
     return resolved
 
 
@@ -616,8 +581,6 @@ def _untrusted_canonical(record):
 
 def _untrusted(record):
     """Untrusted in any spelling; also fails closed on rows indexed before the trust normalizer."""
-    if _untrusted_canonical(record):
-        return True
     if _trust_variant([(key, record[key]) for key in _gate_keys(tuple(record), _TRUST_GATE_KEYS)]) is not None:
         return True
     return _web_clipper_card(record)
@@ -690,6 +653,16 @@ def unread_due_date(record):
 
 def _is_open_task(record):
     return _is_task(record) and _status_word(record) in OPEN_TASK_STATUSES
+
+
+_TEMPLATE_FOLDER = _pattern(r'[\W\d_]*(?:templates?|sablon(?:lar)?)')
+
+
+def is_task_form(record):
+    """`📋 Templates/Görev.md` is copied for each new task and is no open work itself. A task there with a day is."""
+    folder, slash, _ = str(record.get("source") or "").partition("/")
+    return bool(slash and _is_task(record) and _TEMPLATE_FOLDER.fullmatch(sensitive_fold(folder))
+                and not iso_date_text(record.get("due_at") or record.get("due")))
 
 
 def is_due_task(record, today=None):
@@ -1053,6 +1026,8 @@ _VOWEL_LOSS = {
     "ismi": "isim", "ismin": "isim", "isme": "isim", "akli": "akil", "aklin": "akil",
     "akla": "akil", "agzi": "agiz", "agzin": "agiz", "agza": "agiz", "oglu": "ogul",
     "oglun": "ogul", "omru": "omur", "omrun": "omur", "emri": "emir", "emrin": "emir",
+    "izni": "izin", "iznin": "izin", "iznim": "izin", "izne": "izin", "hacm": "hacim", "nakl": "nakil",
+    "vakf": "vakif", "kesf": "kesif", "omzu": "omuz", "omzun": "omuz", "omzum": "omuz", "omza": "omuz",
 }
 # Only the suffix distinguishes devri from devre and devrim.
 _VOWEL_LOSS_AFTER = {
@@ -1872,6 +1847,20 @@ def stored_record(payload):
     return record
 
 
+def _stored_spelling(root, relative):
+    """`relative` as the disk spells it. A name from macOS can hold `ş` as two characters; a person or an agent
+    types one, and only macOS opens the file for both. Unchanged when there is no such name, or two that look the same."""
+    found = root
+    try:
+        for part in relative.split("/"):
+            form = unicodedata.normalize("NFC", part)
+            name, = (name for name in os.listdir(found) if unicodedata.normalize("NFC", name) == form)
+            found = found / name
+    except (OSError, ValueError):
+        return relative
+    return found.relative_to(root).as_posix()
+
+
 class MemoryStore:
     def __init__(self, state_dir, vault_root, read_only=False, busy_timeout=10):
         self.read_only = bool(read_only)
@@ -2019,8 +2008,8 @@ class MemoryStore:
             return record
         return screen
 
-    def _source(self, value, *, _resolved=None):
-        """The canonical vault-relative name."""
+    def _source(self, value, *, _resolved=None, _indexed=False):
+        """The canonical vault-relative name. `_indexed`: it comes from the index, which already spells it as the disk does."""
         if not isinstance(value, str) or not value:
             raise ValueError("source must be an existing vault-relative file")
         # Canonical POSIX paths can skip parsing. Always verify the target below.
@@ -2046,6 +2035,8 @@ class MemoryStore:
         if target is None:
             target = path.resolve()
         if not target.is_relative_to(self.vault_root) or not target.is_file():
+            if not (_indexed or relative.isascii()) and (stored := _stored_spelling(self.vault_root, relative)) != relative:
+                return self._source(stored)
             raise ValueError("source missing or outside vault")
         if inside_nested_checkout(self.vault_root, target):
             raise ValueError("source belongs to a nested Git repository")
@@ -2205,19 +2196,28 @@ class MemoryStore:
     def _hidden_since(self, source, allowed):
         """An unreadable or duplicate-id source may have become private since the last indexed snapshot."""
         from beyin_v3_sync import _marks_private, note_text, raw_header_hides
-        try:
-            raw = (self.vault_root / self._source(source)).read_bytes()
-        except (ValueError, OSError):
-            return self._in_sensitive_folder(source)  # moved there; a deleted note keeps its audit trail
-        return raw_header_hides(raw, allowed, trust=True) or _marks_private(note_text(raw))
 
-    def _in_sensitive_folder(self, source):
+        def hides(path):
+            raw = Path(path).read_bytes()
+            return raw_header_hides(raw, allowed, trust=True) or _marks_private(note_text(raw))
+        try:
+            return hides(self.vault_root / self._source(source))
+        except (ValueError, OSError):
+            return self._moved_out_of_sight(source, hides)  # a deleted note keeps its audit trail
+
+    def _moved_out_of_sight(self, source, hides):
+        """The file now lies in a sensitive folder, or somewhere else with a header that hides it."""
         from beyin_v3_source_paths import EXCLUDED_DIRS
         name = posixpath.basename(source)
         for folder, folders, files in os.walk(self.vault_root):
             folders[:] = [f for f in folders if not f.startswith(".") and f.casefold() not in EXCLUDED_DIRS]
-            if name in files and sensitive_source(os.path.join(os.path.relpath(folder, self.vault_root), name)):
-                return True
+            if name in files:
+                moved = os.path.join(folder, name)
+                try:
+                    if sensitive_source(os.path.relpath(moved, self.vault_root)) or hides(moved):
+                        return True
+                except OSError:
+                    return True
         return False
 
     def submit_receipt(self, event_id, summary, refs, harness, links=None):
@@ -2268,7 +2268,8 @@ class MemoryStore:
         records, allowed = self._records(), _allowed_statuses(("active", "waiting", "inbox"))
         records = [r for r in records if r.get("id")]  # an odd row costs only itself
         superseded = self._superseded_ids(records)
-        records = [r for r in records if r["id"] not in superseded and (_status_allowed(r, allowed) or _is_open_task(r)) and (
+        records = [r for r in records if r["id"] not in superseded and not is_task_form(r) and (
+            _status_allowed(r, allowed) or _is_open_task(r)) and (
             plain_notes or r.get("updated_at") or r.get("status") or _is_task(r) or r.get("kind", "note") != "note")]
         records.sort(key=lambda r: (str(r.get("updated_at") or ""), r["id"]), reverse=True)
         due = [r for r in records if is_due_task(r, today)]
@@ -2361,9 +2362,7 @@ class MemoryStore:
             "requested_sources": list(source_names), "missing_sources": missing,
             "stale_excluded": stale_count, "truncated": False})
         result.sources = verified  # the exact bytes that passed the gate, for a caller that needs more than the text
-        empty = json.loads(json.dumps(result))
-        for record in empty["records"]:
-            record["text"] = ""
+        empty = dict(result, records=[dict(record, text="") for record in chosen])
         available = budget_chars - len(_json(empty))
         if available < 0:
             return {"records": [], "citations": [], "requested_sources": list(source_names),
@@ -2392,7 +2391,6 @@ class MemoryStore:
                 result["truncated"] = True
         prefix, suffix, middle = marker + "\n", "\n" + marker, "\n" + marker + "\n"
         while any(record["text"] for record in chosen):
-            # Remove the JSON escape overhead in one cut.
             # JSON escapes can still overflow; cut the whole excess at once. One character
             # per pass re-serialized the result for every newline of a long record (#374).
             over = len(_json(result)) - budget_chars
@@ -2496,7 +2494,7 @@ class MemoryStore:
                     continue
             try:
                 source = record["source"]
-                self._source(source)
+                self._source(source, _indexed=True)
                 check_link(source)
                 path = self.vault_root / source
                 if remaining is None:
@@ -2672,7 +2670,7 @@ def _clip_to(record, citation, room, query=None, project=None):
     remaining = room - len(_json(clipped)) - len(_json(citation))
     span = _locate_matching_passage(text, query, project, reach=remaining * 9 // 10)
     low, high = 0, min(len(text), remaining)
-    best = None
+    best = ""  # Admission reserved at least the marker and the minimum excerpt.
     while low <= high:
         length = (low + high) // 2
         start = 0
@@ -2689,9 +2687,8 @@ def _clip_to(record, citation, room, query=None, project=None):
             best, low = window, length + 1
         else:
             high = length - 1
-    if best is not None:
-        clipped["text"] = best + CONTEXT_MARKER
-        return clipped
+    clipped["text"] = best + CONTEXT_MARKER
+    return clipped
 
 
 def _clipped_size(item, chars):
@@ -2729,7 +2726,7 @@ _TAG_LINE = _pattern(r"#[^\s#]+(?:\s+#[^\s#]+)*")
 
 def _naming_lines(text):
     """Stripped lines of a note body that can name it: not blank, not only tags."""
-    for line in text.splitlines():
+    for line in text.removeprefix('\ufeff').splitlines():  # a note without a header keeps the BOM of its file
         line = line.strip()
         if line and not _TAG_LINE.fullmatch(line):
             yield line
@@ -2944,9 +2941,6 @@ def pack_context(records, limit=5, budget_chars=8000, stale_count=0, query=None,
         if size > room:
             wording = query[record["id"]] if isinstance(query, dict) else query
             record = _clip_to(record, citation, room, query=wording, project=project)
-            if record is None:  # unreachable while room >= floor; never overspend
-                carry = room
-                continue
             size = len(_json(record)) + len(_json(citation))
         carry = room - size
         selected.append(record)
@@ -2970,13 +2964,10 @@ def pack_context(records, limit=5, budget_chars=8000, stale_count=0, query=None,
 def pack_widened(records, wider, limit=5, budget_chars=8000, stale_count=0, *,
                  query=None, project=None, share="top", scores=None, list_mode=False):
     """Spend leftover room on complete alternatives in rank order. Retain originals for later repacking."""
-    if type(list_mode) is not bool:
-        raise ValueError("invalid budget")
-    if list_mode:
-        return pack_list_context(records, limit=limit, budget_chars=budget_chars, stale_count=stale_count,
-                                 query=query, project=project)
     packed = pack_context(records, limit, budget_chars, stale_count, query=query, project=project,
-                          share=share, scores=scores)
+                          share=share, scores=scores, list_mode=list_mode)
+    if list_mode:
+        return packed
     widened, spare, chosen = False, budget_chars - packed["used_chars"], list(records)
     whole = {r["id"] for r, s in zip(packed["records"], packed.sources) if r["text"] == s["text"]}
     for position, record in enumerate(records):

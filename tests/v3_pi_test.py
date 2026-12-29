@@ -27,7 +27,8 @@ const pi = {
 }
 const mod = await import(pathToFileURL(process.env.PLUGIN_PATH).href)
 mod.default(pi)
-const ctx = { cwd: process.env.PI_CWD, sessionManager: { getSessionId: () => process.env.PI_SESSION || "pi-1" } }
+const ctx = { cwd: process.env.PI_CWD, hasUI: process.env.PI_PRINT !== "1",
+  sessionManager: { getSessionId: () => process.env.PI_SESSION || "pi-1" } }
 const result = { keys: Object.keys(handlers).sort(), flags: registered }
 const steps = JSON.parse(process.env.PI_STEPS || "[]")
 result.outputs = []
@@ -510,6 +511,15 @@ class PiHarnessTest(unittest.TestCase):
         self.assertEqual({e['harness'] for e in events}, {'pi'})
         self.assertNotIn('klima kargo DHL', json.dumps(events))
         self.assertNotIn('PRIVATE_PI_SENTINEL', json.dumps(result))
+
+    @unittest.skipUnless(BUN, 'bun is required to execute the generated Pi extension')
+    def test_print_mode_shows_only_the_last_message_so_it_is_asked_for_the_full_answer(self):
+        steps = [dict(event='tool_result', payload=dict(toolName='edit', input={'path': 'notes/klima.md'})),
+                 dict(event='agent_before_settle', payload=dict(outcome='completed', entries=[]))]
+        for printed, closing in (('1', 'end with your full answer'), ('', 'do not write that answer again')):
+            with self.subTest(printed=printed):
+                output = self.drive(steps, PI_PRINT=printed, PI_SESSION='pi-print' + printed)['outputs'][1]
+                self.assertIn(closing, output['entries'][-1]['content'])
 
     @unittest.skipUnless(BUN, 'bun is required to execute the generated Pi extension')
     def test_editor_hygiene_notice_reaches_model_without_losing_tool_output(self):

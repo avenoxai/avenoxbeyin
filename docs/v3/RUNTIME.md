@@ -23,6 +23,7 @@ python3 beyin.py moc --folder notes/kariyer
 
 - Ad, tür, yaşam döngüsü, kural dosyası, not kökleri ve kurulum durumu kasa kökündeki `.beyin-workspaces.json` dosyasındadır. Klasör bağlantıları `.beyin-projects.json` içindeki `folders` haritasında kalır; kaynaklar her okumada bu haritadan türetilir. Kaydı olmayan projeler `registered: false` ile listelenir. Bozuk ya da daha yeni şemalı kayıt dosyası değiştirilmez.
 - `provision <id>` klasörleri, `Kurallar.md` ve `MOC.md` şablonlarını oluşturur, klasörleri bağlar ve doğrular. Var olan dosya korunur. Proje klasörü kasadaki proje üst klasörünün altında açılır (sırayla `projects`, `Projeler`, `🏰 300-Projects` gibi adlar aranır); hiçbiri yoksa `projects/<id>` olur. `--source` verilse de bu klasör ve not kökü bağlanır (`plan` çıktısındaki `bindings`). `finans`, `musteriler` gibi [aranmayan bir klasör adı](PREFERENCES.md#hassas-klasörlerin-korunması) olacak kimlik kabul edilmez; o sözcüğü `--name` ile ver.
+- `create`, `plan` ve `provision` ile her klasör için ayrı bir `--source` verebilirsin. Örneğin `--source "Sera, Kuzey" --source Bostan` iki klasör belirtir. Virgül klasör adının parçasıdır. `create` için bütün klasörlerin önceden var olması gerekir. Mevcut alanda `connect` ve `disconnect` her çağrıda tek bir klasör alır.
 - Kurulum başlarken `provision.status: pending` yazılır. Hatada yalnız bu denemenin kendi dosyaları, boş klasörleri, bağlantıları ve kaydı geri alınır. Geri alınamayan kalırsa durum `failed` olur ve `reconciliation` ne kaldığını söyler; aynı komut kaldığı yerden tamamlar.
 - `disconnect <id> --source <klasör>` yalnız bağlantıyı kaldırır; klasöre ve notlara dokunmaz. `archive` kapsamı değiştirmez, alanı listeden gizler (`list --all` gösterir, `unarchive` geri getirir).
 
@@ -62,7 +63,7 @@ python3 beyin.py project-scope remove --folder "projects/kariyer"
 python3 beyin.py project-scope prune
 ```
 
-`list` (eylemsiz çağrı da) yalnız okur; ötekiler `.beyin-projects.json` dosyasını düzenler. `prune` bulunamayan klasörleri ve geçersiz yolları çıkarır. Bozuk veya symlink dosyanın üzerine yazılmaz; önce onu onar.
+`list` (eylemsiz çağrı da) yalnız okur; ötekiler `.beyin-projects.json` dosyasını düzenler. `prune` tüm eşlemelerde bulunamayan klasörleri ve geçersiz yolları çıkarır. Bu nedenle `--folder` ve `--project` ile sınırlandırılamaz. Tek bir klasörün bağlantısını kaldırmak için `remove --folder` kullan. Klasör bu sırada başka bir projeye bağlanmış olabilirse `--project kariyer` ekle. Güncel bağlantı beklediğin projeyle eşleşmezse komut durur. Bozuk veya symlink dosyanın üzerine yazılmaz; önce onu onar.
 
 `--shared-unscoped on`, hiçbir projeye atanmamış uygun notları bütün açık proje sorgularına ekler; dış proje köprüsü de buna dahildir. Başka projenin veya `private` notlarını açmaz. Varsayılan kapalıdır. Yalnız `add` ile kullanılır; var olan bir eşlemede ayarı değiştirmek için aynı `add` komutunu yeniden çalıştır:
 
@@ -85,7 +86,7 @@ python3 beyin.py context "Kombi bakımı ne zaman" --also "boiler service"
 
 Arama kelime tabanlıdır; embedding veya model kullanmaz. En çok 5 kayıt ve 8.000 karakter döner (`--limit`, `--budget-chars`). `--no-sync` var olan indeksi okur, hiçbir şey yazmaz.
 
-- **İkinci ifade.** `--also` aynı soruyu başka kelimelerle de sorar. Not, kendisini daha iyi bulan ifadenin puanını alır; ikisinin de bulduğu not biraz öne geçer. İki ifade farklı çalışma alanları adlandırıyorsa `--project` ver. `--file` ve `--jev` ile kullanılamaz.
+- **İkinci ifade.** `--also` aynı soruyu başka kelimelerle de sorar. Uzun ifade yalnız daha çok kelime taşıdığı için öne geçmez; ikisinin de bulduğu not biraz öne geçer. İki ifade farklı çalışma alanları adlandırıyorsa `--project` ver. `--file` ve `--jev` ile kullanılamaz.
 - **Eksik kelimeler.** `unmatched_terms`, dönen kayıtlarda geçmeyen soru kelimeleridir (`--also` için `also_unmatched_terms`). Konunun kasada olmadığını kanıtlamaz: kırpma, sonuç sınırı, gizlilik süzgeci veya eş anlamlı da neden olabilir.
 - **Soru kalıpları.** `--strip-fillers` Türkçe soru kalıplarını aramadan çıkarır; `--jev` ile kullanılmaz.
 - **Ekler ve numaralar.** `kiram`, `annemin`, `evimiz` notta `kira`, `anne`, `ev` diye de aranır. `2025/733` dosya adındaki `2025-733` ve `2025_733` yazımını da bulur.

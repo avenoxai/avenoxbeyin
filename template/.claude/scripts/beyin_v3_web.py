@@ -136,9 +136,10 @@ _TURKISH_FOLD = str.maketrans('ıİğĞüÜşŞöÖçÇ', 'iigguussoocc')
 def _snippet(text, query, width=240):
     text = unicodedata.normalize('NFC', ' '.join(str(text or '').split()))
     folded = text.translate(_TURKISH_FOLD)
-    words = [word for word in re.findall(r'\w+', unicodedata.normalize('NFC', query)) if len(word) >= 2]
+    query = ' '.join(unicodedata.normalize('NFC', query).split())
+    words = [word for word in re.findall(r'\w+', query) if len(word) >= 2]
     match = None
-    for word in sorted(words, key=len, reverse=True):
+    for word in (query, *sorted(words, key=len, reverse=True)):  # the whole date before its year
         # The fold is 1-to-1 and str.lower() is not ('İ'), so match offsets stay aligned with text.
         match = re.search(re.escape(word.translate(_TURKISH_FOLD)), folded, re.IGNORECASE)
         if match:
@@ -159,7 +160,12 @@ def _due(record):
 
 def _is_open_task(record):
     from beyin_v3 import CLOSED_TASK_STATUSES, RETIRED_STATUSES, _status_word
-    return _status_word(record) not in CLOSED_TASK_STATUSES | RETIRED_STATUSES
+    import beyin_v3_triage
+    closed_by_body = getattr(beyin_v3_triage, '_closed_by_body', lambda lines, closed: False)  # an older one
+    word, closed = _status_word(record), CLOSED_TASK_STATUSES | RETIRED_STATUSES
+    # As in triage: a line in the text closes only a task whose own status is empty or `open`.
+    return not (word in closed or word in ('', 'open')
+                and closed_by_body(str(record.get('text') or '').splitlines(), closed))
 
 
 def task_view(record):
@@ -256,7 +262,9 @@ class Core:
         store = self.store()
         records = store._records()
         superseded = store._superseded_ids(records)
-        tasks = [record for record in records if record.get('kind') == 'task' and record['id'] not in superseded]
+        is_form = getattr(self.engine, 'is_task_form', lambda record: False)  # an older core
+        tasks = [record for record in records if record.get('kind') == 'task' and record['id'] not in superseded
+                 and not is_form(record)]
         eligible, stale = self._eligible(store, tasks)
         from beyin_v3 import _status_word
         from beyin_v3_index import turkish_order
