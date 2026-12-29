@@ -181,6 +181,8 @@ class RehberTest(unittest.TestCase):
         self.assertIn('yeni metin', note.read_text(encoding='utf-8'))
         self.assertIn('"status": "done"', (self.vault / 'tasks/gorev.md').read_text(encoding='utf-8'))
         self.assertNotIn('mevcut metin', note.read_text(encoding='utf-8'))
+        # The second message of a longer job left the card of the first one behind in 3 of 6 sessions.
+        self.assertIn('bu oturumda kart yazdıysan değişikliği o karta da işle', self.guide.SECTIONS['kucuk'][1])
         # Larger work is sent to the full steps, a deliberate choice of this section.
         self.assertIn('`rehber kapanis`', guide)
 
