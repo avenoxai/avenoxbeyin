@@ -638,7 +638,15 @@ def _cited_sources(request):
     return list(dict.fromkeys(ref.strip() for ref in named if isinstance(ref, str) and ref.strip()))
 
 
-def _ref_paths(vault, ref):
+def _walk_vault_files(vault):
+    files = []
+    for folder, folders, entries in os.walk(vault):
+        folders[:] = [name for name in folders if not name.startswith(".")]
+        files += [os.path.join(folder, name) for name in entries]
+    return files
+
+
+def _ref_paths(vault, ref, vault_files=None):
     """Also check wikilinks, omitted extensions, anchors and Unicode aliases for privacy."""
     link = re.fullmatch(r"!?\[\[([^\]|#]+)[^\]]*\]\]", ref)
     plain = link[1].strip() if link else ref
@@ -650,17 +658,14 @@ def _ref_paths(vault, ref):
         # Another spelling: the closest one there is. Obsidian's short link names a note in any folder.
         from beyin_v3_index import dir_key
         names = [str(Path("/", name)) if link else os.path.normpath(vault / name) for name in names]
-        files = []
-        for folder, folders, entries in os.walk(vault):
-            folders[:] = [name for name in folders if not name.startswith(".")]
-            files += [os.path.join(folder, name) for name in entries]
+        files = vault_files() if callable(vault_files) else (_walk_vault_files(vault) if vault_files is None else vault_files)
         for key in (lambda path: unicodedata.normalize("NFC", path).casefold(), dir_key):
             wanted = tuple(map(key, names))
             found = found or [Path(file) for file in files if key(file).endswith(wanted)]
     return [vault / ref, *found]
 
 
-def _withheld_refs(vault, state, refs, seen=()):
+def _withheld_refs(vault, state, refs, seen=(), _vault_files=None):
     """The sources whose receipt stays withheld for privacy: a note the header keeps private or may
     want to, anything in a sensitive folder or one the user keeps out of the index, and a receipt about one."""
     if not refs:
@@ -671,10 +676,19 @@ def _withheld_refs(vault, state, refs, seen=()):
     from beyin_v3_sync import parse, raw_header_hides
     names, report = exclusions(state, vault)
     names, root_names = applied_keys(names, EXCLUDED_DIRS), root_applied_keys(root_keys(report), EXCLUDED_DIRS)
+    if _vault_files is None:
+        cached_files = None
+
+        def _vault_files():
+            nonlocal cached_files
+            if cached_files is None:
+                cached_files = _walk_vault_files(vault)
+            return cached_files
+
     withheld = []
     for ref in refs:
         try:
-            paths = _ref_paths(vault, ref)
+            paths = _ref_paths(vault, ref, vault_files=_vault_files)
         except (OSError, ValueError):
             continue
         for path in paths:
@@ -689,7 +703,8 @@ def _withheld_refs(vault, state, refs, seen=()):
                     if not hidden and source.casefold().startswith("receipts/") and source not in seen:
                         # sync leaves a .private- marker beside it; the note may have moved since.
                         hidden = any(path.parent.glob(path.name + ".private-*")) or bool(_withheld_refs(
-                            vault, state, _cited_sources({"receipt": parse(raw.decode("utf-8"))[0]}), (*seen, source)))
+                            vault, state, _cited_sources({"receipt": parse(raw.decode("utf-8"))[0]}),
+                            (*seen, source), _vault_files=_vault_files))
             except (OSError, ValueError, RecursionError):  # missing, or outside the vault: its own step says so
                 continue
             if hidden:

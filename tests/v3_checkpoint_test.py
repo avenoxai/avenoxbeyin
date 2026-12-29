@@ -1686,6 +1686,16 @@ class CheckpointTest(CheckpointFixture):
         shown = ['[[kir]]', '[[Kir]]', 'proje/kir.md', '[[yok]]', 'notes/kir-yok.md', 'https://ornek.com/kır']
         self.assertEqual(_withheld_refs(vault, self.state, withheld + shown), withheld)
 
+    def test_withheld_refs_walks_the_vault_at_most_once_across_many_short_and_missing_refs(self):
+        from beyin_v3_checkpoint import _withheld_refs
+        vault = self.vault.resolve()
+        (vault / 'notes').mkdir(exist_ok=True)
+        (vault / 'notes/Sınav.md').write_text('---\nvisibility: private\n---\nGizli.\n', encoding='utf-8')
+        refs = ['[[SINAV]]', '[[yok-1]]', '[[yok-2]]', 'notes/missing.md', '[[notlar/eksik]]']
+        with patch('os.walk', side_effect=os.walk) as walk:
+            self.assertEqual(_withheld_refs(vault, self.state, refs), ['[[SINAV]]'])
+        self.assertEqual(walk.call_count, 1)
+
     def test_quickstart_checkpoint_example(self):
         quickstart = Path(__file__).resolve().parents[1] / "docs" / "v3" / "QUICKSTART.md"
         section = quickstart.read_text(encoding="utf-8").split("### Oturum kontrol noktası", 1)[1]
