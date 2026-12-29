@@ -590,9 +590,13 @@ def _refuse_other_vaults_state(cli, vault, state):
 
 
 def _cli_commands(cli):
-    """The command names of the installed CLI, asked from the file itself: an interrupted update can mix versions."""
+    """The command names of the installed CLI, asked from the file itself. None from the CLI of an older release beside
+    this file (an interrupted update): it answers for itself."""
     import argparse
-    actions = cli.parser(typed=('',))._actions  # '' is no command: their options are left out
+    try:
+        actions = cli.parser(typed=('',))._actions  # '' is no command: their options are left out
+    except (AttributeError, TypeError):
+        return None
     return [name for action in actions if isinstance(action, argparse._SubParsersAction) for name in action.choices]
 
 
@@ -936,14 +940,14 @@ def main(argv=None):
         cli = cli or load_cli(directory)
         if found_command is not None and not force_json and not everything:
             commands = _cli_commands(cli)
-            if found_command not in commands:
+            if commands is not None and found_command not in commands:
                 print_human('\n'.join(unknown_command_lines(found_command, commands)), sys.stderr)
                 return 2
         cli_args = (['--vault', str(vault)] + ([] if '--state' in given else ['--state', str(state)]) +
                     (['--json'] if force_json else []) + argv + (['doctor'] if default_doctor else []))
         if command in ('recap', 'journey') and human:
             cli_args.append('--human')
-        if not human:
+        if not human or 'return_result' not in cli.main.__code__.co_varnames:  # the CLI of 3.8.1 or older: JSON
             return cli.main(cli_args)
         result, code = cli.main(cli_args, return_result=True)
         try:
