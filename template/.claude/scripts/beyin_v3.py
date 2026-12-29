@@ -2623,10 +2623,22 @@ def _best_span(hits, width, *, snippet=False):
     return span
 
 
-def _case_hits(text, query, weight):
-    """Where a note with several file numbers names the one asked for. Each hit outweighs `weight` other words."""
+def _number_hits(text, query, weight):
+    """Keep a requested file number or amount whole when clipping would leave only its parts."""
     number = r"(?<![\w/])((?:19|20)\d\d) ?[/_-] ?([1-9]\d{1,9})(?![\w/]|-\d)"
     asked = {match.groups() for match in re.finditer(number, query)}
+    if not asked and re.search(r"\d{3}", query):
+        try:
+            from beyin_v3_passage import _GROUPED
+        except ImportError:  # older passage module during an update
+            return []
+        # The words of 18.500 also occur in 18.500.000. Only the former answers 18500.
+        forms = (_GROUPED, _PLAIN_NUMBER)
+        amounts = {match[0].replace(".", "") for pattern in forms for match in pattern.finditer(query)}
+        if len(amounts) == 1:
+            bonus = tuple(range(weight + 1))
+            return [(*match.span(), bonus) for pattern in forms for match in pattern.finditer(text)
+                    if match[0].replace(".", "") in amounts]
     found = [(*match.span(), match.groups()) for match in re.finditer(number, text)] if len(asked) == 1 else []
     several = len({case for _, _, case in found}) > 1
     return [(start, end, tuple(range(weight + 1))) for start, end, case in found if several and case in asked]
@@ -2655,10 +2667,10 @@ def _locate_matching_passage(text, query, project=None, reach=0):
 
         best_score = 0
         best_span = None
-        cases = _case_hits(text, query, len(terms))
+        numbers = _number_hits(text, query, len(terms))
         for head, start, end in blocks:
             score = overlap(head + ' ' + text[start:end] if head else text[start:end])
-            score += (len(terms) + 1) * any(start <= case[0] < end for case in cases)
+            score += (len(terms) + 1) * any(start <= number[0] < end for number in numbers)
             if score > best_score:
                 best_score = score
                 best_span = (start, end)
@@ -2668,7 +2680,7 @@ def _locate_matching_passage(text, query, project=None, reach=0):
             found = [(start + word.start(), start + word.end(), matched)
                      for word in re.finditer(r'\S+', text[start:end])
                      if (matched := _tokens(word.group()) & wanted)]
-            found = sorted(found + [case for case in cases if start <= case[0] < end], key=lambda hit: hit[0])
+            found = sorted(found + [number for number in numbers if start <= number[0] < end], key=lambda hit: hit[0])
             span = _best_span(found, max(reach, MIN_CONTEXT_TEXT // 2))
             return start, end, sum(span or best_span) // 2
     except Exception:
@@ -2790,7 +2802,7 @@ def _list_snippet(text, query=None, max_chars=LIST_SNIPPET_CHARS, project=None):
                     stem = _stem(joined)
                     if stem in match_stems:
                         hits.append((match.start(), match.end(), (stem,)))
-        hits = sorted(hits + _case_hits(text, query, len(match_stems)), key=lambda hit: hit[0])
+        hits = sorted(hits + _number_hits(text, query, len(match_stems)), key=lambda hit: hit[0])
         best_span = _best_span(hits, inner, snippet=True)
     if best_span is None:
         win_start = 0
