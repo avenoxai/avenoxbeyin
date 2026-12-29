@@ -327,6 +327,24 @@ class DamagedSettingsDiagnosticsTest(InstalledCase):
         error = json.loads(done.stderr)
         self.assertIn('--rebind-state', error['hint'])
         self.assertNotIn('index_rebuilt', error)
+        self.assertTrue((self.state / 'memory.sqlite3').exists())
+        self.assertEqual(list(self.state.glob('memory.sqlite3.bozuk*')), [])
+    def test_set_index_aside_refuses_moved_missing_owner_and_rebuilds_own_vault(self):
+        spec = importlib.util.spec_from_file_location('set_aside_moved_cli', ROOT / 'scripts/beyin_v3.py')
+        cli = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cli)
+        database = self.state / 'memory.sqlite3'
+        database.write_bytes(b'not a database' * 40)
+        moved = self.vault.rename(self.root / 'Tasindi')
+        with self.assertRaises(OSError):
+            cli.set_index_aside(self.state, moved)
+        self.assertTrue(database.exists())
+        self.assertEqual(list(self.state.glob('memory.sqlite3.bozuk*')), [])
+        # Negative control: when the vault is back at its recorded path, set_index_aside succeeds.
+        moved.rename(self.vault)
+        aside = cli.set_index_aside(self.state, self.vault)
+        self.assertEqual(aside, 'memory.sqlite3.bozuk')
+        self.assertTrue((self.state / aside).exists())
     def test_sync_leaves_a_busy_index_alone(self):
         database = self.state / 'memory.sqlite3'
         with closing(sqlite3.connect(database, timeout=0, isolation_level=None)) as db:

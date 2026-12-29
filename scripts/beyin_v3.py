@@ -1041,10 +1041,15 @@ def set_index_aside(state, vault):
                          "index-root.json dosyasını düzeltin, sonra: beyin.py sync --full")
     try:
         owner = json.loads((state / "last-update.json").read_text(encoding="utf-8-sig")).get("vault")
-        if isinstance(owner, str) and not (owner == str(vault) or Path(owner).samefile(vault)):
-            raise OSError("runtime belongs to another vault")
     except (ValueError, AttributeError, FileNotFoundError):
-        pass
+        owner = None
+    if isinstance(owner, str) and owner != str(vault):
+        try:
+            same = Path(owner).samefile(vault)
+        except (OSError, ValueError):
+            same = False
+        if not same:
+            raise OSError("runtime belongs to another vault")
     lock = sqlite3.connect(state / "update-lock.sqlite3", timeout=30)
     try:
         lock.execute("BEGIN IMMEDIATE")  # an update holds the same lock
@@ -4331,8 +4336,11 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 aside = set_index_aside(state, vault)
             except ValueError as refused:
                 exc = refused
-            except (OSError, sqlite3.Error):
-                pass  # another program holds it, or it is another vault's: the error below names the file
+            except OSError as refused:
+                if str(refused) == "runtime belongs to another vault":
+                    exc = refused
+            except sqlite3.Error:
+                pass  # another program holds it: the error below names the file
             else:
                 return main(argv, return_result, outside_check, rebuilt=aside)
         error = {"error": type(exc).__name__, "message": str(exc)}
