@@ -424,14 +424,22 @@ def rank(db, words, level, long=False, light=frozenset(), meant={}, aside=frozen
     if not asked:
         return [], fixes, {}
     best, weights, numbered = {}, {row[1]: row[0] for row in asked}, {}
-    for score, id, digest, number, held, labels, plain in db.execute(
-            f"WITH asked(weight, word, meant, subject) AS (VALUES {','.join(['(?,?,?,?)'] * len(asked))}), "
+    if len(asked) == 1:
+        # The key of postings is (word, passage). With one spelling both groups have exactly one row.
+        scores = (
+            "added AS (SELECT passage, ROUND(weight * value / 1000, 6) AS score, subject AS held, "
+            "instr(word, ':') > 0 AS labels, weight * value * (instr(word, ':') = 0) / 1000 AS plain "
+            "FROM asked CROSS JOIN postings USING (word) WHERE 1 >= ? OR subject = 99) ")
+    else:
+        scores = (
             "held AS (SELECT passage, subject, MAX(weight * value) AS score, MAX(instr(word, ':') > 0) AS label, "
             "MAX(weight * value * (instr(word, ':') = 0)) AS plain FROM asked CROSS JOIN postings "
             "USING (word) GROUP BY passage, meant), "
             "added AS (SELECT passage, ROUND(SUM(score) / 1000, 6) AS score, SUM(subject) AS held, SUM(label) AS labels, "
             "SUM(plain) / 1000 AS plain FROM held "
-            "GROUP BY passage HAVING COUNT(*) >= ? OR MAX(subject) = 99) "
+            "GROUP BY passage HAVING COUNT(*) >= ? OR MAX(subject) = 99) ")
+    for score, id, digest, number, held, labels, plain in db.execute(
+            f"WITH asked(weight, word, meant, subject) AS (VALUES {','.join(['(?,?,?,?)'] * len(asked))}), {scores}"
             "SELECT score, id, digest, passage & ?, held, labels, plain FROM added JOIN notes ON note = passage >> ? "
             "WHERE level <= ? AND NOT retired ORDER BY score DESC, updated DESC, id, passage",
             [value for row in asked for value in row] + [LONG_TOGETHER if long else 1, (1 << BITS) - 1, BITS, level]):

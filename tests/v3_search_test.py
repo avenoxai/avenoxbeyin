@@ -870,6 +870,22 @@ class SearchTest(unittest.TestCase):
             with self.subTest(query=query, also=also):
                 self.assertEqual(self.ids(query, False, also=also, project=project), wanted)
 
+    def test_a_single_spelling_needs_no_grouping_per_passage(self):
+        self.write("hearing.md", "Dosya 2026/481.\n" + LONG + "\nDosya 2026/481.")
+        self.assertEqual(core.fill(self.store), 0)
+        with core._open(self.store, "ro") as db:
+            statements = []
+            db.set_trace_callback(statements.append)
+            level = core.LEVELS["internal"]
+            word = runtime._stem("kombi")
+            words = {word: [{word}]}
+            self.assertEqual([row[1] for row in core.rank(db, words, level)[0]], ["a"])  # not the private note
+            self.assertEqual(core.rank(db, words, level, long=True)[0], [])
+            case, = core.rank(db, {"2026/481": [{"2026/481"}]}, level, long=True)[0]
+            self.assertEqual((case[1], case[5]), ("hearing", 9))
+            self.assertIsNotNone(case[4])  # the second passage is still kept
+            self.assertFalse(any("GROUP BY" in sql.upper() for sql in statements))
+
     def test_case_number_in_a_lower_scoring_passage_still_selects_its_note(self):
         self.write("hearing.md", "Dosya 2026/481.\n" + LONG + "\nzirkon kristal duruşma tutanak.")
         self.write("other.md", "Dosya 2026/512. Zirkon kristal duruşma tutanak.")
