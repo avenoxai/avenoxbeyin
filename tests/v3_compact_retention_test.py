@@ -1,9 +1,13 @@
 """Compaction, archive retries, deltas and recovery across months in synthetic vaults."""
+from contextlib import closing
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -12,14 +16,17 @@ import time
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import inherited_env, run_python
+from v3_in_process import run_here
+from v3_package_helpers import inherited_env, isolated_env, patient_hook, run_python
 
 ROOT = Path(os.environ.get('BEYIN_TEST_REPO', Path(__file__).resolve().parents[1]))
 SCRIPTS = ROOT / 'template/.claude/scripts'
 sys.path.insert(0, str(SCRIPTS))
+from beyin_v3_checkpoint import run_checkpoint
 import beyin_v3_compact as compact
 import beyin_v3_companion as companion
 import beyin_v3_parallel as parallel
+from beyin_v3_sync import SyncEngine
 
 NOW = datetime(2026, 10, 26, 12, tzinfo=timezone.utc)
 NEXT = datetime(2026, 11, 1, tzinfo=timezone.utc)
@@ -677,3 +684,179 @@ class TopicFieldTest(unittest.TestCase):
                     self.assertIn('Güncelleme 20.', text)
                     self.assertIn(field.replace('\n', newline), text)
                     self.assertNotIn('Güncelleme 1.', text)
+
+
+CARD_SESSION = 'own-card-session'
+CARD_SHORT = hashlib.sha256(CARD_SESSION.encode()).hexdigest()[:8]
+CARD_MARKER = 'Next: re-render shot 25 with the arm out of frame (marker otter-own).'
+CARD_HEADER = "This session's own handoff card"
+CARD_UNIT = 'Çalışma ölçümü ığdır. '
+ROOMY_MARKER = 'Next: marker otter-roomy.'
+CLOCK_RE = re.compile(r'now=[^;]*; ')
+CHECKPOINT_HEADING = (f'## 2026-11-27 01:05 · video · {CARD_SHORT} <!-- beyin-checkpoint:{"a" * 64}:{"b" * 64} -->\n'
+                      f'- {CARD_MARKER}\n<!-- /beyin-checkpoint:{"a" * 64} -->\n')
+
+
+def _last_session(own_first=False, filler=240):
+    other = ('## 2026-11-27 01:30 · other · A parallel session wrote this card last · aaaaaaaa\n'
+             '- What: parallel work. ' + 'Filler sentence for the newest card. ' * filler + '\n')
+    own = (f'## 2026-11-27 01:05 · video · Rendered the second episode · {CARD_SHORT}\n'
+           f'- What: rendered and sent the video.\n- {CARD_MARKER}\n')
+    return '# Last session\n\n' + (own + '\n' + other if own_first else other + '\n' + own) + '\n## Previous sessions\n- older\n'
+
+
+def _roomy_last_session():
+    return ('# Last session\n\n'
+            '## 2026-11-27 01:30 · other · Parallel · aaaaaaaa\n- What: ' + CARD_UNIT * 20 + '\n\n'
+            f'## 2026-11-27 01:05 · video · Own · {CARD_SHORT}\n- What: \n- {ROOMY_MARKER}\n\n'
+            '## 2026-11-20 00:00 · old · Old 0 · cccccc00\n- ' + CARD_UNIT * 40 + '\n\n'
+            '## 2026-11-21 01:00 · old · Old 1 · cccccc11\n- ' + CARD_UNIT * 40 + '\n\n'
+            '## Previous sessions\n- older\n')
+
+
+class OwnHandoffCardTest(unittest.TestCase):
+    def test_finds_only_the_card_of_the_session_below_the_top(self):
+        checkpoint_card = _last_session().split('## 2026-11-27 01:05', 1)[0] + CHECKPOINT_HEADING
+        for text in (_last_session(), checkpoint_card):
+            card = companion.own_handoff_card(companion.excerpt('Last-Session.md', text), CARD_SHORT)
+            self.assertIsNotNone(card)
+            self.assertIn(CARD_MARKER, card)
+            self.assertNotIn('parallel session', card)
+            self.assertNotIn('Previous sessions', card)
+        self.assertIsNone(companion.own_handoff_card(_last_session(own_first=True), CARD_SHORT))
+        self.assertIsNone(companion.own_handoff_card(_last_session(), 'bbbbbbbb'))
+        self.assertIsNone(companion.own_handoff_card(_last_session(), CARD_SHORT[:4]))
+
+    def test_a_long_card_is_bounded(self):
+        text = _last_session().replace(CARD_MARKER, CARD_MARKER + ' ' + 'x' * 5000)
+        card = companion.own_handoff_card(text, CARD_SHORT, limit=600)
+        self.assertLessEqual(len(card), 700)
+        self.assertIn('[truncated: read source]', card)
+
+
+class CompactHookTest(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='v3-compact-card-'))).resolve()
+        self.vault, self.state = root / 'vault', root / 'state'
+        self.companion = self.vault / '🔮 850-Companion'
+        self.companion.mkdir(parents=True)
+        self.env = isolated_env(root / 'home')
+        self.write(_last_session())
+
+    def write(self, text):
+        (self.companion / 'Last-Session.md').write_text(text, encoding='utf-8', newline='\n')
+        SyncEngine(self.vault, self.state).sync()
+
+    def opening(self, source):
+        payload = {'hook_event_name': 'SessionStart', 'session_id': CARD_SESSION, 'source': source,
+                   'event_id': 'evt-start', 'cwd': str(self.vault)}
+        result = run_here(patient_hook(self.vault.parent, SCRIPTS / 'beyin_v3_hook.py'),
+                          ['--vault', self.vault, '--state', self.state, '--harness', 'claude'], self.vault, self.env,
+                          payload=payload)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout).get('hookSpecificOutput', {}).get('additionalContext', '')
+
+    def test_only_compaction_brings_back_the_session_card(self):
+        text = self.opening('compact')
+        self.assertIn(CARD_HEADER, text)
+        self.assertIn(CARD_MARKER, text)
+        self.assertLessEqual(len(text.encode('utf-16-le')) // 2, 10000)
+        self.assertNotIn(CARD_HEADER, self.opening('startup'))
+
+    def test_compaction_brings_back_the_session_receipt(self):
+        self.write(_last_session(filler=2))
+        engine = SyncEngine(self.vault, self.state)
+        self.addCleanup(engine.store.close)
+        (self.vault / 'plan.md').write_text('Plan.\n', encoding='utf-8')
+        engine.sync()
+        engine.receipt('ortak', 'Paralel oturumun işi bitti.', ['plan.md'], 'claude', session='paralel')
+        self.assertIn('Paralel oturumun işi bitti.', self.opening('compact'))
+        engine.receipt('kendi', 'Menü altta kalacak. Açık: form ekranı.', ['plan.md'], 'claude',
+                       session=parallel.receipt_session(CARD_SESSION))
+        engine.receipt('ortak-2', 'Paralel oturum bir iş daha bitirdi.', ['plan.md'], 'claude', session='paralel')
+        text = self.opening('compact')
+        self.assertIn('Menü altta kalacak. Açık: form ekranı.', text)
+        self.assertNotIn('Paralel oturum bir iş daha bitirdi.', text)
+        self.assertIn('Paralel oturum bir iş daha bitirdi.', self.opening('startup'))
+
+    def test_a_private_last_session_stays_out(self):
+        self.write('---\nvisibility: private\n---\n' + _last_session())
+        text = self.opening('compact')
+        self.assertNotIn(CARD_HEADER, text)
+        self.assertNotIn(CARD_MARKER, text)
+
+    def test_a_card_the_opening_already_shows_is_not_repeated(self):
+        for newline in ('\n', '\r\n'):
+            self.write(_last_session(filler=2).replace('\n', newline))
+            text = self.opening('compact')
+            self.assertEqual(text.count(CARD_MARKER), 1)
+            self.assertNotIn(CARD_HEADER, text)
+
+    def test_a_card_the_opening_already_shows_costs_no_opening_room(self):
+        third = '## 2026-11-26 12:00 · older · An older card · cccccccc\n- ' + 'Third card sentence. ' * 400 + '\n'
+        self.write(_last_session(filler=2).replace('\n## Previous sessions', '\n' + third + '\n## Previous sessions'))
+        startup, comp = self.opening('startup'), self.opening('compact')
+        self.assertEqual(comp.count(CARD_MARKER), 1)
+        self.assertNotIn(CARD_HEADER, comp)
+        self.assertEqual(CLOCK_RE.sub('', comp), CLOCK_RE.sub('', startup))
+
+    def test_a_roomier_opening_over_the_client_measure_keeps_the_copy(self):
+        self.budget(9500)
+        own = f'## 2026-11-27 01:05 · video · Rendered the second episode · {CARD_SHORT}\n- {CARD_MARKER}\n'
+        for filler in (380, 430, 480):
+            with self.subTest(filler=filler):
+                other = ('## 2026-11-27 01:30 · other · A parallel session wrote this card last · aaaaaaaa\n'
+                         '- What: parallel work. ' + ('Filler ' + '\U0001F3AC' * 8 + '. ') * filler + '\n')
+                self.write('# Last session\n\n' + other + '\n' + own + '\n## Previous sessions\n- older\n')
+                text = self.opening('compact')
+                self.assertEqual(text.count(CARD_MARKER), 1)
+                self.assertLessEqual(len(text.encode('utf-16-le')) // 2, 10000)
+
+    def budget(self, chars):
+        (self.state / 'companion-context.json').write_text(json.dumps({'schema': 1, 'context_chars': chars}),
+                                                          encoding='utf-8', newline='\n')
+
+    def test_a_roomier_opening_that_drops_the_card_keeps_the_first_one(self):
+        (self.companion / 'Kurallar.md').write_text(
+            '# Kurallar\n\n' + ''.join(f'- Kural {k}: {CARD_UNIT.strip()}\n' for k in range(120)),
+            encoding='utf-8', newline='\n')
+        self.write(_roomy_last_session())
+        for chars in range(4943, 5059, 23):
+            with self.subTest(chars=chars):
+                self.budget(chars)
+                self.assertEqual(self.opening('compact').count(ROOMY_MARKER), 1)
+
+    def test_usage_records_belong_to_the_shown_opening(self):
+        knowledge = self.vault / 'knowledge'
+        knowledge.mkdir()
+        (knowledge / 'index.md').write_text('# Index\n\n' + ''.join(f'- [[topic-{k}]] {CARD_UNIT}\n' for k in range(50)),
+                                            encoding='utf-8', newline='\n')
+        self.write(_roomy_last_session())
+        usage = self.state / 'note-usage.sqlite3'
+        for chars in range(1463, 1612, 37):
+            with self.subTest(chars=chars):
+                self.budget(chars)
+                if usage.exists():
+                    usage.unlink()
+                text = self.opening('compact')
+                self.assertEqual(text.count(ROOMY_MARKER), 1)
+                shown = set(re.findall(r'\n\[(?:Related source|Knowledge map): ([^\]\n]+)\]\n', text))
+                recorded = set()
+                if usage.exists():
+                    with closing(sqlite3.connect(usage)) as db:
+                        recorded = {row[0] for row in db.execute('SELECT source FROM notes')}
+                self.assertEqual(recorded, shown)
+
+    def test_a_checkpoint_written_card_comes_back(self):
+        self.write('# Last session\n\n## Previous sessions\n- older\n')
+        engine = SyncEngine(self.vault, self.state)
+        run_checkpoint(engine, self.vault, self.state, {'card': {'label': 'video', 'body': '- ' + CARD_MARKER}},
+                       harness='claude', session=CARD_SESSION)
+        path = self.companion / 'Last-Session.md'
+        current = path.read_text(encoding='utf-8')
+        newer = ('## 2099-01-01 09:00 · other · A parallel session wrote this card last · aaaaaaaa\n'
+                 '- What: parallel work. ' + 'Filler sentence for the newest card. ' * 240 + '\n\n')
+        self.write(current.replace('# Last session\n\n', '# Last session\n\n' + newer, 1))
+        text = self.opening('compact')
+        self.assertIn(CARD_HEADER, text)
+        self.assertIn(CARD_MARKER, text)
