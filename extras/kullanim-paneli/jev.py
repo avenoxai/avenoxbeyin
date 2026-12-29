@@ -6,6 +6,7 @@ Durum: salt okunur jev.json / jev.disabled denetimi; sağlayıcı kimliğine (en
 from collections import Counter, defaultdict
 from datetime import datetime
 import json
+import math
 from math import ceil
 import os
 from pathlib import Path
@@ -24,7 +25,7 @@ MAX_CONFIG_BYTES = 16000
 
 
 def _num(value):
-    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) else None
 
 
 class DosyaHatasi(Exception):
@@ -46,7 +47,11 @@ def read_calls(state):
             row = json.loads(line)
         except (ValueError, RecursionError):
             continue
-        if isinstance(row, dict) and _num(row.get('at')) is not None and row.get('purpose'):
+        if isinstance(row, dict) and (at := _num(row.get('at'))) is not None and row.get('purpose'):
+            try:
+                datetime.fromtimestamp(at)
+            except (OSError, OverflowError, ValueError):
+                continue
             calls.append(row)
     return calls
 

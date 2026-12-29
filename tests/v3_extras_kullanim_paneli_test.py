@@ -465,5 +465,21 @@ class PanelCommandTest(PanelCase):
         self.assertEqual((payload['jev']['durum']['mod'], payload['jev']['durum']['anahtar_var']), ('on', None))
         self.assertEqual(snapshot(self.vault), before)
 
+    def test_jev_summary_skips_out_of_range_and_non_finite_timestamps(self):
+        now = 1_770_000_000
+        (self.state / 'jev-calls.jsonl').write_text(
+            '\n'.join([
+                json.dumps({'at': 1e20, 'purpose': 'context', 'input_tokens': 10}),
+                json.dumps({'at': -1e20, 'purpose': 'review', 'input_tokens': 10}),
+                '{"at": NaN, "purpose": "context"}',
+                json.dumps({'at': now, 'purpose': 'context', 'input_tokens': 123, 'latency_ms': 45}),
+            ]) + '\n',
+            encoding='utf-8',
+        )
+        out = jev.summary(self.state, now=now)
+        self.assertEqual(out['toplam_kayit'], 1)
+        self.assertEqual(out['cagri'], 1)
+        self.assertEqual(out['input_token'], 123)
+
 if __name__ == "__main__":
     unittest.main()
