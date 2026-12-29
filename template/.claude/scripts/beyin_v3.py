@@ -2634,6 +2634,9 @@ def _number_hits(text, query, weight):
             return []
         # The words of 18.500 also occur in 18.500.000. Only the former answers 18500.
         forms = (_GROUPED, _PLAIN_NUMBER)
+        if re.search(r"\d,\d", query):
+            # Ignore the whole-number spelling added by search. Both 18.500,50 and 18500,50 include the cents.
+            forms = (re.compile(r"(?<![\w.,/:-])(?:[1-9]\d{0,2}(?:\.\d{3})+|[1-9]\d{3,8}),\d+(?!\w|[.,]\d)"),)
         amounts = {match[0].replace(".", "") for pattern in forms for match in pattern.finditer(query)}
         if len(amounts) == 1:
             bonus = tuple(range(weight + 1))
