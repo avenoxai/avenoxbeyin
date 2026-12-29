@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
 
 
-def _run_probe(bridge_script, args, payload, transcript):
+def _run_probe(args, payload, transcript):
     code = f'''
 import io, json, sys, pathlib
 sys.path.insert(0, {str(SCRIPTS)!r})
@@ -80,7 +80,6 @@ class AntigravityBridgeEarlyExitTest(unittest.TestCase):
 
     def test_ineligible_workspace_skips_hook_import_and_transcript_read(self):
         vault, state, allowed, outside, transcript = self._fixture()
-        bridge_script = vault / '.claude/scripts/beyin_v3_bridge.py'
         cases = (
             (
                 'PreInvocation',
@@ -140,7 +139,7 @@ class AntigravityBridgeEarlyExitTest(unittest.TestCase):
                 ]
                 if native in ('PreInvocation', 'Stop'):
                     args.extend(['--native-event', native])
-                result = _run_probe(bridge_script, args, payload, transcript)
+                result = _run_probe(args, payload, transcript)
                 self.assertEqual(result['rc'], 0)
                 self.assertEqual(result['out'], expected)
                 self.assertFalse(result['hook_imported'], f'{native} imported beyin_v3_hook for ineligible workspace')
@@ -148,7 +147,6 @@ class AntigravityBridgeEarlyExitTest(unittest.TestCase):
 
     def test_eligible_workspace_still_loads_bridge_and_injects_context(self):
         vault, state, allowed, _outside, transcript = self._fixture()
-        bridge_script = vault / '.claude/scripts/beyin_v3_bridge.py'
         args = [
             '--vault', str(vault), '--state', str(state),
             '--harness', 'antigravity',
@@ -165,10 +163,23 @@ class AntigravityBridgeEarlyExitTest(unittest.TestCase):
             'workspacePaths': [str(allowed)],
             'transcriptPath': str(transcript),
         }
-        result = _run_probe(bridge_script, args, payload, transcript)
+        result = _run_probe(args, payload, transcript)
         self.assertEqual(result['rc'], 0)
         self.assertTrue(result['hook_imported'])
         self.assertIn('Beyin bridge active', json.loads(result['out'])['injectSteps'][0]['ephemeralMessage'])
+
+    def test_the_running_bridge_is_not_compiled_a_second_time(self):
+        vault, state, allowed, _outside, transcript = self._fixture()
+        payload = {'conversationId': 'conv-allowed-2', 'invocationNum': 0, 'initialNumSteps': 0, 'lastUserInput': 'hello',
+                   'workspacePaths': [str(allowed)], 'transcriptPath': str(transcript)}
+        result = subprocess.run(
+            [sys.executable, '-X', 'importtime', str(vault / '.claude/scripts/beyin_v3_bridge.py'), '--vault', str(vault),
+             '--state', str(state), '--harness', 'antigravity', '--project-root', str(allowed), '--native-event', 'PreInvocation'],
+            input=json.dumps(payload), capture_output=True, text=True, env=inherited_env(BEYIN_V3_NO_SPAWN='1'), timeout=30)
+        self.assertIn('Beyin bridge active', result.stdout)
+        imported = {line.rpartition('|')[2].strip() for line in result.stderr.splitlines()}
+        self.assertIn('beyin_v3_hook', imported)
+        self.assertNotIn('beyin_v3_bridge', imported)
 
 
 if __name__ == '__main__':
