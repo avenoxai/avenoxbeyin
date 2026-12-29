@@ -211,6 +211,22 @@ class AlternateContextTest(unittest.TestCase):
         self.assertEqual(stale_result['stale_count'], 1)
         self.assertEqual((snapshot(self.state), snapshot(self.vault)), before)
 
+    def test_no_sync_counts_only_changed_exact_titles_in_scope(self):
+        changed = self.note('bill', 'Meter reading.', title='Su')
+        other = self.note('other', 'Workshop meter.', title='Su', project='workshop')
+        hidden = self.note('hidden', 'Back room meter.', title='Su', visibility='private')
+        self.note('service', 'Boiler overhaul.')
+        flags = ('overhaul', '--also', 'Su', '--project', 'household', '--audience', 'public')
+        self.assertEqual([r['id'] for r in self.search(*flags)['records']], ['bill', 'service'])
+        for path in (changed, other, hidden):
+            path.write_text('Changed since sync.', encoding='utf-8')
+        before = snapshot(self.state), snapshot(self.vault)
+        for mode in ((), ('--list',)):
+            result = self.search(*flags, '--no-sync', *mode)
+            self.assertEqual([r['id'] for r in result['records']], ['service'])
+            self.assertEqual(result['stale_count'], 1)
+        self.assertEqual((snapshot(self.state), snapshot(self.vault)), before)
+
     def test_a_second_wording_that_is_no_wording_is_refused(self):
         self.note('r1', 'zircon pilotlight.')
         for args in [('--also', ' '), ('--also', 'a', '--also', 'b'),
