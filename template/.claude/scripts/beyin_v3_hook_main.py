@@ -478,15 +478,25 @@ def _opening_key(session):
     return session + ' opening' if isinstance(session, str) and session not in ('', 'unknown') else None
 
 
-def _opening_holds(vault, state, harness, session, receipt):
-    """True while this session's opening still says what a second one would: same newest receipt, no companion file changed."""
+def _opening_said(vault, receipt):
+    from beyin_v3_companion import NAMES, directory
+    files = [directory(vault) / name for name in NAMES]
+    return receipt + ''.join(hashlib.sha256(path.read_bytes()).hexdigest() for path in files if path.is_file())
+
+
+def _opening_holds(vault, store, harness, session, receipt, topic, folder):
+    """True while a second opening would say what this session's first one said: the same newest receipt and companion
+    files, and no project or parked topic that the question could add."""
     with suppress(Exception):
-        from beyin_v3_companion import directory
-        from beyin_v3_dedupe import _session_file, receipt_delivered
-        key = _opening_key(session)
-        if receipt_delivered(state, harness, key, receipt):
-            given = _session_file(state, harness, key).stat().st_mtime
-            return all(path.stat().st_mtime < given for path in directory(vault).glob('*.md'))
+        from beyin_v3_companion import directory, parked_topics
+        from beyin_v3_dedupe import receipt_delivered
+        from beyin_v3_projects import resolve_active_project, resolve_project_from_query
+        if receipt_delivered(store.state_dir, harness, _opening_key(session), _opening_said(vault, receipt)):
+            threads = directory(vault) / 'Threads.md'
+            return not (any(char.isalnum() for char in topic)
+                        and (threads.is_file() and parked_topics(threads.read_text(encoding='utf-8'))
+                             or resolve_project_from_query(vault, topic, store=store))
+                        or resolve_active_project(vault, folder))
     return False
 
 
@@ -2384,8 +2394,8 @@ def main(*, grant_origin=None, gate=None):
                     record_delivered(state, harness, topic_session, [], receipt=said,
                                      notice=COVERAGE_NOTICE_KEY if coverage else None,
                                      **({'learning': True} if learned else {}))
-                    if opening and said:
-                        record_delivered(state, harness, _opening_key(topic_session), [], receipt=said)
+                    if full and said:
+                        record_delivered(state, harness, _opening_key(topic_session), [], receipt=_opening_said(vault, said))
         from beyin_v3_companion import (context as companion_context, relevant, opening_budget, client_budget,
                                         client_rebudget, client_size, fit_client, fit_opening_overflow)
         # Both budgets stop below a client's own cut-off; past it the client files the text away (#175).
@@ -2400,9 +2410,12 @@ def main(*, grant_origin=None, gate=None):
         own = raw_session if compacted else None
         full = opening or relevant(query)
         receipt = receipt_context(vault, state, learning_review=review, own=own) if full else ''
-        if full and not opening and _opening_holds(vault, state, harness, topic_session, receipt):
+        if full and not opening and project is None:
+            from beyin_v3_bridge import working_directory
             from beyin_v3_companion import recall_topic
-            full, receipt, query = False, '', recall_topic(query)  # only the notes about the subject are new
+            topic = recall_topic(query)
+            if _opening_holds(vault, store, harness, topic_session, receipt, topic, working_directory(payload, harness)):
+                full, receipt, query = False, '', topic  # only the notes about the subject are new
         if review and review['session'] not in (topic_session, session):
             with suppress(Exception):
                 from beyin_v3_dedupe import learning_delivered
