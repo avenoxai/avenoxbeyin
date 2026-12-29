@@ -571,7 +571,7 @@ def _only_name(query, subject):
     name = _requested_name(query)
     if name is None and len(subject) == 1:
         name = next((part for part in re.split(r"['’]\w*|[^\w.+#/-]+", query) if subject <= _tokens(part)), None)
-    return name if name and name.isalnum() else None
+    return name if name and name.isalnum() and any(c.isalpha() for c in name) else None
 
 
 _ADDRESS = re.compile(r"(?<!\S)\S*?(?:://|@|\\)\S*")

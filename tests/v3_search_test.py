@@ -1091,6 +1091,13 @@ class SearchTest(unittest.TestCase):
         self.assertEqual(len(shown), 1)
         self.assertNotIn(secret, json.dumps(shown, ensure_ascii=False))
 
+    def test_grouped_number_in_strict_query_finds_dotted_amount(self):
+        self.write("knowledge/Fatura.md", "Toplam tutar 18.500 TL olarak belirlendi.", title="Fatura")
+        self.write("knowledge/DigerFatura.md", "Toplam tutar 185000 TL olarak belirlendi.", title="DigerFatura")
+        ctx = self.store.context_for("claude", "18500 TL ne kadardı?", strict=True)
+        self.assertFalse(ctx["abstained"])
+        self.assertEqual([r["source"] for r in ctx["records"]], ["knowledge/Fatura.md"])
+
 
 if __name__ == "__main__":
     unittest.main()
