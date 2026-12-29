@@ -238,6 +238,53 @@ class SearchTest(unittest.TestCase):
                 # Whoever ranks or sends the notes on asks without the diary.
                 self.assertEqual([r["id"] for r in self.store.candidates(question, strict=True)], ["eski"])
 
+    def test_a_day_of_the_diary_comes_by_itself_when_the_question_names_it(self):
+        question = "16 Kasım'da kıyı rehberinde kaç sayfa bitmişti"
+        day, text = "daily/2026-11-16.md", "Kıyı rehberinin ilk 38 sayfası bitti."
+        for expected, asked, source, fields, settings in (
+                ([day[:-3]], question, day, {}, {}),
+                ([day[:-3]], question, day, dict(updated_at="2026-11-20"), {}),  # written on later, and still that day
+                (["daily/rehber"], question, "daily/rehber.md", dict(updated_at="2026-11-16T21:00:00Z"), {}),
+                ([], question, "daily/2026-11-20.md", dict(text=text + " 16 Kasım'da başlamıştık."), {}),
+                ([], question.replace("16 Kasım'da", "Geçen ay"), day, {}, {}),
+                ([], question, day, dict(visibility="private"), {}),
+                ([], question, day, dict(trust="untrusted"), {}),
+                ([], question, day, {}, dict(strict_exclude=["daily/"])),
+                # A year belongs to the date that it stands behind; 2000 lira is none.
+                ([day[:-3]], question.replace("16 Kasım'da", "16 Kasım 2026'da"), day, {}, {}),
+                ([day[:-3]], question.replace("16 Kasım'da", "2026-11-16 günü"), day, {}, {}),
+                ([day[:-3]], "16 Kasım'da kıyı rehberine 2000 lira mı verdik", day, dict(text=text + " 1.500 lira verdik."), {}),
+                ([], question.replace("16 Kasım'da", "16 Kasım 2025'te"), day, {}, {}),
+                ([], "16 Kasım 2025 ve 20 Kasım 2026 kıyı rehberi kaç sayfaydı", day, {}, {}),
+                # What only mentions the day asks about something else, however the day is written.
+                ([], "16 Kasım'a kadar vergi beyannamesi hazır olmalıydı", day, {}, {}),
+                ([], "2026-11-16'ya kadar vergi beyannamesi hazır olmalıydı", day, {}, {}),
+                ([], "2026-11-16 log dosyasını sil", day, {}, {}),
+                ([], "16 Kasım'da kıyı oteli, pasaport ve vize ücreti kaç lira tutmuştu", day, {}, {}),
+                ([], "16 Kasım'da kıyı oteli ve pasaport", day, {}, {}),
+                ([day[:-3]], "16 Kasım'da kıyı rehberi, pasaport, vize", day, {}, {})):  # half of it
+            with self.subTest(asked=asked, source=source, fields=fields, settings=settings):
+                self.setUp()
+                self.write(source, **{"text": text, "updated_at": "", **fields})
+                (self.store.state_dir / "retrieval.json").write_text(json.dumps(settings), encoding="utf-8")
+                self.assertEqual(self.ids(asked), expected)
+                # Whoever ranks or sends the notes on asks without the diary.
+                self.assertEqual(self.store.candidates(asked, strict=True), [])
+
+    def test_no_later_day_takes_the_place_of_the_day_that_was_asked_for(self):
+        question = "16 Kasım'da kıyı rehberinde kaç sayfa bitmişti"
+        self.write("daily/2026-11-16.md", "Kıyı rehberinin ilk 38 sayfası bitti.", updated_at="")
+        self.write("daily/2026-11-20.md", "Kıyı rehberinin ilk 54 sayfası bitti.", updated_at="")
+        self.assertEqual(self.ids(question), ["daily/2026-11-16"])
+        for name in ("rehber", "rehber2"):  # stronger notes, and the day is the last of three
+            self.write(name + ".md", "Kıyı rehberi 16 Kasım'da 38 sayfa.", updated_at="2026-11-01")
+        self.assertEqual(self.ids(question), ["rehber", "rehber2", "daily/2026-11-16"])
+
+    def test_a_note_named_after_the_day_outside_the_diary_still_brings_a_later_day(self):
+        self.write("toplanti/2026-11-16.md", "Kıyı rehberinin ilk 38 sayfası bitti.", updated_at="2026-11-16")
+        self.write("daily/2026-11-20.md", "Kıyı rehberinin ilk 54 sayfası bitti.", updated_at="")
+        self.assertEqual(self.ids("16 Kasım'da kıyı rehberinde kaç sayfa bitmişti"), ["toplanti/2026-11-16", "daily/2026-11-20"])
+
     def test_a_diary_must_be_newer_than_the_decision_it_would_replace(self):
         query = "Yelken bahar şenliği ödül töreni hangi gün?"
         decision = "Yelken bahar şenliği ödül töreni pazar."

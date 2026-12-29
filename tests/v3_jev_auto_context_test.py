@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
+import types
 import unittest
 from contextlib import redirect_stdout
 from unittest.mock import patch
@@ -140,6 +141,28 @@ class AutoContextTest(DeploymentCase):
             shutil.rmtree(self.state / '.cache', ignore_errors=True)
             self.assertEqual(sorted(self.ids(self.filtered())), expected)
             self.assertNotIn('no longer pulls', json.dumps([call[0] for call in self.calls]))
+
+    def test_a_day_that_the_question_names_stays_alone_and_is_not_sent(self):
+        self.config()
+        self.record('day', 'Quartz site deploy steps: the server no longer pulls.', source='daily/2026-01-01.md')
+        query = QUERY + ' on 2026-01-01'
+        self.assertIn('day', self.ids(self.local(query)))
+        self.answers.update(deploy=0.05, pricing=0.05, rollback=0.05)
+        self.assertEqual(self.ids(self.filtered(query)), ['day'])
+        self.assertTrue(self.calls)
+        self.assertNotIn('no longer pulls', json.dumps([call[0] for call in self.calls]))
+
+    def test_an_interrupted_update_still_keeps_excluded_folders_from_the_judge(self):
+        self.config()
+        (self.state / 'retrieval.json').write_text(json.dumps({'strict_exclude': ['archive/']}), encoding='utf-8')
+        self.record('old', 'Quartz site deploy steps: the retired lever.', source='archive/old.md')
+        import beyin_v3_passage
+        older = {name: value for name, value in vars(beyin_v3_passage).items() if name not in ('asked_days', 'of_asked_day')}
+        context = self.local(QUERY)
+        with patch.dict(sys.modules, beyin_v3_passage=types.SimpleNamespace(**older)):
+            self.filtered(QUERY, context)
+        self.assertTrue(self.calls)
+        self.assertNotIn('retired lever', json.dumps([call[0] for call in self.calls]))
 
     def test_a_drop_returns_its_room_to_the_kept_record_text(self):
         detail = ' '.join('Deploy step %d checks the quartz site build.' % i for i in range(20))

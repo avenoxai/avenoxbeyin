@@ -119,7 +119,7 @@ Varsayılan kapalıdır; Claude Code ve Codex'te yalnız son receipt, `off` seç
 - Mesaj yalnız selam, onay ya da tek kelimelik komutsa (`merhaba`, `tamam, devam`, `kaydet`) ya da soru kalıbıysa (`ne var`).
 - Arama yeterince emin değilse. Az notta geçen kelime çok, her konuşmada geçen kelime (`bugün`, `yaz`, `dosya`) az sayılır. Geçmişte konuşulan bir şeyi soran cümle (`neydi`, `kaça anlaşmıştık`) daha kolay, kod isteği ve uzun mesaj daha zor not getirir. `ADR-0007`, `D68`, `2026/481` gibi tam bir kod tek başına yeter; `utf-8`, `gpt-4` kod sayılmaz.
 - Büyük bir kasada arama dizini ilk kez kurulurken.
-- Not `receipts/` altındaysa ya da `daily/` altında ve tek başınaysa, özel, güvenilmeyen, eskimiş ya da başka notla değiştirilmişse.
+- Not `receipts/` altındaysa ya da `daily/` altında, tek başına ve günü soruda anılmıyorsa, özel, güvenilmeyen, eskimiş ya da başka notla değiştirilmişse.
 - Arama 3,8 saniyede bitmezse ([süre sınırı ve dizin](RUNTIME.md#arama-dizini-ve-süre-sınırı)). Kanca eşitlemeyi en çok 1,5 saniye bekler; bitmezse eşitleme arkada sürer, son indeks kullanılır.
 
 **Bilmen yararlı olanlar:**
@@ -131,6 +131,7 @@ Varsayılan kapalıdır; Claude Code ve Codex'te yalnız son receipt, `off` seç
 - Kısa bir istekteki tek ad da (`MQTT'yi kısaca açıklar mısın?`) yalnız bir notun başlığında geçiyorsa o notu getirir.
 - Eski bir karar notu gelirken aynı soruya daha zayıf uyan ama daha yeni tarihli bir not varsa o da gelir; karar değişmiş olabilir. Tarih `updated_at` ya da `updated` alanından, yoksa dosya adının başından (`2026-05-03.md`), birinde o da yoksa iki dosyanın değişme gününden okunur.
 - Yeni karar yalnız günlükteyse `daily/` altındaki en çok bir gün aynı kuralla gelir: hep başka bir notun arkasından, yalnız eşleşen satırlarıyla (yaklaşık 300 karakter). İstemiyorsan `retrieval.json` içindeki `strict_exclude` listesine `daily/` yaz.
+- Bir günü tarihiyle sorarsan (`16 Kasım'da kaç sayfa bitmişti`, `2026-11-16`) o günün `daily/` notu tek başına da gelir. Gün dosya adındaki tarihtir, yoksa `updated_at` ya da `updated`; metinde geçen başka tarih sayılmaz. Soruda yıl varsa o da tutmalıdır. Not, sorunun tarih dışında kalan sözcüklerinin en az yarısını taşımalıdır: `16 Kasım'a kadar vergi beyannamesi hazır olsun` o günün günlüğünü getirmez.
 - Yapıştırılan bağlantıda sayfa yolu ile `v` ve `id` değerleri aranır. Yanında en az iki konu kelimesi yazarsan soru metni öne geçer.
 - `api.fxtwitter.com` gibi noktalı adlar eşleşen notu öne taşır, tek başına yeni aday getirmez.
 - 1.500 karakteri ya da 120 kelimeyi aşan mesaj yapıştırılmış metin sayılır: en nadir 12 kelimeye bakılır ve bölüm bunlardan dördünü paylaşmalıdır.

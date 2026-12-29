@@ -49,8 +49,8 @@ except ImportError:  # an older core has no certificate for sync's source map
     _certified_map = lambda db: None
 from beyin_v3_passage import (ACK_WORDS, FLOOR, LONG_CHARS, LONG_TERMS, META_CHARS, _CASE_SUFFIX, _CODE, _DATED,
                               _compile_dotted_patterns, _dotted_match_score, _folded_identifiers, _path_key, _query_dotted_names,
-                              _query_terms, _requested_name, note_name, pool, second_stems, settings, split_blocks,
-                              written_names)
+                              _query_terms, _requested_name, asked_days, note_name, of_asked_day, pool, second_stems, settings,
+                              split_blocks, written_names)
 
 # What people say to each other and to an assistant in any conversation, whatever it is about.
 EVERYDAY = frozenset(map(_stem, """
@@ -136,6 +136,7 @@ SPELLED_WEIGHT = 0.6  # of a word one letter away from the one that was written,
 WEAKER = 0.7  # an automatic turn leaves out notes below this share of the best one
 MOST = 3  # notes with one automatic turn
 DAY = 300  # and of a day in daily/ about this much
+ASKED_DAY = 0.5  # the day a question names holds this share of the rest of it: "16 Kasım'a kadar vergi" is about a tax
 ROOMY = 3 * PASSAGE  # a note up to this long is delivered whole where there is room, of a longer one the parts around
 FEW, PENDING = 5, 0.02  # so many notes and this share of the vault may wait for the index before an automatic turn is silent
 INCOMPLETE = "Arama dizini henüz tamam değil: notların hepsi aranmadı. Birkaç dakika sonra yeniden ara."
@@ -675,6 +676,15 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
     allowed, config = _allowed_statuses(statuses), settings(store.state_dir)
     dotted, chosen, stale, days, checked = _compile_dotted_patterns(tuple(names)), [], 0, {}, {}
     left_out = tuple(map(_path_key, config["exclude"][2:]))  # by the user, behind the two defaults
+    asked_for, rest = asked_days(query) if diary else ((), "")
+    rest = [forms for word in words.keys() & _tokens(_REMEMBERED.sub(" ", rest))
+            if EVERYDAY.isdisjoint(forms := {word}.union(*words[word], fixes.get(word, ())))]
+
+    def answers_for_its_day(record, number):
+        if not of_asked_day(asked_for, record):
+            return False
+        held = _counts(" ".join((*_name_candidates(record), record["text"][slice(*passages(record)[number])]))).keys()
+        return sum(not forms.isdisjoint(held) for forms in rest) >= ASKED_DAY * len(rest)
 
     def eligible(records):
         nonlocal stale
@@ -703,9 +713,14 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         fresh = records if unread else eligible(records)
         if automatic:
             seen, fresh = fresh, pool(store, fresh, statuses, config["exclude"], superseded=(), strict_keep=config.get("strict_keep", ()))
-            kept = {r["id"] for r in fresh}
-            days.update((r["id"], r) for r in seen if diary and r["id"] not in kept and (key := _path_key(r["source"])).startswith("daily/")
-                        and not key.startswith(left_out) and _status_allowed(r, allowed))
+            kept, numbers = {r["id"] for r in fresh}, {row[1]: row[3] for row in rows}
+            for r in seen:
+                if (diary and r["id"] not in kept and (key := _path_key(r["source"])).startswith("daily/")
+                        and not key.startswith(left_out) and _status_allowed(r, allowed)):
+                    if answers_for_its_day(r, numbers[r["id"]]):
+                        fresh.append(r)
+                    else:
+                        days[r["id"]] = r
         return {r["id"]: r for r in fresh if _status_allowed(r, allowed)}
     exact = {}  # of two wordings, none may bring a name past the file number that the other asks for
     for wording in wordings if config["floor"] < 1 and not (numbered and len(wordings) > 1) else ():
@@ -799,9 +814,11 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
                                  not is_due_task(row[1], today)))
     chosen = chosen[:limit]
     # The new decision often stands only in the diary of a day. A day never comes by itself, the long ones match everything
-    # (#43): one passage of one later day comes last, after the note that it may have changed.
+    # (#43): one passage of one later day comes last, after the note that it may have changed. Only a day that was asked for
+    # by its date is a note like any other.
     shares = {row[1]: row[5] for row in found}
-    for score, id, _, number, _, share, wording in sorted(found, key=lambda row: -row[0]) if days and chosen and limit > 1 else ():
+    for score, id, _, number, _, share, wording in sorted(found, key=lambda row: -row[0]) if (
+            days and chosen and limit > 1 and not any(of_asked_day(asked_for, row[1]) for row in chosen)) else ():
         if score < CERTAIN * ratio:
             break
         if (id in days and share >= held / 2 and (not alone or _stands(alone, wanted, days[id])) and _later(store, days[id], chosen[0][1])

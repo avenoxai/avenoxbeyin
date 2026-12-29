@@ -57,6 +57,7 @@ _MONTHS = "oca sub mar nis may haz tem agu eyl eki kas ara".split()
 # 7 Ağustos is not 17 Ağustos. The month may carry an ending: 3 aralıkta, 3 Aralık'taki, 3 aralığın.
 _DAY = re.compile(r"(?<![0-9.,:/])0?([1-9]|[12][0-9]|3[01]) (oca[kg]|subat|mart|nisan|mayis|haziran|temmuz|agustos|eylul|ekim|kasim|arali[kg])"
                   r"(?=(?:['’]?(?:[dt][ae](?:n|ki)?|y?[ae]|[iu]n))?\b)")
+_DAY_YEAR = re.compile(_DAY.pattern + r"(?: (?:19|20)[0-9]{2}(?![0-9]))?")
 # The same day in a note or a file name: 2026-12-03, 03.12.2026, plan-2026-12-03. Never without the year: 3.12 is a version.
 _DATED = re.compile(r"(?<![0-9.])(?<![0-9]-)(?:(?:19|20)[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])(?![0-9])"
                     r"|(0?[1-9]|[12][0-9]|3[01])\.(0?[1-9]|1[0-2])\.(?:19|20)[0-9]{2}(?![0-9]|\.[0-9]))")
@@ -77,6 +78,28 @@ def _folded_identifiers(text):
             out.add(f"{match[1]}/{number}" if number else match[0])
     # ADR-0007 and ADR0007 are one code.
     return out | {code.replace("-", "") for code in _IDENTIFIER.findall(text.replace("\u2010", "-"))}
+
+
+def asked_days(text):
+    """({(16.kas, the year that stands with it or None)}, the rest of the text): 16 Kasım'da, 16 Kasım 2026, 2026-11-16."""
+    days = set()
+
+    def take(match):
+        year = re.search("[0-9]{4}", match[0])
+        days.update((day, year and year[0]) for day in _folded_identifiers(match[0]) if day[-3:] in _MONTHS)
+        return " "
+    rest = _DATED.sub(take, _DAY_YEAR.sub(take, _fold(text)))
+    return days, rest
+
+
+def of_asked_day(days, record):
+    """Whether this is the note of one of these days in daily/. Its day is in the name of the file, else the one it was
+    written on; a day that only its text mentions is another one."""
+    source = str(record.get("source", ""))
+    if not days or not _path_key(source).startswith("daily/"):
+        return False
+    written = asked_days(Path(source).stem)[0] or asked_days(str(record.get("updated_at") or ""))[0]
+    return any((day, year) in days or (day, None) in days for day, year in written)
 
 
 _SECOND_LEVEL_TLDS = frozenset(("co", "com", "net", "org", "gov", "edu", "ac"))

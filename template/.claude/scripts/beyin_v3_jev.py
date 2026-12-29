@@ -625,6 +625,11 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
         exclude_prefixes = ()
         keep_prefixes = ()
         _path_key = lambda s: str(s).lower()
+    try:
+        from beyin_v3_passage import asked_days, of_asked_day
+        asked_for = asked_days(query)[0]
+    except ImportError:  # an older one beside this file (interrupted update, rollback)
+        asked_for, of_asked_day = (), lambda days, record: False
 
     def loose_admissible(record):
         source = str(record.get('source', ''))
@@ -752,8 +757,9 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
     keep = [r for r in records if r['id'] in protected_strict or
             (passed and by_record.get(r['id'], 0.0)
              >= (bar['keep'] if r['id'] in known else bar['rescue']))]
-    if all(_path_key(r['source']).startswith(exclude_prefixes) and not _matches_keep(_path_key(r['source']), keep_prefixes) for r in keep):
-        keep = []  # a day of daily/ never comes by itself
+    if all(_path_key(r['source']).startswith(exclude_prefixes) and not _matches_keep(_path_key(r['source']), keep_prefixes)
+           and not of_asked_day(asked_for, r) for r in keep):
+        keep = []  # a day of daily/ comes by itself only when the question names it
     dropped = len([r for r in strict if r not in keep])
     rescued = len([r for r in keep if r['id'] not in known])
     client.log_event(store.state_dir, dict(outcome, outcome='scored' if bar['verified'] else 'scored_unverified',

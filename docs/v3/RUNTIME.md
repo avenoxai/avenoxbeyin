@@ -259,7 +259,7 @@ Otomatik bağlam (`UserPromptSubmit`) açık aramayla aynı dizine sorar ama yal
 
 - **Kapılar her yolda aynıdır.** `public` okur yalnız public, `internal` okur public ve internal notları görür; `private` yalnız motor API'sinde açıkça istenir, CLI sunmaz. Güvenilmeyen kayıt bağlama girmez. Proje süzgeci tamdır. Süzgeçler sıralamadan önce uygulanır.
 - **Emekli notlar.** Başka bir güvenilir notun [`supersedes`](MARKDOWN.md#supersedes-references) ile yerine geçtiği notlar ve durumu `superseded`, `retired`, `archived`, `deprecated`, `obsolete`, `replaced`, `arşiv`, `eski`, `emekli`, `geçersiz` ile başlayanlar gelmez. `--status` ile açıkça isteyebilirsin.
-- **`receipts/`** otomatik aramaya girmez. `daily/` tek başına gelmez; [daha yeni bir gün](PREFERENCES.md#tur-başı-bağlam-pasaj-düzeyinde-strict-arama) gelen notun arkasına eklenebilir.
+- **`receipts/`** otomatik aramaya girmez. `daily/` tek başına gelmez; [daha yeni bir gün](PREFERENCES.md#tur-başı-bağlam-pasaj-düzeyinde-strict-arama) gelen notun arkasına eklenebilir. Soru bir günü tarihiyle anıyorsa (`16 Kasım'da kaç sayfa bitmişti`) o günün notu öbür notlar gibi gelir.
 - **Kısa devam mesajları.** Son 20 dakikadaki konu yeni mesajı da yanıtlıyorsa en çok üç kaynağı, güncel dosyayla doğrulanarak yeniden okunur. Yalnız onay sözcüğü olan mesaj arama yapmaz.
 - **Proje adı.** En çok 160 karakterlik soru yalnız seçili projenin adından ve bir notun adından oluşuyorsa o not önce gelir: `Lale Bahçe kararları`, projenin `Kararlar.md` notunu bulur. Beşten çok not uyarsa bu kural uygulanmaz.
 - **Codex.** IDE bağlamı açıkken eklenen etkin dosya, seçim ve sekmeler aranmaz, yalnız senin mesajın aranır. Yanıt açıklamalarında yalnız yorumların ve isteğin aranır; ikisi de yoksa seçilen metin.
