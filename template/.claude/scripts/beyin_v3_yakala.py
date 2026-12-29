@@ -2793,7 +2793,8 @@ _FILES_SECTION_LINK = re.compile(r'(?:- )?\[\[([^\]\r\n]+)\]\][ \t]*')
 
 
 def _card_attachment_links(meta, body):
-    links = [m[1] for line in _section(body, 'Dosyalar').splitlines()
+    # Stored attachment names exclude # and |. A fragment or display label belongs to the wikilink.
+    links = [m[1].split('|', 1)[0].split('#', 1)[0] for line in _section(body, 'Dosyalar').splitlines()
              if (m := _FILES_SECTION_LINK.fullmatch(line.strip()))]
     return links + [item for item in _attached_files(meta) if item not in links]
 
