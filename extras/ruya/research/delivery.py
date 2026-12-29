@@ -415,6 +415,11 @@ def _ruya3_guard(c,vault,state):
                                 or bool(re.search(r'(?i)\b(?:tüm karar|önceki karar|all previous)',sentence)))
                     sentences=re.split(r'[.!?]\s+',line)
                     hard=refusal(heading) or any(refusal(s) for s in sentences)
+                    # A status line without a subject belongs only to the innermost heading.
+                    if not hard and re.fullmatch(
+                            r'(?i)(?:durum\s*:\s*)?(?:iptal(?: edildi)?|reddedildi|durduruldu|vazgeçildi)\.?',line):
+                        title=re.split(r'(?<!\S)#{1,6}\s+',heading)[-1]
+                        hard=_ruya3_fold(title)==_ruya3_fold(item['target'])
                     yield ('refusal' if hard else 'overlap'),path,part
 
     def check(item,snapshot):
