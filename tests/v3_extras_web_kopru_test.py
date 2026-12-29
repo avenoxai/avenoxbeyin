@@ -592,6 +592,21 @@ class PrivacyGateTest(WebKopruCase):
                 info, text = self.ozet("--state", self.state, notes=[name])
                 self.assertEqual("EK_KANARYA" in text, ref == "ek/ok.png")
                 self.assertEqual("receipt_source_blocked" in reasons(info).values(), ref != "ek/ok.png")
+        outside = self.base / "disari.txt"
+        outside.write_text("DISARI_SIR\n", encoding="utf-8")
+        for ref in ("../disari.txt", str(outside)):
+            with self.subTest(ref=ref):
+                self.write(name, f'---\nkind: receipt\nevent_id: olay-3\nharness: claude\nrefs: {json.dumps([ref])}\n---\nEK_KANARYA\n')
+                info, text = self.ozet("--state", self.state, notes=[name])
+                self.assertNotIn("EK_KANARYA", text)
+                self.assertEqual(reasons(info).get(name), "receipt_source_blocked")
+        if LINKS:
+            link = self.vault / "ek/gizli-bag.pdf"
+            os.symlink(self.vault / "private/sozlesme.pdf", link)
+            self.write(name, f'---\nkind: receipt\nevent_id: olay-3\nharness: claude\nrefs: ["ek/gizli-bag.pdf"]\n---\nEK_KANARYA\n')
+            info, text = self.ozet("--state", self.state, notes=[name])
+            self.assertNotIn("EK_KANARYA", text)
+            self.assertEqual(reasons(info).get(name), "receipt_source_blocked")
 
     def test_a_receipt_of_work_outside_the_vault_is_shared(self):
         name = "receipts/" + hashlib.sha256(b"olay-2").hexdigest() + ".md"
