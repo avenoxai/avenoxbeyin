@@ -760,9 +760,10 @@ def closed_tasks(vault, days=30, limit=20, now=None, state=None):
         if _private(front):
             private += 1
         else:
-            closed.append({'source': source, 'days_old': int((now - modified) // 86400)})
-    closed.sort(key=lambda entry: (-entry['days_old'], entry['source']))
-    return {'closed_count': len(closed) + private, 'closed': closed[:limit],
+            closed.append((modified, source))
+    closed.sort()  # Oldest first, then source for equal timestamps. Round only for display.
+    shown = [{'source': source, 'days_old': int((now - modified) // 86400)} for modified, source in closed[:limit]]
+    return {'closed_count': len(closed) + private, 'closed': shown,
             **({'closed_private_count': private} if private else {}), 'truncated': len(closed) > limit, 'days': days}
 
 
