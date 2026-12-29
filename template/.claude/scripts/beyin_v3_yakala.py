@@ -9701,7 +9701,7 @@ def _agent_open_network(config):
     return config.get('ag') == 'acik'
 
 
-def configure_agent(vault, state, client, config_file=None, view=None, network=None):
+def _agent_prepare_config(vault, state, client, config_file=None, view=None, network=None):
     try:
         config = agent_settings(vault, state)
     except ValueError:
@@ -9727,7 +9727,11 @@ def configure_agent(vault, state, client, config_file=None, view=None, network=N
         config['gorunum'] = view
     if network:
         config['ag'] = network
-    _agent_validate_settings(config, vault)
+    return _agent_validate_settings(config, vault)
+
+
+def configure_agent(vault, state, client, config_file=None, view=None, network=None):
+    config = _agent_prepare_config(vault, state, client, config_file, view, network)
     _agent_json(_agent_root(state) / 'config.json', config)
     registered = _agent_register_toast(state, vault) if client != 'kapali' and os.name == 'nt' else None
     hint = ('Enter kaydeder; Ctrl+Enter kaydeder ve ajana verir' +
@@ -14190,9 +14194,11 @@ def main(argv=None, vault=None, state=None):
     elif command == 'liste':
         result = listing(vault, args.durum, state)
     elif command == 'kur':
+        if args.ajan_gorunum and not args.ajan:
+            raise ValueError('--ajan-gorunum icin --ajan sec.')
         if args.ajan:
             client, selection = _agent_select_client(args.ajan, as_json)
-            _agent_validate_settings(dict(agent_settings(vault, state), client=client), vault)
+            _agent_prepare_config(vault, state, client, view=args.ajan_gorunum)
         # No flag keeps the saved choice: the after-update refresh must not undo --kisayol-yok.
         hotkey = False if args.kisayol_yok else True if args.tus else None
         result = install(vault, state, hotkey=hotkey, spec=args.tus, folder_spec=args.klasor)

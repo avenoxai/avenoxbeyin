@@ -273,6 +273,32 @@ class AgentAutomaticClientTest(AgentFiles):
             self.assertEqual((config['client'], config['gorunum']), (client, 'pencere'))
         self.assertRaises(ValueError, self.cli, 'kur', '--ajan', 'otomatik', terminal=True, answers=[EOFError()])
 
+    def test_kur_precheck_matches_configure_agent_on_switch_disable_and_view(self):
+        # Switching Claude (--effort high) to Codex via `kur --ajan codex` clears Claude-only extra_args.
+        self.config_path.parent.mkdir(parents=True, exist_ok=True)
+        self.config_path.write_text(json.dumps(dict(yakala._agent_defaults(self.vault),
+                                                    client='claude', extra_args=['--effort', 'high'])), encoding='utf-8')
+        switched = self.cli('kur', '--ajan', 'codex')
+        self.assertEqual(switched['ajan']['ajan'], 'codex')
+        self.assertEqual(yakala.agent_settings(self.vault, self.state)['extra_args'], [])
+
+        # Turning agent off via `kur --ajan kapali` succeeds even when config.json is damaged.
+        self.config_path.write_text('{damaged', encoding='utf-8')
+        disabled = self.cli('kur', '--ajan', 'kapali')
+        self.assertEqual(disabled['ajan']['ajan'], 'kapali')
+
+        # Negative controls: damaged config still blocks enabling, and invalid --ajan-gorunum fails before install().
+        self.config_path.write_text('{damaged', encoding='utf-8')
+        self.install.reset_mock()
+        with self.assertRaises(ValueError):
+            self.cli('kur', '--ajan', 'claude')
+        self.install.assert_not_called()
+        self.cli('ajan', 'kapali')
+        for bad_args in (('kur', '--ajan-gorunum', 'pencere'), ('kur', '--ajan', 'kapali', '--ajan-gorunum', 'pencere')):
+            with self.subTest(bad_args=bad_args), self.assertRaises(ValueError):
+                self.cli(*bad_args)
+            self.install.assert_not_called()
+
 class AgentQueueTest(AgentFiles):
     def test_disabled_or_empty_request_leaves_saved_capture_alone(self):
         saved, card = self.card()
