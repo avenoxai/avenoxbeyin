@@ -74,6 +74,18 @@ class MemoryAuditorTest(unittest.TestCase):
         self.assertEqual(len(report['findings']), 2)
         self.assertTrue(all(report['target'] in pair for pair in self._overlap_paths(report)))
 
+    def test_target_report_counts_only_the_other_notes(self):
+        target = 'knowledge/old.md'
+        self._note(target, 'Plan')
+        for others in (0, 1):
+            if others:
+                self._note('knowledge/new.md', 'Yeni plan')
+            with self.subTest(others=others):
+                report = self.audit(target_file=target)
+                self.assertEqual(report['notes_scanned'], others + 1)
+                self.assertEqual(report['pairs_compared'], others)
+                self.assertIn(f'Karsilastirilan Not: {others} |', audit_module.format_audit_human(report))
+
     def test_update_dates_override_creation_order(self):
         for key in ('updated', 'last_modified', 'date_modified'):
             with self.subTest(key=key):
