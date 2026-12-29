@@ -25,9 +25,9 @@ def _words(text):
 
 def _terms(words):
     # A short prefix handles common case suffixes. Keep alphanumeric IDs exact.
-    return {word if not word.isalpha() else word[:5] for word in words
-            if len(word) >= 3 and not word.isdecimal()
-            and word not in _SKIP and word[:5] not in _SKIP}
+    terms = {word if not word.isalpha() else word[:5] for word in words
+             if len(word) >= 3 and not word.isdecimal()}
+    return terms - _SKIP
 
 
 def _prepare(items, title):
