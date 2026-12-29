@@ -640,6 +640,23 @@ class SearchTest(unittest.TestCase):
         self.write("daily/At.md", "Bugünkü antrenman.")
         self.assertEqual(self.ids("At notunu göster"), [])
 
+    def test_exact_title_limit_applies_after_project_filtering(self):
+        for n in range(64):
+            self.write(f"archive-{n}/Su.md", "Eski sayaç.", project="archive")
+        self.write("shop/Su.md", "Yeni sayaç.", project="shop")
+        for query, strict, also in (("Su", False, None), ("Su notunu göster", True, None),
+                                    ("missingterm", False, "Su")):
+            with self.subTest(query=query):
+                self.assertEqual(self.ids(query, strict, also=also, project="shop", limit=1), ["shop/Su"])
+
+    def test_a_second_visible_title_after_the_first_batch_stays_ambiguous(self):
+        self.write("a/Su.md", "Ön sayaç.", project="shop")
+        for n in range(63):
+            self.write(f"archive-{n}/Su.md", "Eski sayaç.", project="archive")
+        self.write("z/Su.md", "Arka sayaç.", project="shop")
+        self.assertEqual(self.ids("Su notunu göster", project="shop", limit=1), [])
+        self.assertEqual(self.ids("Su", False, project="shop"), ["a/Su", "z/Su"])
+
     def test_exact_note_name_is_found_even_when_many_notes_mention_its_word(self):
         for index in range(70):
             self.write(f"n{index}.md", "Bu iş bitti, su içildi, diğer iş bekliyor, iş listesi tamam.")
