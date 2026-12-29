@@ -404,6 +404,18 @@ class DailySummaryTest(InstalledVault):
         for kept in ('Fatura', 'Teklif'):
             self.assertIn(kept, text)
 
+    def test_a_later_open_status_supersedes_the_old_body_closure(self):
+        self.task('Geçiş', 'due_at: 2020-01-01', body='Status: done\n**Status:** active')
+        self.task('İnceleme', status='waiting', body='Status: Bitti\nStatus: Bekliyor')
+        self.task('Ödeme', body='Status: waiting\nStatus: done')
+        self.task('Teslim', body='Status: done\n```yaml\nStatus: active\n```')
+        self.task('Kapanış', status='done', body='Status: active')
+        text = self.human()
+        self.assertIn('"Geçiş" görevinin son tarihi 2020-01-01 idi', self.section(text, ATTENTION))
+        self.assertIn('"İnceleme"', self.section(text, PENDING))
+        for closed in ('Ödeme', 'Teslim', 'Kapanış'):
+            self.assertNotIn(closed, text)
+
     def test_the_map_moc_writes_into_a_task_folder_is_no_open_task(self):
         for folder in ('tasks', 'Görevler'):
             self.task(folder + ' kira', 'updated: 2026-12-20', folder=folder)
