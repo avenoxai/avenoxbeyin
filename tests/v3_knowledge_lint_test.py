@@ -105,6 +105,12 @@ class HeadingLinkTest(LintVault):
              '[t](b.md#Toplantı%20bütçe)')],
          ('[[b#Toplantı]]', '[[b#toplantı-bütçe]]', '[[b#Sonra#Kira]]', '[[b#Kira#Kararlar]]', '[[b#Kararlar#Yok]]',
           '[[b#!!]]')),
+        ('başlık yolunun her düzeyinde yorum olabilir',
+         '# Proje %% taslak %%\n## Kurulum <!-- etiket -->\n### `lint` komutu\n# Diğer\n## Kurulum\n',
+         ('[[b#Proje]]', '[[b#Kurulum]]', '[[b#Proje#Kurulum]]', '[[b#Proje#lint komutu]]',
+          '[[b#Proje#Kurulum#lint komutu]]', '[[b#Proje taslak#Kurulum#lint komutu]]'),
+         ('[[b#Diğer#lint komutu]]', '[[b#Kurulum#Proje]]', '[[b#Proje#Kurulum#Kurulum]]',
+          '[[b#Proje#Proje taslak#lint komutu]]')),
         ('block ids', 'Sonuç burada. ^olcum-1\n\n- madde\n\n^Liste\n\n2^10 ve a^b\n\n`kod ^satirici`\n\n'
          '```\nörnek ^kod\n```\n',
          ('[[b#^olcum-1]]', '![[b#^liste]]', '[Ölçüm](b.md#^olcum-1)'),
