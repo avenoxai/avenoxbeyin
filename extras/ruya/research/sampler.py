@@ -176,7 +176,8 @@ class _Row:
     is_decision: bool
     has_reversal: bool
     has_outcome: bool
-    parsed_date: date | None
+    parsed_date: date | None  # None also for a day still to come: nothing has happened then yet
+    future: bool
     area_norm: str
     kind_norm: str
     cluster: _Cluster = field(init=False, repr=False)
@@ -197,7 +198,7 @@ def _safe_str(value):
     return value if isinstance(value, str) else ""
 
 
-def _rows(rows, scores):
+def _rows(rows, scores, today):
     # Sıralama anahtarı aynı kimliğin hangi kopyasının kullanılacağını da belirler.
     keys = ("id", "date", "doc_id", "area", "kind", "event_id", "text")
     ordered = []
@@ -236,12 +237,14 @@ def _rows(rows, scores):
                     stems.add(root)
         lowered = _tr_lower(text)
         paragraphs = tuple(sorted(hashes))
+        when = _parse_iso_date(day)
+        future = bool(when and when > today)
         yield _Row(
             rid, day, doc, area, kind, _tr_lower(event.strip()), len(text), scores.get(rid),
             hashes=paragraphs, substantive=tuple(sorted(substantive)),
             full_hash=_hash_hex("|".join(paragraphs)) if paragraphs else "",
             norm_len=length, stems=stems,
-            parsed_date=_parse_iso_date(day), area_norm=area_norm, kind_norm=kind_norm,
+            parsed_date=None if future else when, future=future, area_norm=area_norm, kind_norm=kind_norm,
             is_decision=_is_decision_row(kind_norm, lowered),
             has_reversal=any(marker in lowered for marker in _REVERSAL_MARKERS),
             has_outcome=any(marker in lowered for marker in _OUTCOME_EVENT_MARKERS),
@@ -287,7 +290,7 @@ class _UnionFind:
         return True
 
 
-def _groups(rows, today):
+def _groups(rows):
     uf = _UnionFind(rows)
     events, full, dated = {}, {}, {}
     for i, row in enumerate(rows):
@@ -351,11 +354,11 @@ def _groups(rows, today):
     for i, row in enumerate(rows):
         groups[uf.find(i)].append(row)
     for root in sorted(groups):
-        yield _Cluster(groups[root], uf.cluster_eid[root], today)
+        yield _Cluster(groups[root], uf.cluster_eid[root])
 
 
 class _Cluster:
-    def __init__(self, members, event, today):
+    def __init__(self, members, event):
         self.size = len(members)
         self.primary = row = min(members, key=_Row.priority)
         self.decision = min((r for r in members if r.is_decision), key=_Row.priority, default=None)
@@ -367,10 +370,7 @@ class _Cluster:
         self.has_reversal = any(r.has_reversal for r in members)
         self.has_outcome = any(r.has_outcome for r in members)
         self.score = max((r.score for r in members if r.score is not None), default=None)
-        # A scheduled follow-up must not move an existing event into the future.
-        # Keep the latest future date when the cluster consists entirely of plans.
-        latest = max((r for r in members if r.parsed_date),
-                     key=lambda r: (r.parsed_date <= today, r.parsed_date), default=None)
+        latest = max((r for r in members if r.parsed_date), key=lambda r: r.parsed_date, default=None)
         self.latest_date = latest.parsed_date if latest else None
         self.date_str = latest.date_str if latest else next((r.date_str for r in members if r.date_str), "")
         stems = set()
@@ -462,15 +462,13 @@ def _changes(rows, clusters, docs, today, has_history):
                 mark(max(sources, key=lambda r: (r.date_str, r.id)), score)
             continue
 
-        # A future date is not evidence of a recent change. Keep the complete
-        # snapshot above so actual edits still compare against every paragraph.
-        eligible = [r for r in sources if not r.parsed_date or r.parsed_date <= today]
-        dated = [r for r in eligible if r.parsed_date]
+        sources = [r for r in sources if not r.future]
+        dated = [r for r in sources if r.parsed_date]
         last = max((r.parsed_date for r in dated), default=None)
         age = (today - last).days if last else 0
         if has_history:
             if age <= 7:
-                for row in eligible:
+                for row in sources:
                     if row.hashes:
                         mark(row, 0.70 if age <= 1 else 0.55)
         elif dated and age <= 3:
@@ -513,7 +511,7 @@ def _invalidation(clusters, changed):
             c.reasons.append("ayni_belgede_anlamli_degisim")
         if len(by_area[c.area_norm]) > bool(c.change_score):
             tokens, last, reversal = summaries[c.area_norm]
-            if not c.latest_date or not last or c.latest_date <= last:
+            if not c.decision.future and (not c.latest_date or not last or c.latest_date <= last):
                 overlap = len(c.stems & tokens)
                 risk = 0.55 + 0.30 * min(1.0, overlap / 2)
                 if reversal:
@@ -561,8 +559,8 @@ def _recurrence(clusters, sizes, previous, today):
         if c.recurrence_count >= 2:
             c.pattern = best
             age = (today - c.latest_date).days if c.latest_date else math.inf
-            recent += 0 <= age <= 3
-            bonus = 0.30 if 0 <= age <= 3 else 0.15 if 0 <= age <= 14 else 0.0
+            recent += age <= 3
+            bonus = 0.30 if age <= 3 else 0.15 if age <= 14 else 0.0
             base = 0.35 + 0.18 * math.log1p(c.recurrence_count)
             c.recurrence_score = min(1.0, base + bonus + (0.25 if c.has_outcome else 0.0))
     return counts, recent
@@ -1048,8 +1046,8 @@ def select(
                 if math.isfinite(score):
                     clean[key] = score
 
-    parsed = list(_rows(rows, clean))
-    clusters = list(_groups(parsed, today))
+    parsed = list(_rows(rows, clean, today))
+    clusters = list(_groups(parsed))
     areas = {}
     for c in clusters:
         areas.setdefault(c.area_norm, c.area)

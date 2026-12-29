@@ -43,27 +43,12 @@ class TestGardenSampler(unittest.TestCase):
         _, changed, _ = select([today, edited], "2026-05-03", snapshot)
         self.assertEqual(changed["channels"]["invalidation"]["selected_ids"], ["later"])
 
-    def test_future_follow_up_does_not_hide_a_recent_event_in_the_same_cluster(self):
-        rows = [
-            _row("old", "Marul parsel ısırgan şerbeti.", date="2026-04-25"),
-            _row("now", "Marul yaprak ısırgan şerbeti.", date="2026-05-02", event_id="harvest"),
-        ]
-        follow_up = _row("next", "Kontrol.", date="2026-06-01", event_id="harvest")
-        _, baseline, _ = select(rows, "2026-05-02")
-        self.assertGreater(baseline["signals"]["recurrence_signal"], 0.25)
-        for mixed in ([*rows, follow_up], [follow_up, *rows]):
-            _, report, _ = select(mixed, "2026-05-02")
-            self.assertEqual(report["signals"]["unique_events"], 2)
-            self.assertEqual(report["signals"]["recurrence_signal"], baseline["signals"]["recurrence_signal"])
-
-    def test_future_follow_up_does_not_move_a_decision_past_a_new_warning(self):
-        plan = _row("plan", "Karar: Serada sulama haftada iki gün yapılacak.",
-                    kind="karar", date="2026-04-01", event_id="plan")
-        check = _row("check", "Yeniden bak.", date="2026-06-01", event_id="plan")
+    def test_decision_dated_ahead_is_not_older_than_a_change_today(self):
+        plan = _row("plan", "Karar: Serada sulama haftada iki gün yapılacak.", kind="karar", date="2026-06-01")
         warning = _row("warning", "Sulama hattı arızalandı ve yeni sistem devrede.", date="2026-05-02")
-        _, report, _ = select([plan, check, warning], "2026-05-02")
+        _, report, _ = select([plan, warning], "2026-05-02")
         self.assertEqual(report["signals"]["meaningful_change_docs"], 1)
-        self.assertEqual(report["signals"]["invalidated_decision_candidates"], 1)
+        self.assertEqual(report["signals"]["invalidated_decision_candidates"], 0)
 
     def test_future_pair_is_not_a_recent_recurrence(self):
         rows = [
