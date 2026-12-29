@@ -32,7 +32,7 @@ Hook bağlamında `Receipt session=...` verilmişse `--session` ile (JSON modund
 
 refs mevcut vault-relative dosyalardır. Aynı gönderimi yeniden denerken aynı event_id ve gövdeyi kullan; farklı sonuç için yeni ID seç. Geçici JSON'u kullanıcı içerik klasörüne dağıtma. Günlük/knowledge otomatik görünümlerini CLI/worker üretir; kaynağını düzenle. Son kaydı ve gerektiğinde `doctor` çıktısını kontrol et; failed/pending/conflict durumunu başarı diye sunma.
 """),
-    'gorev': ('görev ekleme, değiştirme, kapatma; iş bitince `kapanis` da gerekir', '', r"""Geçici UTF-8 JSON dosyası hazırla ve `python3 beyin.py task-create --file TASK_JSON` çalıştır. Windows'ta `py -3 beyin.py task-create --file TASK_JSON` eşdeğerdir.
+    'gorev': ('görev ekleme, değiştirme, kapatma; iş bitince `kapanis` da gerekir', '', r"""Dosya yazma aracınla geçici UTF-8 JSON dosyası hazırla ve `python3 beyin.py task-create --file TASK_JSON` çalıştır. Windows'ta `py -3 beyin.py task-create --file TASK_JSON` eşdeğerdir.
 
 ```json
 {"source":"tasks/ornek-gorev.md","text":"Görevin kullanıcının istediği gerçek açıklaması.","metadata":{"id":"benzersiz-gorev-id","title":"Görev başlığı","kind":"task","revision":1,"status":"active","owner":"kullanıcının belirttiği sorumlu","visibility":"internal","project":"proje-adi"}}

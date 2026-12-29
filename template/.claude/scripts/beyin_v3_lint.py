@@ -13,7 +13,7 @@ import unicodedata
 import urllib.parse
 
 from beyin_v3_index import dir_key, turkish_order
-from beyin_v3_source_paths import EXCLUDED_DIRS as EXCLUDED_DIR_NAMES, EXCLUDED_FILES as EXCLUDED_FILE_NAMES
+from beyin_v3_source_paths import EXCLUDED_DIRS as EXCLUDED_DIR_NAMES, EXCLUDED_FILES as EXCLUDED_FILE_NAMES, stamped_copy
 try:
     from beyin_v3_files import write_file
 except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
@@ -270,12 +270,16 @@ def _read_note_text(path):
 
 def _note_metadata(vault_root, path, *, include_withheld=False, include_content=False):
     """Return visibility and content from one read. Lint also needs to know if a hidden target exists."""
+    import beyin_v3_sync
     from beyin_v3_sync import _has_conflict_markers, parse
+    # An older one beside this file (interrupted update, rollback) does not have it.
+    captured = getattr(beyin_v3_sync, '_captured_files', lambda directory: False)
     try:
         relative = path.relative_to(vault_root).as_posix()
         if path.is_symlink() or not path.resolve().is_relative_to(vault_root.resolve()):
             return None
-        if _withheld_path(relative):
+        if (_withheld_path(relative) or  # Yakala's copy of a file is as private as its card
+                any(map(captured, path.parents[:relative.count('/')]))):
             return _WITHHELD_SENTINEL if include_withheld and path.is_file() else None
         try:
             text = _read_note_text(path)
@@ -329,8 +333,8 @@ def build_vault_index(vault_root):
             if not full_path.is_symlink():
                 (withheld_attachments if _withheld_path(rel_path) else attachments)[_norm_key(f)].append(rel_path)
             continue
-        if f.casefold() in EXCLUDED_FILE_NAMES:
-            # Never read here, but a link to an existing AGENTS.md or Codex.md is not broken.
+        if f.casefold() in EXCLUDED_FILE_NAMES or stamped_copy(f):
+            # Never read here, but a link to an existing AGENTS.md, Codex.md or conflict copy is not broken.
             if full_path.is_file() and not full_path.is_symlink():
                 withheld_paths.append(rel_path)
             continue

@@ -45,7 +45,7 @@ function runHook(state, payload) {
     try {
       const child = execFile(PYTHON, [HOOK, "--vault", VAULT, "--state", state, "--harness", "opencode"],
         { timeout: __TIMEOUT__, maxBuffer: 4 * 1024 * 1024, windowsHide: true,
-          env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONDONTWRITEBYTECODE: "1" } },
+          env: { ...process.env, PYTHONIOENCODING: "utf-8" } },
         (error, stdout) => {
           try {
             const answer = error ? null : JSON.parse(String(stdout || "{}"))

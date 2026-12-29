@@ -142,7 +142,7 @@ export default function (pi) {
       try {
         const child = execFile(PYTHON, args,
           { timeout: TIMEOUT, maxBuffer: 4 * 1024 * 1024, windowsHide: true,
-            env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONDONTWRITEBYTECODE: "1" } },
+            env: { ...process.env, PYTHONIOENCODING: "utf-8" } },
           (error, stdout) => {
             try { done(error ? {} : JSON.parse(String(stdout || "{}")) || {}) }
             catch { done({}) }
@@ -186,7 +186,8 @@ export default function (pi) {
   pi.on("agent_before_settle", async (event, ctx) => {
     // canContinue describes the current tail; adding the reminder makes an assistant tail continuable.
     const actionable = event.outcome === "completed"
-    const result = await send("Stop", ctx, { stop_hook_active: !actionable })
+    // `pi -p` has no user interface and prints the last message only, so the answer has to be in that one.
+    const result = await send("Stop", ctx, { stop_hook_active: !actionable, one_shot: ctx?.hasUI === false })
     if (!actionable) return
     // The shared reminder marks each receipt/learning reminder once; never continue unconditionally.
     if (result?.decision === "block" && typeof result.reason === "string" && result.reason) {

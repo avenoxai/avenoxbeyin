@@ -676,6 +676,15 @@ class WebWriteTest(WebFixture):
         self.assertEqual(len(cut['gorevler']), 1)
         self.assertEqual(cut['acik_sayilari'], {'toplam': 4, 'aktif': 3, 'engellenmis': 0})
 
+    def test_a_task_closed_in_its_body_is_open_here_only_when_triage_keeps_it_open(self):
+        for name, status, body in (('bitti', 'status: open\n', 'Durum: Tamamlandı'), ('durumsuz', '', '**Status:** done'),
+                                   ('cumle', '', 'Durum: eski vana sızdırıyor'), ('aktif', 'status: active\n', 'Durum: Tamamlandı')):
+            self.write(f'tasks/{name}.md', f'---\nid: g-{name}\nkind: task\n{status}---\n# {name}\n\n{body}\n')
+        self.core.run('sync')
+        data = self.api('gorevler')
+        self.assertEqual({g['id'] for g in data['gorevler'] if g['acik']}, {'acik-gorev', 'g-aktif', 'g-cumle'})
+        self.assertEqual(data['acik_sayilari']['toplam'], self.api('gozden-gecir')['gorevler']['open_count'])
+
     def test_the_status_of_a_task_file_without_id_or_revision_can_change_here(self):
         for name, fields in (('hicbiri', ''), ('yalniz-id', 'id: el-id\n'), ('yalniz-revision', 'revision: 1\n')):
             self.write(f'tasks/{name}.md', f'---\n{fields}kind: task\ntitle: {name}\nstatus: active\n---\nKira.\n')
@@ -1126,6 +1135,13 @@ class WebTaskSummaryTest(WebCase):
         core = web.Core(self.vault, self.state, CLI)
         core.run('sync')
         self.assertCountEqual([r['baslik'] for r in core.tasks()['gorevler']], [title for _, title in cases])
+
+    def test_the_form_of_a_task_is_not_on_the_board(self):
+        for source, title in (('📋 Templates/Görev.md', '"{{title}}"'), ('Projeler/teklif.md', 'Teklif')):
+            self.write(source, f'---\nkind: task\nstatus: active\ntitle: {title}\n---\nMetin.\n')
+        core = web.Core(self.vault, self.state, CLI)
+        core.run('sync')
+        self.assertEqual([row['baslik'] for row in core.tasks()['gorevler']], ['Teklif'])
 
     def test_due_aliases_survive_cut_and_ties_use_turkish_alphabet(self):
         words = ['Ada', 'Çilek', 'Demir', 'Işık', 'İzmir', 'Öneri', 'Zeytin']
