@@ -445,6 +445,22 @@ class CenterTests(unittest.TestCase):
                         later_args = dict(self.args, now=datetime(2029, 1, 6, 17, tzinfo=timezone.utc))
                         self.assertIn("| Araştırma | Kayıt yok | Plan yok |", center.render(**later_args)[center.HOME])
 
+    def test_a_finished_run_does_not_make_stopped_or_expired_cards_current(self):
+        start = self.trial_db([("ready", "Fidan", "link")])
+        with closing(sqlite3.connect(self.trial / "trial.db")) as c, c:
+            c.execute("INSERT INTO runs VALUES(?,?,?,?)", ("a" * 16, start, "ok", "{}"))
+        with self.guard({"Fidan": "fresh"}):
+            self.assertIn("Fidan", center.render(**self.args)[center.PENDING])
+            end = datetime.fromtimestamp(start + 604800, self.now.tzinfo)
+            for reason, now in (("expired", end), ("stopped", self.now)):
+                with self.subTest(reason=reason):
+                    if reason == "stopped":
+                        (self.trial / "DUR").touch()
+                    pending = center.render(**dict(self.args, now=now))[center.PENDING]
+                    self.assertIn("**0** güncel araştırma kartı · **1** kaynak kontrolü bekleyen kart", pending)
+                    self.assertIn(f"{0:016x} · yanıt yok", pending)
+                    self.assertNotIn("Fidan", pending)
+
     def test_research_read_only_outcomes_and_freshness(self):
         db = self.trial / "trial.db"
         states = ("accepted", "ready", "small", "stale", "rejected", "edited")
