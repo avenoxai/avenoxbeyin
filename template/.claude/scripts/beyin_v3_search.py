@@ -49,8 +49,14 @@ except ImportError:  # an older core has no certificate for sync's source map
     _certified_map = lambda db: None
 from beyin_v3_passage import (ACK_WORDS, FLOOR, LONG_CHARS, LONG_TERMS, META_CHARS, _CASE_SUFFIX, _CODE, _DATED,
                               _compile_dotted_patterns, _dotted_match_score, _folded_identifiers, _path_key, _query_dotted_names,
-                              _path_readings, _query_terms, _requested_name, note_name, pool, second_stems, settings, split_blocks,
+                              _query_terms, _requested_name, note_name, pool, second_stems, settings, split_blocks,
                               written_names)
+try:
+    from beyin_v3_passage import _path_readings
+except ImportError:  # the previous passage module knew both readings only inside pool
+    def _path_readings(path):
+        path = unicodedata.normalize("NFC", path)
+        return _path_key(path), _path_key(path.replace("I", "ı"))
 
 # What people say to each other and to an assistant in any conversation, whatever it is about.
 EVERYDAY = frozenset(map(_stem, """
