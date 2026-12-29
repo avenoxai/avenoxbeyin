@@ -262,12 +262,19 @@ class SectionTest(CompanionCase):
                              ['open_count'], 1)
 
     def test_closed_section_headings_match_the_opening(self):
-        for title in ('Closed Threads', 'Kapanan Konular', 'Kapalı Konular', 'KAPALI KONULAR', 'kapalı'):
+        for title in ('Closed Threads', 'Kapanan Konular', 'Kapalı Konular', 'KAPALI KONULAR', 'kapalı',
+                      'Tamamlananlar', '✅ Biten konular', 'BİTTİ', 'Done', 'Completed topics'):
             for active in ('## Active Threads\n', ''):
                 with self.subTest(title=title, active=active):
                     text = f'{active}### Açık iş\n\n## {title}\n### Biten bir\n### Biten iki\n'
                     self.assertEqual(companion.thread_section(text)[1], text.index('## ' + title))
                     self.assertEqual(self.count(text), 1)
+        for open_title in ('Biten haftadan kalanlar', 'Kapanması gereken işler', 'Kapanacaklar'):
+            with self.subTest(open_title=open_title):
+                text = f'# Threads\n\n## {open_title}\n### Açık iş\n\n## Tamamlananlar\n### Biten iş\n'
+                self.assertEqual(companion.thread_section(text)[1], text.index('## Tamamlananlar'))
+                self.assertEqual(self.count(text), 1)
+        self.assertEqual(self.open_counts('# Threads\n### Açık\n# Tamamlananlar\n### Biten\n'), (1, 1))
 
     def test_a_section_that_is_not_active_adds_nothing_to_either_count(self):
         for title in ('Bekleyenler', 'Notlar', 'Açıklamalar', 'Kapasite'):
