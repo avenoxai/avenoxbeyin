@@ -103,5 +103,19 @@ class KontrolTest(Base):
             self.assertIn("npm install", checks[name]["ipucu"], name)
             self.assertIn(str(above / name), checks[name]["ayrinti"], name)
 
+class SunucuPortTest(Base):
+    def test_windows_disables_so_reuseaddr_so_busy_port_is_refused(self):
+        sunucu = load_module("threejs_sunucu_port", PACK / "arac/sunucu.py")
+        self.assertEqual(sunucu.Sunucu.allow_reuse_address, os.name != "nt")
+        first = sunucu.sunucu_kur(self.tmp, 0)
+        self.addCleanup(first.server_close)
+        port = first.server_address[1]
+        with self.assertRaises(OSError):
+            second = sunucu.sunucu_kur(self.tmp, port)
+            second.server_close()
+        other = sunucu.sunucu_kur(self.tmp, 0)
+        self.addCleanup(other.server_close)
+        self.assertNotEqual(other.server_address[1], port)
+
 if __name__ == "__main__":
     unittest.main()

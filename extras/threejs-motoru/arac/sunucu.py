@@ -89,6 +89,9 @@ class Sessiz(SimpleHTTPRequestHandler):
 
 
 class Sunucu(ThreadingHTTPServer):
+    # Windows'ta SO_REUSEADDR başka bir programın kullandığı portu da sessizce açar.
+    allow_reuse_address = os.name != "nt"
+
     def server_bind(self):
         # HTTPServer.server_bind makinenin adını DNS'e sorar; bu, açılışı yarım dakika bekletebilir.
         socketserver.TCPServer.server_bind(self)
