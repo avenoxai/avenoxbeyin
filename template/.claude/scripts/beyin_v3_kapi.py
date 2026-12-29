@@ -393,6 +393,25 @@ def match(folder, links):
     return None, 'none'
 
 
+def _stale_grant(folder, links):
+    by_key = {}
+    for link in links:
+        by_key.setdefault(_key(link['root']), []).append(link)
+    nested = False
+    for current in _ancestors(folder):
+        for link in by_key.get(_key(current), ()):
+            if _same_place(current, link['root']):
+                return None if nested else link
+        if nested or not _has_git(current):
+            continue
+        nested = True
+        main = _worktree_main(current)
+        for link in by_key.get(_key(main), ()) if main else ():
+            if _same_place(main, link['root']):
+                return link if link.get('worktrees') else None
+    return None
+
+
 def linked_root(folders, vault, links, home=None):
     """All the folders a client sends for one session must resolve to the same grant."""
     from beyin_v3_bridge import refused_root, vault_owned
@@ -710,7 +729,9 @@ def unlink(state, target=None, vault=None):
     folder = _real(raw)
 
     def change(current):
-        chosen, _ = match(folder, current) if os.path.isdir(folder) else (None, 'none')
+        chosen, reason = match(folder, current) if os.path.isdir(folder) else (None, 'none')
+        if chosen is None and reason == 'stale':
+            chosen = _stale_grant(folder, current)
         if chosen is None:
             # Without the folder its identity cannot be checked: only the recorded spelling counts.
             spellings = {folder, os.path.abspath(raw)}

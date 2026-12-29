@@ -624,6 +624,30 @@ class LinkTest(InstalledBase):
         self.assertEqual(kapi.unlink(self.state, self.app)['status'], 'unlinked')
         self.assertEqual(kapi.read_links(self.state), [])
 
+    def test_unlink_removes_stale_grant_from_subfolder_and_case_changed_root(self):
+        app = self.root / 'MyApp'
+        (app / '.git').mkdir(parents=True)
+        (app / 'src').mkdir()
+        self.link(app)
+        app.rename(self.root / 'old_app')
+        (app / '.git').mkdir(parents=True)
+        (app / 'src').mkdir()
+        (app / 'subrepo' / '.git').mkdir(parents=True)
+        self.assertEqual(kapi.match(app / 'src', kapi.read_links(self.state)), (None, 'stale'))
+        self.assertEqual(kapi.unlink(self.state, app / 'subrepo', self.vault)['status'], 'not_linked')
+        self.assertEqual(kapi.unlink(self.state, app / 'src', self.vault)['status'], 'unlinked')
+        self.assertEqual(kapi.read_links(self.state), [])
+        if sys.platform in ('win32', 'darwin'):
+            app2 = self.root / 'CaseApp'
+            (app2 / '.git').mkdir(parents=True)
+            self.link(app2)
+            app2.rename(self.root / 'old_case')
+            case_lower = self.root / 'caseapp'
+            (case_lower / '.git').mkdir(parents=True)
+            self.assertEqual(kapi.match(case_lower, kapi.read_links(self.state)), (None, 'stale'))
+            self.assertEqual(kapi.unlink(self.state, case_lower, self.vault)['status'], 'unlinked')
+            self.assertEqual(kapi.read_links(self.state), [])
+
     def test_cli_bagla_refusal_and_json_stay_ascii(self):
         # A refused folder stops before the window.
         output = io.StringIO()
