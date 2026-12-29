@@ -251,7 +251,7 @@ Bütün aramalar (otomatik bağlam, `context`, panel, Hatırla) durum klasörün
 - `slow: true`, en az 20 ölçümün en az yüzde 5'i 3,8 saniyeye ulaştıysa ve son 20 istemin içinde böyle biri varsa çıkar; yanında tek cümlelik öneri gelir.
 - Kayıt yoksa veya biçimi tanınmıyorsa tek bilgi satırı çıkar. Bu biçim belgelenmemiştir; Claude Code 2.1.107 ile 2.1.358 arasında denendi.
 
-`doctor` JSON'unda `receipt-gaps.json.checkpoints` en çok 10 oturum gösterir: önce düzenleme görülenler, sonra en yeniler. Kalanların sayısı `checkpoints_omitted` alanındadır, tam liste state klasöründeki `receipt-gaps.json` dosyasında durur.
+`doctor` JSON'unda `receipt-gaps.json.checkpoints` en çok 10 oturum gösterir: önce düzenleme görülenler, sonra en yeniler. Toplam sayı `potential_missing_receipts` alanındadır, tam liste state klasöründeki `receipt-gaps.json` dosyasında durur.
 
 ## Otomatik arama
 

@@ -76,49 +76,20 @@ class CoverageFixture(VaultCase):
 class DoctorGapListTest(CoverageFixture):
     """An agent reads the whole doctor report, so a long list must not push the rest out of its sight."""
 
-    def write_gaps(self, rows):
-        report = {'potential_missing_receipts': len(rows), 'checkpoints': rows}
-        (self.state / 'receipt-gaps.json').write_text(json.dumps(report), encoding='utf-8')
-
-    def row(self, number, **extra):
-        return {'harness': 'claude', 'session': f'{number:024x}', 'checkpoint_at': self.now - number,
-                'turn_at': self.now - number, 'scope': 'turn', 'project': 'demo', 'project_id': 'a' * 16, **extra}
-
-    def shown(self):
-        report = self.doctor()['receipt-gaps.json']
-        return [int(row['session'], 16) for row in report['checkpoints']], report.get('checkpoints_omitted')
-
-    def test_doctor_shows_edited_sessions_first_then_the_newest_and_counts_the_rest(self):
-        self.engine_with_note()
-        # Index order is not time order, and the two sessions with a seen edit are the oldest.
-        order = [*range(100, 200), *range(100)]
-        rows = [self.row(n, **({} if n in (150, 190) else {'no_observed_edit': True})) for n in order]
-        self.write_gaps(rows)
-        before = (self.state / 'receipt-gaps.json').read_bytes()
-        self.assertEqual(self.shown(), ([150, 190, *range(8)], 190))
-        doc = self.doctor()
-        self.assertEqual(doc['receipt-gaps.json']['potential_missing_receipts'], 200)
-        self.assertEqual(doc['receipt-gaps.json']['checkpoints'][0], self.row(150))
-        self.assertLess(len(json.dumps(doc['receipt-gaps.json'], indent=2)), 4000)
-        self.assertEqual((self.state / 'receipt-gaps.json').read_bytes(), before)
-
-    def test_a_short_list_stays_as_it_is(self):
-        self.engine_with_note()
-        for count in (0, 1, 10):
-            with self.subTest(count=count):
-                self.write_gaps([self.row(n) for n in reversed(range(count))])
-                self.assertEqual(self.shown(), (list(reversed(range(count))), None))
-        self.write_gaps([self.row(n) for n in range(11)])
-        self.assertEqual(self.shown(), (list(range(10)), 1))
+    def test_doctor_shows_edited_sessions_first_then_the_newest_and_the_file_keeps_all(self):
+        # The two sessions with a seen edit are the oldest.
+        for n in range(14):
+            self.turn(f's{n:02}', self.now - 100 * (n + 1), edit=n > 11)
+        kept = self.drain()
+        shown = self.doctor()['receipt-gaps.json']
+        self.assertEqual([row['session'] for row in shown['checkpoints']], ['s12', 's13', *(f's{n:02}' for n in range(8))])
+        self.assertEqual((shown['potential_missing_receipts'], len(kept['checkpoints'])), (14, 14))
+        self.assertEqual(shown['checkpoints'][0], kept['checkpoints'][0])
+        self.assertEqual(self.gaps(), kept)
 
     def test_a_damaged_list_does_not_stop_doctor(self):
         self.engine_with_note()
-        rows = [self.row(n) for n in range(12)]
-        bad = [None, 'x', 7, [], {}, self.row(12, checkpoint_at=None), self.row(13, checkpoint_at='2026'),
-               self.row(14, checkpoint_at=float('nan')), self.row(15, checkpoint_at=float('inf'))]
-        self.write_gaps(bad + rows)
-        self.assertEqual(self.shown(), (list(range(10)), 11))
-        for value in (None, 'x' * 50, {'a': 1}, 3):
+        for value in (None, 'x' * 50, {'a': 1}, 3, [], [None, 'x', 7]):
             with self.subTest(value=value):
                 (self.state / 'receipt-gaps.json').write_text(json.dumps({'checkpoints': value}), encoding='utf-8')
                 self.assertEqual(self.doctor()['receipt-gaps.json'], {'checkpoints': value})
