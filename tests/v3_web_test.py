@@ -1199,6 +1199,20 @@ class WebTaskSummaryTest(WebCase):
         core.run('sync')
         self.assertCountEqual([r['baslik'] for r in core.tasks()['gorevler']], [title for _, title in cases])
 
+    def test_the_board_distinguishes_body_closure_from_an_unset_or_open_status(self):
+        cases = [('paid', 'status: open\n', 'Durum: Tamamlandı'),
+                 ('cancelled', '', 'status: cancelled'), ('missing', '', 'Durum: vana sızdırıyor'),
+                 ('active', 'status: active\n', 'Durum: Tamamlandı'), ('done', 'status: done\n', '')]
+        for name, front, body in cases:
+            self.write(f'tasks/{name}.md', f'---\nid: {name}\nkind: task\n{front}---\n# {name}\n\n{body}\n')
+        core = web.Core(self.vault, self.state, CLI)
+        core.run('sync')
+        data = core.tasks()
+        rows = {row['id']: row for row in data['gorevler']}
+        self.assertEqual(data['acik_sayilari']['toplam'], 2)
+        self.assertEqual(rows['paid']['durum'], 'open')  # The editable source status stays intact.
+        self.assertEqual({key for key, row in rows.items() if row.get('metinden_kapali')}, {'paid', 'cancelled'})
+
     def test_the_form_of_a_task_is_not_on_the_board(self):
         for source, title in (('📋 Templates/Görev.md', '"{{title}}"'), ('Projeler/teklif.md', 'Teklif')):
             self.write(source, f'---\nkind: task\nstatus: active\ntitle: {title}\n---\nMetin.\n')

@@ -372,7 +372,8 @@ APP_JS = r"""
     return secim;
   }
   function gorevKarti(g, durumlar) {
-    const secim = durumSecici(g.durum, durumlar);
+    // The text can close a task without saying whether it was completed or cancelled.
+    const secim = durumSecici(g.metinden_kapali ? 'Kapalı (görev metni)' : g.durum, durumlar);
     secim.addEventListener('change', async function () {
       secim.disabled = true;
       try {
