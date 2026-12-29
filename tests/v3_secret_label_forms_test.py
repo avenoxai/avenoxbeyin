@@ -493,6 +493,32 @@ class MarkdownLabelTest(LabelCase):
             with self.subTest(safe=safe):
                 self.assertEqual(redact(safe, self.state), (safe, 0))
 
+    def test_backtick_chained_labels_mask_all_secrets_without_reopening(self):
+        cases = (
+            ('**API Key:** `SecretOne123`<br>**Şifre:** `SecretTwo456`', ('SecretOne123', 'SecretTwo456')),
+            ('api_key: `SecretOne123`;password: `SecretTwo456`', ('SecretOne123', 'SecretTwo456')),
+            (json.dumps({'content': 'api_key: `SecretOne123`\npassword: `SecretTwo456`'}), ('SecretOne123', 'SecretTwo456')),
+            ('**API Key:** `SecretOne123`<br>**Şifre:** `SecretTwo456`<br>**Token:** `SecretThree789`',
+             ('SecretOne123', 'SecretTwo456', 'SecretThree789')),
+            ('password:`SecretOne123`\\n**API Key:**`SecretTwo456`<br>**API Key:** `SecretThree789`',
+             ('SecretOne123', 'SecretTwo456', 'SecretThree789')),
+            ('client_secret: ``SecretOne123``;api_key:SecretTwo456JWT_SECRET= short',
+             ('SecretOne123', 'SecretTwo456')),
+            ('api_key:`SecretOne123``token`: SecretTwo456',
+             ('SecretOne123', 'SecretTwo456')),
+        )
+        for text, secrets in cases:
+            with self.subTest(text=text):
+                shown, count = redact(text, self.state)
+                self.assertGreaterEqual(count, 1, shown)
+                for secret in secrets:
+                    self.assertNotIn(secret, shown, shown)
+                self.assertEqual(redact(shown, self.state), (shown, 0))
+        for safe in ('**API Key:** `OPENAI_API_KEY`<br>**Şifre:** `kisa`',
+                     'api_key: `OPENAI_API_KEY`;password: `short`'):
+            with self.subTest(safe=safe):
+                self.assertEqual(redact(safe, self.state), (safe, 0))
+
     def test_a_label_or_value_with_markup_is_masked(self):
         for text, expected in ISSUE_ROWS:
             with self.subTest(text=text):

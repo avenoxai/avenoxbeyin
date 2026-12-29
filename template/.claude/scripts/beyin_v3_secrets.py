@@ -1197,31 +1197,125 @@ def _next_label_at(text, start, stop):
     return None
 
 
-def _secret_spans(pattern, text):
+_EDGE_MARK = r"(?:[^\w\s]|_){0,6}"
+_BACKTICK_NEXT_LABEL_BODY = (
+    _EDGE_MARK + r"(?=[^\W_])(?:" + _SECRET_NAME + "|" + _LOGIN_LABEL + _LOGIN_SECRET
+    + r")" + _EDGE_MARK + r"(?:" + _QUALIFIER + r")?" + _EDGE_MARK + _SPACE + r"*[:=]" + _EDGE_MARK)
+_BACKTICK_NEXT_LABEL = _pattern(r"(?i)" + _BACKTICK_NEXT_LABEL_BODY)
+_BACKTICK_NEXT_LABEL_SEARCH = _pattern(
+    r"(?i)(?:(?P<brk>\\{1,8}[nrt])|(?<![^\W_])(?=[^\W_])|(?<=[a-zçğıöşü0-9])(?=[A-ZÇĞİÖŞÜ]))"
+    + _BACKTICK_NEXT_LABEL_BODY)
+_WORD_EDGE = _pattern(r'(?<![^\W_])(?=[^\W_])|(?<=[a-zçğıöşü0-9])(?=[A-ZÇĞİÖŞÜ])')
+_SIGN_AHEAD = _pattern(r'[:=]')
+_ASCII_WORD_CHAR = frozenset('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_')
+
+
+def _closing_backtick_end(text, start, stop):
+    n = 0
+    while start + n < stop and text[start + n] == '`':
+        n += 1
+    fence = '`' * n
+    pos = start + n
+    while pos < stop:
+        idx = text.find(fence, pos, stop)
+        if idx < 0:
+            return None
+        end = idx + n
+        if (idx == start + n or text[idx - 1] != '`') and (end == stop or text[end] != '`'):
+            return end
+        pos = idx + 1
+    return None
+
+
+def _back_over_markup(text, floor, cut):
+    while cut > floor and text[cut - 1] in '*_~':
+        cut -= 1
+    return cut
+
+
+def _backtick_next_label_at(text, start, stop):
+    if text[start] == '`':
+        close = _closing_backtick_end(text, start, stop)
+        if close is not None and close < stop:
+            hit = _BACKTICK_NEXT_LABEL_SEARCH.search(text, close, min(len(text), stop + 40))
+            if hit is not None and hit.start() < stop:
+                return _back_over_markup(text, close, hit.start())
+        if _LABEL_SIGN.search(text, max(start, stop - 8), stop):
+            for hit in _BACKTICK_NEXT_LABEL_SEARCH.finditer(text, max(start + 1, stop - 80), stop):
+                if hit.end() >= stop:
+                    return _back_over_markup(text, start + 1, hit.start())
+        return None
+    edges = [line.span() for line in _ESCAPED_BREAK.finditer(text, start, stop)]
+    if (_LABEL_SIGN.search(text, max(start, stop - 8), stop)
+            or _SIGN_AHEAD.search(text, stop, min(len(text), stop + 40))):
+        edges += [edge.span() for edge in _WORD_EDGE.finditer(text, max(start + 1, stop - 80), stop)]
+    for cut, behind in edges:
+        label = _BACKTICK_NEXT_LABEL.match(text, behind)
+        if label is not None and label.end() >= stop:
+            return _back_over_markup(text, start + 1 if cut > start else start, cut)
+    return None
+
+
+def _secret_spans(pattern, text, backtick_cut=False):
     """Rescan apparent prose and stop before nested labels so neither can hide another value."""
     group, position = _VALUE_GROUPS.get(pattern), 0
     if group is None:
         yield from filter(None, (_match_span(pattern, text, match) for match in pattern.finditer(text)))
         return
-    while (match := pattern.search(text, position)) is not None:
-        span, position = _match_span(pattern, text, match), match.end()
+    if not backtick_cut:
+        while (match := pattern.search(text, position)) is not None:
+            span, position = _match_span(pattern, text, match), match.end()
+            start, stop = match.span(group)
+            if span is None:
+                if stop - start <= _REREAD_LIMIT:
+                    position = start
+                elif pattern.search(text, start, stop):
+                    span = match.span() if pattern in _ASSIGNMENTS else (start, stop)
+            elif text[start] not in _VALUE_MARKS + '\\':
+                cut = _next_label_at(text, start, stop)
+                if cut is not None:
+                    span, position = (span[0], cut), cut
+            if span is not None:
+                yield span
+        return
+    at_word_cut = False
+    while True:
+        base, target = 0, text
+        if at_word_cut:
+            at_word_cut = False
+            limit = min(len(text), position + _REREAD_LIMIT)
+            nl = text.find('\n', position, limit)
+            nl2 = text.find('\n', nl + 1, limit) if nl != -1 else -1
+            window = text[position:(nl2 if nl2 != -1 else limit)]
+            match = pattern.match(window)
+            if match is not None:
+                base, target = position, window
+            else:
+                match = pattern.search(text, position)
+        else:
+            match = pattern.search(text, position)
+        if match is None:
+            return
+        span, position = _match_span(pattern, target, match), base + match.end()
         start, stop = match.span(group)
         if span is None:
             if stop - start <= _REREAD_LIMIT:
-                position = start
-            elif pattern.search(text, start, stop):
+                position = base + start
+            elif pattern.search(target, start, stop):
                 span = match.span() if pattern in _ASSIGNMENTS else (start, stop)
-        elif text[start] not in _VALUE_MARKS + '\\':
-            cut = _next_label_at(text, start, stop)
+        elif stop - start <= _REREAD_LIMIT and target[start] not in "\"'\\":
+            cut = _backtick_next_label_at(target, start, stop)
             if cut is not None:
-                span, position = (span[0], cut), cut
+                span, position = (span[0], cut), base + cut
+                at_word_cut = (cut > 0 and cut < len(target)
+                               and target[cut - 1] in _ASCII_WORD_CHAR and target[cut] in _ASCII_WORD_CHAR)
         if span is not None:
-            yield span
+            yield (base + span[0], base + span[1])
 
 
 @functools.lru_cache(maxsize=None)
-def _found(pattern, text):  # the readings of one text share the text as written; redact() forgets it all at the end
-    return tuple(_secret_spans(pattern, text))
+def _found(pattern, text, backtick_cut=False):  # the readings of one text share the text as written; redact() forgets it all at the end
+    return tuple(_secret_spans(pattern, text, backtick_cut))
 
 
 def _merged(text, spans):
@@ -1282,12 +1376,13 @@ def _readings(text, prepared):
         yield prepared
 
 
-def _redact(text, patterns, preserve_status=False, *, collect=None, prepared=None, provider_spans=(), kept=()):
+def _redact(text, patterns, preserve_status=False, *, collect=None, prepared=None, provider_spans=(), kept=(),
+            backtick_cut=False):
     prepared = prepared or _prepare(text, kept)
     if len(prepared[0]) == len(text) and not provider_spans:
         result, count = text, 0
         for pattern in _relevant(patterns, text):
-            spans = [(start, stop, '[REDACTED]') for start, stop in _found(pattern, result)
+            spans = [(start, stop, '[REDACTED]') for start, stop in _found(pattern, result, backtick_cut)
                      if not (preserve_status and pattern is _ASSIGNMENT and _is_status_line(result, start, stop))]
             if spans:
                 result, matches = _restore_original(result, spans, collect)
@@ -1296,7 +1391,7 @@ def _redact(text, patterns, preserve_status=False, *, collect=None, prepared=Non
     spans = list(provider_spans)
     for reading, positions in _readings(text, prepared):
         for pattern in _relevant(patterns, reading):
-            changes = ((a, b, '[REDACTED]') for a, b in _found(pattern, reading)
+            changes = ((a, b, '[REDACTED]') for a, b in _found(pattern, reading, backtick_cut)
                        if not (preserve_status and pattern is _ASSIGNMENT
                                and _is_status_line(text, *_span_bounds(positions, a, b))))
             reading, positions = _rewrite(reading, positions, changes, spans)
@@ -1373,10 +1468,11 @@ def _redact_reading(text, literals, preserve_status, late, kept=(), masks=None):
     provider_spans = []
     for reading, positions in _readings(text, prepared):
         provider_spans.extend(_token_spans(reading, positions, _PROVIDER_TOKEN_PATTERNS))
-    if masks is None and not early_curl and not provider_spans:
+    has_backtick = '`' in text
+    if masks is None and not early_curl and not provider_spans and not has_backtick:
         return _redact_secrets(text, literals, preserve_status, prepared=prepared, late=late, kept=kept)
 
-    def scan(provider_spans=()):
+    def scan(provider_spans=(), backtick_cut=False):
         spans = []
         positions = range(len(text))
 
@@ -1385,25 +1481,34 @@ def _redact_reading(text, literals, preserve_status, late, kept=(), masks=None):
             _, positions = _rewrite(None, positions, masks, spans)
 
         previous = _redact_secrets(text, literals, preserve_status, collect,
-                                   prepared=prepared, provider_spans=provider_spans, late=late, kept=kept)
+                                   prepared=prepared, provider_spans=provider_spans, late=late, kept=kept,
+                                   backtick_cut=backtick_cut)
         return previous, _merged(text, spans)
 
     def covered(spans):
         return sum(stop - start for start, stop, _ in spans)
 
-    # Provider and curl matches can obscure Basic credentials and literals. Keep the full union.
+    # Provider, curl, and chained backtick passes can each expose spans another hides. Keep the full union.
     previous, baseline = scan()
     curl = _merged(text, baseline + early_curl) if early_curl else baseline
+    if has_backtick and (baseline or early_curl or provider_spans):
+        bt_spans = scan(backtick_cut=True)[1]
+        if bt_spans:
+            curl = _merged(text, curl + bt_spans)
     if masks is not None:
         masks.extend(curl)
         if provider_spans:
             masks.extend(scan(provider_spans)[1])
+            if has_backtick:
+                masks.extend(scan(provider_spans, backtick_cut=True)[1])
         return
     if provider_spans:
         provider_result, providers = scan(provider_spans)
+        if has_backtick:
+            providers = _merged(text, providers + scan(provider_spans, backtick_cut=True)[1])
         union = _merged(text, curl + providers)
         size = covered(union)
-        if size == covered(providers):
+        if size == covered(providers) and not has_backtick:
             return provider_result
         if size != covered(curl):
             return _render(text, union)
@@ -1425,9 +1530,9 @@ def _basic_auth_spans(text, positions):
 
 
 def _redact_secrets(text, literals, preserve_status, collect=None, *, prepared=None, provider_spans=(), late=True,
-                    kept=()):
+                    kept=(), backtick_cut=False):
     result, count = _redact(text, BUILTIN_PATTERNS, preserve_status, collect=collect,
-                            prepared=prepared, provider_spans=provider_spans)
+                            prepared=prepared, provider_spans=provider_spans, backtick_cut=backtick_cut)
     basic = prepared if prepared and not count else _prepare(result, kept)
     basic_spans = []
     for reading, positions in _readings(result, basic):
@@ -1466,7 +1571,8 @@ def _redact_secrets(text, literals, preserve_status, collect=None, *, prepared=N
         last.append(_UNDERSCORE_ASSIGNMENT)
     if last:
         # On what is left, so they cannot hide a match of the rules and the literals above.
-        result, matches = _redact(result, last, collect=collect, prepared=literal_probe, kept=kept)
+        result, matches = _redact(result, last, collect=collect, prepared=literal_probe, kept=kept,
+                                  backtick_cut=backtick_cut)
         count += matches
     return result, count
 
