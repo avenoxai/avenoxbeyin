@@ -201,6 +201,13 @@ class DoctorHumanLanguageUnitTest(unittest.TestCase):
                     self.assertTrue(set(brief[len(opening):-1]) & set(new), brief)
                     self.assertFalse(set(brief[len(opening):-1]) & set(baseline), brief)
                     self.assertTrue(brief[-1].endswith('beyin.py doctor --human'), brief)
+    def test_an_empty_homepage_report_cannot_hide_a_degraded_sync(self):
+        report = dict(healthy_report(), sync_status='degraded',
+                      workspace_homepages={'updated': 1, 'warnings': [], 'conflicts': []})
+        count, lines = self.entry._human_texts().doctor_report(report)
+        self.assertEqual(count, 1)
+        self.assertIn('Kaynak eşitlemesinde sorun var', '\n'.join(lines))
+
     def test_a_step_to_take_is_named_in_the_terminal_too(self):
         opening = {'status': 'ok', 'identity': 'Core.md', 'files': {'Core.md': {'pinned_omitted': 2}}}
         for overrides, words in (({'skill_copies_behind': ['beyin']}, 'skill-sync'), ({'companion_opening': opening}, 'Sabitlenmiş'),
