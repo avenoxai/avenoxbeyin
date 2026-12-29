@@ -310,6 +310,7 @@ _KEY = r'[^\W\d][\w\u0300-\u036f-]*'
 _MARK = _pattern(r'[\u0300-\u036f]')
 _SPACED_PROPERTY = _pattern(r'(%s(?: +[\w\u0300-\u036f-]+)+):(?=[ \t]|$)[ \t]*(.*)' % _KEY)
 _PROPERTY = _pattern(r'[ \t]*(%s(?: +[\w\u0300-\u036f-]+)*):(?=[ \t]|$)[ \t]*(.*)' % _KEY)
+_NESTED = _pattern(r'( +)(%s(?:(?: +[\w\u0300-\u036f-]+)+(?=:(?:[ \t]|$)))?):[ \t]*(.*)' % _KEY)
 _ITEM = _pattern(r'[ \t]*-[ \t]+(.*)')
 _ODD_PROPERTY = _pattern(r'([^\s:](?:[^:\t]*[^\s:])?):(?=[ \t]|$)[ \t]*(.*)')
 _ODD_MARKS = ('So', 'Sk', 'Mn', 'Me')  # emoji, its skin tone and its joined marks; also a decomposed letter
@@ -682,7 +683,7 @@ def _yaml_header(header_lines, offset):
                     if cur.startswith('\t'):
                         raise UnsupportedYaml(SAME_INDENT)
                     listed = re.fullmatch(r'( *)-[ ]+(.+)', cur)
-                    mapped = re.fullmatch(r'( +)(%s):[ \t]*(.*)' % _KEY, cur)
+                    mapped = _NESTED.fullmatch(cur)
                     if indent is None:
                         if not listed and not mapped:
                             raise UnsupportedYaml(LIST_LINES if cur.lstrip().startswith('-') else ONE_LINE)
@@ -694,6 +695,7 @@ def _yaml_header(header_lines, offset):
                     if found[1] != indent:
                         raise UnsupportedYaml(SAME_INDENT)
                     if mapped:
+                        fresh = fresh or ' ' in mapped[2]
                         name = _nfc(mapped[2])
                         if name in names:
                             raise UnsupportedYaml(MAP_LINES)
@@ -1690,9 +1692,15 @@ class SyncEngine:
                     relative_directory = Path(directory).relative_to(self.root)
                     prefix = relative_directory.as_posix() + '/' if relative_directory.parts else ''
                 if stamped_copy(name):
-                    warnings.append(_source_warning(_printable_source(relative_directory, name),
-                                                    'file sync conflict copy; merge both versions into the original, '
-                                                    'then move the copy out of the vault', Path(directory) / name))
+                    warning = _source_warning(_printable_source(relative_directory, name),
+                                              'file sync conflict copy; merge both versions into the original, '
+                                              'then move the copy out of the vault', Path(directory) / name)
+                    # The copy can be older than the private mark: also ask the note whose name it carries.
+                    stems = [name[:mark.start()] for mark in re.finditer(r' ?\(|\.sync-|_conflict-', name)]
+                    keys = {unicodedata.normalize(form, stem + '.md').casefold() for stem in stems for form in ('NFC', 'NFD')}
+                    if any(self._name_hidden(Path(directory), siblings[key]) for key in keys & siblings.keys()):
+                        warning['hidden'] = True
+                    warnings.append(warning)
                     continue
                 if not _utf8_name(name):
                     warnings.append({'source': _printable_source(relative_directory, name),

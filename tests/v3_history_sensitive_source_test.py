@@ -62,6 +62,21 @@ class HistorySensitiveSourceTest(unittest.TestCase):
         self.assertEqual(self.store.history("maas"), [])
         self.assertEqual([row["event_type"] for row in self.store.history("silinen")], ["ingest", "delete"])
 
+    def test_a_note_made_private_where_it_was_moved_takes_its_history_along(self):
+        engine = SyncEngine(self.vault, self.store.state_dir)
+        headers = {"private": "visibility: private", "tag": "etiketler: [özel]", "untrusted": "trust: untrusted", "open": "kind: note"}
+        for name in headers:  # no id: the moved file is a new record, the old one looks deleted
+            (self.vault / (name + ".md")).write_text("Synthetic\n", encoding="utf-8")
+        engine.sync()
+        (self.vault / "isler").mkdir()
+        for name, header in headers.items():
+            (self.vault / (name + ".md")).unlink()
+            (self.vault / "isler" / (name + ".md")).write_text(f"---\n{header}\n---\nSynthetic\n", encoding="utf-8")
+        engine.sync()
+        shown = [name for name in headers
+                 if self.store.history("md-" + hashlib.sha256((name + ".md").encode()).hexdigest()[:24])]
+        self.assertEqual(shown, ["open"])
+
 
 if __name__ == '__main__':
     unittest.main()

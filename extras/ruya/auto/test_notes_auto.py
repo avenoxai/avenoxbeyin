@@ -146,7 +146,7 @@ class NoteBoundary(unittest.TestCase):
         for expanded in (False,True):
             with self.subTest(expanded=expanded),patch.object(n,"EXPANDED",expanded):
                 self.assertEqual([r["text"] for r in self.collect()[0]],["Boya kararı bekliyor. #sera"])
-        self.add("300-Projects/Two/Plan.md","- [ ] Vana kararı bekliyor. #blocked")  # the state of a task
+        self.add("300-Projects/Two/Plan.md","- [ ] Kapı kararı bekliyor. #blocked")  # the state of a task
         self.assertTrue(any("#blocked" in r["text"] for r in self.collect()[0]))
 
     def test_monthly_project_anchor(self):
