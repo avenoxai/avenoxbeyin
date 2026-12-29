@@ -172,17 +172,29 @@ def _line_headings(content, level):
     return _line_starts(content, headings(content, level))
 
 
-def _left_open(text):
-    """The code fence, with its indent, that text opens and never closes, as headings() reads it."""
+def _scan_fences(text, step=None):
+    """Return the unclosed fence and whether the step occurs outside code blocks."""
     opened, lines = None, [line.rstrip("\r\n") for line in io.StringIO(text)]
     in_item = item_line_fence(lines)
+    found = False
     for index, line in enumerate(lines):
         mark = FENCE.match(line)
         if not opened:
+            if line == step:
+                found = True
             opened = None if in_item(index) else mark
         elif mark and mark[1].startswith(opened[1]) and not line[mark.end():].strip():
             opened = None
-    return opened[0] if opened else ""
+    return (opened[0] if opened else ""), found
+
+
+def _left_open(text):
+    """The code fence, with its indent, that text opens and never closes, as headings() reads it."""
+    return _scan_fences(text)[0]
+
+
+def _has_step(text, line):
+    return line in text and _scan_fences(text, line)[1]
 
 
 # A card's opening heading or closing line. A hand-written card has only a date.
@@ -409,7 +421,7 @@ def _prepare_threads(content, threads, session):
                 # Report a removed step unless this request reworded it.
                 topic = "".join(content[match.end():min((pos for pos in starts if pos >= match.end()), default=None)]
                                 for match in matches) if matches else content
-                if (f"- {next_step}" not in topic.splitlines()
+                if (not _has_step(topic, f"- {next_step}")
                         and not any(next_step in (other.get("old") or "") for other in threads)):
                     not_written.append(next_step)
                 continue
@@ -435,7 +447,7 @@ def _prepare_threads(content, threads, session):
                 boundaries = starts + _line_headings(content, 2) + _line_headings(content, 1)
                 end = min((pos for pos in boundaries if pos >= start), default=len(content))
                 body = content[start:end]
-                if line in body.splitlines():
+                if _has_step(body, line):
                     continue
                 step_end = _step_end(content, matches[0].start(), end)
                 _refuse_open_fence(content[matches[0].start():step_end], heading)
