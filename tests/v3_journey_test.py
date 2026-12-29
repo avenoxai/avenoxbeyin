@@ -442,6 +442,60 @@ class PublicationTest(JourneyCase):
         self.assertLess(count, 18)
         self.assertEqual((archived, said), (True, True))
 
+    def test_details_mask_secrets_when_secret_filter_is_on_and_fail_closed(self):
+        from beyin_v3_sync import SyncEngine
+        ghp = 'ghp_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'
+        aws = 'AKIA' + 'IOSFODNN7EXAMPLE'
+        custom = 'ZIRKON-GIZLI-CANARY'
+        rule_line = f'- Her zaman {aws} ve {custom} kontrol et.'
+        self.write('knowledge/concepts/tokenli.md',
+                   f'---\ncreated: 2026-04-01\nproject: proje-{custom}\ntags: [etiket-{ghp}, normal-etiket]\n---\n'
+                   f'# Not {ghp} {custom}\n')
+        self.write('knowledge/concepts/temiz.md',
+                   '---\ncreated: 2026-04-02\nproject: atolye\ntags: [hidrolik]\n---\n# Temiz Kavram\n')
+        kurallar = '🔮 850-Companion/Kurallar.md'
+        self.write(kurallar, f'# Kurallar\n\n{rule_line}\n')
+        engine = SyncEngine(self.vault, self.state)
+        self.addCleanup(engine.store.close)
+        engine.sync()
+        snap = engine.note_read(kurallar)
+        engine.note_edit({'source': kurallar, 'expected_sha256': snap['sha256'],
+                          'edits': [{'old': rule_line, 'new': rule_line + '\n' + rule_line}]})
+
+        # Negative control: with secret_filter off (default), text stays unchanged.
+        unfiltered = self.run_json('journey', '--details')
+        self.assertIn(ghp, json.dumps(unfiltered['details']))
+        self.assertIn(aws, json.dumps(unfiltered['details']))
+        self.assertIn(custom, json.dumps(unfiltered['details']))
+
+        self.write('.beyin-preferences.json', json.dumps({'secret_filter': True}))
+        (self.state / 'secret-patterns.txt').write_text(f'{custom}\n', encoding='utf-8')
+        filtered = self.run_json('journey', '--details')
+        human = self.output('journey', '--details', '--human')
+        for text in (json.dumps(filtered, ensure_ascii=False), human):
+            for secret in (ghp, aws, custom):
+                self.assertNotIn(secret, text)
+            self.assertIn('[REDACTED]', text)
+            self.assertIn('Temiz Kavram', text)
+            self.assertIn('atolye', text)
+            self.assertIn('hidrolik', text)
+        self.assertEqual(len(filtered['details']['last_observed_rule_repeats']), 1)
+        self.assertIn('[REDACTED]', filtered['details']['last_observed_rule_repeats'][0]['line'])
+
+        # Damaged preferences fail closed (mask secrets rather than leaking).
+        self.write('.beyin-preferences.json', '{broken')
+        damaged_pref = self.run_json('journey', '--details')
+        for secret in (ghp, aws, custom):
+            self.assertNotIn(secret, json.dumps(damaged_pref, ensure_ascii=False))
+
+        # Damaged secret-patterns.txt fails closed (exits non-zero, never echoes secrets).
+        self.write('.beyin-preferences.json', json.dumps({'secret_filter': True}))
+        (self.state / 'secret-patterns.txt').write_bytes(b'\xff\xfe')
+        failed = beyin_here(self.vault, self.env, 'journey', '--details')
+        self.assertNotEqual(failed.returncode, 0)
+        for secret in (ghp, aws, custom):
+            self.assertNotIn(secret, failed.stdout.decode('utf-8', errors='replace'))
+
 
 class CollectTest(unittest.TestCase):
     def test_companion_pages_are_structural_in_either_unicode_form(self):
