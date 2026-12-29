@@ -515,6 +515,11 @@ def evidence_refs(engine, refs, own_source=None, existing=True):
 
 
 def _index_excluded(engine, source):
+    import beyin_v3_sync
+    # Yakala's file copies stay out of the index too. Older releases have no such rule (interrupted update).
+    captured = getattr(beyin_v3_sync, '_captured_files', None)
+    if captured and any(captured(engine.root / parent) for parent in Path(source).parents[:-1]):
+        return True
     from beyin_v3_index import exclusions as index_exclusions, path_excluded, root_keys
     excluded_keys, report = index_exclusions(engine.state, engine.root)
     return path_excluded(source, excluded_keys, root_keys(report))
