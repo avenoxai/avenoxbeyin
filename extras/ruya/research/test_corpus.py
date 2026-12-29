@@ -862,6 +862,25 @@ class TestCorpus(VaultFixture):
         with closing(Corpus(self.vault, self.state, self.base / "test-index.sqlite3", engine_root=ENGINE)) as reader:
             self.assertTrue(reader.search("transactionfixture"))
 
+    def test_like_wildcards_in_links_never_match_other_notes(self):
+        self.note("knowledge/proje-a.md", "# Plan\n\nHalka açık proje notu.\n")
+        self.note("knowledge/gercek_not.md", "# Gerçek\n\nAlt çizgili açık not.\n")
+        self.note("knowledge/Ozet.md", "# Özet\n\n"
+                  "Eksik [[proje_a|GIZLI_ALT_CIZGI]] özeti.\n\n"
+                  "Eksik [[proje%a|GIZLI_YUZDE]] özeti.\n\n"
+                  "Açık [[proje-a|ACIK_TIRE]] özeti.\n\n"
+                  "Açık [[gercek_not|ACIK_ALT_CIZGI]] özeti.\n")
+        self.corpus.refresh()
+        sent = self.remote_text()
+        for leaked in ("GIZLI_ALT_CIZGI", "GIZLI_YUZDE"):
+            self.assertNotIn(leaked, sent)
+        for allowed in ("ACIK_TIRE", "ACIK_ALT_CIZGI"):
+            self.assertIn(allowed, sent)
+        doc = self.corpus.db.execute("SELECT * FROM docs WHERE path='knowledge/Ozet.md'").fetchone()
+        self.assertEqual(self.corpus._link_targets(doc, "proje_a"), [])
+        self.assertEqual(self.corpus._link_targets(doc, "proje%a"), [])
+        self.assertEqual([r["path"] for r in self.corpus._link_targets(doc, "gercek_not")], ["knowledge/gercek_not.md"])
+
 
 if __name__ == "__main__":
     unittest.main()
