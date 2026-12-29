@@ -48,7 +48,8 @@ _NOT_A_STEP = re.compile(r'[#|>]|<!--|[^\W\d_]+(?:[ \t]+[^\W\d_]+){0,2}[ \t]*:(?
 # A list item at the margin that is not done and opens with neither a date nor a bold label.
 _FINISHED_ITEM = r'\[[xX-]\](?:[ \t]|$)|~~|✅'  # [x](url) is a link, not a checked box
 _PLAIN_ITEM = (r'[-*+][ \t]+(?!' + _FINISHED_ITEM + r'|[-*][ \t]|\*\*[^*\n]*(?::\*\*|\*\*[ \t]*:)'
-               r'|\W*(?:\d{4}-\d\d-|\d\d?[./](?:\d{4}|\d\d(?!\d)|\d[./])|\d\d?[ \t]+[^\W\d]+[ \t]+\d{4}))'
+               r'|\W*(?:\d{4}-\d\d-|(?:0?[1-9]|1[0-2])[./](?:19|20)\d\d(?!\d)'
+               r'|\d\d?[./](?:\d\d(?!\d)|\d[./])|\d\d?[ \t]+[^\W\d]+[ \t]+\d{4}))'
                r'(?:\[ \][ \t]+)?(\S.*)')
 
 _PLACEHOLDER_NEXT = frozenset({'', '-', '—', 'none', '(none)', 'yok', '(yok)', 'n/a', 'tbd'})
