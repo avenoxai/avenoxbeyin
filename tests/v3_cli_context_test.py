@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from contextlib import closing
 import json
 import hashlib
+import os
 import sqlite3
 from pathlib import Path
 import shutil
@@ -171,6 +172,13 @@ class ContextRefreshTest(unittest.TestCase):
             self.assertEqual(refused.returncode, 1)
             self.assertIn('secret-patterns.txt', refused.stderr)
         self.assertEqual(snapshot(self.vault), saved)
+        (self.state / 'secret-patterns.txt').write_text('abcd\n', encoding='utf-8')
+        (self.state / 'secret-patterns.txt').chmod(0)
+        if not os.access(self.state / 'secret-patterns.txt', os.R_OK):  # Windows and root read it all the same
+            for command in (('context', 'calibration'), ('sync',)):
+                error = json.loads(self.run_cli(*command).stderr)
+                self.assertEqual(Path(error['file']).name, 'secret-patterns.txt')
+                self.assertIn('okuma iznini geri verin', error['hint'])
         self.ok('note-read', 'notes/decision.md')
         self.ok('preferences', '--interval-minutes', '5')  # a setting that was written is not reported as a failure
         self.ok('preferences', '--secret-filter', 'off')

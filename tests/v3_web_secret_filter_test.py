@@ -5,6 +5,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -77,6 +78,11 @@ class WebSecretFilterTests(unittest.TestCase):
             status, payload = answer(core, core.record, 'n1')
             self.assertEqual(status, 500)
             self.assertNotIn(SECRET_TOK, json.dumps(payload))
+            with patch.object(Path, 'read_text', side_effect=PermissionError(13, 'Permission denied')):
+                status, payload = answer(core, core.record, 'n1')
+            self.assertEqual(status, 500)
+            self.assertIn('secret-patterns.txt okunamadı', payload['mesaj'])
+            self.assertIn('okuma iznini geri verin', payload['mesaj'])
 
     def test_web_endpoints_keep_text_when_secret_filter_disabled(self):
         with tempfile.TemporaryDirectory() as tmp:

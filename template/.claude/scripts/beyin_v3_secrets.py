@@ -762,8 +762,12 @@ def _custom_literals(state):
         return []
     if path.is_symlink() or not path.is_file() or path.stat().st_size > 64 * 1024:
         raise ValueError('secret-patterns.txt must be a regular file no larger than 64 KiB')
+    try:
+        lines = path.read_text(encoding='utf-8').splitlines()
+    except PermissionError:  # with its errno it would read as a state folder that cannot be written
+        raise PermissionError(f'secret-patterns.txt okunamadı: dosyanın okuma iznini geri verin ({path})') from None
     values = []
-    for number, raw in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
+    for number, raw in enumerate(lines, 1):
         value = raw.strip()
         if not value or value.startswith('#'):
             continue
