@@ -134,9 +134,9 @@ class PortableNameTest(unittest.TestCase):
         self.engine.receipt('siparis', 'Liste düzeltildi', [typed], 'claude')
         self.assertEqual([path.name for path in stored.parent.iterdir()], [nfd('Sipariş.md')])
         # A note that is really missing stays missing.
+        self.assertFalse(self.invoke('note-read', None, 'knowledge/Çalışma/Şişe.md')[0]['exists'])
         for missing in ('knowledge/Çalışma/Şişe.md', typed + '/Şişe.md'):
             with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, 'source missing'):
-                self.assertFalse(self.invoke('note-read', None, missing)[0]['exists'])
                 self.engine.receipt('sise', 'Yok', [missing], 'claude')
 
     def test_another_unicode_form_of_an_existing_name_is_never_added(self):

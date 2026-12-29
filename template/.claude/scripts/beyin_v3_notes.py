@@ -277,6 +277,9 @@ def _checked_source(engine, source):
 def source_path(engine, source):
     """Resolve aliases by file identity. Recheck the stored spelling against all exclusions."""
     path = _checked_source(engine, source)
+    if not os.path.lexists(path):
+        with suppress(ValueError):  # the store also finds a name in the other Unicode form
+            path = engine.root / engine.store._source(source)
     cursor = engine.root
     info = None
     for part in path.relative_to(engine.root).parts:
@@ -291,12 +294,6 @@ def source_path(engine, source):
         if len(matches) != 1:
             raise ValueError('ambiguous source alias; use the stored path spelling')
         cursor = parent / matches[0]
-    if info is None:
-        stored = source
-        with suppress(ValueError):  # no such file: the store also finds a name in the other Unicode form
-            stored = engine.store._source(source)
-        if stored != source:
-            return source_path(engine, stored)
     # A note is a regular file: never read, stage or replace a pipe, socket, device or folder.
     if info is not None and not stat.S_ISREG(info.st_mode):
         raise ValueError('source is not a regular file')

@@ -1874,17 +1874,17 @@ def stored_record(payload):
     return record
 
 
-def _other_unicode_form(root, relative):
-    """The stored path that differs from `relative` only in its Unicode form, else None. A name from macOS can
-    hold `ş` as two characters; a person or an agent types one, and only macOS opens the file for both."""
+def _stored_spelling(root, relative):
+    """`relative` as the disk spells it. A name from macOS can hold `ş` as two characters; a person or an agent
+    types one, and only macOS opens the file for both. Unchanged when there is no such name, or two that look the same."""
     found = root
     try:
         for part in relative.split("/"):
             form = unicodedata.normalize("NFC", part)
             name, = (name for name in os.listdir(found) if unicodedata.normalize("NFC", name) == form)
             found = found / name
-    except (OSError, ValueError):  # no such folder; no such name, or two that look the same
-        return None
+    except (OSError, ValueError):
+        return relative
     return found.relative_to(root).as_posix()
 
 
@@ -2062,8 +2062,7 @@ class MemoryStore:
         if target is None:
             target = path.resolve()
         if not target.is_relative_to(self.vault_root) or not target.is_file():
-            stored = None if relative.isascii() else _other_unicode_form(self.vault_root, relative)
-            if stored not in (None, relative):  # the same name again: a folder, or a link out of the vault
+            if not relative.isascii() and (stored := _stored_spelling(self.vault_root, relative)) != relative:
                 return self._source(stored)
             raise ValueError("source missing or outside vault")
         if inside_nested_checkout(self.vault_root, target):
