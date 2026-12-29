@@ -75,6 +75,42 @@ class MessageLineEndingsTest(unittest.TestCase):
         self.assertEqual(self.module.duz_govde(raw.encode("utf-8")),
                          ("bir\niki\n\nüç\ndört\nbeş\naltıson", 1, "plan"))
 
+class MessageWaitTest(unittest.TestCase):
+    def setUp(self):
+        self.module = load("hivemind_wait", SCRIPT)
+        self.addCleanup(atexit.unregister, self.module.hooksuz_kaldir)
+        self.sleeps = []
+        self.module.time = types.SimpleNamespace(monotonic=lambda: sum(self.sleeps), sleep=self.sleeps.append)
+        self.module.oturum_izi = mock.Mock()
+        self.empty = mock.Mock(yeni=[])
+        self.empty._oku.return_value = []
+        self.module.Gorunum = mock.Mock(return_value=self.empty)
+
+    def test_a_reply_arriving_during_a_wait_shorter_than_the_poll_interval_is_seen(self):
+        message = (self.module.HAT, 1, "bora", "a" * 40, "YENİ")
+        reply = mock.Mock(yeni=[message])
+        reply._oku.return_value = [(message, None, {"metin": "Toplantı yarın.", "baslik": "plan"})]
+        self.module.Gorunum.side_effect = [self.empty, reply]
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.module.bekle(Path("kovan"), "ayse", self.module.HAT, 5, 20, "plan")
+        self.assertEqual(self.sleeps, [5])
+        self.assertEqual(out.getvalue(), "")
+        reply._oku.assert_called_once_with([message])
+
+    def test_timeout_includes_the_remaining_part_of_the_last_interval(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit) as stop:
+            self.module.bekle(Path("kovan"), "ayse", None, 25, 20)
+        self.assertEqual(self.sleeps, [20, 5])
+        self.assertEqual(self.module.Gorunum.call_count, 3)
+        self.assertEqual((stop.exception.code, out.getvalue()), (2, "Süre doldu, yeni mesaj yok.\n"))
+
+    def test_zero_wait_checks_once_without_sleeping(self):
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as stop:
+            self.module.bekle(Path("kovan"), "ayse", None, 0, 20)
+        self.assertEqual(stop.exception.code, 2)
+        self.assertEqual(self.sleeps, [])
+        self.assertEqual(self.module.Gorunum.call_count, 1)
+
 class KeyInputFeedbackTest(unittest.TestCase):
     def test_rejected_input_explains_the_last_attempt_without_echoing_it(self):
         module, options = load("hivemind_input", SCRIPT), mock.Mock(pano=False, dosya=None)

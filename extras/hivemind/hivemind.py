@@ -1672,14 +1672,15 @@ def bekle(kovan, ben, konu, sure, aralik, baslik=None):
             if not baslik or kayit["baslik"] == baslik:
                 return
             baska += 1
-        if time.monotonic() + aralik > bitis:
+        kalan = bitis - time.monotonic()
+        if kalan <= 0:
             if baska:  # yalnız --baslik verilince olur; başlıksız ya da anahtarsız mesaj sessizce beklemesin
                 yaz_satir("Süre doldu, '%s' başlığında yeni mesaj yok. Bu başlık dışında ya da başlığı okunamayan "
                           "%d okunmamış mesaj var; görmek için --baslik vermeden oku." % (baslik, baska))
             else:
                 yaz_satir("Süre doldu, yeni mesaj yok.")
             raise SystemExit(2)
-        time.sleep(aralik)
+        time.sleep(min(aralik, kalan))
 
 
 def komut_oku(a):
