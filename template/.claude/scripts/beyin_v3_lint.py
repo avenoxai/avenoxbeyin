@@ -158,13 +158,18 @@ def _heading_anchors(text):
     return anchors | {anchor.replace('i\u0307', 'i') for anchor in anchors if 'i\u0307' in anchor}
 
 
+# Consume a backslash with its next character so only unescaped brackets delimit a label.
+_LABEL_CHAR = r"(?:[^\\\[\]\r\n]|\\[^\r\n])"
+_LABEL_PART = _LABEL_CHAR + r"{0,500}+"
+
+
 # A destination is <angle bracketed> (group 3: may hold parentheses, a title may follow) or bare
 # (group 4: one level of balanced parentheses), as CommonMark reads it: [a](Toplantı%20(eski).md).
 # \[ opens no link; after \\ or \! one does.
 MARKDOWN_LINK_PATTERN = re.compile(r"(?:(?<!\\)|(?<=(?<!\\)\\\\))(!?)\[("
                                    # One balanced bracket pair in a label, e.g. [![map](map.png)](guide.md).
-                                   r"[^\[\]\r\n]{0,500}\[[^\[\]\r\n]{0,500}\][^\[\]\r\n]{0,500}"
-                                   r"|[^\]\r\n]{1,500}|(?<=!\[))\]\("
+                                   rf"{_LABEL_PART}\[{_LABEL_PART}\]{_LABEL_PART}"
+                                   rf"|{_LABEL_CHAR}{{1,500}}+|(?<=!\[))\]\("
                                    r"(?:[ \t]{0,500}<([^<>\r\n]{1,500})>"
                                    # an optional "title", 'title' or (title) after <...> may hold parentheses
                                    r"(?:[ \t]{1,500}(?:\"[^\"\r\n]{0,500}\"|'[^'\r\n]{0,500}'|\([^()\r\n]{0,500}\)))?"
@@ -175,7 +180,7 @@ MARKDOWN_LINK_PATTERN = re.compile(r"(?:(?<!\\)|(?<=(?<!\\)\\\\))(!?)\[("
 def _markdown_matches(line):
     for match in MARKDOWN_LINK_PATTERN.finditer(line):
         if "](" in match[2]:
-            inner = MARKDOWN_LINK_PATTERN.search(match[2])
+            inner = MARKDOWN_LINK_PATTERN.search(line, *match.span(2))
             if inner:
                 yield inner
                 if not inner[1]:

@@ -296,6 +296,7 @@ class LinkTextTest(LintVault):
                                             '`' * 200000, '` ' * 100000, '`` `' * 50000,
                                             ''.join('`' * n + 'x' for n in range(1, 600)))),
                 (linter.extract_markdown_links, ('[a](' + '(' * 200000, '[a](x' * 70000, '[a](<' + '(' * 200000,
+                                                 r'[a\](' * 40000, r'[x\[y' * 40000 + '](real.md)](fake.md)',
                                                  '[a]((' * 70000, '[a](<x> "' + '(' * 200000, '[a](<x> (' * 40000,
                                                  '[a](<x>' + '\t' * 500 + 'y' * 200000))):
             for line in lines:
@@ -420,6 +421,16 @@ class ResolveTest(LintVault):
                 '[outer [inner](inside.md)](not-a-link.md) `[![fake](x.png)](ignored.md)`')
         self.assertEqual([(r['file_target'], r['is_embed']) for r in linter.extract_markdown_links(text)],
                          [('source.md', False), ('logo.png', True), ('start.md', False), ('inside.md', False)])
+
+    def test_escaped_brackets_do_not_balance_a_nested_label(self):
+        for text, expected in (
+                (r'[escaped \[text](real.md)](fake.md)', ['real.md']),
+                (r'[escaped \\\[text](real.md)](fake.md)', ['real.md']),
+                (r'[outer \\[inner](real.md)](fake.md)', ['real.md']),
+                (r'[one \](fake.md) two](real.md)', ['real.md']),
+                (r'[escaped \[ ![a\]b](image.png)](real.md)', ['image.png', 'real.md'])):
+            with self.subTest(text=text):
+                self.assertEqual([link['file_target'] for link in linter.extract_markdown_links(text)], expected)
 
     def test_image_without_alt_text_is_checked_like_a_named_image(self):
         report = self.lint({
