@@ -472,9 +472,10 @@ def _active_sections(lines, *, summary=False):
     """Keep topic dates inside their section. Indented headings belong to a list item."""
     from beyin_v3_passage import _heading
     # The legacy summary accepts custom section names only without a named active section.
-    named = summary and any(line.startswith('##') and (h := _heading(line)) and h[0] == 2
-                            and _heading_word(h[1]) == 'active' for line in lines)
-    active, section = not named, []
+    lines = list(lines)
+    named = any(line.startswith('##') and (h := _heading(line)) and h[0] == 2
+                and _heading_word(h[1]) == 'active' for line in lines)
+    active, section = not (summary and named), []
     for line in lines:
         heading = _heading(line) if line.startswith('#') else None
         if heading and heading[1] and heading[0] <= 2:
@@ -482,12 +483,13 @@ def _active_sections(lines, *, summary=False):
             section = []
             level, label = heading
             word = _heading_word(label)
-            if level == 2 and (named or not summary):
-                active = word == 'active'
-            elif word.startswith(('closed', 'kapan', 'kapal', 'onceki', 'arsiv')):
-                active = False
-            elif not named:
+            # A file title can introduce loose topics before the first named section.
+            if level == 1 and word in ('threads', 'konular') and not summary:
                 active = True
+            elif named or (level == 2 and not summary):
+                active = word == 'active'
+            else:
+                active = not word.startswith(('closed', 'kapan', 'kapal', 'onceki', 'arsiv'))
         elif active:
             section.append((line, heading))
     yield section

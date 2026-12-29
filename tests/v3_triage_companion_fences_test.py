@@ -232,6 +232,23 @@ class SectionTest(CompanionCase):
                     if start.startswith('##'):
                         self.assertEqual(self.open_counts(text + '## Açık konular\n### New\n'), (2, 2))
 
+    def test_loose_topics_before_an_active_section_remain_visible_to_the_stale_scan(self):
+        for prefix in ('', '# Threads\n', '# Konular\n'):
+            report = self.topics(prefix + '### First\n## Active Threads\n### Second\n')
+            self.assertEqual([row['title'] for row in report['undated_threads']], ['First', 'Second'])
+
+    def test_top_level_sections_do_not_inherit_the_previous_section_state(self):
+        for marker in ('### ', '- '):
+            start = f'## Active Threads\n{marker}First\n'
+            for boundary in (f'# Arşiv\n{marker}Old\n# Açık konular\n', '# Closed Threads\n# Aktif Konular\n'):
+                with self.subTest(marker=marker, boundary=boundary):
+                    text = start + boundary + f'{marker}Second\n'
+                    self.assertEqual(self.open_counts(text), (2, 2))
+            for previous in ('', '## Kapalı konular\n'):
+                with self.subTest(marker=marker, previous=previous):
+                    text = start + previous + f'# Notlar\n{marker}Example\n'
+                    self.assertEqual(self.open_counts(text), (1, 1))
+
     def test_a_section_with_another_name_is_not_open(self):
         # With no recognized section, the legacy summary can still count headings.
         for name in ('Devam Eden Konular', '🟢 Devam Eden Konular', '**Notlar**', '3. Open-source projects', '🟢'):
