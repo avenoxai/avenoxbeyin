@@ -77,6 +77,49 @@ class HistorySensitiveSourceTest(unittest.TestCase):
                  if self.store.history("md-" + hashlib.sha256((name + ".md").encode()).hexdigest()[:24])]
         self.assertEqual(shown, ["open"])
 
+    def test_history_masks_task_secrets_when_secret_filter_is_on(self):
+        engine = SyncEngine(self.vault, self.store.state_dir)
+        secret = "Hunter2SuperGizli99"
+        task = self.vault / "tasks" / "t1.md"
+        task.parent.mkdir(parents=True)
+        task.write_text(
+            f'---\nid: t1\nkind: task\nstatus: active\nowner: baki\n'
+            f'title: "Aidat password: {secret}"\nnext_action: "Run password: {secret}"\n'
+            f'completion_criterion: "Check password: {secret}"\n---\nGovde v1.\n',
+            encoding="utf-8",
+        )
+        engine.sync()
+        task.write_text(
+            f'---\nid: t1\nkind: task\nstatus: active\nowner: baki\n'
+            f'title: "Aidat password: {secret}"\nnext_action: "Retry password: {secret}"\n---\nGovde v2.\n',
+            encoding="utf-8",
+        )
+        engine.sync()
+        prefs = self.vault / ".beyin-preferences.json"
+        # Negative control: secret_filter off leaves task fields untouched.
+        prefs.write_text('{"secret_filter": false}', encoding="utf-8")
+        unfiltered = self.store.history("t1")
+        self.assertEqual(len(unfiltered), 2)
+        self.assertIn(secret, unfiltered[0]["record"]["title"])
+        self.assertIn(secret, unfiltered[0]["record"]["next_action"])
+        # secret_filter on masks every snapshot's task fields.
+        prefs.write_text('{"secret_filter": true}', encoding="utf-8")
+        filtered = self.store.history("t1")
+        self.assertEqual(len(filtered), 2)
+        for entry in filtered:
+            self.assertIn("Aidat", entry["record"]["title"])
+            self.assertIn("[REDACTED]", entry["record"]["title"])
+            self.assertIn("[REDACTED]", entry["record"]["next_action"])
+        self.assertIn("[REDACTED]", filtered[0]["record"]["completion_criterion"])
+        self.assertNotIn(secret, json.dumps(filtered))
+        # Unreadable preferences fail closed: title masked, task search fields dropped.
+        prefs.write_text("{broken", encoding="utf-8")
+        damaged = self.store.history("t1")
+        self.assertEqual(len(damaged), 2)
+        self.assertNotIn("next_action", damaged[0]["record"])
+        self.assertNotIn("completion_criterion", damaged[0]["record"])
+        self.assertNotIn(secret, json.dumps(damaged))
+
 
 if __name__ == '__main__':
     unittest.main()
