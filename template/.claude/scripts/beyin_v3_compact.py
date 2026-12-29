@@ -525,9 +525,10 @@ def _topic_fields(lines, start):
         if heading and len(heading[1]) <= CONTAINER['Threads.md']:
             topic = index
         elif field := THREAD_FIELD.match(bare):
-            kind = 'status' if field[1].lower() in ('status', 'durum') else 'next'
+            label = field[1].lower()
+            kind = 'status' if label in ('status', 'durum') else 'short' if label.endswith('ki') else 'next'
             own = boundary and (bare.startswith('**') or bare[0].isalpha())
-            # Counted apart, `**Durum**:` in an update never takes the topic's own `**Durum:**` to the archive.
+            # Counted apart, `**Durum**:` or `Sonraki:` in an update never takes the topic's own field to the archive.
             other = bool(re.search(r'(?i)\*[ \t]*:|steps|ad[ıi]mlar', field[0]))
             found.setdefault((topic, kind, other), []).append(index if own else None)
         boundary = not bare.strip() or bool(heading)

@@ -1735,7 +1735,7 @@ def compact_card_notice(store, session_id):
 
 THREAD_FIELD = _pattern(
     r'(?i)^[ \t]*(?:[-*+] )?(?:\*\*)?'
-    r'(status|durum|next(?: steps?)?|(?:sonraki|s[ıi]radaki) ad[ıi]m(?:lar)?)'
+    r'(status|durum|next(?: steps?)?|(?:sonraki|s[ıi]radaki)(?: ad[ıi]m(?:lar)?)?)'
     r'(?:[ \t]*\([^\n]*?\))?[ \t]*(?::(?:\*\*)?|\*\*[ \t]*:)[ \t]*')
 THREAD_ACTION = _pattern(
     r'(?i)(?:\ba[çc][ıi]k:|\bkalan:|\bs[ıi]radaki\b|\bilk ad[ıi]m\b|'
@@ -1798,8 +1798,11 @@ def thread_cards(text, brief=False):
         for field in fields:
             for paragraph in re.split(r'\n[ \t]*\n', field):
                 if match := THREAD_FIELD.match(paragraph):
-                    key = 'status' if match[1].lower() in ('status', 'durum') else 'next'
+                    label = match[1].lower()
+                    key = 'status' if label in ('status', 'durum') else 'short' if label.endswith('ki') else 'next'
                     current.setdefault(key, paragraph.strip())
+        if short := current.pop('short', None):  # `Sonraki:` of an update gives way to the topic's `Sonraki adım:`
+            current.setdefault('next', short)
         if 'next' in current:
             selected = list(current.values())
         else:
