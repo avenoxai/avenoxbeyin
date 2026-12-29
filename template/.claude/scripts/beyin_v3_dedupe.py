@@ -113,11 +113,25 @@ def _exact(record):
     return '=' + receipt_key(str(record.get('text')))[:16]
 
 
+def _contains_passage(text, part, *, clipped=False):
+    """A match must not split a run of decimal digits, except at an explicit cut."""
+    pos = text.find(part)
+    while pos >= 0 and part:
+        end = pos + len(part)
+        left = pos > 0 and part[0].isdecimal() and text[pos - 1].isdecimal()
+        right = not clipped and end < len(text) and part[-1].isdecimal() and text[end].isdecimal()
+        if not left and not right:
+            return True
+        pos = text.find(part, pos + 1)
+    return False
+
+
 def _holds(record, passage):
     """A shared heading alone does not count as a delivered passage."""
     from beyin_v3 import CONTEXT_MARKER
     text, shown = str(passage.get('text')), str(record.get('text'))
-    return (text.partition('\n\n')[2] or text) in shown or bool(shown) and shown.removesuffix(CONTEXT_MARKER) in text
+    return (_contains_passage(shown, text.partition('\n\n')[2] or text)
+            or _contains_passage(text, shown.removesuffix(CONTEXT_MARKER), clipped=shown.endswith(CONTEXT_MARKER)))
 
 
 def receipt_key(receipt):
