@@ -78,6 +78,22 @@ REQUEST_FOLDER = ".beyin-note-write"
 REQUEST_REMOVED = "removed by Beyin; if your rm failed, run the rest of the command"
 REQUEST_GONE_HINT = ("Başarıyla biten komut istek dosyasını kendisi kaldırır. Bu istek nota, göreve ya da kayda yazılmış mı, "
                      "önce ona bakın; yazılmadıysa dosyayı yeniden oluşturup komutu yeniden çalıştırın.")
+# Every field a write request, one edit or one queued payload may hold; checkpoint and homepage-create check their own.
+REQUEST_FIELDS = {
+    "note-create": ("source", "text", "content", "metadata", "idempotency_key", "evidence_refs"),
+    "note-edit": ("source", "expected_sha256", "expected_source_hash", "edits", "content", "text", "idempotency_key",
+                  "evidence_refs"),
+    "edits item": ("old", "new"),
+    "task-create": ("source", "text", "content", "metadata"),
+    "task-update": ("id", "expected_revision", "changes"),
+    "receipt": ("event_id", "summary", "refs", "links", "evidence", "reason", "session", "harness", "client"),
+    "mutation-queue": ("action", "source", "payload", "mutation_id"),
+    "note_create payload": ("text", "metadata"),
+    "note_update payload": ("text", "expected_hash", "metadata"),
+    "task_create payload": ("text", "metadata"),
+    "task_update payload": ("id", "expected_revision", "changes"),
+    "receipt payload": ("event_id", "summary", "refs", "links", "session", "harness"),
+}
 SOURCE_WRITE_COMMANDS = ("note-create", "note-edit", "homepage-create", "task-create", "task-update")
 WRITE_LOG_ENV = {
     "claude": "CLAUDE_CODE_SESSION_ID",
@@ -1895,6 +1911,26 @@ def own_request(args, receipt_flags, vault):
     return None
 
 
+def refuse_unknown_fields(command, request, state):
+    """Refuse a request that holds something under a name its command does not read, before anything is written: it
+    would be lost in silence, with the request file. An empty extra field or an unused retry key loses nothing."""
+    if command not in REQUEST_FIELDS or not isinstance(request, dict):
+        return
+    edits = request.get("edits")
+    parts = [(command, request), (f"{request.get('action')} payload", request.get("payload")),
+             *(("edits item", edit) for edit in (edits if isinstance(edits, list) else ()))]
+    for name, part in parts:
+        known = REQUEST_FIELDS.get(name)
+        if not known or not isinstance(part, dict):
+            continue
+        if extra := [key for key, value in part.items() if value and key not in (*known, "idempotency_key")]:
+            from beyin_v3_secrets import redact
+            # A name that does not look like a field may be a value in the wrong place: not repeated.
+            shown = ", ".join(key if re.fullmatch(r"[^\W\d][\w-]{0,39}", key) and not redact(key, state)[1] else "?"
+                              for key in extra[:10])
+            raise ValueError(f"{name} has unknown field: {shown} (known: {', '.join(known)}); nothing was written")
+
+
 def _read_input(args, kind):
     """Read one input exactly as its command does; the command then uses this value, never a second read."""
     if kind == "json":
@@ -2725,7 +2761,9 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
 
         def read_input(option="--file", kind="json"):
             """An input of this command: what the check above has read, or read now."""
-            return inputs.pop(option) if option in inputs else _read_input(args, kind)
+            value = inputs.pop(option) if option in inputs else _read_input(args, kind)
+            refuse_unknown_fields(args.command, value, state)
+            return value
 
         if args.command == "receipt":
             harness = args.harness or "codex"
