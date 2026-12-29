@@ -272,6 +272,23 @@ class AgentNoteGatesTest(fixtures.AgentFiles):
         expected.update({'web/sade.md': 'vault-data', clipped_path: 'untrusted'})
         self.assertEqual(labels, expected)
 
+    def test_quoted_and_cased_yaml_receipt_notes_are_refused_in_read_and_search(self):
+        job = self.running()
+        blocked = {
+            'r_double.md': '---\nkind: "receipt"\n---\nMAKBUZ_KANARYA\n',
+            'r_single.md': "---\nkind: 'receipt-index'\n---\nMAKBUZ_KANARYA\n",
+            'r_upper.md': '---\nkind: Receipt\n---\nMAKBUZ_KANARYA\n',
+            'r_comment.md': '---\nkind: receipt # otomatik\n---\nMAKBUZ_KANARYA\n',
+        }
+        for relative, content in blocked.items():
+            self.note(relative, content)
+        self.note('acik_kavram.md', '---\nkind: "concept"\n---\nMAKBUZ_KANARYA normal kavram.\n')
+        for relative in blocked:
+            with self.subTest(relative=relative), self.assertRaisesRegex(ValueError, 'Receipts|repeat other notes'):
+                self.read(job, relative)
+        self.assertEqual([m['path'] for m in self.search(job, 'MAKBUZ_KANARYA')['matches']], ['acik_kavram.md'])
+        self.assertIn('normal kavram.', self.read(job, 'acik_kavram.md')['text'])
+
     def test_frontmatterless_projection_note_is_refused_in_read_and_search(self):
         job = self.running()
         self.note('Pano.md', '# Pano\n\n<!-- beyin-field:durum -->\nGIZLI_YANSITMA_KANARYA\n<!-- /beyin-field -->\n')

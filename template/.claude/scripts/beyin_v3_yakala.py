@@ -11601,7 +11601,10 @@ def _agent_read_note(path, own=False, trust=None):
         indexed = None
         if not own:
             indexed = _agent_visible_header(metadata, text, header)
-            if metadata.get('kind') in ('receipt', 'receipt-index'):
+            kinds = (indexed.get('kind'),
+                     _agent_marker_scalar(metadata['kind']) if isinstance(metadata.get('kind'), str) else metadata.get('kind'))
+            if any(isinstance(k, str) and k.strip().casefold().replace('\u0307', '') in ('receipt', 'receipt-index')
+                   for k in kinds):
                 # Written while the source was open; every other door asks the source again.
                 raise ValueError('Receipts and workspace homepages repeat other notes, which can be private by now.')
         if trust is not None:
