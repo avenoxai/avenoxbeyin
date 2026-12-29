@@ -350,6 +350,32 @@ class RuyaPackTest(RuyaCase):
         self.assertIn("YENI MESAJ", text)
         self.assertNotIn("Bundan sonra kısa yaz.", text)
 
+    def test_forked_message_is_deduplicated_across_equivalent_iso_timestamps(self):
+        project = "-home-u-catal"
+        stamps = ("2026-02-01T22:15:00.500Z", "2026-02-01T22:15:00.500000+00:00",
+                  "2026-02-02T01:15:00.500+03:00")
+        for i, stamp in enumerate(stamps):
+            message = dict(row("user", stamp, "Ortak geçmişteki soru."), uuid="ortak-mesaj")
+            write_rows(self.projects / project, f"session-{i}", [message])
+        info = self.summary(project=project)
+        text = Path(info["yol"]).read_text(encoding="utf-8")
+        self.assertEqual(text.count("Ortak geçmişteki soru."), 1)
+        self.assertEqual(info["oturum"], 1)
+
+    def test_fork_deduplication_keeps_distinct_instants_and_message_ids(self):
+        project = "-home-u-catal"
+        cases = (("2026-02-01T10:00:00Z", "ilk"),
+                 ("2026-02-01T10:00:00+03:00", "ilk"),
+                 ("2026-02-01T13:00:00+03:00", "ikinci"),
+                 ("2026-02-01T10:00:00.001Z", "ilk"))
+        for i, (stamp, uuid) in enumerate(cases):
+            message = dict(row("user", stamp, "Aynı soru."), uuid=uuid)
+            write_rows(self.projects / project, f"session-{i}", [message])
+        info = self.summary(project=project)
+        text = Path(info["yol"]).read_text(encoding="utf-8")
+        self.assertEqual(text.count("Aynı soru."), len(cases))
+        self.assertEqual(info["oturum"], len(cases))
+
     def test_late_assistant_reply_kept_only_in_a_real_user_session(self):
         folder = self.projects / KASA
         original = folder / "aaaaaaaa1111.jsonl"
