@@ -414,7 +414,7 @@ class ConflictAndCopyTest(SyncCase):
         numbered, = [line for line in text.splitlines() if line.startswith('Olası senkron kopyası: notes/Sezon 2.md / notes/Sezon.md')]
         self.assertIn('(içerik farklı)', numbered)
         self.assertIn('iki sürümü asıl notta birleştir', numbered)
-        same = entry.sync_copy_lines({'sync_copy_candidates': [{'source': 'a 2.md', 'original': 'a.md', 'same_content': True}]})
+        same = entry._human_texts().sync_copy_lines({'sync_copy_candidates': [{'source': 'a 2.md', 'original': 'a.md', 'same_content': True}]})
         self.assertIn('kopyaysa birini sil.', same[0])
 
 

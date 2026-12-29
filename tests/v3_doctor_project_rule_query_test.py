@@ -155,7 +155,7 @@ class DoctorProjectRuleQueryTest(InstalledCase):
             self.assertEqual(data['project_rule_diagnosis'], {
                 'status': 'not_synced', 'harness': 'claude', 'measurement': 'reference_only'})
         from v3_entry_test import load_entry
-        [line] = load_entry().project_rule_diagnosis_lines(data['project_rule_diagnosis'])
+        [line] = load_entry()._human_texts().project_rule_diagnosis_lines(data['project_rule_diagnosis'])
         self.assertIn('beyin.py sync', line)
     def test_tight_budget(self):
         self._seed_atlas_rules('- Atlas kural satırı.\n', 200)

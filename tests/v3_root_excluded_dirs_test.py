@@ -476,9 +476,9 @@ class OtherReadersTest(EngineFixture):
 
     def test_damaged_lists_name_the_correct_retained_folders(self):
         report = dict(excluded_dirs=[], error='not valid JSON', root_kept=['tmp'])
-        both = entry.index_exclusion_lines(dict(report, root_error='not valid JSON'))
+        both = entry._human_texts().index_exclusion_lines(dict(report, root_error='not valid JSON'))
         self.assertEqual(['tmp' in line for line in both], [False, True])
-        moved, = entry.index_exclusion_lines(dict(report, kept=['target']))
+        moved, = entry._human_texts().index_exclusion_lines(dict(report, kept=['target']))
         self.assertIn('(target, tmp)', moved)
 
     def test_triage_task_and_knowledge_scans(self):

@@ -73,7 +73,7 @@ class BoundaryCase(unittest.TestCase):
         self.assertEqual(set(named), set(refused), result['warnings'])
         for source in refused:
             self.assertIn(reason, named[source])
-            self.assertNotEqual(entry.unreadable_note_reason(named[source]), named[source])
+            self.assertNotEqual(entry._human_texts().unreadable_note_reason(named[source]), named[source])
         self.assertIn('notes/ok.md', self.indexed_sources())
         self.assertTrue(self.indexed_sources().isdisjoint(refused))
 
@@ -380,7 +380,7 @@ class NonUtf8NameTest(BoundaryCase):
             source.encode('utf-8')
         self.assertIn('notes/new.md', self.indexed_sources())
         for reason in named.values():
-            self.assertNotEqual(entry.unreadable_note_reason(reason), reason)
+            self.assertNotEqual(entry._human_texts().unreadable_note_reason(reason), reason)
 
     def test_a_name_the_walk_returns_as_surrogate_escapes_is_one_warning(self):
         real_walk = os.walk

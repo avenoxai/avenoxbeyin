@@ -216,10 +216,10 @@ class IdentityPinTest(VaultTest):
                 _, opening = companion.opening_report(store, budget)
                 self.assertEqual(opening['files']['Core.md'].get('pinned_omitted'), 1)
         entry = runpy.run_path(str(ROOT / 'scripts/beyin_entry.py'))
-        lines = entry['companion_opening_lines'](opening)
+        lines = entry['_human_texts']().companion_opening_lines(opening)
         self.assertTrue(any('1 kimlik maddesi açılışa sığmıyor' in line and 'Core.md' in line for line in lines),
                         lines)
-        self.assertEqual(entry['companion_opening_lines']({'files': {'Core.md': {'pinned_omitted': True}}}), [])
+        self.assertEqual(entry['_human_texts']().companion_opening_lines({'files': {'Core.md': {'pinned_omitted': True}}}), [])
 
     def test_only_a_live_marker_in_the_identity_that_opens_pins(self):
         quoted = '- PIN_QUOTED: işaret örneği `<!-- beyin:pin -->` burada.\n'

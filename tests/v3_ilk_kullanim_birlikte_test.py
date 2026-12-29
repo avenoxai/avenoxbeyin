@@ -185,13 +185,15 @@ class TogetherTest(unittest.TestCase):
 
 class SharedTextTest(unittest.TestCase):
     def test_every_fix_sync_asks_for_has_a_turkish_text(self):
-        entry, sync = load(ROOT / 'scripts/beyin_entry.py', 'birlikte_giris'), load(SCRIPTS / 'beyin_v3_sync.py', 'birlikte_sync')
+        sys.path.append(str(SCRIPTS))  # beyin_v3_human, as beside an installed beyin.py
+        self.addCleanup(sys.path.remove, str(SCRIPTS))
+        texts, sync = load(ROOT / 'scripts/beyin_entry.py', 'birlikte_giris')._human_texts(), load(SCRIPTS / 'beyin_v3_sync.py', 'birlikte_sync')
         fixes = [getattr(sync, name) for name in ('QUOTE_VALUE', 'QUOTE_ITEM', 'CLOSE_QUOTE', 'LIST_LINES', 'MAP_LINES', 'SAME_INDENT',
                                                   'PROPERTY_LINE', 'ONE_LINE')]
         for reason in [f'line 3; {fix}' for fix in fixes] + [f'line 3 {sync.MAY_HIDE}', f'a field {sync.MAY_HIDE_NAME}']:
             with self.subTest(reason=reason):
-                self.assertNotIn('desteklenmeyen', entry.unreadable_note_reason('unsupported YAML metadata: ' + reason))
-                self.assertIn('üst bilgide', entry.unreadable_note_reason('unsupported YAML metadata: ' + reason))
+                self.assertNotIn('desteklenmeyen', texts.unreadable_note_reason('unsupported YAML metadata: ' + reason))
+                self.assertIn('üst bilgide', texts.unreadable_note_reason('unsupported YAML metadata: ' + reason))
 
 
 if __name__ == '__main__':

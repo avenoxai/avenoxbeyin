@@ -266,7 +266,7 @@ class DoctorRefusalTest(_Case):
     def test_an_unlistable_note_or_journal_folder_is_named(self):
         healthy, status = self.cli('doctor')
         self.assertEqual((status, healthy['state_location']['warnings']), (0, []), healthy)
-        self.assertEqual(entry.state_location_lines(healthy['state_location']), [])
+        self.assertEqual(entry._human_texts().state_location_lines(healthy['state_location']), [])
         before = self.tree()
         for folder, warning in ((self.lock.parent, 'note_folder_refused'),
                                 (self.state / 'markdown-journal', 'journal_folder_refused')):
@@ -277,12 +277,12 @@ class DoctorRefusalTest(_Case):
                 found, = result['state_location']['warnings']
                 self.assertTrue(found.startswith(warning + ': '), found)
                 self.assertIn(str(folder), found)
-                line, = entry.state_location_lines(result['state_location'])
+                line, = entry._human_texts().state_location_lines(result['state_location'])
                 self.assertTrue(line.startswith('State konumu (bilgi): '), line)
                 self.assertIn(folder.name, line)
                 self.assertTrue(entry.turkish_to_ascii(line).isascii(), line)
                 self.assertIn(line, entry.human_result(result, 'doctor'))
-                self.assertEqual(entry.doctor_attention_count(result), entry.doctor_attention_count(healthy) + 1)
+                self.assertEqual(entry._human_texts().doctor_attention_count(result), entry._human_texts().doctor_attention_count(healthy) + 1)
         self.assertEqual(self.tree(), before)
 
     @unittest.skipIf(ROOTED, 'POSIX permissions and a non-root user')

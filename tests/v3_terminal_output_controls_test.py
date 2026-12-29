@@ -75,7 +75,7 @@ class HumanFormatterTest(unittest.TestCase):
         self.assertEqual(lines[1:3], ['bir', '?]52;c;ZWNobyBQV05FRA==?iki?'])
 
     def test_ascii_text_replaces_controls(self):
-        self.assertEqual(entry.ascii_text('a\x1b]0;x\x07b\x9b'), 'a?]0;x?b?')
+        self.assertEqual(entry._human_texts().ascii_text('a\x1b]0;x\x07b\x9b'), 'a?]0;x?b?')
 
     def test_triage_format_human_hides_controls_in_every_field(self):
         evil = 'k/a' + OSC_TITLE + '‮\n  - sahte satir'
