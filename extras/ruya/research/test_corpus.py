@@ -420,6 +420,16 @@ class TestCorpus(VaultFixture):
         ref = dict(path="knowledge/Acik.md", source_hash=hashlib.sha256(file.read_bytes()).hexdigest())
         self.assertEqual([self.survey().allows([dict(ref, start=n, end=n)]) for n in (3, 5, 7)], [True, True, False])
 
+    def test_a_note_kept_by_a_tag_on_its_own_line_is_private_like_any_other(self):
+        self.note("knowledge/Klinik.md", "# Klinik\n\n#gizli\n\nOrkide salı günü doktora götürülecek.")
+        self.note("knowledge/Plan.md", "# Plan\n\nOrkide salı günü doktora götürülecek.\n\nSerbestnane ekildi.\n\n"
+                                       "Gizlifide solgun.\n\nKaynak: [[Klinik]]")
+        sent = self.packets()
+        self.assertIn("Serbestnane", sent)
+        for word in ("Orkide", "Gizlifide"):
+            self.assertNotIn(word, sent)
+        self.assertFalse(self.survey().shareable("knowledge/Klinik.md"))
+
     def assert_list_visibility(self, text, expected):
         rel = "knowledge/Sera.md"
         file = self.note(rel, text)
