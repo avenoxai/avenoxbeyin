@@ -74,65 +74,47 @@ class CodexContextLimitRebindTest(unittest.TestCase):
             sys.path.insert(0, scripts_dir)
         import install_v3 as installer
         self.installer = installer
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.vault, self.state = root / 'vault', root / 'state'
+        self.vault.mkdir()
+        self.codex = self.vault / '.codex/hooks.json'
 
     def test_preserved_across_vault_move_and_rebind(self):
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            v1, v2, state = root / 'vault-old', root / 'vault-new', root / 'state'
-            v1.mkdir()
-            self.installer.install(v1, state)
-            codex = v1 / '.codex/hooks.json'
-            data = json.loads(codex.read_text(encoding='utf-8'))
-            data['hooks']['SessionStart'][0]['hooks'][0]['additionalContextLimit'] = 4000
-            codex.write_text(json.dumps(data, indent=2), encoding='utf-8')
-
-            v1.rename(v2)
-            self.installer.install(v2, state, rebind_state=True)
-            self.assertEqual(_session_start_limits(v2), [4000])
+        moved = self.vault.with_name('vault-new')
+        self.installer.install(self.vault, self.state)
+        data = json.loads(self.codex.read_text(encoding='utf-8'))
+        data['hooks']['SessionStart'][0]['hooks'][0]['additionalContextLimit'] = 4000
+        self.codex.write_text(json.dumps(data, indent=2), encoding='utf-8')
+        self.vault.rename(moved)
+        self.installer.install(moved, self.state, rebind_state=True)
+        self.assertEqual(_session_start_limits(moved), [4000])
 
     def test_preserved_when_python_executable_changes(self):
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            vault, state = root / 'vault', root / 'state'
-            vault.mkdir()
-            self.installer.install(vault, state)
-            codex = vault / '.codex/hooks.json'
-            data = json.loads(codex.read_text(encoding='utf-8'))
-            data['hooks']['SessionStart'][0]['hooks'][0]['additionalContextLimit'] = 3600
-            codex.write_text(json.dumps(data, indent=2), encoding='utf-8')
-
-            other_python = str(Path(sys.executable).with_name('python3.13-other.exe'))
-            with patch.object(sys, 'executable', other_python):
-                self.installer.install(vault, state)
-            self.assertEqual(_session_start_limits(vault), [3600])
+        self.installer.install(self.vault, self.state)
+        data = json.loads(self.codex.read_text(encoding='utf-8'))
+        data['hooks']['SessionStart'][0]['hooks'][0]['additionalContextLimit'] = 3600
+        self.codex.write_text(json.dumps(data, indent=2), encoding='utf-8')
+        other_python = str(Path(sys.executable).with_name('python3.13-other.exe'))
+        with patch.object(sys, 'executable', other_python):
+            self.installer.install(self.vault, self.state)
+        self.assertEqual(_session_start_limits(self.vault), [3600])
 
     def test_negative_control_foreign_or_out_of_range_limit_not_adopted(self):
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            vault, state = root / 'vault', root / 'state'
-            vault.mkdir()
-            codex = vault / '.codex/hooks.json'
-            codex.parent.mkdir(parents=True)
-            codex.write_text(json.dumps({
-                'hooks': {
-                    'SessionStart': [{'hooks': [
-                        {'type': 'command', 'command': '/usr/local/bin/other-hook', 'additionalContextLimit': 4000}
-                    ]}]
-                }
-            }), encoding='utf-8')
-
-            self.installer.install(vault, state)
-            hooks = json.loads(codex.read_text(encoding='utf-8'))['hooks']['SessionStart']
-            beyin_handlers = [h for g in hooks for h in g['hooks'] if h['command'] != '/usr/local/bin/other-hook']
-            self.assertEqual(len(beyin_handlers), 1)
-            self.assertNotIn('additionalContextLimit', beyin_handlers[0])
-
-            beyin_handlers[0]['additionalContextLimit'] = 5000
-            codex.write_text(json.dumps({'hooks': {'SessionStart': hooks}}), encoding='utf-8')
-            self.installer.install(vault, state, restore_changed=True)
-            hooks_after = json.loads(codex.read_text(encoding='utf-8'))['hooks']['SessionStart']
-            beyin_after = [h for g in hooks_after for h in g['hooks'] if h['command'] != '/usr/local/bin/other-hook']
-            self.assertNotIn('additionalContextLimit', beyin_after[0])
+        self.codex.parent.mkdir(parents=True)
+        self.codex.write_text(json.dumps({'hooks': {'SessionStart': [{'hooks': [
+            {'type': 'command', 'command': '/usr/local/bin/other-hook', 'additionalContextLimit': 4000}
+        ]}]}}), encoding='utf-8')
+        self.installer.install(self.vault, self.state)
+        hooks = json.loads(self.codex.read_text(encoding='utf-8'))['hooks']['SessionStart']
+        beyin = [h for g in hooks for h in g['hooks'] if h['command'] != '/usr/local/bin/other-hook']
+        self.assertEqual(len(beyin), 1)
+        self.assertNotIn('additionalContextLimit', beyin[0])
+        beyin[0]['additionalContextLimit'] = 5000
+        self.codex.write_text(json.dumps({'hooks': {'SessionStart': hooks}}), encoding='utf-8')
+        self.installer.install(self.vault, self.state, restore_changed=True)
+        hooks_after = json.loads(self.codex.read_text(encoding='utf-8'))['hooks']['SessionStart']
+        beyin_after = [h for g in hooks_after for h in g['hooks'] if h['command'] != '/usr/local/bin/other-hook']
+        self.assertNotIn('additionalContextLimit', beyin_after[0])
 
 
 class CodexTomlInstallRollbackTest(unittest.TestCase):
@@ -145,68 +127,44 @@ class CodexTomlInstallRollbackTest(unittest.TestCase):
         import beyin_v3_update as updater
         import install_v3 as installer
         self.managed, self.updater, self.installer = managed, updater, installer
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.vault, self.state = root / 'vault', root / 'state'
+        self.vault.mkdir()
+        self.cfg = self.vault / '.codex/config.toml'
+        self.cfg.parent.mkdir(parents=True)
 
     def test_indented_hooks_in_features_table_installs_and_uninstalls(self):
         original = '[features]\n  hooks = false\n  other = true\n'
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            vault, state = root / 'vault', root / 'state'
-            vault.mkdir()
-            cfg = vault / '.codex/config.toml'
-            cfg.parent.mkdir(parents=True)
-            cfg.write_text(original, encoding='utf-8')
-
-            self.installer.install(vault, state)
-            installed = cfg.read_text(encoding='utf-8')
-            self.assertEqual(tomllib.loads(installed), {'features': {'hooks': True, 'other': True}})
-            self.assertIn('  hooks = true', installed)
-
-            self.installer.install(vault, state, uninstall=True)
-            self.assertEqual(cfg.read_text(encoding='utf-8'), original)
+        self.cfg.write_text(original, encoding='utf-8')
+        self.installer.install(self.vault, self.state)
+        installed = self.cfg.read_text(encoding='utf-8')
+        self.assertEqual(tomllib.loads(installed), {'features': {'hooks': True, 'other': True}})
+        self.assertIn('  hooks = true', installed)
+        self.installer.install(self.vault, self.state, uninstall=True)
+        self.assertEqual(self.cfg.read_text(encoding='utf-8'), original)
 
     def test_single_quoted_dotted_features_hooks_installs_and_rolls_back(self):
         original = "'features'.hooks = false\n'features'.other = true\n"
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            vault, state = root / 'vault', root / 'state'
-            vault.mkdir()
-            cfg = vault / '.codex/config.toml'
-            cfg.parent.mkdir(parents=True)
-            cfg.write_text(original, encoding='utf-8')
-
-            self.installer.install(vault, state)
-            self.assertEqual(tomllib.loads(cfg.read_text(encoding='utf-8')), {'features': {'hooks': True, 'other': True}})
-
-            commented = cfg.read_text(encoding='utf-8').replace('features.hooks = true', 'features.hooks = true # codex note')
-            cfg.write_text(commented, encoding='utf-8')
-            result = self.updater.rollback(vault, state)
-            self.assertEqual(result['status'], 'uninstalled')
-            reverted = cfg.read_text(encoding='utf-8')
-            self.assertEqual(tomllib.loads(reverted), {'features': {'hooks': False, 'other': True}})
-            self.assertIn('# codex note', reverted)
+        self.cfg.write_text(original, encoding='utf-8')
+        self.installer.install(self.vault, self.state)
+        self.assertEqual(tomllib.loads(self.cfg.read_text(encoding='utf-8')), {'features': {'hooks': True, 'other': True}})
+        commented = self.cfg.read_text(encoding='utf-8').replace('features.hooks = true', 'features.hooks = true # codex note')
+        self.cfg.write_text(commented, encoding='utf-8')
+        self.assertEqual(self.updater.rollback(self.vault, self.state)['status'], 'uninstalled')
+        reverted = self.cfg.read_text(encoding='utf-8')
+        self.assertEqual(tomllib.loads(reverted), {'features': {'hooks': False, 'other': True}})
+        self.assertIn('# codex note', reverted)
 
     def test_indented_hooks_rollback_preserves_user_edits(self):
-        original = '[features]\n  other = true\n'
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            vault, state = root / 'vault', root / 'state'
-            vault.mkdir()
-            cfg = vault / '.codex/config.toml'
-            cfg.parent.mkdir(parents=True)
-            cfg.write_text(original, encoding='utf-8')
-
-            self.installer.install(vault, state)
-            edited = '[features]\n  hooks = true\n  other = true\n  extra = 1\n'
-            cfg.write_text(edited, encoding='utf-8')
-
-            self.installer.install(vault, state, uninstall=True)
-            reverted = cfg.read_text(encoding='utf-8')
-            self.assertEqual(tomllib.loads(reverted), {'features': {'other': True, 'extra': 1}})
+        self.cfg.write_text('[features]\n  other = true\n', encoding='utf-8')
+        self.installer.install(self.vault, self.state)
+        self.cfg.write_text('[features]\n  hooks = true\n  other = true\n  extra = 1\n', encoding='utf-8')
+        self.installer.install(self.vault, self.state, uninstall=True)
+        self.assertEqual(tomllib.loads(self.cfg.read_text(encoding='utf-8')), {'features': {'other': True, 'extra': 1}})
 
     def test_negative_control_inline_features_table_still_refused(self):
-        inline = 'features = { other = true }\n'
         with self.assertRaises(ValueError):
-            self.installer.codex_hooks_enabled(inline)
+            self.installer.codex_hooks_enabled('features = { other = true }\n')
         self.assertIsNone(self.managed.unmanaged_toml('[other]\n  hooks = true\n', '[other]\n'))
 
 
