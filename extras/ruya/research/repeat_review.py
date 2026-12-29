@@ -88,6 +88,11 @@ def match(current, previous, alias=False):
             _similar(current['objects'],previous['objects']))
 
 
+def _quantities(card):
+    # terms already removed calendar dates. Compare quantities before discarding a near match.
+    return tuple({word for word in terms(card[field])[0] if word.isdigit()} for field in ('target', 'action'))
+
+
 def relation(c,item,feedback):
     """Return (id, disposition). Changed evidence is review-only, not a renewed offer."""
     current = profile(item)
@@ -100,7 +105,10 @@ def relation(c,item,feedback):
         if item['refs'][0]['path'] not in previous_paths:
             continue
         alias = key == feedback
-        if not match(current,profile(old),alias):
+        previous = profile(old)
+        if not match(current,previous,alias):
+            continue
+        if current != previous and _quantities(item) != _quantities(old):
             continue
         if old.get('proof'):
             same = proof == old['proof']
@@ -113,7 +121,7 @@ def relation(c,item,feedback):
         if state in ('small','ready') and not old.get('related'):
             # Never merge a changed action just because it shares the same evidence.
             # For open cards require identical normalized objects and verbs.
-            if current!=profile(old) or item.get("skill")!=old.get("skill"):
+            if current!=previous or item.get("skill")!=old.get("skill"):
                 continue
         # A skill draft and an ordinary link have different deliverables.
         # Keep topic-wide closure feedback but honour the scope of ordinary answers.
