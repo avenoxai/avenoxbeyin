@@ -220,6 +220,25 @@ class BlockListCardTest(YakalaCase):
                     out = yakala._update_links(head + rest + '\n\n## Neden\n', 'Ek bağlantılar', [a, b, c], [a, b])
                     self.assertEqual(out, head + '\n- ' + c + rest + '\n\n## Neden\n')
 
+    def test_kod_ornegindeki_adres_yeni_baglantinin_listelenmesini_engellemez(self):
+        url, a, b = 'https://example.com/sayfa', 'https://example.org/a', 'https://example.org/b'
+        first = yakala.capture(self.vault, url=url, extra_urls=[a])
+        path = self.vault / first['path']
+        sample = f'  ```md\n  - {b}\n  ```\n'
+        text = path.read_text(encoding='utf-8').replace(f'\n- {a}\n', f'\n- {a}\n' + sample)
+        path.write_text(text, encoding='utf-8', newline='\n')
+        yakala.capture(self.vault, url=url, extra_urls=[b])
+        meta, body = yakala.read_card(path)
+        self.assertEqual(meta['ek_urller'], [a, b])
+        self.assertIn(f'- {a}\n{sample}- {b}\n', body)
+
+    def test_kod_ornegi_son_baglantinin_yerini_degistirmez(self):
+        a, b, c = ('https://example.org/' + name for name in 'abc')
+        head = '## Ek bağlantılar\n\n- ' + a
+        rest = f'\n- Örnek\n  ~~~md\n  * [örnek]({b})\n  ~~~\n\n### Sonra\n\n- {c}\n\n'
+        self.assertEqual(yakala._update_links(head + rest, 'Ek bağlantılar', [a, b, c], [a]),
+                         head + '\n- ' + b + rest)
+
     def test_a_link_the_person_reformatted_is_not_added_again(self):
         link, longer = 'https://example.org/b', 'https://example.org/b/fiyat'
         for line in ('- [Fiyat listesi]({})', '- [x] {}', '- <{}>', '* {}', '- {}: fiyat', '1. {} (oku)', '- Fiyat: {}.',
