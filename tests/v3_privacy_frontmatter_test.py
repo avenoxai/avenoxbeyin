@@ -1000,6 +1000,7 @@ class PrivacyAliasBackgroundAndReplayTest(unittest.TestCase):
                         'selections': [{'source': 'notes/seans.md', 'fields': [
                             {'field': 'facts.tarih', 'label': 'Tarih', 'editable': False}]}]})
         self.write('notes/acik.md', 'Zirkon açık\n')
+        self.write('notes/seans (Ali-PC conflicted copy 2026-11-04).md', 'Zirkon\n')  # older than the mark
         for marker in ('"visibility": "private", ', '"etiketler": "#ev #özel", '):
             self.write('notes/seans.md', '---\n' + front % marker + '\n---\nZirkon\n')
             found = yakala._agent_note_search(self.vault, 'Zirkon', state=self.state)
