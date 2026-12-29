@@ -368,6 +368,15 @@ class ResolveTest(LintVault):
         self.assertEqual(report['truncated']['ambiguous_links'], 1)
         self.assertEqual(report['folder_counts'][0]['ambiguous_links'], LIMIT + 1)
 
+    def test_captured_attachments_follow_the_same_policy_as_captured_notes(self):
+        self.write({"Yakala/dosyalar/card/a.pdf": b"sample", "Yakala/dosyalar/b.png": b"sample",
+                    "Yakala/dosyalar/c.md": "# Sample", "ekler/dosyalar/normal.pdf": b"sample"})
+        report = self.lint({"rapor.md": "![[a.pdf]] ![[b.png]] [[c]] [[normal.pdf]]"})
+        self.assertEqual(report["broken_links_count"], 0)
+        self.assertEqual(report["withheld_targets_count"], 3)
+        index = linter.build_vault_index(self.vault)
+        self.assertEqual(set(index["attachments"]), {"normal.pdf"})
+
     def test_attachments_resolve_by_name_and_dotted_note_names_stay_notes(self):
         self.write(dict.fromkeys(('ekler/diyagram.png', 'dosyalar/belge.pdf', 'gizli/diagram.png'), b'\x89PNG'))
         result = self.lint({

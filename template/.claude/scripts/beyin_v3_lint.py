@@ -268,18 +268,21 @@ def _read_note_text(path):
     return data.decode('utf-8-sig').replace('\r\n', '\n').replace('\r', '\n')
 
 
+def _withheld_file(relative, path):
+    # Captured attachments and captured notes follow the same rule, even in subfolders.
+    import beyin_v3_sync
+    captured = getattr(beyin_v3_sync, '_captured_files', lambda directory: False)
+    return _withheld_path(relative) or any(map(captured, path.parents[:relative.count('/')]))
+
+
 def _note_metadata(vault_root, path, *, include_withheld=False, include_content=False):
     """Return visibility and content from one read. Lint also needs to know if a hidden target exists."""
-    import beyin_v3_sync
     from beyin_v3_sync import _has_conflict_markers, parse
-    # An older one beside this file (interrupted update, rollback) does not have it.
-    captured = getattr(beyin_v3_sync, '_captured_files', lambda directory: False)
     try:
         relative = path.relative_to(vault_root).as_posix()
         if path.is_symlink() or not path.resolve().is_relative_to(vault_root.resolve()):
             return None
-        if (_withheld_path(relative) or  # Yakala's copy of a file is as private as its card
-                any(map(captured, path.parents[:relative.count('/')]))):
+        if _withheld_file(relative, path):
             return _WITHHELD_SENTINEL if include_withheld and path.is_file() else None
         try:
             text = _read_note_text(path)
@@ -331,7 +334,7 @@ def build_vault_index(vault_root):
         rel_path = full_path.relative_to(vault_root).as_posix()
         if not f.lower().endswith(".md"):
             if not full_path.is_symlink():
-                (withheld_attachments if _withheld_path(rel_path) else attachments)[_norm_key(f)].append(rel_path)
+                (withheld_attachments if _withheld_file(rel_path, full_path) else attachments)[_norm_key(f)].append(rel_path)
             continue
         if f.casefold() in EXCLUDED_FILE_NAMES or stamped_copy(f):
             # Never read here, but a link to an existing AGENTS.md, Codex.md or conflict copy is not broken.
