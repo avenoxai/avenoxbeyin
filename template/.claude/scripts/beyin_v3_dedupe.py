@@ -11,6 +11,7 @@ from copy import copy
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import stat
 import time
@@ -113,30 +114,15 @@ def _exact(record):
     return '=' + receipt_key(str(record.get('text')))[:16]
 
 
-def _contains_passage(text, part, *, clipped=False):
-    """A match must not split a run of decimal digits, except at an explicit cut."""
-    if not part:
-        return False
-    if clipped:
-        # _clip_to centers the query, so either end can fall inside a number.
-        return part in text
-    pos = text.find(part)
-    while pos >= 0:
-        end = pos + len(part)
-        left = pos > 0 and part[0].isdecimal() and text[pos - 1].isdecimal()
-        right = end < len(text) and part[-1].isdecimal() and text[end].isdecimal()
-        if not left and not right:
-            return True
-        pos = text.find(part, pos + 1)
-    return False
-
-
 def _holds(record, passage):
     """A shared heading alone does not count as a delivered passage."""
     from beyin_v3 import CONTEXT_MARKER
     text, shown = str(passage.get('text')), str(record.get('text'))
-    return (_contains_passage(shown, text.partition('\n\n')[2] or text)
-            or _contains_passage(text, shown.removesuffix(CONTEXT_MARKER), clipped=shown.endswith(CONTEXT_MARKER)))
+    if shown.endswith(CONTEXT_MARKER) and shown.removesuffix(CONTEXT_MARKER) in text:
+        return True  # a cut can fall inside a number
+    # "Fiyat 180" does not hold "Fiyat 18".
+    return any(part and part in whole and re.search(r'(?<!\d)' + re.escape(part) + r'(?!\d)', whole)
+               for part, whole in ((text.partition('\n\n')[2] or text, shown), (shown, text)))
 
 
 def receipt_key(receipt):
