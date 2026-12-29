@@ -734,10 +734,12 @@ class HygieneCliTest(HygieneCase):
             'template/.claude/scripts/beyin_v3_rehber.py', 'scripts/install_v3.py', 'template/CLAUDE.md'))
         starter = ' '.join(companion_module.STARTERS['Last-Session.md'].split())
         for phrase, texts in (
-                ('## YYYY-MM-DD HH:MM · <etiket> · <session_id[:8]>', (skill, router, starter)),
-                ('kartı yazdığın turdaki hook bağlamının `now=`', (skill, router, starter)),
+                # The guide has `checkpoint` write the heading; v3_rehber_test runs its request.
+                ('## YYYY-MM-DD HH:MM · <etiket> · <session_id[:8]>', (router, starter)),
+                ('kartı yazdığın turdaki hook bağlamının `now=`', (router, starter)),
                 ('kendi kartını', (skill, router, starter)),
-                ('dosyanın tamamını yeniden yazma', (skill, router)),
+                ('Last-Session.md dosyasını okuma: başlığı, saati ve yeri Beyin koyar, başka oturumların kartlarına dokunmaz', (skill,)),
+                ('dosyanın tamamını yeniden yazma', (router,)),
                 ('Receipt session', (skill, router)),
                 ('companion-compact', (skill,)),
                 # The block sends the agent to those steps and keeps the one rule that protects other sessions.
