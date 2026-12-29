@@ -422,6 +422,42 @@ class HookInstallerTest(unittest.TestCase):
         (self.vault / 'receipts' / (hashlib.sha256(b'visible').hexdigest() + '.md')).unlink()
         self.assertEqual(self.hook.receipt_context(self.vault, self.state), '')
 
+    def test_session_start_receipt_masks_secrets_and_fails_closed(self):
+        engine = self.seed()
+        key = 'sk-ant-api03-' + 'Ab3dE5fG7h' * 4
+        custom = 'KASA-OZEL-SIR-9988'
+        engine.receipt('with-secret', f'Deployed with {key} and {custom}', ['notes/task.md'], 'codex')
+        prefs = self.vault / '.beyin-preferences.json'
+        patterns = self.state / 'secret-patterns.txt'
+        # Negative control: with secret_filter off, the receipt summary stays intact.
+        prefs.write_text('{"secret_filter": false}', encoding='utf-8')
+        off = self.hook.receipt_context(self.vault, self.state)
+        self.assertIn(key, off)
+        self.assertIn(custom, off)
+        # With secret_filter on, built-in secrets and custom secret-patterns.txt literals are masked.
+        prefs.write_text('{"secret_filter": true}', encoding='utf-8')
+        patterns.write_text(custom + '\n', encoding='utf-8')
+        opening = self.invoke(dict(self.payload, hook_event_name='SessionStart'))['hookSpecificOutput']['additionalContext']
+        for text in (opening, self.hook.receipt_context(self.vault, self.state)):
+            self.assertIn('Deployed with [REDACTED] and [REDACTED]', text)
+            self.assertNotIn(key[:20], text)
+            self.assertNotIn(custom, text)
+            self.assertNotIn('Receipt source differs from index', text)
+        # Even if the receipt file on disk diverges from the index, the fallback summary is still masked.
+        receipt_path = self.vault / 'receipts' / (hashlib.sha256(b'with-secret').hexdigest() + '.md')
+        receipt_path.write_text(receipt_path.read_text(encoding='utf-8') + '\nextra line\n', encoding='utf-8')
+        diverged = self.hook.receipt_context(self.vault, self.state)
+        self.assertIn('Receipt source differs from index', diverged)
+        self.assertIn('Deployed with [REDACTED] and [REDACTED]', diverged)
+        self.assertNotIn(key[:20], diverged)
+        self.assertNotIn(custom, diverged)
+        # Damaged secret-patterns.txt or preferences fails closed instead of leaking the unscreened summary.
+        patterns.write_text('abc\n', encoding='utf-8')
+        self.assertEqual(self.hook.receipt_context(self.vault, self.state), '')
+        patterns.unlink()
+        prefs.write_text('{broken', encoding='utf-8')
+        self.assertEqual(self.hook.receipt_context(self.vault, self.state), '')
+
     def test_latest_receipt_follows_created_at_not_file_mtime(self):
         # #112: git pull and sync clients rewrite mtimes; the receipt's own stamp decides.
         engine = self.seed()
