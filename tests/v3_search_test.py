@@ -416,6 +416,38 @@ class SearchTest(unittest.TestCase):
         result = lookup()
         self.assertEqual((result["records"], result["stale_count"]), ([], 1))
 
+    def test_an_in_scope_case_waiting_for_reindex_blocks_general_fallback(self):
+        query = "2026/481 zirkon duruşma"
+        self.write("hearing.md", "Dosya 2026/481. Zirkon duruşma.", project="north")
+        self.write("guide.md", "Zirkon duruşma hazırlık listesi.", project="north")
+        self.write("south.md", "Zirkon duruşma hazırlık listesi.", project="south")
+        self.assertEqual(self.ids(query, False, project="north"), ["hearing"])
+        self.store.update_task("hearing", 1, {"title": "Yeni tarih"})
+        reader = runtime.MemoryStore(self.store.state_dir, self.vault, read_only=True)
+        self.addCleanup(reader.close)
+
+        def lookup(project):
+            result = reader.retrieve(query, explicit=True, project=project)
+            self.assertIn("incomplete", result)
+            self.assertEqual(result["stale_count"], 0)
+            return [r["id"] for r in result["records"]]
+
+        self.assertEqual(lookup("south"), ["south"])
+        self.assertEqual(lookup("north"), [])
+        self.assertEqual(lookup(None), [])
+        self.assertEqual(self.ids(query, False, project="north"), ["hearing"])
+
+    def test_an_updated_case_outside_the_current_scope_allows_general_fallback(self):
+        query = "2026/481 zirkon duruşma"
+        self.write("hearing.md", "Dosya 2026/481. Zirkon duruşma.", project="north")
+        self.write("guide.md", "Zirkon duruşma hazırlık listesi.", project="north")
+        self.assertEqual(self.ids(query, False, project="north"), ["hearing"])
+        for revision, changes in enumerate(({"project": "south"}, {"project": "north", "status": "archived"},
+                                            {"visibility": "private", "status": "active"}), 1):
+            with self.subTest(changes=changes):
+                self.store.update_task("hearing", revision, changes)
+                self.assertEqual(self.ids(query, False, project="north", write_passages=False), ["guide"])
+
     def test_a_code_in_another_project_cannot_block_the_last_general_match(self):
         self.write("guide.md", "Zirkon duruşma öncesi kontrol listesi.", project="north")
         self.write("code.md", "D-68 duruşma.", project="south")
