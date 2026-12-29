@@ -4,7 +4,7 @@ from pathlib import Path
 import sys, tempfile, unittest
 from unittest.mock import patch
 from v3_package_helpers import ROOT, isolated_env
-sys.path.insert(0, str(ROOT / 'scripts'))
+sys.path.append(str(ROOT / 'scripts'))
 import evaluate_v3_decisions as decisions
 
 class EvalDecisionsTildeTest(unittest.TestCase):

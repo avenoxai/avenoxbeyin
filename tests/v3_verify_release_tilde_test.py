@@ -10,7 +10,7 @@ from unittest.mock import call, patch
 
 from v3_package_helpers import ROOT, isolated_env
 
-sys.path.insert(0, str(ROOT / 'scripts'))
+sys.path.append(str(ROOT / 'scripts'))
 import verify_v3_jev_package
 import verify_v3_release
 

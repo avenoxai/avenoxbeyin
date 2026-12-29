@@ -10,7 +10,7 @@ import tempfile
 import unittest
 
 from v3_package_helpers import ROOT, inherited_env
-sys.path.insert(0, str(ROOT / 'scripts'))
+sys.path.append(str(ROOT / 'scripts'))
 import compare_v3_queries as paired
 
 FIXTURE = ROOT / 'tests/fixtures/v3/turkish_query_pairs.json'

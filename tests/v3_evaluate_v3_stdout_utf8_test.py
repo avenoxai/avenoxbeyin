@@ -5,7 +5,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = str(ROOT / "scripts")
 if SCRIPTS not in sys.path:
-    sys.path.insert(0, SCRIPTS)
+    sys.path.append(SCRIPTS)
 import evaluate_v3, evaluate_v3_decisions
 
 class EvaluateV3StdoutUtf8Test(unittest.TestCase):

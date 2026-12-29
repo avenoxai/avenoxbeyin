@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'scripts'))
+sys.path.append(str(ROOT / 'scripts'))
 # Frequent words that are never spelled like this in Turkish, and are no command, key or file name here.
 BARE = re.compile(r'(?<![\w/.-])(?:icin|degil|gecersiz|calistir\w*|bulunamadi|okunamadi|tamamlanamadi|olusturul\w*|'
                   r'degisti\w*|dosyasi\w*|klasoru\w*|surum\w*|guncelle(?:me|ndi|mek)\w*|baglam\w*|yalniz|hicbir|'

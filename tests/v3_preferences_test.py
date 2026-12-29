@@ -98,7 +98,7 @@ class PreferencesTest(unittest.TestCase):
             self.assertFalse((self.vault / '.beyin-preferences.json').exists())
 
     def test_human_preferences_shows_active_daily_layout(self):
-        sys.path.insert(0, str(ROOT / 'scripts'))
+        sys.path.append(str(ROOT / 'scripts'))
         import beyin_entry
         for layout, expected in (('flat', 'daily/YYYY-MM-DD.md'), ('v3', 'daily/v3/YYYY-MM-DD.md'),
                                  ('off', 'receipt görünümleri kapalı')):
@@ -511,7 +511,7 @@ class PreferencesTest(unittest.TestCase):
         return result.stdout + result.stderr
 
     def test_a_damaged_switch_is_kept_beside_and_named_before_its_flag_replaces_it(self):
-        sys.path.insert(0, str(ROOT / 'scripts'))
+        sys.path.append(str(ROOT / 'scripts'))
         import beyin_entry
         self.state.mkdir()
         flags = []
@@ -587,7 +587,7 @@ class PreferencesTest(unittest.TestCase):
         self.assertEqual(target.read_text(encoding='utf-8'), '{"schema": 1, "enabled": true}')
 
     def test_a_damaged_project_context_switch_is_named_like_the_others(self):
-        sys.path.insert(0, str(ROOT / 'scripts'))
+        sys.path.append(str(ROOT / 'scripts'))
         import beyin_entry
         self.state.mkdir()
         path = self.state / 'project-context.json'
@@ -704,7 +704,7 @@ class PreferencesTest(unittest.TestCase):
         self.assertNotIn("📋".encode("utf-8"), shown)
 
     def test_preferences_reports_env_overrides_only_when_active(self):
-        sys.path.insert(0, str(ROOT / 'scripts'))
+        sys.path.append(str(ROOT / 'scripts'))
         import beyin_entry
         clean_env = {k: v for k, v in inherited_env().items() if not k.upper().startswith('BEYIN_V3_')}
         plain = subprocess.run(
@@ -832,7 +832,7 @@ class PreferencesTest(unittest.TestCase):
         self.assertEqual(current['note_language'], 'tr')
 
     def test_context_fill_read_write_fail_closed_and_human_output(self):
-        sys.path.insert(0, str(ROOT / 'scripts'))
+        sys.path.append(str(ROOT / 'scripts'))
         import beyin_entry
         import beyin_v3_context_fill as cf
 
