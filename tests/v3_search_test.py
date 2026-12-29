@@ -838,6 +838,21 @@ class SearchTest(unittest.TestCase):
         self.write("adres.md", "Müşteri paneli zirkon.com adresinde.")
         self.assertEqual(self.ids("zirkon.com faturası"), ["adres"])
 
+    def test_a_pasted_list_counts_words_in_batches_without_counting_private_notes(self):
+        self.write("bakım.md", "Zirkon lamba bakımı için D-68.")
+        for i in range(4):
+            self.write(f"özel{i}.md", "Zirkon D-68.", visibility="private")
+        self.assertEqual(core.fill(self.store), 0)
+        question = "zirkon D-68 " + " ".join(f"kod{i}" for i in range(2000))
+        words = core._question(question, None, True)[0]
+        statements = []
+        with core._open(self.store, "ro") as db:
+            db.set_trace_callback(statements.append)
+            rows, _, weights = core.rank(db, words, core.LEVELS["internal"], long=True)
+        self.assertEqual([row[1] for row in rows], ["bakım"])
+        self.assertIn("zirkon", weights)
+        self.assertLess(len(statements), 50)
+
     def test_a_very_long_prompt_is_read_once(self):
         # One word of 300,000 letters and a log full of numbers each took minutes, and the opening of the session with them.
         for pasted in ("x" * 300_000, "".join(f"satır {n}\n" for n in range(25_000))):

@@ -380,6 +380,19 @@ def _spelled(db, word, level):
         "SELECT 1 FROM notes WHERE note = p.passage >> ? AND level <= ? AND NOT retired)", [*near[at:at + 900], BITS, level])]
 
 
+def _frequencies(db, words, level):
+    """Count the spellings of a pasted list without a separate SQLite read for each missing word."""
+    counts = {form: 0 for variants in words.values() for spellings in variants for form in spellings}
+    forms = sorted(counts)
+    for at in range(0, len(forms), 900):  # leave room for the other parameters on older SQLite
+        batch = forms[at:at + 900]
+        counts.update(db.execute(
+            "SELECT word, COUNT(DISTINCT note) FROM postings CROSS JOIN notes ON note = passage >> ? "
+            f"WHERE word IN ({','.join('?' * len(batch))}) AND level <= ? AND NOT retired GROUP BY word",
+            (BITS, *batch, level)))
+    return counts
+
+
 def rank(db, words, level, long=False, light=frozenset(), meant={}, aside=frozenset()):
     """([[score, note id, digest, passage number, the note's second passage or None, share]], {word: spellings one letter
     away}, {spelling: its weight}), best first.
@@ -393,12 +406,13 @@ def rank(db, words, level, long=False, light=frozenset(), meant={}, aside=frozen
     notes = db.execute("SELECT COUNT(*) FROM notes WHERE level <= ? AND NOT retired", (level,)).fetchone()[0]
     total, common = max(100, notes), max(3, LONG_COMMON * notes) if long else notes
     asked, fixes, seen = [], {}, set()
+    counts = _frequencies(db, words, level) if len(words) > QUERY_WORDS else {}
 
     def ask(word, spellings, share=1.0):
         # boyum boyun: one "boy" answers one word. The numbers of a long pasted list ask for nothing.
         spellings = [spelled for spelled in spellings if spelled not in seen and not (long and ":" in spelled)]
         seen.update(spellings)
-        rows = [(spelled, db.execute(
+        rows = [(spelled, counts[spelled] if spelled in counts else db.execute(
             "SELECT COUNT(DISTINCT note) FROM postings CROSS JOIN notes ON note = passage >> ? WHERE word=? AND level <= ? "
             "AND NOT retired", (BITS, spelled, level)).fetchone()[0]) for spelled in spellings]
         for spelled, found in rows:
