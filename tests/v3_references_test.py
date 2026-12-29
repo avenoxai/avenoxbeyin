@@ -59,6 +59,18 @@ class LinkTest(ReferenceCase):
             ('AGENTS.md', 3, 'Silinmiş Not'), ('AGENTS.md', 4, 'docs/yok.md'), ('AGENTS.md', 5, 'Gizli'),
             (COMPANION + '/Kurallar.md', 2, 'Eski Kural Notu'),])
 
+    def test_relative_skill_links_need_the_file_in_each_identical_mirror(self):
+        for root in ('.agents', '.claude', '.kiro'):
+            self.seed(root + '/skills/demo/SKILL.md', '# Demo\n[run](scripts/run.py)\n[[Absent]]\n')
+        self.seed('.agents/skills/demo/scripts/run.py')
+        self.seed('.kiro/skills/demo/scripts/run.py')
+        before = snapshot(self.vault)
+        report = references.check(self.vault)
+        self.assertEqual(report['checked_files'], 1)
+        self.assertCountEqual(self.dead(), [('.agents/skills/demo/SKILL.md', 3, 'Absent'),
+                                            ('.claude/skills/demo/SKILL.md', 2, 'scripts/run.py')])
+        self.assertEqual(snapshot(self.vault), before)
+
     def test_code_examples_and_placeholders_are_not_links(self):
         self.seed('.claude/skills/ornek/SKILL.md', '\n'.join(['```markdown', '[[Örnek Not]] ve [bağlantı](yok.md)', '```',
             'Satır içi `[[Kod Notu]]` sayılmaz.', '[[<not-adı>]] ve [x]({yol}) de sayılmaz.',
