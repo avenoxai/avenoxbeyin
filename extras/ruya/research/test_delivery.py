@@ -734,6 +734,16 @@ class Delivery(DeliveryFixture):
             self.card.update(action=second)
             self.assertEqual(self.publish()['published'],1)
 
+    def test_a_changed_quantity_survives_even_when_most_words_match(self):
+        action = 'Sabah sevkiyatında ana depoya 24 adet küçük taşıma kutusu gönder.'
+        self.card.update(kind='link', target='Kutu sevkiyatı', action=action)
+        key, = self.publish()['ids']
+        with self.c:
+            q.respond(self.c, self.v, self.h, 'answer', key, 'reddet')
+        self.card.update(action=action.replace('24', '48'))
+        self.assertEqual(self.publish()['published'], 1)
+        self.assertEqual(self.publish()['published'], 0)
+
     def test_changing_only_calendar_wording_is_not_new_evidence(self):
         self.card.update(target='Kasım dökümü',action='3 Kasım günü stokları kontrol et')
         key=self.publish()['ids'][0]
