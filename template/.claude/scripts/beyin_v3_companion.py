@@ -2610,8 +2610,12 @@ class _SharedOpeningStore:
     """Reuse untransformed snapshot reads across project diagnoses. Each gets a copy."""
 
     def __init__(self, store):
-        self._store = store
+        self._store = copy.copy(store)
         self._read = {}
+        # The same for every project, and each time it reads the whole index once a note supersedes another.
+        superseded = functools.lru_cache(maxsize=None)(store._superseded_ids)
+        self._store._superseded_ids = lambda records=None: (
+            set(superseded()) if records is None else store._superseded_ids(records))
 
     def __getattr__(self, name):
         if name in ('snapshot_context', 'due_tasks_context', 'source_snapshot'):
