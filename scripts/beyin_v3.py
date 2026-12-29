@@ -2242,12 +2242,46 @@ def without_typed_values(message, typed):
     return message
 
 
-def flag(command, name, about=None):
-    command.add_argument(name, action="store_true", help=about)
+def option(name, about=None, **settings):
+    """One argument of a command; parser() adds it once the command exists."""
+    return lambda command: command.add_argument(name, help=about, **settings)
 
 
-def on_off(command, name, about=None):
-    command.add_argument(name, choices=("on", "off"), help=about)
+def choice(name, values, about=None, **settings):
+    return option(name, about, choices=values, **settings)
+
+
+def flag(name, about=None, **settings):
+    return option(name, about, action="store_true", **settings)
+
+
+def number(name, about=None, **settings):
+    return option(name, about, type=int, **settings)
+
+
+def repeated(name, about=None, **settings):
+    return option(name, about, action="append", **settings)
+
+
+def names(name, metavar, about):
+    return repeated(name, about, metavar=metavar, default=[])
+
+
+def on_off(name, about=None):
+    return choice(name, ("on", "off"), about)
+
+
+def request_file(about):
+    return option("--file", about, default="-")
+
+
+def one_of(*options, required=False):
+    """Options that exclude each other."""
+    def add(command):
+        group = command.add_mutually_exclusive_group(required=required)
+        for each in options:
+            each(group)
+    return add
 
 
 def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
@@ -2255,17 +2289,15 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
         def error(self, message):
             # Unknown options can reach the root parser after it has selected a command.
             command = getattr(note_namespace, "command", None)
-            forget = ("receipt-forget-preview", "receipt-forget")
-            if self.prog.endswith((" receipt-forget-preview", " receipt-forget")) or command in forget:
-                raise ArgumentParsingError("receipt-forget-preview requires exactly one event ID or receipt hash")
-            if self.prog.endswith(" observation") or command == "observation":
-                raise ArgumentParsingError(OBSERVATION_USAGE)
-            if self.prog.endswith(" jev") or command == "jev":
+            fixed = {"observation": OBSERVATION_USAGE, **dict.fromkeys(
+                ("receipt-forget-preview", "receipt-forget"),
+                "receipt-forget-preview requires exactly one event ID or receipt hash")}.get(command)
+            if command == "jev":
                 message = without_typed_values(message, typed)
             if command in NOTE_JSON_COMMANDS:
                 raise NoteUsageError(message)
-            if is_json:
-                raise ArgumentParsingError(message)
+            if fixed or is_json:
+                raise ArgumentParsingError(fixed or message)
             super().error(message)
 
         def print_help(self, file=None):
@@ -2282,373 +2314,336 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
     root = ResultParser(description=__doc__)
     root.add_argument("--vault", required=True, type=Path, help="Existing vault directory")
     root.add_argument("--state", type=Path, help="Local state directory outside the vault")
-    flag(root, "--json", "Format output as JSON")
+    flag("--json", "Format output as JSON")(root)
     sub = root.add_subparsers(dest="command", required=True)
-    sub.add_parser("init", help="Initialize local state; installs no hooks or services")
-    sync_parser = sub.add_parser("sync", help="Reconcile Markdown sources into local state")
-    flag(sync_parser, "--full", "Read every source instead of trusting unchanged file signatures")
-    flag(sync_parser, "--recover-views", "Archive conflicting receipt views and regenerate from immutable receipts")
-    flag(sync_parser, "--passages", "Then bring the passage cache up to date (for vaults whose own dispatcher calls hook "
-         "run prompt-context); slower, meant for the background")
-    sub.add_parser("recover-views", help="Archive conflicting receipt views and regenerate from immutable receipts")
-    sub.add_parser("skill-sync", help="Reconcile project-local shared skills")
-    doctor_parser = sub.add_parser("doctor", help="Read local hook health and pending metadata counts")
-    doctor_parser.add_argument("--harness", choices=HOOK_CLIENTS, default=None,
-                               help="Target client for read-only --query project-rule diagnosis")
-    doctor_parser.add_argument("--query", default=None,
-                               help="Sample prompt to diagnose project-rule matching and budget fit without saving or calling any model")
-    sub.add_parser("parts", help="Read-only list of the parts Beyin writes into this vault and their on/off state")
-    sub.add_parser("rehber", help="Print the beyin skill's steps for a job: beyin.py rehber <name>; no name lists them")
-    scheduled = sub.add_parser("scheduled-check", help="Sync then doctor for an OS scheduler you set up; no model call, no service")
-    flag(scheduled, "--notify", "Opt-in OS notification when the result changes; issue kinds and counts only")
-    hook = sub.add_parser("hook", help="Run an individual read-only hook job")
-    hook.add_argument("action", choices=("run",))
-    hook.add_argument("job", choices=("prompt-context",))
-    hook.add_argument("--harness", required=True, choices=HOOK_CLIENTS)
-    hook.add_argument("--budget-ms", type=int, default=None, help="Remaining time in milliseconds")
-    hook_rec = sub.add_parser("hook-reconcile", help="Reconcile stale hook paths with backup")
-    flag(hook_rec, "--force", "Reconcile hook paths even if not reported stale, and replace a state pin and Windows "
-         "commands that belong to another operating system")
-    recap = sub.add_parser("recap", help="Read recent source-linked outcomes without a model call",
-                           description="Aralık belirtmezseniz beyin.py bugün yerel saate göre yalnızca bugünü gösterir. "
-                                       "beyin.py recap ise --human ile bugünü, JSON çıktısında son 7 UTC gününü gösterir.")
-    recap.add_argument("--days", type=int, help="Bugün dahil gün sayısı (1 ile 366). Günler --human ile yerel saate, JSON çıktısında "
-                                                "UTC'ye göre sayılır. --since veya --until ile birlikte kullanılamaz.")
-    recap.add_argument("--limit", type=int, default=20, help="Maximum recent receipts to return (1..100)")
-    recap.add_argument("--since", type=recap_bound, metavar="DATE",
-                       help="Explicit range start: YYYY-MM-DD (local calendar day, as daily/v3 is named) or an "
-                            "ISO 8601 timestamp with Z or a UTC offset")
-    recap.add_argument("--until", type=recap_bound, metavar="DATE",
-                       help="Explicit range end, inclusive: YYYY-MM-DD covers that whole local day; without "
-                            "--since there is no lower bound")
-    flag(recap, "--human", "Plain-language Turkish daily summary (defaults to --days 1 unless specified)")
-    recap.set_defaults(usage_error=recap.error)  # cross-flag checks in main() report with recap's own usage
-    journey = sub.add_parser("journey", help="Monthly counts of records with verifiable dates and sources; --write publishes a private aggregate page")
-    journey.add_argument("--months", type=int, default=None,
-                         help="Optional number of recent local calendar months to include (1..120)")
-    flag(journey, "--details", "Show dated concept titles and first observed project/tag sources")
-    flag(journey, "--write", "Publish a private aggregate page and private MOC in knowledge/v3")
-    flag(journey, "--human", "Plain-language Turkish monthly summary table")
-    triage = sub.add_parser("triage", help="Vault digestion report: inbox items, stale tasks/threads, and weekly knowledge summary")
-    triage.add_argument("--stale-days", type=int, default=14, help="Age threshold for open tasks and Threads ISO date mentions (default: 14)")
-    triage.add_argument("--digest-days", type=int, default=7, help="Days to look back for knowledge notes and outcomes (default: 7)")
-    audit_parser = sub.add_parser("audit", help="Advisory memory auditor: detect near-duplicates, staleness, and contradictions")
-    audit_parser.add_argument("target", nargs="?", default=None, help="Specific markdown note to audit against vault memory (optional)")
-    audit_parser.add_argument("--threshold", type=float, default=0.60, help="Lexical overlap threshold 0.0..1.0 (default: 0.60)")
-    audit_parser.add_argument("--min-shared", type=int, default=5, help="Minimum shared topical terms (default: 5)")
-    audit_parser.add_argument("--limit", type=int, default=20, help="Maximum findings to return (default: 20)")
-    settings = sub.add_parser(
-        "preferences",
-        help="Control automatic local checks and injected context",
-        epilog=_preferences_env_epilog(),
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    settings.add_argument("--note-language", help="Vault note language tag (e.g. en); an empty value (--note-language=) clears it")
-    settings.add_argument("--profile", choices=("normal", "economical", "manual"))
-    on_off(settings, "--auto-sync")
-    settings.add_argument("--interval-minutes", type=int)
-    settings.add_argument("--context-mode", choices=("turn", "session", "off"))
-    settings.add_argument("--context-chars", type=int)
-    settings.add_argument("--companion-context-chars", type=int,
-                          help="Opening context budget (SessionStart, continuity questions), 1000..24000; 0 uses --context-chars")
-    on_off(settings, "--receipt-notice", "Show users a short notice when Stop delivers a missing-receipt reminder")
-    on_off(settings, "--context-fill", "Opt-in reminder at Stop when context tokens exceed threshold; never a preferences key")
-    settings.add_argument("--context-fill-first", type=int,
-                          help="First threshold in tokens for context-fill reminder (default 150000)")
-    settings.add_argument("--context-fill-repeat", type=int,
-                          help="Repeat threshold in tokens for context-fill reminder (default 75000)")
-    on_off(settings, "--secret-filter")
-    settings.add_argument("--daily-layout", choices=("flat", "v3", "off"),
-                          help="Vault-wide receipt views (default v3, off disables them); applied by the next sync")
-    settings.add_argument("--person-template", choices=("seed", "off"),
-                          help="off: install and update no longer create 📋 Templates/Kisi.md (an existing file is kept)")
-    on_off(settings, "--update-notifications")
-    settings.add_argument("--last-session-chars", type=int, help="Hygiene limit for Last-Session.md; 0 turns it off")
-    settings.add_argument("--threads-chars", type=int, help="Hygiene limit for Threads.md; 0 turns it off")
-    settings.add_argument("--exclude-component", action="append", default=[], metavar="COMPONENT",
-                          help="Disable/exclude a managed component or skill (repeatable)")
-    settings.add_argument("--include-component", action="append", default=[], metavar="COMPONENT",
-                          help="Re-enable a previously excluded component (repeatable)")
-    on_off(settings, "--project-context", "Inject scoped project receipt and due tasks at SessionStart")
-    on_off(settings, "--word-cap-warning", "Opt-in PostToolUse split signal for a long note (Claude, Codex, Pi, and Antigravity)")
-    settings.add_argument("--max-words", type=int, help="Word cap for --word-cap-warning (10..100000, default 500)")
-    on_off(settings, "--folder-questions", "Opt-in SessionStart question for a long-quiet top-level folder")
-    on_off(settings, "--promotion", "Opt-in touch log for the doctor's hot/cold folder report")
-    on_off(settings, "--inbox-report", "Opt-in doctor report of notes waiting in top-level inbox folders")
-    settings.add_argument("--inbox-max-items", type=int, help="Inbox report threshold in notes (1..100000, default 10)")
-    settings.add_argument("--inbox-max-days", type=int, help="Inbox report threshold in days (1..3650, default 7)")
-    settings.add_argument("--inbox-folder", action="append",
-                          help="Top-level inbox folder name for the report (repeat for several; replaces the "
-                               "generic name detection; an empty value, --inbox-folder=, returns to it)")
-    settings.add_argument("--index-exclude-dir", action="append", default=[], metavar="NAME",
-                          help="Keep directories with this bare name out of the index, at any depth (repeatable); applied by the next sync")
-    settings.add_argument("--index-include-dir", action="append", default=[], metavar="NAME",
-                          help="Remove a name from the index exclusion list (repeatable)")
-    settings.add_argument("--index-exclude-root-dir", action="append", default=[], metavar="NAME",
-                          help="Keep a top-level directory with this bare name out of the index, at the "
-                               "vault root only (repeatable); applied by the next sync")
-    settings.add_argument("--index-include-root-dir", action="append", default=[], metavar="NAME",
-                          help="Remove a name from the root-only index exclusion list (repeatable)")
-    on_off(settings, "--session-goal", "Remember a short filtered goal in local session state")
-    on_off(settings, "--parallel-sessions", "Opt-in one-line notice when another session is open on this vault")
-    on_off(settings, "--context-dedupe", "Prevent re-injecting already delivered records within the same session (#363)")
-    settings.add_argument("--context-share", choices=("top", "balanced"),
-                          help="Default budget sharing for local context searches: top (default) or balanced (#975)")
-    settings.add_argument("--hermes-attended-platform", action="append", default=[], metavar="PLATFORM",
-                          help="Treat platform as attended/interactive in Hermes (e.g. slack); repeatable")
-    settings.add_argument("--hermes-unattended-platform", action="append", default=[], metavar="PLATFORM",
-                          help="Treat platform as unattended in Hermes (e.g. custom bot); repeatable")
-    flag(settings, "--hermes-reset-platforms", "Reset Hermes platform overrides to defaults")
-    compact = sub.add_parser("companion-compact", help="Move older Last-Session/Threads entries verbatim into a private archive; deletes nothing")
-    flag(compact, "--dry-run", "Report what would move without writing")
-    state_compact = sub.add_parser("state-compact", help="Drop event snapshots past retention and stale temp files "
-                                   "from local state, then VACUUM the index; in the vault it removes only leftover staging "
-                                   "copies of interrupted writes, never a note")
-    flag(state_compact, "--dry-run", "Report what would be removed without writing")
-    trace = sub.add_parser("chat-trace", help="Opt-in short conversation checkpoints; never saves transcripts")
-    trace.add_argument("action", choices=("status", "on", "off", "write", "backfill"))
-    trace.add_argument("--harness", choices=("claude", "codex", "antigravity"))
-    trace.add_argument("--session", help="The 24-character Receipt session value shown by the hook")
-    trace_text = trace.add_mutually_exclusive_group()
-    trace_text.add_argument("--text", help="Explicit short summary; dated paragraph must fit 450 characters")
-    trace_text.add_argument("--file", help="UTF-8 summary file, or - for stdin")
-    flag(trace, "--show", "backfill: print one session's bounded, secret-filtered digest; stores nothing")
-    trace.add_argument("--page", type=int, help="backfill --show: digest page (default 1)")
-    flag(trace, "--skip", "backfill: remember that this session has nothing worth keeping")
-    trace.add_argument("--projects-dir", type=Path,
-                       help="backfill: one explicitly chosen Claude Code project folder instead of this vault's")
-    trace.add_argument("--limit", type=int, help="backfill dry run: pending sessions to list (1-200, default 20)")
-    skill = sub.add_parser("skill-import", help="Import one explicitly chosen skill directory")
-    skill.add_argument("--source", type=Path, required=True)
-    skill.add_argument("--name")
-    flag(skill, "--plan", "Read-only review of the source folder (docs/v3/DIS-PARCALAR.md); imports and writes nothing")
-    ingest = sub.add_parser("ingest", help="Ingest one JSON record or a JSON list")
-    ingest.add_argument("--file", default="-", help="JSON input path, or - for stdin")
-    note = sub.add_parser("note-create", help="Create a semantic Markdown source without overwriting")
-    note.add_argument("--file", default="-", help="JSON {source, text, metadata}")
-    note.add_argument("--idempotency-key", help="Optional retry key (1-128 of A-Z a-z 0-9 _ -), bound to this exact request")
-    note.add_argument("--evidence-ref", action="append", dest="evidence_refs", help="Existing vault source path backing the note; repeatable")
-    note_read = sub.add_parser("note-read", help="Read a human Markdown source and its byte SHA-256")
-    note_read.add_argument("source")
-    flag(note_read, "--sha-only", "Return source, exists and SHA-256 without the note content")
-    flag(note_read, "--must-exist", "Report a missing source as an error (exit 1) instead of exists: false")
-    note_edit = sub.add_parser("note-edit", help="Edit a human Markdown source with an expected SHA-256")
-    note_edit.add_argument("--file", default="-", help="JSON {source, expected_sha256, edits} or new content; - for stdin")
-    note_edit.add_argument("--idempotency-key", help="Optional retry key (1-128 of A-Z a-z 0-9 _ -), bound to this exact request")
-    note_edit.add_argument("--evidence-ref", action="append", dest="evidence_refs", help="Existing vault source path backing the edit; repeatable")
-    homepage = sub.add_parser("homepage-create", help="Create or attach a selected Workspace homepage")
-    homepage.add_argument("--file", default="-", help="JSON {source, expected_sha256, title, project, selections}; - for stdin")
-    task = sub.add_parser("task-create", help="Create and verify an explicit new task")
-    task.add_argument("--file", default="-", help="JSON {source: tasks/name.md, text, metadata: {id,status,owner}}")
-    feedback_p = sub.add_parser("feedback", help="Record feedback (ok, wrong, stale) for a note or source")
-    feedback_p.add_argument("target", nargs="?", help="Note ID, source path, or identifier")
-    feedback_p.add_argument("verdict", nargs="?", choices=["ok", "wrong", "stale"], help="Feedback verdict")
-    flag(feedback_p, "--list", "Read-only: notes with more wrong/stale than ok verdicts that the internal audience may see")
-    feedback_p.add_argument("--session", help="Session identifier or the receipt session value shown by the hook")
 
-    goal = sub.add_parser("goal", help="Inspect or change this session’s opt-in local goal")
-    goal.add_argument("--set", dest="goal_text")
-    goal.add_argument("--session", required=True)
-    goal.add_argument("--harness", required=True, choices=("claude", "codex", "pi"))
-    checkpoint_p = sub.add_parser("checkpoint", help="Execute unified session checkpoint handoff")
-    checkpoint_p.add_argument("--file", default="-", help="JSON checkpoint payload; - for stdin")
-    checkpoint_p.add_argument("--harness", default=None, help="Client harness identifier")
-    checkpoint_p.add_argument("--session", default=None, help="Session identifier")
-    flag(checkpoint_p, "--dry-run", "Plan checkpoint steps without writing")
-    mutation_queue = sub.add_parser("mutation-queue", help="Opt-in local offline mutation queue (off by default; machine-local state)")
-    queue_action = mutation_queue.add_mutually_exclusive_group()
-    flag(queue_action, "--enable", "Turn the queue on for this machine")
-    flag(queue_action, "--disable", "Turn the queue off; queued records are kept")
-    flag(queue_action, "--enqueue", "Enqueue mutation from --file")
-    flag(queue_action, "--list", "List queued mutations")
-    flag(queue_action, "--replay", "Replay pending mutations against vault")
-    flag(queue_action, "--clear-applied", "Clear applied and dismissed mutations from queue")
-    queue_action.add_argument("--retry", metavar="MUTATION_ID", help="Set a reviewed conflict or failed mutation back to pending")
-    queue_action.add_argument("--dismiss", metavar="MUTATION_ID", help="Dismiss a reviewed conflict or failed mutation")
-    mutation_queue.add_argument("--status", choices=["pending", "applied", "conflict", "failed", "dismissed"], help="Filter status for --list")
-    mutation_queue.add_argument("--file", default="-", help="JSON {action, source, payload, mutation_id?} for --enqueue, or - for stdin")
-    devices = sub.add_parser("devices", help="Opt-in staged multi-device layout (off by default): detect, plan, apply, sync-once")
-    devices_action = devices.add_mutually_exclusive_group()
-    flag(devices_action, "--detect", "Describe this machine and the levels it is ready for; writes nothing")
-    flag(devices_action, "--plan", "Show what --apply would store and the steps left to you; writes nothing")
-    flag(devices_action, "--apply", "Store the chosen level in the runtime state; writes nothing in the vault")
-    flag(devices_action, "--sync-once", "Run one bounded Git fetch/rebase + local sync turn (computers level only)")
-    devices.add_argument("--level", choices=["solo", "phone", "computers"], help="solo: one computer; phone: + phone/tablet via file sync; computers: multiple computers via Git")
-    devices.add_argument("--phone-sync", choices=["icloud", "obsidian-sync", "other"], help="How the phone sees the vault")
-    flag(devices, "--push", "With --sync-once: push local commits after a clean rebase and local sync")
-    context = sub.add_parser("context", help="Retrieve source-backed shared context")
-    flag(context, "--compact-json", "Compact UTF-8 JSON with the fields a prompt gets; without it the index fields come too")
-    context.add_argument("query", nargs="?", help="Query; alternatively use --file")
-    flag(context, "--near-name", "Expand a missing word to a unique nearby title or alias in local context")
-    context.add_argument("--also", action="append", metavar="QUERY",
-                         help="Search one additional wording in the same local scope and alternate unique results")
-    context.add_argument("--file", help="JSON retrieval arguments, or - for stdin")
-    context.add_argument("--harness", choices=RECEIPT_HARNESSES, default="codex")
-    context.add_argument("--project")
-    context.add_argument("--audience", choices=("internal", "public"), default="internal")
-    context.add_argument("--status", action="append", dest="statuses")
-    context.add_argument("--limit", type=int, default=None)
-    context.add_argument("--budget-chars", type=int, default=8000)
-    flag(context, "--no-sync", "Read an existing index without writing to the vault or runtime")
-    flag(context, "--strip-fillers", "Drop Turkish question wrappers in local context searches")
-    context.add_argument("--share", choices=("top", "balanced"), default=None,
-                         help="Budget sharing across matched records in local context: top (default) or balanced")
-    context.add_argument("--list", action="store_true", dest="list_mode", help="Return a compact candidate list with short matching snippets instead of full note bodies")
-    flag(context, "--jev", "Explicit optional remote advisor; requires state/jev.json and --project")
-    review = sub.add_parser("jev-review", help="Advisory source review; never saves or approves a candidate")
-    review.add_argument("--file", required=True, help="JSON proposal (maximum 24,000 characters)")
-    review.add_argument("--project", required=True)
-    memory = sub.add_parser("jev-memory", help="Optional typed memory triage; never writes or approves")
-    memory.add_argument("--file", required=True, help="Source-backed JSON proposal, optional prior_record_ids (max 4)")
-    memory.add_argument("--project", required=True)
-    jev = sub.add_parser("jev", help="Read or set the optional remote advisor; never accepts a key")
-    jev.add_argument("mode", choices=("status", "off", "shadow", "on"))
-    jev.add_argument("--enable", action="append", choices=JEV_FEATURES, default=[])
-    jev.add_argument("--disable", action="append", choices=JEV_FEATURES, default=[])
-    # Attached afterwards: Python 3.14 expands help during add_argument, which would load the client.
-    provider_option = jev.add_argument("--provider", metavar="PROVIDER")
-    provider_option.choices = JEV_PROVIDERS
-    provider_option.help = ("Choose explicitly: %(choices)s. Keys never select a provider. "
-                            "Unmeasured models run in shadow even with jev on.")
-    jev.add_argument("--base-url", dest="base_url",
-                     help="Laya loopback URL or OpenAI-compatible API base URL (include /v1 if required)")
-    jev.add_argument("--model", metavar="MODEL",
-                     help="Laya checkpoint, OpenRouter Jev, Google gemini-decision-2 or gemini-decision-1, "
-                     "OpenAI, Anthropic, or the model ID accepted by your OpenAI-compatible service")
-    flag(jev, "--check", "with status: one GET /health to the local Laya server")
-    jev_audit = sub.add_parser("jev-audit", help="Configure auto_context per-note audit logging (local, opt-in)")
-    jev_audit.add_argument("mode", choices=("status", "on", "off"), help="Enable, disable, or show audit status")
-    flag(jev_audit, "--include-scores", "Include per-note scores in audit log")
-    flag(jev_audit, "--no-include-scores", "Exclude per-note scores from audit log")
-    flag(jev_audit, "--include-topical", "Include topical gate score in audit log")
-    flag(jev_audit, "--no-include-topical", "Exclude topical gate score from audit log")
-    answer = sub.add_parser("jev-answer", help="Advisory answer claim verification against exact source quotes")
-    answer.add_argument("--file", required=True, help="JSON list of claims (maximum 32,000 characters)")
-    answer.add_argument("--project", required=True)
-    preview = sub.add_parser("receipt-forget-preview", help="Inspect one receipt's local footprint (read-only)")
-    forget = sub.add_parser("receipt-forget", help="Preview one receipt or explicitly forget it")
-    action = forget.add_mutually_exclusive_group()
-    flag(action, "--dry-run", "Inspect without changing anything (default)")
-    flag(action, "--apply", "Forget the selected receipt and refresh generated views")
-    for command_parser in (preview, forget):
-        selector = command_parser.add_mutually_exclusive_group(required=True)
-        selector.add_argument("--event-id", help="Exact receipt event identifier")
-        selector.add_argument("--hash", help="64-digit SHA-256 receipt filename stem")
-    receipt = sub.add_parser("receipt", help="Submit an idempotent source-linked receipt")
-    receipt.add_argument("--file", help="JSON input path, or - for stdin (default without receipt flags)")
-    receipt.add_argument("--harness", choices=RECEIPT_HARNESSES, default=None)
-    receipt.add_argument("--event-id", help="Required receipt event identifier in flag mode")
-    receipt.add_argument("--summary", help="Receipt summary text, preserving literal newlines")
-    receipt.add_argument("--summary-file", type=Path, metavar="PATH", help="Read the receipt summary from a UTF-8 file")
-    receipt.add_argument("--evidence", choices=["none"], help="Explicitly declare work outside the vault")
-    receipt.add_argument("--reason", help="A short reason for outside-vault work")
-    receipt.add_argument("--ref", action="append", help="Vault-relative source path; repeat for multiple refs")
-    receipt.add_argument("--link", action="append",
-                         help="External result as an http(s) URL (pull request, published page); repeatable, never a vault source")
-    receipt.add_argument("--session", help="Optional session identifier")
-    update = sub.add_parser("task-update", help="Update task with expected revision")
-    update.add_argument("--file", default="-", help="JSON {id, expected_revision, changes}")
-    history = sub.add_parser("history", help="Read ordered revision snapshots for a record")
-    history.add_argument("record_id")
-    for report in (recap, history, journey):
-        report.add_argument("--no-wait", action="store_true",
-                            help="Fail immediately on a busy SQLite index instead of waiting for the lock")
-    writes = sub.add_parser("session-writes", help="Read-only: sources a client session wrote, or sessions that wrote a source")
-    who = writes.add_mutually_exclusive_group(required=True)
-    who.add_argument("--session", help="Client session ID, hashed as the writer hashes it")
-    who.add_argument("--session-key", help="24-hex session key, as receipts and the write log show it")
-    who.add_argument("--harness", choices=tuple(WRITE_LOG_ENV),
-                     help="This client's own session from the environment")
-    who.add_argument("--source", help="Vault-relative note path: every session that wrote it")
-    writes.add_argument("--client", help="With --session or --session-key: only this client's rows (claude, pi, codex, ...)")
-    undo = sub.add_parser("session-undo", help="Preview session note restores and archives; apply only a reviewed plan")
-    undo_mode = undo.add_mutually_exclusive_group()
-    flag(undo_mode, "--plan", "Read-only preview (default)")
-    undo_mode.add_argument("--apply", metavar="PLAN_ID", help="Apply exactly the preview with this digest")
-    undo.add_argument("--note", help="Limit preview or application to this exact source")
-    undo_who = undo.add_mutually_exclusive_group(required=True)
-    undo_who.add_argument("--session", help="Client session ID (hashed as the writer hashes it) or 24-hex Receipt session key")
-    undo_who.add_argument("--session-key", help="24-hex session key, as receipts and the write log show it")
-    undo.add_argument("--client", help="Only this client's rows (required when the key has rows of several clients)")
+    def command(name, about, *options, **settings):
+        made = sub.add_parser(name, help=about, **settings)
+        for add in options if name in typed or not typed else ():  # only the command that was typed needs them
+            add(made)
+        return made
+
+    command("init", "Initialize local state; installs no hooks or services")
+    command("sync", "Reconcile Markdown sources into local state",
+            flag("--full", "Read every source instead of trusting unchanged file signatures"),
+            flag("--recover-views", "Archive conflicting receipt views and regenerate from immutable receipts"),
+            flag("--passages", "Then bring the passage cache up to date (for vaults whose own dispatcher calls hook "
+                 "run prompt-context); slower, meant for the background"))
+    command("recover-views", "Archive conflicting receipt views and regenerate from immutable receipts")
+    command("skill-sync", "Reconcile project-local shared skills")
+    command("doctor", "Read local hook health and pending metadata counts",
+            choice("--harness", HOOK_CLIENTS, "Target client for read-only --query project-rule diagnosis"),
+            option("--query", "Sample prompt to diagnose project-rule matching and budget fit without saving or calling any model"))
+    command("parts", "Read-only list of the parts Beyin writes into this vault and their on/off state")
+    command("rehber", "Print the beyin skill's steps for a job: beyin.py rehber <name>; no name lists them")
+    command("scheduled-check", "Sync then doctor for an OS scheduler you set up; no model call, no service",
+            flag("--notify", "Opt-in OS notification when the result changes; issue kinds and counts only"))
+    command("hook", "Run an individual read-only hook job",
+            choice("action", ("run",)), choice("job", ("prompt-context",)),
+            choice("--harness", HOOK_CLIENTS, required=True),
+            number("--budget-ms", "Remaining time in milliseconds"))
+    command("hook-reconcile", "Reconcile stale hook paths with backup",
+            flag("--force", "Reconcile hook paths even if not reported stale, and replace a state pin and Windows "
+                 "commands that belong to another operating system"))
+    no_wait = flag("--no-wait", "Fail immediately on a busy SQLite index instead of waiting for the lock")
+    recap = command(
+        "recap", "Read recent source-linked outcomes without a model call",
+        number("--days", "Bugün dahil gün sayısı (1 ile 366). Günler --human ile yerel saate, JSON çıktısında "
+               "UTC'ye göre sayılır. --since veya --until ile birlikte kullanılamaz."),
+        number("--limit", "Maximum recent receipts to return (1..100)", default=20),
+        option("--since", "Explicit range start: YYYY-MM-DD (local calendar day, as daily/v3 is named) or an "
+               "ISO 8601 timestamp with Z or a UTC offset", type=recap_bound, metavar="DATE"),
+        option("--until", "Explicit range end, inclusive: YYYY-MM-DD covers that whole local day; without "
+               "--since there is no lower bound", type=recap_bound, metavar="DATE"),
+        flag("--human", "Plain-language Turkish daily summary (defaults to --days 1 unless specified)"), no_wait,
+        description="Aralık belirtmezseniz beyin.py bugün yerel saate göre yalnızca bugünü gösterir. "
+                    "beyin.py recap ise --human ile bugünü, JSON çıktısında son 7 UTC gününü gösterir.")
+    recap.set_defaults(usage_error=recap.error)  # cross-flag checks in main() report with recap's own usage
+    command("journey", "Monthly counts of records with verifiable dates and sources; --write publishes a private aggregate page",
+            number("--months", "Optional number of recent local calendar months to include (1..120)"),
+            flag("--details", "Show dated concept titles and first observed project/tag sources"),
+            flag("--write", "Publish a private aggregate page and private MOC in knowledge/v3"),
+            flag("--human", "Plain-language Turkish monthly summary table"), no_wait)
+    command("triage", "Vault digestion report: inbox items, stale tasks/threads, and weekly knowledge summary",
+            number("--stale-days", "Age threshold for open tasks and Threads ISO date mentions (default: 14)", default=14),
+            number("--digest-days", "Days to look back for knowledge notes and outcomes (default: 7)", default=7))
+    command("audit", "Advisory memory auditor: detect near-duplicates, staleness, and contradictions",
+            option("target", "Specific markdown note to audit against vault memory (optional)", nargs="?"),
+            option("--threshold", "Lexical overlap threshold 0.0..1.0 (default: 0.60)", type=float, default=0.60),
+            number("--min-shared", "Minimum shared topical terms (default: 5)", default=5),
+            number("--limit", "Maximum findings to return (default: 20)", default=20))
+    command("preferences", "Control automatic local checks and injected context",
+            option("--note-language", "Vault note language tag (e.g. en); an empty value (--note-language=) clears it"),
+            choice("--profile", ("normal", "economical", "manual")),
+            on_off("--auto-sync"),
+            number("--interval-minutes"),
+            choice("--context-mode", ("turn", "session", "off")),
+            number("--context-chars"),
+            number("--companion-context-chars",
+                   "Opening context budget (SessionStart, continuity questions), 1000..24000; 0 uses --context-chars"),
+            on_off("--receipt-notice", "Show users a short notice when Stop delivers a missing-receipt reminder"),
+            on_off("--context-fill", "Opt-in reminder at Stop when context tokens exceed threshold; never a preferences key"),
+            number("--context-fill-first", "First threshold in tokens for context-fill reminder (default 150000)"),
+            number("--context-fill-repeat", "Repeat threshold in tokens for context-fill reminder (default 75000)"),
+            on_off("--secret-filter"),
+            choice("--daily-layout", ("flat", "v3", "off"),
+                   "Vault-wide receipt views (default v3, off disables them); applied by the next sync"),
+            choice("--person-template", ("seed", "off"),
+                   "off: install and update no longer create 📋 Templates/Kisi.md (an existing file is kept)"),
+            on_off("--update-notifications"),
+            number("--last-session-chars", "Hygiene limit for Last-Session.md; 0 turns it off"),
+            number("--threads-chars", "Hygiene limit for Threads.md; 0 turns it off"),
+            names("--exclude-component", "COMPONENT", "Disable/exclude a managed component or skill (repeatable)"),
+            names("--include-component", "COMPONENT", "Re-enable a previously excluded component (repeatable)"),
+            on_off("--project-context", "Inject scoped project receipt and due tasks at SessionStart"),
+            on_off("--word-cap-warning", "Opt-in PostToolUse split signal for a long note (Claude, Codex, Pi, and Antigravity)"),
+            number("--max-words", "Word cap for --word-cap-warning (10..100000, default 500)"),
+            on_off("--folder-questions", "Opt-in SessionStart question for a long-quiet top-level folder"),
+            on_off("--promotion", "Opt-in touch log for the doctor's hot/cold folder report"),
+            on_off("--inbox-report", "Opt-in doctor report of notes waiting in top-level inbox folders"),
+            number("--inbox-max-items", "Inbox report threshold in notes (1..100000, default 10)"),
+            number("--inbox-max-days", "Inbox report threshold in days (1..3650, default 7)"),
+            repeated("--inbox-folder", "Top-level inbox folder name for the report (repeat for several; replaces the "
+                     "generic name detection; an empty value, --inbox-folder=, returns to it)"),
+            names("--index-exclude-dir", "NAME", "Keep directories with this bare name out of the index, at any depth "
+                  "(repeatable); applied by the next sync"),
+            names("--index-include-dir", "NAME", "Remove a name from the index exclusion list (repeatable)"),
+            names("--index-exclude-root-dir", "NAME", "Keep a top-level directory with this bare name out of the index, "
+                  "at the vault root only (repeatable); applied by the next sync"),
+            names("--index-include-root-dir", "NAME", "Remove a name from the root-only index exclusion list (repeatable)"),
+            on_off("--session-goal", "Remember a short filtered goal in local session state"),
+            on_off("--parallel-sessions", "Opt-in one-line notice when another session is open on this vault"),
+            on_off("--context-dedupe", "Prevent re-injecting already delivered records within the same session (#363)"),
+            choice("--context-share", ("top", "balanced"),
+                   "Default budget sharing for local context searches: top (default) or balanced (#975)"),
+            names("--hermes-attended-platform", "PLATFORM",
+                  "Treat platform as attended/interactive in Hermes (e.g. slack); repeatable"),
+            names("--hermes-unattended-platform", "PLATFORM",
+                  "Treat platform as unattended in Hermes (e.g. custom bot); repeatable"),
+            flag("--hermes-reset-platforms", "Reset Hermes platform overrides to defaults"),
+            epilog=_preferences_env_epilog(), formatter_class=argparse.RawDescriptionHelpFormatter)
+    command("companion-compact", "Move older Last-Session/Threads entries verbatim into a private archive; deletes nothing",
+            flag("--dry-run", "Report what would move without writing"))
+    command("state-compact", "Drop event snapshots past retention and stale temp files "
+            "from local state, then VACUUM the index; in the vault it removes only leftover staging "
+            "copies of interrupted writes, never a note",
+            flag("--dry-run", "Report what would be removed without writing"))
+    command("chat-trace", "Opt-in short conversation checkpoints; never saves transcripts",
+            choice("action", ("status", "on", "off", "write", "backfill")),
+            choice("--harness", ("claude", "codex", "antigravity")),
+            option("--session", "The 24-character Receipt session value shown by the hook"),
+            one_of(option("--text", "Explicit short summary; dated paragraph must fit 450 characters"),
+                   option("--file", "UTF-8 summary file, or - for stdin")),
+            flag("--show", "backfill: print one session's bounded, secret-filtered digest; stores nothing"),
+            number("--page", "backfill --show: digest page (default 1)"),
+            flag("--skip", "backfill: remember that this session has nothing worth keeping"),
+            option("--projects-dir", "backfill: one explicitly chosen Claude Code project folder instead of this vault's", type=Path),
+            number("--limit", "backfill dry run: pending sessions to list (1-200, default 20)"))
+    command("skill-import", "Import one explicitly chosen skill directory",
+            option("--source", type=Path, required=True), option("--name"),
+            flag("--plan", "Read-only review of the source folder (docs/v3/DIS-PARCALAR.md); imports and writes nothing"))
+    command("ingest", "Ingest one JSON record or a JSON list", request_file("JSON input path, or - for stdin"))
+    retry_key = option("--idempotency-key", "Optional retry key (1-128 of A-Z a-z 0-9 _ -), bound to this exact request")
+    command("note-create", "Create a semantic Markdown source without overwriting",
+            request_file("JSON {source, text, metadata}"), retry_key,
+            repeated("--evidence-ref", "Existing vault source path backing the note; repeatable", dest="evidence_refs"))
+    command("note-read", "Read a human Markdown source and its byte SHA-256", option("source"),
+            flag("--sha-only", "Return source, exists and SHA-256 without the note content"),
+            flag("--must-exist", "Report a missing source as an error (exit 1) instead of exists: false"))
+    command("note-edit", "Edit a human Markdown source with an expected SHA-256",
+            request_file("JSON {source, expected_sha256, edits} or new content; - for stdin"), retry_key,
+            repeated("--evidence-ref", "Existing vault source path backing the edit; repeatable", dest="evidence_refs"))
+    command("homepage-create", "Create or attach a selected Workspace homepage",
+            request_file("JSON {source, expected_sha256, title, project, selections}; - for stdin"))
+    command("task-create", "Create and verify an explicit new task",
+            request_file("JSON {source: tasks/name.md, text, metadata: {id,status,owner}}"))
+    command("feedback", "Record feedback (ok, wrong, stale) for a note or source",
+            option("target", "Note ID, source path, or identifier", nargs="?"),
+            choice("verdict", ("ok", "wrong", "stale"), "Feedback verdict", nargs="?"),
+            flag("--list", "Read-only: notes with more wrong/stale than ok verdicts that the internal audience may see"),
+            option("--session", "Session identifier or the receipt session value shown by the hook"))
+    command("goal", "Inspect or change this session’s opt-in local goal",
+            option("--set", dest="goal_text"), option("--session", required=True),
+            choice("--harness", ("claude", "codex", "pi"), required=True))
+    command("checkpoint", "Execute unified session checkpoint handoff",
+            request_file("JSON checkpoint payload; - for stdin"),
+            option("--harness", "Client harness identifier"), option("--session", "Session identifier"),
+            flag("--dry-run", "Plan checkpoint steps without writing"))
+    command("mutation-queue", "Opt-in local offline mutation queue (off by default; machine-local state)",
+            one_of(flag("--enable", "Turn the queue on for this machine"),
+                   flag("--disable", "Turn the queue off; queued records are kept"),
+                   flag("--enqueue", "Enqueue mutation from --file"),
+                   flag("--list", "List queued mutations"),
+                   flag("--replay", "Replay pending mutations against vault"),
+                   flag("--clear-applied", "Clear applied and dismissed mutations from queue"),
+                   option("--retry", "Set a reviewed conflict or failed mutation back to pending", metavar="MUTATION_ID"),
+                   option("--dismiss", "Dismiss a reviewed conflict or failed mutation", metavar="MUTATION_ID")),
+            choice("--status", ("pending", "applied", "conflict", "failed", "dismissed"), "Filter status for --list"),
+            request_file("JSON {action, source, payload, mutation_id?} for --enqueue, or - for stdin"))
+    command("devices", "Opt-in staged multi-device layout (off by default): detect, plan, apply, sync-once",
+            one_of(flag("--detect", "Describe this machine and the levels it is ready for; writes nothing"),
+                   flag("--plan", "Show what --apply would store and the steps left to you; writes nothing"),
+                   flag("--apply", "Store the chosen level in the runtime state; writes nothing in the vault"),
+                   flag("--sync-once", "Run one bounded Git fetch/rebase + local sync turn (computers level only)")),
+            choice("--level", ("solo", "phone", "computers"), "solo: one computer; phone: + phone/tablet via file sync; "
+                   "computers: multiple computers via Git"),
+            choice("--phone-sync", ("icloud", "obsidian-sync", "other"), "How the phone sees the vault"),
+            flag("--push", "With --sync-once: push local commits after a clean rebase and local sync"))
+    command("context", "Retrieve source-backed shared context",
+            flag("--compact-json", "Compact UTF-8 JSON with the fields a prompt gets; without it the index fields come too"),
+            option("query", "Query; alternatively use --file", nargs="?"),
+            flag("--near-name", "Expand a missing word to a unique nearby title or alias in local context"),
+            repeated("--also", "Search one additional wording in the same local scope and alternate unique results", metavar="QUERY"),
+            option("--file", "JSON retrieval arguments, or - for stdin"),
+            choice("--harness", RECEIPT_HARNESSES, default="codex"),
+            option("--project"),
+            choice("--audience", ("internal", "public"), default="internal"),
+            repeated("--status", dest="statuses"),
+            number("--limit"),
+            number("--budget-chars", default=8000),
+            flag("--no-sync", "Read an existing index without writing to the vault or runtime"),
+            flag("--strip-fillers", "Drop Turkish question wrappers in local context searches"),
+            choice("--share", ("top", "balanced"),
+                   "Budget sharing across matched records in local context: top (default) or balanced"),
+            flag("--list", "Return a compact candidate list with short matching snippets instead of full note bodies",
+                 dest="list_mode"),
+            flag("--jev", "Explicit optional remote advisor; requires state/jev.json and --project"))
+    project = option("--project", required=True)
+    command("jev-review", "Advisory source review; never saves or approves a candidate",
+            option("--file", "JSON proposal (maximum 24,000 characters)", required=True), project)
+    command("jev-memory", "Optional typed memory triage; never writes or approves",
+            option("--file", "Source-backed JSON proposal, optional prior_record_ids (max 4)", required=True), project)
+
+    def provider(jev):
+        # Attached afterwards: Python 3.14 expands help during add_argument, which would load the client.
+        made = jev.add_argument("--provider", metavar="PROVIDER")
+        made.choices = JEV_PROVIDERS
+        made.help = ("Choose explicitly: %(choices)s. Keys never select a provider. "
+                     "Unmeasured models run in shadow even with jev on.")
+
+    command("jev", "Read or set the optional remote advisor; never accepts a key",
+            choice("mode", ("status", "off", "shadow", "on")),
+            repeated("--enable", choices=JEV_FEATURES, default=[]),
+            repeated("--disable", choices=JEV_FEATURES, default=[]),
+            provider,
+            option("--base-url", "Laya loopback URL or OpenAI-compatible API base URL (include /v1 if required)"),
+            option("--model", "Laya checkpoint, OpenRouter Jev, Google gemini-decision-2 or gemini-decision-1, "
+                   "OpenAI, Anthropic, or the model ID accepted by your OpenAI-compatible service", metavar="MODEL"),
+            flag("--check", "with status: one GET /health to the local Laya server"))
+    command("jev-audit", "Configure auto_context per-note audit logging (local, opt-in)",
+            choice("mode", ("status", "on", "off"), "Enable, disable, or show audit status"),
+            flag("--include-scores", "Include per-note scores in audit log"),
+            flag("--no-include-scores", "Exclude per-note scores from audit log"),
+            flag("--include-topical", "Include topical gate score in audit log"),
+            flag("--no-include-topical", "Exclude topical gate score from audit log"))
+    command("jev-answer", "Advisory answer claim verification against exact source quotes",
+            option("--file", "JSON list of claims (maximum 32,000 characters)", required=True), project)
+    one_receipt = one_of(option("--event-id", "Exact receipt event identifier"),
+                         option("--hash", "64-digit SHA-256 receipt filename stem"), required=True)
+    command("receipt-forget-preview", "Inspect one receipt's local footprint (read-only)", one_receipt)
+    command("receipt-forget", "Preview one receipt or explicitly forget it",
+            one_of(flag("--dry-run", "Inspect without changing anything (default)"),
+                   flag("--apply", "Forget the selected receipt and refresh generated views")), one_receipt)
+    command("receipt", "Submit an idempotent source-linked receipt",
+            option("--file", "JSON input path, or - for stdin (default without receipt flags)"),
+            choice("--harness", RECEIPT_HARNESSES),
+            option("--event-id", "Required receipt event identifier in flag mode"),
+            option("--summary", "Receipt summary text, preserving literal newlines"),
+            option("--summary-file", "Read the receipt summary from a UTF-8 file", type=Path, metavar="PATH"),
+            choice("--evidence", ("none",), "Explicitly declare work outside the vault"),
+            option("--reason", "A short reason for outside-vault work"),
+            repeated("--ref", "Vault-relative source path; repeat for multiple refs"),
+            repeated("--link", "External result as an http(s) URL (pull request, published page); repeatable, never a vault source"),
+            option("--session", "Optional session identifier"))
+    command("task-update", "Update task with expected revision", request_file("JSON {id, expected_revision, changes}"))
+    command("history", "Read ordered revision snapshots for a record", option("record_id"), no_wait)
+    session_key = option("--session-key", "24-hex session key, as receipts and the write log show it")
     # Like context: the CLI never serves the private audience.
-    undo.add_argument("--audience", choices=["public", "internal"], default="internal",
-                      help="Leave out notes above this visibility (default internal)")
-    writes.add_argument("--audience", choices=["public", "internal"], default="internal",
-                        help="Leave out notes above this visibility (default internal)")
-    pscope = sub.add_parser("project-scope", help="Manage folder project scopes in .beyin-projects.json")
-    pscope.add_argument("action", choices=["list", "add", "remove", "prune"], nargs="?", default="list",
-                        help="Action to perform: list, add, remove, prune")
-    pscope.add_argument("--folder", help="Vault-relative folder path")
-    pscope.add_argument("--project", help="Project identifier for the folder")
-    pscope.add_argument("--shared-unscoped", choices=["on", "off"],
-                        help="add only: toggle whether unassigned notes are visible in project scope")
-    selftest_parser = sub.add_parser("selftest", help="Run vault-local read-only retrieval self-test")
-    selftest_parser.add_argument("--questions", type=Path, help="Questions JSON path inside vault (default knowledge/v3/selftest.json)")
-    selftest_parser.add_argument("--limit", type=int, default=5, help="Candidate retrieval limit (default 5)")
-    selftest_parser.add_argument("--mode", choices=("candidates", "context"), default="candidates")
-    selftest_parser.add_argument("--budget", type=int, help="Context-mode character budget (default 8000)")
-    selftest_parser.add_argument("--audience", choices=("internal", "public"), default="internal", help="Retrieval audience")
-    selftest_parser.add_argument("--add-question", help="Add a test query")
-    selftest_parser.add_argument("--source", help="Vault-relative source note for --add-question")
-    selftest_parser.add_argument("--sentence", help="Optional expected sentence snippet for --add-question")
-    ingest_server = sub.add_parser("ingest-server", help="Local-first HTTP ingest server for mobile captures")
-    ingest_server.add_argument("--host", default="127.0.0.1", help="Host interface to bind (default 127.0.0.1)")
-    ingest_server.add_argument("--port", type=int, default=8484, help="Port to listen on (default 8484)")
-    ingest_server.add_argument("--token-file", dest="token", type=ingest_token_file, metavar="PATH",
-                               help="Read the Bearer token from a private file (created with a random token "
-                                    "if missing), or from stdin with '-'; BEYIN_INGEST_TOKEN also works")
-    ingest_server.add_argument("--token", dest="token", type=ingest_token_on_argv, metavar="TOKEN",
-                               help="Works, with a warning: other local accounts can read the command line; "
-                                    "prefer --token-file or BEYIN_INGEST_TOKEN")
-    bridge = sub.add_parser("bridge", help="Manage global lifecycle bridge configuration")
-    bridge.add_argument("--harness", choices=("claude", "codex", "antigravity", "opencode", "openbot"), required=True)
-    bridge.add_argument("--project-root", type=Path, action="append", help="Project root to bridge (repeatable)")
-    bridge.add_argument("--openbot-db", type=Path, help="Inspect an explicit offline, standalone OpenBot SQLite snapshot")
-    flag(bridge, "--install", "Install global bridge hooks")
-    flag(bridge, "--uninstall", "Uninstall global bridge hooks")
-    flag(bridge, "--print-config", "Print global hook JSON without installing")
-    bridge.add_argument("--event", choices=("SessionStart", "Stop", "PreCompact", "SessionEnd", "UserPromptSubmit"), action="append")
-    bridge.add_argument("--context-chars", type=int, default=1500)
-    flag(bridge, "--replace", "Overwrite an existing global bridge owned by another vault")
-    observation = sub.add_parser("observation", help="Keep what the user showed in a session, or write the user's decision on it as a note")
-    observation.add_argument("action", choices=("add", "list", "approve", "reject"))
-    observation.add_argument("id", nargs="?", help="approve/reject: the observation id that list shows")
-    observation.add_argument("--session", help="add: the Receipt session value of the hook, or the client session ID")
-    observation.add_argument("--harness", choices=RECEIPT_HARNESSES, help="add without --session: this client's session from the environment")
-    observation.add_argument("--type", dest="observation_type", choices=("tendency", "reaction", "correction"))
-    observation.add_argument("--text", help="add: your one-line reading of what the user showed (1-300 characters)")
-    observation.add_argument("--quote", help="add: the user's exact words of this session (1-500 characters)")
-    observation.add_argument("--reason", help="reject: why the user said no")
-    observation.add_argument("--confirm", help="approve: the code that list shows beside the reading and quote the user said yes to")
-    flag(observation, "--all", "list: also observations that have a decision")
-    learn = sub.add_parser("learn", help="Stage or inspect learning candidates before distillation (RFC #368)")
-    learn.add_argument("--candidate", help="Candidate learning content text")
-    learn.add_argument("--source", default=None, help="Source file or note path linking to this learning")
-    learn.add_argument("--scope", default=None, help="Scope of the learning: global or project name")
-    learn.add_argument("--session", default="", help="Session ID associated with candidate")
-    flag(learn, "--list", "List active candidates; --session limits the list to that session")
-    flag(learn, "--review", "Read recent, source-checked receipt learning gaps without changing the vault or ledger")
-    learn.add_argument("--resolve", choices=("distilled", "discarded"), default=None,
-                       help="Resolve session candidates as distilled or discarded, optionally restricted to the exact --scope and --source")
-    flag(learn, "--all", "When resolving or listing, apply across all sessions")
-    ws = sub.add_parser("workspace", help="Unified workspace registry management (RFC #368 P0-C)")
-    ws.add_argument("action", choices=["list", "create", "inspect", "connect", "disconnect", "archive", "unarchive", "plan", "provision"],
-                    nargs="?", default="list",
-                    help="Workspace action to perform (default: list)")
-    ws.add_argument("workspace_id", nargs="?", default=None, help="Workspace identifier")
-    ws.add_argument("--id", dest="explicit_id", default=None, help="Workspace identifier (flag form)")
-    ws.add_argument("--name", help="Workspace display name")
-    ws.add_argument("--kind", default=None, help="Workspace domain kind (software, learning, career, etc.)")
-    ws.add_argument("--description", help="Workspace purpose or description")
-    ws.add_argument("--rules", help="Initial custom workspace rules text for Kurallar.md")
-    ws.add_argument("--source", help="Vault-relative source folder path to connect/disconnect")
-    flag(ws, "--dry-run", "Preview workspace provisioning without making changes")
-    flag(ws, "--all", "Include archived workspaces in listing")
-    lint_parser = sub.add_parser("lint", help="Lint vault markdown notes for broken wikilinks and orphans (RFC #368 P0-E)")
-    lint_parser.add_argument("--folder", default=None, help="Vault-relative folder to lint (default: entire vault)")
-    moc_parser = sub.add_parser("moc", help="Generate or update Obsidian Map of Content (MOC) note (RFC #368 P0-E)")
-    moc_parser.add_argument("--folder", default="knowledge", help="Vault-relative folder for MOC (default: knowledge)")
-    moc_parser.add_argument("--file", default="MOC.md", help="Filename of MOC (default: MOC.md)")
+    audience = choice("--audience", ("public", "internal"), "Leave out notes above this visibility (default internal)",
+                      default="internal")
+    command("session-writes", "Read-only: sources a client session wrote, or sessions that wrote a source",
+            one_of(option("--session", "Client session ID, hashed as the writer hashes it"), session_key,
+                   choice("--harness", tuple(WRITE_LOG_ENV), "This client's own session from the environment"),
+                   option("--source", "Vault-relative note path: every session that wrote it"), required=True),
+            option("--client", "With --session or --session-key: only this client's rows (claude, pi, codex, ...)"), audience)
+    command("session-undo", "Preview session note restores and archives; apply only a reviewed plan",
+            one_of(flag("--plan", "Read-only preview (default)"),
+                   option("--apply", "Apply exactly the preview with this digest", metavar="PLAN_ID")),
+            option("--note", "Limit preview or application to this exact source"),
+            one_of(option("--session", "Client session ID (hashed as the writer hashes it) or 24-hex Receipt session key"),
+                   session_key, required=True),
+            option("--client", "Only this client's rows (required when the key has rows of several clients)"), audience)
+    command("project-scope", "Manage folder project scopes in .beyin-projects.json",
+            choice("action", ("list", "add", "remove", "prune"), "Action to perform: list, add, remove, prune",
+                   nargs="?", default="list"),
+            option("--folder", "Vault-relative folder path"),
+            option("--project", "Project identifier for the folder"),
+            on_off("--shared-unscoped", "add only: toggle whether unassigned notes are visible in project scope"))
+    command("selftest", "Run vault-local read-only retrieval self-test",
+            option("--questions", "Questions JSON path inside vault (default knowledge/v3/selftest.json)", type=Path),
+            number("--limit", "Candidate retrieval limit (default 5)", default=5),
+            choice("--mode", ("candidates", "context"), default="candidates"),
+            number("--budget", "Context-mode character budget (default 8000)"),
+            choice("--audience", ("internal", "public"), "Retrieval audience", default="internal"),
+            option("--add-question", "Add a test query"),
+            option("--source", "Vault-relative source note for --add-question"),
+            option("--sentence", "Optional expected sentence snippet for --add-question"))
+    command("ingest-server", "Local-first HTTP ingest server for mobile captures",
+            option("--host", "Host interface to bind (default 127.0.0.1)", default="127.0.0.1"),
+            number("--port", "Port to listen on (default 8484)", default=8484),
+            option("--token-file", "Read the Bearer token from a private file (created with a random token "
+                   "if missing), or from stdin with '-'; BEYIN_INGEST_TOKEN also works",
+                   dest="token", type=ingest_token_file, metavar="PATH"),
+            option("--token", "Works, with a warning: other local accounts can read the command line; "
+                   "prefer --token-file or BEYIN_INGEST_TOKEN", type=ingest_token_on_argv, metavar="TOKEN"))
+    command("bridge", "Manage global lifecycle bridge configuration",
+            choice("--harness", ("claude", "codex", "antigravity", "opencode", "openbot"), required=True),
+            repeated("--project-root", "Project root to bridge (repeatable)", type=Path),
+            option("--openbot-db", "Inspect an explicit offline, standalone OpenBot SQLite snapshot", type=Path),
+            flag("--install", "Install global bridge hooks"),
+            flag("--uninstall", "Uninstall global bridge hooks"),
+            flag("--print-config", "Print global hook JSON without installing"),
+            repeated("--event", choices=("SessionStart", "Stop", "PreCompact", "SessionEnd", "UserPromptSubmit")),
+            number("--context-chars", default=1500),
+            flag("--replace", "Overwrite an existing global bridge owned by another vault"))
+    command("observation", "Keep what the user showed in a session, or write the user's decision on it as a note",
+            choice("action", ("add", "list", "approve", "reject")),
+            option("id", "approve/reject: the observation id that list shows", nargs="?"),
+            option("--session", "add: the Receipt session value of the hook, or the client session ID"),
+            choice("--harness", RECEIPT_HARNESSES, "add without --session: this client's session from the environment"),
+            choice("--type", ("tendency", "reaction", "correction"), dest="observation_type"),
+            option("--text", "add: your one-line reading of what the user showed (1-300 characters)"),
+            option("--quote", "add: the user's exact words of this session (1-500 characters)"),
+            option("--reason", "reject: why the user said no"),
+            option("--confirm", "approve: the code that list shows beside the reading and quote the user said yes to"),
+            flag("--all", "list: also observations that have a decision"))
+    command("learn", "Stage or inspect learning candidates before distillation (RFC #368)",
+            option("--candidate", "Candidate learning content text"),
+            option("--source", "Source file or note path linking to this learning"),
+            option("--scope", "Scope of the learning: global or project name"),
+            option("--session", "Session ID associated with candidate", default=""),
+            flag("--list", "List active candidates; --session limits the list to that session"),
+            flag("--review", "Read recent, source-checked receipt learning gaps without changing the vault or ledger"),
+            choice("--resolve", ("distilled", "discarded"),
+                   "Resolve session candidates as distilled or discarded, optionally restricted to the exact --scope and --source"),
+            flag("--all", "When resolving or listing, apply across all sessions"))
+    command("workspace", "Unified workspace registry management (RFC #368 P0-C)",
+            choice("action", ("list", "create", "inspect", "connect", "disconnect", "archive", "unarchive", "plan", "provision"),
+                   "Workspace action to perform (default: list)", nargs="?", default="list"),
+            option("workspace_id", "Workspace identifier", nargs="?"),
+            option("--id", "Workspace identifier (flag form)", dest="explicit_id"),
+            option("--name", "Workspace display name"),
+            option("--kind", "Workspace domain kind (software, learning, career, etc.)"),
+            option("--description", "Workspace purpose or description"),
+            option("--rules", "Initial custom workspace rules text for Kurallar.md"),
+            option("--source", "Vault-relative source folder path to connect/disconnect"),
+            flag("--dry-run", "Preview workspace provisioning without making changes"),
+            flag("--all", "Include archived workspaces in listing"))
+    command("lint", "Lint vault markdown notes for broken wikilinks and orphans (RFC #368 P0-E)",
+            option("--folder", "Vault-relative folder to lint (default: entire vault)"))
+    command("moc", "Generate or update Obsidian Map of Content (MOC) note (RFC #368 P0-E)",
+            option("--folder", "Vault-relative folder for MOC (default: knowledge)", default="knowledge"),
+            option("--file", "Filename of MOC (default: MOC.md)", default="MOC.md"))
     return root
 
 

@@ -91,7 +91,7 @@ class RehberTest(unittest.TestCase):
         self.assertGreaterEqual(len(samples), 6)
         for sample in samples:
             json.loads(sample)
-        known = set(re.findall(r'add_parser\(\s*"([a-z-]+)"', (ROOT / 'scripts/beyin_v3.py').read_text(encoding='utf-8')))
+        known = set(load_script(ROOT / 'scripts/beyin_v3.py').parser()._subparsers._group_actions[0].choices)
         self.assertLessEqual(set(re.findall(r'beyin\.py ([a-z-]+)', text)), known | {'rehber', 'update'})
 
     def test_an_idea_note_written_as_the_guide_says_arrives_with_the_request(self):
