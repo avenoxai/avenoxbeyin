@@ -82,7 +82,7 @@ SHALLOW_LIMIT = 2000  # direct children stat'ed per folder on the SessionStart p
 DEFAULT_CAP = 500
 # Outside the companion (projects/<proje>/Threads.md) they get archive advice instead of split advice.
 HANDOFF_NAMES = {'threads.md', 'last-session.md'}  # casefolded: Threads.MD is the same handoff file
-FRONT = _pattern(r'\A---\r?\n.*?\r?\n---[ \t]*(?:\r?\n|\Z)', re.S)
+FRONT = _pattern(r'\A---\r?\n.*?^---[ \t]*(?:\r?\n|\Z)', re.S | re.M)
 FRONT_LIMIT = 1024 * 1024  # characters; a header that has not closed by here is not read further
 # Codex reports apply_patch edits as tool_input.command; the file names are in the patch headers.
 PATCH_PATHS = _pattern(r'(?m)^\*\*\* (?:Add File|Update File|Move to): (.+?)\s*$')
