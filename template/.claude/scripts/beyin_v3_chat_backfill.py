@@ -260,7 +260,7 @@ def _typed(text):
 
 def _human(record, counts):
     """(text a person typed or None, opt-out). Mirrors the hook's synthetic-turn rules for stored records."""
-    from beyin_v3_hook import HARNESS_SYNTHETIC_PROMPT_PREFIXES, SYNTHETIC_ORIGIN_KINDS
+    from beyin_v3_hook import SYNTHETIC_ORIGIN_KINDS, is_harness_text
     if any(record.get(flag) for flag in ('isSidechain', 'isMeta', 'isCompactSummary', 'isVisibleInTranscriptOnly')):
         return None, False
     origin = record.get('origin')
@@ -281,9 +281,9 @@ def _human(record, counts):
         return None, False
     # Wrappers go first: a typed prompt may follow a reminder block in the same message.
     text, outside = _clean(content), _clean(content, innermost=False)
-    if text.startswith(HARNESS_SYNTHETIC_PROMPT_PREFIXES + CLIENT_NOTES):
+    if is_harness_text(text) or text.startswith(CLIENT_NOTES):
         text = outside  # the first tag may open a block of the client that names it again
-    if text.startswith(HARNESS_SYNTHETIC_PROMPT_PREFIXES + CLIENT_NOTES):
+    if is_harness_text(text) or text.startswith(CLIENT_NOTES):
         return None, False
     # The hook sees "/command [kaydetme] ..." as typed; the transcript keeps it in <command-args>.
     opt_out = any(has_opt_out(part) for part in (text, outside, *_typed(content)))
