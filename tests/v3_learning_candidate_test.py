@@ -424,6 +424,22 @@ class ReceiptTest(LearningCase):
                 mixed = summary + '\n\nBitti. Öğrenilen: Önce `sync` çalıştır.'
                 self.assertEqual(learning.receipt_learning(mixed), ('declared', ('Önce `sync` çalıştır.',)))
 
+    def test_quoted_examples_include_list_items_and_lazy_continuation_lines(self):
+        for quote in ('- > Bitti. Öğrenilen: örnek', '1. > Bitti. Öğrenilen: örnek',
+                      '> <!-- açıklama --> Bitti. Öğrenilen: örnek',
+                      '> Alıntı\nBitti. Öğrenilen: örnek', '- > Alıntı\n  Bitti. Öğrenilen: örnek'):
+            summary = 'Öğrenilen: yok (rutin)\n\n' + quote
+            with self.subTest(quote=quote):
+                self.assertEqual(learning.receipt_learning(summary), ('none', ()))
+                for boundary in ('\n\n', '\n- ', '\n## ', '\n---\n', '\n~~~\nörnek\n~~~\n'):
+                    with self.subTest(boundary=boundary):
+                        real = boundary + 'Bitti. Öğrenilen: Tarihi doğrula.'
+                        self.assertEqual(learning.receipt_learning(summary + real), ('declared', ('Tarihi doğrula.',)))
+
+    def test_a_standalone_lesson_still_takes_precedence_over_inline_labels(self):
+        for summary in ('Öğrenilen: A.\nBitti. Öğrenilen: B.', 'Bitti. Öğrenilen: B.\nÖğrenilen: A.'):
+            self.assertEqual(learning.receipt_learning(summary), ('declared', ('A.',)))
+
     def test_visible_inline_lessons_keep_their_own_text_in_order(self):
         summary = 'Learned: none\nDone. Learned: Keep `Done. Learned: example`. Learned: Check dates.'
         self.assertEqual(learning.receipt_learning(summary),

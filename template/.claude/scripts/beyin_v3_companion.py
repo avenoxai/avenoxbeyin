@@ -289,15 +289,18 @@ def _columns(text):
     return len(text[:len(text) - len(text.lstrip(' \t'))].expandtabs(4))
 
 
-def _markdown_text(text):
+def _markdown_text(text, *, omit_quotes=False):
     """Group receipt prose by blank-line run and paragraph, leaving ambiguous markup out."""
     text = text.removeprefix('﻿').replace('\r\n', '\n').replace('\r', '\n')
     if text.startswith('---') and text.find('---', 3) >= 0 and (front := FRONTMATTER.match(text)):
         text = text[front.end():]
     blocks, block = [], []
     run = 0
+    quoted = False
 
     def close():
+        nonlocal quoted
+        quoted = False
         if block:
             blocks.append((run, '\n'.join(block)))
             block.clear()
@@ -331,7 +334,9 @@ def _markdown_text(text):
             run += 1
             continue
         if level != depth:
-            close()
+            # A paragraph in a quote may continue without another '>' until a block break.
+            if not quoted or level:
+                close()
             depth, stack = level, []
         if not block:
             while stack and stack[-1] > width:
@@ -369,7 +374,8 @@ def _markdown_text(text):
                 for fragment in chain((content[4:],), lines):
                     _, end, tail = fragment.partition('-->')
                     if end:
-                        blocks.append((run, tail))
+                        if not (omit_quotes and level):
+                            blocks.append((run, tail))
                         break
                 continue
             for start, finish in MD_HTML_ENDS:
@@ -382,6 +388,14 @@ def _markdown_text(text):
             continue
         if not item and not block and MD_DEFINITION.match(content):
             continue
+        if omit_quotes:
+            if level or MD_QUOTE.match(content):  # also a quote inside a list item
+                quoted = not MD_HEADING.match(content)
+                continue
+            if quoted:
+                if not MD_HEADING.match(content):
+                    continue
+                close()
         block.append(line)
         if MD_HEADING.match(content):
             close()

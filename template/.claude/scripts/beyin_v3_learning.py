@@ -63,13 +63,10 @@ def receipt_learning(summary):
     from beyin_v3_companion import _markdown_text, _visible
     standalone, inline = [], []
     summary = '\n'.join(unicodedata.normalize('NFC', summary).splitlines())
-    for _, block in _markdown_text(summary):
+    for _, block in _markdown_text(summary, omit_quotes=True):
         visible = _visible(block)[0] if any(mark in block for mark in ('`', '<', '](', '![')) else block
         for line, shown in zip(block.split('\n'), visible.split('\n')):
             standalone.append((line, shown))
-            # Splitting the raw summary first would turn indented examples into prose.
-            if line.lstrip().startswith('>'):
-                continue
             # Keep punctuation such as a closing backtick, but require a visible label.
             cuts = [m for m in _INLINE_LABEL.finditer(line) if shown[m.end()] != '\x00']
             for index, cut in enumerate(cuts):
