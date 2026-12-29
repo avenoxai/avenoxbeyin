@@ -874,6 +874,11 @@ def window(vault, state, ui, graphical=False):
             run_search(found['query'])
 
     def do_copy(_event=None):
+        if found['query'] is not None and clean_query(entry.get()) != found['query']:
+            asked['number'] += 1
+            found.update(query=None, searching=False)
+            clear('Arama değişti. Enter ile yeniden ara.', P['accent'])
+            return 'break'
         result = selected()
         if not result:
             return 'break'
