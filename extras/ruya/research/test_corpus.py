@@ -411,6 +411,11 @@ class TestCorpus(VaultFixture):
         sent = self.packets()
         for i, front in enumerate(blocked + allowed):
             self.assertEqual(f"alankanarya{i}son" in sent, front in allowed, front)
+        # A vault with project folders reads the field the same way.
+        (self.vault / ".beyin-projects.json").write_text('{"folders": {"projects/sera": "sera"}}', encoding="utf-8")
+        sent = self.packets()
+        self.assertNotIn(f"alankanarya{blocked.index('Project: gizli-proje')}son", sent)
+        self.assertIn(f"alankanarya{len(blocked)}son", sent)
 
     def packets(self):
         """Every passage a prompt or a Jev request could carry now, as one text."""
