@@ -310,6 +310,8 @@ class MediaInputFfmpegTest(Base):
         frames = kg.kare_cikar(video, [3.0], self.root / "kareler", cevre=1.0)
         self.assertEqual([f["an"] for f in frames], ["0:02", "0:03", "0:04"])
         self.assertTrue(all(Path(f["dosya"]).stat().st_size > 0 for f in frames))
+        frames = kg.kare_cikar(video, [3.0], self.root / "kareler", cevre=0.04)  # frame by frame at 25 fps
+        self.assertEqual(len({f["dosya"] for f in frames}), 3)
 
     def picture_and_sound(self, name, fps, sound):
         video = self.root / name
