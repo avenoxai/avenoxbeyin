@@ -357,6 +357,18 @@ class ResolveTest(LintVault):
         self.assertIn('notlar/Sürüm v1.md', result['orphans'])
         self.assertIn('diagram.md', result['orphans'])
 
+    def test_the_starter_notes_have_no_broken_link(self):
+        """Obsidian opens no folder: a click on [[Projects/]] creates an empty Projects.md."""
+        template = ROOT / 'template'
+        for path in template.rglob('*.md'):
+            text = path.read_text(encoding='utf-8')
+            for name in ('OS_NAME', 'USER_NAME', 'COMPANION', 'TODAY'):  # SETUP.md fills these in
+                text = text.replace('{{' + name + '}}', 'Deneme')
+            self.write({path.relative_to(template).as_posix(): text})
+        report = linter.lint_vault(self.vault)
+        self.assertEqual(report['broken_links'], [])
+        self.assertGreater(report['total_links_count'], 0, 'the starter notes were not read')
+
     def test_links_to_existing_files_that_lint_skips_are_withheld_not_broken(self):
         self.write(dict.fromkeys(('notlar/Codex.md', 'notlar/Setup.md', 'AGENTS.md', 'Arşiv/logo.png',
                                   'Arşiv/Rapor v1.2.md', 'Faturalar/2026-12 elektrik.pdf'), '# Var\n'))

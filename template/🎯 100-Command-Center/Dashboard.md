@@ -8,9 +8,9 @@ type: dashboard
 Hoş geldin {{USER_NAME}}. Bu senin ikinci beynin.
 
 ## Hızlı bağlantılar
-- 📥 [[📥 000-Inbox/Dump/|Capture]]
-- 🏰 [[🏰 300-Projects/|Projeler]]
-- 🧠 [[🧠 500-Knowledge/|Bilgi]]
+- Capture: `📥 000-Inbox/Dump/`
+- Projeler: `🏰 300-Projects/`
+- Bilgi: `🧠 500-Knowledge/`
 - 🔮 [[🔮 850-Companion/Core|{{COMPANION}}]]
 
 ## Nasıl kullanılır
