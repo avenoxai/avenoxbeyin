@@ -1164,6 +1164,25 @@ class ProbeTest(unittest.TestCase):
                 rows = claude_turn(command, self.issued, self.issued + 6, "PowerShell", self.vault)
                 self.assertEqual(self.probe(rows) is not None, expected)
 
+    def test_powershell_here_string_keeps_expressions_separate_from_literal_examples(self):
+        for path in ('notes/a.md', 'notes/İş planı.md', 'notes/example.md', 'notes/report.md'):
+            self.note(path)
+        edit = '$(Add-Content notes/a.md value)'
+        for command, expected in (
+                ('@"\n' + edit + '\n"@', {'notes/a.md'}),
+                ('@"\nAdd-Content notes/example.md value\n' + edit +
+                 ' $(Add-Content "notes/İş planı.md" value)\n"@ | Out-File notes/report.md -Encoding "utf8"',
+                 {'notes/a.md', 'notes/İş planı.md', 'notes/report.md'}),
+                ("@'\n" + edit + "\n'@", set()),
+                ('@"\n`' + edit + '\n"@', set()),
+                ('@"\n``' + edit + '\n"@', {'notes/a.md'}),
+                ('@"\n$(Write-Output \'$(Add-Content notes/example.md value)\')\n"@', set())):
+            with self.subTest(command=command):
+                rows = claude_turn(command, self.issued, self.issued + 6, 'PowerShell', self.vault)
+                observed = set()
+                self.probe(rows, observed_paths=observed)
+                self.assertEqual(observed, expected)
+
     def test_powershell_here_string_example_does_not_make_a_note_edit(self):
         self.note('notes/ornek.md')
         command = 'Write-Output @"\nAdd-Content notes/ornek.md text\n"@'
