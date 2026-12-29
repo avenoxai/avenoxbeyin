@@ -768,7 +768,8 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
                 worst = min(row[0] + BY_NAME * (row[1]["id"] in named) for row in chosen)
                 if filled >= limit and value < worst:
                     break
-                if closed and value <= worst:
+                # A title can come first on its bonus alone. A stronger text still needs to confirm the topic.
+                if closed and value <= worst and not line:
                     continue  # only open tasks can win a tie by being due
             # The best note a reader may get decides, not the best one there is.
             weaker = automatic and bool(chosen) and share < 9 and score < WEAKER * chosen[0][0]
