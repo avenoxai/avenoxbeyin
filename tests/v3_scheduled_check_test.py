@@ -260,6 +260,42 @@ class NotifyTest(RunCase):
         self.assertEqual(len(self.shown), 2)
         self.assertIn('hatirlatma', self.shown[1])
 
+    def test_session_start_during_refresh_cannot_say_the_same_warning_twice(self):
+        skill = {'sync': HEALTHY['sync'], 'doctor': {'status': 'needs_attention', 'skill_conflicts': [PRIVATE]}}
+        self.step(TROUBLED)
+        write = scheduled._write
+        sessions = []
+
+        def start_before_save(path, value):
+            if path.name == scheduled.NOTICE_FILE:
+                sessions.append(scheduled.session_notice(self.state))
+            write(path, value)
+
+        with mock.patch.object(scheduled, '_write', start_before_save):
+            record, _ = self.step(skill)
+        self.assertEqual(len(sessions), 1)
+        sessions.append(scheduled.session_notice(self.state))
+        self.assertEqual(sum(bool(line) for line in sessions), 1)
+        self.assertEqual(record['session_notice_pending'], bool(sessions[1]))
+        self.assertIn('skill/talimat cakismasi (1)', ''.join(sessions))
+        self.assertEqual(len(self.shown), 1)
+
+    def test_a_session_can_still_consume_the_notice_while_thread_counts_run(self):
+        self.step(TROUBLED)
+        sessions = []
+        count = scheduled.thread_counts
+
+        def start_while_counting(*args):
+            sessions.append(scheduled.session_notice(self.state))
+            return count(*args)
+
+        one = dict(TROUBLED, sync=dict(TROUBLED['sync'], conflicts=[{'id': 'a'}]))
+        with mock.patch.object(scheduled, 'thread_counts', start_while_counting):
+            record, _ = self.step(one)
+        self.assertIn('sync cakismasi (2)', sessions[0])
+        self.assertFalse(record['session_notice_pending'])
+        self.assertEqual(scheduled.session_notice(self.state), '')
+
     def test_an_unsaid_weekly_reminder_keeps_its_label_and_updates_the_count(self):
         one = dict(TROUBLED, sync=dict(TROUBLED['sync'], conflicts=[{'id': 'a'}]))
         self.step(TROUBLED, notify=False)
