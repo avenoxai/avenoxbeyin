@@ -844,12 +844,17 @@ def recall_topic(query):
     return ' '.join(''.join(kept).split())
 
 
+# `## Pazar, 27 Aralık 2026` and `## 📅 27.12.2026` date an entry as well.
+_BEFORE_DATE = _pattern(r'(?i)^\W*(?:(?:pazar(?:tesi)?|sal[ıi]|[çc]ar[şs]amba|per[şs]embe|cuma(?:rtesi)?'
+                        r'|(?:mon|tues|wednes|thurs|fri|satur|sun)day)(?: günü)?\W+)?')
+
+
 def stamp(header):
     date = re.search(r'\d{4}-\d{2}-\d{2}', header)
     if not (day := date and date[0]):
         # Allow tomorrow for time zone differences, but skip plans for later dates.
         from beyin_v3_compact import LEADING, _iso
-        written = LEADING.match(unicodedata.normalize('NFC', header).lstrip('# \t'))
+        written = LEADING.match(_BEFORE_DATE.sub('', unicodedata.normalize('NFC', header), 1))
         day = _iso(written) if written else None
         if day and day > (datetime.now() + timedelta(days=1)).date().isoformat():
             day = None
