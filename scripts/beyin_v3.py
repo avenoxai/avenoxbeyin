@@ -352,17 +352,15 @@ def _sibling_state_roots(pinned: Path) -> list:
                            for entry in sorted(packages.iterdir())]
     except OSError:
         return []
-    found = {}
+    found = []
     for candidate in candidates:
         try:
-            if (candidate / "v3-install.json").is_file():
-                # Inside the package both spellings reach one directory. Count directories, not strings.
-                identity = os.path.normcase(str(candidate.resolve()))
-                if identity not in found and not any(os.path.samefile(candidate, other) for other in found.values()):
-                    found[identity] = str(candidate)
+            # Inside the package both spellings reach one directory. Count directories, not strings.
+            if (candidate / "v3-install.json").is_file() and not any(os.path.samefile(candidate, other) for other in found):
+                found.append(str(candidate))
         except (OSError, ValueError, RuntimeError):
             continue
-    return list(found.values())
+    return found
 
 
 def _listing_refusal(folder):
@@ -388,55 +386,47 @@ def state_location(vault: Path, state: Path, windows=None) -> dict:
               "pin_status": "absent", "pinned_state": None, "pinned_resolves_here_to": None,
               "pinned_in_package_container": False, "pin_resolves_elsewhere": False,
               "installed_at_pinned_state": None, "sibling_state_roots": [], "warnings": []}
-    note_folder = vault / ".beyin-note-write"
-    if _listing_refusal(note_folder) is not None:
-        report["warnings"].append(
-            "note_folder_refused: this process may not open " + str(note_folder) + ", so note writes fail here. "
-            "Beyin creates it for the owner's account only and a sandboxed client can run without that access. "
-            "Do not widen the permissions: run the write outside the sandbox or in a normal terminal.")
-    journal = state / "markdown-journal"
-    if _listing_refusal(journal) is not None:
-        report["warnings"].append(
-            "journal_folder_refused: this process may not open " + str(journal) + ", so note-create, task-create, "
-            "task-update, receipt, observation approve and the receipt step of checkpoint fail here. sync runs, but "
-            "cannot finish a write left pending there. Do not widen the permissions: run the command outside the "
-            "sandbox or in a normal terminal.")
+    warn = report["warnings"].append
+    for folder, name, meaning in (
+            (vault / ".beyin-note-write", "note",
+             ", so note writes fail here. Beyin creates it for the owner's account only and a sandboxed client can run "
+             "without that access. Do not widen the permissions: run the write outside the sandbox or in a normal terminal."),
+            (state / "markdown-journal", "journal",
+             ", so note-create, task-create, task-update, receipt, observation approve and the receipt step of checkpoint "
+             "fail here. sync runs, but cannot finish a write left pending there. Do not widen the permissions: run the "
+             "command outside the sandbox or in a normal terminal.")):
+        if _listing_refusal(folder) is not None:
+            warn(name + "_folder_refused: this process may not open " + str(folder) + meaning)
     config = vault / ".beyin-runtime.json"
-    pinned = None
-    if config.is_file():
-        try:  # a BOM is accepted, as by beyin.py and the installer
-            data = json.loads(config.read_text(encoding="utf-8-sig"))
-            value = data.get("state") if isinstance(data, dict) else None
-        except (ValueError, OSError, RecursionError):  # RecursionError: nested past the decoder limit
-            value = None
-        pinned = value if isinstance(value, str) and value.strip() else None
-        report["pin_status"] = "present" if pinned else "unreadable"
-    if pinned is None:
+    if not config.is_file():
         return report
-    report["pinned_state"] = pinned
+    pinned = json_object(config).get("state")  # a BOM is accepted, as by beyin.py and the installer
+    if not isinstance(pinned, str) or not pinned.strip():
+        return dict(report, pin_status="unreadable")
+    report.update(pin_status="present", pinned_state=pinned)
     try:
         local_pin = Path(pinned).expanduser()
         resolved = _resolve_state_path(pinned) if local_pin.is_absolute() else None
     except (OSError, ValueError, RuntimeError):
         report["installed_at_pinned_state"] = False
-        report["warnings"].append(
+        warn(
             "invalid_state_path: the pinned state root cannot be resolved on this machine; "
             "the local default is used. Reinstall here to bind lifecycle commands.")
         return report
     if resolved is None:
-        report["warnings"].append(
+        warn(
             "pinned_state_not_absolute: the pinned state root is not an absolute path on this "
             "machine. The installer pins an absolute path, so this one was written by another OS "
             "through a synced vault or edited by hand (#249); the installed beyin.py reads this "
             "machine's default state instead. Installation files are per machine and stay out of "
             "the sync; see " + DOCS_URL + "MULTI-MACHINE.md.")
     elif resolve_state(vault, Path(pinned)) != resolved:
-        report['warnings'].append('foreign_default_state: the synced default state belongs to another user or OS; '
-                                  'this machine uses its local default. Reinstall here to bind lifecycle commands.')
+        warn("foreign_default_state: the synced default state belongs to another user or OS; "
+             "this machine uses its local default. Reinstall here to bind lifecycle commands.")
     # This advisory describes the pin text and does not require a local path.
     report["pinned_in_package_container"] = _in_package_container(pinned)
     if report["pinned_in_package_container"]:
-        report["warnings"].append(
+        warn(
             "pinned_in_package_container: the pinned state root runs through an MSIX package "
             "container (Packages\\...\\LocalCache). That path carries the package "
             "identity and goes away when the package is reset or reinstalled under another "
@@ -444,28 +434,28 @@ def state_location(vault: Path, state: Path, windows=None) -> dict:
             "see " + DOCS_URL + "UPDATE.md.")
     if resolved is None:
         return report
-    same = os.path.normcase(str(resolved)) == os.path.normcase(pinned)
-    report.update({"pinned_resolves_here_to": str(resolved), "pin_resolves_elsewhere": not same,
-                   "installed_at_pinned_state": (resolved / "v3-install.json").is_file()})
+    here = os.path.normcase(str(resolved))
+    report.update(pinned_resolves_here_to=str(resolved), pin_resolves_elsewhere=here != os.path.normcase(pinned),
+                  installed_at_pinned_state=(resolved / "v3-install.json").is_file())
     if report["pin_resolves_elsewhere"] and windows:
-        report["warnings"].append(
+        warn(
             "pin_resolves_elsewhere: this process resolves the pinned path to " + str(resolved) +
             ". A process on the other side of an MSIX redirect reads the same string and may "
             "reach a different directory; run doctor inside and outside the package and compare.")
     if not report["installed_at_pinned_state"]:
-        report["warnings"].append(
+        warn(
             "pinned_state_empty: no v3-install.json under the pinned state root as this process "
             "reads it. Either the pin names a directory this process cannot see, or the state "
             "was moved without reinstalling with the new --state.")
-    if os.path.normcase(str(resolved)) != os.path.normcase(str(state)):
-        report["warnings"].append(
+    if here != os.path.normcase(str(state)):
+        warn(
             "effective_state_differs: this run reads " + str(state) + " rather than the pinned "
             "root. Pass the pinned --state, or use the installed beyin.py, which reads the pin.")
-    report["sibling_state_roots"] = _sibling_state_roots(resolved)
-    if len(report["sibling_state_roots"]) > 1:
-        report["warnings"].append(
+    report["sibling_state_roots"] = siblings = _sibling_state_roots(resolved)
+    if len(siblings) > 1:
+        warn(
             "state_split: this vault has an installed state root on both sides of the package "
-            "redirect (" + ", ".join(report["sibling_state_roots"]) + "). Each one carries its own "
+            "redirect (" + ", ".join(siblings) + "). Each one carries its own "
             "database, so which half a session reads depends on whether it runs inside the "
             "package. Keep one and move it out of the container; see " + DOCS_URL + "UPDATE.md.")
     return report
@@ -580,10 +570,17 @@ def _files():
         return argparse.Namespace(write_file=write_file)
 
 
-def _index_uri(database):
-    """Read-only. An older beyin_v3_files.py (interrupted update, rollback) has no address for a network share."""
+def _index_value(database, query):
+    """One value read from the index file itself, without the engine; None without a row."""
+    # An older beyin_v3_files.py (interrupted update, rollback) has no address for a network share.
     sqlite_uri = lambda file: file.as_uri() + '?mode=ro'
-    return getattr(_files(), 'sqlite_uri', sqlite_uri)(database.resolve())
+    address = getattr(_files(), 'sqlite_uri', sqlite_uri)(database.resolve())
+    db = sqlite3.connect(address, uri=True, timeout=1)
+    try:
+        row = db.execute(query).fetchone()
+    finally:
+        db.close()
+    return row and row[0]
 
 
 def _ensure_scripts_path():
@@ -645,29 +642,11 @@ class JevProviders:
     def __contains__(self, value):
         return value in jev_client().PROVIDERS
 
-    def __eq__(self, other):
-        return jev_client().PROVIDERS == other
-
 
 JEV_FEATURES = ("context", "review", "answer", "auto_context")
 JEV_PROVIDERS = JevProviders()
 LAYA_MODELS = ("multilingual", "english")
-OPENROUTER_MODEL = re.compile(r"~typesafe/jev-latest|typesafe/jev-[0-9]{1,3}\.[0-9]{1,3}(?:\.[0-9]{1,3})?(?:-[0-9]{8})?")
-GOOGLE_MODEL = re.compile(r"gemini-decision-[0-9]{1,3}(?:-[0-9a-z]{1,32})?")
-OPENAI_MODEL = re.compile(r"gpt-[0-9]{1,2}(?:\.[0-9]{1,2})?-luna(?:-[0-9]{4}-[0-9]{2}-[0-9]{2})?")
-
-
 VENDOR_MODEL = re.compile(r"[a-z]{1,16}/[a-z0-9.]{1,8}(?:-[a-z0-9.]{1,8}){0,3}")
-
-
-class JevModels(tuple):
-    """`jev --model` choices: a Laya checkpoint, or a model id of OpenRouter, Google or OpenAI."""
-
-    def __contains__(self, value):
-        return tuple.__contains__(self, value) or (isinstance(value, str) and bool(
-            OPENROUTER_MODEL.fullmatch(value) or GOOGLE_MODEL.fullmatch(value) or OPENAI_MODEL.fullmatch(value)))
-
-
 JEV_NOTICE = ("auto_context is on: every turn sends the prompt plus the title and a query-selected passage of up to "
               "600 characters (from any section) of up to 8 candidate internal/public notes to ")
 JEV_NOTICE_REMOTE = JEV_NOTICE + "the provider. Private notes are never sent."
@@ -796,29 +775,16 @@ def moved_vault_hint(state, vault):
     """The way out of "runtime belongs to another vault" (#593): both folders and one next step.
 
     While the old folder still exists this one may be a copy, and the installer refuses to rebind it."""
-    def recorded_vault(name):
-        try:
-            return json.loads((Path(state) / name).read_text(encoding="utf-8-sig")).get("vault")
-        except (OSError, ValueError, AttributeError):
-            return None
-
     try:
-        database = Path(state) / "memory.sqlite3"
-        db = sqlite3.connect(_index_uri(database), uri=True, timeout=1)
-        try:
-            row = db.execute("SELECT value FROM metadata WHERE key='vault_root'").fetchone()
-        finally:
-            db.close()
-        old = row[0] if row else None
+        old = _index_value(Path(state) / "memory.sqlite3", "SELECT value FROM metadata WHERE key='vault_root'")
     except (OSError, ValueError, sqlite3.Error):
-        old = recorded_vault("last-update.json")  # before the first sync there is no index
+        old = json_object(Path(state) / "last-update.json").get("vault")  # before the first sync there is no index
     # An unfinished update, rollback or uninstall accepts only the folder it was working on.
-    journal = recorded_vault("update-journal.json")
+    journal = json_object(Path(state) / "update-journal.json").get("vault")
     stopped = isinstance(journal, str) and journal != str(vault)
     if stopped:
         old = journal
     old = old if isinstance(old, str) else None
-    vault = Path(vault)
     lines = ["Beyin'in kayıtları başka bir klasör yoluna bağlı.",
              "Eski yol: " + (old or "okunamadı"), "Yeni yol: " + str(vault)]
     rebind = python_command() + " beyin.py update --rebind-state"
@@ -826,16 +792,15 @@ def moved_vault_hint(state, vault):
         lines.append("Yarım kalan bir işlem var ve yalnız eski yolda tamamlanabilir. Önce klasöre eski adını ve yerini "
                      "geri verin, sonra o klasörde çalıştırın: " + python_command() + " beyin.py recover")
         lines.append("Klasörü bundan sonra yeniden adlandırırsanız yeni klasörde çalıştırın: " + rebind)
-        return "\n".join(lines)
-    if old and os.path.lexists(old):
+    elif old and os.path.lexists(old):
         lines.append("Eski klasör hala duruyor; bu klasör onun kopyası olabilir. Eski klasörde çalışmaya devam edin. "
                      "İkisini de ayrı ayrı kullanmak için: " + DOCS_URL + "MULTI-MACHINE.md")
         lines.append("Eski klasörü artık kullanmıyorsanız başka bir yere taşıyın, sonra bu klasörde çalıştırın: " + rebind)
-        return "\n".join(lines)
-    same_parent = old and Path(old).parent == vault.parent
-    lines.append("En kolay çözüm: " + ('klasöre eski adını geri verin ("' + Path(old).name + '").' if same_parent
-                                       else "klasörü eski yerine, eski adıyla geri taşıyın."))
-    lines.append("Klasör yeni yolunda kalacaksa bu klasörde çalıştırın: " + rebind)
+    else:
+        lines.append("En kolay çözüm: " + ('klasöre eski adını geri verin ("' + Path(old).name + '").'
+                                           if old and Path(old).parent == Path(vault).parent
+                                           else "klasörü eski yerine, eski adıyla geri taşıyın."))
+        lines.append("Klasör yeni yolunda kalacaksa bu klasörde çalıştırın: " + rebind)
     return "\n".join(lines)
 
 
@@ -990,10 +955,11 @@ def _has_conflict_markers(path):
         return False
 
 
-def damaged_entry(name, location, exc, path=None):
+def damaged_entry(path, location, exc):
     """One doctor item for a damaged file: its name, the reader's message (a parse position, never
     the file's content) and the repair step."""
-    if isinstance(exc, PermissionError) and not (path and os.path.isdir(path)):  # Windows also refuses to open a folder
+    name = Path(path).name
+    if isinstance(exc, PermissionError) and not os.path.isdir(path):  # Windows also refuses to open a folder
         return {'file': name, 'location': location, 'reason': 'PermissionError: erişim reddedildi',
                 'repair': 'Dosyanın bozuk olduğunu göstermez: silmeyin, taşımayın. İzinleri genişletmeden normal bir terminalde '
                           'yeniden deneyin: ' + python_command() + ' beyin.py doctor. Orada da açılmıyorsa dosya başka bir '
@@ -1004,7 +970,7 @@ def damaged_entry(name, location, exc, path=None):
     elif name == '.beyin-workspaces.json' and not str(exc).startswith(('invalid workspace registry', name)):
         reason = type(exc).__name__ + ': a workspace entry has a field of the wrong type'  # no entry names
     repair = DAMAGED_REPAIRS[name]
-    if path is not None and _has_conflict_markers(path):
+    if name != 'memory.sqlite3' and _has_conflict_markers(path):
         repair = GIT_CONFLICT_REPAIR + repair
     return {'file': name, 'location': location, 'reason': reason[:240], 'repair': repair}
 
@@ -1019,23 +985,20 @@ def doctor_state_json(path, damaged):
             raise ValueError('expected a JSON object, found ' + type(value).__name__)
         return value
     except (OSError, ValueError, RecursionError) as exc:
-        damaged.append(damaged_entry(Path(path).name, 'state', exc, path))
+        damaged.append(damaged_entry(path, 'state', exc))
         return None
 
 
-def damaged_index(state):
-    """True when SQLite itself finds memory.sqlite3 damaged. Only called after a DatabaseError, so
-    a healthy index never pays for the check (sync --full does); a busy or locked one is not reported as damaged."""
+def damaged_index(state, error=sqlite3.DatabaseError()):
+    """True when `error` can mean a damaged index and SQLite itself finds memory.sqlite3 damaged. A healthy index
+    never pays for the check (sync --full does); a busy or locked one is not reported as damaged."""
+    if state is None or type(error) is not sqlite3.DatabaseError:
+        return False
     database = Path(state) / 'memory.sqlite3'
     try:
         if database.is_symlink() or not database.is_file():
             return False
-        db = sqlite3.connect(_index_uri(database), uri=True, timeout=1)
-        try:
-            row = db.execute('PRAGMA quick_check(1)').fetchone()
-        finally:
-            db.close()
-        return not row or row[0] != 'ok'
+        return _index_value(database, 'PRAGMA quick_check(1)') != 'ok'
     except sqlite3.DatabaseError as exc:
         return type(exc) is sqlite3.DatabaseError
     except (OSError, ValueError):
@@ -1099,7 +1062,7 @@ def state_write_refused(exc, state):
         return False
     if getattr(exc, "winerror", None) not in (5, 19) and exc.errno not in STATE_PERMISSION_REFUSALS:
         return False
-    names = [name for name in (exc.filename, getattr(exc, "filename2", None)) if name is not None]
+    names = [name for name in (exc.filename, exc.filename2) if name is not None]
     if any(str(name).endswith((".json", ".jsonl", ".sqlite3")) and os.path.isdir(name) for name in names):
         return False  # a folder where a file belongs: Windows refuses that with the same code, explain_file names it
     return any(_at_or_around(name, state) for name in names)
@@ -1141,13 +1104,6 @@ def stored_row(store, key):
         return json.loads(row[0]) if row and row[0] else None
     except Exception:  # no index, or one before its first sync
         return None
-
-
-def _time(value):
-    try:
-        return float(value or 0.0)
-    except (TypeError, ValueError):
-        return 0.0
 
 
 def fresh_sync(sync, blocked, **options):
@@ -1199,11 +1155,13 @@ def jev_status(state: Path):
     return jev_client().status(state)
 
 
-def jev_remote_policy(vault):
-    """.beyin-remote.json for jev status and doctor: absent, its paths, or error (no remote request)."""
-    _ensure_scripts_path()
+def add_remote_policy(result, vault):
+    """.beyin-remote.json for jev status and doctor: its paths, or error (no remote request). Without the file the
+    JSON stays as before."""
     from beyin_v3_jev import remote_policy_status
-    return remote_policy_status(vault)
+    policy = remote_policy_status(vault)
+    if policy["status"] != "absent":
+        result["remote_policy"] = policy
 
 
 def jev_context_mode(vault):
@@ -1216,58 +1174,43 @@ def jev_context_mode(vault):
 
 
 def jev_advice(result):
-    provider = result.get("provider")
-    laya = provider == "laya"
-    if provider == "vercel" and "vercel" not in result:
+    """Add to a full Jev status the notices a person needs beside it."""
+    provider, used = result.get("provider"), result["mode"] != "off"
+    block = result.get(provider)
+    if provider == "vercel" and not block:
         # Saved before Vercel had its own variables: the client reads the TypeSafe ones, as then.
         result["key_variable"] = jev_client().key_variable("typesafe")
-        if result.get("mode") != "off":
+        if used:
             result["provider_notice"] = VERCEL_SAVED_NOTICE
-    if result.get("automatic_model_calls"):
-        result["notice"] = JEV_NOTICE_LAYA if laya else JEV_NOTICE_REMOTE
-        if result.get("context_mode") and result.get("context_mode") != "turn":
+    if result["automatic_model_calls"]:
+        result["notice"] = JEV_NOTICE_LAYA if provider == "laya" else JEV_NOTICE_REMOTE
+        if result.get("context_mode", "turn") not in ("turn", None):
             result["context_mode_notice"] = (
                 f"Automatic context requires context_mode 'turn', but current mode is '{result['context_mode']}'. "
                 "Enable with: beyin.py preferences --context-mode turn"
             )
-    if laya:
-        result["provider_notice"] = LAYA_NOTICE.format(base_url=result.get("laya", {}).get("base_url", "?"))
-    elif result.get("mode") != "off" and not result.get("key_present"):
+    if provider == "laya":
+        result["provider_notice"] = LAYA_NOTICE.format(base_url=block["base_url"])
+        return
+    if used and not result["key_present"]:
         key = result.get("key_variable") or jev_client().key_variable(provider or "typesafe")
         result["warning"] = f"{key} is not set; calls degrade to local results."
-    block = result.get(provider)
-    if provider == "vercel" and isinstance(block, dict) and not block.get("endpoint"):
-        if block.get("missing"):
+    if not block:
+        return
+    if not block["endpoint"]:
+        if block["missing"]:
             result["warning"] = (f"Missing or not usable: {', '.join(block['missing'])}. Nothing is sent: "
                                  "Vercel needs VERCEL_API_KEY and VERCEL_BASE_URL together.")
-    elif not laya and isinstance(block, dict):
-        endpoint, model = block.get("endpoint", "?"), block.get("model", "?")
-        result["provider_notice"] = (PROVIDER_NOTICE + PROVIDER_API.get(provider, ", model {model}.")).format(
-            provider=provider, endpoint=endpoint, model=model)
-        template = CALIBRATION.get((provider, result.get("calibration")))
-        if template:
-            measured = block.get("measured_model") or ", ".join(block.get("measured_models", [])) or "none"
-            result["calibration_notice"] = template.format(model=model, measured=measured)
-        elif result.get("auto_context_applied") is False:
-            result["calibration_notice"] = (
-                "Unmeasured model: scores are logged like shadow and never change results, even with jev on.")
-    return result
-
-
-def jev_audit_config(state: Path, mode: str, include_scores: bool, no_include_scores: bool,
-                     include_topical: bool, no_include_topical: bool) -> dict:
-    """Configure auto_context per-note audit logging (machine-local, opt-in)."""
-    _ensure_scripts_path()
-    import beyin_v3_jev as jev
-    cfg = jev.load_audit_config(state)
-    if mode != "status":
-        cfg["enabled"] = mode == "on"
-        for key, include, leave_out in (("include_scores", include_scores, no_include_scores),
-                                        ("include_topical", include_topical, no_include_topical)):
-            if include or leave_out:
-                cfg[key] = not leave_out
-        jev.save_audit_config(state, cfg)
-    return {"audit": cfg, "path": str(jev._audit_config_path(state)), "log_path": str(jev._audit_log_path(state))}
+        return
+    result["provider_notice"] = (PROVIDER_NOTICE + PROVIDER_API.get(provider, ", model {model}.")).format(
+        provider=provider, **block)
+    template = CALIBRATION.get((provider, result.get("calibration")))
+    if template:
+        measured = block.get("measured_model") or ", ".join(block.get("measured_models", [])) or "none"
+        result["calibration_notice"] = template.format(model=block["model"], measured=measured)
+    elif result.get("auto_context_applied") is False:
+        result["calibration_notice"] = (
+            "Unmeasured model: scores are logged like shadow and never change results, even with jev on.")
 
 
 ANTIGRAVITY_FILE, KIRO_FILE = ".agents/hooks.json", ".kiro/hooks/beyin-v3.json"
@@ -1300,6 +1243,10 @@ def tracked_machine_files(vault: Path) -> dict:
 
     A sparse checkout is reported as unavailable: expanding it could fetch objects."""
     report = {'status': 'ok', 'tracked': [], 'coverage': 'fixed_machine_local_installation_paths'}
+
+    def unavailable(reason):
+        return dict(report, status='unavailable', reason=reason)
+
     try:
         outside = _outside_work_tree(vault, report, 'skipped')
         if outside:
@@ -1308,28 +1255,24 @@ def tracked_machine_files(vault: Path) -> dict:
         for key in ('core.sparseCheckout', 'index.sparse'):
             sparse = doctor_git(vault, 'config', '--bool', '--get', key)
             if sparse.returncode not in (0, 1):
-                return dict(report, status='unavailable', reason='git_config_error')
+                return unavailable('git_config_error')
             if sparse.returncode == 0 and sparse.stdout.strip() != b'false':
-                return dict(report, status='unavailable', reason='sparse_checkout_or_index')
+                return unavailable('sparse_checkout_or_index')
         pathspecs = [':(literal)' + name for name in MACHINE_LOCAL_FILES]
         pathspecs += [':(exclude,glob)' + name + '/**' for name in MACHINE_LOCAL_FILES]
         indexed = doctor_git(vault, 'ls-files', '--cached', '--sparse', '-z', '--', *pathspecs)
         if indexed.returncode:
-            return dict(report, status='unavailable', reason='git_index_error')
-        # Output has only fixed paths (at most three conflict stages per path).
-        limit = 3 * sum(len(name.encode('utf-8')) + 1 for name in MACHINE_LOCAL_FILES)
-        if len(indexed.stdout) > limit:
-            return dict(report, status='unavailable', reason='unexpected_index_output')
+            return unavailable('git_index_error')
         names = {name.decode('utf-8') for name in indexed.stdout.split(b'\0') if name}
         if not names.issubset(MACHINE_LOCAL_FILES):
-            return dict(report, status='unavailable', reason='unexpected_index_output')
+            return unavailable('unexpected_index_output')
         return dict(report, status='warning' if names else 'ok', tracked=sorted(names))
     except FileNotFoundError:
         return dict(report, status='skipped', reason='git_unavailable')
     except subprocess.TimeoutExpired:
-        return dict(report, status='unavailable', reason='git_timeout')
+        return unavailable('git_timeout')
     except (OSError, UnicodeError, ValueError):
-        return dict(report, status='unavailable', reason='git_error')
+        return unavailable('git_error')
 
 
 def _hook_arguments(command: str) -> list:
@@ -1496,18 +1439,6 @@ def hook_paths(vault: Path, state: Path | None = None, *, limit: int | None = 20
                           "--state, and --rebind-state when the installer asks for it. Keep hook files out of sync: "
                           + DOCS_URL + "MULTI-MACHINE.md")
     return result
-
-
-def global_bridge_paths(vault: Path, state: Path) -> dict | None:
-    _ensure_scripts_path()
-    from beyin_v3_bridge import global_bridge_paths as inspect
-    return inspect(vault, state)
-
-
-def antigravity_pointer(state: Path, vault: Path | None = None) -> dict | None:
-    _ensure_scripts_path()
-    from beyin_v3_bridge import antigravity_pointer as inspect
-    return inspect(state, vault=vault)
 
 
 def _hook_commands(argv, guard=False):
@@ -2837,13 +2768,16 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             sync.secret_policy = policy
         if writes_source(args) and write_log_client() is not None:
             sync.writes = []
-        store, exit_code = None, 0
+        store, exit_code, database = None, 0, state / "memory.sqlite3"
+
+        def read_store():
+            return load_engine().MemoryStore(state, vault, read_only=True)
+
         if sync is not None:
             store = sync.store
             import beyin_v3 as engine
         else:
             engine = None if context_selftest or skill_plan or args.command in NO_STORE_COMMANDS else load_engine()
-            database = state / "memory.sqlite3"
             doctor_without_index = read_only_doctor and not (database.exists() or database.is_symlink())
             if engine and not doctor_without_index:
                 if args.command != "hook-reconcile":
@@ -2871,7 +2805,7 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                     # Never initialized is reported like a missing index; doctor must not create the schema.
                     elif not read_only_doctor or str(exc) != "read-only runtime is not initialized":
                         raise
-                    if type(exc.__cause__) is sqlite3.DatabaseError and damaged_index(state):
+                    if damaged_index(state, exc.__cause__):
                         doctor_index_damage = exc.__cause__  # named below, with the rebuild step
         if args.command == "bridge":
             if sum([bool(args.print_config), bool(args.install), bool(args.uninstall)]) > 1:
@@ -3199,11 +3133,6 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 result = jev_client().status(state)
                 if args.check:
                     result["server"] = jev_client().probe(state)
-                result["context_mode"] = jev_context_mode(vault)
-                policy = jev_remote_policy(vault)
-                if policy["status"] != "absent":  # without the file the JSON stays as before
-                    result["remote_policy"] = policy
-                result = jev_advice(result)
             else:
                 if args.check:
                     raise ValueError("--check works only with jev status")
@@ -3211,21 +3140,35 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                     result = jev_client().set_mode(state, args.mode, enable=args.enable, disable=args.disable,
                                                    provider=args.provider, laya=options or None)
                 except ValueError as exc:
-                    # Unknown names keep the usage error; each provider validates its own model.
-                    if (args.model is not None and args.model not in JevModels(LAYA_MODELS)
+                    # A name no provider knows keeps the usage error; each provider validates its own model.
+                    client = jev_client()
+                    if (args.model is not None and args.model not in LAYA_MODELS
+                            and not any(known.fullmatch(args.model) for known in (
+                                client.OPENROUTER_MODEL, client.GOOGLE_MODEL, client.OPENAI_MODEL))
                             and str(exc) in ("openrouter_model_invalid", "google_model_invalid", "openai_model_invalid",
                                              "laya_option_invalid", "laya_option_requires_laya_provider")):
-                        shown = "(value not repeated)" if jev_client().is_known_key(state, args.model) else repr(args.model)
+                        shown = "(value not repeated)" if client.is_known_key(state, args.model) else repr(args.model)
                         argument_parser.error(f"argument --model: invalid choice: {shown} "
                                               "(choose from 'multilingual', 'english')")
                     raise
-                result["context_mode"] = jev_context_mode(vault)
-                result = jev_advice(result)
+            result["context_mode"] = jev_context_mode(vault)
+            if args.mode == "status":
+                add_remote_policy(result, vault)
+            jev_advice(result)
+            if args.mode != "status":
                 result["changed"] = True
         elif args.command == "jev-audit":
-            result = jev_audit_config(state, args.mode, args.include_scores, args.no_include_scores,
-                                      args.include_topical, args.no_include_topical)
-            result["changed"] = args.mode != "status"
+            import beyin_v3_jev as audit
+            config, changing = audit.load_audit_config(state), args.mode != "status"
+            if changing:
+                config["enabled"] = args.mode == "on"
+                for key in ("include_scores", "include_topical"):
+                    left_out = getattr(args, "no_" + key)
+                    if left_out or getattr(args, key):
+                        config[key] = not left_out
+                audit.save_audit_config(state, config)
+            result = {"audit": config, "path": str(audit._audit_config_path(state)),
+                      "log_path": str(audit._audit_log_path(state)), "changed": changing}
         elif args.command == "hook-reconcile":
             result = hook_reconcile(vault, state, force=args.force)
         elif args.command == "doctor":
@@ -3237,33 +3180,32 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 try:
                     done = hook_done_summary(state, HOOK_CLIENTS)
                 except sqlite3.DatabaseError as exc:
-                    if type(exc) is not sqlite3.DatabaseError or not damaged_index(state):
+                    if not damaged_index(state, exc):
                         raise
                     doctor_index_damage = exc
             if doctor_index_damage is not None:
                 store = None  # every later section reports without the index
-                damaged.append(damaged_entry('memory.sqlite3', 'state', doctor_index_damage))
+                damaged.append(damaged_entry(state / 'memory.sqlite3', 'state', doctor_index_damage))
             result = {"pending_events": len(list((state / "hook-queue").glob("*.json"))),
                       "quarantined_hook_events": sum(1 for _ in (state / "hook-queue").glob("*.invalid")),
                       **done}
             # A .beyin-parts.json this release cannot read or apply holds the parts it switches.
+            import beyin_v3_preferences as preferences
+            gate, ownership = preferences.receipt_gate_enabled(vault), None
             try:
-                import beyin_v3_parts as parts_module
-                switches = parts_module.read_switches(vault)
-                ownership = parts_module.hook_states(switches)
+                import beyin_v3_parts as parts
+                switches = parts.read_switches(vault)
+                ownership = parts.hook_states(switches)
             except Exception as exc:  # a half-applied update: reported, never hiding the rest of doctor
-                from beyin_v3_preferences import receipt_gate_enabled
-                gate = receipt_gate_enabled(vault)
                 result['parts_file'] = {'status': 'unavailable', 'error': type(exc).__name__}
             else:
-                gate = 'jobs/receipt-gate' not in parts_module.stopped(switches)
                 if ownership:
                     result['hook_ownership'] = ownership
                 if 'jobs/receipt-gate' in switches['off']:
                     result['parts_off'] = switches['off']
                 if switches['error']:
-                    damaged.append(damaged_entry(parts_module.PARTS_FILE, 'vault', ValueError(
-                        switches['error'].removeprefix(parts_module.PARTS_FILE + ': ')), vault / parts_module.PARTS_FILE))
+                    damaged.append(damaged_entry(vault / parts.PARTS_FILE, 'vault', ValueError(
+                        switches['error'].removeprefix(parts.PARTS_FILE + ': '))))
                 elif switches['held']:
                     result['parts_held'] = switches['held']
             try:  # information only (#1534); absent when no prompt ran out of time
@@ -3280,14 +3222,12 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 except Exception:  # information only: never hides the rest of doctor, never names a path
                     result['claude_hook_times'] = {'status': 'unavailable'}
             for filename in ("hook-health.json", "hook-error.json", "receipt-gaps.json"):
-                if not gate and filename == 'receipt-gaps.json':
-                    result[filename] = None
-                    continue
-                result[filename] = doctor_state_json(state / filename, damaged)
+                result[filename] = (doctor_state_json(state / filename, damaged)
+                                    if gate or filename != 'receipt-gaps.json' else None)
             # Doctor output reaches agents: only the count of such notes (#963), `sync` names the path.
             health = result["hook-health.json"] or {}
             hook_sync = health.get("sync") if isinstance(health.get("sync"), dict) else None
-            last_sync = hook_sync if hook_sync is not None else {}
+            last_sync = hook_sync or {}
             if not gate:
                 for key in ('potential_missing_receipts', 'recent_missing_receipts', 'recent_no_observed_edit'):
                     last_sync.pop(key, None)
@@ -3316,12 +3256,8 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                     last_sync.pop(key, None)
             if isinstance(homepages, dict) and (homepages.get('conflicts') or homepages.get('warnings')):
                 result['workspace_homepages'] = homepages
-            try:  # information only (#1085): whether Hermes can serve the local CLI/TUI
-                local_context = json.loads((state / 'hermes-local-context.json').read_text(encoding='utf-8-sig'))
-            except (OSError, ValueError):
-                local_context = None
-            if not isinstance(local_context, dict):
-                local_context = {}
+            # Information only (#1085): whether Hermes can serve the local CLI/TUI.
+            local_context = json_object(state / 'hermes-local-context.json')
             enabled, digest = local_context.get('enabled'), local_context.get('module_sha256')
             result['hermes_local_context'] = {'enabled': enabled} if isinstance(enabled, bool) else None
             result['hermes_module_current'] = None
@@ -3332,7 +3268,12 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 except OSError:
                     pass
             result['legacy_external_schedules'] = 'not_inspected; review custom OS/compiler schedules before migration'
-            result['scheduled_check'] = _report(lambda: importlib.import_module('beyin_v3_scheduled').doctor(state))
+
+            def section(key, module, build, **more):
+                """One part of the report, from its own runtime module; a part that fails never hides the rest."""
+                result[key] = _report(lambda: build(importlib.import_module(module)), **more)
+
+            section('scheduled_check', 'beyin_v3_scheduled', lambda part: part.doctor(state))
 
             def hook_report():
                 report = hook_paths(vault, state)
@@ -3342,21 +3283,15 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
 
             result['hook_paths'] = _report(hook_report)
             # The optional global bridge belongs to the user: only named, and absent when there is nothing to name.
-            for key, build in (('global_bridge_paths', lambda: global_bridge_paths(vault, state)),
-                               ('antigravity_pointer', lambda: antigravity_pointer(state, vault))):
-                report = _report(build)
-                if report is not None:
-                    result[key] = report
+            for key in ('global_bridge_paths', 'antigravity_pointer'):
+                section(key, 'beyin_v3_bridge', lambda part: getattr(part, key)(vault=vault, state=state))
+                if result[key] is None:
+                    del result[key]
             if store is not None:
                 from beyin_v3_notes import repeated_rules
-                from beyin_v3_projections import recent_receipts
-                from beyin_v3_recap import evidence_counts, evidence_sentence, source_filter
-                from beyin_v3_writelog import snapshot_status
+                from beyin_v3_recap import evidence_counts, evidence_sentence
                 try:
-                    with store._connect() as db:
-                        shown = recent_receipts(db, days=7, limit=100, vault=vault, include_session=True,
-                                                source_allowed=source_filter(vault, state),
-                                                evidence_status=lambda event: snapshot_status(store, event))
+                    shown = weekly_receipts(store, vault, state)
                     counts = evidence_counts(shown)
                     if counts:
                         result['weekly_write_evidence'] = {'counts': counts, 'truncated': shown['truncated'],
@@ -3377,73 +3312,68 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             result['state_location'] = _report(lambda: state_location(vault, state), warnings=[])
             manifest_data = doctor_state_json(state / 'v3-install.json', damaged) or {}
             if not isinstance(manifest_data.get('files', {}), dict):
-                damaged.append(damaged_entry('v3-install.json', 'state', ValueError('"files" is not a JSON object')))
+                damaged.append(damaged_entry(state / 'v3-install.json', 'state', ValueError('"files" is not a JSON object')))
                 manifest_data = {}
             # Only its one optional list is read on every sync; a damaged marker leaves receipt views as they are.
             doctor_state_json(state / 'v2-migration.json', damaged)
             result['kept_legacy_runners'] = manifest_data.get('kept_legacy', [])
-            result['excluded_components'] = manifest_data.get('excluded_components', [])
+            result['excluded_components'] = excluded = manifest_data.get('excluded_components', [])
             SyncEngine = load_sync()
             import beyin_v3_exclusions as exclusions
             try:
                 configured_excluded = exclusions.read_exclusions(vault)
             except (ValueError, OSError) as exc:
                 # doctor reports the broken file instead of failing; update/install stay strict.
-                configured_excluded = result['excluded_components']
+                configured_excluded = excluded
                 result['exclusions_error'] = str(exc)
-            if set(configured_excluded) != set(result['excluded_components']):
-                result['pending_exclusions'] = sorted(set(configured_excluded) ^ set(result['excluded_components']))
-                result['exclusions_pending'] = True
+            pending = sorted(set(configured_excluded) ^ set(excluded))
+            if pending:
+                result.update(pending_exclusions=pending, exclusions_pending=True)
             import beyin_v3_managed as managed
-            result['katman'] = {'degisen_yonetilen': managed.changed_files(
-                vault, manifest_data.get('files', {}), configured_excluded),
+            result['katman'] = layer = {
+                'degisen_yonetilen': managed.changed_files(vault, manifest_data.get('files', {}), configured_excluded),
                 'skill_ekleri': managed.skill_additions(vault),
                 # Information only, never part of the status: other tools' handlers on Beyin's events.
                 'diger_hooklar': managed.other_hooks_in(vault, manifest_data)}
-            if result['katman']['diger_hooklar']:
-                result['katman']['diger_hooklar_notu'] = managed.OTHER_HOOKS_NOTE
+            if layer['diger_hooklar']:
+                layer['diger_hooklar_notu'] = managed.OTHER_HOOKS_NOTE
             try:  # absent when every client that works here is still registered
                 missing = managed.missing_registrations(vault, manifest_data, done['lifecycle'],
-                                                        set(configured_excluded) | set(result['excluded_components']))
+                                                        {*configured_excluded, *excluded})
                 if missing:
                     result['hook_registrations_missing'] = missing
                 # One deleted hook file is one problem, not two; one that was moved is none.
                 named = {row['file'] for row in missing} | managed.registered_elsewhere(vault, manifest_data)
-                result['katman']['degisen_yonetilen'] = [
-                    row for row in result['katman']['degisen_yonetilen'] if row['path'] not in named]
+                layer['degisen_yonetilen'] = [row for row in layer['degisen_yonetilen'] if row['path'] not in named]
             except Exception:  # a half-applied update must never hide the rest of doctor
                 pass
-            if result.get('hook_ownership'):
-                # Information only: a client the vault keeps for itself whose file still starts Beyin.
-                import beyin_v3_parts as parts_module
-                left = [dict(row, part=part) for part in result['hook_ownership']
-                        for row in managed.beyin_registrations_in(vault, parts_module.HOOK_PARTS[part], manifest_data)]
-                if left:
-                    result['hook_registrations_left'] = left
-            import beyin_v3_preferences as preferences
-            try:
-                prefs = preferences.read(vault)
-            except (ValueError, OSError) as exc:
-                prefs = None  # the hook withholds vault context until the file is fixed or replaced
-                damaged.append(damaged_entry('.beyin-preferences.json', 'vault', exc, vault / '.beyin-preferences.json'))
-            result['preferences'] = prefs
+            # Information only: a client the vault keeps for itself whose file still starts Beyin.
+            left = [dict(row, part=part) for part in ownership or ()
+                    for row in managed.beyin_registrations_in(vault, parts.HOOK_PARTS[part], manifest_data)]
+            if left:
+                result['hook_registrations_left'] = left
+
+            def settings_file(read, folder, name):
+                """What a settings file holds; None and a row among the damaged files when it cannot be read."""
+                try:
+                    return read(folder)
+                except (ValueError, OSError, RecursionError) as exc:  # a parser gives up on deep nesting
+                    damaged.append(damaged_entry(folder / name, 'vault' if folder is vault else 'state', exc))
+
+            # None: the hook withholds vault context until the file is fixed or replaced.
+            result['preferences'] = prefs = settings_file(preferences.read, vault, '.beyin-preferences.json')
             try:
                 result['note_language'] = preferences.read_note_language(vault)
             except (ValueError, OSError):
                 result['note_language_notice'] = 'Invalid .beyin-note-language.json'
             # Vault-owned files shared between machines: a git conflict or a hand edit lands here.
-            vault_settings = [('.beyin-person-template.json', preferences.read_person_template),
-                              ('.beyin-daily-layout.json', preferences.read_daily_layout)]
             try:
                 import beyin_v3_workspaces as workspaces
-                vault_settings.insert(0, (workspaces.WORKSPACES_FILE, workspaces._read_registry))
+                settings_file(workspaces._read_registry, vault, workspaces.WORKSPACES_FILE)
             except ImportError:
                 pass
-            for name, check in vault_settings:
-                try:
-                    check(vault)
-                except (ValueError, OSError, RecursionError) as exc:  # a parser gives up on deep nesting
-                    damaged.append(damaged_entry(name, 'vault', exc, vault / name))
+            settings_file(preferences.read_person_template, vault, '.beyin-person-template.json')
+            settings_file(preferences.read_daily_layout, vault, '.beyin-daily-layout.json')
             result['env_overrides'] = read_env_overrides()
             if prefs is not None:
                 result['setup_summary'] = {
@@ -3455,78 +3385,68 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                                  'Enable with: beyin.py preferences --secret-filter on']}
             import beyin_v3_releases as releases
             result['updates'] = releases.status(vault, state)
-            try:
-                releases.preferences(state)
-            except (ValueError, OSError, RecursionError) as exc:
-                name = 'release-preferences.json'
-                damaged.append(damaged_entry(name, 'state', exc, state / name))
+            settings_file(releases.preferences, state, 'release-preferences.json')
 
             from beyin_v3_secrets import health as secret_filter_health
             result['secret_filter'] = secret_filter_health(state)
             result['secrets_redacted'] = result['secret_filter']['total']
-            result['companion_hygiene'] = _report(lambda: importlib.import_module('beyin_v3_companion').hygiene(
-                vault, state, include_projects=True))
-            result['companion_sources'] = _report(  # missing expected companion files, such as Core.md (#964)
-                lambda: importlib.import_module('beyin_v3_companion').sources_health(vault, state), missing=[])
+            section('companion_hygiene', 'beyin_v3_companion', lambda part: part.hygiene(vault, state, include_projects=True))
+            # Missing expected companion files, such as Core.md (#964).
+            section('companion_sources', 'beyin_v3_companion', lambda part: part.sources_health(vault, state), missing=[])
             unready = ('preferences_invalid' if prefs is None else 'context_off' if prefs['context_mode'] == 'off' else
                        'not_synced' if store is None and doctor_index_damage is None else None)  # no index before the first sync
-            # Information only (#374): how much of Kurallar.md the Claude Code opening shows whole.
-            try:
+
+            def openings():
+                """How much of Kurallar.md the Claude Code opening shows whole (#374), and that opening."""
                 import beyin_v3_companion as companion
+                from beyin_v3_hook import receipt_context
                 closed = unready if companion.enabled(vault) else 'off'
                 if closed:
-                    result['companion_rules_opening'] = {'status': closed}
-                    result['companion_opening'] = {'status': closed}
-                else:
-                    from beyin_v3_hook import receipt_context
-                    budget = companion.client_budget('claude', companion.opening_budget(state, prefs['context_chars'], vault, 'claude'))
-                    ro_store = engine.MemoryStore(state, vault, read_only=True)
-                    opening_receipt = receipt_context(vault, state)
-                    rules, opening = companion.opening_report(ro_store, budget, opening_receipt)
-                    result['companion_rules_opening'] = dict(
-                        rules or {}, status='stale' if rules and rules.get('stale') else
-                        'clipped' if rules and rules['clipped'] else 'ok' if rules else 'no_rules',
-                        budget=budget, harness='claude')
-                    if rules and not rules.get('stale'):
-                        result['companion_rules_opening']['measurement'] = 'reference_opening'
-                    result['companion_opening'] = opening
-                    scanned = {}
-                    project_rules = companion.project_rules_opening(ro_store, budget, opening_receipt, report=scanned)
-                    if project_rules:
-                        result['companion_rules_opening']['project_rules'] = project_rules
-                    if scanned.get('total'):
-                        # Past the per-call cap the rest are not measured; say how many.
-                        result['companion_rules_opening'].update(project_rules_checked=scanned['checked'],
-                                                                 project_rules_total=scanned['total'])
-            except Exception as exc:  # never hides the rest of doctor
-                result['companion_rules_opening'] = {'status': 'unavailable', 'error': type(exc).__name__}
-                result['companion_opening'] = {'status': 'unavailable', 'error': type(exc).__name__}
+                    return [{'status': closed}] * 2
+                budget = companion.client_budget('claude', companion.opening_budget(state, prefs['context_chars'], vault, 'claude'))
+                ro_store = read_store()
+                opening_receipt = receipt_context(vault, state)
+                rules, opening = companion.opening_report(ro_store, budget, opening_receipt)
+                shown = dict(rules or {}, status='no_rules' if not rules else 'stale' if rules.get('stale') else
+                             'clipped' if rules['clipped'] else 'ok', budget=budget, harness='claude')
+                if shown['status'] in ('clipped', 'ok'):
+                    shown['measurement'] = 'reference_opening'
+                scanned = {}
+                project_rules = companion.project_rules_opening(ro_store, budget, opening_receipt, report=scanned)
+                if project_rules:
+                    shown['project_rules'] = project_rules
+                if scanned.get('total'):
+                    # Past the per-call cap the rest are not measured; say how many.
+                    shown.update(project_rules_checked=scanned['checked'], project_rules_total=scanned['total'])
+                return shown, opening
+
+            shown = _report(openings)
+            result['companion_rules_opening'], result['companion_opening'] = [shown] * 2 if isinstance(shown, dict) else shown
+
             if args.query is not None:  # its own guard: a failed diagnosis keeps the results above
                 diagnosis = {'harness': args.harness or 'claude', 'measurement': 'reference_only'}
                 try:
-                    import beyin_v3_companion as companion
                     if unready:
                         diagnosis['status'] = unready
                     else:
+                        import beyin_v3_companion as companion
                         from beyin_v3_hook import receipt_context
                         diagnosis = companion.diagnose_project_rule_query(
-                            engine.MemoryStore(state, vault, read_only=True), diagnosis['harness'], args.query,
+                            read_store(), diagnosis['harness'], args.query,
                             prefs['context_chars'], receipt_context(vault, state),
                             context_mode=prefs['context_mode'], cwd=os.getcwd())
                 except Exception as exc:  # never hides the rest of doctor
                     diagnosis.update(status='unavailable', error=type(exc).__name__)
                 result['project_rule_diagnosis'] = diagnosis
-            result['instruction_references'] = _report(
-                lambda: importlib.import_module('beyin_v3_references').check(vault))
-            result['jev'] = jev_status(state)
-            if result['jev'].get('configured'):  # without jev.json the advisor stays unimported
-                policy = jev_remote_policy(vault)
-                if policy['status'] != 'absent':  # without the file the JSON stays as before
-                    result['jev']['remote_policy'] = policy
-            if result['jev'].get('automatic_model_calls') and (prefs or {}).get('context_mode') != 'turn':
-                result['jev']['context_mode'] = (prefs or {}).get('context_mode')
-                result['jev'] = jev_advice(result['jev'])
-            result['automatic_model_calls'] = result['jev'].get('automatic_model_calls', False)
+            section('instruction_references', 'beyin_v3_references', lambda part: part.check(vault))
+            result['jev'] = jev = jev_status(state)
+            if jev.get('configured'):  # without jev.json the advisor stays unimported
+                add_remote_policy(jev, vault)
+            context_mode = (prefs or {}).get('context_mode')
+            if jev.get('automatic_model_calls') and context_mode != 'turn':
+                jev['context_mode'] = context_mode
+                jev_advice(jev)
+            result['automatic_model_calls'] = jev.get('automatic_model_calls', False)
             import beyin_v3_context_fill as context_fill
             result['context_fill'] = context_fill.get_doctor_status(state)
             # Read-only questions about this run: can this client write the state, and was the vault ever read?
@@ -3538,7 +3458,7 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 except sqlite3.Error:
                     result['first_sync_done'] = None
             gaps_info = result['receipt-gaps.json']
-            result['potential_missing_receipts'] = gaps_info.get('potential_missing_receipts') if gaps_info is not None else None
+            result['potential_missing_receipts'] = (gaps_info or {}).get('potential_missing_receipts')
             result['receipt_coverage'] = None
             if gate and store is not None:
                 from beyin_v3_projections import hermes_without_terminal, receipt_coverage
@@ -3549,12 +3469,12 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                     result['receipt_coverage'] = coverage
                 except sqlite3.DatabaseError as exc:
                     # Damage the first index read did not reach: named once, the rest runs without it.
-                    if type(exc) is not sqlite3.DatabaseError or not damaged_index(state):
+                    if not damaged_index(state, exc):
                         raise
-                    damaged.append(damaged_entry('memory.sqlite3', 'state', exc))
+                    damaged.append(damaged_entry(state / 'memory.sqlite3', 'state', exc))
                     store = None
             from beyin_v3_projections import (check_instruction_conflicts, is_actionable_sync_warning, is_receipt_view_conflict,
-                                              knowledge_freshness, LAST_SYNC_WARNINGS_ROW, UNREADABLE_SOURCES_ROW)
+                                              knowledge_freshness, LAST_SYNC_WARNINGS_ROW)
 
             def freshness():
                 with nullcontext() if store is None else store._connect() as db:
@@ -3569,48 +3489,33 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             if store is not None:  # old paths in receipts are expected and never raise the status (#1740)
                 result['receipt_refs'] = _report(receipt_refs)
             result['instruction_conflicts'] = check_instruction_conflicts(vault)
-            result['skill_conflicts'] = health.get('sync', {}).get('skill_conflicts', [])
-            result['skill_unmanaged'] = health.get('sync', {}).get('skill_unmanaged', [])
+            result['skill_conflicts'] = last_sync.get('skill_conflicts', [])
+            result['skill_unmanaged'] = last_sync.get('skill_unmanaged', [])
             # The last hook run can predate an edit. Copies stay behind until the next skill sync.
             try:
                 result['skill_copies_behind'] = ([] if skill_mirror_stopped(vault)
                                                  else load_skills().copies_behind(vault, state))
             except Exception:  # an unreadable copy or a held part must never hide the rest of doctor
                 result['skill_copies_behind'] = []
-            hook_at = 0.0
-            if hook_sync is not None:
-                hook_at = _time(health.get('at'))
-                try:
-                    info = (state / 'hook-health.json').lstat()
-                    if stat.S_ISREG(info.st_mode):
-                        hook_at = max(hook_at, info.st_mtime)
-                except OSError:
-                    pass
-            db_sync = stored_row(store, LAST_SYNC_WARNINGS_ROW)
-            unreadable = stored_row(store, UNREADABLE_SOURCES_ROW) if db_sync is None else None
-            use_db_sync = isinstance(db_sync, dict) and (hook_sync is None or _time(db_sync.get('at')) > hook_at)
-            # The privacy counts too: the newer of the hook's sync and the last `sync` a person ran.
-            cli_privacy = stored_row(store, PRIVACY_SYNC_ROW)
-            counts = privacy_counts(())
-            if (isinstance(cli_privacy, dict) and all(type(cli_privacy.get(key)) is int for key in counts)
-                    and type(cli_privacy.get('at')) in (int, float) and (hook_sync is None or cli_privacy['at'] > hook_at)):
-                result['sync_privacy'] = {key: cli_privacy[key] for key in counts} | {'source': 'cli'}
-            elif hook_sync is not None:
-                result['sync_privacy'] = {key: hook_sync.get(key) or 0 for key in counts} | {'source': 'hook'}
-            newest = (db_sync if use_db_sync else hook_sync) or {}
-            raw_sync_warnings = [w for w in (newest.get('warnings') or []) if is_actionable_sync_warning(w)]
-            raw_count = newest.get('count') if use_db_sync else 0
-            sync_warning_count = max(raw_count if type(raw_count) is int else 0, len(raw_sync_warnings))
+            # The newer of the hook's sync and the last one that wrote the index; for the privacy counts, of the
+            # hook's sync and the last `sync` a person ran.
+            hook_at = health.get('at') if type(health.get('at')) in (int, float) else 0
+
+            def newer(row):
+                return row is not None and (hook_sync is None or row['at'] > hook_at)
+
+            db_sync, cli_privacy = stored_row(store, LAST_SYNC_WARNINGS_ROW), stored_row(store, PRIVACY_SYNC_ROW)
+            if newer(cli_privacy) or hook_sync is not None:
+                counted, source = (cli_privacy, 'cli') if newer(cli_privacy) else (hook_sync, 'hook')
+                result['sync_privacy'] = {key: counted.get(key) or 0 for key in privacy_counts(())} | {'source': source}
+            newest = db_sync if newer(db_sync) else last_sync
+            raw_sync_warnings = [w for w in newest.get('warnings') or [] if is_actionable_sync_warning(w)]
+            sync_warning_count = max(newest.get('count', 0), len(raw_sync_warnings))
             effective_sync_status = newest.get('status')
-            if hook_sync is None and isinstance(unreadable, list) and any(isinstance(name, str) for name in unreadable):
-                raw_sync_warnings = [{'source': name, 'reason': 'unreadable or invalid source'}
-                                     for name in unreadable if isinstance(name, str)]
-                sync_warning_count, effective_sync_status = len(raw_sync_warnings), 'degraded'
-            # Only a sync that checked views may replace their diagnosis. Older rows use the hook fallback.
-            view_conflicts = db_sync.get('receipt_view_conflicts') if use_db_sync else None
-            if not isinstance(view_conflicts, list):
-                view_sync = hook_sync or {}
-                view_conflicts = (view_sync.get('conflicts') or []) + (view_sync.get('warnings') or [])
+            # Only a sync that checked views may replace their diagnosis.
+            view_conflicts = newest.get('receipt_view_conflicts')
+            if view_conflicts is None:
+                view_conflicts = (last_sync.get('conflicts') or []) + (last_sync.get('warnings') or [])
             result['receipt_view_conflicts'] = [c for c in view_conflicts if is_receipt_view_conflict(c)]
             # sync() refreshes the workspace homepages after its own row is committed.
             if ((result['receipt_view_conflicts'] or result.get('workspace_homepages'))
@@ -3644,8 +3549,7 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                                    {'status': 'unavailable', 'error': type(exc).__name__})
             # Read-only: each scan fails alone. The word cap and promotion reports follow the opt-in in
             # state/hygiene.json: a default install gets no new doctor lines and no whole-vault read.
-            def hygiene_report(key):
-                import beyin_v3_hygiene as hygiene
+            def hygiene_report(hygiene):
                 if key == 'boundary':
                     return hygiene.boundary(vault)
                 if key == 'closed_tasks':
@@ -3660,41 +3564,35 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 return hygiene.inbox_report(vault, state, opted['max_items'], opted['max_days'], folders=opted['folders'])
 
             for key in ('boundary', 'closed_tasks', 'word_cap', 'promotion', 'inbox'):
-                result[key] = _report(lambda: hygiene_report(key))
-            result['parallel_sessions'] = _report(
-                lambda: importlib.import_module('beyin_v3_parallel').doctor(state, vault=vault))
-            result['context_dedupe'] = _report(lambda: importlib.import_module('beyin_v3_dedupe').doctor(state))
-            # Reads the index, one small file and the vault's top-level listing; no vault walk.
-            try:
-                import beyin_v3_index as index_settings
-                # Before the first sync this table may be absent; any other error reaches the report below.
-                rows = []
-                if store is not None:
+                section(key, 'beyin_v3_hygiene', hygiene_report)
+            section('parallel_sessions', 'beyin_v3_parallel', lambda part: part.doctor(state, vault=vault))
+            section('context_dedupe', 'beyin_v3_dedupe', lambda part: part.doctor(state))
+
+            def exclusions_report(index_settings):
+                """Reads the index, one small file and the vault's top-level listing; no vault walk."""
+                rows, private_notes, remote_only = [], None, None
+                if result['first_sync_done']:
                     with store._connect() as db:
-                        if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'markdown_sources' COLLATE NOCASE").fetchone():
-                            rows = db.execute('SELECT m.source, r.payload FROM markdown_sources m LEFT JOIN records r ON r.id = m.id').fetchall()
-                indexed_sources = [row[0] for row in rows]
-                indexed_records = [json.loads(row[1]) if row[1] else {'source': row[0]} for row in rows]
+                        rows = db.execute('SELECT m.source, r.payload FROM markdown_sources m LEFT JOIN records r ON r.id = m.id').fetchall()
+                records = [json.loads(payload) if payload else {'source': source} for source, payload in rows]
                 # Counts and folder names only. Without a read index the notes are not counted: 0 would mislead.
-                private_notes, remote_only = (privacy_records(indexed_records, companion_name(vault))
-                                              if result['first_sync_done'] else (None, None))
+                if result['first_sync_done']:
+                    private_notes, remote_only = privacy_records(records, companion_name(vault))
                 skipped, deeper = unsearched_folders(vault)
                 result['privacy'] = {'private_notes': private_notes, 'remote_only_notes': None if remote_only is None else len(remote_only),
                                      'unsearched_folders': skipped[:20], 'unsearched_subfolder_count': deeper}
-                result['index_exclusions'] = index_settings.doctor(state, vault, indexed_sources, records=indexed_records)
-                result['index_exclusions']['always_excluded'] = sorted(sys.modules['beyin_v3_sync'].EXCLUDED_DIRS)
-            except Exception as exc:  # never hides the rest of doctor
-                result['index_exclusions'] = {'status': 'unavailable', 'error': type(exc).__name__}
+                return dict(index_settings.doctor(state, vault, [source for source, _ in rows], records=records),
+                            always_excluded=sorted(sys.modules['beyin_v3_sync'].EXCLUDED_DIRS))
+
+            section('index_exclusions', 'beyin_v3_index', exclusions_report)
             result['backup'] = backup_advisory(vault)  # information only; no network, writes or health escalation
             result['receipt_line_endings'] = receipt_line_endings(vault)  # information only: the status below is untouched
             # Information only: index size and leftover temp files (#585), and four opt-in or shared parts.
-            for key, module, read in (
-                    ('state_storage', 'retention', lambda part: part.storage_report(state)),
-                    ('project_scopes', 'projects', lambda part: part.check_project_scopes(vault)),
-                    ('mutation_queue', 'mutation', lambda part: part.doctor(state)),
-                    ('note_usage', 'usage', lambda part: part.summarize_usage(state)),
-                    ('devices', 'devices', lambda part: part.doctor(state, vault=vault))):
-                result[key] = _report(lambda: read(importlib.import_module('beyin_v3_' + module)))
+            section('state_storage', 'beyin_v3_retention', lambda part: part.storage_report(state))
+            section('project_scopes', 'beyin_v3_projects', lambda part: part.check_project_scopes(vault))
+            section('mutation_queue', 'beyin_v3_mutation', lambda part: part.doctor(state))
+            section('note_usage', 'beyin_v3_usage', lambda part: part.summarize_usage(state))
+            section('devices', 'beyin_v3_devices', lambda part: part.doctor(state, vault=vault))
             attention = (
                 effective_sync_status in ('conflict', 'degraded') or sync_warning_count > 0
                 or result['hook_paths'].get('status') == 'stale' or result['skill_conflicts']
@@ -3702,7 +3600,7 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 or result['task_completion']['strict_issue_count'] or result['task_completion'].get('error')
                 or result['validity']['ignored_rejection_count'] or result['validity'].get('error')
                 or result['project_scopes'].get('status') in ('error', 'warning')
-                or result['updates'].get('status') == 'recovery_required' or result['katman']['degisen_yonetilen']
+                or result['updates'].get('status') == 'recovery_required' or layer['degisen_yonetilen']
                 or result.get('hook_registrations_missing') or damaged or result.get('parts_held')
                 or result.get('exclusions_error'))  # update and install stop until that file is fixed
             result['status'] = ('needs_attention' if attention else 'pending' if result['pending_events'] else
@@ -3718,10 +3616,11 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 copy = Path.home() / '.omp/agent/hooks/pre/beyin-v3.ts'
                 if not copy.exists() or copy.is_symlink():
                     return None
-                if copy.read_bytes() == generated:
-                    return {'path': str(copy), 'stale': False}
-                return {'path': str(copy), 'stale': True,
-                        'note': 'global copy differs from the installed vault hook; it is not updated by install/rollback, and OMP.md advises against keeping one'}
+                report = {'path': str(copy), 'stale': copy.read_bytes() != generated}
+                if report['stale']:
+                    report['note'] = ('global copy differs from the installed vault hook; it is not updated by install/rollback, '
+                                      'and OMP.md advises against keeping one')
+                return report
 
             report = _report(omp_copy)
             if report is not None and report.get('error') != 'StopIteration':  # no planner beside this CLI
@@ -4354,12 +4253,7 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 result = observations.decide(sync, args.id, args.action, reason=args.reason, confirm=args.confirm)
         elif read_only_review:
             from beyin_v3_learning import learning_review
-            from beyin_v3_projections import recent_receipts
-            from beyin_v3_recap import source_filter
-            with store._connect() as db:
-                shown = recent_receipts(db, days=7, limit=100, vault=vault, include_session=True,
-                                        source_allowed=source_filter(vault, state))
-            result = learning_review(vault, shown)
+            result = learning_review(vault, weekly_receipts(store, vault, state))
             if result['pending'] or result['missing_label']:
                 result['next_step'] = ('Beyanları kaynaklarından doğrulayın. Kalıcıysa aynı kapsamdaki kavram '
                                        'notunu güncelleyin veya oluşturun. Eski iş kaydını değiştirmeyin. '
@@ -4432,7 +4326,7 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             print((readable_json if readable else json.dumps)(result, **layout))
         return exit_code
     except Exception as exc:
-        if args.command == "sync" and type(exc) is sqlite3.DatabaseError and state is not None and damaged_index(state):
+        if args.command == "sync" and damaged_index(state, exc):
             try:
                 aside = set_index_aside(state, vault)
             except ValueError as refused:
