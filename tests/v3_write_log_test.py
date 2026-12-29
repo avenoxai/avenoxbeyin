@@ -1055,6 +1055,38 @@ class CheckpointTouchedTest(LogCase):
                 self.assertEqual(result['evidence']['status'], 'verified')
                 self.assertEqual(result['touched']['notes'], [{'source': source, 'kinds': ['cli']}])
 
+    def test_scoped_session_treats_different_spellings_of_same_vault_as_in_vault(self):
+        from beyin_v3_writelog import scoped_session, session_key
+        sub = self.vault / 'notes'
+        sub.mkdir(parents=True, exist_ok=True)
+        outside = self.root / 'outside-project'
+        outside.mkdir(parents=True, exist_ok=True)
+        expected_key = session_key('sess-1', vault=self.vault, cwd=sub)
+        self.assertEqual(scoped_session('sess-1', vault=self.vault, cwd=sub), 'sess-1')
+        self.assertNotEqual(scoped_session('sess-1', vault=self.vault, cwd=outside), 'sess-1')
+        if os.name == 'nt':
+            unc_vault = '\\\\?\\' + str(self.vault.resolve())
+            self.assertEqual(scoped_session('sess-1', vault=unc_vault, cwd=sub), 'sess-1')
+            self.assertEqual(session_key('sess-1', vault=unc_vault, cwd=sub), expected_key)
+        # Cross-platform identity check when resolve() returns distinct spellings for the same directory.
+        real_resolve = Path.resolve
+        alias_vault = self.root / 'vault-alias'
+        alias_vault.mkdir(exist_ok=True)
+        vault_stat = os.stat(self.vault)
+
+        def fake_resolve(path, *args, **kwargs):
+            return Path('/fake-other-spelling') if path == alias_vault else real_resolve(path, *args, **kwargs)
+
+        real_stat = os.stat
+
+        def fake_stat(path, *args, **kwargs):
+            return vault_stat if str(path) in ('/fake-other-spelling', '\\fake-other-spelling') else real_stat(path, *args, **kwargs)
+
+        with patch.object(Path, 'resolve', fake_resolve), patch.object(os, 'stat', fake_stat):
+            self.assertEqual(scoped_session('sess-1', vault=alias_vault, cwd=sub), 'sess-1')
+            self.assertEqual(session_key('sess-1', vault=alias_vault, cwd=sub), expected_key)
+            self.assertNotEqual(scoped_session('sess-1', vault=alias_vault, cwd=outside), 'sess-1')
+
 
 if __name__ == '__main__':
     unittest.main()
