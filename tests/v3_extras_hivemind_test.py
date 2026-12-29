@@ -113,7 +113,8 @@ class KeyInputFeedbackTest(unittest.TestCase):
                 with self.assertRaises(module.Hata) as failure:
                     module.anahtar_al(options)
                 self.assertEqual((ask.call_count, err.getvalue().count('Yeniden gir')), (3, 2))
-                self.includes(failure.exception.mesaj, hint, 'karşı taraftakiyle karşılaştır')
+                self.assertIn(hint, failure.exception.mesaj)
+                self.assertIn("karşı taraftakiyle karşılaştır", failure.exception.mesaj)
                 self.assertNotIn(value, failure.exception.mesaj)
                 self.assertNotIn("yeniden iste", err.getvalue())
                 self.assertEqual(out.getvalue(), "")
@@ -305,10 +306,10 @@ class Hives:
     def body_lines(self, output):
         return [line[2:] for line in output.splitlines() if line.startswith("| ")]
     def oku(self, kovan, *args, **kw):
-        return self.oku(kovan, *args, **kw)
+        return self.hive(kovan, "oku", *args, **kw).stdout
     def durum(self, kovan, *args, **kw):
-        return self.durum(kovan, *args, **kw)
-    def lines(self, kovan, *args, **kw):
+        return self.hive(kovan, "durum", *args, **kw).stdout
+    def body(self, kovan, *args, **kw):
         return self.body_lines(self.oku(kovan, *args, **kw))
     @staticmethod
     def draft_id(output):
@@ -359,7 +360,7 @@ class HivemindPackTest(Hives, unittest.TestCase):
         self.assertIn("Not: bu mesajdan %d görünmez ya da denetim karakteri çıkarıldı." % (len(hidden) + 4 + 21), shown)
     def test_a_page_break_of_a_pasted_pdf_ends_the_line(self):
         self.by_hand("konular/hat/0001-bora.md", "birinci sayfa\x0cikinci sayfa\x85üçüncü")
-        self.assertEqual(self.lines(self.a), ["birinci sayfa", "ikinci sayfa", "üçüncü"])
+        self.assertEqual(self.body(self.a), ["birinci sayfa", "ikinci sayfa", "üçüncü"])
     def test_message_header_does_not_decide_the_sender(self):
         self.by_hand("konular/hat/0001-bora.md", "---\nkimden: ayse\nno: 7\n---\n\nBaşlık yalan söylüyor.")
         shown = self.oku(self.a)
@@ -374,13 +375,13 @@ class HivemindPackTest(Hives, unittest.TestCase):
         with mock.patch.object(module, "toplu_oku", wraps=module.toplu_oku) as batches:
             result = run_here(module, ["oku", "--kovan", str(self.a), "--bekle", "0"], self.env)
         self.assertEqual((result.returncode, result.stdout), (2, "Süre doldu, yeni mesaj yok.\n"))
-        self.assertEqual((batches.call_count, len(self.lines(self.a))), (1, 5))
+        self.assertEqual((batches.call_count, len(self.body(self.a))), (1, 5))
     def test_one_run_shows_a_bounded_number_of_messages(self):
         self.commit_to_remote({"konular/hat/%04d-bora.md" % number: "mesaj %d" % number for number in range(1, 24)})
         first = self.oku(self.a)
         self.assertEqual(len(self.body_lines(first)), 20)
         self.assertIn("Okunmamış 3 mesaj daha var", first)
-        self.assertEqual(self.lines(self.a), ["mesaj 21", "mesaj 22", "mesaj 23"])
+        self.assertEqual(self.body(self.a), ["mesaj 21", "mesaj 22", "mesaj 23"])
         every = self.oku(self.a, "--hepsi")
         self.assertEqual(self.body_lines(every)[0], "mesaj 4")
         self.assertIn("Daha eski 3 mesaj gösterilmedi.", every)
@@ -395,7 +396,7 @@ class HivemindPackTest(Hives, unittest.TestCase):
         only = self.oku(self.b, "--baslik", "kurgu", "--hepsi")
         self.assertEqual(self.body_lines(only), ["kurgu bir", "kurgu iki"])
         self.assertIn("no=0001 kimden=ayse durum=YENİ baslik=kurgu |", only)
-        self.assertEqual(self.lines(self.b), ["ses bir", "başlıksız"])  # the rest is still unread
+        self.assertEqual(self.body(self.b), ["ses bir", "başlıksız"])  # the rest is still unread
         self.hive(self.a, "oku")
         self.by_hand("konular/hat/0005-bora.md", "---\nbaslik: Sahte Başlık>>>\nbaslik: iki kelime\n---\n\ngövde")
         forged = self.oku(self.a)
@@ -410,7 +411,7 @@ class HivemindPackTest(Hives, unittest.TestCase):
         self.send(self.b, "kurgu", "kurgu bir")
         found = self.oku(self.a, "--baslik", "kurgu", "--bekle", "0")
         self.assertEqual(self.body_lines(found), ["kurgu bir"])
-        self.assertEqual(self.lines(self.a, "--bekle", "0"), ["ses bir"])  # still unread
+        self.assertEqual(self.body(self.a, "--bekle", "0"), ["ses bir"])  # still unread
     def test_old_topics_are_a_read_only_archive(self):
         self.commit_to_remote({"konular/kasa-gelistirme/0001-bora.md": "eski konudan birinci",
                                "konular/kasa-gelistirme/0002-ayse.md": "eski konudan ikinci"})
@@ -420,8 +421,8 @@ class HivemindPackTest(Hives, unittest.TestCase):
         self.assertIn("Eski konular (salt okunur arşiv): 1 konu, 2 okunmamış.", state)
         self.assertIn("  kasa-gelistirme: 2 mesaj, 2 okunmamış, son 0002-ayse", state)
         self.assertEqual(self.durum(self.a), state)  # looking at the state reads nothing
-        self.assertEqual(self.lines(self.a), ["hattan", "eski konudan birinci", "eski konudan ikinci"])
-        self.assertEqual(self.lines(self.a, "--konu", "kasa-gelistirme", "--hepsi"),
+        self.assertEqual(self.body(self.a), ["hattan", "eski konudan birinci", "eski konudan ikinci"])
+        self.assertEqual(self.body(self.a, "--konu", "kasa-gelistirme", "--hepsi"),
                          ["eski konudan birinci", "eski konudan ikinci"])
         self.assertNotIn("kasa-gelistirme:", self.durum(self.a))  # nothing unread there any more
         self.hive(self.a, "yaz", "--konu", "kasa-gelistirme", "--dosya", "-", stdin="eski konuya", expected=2)  # there is no way to write anywhere but the line
@@ -457,7 +458,7 @@ class HivemindPackTest(Hives, unittest.TestCase):
         self.assertIn("Hat: 4 mesaj, 3 okunmamış, son 0004-bora", self.durum(self.b))
         self.assertEqual(self.sentinel(self.b)[0], [])
         self.assertEqual(len(self.remote_files()), len(before) + 3)  # one acknowledgement, not one per round
-        self.assertEqual(self.lines(self.b), ["bir", "birinci soru", "ikinci soru"])
+        self.assertEqual(self.body(self.b), ["bir", "birinci soru", "ikinci soru"])
         self.assertEqual((self.sentinel(self.a)[0], len(self.remote_files())), ([], len(before) + 3))
         self.assertIn("Hat: 4 mesaj, 0 okunmamış (ayrıca 1 alındı bildirimi), son 0004-bora", self.durum(self.a))
         self.hive(self.a, "oku", "--bekle", "0", expected=2)
@@ -468,7 +469,7 @@ class HivemindPackTest(Hives, unittest.TestCase):
         self.send(self.a, "plan", "oturum açıkken gelen")
         self.assertEqual(self.sentinel(self.b)[0], [])
         self.assertEqual(self.remote_files(), ["HIVEMIND.md", "konular/hat/0001-ayse.md"])
-        self.assertEqual(self.lines(self.b), ["oturum açıkken gelen"])
+        self.assertEqual(self.body(self.b), ["oturum açıkken gelen"])
         self.away(self.b)
         self.assertEqual(self.sentinel(self.b)[0], [])  # already read by the agent: nothing to say
         self.send(self.a, "plan", "oturum kapandıktan sonra gelen")
@@ -876,7 +877,7 @@ class HivemindPackTest(Hives, unittest.TestCase):
         self.assertEqual((code, pushes), (0, ["tamam"]), err)  # found on the remote branch, not pushed again
         self.assertIn("Gönderildi: konular/hat/0001-ayse.md", out)
         self.assert_sent_once()
-        self.assertEqual(self.lines(self.a), [])  # known as sent from here
+        self.assertEqual(self.body(self.a), [])  # known as sent from here
     def interrupt_after_push(self, draft):
         def dies_after_the_remote_accepted(real):
             def push(kovan, commit, branch):
@@ -1010,7 +1011,7 @@ class HivemindPackTest(Hives, unittest.TestCase):
         self.assertEqual(module.anahtar_coz(first_version), (bytes(range(20)), True))
     def test_changed_moved_or_inserted_messages_stop_the_topic(self):
         self.line("bir", "iki", key=True)
-        self.assertEqual(self.lines(self.a), ["iki"])
+        self.assertEqual(self.body(self.a), ["iki"])
         second = self.raw("konular/hat/0002-bora.md")
         flipped = second[:-10] + (b"A" if second[-10:-9] != b"A" else b"B") + second[-9:]
         self.by_hand("konular/hat/0002-bora.md", flipped)  # one character of the ciphertext changed
@@ -1040,7 +1041,7 @@ class HivemindPackTest(Hives, unittest.TestCase):
         refused = self.send(self.a, "plan", "baştan", expected=1)
         self.assertIn("geri alınmış", refused.stderr)
         self.by_hand("konular/hat/0001-bora.md", "Şifresiz yeni başlangıç.")  # nor as a plaintext topic
-        self.assertEqual(self.lines(self.a, "--hepsi"), [])
+        self.assertEqual(self.body(self.a, "--hepsi"), [])
     def test_my_own_sent_message_is_pinned(self):
         self.line("bir", key=True)
         self.by_hand("konular/hat/0001-ayse.md", remove=True)  # removed before anyone read it back
@@ -1141,7 +1142,7 @@ class HivemindPackTest(Hives, unittest.TestCase):
         self.assertIn("anahtar --gir", refused.stderr)
         code, out, err, _ = self.terminal(self.b, "anahtar", "--gir", "--dosya", str(self.a / "hivemind-anahtar-paylas.txt"))
         self.assertEqual(code, 0, err)
-        self.assertEqual(self.lines(self.b), ["yeni anahtarla üç"])
+        self.assertEqual(self.body(self.b), ["yeni anahtarla üç"])
         self.send(self.b, "plan", "yeni anahtarla dört")
         every = self.oku(self.a, "--hepsi")
         self.assertEqual(self.body_lines(every), ["bir", "iki", "yeni anahtarla üç", "yeni anahtarla dört"])
@@ -1178,7 +1179,7 @@ class HivemindPackTest(Hives, unittest.TestCase):
         prints = [re.search(r"parmak izi (\S+)", self.hive(kovan, "anahtar").stdout).group(1) for kovan in (self.a, self.b)]
         self.assertEqual(prints[0], prints[1])  # both sides name the same key, whatever order they got it in
         self.send(self.b, "plan", "cevap")
-        self.assertEqual(self.lines(self.a), ["cevap"])
+        self.assertEqual(self.body(self.a), ["cevap"])
         module = load("hivemind_order", SCRIPT)
         self.assertEqual(module.sifre_ayir(self.raw("konular/hat/0004-bora.md"))[0],
                          module.sifre_ayir(self.raw("konular/hat/0003-ayse.md"))[0])
@@ -1216,7 +1217,7 @@ class HivemindPackTest(Hives, unittest.TestCase):
             self.assertNotIn("güvenilemiyor", state)
             self.assertIn("doğrulanamayan 1 eski mesaj", state)
         self.send(self.b, "plan", "beş")
-        self.assertEqual(self.lines(self.a)[-1], "beş")
+        self.assertEqual(self.body(self.a)[-1], "beş")
         self.assertNotIn("güvenilemiyor", self.durum(self.a))
     def test_a_lost_key_does_not_end_the_line(self):
         self.line("bir", "iki", key=True, read=True)
@@ -1246,7 +1247,7 @@ class HivemindPackTest(Hives, unittest.TestCase):
         self.assertNotIn("güvenilemiyor", every)
         self.assertNotIn("güvenilemiyor", self.durum(self.a))
         self.send(self.b, "plan", "devam")
-        self.assertEqual(self.lines(self.a), ["devam"])
+        self.assertEqual(self.body(self.a), ["devam"])
     def test_a_key_file_from_the_first_version_still_works(self):
         module = load("hivemind_first_version", SCRIPT)
         root = module.hmac.new(b"hivemind-anahtar-2", b"k" * 20, module.hashlib.sha256).digest()
@@ -1259,7 +1260,7 @@ class HivemindPackTest(Hives, unittest.TestCase):
         plain, _ = decrypt(module, root, "konular/hat/0001-ayse.md", bytes(32), raw)  # as the first version reads it
         self.assertIn("eski dosyayla", plain.decode())
         self.assertIn(module.parmak_izi(root), self.hive(self.a, "anahtar").stdout)
-        self.assertEqual(self.lines(self.b), ["eski dosyayla"])
+        self.assertEqual(self.body(self.b), ["eski dosyayla"])
         third = self.third("cem")
         typed = "HM2-" + module.base64.b32encode(b"k" * 20).decode("ascii")
         self.assertEqual(self.terminal(third, "anahtar", "--gir", typed=[typed])[0], 0)
@@ -1269,7 +1270,7 @@ class HivemindPackTest(Hives, unittest.TestCase):
         ring = json.loads((self.a / "hivemind-anahtar.json").read_text(encoding="utf-8"))["anahtarlar"]
         self.assertEqual(([entry['kimlik'] for entry in ring][0], len(ring)), ('00000001', 2))
         self.send(self.a, "plan", "yenisiyle")
-        self.assertEqual(self.lines(self.a, "--hepsi"), ["eski dosyayla", "yenisiyle"])
+        self.assertEqual(self.body(self.a, "--hepsi"), ["eski dosyayla", "yenisiyle"])
     def test_entries_squatting_on_my_path_do_not_stop_or_get_overwritten(self):
         self.by_hand("konular/hat/0001-ayse.md/icerde.txt", "klasör benim dosya adımda")
         self.assertIn("konular/hat/0002-ayse.md", self.send(self.a, "plan", "sıradaki numara").stdout)
@@ -1345,7 +1346,7 @@ class HivemindPackTest(Hives, unittest.TestCase):
         self.hive(self.a, "gonder", "--taslak", first)
         self.hive(self.b, "gonder", "--taslak", second)  # B has not seen A's message yet
         self.assertEqual(self.remote_files(), ["HIVEMIND.md", "konular/hat/0001-ayse.md", "konular/hat/0002-bora.md"])
-        self.assertEqual((self.lines(self.b), self.lines(self.a)), (["A'dan"], ["B'den"]))
+        self.assertEqual((self.body(self.b), self.body(self.a)), (["A'dan"], ["B'den"]))
     def test_commit_carries_no_personal_identity_or_timezone(self):
         personal = dict(self.env, GIT_AUTHOR_EMAIL="kisisel@example.com", GIT_COMMITTER_EMAIL="kisisel@example.com",
                         GIT_AUTHOR_NAME="Gerçek Ad", GIT_COMMITTER_NAME="Gerçek Ad", TZ="Asia/Tokyo",
@@ -1394,7 +1395,7 @@ class HivemindPackTest(Hives, unittest.TestCase):
                                ".lfsconfig": "[lfs]\n\turl = https://example.invalid/lfs\n",
                                "konular/hat/0001-bora.md": "süzgeçli mesaj"})
         env = dict(self.env, GIT_CONFIG_GLOBAL=str(settings))
-        self.assertEqual(self.lines(self.a, env=env), ["süzgeçli mesaj"])
+        self.assertEqual(self.body(self.a, env=env), ["süzgeçli mesaj"])
         self.send(self.a, "plan", "cevap", env=env)
         self.hive(self.a, "durum", env=env)
         self.assertFalse(marker.exists(), marker.read_text(encoding="utf-8") if marker.exists() else "")
