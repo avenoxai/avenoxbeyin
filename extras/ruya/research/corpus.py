@@ -1278,10 +1278,12 @@ class Corpus(Permissions):
             normal_keys = {self.policy.sensitive_fold(key): val for key, val in facts.items()}
             if (self.policy._untrusted(facts) or self.withheld(dict(facts, source=rel), gate)
                     or (not self.expanded and scopes and self.policy.record_scope(dict(facts, source=rel), scopes) is not None)
-                    or (not self.expanded and not scopes and bool(facts.get("project")))
-                    or self.policy._fold_privacy_token(str(facts.get("kind", ""))) in REMOTE_BLOCK_TYPES
-                    or self.policy._fold_privacy_token(str(facts.get("type", ""))) in REMOTE_BLOCK_TYPES
-                    or str(facts.get("tur", "")).lower().startswith("yakala")
+                    or (not self.expanded and not scopes and any(
+                        bool(val) for key, val in facts.items() if self.policy.sensitive_fold(key).strip() == "project"))
+                    or any(self.policy._fold_privacy_token(str(val)) in REMOTE_BLOCK_TYPES
+                           for key, val in facts.items() if self.policy.sensitive_fold(key).strip() in ("kind", "type"))
+                    or any(self.policy.sensitive_fold(str(val)).startswith("yakala")
+                           for key, val in facts.items() if self.policy.sensitive_fold(key).strip() == "tur")
                     or set(normal_keys).intersection(REMOTE_BLOCK_KEYS)
                     or ("kaynak_guveni" in normal_keys and normal_keys["kaynak_guveni"] not in
                         ("guvenilir", "güvenilir", "trusted", "public", "internal"))
