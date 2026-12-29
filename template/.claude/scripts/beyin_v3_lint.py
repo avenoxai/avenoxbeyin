@@ -156,7 +156,7 @@ def _heading_anchors(text):
 
 
 # An escaped parenthesis is text. Match backslash pairs too so that \\) still closes a link.
-MARKDOWN_ESCAPE = re.compile(r"\\([\\()])")
+_BARE_CHAR = r"(?:[^\\()\r\n]|\\[\\()]|\\(?![\\()]))"
 # A destination is <angle bracketed> (group 3: may hold parentheses, a title may follow) or bare
 # (group 4: one level of balanced parentheses), as CommonMark reads it: [a](Toplantı%20(eski).md).
 # \[ opens no link; after \\ or \! one does.
@@ -165,7 +165,7 @@ MARKDOWN_LINK_PATTERN = re.compile(r"(?:(?<!\\)|(?<=(?<!\\)\\\\))(!?)\[([^\]\r\n
                                    # an optional "title", 'title' or (title) after <...> may hold parentheses
                                    r"(?:[ \t]{1,500}(?:\"[^\"\r\n]{0,500}\"|'[^'\r\n]{0,500}'|\([^()\r\n]{0,500}\)))?"
                                    r"[ \t]{0,500}"
-                                   r"|((?:[^()\r\n]|\([^()\r\n]{0,500}\)){1,500}))\)")
+                                   rf"|((?:{_BARE_CHAR}|\({_BARE_CHAR}{{0,500}}\)){{1,500}}))\)")
 
 
 def _extract(text, *, wiki=True, markdown=True):
@@ -198,9 +198,7 @@ def _extract(text, *, wiki=True, markdown=True):
             wikilinks.append(link(shown[match.start():match.end()], file_target.strip(),
                                   heading.strip() if fragment else None, display.strip() if alias else None))
 
-        # Mask escaped delimiters without moving the offsets into the original line.
-        syntax = MARKDOWN_ESCAPE.sub("..", line) if markdown and "\\" in line else line
-        for match in MARKDOWN_LINK_PATTERN.finditer(syntax) if markdown else ():
+        for match in MARKDOWN_LINK_PATTERN.finditer(line) if markdown else ():
             if match.group(3) is not None:
                 target = shown[match.start(3):match.end(3)].strip()
             else:
@@ -215,15 +213,14 @@ def _extract(text, *, wiki=True, markdown=True):
                 continue
 
             if "\\" in target:
-                target = MARKDOWN_ESCAPE.sub(r"\1", target)
+                target = re.sub(r"\\([\\()])", r"\1", target)
             file_target, fragment, heading = target.partition("#")
             # Strip the URI query before unquoting so %3F remains part of the filename.
             file_target = file_target.strip().partition("?")[0]
             if file_target:
                 anchor = urllib.parse.unquote(heading.strip()) if fragment else None
                 raw = shown[match.start():match.end()]
-                display = line[match.start(2):match.end(2)].strip()
-                markdown_links.append(link(raw, urllib.parse.unquote(file_target), anchor, display))
+                markdown_links.append(link(raw, urllib.parse.unquote(file_target), anchor, match[2].strip()))
     return wikilinks, markdown_links
 
 
