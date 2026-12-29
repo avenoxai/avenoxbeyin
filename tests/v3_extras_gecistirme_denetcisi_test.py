@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess, sys, tempfile, sqlite3, unittest
 from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from v3_in_process import as_text, run_here  # noqa: E402
 from v3_package_helpers import inherited_env  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 BETIK = ROOT / 'extras/gecistirme-denetcisi/gecistirme.py'
@@ -40,23 +41,30 @@ class GecistirmeDenetcisiTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='gecistirme-')))
         self.durum, self.bin = self.root / 'durum', self.root / 'bin'
-    def calistir(self, *secenek, cevap=DUR, girdi=None, path=None, ortam=None, **olay):
+    def calistir(self, *secenek, cevap=DUR, girdi=None, path=None, ortam=None, process=False, **olay):
         if not self.bin.exists():
             sahte_claude(self.bin, cevap)
         olay = {'session_id': 'oturum-1', 'last_assistant_message': MESAJ, 'stop_hook_active': False, **olay}
-        sonuc = subprocess.run(
-            [sys.executable, str(BETIK), *(secenek or ('--durum', str(self.durum), '--mod', 'engelle'))],
-            input=json.dumps(olay).encode() if girdi is None else girdi, capture_output=True, cwd=self.root,
-            env=inherited_env(PATH=path or str(self.bin), **(ortam or {})))
+        args = secenek or ('--durum', str(self.durum), '--mod', 'engelle')
+        env = inherited_env(PATH=path or str(self.bin), **(ortam or {}))
+        if process or girdi is not None:
+            sonuc = subprocess.run(
+                [sys.executable, str(BETIK), *args],
+                input=json.dumps(olay).encode() if girdi is None else girdi, capture_output=True, cwd=self.root,
+                env=env)
+            self.assertEqual(sonuc.returncode, 0, sonuc.stderr)
+            self.hata = sonuc.stderr.decode('utf-8', 'replace')
+            return sonuc.stdout.decode()
+        sonuc = as_text(run_here(BETIK, args, self.root, env, payload=olay))
         self.assertEqual(sonuc.returncode, 0, sonuc.stderr)
-        self.hata = sonuc.stderr.decode('utf-8', 'replace')
-        return sonuc.stdout.decode()
+        self.hata = sonuc.stderr
+        return sonuc.stdout
     def olaylar(self):
         yol = self.durum / 'olaylar.jsonl'
         return [json.loads(s) for s in yol.read_text(encoding='utf-8').splitlines()] if yol.exists() else []
 
     def test_engelle_modu_nedensiz_arizayi_geri_cevirir(self):
-        cikti = json.loads(self.calistir())
+        cikti = json.loads(self.calistir(process=True))
         self.assertEqual(cikti['decision'], 'block')
         self.assertIn('İki test düştü', cikti['reason'])
         self.assertEqual([(o['sonuc'], o['oturum']) for o in self.olaylar()], [('dur', 'oturum-1')])
@@ -105,12 +113,12 @@ class GecistirmeDenetcisiTest(unittest.TestCase):
         ev = self.root / 'ev'
         ev.mkdir()
         ortam = {'HOME': str(ev), 'USERPROFILE': str(ev), 'PYTHONIOENCODING': 'cp1252'}
-        self.calistir('--durum', '~/.claude/deneme', path='.', ortam=ortam)
+        self.calistir('--durum', '~/.claude/deneme', path='.', ortam=ortam, process=True)
         self.assertTrue((ev / '.claude/deneme/olaylar.jsonl').is_file())
         self.assertFalse((self.root / '~').exists())
         engel = ev / 'Şule'
         engel.write_bytes(b'x')
-        self.calistir('--durum', str(engel), path='.', ortam=ortam)
+        self.calistir('--durum', str(engel), path='.', ortam=ortam, process=True)
         self.assertIn('Şule', self.hata)
         self.assertNotIn('UnicodeEncodeError', self.hata)
     def test_zaman_asiminda_yargicin_sureci_olur_tur_biter(self):

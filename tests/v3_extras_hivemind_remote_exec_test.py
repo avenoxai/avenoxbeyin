@@ -96,7 +96,6 @@ class LocalRemoteRunsNothingTest(Hives, unittest.TestCase):
         self.assertEqual(self.remote_files(), ["HIVEMIND.md", "konular/hat/0001-bora.md", "konular/hat/0002-ayse.md",
                                                "konular/hat/0003-ayse.md"])
     def test_a_file_url_address_is_hardened_the_same_way(self):
-        self.real = True  # setup and sending as the owner runs them
         self.plant()
         self.setup_both(self.shared.as_uri())
         self.send(self.a, "dosya adresi")
