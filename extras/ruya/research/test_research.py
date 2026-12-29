@@ -211,6 +211,18 @@ class ResearchLibraryTests(unittest.TestCase):
                 result = self.reviewed(link, verdict)
                 self.assertEqual([c["status"] for c in result["candidates"]], [status])
 
+    def test_one_reader_can_propose_two_actions_from_the_same_evidence(self):
+        first = _candidate("pressure", "link", self.sources, target_id="ev_s2",
+                           action="Damla sulama basıncını düşür.")
+        second = dict(first, local_id="time", action="Sulamayı sabah saatlerine al.")
+        verdicts = [_verdict("researcher_a:" + card["local_id"], "approve", "Denetlendi.")
+                    for card in (first, second)]
+        result = self.rehearse([reply("candidates", [first, second])],
+                               [reply("candidates"), reply("verdicts", verdicts)])
+        self.assertCountEqual([card["action"] for card in result["cards"]],
+                              [first["action"], second["action"]])
+        self.assertFalse(result["rejected"])
+
     def test_unapproved_duplicate_does_not_suppress_approved_candidate(self):
         state = self.state()
         for chunk in self.seed:
