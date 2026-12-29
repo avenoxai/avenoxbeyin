@@ -130,6 +130,20 @@ class TestGardenSampler(unittest.TestCase):
         _, report, _ = select(rows, "2026-05-02")
         self.assertEqual(report["signals"]["unique_events"], 2)
 
+    def test_range_dashes_do_not_create_negative_readings(self):
+        for values in ("10%-20%", "10°-20°", "Ocak 2025-2026"):
+            with self.subTest(values=values):
+                text = f"Serada ölçüm aralığı {values} olarak kaydedildi."
+                rows = [_row("first", text), _row("copy", text.replace("-", "–"))]
+                _, report, _ = select(rows, "2026-05-02")
+                self.assertEqual(report["signals"]["unique_events"], 1)
+
+    def test_emphasized_negative_measurement_is_not_a_positive_reading(self):
+        rows = [_row("warm", "Gece ölçümü _+5_ derece."),
+                _row("cold", "Gece ölçümü _-5_ derece.")]
+        _, report, _ = select(rows, "2026-05-02")
+        self.assertEqual(report["signals"]["unique_events"], 2)
+
     def test_quiet_and_busy_budgets(self):
         areas = ["sera", "meyvelik", "bostan", "kompost", "fidanlik", "tohumluk"]
         rows, scores = [], {}

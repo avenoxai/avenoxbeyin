@@ -150,9 +150,11 @@ def _normalize_paragraph(para: str) -> tuple[str, list[str]]:
     # Preserve a unary minus in the fingerprint, without adding a
     # shared keyword to every cold reading or splitting hyphenated IDs.
     if "-" in no_times or "−" in no_times:
-        signed = re.sub(r"(?<!\w)[-−](?=\d)", " eksi ", no_times)
-        if signed != no_times:
-            return " ".join(_RE_WORD.findall(signed)), words
+        # Check the left boundary before dropping dates (Ocak 2025-2026).
+        # Underscores can mark emphasis, but 10%-20% and 10°-20° are ranges.
+        signed = re.sub(r"(?<![^\W_])(?<!\d[%°])[-−](?=\d)", " eksi ", no_labels)
+        if signed != no_labels:
+            return " ".join(_RE_WORD.findall(_RE_DATE_TIME.sub(" ", signed))), words
     return " ".join(words), words
 
 
