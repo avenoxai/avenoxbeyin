@@ -399,6 +399,17 @@ class SearchTest(unittest.TestCase):
                     self.assertIn("2026-12-03 toplantı onaylandı", found["text"])
                     self.assertNotIn("2026-03-12", found["text"])
 
+    def test_a_day_written_in_words_scores_like_its_numeric_spelling_in_excerpts(self):
+        start = "2026-12-03 arşiv taraması. 2026-03-12 eski teklif."
+        meeting = "3 Aralık 2026 toplantı balkon korkuluğu için Kamil ustayla anlaşıldı."
+        self.write("takvim.md", start + "\n" + LONG + "\n" + meeting)
+        for day in ("2026-12-03", "03.12.2026"):
+            for mode in ({"list_mode": True}, {"budget_chars": 900}):
+                with self.subTest(day=day, mode=mode):
+                    found = self.store.retrieve(day + " toplantı balkon korkuluğu", explicit=True, **mode)["records"][0]
+                    self.assertIn(meeting, found["text"])
+                    self.assertNotIn("arşiv taraması", found["text"])
+
     def test_day_after_a_hyphen_in_the_file_name(self):
         self.write("Toplantı-2026-12-03.md", "Korkuluklar takılacak.")
         self.write("Rapor-04.12.2026.md", "Korkuluklar takılacak.")
