@@ -165,6 +165,35 @@ hook.run_installed()"""), encoding='utf-8')
             self.assertIn('irrigation valve opens', found[0][0])
         self.assertGreater(other_form, 0)  # some size between the two rooms must have been met
 
+    def test_left_cut_inside_a_number_keeps_the_other_match_for_the_next_turn(self):
+        self.dedupe('on')
+        prompt = 'irrigation valve dawn opens weekdays packaging carton tape'
+        # At 1001 characters the query-centered cut starts at the last digit of 12345.
+        first = ('12345 contains common unit markings ' + 'standard unit markings ' * 13
+                 + 'irrigation valve dawn opens weekdays ' + 'with maintenance instructions ' * 16)
+        second = 'Assembly instructions: packaging carton tape ' + 'keep carton sealed until arrival. ' * 20
+        self.save(first + '\n\n' + second)
+        store = runtime.MemoryStore(self.state, self.vault)
+        self.addCleanup(store.close)
+        payload = {'session_id': 'pack', 'prompt': prompt}
+
+        def deliver():
+            lookup = hook._prompt_lookup(store, 'claude', payload, prompt, None, 1001, '', cache=False)
+            turn = hook.prompt_context(store, 'claude', payload, 1001, lookup=lookup, session='s',
+                                       dedupe_enabled=True)
+            records = turn.delivered['records']
+            dedupe.record_delivered(self.state, 'claude', payload['session_id'], records,
+                                    passages=dedupe.passages_of(lookup[1]))
+            return [r['text'] for r in records]
+
+        clipped, = deliver()
+        self.assertTrue(clipped.startswith('5 contains '))
+        self.assertTrue(clipped.endswith(runtime.CONTEXT_MARKER))
+        self.assertNotIn('packaging carton tape', clipped)
+        other, = deliver()
+        self.assertIn('packaging carton tape', other)
+        self.assertEqual(deliver(), [])
+
     def ask_depot(self, session, prompt):
         text = self.turn(prompt, session)
         return 'gate three' in text, 'nine to five' in text

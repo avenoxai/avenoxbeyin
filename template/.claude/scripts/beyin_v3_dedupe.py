@@ -115,11 +115,16 @@ def _exact(record):
 
 def _contains_passage(text, part, *, clipped=False):
     """A match must not split a run of decimal digits, except at an explicit cut."""
+    if not part:
+        return False
+    if clipped:
+        # _clip_to centers the query, so either end can fall inside a number.
+        return part in text
     pos = text.find(part)
-    while pos >= 0 and part:
+    while pos >= 0:
         end = pos + len(part)
         left = pos > 0 and part[0].isdecimal() and text[pos - 1].isdecimal()
-        right = not clipped and end < len(text) and part[-1].isdecimal() and text[end].isdecimal()
+        right = end < len(text) and part[-1].isdecimal() and text[end].isdecimal()
         if not left and not right:
             return True
         pos = text.find(part, pos + 1)
