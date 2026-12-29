@@ -126,6 +126,33 @@ class QuestionTest(SearchCase):
                 context = self.store.context_for('claude', query, strict=True)
                 self.assertEqual([record['source'] for record in context['records']], expected)
 
+    def test_strict_exclude_and_keep_match_turkish_dotted_i_folders(self):
+        self.ingest('upper-i', 'Quartz rollback amber switch.', 'İçerik/taslak.md')
+        self.ingest('dotless-i', 'Quartz rollback violet switch.', 'kız/not.md')
+        self.ingest('kept-i', 'Quartz rollback cobalt switch.', 'proj/İstanbul Arşivi/Kurallar.md')
+        (self.store.state_dir / 'retrieval.json').write_text(json.dumps({
+            'strict_exclude': ['içerik/', 'kiz/', 'proj/'],
+            'strict_keep': ['proj/istanbul arşivi/'],
+        }, ensure_ascii=False), encoding='utf-8')
+        # strict_exclude 'içerik/' hides 'İçerik/', strict_keep 'proj/istanbul arşivi/' keeps 'proj/İstanbul Arşivi/',
+        # while 'kiz/' does not hide Turkish dotless-i 'kız/'.
+        found = self.sources('quartz rollback switch', strict=True)
+        self.assertNotIn('İçerik/taslak.md', found)
+        self.assertIn('proj/İstanbul Arşivi/Kurallar.md', found)
+        self.assertIn('kız/not.md', found)
+
+    def test_a_folder_is_left_out_as_a_turkish_reader_spells_it(self):
+        folders = ('Işık', 'IŞIK ARŞİVİ', unicodedata.normalize('NFD', 'İş Planı'))
+        for number, folder in enumerate(folders):
+            self.ingest(f'n{number}', f'Quartz rollback amber switch {number}.', f'{folder}/not.md')
+        query = 'quartz rollback switch'
+        for excluded, kept, left in (((), (), folders), (('ışık/',), (), folders[1:]), (('ışık arşivi/',), (), folders[:1] + folders[2:]),
+                                     (('İŞ PLANI/',), (), folders[:2]),
+                                     (('ışık',), ('ışık/not.md',), folders[:1] + folders[2:])):
+            with self.subTest(excluded=excluded, kept=kept):
+                self.config.write_text(json.dumps({'strict_exclude': excluded, 'strict_keep': kept}), encoding='utf-8')
+                self.assertEqual(sorted(self.sources(query, strict=True)), sorted(f'{folder}/not.md' for folder in left))
+
     def test_explicit_and_automatic_search(self):
         for query in ('is the budget approved', 'screenshot problem and deploy calendar'):
             self.assertIn('daily/2026-09-11.md', self.sources(query))

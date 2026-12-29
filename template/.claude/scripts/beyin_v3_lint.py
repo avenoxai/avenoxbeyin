@@ -12,6 +12,7 @@ import time
 import unicodedata
 import urllib.parse
 
+from beyin_v3 import _scope_key
 from beyin_v3_index import dir_key, turkish_order
 from beyin_v3_source_paths import EXCLUDED_DIRS as EXCLUDED_DIR_NAMES, EXCLUDED_FILES as EXCLUDED_FILE_NAMES, stamped_copy
 try:
@@ -55,9 +56,7 @@ NOTE_READ_MAX_BYTES = 32 * 1024 * 1024
 
 
 def _norm_key(text):
-    if not isinstance(text, str):
-        return ""
-    return unicodedata.normalize("NFC", text.replace("\\", "/")).strip().casefold()
+    return _scope_key(text).strip() if isinstance(text, str) else ""
 
 
 def _inline_code_candidates(line):
@@ -363,7 +362,7 @@ def build_vault_index(vault_root):
         names = defaultdict(list)
         for path in paths:
             names[_norm_key(Path(path).stem)].append(path)
-        index[prefix + "by_rel"] = {_norm_key(path): path for path in paths}
+        index[prefix + "by_rel"] = {key(path): path for key in (str, _norm_key) for path in paths}  # İş.md beside iş.md
         index[prefix + "by_basename"] = dict(names)
         index[prefix + "attachments"] = dict(files)
 
@@ -510,7 +509,7 @@ def lint_vault(vault_root, folder=None, *, state=None):
         return {"source": source, "line": link["line"],
                 "target": link["file_target"][:MAX_RAW_LINK_CHARS], **details}
 
-    for source in visible.values():
+    for source in dict.fromkeys(visible.values()):
         try:
             content = (vault_root / source).read_text(encoding="utf-8-sig")
         except (OSError, UnicodeError):

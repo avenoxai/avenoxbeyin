@@ -378,6 +378,26 @@ class InstalledReportTest(InstalledCase):
         cli('mutation-queue', '--dismiss', records[0]['mutation_id'])
         self.assertIn('Her şey yolunda', cli('doctor', '--human').splitlines()[0])
 
+    def test_installed_goal_and_jev_commands_preserve_payload_in_human_mode(self):
+        self.beyin_json('preferences', '--session-goal', 'on')
+        self.beyin_json('sync')
+        human_goal = self.beyin('goal', '--harness', 'claude', '--session', 's1', '--set', 'Release v3.44', '--human')
+        parsed = json.loads(human_goal)
+        self.assertEqual(parsed, {'goals': ['Release v3.44']})
+        self.assertNotIn('İşlem sonucu: tamamlandı', human_goal)
+        read_goal = self.beyin('goal', '--harness', 'claude', '--session', 's1', '--human')
+        self.assertEqual(json.loads(read_goal), {'goals': ['Release v3.44']})
+        entry = load_entry()
+        for cmd, payload in (
+            ('jev-review', {'verdict': 'reject', 'reason': 'missing evidence'}),
+            ('jev-answer', {'verdict': 'unsupported', 'claims': []}),
+            ('jev-memory', {'verdict': 'keep', 'score': 0.9}),
+        ):
+            with self.subTest(command=cmd):
+                self.assertEqual(json.loads(entry.human_result(payload, cmd)), payload)
+        # Negative control: commands with a Turkish text form keep rendering prose.
+        self.assertIn('Eşitleme', entry.human_result({'status': 'succeeded', 'indexed': 1}, 'sync'))
+
 class LastCheckTimeTest(unittest.TestCase):
     @unittest.skipUnless(hasattr(time, 'tzset'), 'TZ selects the process zone on POSIX only')
     def test_the_last_update_check_is_shown_in_local_time(self):

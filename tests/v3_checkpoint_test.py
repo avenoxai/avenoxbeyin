@@ -1,6 +1,7 @@
 """Unit tests for unified session checkpoint handoff (Issue #767)."""
 import unittest
 import tempfile
+import unicodedata
 import hashlib
 import json
 import re
@@ -1447,6 +1448,53 @@ class CheckpointTest(CheckpointFixture):
                     harness='claude', session='s')
                 self.assertEqual(result['steps']['receipt'], 'succeeded')
                 self.assertEqual(('SÖZ ' + name) in self.last.read_text(encoding='utf-8'), open_, result)
+
+    def test_private_and_excluded_refs_with_turkish_dotted_i_withhold_checkpoint_text(self):
+        (self.vault / 'notes').mkdir(exist_ok=True)
+        (self.vault / 'notes' / 'İlaçlar.md').write_text('---\nvisibility: private\n---\n# İlaçlar\nGizli.\n', encoding='utf-8')
+        (self.vault / 'notes' / 'istanbul-alt.md').write_text('---\nvisibility: private\n---\n# Alt\nGizli.\n', encoding='utf-8')
+        (self.vault / 'notes' / 'kır.md').write_text('---\nvisibility: private\n---\n# Kır\nGizli.\n', encoding='utf-8')
+        (self.vault / 'notes' / 'kir.md').write_text('# Kir\nAçık not.\n', encoding='utf-8')
+        (self.vault / 'Günlük').mkdir(exist_ok=True)
+        (self.vault / 'Günlük' / 'İstanbul.md').write_text('# İstanbul\nGünlük notu.\n', encoding='utf-8')
+        (self.state / 'index.json').write_text(json.dumps({'schema': 1, 'excluded_dirs': ['Günlük']}), encoding='utf-8')
+        for idx, ref in enumerate(('[[ilaçlar]]', '[[istanbul]]', '[[İstanbul-Alt]]', '[[notes/ilaçlar]]',
+                                   'notes/ilaçlar.md', '[[günlük/istanbul]]')):
+            with self.subTest(ref=ref):
+                canary = f'TURKISH_PRIVACY_CANARY_{idx}'
+                result = self.save({
+                    'card': {'label': 'Gizli', 'body': canary},
+                    'threads': [{'heading': 'Gizli', 'next_step': canary}],
+                    'chat_trace': canary,
+                    'learn': [{'candidate': canary}],
+                    'receipt': {'event_id': f'tr-priv-{idx}', 'summary': 'Bitti.', 'refs': [ref]},
+                }, harness='claude', session=f'tr-s-{idx}')
+                self.assertEqual(result['steps']['card']['status'], 'needs_attention')
+                self.assertEqual(result['steps']['threads']['status'], 'needs_attention')
+                self.assertEqual(result['steps']['chat_trace']['status'], 'needs_attention')
+                self.assertEqual(result['steps']['learn']['status'], 'error')
+                self.assertNotIn(canary, self.card_text())
+        # Negative control: dotless ı stays distinct from dotted i ([[kir]] does not match private notes/kır.md).
+        ok = self.save({
+            'card': {'label': 'Acik', 'body': 'OPEN_KIR_CANARY'},
+            'receipt': {'event_id': 'tr-open-kir', 'summary': 'Bitti.', 'refs': ['[[kir]]']},
+        }, harness='claude', session='tr-open')
+        self.assertEqual(ok['steps']['card'], 'written')
+        self.assertIn('OPEN_KIR_CANARY', self.card_text())
+
+    def test_any_spelling_of_a_private_note_is_withheld_and_its_dotless_twin_is_not(self):
+        from beyin_v3_checkpoint import _withheld_refs
+        vault = self.vault.resolve()
+        (vault / 'notes').mkdir(exist_ok=True)
+        for name in ('Sınav', 'İlaç', 'kır'):
+            (vault / f'notes/{name}.md').write_text('---\nvisibility: private\n---\nGizli.\n', encoding='utf-8')
+        (vault / 'proje').mkdir()
+        (vault / 'proje/kir.md').write_text('Açık.\n', encoding='utf-8')
+        withheld = ['[[SINAV]]', '[[sınav]]', '[[sinav#Konu|not]]', '[[notes/SINAV]]', 'notes/SINAV.md', './notes/sınav.md',
+                    'notes/sınav', str(vault / 'notes/sınav.md'), unicodedata.normalize('NFD', '[[İLAÇ]]'), '[[ILAÇ]]',
+                    'NOTES/ilaç.md', '[[kır]]']
+        shown = ['[[kir]]', '[[Kir]]', 'proje/kir.md', '[[yok]]', 'notes/kir-yok.md', 'https://ornek.com/kır']
+        self.assertEqual(_withheld_refs(vault, self.state, withheld + shown), withheld)
 
     def test_quickstart_checkpoint_example(self):
         quickstart = Path(__file__).resolve().parents[1] / "docs" / "v3" / "QUICKSTART.md"

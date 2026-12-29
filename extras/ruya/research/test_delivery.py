@@ -1089,4 +1089,28 @@ class Delivery(DeliveryFixture):
             result=q.respond(self.c,self.v,self.h,'answer',ident,'duzenle','Yalnız ilk deneme')
         self.assertEqual(result['state'],'edited')
 
+    def test_turkish_dotted_and_dotless_i_note_aliases_detect_conflicts(self):
+        cases = (
+            ('İstanbul.md', 'istanbul takvimi ertelendi.'),
+            ('iletişim.md', 'İletişim kanalı ertelendi.'),
+            ('Sınav-Planı.md', 'SINAV-PLANI ERTELENDİ.'),
+        )
+        for idx, (filename, update) in enumerate(cases):
+            with self.subTest(filename=filename):
+                self.rest()
+                src = self.note(f'knowledge/{filename}', f'Kayıt numarası {idx} denemesi iyi sonuç verdi.')
+                self.refs['s'] = dict(path=f'knowledge/{filename}', text=src.read_text('utf8'),
+                                      start=1, end=1, source_hash=q.digest(src.read_bytes()))
+                self.card.update(target=f'Mercek ayarı {idx}')
+                self.k = self.publish()['ids'][0]
+                daily = self.note(f'daily/2026-12-1{idx}.md', 'Bahçe sulaması tamamlandı.')
+                self.assertEqual(self.inspect()['reason'], 'fresh')
+                daily.write_text(update, encoding='utf8')
+                self.assertEqual(self.inspect()['reason'], 'overlap')
+                self.assertNotIn(f'Mercek ayarı {idx}', self.call())
+                with self.assertRaisesRegex(ValueError, 'stale'):
+                    self.answer('uygula')
+                daily.unlink()
+                src.unlink()
+
 if __name__=='__main__':unittest.main()

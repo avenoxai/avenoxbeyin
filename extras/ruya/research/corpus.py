@@ -1820,8 +1820,9 @@ class Corpus(Permissions):
         name = canonical(Path(link).name).removesuffix(".md")
         # The dot of "26.12 toplantısı" starts no extension: a note titled "26" is not meant.
         title = Path(link).stem if FILE_SUFFIX.fullmatch(Path(link).suffix.casefold()) else Path(link).name
-        rows = list(self.db.execute("SELECT * FROM docs WHERE fold(title)=fold(?) OR fold(path) LIKE ?",
-                                    (title, "%/" + name + ".md")))
+        suffix = "/" + name + ".md"
+        rows = list(self.db.execute("SELECT * FROM docs WHERE fold(title)=fold(?) OR substr(fold(path), ?)=?",
+                                    (title, -len(suffix), suffix)))
         # The file of that name is meant, not another note with the same title.
         return [row for row in rows if canonical(Path(row["path"]).stem) == name] or rows
 
