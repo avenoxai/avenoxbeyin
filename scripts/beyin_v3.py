@@ -72,6 +72,12 @@ def default_state(vault: Path) -> Path:
     return base / "beyin-v3" / key
 
 
+REQUEST_FOLDER = ".beyin-note-write"
+# The second half is for a session that read the guide of 3.44.0 or older, whose one command removes the file
+# itself between the change and its receipt.
+REQUEST_REMOVED = "removed by Beyin; if your rm failed, run the rest of the command"
+REQUEST_GONE_HINT = ("Başarıyla biten komut istek dosyasını kendisi kaldırır. Bu istek nota, göreve ya da kayda yazılmış mı, "
+                     "önce ona bakın; yazılmadıysa dosyayı yeniden oluşturup komutu yeniden çalıştırın.")
 SOURCE_WRITE_COMMANDS = ("note-create", "note-edit", "homepage-create", "task-create", "task-update")
 WRITE_LOG_ENV = {
     "claude": "CLAUDE_CODE_SESSION_ID",
@@ -1813,6 +1819,8 @@ def reading_input(name):
         yield
     except (OSError, ValueError, RecursionError) as exc:
         exc.beyin_file, exc.beyin_input = str(name), True
+        if isinstance(exc, FileNotFoundError) and Path(name).parent.name == REQUEST_FOLDER:
+            exc.beyin_hint = REQUEST_GONE_HINT
         raise
 
 
@@ -1867,6 +1875,22 @@ def _outside_inputs(args, receipt_flags):
         summary = args.text is not None or args.file is not None
         if args.action == "write" or (args.action == "backfill" and summary and not (args.show or args.skip)):
             return {"--file": "trace"} if args.file is not None else {}
+    return None
+
+
+def own_request(args, receipt_flags, vault):
+    """(path, identity) of the --file request of a command that writes it into the vault, when it is a plain .json
+    file directly in the vault's own request folder. None for a link, a backup or a file kept anywhere else."""
+    if (_outside_inputs(args, receipt_flags) or {}).get("--file") != "json":
+        return None
+    path, folder = Path(args.file or "-"), vault / REQUEST_FOLDER
+    try:
+        info = path.lstat()
+        if (path.suffix == ".json" and stat.S_ISREG(info.st_mode) and folder.resolve() == folder
+                and os.path.samefile(path.parent, folder)):
+            return path, (info.st_ino, info.st_size, info.st_mtime_ns)
+    except (OSError, RuntimeError, ValueError):
+        pass
     return None
 
 
@@ -2693,6 +2717,7 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
         if os.path.exists(state / "memory.sqlite3-journal"):
             from beyin_v3_hook_done import recover_index
             recover_index(state)
+        request = own_request(args, receipt_flags, vault)
         # Before any index, engine or queue is opened; after the bytecode switch, since it imports modules.
         # The local web page is the owner's own door, like Yakala: it passes outside_check=False.
         inputs, policy = refuse_outside_secret(args, receipt_flags, vault, state) if outside_check else ({}, None)
@@ -4235,6 +4260,15 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             exit_code = 2
         if rebuilt:
             result["index_rebuilt"] = rebuilt
+        # Its content is in the vault now. An agent that deletes the file itself makes the client ask the user every
+        # time. A checkpoint with a failed step is sent again; a file saved again meanwhile is another request.
+        if (request and (args.command != "checkpoint" or result["status"] == "succeeded")
+                and request == own_request(args, receipt_flags, vault)):
+            try:
+                request[0].unlink()
+                result["request_file"] = REQUEST_REMOVED
+            except OSError:
+                pass  # held open or a read-only folder: the write itself succeeded
         if return_result:
             return result, exit_code
         if (args.command == "recap" and "daily_summary" in result or args.command == "journey") and args.human and not args.json:

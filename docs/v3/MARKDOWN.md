@@ -224,6 +224,8 @@ JSON
 - Not bu arada değiştiyse komut `conflict` ile durur. Yeniden oku ve değişikliği yeni metne göre hazırla.
 - `old` notta tam bir kez geçmelidir. Boş dosyaya yazmak için tek düzenlemede `"old": ""` kullan.
 - Eski hali `.beyin-note-write/backups/` altına yedeklenir. Klasörü Git'e ve bulut eşitlemesine koyma.
+- `.beyin-note-write/` içine yazıp `--file` ile verdiğin `.json` isteği, komut başarıyla bitince silinir. Çakışmada, hatada ve
+  `--dry-run` ile kalır. Bu, isteği kasaya yazan bütün komutlarda böyledir; başka yerdeki dosyana dokunulmaz.
 - Cevapta `write_occurred: true` olan bir hata, dosyanın değiştiğini ama sonraki bir adımın bittiğinin doğrulanamadığını
   söyler. Tekrar denemeden önce notu oku ve `sync` çalıştır.
 - `note-read` ve `note-edit`, `tasks/`, `receipts/`, `daily/v3/` ve `knowledge/v3/` altında çalışmaz. Buradaki bir
