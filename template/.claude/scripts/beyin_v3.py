@@ -1063,6 +1063,8 @@ _VOWEL_LOSS = {
     "ismi": "isim", "ismin": "isim", "isme": "isim", "akli": "akil", "aklin": "akil",
     "akla": "akil", "agzi": "agiz", "agzin": "agiz", "agza": "agiz", "oglu": "ogul",
     "oglun": "ogul", "omru": "omur", "omrun": "omur", "emri": "emir", "emrin": "emir",
+    "izni": "izin", "iznin": "izin", "iznim": "izin", "izne": "izin", "hacm": "hacim", "nakl": "nakil",
+    "vakf": "vakif", "kesf": "kesif", "omzu": "omuz", "omzun": "omuz", "omzum": "omuz", "omza": "omuz",
 }
 # Only the suffix distinguishes devri from devre and devrim.
 _VOWEL_LOSS_AFTER = {
@@ -1882,6 +1884,20 @@ def stored_record(payload):
     return record
 
 
+def _stored_spelling(root, relative):
+    """`relative` as the disk spells it. A name from macOS can hold `ş` as two characters; a person or an agent
+    types one, and only macOS opens the file for both. Unchanged when there is no such name, or two that look the same."""
+    found = root
+    try:
+        for part in relative.split("/"):
+            form = unicodedata.normalize("NFC", part)
+            name, = (name for name in os.listdir(found) if unicodedata.normalize("NFC", name) == form)
+            found = found / name
+    except (OSError, ValueError):
+        return relative
+    return found.relative_to(root).as_posix()
+
+
 class MemoryStore:
     def __init__(self, state_dir, vault_root, read_only=False, busy_timeout=10):
         self.read_only = bool(read_only)
@@ -2056,6 +2072,8 @@ class MemoryStore:
         if target is None:
             target = path.resolve()
         if not target.is_relative_to(self.vault_root) or not target.is_file():
+            if not relative.isascii() and (stored := _stored_spelling(self.vault_root, relative)) != relative:
+                return self._source(stored)
             raise ValueError("source missing or outside vault")
         if inside_nested_checkout(self.vault_root, target):
             raise ValueError("source belongs to a nested Git repository")
@@ -2740,7 +2758,7 @@ _TAG_LINE = _pattern(r"#[^\s#]+(?:\s+#[^\s#]+)*")
 
 def _naming_lines(text):
     """Stripped lines of a note body that can name it: not blank, not only tags."""
-    for line in text.splitlines():
+    for line in text.removeprefix('\ufeff').splitlines():  # a note without a header keeps the BOM of its file
         line = line.strip()
         if line and not _TAG_LINE.fullmatch(line):
             yield line

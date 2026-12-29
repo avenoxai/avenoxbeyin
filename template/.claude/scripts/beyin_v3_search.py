@@ -98,7 +98,7 @@ _TITLE_ALSO = {"doktor": "dr", "avukat": "av", "profesor": "prof"}
 # zammı is zam and reddi ret, in a vault that writes only the other one.
 _DOUBLED = {"zamm": "zam", "zam": "zamm", "redd": "ret", "ret": "redd"}
 # hakkım is hak, hattı hat and hissi his. Not hatta, hisse and hakkında; and Hakkı is a man too, so only for a command.
-_DOUBLED_ENDING = re.compile(r"\b(hakk(?=i(?!n?m?da))|hatt(?=i)|hiss(?=i)|sirr(?=i))")
+_DOUBLED_ENDING = re.compile(r"\b(hakk(?=i(?!n?m?(?:iz)?da(?!n)))|hatt(?=i)|hiss(?=i)|sirr(?=i))")
 _ASKS = frozenset(map(_stem, "kim kimdi kimin kime kac kaca kacta kacti kadar kadardi zaman zamandi nerede nere nereye lira tl kisi".split()))
 _ASKED_OF = re.compile(r"\b(?:numarasi|telefonu|adresi|maili|ibani|\w+[iu]yor)\b")
 # A name of nothing but these says no more than a folder does; every project has its Kurallar.md (#811).
@@ -112,7 +112,7 @@ _REMEMBERED = re.compile(r"\b(?!(?:artik|plastik|klasik|otomatik|grafik|pratik|e
 INDEX = "search.sqlite3"
 # Another way to read words is another index: the version holds what this release makes of a few. Not the Unicode
 # version: with two Pythons on one computer each would build the index of the other again.
-_PROBE = "Kütüphanesindeki notlarımızı güncellediler, kutudakini; running tests İstanbul ŞEHİR 2026 kurulmalı D-68 2026_481 2026-12-03 3 ocakta lab 4 plan-2026-11-04"
+_PROBE = "Kütüphanesindeki notlarımızı güncellediler, kutudakini; running tests İstanbul ŞEHİR 2026 kurulmalı D-68 2026_481 2026-12-03 3 ocakta lab 4 plan-2026-11-04 izni"
 PASSAGE = 900  # characters
 TEXT_CHARS = 3_600_000  # leading text of a note that is searched
 BITS = 13  # a passage is note << BITS | its number
@@ -409,6 +409,7 @@ def rank(db, words, level, long=False, light=frozenset(), meant={}, aside=frozen
         return any(found for _, found in rows)
     subject = words.keys() - light - aside
     for word in sorted(words, key=lambda word: (-len(word), word)):
+        ask(word, [name for name in words[word][-1] if name.startswith("=")])  # beside the others, never instead of them
         if (not any(ask(word, sorted(spellings)) for spellings in words[word])
                 and len(fixes) < 12 and 5 <= len(word) <= 24 and word.isalpha()):
             fixes[word] = [near for near in _spelled(db, word, level) if near not in words]
@@ -448,7 +449,8 @@ def rank(db, words, level, long=False, light=frozenset(), meant={}, aside=frozen
     return list(best.values()), fixes, weights
 
 
-_ROOTS_IN_M = ("kalem", "ekim", "ilim")  # a pen is not my castle
+_ROOTS_IN_M = ("kalem", "ekim", "ilim", "izin", "hacim")  # a pen is not my castle, nor leave your trace
+_MINE = frozenset("annem babam anneannem babaannem ablam abim halam teyzem dedem ninem yengem amcam dayim kocam esim hocam arabam evim".split())
 
 
 def _without_my(stem, name=False):
@@ -475,6 +477,9 @@ def _question(query, project, automatic):
     words = {term: [{term, second.get(term, (term,))[0], _TITLE_ALSO.get(term, term)},
                     {_short_root(term), mine and _without_my(term), _DOUBLED.get(term), term in doubled and term[:-1]}
                     - own - {None, False}] for term in terms}
+    # Selman'ın is not "my Selma" in a vault that knows a Selman, though many people write Annem'in.
+    for term in {_stem(name) for name in re.findall(r"\b[a-z]{3,30}(?=['’][a-z])", _fold(query))} & words.keys() - _MINE:
+        words[term].append(set())
     grouped = _grouped_numbers(query)
     for term in terms:  # a note writes 18.500, a question 18500
         if re.fullmatch(r"[\d.]+", term):
@@ -484,6 +489,10 @@ def _question(query, project, automatic):
     for label in _folded_identifiers(_fold(query)):
         for word in {label.partition(":")[0], label.replace(":", "")} & words.keys():  # lab 4, or lab4 as one word
             words[word][0].add(label)
+    # Asked for kira, a command also finds the note called Kiram. But Ece'nin is not Ecem's.
+    for word in () if automatic else re.findall(r"\b[a-z]{3,30}[aeiou]\b(?!['’])", _fold(query)):
+        if _stem(word) in words and word + "m" not in _ROOTS_IN_M:
+            words[_stem(word)][-1].add(_whole(word + "m"))
     # The project was chosen by its name: all its notes hold that, so it says nothing about any of them.
     return {word: words[word] for word in words if word not in own}, own & terms, set(_link_topic(query, terms)[1]), second
 

@@ -58,6 +58,18 @@ class SearchTest(unittest.TestCase):
         for prompt in ("tamam, devam", "teşekkürler", "bana bir python fonksiyonu yaz"):
             self.assertEqual(self.ids(prompt), [])
 
+    def test_a_command_that_asks_for_rent_finds_the_note_called_my_rent(self):
+        for name, text in {"Kiram": "Her ay 18.500 TL, Nurten Hanım'a.", "Arabam": "Clio, 2019.", "servis": "Araba servisi: Yılmaz Oto.",
+                           "Kaskom": "Allianz.", "poliçe": "Kaskom martta bitiyor.", "Senem": "0533 111 22 33.",
+                           "gelir": "Toplam kazanç 640.000 TL.", "Bütçem": "Aylık 42.000 TL."}.items():
+            self.write(name + ".md", text)
+        for query, wanted in {"kira ne kadar": ["Kiram"], "bütçe": ["Bütçem"], "araba": ["servis", "Arabam"],
+                              "kasko": ["Kaskom", "poliçe"], "ev-kira": ["Kiram"], "Sene'nin telefonu": []}.items():
+            with self.subTest(query=query):
+                self.assertEqual(self.ids(query, False), wanted)
+        self.assertEqual(self.ids("bu sene kazanç", False)[0], "gelir")
+        self.assertEqual(self.ids("kira ne kadar"), [])
+
     def test_a_request_not_to_use_my_notes_applies_only_to_this_automatic_turn(self):
         from beyin_v3_hook_main import prompt_context
         self.write("sergi.md", "Mavi Çınar sergisi cuma günü. Mavi Çınar sergisi daveti için baskı ücreti 2300 lira.")
@@ -106,6 +118,24 @@ class SearchTest(unittest.TestCase):
         self.write("Ek.md", "Sözleşmenin eki.")
         self.write("daily/2026-10-02.md", "Ekim planı yapıldı.")
         self.assertEqual((self.ids("ekim"), self.ids("ekim", False)), ([], ["daily/2026-10-02"]))
+        self.write("İz.md", "Karda ayı gördük.")
+        self.write("Hacı.md", "Emlakçı, 0533 000 11 22.")
+        for query in ("iznim ne kadar", "izin", "hacmi ne kadar"):  # my leave is no trace, and a volume no Hacı
+            with self.subTest(query=query):
+                self.assertEqual((self.ids(query), self.ids(query, False)), ([], []))
+
+    def test_a_diary_line_with_a_name_does_not_bring_a_shorter_name(self):
+        for name, text in {"Selma": "Terzi, 0544 222 33 44.", "Ece": "Mimar, 0533 111 22 33.", "Anne": "0505 123 12 12.",
+                           "Babaanne": "İlacı 21.00'de.", "Ev": "Aidatı 900 TL.", "Kira": "18.500 TL.",
+                           "daily/2026-12-10": "Selman aradı. Ecem ile yemek. Annem, babaannem geldi. Evim soğuk. Kiramı yatırdım."}.items():
+            self.write(name + ".md", text)
+        for query in ("Selman'ın telefonu", "Ecem’in numarası kaç"):
+            with self.subTest(query=query):
+                self.assertEqual((self.ids(query), self.ids(query, False)), ([], ["daily/2026-12-10"]))
+        for query, wanted in {"Selma'nın telefonu": "Selma", "Annem'in telefonu": "Anne", "Babaannem'in ilacı ne": "Babaanne",
+                              "Evim'in aidatı ne kadar": "Ev", "'kiram' ne kadar": "Kira"}.items():
+            with self.subTest(query=query):
+                self.assertEqual(self.ids(query), [wanted])
 
     def test_private_notes_need_the_private_audience(self):
         for strict in (True, False):
@@ -120,10 +150,10 @@ class SearchTest(unittest.TestCase):
             for strict in (True, False):
                 with self.subTest(query=query, strict=strict):
                     self.assertEqual(self.ids(query, strict), [wanted])
-        for query, wanted in {"hakkım": "izin", "hattı": "otobus", "hissi": "roman"}.items():
+        for query, wanted in {"hakkım": "izin", "hakkımız": "izin", "hakkımızdan": "izin", "hattı": "otobus", "hissi": "roman"}.items():
             with self.subTest(query=query):
                 self.assertEqual((self.ids(query, False), self.ids(query)), ([wanted], []))
-        for query in ("hatta", "hisse", "hakkında"):  # other words than hat, his and hak
+        for query in ("hatta", "hisse", "hakkında", "hakkımızda yazısı", "Hakkınızda"):  # other words than hat, his and hak
             with self.subTest(query=query):
                 self.assertEqual(self.ids(query, False), [])
         self.write("Zam.md", "Kira için Temmuz tablosu.")
@@ -688,10 +718,12 @@ class SearchTest(unittest.TestCase):
             ("nişan", "Nişan 21 Eylül, salon 300 kişilik.", "nişan ne zaman", "nişana kaç kişi geliyor", "nişanım"),
             ("Web sitesi", "Alan adı mart ayında yenilenecek.", "Web sitesi notunu göster", "web sitesi notumu aç", "?Web sitesi notumu aç"),
             ("Test planı", "Önce giriş, sonra ödeme.", "Test planı notumu aç", "Test planı dosyasını aç"),
+            ("KVKK metni", "Avukat onayladı.", "KVKK notunu göster", "KVKK notuna bak", "KVKK notunda ne yazıyor", "KVKK dosyasından özetle"),
             ("Ekran kartı", "RTX olanı 32 bin liraydı.", "Ekran kartı notunu göster"),
             ("Genel notlar", "Ufak tefek şeyler.", "Genel notlar notunu göster"),
             ("Toplantı notları", "Notlar ve fikirler, notlar ve fikirler burada."),
-            ("Fikirler", "Balkona limon ağacı.", "Fikirler notumu aç", "?Fikirler notumu aç"),
+            ("Fikirler", "Balkona limon ağacı.", "Fikirler notumu aç", "?Fikirler notumu aç", "Fikirler notuna bak",
+             "?Fikirler notuna bak", "fikirler notumda ne var", "Fikirler notunda ne yazıyordu", "Fikirler notumda ne yazıyor", "Fikirler dosyasına bakar mısın"),
             ("2025-733 Esas", "Kiracı tahliye, Rıza Bey.", "2025/733", "2025-733", "?2025/733 dosyası ne durumda"),
             ("2025_812 icra", "Alacaklı banka.", "2025/812 kimin"),
             ("2025-944-kat-ihtari", "Yönetici aradı.", "2025/944", "?2025/944 dosyası ne durumda"),

@@ -277,6 +277,9 @@ def _checked_source(engine, source):
 def source_path(engine, source):
     """Resolve aliases by file identity. Recheck the stored spelling against all exclusions."""
     path = _checked_source(engine, source)
+    if not os.path.lexists(path):
+        with suppress(ValueError):  # the store also finds a name in the other Unicode form
+            path = engine.root / engine.store._source(source)
     cursor = engine.root
     info = None
     for part in path.relative_to(engine.root).parts:
