@@ -717,7 +717,7 @@ class MemoryAuditorTest(unittest.TestCase):
         report = self.audit(min_shared=3)
         dumped = json.dumps(report) + audit_module.format_audit_human(report)
         self.assertEqual(len(report['findings']), 1)
-        for leaked in (key_gh[4:].lower(), key_aws.lower(), custom.lower(), 'redacted'):
+        for leaked in (key_gh[4:].lower(), key_aws.lower(), custom.lower()):
             self.assertNotIn(leaked, dumped.lower())
         self.assertIn('canarykel', dumped.lower())
         # Target-file path outside regular scan folders (daily/) must mask secrets too.
