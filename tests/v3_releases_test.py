@@ -138,6 +138,22 @@ class ReleasesTest(ProductCase):
             with self.assertRaisesRegex(releases.ReleaseError, '^network_unavailable$'):
                 releases.request_bytes(releases.OFFICIAL, 1024)
 
+    def test_http_client_exceptions_are_sanitized_and_record_backoff(self):
+        import http.client
+        with patch.object(releases.urllib.request, 'build_opener') as builder:
+            opener = builder.return_value.open
+            for exc in (http.client.IncompleteRead(b'PARTIAL'), http.client.BadStatusLine('BAD')):
+                with self.subTest(exc=type(exc).__name__):
+                    opener.side_effect = exc
+                    with self.assertRaisesRegex(releases.ReleaseError, '^network_unavailable$'):
+                        releases.request_bytes(releases.OFFICIAL, 65536)
+            opener.side_effect = http.client.IncompleteRead(b'PARTIAL')
+            releases.refresh(self.state, now=1000)
+        cached = releases.cache(self.state)
+        self.assertEqual(cached['failures'], 1)
+        self.assertEqual(cached['last_error_code'], 'network_unavailable')
+        self.assertGreater(cached['next_check_at'], 1000)
+
     def test_304_preserves_release_and_renews_cadence(self):
         self.seed_cache()
         with patch.object(releases, 'fetch_metadata', return_value=(None, '"synthetic-etag"')) as fetch:

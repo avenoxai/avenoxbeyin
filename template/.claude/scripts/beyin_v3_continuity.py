@@ -90,7 +90,7 @@ def _path(store, harness, session, create=False):
     if harness not in HARNESSES or not isinstance(session, str) or session in ('', 'unknown') or len(session) > 512:
         return None
     folder = store.state_dir / 'topic-refs'
-    if folder.is_symlink():
+    if folder.resolve() != store.state_dir.resolve() / 'topic-refs':  # a link or a Windows junction
         return None
     if create:
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)

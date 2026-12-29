@@ -41,7 +41,7 @@ class ShortSubjectTest(v3_passage_test.Vault):
         for query, expected in (('internet notunu göster', ['Ev/internet.md']), ('alışveriş notum', ['Ev/Alışveriş.md']),
                                 ('Faturalar notumu açar mısın?', ['Ev/Faturalar.md']), ('faturalar.md dosyasını aç', ['Ev/Faturalar.md']),
                                 ('KVKK notunu göster', ['Ev/KVKK.md']), ('kvkk notunu göster', ['Ev/KVKK.md']),
-                                ('Hediye notunu göster', []), ('sigorta notunu açar mısın', []), ('Modem notunu aç', []),
+                                ('Hediye notunu göster', []), ('sigorta notunu açar mısın', ['Ev/Sigorta.md', 'İş/Sigorta.md']), ('Modem notunu aç', []),
                                 ('internet hızını ölç', []), ('internet göster', [])):
             with self.subTest(query=query):
                 self.assertEqual(self.sources(query), expected)

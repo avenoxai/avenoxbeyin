@@ -126,6 +126,9 @@ korunur. Ozetinde bunu ve kurulan guncelleme kisayolunu (`Beyni Güncelle`) kull
 Codex'te `/hooks` incelemesini, Claude Code ve Antigravity'de klasor guvenini kullaniciya birak. Onayi atlama. Diger istemciler icin
 `https://github.com/avenoxai/avenoxbeyin/blob/main/README.md#istemciler`
 
+Codex, kayit klasoru kasanin disinda oldugu icin not yazan her komutta izin ister. Kullanici hep onaylamak istemezse kalici izni anlat, ayari yalniz kabul ederse yaz:
+`https://github.com/avenoxai/avenoxbeyin/blob/main/SETUP-V3.md#codexin-yazma-izni`
+
 ## 5. Ayni sohbette ornek notu kaydet, ara ve goster
 
 `.agents/skills/beyin/SKILL.md` dosyasini oku. `NOTE_JSON` yerine su icerigi tasiyan gecici bir UTF-8 dosyasinin yolunu ver.

@@ -1178,12 +1178,13 @@ def _with_old_commands(base, current, target):
     """Undo command rewrites before merging user hooks in the same event."""
     def handlers(data):
         hooks = data.get('hooks') if isinstance(data, dict) else None
-        return [(event, handler) for event, groups in (hooks.items() if isinstance(hooks, dict) else ()) if isinstance(groups, list)
+        return [((event, field), handler) for event, groups in (hooks.items() if isinstance(hooks, dict) else ()) if isinstance(groups, list)
                 for group in groups if isinstance(group, dict) and isinstance(group.get('hooks'), list)
-                for handler in group['hooks'] if isinstance(handler, dict) and isinstance(handler.get('command'), str)]
+                for handler in group['hooks'] if isinstance(handler, dict)
+                for field in ('command', 'commandWindows') if isinstance(handler.get(field), str)]  # Codex holds both
     data, edited = json.loads(base), json.loads(current)
-    new = sorted(((event, handler['command']) for event, handler in handlers(data)), key=lambda place: place[0])
-    old = sorted(((event, handler['command']) for event, handler in handlers(json.loads(target))), key=lambda place: place[0])
+    new = sorted(((event, handler[event[1]]) for event, handler in handlers(data)), key=lambda place: place[0])
+    old = sorted(((event, handler[event[1]]) for event, handler in handlers(json.loads(target))), key=lambda place: place[0])
     # A command on both sides is the user's own, or ours unchanged: only the rest was rewritten, in this order.
     changed, before = [place for place in new if place not in old], [place for place in old if place not in new]
     back = dict(zip(changed, before))
@@ -1191,7 +1192,7 @@ def _with_old_commands(base, current, target):
             or any(back[place] != then for place, then in zip(changed, before))):
         return base, current
     for event, handler in handlers(data) + handlers(edited):
-        handler['command'] = back.get((event, handler['command']), (event, handler['command']))[1]
+        handler[event[1]] = back.get((event, handler[event[1]]), (event, handler[event[1]]))[1]
     return jbytes(data), jbytes(edited)
 
 

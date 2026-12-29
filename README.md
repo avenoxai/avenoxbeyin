@@ -58,7 +58,7 @@
   </tr>
 </table>
 
-> **V3.44.0** Tek satırlık iş küçük iş oldu: ajan tarih düzeltmek için uzun kılavuz okumuyor, cevap doğrudan sonuçla başlıyor. 38 topluluk katkısı, 1.262 satır daha az kod. Ajanına “beyinle neler yapabilirim?” diye sorabilirsin. [Sürüm notu](docs/v3/releases/3.44.0.md) · [Önceki sürüm](docs/v3/releases/3.43.4.md).
+> **V3.44.1** Küçük bir not düzeltmesi artık izin penceresi açtırmıyor: geçici dosyayı ajan değil Beyin kaldırıyor. Aynı adlı iki not varsa ikisi de geliyor. Ajanına “beyinle neler yapabilirim?” diye sorabilirsin. [Sürüm notu](docs/v3/releases/3.44.1.md) · [Önceki sürüm](docs/v3/releases/3.44.0.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum

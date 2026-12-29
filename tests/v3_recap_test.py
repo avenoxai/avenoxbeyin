@@ -710,6 +710,20 @@ class DailySummaryTest(InstalledVault):
         self.assertIn('"Taşınma" için sıradaki adım: kolileri say', pending)
         self.assertNotIn('kapalı konu', pending)
 
+    def test_blank_paragraph_after_a_step_label_does_not_revive_an_older_item(self):
+        pending = self.pending('## Active Threads\n'
+            '### Teklif\n- Dosyayı hazırla\n\n**Sonraki adım:**\n\nMüşteriye gönder\n'
+            '### Fatura\nAçık:\n  \nDekontu iste\n'
+            '### Form\nNext:\n\n**Açık:** Formu doldur\n'
+            '### Arşiv\nNext:\n\n#### Geçmiş\nEski işlem\n')
+        self.assertIn('"Teklif" için sıradaki adım: Müşteriye gönder.', pending)
+        self.assertIn('"Fatura" için açık kalan iş: Dekontu iste.', pending)
+        self.assertIn('"Form" için açık kalan iş: Formu doldur.', pending)
+        self.assertNotIn('Dosyayı hazırla', pending)
+        self.assertNotIn('Eski işlem', pending)
+        self.assertNotIn('Geçmiş', pending)
+        self.assertNotIn('Arşiv', pending)
+
     def test_steps_below_a_label_that_stands_alone_reach_the_summary(self):
         pending = self.pending('## Active Threads\n'
             '### Kalın etiket\n**Durum:** 🟢 Aktif\n\n'
@@ -766,6 +780,16 @@ class DailySummaryTest(InstalledVault):
             self.assertIn(step, pending)
         for done in ('Vazgeçildi', 'Eski iş', 'Ölçüldü', 'Bitti'):
             self.assertNotIn(done, pending)
+
+    def test_plain_measurements_keep_their_own_step_without_reviving_calendar_entries(self):
+        pending = self.pending('## Active Threads\n'
+            '### İmar\n- Paftayı iste\n- 1/1000 ölçekli planı teslim et\n'
+            '### Hesap\n- 3.14159 değerini kontrol et\n'
+            '### Geçmiş\n- 9/2026 kayıt açıldı\n- 12.2026: kayıt kapandı\n')
+        for step in ('1/1000 ölçekli planı teslim et', '3.14159 değerini kontrol et'):
+            self.assertIn(step, pending)
+        self.assertNotIn('Paftayı iste', pending)
+        self.assertNotIn('Geçmiş', pending)
 
     def test_amounts_with_thousands_separators_are_not_dated_updates(self):
         pending = self.pending('## Active Threads\n'

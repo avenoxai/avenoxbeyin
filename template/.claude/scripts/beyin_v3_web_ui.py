@@ -372,7 +372,8 @@ APP_JS = r"""
     return secim;
   }
   function gorevKarti(g, durumlar) {
-    const secim = durumSecici(g.durum, durumlar);
+    // Closed, with an empty or `open` status of its own: a line in the text closed it, as done or as cancelled.
+    const secim = durumSecici(!g.acik && /^\W*(open)?\W*$/i.test(g.durum || '') ? 'Kapalı (görev metni)' : g.durum, durumlar);
     secim.addEventListener('change', async function () {
       secim.disabled = true;
       try {

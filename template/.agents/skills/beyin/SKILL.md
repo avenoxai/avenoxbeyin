@@ -63,11 +63,11 @@ Kullanıcı bir çıkarımı ya da tercihi (`kind: inference`, `kind: preference
 
 ## Not ve görev yazma
 
-Kullanıcının seçtiği klasörü ve mevcut dosyaları koru. **Yeni görev için `task-create` kullan; görevi `note-create` ile oluşturma.** Var olan görevi `task-update` ile değiştir (`rehber gorev`).
+Kullanıcının seçtiği klasörü ve mevcut dosyaları koru. **Yeni görev için `task-create` kullan; görevi `note-create` ile oluşturma.** Var olan görevin dosyasını doğrudan oku (`note-read` görev açmaz), `task-update` ile değiştir (`rehber gorev`).
 
 Kullanıcı önceki bir kararını açıkça değiştirdiyse yazmadan önce eski kararın notunu ara. O not tümüyle geçersiz kaldıysa yeni nota `"supersedes":["eski-id"]` ekle (`note-create` için `metadata` içine): eski not aramadan hemen çıkar, ileri tarihli değişiklikte kullanma. Yalnız bir parçası değiştiyse ya da aynı notu düzenliyorsan eski metni koru, `note-edit` ile yanına yeni kararı tarihiyle yaz. Kapsam farklıysa ya da emin değilsen eski nota dokunma.
 
-JSON isteğini kabukla değil dosya yazma aracınla `.beyin-note-write/` içinde benzersiz adlı bir dosyaya yaz ve `--file` ile ver (öyle bir aracın yoksa `--file -` stdin okur; Windows PowerShell 5.1 borusu Türkçe harfleri bozar). Git'e ekleme, iş bitince yalnız o dosyayı sil. `.beyin-note-write/` klasörünü ve içindeki yedekleri silme; kilit dosyası `writer.lock` da kalır.
+JSON isteğini kabukla değil dosya yazma aracınla `.beyin-note-write/` içinde benzersiz adlı bir dosyaya yaz (`mkdir` gerekmez) ve `--file` ile ver (öyle bir aracın yoksa `--file -` stdin okur; Windows PowerShell 5.1 borusu Türkçe harfleri bozar). Başarılı komut o dosyayı kaldırır. `.beyin-note-write/` klasörünü ve içindeki yedekleri silme; kilit dosyası `writer.lock` da kalır.
 
 Yeni `notes/` veya `knowledge/` kaydı `python3 beyin.py note-create --file ISTEK_JSON`, var olanın üzerine yazmaz:
 
