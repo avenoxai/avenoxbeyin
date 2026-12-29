@@ -1,15 +1,19 @@
 """Pi contract tests use synthetic vaults and the generated extension, never account state."""
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 
-from v3_package_helpers import (ROOT, ScratchDirectory, build_package, install, isolated_env, patient_hook,
+from v3_in_process import as_text, beyin_here, install_here, run_here
+from v3_package_helpers import (ROOT, ScratchDirectory, build_package, isolated_env, patient_hook,
                                     patient_install, warm_installed_runtime, without_hook_client,
                                     without_hook_clock)
 
@@ -94,7 +98,7 @@ class PiHarnessTest(unittest.TestCase):
         (self.vault / 'notes/klima.md').write_text('Klima kargo DHL yasak listesinde.\n', encoding='utf-8')
         (self.vault / 'notes/secret.md').write_text('---\nvisibility: private\n---\nKlima kargo DHL PRIVATE_PI_SENTINEL\n', encoding='utf-8')
         (self.vault / 'notes/untrusted.md').write_text('---\ntrust: untrusted\n---\nKlima kargo DHL UNTRUSTED_PI_SENTINEL\n', encoding='utf-8')
-        result = install(self.vault, self.state, self.env)
+        result = install_here(self.vault, self.state, self.env, repeated=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.plugin = self.vault / '.pi/extensions/beyin-v3.ts'
         self.driver = self.base / 'driver.ts'
@@ -102,15 +106,16 @@ class PiHarnessTest(unittest.TestCase):
         self.assertEqual(self.cli('sync').returncode, 0)
 
     def cli(self, *args, stdin=None):
-        return subprocess.run([sys.executable, str(self.vault / 'beyin.py'), *map(str, args)],
-                              input=stdin, capture_output=True, text=True, encoding='utf-8',
-                              cwd=self.vault, env=self.env, timeout=60)
+        def prepare():
+            if stdin is not None:
+                sys.stdin = io.TextIOWrapper(io.BytesIO(stdin.encode('utf-8')), 'utf-8', write_through=True)
+        return as_text(run_here(self.vault / 'beyin.py', list(map(str, args)), self.vault, self.env, prepare=prepare))
 
     def hook(self, event, harness='pi', session_id='pi-1', **extra):
-        return subprocess.run([sys.executable, str(patient_hook(self.base, self.vault / '.claude/scripts/beyin_v3_hook.py')),
-                               '--vault', str(self.vault), '--state', str(self.state), '--harness', harness],
-                              input=json.dumps(dict(hook_event_name=event, session_id=session_id, **extra)),
-                              capture_output=True, text=True, encoding='utf-8', env=self.env, timeout=30)
+        return as_text(run_here(
+            patient_hook(self.base, self.vault / '.claude/scripts/beyin_v3_hook.py'),
+            ['--vault', str(self.vault), '--state', str(self.state), '--harness', harness],
+            self.vault, self.env, payload=dict(hook_event_name=event, session_id=session_id, **extra)))
 
     def drive(self, steps, cwd=None, flags=None, **env):
         result = subprocess.run([BUN, 'run', str(self.driver)],
@@ -132,8 +137,7 @@ class PiHarnessTest(unittest.TestCase):
         manifest = json.loads((self.state / 'v3-install.json').read_text(encoding='utf-8'))
         self.assertIn('.pi/extensions/beyin-v3.ts', manifest['files'])
         self.assertIn('.claude/scripts/beyin_v3_pi.py', manifest['files'])
-        result = subprocess.run([sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault', str(self.vault),
-                                 '--state', str(self.state), '--uninstall'], env=self.env, capture_output=True)
+        result = install_here(self.vault, self.state, self.env, '--uninstall', repeated=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(self.plugin.exists())
 
@@ -184,12 +188,12 @@ class PiHarnessTest(unittest.TestCase):
         project.mkdir(parents=True)
         outputs = []
         for harness in ('claude', 'codex', 'pi'):
-            command = [sys.executable, str(self.vault / '.claude/scripts/beyin_v3_bridge.py'),
-                       '--vault', str(self.vault), '--state', str(self.state), '--harness', harness,
-                       '--project-root', str(project.parent)]
-            result = subprocess.run(command, input=json.dumps(dict(hook_event_name='SessionStart',
-                                    session_id='same-real-session', cwd=str(project))), env=self.env,
-                                    capture_output=True, text=True, encoding='utf-8', timeout=30)
+            result = as_text(run_here(
+                self.vault / '.claude/scripts/beyin_v3_bridge.py',
+                ['--vault', str(self.vault), '--state', str(self.state), '--harness', harness,
+                 '--project-root', str(project.parent)],
+                self.vault, self.env, payload=dict(hook_event_name='SessionStart',
+                                                   session_id='same-real-session', cwd=str(project))))
             self.assertEqual(result.returncode, 0, result.stderr)
             text = json.loads(result.stdout)['hookSpecificOutput']['additionalContext']
             outputs.append(text.replace('harness=' + harness, 'harness=CLIENT')
@@ -208,10 +212,11 @@ class PiHarnessTest(unittest.TestCase):
         before = sorted(p.relative_to(home).as_posix() for p in home.rglob('*'))
         for mode in ('--print-config', '--install', '--uninstall'):
             with self.subTest(mode=mode):
-                result = subprocess.run([sys.executable, str(self.vault / '.claude/scripts/beyin_v3_bridge.py'),
-                                         '--vault', str(self.vault), '--state', str(self.state), '--harness', 'pi',
-                                         '--project-root', str(project), mode],
-                                        capture_output=True, text=True, encoding='utf-8', env=self.env, timeout=30)
+                result = as_text(run_here(
+                    self.vault / '.claude/scripts/beyin_v3_bridge.py',
+                    ['--vault', str(self.vault), '--state', str(self.state), '--harness', 'pi',
+                     '--project-root', str(project), mode],
+                    self.vault, self.env))
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertIn('Pi uses the installed extension with --beyin-project-root', result.stderr)
         self.assertEqual(sorted(p.relative_to(home).as_posix() for p in home.rglob('*')), before)
@@ -365,15 +370,14 @@ class PiHarnessTest(unittest.TestCase):
         self.assertIn(pi_hash[:24], pi_reminder['reason'])
 
         def agy_stop(event_id):
-            result = subprocess.run(
-                [sys.executable, str(self.vault / '.claude/scripts/beyin_v3_hook.py'),
-                 '--vault', str(self.vault), '--state', str(self.state),
-                 '--harness', 'antigravity', '--event', 'Stop'],
-                input=json.dumps({'conversationId': 'ag-nested', 'hookEventName': 'Stop',
-                                  'fullyIdle': True, 'continuationActive': False,
-                                  'lastUserInput': 'not yaz', 'workspacePaths': [str(self.vault)],
-                                  'event_id': event_id}),
-                capture_output=True, text=True, encoding='utf-8', env=self.env, timeout=30)
+            result = as_text(run_here(
+                self.vault / '.claude/scripts/beyin_v3_hook.py',
+                ['--vault', str(self.vault), '--state', str(self.state), '--harness', 'antigravity', '--event', 'Stop'],
+                self.vault, self.env,
+                payload={'conversationId': 'ag-nested', 'hookEventName': 'Stop',
+                         'fullyIdle': True, 'continuationActive': False,
+                         'lastUserInput': 'not yaz', 'workspacePaths': [str(self.vault)],
+                         'event_id': event_id}))
             self.assertEqual(result.returncode, 0, result.stderr)
             return json.loads(result.stdout)
 
@@ -432,17 +436,17 @@ class PiHarnessTest(unittest.TestCase):
         self.assertFalse((self.vault / '.beyin-exclusions.json').exists())
         result = self.cli('preferences', '--exclude-component', 'adapters')
         self.assertEqual(result.returncode, 0, result.stderr)
-        result = install(self.vault, self.state, self.env)
+        result = install_here(self.vault, self.state, self.env, repeated=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(self.plugin.exists())
         self.assertEqual(self.cli('preferences', '--include-component', 'adapters').returncode, 0)
-        self.assertEqual(install(self.vault, self.state, self.env).returncode, 0)
+        self.assertEqual(install_here(self.vault, self.state, self.env, repeated=False).returncode, 0)
         self.assertTrue(self.plugin.exists())
         custom = self.plugin.read_bytes() + b'// user change\n'
         self.plugin.write_bytes(custom)
-        self.assertNotEqual(install(self.vault, self.state, self.env).returncode, 0)
+        self.assertNotEqual(install_here(self.vault, self.state, self.env, repeated=False).returncode, 0)
         self.assertEqual(self.cli('preferences', '--exclude-component', 'adapters').returncode, 0)
-        self.assertEqual(install(self.vault, self.state, self.env).returncode, 0)
+        self.assertEqual(install_here(self.vault, self.state, self.env, repeated=False).returncode, 0)
         self.assertEqual(self.plugin.read_bytes(), custom)
 
     def test_package_upgrade_and_rollback_preserve_extension(self):
@@ -542,12 +546,12 @@ class PiHarnessTest(unittest.TestCase):
         other.mkdir()
         state = self.base / 'another-state'
         env = isolated_env(self.base / 'another-home')
-        installed = install(other, state, env)
+        installed = install_here(other, state, env, repeated=False)
         self.assertEqual(installed.returncode, 0, installed.stderr)
         patient_install(other)
         (other / 'notes').mkdir()
         (other / 'notes/train.md').write_text('Tren takvimi Ankara pazartesi.\n', encoding='utf-8')
-        sync = subprocess.run([sys.executable, str(other / 'beyin.py'), 'sync'], env=env, capture_output=True)
+        sync = run_here(other / 'beyin.py', ['sync'], other, env)
         self.assertEqual(sync.returncode, 0, sync.stderr)
         plugin = other / '.pi/extensions/beyin-v3.ts'
         source = plugin.read_text(encoding='utf-8')
@@ -593,7 +597,7 @@ class PiHarnessTest(unittest.TestCase):
         other = self.base / 'Diğer Kasa'
         other.mkdir()
         other_state = self.base / 'other-state'
-        self.assertEqual(install(other, other_state, isolated_env(self.base / 'other-home')).returncode, 0)
+        self.assertEqual(install_here(other, other_state, isolated_env(self.base / 'other-home'), repeated=False).returncode, 0)
         patient_install(self.vault)
         other_plugin = other / '.pi/extensions/beyin-v3.ts'
         steps = [dict(event='session_start'),
@@ -726,6 +730,197 @@ class PiHarnessTest(unittest.TestCase):
         for broken in ('not json', '[]', '{"state":"relative"}'):
             locator.write_text(broken, encoding='utf-8')
             self.assertEqual(self.drive(steps)['keys'], [])
+
+
+class PiBridgeEditWindowTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(self.enterContext(ScratchDirectory(prefix='beyin-pi-bridge-edit-')))
+        self.vault = self.tmp / 'Vault'
+        self.state = self.tmp / 'state'
+        self.project = self.tmp / 'Projects' / 'ExternalApp'
+        self.vault.mkdir(parents=True)
+        self.state.mkdir(parents=True)
+        self.project.mkdir(parents=True)
+        (self.vault / 'beyin.py').write_text('# stub\n', encoding='utf-8')
+        self.bridge_script = ROOT / 'template/.claude/scripts/beyin_v3_bridge.py'
+        self.env = isolated_env(self.tmp / 'home')
+
+    def _run_bridge(self, harness, payload, events=None):
+        args = ['--vault', str(self.vault), '--state', str(self.state),
+                '--harness', harness, '--project-root', str(self.project.parent)]
+        for event in (events or ()):
+            args.extend(['--event', event])
+        return as_text(run_here(self.bridge_script, args, self.vault, self.env, payload=payload))
+
+    def test_handled_events_includes_post_tool_use_for_pi_with_stop(self):
+        scripts = str(ROOT / 'template/.claude/scripts')
+        if scripts not in sys.path:
+            sys.path.insert(0, scripts)
+        import beyin_v3_bridge as bridge
+        self.assertIn('PostToolUse', bridge.handled_events('pi', bridge.EVENTS))
+        self.assertNotIn('PostToolUse', bridge.handled_events('pi', ('SessionStart', 'SessionEnd')))
+        self.assertIn('PostToolUse', bridge.handled_events('claude', bridge.EVENTS))
+        self.assertIn('PostToolUse', bridge.handled_events('codex', bridge.EVENTS))
+        self.assertIn('PostToolUse', bridge.handled_events('antigravity', ('SessionStart', 'Stop')))
+
+    def test_pi_external_bridge_post_tool_use_triggers_stop_receipt_reminder(self):
+        edited_file = str(self.project / 'app.py')
+        base = {'session_id': 'pi-ext-edit-1', 'cwd': str(self.project)}
+        self.assertEqual(self._run_bridge('pi', dict(base, hook_event_name='SessionStart')).returncode, 0)
+        edit = self._run_bridge('pi', dict(base, hook_event_name='PostToolUse', tool_name='edit',
+                                         tool_input={'path': edited_file}))
+        self.assertEqual(edit.returncode, 0, edit.stderr)
+        self.assertEqual(json.loads(edit.stdout), {})
+        stop = self._run_bridge('pi', dict(base, hook_event_name='Stop'))
+        self.assertEqual(stop.returncode, 0, stop.stderr)
+        body = json.loads(stop.stdout)
+        self.assertEqual(body.get('decision'), 'block', f'expected Stop receipt reminder, got: {body!r}')
+        self.assertIn('receipt', body.get('reason', '').lower())
+
+    def test_kaydetme_in_an_external_project_asks_for_no_receipt(self):
+        base = {'session_id': 'pi-ext-optout-1', 'cwd': str(self.project)}
+        for payload in ({'hook_event_name': 'SessionStart'},
+                        {'hook_event_name': 'UserPromptSubmit', 'prompt': '[kaydetme] fix app.py'},
+                        {'hook_event_name': 'PostToolUse', 'tool_name': 'edit',
+                         'tool_input': {'path': str(self.project / 'app.py')}},
+                        {'hook_event_name': 'Stop'}):
+            result = self._run_bridge('pi', dict(base, **payload))
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {})
+
+    def test_pi_external_bridge_ignores_post_tool_use_without_stop_event(self):
+        edited_file = str(self.project / 'app.py')
+        base = {'session_id': 'pi-ext-no-stop-1', 'cwd': str(self.project)}
+        events = ('SessionStart', 'SessionEnd')
+        self.assertEqual(self._run_bridge('pi', dict(base, hook_event_name='SessionStart'), events=events).returncode, 0)
+        edit = self._run_bridge('pi', dict(base, hook_event_name='PostToolUse', tool_name='write',
+                                         tool_input={'path': edited_file}), events=events)
+        self.assertEqual(edit.returncode, 0, edit.stderr)
+        self.assertEqual(json.loads(edit.stdout), {})
+        reminders_dir = self.state / 'receipt-reminders'
+        self.assertEqual(list(reminders_dir.glob('*.edited')) if reminders_dir.is_dir() else [], [])
+
+
+RELEASED_3_12_RECEIPT_HARNESSES = ('codex', 'claude', 'antigravity', 'hermes', 'opencode', 'omp', 'kiro', 'manual')
+
+
+def released_3_12_accepts(metadata):
+    return metadata.get('harness', 'manual') in RELEASED_3_12_RECEIPT_HARNESSES
+
+
+class PiReceiptCompatTest(unittest.TestCase):
+    def setUp(self):
+        scripts = str(ROOT / 'template/.claude/scripts')
+        if scripts not in sys.path:
+            sys.path.insert(0, scripts)
+        from beyin_v3_hook import drain_queue
+        from beyin_v3_projections import receipt_coverage
+        from beyin_v3_sync import SyncEngine, _hash, parse, render
+        self._drain_queue = drain_queue
+        self._receipt_coverage = receipt_coverage
+        self._SyncEngine, self._hash, self._parse, self._render = SyncEngine, _hash, parse, render
+        self.base = Path(self.enterContext(ScratchDirectory(prefix='v3-pi-receipt-')))
+        self.vault = self.base / 'vault'
+        (self.vault / 'notes').mkdir(parents=True)
+        (self.vault / 'notes/sonuç.md').write_text('Pi sonucu için kaynak not.\n', encoding='utf-8')
+        self.state = self.base / 'state'
+        self.engine = SyncEngine(self.vault, self.state)
+
+    def source(self, event_id):
+        return self.vault / 'receipts' / (self._hash(event_id) + '.md')
+
+    def payloads(self, state):
+        db = sqlite3.connect(state / 'memory.sqlite3')
+        try:
+            return {row[0]: json.loads(row[1]) for row in db.execute('SELECT id, payload FROM receipts')}
+        finally:
+            db.close()
+
+    def test_pi_receipt_source_uses_a_harness_released_3_12_accepts(self):
+        result = self.engine.receipt('pi-ev', 'Pi işi bitti.', ['notes/sonuç.md'], 'pi', session='pisess01')
+        self.assertEqual(result['status'], 'succeeded')
+        metadata, body = self._parse(self.source('pi-ev').read_text(encoding='utf-8'))
+        self.assertTrue(released_3_12_accepts(metadata), metadata)
+        self.assertEqual((metadata['harness'], metadata['client']), ('manual', 'pi'))
+        self.assertEqual(body, 'Pi işi bitti.\n')
+        payload = self.payloads(self.state)['pi-ev']
+        self.assertEqual((payload['harness'], payload['session']), ('pi', 'pisess01'))
+        self.assertNotIn('client', payload)
+        for harness in ('claude', 'codex', 'kiro'):
+            self.engine.receipt('ev-' + harness, 'Sonuç.', ['notes/sonuç.md'], harness)
+            metadata, _ = self._parse(self.source('ev-' + harness).read_text(encoding='utf-8'))
+            self.assertEqual(metadata['harness'], harness)
+            self.assertNotIn('client', metadata, 'Known clients keep the released format byte for byte')
+
+    def test_fresh_state_rebuild_keeps_pi_attribution_and_replay_is_idempotent(self):
+        self.engine.receipt('pi-ev', 'Pi işi bitti.', ['notes/sonuç.md'], 'pi', session='pisess01')
+        written = self.source('pi-ev').read_bytes()
+        fresh_state = self.base / 'fresh-state'
+        fresh = self._SyncEngine(self.vault, fresh_state)
+        result = fresh.sync()
+        self.assertNotEqual(result.get('status'), 'degraded', result)
+        self.assertEqual(result.get('warnings', []), [])
+        payload = self.payloads(fresh_state)['pi-ev']
+        self.assertEqual((payload['harness'], payload['session']), ('pi', 'pisess01'))
+        for engine in (self.engine, fresh, self._SyncEngine(self.vault, self.base / 'adopting-state')):
+            again = engine.receipt('pi-ev', 'Pi işi bitti.', ['notes/sonuç.md'], 'pi', session='pisess01')
+            self.assertEqual(again['status'], 'succeeded')
+        self.assertEqual(self.source('pi-ev').read_bytes(), written)
+
+    def write_source(self, event_id, metadata):
+        path = self.source(event_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = {'kind': 'receipt', 'event_id': event_id, **metadata, 'refs': ['notes/sonuç.md'],
+                'visibility': 'internal', 'created_at': '2026-11-07T10:00:00+00:00', 'session': 'abc'}
+        path.write_bytes(self._render(data, 'Elle yazılmış receipt.\n').encode('utf-8'))
+        return path
+
+    def test_receipt_written_with_harness_pi_still_reads(self):
+        self.write_source('pi-direct', {'harness': 'pi'})
+        result = self.engine.sync()
+        self.assertEqual(result.get('warnings', []), [])
+        self.assertEqual(self.payloads(self.state)['pi-direct']['harness'], 'pi')
+
+    def test_unknown_client_from_a_newer_writer_stays_manual_and_replays(self):
+        path = self.write_source('future', {'harness': 'manual', 'client': 'yeni-istemci'})
+        written = path.read_bytes()
+        result = self.engine.sync()
+        self.assertEqual(result.get('warnings', []), [])
+        payload = self.payloads(self.state)['future']
+        self.assertEqual((payload['harness'], payload['client']), ('manual', 'yeni-istemci'))
+        fresh = self._SyncEngine(self.vault, self.base / 'adopting-state')
+        again = fresh.receipt('future', 'Elle yazılmış receipt.', ['notes/sonuç.md'], 'manual')
+        self.assertEqual(again['status'], 'succeeded')
+        self.assertEqual(path.read_bytes(), written)
+
+    def test_invalid_client_is_reported_not_indexed(self):
+        for event_id, client in (('bad-1', 'Pi Agent'), ('bad-2', 3), ('bad-3', '')):
+            self.write_source(event_id, {'harness': 'manual', 'client': client})
+        result = self.engine.sync()
+        self.assertEqual(result.get('status'), 'degraded')
+        reasons = {item['source']: item['reason'] for item in result['warnings']}
+        self.assertEqual(set(reasons.values()), {'invalid receipt client'})
+        self.assertEqual(self.payloads(self.state), {})
+
+    def enqueue(self, harness, session, event, at):
+        queue = self.state / 'hook-queue'
+        queue.mkdir(parents=True, exist_ok=True)
+        (queue / f'{int(at * 1000)}-{os.urandom(4).hex()}.json').write_text(
+            json.dumps({'harness': harness, 'event': event, 'session': session, 'at': at}), encoding='utf-8')
+
+    def test_pi_receipt_closes_pi_checkpoint_and_pi_observes_edits(self):
+        now = time.time()
+        for session, events in (('pi-edit', ('SessionStart', 'UserPromptSubmit', 'PostToolUse', 'Stop')),
+                                ('pi-read', ('SessionStart', 'UserPromptSubmit', 'Stop'))):
+            for offset, event in enumerate(events):
+                self.enqueue('pi', session, event, now - 60 + offset)
+        self._drain_queue(self.vault, self.state)
+        self.engine.receipt('pi-close', 'Pi düzenlemesi kaydedildi.', ['notes/sonuç.md'], 'pi', session='pi-edit')
+        with self.engine.store._connect() as db:
+            coverage = self._receipt_coverage(db, now=time.time(), state=self.state)
+        self.assertEqual((coverage['total'], coverage['covered'], coverage['missing']), (2, 1, 1))
+        self.assertEqual(coverage['no_observed_edit'], 1)
+        self.assertEqual(coverage['missing_no_observed_edit'], 1)
 
 
 if __name__ == '__main__':
