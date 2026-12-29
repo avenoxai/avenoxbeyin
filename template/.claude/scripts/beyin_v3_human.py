@@ -1366,6 +1366,7 @@ def result_text(result, command, installed_version, brief):
                          f"Claude Code ve Codex'te {default} karakter (varsayılan), diğerlerinde bağlam üst sınırı kadar" if default else
                          'bağlam üst sınırı kadar'))
         notice('companion_context_notice')
+        notice('client_context_notice')
         for name, value in (result.get('companion_limits') or {}).items():
             lines.append('Hafıza dosyası sınırı, ' + name + ': ' + (str(value) + ' karakter' if value else 'kapalı'))
         hygiene = result.get('hygiene') or {}
