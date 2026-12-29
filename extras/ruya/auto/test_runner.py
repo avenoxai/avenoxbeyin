@@ -524,6 +524,21 @@ class Flow(unittest.TestCase):
         self.assertNotIn("Sohbet taraması", report)
 
 
+    def test_csharp_is_a_language_name_throughout_the_weekly_report(self):
+        import center
+        view = dict(batch="demo", project="notes", messages=[], accepted=[], pending=[], rejected=[])
+        notes = [dict(id="n1", date="2026-12-03", project="p1", text="C# örneklerini güncelle.")]
+        proposal = dict(kind="learning", topic="C# örnekleri", reason="C# 8 örnekleri eksik.",
+                        action="C#8 örneklerini gözden geçir.", source_ids=["n1"], confidence="high")
+        ask = MagicMock(return_value=dict(candidates=[proposal], audit=[]))
+        _, result = r.weekly_auto.build(view, notes, ask)
+        ask.assert_called_once()
+        report = r.summary_weekly(result, result["coverage"])
+        self.assertIn("### C# örnekleri", report)
+        self.assertIn(proposal["action"], report)
+        with patch.object(r.ozet, "tam_suzgec", return_value=True):
+            self.assertEqual(center._label(proposal["topic"]), proposal["topic"])
+
     def test_weekly_report_uses_runner_timezone(self):
         # The fixture's 14:30 UTC message is already on the next day at UTC+10.
         for hours,day in ((10,"20"),(-5,"19")):
