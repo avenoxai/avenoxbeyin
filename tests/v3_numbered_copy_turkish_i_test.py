@@ -44,6 +44,38 @@ class NumberedCopyTurkishITest(unittest.TestCase):
                 ["knowledge/İstanbul.md"],
             )
 
+    def test_context_deduplicates_turkish_dotless_i_numbered_copy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = Path(tmp) / "vault"
+            state = Path(tmp) / "state"
+            (vault / "knowledge").mkdir(parents=True)
+            state.mkdir()
+
+            body = "Boğaziçi köprüsü ve Galata kulesi hakkında uzun not.\n"
+            (vault / "knowledge" / "Işık.md").write_text(
+                f"---\ntitle: Işık\n---\n{body}", encoding="utf-8"
+            )
+            (vault / "knowledge" / "ışık 2.md").write_text(
+                f"---\ntitle: Işık\n---\n{body}", encoding="utf-8"
+            )
+
+            engine = beyin_v3_sync.SyncEngine(vault, state)
+            result = engine.sync()
+            candidates = result.get("sync_copy_candidates") or []
+            self.assertEqual(
+                [(c["source"], c["original"], c["same_content"]) for c in candidates],
+                [("knowledge/ışık 2.md", "knowledge/Işık.md", True)],
+            )
+
+            beyin_v3_search.fill(engine.store)
+            ctx = beyin_v3_search.context_for(
+                engine.store, "claude", "Boğaziçi köprüsü Galata", strict=True
+            )
+            self.assertEqual(
+                [r["source"] for r in ctx["records"]],
+                ["knowledge/Işık.md"],
+            )
+
     def test_private_turkish_i_original_hides_copy_warnings(self):
         with tempfile.TemporaryDirectory() as tmp:
             vault = Path(tmp) / "vault"

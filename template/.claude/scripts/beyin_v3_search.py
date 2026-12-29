@@ -888,10 +888,11 @@ def _originals(chosen):
     """Without the sync copy ("Kira 2.md") of a note that came too: only a command shows both sides of a clash. A person
     names notes like that as well, so a copy says nearly the same; "Toplantı 2" with a text of its own stays."""
     lines = {row[1]["source"]: set(filter(str.strip, row[1]["text"].splitlines())) for row in chosen}
-    names = set(map(_scope_key, lines))  # "kira.md" is the original of "Kira 2.md" too
+    copy_key = lambda source: _scope_key(source).replace("ı", "i")
+    names = set(map(copy_key, lines))  # "kira.md" is the original of "Kira 2.md" too; I/ı pairs too
 
     def copied(source):
-        name = _scope_key(source)
+        name = copy_key(source)
         if not any(other != name and name.startswith(other[:-3]) for other in names):
             return False
         from beyin_v3_index import dir_key
