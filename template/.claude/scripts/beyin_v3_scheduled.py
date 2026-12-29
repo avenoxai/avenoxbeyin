@@ -354,9 +354,15 @@ def session_notice(state):
     path = Path(state) / NOTICE_FILE
     claimed = Path(state) / ('.scheduled-notice-' + str(os.getpid()) + '-' + str(time.monotonic_ns()))
     try:
-        if path.is_symlink():
+        lock = Path(state) / LOCK_FILE
+        if path.is_symlink() or not path.is_file() or lock.is_symlink():
             return ''
-        replace_file(path, claimed)
+        # A check may be updating the outstanding line. Leave it for the next opening
+        # instead of consuming a snapshot the writer can put back.
+        with lock.open('a+b') as handle:
+            if not _lock(handle):
+                return ''
+            replace_file(path, claimed)
     except OSError:
         return ''
     try:
