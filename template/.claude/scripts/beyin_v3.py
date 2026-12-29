@@ -908,7 +908,7 @@ def _scope_path(value):
 
 
 def _scope_key(value):
-    return unicodedata.normalize("NFC", value.replace("\\", "/")).casefold()
+    return unicodedata.normalize("NFC", value.replace("\\", "/")).casefold().replace("i\u0307", "i")
 
 
 def _scope_folder_exists(vault_root, folder, scope_key=_scope_key):
