@@ -10,6 +10,7 @@ recognised are skipped and counted, never guessed.
 """
 import base64
 from collections import Counter
+from contextlib import suppress
 from datetime import datetime
 import hashlib
 import json
@@ -484,35 +485,19 @@ def _marker_suppressed(state, digest):
     hook sets for [kaydetme] even while chat trace is off (beyin_v3_hook.py)."""
     import beyin_v3_chat_trace as trace
     from beyin_v3_hook import reminder_opt_out
-    digests = [digest]
+    keys = [digest]
     try:
-        known = trace._read(Path(state) / 'bridged-sessions' / (digest + '.json'))
-    except FileNotFoundError:
-        known = None
-    except (OSError, ValueError):
-        return True  # an unreadable or linked bridge record must not hide a bridged opt-out
-    if known is not None:
-        if not isinstance(known, dict):
-            return True
-        if known.get('harness') == 'claude':
-            scoped = known.get('session')
-            if not isinstance(scoped, str) or not re.fullmatch(r'[0-9a-f]{64}', scoped):
+        with suppress(FileNotFoundError):  # a bridged session is marked under the key of its project
+            keys.append(trace._read(Path(state) / 'bridged-sessions' / (digest + '.json'))['session'])
+        for key in keys:
+            if reminder_opt_out(Path(state) / 'receipt-reminders', key, strict=True):
                 return True
-            digests.append(scoped)
-    for candidate in dict.fromkeys(digests):
-        try:
-            if reminder_opt_out(Path(state) / 'receipt-reminders', candidate, strict=True):
-                return True
-        except (OSError, ValueError):
-            return True
-        try:
-            value = trace._read(Path(state) / trace.SESSIONS / ('claude-' + candidate[:24] + '.json'))
-        except FileNotFoundError:
-            continue
-        except (OSError, ValueError):
-            return True  # an unreadable counter must not be bypassed by a backfill
-        if isinstance(value, dict) and value.get('suppressed') is True:
-            return True
+            with suppress(FileNotFoundError):
+                value = trace._read(Path(state) / trace.SESSIONS / ('claude-' + key[:24] + '.json'))
+                if isinstance(value, dict) and value.get('suppressed') is True:
+                    return True
+    except (KeyError, OSError, TypeError, ValueError):
+        return True  # an unreadable record must not be bypassed by a backfill
     return False
 
 
