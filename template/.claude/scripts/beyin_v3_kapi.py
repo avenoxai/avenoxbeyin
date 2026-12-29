@@ -840,9 +840,10 @@ def status(vault, state, target=None, everything=False):
 def _config_home(harness):
     home = Path.home().resolve()
     if harness == 'opencode':
-        return Path(os.environ.get('XDG_CONFIG_HOME') or (home / '.config')).resolve() / 'opencode'
+        custom = os.environ.get('XDG_CONFIG_HOME')
+        return (Path(custom).expanduser() if custom else home / '.config').resolve() / 'opencode'
     custom = {'claude': os.environ.get('CLAUDE_CONFIG_DIR'), 'codex': os.environ.get('CODEX_HOME')}.get(harness)
-    return Path(custom).resolve() if custom else home / {'claude': '.claude', 'codex': '.codex', 'antigravity': '.gemini'}[harness]
+    return Path(custom).expanduser().resolve() if custom else home / {'claude': '.claude', 'codex': '.codex', 'antigravity': '.gemini'}[harness]
 
 
 def skill_path(harness):

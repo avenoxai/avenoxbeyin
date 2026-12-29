@@ -458,8 +458,8 @@ def global_hook_path(harness, home=None):
     variable, folder, name = _HOOK_FILES[harness]
     custom = os.environ.get(variable) if variable and home is None else None
     if custom:
-        return Path(custom).resolve() / name
-    return (Path.home() if home is None else Path(home)).resolve() / folder / name
+        return Path(custom).expanduser().resolve() / name
+    return (Path.home() if home is None else Path(home).expanduser()).resolve() / folder / name
 
 
 def global_gemini_md_path(home=None):
@@ -468,9 +468,10 @@ def global_gemini_md_path(home=None):
 
 def global_opencode_plugin_path(home=None):
     if home is not None:
-        config = Path(home).resolve() / '.config'
+        config = Path(home).expanduser().resolve() / '.config'
     else:
-        config = Path(os.environ.get('XDG_CONFIG_HOME') or (Path.home() / '.config')).resolve()
+        custom = os.environ.get('XDG_CONFIG_HOME')
+        config = (Path(custom).expanduser() if custom else Path.home() / '.config').resolve()
     return config / 'opencode/plugins/beyin-v3-bridge.js'
 
 
