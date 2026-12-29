@@ -607,12 +607,12 @@ def _get_session_receipts(database, harness, session, since, own_id=None):
 
     Same match as beyin_v3_projections.refresh_gaps: `session` is the key this hook prints, `own_id`
     the client's own ID, which a receipt stores as given (#1415)."""
-    from datetime import datetime
     import sqlite3
     if database.is_symlink():
         raise ValueError("database must not be a symlink")
     if not database.is_file():
         return []
+    from beyin_v3_projections import _receipt_instant
     with closing(sqlite3.connect(sqlite_uri(database.resolve()), uri=True, timeout=1)) as db:
         names = tuple(name for name in (session, own_id) if name)
         rows = db.execute("SELECT payload FROM receipts WHERE " + " OR ".join(["instr(payload, ?) > 0"] * len(names)),
@@ -622,8 +622,10 @@ def _get_session_receipts(database, harness, session, since, own_id=None):
     for (raw,) in rows:
         with suppress(Exception):
             receipt = json.loads(raw)
-            created = datetime.fromisoformat(receipt.get("created_at", "1970-01-01T00:00:00+00:00")).timestamp()
-            if receipt.get("harness") == harness and receipt.get("session") in names and created >= since:
+            if receipt.get("harness") != harness or receipt.get("session") not in names:
+                continue
+            stamp = _receipt_instant(receipt.get("created_at"))
+            if stamp is not None and (created := stamp.timestamp()) >= since:
                 found.append((created, receipt))
     found.sort(key=lambda item: item[0])  # stable: equal times keep insertion order
     return found
