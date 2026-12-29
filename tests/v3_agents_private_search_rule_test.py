@@ -41,6 +41,11 @@ class AgentsPrivateSearchRuleTest(unittest.TestCase):
                 self.assertNotIn(f'KAPALI_{name}', shown)
                 self.assertNotIn(f'/{name}.md', shown)
 
+        # Claude Code stops a shell command that carries JSON and asks for approval; every write session lost a call to it.
+        self.assertIn('write the JSON with your file tool, not the shell', block)
+        skill = (self.vault / '.agents/skills/beyin/SKILL.md').read_text(encoding='utf-8')
+        self.assertIn('JSON isteğini kabukla değil dosya yazma aracınla', skill)
+
 
 if __name__ == '__main__':
     unittest.main()
