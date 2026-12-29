@@ -101,17 +101,19 @@ def _pack(notes, end, counts):
     sources, sent = {}, []
     while len(sent)<MAX_NOTES and any(groups):
         for i, rows in enumerate(groups,1):
-            if not rows or len(sent) >= MAX_NOTES:
-                continue
-            doc = rows.popleft()
-            alias = "n" + str(len(sent)+1)
-            item = dict(id=alias, project=("r" if doc["project"].startswith("r_") else "p")+str(i), date=doc["date"], text=doc["text"])
-            encoded = json.dumps(item, ensure_ascii=False, separators=(",", ":"))
-            if len(encoded)+1 > budget:
-                continue
-            sent.append(encoded)
-            sources[alias] = doc
-            budget -= len(encoded)+1
+            if len(sent) >= MAX_NOTES:
+                break
+            while rows:
+                doc = rows.popleft()
+                alias = "n" + str(len(sent)+1)
+                item = dict(id=alias, project=("r" if doc["project"].startswith("r_") else "p")+str(i), date=doc["date"], text=doc["text"])
+                encoded = json.dumps(item, ensure_ascii=False, separators=(",", ":"))
+                if len(encoded)+1 > budget:
+                    continue
+                sent.append(encoded)
+                sources[alias] = doc
+                budget -= len(encoded)+1
+                break
     counts["verified_projects"] = len({d["project"] for d in sources.values()
                                        if not d["project"].startswith("r_")})
     counts["unassigned_sources"] = sum(d["project"].startswith("r_") for d in sources.values())
