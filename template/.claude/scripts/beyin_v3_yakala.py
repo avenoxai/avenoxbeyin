@@ -11513,6 +11513,24 @@ def _agent_read_json(path, limit=_AGENT_NOTE_BYTES):
     return json.loads(_agent_read_text(path, limit))
 
 
+def _agent_secret_masker(vault, state):
+    """Mask secrets in background agent reads/searches when secret_filter is on; fail closed on damaged settings."""
+    try:
+        from beyin_v3_preferences import read as read_preferences
+        enabled = read_preferences(vault)['secret_filter']
+    except (ImportError, OSError, ValueError):
+        enabled = True
+    if not enabled:
+        return lambda text: text
+    try:
+        from beyin_v3_secrets import redact
+    except (ImportError, OSError, ValueError) as exc:
+        raise ValueError('Secret filter is enabled but could not be loaded.') from exc
+    resolved = state or resolve_state(vault)
+    redact('', resolved, preserve_status=True)
+    return lambda text: redact(text, resolved, preserve_status=True)[0]
+
+
 def _agent_yaml_scalar(raw):
     """Only unambiguous scalar syntax; unsupported YAML fails closed without a YAML dependency."""
     raw = raw.strip()
@@ -11742,6 +11760,7 @@ def _agent_note_search(vault, query, state=None):
     """Bound the scan itself, not just its answer; os.walk never follows a symlink/junction."""
     if not isinstance(query, str) or not 2 <= len(query.strip()) <= 200:
         raise ValueError('Search query must contain 2 to 200 characters.')
+    mask = _agent_secret_masker(vault, state)
     from beyin_v3_source_paths import stamped_copy
     needle, matches, scanned, byte_count = _agent_search_fold(query.strip()), [], 0, 0
     vault = Path(vault).resolve()
@@ -11775,6 +11794,7 @@ def _agent_note_search(vault, query, state=None):
             except (OSError, ValueError, UnicodeError):
                 continue
             byte_count += len(text.encode('utf-8'))
+            text = mask(text)
             at = _agent_search_fold(text).find(needle)
             if at >= 0 or needle in _agent_search_fold(name):
                 matches.append({'path': _vault_path(vault, path),
@@ -13224,7 +13244,7 @@ def _agent_dispatch_tool(vault, state, job_id, name, arguments):
     if name == 'read_note':
         path = _agent_safe_note(vault, arguments['path'], job, state=state)
         origin, trust = _agent_note_origin(vault, path, job), {}
-        text = _agent_read_note(path, own=origin != 'vault', trust=trust)
+        text = _agent_secret_masker(vault, state)(_agent_read_note(path, own=origin != 'vault', trust=trust))
         return {'path': arguments['path'], 'text': text,
                 'source_trust': 'untrusted' if origin == 'source' or trust.get('untrusted') else 'vault-data'}
     if name == 'search_notes':
