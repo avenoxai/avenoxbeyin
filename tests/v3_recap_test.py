@@ -702,6 +702,17 @@ class DailySummaryTest(InstalledVault):
         for text in ('*', 'Biten madde', 'Komşu', 'Yalnız etiket', 'Başka etiket', 'Başka bölüm', 'kapalı adım'):
             self.assertNotIn(text, pending)
 
+    def test_inline_finished_steps_leave_room_for_open_work(self):
+        pending = self.pending('## Active Threads\n'
+            '### Evrak\nNext: [x] Eskisini gönder\nNext: [ ] Yeniyi imzala\n'
+            '### Kargo\n**Sonraki adım:** ~~Kurye çağır~~\nAçık: Şubeye git\n'
+            '### Talep\nAçık: [-] Talebi büyüt\n'
+            '### Fatura\nOpen: ✅ Ödendi\n')
+        self.assertIn('"Evrak" için sıradaki adım: Yeniyi imzala.', pending)
+        self.assertIn('"Kargo" için açık kalan iş: Şubeye git.', pending)
+        for done in ('Eskisini', 'Kurye', 'Talebi', 'Ödendi'):
+            self.assertNotIn(done, pending)
+
     def test_finished_items_below_step_labels_are_not_pending(self):
         pending = self.pending('## Active Threads\n'
             '### İptal\n**Next:**\n- [-] Vazgeçildi\n- [ ] Bankayı ara\n'
