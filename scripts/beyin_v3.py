@@ -4259,17 +4259,20 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 if language:
                     hints.append(f'The configured note language is {language}. If your query uses another '
                                  'language, retry with --also and subject words in the note language. Keep names as given.')
-            # Nothing found, and part of the vault was never looked at: say so (never to a public reader).
-            if not result.get('records') and params['audience'] == 'internal':
+            missing = [unmatched(wording) for wording in (params['query'], also) if wording is not None]
+            # Nothing found, or words of every wording missing from what was, and part of the vault was never
+            # looked at: say so (never to a public reader).
+            if (not result.get('records') or all(missing)) and params['audience'] == 'internal':
                 skipped, deeper = unsearched_folders(vault)
                 if skipped or deeper:
                     result['unsearched_folders'], result['unsearched_subfolder_count'] = skipped[:20], deeper
-                    hints.append(unsearched_hint(skipped, deeper))
+                    if not result.get('records'):
+                        hints.append(unsearched_hint(skipped, deeper))
             if hints:
                 result['hint'] = ' '.join(hints)
-            result['unmatched_terms'] = unmatched(params['query'])
+            result['unmatched_terms'] = missing[0]
             if also is not None:
-                result['also_unmatched_terms'] = unmatched(also)
+                result['also_unmatched_terms'] = missing[1]
             result['project'] = params['project']
             if len(named_workspaces) > 1:
                 result['named_workspaces'] = list(named_workspaces)

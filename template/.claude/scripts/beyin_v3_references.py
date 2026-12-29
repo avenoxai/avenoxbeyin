@@ -142,12 +142,15 @@ def _dead(vault, source, target, index):
 
 
 def check(vault):
+    from beyin_v3_sync import header_hides
     vault = Path(vault).resolve()
     files = instruction_files(vault)
     dead, index = [], None
     for source in files:
-        text = _blank_code(source.read_text(encoding='utf-8-sig'))
-        for number, line in enumerate(text.split('\n'), 1):
+        text = source.read_text(encoding='utf-8-sig')
+        if header_hides(text):  # doctor never names a private note, nor what it links to
+            continue
+        for number, line in enumerate(_blank_code(text).split('\n'), 1):
             wikis, links = WIKI.findall(line), LINK.findall(line)
             if (wikis or links) and index is None:
                 index = _note_index(vault)

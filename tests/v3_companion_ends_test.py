@@ -211,7 +211,8 @@ class JournalExcerptTest(unittest.TestCase):
         journals = [[noon, morning, ancient], [ancient, morning, noon], timed, timed[::-1],
                     [('2026-09-17', NEW), ('2020-01-01', OLD)], [('2020-01-01', OLD), ('2026-09-17', NEW)]]
         for new, old in (('25 Aralık 2026', '9 Aralık 2026'), ('25.12.2026', '09.12.2026'),
-                         ('2026-12-25', '9 December 2026')):
+                         ('2026-12-25', '9 December 2026'), ('Cuma, 25 Aralık 2026', 'Çarşamba, 9 Aralık 2026'),
+                         ('📅 25 Aralık 2026', '📅 9 Aralık 2026'), ('Friday 25 December 2026', 'Wednesday 9 December 2026')):
             entries = [(new + ' · bugün', NEW), (old + ' · eski', OLD)]
             journals += [entries, entries[::-1]]
         # One date, or none, gives no direction: the bottom is the newest (#163).
@@ -237,7 +238,8 @@ class ThreadsExcerptTest(unittest.TestCase):
         for active in ('## Active Threads', '## Aktif konular', '## Açık konular', '## AÇIK KONULAR',
                        '## Acik konular', '## Açık', '## Open', '## Active topics',
                        '## Open questions', '## ACTIVE TOPICS'):
-            for closed in ('## Closed Threads', '## Kapanan konular', '## Kapalı'):
+            for closed in ('## Closed Threads', '## Kapanan konular', '## Kapalı', '## Tamamlananlar', '## ✅ Biten konular',
+                           '## BİTTİ', '## Done', '## Completed topics', '## Tamamlanmış işler (12)'):
                 with self.subTest(active=active, closed=closed):
                     text = f'# Konular\n\n{active}\n### ACTIVE_THREAD\n\n{closed}\n### CLOSED_THREAD\n'
                     excerpt = companion.excerpt('Threads.md', text)
@@ -250,6 +252,23 @@ class ThreadsExcerptTest(unittest.TestCase):
             with self.subTest(heading=heading):
                 text = f'# Konular\n## {heading}\nINTRO\n## Kapanan konular\n### CLOSED_THREAD\n'
                 self.assertEqual(companion.excerpt('Threads.md', text), text)
+
+    def test_work_that_is_not_finished_ends_no_section(self):
+        for heading in ('Tamamlanacaklar', 'Tamamlanması gerekenler', 'Tamamlanmayanlar', 'Bitecek işler', 'Bitmeyenler',
+                        'Bittikten sonra', 'Bitki bakımı', 'Biten haftadan kalanlar', 'Tamamlananlar ve kalanlar',
+                        'Done, fatura bekleniyor'):
+            with self.subTest(heading=heading):
+                text = f'## Aktif konular\n### ACTIVE_THREAD\n## {heading}\n### OTHER\n'
+                self.assertEqual(companion.excerpt('Threads.md', text), text)
+
+    def test_open_work_below_the_finished_topics_is_still_shown(self):
+        text = '## Aktif konular\n### ACTIVE_THREAD\n## {}\n### DONE_THREAD\n## Bekleyen işler\n### WAITING_THREAD\n'
+        for heading in ('Tamamlananlar', '✅ Biten konular (3)', 'Done'):
+            with self.subTest(heading=heading):
+                excerpt = companion.excerpt('Threads.md', text.format(heading))
+                self.assertIn('ACTIVE_THREAD', excerpt)
+                self.assertIn('WAITING_THREAD', excerpt)
+                self.assertNotIn('DONE_THREAD', excerpt)
 
 class HandoffAndPersonExcerptTest(unittest.TestCase):
     def test_last_session_keeps_the_archive_pointer_and_drops_the_old_cards(self):
@@ -345,6 +364,26 @@ class ThreadOverviewTest(unittest.TestCase):
         result = companion.thread_overview(unfinished)
         self.assertIn('Prototype ready.', result)
         self.assertNotIn('EXAMPLE_', result)
+
+    def test_a_list_below_a_label_that_stands_alone_is_shown(self):
+        def shown(body):
+            return companion.thread_overview('## Active Threads\n### Konu\n' + body)
+        for body in ('**Durum:** Bekliyor.\n\n**Sonraki adımlar:**\n\n- Faturayı kes\n- Depoya sor\n\nOLD.\n',
+                     '**Next steps:**\n- **Faturayı** kes\n- **Depoya** sor\n- 2026-10-01: OLD\n',
+                     '**Sonraki adımlar:**\n\n- 5 Ocak 2099: Faturayı kes\n- 2099-01-06: Depoya sor\n- 1 Ekim 2026: OLD\n',
+                     '**Sonraki adımlar:**\n- **Faturayı** kes\n- **Depoya** sor\n**Kaynak:** OLD\n',
+                     'Sonraki adım:\n\n1. Faturayı kes\n\n2. Depoya sor\n\n- **Dosyalar:** OLD\n'):
+            with self.subTest(body=body):
+                view = shown(body)
+                for word in ('Faturayı', 'Depoya'):
+                    self.assertIn(word, view)
+                self.assertNotIn('OLD', view)
+        for rest in ('2026-10-01: OLD\n', '- 01.10.2026: OLD\n', '#### Geçmiş\nOLD\n', '- Geçmiş: OLD\n',
+                     '**Kaynak:** OLD\n', '---\nOLD\n', '<!-- OLD -->\n'):
+            with self.subTest(rest=rest):
+                view = shown('**Durum:** Bekliyor.\n\n**Sonraki adım:**\n\n' + rest)
+                self.assertIn('Bekliyor.', view)
+                self.assertNotIn('OLD', view)
 
     def test_a_shorter_overview_marker_can_preserve_all_fields_at_the_boundary(self):
         source = '## Active Threads\n' + '\n\n'.join(
