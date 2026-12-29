@@ -165,6 +165,35 @@ hook.run_installed()"""), encoding='utf-8')
             self.assertIn('irrigation valve opens', found[0][0])
         self.assertGreater(other_form, 0)  # some size between the two rooms must have been met
 
+    def test_left_cut_inside_a_number_keeps_the_other_match_for_the_next_turn(self):
+        self.dedupe('on')
+        prompt = 'irrigation valve dawn opens weekdays packaging carton tape'
+        # At 1001 characters the query-centered cut starts at the last digit of 12345.
+        first = ('12345 contains common unit markings ' + 'standard unit markings ' * 13
+                 + 'irrigation valve dawn opens weekdays ' + 'with maintenance instructions ' * 16)
+        second = 'Assembly instructions: packaging carton tape ' + 'keep carton sealed until arrival. ' * 20
+        self.save(first + '\n\n' + second)
+        store = runtime.MemoryStore(self.state, self.vault)
+        self.addCleanup(store.close)
+        payload = {'session_id': 'pack', 'prompt': prompt}
+
+        def deliver():
+            lookup = hook._prompt_lookup(store, 'claude', payload, prompt, None, 1001, '', cache=False)
+            turn = hook.prompt_context(store, 'claude', payload, 1001, lookup=lookup, session='s',
+                                       dedupe_enabled=True)
+            records = turn.delivered['records']
+            dedupe.record_delivered(self.state, 'claude', payload['session_id'], records,
+                                    passages=dedupe.passages_of(lookup[1]))
+            return [r['text'] for r in records]
+
+        clipped, = deliver()
+        self.assertTrue(clipped.startswith('5 contains '))
+        self.assertTrue(clipped.endswith(runtime.CONTEXT_MARKER))
+        self.assertNotIn('packaging carton tape', clipped)
+        other, = deliver()
+        self.assertIn('packaging carton tape', other)
+        self.assertEqual(deliver(), [])
+
     def ask_depot(self, session, prompt):
         text = self.turn(prompt, session)
         return 'gate three' in text, 'nine to five' in text
@@ -429,6 +458,36 @@ class DedupeLedgerTest(unittest.TestCase):
 
     def receipt_seen(self, receipt, session='s', harness='claude'):
         return dedupe.receipt_delivered(self.state, harness, session, receipt)
+
+    def test_numbered_sections_are_distinct_in_the_strict_pack(self):
+        from beyin_v3_search import _strict_pack
+        note = self.record('a', '## North\n\nDepot entrance gate 10\n\n## South\n\nDepot entrance gate 1',
+                           chat_trace=True, revision=1)
+        context = _strict_pack([(1.0, note, 1, 3, 'depot entrance')], 1, 2000, False)
+        first, second = context.matching['a']
+        self.assertIn('gate 10', first['text'])
+        self.assertTrue(second['text'].endswith('gate 1'))
+        self.deliver([first], passages=dedupe.passages_of(context))
+        remaining, _ = dedupe.drop_delivered(self.state, 'claude', 's', context)
+        self.assertEqual(remaining['records'], [second])
+
+    def test_digits_inside_a_larger_number_do_not_deliver_a_second_passage(self):
+        for shown, unseen in (('Gate 10', 'Gate 1'), ('21 kg', '1 kg'), ('Gate 1', 'Gate 10')):
+            with self.subTest(shown=shown):
+                first = self.record('a', shown, text_truncated=True)
+                second = self.record('a', '## South\n\n' + unseen, text_truncated=True)
+                self.deliver([first], passages={'a': [first, second]}, session=shown)
+                self.assertEqual(self.novel(first, second, session=shown), [second])
+
+    def test_later_number_match_and_explicitly_clipped_number_still_count(self):
+        for shown, body in (('Gate 10 closed. Gate 1 open.', 'Gate 1'),
+                            ('21 kg and 1 kg', '1 kg'),
+                            ('Gate 1' + runtime.CONTEXT_MARKER, 'Gate 10 opens at noon.')):
+            with self.subTest(shown=shown):
+                first = self.record('a', shown, text_truncated=True)
+                other = self.record('a', '## Entrance\n\n' + body, text_truncated=True)
+                self.deliver([first], passages={'a': [other]}, session=shown)
+                self.assertEqual(self.novel(other, session=shown), [])
 
     def test_a_second_passage_is_new_beside_one_already_given(self):
         first = self.record('a', 'x' * 200, text_truncated=True)
