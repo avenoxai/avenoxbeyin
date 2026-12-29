@@ -1116,8 +1116,8 @@ _BOUNDARY_TEXTS = {
 }
 
 
-def hook_reconcile_lines(result, status):
-    kept, unreadable = result.get('kept_state_pin') or {}, result.get('unreadable_files') or []
+def hook_reconcile_lines(result):
+    status, kept, unreadable = result.get('status'), result.get('kept_state_pin') or {}, result.get('unreadable_files') or []
     kept_lines = [_say(text, {'pinned': None, 'hooks_state': None, **kept}) for text in (
         '.beyin-runtime.json içindeki state yolu başka bir işletim sisteminin özel klasörü, değiştirilmedi: {pinned}',
         'Bu makinedeki hook komutları şu klasörü kullanır: {hooks_state}',
@@ -1185,7 +1185,7 @@ def jev_status_lines(result):
         lines.append(_KEY_IN_JEV_SETTING)
     elif not result.get('config_valid', True):
         lines.append('Ayar dosyası bozuk; jev.json elle düzeltilmeli.')
-    return lines
+    return lines + jev_lines(result)
 
 
 def preference_lines(result):
@@ -1257,8 +1257,8 @@ def preference_lines(result):
     return list(filter(None, lines))
 
 
-def companion_compact_lines(result, status):
-    if status == 'off':
+def companion_compact_lines(result):
+    if result.get('status') == 'off':
         return ['seed/companion kapalı veya beklemede. Hiçbir şey taşınmadı.']
     lines = []
     texts = {'conflict': 'işlem sırasında dosya değişti; hiçbir şey taşınmadı, tekrar dene.',
@@ -1280,13 +1280,14 @@ def companion_compact_lines(result, status):
                               'Sonra yeniden çalıştırınca arşivlenir.', entry))
         elif state in ('compacted', 'planned') and not entry.get('within_limit_after'):
             lines.append(_say(name + ' hala sınırın ({limit:?}) üstünde', entry) + rewrite_note(entry))
-    if status == 'needs_attention' and not result.get('files'):
+    if result.get('status') == 'needs_attention' and not result.get('files'):
         lines.append('Sınır ayarı okunamadı; hiçbir şey taşınmadı.' if result.get('limits_file') == 'invalid'
                      else 'Birden fazla companion klasörü var; hiçbir şey taşınmadı.')
     return lines + ['Hiçbir metin silinmedi; model çağrılmadı.']
 
 
-def state_compact_lines(result, status):
+def state_compact_lines(result):
+    status = result.get('status')
     if status == 'planned':
         staged = isinstance(result.get('stale_vault_temp_files'), int)  # an older engine does not report them
         return [_say('Eski olay kaydı: {events_prunable:0} (yaklaşık {size} MB), eski geçici dosya: {stale_temp_files:0}, '
@@ -1330,9 +1331,9 @@ def checkpoint_lines(result):
     return lines
 
 
-def project_scope_lines(result, status):
+def project_scope_lines(result):
     action = result.get('action', 'list')
-    if action == 'list' and status == 'absent':
+    if action == 'list' and result.get('status') == 'absent':
         return ['Proje kapsamları (.beyin-projects.json) bulunamadı.']
     if action == 'list':
         folders, missing = result.get('folders', {}), result.get('missing_folders', [])
@@ -1352,16 +1353,14 @@ def project_scope_lines(result, status):
                 '  shared_unscoped: ' + _on(result.get('shared_unscoped'))]
     if action == 'remove':
         return [_say('Klasör proje kapsamından çıkarıldı: {folder:}', result)]
-    if action == 'prune':
-        pruned, invalid = result.get('pruned', []), result.get('pruned_invalid', [])
-        if not pruned:
-            return ['Temizlenecek eksik klasör bulunmadı; tüm klasörler kasada mevcut.']
-        if not invalid:
-            return [_say('Kasada bulunmayan {count} klasör kapsamdan çıkarıldı: {pruned}', result, count=len(pruned))]
-        return [f'{len(pruned)} girdi kapsamdan çıkarıldı:',
-                *(f'  {plain_text(entry)} (geçersiz)' for entry in invalid),
-                *(f'  {plain_text(folder)} (kasada bulunamadı)' for folder in result.get('pruned_missing', []))]
-    return []
+    pruned, invalid = result.get('pruned', []), result.get('pruned_invalid', [])
+    if not pruned:
+        return ['Temizlenecek eksik klasör bulunmadı; tüm klasörler kasada mevcut.']
+    if not invalid:
+        return [_say('Kasada bulunmayan {count} klasör kapsamdan çıkarıldı: {pruned}', result, count=len(pruned))]
+    return [f'{len(pruned)} girdi kapsamdan çıkarıldı:',
+            *(f'  {plain_text(entry)} (geçersiz)' for entry in invalid),
+            *(f'  {plain_text(folder)} (kasada bulunamadı)' for folder in result.get('pruned_missing', []))]
 
 
 def bridge_lines(result, installed):
@@ -1403,48 +1402,54 @@ def doctor_lines(result, installed_version, brief):
     attention_count = doctor_attention_count(result)
     opening = doctor_opening_lines(result, attention_count, py_cmd)
     lines, quiet = list(opening), set()
-    show = lambda *rows: lines.extend(rows)
 
-    def info(*rows):  # states that ask for nothing: a bare doctor in a terminal (brief) leaves them out
+    def show(text, part=(), **more):
+        lines.append(_say(text, part, **more))
+
+    def info(text, part=(), **more):  # a state that asks for nothing: a bare doctor in a terminal (brief) leaves it out
+        show(text, part, **more)
+        quiet.add(lines[-1])
+
+    def aside(rows):  # ready lines that ask for nothing
         lines.extend(rows)
         quiet.update(rows)
 
     def tell(say, part, key, text, **more):
         """One line filled from `part`, when it has something under `key`."""
         if part.get(key):
-            say(_say(text, part, **more))
+            say(text, part, **more)
             return True
 
     info('Beyin ' + (installed_version or 'sürümü bilinmiyor'))
-    (show if status == 'pending' else info)(_say({
+    (show if status == 'pending' else info)({
         'never_seen': 'Henüz gerçek bir istemci oturumu gözlenmedi; ilk sohbetinizde izlenmeye başlar (Codex, Kiro ve Antigravity önce güven onayı ister).',
         'observed_metadata': 'Oturum olayları normal şekilde gözleniyor.',
         'pending': 'İşlenmeyi bekleyen oturum olayları var; eşitlemek için: {beyin} sync',
         'needs_attention': 'Kontrol gerektiren bir sorun var; ayrıntılar aşağıda listelenmiştir.',
-    }.get(status, 'Sağlık kontrolü tamamlandı.')))
-    (show if result.get('pending_events') else info)(_say('Bekleyen iş: {pending_events:0}', result))
-    show(*damaged_file_lines(result), *parts_held_lines(result))
+    }.get(status, 'Sağlık kontrolü tamamlandı.'))
+    (show if result.get('pending_events') else info)('Bekleyen iş: {pending_events:0}', result)
+    lines += damaged_file_lines(result) + parts_held_lines(result)
     for name, policy in result.get('hook_ownership', {}).items():
         info(f"Kanca kaydı {name} ({ {'off': 'kapalı', 'replaced': 'devralındı', 'held': 'beklemede'}[policy]})")
     for row in result.get('hook_registrations_left', []):
-        show(_say('Bilgi: {file} hala Beyin kancasını çağırıyor ({events}); kendi dağıtıcınız da çalışıyorsa iki motor birlikte '
+        show('Bilgi: {file} hala Beyin kancasını çağırıyor ({events}); kendi dağıtıcınız da çalışıyorsa iki motor birlikte '
                   'çalışır. Girdiyi kaldırın ya da kaydı off yapıp resmi paketin kurucusunu (scripts/install_v3.py) aynı '
-                  '--vault ve --state ile çalıştırın.', row))
+                  '--vault ve --state ile çalıştırın.', row)
     if 'jobs/receipt-gate' in result.get('parts_off', ()):
         info('Bilgi: jobs/receipt-gate kapalı. Eksik receipt sayılmıyor.')
     if not tell(info, result, 'note_language', 'Not dili: {note_language}'):
         tell(show, result, 'note_language_notice', '{note_language_notice}')
     tell(show, result, 'quarantined_hook_events', 'Bozuk kanca kaydı sayısı {quarantined_hook_events}. Kayıtların asılları '
          'yerel state klasöründe hook-queue/*.invalid olarak korunuyor.')
-    homepages = result.get('workspace_homepages') or {}
-    show(*homepage_lines(homepages))
+    homepages = _part(result, 'workspace_homepages')
+    lines += homepage_lines(homepages)
     # Another sync settles no value on a page; it can when the refresh itself failed (a row without a page).
     told = homepages and all(row.get('homepage') or row.get('private') for key in ('conflicts', 'warnings') for row in homepages.get(key) or [])
     sync_status, left_out = doctor_sync_status(result), unreadable_notes_lines(result)
     if sync_status == 'conflict':
-        show(_say('Çakışan notlar var (ör. aynı id iki notta). Hangileri olduğunu ve ne yapacağınızı görmek için: {beyin} sync'))
+        show('Çakışan notlar var (ör. aynı id iki notta). Hangileri olduğunu ve ne yapacağınızı görmek için: {beyin} sync')
     elif not left_out and (sync_status == 'error' or sync_status == 'degraded' and not told):
-        show(_say('Kaynak eşitlemesinde sorun var; durumu düzeltmek için: {beyin} sync'))
+        show('Kaynak eşitlemesinde sorun var; durumu düzeltmek için: {beyin} sync')
     # Counts only: doctor output reaches agents, and the path of such a note is often its title.
     counts = {'spelling': privacy_spelling_count(result), 'open': privacy_open_count(result)}
     tell(show, counts, 'spelling', 'Gizlilik yazımı uyarısı: {spelling} notun gizlilik alanı standart dışı yazılmış (ör. '
@@ -1453,21 +1458,21 @@ def doctor_lines(result, installed_version, brief):
     tell(show, counts, 'open', 'Gizlilik uyarısı: {open} notta gizlilik isteği gibi duran ama notu gizlemeyen bir alan var (ör. '
          'gizlilik: gizli, is_private: true). Bu notlar açık; aramada ve ajan bağlamında çıkabilir. Gizlemek için üst bilgiye '
          'visibility: private, açık kalacaksa visibility: internal yazın. Not adları için: {beyin} sync')
-    show(*left_out)
+    lines += left_out
     if tell(info, result, 'weekly_write_evidence', 'Son 7 gün. {message}', message=_part(result, 'weekly_write_evidence').get('message')):
         tell(info, result['weekly_write_evidence'], 'truncated', 'Sayım en güncel 100 kaydı kapsar.')
     if repeated := result.get('repeated_rules'):
-        info(_say('{rules} kural birden fazla kez düzeltildi. En sık tekrarlanan ({count} kez): {line}. Bu kural bir otomatik '
-                  'kontrole aday.', repeated[0], rules=len(repeated)))
-    show(*missing_companion_lines(result.get('companion_sources')))
+        info('{rules} kural birden fazla kez düzeltildi. En sık tekrarlanan ({count} kez): {line}. Bu kural bir otomatik '
+                  'kontrole aday.', repeated[0], rules=len(repeated))
+    lines += missing_companion_lines(result.get('companion_sources'))
     tell(show, result, 'hook-error.json', 'Son kanca (hook) çalışmasında hata kaydedildi; ayrıntıyı görmek için ajanınıza "beyin '
          'doktor" deyin.')
     timeouts = _part(result, 'context_timeouts')
     tell(info, timeouts, 'count', 'Süre sınırı (bilgi): son {days} günde {count} isteme otomatik not bağlamı yetişmedi, en son '
          '{last}. O notları ajanınıza sorarak getirebilirsiniz.', last=_moment(timeouts.get('last_at', 0)))
     timing = hook_times_lines(result.get('claude_hook_times'))
-    info(*timing[:1])
-    show(*timing[1:])  # the advice when they are slow
+    aside(timing[:1])
+    lines += timing[1:]  # the advice when they are slow
     for key, title, counted, advice in (
             ('task_completion', 'Görev tamamlama', 'strict_issue_count',
              'görevde tamamlanma kaydı eksik; ilgili görev notlarını kontrol edin.'),
@@ -1478,153 +1483,153 @@ def doctor_lines(result, installed_version, brief):
             tell(show, report, counted, '{title} uyarısı: {%s} {advice}' % counted, title=title, advice=advice)
     omp_global = {'path': None, **_part(result, 'omp_global_hook')}
     tell(show, omp_global, 'stale', 'Genel OMP kanca kopyası güncel değil: {path}. Eski kopyayı güncelleyin veya kaldırın.')
-    info(*lifecycle_lines(result))
-    jev = result.get('jev') or {}
+    aside(lifecycle_lines(result))
+    jev = _part(result, 'jev')
     mode = jev_mode(jev.get('mode'), jev.get('provider'))
     if jev.get('kill_switch_source') == 'env' and jev.get('saved_mode', 'off') != 'off':
-        info(_say('Akıllı bağlam desteği (Jev): yalnız bu kabukta kapalı (BEYIN_JEV_DISABLE=1 yalnız onu taşıyan süreçleri '
-                  'durdurur); kayıtlı mod: {mode}.', mode=jev_mode(jev.get('saved_mode'), jev.get('provider'))))
+        info('Akıllı bağlam desteği (Jev): yalnız bu kabukta kapalı (BEYIN_JEV_DISABLE=1 yalnız onu taşıyan süreçleri '
+                  'durdurur); kayıtlı mod: {mode}.', mode=jev_mode(jev.get('saved_mode'), jev.get('provider')))
     elif jev.get('mode', 'off') == 'off':
         info('Akıllı bağlam desteği (Jev): kapalı (ek işlem gerekmiyor).')
     else:
-        info(_say('Akıllı bağlam desteği (Jev): {state}' + (', sağlayıcı: {provider} (' if jev.get('provider') not in (
+        info('Akıllı bağlam desteği (Jev): {state}' + (', sağlayıcı: {provider} (' if jev.get('provider') not in (
             None, 'typesafe', 'vercel') else ' (') + 'otomatik bağlam: {automatic}), son 24 saat {calls} çağrı', jev, state=mode,
-            automatic=_on(jev.get('automatic_model_calls')), calls=_part(jev, 'last_24h').get('calls', 0)))
+            automatic=_on(jev.get('automatic_model_calls')), calls=_part(jev, 'last_24h').get('calls', 0))
         tell(show, _part(jev, 'vercel'), 'missing', 'Akıllı bağlam desteği (Jev) istek göndermiyor. Vercel için eksik ya da '
              'kullanılamaz: {missing}. İkisi birlikte gerekir: VERCEL_API_KEY ve VERCEL_BASE_URL.')
         tell(show, {'context_mode': '?', **_part(result, 'preferences'), **jev}, 'context_mode_notice',
              "Akıllı bağlam desteği (Jev) yalnızca 'context_mode: turn' ile çalışır; şu an '{context_mode}' modunda. "
              'Etkinleştirmek için: {beyin} preferences --context-mode turn')
     if jev.get('config_issue') == 'provider_not_chosen':
-        show(_say('Akıllı bağlam (Jev) kapalı: jev.json içindeki sağlayıcı açıkça seçilmemiş. Seçmek için: {beyin} jev shadow '
-                  '--provider <ad>'))
+        show('Akıllı bağlam (Jev) kapalı: jev.json içindeki sağlayıcı açıkça seçilmemiş. Seçmek için: {beyin} jev shadow '
+                  '--provider <ad>')
     elif jev.get('config_issue') == 'credential_in_setting':
         show(_KEY_IN_JEV_SETTING)
     elif jev.get('config_valid') is False:
         show('Akıllı bağlam ayarı (jev.json) bozuk; dosyayı düzeltin.')
     if _part(jev, 'remote_policy').get('status') == 'error':
         show('Uzak paylaşım kuralı (.beyin-remote.json) bozuk; düzeltilene kadar Jev isteği yapılmaz.')
-    fill = result.get('context_fill') or {}
+    fill = _part(result, 'context_fill')
     tell(info, fill, 'enabled', 'Bağlam doluluk hatırlatması: etkin (' + _FILL_THRESHOLDS)
     if fill.get('enabled') is False:
         info('Bağlam doluluk hatırlatması: kapalı')
     elif not fill.get('enabled') and fill.get('status') == 'invalid':
-        show(_say('Bağlam doluluk hatırlatması: ayar geçersiz ({error:bilinmeyen hata}); ayar dosyasını kontrol edin.', fill))
-    info(*env_override_lines(result.get('env_overrides')))
+        show('Bağlam doluluk hatırlatması: ayar geçersiz ({error:bilinmeyen hata}); ayar dosyasını kontrol edin.', fill)
+    aside(env_override_lines(result.get('env_overrides')))
     tell(info, result, 'secrets_redacted', 'Sır süzgeci {secrets_redacted} gizli bilgi eşleşmesini [REDACTED] olarak yazdı.')
     coverage = _part(result, 'receipt_coverage')
     if coverage.get('total', 0) > 0:
         week, unobserved = coverage.get('last_7d', {}).get('ratio'), _positive(coverage.get('missing_no_observed_edit'))
-        info(_say('Oturum kaydı kapsamı: %{percent} ({covered}/{total} oturum' + (', son 7 gün: %{week}' if week is not None else '') +
+        info('Oturum kaydı kapsamı: %{percent} ({covered}/{total} oturum' + (', son 7 gün: %{week}' if week is not None else '') +
                   ')' + ('; {unobserved} eksik oturumda düzenleme gözlenmedi' if unobserved else ''), coverage,
-                  percent=round((coverage.get('ratio') or 0) * 100), week=round((week or 0) * 100), unobserved=unobserved))
+                  percent=round((coverage.get('ratio') or 0) * 100), week=round((week or 0) * 100), unobserved=unobserved)
     tell(info, coverage, 'hermes_without_terminal', 'Hermes: {hermes_without_terminal} oturumda son tur için kapanış sinyali '
          'gözlenmedi (oturum kaydı kapsamı dışında).')
-    review = result.get('learning_review') or {}
+    review = _part(result, 'learning_review')
     if any(map(review.get, ('pending', 'missing_label', 'empty_label'))):
         info(learning_review_line(review) + _say(' İncelemek için {beyin} learn --review'))
     freshness = result.get('knowledge_freshness')
     if isinstance(freshness, dict):
         unavailable = freshness.get('status') == 'unavailable'
-        (show if unavailable else info)(_say('Son bilgi damıtması: ' + (
+        (show if unavailable else info)('Son bilgi damıtması: ' + (
             'ölçülemedi ({why}); daha sonra tekrar deneyin.' if unavailable else
             'henüz kavram notu damıtılmadı (toplam {receipts_since:0} oturum kaydı; çalıştıkça oluşur)'
             if freshness.get('last_distilled_at') is None else
             ('{days_ago} gün önce' if freshness.get('days_ago') else 'bugün') + ' (o tarihten beri {receipts_since:0} oturum kaydı)'),
-            freshness, why=freshness.get('error') or 'hata'))
-    tell(info, result.get('receipt_refs') or {}, 'missing', 'Oturum kayıtlarındaki yollar (bilgi): {refs} bağlantıdan {missing} '
+            freshness, why=freshness.get('error') or 'hata')
+    tell(info, _part(result, 'receipt_refs'), 'missing', 'Oturum kayıtlarındaki yollar (bilgi): {refs} bağlantıdan {missing} '
          'tanesinin dosyası bulunamadı ({receipts} kayıtta). Not taşınmış, adı değişmiş ya da silinmiş olabilir; eski kayıtlar '
          'değiştirilmez, bir şey yapmanıza gerek yok.')
-    scheduled = result.get('scheduled_check') or {}
+    scheduled = _part(result, 'scheduled_check')
     if scheduled.get('status') == 'ok':
-        info(_say('Zamanlanmış denetim (bilgi): son kontrol {age_hours:?} saat önce, sağlıklı.', scheduled))
+        info('Zamanlanmış denetim (bilgi): son kontrol {age_hours:?} saat önce, sağlıklı.', scheduled)
     elif scheduled.get('status') in ('needs_attention', 'error'):
         found = _part(scheduled, 'issues')
         kinds = ', '.join(f'{label} ({found[kind]})' for kind, label in _SCHEDULED_ISSUES if kind in found)
         # sync does not list managed file changes or damaged files; doctor does. A mixed record still starts with sync.
-        show(_say('Zamanlanmış denetim: son kontrol {age_hours:?} saat önce, ' + (
+        show('Zamanlanmış denetim: son kontrol {age_hours:?} saat önce, ' + (
             'denetim tamamlanamadı' if scheduled['status'] == 'error' else 'dikkat gerekiyor' + (' ({kinds})' if kinds else '')) +
             '. Ayrıntı için: {beyin} {detail}; düzelttikten sonra kaydı yenilemek için: {beyin} scheduled-check', scheduled,
-            kinds=kinds, detail='doctor' if found and set(found) <= {'managed_files', 'damaged_files'} else 'sync'))
-    info(*_thread_count_lines(scheduled.get('threads'), py_cmd + ' beyin.py'))
+            kinds=kinds, detail='doctor' if found and set(found) <= {'managed_files', 'damaged_files'} else 'sync')
+    aside(_thread_count_lines(scheduled.get('threads'), py_cmd + ' beyin.py'))
     for conflict in result.get('instruction_conflicts', []):
-        show(_say('Talimat çelişkisi: {file} içinde V2 derleyici ifadesi var ("{snippet:}"). Bu metin V3 ajan damıtmasıyla '
-                  'çelişiyor; eski derleyici talimatlarını kaldırın.', conflict))
+        show('Talimat çelişkisi: {file} içinde V2 derleyici ifadesi var ("{snippet:}"). Bu metin V3 ajan damıtmasıyla '
+                  'çelişiyor; eski derleyici talimatlarını kaldırın.', conflict)
     tell(show, result, 'receipt_view_conflicts', 'Oturum özeti görünümü çakışması: {views}. Görünümleri arşivleyip yeniden '
          'üretmek için: {beyin} sync --recover-views', views=[row['source'] for row in result.get('receipt_view_conflicts') or []])
     layer = result.get('katman', {})
     for row in layer.get('degisen_yonetilen', []):
-        show(_say('Yönetilen dosya {what}: {path}' + ('. {hint}' if row.get('hint') else ''), row,
-                  what={'deleted': 'silinmiş', 'unreadable': 'okunamadı'}.get(row['reason'], 'değişmiş')))
+        show('Yönetilen dosya {what}: {path}' + ('. {hint}' if row.get('hint') else ''), row,
+                  what={'deleted': 'silinmiş', 'unreadable': 'okunamadı'}.get(row['reason'], 'değişmiş'))
     tell(info, layer, 'skill_ekleri', 'Yerel beceri ekleri (.agents/skills-local/): {rows}', rows=[
         row['skill'] + (' (beceri bulunamadı)' if row['yetim'] else '') for row in layer.get('skill_ekleri', [])])
     tell(info, layer, 'diger_hooklar', 'Başka kancalar (bilgi): {rows}. {diger_hooklar_notu:}', rows=[
         _say('{file} {event} ({handler})', row) for row in layer.get('diger_hooklar', [])])
     if result.get('skill_conflicts'):
-        show(skill_conflict_line(result['skill_conflicts']))
+        lines.append(skill_conflict_line(result['skill_conflicts']))
     tell(show, result, 'skill_copies_behind', 'Kopyası geride kalan beceriler (bilgi): {skill_copies_behind}. İstemciler eski metni '
          'okuyor olabilir. Eşitlemek için {beyin} skill-sync çalıştırın.')
     tell(info, result, 'skill_unmanaged', 'Beceri klasöründeki yönetilmeyen girdiler (bilgi): {skill_unmanaged}; bir şey yapmanıza '
          'gerek yok.')
     tell(info, result, 'excluded_components', 'Hariç tutulan bileşenler: {excluded_components}.')
     if result.get('pending_exclusions') or result.get('exclusions_pending'):
-        show(_say('Hariç tutma değişikliği bekliyor ({pending_exclusions:}): daha yeni bir sürüme güncellenince uygulanır; aynı '
+        show('Hariç tutma değişikliği bekliyor ({pending_exclusions:}): daha yeni bir sürüme güncellenince uygulanır; aynı '
                   'sürümde beyin.py update bunu uygulamaz. Hemen uygulamak için resmi paketin kurucusunu (scripts/install_v3.py) '
-                  'aynı --vault ve --state ile çalıştırın.', result))
+                  'aynı --vault ve --state ile çalıştırın.', result)
     tell(show, result, 'exclusions_error', '.beyin-exclusions.json geçersiz; düzeltilene kadar güncelleme durur: {exclusions_error}')
-    hygiene = result.get('companion_hygiene') or {}
+    hygiene = _part(result, 'companion_hygiene')
     if hygiene.get('status') == 'unavailable':
-        show(_say('Hafıza hijyeni ölçülemedi ({error:hata}); daha sonra tekrar deneyin.', hygiene))
+        show('Hafıza hijyeni ölçülemedi ({error:hata}); daha sonra tekrar deneyin.', hygiene)
     for label, entry in _companion_hygiene_entries(hygiene, result.get('sync_warnings')):
         sized = isinstance(entry.get('chars'), int) and isinstance(entry.get('limit'), int)
         # companion-compact only works on the main companion folder.
-        show(_say('Hafıza hijyeni: {label}' + (' {chars} karakter (sınır {limit}). ' if sized else ' sınırı aşıyor. ') + (
+        show('Hafıza hijyeni: {label}' + (' {chars} karakter (sınır {limit}). ' if sized else ' sınırı aşıyor. ') + (
             'companion-compact yalnız ana companion klasörünü kısaltır, bu proje dosyasını kapsamaz; ajanınızdan eski kayıtları '
             'silmeden ayrı bir arşiv notuna taşımasını isteyin.' if '/' in label else
             'Ajanınıza "{beyin} companion-compact" çalıştırmasını söyleyin; eski kayıtlar arşive taşınır, metin silinmez.'),
-            entry, label=label))
+            entry, label=label)
     tell(info, (hygiene.get('files') or {}).get('Threads.md') or {}, 'parked', 'Beklemede (bilgi): Threads.md içinde {parked} konu, '
          '{parked_chars:?} karakter; açılışta gösterilmez, arşive taşınmaz.')
-    storage = result.get('state_storage') or {}
+    storage = _part(result, 'state_storage')
     tell(info, storage, 'compact_suggested', 'Yerel indeks (bilgi): {size} MB, bunun {free} MB boş alan. Diske geri vermek için: '
          '{beyin} state-compact', size=megabytes(storage.get('database_bytes')), free=megabytes(storage.get('free_bytes')))
-    rules = result.get('companion_rules_opening') or {}
+    rules = _part(result, 'companion_rules_opening')
     if rules.get('status') == 'stale':
-        show(_say('Kurallar.md kaynak doğrulaması güncel değil (bilgi); açılış ölçümü için {beyin} sync çalıştırın.'))
+        show('Kurallar.md kaynak doğrulaması güncel değil (bilgi); açılış ölçümü için {beyin} sync çalıştırın.')
     if rules.get('status') == 'clipped':
-        show(*clipped_rules_lines(rules, rules['budget']))
+        lines += clipped_rules_lines(rules, rules['budget'])
     for project in rules.get('project_rules') or []:
         source = plain_text(project.get('source') or project.get('project') or 'Kurallar.md')
         if project.get('status') == 'stale':
-            show(_say('Proje Kurallar.md kaynak doğrulaması güncel değil (bilgi): {where}; açılış ölçümü için {beyin} sync '
-                      'çalıştırın.', where=source))
+            show('Proje Kurallar.md kaynak doğrulaması güncel değil (bilgi): {where}; açılış ölçümü için {beyin} sync '
+                      'çalıştırın.', where=source)
         elif project.get('status') == 'clipped':
-            show(*clipped_rules_lines(project, rules.get('budget'), source))
+            lines += clipped_rules_lines(project, rules.get('budget'), source)
     checked, total = rules.get('project_rules_checked'), rules.get('project_rules_total')
     if isinstance(checked, int) and isinstance(total, int) and checked < total:
         info(f'Proje Kurallar.md ölçümü ilk {checked} dosyayla sınırlı (bilgi): {total} dosyanın {total - checked} tanesi ölçülmedi.')
     companion = result.get('companion_opening')
     starved = _part(result, 'companion_opening').get('status') == 'warn'
     for line in companion_opening_lines(companion):
-        (show if starved or line.startswith('Sabitlenmiş') else info)(line)
-    show(*project_rule_diagnosis_lines(result.get('project_rule_diagnosis')))
-    references = result.get('instruction_references') or {}
+        (lines.extend if starved or line.startswith('Sabitlenmiş') else aside)([line])
+    lines += project_rule_diagnosis_lines(result.get('project_rule_diagnosis'))
+    references = _part(result, 'instruction_references')
     if references.get('status') == 'unavailable':
-        show(_say('Talimat ve beceri bağlantı denetimi tamamlanamadı (bilgi): {error:bilinmeyen hata}.', references))
+        show('Talimat ve beceri bağlantı denetimi tamamlanamadı (bilgi): {error:bilinmeyen hata}.', references)
     else:
         dead = [_say('{file}:{line} -> {target}', entry) for entry in references.get('dead') or ()][:3]
         tell(show, references, 'dead_count', 'Talimat ve beceri dosyalarında kırık bağlantı (bilgi): {links}{more}.', links=dead,
              more=_more((references.get('dead_count') or 0) - len(dead), 'tane'))
-    supersedes = result.get('supersedes') or {}
-    show(*supersedes_lines(supersedes.get('dead'), supersedes.get('dead_count'), supersedes.get('dead_private_count')))
-    info(*privacy_summary_lines(result))
-    show(*remote_only_line((result.get('privacy') or {}).get('remote_only_notes')))
-    boundary = result.get('boundary') or {}
+    supersedes = _part(result, 'supersedes')
+    lines += supersedes_lines(supersedes.get('dead'), supersedes.get('dead_count'), supersedes.get('dead_private_count'))
+    aside(privacy_summary_lines(result))
+    lines += remote_only_line(_part(result, 'privacy').get('remote_only_notes'))
+    boundary = _part(result, 'boundary')
     for finding in boundary.get('findings') or []:
         code = str(finding).split(':', 1)[0]
         if code in _BOUNDARY_TEXTS:
             text, limit = _BOUNDARY_TEXTS[code]
-            show(_say('Kök sınırı (bilgi): ' + text, {key: rows[:limit] for key, rows in boundary.items() if isinstance(rows, list)}))
+            show('Kök sınırı (bilgi): ' + text, {key: rows[:limit] for key, rows in boundary.items() if isinstance(rows, list)})
 
     def rows_of(name, key, listed, count, text):
         """A counted list of notes: the first names, the private ones only as a number."""
@@ -1637,17 +1642,17 @@ def doctor_lines(result, installed_version, brief):
     rows_of('closed_tasks', 'closed', '{source} ({days_old} gün)', 'closed',
             '{days:30} günden eski kapalı görev tasks/ altında duruyor (bilgi, taşıma sizin kararınız)')
     rows_of('word_cap', 'over', '{file} ({words} kelime)', 'over', 'Kelime tavanını ({cap}) aşan not (bilgi)')
-    promo = result.get('promotion') or {}
+    promo = _part(result, 'promotion')
     tell(info, promo, 'hot', 'Sıcak klasörler (son {window_days:30} gün dokunma): {rows}', rows=[
         _say('{folder} ({touches})', entry) for entry in promo.get('hot') or ()][:3])
     tell(info, promo, 'cold', 'Soğuk klasörler (terfi kararı sizin): {rows}', rows=[
         _say('{folder} ({days_quiet} gün)', entry) for entry in promo.get('cold') or ()][:3])
-    waiting = [entry for entry in (result.get('inbox') or {}).get('folders') or [] if entry.get('attention') or entry.get('error')]
+    waiting = [entry for entry in (_part(result, 'inbox')).get('folders') or [] if entry.get('attention') or entry.get('error')]
     if waiting:
-        (show if any(entry.get('error') for entry in waiting) else info)(_say(
+        (show if any(entry.get('error') for entry in waiting) else info)(
             'Gelen kutusunda bekleyen (bilgi, işleme kararı sizin): {rows}{more}.', more=_more(len(waiting) - 3, 'klasör'), rows=[
                 _say('{folder} (okunamadı: {error})' if entry.get('error') else '{folder} ({notes} not, en eskisi {oldest_days} gün)', entry)
-                for entry in waiting[:3]]))
+                for entry in waiting[:3]])
     for key, on, file, what in (
             ('parallel_sessions', 'Paralel oturum bildirimi: açık (son 45 dakikada etkin {active:0} oturum işareti)',
              'parallel-sessions.json', 'paralel oturum bildirimi'),
@@ -1658,10 +1663,10 @@ def doctor_lines(result, installed_version, brief):
             show(f'{file} geçersiz; {what} kapalı sayılıyor, dosyayı kontrol edin.')
     usage = _part(result, 'note_usage')
     if usage.get('tracked', 0) > 0:
-        info(_say('Not kullanım takibi: {tracked} kayıt, {dead_weight_count:0} hiç kullanılmayan not, geri bildirim [faydalı: {ok:0}, '
-                  'yanlış: {wrong:0}, eskimiş: {stale:0}]', {**usage.get('feedback_totals', {}), **usage}))
+        info('Not kullanım takibi: {tracked} kayıt, {dead_weight_count:0} hiç kullanılmayan not, geri bildirim [faydalı: {ok:0}, '
+                  'yanlış: {wrong:0}, eskimiş: {stale:0}]', {**usage.get('feedback_totals', {}), **usage})
 
-    queue = result.get('mutation_queue') or {}
+    queue = _part(result, 'mutation_queue')
     if queue.get('valid') is False:
         show('mutation-queue-settings.json geçersiz; çevrimdışı kuyruk kapalı sayılıyor, dosyayı kontrol edin.')
     if queue.get('enabled') or queue.get('queue_exists'):
@@ -1676,31 +1681,31 @@ def doctor_lines(result, installed_version, brief):
             if reviewed:
                 text += ('; incelemek için: {beyin} mutation-queue --list' + (' --status ' + reviewed[0] if len(reviewed) == 1 else '') +
                          '; inceledikten sonra kayıt kimliğiyle --retry ya da --dismiss')
-        (show if _queue_needs_action(queue) else info)(_say(text, queue, state=_on(queue.get('enabled'))))
-    devices = result.get('devices') or {}
+        (show if _queue_needs_action(queue) else info)(text, queue, state=_on(queue.get('enabled')))
+    devices = _part(result, 'devices')
     if devices.get('valid') is False:
         show('devices.json geçersiz; çoklu cihaz düzeni kapalı sayılıyor, dosyayı kontrol edin.')
     elif devices.get('enabled'):
-        info(_say('Çoklu cihaz: {level:?}' + (' / {phone_sync}' if devices.get('phone_sync') else ''), devices))
+        info('Çoklu cihaz: {level:?}' + (' / {phone_sync}' if devices.get('phone_sync') else ''), devices)
         if _positive(devices.get('stash_count')):
-            show(_say('Çoklu cihaz uyarısı: Git stash içinde bekleyen {stash_count} kayıt var; senkron veya sıkıştırma öncesi `git '
-                      'stash list` ile kontrol edin.', devices))
+            show('Çoklu cihaz uyarısı: Git stash içinde bekleyen {stash_count} kayıt var; senkron veya sıkıştırma öncesi `git '
+                      'stash list` ile kontrol edin.', devices)
         rules = _part(devices, 'gitattributes')
         tell(show, rules, 'archive_union_conflict', 'Çoklu cihaz uyarısı: .gitattributes içinde `**/Arşiv/*.md merge=union` kuralı '
              'var; arşiv kapanışlarını bozabileceği için `**/Arşiv/*.md -text` kullanın (bkz. {docs}MULTI-MACHINE.md).')
         if _gitattributes_incomplete(rules):
             missing = [rule for key, rule in (('receipts_no_text', 'receipts/** -text'),
                                               ('archive_no_text', '**/Arşiv/*.md -text')) if not rules.get(key)]
-            show(_say('Çoklu cihaz uyarısı: .gitattributes ' + (
+            show('Çoklu cihaz uyarısı: .gitattributes ' + (
                 'okunamadı. Erişim iznini ve dosyanın en fazla 1 MiB boyutunda normal bir dosya olduğunu kontrol edin.'
                 if rules.get('unavailable') else
                 'dosyası eksik; önerilen kuralları ekleyin (receipts/** -text, **/Arşiv/*.md -text ve Last-Session.md, Journal.md, '
                 'Kararlar.md için merge=union; bkz. {docs}MULTI-MACHINE.md).' if not rules.get('exists') else
                 'içinde eksik kurallar var ({missing}); önerilen kuralları ekleyin (bkz. {docs}MULTI-MACHINE.md).'),
-                missing=missing + list(rules.get('missing_union_rules') or [])))
-    index_scope = result.get('index_exclusions') or {}
+                missing=missing + list(rules.get('missing_union_rules') or []))
+    index_scope = _part(result, 'index_exclusions')
     broken = index_scope.get('error') or index_scope.get('status') == 'unavailable'
-    (show if broken else info)(*index_exclusion_lines(index_scope))
+    (lines.extend if broken else aside)(index_exclusion_lines(index_scope))
     for key, found, advice in (
             ('vendored_hint', 'İndeks kapsamı (bilgi): başka projelerin kod kopyası gibi görünen klasörlerde ',
              'Sizin notunuz değilse indeks dışında tutun: '),
@@ -1712,50 +1717,50 @@ def doctor_lines(result, installed_version, brief):
                 ' ve başka klasörler' if len(dirs) > 3 or hint.get('truncated') else '') + '). ' + advice + '{beyin} preferences ',
                 rows=[_say('{dir}: {notes}', entry) for entry in dirs[:3]]):
             lines[-1] += index_exclude_arguments(hint.get('names') or [])
-    show(*sensitive_review_lines(index_scope, py_cmd), *state_location_lines(result.get('state_location')),
-         *receipt_line_endings_lines(result.get('receipt_line_endings')))
+    lines += (sensitive_review_lines(index_scope, py_cmd) + state_location_lines(result.get('state_location')) +
+              receipt_line_endings_lines(result.get('receipt_line_endings')))
     if backup := result.get('backup'):
-        info(_say('Yedek (bilgi): ' + (
+        info('Yedek (bilgi): ' + (
             'Git uzak adresi ayarlı; güncel ve geri yüklenebilir ikinci kopya doğrulanmadı. ' if backup.get('status') == 'remote_configured' else
             'Bu kasanın ikinci kopyası doğrulanamadı; başka yolla aldığınız yedek burada görünmez. Disk arızasına karşı ayrı bir '
-            'kopya tutun. Nasıl yapılır: ') + '{docs}BACKUP.md'))
+            'kopya tutun. Nasıl yapılır: ') + '{docs}BACKUP.md')
 
-    paths = result.get('hook_paths') or {}
+    paths = _part(result, 'hook_paths')
     missing, stale = paths.get('missing') or [], paths.get('stale') or []
     for row in missing:
-        show(_say("Beyin'in kanca (hook) kaydı silinmiş: {file} ({events}). Hafıza bu istemcide o olaylarda çalışmaz. Geri eklemek "
+        show("Beyin'in kanca (hook) kaydı silinmiş: {file} ({events}). Hafıza bu istemcide o olaylarda çalışmaz. Geri eklemek "
                   'için: {beyin} hook-reconcile. Bilerek kaldırdıysanız kasadaki .beyin-parts.json dosyasının "parts" bölümünde '
                   'hooks/{client} için "off", kendi kancanız Beyin\'i çağırıyorsa "replaced" yazın.', row,
-                  client=_HOOK_FILE_CLIENTS.get(row['file'], '')))
+                  client=_HOOK_FILE_CLIENTS.get(row['file'], ''))
     unread = [row['file'] for row in stale if row.get('reason') == 'unreadable']
     if unread:
-        show(_say('Kanca (hook) dosyası okunamadı: {files}. İçindeki yazım hatasını ya da erişim iznini düzeltin; o zamana kadar bu '
-                  'istemcide hafıza çalışmaz.', files=unread))
+        show('Kanca (hook) dosyası okunamadı: {files}. İçindeki yazım hatasını ya da erişim iznini düzeltin; o zamana kadar bu '
+                  'istemcide hafıza çalışmaz.', files=unread)
     moved = len(stale) - len(unread)
     if paths.get('status') == 'stale' and (moved or not (unread or missing)):
         foreign = any(str(warning).startswith('pinned_state_not_absolute')
-                      for warning in (result.get('state_location') or {}).get('warnings') or [])
-        show(_say('Kanca (hook) yolları başka bir kuruluma işaret ediyor ({moved} eski yol). Güncellemek için: {beyin} hook-reconcile' +
+                      for warning in (_part(result, 'state_location')).get('warnings') or [])
+        show('Kanca (hook) yolları başka bir kuruluma işaret ediyor ({moved} eski yol). Güncellemek için: {beyin} hook-reconcile' +
                   ('. Aynı kasa klasörünü iki işletim sistemi kullanıyorsa önce okuyun: {docs}MULTI-MACHINE.md' if foreign else ''),
-                  moved=moved))
-    show(*missing_registration_lines(result))
-    bridges = result.get('global_bridge_paths') or {}
+                  moved=moved)
+    lines += missing_registration_lines(result)
+    bridges = _part(result, 'global_bridge_paths')
     if bridges.get('status') == 'stale':
         rows = [row for row in bridges.get('stale', []) if row.get('harness') in ('claude', 'codex', 'antigravity', 'opencode')]
         moved = {row['harness'] for row in rows if row.get('reason') != 'python_missing'}
         gone = {row['harness'] for row in rows} - moved  # reinstalling a moved bridge renews its Python too
         if gone:
-            show(_say('Genel köprünün komutundaki Python artık yok (bilgi): {gone}. Bu istemcilerde köprü hiçbir klasörde çalışmaz. Kapı '
+            show('Genel köprünün komutundaki Python artık yok (bilgi): {gone}. Bu istemcilerde köprü hiçbir klasörde çalışmaz. Kapı '
                       'ile kurduysanız {beyin} kapi kur, proje köküyle kurduysanız önceki seçimlerle {beyin} bridge --harness ... '
-                      '--install çalıştırın.', gone=sorted(gone)))
+                      '--install çalıştırın.', gone=sorted(gone))
         if moved or not gone:
-            show(_say('Genel köprü yolları eski kuruluma işaret ediyor (bilgi): {commands}. Yeni kasa içinden, Kapı ile kurduysanız '
+            show('Genel köprü yolları eski kuruluma işaret ediyor (bilgi): {commands}. Yeni kasa içinden, Kapı ile kurduysanız '
                       '{beyin} kapi kur çalıştırın, proje köküyle kurduysanız önceki --project-root, --event ve --context-chars '
                       'seçimlerini koruyarak yeniden kurun. Genel ayarlar değiştirilmedi.',
-                      commands=[f'bridge --harness {harness} ... --install' for harness in sorted(moved)]))
-    pointer = result.get('antigravity_pointer') or {}
+                      commands=[f'bridge --harness {harness} ... --install' for harness in sorted(moved)])
+    pointer = _part(result, 'antigravity_pointer')
     if pointer.get('status') == 'legacy_paths':
-        show(_say('Antigravity GEMINI.md dosyasında eski sürümden kalan köprü bloğu var (bilgi): bu blok vault konumunu ve proje '
+        show('Antigravity GEMINI.md dosyasında eski sürümden kalan köprü bloğu var (bilgi): bu blok vault konumunu ve proje '
                   'köklerini her Antigravity çalışma alanına gösterir. ' + {
                       'mine': 'Önceki --project-root, --event ve --context-chars seçimlerini koruyarak bridge --harness antigravity '
                               '... --install komutunu yeniden çalıştırın; blok yerinde yenilenir, .bak yedeği alınır.',
@@ -1763,25 +1768,25 @@ def doctor_lines(result, installed_version, brief):
                                 'kullanıyorsanız köprüyü önceki seçimlerle --install ile yeniden kurun.'}.get(
                           pointer.get('owner'), 'Antigravity köprüsü bu kasaya ait değil: köprüyü kuran kasadan önceki seçimlerle '
                           '--install komutunu yeniden çalıştırın ya da --uninstall ile kaldırın.') +
-                  ' Genel ayarlar değiştirilmedi.'))
+                  ' Genel ayarlar değiştirilmedi.')
     elif pointer.get('status') == 'manual_cleanup':
         show('Antigravity GEMINI.md dosyası elle temizlenmeli (bilgi): eşi olmayan bir köprü işareti, blok '
              'dışında eski bir "Vault konumu (veri):" satırı ya da düzenli dosya olmayan bir yol var; eski '
              'proje yolları orada kalmış olabilir. Köprü bu dosyaya dokunmaz: ~/.gemini/config/GEMINI.md '
              'içindeki eski köprü satırlarını ve aralarındaki yolları silin, köprüyü kullanıyorsanız sonra '
              '--install komutunu yeniden çalıştırın. Genel ayarlar değiştirilmedi.')
-    tracked = result.get('tracked_machine_files') or {}
+    tracked = _part(result, 'tracked_machine_files')
     if tracked.get('status') == 'warning':
-        show(_say('Git makineye özel kurulum dosyalarını izliyor (bilgi): {tracked:}. Her makinenin kendi yedeğini koruyarak bu rehberi '
-                  'inceleyin, otomatik değişiklik yapılmadı: {docs}MULTI-MACHINE.md', tracked))
+        show('Git makineye özel kurulum dosyalarını izliyor (bilgi): {tracked:}. Her makinenin kendi yedeğini koruyarak bu rehberi '
+                  'inceleyin, otomatik değişiklik yapılmadı: {docs}MULTI-MACHINE.md', tracked)
     elif tracked.get('status') == 'unavailable':
         show('Git kontrolü (bilgi): ' + {
             'sparse_checkout_or_index': 'Kısmi Git çalışma alanı olduğu için kurulum dosyaları denetlenemedi; sorun yaşıyorsanız Git ayarlarını kontrol edin.',
             'git_timeout': 'Git zamanında yanıt vermediği için kurulum dosyaları denetlenemedi; daha sonra tekrar deneyin.',
         }.get(tracked.get('reason'), 'Git bilgisi okunamadığı için kurulum dosyaları denetlenemedi; sorun yaşıyorsanız Git durumunu kontrol edin.'))
-    scopes = result.get('project_scopes') or {}
+    scopes = _part(result, 'project_scopes')
     if scopes.get('status') == 'error' and scopes.get('error'):
-        show(_say('Proje kapsamları (.beyin-projects.json) geçersiz: {error}. Dosyayı düzeltin.', scopes))
+        show('Proje kapsamları (.beyin-projects.json) geçersiz: {error}. Dosyayı düzeltin.', scopes)
     elif scopes.get('status') in ('error', 'warning'):
         # Entry-level problems: name each entry instead of a bare "hata" (#419).
         details = [text for key, text in (
@@ -1791,12 +1796,12 @@ def doctor_lines(result, installed_version, brief):
         if scopes.get('duplicate_folders') or scopes.get('invalid_entries'):
             details.append('bu girdiler atlanıyor, adlandırdıkları kasa klasörleri hiçbir projeye açılmıyor' +
                            (' ve shared_unscoped düzeltilene kadar kapalı' if scopes.get('shared_unscoped') else ''))
-        show(_say('Proje kapsamları (.beyin-projects.json) dikkat gerektiriyor: ' + '; '.join(details) +
-                  '. Düzenlemek veya temizlemek için: {beyin} project-scope prune', scopes))
+        show('Proje kapsamları (.beyin-projects.json) dikkat gerektiriyor: ' + '; '.join(details) +
+                  '. Düzenlemek veya temizlemek için: {beyin} project-scope prune', scopes)
     if attention_count > 0:
         info('Ajanınıza "beyin doktor" diyerek ayrıntıyı inceletebilirsiniz.')
     updates = update_lines(result.get('updates', {}))
-    show(*updates)
+    lines += updates
     quiet.update(row for row in updates if not row.startswith(('Yeni sürüm: ', 'Güncellemek için: ', 'Tamamlanmamış ')))
     if brief and 'project_rule_diagnosis' not in result:  # doctor --query asked for that part
         lines = [line for line in lines if line not in quiet]
@@ -1805,8 +1810,18 @@ def doctor_lines(result, installed_version, brief):
     return lines
 
 
+# The commands whose text needs nothing but the result.
+_COMMAND_LINES = {
+    'lint': lint_lines, 'hook-reconcile': hook_reconcile_lines, 'jev': jev_status_lines, 'preferences': preference_lines,
+    'companion-compact': companion_compact_lines, 'state-compact': state_compact_lines, 'checkpoint': checkpoint_lines,
+    'project-scope': project_scope_lines,
+}
+
+
 def result_text(result, command, installed_version, brief):
     status = result.get('status', '')
+    if command in _COMMAND_LINES:
+        return '\n'.join(_COMMAND_LINES[command](result))
     if command == 'scheduled-check' and 'status' in result:
         # Exit 4 (needs attention) prints here like a finished check: the check ran and found something.
         lines = [_say('Zamanlanmış denetim' + {
@@ -1834,16 +1849,12 @@ def result_text(result, command, installed_version, brief):
             or (command == 'workspace' and result.get('action') not in ('create', 'connect', 'disconnect', 'archive', 'unarchive'))):
         # No text form: the generic one-line summary would drop the list or setting that was asked for.
         return json.dumps(result, ensure_ascii=False, indent=2)
-    if command == 'lint':
-        return '\n'.join(lint_lines(result))
     if command == 'moc':
         # Its status "updated" is a rewritten map, not a Beyin version update.
         skipped = sum((result.get('skipped') or {}).values())
         return _say('İçerik haritası {action}: {file:?} ({indexed_notes_count:0} not, {categories_count:0} kategori).' +
                     (' Atlanan not: {count}; nedenleri için --json.' if skipped else ''), result, count=skipped,
                     action={'created': 'oluşturuldu', 'updated': 'güncellendi', 'unchanged': 'zaten güncel'}.get(status, status))
-    if command == 'hook-reconcile':
-        return '\n'.join(hook_reconcile_lines(result, status))
     if command == 'triage':
         from beyin_v3_triage import format_human
         return format_human(result)
@@ -1866,8 +1877,6 @@ def result_text(result, command, installed_version, brief):
     if command == 'audit':
         from beyin_v3_audit import format_audit_human
         return format_audit_human(result)
-    if command == 'jev':
-        return '\n'.join(jev_status_lines(result) + jev_lines(result))
     if command == 'jev-audit':
         audit = result.get('audit', {})
         lines = ['Jev auto_context denetimi ' + ('etkinleştirildi' if audit.get('enabled') else 'devre dışı bırakıldı')
@@ -1878,8 +1887,6 @@ def result_text(result, command, installed_version, brief):
             _say('Log dosyası: {log_path:?}', result),
             'Not puanları: ' + ('dahil' if audit.get('include_scores') else 'hariç'),
             'Topical puanı: ' + ('dahil' if audit.get('include_topical') else 'hariç')])
-    if command == 'preferences':
-        return '\n'.join(preference_lines(result))
     if command == 'recap':
         if isinstance(result.get('daily_summary'), dict):
             from beyin_v3_recap import format_human
@@ -1916,10 +1923,6 @@ def result_text(result, command, installed_version, brief):
         return format_human(result)
     if command in ('skill-sync', 'skill-import') and 'synced' in result and status != 'off':
         return '\n'.join(skill_sync_lines(result))
-    if command == 'companion-compact':
-        return '\n'.join(companion_compact_lines(result, status))
-    if command == 'state-compact':
-        return '\n'.join(state_compact_lines(result, status))
     if command == 'feedback':
         if isinstance(result.get('notes'), list):
             return '\n'.join([f"ok'dan çok wrong/stale işaretli not: {len(result['notes'])}"] + [
@@ -1928,8 +1931,6 @@ def result_text(result, command, installed_version, brief):
             return _say('Geri bildirim kaydedildi ({target:?} -> {verdict:?}): ok={ok:0}, wrong={wrong:0}, stale={stale:0}',
                         {**result.get('feedback', {}), **result})
         return f"Geri bildirim kaydedilemedi: {result.get('message') or result.get('error', 'unknown error')}"
-    if command == 'checkpoint':
-        return '\n'.join(checkpoint_lines(result))
     if command == 'mutation-queue':
         if isinstance(result.get('enabled'), bool):
             return _say('Çevrimdışı mutasyon kuyruğu: {state}; {pending_count:0} bekleyen, {conflict_count:0} çakışma, '
@@ -1947,8 +1948,6 @@ def result_text(result, command, installed_version, brief):
             return _say('Kuyruk kaydı {mutation_id}: {status:}' + (' (zaten kuyrukta)' if result.get('duplicate') else '') + '.', result)
     if command == 'doctor':
         return '\n'.join(doctor_lines(result, installed_version, brief))
-    if command == 'project-scope' and (lines := project_scope_lines(result, status)):
-        return '\n'.join(lines)
     if command == 'bridge' and status in ('installed', 'uninstalled'):
         return '\n'.join(bridge_lines(result, status == 'installed'))
     if command == 'context':
