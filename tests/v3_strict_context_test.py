@@ -126,6 +126,21 @@ class QuestionTest(SearchCase):
                 context = self.store.context_for('claude', query, strict=True)
                 self.assertEqual([record['source'] for record in context['records']], expected)
 
+    def test_strict_exclude_and_keep_match_turkish_dotted_i_folders(self):
+        self.ingest('upper-i', 'Quartz rollback amber switch.', 'İçerik/taslak.md')
+        self.ingest('dotless-i', 'Quartz rollback violet switch.', 'kız/not.md')
+        self.ingest('kept-i', 'Quartz rollback cobalt switch.', 'proj/İstanbul Arşivi/Kurallar.md')
+        (self.store.state_dir / 'retrieval.json').write_text(json.dumps({
+            'strict_exclude': ['içerik/', 'kiz/', 'proj/'],
+            'strict_keep': ['proj/istanbul arşivi/'],
+        }, ensure_ascii=False), encoding='utf-8')
+        # strict_exclude 'içerik/' hides 'İçerik/', strict_keep 'proj/istanbul arşivi/' keeps 'proj/İstanbul Arşivi/',
+        # while 'kiz/' does not hide Turkish dotless-i 'kız/'.
+        found = self.sources('quartz rollback switch', strict=True)
+        self.assertNotIn('İçerik/taslak.md', found)
+        self.assertIn('proj/İstanbul Arşivi/Kurallar.md', found)
+        self.assertIn('kız/not.md', found)
+
     def test_explicit_and_automatic_search(self):
         for query in ('is the budget approved', 'screenshot problem and deploy calendar'):
             self.assertIn('daily/2026-09-11.md', self.sources(query))
