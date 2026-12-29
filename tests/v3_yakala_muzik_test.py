@@ -13,7 +13,7 @@ import time
 import unittest
 from unittest import mock
 import wave
-from v3_yakala_agent_fetch_test import drip, loopback
+from v3_yakala_egress_test import drip, loopback
 from v3_yakala_ajan_test import AgentFiles, yakala
 from v3_yakala_helpers import YakalaCase, yakala
 

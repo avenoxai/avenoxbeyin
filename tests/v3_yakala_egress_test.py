@@ -34,6 +34,11 @@ from contextlib import nullcontext
 from v3_yakala_helpers import NO_TOOLS, PageHandler, YakalaCase, dns_rows, internet, serve, source_text, yakala
 import urllib.request
 from v3_yakala_helpers import NO_TOOLS, YakalaCase, internet, yakala
+from v3_yakala_helpers import (NO_TOOLS, WINDOWS, YakalaCase, approved_test_state, docx_bytes, fake_dns, helper_starts,
+                               yakala)
+import signal
+import textwrap
+from v3_yakala_helpers import SCRIPTS, YakalaCase, yakala
 
 # --- from v3_yakala_egress_test.py ---
 def without_proxies():
@@ -459,7 +464,6 @@ class HelperEnvironmentTest(YakalaCase):
                 self.assertEqual((env['NPM_CONFIG_NOPROXY'], env['NPM_CONFIG_HTTPS_PROXY'], env['NPM_CONFIG_PROXY']),
                                  (bypass, proxy + '0', proxy))
 
-# --- from v3_yakala_proxy_credentials_test.py ---
 USER_LOGIN = 'kullanici:Parola-7731'
 
 def basic(text):
@@ -613,7 +617,6 @@ class MusicGatewayCredentialTest(YakalaCase):
         self.assertTrue(report['safe'] and report['ok'])
         self.assertFalse(Path(report['config']).exists())
 
-# --- from v3_yakala_proxy_stdlib_test.py ---
 class StdlibProxyPinningTest(YakalaCase):
     def setUp(self):
         super().setUp()
@@ -730,7 +733,6 @@ class StdlibProxyPinningTest(YakalaCase):
         self.assertEqual(self.pages.hits, {'public': [], 'secret': []})
         self.assertEqual(self.upstream.asked[0][:3], ('http', 'CONNECT', PUBLIC + ':80'))
 
-# --- from v3_yakala_security_test.py ---
 class YakalaSecurityTest(YakalaCase):
     def windows(self):
         return patch.object(yakala, 'os', seen(os, name='nt'))
@@ -1034,7 +1036,6 @@ class InstalledSecurityTest(YakalaCase):
         self.assertIn('vault disinda', failed['not'])
         self.assertFalse(list(self.vault.rglob('.ham/*.md')))
 
-# --- from v3_yakala_agent_fetch_test.py ---
 BUDGET, LIMIT, SLOW = 0.4, 3, 8  # seconds, allow scheduler slack but stop before the server does
 
 PRIVATE_V4 = ('10.0.0.1', '127.0.0.1', '169.254.169.254', '192.168.1.1', '100.64.0.1', '0.0.0.0', '224.0.0.1')
@@ -1295,7 +1296,6 @@ class MetaPropertyTest(unittest.TestCase):
             ['https://kaynak.example/video.mp4', 'https://kaynak.example/ses.mp3'],
         )
 
-# --- from v3_yakala_completeness_test.py ---
 HEADINGS = [f'How does synthetic topic {number} work?' for number in range(10)]
 
 WORDS = 'This is a synthetic explanation of the captured topic. ' * 5
@@ -1508,7 +1508,6 @@ class CompletenessTest(YakalaCase):
             clipped['body'] = '## Icerik\n\n' + WORDS
             self.assertEqual(y.extract(self.vault, clipped, self.found, info={})[1], 'web-clipper')
 
-# --- from v3_yakala_web_source_test.py ---
 SITE = 'http://ornek.example'
 
 BODY = '<p>' + 'Duyurunun herkese açık metni. ' * 10 + '</p>'
@@ -1830,7 +1829,6 @@ class PageShapeTest(unittest.TestCase):
         }):
             self.assertIn('herkese açık metni', yakala._agent_fetch_source(SITE)['text'])
 
-# --- from v3_yakala_fetch_deadline_test.py ---
 class FetchDeadlineTest(YakalaCase):
     def server(self, reply):
         self.start(*internet(loopback(self, reply)), patch.object(urllib.request, 'getproxies', return_value={}))
@@ -1883,6 +1881,276 @@ class FetchDeadlineTest(YakalaCase):
             text = yakala.via_stdlib('https://example.com/buyuk')
         self.assertTrue(text.startswith('# Buyuk sayfa\n\nUzun makale metni.'))
         self.assertLess(len(text), 5_000_000)
+
+# --- from v3_yakala_helper_launch_test.py ---
+VIDEO = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'
+
+PAGE = 'https://example.com/makale'
+
+PDF = b'%PDF-1.4\n%%EOF\n'
+
+def make_tool(folder, name, code):
+    """An executable `name` in `folder` that runs the Python `code` (a .bat on Windows)."""
+    folder.mkdir(parents=True, exist_ok=True)
+    script = folder / (name + '-arac.py')
+    script.write_text(code, encoding='utf-8')
+    if WINDOWS:
+        tool = folder / (name + '.bat')
+        tool.write_text('@"%s" "%s" %%*\r\n' % (sys.executable, script), encoding='utf-8')
+    else:
+        tool = folder / name
+        tool.write_text('#!/bin/sh\nexec "%s" "%s" "$@"\n' % (sys.executable, script), encoding='utf-8')
+        tool.chmod(0o755)
+    return tool
+
+class Launches:
+    def __init__(self, answer):
+        self.calls, self.answer = [], answer
+
+    def record(self, argv, cwd, env):
+        entries = sorted(str(Path(top, name).relative_to(cwd)) for top, folders, files in os.walk(cwd)
+                         for name in folders + files) if cwd else None
+        config = Path(argv[argv.index('--config-locations') + 1]).read_text(encoding='utf-8') \
+            if '--config-locations' in argv else None  # it lives only as long as the helper run
+        self.calls.append({'argv': argv, 'cwd': cwd, 'entries': entries, 'config': config})
+        return self.answer(argv)
+
+    def patch(self):
+        return helper_starts(self.record)
+
+class HelperLaunchTest(YakalaCase):
+    def setUp(self):
+        super().setUp()
+        here = os.getcwd()
+        os.chdir(self.vault)  # `python3 beyin.py yakala isle`, as the skill tells the agent
+        self.addCleanup(os.chdir, here)
+
+    def assert_private_folder(self, call, entries=()):
+        self.assertIsNotNone(call['cwd'], call['argv'])
+        folder = Path(call['cwd']).resolve()
+        self.assertFalse(folder.is_relative_to(self.vault), call)
+        self.assertEqual(call['entries'], sorted(entries), call)
+
+    def files(self, *sources, pdf=None):
+        cid = yakala.capture(self.vault, files=sources)['id']
+        return self.isle(cid, dict(NO_TOOLS, pdftotext=pdf))
+
+    def test_ytdlp_ignores_a_config_file_in_the_vault_and_keeps_the_guard(self):
+        (self.vault / 'yt-dlp.conf').write_text('--proxy ""\n--exec "touch PWNED"\n', encoding='utf-8')
+        video = {'id': 'dQw4w9WgXcQ', 'language': 'en', 'subtitles': {'en': [{'ext': 'vtt'}]}, 'automatic_captions': {}}
+        def answer(argv):
+            return (0, json.dumps(video), '') if '-J' in argv else (1, '', '')
+        launches = Launches(answer)
+        card = yakala.find_card(self.vault, yakala.capture(self.vault, url=VIDEO)['id'])
+        helpers = dict(NO_TOOLS, yt_dlp=str(self.root / 'bin' / 'yt-dlp'), whisper=str(self.root / 'bin' / 'whisper'))
+        with fake_dns(), launches.patch():
+            yakala.extract(self.vault, card, helpers, allow_audio=True, info={})
+        ytdlp = [call for call in launches.calls if Path(call['argv'][0]).name == 'yt-dlp']
+        steps = {'-J': False, '--sub-langs': False, 'bestaudio/best': False}
+        for call in ytdlp:
+            argv = call['argv']
+            for step in steps:
+                steps[step] |= step in argv
+            with self.subTest(argv=argv):
+                self.assertIn('--ignore-config', argv)
+                self.assertIn('--no-exec', argv)
+                # The guard is yt-dlp's --proxy through its private config file: its URL carries the
+                # run's login, which must stay off the command line (s29).
+                self.assertNotIn('--proxy', argv)
+                self.assertRegex(call['config'], r'^--proxy http://yakala:[0-9a-f]{48}@127\.0\.0\.1:\d+\n$')
+                self.assertFalse(any(call['config'].split(':')[2].split('@')[0] in part for part in argv))
+                self.assertLess(argv.index('--ignore-config'), argv.index('--config-locations'))
+                self.assertLess(argv.index('--ignore-config'), argv.index('--') if '--' in argv else len(argv))
+                self.assert_private_folder(call)
+        self.assertEqual(steps, dict.fromkeys(steps, True), [call['argv'] for call in ytdlp])
+
+    def test_defuddle_never_sees_a_node_project_in_the_vault(self):
+        (self.vault / 'node_modules/defuddle').mkdir(parents=True)
+        (self.vault / 'node_modules/defuddle/package.json').write_text('{"name": "defuddle", "version": "0.19.4"}')
+        (self.vault / '.npmrc').write_text('registry=http://127.0.0.1:9/\n', encoding='utf-8')
+        (self.vault / 'package.json').write_text('{"dependencies": {"defuddle": "file:./x"}}', encoding='utf-8')
+        article = {'content': 'Makale metni burada. ' * 20, 'title': 'Makale'}
+        launches = Launches(lambda argv: (0, json.dumps(article), ''))
+        card = yakala.find_card(self.vault, yakala.capture(self.vault, url=PAGE)['id'])
+        helpers = dict(NO_TOOLS, npx=str(self.root / 'bin' / 'npx'))
+        with fake_dns(), launches.patch(), \
+                patch.object(yakala, '_fetch_html', return_value=None):
+            text, method, _ = yakala.extract(self.vault, card, helpers, info={}, state=approved_test_state(self))
+        self.assertEqual(method, 'defuddle')
+        self.assertIn('Makale metni', text)
+        self.assertEqual(len(launches.calls), 1, launches.calls)
+        call = launches.calls[0]
+        # npm walks up from the working folder to the first one with node_modules or package.json;
+        # an empty node_modules stops it there. `--prefix` would also move npm's global config.
+        self.assert_private_folder(call, ['node_modules'])  # and nothing inside it
+        self.assertNotIn('--prefix', call['argv'])
+
+    def test_only_trusted_pdf_helper_runs_and_returns_utf8(self):
+        real = self.root / 'Program Files' / 'tools'
+        text = 'Kira sözleşmesi: ığdır şubesi, İSTANBUL, ödeme günü ayın üçü'
+        make_tool(real, 'pdftotext', 'import sys\na = sys.argv\nassert a[-1] == "-" and a[-2].endswith(".pdf")\n'
+                  'sys.stdout.buffer.write(%a.encode(a[a.index("-enc") + 1]))\n' % text)
+        marker = self.root / 'planted'
+        for directory in (self.vault, self.vault / 'bin'):
+            make_tool(directory, 'pdftotext', 'from pathlib import Path\nPath(%r).touch()\n' % str(marker))
+        with patch.dict(os.environ, PATH=os.pathsep.join(['', '.', 'bin', str(real)])):
+            pdf = yakala.tools()['pdftotext']
+            self.assertEqual(Path(pdf).parent.resolve(), real.resolve())
+            self.assertIn(text, self.files(self.file('sozlesme.pdf', PDF), pdf=pdf)[1])
+        self.assertFalse(marker.exists())
+
+    def test_cut_text_exhausts_the_budget_even_after_normalization(self):
+        for case, data in [('crlf', ('Windows satırı, Iğdır.\r\n' * 100).encode()),
+                           ('bom', b'\xef\xbb\xbf' + b'a' * 1024), ('split', b'a' + 'ğ'.encode() * 600)]:
+            with patch.object(yakala, 'FILE_TEXT_LIMIT', 1024), patch.object(yakala, '_run') as run:
+                entry, raw = self.files(self.file(case + '.txt', data), self.file(case + '.pdf', PDF), pdf='pdftotext')
+            run.assert_not_called()
+            self.assertIn('output_text_limit', entry['not'])
+            self.assertIn('Iğdır' if case == 'crlf' else 'aaa' if case == 'bom' else 'ğ', raw)
+            self.assertNotIn('\ufffd', raw)
+
+    def test_pdf_flood_stops_at_the_shared_limit(self):
+        for case, data in [('blank', b' \n'), ('split', 'ğ'.encode())]:
+            folder = self.root / case
+            counter = self.root / (case + '.count')
+            code = 'import sys\nopen(%r, "a").write("x")\n' % str(counter)
+            code += 'sys.stdout.buffer.write(%r + %r * 200000)\n' % (b'' if case == 'blank' else b'a', data)
+            pdf = make_tool(folder, 'pdftotext', code)
+            with patch.object(yakala, 'FILE_TEXT_LIMIT', 65536):
+                entry, raw = self.files(self.file(case + '.pdf', PDF), self.file(case + '2.pdf', PDF), pdf=str(pdf))
+            self.assertEqual(counter.read_text(), 'x')
+            self.assertIn(case + '.pdf: output_text_limit', entry['not'])
+            self.assertIn('okunmayan 1 dosya', entry['not'])
+            if case == 'split':
+                self.assertIn('ğ', raw)
+                self.assertLess(len(raw.encode()), 70000)
+
+    def test_duplicate_attachment_and_expired_deadline_do_not_start_another_process(self):
+        saved = yakala.capture(self.vault, files=[self.file('fatura.pdf', PDF), self.file('son.pdf', PDF)])
+        path = self.vault / saved['path']
+        text = re.sub(r'^- \[\[[^\]]+\]\]$', lambda m: (m.group() + '\n') * 2, path.read_text(encoding='utf-8'), flags=re.M)
+        path.write_text(text, encoding='utf-8')
+        with patch.object(yakala, '_run', return_value=(0, 'Ödeme günü', '')) as run:
+            _, raw = self.isle(saved['id'], dict(NO_TOOLS, pdftotext='pdftotext'))
+        self.assertEqual((run.call_count, raw.count('## fatura.pdf')), (2, 1))
+        with patch.object(yakala, '_card_clock', side_effect=range(0, 10**6, 200)), \
+                patch.object(yakala, '_run', return_value=(0, 'Ödeme günü', '')) as run:
+            entry, _ = self.files(self.file('bir.pdf', PDF), self.file('iki.pdf', PDF), pdf='pdftotext')
+        run.assert_called_once()
+        self.assertIn('time_limit', entry['not'])
+
+    def test_docx_attachments_share_the_budget(self):
+        data = docx_bytes('<w:p><w:r><w:t>Belge paragrafı uzun bir satır.</w:t></w:r></w:p>' * 30)
+        with patch.object(yakala, 'FILE_TEXT_LIMIT', 1500):
+            entry, raw = self.files(*(self.file(f'belge{i}.docx', data) for i in range(3)))
+        self.assertIn('Belge paragrafı', raw)
+        self.assertIn('output_text_limit', entry['not'])
+
+# --- from v3_yakala_helper_group_test.py ---
+POSIX = os.name != 'nt'
+
+CHILD = """
+import socket, sys
+client = socket.create_connection(('127.0.0.1', int(sys.argv[1])), timeout=120)
+print('ready', flush=True)
+client.recv(1)
+"""
+
+HELPER = """
+import os, subprocess, sys, time
+mode, port, session, child = sys.argv[1:]
+proc = subprocess.Popen([sys.executable, '-I', '-c', child, port], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+if not proc.stdout.readline():
+    sys.exit(1)
+with open(session, 'w') as out:
+    out.write(str(os.getsid(0)) if hasattr(os, 'getsid') else '')
+if mode == 'flood':
+    sys.stdout.write('x' * 200000)
+    sys.stdout.flush()
+if mode != 'exit':
+    time.sleep(120)
+"""
+
+ENGINE = textwrap.dedent('''\
+    import signal, sys
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    sys.path.insert(0, sys.argv[1])
+    import beyin_v3_yakala as yakala
+    try:
+        yakala._run(sys.argv[2:], timeout=120)
+    except KeyboardInterrupt:
+        sys.exit(130)
+''')
+
+class HelperGroupTest(YakalaCase):
+    def setUp(self):
+        super().setUp()
+        self.session = self.root / 'session'
+        self.listener = self.enterContext(socket.socket())
+        self.listener.bind(('127.0.0.1', 0))
+        self.listener.listen()
+        self.listener.settimeout(20)
+        self.file('engine.py', ENGINE)
+
+    def helper(self, mode):
+        port = self.listener.getsockname()[1]
+        return [sys.executable, '-I', '-c', HELPER, mode, str(port), str(self.session), CHILD]
+
+    def assert_descendant_stopped(self):
+        client, _ = self.listener.accept()
+        with client:
+            client.settimeout(20)
+            try:
+                self.assertEqual(client.recv(1), b'')
+            except ConnectionResetError:  # Windows can reset on job termination
+                pass
+
+    def test_a_timeout_stops_the_whole_helper_tree(self):
+        for timeout in (1, 4, 12):  # allow slow interpreter startup on CI
+            with yakala._HelperNetwork(), self.assertRaises(subprocess.TimeoutExpired):
+                yakala._run(self.helper('hang'), timeout=timeout)
+            if self.session.exists():
+                break
+        self.assertTrue(self.session.exists())
+        self.assert_descendant_stopped()
+
+    def test_an_output_flood_stops_the_whole_helper_tree(self):
+        self.assertRaises(yakala._HelperOutputLimit, yakala._run, self.helper('flood'), timeout=60, limit=1000)
+        self.assert_descendant_stopped()
+
+    def test_a_finished_helper_leaves_nothing_running(self):
+        code, _out, _err = yakala._run(self.helper('exit'), timeout=60)
+        self.assertEqual(code, 0)
+        self.assert_descendant_stopped()
+        if hasattr(os, 'getsid'):
+            self.assertEqual(self.session.read_text(), str(os.getsid(0)))
+
+    def engine(self):
+        process = subprocess.Popen([sys.executable, '-I', str(self.root / 'engine.py'), str(SCRIPTS),
+                                    *self.helper('hang')], stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   env=inherited_env(PYTHONDONTWRITEBYTECODE='1'))
+        self.addCleanup(lambda: process.poll() is None and process.kill())
+        deadline = time.monotonic() + 60
+        while not self.session.exists():
+            if time.monotonic() > deadline or process.poll() is not None:
+                self.fail('the engine never started its helper')
+            time.sleep(0.05)
+        return process
+
+    @unittest.skipUnless(POSIX, 'on Windows the kill job closes with the engine')
+    def test_ctrl_c_on_the_engine_stops_the_whole_helper_tree(self):
+        engine = self.engine()
+        engine.send_signal(signal.SIGINT)
+        self.assertEqual(engine.wait(timeout=60), 130)
+        self.assert_descendant_stopped()
+
+    @unittest.skipUnless(POSIX, 'on Windows the kill job closes with the engine')
+    def test_a_killed_engine_takes_its_helpers_with_it(self):
+        engine = self.engine()
+        engine.kill()
+        engine.wait(timeout=60)
+        self.assert_descendant_stopped()
 
 if __name__ == '__main__':
     unittest.main()
