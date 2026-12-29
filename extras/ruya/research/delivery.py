@@ -174,11 +174,14 @@ def _ruya3_survey(c,vault,state):
     return survey,hard
 
 
+def _ruya3_fold(s):
+    import unicodedata
+    return unicodedata.normalize('NFC',s).casefold().replace('ı','i').replace('\u0307','')
+
+
 def _ruya3_words(s):
     import re
-    import unicodedata
-    s = unicodedata.normalize('NFC', s)
-    return {w[:7] for w in re.findall(r'[^\W_]{4,}',s.lower().replace('ı','i').replace('\u0307',''))
+    return {w[:7] for w in re.findall(r'[^\W_]{4,}',_ruya3_fold(s))
             if w not in ('icin','olan','daha','gibi','eden','yeni','sonra','gore','bunu','kadar','olarak','burada','links','created','modified','active','status','tags','section','title','type','note','guncel','proje','projeler','plan','yontem','karar','taslak','diger','with','from','this','that','2026') and not w.isdigit()}
 
 
@@ -284,10 +287,9 @@ def _ruya3_conflict(item,path,parts,sibling):
     import re
     import unicodedata
     from pathlib import Path
-    fold=lambda s: unicodedata.normalize('NFC',s).casefold().replace('\u0307','').replace('ı','i')
-    name=fold(Path(path).name)
+    name=_ruya3_fold(Path(path).name)
     if sibling and name in ('kurallar.md','rules.md'):return True
-    aliases=[fold(n) for n in item['names']]
+    aliases=[_ruya3_fold(n) for n in item['names']]
     words=set(item['terms'])
     subject=_ruya3_words(item['target'])
     action=_ruya3_words(item.get('action',''))-{'önce','kontrol','sonra','denetle','gereken','tekrar'}
@@ -302,7 +304,7 @@ def _ruya3_conflict(item,path,parts,sibling):
         # Avoid sharing incidental terms across unrelated entries, links and filenames.
         text=re.sub(r'\]\((?:file:|[a-zA-Z]:/|https?://)[^)]*\)',']',line)
 
-        if not text.startswith('|') and any(n in fold(text) for n in aliases):return True
+        if not text.startswith('|') and any(n in _ruya3_fold(text) for n in aliases):return True
         for sentence in re.split(r'[.!?]\s+',text):
             context=' '.join((name,heading,sentence))
             override=re.search(overrides,context)
@@ -318,7 +320,7 @@ def _ruya3_conflict(item,path,parts,sibling):
                 if (re.search(clock,sentence) and re.search(r'(?i)\b(?:plan\w*|saat\w*|randevu\w*|tetik\w*|program\w*|takvim\w*|schedule\w*|meeting\w*)',sentence)
                         and not re.search(wide,scope) and not re.search(clock,item['target'])
                         and not re.search(r'(?i)(?:plan|saat|randevu|tetik|takvim|program|schedule|meeting)',item['target'])
-                        and not any(n in fold(scope) for n in aliases)
+                        and not any(n in _ruya3_fold(scope) for n in aliases)
                         and not ((distinct or subject) & _ruya3_words(heading+' '+name))):
                     scope=sentence
                 scoped=_ruya3_words(scope)
@@ -335,7 +337,7 @@ def _ruya3_conflict(item,path,parts,sibling):
                 if (common and not override and len(common)==1 and not common & subject
                         and not common & _ruya3_words(sentence+' '+nearby)):
                     common=set()
-                if (common or any(n in fold(scope) for n in aliases)
+                if (common or any(n in _ruya3_fold(scope) for n in aliases)
                         or (sibling and re.search(wide,scope))):return True
             for clause in sentence.split('|'):
                 local=_ruya3_words(clause)

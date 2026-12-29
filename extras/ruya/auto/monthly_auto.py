@@ -147,23 +147,20 @@ def _anchor(doc):
     return dict(date=doc["date"], source=strategy._source("notes/" + doc["id"] + ".md"))
 
 
-def _fold(value):
-    return unicodedata.normalize("NFC", value).casefold().replace("\u0307", "").replace("ı", "i")
-
-
 def _resolve(response, sources, end, counts, knowledge_check):
     if (not isinstance(response,dict) or set(response)!=set(LIMITS)
             or any(not isinstance(response[k],list) or len(response[k]) > limit
                    for k,limit in LIMITS.items())):
         raise ValueError("Invalid monthly result")
     data = dict(goals=[],events=[],patterns=[])
+    fold = lambda text: text.casefold().replace("\u0307", "").replace("ı", "i")
     goals, written = {}, set()
     for row in response["goals"]:
         try:
             source = sources[row["note"]]
             alias = strategy._key(row["id"])
             target = _excerpt(row["target"],source)
-            if alias in goals or (source["project"], _fold(target)) in written:
+            if alias in goals or (source["project"], fold(target)) in written:
                 raise ValueError("Duplicate goal")
         except (KeyError, ValueError, TypeError):
             counts["invalid_goals"] += 1
@@ -171,7 +168,7 @@ def _resolve(response, sources, end, counts, knowledge_check):
         goal = dict(id=f"g{len(goals)+1}", project=source["project"],
                     target=target, **_anchor(source))
         goals[alias] = goal
-        written.add((source["project"], _fold(target)))
+        written.add((source["project"], fold(target)))
         data["goals"].append(goal)
     patterns = {}
     for row in response["patterns"]:
@@ -187,7 +184,7 @@ def _resolve(response, sources, end, counts, knowledge_check):
         try:
             goal, doc, kind = goals[row["goal"]], sources[row["note"]], row["kind"]
             fact = _excerpt(row["fact"],doc)
-            unique = (goal["id"], kind, doc["date"], _fold(fact))
+            unique = (goal["id"], kind, doc["date"], fold(fact))
             if (goal["project"] != doc["project"] or goal["date"] > doc["date"]
                     or kind not in strategy.KINDS or unique in seen):
                 raise ValueError("Monthly event mismatched")
@@ -223,7 +220,7 @@ def _resolve(response, sources, end, counts, knowledge_check):
         data["events"].append(event)
     for key, relation in patterns.items():
         evidence = links[key]
-        if len({p for p,_ in evidence})<2 or len({_fold(e["fact"]) for _,e in evidence})<2:
+        if len({p for p,_ in evidence})<2 or len({fold(e["fact"]) for _,e in evidence})<2:
             counts["invalid_patterns"] += 1
             continue
         ident = "r" + str(len(data["patterns"])+1)
