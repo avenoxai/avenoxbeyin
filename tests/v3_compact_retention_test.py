@@ -604,7 +604,8 @@ class TopicFieldTest(unittest.TestCase):
                 self.assertIsNone(moved(f'# Threads\n\n## {title}\n\n{topics}'))
 
     def test_a_closed_section_with_a_decorated_heading_moves(self):
-        for title in ('🔒 Kapalı Konular', '**Kapanan konular**', '2. Closed Threads', 'Kapali Konular'):
+        for title in ('🔒 Kapalı Konular', '**Kapanan konular**', '2. Closed Threads', 'Kapali Konular',
+                      '✅ Tamamlananlar', 'Biten konular', 'Done'):
             with self.subTest(title):
                 result = moved(topic([], '').replace('## Closed Threads', f'## {title}\n### Biten iş\nESKI_KONU'), 50)
                 self.assertTrue(result['moved_history'])

@@ -238,7 +238,8 @@ class ThreadsExcerptTest(unittest.TestCase):
         for active in ('## Active Threads', '## Aktif konular', '## Açık konular', '## AÇIK KONULAR',
                        '## Acik konular', '## Açık', '## Open', '## Active topics',
                        '## Open questions', '## ACTIVE TOPICS'):
-            for closed in ('## Closed Threads', '## Kapanan konular', '## Kapalı'):
+            for closed in ('## Closed Threads', '## Kapanan konular', '## Kapalı', '## Tamamlananlar', '## ✅ Biten konular',
+                           '## BİTTİ', '## Done', '## Completed topics', '## Tamamlanmış işler (12)'):
                 with self.subTest(active=active, closed=closed):
                     text = f'# Konular\n\n{active}\n### ACTIVE_THREAD\n\n{closed}\n### CLOSED_THREAD\n'
                     excerpt = companion.excerpt('Threads.md', text)
@@ -250,6 +251,14 @@ class ThreadsExcerptTest(unittest.TestCase):
         for heading in ('Açıklama', 'Activity', 'Opening'):
             with self.subTest(heading=heading):
                 text = f'# Konular\n## {heading}\nINTRO\n## Kapanan konular\n### CLOSED_THREAD\n'
+                self.assertEqual(companion.excerpt('Threads.md', text), text)
+
+    def test_work_that_is_not_finished_ends_no_section(self):
+        for heading in ('Tamamlanacaklar', 'Tamamlanması gerekenler', 'Tamamlanmayanlar', 'Bitecek işler', 'Bitmeyenler',
+                        'Bittikten sonra', 'Bitki bakımı', 'Biten haftadan kalanlar', 'Tamamlananlar ve kalanlar',
+                        'Done, fatura bekleniyor'):
+            with self.subTest(heading=heading):
+                text = f'## Aktif konular\n### ACTIVE_THREAD\n## {heading}\n### OTHER\n'
                 self.assertEqual(companion.excerpt('Threads.md', text), text)
 
 class HandoffAndPersonExcerptTest(unittest.TestCase):

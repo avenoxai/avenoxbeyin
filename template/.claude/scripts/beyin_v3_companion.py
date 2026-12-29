@@ -868,12 +868,15 @@ _LINE_START = r'(?:^|(?<=\A\ufeff))'
 _SECTION_MARK = r'(?:\d{0,2}[^\w\s~][^\w\n~]*)?'
 _ACTIVE_THREADS = _pattern(r'(?im)' + _LINE_START + '## ' + _SECTION_MARK +
                              r'(?:Aktif[^\n]*|(?:Active|Open|A[çc][ıi]k)(?:[ \t*][^\n]*)?)\s*$')
-# `Kapanması gereken işler` and `Kapanacaklar` are open work.
-_CLOSED_THREADS = _pattern(r'(?im)' + _LINE_START + r'##[ \t]+' + _SECTION_MARK + r'(?:Closed|Kapan(?!ma\w|aca)|Kapal[ıi])')
+_SECTION_END = r'(?:[ \t]+(?:konular|i[şs]ler|threads|topics))?(?:[ \t]*\([\d ./-]+\)|[ \t]+\d+)?(?:[ \t]*:)?\**\s*$'
+# `Kapanması gereken işler` and `Kapanacaklar` are open work. `Tamamlananlar` counts only as the whole
+# heading: `Biten haftadan kalanlar` is open work too.
+_CLOSED_THREADS = _pattern(
+    r'(?im)' + _LINE_START + r'##[ \t]+' + _SECTION_MARK + r'(?:Closed|Kapan(?!ma\w|aca)|Kapal[ıi]'
+    r'|(?:Tamamlan(?:an(?:lar)?|d[ıi]|m[ıi][şs])|Bit(?:en(?:ler)?|ti|mi[şs])|Done|Completed)' + _SECTION_END + ')')
 # Only explicit parked headings qualify. “Bekleyen işler” still lists active work.
 PARKED_THREADS = _pattern(
-    r'(?im)' + _LINE_START + '## ' + _SECTION_MARK + r'(?:Beklemede|Parked|On hold)(?:[ \t]+olan(?:lar)?)?'
-    r'(?:[ \t]+(?:konular|i[şs]ler|threads|topics))?(?:[ \t]*\([\d ./-]+\)|[ \t]+\d+)?(?:[ \t]*:)?\**\s*$')
+    r'(?im)' + _LINE_START + '## ' + _SECTION_MARK + r'(?:Beklemede|Parked|On hold)(?:[ \t]+olan(?:lar)?)?' + _SECTION_END)
 PARKED_NOTE = '[Beklemede (parked): {} topic(s) not shown{}; read source]\n'
 PARKED_ROOM = 500  # a question about a parked topic gets this much of it, however short the matching passage
 PARKED_DUE = _pattern(r'(?i)\b(?:son (?:tarih|gün)|teslim(?: tarihi)?|vade(?: tarihi)?|due(?: date)?|deadline)\b[ \t:*_]*')
