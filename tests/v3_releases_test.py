@@ -134,6 +134,7 @@ class ReleasesTest(ProductCase):
                     releases.request_bytes(releases.OFFICIAL, 1024)
                 self.assertEqual(str(caught.exception), 'http_' + str(code))
                 self.assertEqual(caught.exception.retry_after, 7200)
+                self.assertIn('120 dakika sonra yeniden deneyin', caught.exception.beyin_hint)
             opener.side_effect = urllib.error.URLError('PRIVATE network details')
             with self.assertRaisesRegex(releases.ReleaseError, '^network_unavailable$'):
                 releases.request_bytes(releases.OFFICIAL, 1024)

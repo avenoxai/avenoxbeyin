@@ -62,6 +62,12 @@ class ReleaseError(ValueError):
     def __init__(self, code, retry_after=0):
         super().__init__(code)
         self.code, self.retry_after = code, retry_after
+        if code in ('http_403', 'http_429'):  # 60 requests an hour for one address, and a mobile network shares it
+            wait = f'{math.ceil(retry_after / 60)} dakika' if retry_after else 'Bir saat kadar'
+            self.beyin_hint = ('GitHub bu internet adresinden gelen istekleri geçici olarak sınırladı; kasanızda bir sorun yok. '
+                               f'{wait} sonra yeniden deneyin.')
+        elif code == 'network_unavailable':
+            self.beyin_hint = "GitHub'a ulaşılamadı. İnternet bağlantınızı kontrol edip yeniden deneyin."
 
 
 def version(value):
