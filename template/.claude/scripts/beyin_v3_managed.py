@@ -390,10 +390,10 @@ def without_block(text, name="AGENTS.md"):
 
 FEATURES_HEADER = _pattern(r"""(?m)^[ \t]*\[[ \t]*(?:features|"features"|'features')[ \t]*\][ \t]*(?:#[^\r\n]*)?\r?$""")
 TABLE_HEADER = _pattern(r"""(?m)^[ \t]*\[\[?[ \t]*[\w"'-][^\r\n\]]*\]\]?[ \t]*(?:#[^\r\n]*)?\r?$""")
-HOOKS_LINE = _pattern(r"(?m)^hooks\s*=.*(?:\r?\n|$)")
-HOOKS_ON = _pattern(r"(?m)^hooks\s*=\s*true[ \t]*(#[^\r\n]*)?(?:\r?\n|$)")
-DOTTED_HOOKS = _pattern(r"""(?m)^[ \t]*(?:features|"features")[ \t]*\.[ \t]*hooks[ \t]*=[^\r\n]*(?:\r?\n|$)""")
-DOTTED_HOOKS_ON = _pattern(r"""(?m)^[ \t]*(?:features|"features")[ \t]*\.[ \t]*hooks[ \t]*=[ \t]*true[ \t]*(?:\r?\n|$)""")
+HOOKS_LINE = _pattern(r"(?m)^[ \t]*hooks[ \t]*=[^\r\n]*(?:\r?\n|$)")
+HOOKS_ON = _pattern(r"(?m)^[ \t]*hooks[ \t]*=[ \t]*true[ \t]*(#[^\r\n]*)?(?:\r?\n|$)")
+DOTTED_HOOKS = _pattern(r"""(?m)^[ \t]*(?:features|"features"|'features')[ \t]*\.[ \t]*hooks[ \t]*=[^\r\n]*(?:\r?\n|$)""")
+DOTTED_HOOKS_ON = _pattern(r"""(?m)^[ \t]*(?:features|"features"|'features')[ \t]*\.[ \t]*hooks[ \t]*=[ \t]*true[ \t]*(#[^\r\n]*)?(?:\r?\n|$)""")
 
 
 FEATURES_ADDED = "\n[features]\nhooks = true\n"
@@ -457,7 +457,12 @@ def unmanaged_toml(text, original):
         if dotted is None:
             return None
         prior = DOTTED_HOOKS.search(original)
-        return with_lines_apart(text[:dotted.start()] + (prior.group(0) if prior else ""), text[dotted.end():],
+        prior_line = prior.group(0) if prior else ""
+        comment = text[dotted.start(1):dotted.end()] if dotted[1] else ""
+        if prior_line and not prior_line.endswith("\n"):
+            eol = dotted[0][len(dotted[0].rstrip("\r\n")):]
+            prior_line += eol or ("\n" if comment else "")
+        return with_lines_apart(text[:dotted.start()] + prior_line + comment, text[dotted.end():],
                                 dotted.group(0))
     section, stop = table
     found = before and HOOKS_LINE.search(original, before[0].end(), before[1])

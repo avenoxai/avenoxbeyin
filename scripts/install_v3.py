@@ -453,7 +453,7 @@ def semantic_unchanged(name, baseline, current, previous, kept=(), user_excluded
                     released_agents_block(current.decode("utf-8")))
         if name == ".codex/config.toml":
             text = current.decode("utf-8-sig")
-            return bool(re.search(r"(?m)^hooks\s*=\s*true\s*$", current.decode()) or managed.DOTTED_HOOKS_ON.search(text)
+            return bool(managed.HOOKS_ON.search(text) or managed.DOTTED_HOOKS_ON.search(text)
                         or managed.hooks_already_on(managed.toml_loads(text)))
         if name in (*HOOK_SETTINGS, ".agents/hooks.json"):
             def owned(raw):
@@ -530,7 +530,8 @@ def codex_hooks_enabled(text):
     if found:
         section, stop = found
         body = text[section.end():stop]
-        body = re.sub(r"(?m)^hooks\s*=.*$", "hooks = true", body) if re.search(r"(?m)^hooks\s*=", body) else "\nhooks = true\n" + body
+        body = (re.sub(r"(?m)^([ \t]*)hooks[ \t]*=[^\r\n]*", r"\1hooks = true", body)
+                if re.search(r"(?m)^[ \t]*hooks[ \t]*=", body) else "\nhooks = true\n" + body)
         edited = text[:section.end()] + body + text[stop:]
     elif before is not None and "features" in before:
         # Dotted keys belong before any table. Verify the edit below, including for inline tables.
