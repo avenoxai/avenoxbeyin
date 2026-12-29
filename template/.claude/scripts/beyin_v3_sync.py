@@ -2710,7 +2710,7 @@ class SyncEngine:
             raise ValueError('invalid visibility')
         if _marker(metadata.get('kind')) == 'task':
             raise ValueError('use task-create for new tasks')
-        if metadata.get('generated') or metadata.get('kind') == 'receipt':
+        if metadata.get('generated') or _marker(metadata.get('kind')) in ('receipt', 'receipt-index'):
             raise ValueError('managed note kinds require their dedicated command')
         from beyin_v3_notes import (_idempotency_path, _journal_idempotency, _replay_idempotency,
                                     _request_digest, _seal_idempotency)
