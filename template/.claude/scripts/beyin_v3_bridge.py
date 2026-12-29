@@ -1207,17 +1207,18 @@ function runHook(_state, { hook_event_name, session_id, cwd }) {
         env: { ...process.env, PYTHONIOENCODING: "utf-8" } },
         (error, stdout) => {
           try {
-            const text = error ? "" : JSON.parse(String(stdout || "{}"))?.hookSpecificOutput?.additionalContext
-            resolve(typeof text === "string" ? text : "")
+            const answer = error ? null : JSON.parse(String(stdout || "{}"))
+            const text = answer?.hookSpecificOutput?.additionalContext
+            resolve(answer === null || typeof answer !== "object" ? null : typeof text === "string" ? text : "")
           } catch {
-            resolve("")
+            resolve(null)
           }
         })
-      child.on("error", () => resolve(""))
+      child.on("error", () => resolve(null))
       child.stdin.on("error", () => {})
       child.stdin.end(JSON.stringify({ hook_event_name, session_id, cwd }))
     } catch {
-      resolve("")
+      resolve(null)
     }
   })
 }
