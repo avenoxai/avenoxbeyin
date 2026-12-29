@@ -53,6 +53,18 @@ class YakalaDocxTest(YakalaCase):
             self.assertIn(expected, warning)
             self.assertIn(expected, row['not'])
 
+    def test_an_unread_attachment_is_not_hidden_by_successful_text_extraction(self):
+        captured = yakala.capture(self.vault, files=[
+            self.file('rapor.docx', docx_bytes(paragraph('Saha raporu'))),
+            self.file('cizim.png', b'synthetic image'), self.file('liste.xlsx', b'synthetic sheet')])
+        row, raw = self.isle(captured['id'])
+        self.assertIn('Saha raporu', raw)
+        self.assertEqual(row['durum'], 'cikarildi')
+        self.assertNotIn('synthetic', raw)
+        self.assertIn('okunmayan 2 dosya', row.get('not') or '')
+        warning = yakala.find_card(self.vault, captured['id'])['meta']['uyari']
+        self.assertIn('okunmayan 2 dosya', warning)
+
     def test_document_without_text_keeps_agent_review_fallback(self):
         scanned = DRAWING + '<w:p><w:r><w:br w:type="page"/></w:r></w:p>' + paragraph('   \u00a0  ') + DRAWING
         for name, xml in (('image only', DRAWING), ('scan with a page break and spaces', scanned)):
