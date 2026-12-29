@@ -418,7 +418,8 @@ def mesajlar(since, proje, kok=None, sayac=None):
                 if not ts or tur not in ("user", "assistant") or d.get("isSidechain") or d.get("isMeta") or d.get("isCompactSummary"):
                     continue
                 try:
-                    yeni = _zaman(ts) > since
+                    an = _zaman(ts)
+                    yeni = an > since
                     if not yeni and tur == "assistant":
                         continue
                     ham = HATIRLATMA.sub("", govde(d))
@@ -434,7 +435,7 @@ def mesajlar(since, proje, kok=None, sayac=None):
                     if not d.get("kuyruk"):  # cevap sürerken eklenen mesaj aynı turdadır, işareti kaldırmaz
                         isaretli = isaret
                     kullanici_var |= not isaretli
-                kimlik = (d["uuid"], ts, tur, t) if isinstance(d.get("uuid"), str) else None
+                kimlik = (d["uuid"], an, tur, t) if isinstance(d.get("uuid"), str) else None
                 if yeni and not isaretli and kimlik not in verilen:
                     kimlikler.add(kimlik)
                     parca.append((ts, "KULLANICI" if tur == "user" else "ASISTAN", t))
