@@ -232,6 +232,22 @@ class BlockListCardTest(YakalaCase):
         self.assertEqual(meta['ek_urller'], [a, b])
         self.assertIn(f'- {a}\n{sample}- {b}\n', body)
 
+    def test_satir_ici_kod_sonraki_baglantiyi_gizlemez(self):
+        a, b, c = ('https://example.org/' + name for name in 'abc')
+        for index, example in enumerate(('```example```', '  ````örnek `x` komutu````', '```md `etiket`')):
+            with self.subTest(example=example):
+                url = f'https://example.com/sayfa-{index}'
+                first = yakala.capture(self.vault, url=url, extra_urls=[a, b])
+                path = self.vault / first['path']
+                items = f'- {a}\n{example}\n- {b}'
+                text = path.read_text(encoding='utf-8').replace(f'- {a}\n- {b}', items)
+                path.write_text(text, encoding='utf-8', newline='\n')
+                yakala.capture(self.vault, url=url, extra_urls=[c])
+                meta, body = yakala.read_card(path)
+                self.assertEqual(meta['ek_urller'], [a, b, c])
+                self.assertEqual(body.count(b), 1)
+                self.assertIn(items + '\n- ' + c + '\n', body)
+
     def test_kod_ornegi_son_baglantinin_yerini_degistirmez(self):
         a, b, c = ('https://example.org/' + name for name in 'abc')
         head = '## Ek bağlantılar\n\n- ' + a
