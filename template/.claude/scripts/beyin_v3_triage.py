@@ -499,7 +499,7 @@ def _carried(title):
 def _thread_topics(text):
     """Active ### topics, falling back to top-level list items."""
     from beyin_v3_compact import _frontmatter_end
-    lines = text.splitlines()
+    lines = re.split(r'\r\n?|\n', text)  # as the opening: no reader sees a code block that starts behind U+2028
     topics, bullets = [], []
     for section in _active_sections(_unfenced_thread_lines(lines[_frontmatter_end(lines):])):
         body, above = None, []
@@ -643,10 +643,10 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
         from beyin_v3_compact import _frontmatter_end
         from beyin_v3_companion import without_parked
         from beyin_v3_sync import header_hides
-        rules = (read(comp_dir / 'Kurallar.md') or '').splitlines()
+        rules = (read(comp_dir / 'Kurallar.md') or '').split('\n')
         info['rules_count'] = _rule_count(rules[_frontmatter_end(rules):])
         threads = without_parked(read(comp_dir / 'Threads.md') or '')
-        info['active_threads'] = _active_thread_count(list(_unfenced_thread_lines(threads.splitlines())))
+        info['active_threads'] = _active_thread_count(list(_unfenced_thread_lines(threads.split('\n'))))
         session = re.search(r'##\s*(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})', read(comp_dir / 'Last-Session.md') or '')
         if session:
             info['last_session'] = session[1]
