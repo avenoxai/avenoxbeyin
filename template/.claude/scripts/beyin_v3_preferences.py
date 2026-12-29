@@ -475,13 +475,14 @@ def claim_check(state, settings, event, now=None, skip_reason=None):
         return skip(SKIP_INTERVAL)
     if not settings['interval_minutes']:
         return True
-    now = time.time() if now is None else now
     state = Path(state)
     try:
         state.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(state / 'check-cadence.sqlite3', timeout=1)) as db, db:
             db.execute('CREATE TABLE IF NOT EXISTS cadence (id INTEGER PRIMARY KEY, started REAL)')
             db.execute('BEGIN IMMEDIATE')
+            # A competing hook may have recorded a later start while we waited.
+            now = time.time() if now is None else now
             row = db.execute('SELECT started FROM cadence WHERE id=1').fetchone()
             retry = (state / 'hook-error.json').exists()
             if event != 'SessionStart' and not retry and row and 0 <= now-row[0] < settings['interval_minutes']*60:
