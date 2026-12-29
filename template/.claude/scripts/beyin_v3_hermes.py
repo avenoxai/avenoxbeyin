@@ -356,7 +356,7 @@ def _hook_timeout():
 def run_hook(vault, state, payload, python=None, timeout=None):
     if timeout is None:
         timeout = _hook_timeout()
-    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8")
+    env = dict(os.environ, PYTHONIOENCODING="utf-8")
     # Lone surrogates round-trip as JSON escapes.
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8", "backslashreplace")
     reminder_turn = payload.get('hermes_reminder_turn')

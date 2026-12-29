@@ -54,6 +54,20 @@ class TaskDuePriorityTest(SearchCase):
         self.assertEqual(set(shown[:2]), {'task-a', 'inbox-task'})
         self.assertIn('task-z', shown)
 
+    def test_the_form_of_a_task_is_no_open_work(self):
+        for source in ('📋 Templates/Görev.md', '05-Şablonlar/is/form.md', 'template/task.md'):
+            self.task(source, title='{{title}}', source=source, due_at='{{date}}')
+        # Kept: a dated task, a project about templates, a note, a file of that name.
+        self.task('tarihli', source='📋 Templates/fatura.md', due_at='2026-10-20')
+        self.task('proje', source='Projeler/Şablonlar/teklif.md')
+        self.task('satis', source='Şablon satışı/teklif.md')
+        self.task('dosya', source='templates')
+        self.record('ozet', source='📋 Templates/Özet.md')
+        shown = ids(self.store.snapshot_context(limit=9, today=TODAY))
+        self.assertEqual(sorted(shown), ['dosya', 'ozet', 'proje', 'satis', 'tarihli'])
+        self.assertEqual(ids(self.store.due_tasks_context(today=TODAY)), ['tarihli'])
+        self.assertNotIn('{{title}}', self.opening())
+
     def test_opening_shows_the_longest_overdue_task_first(self):
         for rid, due, updated in (('kargo', TODAY, '2026-10-21T08:00:00Z'), ('dis', TODAY, '2026-10-20T08:00:00Z'),
                                   ('kasko', '2026-10-16T09:00:00+03:00', '2026-09-02T08:00:00Z'),
