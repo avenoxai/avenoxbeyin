@@ -49,6 +49,24 @@ class EvaluateTest(unittest.TestCase):
         self.assertEqual(report["latest_card_outcomes"], {"faydali": 1})
         self.assertEqual(report["explicitly_acknowledged"], 2)
 
+    def test_outcome_coverage_counts_each_action_decision_once(self):
+        third, fourth = "3" * 16, "4" * 16
+        report = self.delivery({FIRST: "accepted", SECOND: "edited", third: "rejected", fourth: "hold"}, [
+            ("answer", FIRST, "beklet", ""), ("answer", FIRST, "uygula", ""),
+            ("outcome", FIRST, "uygulandi", ""), ("outcome", FIRST, "yanlis", ""),
+            ("answer", SECOND, "düzenle", ""), ("answer", third, "reddet", ""),
+            ("outcome", third, "faydali", ""), ("answer", fourth, "beklet", ""),
+            ("feedback", "5" * 16, "test", "draft"),
+        ])
+        self.assertEqual(report["outcome_coverage"],
+                         {"action_cards": 2, "with_outcome": 1, "pending": 1, "ratio": 0.5})
+        self.assertEqual(report["outcomes"], {"uygulandi": 1, "yanlis": 1, "faydali": 1})
+
+    def test_no_action_decisions_leave_the_coverage_ratio_undefined(self):
+        report = self.delivery({FIRST: "closed"}, [("feedback", FIRST, "not", "card")])
+        self.assertEqual(report["outcome_coverage"],
+                         {"action_cards": 0, "with_outcome": 0, "pending": 0, "ratio": None})
+
     def test_unknown_feedback_origin_stays_out_and_card_closures_keep_their_label(self):
         report = self.delivery({SECOND: "closed"}, [
             ("feedback", SECOND, "kapsam", "card"),
