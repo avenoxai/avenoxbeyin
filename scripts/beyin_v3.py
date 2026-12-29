@@ -986,6 +986,27 @@ def doctor_state_json(path, damaged):
         return None
 
 
+DOCTOR_GAP_ROWS = 10
+
+
+def shorten_gap_list(report):
+    """Keep the few receipt gaps worth opening. An agent reads the whole doctor report, and hundreds of
+    rows pushed the later fields (skill_conflicts, sync_warnings, status) past what a client shows.
+    receipt-gaps.json in the state folder keeps every row."""
+    rows = report.get('checkpoints')
+    if not isinstance(rows, list) or len(rows) <= DOCTOR_GAP_ROWS:
+        return
+
+    def rank(row):
+        at = row.get('checkpoint_at') if isinstance(row, dict) else None
+        if type(at) not in (int, float) or not abs(at) < float('inf'):  # a damaged row goes last; NaN fails this too
+            return (0, 0, 0)
+        return (1, not row.get('no_observed_edit'), at)  # a session with a seen edit may hold unrecorded work
+
+    report['checkpoints'] = sorted(rows, key=rank, reverse=True)[:DOCTOR_GAP_ROWS]
+    report['checkpoints_omitted'] = len(rows) - DOCTOR_GAP_ROWS
+
+
 def damaged_index(state, error=sqlite3.DatabaseError()):
     """True when `error` can mean a damaged index and SQLite itself finds memory.sqlite3 damaged. A healthy index
     never pays for the check (sync --full does); a busy or locked one is not reported as damaged."""
@@ -3182,6 +3203,8 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             for filename in ("hook-health.json", "hook-error.json", "receipt-gaps.json"):
                 result[filename] = (doctor_state_json(state / filename, damaged)
                                     if gate or filename != 'receipt-gaps.json' else None)
+            if result['receipt-gaps.json']:
+                shorten_gap_list(result['receipt-gaps.json'])
             # Doctor output reaches agents: only the count of such notes (#963), `sync` names the path.
             health = result["hook-health.json"] or {}
             hook_sync = health.get("sync") if isinstance(health.get("sync"), dict) else None

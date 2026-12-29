@@ -251,6 +251,8 @@ Bütün aramalar (otomatik bağlam, `context`, panel, Hatırla) durum klasörün
 - `slow: true`, en az 20 ölçümün en az yüzde 5'i 3,8 saniyeye ulaştıysa ve son 20 istemin içinde böyle biri varsa çıkar; yanında tek cümlelik öneri gelir.
 - Kayıt yoksa veya biçimi tanınmıyorsa tek bilgi satırı çıkar. Bu biçim belgelenmemiştir; Claude Code 2.1.107 ile 2.1.358 arasında denendi.
 
+`doctor` JSON'unda `receipt-gaps.json.checkpoints` en çok 10 oturum gösterir: önce düzenleme görülenler, sonra en yeniler. Kalanların sayısı `checkpoints_omitted` alanındadır, tam liste state klasöründeki `receipt-gaps.json` dosyasında durur.
+
 ## Otomatik arama
 
 Otomatik bağlam (`UserPromptSubmit`) açık aramayla aynı dizine sorar ama yalnız çok emin olduğunda konuşur ve en çok üç not getirir. Kısa not bütün gelir, uzun nottan eşleşen bölüm ve çevresi. Gerisini ajan kendisi arar: `context "..." --also "..."`. Eşik ve ayarlar: [PREFERENCES.md](PREFERENCES.md#tur-başı-bağlam-pasaj-düzeyinde-strict-arama).
