@@ -672,6 +672,13 @@ class SearchTest(unittest.TestCase):
         self.write("daily/At.md", "Bugünkü antrenman.")
         self.assertEqual(self.ids("At notunu göster"), [])
 
+    def test_two_notes_of_the_name_that_was_asked_for_both_come(self):
+        for project in ("Alfa", "Beta"):
+            self.write(f"projeler/{project}/Toplantı planı.md", f"{project} ekibiyle salı toplantısı, bütçe ve takvim.")
+        for query in ("Toplantı planı notuna bak", "Toplantı planı notunda ne yazıyor", "Toplantı planı dosyasından özetle", "Toplantı planı notunu aç"):
+            with self.subTest(query=query):
+                self.assertEqual(sorted(self.ids(query)), ["projeler/Alfa/Toplantı planı", "projeler/Beta/Toplantı planı"])
+
     def test_exact_title_limit_applies_after_project_filtering(self):
         for n in range(64):
             self.write(f"archive-{n}/Su.md", "Eski sayaç.", project="archive")

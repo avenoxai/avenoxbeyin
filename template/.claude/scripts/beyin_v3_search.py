@@ -717,10 +717,10 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         fresh = read(rows)
         rows = [[*row, wording] for row in rows
                 if row[1] in fresh and _fold(name) in map(_fold, _name_candidates(fresh[row[1]])) and current(fresh[row[1]])]
-        if automatic and rows:
-            one = [[row[0], fresh[row[1]], row[3], row[4], query] for row in rows] if len(rows) == 1 else []
+        if automatic and len(rows) == 1:  # a name that two notes have is a question like any other
+            one = [[row[0], fresh[row[1]], row[3], row[4], query] for row in rows]
             return one[:limit], spelled, stale, 0 if limit is None else max(0, len(one) - limit)
-        exact.update((row[1], row) for row in rows if row[1] not in exact)
+        exact.update((row[1], row) for row in rows if not automatic and row[1] not in exact)
         stale = 0
         checked.clear()
     for row in exact.values():
