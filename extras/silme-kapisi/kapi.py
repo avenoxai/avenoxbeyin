@@ -798,7 +798,7 @@ KOMUTLAR = {'rm': rm, 'shred': shred, 'trash-empty': shred, 'gio': gio, 'dd': dd
 
 # İfadenin başındaki silme komutu ve ifadenin kalanı
 _PS_SILME = re.compile(
-    r'(?:^|[;\n|&{][^\S\n]*)(?:remove-item|ri|del|erase|rd|rmdir|clear-content|clc)(?![\w-])([^;\n|&}]*)', re.IGNORECASE)
+    r'(?:^|[;\n|&{])[^\S\n]*(?:remove-item|ri|del|erase|rd|rmdir|clear-content|clc)(?![\w-])([^;\n|&}]*)', re.IGNORECASE)
 _PS_ENC_FLAG = re.compile(r'^-(?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)$', re.IGNORECASE)
 _PS_CMD_FLAG = re.compile(r'^-(?:c|co|com|comm|comma|comman|command)$', re.IGNORECASE)
 
@@ -841,8 +841,14 @@ _CMD_ON = re.compile(r'''(^|[&|(])\s*@?(?:(?:if\s+(?:/i\s+)?(?:not\s+)?exist\s+(
 
 def cmd(args, d, giris):
     """cmd /c ve /k ardındaki komut; Git Bash'te //c yazılır."""
-    yer = next((i for i, s in enumerate(args) if re.fullmatch(r'//?[ck]', s.yazi, re.IGNORECASE)), len(args))
-    _ps_metni_denetle(_CMD_ON.sub(r'\1', ' '.join(s.yazi for s in args[yer + 1:])), d)
+    ic = ''
+    for i, s in enumerate(args):
+        m = re.match(r'(?:/(?:[a-z](?::\w+)?|))*/[ck]', s.yazi, re.IGNORECASE)
+        if m:
+            kalan = ([s.yazi[m.end():]] if s.yazi[m.end():] else []) + [a.yazi for a in args[i + 1:]]
+            ic = ' '.join(kalan)
+            break
+    _ps_metni_denetle(_CMD_ON.sub(r'\1', ic), d)
     argumanlari_denetle(args, d)
     giris.calissin(d, govde=False)
 

@@ -364,6 +364,21 @@ class SilmeKapisiTest(unittest.TestCase):
             'pwsh -Command "Write-Host hello"', 'powershell -Command "Get-ChildItem | Select-Object Name"',
             'ri Array', 'kaydet "Git push --force kullanma"', 'kaydet "RM 500 odendi"', 'grep -rn Remove-Item .'], False)
 
+    def test_cmd_attached_or_chained_c_and_powershell_leading_spaces_are_blocked(self):
+        self.hepsi([
+            'cmd /c"del important.txt"',
+            'cmd /c"rd /s /q data"',
+            'cmd /s/c "del important.txt"',
+            'cmd /c"git reset --hard"',
+            'cmd /cgit clean -fd',
+            'pwsh -c "  del important.txt"',
+            'powershell -Command "  rd /s /q data"',
+        ], True)
+        self.hepsi([
+            'cmd /c"echo merhaba"',
+            'pwsh -c "  Get-ChildItem"',
+        ], False)
+
     def test_output_of_a_command_in_a_container_is_followed(self):
         for kap in ('docker-compose', 'docker compose', 'docker'):
             self.hepsi([kap + ' exec -T web echo "rm -rf /srv/x" | bash', kap + ' exec web echo "rm x" > a.sh',
