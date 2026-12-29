@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 from v3_in_process import as_text, install_here, run_here
 from v3_package_helpers import INSTALLER, ROOT, ScratchDirectory, inherited_env, isolated_env, run_python
-from v3_transaction_root_test import link_directory
+from v3_read_only_client_test import link_directory
 
 SCRIPTS = ROOT / "template/.claude/scripts"
 SOURCE_CLI = ROOT / "scripts/beyin_v3.py"

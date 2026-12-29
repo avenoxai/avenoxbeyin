@@ -1,27 +1,41 @@
-"""#1284. Parked threads stay searchable and out of both the opening and the archive."""
+"""Parked threads, queued authorship, race edge cases, and systemic promises verification."""
 from datetime import datetime, timedelta, timezone
 import json
+import os
 from pathlib import Path
+import socket
 import sys
 import tempfile
+from tempfile import TemporaryDirectory
 import time
 import unittest
+from unittest import mock
+from unittest.mock import patch
 
 from v3_in_process import run_here
-from v3_package_helpers import isolated_env
+from v3_package_helpers import ROOT, isolated_env
+from v3_product_test import load_script
 
-ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
-sys.path.insert(0, str(SCRIPTS))
-import beyin_v3 as engine  # noqa: E402
-import beyin_v3_checkpoint as checkpoint  # noqa: E402
-import beyin_v3_compact as compact  # noqa: E402
-import beyin_v3_companion as companion  # noqa: E402
-import beyin_v3_triage as triage  # noqa: E402
-from beyin_v3_sync import SyncEngine  # noqa: E402
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+if str(ROOT / 'scripts') not in sys.path:
+    sys.path.append(str(ROOT / 'scripts'))
 
-sys.path.append(str(ROOT / 'scripts'))
 import beyin_entry as entry
+import beyin_v3 as engine
+import beyin_v3 as runtime
+import beyin_v3_chat_backfill as backfill
+import beyin_v3_checkpoint as checkpoint
+import beyin_v3_compact as compact
+from beyin_v3_compact import _compact_files
+import beyin_v3_companion as companion
+from beyin_v3_hygiene import save_inbox_settings, save_settings
+from beyin_v3_learning import receipt_learning
+from beyin_v3_sync import SyncEngine
+import beyin_v3_triage as triage
+
+
 
 COMPANION = '🔮 850-Companion'
 NOW = datetime(2026, 12, 24, 9, 0, tzinfo=timezone.utc)
@@ -365,6 +379,262 @@ class LongestTopicTest(ThreadCase):
         measured, lines = self.doctor()
         self.assertIn(SENTENCE, self.edited())
         self.assertNotIn(secret, self.edited() + str(measured) + ''.join(lines))
+
+
+
+
+def load(path, **needs):
+    """An optional pack's module under its own name; no bytecode, the packs are compared file by file."""
+    with mock.patch.dict(sys.modules, needs), mock.patch.object(sys, 'dont_write_bytecode', True):
+        return load_script(path)
+
+ozet = load(ROOT / 'extras/ruya/ozet.py')
+weekly = load(ROOT / 'extras/ruya/weekly.py', ozet=ozet)
+kapi = load(ROOT / 'extras/silme-kapisi/kapi.py', kabuk=load(ROOT / 'extras/silme-kapisi/kabuk.py'))
+
+SAID = 'Devam et'
+PHONE = {'textNotTyped': True, 'mayNotBeTyped': True}
+MARKS = [
+    ({}, True), (PHONE, True), ({'textNotTyped': False, 'mayNotBeTyped': False}, True),
+    ({'textNotTyped': True}, False), ({'mayNotBeTyped': True}, False),
+    ({'textNotTyped': True, 'mayNotBeTyped': 'false'}, False), ({'textNotTyped': 1, 'mayNotBeTyped': 1}, False),
+    *(({flag: True, **extra}, False) for extra in ({}, PHONE)
+      for flag in ('hostSaysNotTyped', 'isMeta', 'isSynthetic', 'isCompactSummary', 'isSidechain')),
+]
+
+def row(kind, second, **fields):
+    return {'type': kind, 'timestamp': f'2026-12-23T12:00:{second:02}Z', 'sessionId': 's', 'cwd': '/v',
+            'uuid': f'{kind}-{second}', **fields}
+
+def said(text, second, role='user', **extra):
+    return row(role, second, message={'role': role, 'content': text}, **extra)
+
+def queued(text=SAID, second=5, origin='human', on_attachment=(), on_row=()):
+    attachment = {'type': 'queued_command', 'prompt': text, **dict(on_attachment)}
+    if origin:
+        attachment['origin'] = {'kind': origin}
+    return row('attachment', second, attachment=attachment, **dict(on_row))
+
+class QueuedAuthorshipTest(unittest.TestCase):
+    def read(self, rows):
+        """{reader: texts it takes for the person's}, whether backfill leaves the whole session out, and
+        {Rüya reader: replies it keeps}."""
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(ozet, 'motor', return_value=None):
+            root = Path(tmp).resolve()
+            project = root / 'project'
+            project.mkdir()
+            path = project / 'session.jsonl'
+            path.write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in rows), encoding='utf-8')
+            daily = list(ozet.mesajlar(datetime(2026, 1, 1, tzinfo=timezone.utc), project.name, root))
+            week = weekly.preview(project, root / 'state', enabled=True, now=datetime(2026, 12, 24, tzinfo=timezone.utc))
+            session = backfill._session(path, set(), True, str(root / 'state'), collect=True)
+            texts = {'daily': [text for _, part in daily for _, role, text in part if role == 'KULLANICI'],
+                     'weekly': [m['text'] for m in week['messages'] if m['role'] == 'user'],
+                     'backfill': [m['text'] for m in session['messages'] if m['role'] == 'user']}
+            self.assertEqual(session['human_turns'], len(texts['backfill']))
+            replies = {'daily': [text for _, part in daily for _, role, text in part if role == 'ASISTAN'],
+                       'weekly': [m['text'] for m in week['messages'] if m['role'] == 'assistant']}
+            return texts, session['suppressed'], replies
+
+    def test_text_no_person_typed_never_comes_out_of_the_queue_as_theirs(self):
+        rows = [(queued(on_attachment=marks), typed) for marks, typed in MARKS]
+        rows += [(queued(on_row=marks), typed) for marks, typed in MARKS]
+        # The two marks of the phone belong together on one level.
+        rows += [(queued(on_attachment={'textNotTyped': True}, on_row={'mayNotBeTyped': True}), False),
+                 (queued(on_attachment=PHONE, on_row={'isSidechain': True}), False), (queued(on_attachment=PHONE, on_row=PHONE), True)]
+        rows += [(queued(origin=origin), False) for origin in ('agent', 'task', 'task-notification', 'peer', 'coordinator', 'channel', None)]
+        for record, typed in rows:
+            with self.subTest(record=record), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / 's.jsonl'
+                path.write_text(json.dumps(record) + '\n', encoding='utf-8')
+                self.assertEqual(list(kapi.kullanici_sozleri(path)), [SAID] * typed)
+                texts, *_ = self.read([said('Kule çiz', 0), record])
+                self.assertEqual(texts, dict.fromkeys(texts, ['Kule çiz'] + [SAID] * typed))
+
+    def test_a_mark_in_text_an_agent_wrote_leaves_nothing_out(self):
+        mark = '[kaydetme] Ara sonuç'
+        machine = [queued(mark, origin=origin) for origin in ('agent', 'task', 'task-notification', 'peer', 'coordinator')]
+        machine += [queued(mark, **{level: {flag: True}}) for level in ('on_attachment', 'on_row')
+                    for flag in ('isMeta', 'isSynthetic', 'isCompactSummary', 'isSidechain')]
+        unsure = [queued(mark, origin=origin) for origin in ('human', 'channel', None)]
+        unsure += [queued(mark, on_attachment=marks) for marks in ({'textNotTyped': True}, {'mayNotBeTyped': True}, PHONE)]
+        for record in machine + unsure:
+            with self.subTest(record=record):
+                texts, left_out, replies = self.read([said('Kule çiz', 0), record, said('Çizdim', 9, 'assistant')])
+                self.assertEqual((texts['backfill'][0], left_out), ('Kule çiz', record in unsure))
+                # Rüya leaves out the message and its reply, not the session.
+                self.assertEqual((texts['daily'], texts['weekly']), (['Kule çiz'],) * 2)
+                self.assertEqual(replies, dict.fromkeys(replies, [] if record in unsure else ['Çizdim']))
+
+    def test_a_message_added_while_the_agent_answers_a_marked_one_does_not_end_the_mark(self):
+        added, copy = queued('bir de saat ekle', 5), said('bir de saat ekle', 6)
+        for start in (said('[kaydetme] Kemal ile görüşme', 1), queued('[kaydetme] Kemal ile görüşme', 1),
+                      queued('[kaydetme] Kemal ile görüşme', 1, origin=None)):
+            for between in ([added], [added, copy], [queued('bir de saat ekle', 5, on_attachment=PHONE)], [added, queued('yer de yaz', 6)]):
+                with self.subTest(start=start, between=between):
+                    texts, _, replies = self.read([said('Kule çiz', 0), start, said('Takvime bakıyorum', 3, 'assistant'), *between,
+                                                   said('Kemal ile salı 14.00', 8, 'assistant'), said('Teşekkürler', 20),
+                                                   said('Rica ederim', 21, 'assistant')])
+                    self.assertEqual((texts['daily'], texts['weekly']), (['Kule çiz', 'Teşekkürler'],) * 2)
+                    self.assertEqual(replies, dict.fromkeys(replies, ['Rica ederim']))
+        texts, _, replies = self.read([said('Kule çiz', 0), said('Çiziyorum', 3, 'assistant'), added, said('Çizdim', 8, 'assistant')])
+        self.assertEqual((texts['daily'], texts['weekly']), (['Kule çiz', 'bir de saat ekle'],) * 2)
+        self.assertEqual(replies, dict.fromkeys(replies, ['Çiziyorum', 'Çizdim']))
+
+    def test_two_rows_of_one_message_count_once_and_a_repeated_message_every_time(self):
+        def user(second, text=SAID, **extra):
+            return said(text, second, **extra)
+        later = queued(second=59)
+        for name, rows, times in (
+                ('queue, then turn', [queued(second=5), user(5)], 1), ('turn, then queue', [user(5), queued(second=6)], 1),
+                ('a pair, then the same text again', [user(1), queued(second=2), user(3)], 2),
+                ('the same text, then a pair', [queued(second=1), queued(second=2), user(2)], 2),
+                ('two pairs', [user(1), queued(second=1), user(2), queued(second=2)], 2),
+                ('typed again while the agent starts', [user(1), later], 2), ('typed twice', [user(1), user(2)], 2),
+                ('queued twice', [queued(second=1), queued(second=2)], 2),
+                ('two sessions', [queued(second=5), user(5, sessionId='other')], 2),
+                ('not typed, then typed', [queued(second=5, on_attachment={'textNotTyped': True}), user(5)], 1)):
+            with self.subTest(name):
+                texts, *_ = self.read(rows)
+                self.assertEqual({reader: len(found) for reader, found in texts.items()}, dict.fromkeys(texts, times))
+
+    def test_a_mark_inside_a_reminder_is_not_the_persons_mark(self):
+        reminder = '<system-reminder>[kaydetme] örnek, IBAN TR00</system-reminder>'
+        answer = said('Çizdim', 9, 'assistant')
+        for rows, own, kept in (([said('Kule çiz', 0), said(reminder, 1), answer], ['Kule çiz'], ['Çizdim']),
+                                ([said(reminder + '\nKule çiz', 0), answer], ['Kule çiz'], ['Çizdim']),
+                                ([said('Kule çiz', 0), queued(reminder, 1, origin=None), answer], ['Kule çiz'], ['Çizdim']),
+                                ([said(reminder + '\n[kaydetme] Kule çiz', 0), answer, said('Devam', 20)], ['Devam'], [])):
+            with self.subTest(rows=rows):
+                texts, left_out, replies = self.read(rows)
+                self.assertEqual((texts['daily'], texts['weekly'], left_out), (own, own, not kept))
+                self.assertEqual(replies, dict.fromkeys(replies, kept))
+
+
+
+class CleanupRaceTest(unittest.TestCase):
+    def test_failed_settings_save_preserves_the_replace_error(self):
+        for save, settings in ((save_settings, {'max_words': 100}), (save_inbox_settings, {'enabled': True})):
+            for error in (FileNotFoundError, PermissionError):
+                with self.subTest(save=save.__name__, cleanup=error), TemporaryDirectory() as folder:
+                    with patch('os.replace', side_effect=PermissionError('replace locked')), \
+                            patch('os.unlink', side_effect=error('cleanup failed')) as unlink:
+                        with self.assertRaisesRegex(PermissionError, 'replace locked'):
+                            save(Path(folder), settings)
+                        unlink.assert_called()
+
+    def test_archive_cleanup_after_a_concurrent_edit(self):
+        read, unlink = Path.read_bytes, os.unlink
+        now = datetime(2023, 10, 1, tzinfo=timezone.utc)
+        for error in (FileNotFoundError, PermissionError):
+            with self.subTest(cleanup=error), TemporaryDirectory() as folder:
+                vault = Path(folder).resolve()
+                target = vault / 'companion'
+                archive = target / 'Arşiv/Last-Session-2023-10.md'
+                archive.parent.mkdir(parents=True)
+                live = target / 'Last-Session.md'
+                original = b'## Previous\n2023-10-01 12:00: Test entry\n'
+                live.write_bytes(original)
+                attempts = []
+
+                def changed(path):
+                    return b'edited' if path == live and archive.exists() else read(path)
+
+                def cleanup(path, **kwargs):
+                    if Path(path) == archive:
+                        attempts.append(path)
+                        raise error('cleanup failed')
+                    unlink(path, **kwargs)
+
+                limits = {live.name: 10, 'Threads.md': 1000}
+                with patch.object(Path, 'read_bytes', changed), patch('os.unlink', cleanup):
+                    result = _compact_files(vault, target, limits, dry_run=False, now=now)
+                self.assertEqual(result['files'][live.name]['status'], 'conflict')
+                self.assertEqual(len(attempts), 1)
+                self.assertEqual(live.read_bytes(), original)
+
+
+
+
+class PromisesTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix='v3-promise-test-')
+        self.addCleanup(tmp.cleanup)
+        self.vault, self.state = Path(tmp.name) / 'vault', Path(tmp.name) / 'state'
+        self.vault.mkdir()
+
+    def write(self, name, text, **fields):
+        path = self.vault / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        header = ''.join(f'{key}: {value}\n' for key, value in fields.items())
+        path.write_text(f'---\n{header}---\n{text}\n', encoding='utf-8')
+
+    def sync(self):
+        engine = SyncEngine(self.vault, self.state)
+        try:
+            self.assertEqual(engine.sync()['status'], 'succeeded')
+        finally:
+            engine.store.close()
+
+    def found(self, query, **options):
+        store = runtime.MemoryStore(self.state, self.vault)
+        try:
+            return store.context_for('claude', query, **options)['records']
+        finally:
+            store.close()
+
+    def test_a_lost_state_is_rebuilt_from_markdown_alone(self):
+        self.write('tasks/task-001.md', 'Bu görev Türkçe karakterler içerir: ğüşiöç ĞÜŞİÖÇ.', id='task-001',
+                   kind='task',
+                   title='Türkçe Başlık: Güvenlik İncelemesi', status='in_progress', priority='high', project='serai')
+        self.write('knowledge/concepts/architecture.md', 'Kritik mimari karar detayları.', id='note-001', kind='note',
+                   title='Mimari Karar: Event-Driven Queue', project='serai')
+        self.sync()
+        before = self.found('Güvenlik', project='serai')
+        self.assertEqual([record['id'] for record in before], ['task-001'])
+        self.state.rename(self.vault.parent / 'lost state')
+        self.sync()
+        self.assertEqual(self.found('Güvenlik', project='serai'), before)
+        self.assertIn('note-001', [record['id'] for record in self.found('mimari karar', project='serai')])
+
+    def test_sync_and_search_never_connect_to_the_network(self):
+        self.write('notes/a.md', 'Yerel test notu.', id='a')
+        with patch.object(socket.socket, 'connect', side_effect=AssertionError('network used')) as connect:
+            self.sync()
+            self.assertEqual(len(self.found('test')), 1)
+        connect.assert_not_called()
+
+    def test_a_task_and_a_note_need_no_evidence_unless_they_ask_for_it(self):
+        task = {'id': 'lenient-task', 'title': 'Normal Task', 'kind': 'task'}
+        self.write('tasks/lenient-task.md', 'No strict contract declared.', status='in_progress', **task)
+        self.sync()
+        self.write('tasks/lenient-task.md', 'Done without any evidence.', status='done', **task)
+        self.write('knowledge/concepts/claim.md', 'Zero proof.', id='claim', kind='note', title='The earth is hollow')
+        self.sync()
+        self.assertEqual([record['id'] for record in self.found('hollow')], ['claim'])
+        self.assertEqual(self.found('Done without any evidence')[0]['status'], 'done')
+
+    def test_a_search_without_a_project_returns_every_project(self):
+        for project in ('serai', 'sentinel'):
+            self.write(f'projects/{project}/secret.md', f'{project} JWT Token', id=project, project=project,
+                       kind='note')
+        self.sync()
+        self.assertEqual({record['project'] for record in self.found('JWT')}, {'serai', 'sentinel'})
+
+    def test_the_session_card_keeps_its_pointer_to_the_archive(self):
+        text = ('## 2026-10-18 10:00 · latest-session · 87654321\n- **Ne yapıldı:** En son çalışma yapıldı.\n\n'
+                '## Önceki oturumlar\nArşivlenen metin: 🔮 850-Companion/Arşiv/Last-Session-2026-10.md\n')
+        excerpt = companion.excerpt('Last-Session.md', text)
+        for part in ('latest-session', 'Önceki oturumlar', 'Arşivlenen metin'):
+            self.assertIn(part, excerpt)
+
+    def test_a_receipt_that_says_nothing_was_learned_declares_no_learning(self):
+        receipt = '## 2026-10-18 11:00 · feature · abcdef12\n- **Ne yapıldı:** Büyük bir refactor yapıldı.\n'
+        self.assertNotEqual(receipt_learning(receipt + '- **Öğrenilen:** yok (rutin kontrol)\n')[0], 'declared')
+        for line in ('- **Ders:** yok', '- **Öğrenilenler:** hiçbiri', '- **Learned:** none', '- **Öğrenilen:** -'):
+            with self.subTest(line=line):
+                self.assertNotEqual(receipt_learning(line)[0], 'declared')
+
 
 
 if __name__ == '__main__':
