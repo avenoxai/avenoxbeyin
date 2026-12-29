@@ -308,6 +308,31 @@ class Weekly(Project):
         self.assertFalse(self.view()["pending"])
         self.assertEqual(len(self.history()), 2)
 
+    def test_decomposed_topic_resolves_the_same_pending_decision(self):
+        ids = self.defer_message()["source_ids"]
+        view = self.view()
+        decision = self.decision("accept", ids, topic="I\u0307lk c\u0327izim")
+        saved = self.done(view, [decision])
+        self.assertEqual(saved["decisions"][0]["topic"], "İlk çizim")
+        self.assertEqual(saved["decisions"][0]["source_ids"], ids)
+        self.assertFalse(self.view()["pending"])
+
+    def test_decomposed_reason_is_saved_in_canonical_form(self):
+        self.add()
+        view = self.view()
+        ids = [view["messages"][0]["id"]]
+        decision = self.decision("accept", ids, reason="Kule tasarımı deg\u0306is\u0327ti")
+        self.done(view, [decision])
+        self.assertEqual(self.history()[0]["decisions"][0]["reason"], "Kule tasarımı değişti")
+
+    def test_compatibility_only_label_changes_are_still_rejected(self):
+        self.add()
+        view = self.view()
+        ids = [view["messages"][0]["id"]]
+        with self.assertRaises(ValueError):
+            self.done(view, [self.decision("accept", ids, topic="\uff2bule çizimi")])
+        self.assertEqual(self.history(), [])
+
     def test_pending_recheck_does_not_drop_old_reference(self):
         self.defer_message()
         self.path.write_text("", encoding="utf-8")
