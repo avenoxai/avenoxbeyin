@@ -47,6 +47,28 @@ class WorkspaceCase(unittest.TestCase):
 
 
 class WorkspacesTest(WorkspaceCase):
+    def test_dry_run_never_creates_or_rebinds_a_workspace(self):
+        self.put("notes/focus/topic.md", "# Topic")
+        args = ("workspace", "create", "focus", "--source", "notes/focus", "--dry-run")
+        result = self.command(*args, code=1)
+        self.assertIn("--dry-run", result["message"])
+        self.assertFalse(self.registry.exists())
+        self.assertFalse(self.scopes.exists())
+
+    def test_dry_run_cannot_change_existing_sources_or_lifecycle(self):
+        self.put("papers/topic.md", "# Topic")
+        self.put("drafts/topic.md", "# Draft")
+        self.command("workspace", "create", "lab", "--source", "papers")
+        for action, extra in (("connect", ["--source", "drafts"]), ("disconnect", ["--source", "papers"]),
+                              ("archive", []), ("unarchive", [])):
+            with self.subTest(action=action):
+                if action == "unarchive":
+                    self.command("workspace", "archive", "lab")
+                before = self.registry.read_bytes(), self.scopes.read_bytes()
+                result = self.command("workspace", action, "lab", *extra, "--dry-run", code=1)
+                self.assertIn("--dry-run", result["message"])
+                self.assertEqual((self.registry.read_bytes(), self.scopes.read_bytes()), before)
+
     def test_concurrent_creates_preserve_both_workspaces(self):
         save = workspaces._save_registry
         writing, competing = Event(), Event()
@@ -160,6 +182,27 @@ class WorkspacesTest(WorkspaceCase):
                     create(self.vault, name, kind=kind)
         with self.assertRaisesRegex(ValueError, 'source folder not found in vault'):
             workspaces.create_workspace(self.vault, 'missing', sources=['nowhere'])
+
+    def test_create_checks_all_sources_before_registering_any(self):
+        self.put("papers/log.md", "# Papers")
+        args = ("workspace", "create", "lab", "--source", "drafts", "--source", "papers")
+        result = self.command(*args, code=1)
+        self.assertIn("drafts", result["message"])
+        self.assertFalse(self.registry.exists())
+        self.assertFalse(self.scopes.exists())
+        self.put("drafts/log.md", "# Drafts")
+        self.assertEqual(self.command(*args)["workspace"]["sources"], ["drafts", "papers"])
+
+    def test_single_folder_operations_refuse_repeated_sources_before_editing(self):
+        for name in ("papers", "drafts", "letters"):
+            self.put(name + "/log.md", "# Log")
+        self.command("workspace", "create", "lab", "--source", "papers")
+        before = self.scopes.read_bytes()
+        for action, last in (("connect", "letters"), ("disconnect", "papers")):
+            with self.subTest(action=action):
+                result = self.command("workspace", action, "lab", "--source", "drafts", "--source", last, code=1)
+                self.assertIn("--source", result["message"])
+                self.assertEqual(self.scopes.read_bytes(), before)
 
     def test_lifecycle_keeps_user_files_and_rollback_compatible_scopes(self):
         def ws(*args):

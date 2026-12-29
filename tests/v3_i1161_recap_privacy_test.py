@@ -16,6 +16,9 @@ class _Store:
     def _superseded_ids(self):
         return set()
 
+    def task_screen(self):
+        return lambda record: record
+
 
 class RecapPrivacyTest(unittest.TestCase):
     def test_privacy_frontmatter_never_reaches_unreadable_notes(self):

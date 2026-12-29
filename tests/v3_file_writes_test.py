@@ -602,12 +602,11 @@ def _retired_view(state, vault, busy):
     import beyin_v3_projections as module
     path = vault / 'knowledge.md'
     path.write_bytes(b'eski')
-    digest = lambda data: hashlib.sha256(data).hexdigest()
     engine = SimpleNamespace(root=vault, _path=lambda relative: vault / relative)
     with patch.object(module, 'is_receipt_view_source', return_value=True):
         busy()
         module._settle_receipt_view(engine, SimpleNamespace(execute=lambda *_: None), 'knowledge.md', None,
-                                    digest(b'eski'), digest, None, False, None)
+                                    hashlib.sha256(b'eski').hexdigest(), False, None)
 
 def _openbot_workspace(state, vault, busy):
     import beyin_v3_openbot as module

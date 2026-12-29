@@ -34,6 +34,30 @@ class TestBeyinV3UsageFeedback(unittest.TestCase):
         with closing(sqlite3.connect(self.state / u.DATABASE)) as db:
             return {row[0]: row[1:] for row in db.execute("SELECT id, injected, cited, ok, wrong, stale FROM notes")}
 
+    def test_feedback_accepts_current_directory_prefix_on_delivered_paths(self):
+        record = dict(id="meeting", source="knowledge/Toplantı notları.md", visibility="internal",
+                      revision=1, source_sha256="a" * 64)
+        other = dict(id="other", source="archive/Toplantı notları.md")
+        u.record_injected(self.state, [record, other], session="session", turn="one")
+        for target, verdict in (("./knowledge/Toplantı notları.md", "wrong"),
+                                (r".\knowledge\Toplantı notları.md", "stale")):
+            with self.subTest(target=target):
+                result = u.record_feedback(self.state, target, verdict, session="session")
+                self.assertEqual(result["target"], "meeting")
+                self.assertEqual(result["feedback"][verdict], 1)
+                self.assertEqual(u.version_warnings(self.state, [record]), {"meeting": verdict})
+        self.assertEqual(self.rows(), {"meeting": (1, 0, 0, 1, 1), "other": (1, 0, 0, 0, 0)})
+
+    def test_feedback_current_directory_prefix_only_matches_delivered_sources(self):
+        record = dict(id="meeting", source="knowledge/meeting.md")
+        u.record_injected(self.state, [record], session="session", turn="one")
+        for target in ("./meeting", "./meeting.md", "../knowledge/meeting.md", "/knowledge/meeting.md",
+                       "./archive/../knowledge/meeting.md", "./knowledge/missing.md"):
+            with self.subTest(target=target):
+                with self.assertRaisesRegex(ValueError, "tek bir notla"):
+                    u.record_feedback(self.state, target, "wrong", session="session")
+        self.assertEqual(self.rows(), {"meeting": (1, 0, 0, 0, 0)})
+
     def test_feedback_finds_a_note_whose_stored_name_is_decomposed(self):
         state = self.state
         stored, typed = (unicodedata.normalize(form, "notes/görüşme özeti.md") for form in ("NFD", "NFC"))

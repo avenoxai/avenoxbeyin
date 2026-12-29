@@ -137,7 +137,7 @@ class CenterTests(unittest.TestCase):
         self.source("knowledge/Bahce.md")
         report = self.report(rel, "knowledge/Bahce.md")
         self.assertTrue(self.linked(report))
-        for private in ("---\nremote_allowed: false\n---\n" + text, text + " [private]", "---\ntags: [sera\n---\n" + text):
+        for private in ("---\nremote_allowed: false\n---\n" + text, text + " [private]", "#gizli\n\n" + text, "---\ntags: [sera\n---\n" + text):
             with self.subTest(private=private):  # The last one is a frontmatter somebody is still typing.
                 file.write_text(private, encoding="utf-8")
                 self.assertFalse(self.linked(report))
@@ -341,6 +341,28 @@ class CenterTests(unittest.TestCase):
         self.assertEqual(result[1:],["Farklı","Karşı","Eski"])
         # Two ranges of one note are a single source, not independent support.
         self.assertFalse(center._shared_evidence(dict(refs=[t,dict(p,path=t["path"])])))
+
+    def test_overlap_reason_recognizes_uppercase_turkish_markers(self):
+        for line, expected in [
+                ("Sulama planı İPTAL EDİLDİ.", "iptal"),
+                ("Eski takvim ARTIK GEÇERSİZ.", "artık / geçersiz"),
+                ("Teslim tarihi DEĞİŞTİ.", "değişti"),
+                ("Bu karar bir İSTİSNA.", "istisna"),
+                ("Sulama planı IPTAL edildi.", "iptal"),
+                ("Partikül ölçümü yenilendi.", "ortak başlık veya kaynak adı")]:
+            with self.subTest(line=line):
+                hits = [("private.md", ("", line, ""))]
+                reason = center._overlap_reason({}, hits, None)
+                self.assertTrue(reason.startswith(f"1 eşleşme · {expected} · "), reason)
+                self.assertNotIn(line, reason)
+                self.assertNotIn("private.md", reason)
+
+    def test_overlap_reason_keeps_marker_order_and_limit_across_lines(self):
+        hits = [("a.md", ("", "Takvim DEĞİŞTİ, önceki karar GEÇERSİZ.", "")),
+                ("b.md", ("", "ARTIK uygulanmayacak, İPTAL edildi.", ""))]
+        reason = center._overlap_reason({}, hits, None)
+        self.assertTrue(reason.startswith("2 eşleşme · artık / iptal / geçersiz · "), reason)
+        self.assertNotIn("değişti", reason)
 
     def test_readonly_comparison_shows_only_fixed_markers(self):
         from unittest.mock import Mock

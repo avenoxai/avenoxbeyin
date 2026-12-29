@@ -1462,6 +1462,16 @@ class BridgeTest(BridgeFixture):
         self.assertIn('Legacy task', text)
         self.assertNotIn('Ordinary note', text)
 
+    def test_project_context_names_a_due_task_by_its_heading_or_file(self):
+        for name in ('fatura-kes', 'kargo-iadesi'):
+            self.write_manual_context_task(name, title=None)
+        note = self.vault / 'tasks/fatura-kes.md'
+        with note.open('a', encoding='utf-8') as stream:
+            stream.write('```sh\n# not a title\n```\n# Faturayı kes\n\nMüşteriye gönder.\n')
+        SyncEngine(self.vault, self.state).sync()
+        text = bridge.project_context(self.vault, self.state, 'local-project', self.project.name, today_iso='2026-09-02')
+        self.assertEqual(text.splitlines()[-2:], ['- Faturayı kes', '- kargo-iadesi'])
+
     def test_project_context_status_words_match_vault_due_tasks(self):
         shown = ['active', 'waiting', 'inbox', 'Active', 'WAITING - tedarikci', '  inbox  ', 'INBOX',
                  'İnbox', 'I\u0307nbox', 'aktif', 'Bekliyor', 'BEKLEMEDE - tedarikçi', 'Açık', 'ac\u0327ık']

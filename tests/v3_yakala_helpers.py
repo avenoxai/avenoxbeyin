@@ -247,11 +247,7 @@ def offline_completeness(test, url, text):
 
 def helper_starts(answer):
     """Replace the process start under `_run`: `answer(argv, cwd, env)` gives (code, stdout, stderr) or raises."""
-    if WINDOWS:
-        return patch.object(yakala, '_run_to_files', side_effect=lambda command, timeout, cwd, env, *args, **kwargs:
-                            answer([str(part) for part in command], cwd, env))
-
-    def posix(command, **options):
-        code, out, err = answer([str(part) for part in command], options.get('cwd'), options.get('env'))
-        return subprocess.CompletedProcess(command, code, out.encode(), err.encode())
-    return patch.object(yakala.subprocess, 'run', side_effect=posix)
+    def start(command, timeout, cwd, env, *_args, **_options):
+        code, out, err = answer([str(part) for part in command], cwd, env)
+        return code, out.encode(), err.encode()
+    return patch.object(yakala, '_run_to_files', side_effect=start)

@@ -233,6 +233,17 @@ class TaskTest(TriageCase):
                     self.assertEqual(titles(), [expected])
                     path.unlink()
 
+    def test_a_key_in_the_title_of_a_task_is_masked_as_in_context(self):
+        key = 'gh' + 'p_' + 'A1b2' * 9
+        task = '---\n{}status: active\nupdated_at: 2026-09-17\n---\n# Modem ' + key + '\n'
+        self.note('tasks/a.md', task.format('title: Kira ' + key + '\n'))
+        self.note('tasks/b.md', task.format(''))
+        self.assertEqual(self.stale_titles(), ['Kira ' + key, 'Modem ' + key])
+        self.note('.beyin-preferences.json', '{"secret_filter": true}')
+        self.assertEqual(self.stale_titles(), ['Kira [REDACTED]', 'Modem [REDACTED]'])
+        (self.state / 'secret-patterns.txt').write_text('abc\n', encoding='utf-8')  # too short: refused
+        self.assertEqual((self.stale_titles(), self.tasks()['status']), (['a', 'b'], 'partial'))
+
     def test_the_heading_of_a_utf16_task_is_not_read(self):
         # Its `tags: [gizli]` cannot be read either, so the heading must not become text by dropping its NULs.
         self.note('tasks/T2.md', '---\ntags: [gizli]\n---\n\n# Ayse maas zammi\n', encoding='utf-16')
@@ -306,6 +317,20 @@ class TaskExampleTest(TriageCase):
         for newline in ('\n', '\r\n'):
             for body in ('   status: done\n', '# Real task\n- Meta\n  status: done\n'):
                 self.assertEqual(self.scan(body, newline=newline)['open_count'], 0)
+
+    def test_a_durum_section_with_its_text_below_keeps_a_task_open(self):
+        finished = '## Banyo\nDurum: Bitti\n'
+        pending = '## Mutfak\nDurum:\nFayans bekleniyor.\n'
+        for sections in (finished + pending, pending + finished):
+            with self.subTest(sections=sections):
+                self.assertOpen(self.scan('# Tadilat\n' + sections), 'Tadilat')
+
+    def test_a_durum_heading_preserves_explicit_and_unanimous_closure(self):
+        body = '# Tadilat\n## Banyo\nDurum: Bitti\n## Mutfak\n'
+        for ending in ('Durum: Tamamlandı\n', 'Durum:\nFayans döşendi.\nstatus: done\n',
+                       '```text\nDurum:\n```\n'):
+            with self.subTest(ending=ending):
+                self.assertEqual(self.scan(body + ending)['open_count'], 0)
 
     def test_frontmatter_comment_is_not_a_fallback_title(self):
         self.assertOpen(self.scan('# Real task\n', header='status: open\n# yaml comment\nupdated_at: 2026-09-01'),

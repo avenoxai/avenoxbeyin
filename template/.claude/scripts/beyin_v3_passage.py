@@ -9,7 +9,7 @@ import unicodedata
 
 from beyin_v3 import (STOPWORDS, _allowed_statuses, _explicit_query_tokens, _fold, _name_candidates, _pattern, _query_compounds, _question_roots,
                       _status_allowed, _stem, _strict_terms, _tokens, asks_about_topic, blank_person_form, drop_name_endings,
-                      empty_question, strip_query_fillers)
+                      empty_question, strip_query_fillers, _scope_key as _path_key)
 
 FLOOR = 0.20  # strict_floor where nobody set one; CERTAIN moves with it
 COVERAGE_CAP = 4
@@ -270,10 +270,6 @@ def _heading(bare, shown=None):
     return len(match.group(1)), title.strip()
 
 
-def _path_key(value):
-    return unicodedata.normalize("NFC", value.replace("\\", "/")).casefold()
-
-
 def _matches_keep(path_key, prefixes):
     folded = (_path_key(value).rstrip("/") for value in prefixes)
     return any(prefix and (path_key == prefix or path_key.startswith(prefix + "/")) for prefix in folded)
@@ -503,15 +499,15 @@ def pool(store, eligible, statuses=None, exclude=DEFAULT_EXCLUDE, superseded=Non
     return result
 
 
-_NOTE_NAME = re.compile(r"(?:(?:bana|şu|lütfen|peki)\s+)*(\S.*?)(?:\.md)?\s+(?:not(?:u|um)(?:nu|u)?|dosyas[ıi](?:n[ıi])?)((?:\s+\w+)*)", re.I)
+_NOTE_NAME = re.compile(r"(?:(?:bana|şu|lütfen|peki)\s+)*(\S.*?)(?:\.md)?\s+(?:notum?(?:n?[ua]|n?dan?)?|dosyas[ıi](?:n(?:[ıia]|dan?))?)((?:\s+\w+)*)", re.I)
 _REQUEST_WORDS = frozenset("""
-    notu notum notunu notumu
+    notu notum notunu notumu notuna notuma notunda notumda notundan notumdan dosyasına dosyasında dosyasından
     tamam peki ya olur evet lütfen teşekkürler şimdi sonra yine tekrar bir biraz daha
     de da şu bu için ile ne mi mı mu mü misin mısın musun müsün neler var aynı şekilde
     aç açar açabilir oku okur okuyabilir bul bulur bulabilir getir getirir getirebilir
     bak bakar kontrol et göster gösterir anlat anlatır açıkla açıklar
     anlatabilir açıklayabilir kısaca özetle özetler bilgi ver verir detay detayı
-    hakkında konusunda ilgili dosyası dosyasını güncelle düzelt
+    hakkında konusunda ilgili dosyası dosyasını güncelle düzelt yazıyor yazıyordu
     geç geçelim devam edelim tarafında ilerle dener dene neydi nedir durumdayız
 """.split())
 _CASE_SUFFIX = frozenset('i ı u ü yi yı yu yü ni nı nu nü a e ya ye na ne da de ta te nda nde dan den tan ten ndan nden '

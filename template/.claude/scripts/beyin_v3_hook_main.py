@@ -171,15 +171,16 @@ BRIDGE_RECEIPT_REMINDER = (
     + RECEIPT_LEARNING_GUIDANCE
     + " If the edits left nothing worth keeping or the user asked for no memory, nothing more is needed."
 )
-# `claude -p` and `codex exec` show only the last message, so the answer has to be in it.
+# `claude -p`, `codex exec` and `pi -p` show only the last message, so the answer has to be in it.
 ONE_SHOT_CLOSING = (
     " This check is not from the user: end with your full answer to their message. If the check made you create or "
     "change a note, name it there in one short line; otherwise do not mention the check."
 )
 # In a chat the first answer stays on the screen; asked for a full one, the agent wrote it a second time (#3503).
+# Asked for a short line it told of the record; asked for none it wrote one anyway.
 CHAT_CLOSING = (
     " This check is not from the user, and they can still read what you wrote before it. If you already answered their "
-    "message, do not write that answer again: end with one short line. Only if you have not answered yet, answer now. "
+    "message, do not write that answer again: end with only \"Tamam.\" (\"Done.\" in English). Only if you have not answered yet, answer now. "
     "If the check made you create or change a note, name it in one short line; otherwise do not mention the check."
 )
 HARNESS_SYNTHETIC_PROMPT_PREFIXES = (
@@ -470,6 +471,33 @@ def goal_context(vault, state, harness, event, payload):
             return 'Session goal: ' + goal + '\n' if goal else ''
     except Exception:
         return ''
+
+
+def _opening_key(session):
+    """The delivery ledger of a session's opening, apart from the one its ordinary turns write."""
+    return session + ' opening' if isinstance(session, str) and session not in ('', 'unknown') else None
+
+
+def _opening_said(vault, receipt):
+    from beyin_v3_companion import NAMES, directory
+    files = [directory(vault) / name for name in NAMES]
+    return receipt + ''.join(hashlib.sha256(path.read_bytes()).hexdigest() for path in files if path.is_file())
+
+
+def _opening_holds(vault, store, harness, session, receipt, topic, folder):
+    """True while a second opening would say what this session's first one said: the same newest receipt and companion
+    files, and no project or parked topic that the question could add."""
+    with suppress(Exception):
+        from beyin_v3_companion import directory, parked_topics
+        from beyin_v3_dedupe import receipt_delivered
+        from beyin_v3_projects import resolve_active_project, resolve_project_from_query
+        if receipt_delivered(store.state_dir, harness, _opening_key(session), _opening_said(vault, receipt)):
+            threads = directory(vault) / 'Threads.md'
+            return not (any(char.isalnum() for char in topic)
+                        and (threads.is_file() and parked_topics(threads.read_text(encoding='utf-8'))
+                             or resolve_project_from_query(vault, topic, store=store))
+                        or resolve_active_project(vault, folder))
+    return False
 
 
 def receipt_context(vault, state, *, learning_review=None, own=None):
@@ -2131,7 +2159,8 @@ def main(*, grant_origin=None, gate=None):
                     if ((state / 'context-dedupe.json').is_file() or (state / 'session-delivery').is_dir()
                             or os.environ.get('BEYIN_V3_CONTEXT_DEDUPE') == '1'):
                         from beyin_v3_dedupe import reset_session
-                        reset_session(state, harness, raw_session)
+                        for key in (raw_session, _opening_key(raw_session)):
+                            reset_session(state, harness, key)
                     if harness in ('claude', 'antigravity') and (state / 'context-fill').is_dir():
                         from beyin_v3_context_fill import reset_session_state
                         if isinstance(raw_session, str):
@@ -2365,6 +2394,8 @@ def main(*, grant_origin=None, gate=None):
                     record_delivered(state, harness, topic_session, [], receipt=said,
                                      notice=COVERAGE_NOTICE_KEY if coverage else None,
                                      **({'learning': True} if learned else {}))
+                    if full and said:
+                        record_delivered(state, harness, _opening_key(topic_session), [], receipt=_opening_said(vault, said))
         from beyin_v3_companion import (context as companion_context, relevant, opening_budget, client_budget,
                                         client_rebudget, client_size, fit_client, fit_opening_overflow)
         # Both budgets stop below a client's own cut-off; past it the client files the text away (#175).
@@ -2379,6 +2410,12 @@ def main(*, grant_origin=None, gate=None):
         own = raw_session if compacted else None
         full = opening or relevant(query)
         receipt = receipt_context(vault, state, learning_review=review, own=own) if full else ''
+        if full and not opening and project is None:
+            from beyin_v3_bridge import working_directory
+            from beyin_v3_companion import recall_topic
+            topic = recall_topic(query)
+            if _opening_holds(vault, store, harness, topic_session, receipt, topic, working_directory(payload, harness)):
+                full, receipt, query = False, '', topic  # only the notes about the subject are new
         if review and review['session'] not in (topic_session, session):
             with suppress(Exception):
                 from beyin_v3_dedupe import learning_delivered

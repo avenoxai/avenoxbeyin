@@ -26,7 +26,7 @@ from delivery import _ruya3_headings, _ruya3_loose
 
 
 SCHEMA = 1
-INDEX_POLICY = 14
+INDEX_POLICY = 15
 NOTE_SUFFIXES = {".md", ".markdown", ".txt", ".canvas"}
 FILE_SUFFIX = re.compile(r"\.(?:[a-z][a-z0-9]{1,3}|markdown|canvas)")  # ".pdf", but not the ".12 toplantısı" of a date
 LINK_RE = re.compile(r"!?\[\[([^\]\n]+)\]\]|\[[^\]\n]*\]\(([^)\n]+)\)")
@@ -59,7 +59,8 @@ ACCESS_RISK = re.compile(
 TAG_KEYS = {"tag", "tags", "etiket", "etiketler"}
 # What the owner of a note keeps private. The note itself and any copy of its sentences stay local.
 PRIVATE_TAGS = {"private", "local-only", "local_only", "nosave", "personal", "sensitive", "hassas",
-                "gizli", "kisisel", "remote_disabled", "blocked", "yayinlama"}
+                "gizli", "kisisel", "remote_disabled", "remote-disabled", "blocked", "yayinlama",
+                "aile", "embargo", "mahrem", "sir", "confidential"}
 PRIVATE_KEYS = {"sensitive", "private", "kisisel", "personal", "embargo",
                 "workspace", "workspace_id", "workspace_readers", "remote_disabled"}
 PRIVATE_TYPES = {"person", "identification", "personal", "transcript",
@@ -140,8 +141,13 @@ def area_for(rel):
     return "template" if "templates" in top else "other"
 
 
+def composed(text):
+    """The filters are written with composed letters. A Mac file name or text from a PDF can hold "ş" as two characters."""
+    return unicodedata.normalize("NFC", text)
+
+
 def physical_lines(raw):
-    return raw.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    return composed(raw.decode("utf-8-sig")).replace("\r\n", "\n").replace("\r", "\n").split("\n")
 
 
 def public_evidence(evidence):
@@ -282,10 +288,9 @@ def _bare(name):
     return {found, tuple(dropwhile(str.isdigit, found))}
 
 
-# What people write on a line they keep to themselves, beside the tags that keep a whole note here.
+# The tags of a note, written in its text. V3 itself knows `özel` in the properties, where `özel gün` is no mark.
 # `#blocked` in a line is the state of a task, not a wish to hide it.
-LOCAL_TAGS = {tuple(plain_words(tag)) for tag in PRIVATE_TAGS - {"blocked"}
-              | {"ozel", "aile", "embargo", "mahrem", "sir", "confidential"}}
+LOCAL_TAGS = {tuple(plain_words(tag)) for tag in PRIVATE_TAGS - {"blocked"} | {"ozel"}}
 TAG = re.compile(r"(?<!\w)#([\w/-]+)")
 
 
@@ -680,6 +685,7 @@ class Note:
     meta: dict
     readable: bool    # Frontmatter nobody can read may hold any mark: such a note stays private.
     marked: bool
+    tagged: bool      # A private #tag on a line of its own keeps the whole note.
     single: bool
     title: str
 
@@ -776,7 +782,7 @@ class Survey:
         records, rel = self.records.get(rel, ()), _origin(rel)  # An ordinary note stays ordinary in the trash.
         policy, area = self.source.policy, area_for(rel)
         personal = area in PERSONAL_AREAS or area == "companion" and PERSONAL_COMPANION.search(Path(rel).stem)
-        if (not note.readable and not rel.startswith(".") or personal and not self.expanded
+        if (note.tagged or not note.readable and not rel.startswith(".") or personal and not self.expanded
                 or any(_sensitive_name(policy, part) for part in (*Path(rel).parts[:-1], Path(rel).stem))):
             return True
         return any(self._withheld(rel, facts) for facts in (note.meta, *records, *self.records.get(rel, ())))
@@ -976,6 +982,7 @@ class Permissions:
         keys = {self.policy.sensitive_fold(key).strip(): value for key, value in facts.items()}
         kinds = {self.policy._fold_privacy_token(str(keys.get(key, ""))) for key in ("kind", "type")}
         return bool(not gate(facts) or kinds & PRIVATE_TYPES or keys.keys() & PRIVATE_KEYS
+                    or self.policy._is_privacy_truthy(keys.get("hassas"))
                     or keys.get("remote_allowed", True) is not True
                     or keys.get("sensitivity", "normal") not in ("public", "internal", "normal")
                     or self.tags(facts) & PRIVATE_TAGS)
@@ -1007,10 +1014,12 @@ class Permissions:
             readable = readable and not conflict
         except (ValueError, RecursionError):
             meta, readable = {}, False
+        lines = text.splitlines()
         title = meta.get("title") or meta.get("baslik") or next(
-            (name for _, _, name in _ruya3_headings(text.splitlines()) if name), Path(rel).stem)
+            (name for _, _, name in _ruya3_headings(lines) if name), Path(rel).stem)
         found = Note(stamp, len(raw) == info.st_size and max(info.st_mtime_ns, info.st_ctime_ns) < started - 2 * 10**9,
-                     sha(raw), meta, readable, bool(PRIVATE_MARK.search(text)), info.st_nlink < 2, str(title))
+                     sha(raw), meta, readable, bool(PRIVATE_MARK.search(text)),
+                     0 < len(lines) == len(tagged_lines(lines)), info.st_nlink < 2, str(title))
         _NOTES[str(path)] = found
         return found
 
@@ -1120,8 +1129,8 @@ class Permissions:
                 values.extend(list_strings(contents.get(field)))
 
         def pattern(values):
-            words = "|".join(re.escape(value) for value in sorted(set(values), key=lambda value: (-len(value), value))
-                             if 2 < len(value) < 120)
+            values = sorted(set(map(composed, values)), key=lambda value: (-len(value), value))
+            words = "|".join(re.escape(value) for value in values if 2 < len(value) < 120)
             return re.compile(r"(?i)(?<!\w)(?:" + words + r")(?!\w)") if words else None
 
         return pattern(hard), pattern(aliases)
@@ -1280,7 +1289,7 @@ class Corpus(Permissions):
                 return "metadata_scope_or_remote_policy"
         if not metadata and raw_text.startswith("---"):
             return "ambiguous_metadata"
-        topic = " ".join((rel, str(metadata.get("title", "")), str(metadata.get("tags", ""))))
+        topic = composed(" ".join((rel, str(metadata.get("title", "")), str(metadata.get("tags", "")))))
         if OPT_OUT.search(raw_text) or PERSONAL.search(rel) or PERSONAL_TOPIC.search(topic):
             return "inline_opt_out_or_personal_path"
         return ""
@@ -1328,8 +1337,8 @@ class Corpus(Permissions):
             derived = bool(combined.get("generated") or combined.get("chat_trace")
                            or "ruya" in self.policy.sensitive_fold(Path(rel).stem) and
                            area == "project" or synthetic)
-        title = str(combined.get("title") or combined.get("baslik") or
-                    next((name for _, _, name in _ruya3_headings(lines) if name), Path(rel).stem))
+        title = composed(str(combined.get("title") or combined.get("baslik") or
+                             next((name for _, _, name in _ruya3_headings(lines) if name), Path(rel).stem)))
         kind = str(combined.get("kind") or combined.get("type") or area)
         stamp = next((str(combined[key]) for key in ("modified", "updated_at", "created", "created_at", "date")
                       if combined.get(key)), "")

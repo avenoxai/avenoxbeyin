@@ -132,6 +132,12 @@ GIZLI = (
         r"|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|hf_[A-Za-z0-9]{20,}|npm_[A-Za-z0-9]{20,}"
         r"|ya29\.[A-Za-z0-9_-]{10,}|AIza[0-9A-Za-z_-]{30,}|AKIA[0-9A-Z]{16}|xox[abpr]-[A-Za-z0-9-]{10,}"
         r"|hooks\.slack\.com/services/|(?<!\d)\d{8,10}:[A-Za-z0-9_-]{30,}|SG\.[A-Za-z0-9_-]{16,}\."
+        # Çekirdekteki biçimlerle: Google (AI Studio, OAuth), Slack, Groq, xAI, Supabase, Linear, Cloudflare, Vercel,
+        # DigitalOcean, Docker Hub
+        r"|\bAQ\.Ab[A-Za-z0-9_-]{40,}|\bGOCSPX-[A-Za-z0-9_-]{28}|\bxapp-\d+-[A-Za-z0-9-]{20,}|\bgsk_[A-Za-z0-9]{52}"
+        r"|\bxai-[A-Za-z0-9_]{80}|\bsb_secret_[A-Za-z0-9_-]{20,}|\blin_api_[A-Za-z0-9]{40}"
+        r"|\bcf(?:ut|at|k|ast)_[A-Za-z0-9]{48}|\bvc[aikpr]_(?=[A-Za-z_-]*\d)[A-Za-z0-9_-]{56}"
+        r"|\bdo[opr]_v1_[a-f0-9]{64}|\bdckr_pat_[A-Za-z0-9_-]{27}"
         r"|Bearer\s+[A-Za-z0-9._~+/=-]{20,}"
         r"|eyJ[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\.")),
     ("özel anahtar bloğu", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY")),
@@ -141,6 +147,9 @@ GIZLI = (
         r"(?i)" + GIZLI_ETIKET + r"[:=]\s*(?:[\"'`*_~]{1,6}\s*)?(?=\S*\d)\S{8,}")),
     ("anahtar ya da parola ataması", re.compile(  # tablo: | parola | V |; echo $TOKEN | sha256sum tablo değildir
         r"(?i)\|[^|]{0,60}?" + GIZLI_ETIKET + r"\|\s*(?!(?:sha\d+|b2|md5)sum\b)(?=[^|\s]*\d)(?=[^|\s]*[^\W\d_])[^|\s]{8,}")),
+    ("anahtar ya da parola ataması", re.compile(  # yanında çoğu kez anahtarın yeri, adı ya da tarihi yazar: rakamı harf arasında uzun dizi aranır
+        r"(?i)(?:api[ _-]?key|(?:api|erişim|gizli|özel)[ _-]?anahtar)\w*[\"'`*_~]{0,6}\s*[:=|]\s*(?:[\"'`*_~]{1,6}\s*)?"
+        r"[^\s|/]*?(?<![^\W_])(?=[^\W_]*[^\W\d_]\d+[^\W\d_])[^\W_]{8}")),
     ("kart numarası biçimi", re.compile(r"(?<!\d)(?:\d{4}([ .-])\d{4}\1\d{4}\1\d{2,4}|\d{4}[ .-]\d{6}[ .-]\d{5})(?!\d)")),
     ("IBAN biçimi", re.compile(r"(?<![A-Za-z0-9])[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,}")),
     ("uzun sayı dizisi", re.compile(r"(?<!\d)\d{11,}(?!\d)")),
@@ -1665,14 +1674,15 @@ def bekle(kovan, ben, konu, sure, aralik, baslik=None):
             if not baslik or kayit["baslik"] == baslik:
                 return
             baska += 1
-        if time.monotonic() + aralik > bitis:
+        kalan = bitis - time.monotonic()
+        if kalan <= 0:
             if baska:  # yalnız --baslik verilince olur; başlıksız ya da anahtarsız mesaj sessizce beklemesin
                 yaz_satir("Süre doldu, '%s' başlığında yeni mesaj yok. Bu başlık dışında ya da başlığı okunamayan "
                           "%d okunmamış mesaj var; görmek için --baslik vermeden oku." % (baslik, baska))
             else:
                 yaz_satir("Süre doldu, yeni mesaj yok.")
             raise SystemExit(2)
-        time.sleep(aralik)
+        time.sleep(min(aralik, kalan))
 
 
 def komut_oku(a):

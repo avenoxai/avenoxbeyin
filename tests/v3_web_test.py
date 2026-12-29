@@ -284,6 +284,40 @@ class WebGuardTest(WebFixture):
         self.assertFalse(self.server.idle_expired())
 
 
+class InventoryTimerTest(WebCase):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.object(Path, 'home', return_value=self.root))
+        self.system = self.enterContext(patch('beyin_v3_web_inventory.os', wraps=os))
+        self.system.environ = {'SystemRoot': str(self.root)}
+        self.runtime = self.enterContext(patch('beyin_v3_web_inventory.sys'))
+        self.enterContext(patch('beyin_v3_web_inventory.scheduled.doctor', return_value={'status': 'ok'}))
+
+    def timer_names(self, platform, os_name):
+        self.runtime.platform = platform
+        self.system.name = os_name
+        rows = inventory(self.vault, self.state)['kategoriler']['Zamanlanmış işler']
+        return [row['ad'] for row in rows if row['grup'] == 'Zamanlayıcı tanımları']
+
+    def test_windows_lists_tasks_with_dots_in_their_names(self):
+        folder = self.root / 'System32/Tasks'
+        folder.mkdir(parents=True)
+        for name in ('Rapor', 'Rapor 09.30', 'Yedekleme v2.1'):
+            (folder / name).write_text('<Task/>', encoding='utf-8')
+        (folder / 'Ekip.1').mkdir()
+        self.assertEqual(self.timer_names('win32', 'nt'), ['Rapor', 'Rapor 09.30', 'Yedekleme v2.1'])
+
+    def test_macos_and_linux_still_require_the_timer_extension(self):
+        for platform, relative, expected in (('darwin', 'Library/LaunchAgents', 'rapor.plist'),
+                                             ('linux', '.config/systemd/user', 'rapor.timer')):
+            with self.subTest(platform=platform):
+                folder = self.root / relative
+                folder.mkdir(parents=True)
+                for name in ('rapor', 'rapor.plist', 'rapor.timer', 'rapor.service'):
+                    (folder / name).write_text('Fixture text', encoding='utf-8')
+                self.assertEqual(self.timer_names(platform, 'posix'), [expected])
+
+
 class InventoryTest(WebFixture):
     def seed(self):
         self.client = self.root / 'client'
@@ -676,6 +710,15 @@ class WebWriteTest(WebFixture):
         self.assertEqual(len(cut['gorevler']), 1)
         self.assertEqual(cut['acik_sayilari'], {'toplam': 4, 'aktif': 3, 'engellenmis': 0})
 
+    def test_a_task_closed_in_its_body_is_open_here_only_when_triage_keeps_it_open(self):
+        for name, status, body in (('bitti', 'status: open\n', 'Durum: Tamamlandı'), ('durumsuz', '', '**Status:** done'),
+                                   ('cumle', '', 'Durum: eski vana sızdırıyor'), ('aktif', 'status: active\n', 'Durum: Tamamlandı')):
+            self.write(f'tasks/{name}.md', f'---\nid: g-{name}\nkind: task\n{status}---\n# {name}\n\n{body}\n')
+        self.core.run('sync')
+        data = self.api('gorevler')
+        self.assertEqual({g['id'] for g in data['gorevler'] if g['acik']}, {'acik-gorev', 'g-aktif', 'g-cumle'})
+        self.assertEqual(data['acik_sayilari']['toplam'], self.api('gozden-gecir')['gorevler']['open_count'])
+
     def test_the_status_of_a_task_file_without_id_or_revision_can_change_here(self):
         for name, fields in (('hicbiri', ''), ('yalniz-id', 'id: el-id\n'), ('yalniz-revision', 'revision: 1\n')):
             self.write(f'tasks/{name}.md', f'---\n{fields}kind: task\ntitle: {name}\nstatus: active\n---\nKira.\n')
@@ -825,6 +868,19 @@ class WebAssetTest(unittest.TestCase):
 
     def test_csrf_value_is_escaped_into_the_page(self):
         self.assertIn('content="a&quot;b"', ui.index_page('a"b', False))
+
+    def test_task_creation_only_clears_the_unchanged_draft(self):
+        handler = ui.APP_JS.split('async function gorevOlustur(event) {', 1)[1].split('\n  }', 1)[0]
+        before, after = handler.split("await api('/api/gorev', veri);", 1)
+        success = after.split('} catch', 1)[0]
+        for field in ('baslik', 'aciklama'):
+            with self.subTest(field=field):
+                self.assertIn(f'{field}: form.{field}.value', before)
+                self.assertEqual(success.count(f"form.{field}.value = '';"), 1)
+        self.assertRegex(success, (
+            r'if\s*\(form\.baslik\.value === veri\.baslik\s*&&\s*'
+            r'form\.aciklama\.value === veri\.aciklama\)\s*\{\s*'
+            r"form\.baslik\.value = '';\s*form\.aciklama\.value = '';\s*\}"))
 
     def test_hidden_elements_stay_hidden_whatever_their_display_rule(self):
         self.assertRegex(ui.APP_CSS, r'\[hidden\]\s*\{\s*display:\s*none\s*!important')
@@ -1150,6 +1206,13 @@ class WebTaskSummaryTest(WebCase):
         core = web.Core(self.vault, self.state, CLI)
         core.run('sync')
         self.assertCountEqual([r['baslik'] for r in core.tasks()['gorevler']], [title for _, title in cases])
+
+    def test_the_form_of_a_task_is_not_on_the_board(self):
+        for source, title in (('📋 Templates/Görev.md', '"{{title}}"'), ('Projeler/teklif.md', 'Teklif')):
+            self.write(source, f'---\nkind: task\nstatus: active\ntitle: {title}\n---\nMetin.\n')
+        core = web.Core(self.vault, self.state, CLI)
+        core.run('sync')
+        self.assertEqual([row['baslik'] for row in core.tasks()['gorevler']], ['Teklif'])
 
     def test_due_aliases_survive_cut_and_ties_use_turkish_alphabet(self):
         words = ['Ada', 'Çilek', 'Demir', 'Işık', 'İzmir', 'Öneri', 'Zeytin']

@@ -146,7 +146,7 @@ class NoteBoundary(unittest.TestCase):
         for expanded in (False,True):
             with self.subTest(expanded=expanded),patch.object(n,"EXPANDED",expanded):
                 self.assertEqual([r["text"] for r in self.collect()[0]],["Boya kararı bekliyor. #sera"])
-        self.add("300-Projects/Two/Plan.md","- [ ] Vana kararı bekliyor. #blocked")  # the state of a task
+        self.add("300-Projects/Two/Plan.md","- [ ] Kapı kararı bekliyor. #blocked")  # the state of a task
         self.assertTrue(any("#blocked" in r["text"] for r in self.collect()[0]))
 
     def test_monthly_project_anchor(self):
@@ -270,6 +270,17 @@ class NoteBoundary(unittest.TestCase):
         with patch.object(n,"EXPANDED",True):
             self.add("850-Companion/Core.md","Yeni havuz projesi düzeltildi.")
             self.assertFalse(n.guard(*self.args,notes,links))
+
+    def test_weekly_focus_matches_dotted_capital_i_in_notes_and_messages(self):
+        self.add("850-Companion/Journal.md","10.03.2026 · İncir hasadı ertelendi.",modified="")
+        self.add("850-Companion/Threads.md","10.03.2026 · Kiraz hasadı tamamlandı.",modified="")
+        with patch.object(n,"EXPANDED",True):
+            for question,expected in (("incir hasadı ne oldu?","10.03.2026 · İncir hasadı ertelendi."),
+                                      ("KİRAZ hasadı ne oldu?","10.03.2026 · Kiraz hasadı tamamlandı.")):
+                with self.subTest(question=question):
+                    notes,links,_=n.collect(*self.args,"2026-12-16","weekly",messages=messages(question))
+                    self.assertEqual([row["text"] for row in notes],[expected])
+                    self.assertTrue(n.guard(*self.args,notes,links))
 
     def test_focused_evidence_preserves_permission_boundaries(self):
         import corpus

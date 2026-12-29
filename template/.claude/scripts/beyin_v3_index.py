@@ -371,25 +371,16 @@ def vendored_hint(sources, limit=5):
 def _record_source(item):
     if isinstance(item, dict):
         item = item.get("source")
-    elif isinstance(item, (list, tuple)):
-        item = item[0] if item else None
-    else:
-        return str(item)
     return item if isinstance(item, str) else ""
 
 
 def archive_hint(sources, records=None, limit=5):
     """Count only visible, unretired archive notes, including older records with privacy tags."""
     from beyin_v3 import RETIRED_STATUSES, _status_word, effective_visibility
-
-    def active(item):
-        if isinstance(item, dict):
-            return (_status_word(item) not in RETIRED_STATUSES
-                    and effective_visibility(item) in ('public', 'internal'))
-        return not (isinstance(item, (tuple, list)) and len(item) > 1 and item[1])
-
     pool = sources if records is None else records
-    return _dir_report((_record_source(r) for r in pool if active(r)), ARCHIVE_HINT_DIRS, limit)
+    visible = (_record_source(r) for r in pool if not isinstance(r, dict) or (
+        _status_word(r) not in RETIRED_STATUSES and effective_visibility(r) in ('public', 'internal')))
+    return _dir_report(visible, ARCHIVE_HINT_DIRS, limit)
 
 
 def doctor(state, vault, sources=(), records=None):

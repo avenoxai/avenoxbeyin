@@ -162,6 +162,35 @@ class HomepageTest(Applications):
         self.cli('sync')
         self.assertEqual(self.values()['adres'], 'Vazgeçtiler')
 
+    def test_creation_replay_accepts_the_changed_source_value_before_sync(self):
+        cases = ((None, 'null', 'A &amp; B Blok', 'A & B Blok'),
+                 ('on beş', 'on beş', '15', 15), ('eski', 'eski', '', None))
+        for before, shown, typed, after in cases:
+            with self.subTest(before=before, typed=typed):
+                self.source_edit('adres', before)
+                self.cli('sync')
+                self.home_edit('-->' + shown + '<!--', '-->' + typed + '<!--')
+                self.source_edit('adres', after)
+                source = self.vault / 'notes/aksam.md'
+                original = source.read_bytes(), self.home.read_bytes()
+                self.assertEqual(self.create(self.creation)['status'], 'unchanged')
+                self.assertEqual((source.read_bytes(), self.home.read_bytes()), original)
+                self.assert_settled()
+                self.assertEqual(self.values()['adres'], after)
+
+    def test_creation_replay_still_rejects_a_different_value_after_a_type_change(self):
+        from beyin_v3_homepages import UNCONFIRMED, create
+        from beyin_v3_notes import NoteConflict
+        self.source_edit('adres', None)
+        self.cli('sync')
+        self.home_edit('-->null<!--', '-->A Blok<!--')
+        self.source_edit('adres', 'B Blok')
+        with self.assertRaises(NoteConflict) as caught:
+            create(self.engine, self.creation)
+        self.assertEqual(str(caught.exception), UNCONFIRMED)
+        self.assertEqual(self.values()['adres'], 'B Blok')
+        self.assertIn('-->A Blok<!--', self.home.read_text(encoding='utf-8'))
+
     def test_the_same_value_on_both_sides_settles_the_row_whatever_its_type(self):
         cases = ((None, 'null', '5', 5), (None, 'null', 'true', True), (15, '15', '15.5', 15.5), (15, '15', '15,5', '15,5'),
                  (15, '15', '18.501', 18.501), (15, '15', '-18.501', -18.501), (15, '15', '18.501', '18.501'),

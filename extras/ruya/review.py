@@ -94,8 +94,8 @@ def check(preview, candidates, notes):
         refs = [messages[k] for k in ids if k in messages]
         users = {r["session"] for r in refs if r["role"] == "user"}
         origins = {r["session"] for r in refs}
-        docs = {digest(" ".join(notes[k].casefold().split())) for k in ids if k in notes}
-        texts = docs | {digest(" ".join(r["text"].casefold().split())) for r in refs}
+        docs = {digest(" ".join(notes[k].replace("İ", "i").casefold().split())) for k in ids if k in notes}
+        texts = docs | {digest(" ".join(r["text"].replace("İ", "i").casefold().split())) for r in refs}
         if ((kind == "rule" and len(users) < 2)
                 or (kind == "stale" and not (docs and users))
                 or (kind in ("link","skill") and (len(origins)+len(docs) < 2 or len(texts) < 2)
