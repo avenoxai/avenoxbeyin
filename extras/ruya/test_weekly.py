@@ -289,6 +289,28 @@ class Weekly(Project):
         with self.assertRaises(ValueError):
             self.done(next_view, [self.decision("accept", [next_view["messages"][0]["id"]])])
 
+    def test_rejected_c_topic_does_not_hide_cpp_or_csharp(self):
+        self.add("C örneklerini incele")
+        view = self.view()
+        ids = [view["messages"][0]["id"]]
+        self.done(view, [self.decision("reject", ids, topic="C örnekleri")])
+        candidates = [dict(topic=x) for x in ("C++ örnekleri", "c-örnekleri!", "C# örnekleri")]
+        self.assertEqual(w.filter_rejected(self.view(), candidates), [candidates[0], candidates[2]])
+
+    def test_cpp_and_csharp_decisions_are_independent(self):
+        self.add("C++ örneklerini güncelle")
+        self.add("C# örneklerini kaldır")
+        view = self.view()
+        first, second = [m["id"] for m in view["messages"]]
+        decisions = [self.decision("accept", [first], topic="C++ örnekleri"),
+                     self.decision("reject", [second], topic="C# örnekleri")]
+        self.done(view, decisions)
+        next_view = self.view()
+        self.assertEqual([d["source_ids"] for d in next_view["accepted"]], [[first]])
+        self.assertEqual([d["source_ids"] for d in next_view["rejected"]], [[second]])
+        candidates = [dict(topic=x) for x in ("c++ örnekleri!", "C örnekleri", "c# örnekleri.")]
+        self.assertEqual(w.filter_rejected(next_view, candidates), [candidates[1]])
+
     def defer_message(self):
         self.add()
         view = self.view()
