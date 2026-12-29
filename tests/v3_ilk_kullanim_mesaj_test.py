@@ -91,6 +91,20 @@ class UnsearchedFolderTest(InstalledCase):
         self.assertNotIn('unsearched_folders', found)
         self.assertNotIn('hint', found)
 
+    def test_a_partial_find_names_the_folders_too(self):
+        # "Moda Kahve" matched a passing mention, the price sat in Müşteriler, and the agent answered "not in your notes".
+        folders = ['Finans', 'Müşteriler']
+        for args in (('kahve sözleşme',), ('kahve sözleşme', '--also', 'kahve anlaşma'), ('kahve sözleşme', '--list')):
+            with self.subTest(args=args):
+                found = self.data('context', *args)
+                self.assertEqual([record['source'] for record in found['records']], ['Notlar/kahve.md'])
+                self.assertEqual(found['unsearched_folders'], folders)
+                self.assertNotIn('hint', found)
+                self.assertNotIn('Selin', json.dumps(found, ensure_ascii=False))
+        for args in (('kahve sözleşme', '--also', 'kahve tarifi'), ('kahve sözleşme', '--audience', 'public')):
+            with self.subTest(args=args):
+                self.assertNotIn('unsearched_folders', self.data('context', *args))
+
     def test_doctor_counts_private_notes_and_says_what_the_folders_mean(self):
         self.note('Notlar/gunluk.md', '---\nvisibility: private\n---\nÖzel.\n')
         self.beyin('sync')

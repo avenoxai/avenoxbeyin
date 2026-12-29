@@ -1,4 +1,5 @@
 """Save a session handoff, receipt, learning candidates and chat trace."""
+from collections import Counter
 from contextlib import suppress
 from datetime import datetime, timezone
 import hashlib
@@ -30,7 +31,7 @@ _EMPTY_THREADS_PLACEHOLDER = "Henüz açık bir konu kaydedilmedi."
 
 
 class HiddenThread(ValueError):
-    """A next step would land outside the Threads section the opening shows (#1407)."""
+    """A next step would land outside the Threads section the opening shows (#1407), or the file holds a secret."""
 
 
 def goal_setting(state, setting=None):
@@ -546,7 +547,20 @@ def _handoff(sync, vault, path, data, session, now, preview, seen):
     if seen[-1] != seen[0] and (card or _changed_topics(seen[0], data) != _changed_topics(content, data)):
         raise NoteConflict(f"{name} was edited while this checkpoint was being saved. The edit is kept and this "
                            "step was not written; read it, take the edit into account and send the step again")
-    status = _update_note(sync, source, previous, updated)
+    try:
+        status = _update_note(sync, source, previous, updated)
+    except ValueError as exc:
+        # The filter reads the whole file. A step that adds no secret must not be blamed for what is in there already.
+        if not str(exc).startswith("secret_filter rejected") and type(exc).__name__ != "OutsideSecretRefused":
+            raise
+        from beyin_v3_secrets import redact
+        held, found = (Counter(text.split()) - Counter(redact(text, sync.state, preserve_status=True)[0].split())
+                       for text in (content, updated))
+        if not held or found - held:
+            raise
+        kind = "card" if card else "next step"
+        raise HiddenThread(f"The {kind} was not written: {path.name} already holds a password or key, and this file opens in "
+                           f"every session. Ask the user to take it out of that file, then send the same {kind} again.") from exc
     if card and status != "written":
         return status, None, {}
     return status, owner, details
@@ -779,13 +793,6 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
             steps[step] = {"status": "needs_attention", "message": str(exc)}
         except Exception as exc:
             steps[step] = {"status": "error", "message": str(exc)}
-            # Distinguish a secret already in the file from one in the submitted card.
-            # The filter reads the whole file. A clean card must not be blamed for what is in there already.
-            if step == "card" and str(exc).startswith("secret_filter rejected") and not sync._protect(
-                    f"{data.get('label') or data.get('title')}\n{data.get('body')}")[1]:
-                steps[step] = {"status": "needs_attention", "message": (
-                    "The card was not written: Last-Session.md already holds a password or key, and this file "
-                    "opens in every session. Ask the user to take it out of that file, then send the same card again.")}
 
     try:
         preview = companion_compact(vault, state, dry_run=True, now=now_dt,

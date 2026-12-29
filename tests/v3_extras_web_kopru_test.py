@@ -430,11 +430,27 @@ class PrivacyGateTest(WebKopruCase):
             "- [Gün](obsidian://open?vault=Kasa&file=knowledge%2Fconcepts%2F%C3%96zel%20g%C3%BCn%23KANARYA) KANARYA",
             "- obsidian://open?file=Klinik%2Fdoktor.md&vault=Kasa KANARYA", "[g]: <concepts/Özel gün.md> \"KANARYA\"",
             "[Tahlil]: concepts/tahlil.md 'KANARYA'", "[r]: concepts/renk.md", "- [[doktor]] KANARYA",
-            "  KANARYA ikinci satır", "", "  KANARYA ikinci paragraf", "", "- Kendi satırım", "", "  devamı")))
+            "  KANARYA ikinci satır", "", "  KANARYA ikinci paragraf", "", "- Kendi satırım", "", "  devamı",
+            "- [Doktor](../Klinik/doktor.md) KANARYA", "KANARYA girintisiz satır", "- [[tahlil]] uzun", "  satır, [[renk]] ile KANARYA",
+            "", "Yeni paragraf", "### [[tahlil]]", "KANARYA özet, [[renk]] ile", "", "- KANARYA madde", "#### KANARYA alt başlık", "KANARYA", "📌 [[renk]] maddesi", "### Renkler", "[[tahlil]] KANARYA", "[[renk]] düz satır")))
         info, text = self.ozet()
         self.assertNotIn("KANARYA", text)
-        self.assertLessEqual({"# Bilgi dizini", *rows, "- Kendi satırım", "  devamı"}, set(text.splitlines()))
+        self.assertLessEqual({"# Bilgi dizini", *rows, "- Kendi satırım", "  devamı", "Yeni paragraf", "📌 [[renk]] maddesi", "### Renkler",
+                              "[[renk]] düz satır"}, set(text.splitlines()))
         self.assertEqual(reasons(info), dict.fromkeys(hidden, "index_row_blocked"))
+
+    def test_a_heading_that_only_mentions_a_private_note_hides_nothing_but_itself(self):
+        self.write("knowledge/concepts/tahlil.md", "---\nvisibility: private\n---\nx\n")
+        self.write("knowledge/concepts/renk.md", "Mor.\n")
+        shown = ("Açık giriş", "Koşu planı", "### Spor", "- Haftada üç gün", "Ayraçtan sonra", "Kuraldan sonra", "- [[renk]] açık")
+        self.write("knowledge/index.md", "\n".join((
+            "# Dizin ([[tahlil]] hariç)", "", shown[0], "", "## Sağlık, bkz. [[tahlil]]", shown[1], *shown[2:4],
+            "## 🔒 **[[tahlil|Tahlil]]**", "KANARYA", "", "---", "", shown[4], "- [[tahlil]] uzun", "***", shown[5],
+            "- [[tahlil]]", "  - KANARYA, bkz. [[renk]]", "", "    KANARYA ([kaynak](https://example.com/x))", shown[6],
+            "> - [[tahlil]]", ">   - KANARYA [[renk]]", "## [[tahlil]]: kontrol", "  KANARYA girintili")))
+        _info, text = self.ozet()
+        self.assertNotIn("KANARYA", text)
+        self.assertLessEqual(set(shown), set(text.splitlines()))
 
     def test_inline_link_titles_on_private_or_local_only_index_rows_are_blocked(self):
         self.write("Klinik/doktor.md", "# Doktor\n")
