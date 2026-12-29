@@ -183,6 +183,45 @@ class ContextFillTest(ContextFillFixture):
                                           'UserPromptSubmit', vault=self.state, bridge_cli='beyin', gate=gate)
                     self.assertEqual(pending.exists(), waiting)
 
+    def test_deferred_note_refuses_linked_folder_and_oversized_file(self):
+        import os
+        import tempfile
+        cf.save_config(self.state, {'enabled': True, 'first_threshold': 150000, 'repeat_threshold': 75000})
+        outside = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='cf-outside-')))
+        link = self.state / 'receipt-reminders'
+        if os.name == 'nt':
+            import _winapi
+            _winapi.CreateJunction(str(outside), str(link))
+            unlink = lambda: link.rmdir() if os.path.lexists(link) else None
+        else:
+            try:
+                os.symlink(outside, link, target_is_directory=True)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest('symlinks unavailable: ' + str(exc))
+            unlink = lambda: link.unlink() if os.path.lexists(link) else None
+        with patch.dict(os.environ, {'BEYIN_V3_RECEIPT_REMINDER': 'context'}):
+            # 1. Stop falls back to inline block instead of writing outside state.
+            res = self.stop(session_id='sess1', usage={'input_tokens': 160000})
+            self.assertEqual(res['decision'], 'block')
+            self.assertEqual(list(outside.iterdir()), [])
+            # 2. UserPromptSubmit neither reads nor deletes the external target.
+            target = outside / (hashlib.sha256(b'sess1').hexdigest() + '.pending-context-fill')
+            target.write_text('OUTSIDE_SECRET_PAYLOAD', encoding='utf-8')
+            self.assertIsNone(cf.context_fill_reminder(
+                {'session_id': 'sess1', 'prompt': 'hello'}, self.state, 'claude', 'UserPromptSubmit'))
+            self.assertTrue(target.exists())
+            # 3. reset_session_state leaves the external target intact.
+            cf.reset_session_state(self.state, 'sess1')
+            self.assertTrue(target.exists())
+            # 4. Oversized pending note in a normal folder is refused without leaking.
+            unlink()
+            link.mkdir()
+            oversized = link / (hashlib.sha256(b'sess2').hexdigest() + '.pending-context-fill')
+            oversized.write_text('X' * (cf._CONFIG_MAX_BYTES + 100), encoding='utf-8')
+            self.assertIsNone(cf.context_fill_reminder(
+                {'session_id': 'sess2', 'prompt': 'hello'}, self.state, 'claude', 'UserPromptSubmit'))
+            self.assertTrue(oversized.exists())
+
 class InlineTranscriptTest(ContextFillFixture):
 
     def setUp(self):

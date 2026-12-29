@@ -257,7 +257,17 @@ def _kept_reminder(payload, note, bridged):
     from beyin_v3_hook import is_synthetic_prompt, prompt_text
     if is_synthetic_prompt(payload) or not bridged and not prompt_text(payload).strip():
         return None
-    reason = note.read_text(encoding="utf-8").strip()
+    _unlinked(note.parent.parent)
+    _unlinked(note.parent)
+    _unlinked(note)
+    info = os.lstat(note)
+    if not stat.S_ISREG(info.st_mode) or getattr(info, "st_reparse_tag", 0) or info.st_size > _CONFIG_MAX_BYTES:
+        return None
+    with note.open("r", encoding="utf-8") as handle:
+        raw = handle.read(_CONFIG_MAX_BYTES + 1)
+    if len(raw) > _CONFIG_MAX_BYTES:
+        return None
+    reason = raw.strip()
     remove_file(note, waits=())
     return {"context": "Reminder from the previous turn: " + reason} if reason else None
 
@@ -323,8 +333,12 @@ def context_fill_reminder(payload, state_dir, harness, event, *, transcript_sess
             _cleanup_old_states(state_dir)
         reason = reminder_reason(tokens, threshold)
         if deferred:
-            with suppress(OSError):  # not kept: say it now
+            with suppress(OSError, ValueError):  # not kept: say it now
+                _unlinked(Path(state_dir))
+                _unlinked(note.parent)
                 note.parent.mkdir(parents=True, exist_ok=True)
+                _unlinked(note.parent)
+                _unlinked(note)
                 write_file(note, reason.encode("utf-8"), durable=False, waits=())
                 return None
         return {"decision": "continue" if harness == "antigravity" else "block", "reason": reason}
@@ -343,8 +357,12 @@ def reset_session_state(state_dir, session_id):
                 remove_file(path, waits=())  # a short hook; the next count replaces the file
     except (OSError, ValueError):
         pass
-    with suppress(OSError):
-        remove_file(_note(state_dir, session_id), waits=())  # the count is stale now
+    with suppress(OSError, ValueError):
+        note = _note(state_dir, session_id)
+        _unlinked(Path(state_dir))
+        _unlinked(note.parent)
+        _unlinked(note)
+        remove_file(note, waits=())  # the count is stale now
 
 
 def get_doctor_status(state_dir):
