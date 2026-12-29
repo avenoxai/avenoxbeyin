@@ -234,6 +234,14 @@ class LinkTextTest(LintVault):
                 self.assertEqual([link['file_target'] for link in linter.extract_wikilinks(text)], wiki)
                 self.assertEqual([link['file_target'] for link in linter.extract_markdown_links(text)], markdown)
 
+    def test_code_around_a_wikilink_and_inside_its_heading_have_different_roles(self):
+        text = ('`[[example]]` <!-- [[comment]] -->\n'
+                '![[manual#Use `a|b`|syntax]] then ``[[sample#`show`]]`` and [[manual#`run`]]')
+        links = linter.extract_wikilinks(text)
+        self.assertEqual([(r['file_target'], r['heading'], r['display'], r['is_embed'], r['line']) for r in links],
+                         [('manual', 'Use `a|b`', 'syntax', True, 2), ('manual', '`run`', None, False, 2)])
+        self.assertEqual(self.broken({'a.md': text, 'manual.md': '## Use `a|b`\n## `run`\n'}), [])
+
     def test_links_in_comments_and_nested_code_are_ignored(self):
         self.write({'b.md': '# B\n'})
         for text in ('%%\n[[yok]]\n\n[x](yok.md)\n%%', 'metin <!-- [[yok]] --> son',
