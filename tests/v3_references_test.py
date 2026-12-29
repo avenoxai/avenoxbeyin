@@ -145,6 +145,20 @@ class LinkTest(ReferenceCase):
                    '[etiket <!-- açıklama -->](real.md)\n')
         self.assertEqual(self.dead(), [('AGENTS.md', 3, 'real.md')])
 
+    def test_markdown_links_allow_spaces_and_tabs_inside_parentheses(self):
+        self.seed('AGENTS.md', '\n'.join([
+            '[ilk](  docs/ilk.md)', '[son](docs/son.md  )',
+            '[not](\t<docs/Kayıp Not.md#özet> "Oku"\t)', '![ek]( ekler/resim%20(1).png )', '']))
+        self.assertEqual(self.dead(), [('AGENTS.md', 1, 'docs/ilk.md'), ('AGENTS.md', 2, 'docs/son.md'),
+                                       ('AGENTS.md', 3, 'docs/Kayıp Not.md'), ('AGENTS.md', 4, 'ekler/resim (1).png')])
+
+    def test_padded_links_keep_existing_target_rules(self):
+        self.seed('AGENTS.md', '\n'.join([
+            '[var]( <knowledge/concepts/Var Olan Not.md> )', '[dış]( https://example.com/x.md )',
+            '[çapa]( #özet )', '[boş](   )', '[geçersiz]( docs/iki kelime.md )',
+            "[yok]( docs/yok.md?v=1#özet 'Başlık'  ) [diğer](docs/diger.md)", '']))
+        self.assertEqual(self.dead(), [('AGENTS.md', 6, 'docs/yok.md'), ('AGENTS.md', 6, 'docs/diger.md')])
+
     def test_encoded_fragments_and_queries_do_not_cut_filenames(self):
         for stem in ('C#', 'Issue #42', '100% #1', '#etiket', 'a'):
             self.seed(f'knowledge/{stem}.md')
