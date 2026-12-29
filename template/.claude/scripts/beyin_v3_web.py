@@ -258,6 +258,26 @@ class Core:
         eligible, _ = self._eligible(store, [record]) if record else ([], 0)
         return record if eligible and record['id'] not in store._superseded_ids() else None
 
+    def _redactor(self):
+        """Return a text redactor when secret filtering is enabled (or preferences cannot be read)."""
+        try:
+            from beyin_v3_preferences import read as read_preferences
+            enabled = bool(read_preferences(self.vault)['secret_filter'])
+        except (ImportError, OSError, ValueError):
+            enabled = True
+        if not enabled:
+            return lambda value: value
+        from beyin_v3_secrets import redact
+        return lambda value: redact(value, self.state, preserve_status=True)[0] if isinstance(value, str) and value else value
+
+    @staticmethod
+    def _screen_record(record, mask):
+        screened = dict(record)
+        for key in ('title', 'text', 'project', 'owner', 'priority', 'due_at', 'due'):
+            if isinstance(screened.get(key), str):
+                screened[key] = mask(screened[key])
+        return screened
+
     def tasks(self):
         store = self.store()
         records = store._records()
@@ -266,6 +286,8 @@ class Core:
         tasks = [record for record in records if record.get('kind') == 'task' and record['id'] not in superseded
                  and not is_form(record)]
         eligible, stale = self._eligible(store, tasks)
+        mask = self._redactor()
+        eligible = [self._screen_record(r, mask) for r in eligible]
         from beyin_v3 import _status_word
         from beyin_v3_index import turkish_order
         order = {status: index for index, status in enumerate(self.statuses)}
@@ -286,7 +308,8 @@ class Core:
         store = self.store()
         # More than are shown: notes of a folder excluded since the last sync drop out here.
         found, _ = self._eligible(store, store.candidates(query, audience='internal', limit=128))
-        found = found[:SEARCH_LIMIT]
+        mask = self._redactor()
+        found = [self._screen_record(r, mask) for r in found[:SEARCH_LIMIT]]
         return {'sonuclar': [{'id': r['id'], 'baslik': _title(r), 'kaynak': r.get('source'),
                               'tur': _text(r.get('kind')), 'durum': _text(r.get('status')),
                               'ozet': _snippet(r.get('text'), query)} for r in found]}
@@ -295,6 +318,7 @@ class Core:
         record = self._visible(ident)
         if not record:
             raise WebError(404, 'Kayıt bulunamadı ya da bu görünümde gösterilmiyor')
+        record = self._screen_record(record, self._redactor())
         text = str(record.get('text') or '')
         return {'id': record['id'], 'baslik': _title(record), 'kaynak': record.get('source'),
                 'tur': _text(record.get('kind')), 'metin': text[:MAX_RECORD_CHARS],
@@ -312,7 +336,8 @@ class Core:
         with store._connect() as db:
             result = recent_receipts(db, days=RECEIPT_DAYS, limit=RECEIPT_LIMIT, vault=self.vault,
                                      source_allowed=allowed)
-        items = [{'zaman': item.get('created_at'), 'ozet': str(item.get('summary') or '')[:2000],
+        mask = self._redactor()
+        items = [{'zaman': item.get('created_at'), 'ozet': mask(str(item.get('summary') or ''))[:2000],
                   'ozet_gizli': bool(item.get('summary_withheld')), 'kaynaklar': list(item.get('refs') or [])[:20],
                   'gizlenen': item.get('refs_withheld') or {}} for item in result.get('items', [])]
         return {'makbuzlar': items, 'toplam': result.get('total', 0), 'gun': RECEIPT_DAYS}
@@ -325,10 +350,16 @@ class Core:
         eligible, _ = self._eligible(store, records)
         eligible = [record for record in eligible if record['id'] not in superseded]
         by_source = {record['source']: record['id'] for record in eligible if record.get('source')}
+        mask = self._redactor()
 
         def with_preview(rows):
-            return [dict(row, record_id=by_source[row['path']]) if row.get('path') in by_source else row
-                    for row in rows]
+            out = []
+            for row in rows:
+                item = dict(row, record_id=by_source[row['path']]) if row.get('path') in by_source else dict(row)
+                if isinstance(item.get('title'), str):
+                    item['title'] = mask(item['title'])
+                out.append(item)
+            return out
 
         from beyin_v3 import _status_value  # `durum` stands in for a missing status, as in the core
         drafts = [r for r in eligible
@@ -336,7 +367,7 @@ class Core:
         drafts.sort(key=lambda r: str(r.get('created_at') or r.get('updated_at') or '9999'))
         taslaklar = [{
             'id': r['id'],
-            'baslik': _title(r),
+            'baslik': _title(self._screen_record(r, mask)),
             'kaynak': r.get('source'),
             'durum': _text(_status_value(r)),
             'tarih': _text(r.get('created_at') or r.get('updated_at')),
@@ -431,7 +462,7 @@ class Core:
             metadata['project'] = project
         source = f'tasks/{_slug(title)}-{suffix}.md'
         record = self.run_json('task-create', {'source': source, 'text': body, 'metadata': metadata})
-        return {'durum': 'olusturuldu', 'gorev': task_view(record)}
+        return {'durum': 'olusturuldu', 'gorev': task_view(self._screen_record(record, self._redactor()))}
 
     def set_status(self, data):
         ident, revision, status = data.get('id'), data.get('revizyon'), data.get('durum')
@@ -440,7 +471,7 @@ class Core:
         if (self._visible(ident) or {}).get('kind') != 'task':
             raise WebError(404, 'Görev bulunamadı ya da bu görünümde gösterilmiyor')
         record = self.run_json('task-update', {'id': ident, 'expected_revision': revision, 'changes': {'status': status}})
-        return {'durum': 'guncellendi', 'gorev': task_view(record)}
+        return {'durum': 'guncellendi', 'gorev': task_view(self._screen_record(record, self._redactor()))}
 
     def sync(self):
         result = self.run('sync')
