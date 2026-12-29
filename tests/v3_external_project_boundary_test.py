@@ -25,10 +25,6 @@ class ExternalProjectBoundaryTest(unittest.TestCase):
                 self.assertTrue(agents.startswith(user_text))
                 self.assertEqual(agents.count(GUIDANCE), 1)
                 self.assertIn('@AGENTS.md', (vault / 'CLAUDE.md').read_text(encoding='utf-8'))
-                for side in ('.agents', '.claude', '.kiro'):
-                    with self.subTest(side=side):
-                        skill = (vault / side / 'skills/beyin/SKILL.md').read_text(encoding='utf-8')
-                        self.assertIn('hedefin kasa dışında olduğunu doğrula; kullanıcı kasa içini gösterdiyse önce sor.', skill)
 
 
 if __name__ == '__main__':
