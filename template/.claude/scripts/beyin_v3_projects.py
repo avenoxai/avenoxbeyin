@@ -351,10 +351,20 @@ def resolve_active_project(vault, cwd):
                 return next(iter(mapped)) if len(mapped) == 1 else None
             if parents is None:
                 parents = candidate_project_folders(vault_root)
+            folded_cand = cand_key.replace("i\u0307", "i")
             for folder in parents:
-                target = vault_root / folder / cand
-                if target.is_dir() and not target.is_symlink():
-                    return _vault_spelling(target.parent, cand)
+                try:
+                    with os.scandir(vault_root / folder) as listing:
+                        matches = [entry.name for entry in listing
+                                   if entry.is_dir(follow_symlinks=False)
+                                   and _scope_key(entry.name).replace("i\u0307", "i") == folded_cand]
+                except OSError:
+                    continue
+                if len(matches) == 1:
+                    return matches[0]
+                if len(matches) > 1:
+                    exact = [name for name in matches if name == cand]
+                    return exact[0] if len(exact) == 1 else None
         return None
 
     rel_path = current.relative_to(vault_root).as_posix()
