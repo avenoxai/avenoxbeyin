@@ -108,6 +108,14 @@ class YakalaCardReadWriteTest(YakalaCase):
         with patch.object(yakala, 'extract', extract), patch.object(yakala, 'tools', lambda: {}):
             return yakala.process(self.vault, state=self.state)
 
+    def test_queue_does_not_reopen_a_card_finished_while_waiting(self):
+        first, second = self.two_text_cards()
+        result = self.run_queue(lambda: self.finish(second.stem))
+        self.assertEqual(yakala.read_card(second)[0]['durum'], 'islendi')
+        self.assertFalse((self.inbox / yakala.RAW / second.name).exists())
+        self.assertEqual([row['id'] for row in result['kartlar']], [first.stem])
+        self.assertEqual(result['islenen'], 1)
+
     def test_queue_survives_a_nesting_ladder_at_every_stack_depth(self):
         # Whether a nested value parses must not depend on how deep the caller is: one field in
         # this range used to parse while reading and overflow while the rewrite encoded it.
