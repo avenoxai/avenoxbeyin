@@ -300,16 +300,31 @@ def _closed_by_body(lines, closed):
     from beyin_v3 import _marker, _status_word
     from beyin_v3_compact import DATE
     durum = []
-    for line in _unfenced_thread_lines(lines):  # four spaces or a tab: a code example, not task metadata
-        if not (match := re.match(r'(?i) {0,3}\**(status|durum)\**:\**\s*(.*)', line)):
-            continue
-        if match[1].lower() == 'status':
+    pending = False
+    for line in _unfenced_thread_lines(lines):
+        match = re.match(r'(?i) {0,3}\**(status|durum)\**:\**\s*(.*)', line)
+        if match and match[1].lower() == 'status':
             if match[2] and _status_word({'status': match[2]}) in closed:
                 return True
+            continue
+        if match:
+            value = match[2]
+            pending = not value
+            if pending:
+                continue
+        elif pending and line.strip():
+            pending = False
+            # A bare value can finish its label. A heading, list, quote or code
+            # example keeps a section open even when a different section closed.
+            if re.match(r' {4}|\s*\t| {0,3}(?:[#>|]|[-*+]\s|\d+[.)]\s)', line):
+                durum.append(False)
+                continue
+            value = line
         else:
-            words = re.findall(r'[^\W\d_]+', _marker(DATE.sub(' ', match[2])))  # the month is no second word
-            durum.append(len(words) == 1 and words[0] in closed)
-    return bool(durum) and all(durum)
+            continue
+        words = re.findall(r'[^\W\d_]+', _marker(DATE.sub(' ', value)))  # the month is no second word
+        durum.append(len(words) == 1 and words[0] in closed)
+    return bool(durum) and not pending and all(durum)
 
 
 def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path | None = None) -> dict:
