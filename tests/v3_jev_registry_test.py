@@ -320,6 +320,24 @@ class RegistryTest(unittest.TestCase):
                     client.set_mode(self.state, 'on')
                 self.assertEqual(self.saved(), dict(saved, mode='off'))
 
+    def test_off_works_when_openai_compatible_base_url_is_invalid_or_holds_key(self):
+        for bad_url in (
+            'https://gateway.invalid/v1?api_key=sk-abcdefghijklmnopqrstuvwxyz',
+            'https://sk-abcdefghijklmnopqrstuvwxyz@gateway.invalid/v1',
+            'http://example.invalid/v1',
+        ):
+            with self.subTest(base_url=bad_url), patch.dict(os.environ, self.OWN_ENV):
+                saved = {
+                    'mode': 'shadow',
+                    'provider': 'openai-compatible',
+                    'openai-compatible': {'model': 'org/test', 'base_url': bad_url},
+                }
+                self.save(saved)
+                self.assertEqual(client.set_mode(self.state, 'off')['mode'], 'off')
+                self.assertEqual(self.saved()['mode'], 'off')
+                with self.assertRaisesRegex(ValueError, 'endpoint_invalid'):
+                    client.set_mode(self.state, 'shadow')
+
     def test_a_key_in_the_address_or_model_is_neither_saved_nor_shown_nor_sent(self):
         key = 'sk-' + 'abcdefghijklmnopqrstuvwxyz'
         name = 'openai-compatible'
