@@ -7,8 +7,8 @@ const vm = require('node:vm');
 
 class Element {
   constructor(tag) {
-    this.tag = tag; this.children = []; this.textContent = ''; this.className = ''; this.value = ''; this.handlers = {};
-    this.classList = { add() {}, toggle() {} };
+    this.tag = tag; this.children = []; this.textContent = ''; this.className = ''; this.value = '';
+    this.handlers = {}; this.classList = { add() {}, toggle() {} };
   }
   get firstChild() { return this.children[0]; }
   append(...children) { this.children.push(...children); }
@@ -30,23 +30,16 @@ const day = offset => {
 };
 const task = (id, bitis, acik = true) => ({ id, baslik: id, durum: 'active', acik, bitis });
 const nodes = new Map();
-const get = id => {
-  if (!nodes.has(id)) { nodes.set(id, new Element(id)); }
-  return nodes.get(id);
-};
+const get = id => nodes.get(id) ?? nodes.set(id, new Element(id)).get(id);
 const keys = [];
 const window = {
   location: { hash: '' },
-  addEventListener(name, handler) {
-    if (name === 'keydown') { keys.push(handler); } else { this[name] = handler; }
-  },
+  addEventListener(name, handler) { if (name === 'keydown') keys.push(handler); else this[name] = handler; },
 };
 const press = key => keys.forEach(handler => handler({ key, target: document.activeElement, preventDefault() {} }));
 const document = {
   querySelector: selector => ({ content: selector.includes('salt-okunur') ? '0' : '1' }),
-  querySelectorAll: () => [],
-  getElementById: get,
-  createElement: tag => new Element(tag),
+  querySelectorAll: () => [], getElementById: get, createElement: tag => new Element(tag),
   createTextNode: text => Object.assign(new Element('#text'), { textContent: text }),
   addEventListener(name, handler) { this[name] = handler; },
 };

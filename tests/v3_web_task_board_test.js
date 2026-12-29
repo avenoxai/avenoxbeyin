@@ -7,15 +7,8 @@ const vm = require('node:vm');
 
 class Element {
   constructor(tag) {
-    this.tag = tag;
-    this.children = [];
-    this.textContent = '';
-    this.value = '';
-    this.className = '';
-    this.hidden = false;
-    this.disabled = false;
-    this.selected = false;
-    this.title = '';
+    this.tag = tag; this.children = []; this.textContent = ''; this.value = ''; this.className = '';
+    this.hidden = false; this.disabled = false; this.selected = false; this.title = '';
     this.classList = { add() {}, toggle() {} };
   }
   get firstChild() { return this.children[0]; }
@@ -44,19 +37,13 @@ const gorevler = {
   ],
 };
 const nodes = new Map();
-const get = id => {
-  if (!nodes.has(id)) { nodes.set(id, new Element(id)); }
-  return nodes.get(id);
-};
+const get = id => nodes.get(id) ?? nodes.set(id, new Element(id)).get(id);
 const window = { location: { hash: '#gorevler' }, addEventListener(name, handler) { this[name] = handler; } };
 const document = {
-  querySelector: () => ({ content: '1' }),
-  querySelectorAll: () => [],
-  getElementById: get,
+  querySelector: () => ({ content: '1' }), querySelectorAll: () => [], getElementById: get,
   createElement: tag => new Element(tag),
   createTextNode: text => Object.assign(new Element('#text'), { textContent: text }),
-  addEventListener(name, handler) { this[name] = handler; },
-  body: new Element('body'),
+  addEventListener(name, handler) { this[name] = handler; }, body: new Element('body'),
 };
 const answers = {
   './api/gorevler': gorevler, './api/durum': { kasa: 'sentetik' }, './api/doktor': { durum: 'observed_metadata' },
