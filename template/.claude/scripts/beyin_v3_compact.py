@@ -1283,7 +1283,7 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
 
     def compact_file(name):
         path, limit = target / name, configured[name]
-        report = {'limit': limit}
+        report = {}
 
         def refused(reason):
             return dict(report, status='needs_attention', reason=reason)
@@ -1298,10 +1298,11 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             text = raw.decode('utf-8')
         except PermissionError as exc:
             # One file another program holds must not cost the report for the others.
-            return refused(_os_reason(exc) + '; nothing moved')
+            return dict(refused(_os_reason(exc) + '; nothing moved'), limit=limit)
         except UnicodeDecodeError:
-            return refused('not UTF-8; nothing moved')
-        chars = report['chars'] = companion_chars(name, text)
+            return dict(refused('not UTF-8; nothing moved'), limit=limit)
+        chars = companion_chars(name, text)
+        report.update(chars=chars, limit=limit)
         written = []
 
         def conflict():
@@ -1335,8 +1336,8 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
         # remaining text goes to the archive first, so the rewrite is never the only copy of anything.
         backup = text
         if result is not None:
-            report.update({key: result[key] for key in ('moved_chars', 'moved_entries', 'moved_history')},
-                          chars_after=result['after'], within_limit_after=result['after'] <= limit)
+            report.update(chars_after=result['after'], **{key: result[key] for key in ('moved_chars', 'moved_entries', 'moved_history')},
+                          within_limit_after=result['after'] <= limit)
             backup = result['live'] if result['after'] > limit else None
         if backup is not None and (deferred := _deferred_active_cards(backup, name, limit, active_keys, protected_owners, now)):
             report['protected_cards'] = deferred

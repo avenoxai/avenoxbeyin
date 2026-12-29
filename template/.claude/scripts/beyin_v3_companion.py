@@ -2584,7 +2584,7 @@ def _measured_rule(store, match, limit, *, harness=None, receipt='', query='', i
     if shown is None:
         return dict(match, source=record['source'], rule_status='no_room', chars=len(record['text']),
                     share=0, clipped=True, reasons_omitted=False)
-    return {**match, 'rule_status': 'clipped' if shown['clipped'] else 'fits', **shown}
+    return {**match, 'source': shown['source'], 'rule_status': 'clipped' if shown['clipped'] else 'fits', **shown}
 
 
 def diagnose_project_rule_query(store, harness, query, context_chars, receipt='', *, context_mode='turn', cwd=None):

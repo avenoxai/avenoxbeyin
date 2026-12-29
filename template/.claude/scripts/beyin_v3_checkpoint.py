@@ -115,15 +115,20 @@ def _step_key(session, step, *content):
     return hashlib.sha256(data.encode("utf-8")).hexdigest()
 
 
+def _newline(content):
+    return "\r\n" if "\r\n" in content else "\n"
+
+
+def _blank_line_after(text, newline):
+    """What `text` needs so that the next line stands below an empty one."""
+    return "" if text in ("", "\ufeff") or text.endswith(newline * 2) else newline if text.endswith(newline) else newline * 2
+
+
 def _update_note(sync, source, previous, updated):
     if updated == previous["content"]:
         return "unchanged"
-    request = {"source": source, "expected_sha256": previous["sha256"]}
-    if previous["content"] is None:
-        request["content"] = updated
-    else:
-        request["edits"] = [{"old": previous["content"], "new": updated}]
-    return note_apply(sync, request)["status"]
+    change = {"content": updated} if previous["content"] is None else {"edits": [{"old": previous["content"], "new": updated}]}
+    return note_apply(sync, {"source": source, "expected_sha256": previous["sha256"], **change})["status"]
 
 
 # A retry finds its card live. While no newer card sits above it, protect it again, so the
@@ -178,7 +183,7 @@ def _left_open(text):
     for index, line in enumerate(lines):
         mark = FENCE.match(line)
         if not opened:
-            opened = None if in_item(index) else mark
+            opened = not in_item(index) and mark
         elif mark and mark[1].startswith(opened[1]) and not line[mark.end():].strip():
             opened = None
     return opened[0] if opened else ""
@@ -191,26 +196,21 @@ _CARD_MARKER = re.compile(r"^(?:## (?:[^\r\n]+ <!-- beyin-checkpoint:([a-f0-9]{6
 
 def _card_span(content, starts, owner, session):
     """(start, end, revision, text if nobody edited it) of the live card this session wrote whole, or None."""
-    pattern = re.compile(rf"## [^\r\n]+ <!-- beyin-checkpoint:{owner}:([a-f0-9]{{64}}) -->\r?$",
-                         re.MULTILINE)
+    pattern = re.compile(rf"## [^\r\n]+ <!-- beyin-checkpoint:{owner}:([a-f0-9]{{64}}) -->\r?$", re.MULTILINE)
     opening = next((match for start in starts if (match := pattern.match(content, start))), None)
-    if not opening:
-        return None
-    ending = re.search(rf"^{re.escape(f'<!-- /beyin-checkpoint:{owner} -->')}\r?\n?", content[opening.end():], re.MULTILINE)
+    ending = opening and re.compile(rf"^<!-- /beyin-checkpoint:{owner} -->\r?\n?", re.MULTILINE).search(content, opening.end())
     if not ending:
         return None  # compaction archived the other half of an interleaved card (below)
     # A merged card may contain someone else's text. Trust nested markers only under an intact hash.
     # A `merge=union` pull can interleave two devices' cards. Replacing such a span would delete
     # the other card's text, so it is left as it is and the new card goes on top.
-    inside = content[opening.end():opening.end() + ending.start()]
+    inside = content[opening.end():ending.start()]
     # A card that still reads as it was saved is whole, whatever headings or markers its text holds.
-    label = re.match(r"## \S+ \S+ · (.*) · \S+ <!--", opening.group())
+    label = re.match(r"## \S+ \S+ · (.*) · \S+ <!--", opening[0])
     text = inside.replace("\r\n", "\n").strip("\n")
-    if label and opening.group(1) == _step_key(session, "card", label[1], text):
-        return opening.start(), opening.end() + ending.end(), opening.group(1), text
-    if _CARD_MARKER.search(inside):
-        return None
-    return opening.start(), opening.end() + ending.end(), opening.group(1), ""
+    intact = label and opening[1] == _step_key(session, "card", label[1], text)
+    if intact or not _CARD_MARKER.search(inside):
+        return opening.start(), ending.end(), opening[1], text if intact else ""
 
 
 def _prepare_card(content, card, session, now, seen=None):
@@ -230,19 +230,15 @@ def _prepare_card(content, card, session, now, seen=None):
     if span and not body and card.get("body", "") is not None:
         body = span[3]  # a new label alone keeps the text
         revision = _step_key(session, "card", label, body)
-    newline = "\r\n" if "\r\n" in content else "\n"
-    short = owner[:8]
-    if session:
-        receipt_key = session if re.fullmatch(r"[0-9a-f]{24}", session) else receipt_session(session)
-        short = receipt_key[:8]
+    newline = _newline(content)
+    short = (session if re.fullmatch(r"[0-9a-f]{24}", session) else receipt_session(session)) if session else owner
     marker = f"<!-- beyin-checkpoint:{owner}:{revision} -->"
-    suffix = f" · {label} · {short} {marker}"
     end = f"<!-- /beyin-checkpoint:{owner} -->"
     # Hand-written cards and the hook's now= are local wall time; an aware UTC default would
     # stamp this card hours apart from its siblings. Naive input is already local.
     local_now = now if now.tzinfo is None else now.astimezone()
-    card_text = (f"## {local_now:%Y-%m-%d %H:%M}{suffix}" + newline
-                 + (body.replace("\n", newline) + newline if body else "") + end + newline)
+    card_text = newline.join([f"## {local_now:%Y-%m-%d %H:%M} · {label} · {short[:8]} {marker}",
+                              *([body.replace("\n", newline)] if body else ()), end, ""])
     live = content[span[0]:span[1]] if span else None
     if seen is not None:
         seen.append(live)
@@ -257,10 +253,8 @@ def _prepare_card(content, card, session, now, seen=None):
         kept = _edited_card(live, session, owner, (saved, revision), newline)
         return content[:start] + card_text + kept + content[stop:], owner, marker, end, "replace"
     start = starts[0] if starts else len(content)
-    preamble = content[:start]
-    if preamble not in ("", "\ufeff") and not preamble.endswith(newline * 2):
-        preamble += newline if preamble.endswith(newline) else newline * 2
-    updated = preamble + card_text + (newline + content[start:] if starts else "")
+    updated = (content[:start] + _blank_line_after(content[:start], newline) + card_text +
+               (newline + content[start:] if starts else ""))
     return updated, owner, marker, end, "prepend"
 
 
@@ -282,12 +276,8 @@ def _edited_card(card, session, owner, revisions, newline):
 
 
 def _report_previous_card(content, moves, owner, end):
-    for moved, _ in moves.values():
-        if end in moved:
-            lines = LINE.findall(moved.removeprefix("\ufeff"))
-            if any(saved == owner for _, _, saved in _checkpoint_ranges(lines, 0).values()):
-                break
-    else:
+    if not any(end in moved and any(saved == owner for _, _, saved in _checkpoint_ranges(
+            LINE.findall(moved.removeprefix("\ufeff")), 0).values()) for moved, _ in moves.values()):
         return False
     from beyin_v3_sync import parse
     try:
@@ -356,9 +346,8 @@ def _topic_step(item):
 
 def _prepare_threads(content, threads, session):
     from beyin_v3_sync import parse
-    newline = "\r\n" if "\r\n" in content else "\n"
-    applied = set(re.findall(r"^<!-- beyin-checkpoint-thread:([a-f0-9]{64}) -->\r?$",
-                             content, re.MULTILINE))
+    newline = _newline(content)
+    applied = set(re.findall(r"^<!-- beyin-checkpoint-thread:([a-f0-9]{64}) -->\r?$", content, re.MULTILINE))
     markers = []
     original, not_written = content, []
     replayed = False
@@ -389,10 +378,10 @@ def _prepare_threads(content, threads, session):
                 continue
             if old == new:
                 continue
-            start = content.find(anchor)
-            if start < 0 or content.find(anchor, start + 1) >= 0:
+            before, _, after = content.partition(anchor)
+            if anchor not in content or anchor in (anchor + after)[1:]:
                 raise NoteConflict("Threads edit anchor must occur exactly once")
-            content = content.replace(anchor, result, 1)
+            content = before + result + after
         else:
             heading, next_step = _topic_step(item)
             if not heading or not next_step:
@@ -469,9 +458,7 @@ def _prepare_threads(content, threads, session):
                     content = content[:body_start] + "".join(active_lines) + newline + block + newline + rest
                 else:
                     content = content[:body_start] + active
-                    if content and not content.endswith(newline * 2):
-                        content += newline if content.endswith(newline) else newline * 2
-                    content += block
+                    content += _blank_line_after(content, newline) + block
         if key not in applied:
             applied.add(key)
             markers.append(f"<!-- beyin-checkpoint-thread:{key} -->")
@@ -487,7 +474,7 @@ def _prepare_threads(content, threads, session):
 
 
 def _changed_topics(content, threads):
-    newline = "\r\n" if "\r\n" in content else "\n"
+    newline = _newline(content)
     content = re.sub(r"(?m)^<!-- beyin-checkpoint-thread:[a-f0-9]{64} -->\r?\n", "", content)
     starts = sorted(pos for level in (1, 2, 3) for pos in _line_headings(content, level))
     topics = []
