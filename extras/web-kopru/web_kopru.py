@@ -662,8 +662,11 @@ def _trim_heading(text: str, pattern: re.Pattern[str]) -> str:
 
 def _shareable_rows(sources: _Sources, text: str, skipped: list[dict[str, str]]) -> str:
     """A row of knowledge/index.md repeats the title and the summary of the note it links first."""
+    def key(value):
+        return unicodedata.normalize("NFC", value).casefold().replace("i\u0307", "i").replace("ı", "i")
+
     def fold(value):
-        return unicodedata.normalize("NFC", value).casefold().removesuffix(".md")
+        return key(value).removesuffix(".md")
 
     notes: dict[str, list[str]] = {}
     for path in sources.vault.rglob("*.md"):
@@ -672,13 +675,13 @@ def _shareable_rows(sources: _Sources, text: str, skipped: list[dict[str, str]])
             notes.setdefault(fold(path.name), []).append(rel)
     first = re.compile(r"\[\[([^]|#\\]+)|\]\([ \t]*(?:<([^>]+)>|<?((?:\([^()]*\)|[^)])+))")
     definition = re.compile(r"\s*\[([^][]+)\]:\s*(?:<([^>]+)>|(\S+))")
-    refs = {m[1].casefold(): m[2] or m[3] for m in map(definition.match, text.splitlines()) if m}
+    refs = {key(m[1]): m[2] or m[3] for m in map(definition.match, text.splitlines()) if m}
     opens = re.compile(r"([\s>]*)(?:(#{1,6}\s)|\||(?:[-*+]|\d+[.)])\s|(?:[^\w\s>[][^\w[]*)?\[)")
     link_alone = re.compile(r"[\W\d_]*?(?:\[\[[^]]*\]\]|\[[^]]*\](?:\((?:[^()]|\([^()]*\))*\)|\[[^]]*\])?)[\W\d_]*")
     rule = re.compile(r"([-*_])(?: *\1){2,} *")
 
     def inline(m):
-        target = refs.get((m[2] or m[1]).casefold())
+        target = refs.get(key(m[2] or m[1]))
         return f"](<{target}>)" if target else m[0]
 
     def plain(line):
