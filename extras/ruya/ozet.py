@@ -402,7 +402,8 @@ def mesajlar(since, proje, kok=None, sayac=None):
         with akis:
             for sira, line in enumerate(akis, 1):
                 try:
-                    d = json.loads(line)
+                    # Haftalık okuyucu gibi, birleştirilmiş dökümlerde de satır başındaki BOM'u kabul et.
+                    d = json.loads(line.removeprefix("\ufeff"))
                 except ValueError:
                     continue
                 except RecursionError:
