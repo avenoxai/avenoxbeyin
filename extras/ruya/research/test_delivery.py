@@ -72,6 +72,22 @@ class DeliveryFixture(unittest.TestCase):
         self.put("interval_hours", 48)
 
 
+class ReviewTime(DeliveryFixture):
+    def test_review_header_and_hold_deadline_use_the_trial_offset(self):
+        import trial
+        from datetime import datetime, timedelta, timezone
+
+        now = datetime(2026, 5, 1, 17, 30, tzinfo=timezone.utc).timestamp()
+        self.put("start", now - 60)
+        self.put("end", now - 60 + trial.WEEK)
+        with patch.object(time, "time", return_value=now), patch.object(time, "localtime", time.gmtime):
+            with patch.object(trial, "TR", timezone(timedelta(hours=5, minutes=30))):
+                self.answer("beklet", hours=2)
+                page = self.page()
+                self.assertIn("2026-05-01 23.00", page)
+                self.assertIn("Beklemede · 02.05 01.00", page)
+
+
 class Chat(DeliveryFixture):
     def setUp(self):
         super().setUp()

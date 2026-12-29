@@ -323,7 +323,8 @@ class HookReconcileTest(unittest.TestCase):
         native = os.name == 'nt'
         path = self.vault / '.codex/hooks.json'
         saved = path.read_bytes()
-        for key, cmd in [('commandWindows', commands('--state', old)[1]),
+        for key, cmd in [('command', commands('--state', '')[native]),
+                         ('commandWindows', commands('--state', old)[1]),
                          ('command', commands('--state=' + old)[native]),
                          ('command', commands('--state', state, '--state', old)[native])]:
             with self.subTest(form=key):

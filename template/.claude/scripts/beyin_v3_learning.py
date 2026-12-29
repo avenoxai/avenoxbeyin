@@ -36,7 +36,7 @@ LEARNING_LOCK_FILE = "learning-state.lock"
 # that a claim is correct or permission to promote it to a user preference.
 _LEARNING_LABEL = _pattern(
     r"^[\s*#_\-\u2022]*(?:öğrenilen(?:ler)?|ogrenilen(?:ler)?|kalici\s+(?:öğrenim|ogrenim)(?:ler)?|"
-    r"ders(?:ler)?|learned|lessons?(?:\s+learned)?|learnings?)[\s*_]*[:\u2014\u2013=][\s*_]*(.*)$", re.I)
+    r"ders(?:ler)?|learned|lessons?(?:\s+learned)?|learnings?)[\s*_]*[:\u2014\u2013=][*_]*\s*(.*)$", re.I)
 # Only a sentence boundary introduces an inline label. "Ders: matematik" needs its own line.
 _INLINE_LABEL = _pattern(
     r"(?<=[.!?…;)\]\"”»`*])[ \t]+(?=[*_]{0,3}(?:Öğrenilen(?:ler)?|Ogrenilen(?:ler)?|Kal[ıi]c[ıi][ \t]+(?:öğrenim|ogrenim)(?:ler)?|"

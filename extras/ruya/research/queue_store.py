@@ -276,7 +276,8 @@ def display(c,vault,home):
     check=_ruya3_guard(c,vault,state)
     rows=c.execute("SELECT id,state,body,snapshot,due FROM cards WHERE state IN (?,?,?,?,'stale') ORDER BY state='small',created DESC,id",OPEN).fetchall()
     from ruya_settings import VERSION as release
-    page=['# Rüya incelemesi','',time.strftime('%Y-%m-%d %H.%M')+' · '+release,'',
+    from trial import local
+    page=['# Rüya incelemesi','',local(time.time()).strftime('%Y-%m-%d %H.%M')+' · '+release,'',
           'Kart koduyla Uygula, Düzenle, Beklet veya Reddet diyebilirsin. Bu kararlar yalnız deney kaydına yazılır. Not düzenleme ve beceri etkinleştirme ayrı bir karar gerektirir.','']
     from delivery import _ruya3_labels
     visible=[]; blocked=[]; reviews=[]
@@ -311,7 +312,7 @@ def display(c,vault,home):
             path=vault/ref['path']
             links.append(f"- {ref['role']} · [{render(path.stem)} · {ref['start']}–{ref['end']}]({path.as_uri()}#L{ref['start']}) · {ref['source_hash'][:12]}")
         page.extend(['## '+render(item['target'])+' · '+k,'',TYPES[item['kind']]+' · '+STATUS[status]+
-                     (' · '+time.strftime('%d.%m %H.%M',time.localtime(due)) if due else ''),'',
+                     (' · '+local(due).strftime('%d.%m %H.%M') if due else ''),'',
                      *(['Önceki kararla ilişkili · '+item['related']+' · Yeni kanıtı ayrı incele.'] if item.get('related') else []),
                      *(['**Kapsam** · '+render(item['scope']),''] if item.get('scope') else []),
                      render(item['reason']),'','**Öneri** · '+render(item['action']),'',*links,''])

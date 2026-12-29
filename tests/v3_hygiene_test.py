@@ -239,6 +239,28 @@ class HygieneTest(HygieneCase):
                     warning = hygiene.hook_cap_warning(self.vault, self.payload(path), harness='claude')
                     self.assertEqual(bool(warning), expected[1])
 
+    def test_closed_notes_in_utf16_and_windows_turkish_do_not_trigger_cap_warnings(self):
+        for encoding, status in (('utf-16', 'done'), ('cp1254', 'tamamlandı')):
+            with self.subTest(encoding=encoding):
+                path = self.note(f'Makaleler/{encoding}.md')
+                text = f'---\r\nstatus: {status}\r\n---\r\n' + 'kelime ' * 600
+                path.write_bytes(text.encode(encoding))
+                self.assertIsNone(hygiene.file_over_cap(self.vault, path))
+                self.assertEqual(hygiene.hook_cap_warning(self.vault, self.payload(path), harness='claude'), '')
+        self.assertEqual(hygiene.cap_scan(self.vault)['checked'], 0)
+
+    def test_utf16_active_note_counts_only_body_words_in_hook_and_scan(self):
+        path = self.note('Makaleler/acik.md')
+        for words in (400, 600):
+            with self.subTest(words=words):
+                text = '---\r\nstatus: active\r\n---\r\n' + 'kelime ' * words
+                path.write_bytes(text.encode('utf-16'))
+                self.assertEqual(hygiene.file_over_cap(self.vault, path), (words, words > 500))
+                warning = hygiene.hook_cap_warning(self.vault, self.payload(path), harness='claude')
+                self.assertEqual(bool(warning), words > 500)
+                expected = [{'file': 'Makaleler/acik.md', 'words': words}] if words > 500 else []
+                self.assertEqual(hygiene.cap_scan(self.vault)['over'], expected)
+
     def test_bom_header_does_not_count_toward_the_cap(self):
         cases = [('done', 'status: done', '\r\n', 600, None), ('archive', '{"durum": "Arşiv"}', '\n', 600, None),
                  ('under', 'status: active', '\r\n', 498, (498, False)), ('over', 'status: active', '\n', 505, (505, True))]

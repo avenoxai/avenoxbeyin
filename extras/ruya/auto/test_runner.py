@@ -532,6 +532,26 @@ class Flow(unittest.TestCase):
                 self.assertIn("msg1 (2026-12-"+day+")",(self.dest/"REPORT.md").read_text("utf8"))
 
 
+    def test_knowledge_check_does_not_confirm_partial_words(self):
+        index=self.dest/"knowledge/index.md"
+        index.parent.mkdir()
+        with patch.object(r,"VAULT",self.dest):
+            for text,fact in (("Sipariş verildiğinde stok güncellenecek.","Sipariş verildi"),
+                              ("Sipariş alındı.","iş alındı")):
+                with self.subTest(text=text,fact=fact):
+                    index.write_text(text,encoding="utf8")
+                    self.assertIsNone(r.knowledge_check(fact))
+
+    def test_knowledge_check_still_finds_whole_phrases(self):
+        index=self.dest/"knowledge/index.md"
+        index.parent.mkdir()
+        with patch.object(r,"VAULT",self.dest):
+            for text in ("Sipariş verildi", "Bugün sipariş verildi, teslimat yarın.",
+                         "Sipariş verildiğinde stok güncellenecek. Bugün sipariş verildi."):
+                with self.subTest(text=text):
+                    index.write_text(text,encoding="utf8")
+                    self.assertIs(r.knowledge_check("sipariş verildi"),True)
+
     def test_monthly_report_counts_decisions_in_the_runner_timezone(self):
         # Closed on 1 January 00:30 at UTC+3, still 31 December at UTC.
         closed=dict(project="P",batch="b",closed_at="2026-12-31T21:30:00+00:00",

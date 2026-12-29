@@ -38,6 +38,24 @@ class Review(unittest.TestCase):
             row = dict(self.item, kind=kind,source_ids=["x","n"])
             self.assertTrue(review.check(self.view,[row],{"n":"Kolu sarıya boya"})["excluded"])
 
+    def test_turkish_dotted_i_does_not_make_a_copy_distinct_evidence(self):
+        upper, lower = "İlk taslağı paylaş", "ilk taslağı paylaş"
+        for message, note in ((upper,lower),(lower,upper)):
+            self.view["messages"][0]["text"] = message
+            for kind in ("merge","skill","link"):
+                with self.subTest(message=message,kind=kind):
+                    row = dict(self.item,kind=kind,topic="Taslak paylaşımı",source_ids=["x","n"])
+                    result = review.check(self.view,[row],{"n":note})
+                    self.assertEqual(result["excluded"],[dict(index=0,code="insufficient_evidence")])
+
+    def test_distinct_turkish_note_texts_still_support_a_merge(self):
+        row = dict(self.item,kind="merge",topic="Taslak paylaşımı",source_ids=["n1","n2"])
+        notes = {"n1":"İlk taslağı paylaş","n2":"ilk taslağı paylaş"}
+        self.assertEqual(review.check(self.view,[row],notes)["excluded"],
+                         [dict(index=0,code="insufficient_evidence")])
+        notes["n2"] = "İkinci taslağı paylaş"
+        self.assertEqual(review.check(self.view,[row],notes)["proposals"],[row])
+
     def test_request_typed_again_on_three_days_makes_a_skill(self):
         def excluded(ids, kind="skill"):
             row = dict(self.item, kind=kind, topic="Durum özeti", source_ids=ids)

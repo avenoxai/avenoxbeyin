@@ -508,6 +508,26 @@ class ProjectOfFolderOrQuestionTest(ScopeFixture):
                                ('MİHENK ne durumda', 'Mihenk'), ('mihenk ne durumda', 'Mihenk'), ('izmirli ofis', None)):
             self.assertEqual(resolve_project_from_query(self.vault, query), project, query)
 
+    def test_unicode_hyphenated_project_does_not_conflict_with_its_parts(self):
+        # The folder may have the pasted hyphen itself, or the question about a folder with the plain one.
+        self.folder('projects/Atlas', 'projects/Mobil', 'projects/Atlas\u2011Mobil', 'projects/Atlas-Web')
+        for hyphen in ('-', '\u2010', '\u2011'):
+            for part, project in (('Mobil', 'Atlas\u2011Mobil'), ('Web', 'Atlas-Web')):
+                with self.subTest(hyphen=ascii(hyphen), part=part):
+                    name = 'Atlas' + hyphen + part
+                    self.assertEqual(resolve_project_from_query(self.vault, name + ' için planı aç'), project)
+                    self.assertIsNone(resolve_project_from_query(self.vault, name + ' ve Atlas'))
+
+    def test_unicode_hyphens_keep_partial_project_names_from_matching(self):
+        self.folder('projects/Atlas', 'projects/Mobil')
+        for hyphen in ('-', '\u2010', '\u2011'):
+            for query in ('Atlas' + hyphen + 'Web planı', 'Yeni' + hyphen + 'Mobil planı'):
+                with self.subTest(query=ascii(query)):
+                    self.assertIsNone(resolve_project_from_query(self.vault, query))
+        self.assertEqual(resolve_project_from_query(self.vault, 'Atlas, planı aç'), 'Atlas')
+        self.assertEqual(resolve_project_from_query(self.vault, 'Mobil — son durum'), 'Mobil')
+        self.assertIsNone(resolve_project_from_query(self.vault, 'Atlas ve Mobil'))
+
     def test_query_alias_preserves_mapping_and_rejects_ambiguity(self):
         self.folder('projects/client', 'other/client')
         self.scopes({'projects/client': 'alpha'})
@@ -589,6 +609,30 @@ class SharedOptionTest(InstalledVault):
 
     def accepted(self, *args):
         return self.output('project-scope', *args)
+
+    def test_prune_does_not_silently_discard_a_folder_or_project_filter(self):
+        for flag, value in (("--folder", FOLDER), ("--project", PROJECT)):
+            with self.subTest(flag=flag):
+                self.scopes(False)
+                before = self.filesystem()
+                done = self.cli("prune", flag, value, "--json")
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertIn(flag, json.loads(done.stderr)["message"])
+                self.assertEqual(self.filesystem(), before)
+
+    def test_remove_does_not_ignore_the_supplied_project(self):
+        self.scopes(True)
+        before = self.filesystem()
+        done = self.cli("remove", "--folder", FOLDER, "--project", "eski", "--human")
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("--project", done.stderr)
+        self.assertEqual(self.filesystem(), before)
+
+    def test_remove_with_matching_project_keeps_other_bindings(self):
+        self.scopes(True)
+        result = json.loads(self.accepted("remove", "--folder", FOLDER, "--project", PROJECT, "--json"))
+        self.assertEqual(result["folders"], {"Projeler/Kayip": "kayip"})
+        self.assertTrue(result["shared_unscoped"])
 
     def test_only_add_accepts_a_sharing_choice(self):
         self.assertIn('add only:', self.cli('--help', run=run_python).stdout)

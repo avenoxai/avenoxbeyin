@@ -1,6 +1,6 @@
 ---
 name: beyin
-description: Kasaya not, görev, karar, kural ve kişi kaydı yazar, kasada arar, anlamlı iş bitince sonucu kaydeder. "hatırla", "bunu not al", "kararı değiştirdik", "görev ekle", "kasada ara", "proje durumu", "bugün ne yaptık", "geçen hafta ne yaptık".
+description: Kasaya yeni not, görev, karar ve kişi kaydı yazar, kasada arar, anlamlı iş bitince sonucu kaydeder. Tek notta küçük düzeltme ve görev kapatma için bunu yükleme, `python3 beyin.py rehber kucuk` yeter. "hatırla", "bunu not al", "kararı değiştirdik", "görev ekle", "kasada ara", "proje durumu", "bugün ne yaptık", "geçen hafta ne yaptık".
 ---
 
 # Beyin
@@ -15,7 +15,8 @@ Komutları kasa kökünde çalıştır, Windows'ta `python3` yerine `py -3` kull
 
 `python3 beyin.py rehber <ad>` bir işin adımlarını ve JSON örneklerini gösterir, hiçbir şey yazmaz. İşe başlamadan önce al; birden çok satır uyuyorsa adları tek çağrıda yaz (ör. `python3 beyin.py rehber gorev kapanis`). Almadığın bölümün komutunu ve kurallarını tahmin etme. `rehber` hata verirse bunu kullanıcıya söyle ve `python3 beyin.py doctor` çalıştır.
 
-- `kapanis`: anlamlı bir iş ya da oturum bitince, final yanıtından önce yapılacaklar ve sonuç kaydı (receipt)
+- `kucuk`: tek notta tek küçük değişiklik (tarih, satır, yazım, silme, tek kural) ya da görev kapatma; becerinin kalanı ve `kapanis` gerekmez
+- `kapanis`: anlamlı bir iş ya da oturum bitince yapılacaklar ve sonuç kaydı (receipt)
 - `gorev`: görev ekleme, değiştirme, kapatma; iş bitince `kapanis` da gerekir
 - `bilgi`: tekrar kullanılabilir sonucu `knowledge/` notuna dönüştürme, kullanıcının ileride kullanmak istediği fikir
 - `kisi`: konuşmada bir kişi hakkında kalıcı bilgi

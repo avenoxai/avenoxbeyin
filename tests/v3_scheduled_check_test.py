@@ -621,7 +621,7 @@ class ThreadCountsTest(RunCase):  # #1401
         self.assertTrue(entry.turkish_to_ascii(text).isascii())
         report = {'status': 'observed_metadata', 'scheduled_check': shown}
         self.assertIn('Açık konular (bilgi): toplam 4', entry.human_result(report, 'doctor'))
-        self.assertEqual(entry._human_texts().doctor_attention_count(report), 0)
+        self.assertEqual(entry._human_texts().doctor_report(report)[0], 0)
         for threads in ({'open': 4, 'stale': 0, 'undated': 0, 'days': 14}, None):
             shown['threads'] = threads
             self.assertNotIn('konular', entry.human_result(report, 'doctor'))

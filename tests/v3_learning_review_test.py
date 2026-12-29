@@ -83,6 +83,23 @@ class DeclarationTest(unittest.TestCase):
             with self.subTest(summary=summary):
                 self.assertEqual(learning.receipt_learning(summary), (kind, tuple(lessons)))
 
+    def test_lesson_keeps_leading_filename_and_glob_characters(self):
+        for lesson in ('_cache klasörünü atla.', 'cache klasörünü atla.',
+                       '*.log desenini hariç tut.', '.log desenini hariç tut.',
+                       '__init__.py dosyasını koru.'):
+            for prefix in ('Öğrenilen: ', '**Öğrenilen:** ', 'Done. Learned: '):
+                with self.subTest(lesson=lesson, prefix=prefix):
+                    self.assertEqual(learning.receipt_learning(prefix + lesson), ('declared', (lesson,)))
+
+    def test_label_emphasis_ends_before_the_lesson_starts(self):
+        for summary, expected in (
+                ('**Öğrenilen:** **Kilidi** önce al.', ('declared', ('**Kilidi** önce al.',))),
+                ('__Learned:__ _cache is temporary.', ('declared', ('_cache is temporary.',))),
+                ('**Öğrenilen:** **yok** (rutin)', ('none', ())),
+                ('Öğrenilen: _yok_', ('bare_none', ()))):
+            with self.subTest(summary=summary):
+                self.assertEqual(learning.receipt_learning(summary), expected)
+
     def test_numbered_lessons_keep_original_spacing_after_no(self):
         for space in (' ', '  ', '\t', '\u00a0', '\u202f'):
             lesson = 'No.' + space + '5 kablo ısınıyor.'
@@ -225,7 +242,7 @@ class ReminderTest(LearningCase):
                 reason = hook.receipt_reminder(dict(payload, hook_event_name='Stop'), self.state, harness, 'Stop',
                                                vault=self.vault)['reason']
                 self.assertEqual('end with your full answer' in reason, one_shot)
-                self.assertEqual('do not write that answer again' in reason, not one_shot)
+                self.assertEqual('do not write that answer again: end with only "Tamam."' in reason, not one_shot)
 
     def test_stop_walks_the_knowledge_tree_only_when_a_reminder_is_due(self):
         for name, summary in (('plain', 'Refactored auth module.'),
