@@ -468,10 +468,13 @@ def _heading_word(label):
     return 'active' if word.startswith('aktif') or word in ('acik', 'open') else word
 
 
-def _active_sections(lines):
+def _active_sections(lines, *, summary=False):
     """Keep topic dates inside their section. Indented headings belong to a list item."""
     from beyin_v3_passage import _heading
-    active, section = True, []
+    # The legacy summary accepts custom section names only without a named active section.
+    named = summary and any(line.startswith('##') and (h := _heading(line)) and h[0] == 2
+                            and _heading_word(h[1]) == 'active' for line in lines)
+    active, section = not named, []
     for line in lines:
         heading = _heading(line) if line.startswith('#') else None
         if heading and heading[1] and heading[0] <= 2:
@@ -479,7 +482,12 @@ def _active_sections(lines):
             section = []
             level, label = heading
             word = _heading_word(label)
-            active = word == 'active' if level == 2 else not (word == 'closed' or word.startswith(('kapan', 'kapali')))
+            if level == 2 and (named or not summary):
+                active = word == 'active'
+            elif word.startswith(('closed', 'kapan', 'kapal', 'onceki', 'arsiv')):
+                active = False
+            elif not named:
+                active = True
         elif active:
             section.append((line, heading))
     yield section
@@ -591,15 +599,7 @@ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: 
 
 def _active_thread_count(lines):
     """Prefer active ## sections. Without one, count everything outside the closed sections."""
-    words = [_heading_word(line.strip()[2:]) if re.match(r'\s*##\s+\S', line) else None for line in lines]
-    named = 'active' in words
-    active, inside = [], not named
-    for line, word in zip(lines, words):
-        if word is not None:
-            inside = word == 'active' if named else not word.startswith(('closed', 'kapan', 'kapal', 'onceki', 'arsiv'))
-        elif inside:
-            active.append(line)
-    active_text = '\n'.join(active)
+    active_text = '\n'.join(line for section in _active_sections(lines, summary=True) for line, _ in section)
     titles = re.findall(r'(?m)^###[ \t]+(\S.*?)[ \t]*$', active_text)
     if not all(map(_carried, titles)):
         return len(titles)
