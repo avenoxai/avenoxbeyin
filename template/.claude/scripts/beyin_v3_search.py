@@ -665,6 +665,8 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         nonlocal stale
         records = []
         for _, id, digest, *_ in rows:
+            if days:
+                days.pop(id, None)  # a second read must replace or invalidate the earlier diary snapshot
             if id in unavailable:
                 continue
             payload = (db.execute("SELECT payload FROM vault.records WHERE id=?", (id,)).fetchone() or (None,))[0]
