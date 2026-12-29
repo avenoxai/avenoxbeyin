@@ -1336,6 +1336,25 @@ class AgentPlatformTest(unittest.TestCase):
             self.assertFalse(yakala._agent_register_toast(state, vault))
             self.assertEqual(link.read_bytes(), b'other user shortcut')
 
+    def test_toast_setup_accepts_an_interpreter_that_cannot_be_resolved(self):
+        # Microsoft Store Python is an app execution alias: it runs, but resolve(strict=True) gives WinError 1920.
+        state, vault, link = self.root / 'state', self.root / 'vault', self.root / 'StartMenu' / yakala.AGENT_TOAST_LINK
+        vault.mkdir()
+        resolve, targets = Path.resolve, []
+        def alias(path, strict=False):
+            if strict and path == Path(sys.executable):
+                raise OSError(errno.EINVAL, 'The file cannot be accessed by the system')
+            return resolve(path, strict=strict)
+        def save(path, target, args, cwd):
+            targets.append(target)
+            path.write_bytes(b'fake link with AUMID')
+        with mock.patch.object(yakala.sys, 'platform', 'win32'), \
+                mock.patch.object(yakala, '_agent_toast_location', return_value=link), \
+                mock.patch.object(yakala, '_agent_write_toast_shortcut', side_effect=save), \
+                mock.patch.object(Path, 'resolve', alias):
+            self.assertTrue(yakala._agent_register_toast(state, vault))
+        self.assertEqual(targets, [Path(sys.executable)])
+
 class AgentBridgeCase(unittest.TestCase):
     def setUp(self):
         base = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='yakala-agent-bridge-'))).resolve()
