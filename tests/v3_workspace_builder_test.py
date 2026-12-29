@@ -247,6 +247,17 @@ class WorkspaceBuilderTest(WorkspaceCase):
         self.assertIn('[[projects/alpha/Kurallar|Çalışma Alanı Kuralları]]', text)
         self.assertIn('[[projects/alpha/Karar.md|Karar kaydı]]', text)
 
+    def test_repeated_source_flags_reach_the_plan_and_all_bindings(self):
+        args = ("lab", "--source", "Sera, Kuzey", "--source", "Bostan")
+        plan = self.command("workspace", "plan", *args)["plan"]
+        self.assertEqual(plan["sources"], ["Sera, Kuzey", "Bostan"])
+        preview = self.command("workspace", "provision", *args, "--dry-run")
+        self.assertEqual(preview["plan"], plan)
+        self.assertFalse(self.registry.exists())
+        result = self.command("workspace", "provision", *args)
+        self.assertCountEqual(result["workspace"]["sources"],
+                              ["Sera, Kuzey", "Bostan", "projects/lab", "notes/lab"])
+
     def test_plan_dry_run_and_provision(self):
         options = ('lab', '--name', 'Study Lab', '--kind', 'learning', '--rules', '- Daily study 30m.')
         plan = self.command('workspace', 'plan', *options)['plan']

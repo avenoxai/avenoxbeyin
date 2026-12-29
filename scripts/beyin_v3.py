@@ -2641,7 +2641,8 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
     ws.add_argument("--kind", default=None, help="Workspace domain kind (software, learning, career, etc.)")
     ws.add_argument("--description", help="Workspace purpose or description")
     ws.add_argument("--rules", help="Initial custom workspace rules text for Kurallar.md")
-    ws.add_argument("--source", help="Vault-relative source folder path to connect/disconnect")
+    ws.add_argument("--source", action="append",
+                    help="Vault-relative folder; repeat for create, plan or provision. Connect/disconnect take one.")
     flag(ws, "--dry-run", "Preview workspace provisioning without making changes")
     flag(ws, "--all", "Include archived workspaces in listing")
     lint_parser = sub.add_parser("lint", help="Lint vault markdown notes for broken wikilinks and orphans (RFC #368 P0-E)")
