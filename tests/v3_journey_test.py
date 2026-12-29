@@ -193,6 +193,14 @@ class CountsTest(JourneyCase):
         self.assertEqual(payload['omitted']['undated']['closed_threads'], 0)
         self.assertEqual(payload['opened_threads'], {'2026-04': 1})
 
+    def test_zero_padded_version_components_are_not_journal_dates(self):
+        self.threads.with_name('Journal.md').write_text(
+            '# Journal\n## 3.01.12.2026 sürüm notu\n## 02.03.2026.7 sürüm notu\n'
+            '## 3.04.05.2026 yayımlandı (2026-06-21)\n## 07.08.2026. Gözlem\n', encoding='utf-8')
+        payload = self.run_json('journey', '--json')
+        self.assertEqual(self.months(payload, 'journal_entries'), {'2026-06': 1, '2026-08': 1})
+        self.assertEqual(payload['omitted']['undated']['journal_entries'], 2)
+
     def test_active_thread_status_handles_negation_and_decomposed_turkish(self):
         resolved = unicodedata.normalize('NFD', 'Çözüldü')
         self.threads.write_text(
