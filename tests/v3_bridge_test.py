@@ -1565,6 +1565,44 @@ class BridgeTest(BridgeFixture):
         self.assertIn('- Panel [REDACTED]: Log in with [REDACTED]', text)
         self.assertNotIn(key[:20], text)
 
+    def test_project_context_masks_receipt_secrets_and_fails_closed(self):
+        session = self.session(self.project)
+        engine = SyncEngine(self.vault, self.state)
+        key = 'sk-ant-api03-' + 'Ab3dE5fG7h' * 4
+        custom = 'KASA-OZEL-SIR-9988'
+        engine.note_create('notes/public.md', 'Outcome', {'id': 'pub-secret', 'project': self.project.name})
+        engine.receipt('rec-secret', f'Deployed with {key} and {custom}', ['notes/public.md'], 'codex', session=session)
+        engine.sync()
+        prefs = self.vault / '.beyin-preferences.json'
+        patterns = self.state / 'secret-patterns.txt'
+        # Negative control: with secret_filter off, the receipt summary stays intact.
+        prefs.write_text('{"secret_filter": false}', encoding='utf-8')
+        off = self.invoke(dict(self.payload, event_id='rec-off'))['hookSpecificOutput']['additionalContext']
+        self.assertIn(key, off)
+        self.assertIn(custom, off)
+        # With secret_filter on, built-in secrets and custom secret-patterns.txt literals are masked.
+        prefs.write_text('{"secret_filter": true}', encoding='utf-8')
+        patterns.write_text(custom + '\n', encoding='utf-8')
+        masked = self.invoke(dict(self.payload, event_id='rec-on'))['hookSpecificOutput']['additionalContext']
+        self.assertIn('Son kayit: Deployed with [REDACTED] and [REDACTED]', masked)
+        self.assertNotIn(key[:20], masked)
+        self.assertNotIn(custom, masked)
+        # Damaged secret-patterns.txt or preferences fails closed rather than exposing unscreened summary.
+        patterns.write_text('abc\n', encoding='utf-8')
+        damaged_patterns = self.invoke(dict(self.payload, event_id='rec-dmg-pat'))['hookSpecificOutput']['additionalContext']
+        self.assertNotIn(key[:20], damaged_patterns)
+        self.assertNotIn('Son kayit:', damaged_patterns)
+        patterns.unlink()
+        import sqlite3
+        with contextlib.closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
+            project_id = db.execute('SELECT project_id FROM receipt_checkpoints WHERE session=?', (session,)).fetchone()[0]
+        self.assertIn('Son kayit:', bridge.project_context(self.vault, self.state, project_id, self.project.name))
+        prefs.write_text('{broken', encoding='utf-8')
+        self.assertEqual(bridge.project_context(self.vault, self.state, project_id, self.project.name), '')
+        damaged_prefs = json.dumps(self.invoke(dict(self.payload, event_id='rec-dmg-pref')))
+        self.assertNotIn(key[:20], damaged_prefs)
+        self.assertNotIn('Son kayit:', damaged_prefs)
+
     def test_project_context_failure_keeps_the_startup_instructions(self):
         bridge.save_project_context(self.state, True)
         baseline = self.invoke(dict(self.payload, event_id='before'))['hookSpecificOutput']['additionalContext']
