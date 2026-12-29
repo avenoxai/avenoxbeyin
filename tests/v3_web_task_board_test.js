@@ -38,8 +38,8 @@ const gorevler = {
     { id: 't', baslik: 'Yapilacak', durum: 'todo', acik: true },
     { id: 'n', baslik: 'Durumsuz', durum: '   ', acik: true },
     { id: 'u', baslik: 'Unicode boşluk', durum: '\u0085\u001c\u001d\u001e\u001f', acik: true },
-    { id: 'p', baslik: 'Ödendi', durum: 'open', acik: false, metinden_kapali: true },
-    { id: 'i', baslik: 'İptal', durum: null, acik: false, metinden_kapali: true },
+    { id: 'p', baslik: 'Ödendi', durum: 'open', acik: false },
+    { id: 'i', baslik: 'İptal', durum: null, acik: false },
     { id: 'd', baslik: 'Bitmis', durum: 'done', acik: false },
   ],
 };
