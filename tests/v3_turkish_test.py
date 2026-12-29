@@ -68,6 +68,8 @@ class TurkishStemTest(unittest.TestCase):
             'kayıt kaydı', 'kısım kısmı', 'vakit vakti', 'ağız ağzı', 'oğul oğlu', 'ömür ömrü', 'devir devri',
             'devir devrinde', 'devir devrine', 'burun burnu', 'burun burnundan', 'karın karnı', 'karın karnını',
             'emir emri', 'emir emrini',
+            'izin izni iznim iznini iznine izninde iznimiz izinler', 'hacim hacmi hacmini', 'nakil nakli naklini',
+            'vakıf vakfı vakfına', 'keşif keşfi', 'omuz omzu omzum omzuna omza',
             'sistem sisteme', 'durum duruma', 'platform platforma', 'alarm alarma', 'prompt promptu',
             'backend backendi', 'trend trendi', 'build buildi', 'minimal minimali', 'anahtar anahtarı',
             'sınır sınırı', 'claude claudenin',
@@ -102,7 +104,7 @@ class TurkishStemTest(unittest.TestCase):
             'göster göstermek', 'çalıştır çalıştırıyor', 'değiştir değiştirir', 'çalış çalışıyor', 'göster gösterdi',
             'çalıştır çalışır', 'çalıştı çalışmak', 'gönderdi göndermek', 'değiştirdi değiştirmek',
             'çalışıyor çalışmıyor', 'çalışıyor çalışma', 'başladı başlamayacak', 'güncelledi güncellemeyecek',
-            'devri devrim', 'karnı karne', 'emri Emre', 'tepe tepki', 'bitki biten', 'etki eten',
+            'izin iz', 'izinli izin', 'devri devrim', 'karnı karne', 'emri Emre', 'tepe tepki', 'bitki biten', 'etki eten',
             'aralarındaki ara', 'aramızdaki aramız', 'aranızdaki aranız', 'içlerindeki içler', 'dışardaki dışarı',
             'yukardaki yukarı', 'içerdeki içeri', 'ilerdeki ileri', 'sendeki send', 'bendeki bend',
             'soldaki sold', 'bundaki bund', 'sendekini send', 'claude clau',
@@ -362,6 +364,11 @@ class TurkishRetrievalTest(VaultTestCase):
         self.notes(derleme='Derleme betiği kodu yeniden çalıştırdı; testler geçti.', rapor='Rapor sonucu dün akşam ekibe gönderdi.')
         self.answers(None, 'kodu çalıştırmak için ne lazım', 'sonucu göndermek gerekir mi')
         self.answers('derleme', 'derleme betiği kodu çalıştırdı mı')
+
+    def test_my_leave_finds_the_note_about_leave(self):
+        self.notes(tatil='Yıllık izin: 9 gün kaldı.', spor='Omuz fıtığı için egzersiz: lastikle dışa açış.')
+        self.answers('tatil', 'yıllık iznim ne kadar', 'yıllık iznimden kaç gün kaldı')
+        self.answers('spor', 'omzum için egzersiz neydi')
 
     def test_one_hyphenated_word_does_not_pass_the_two_term_gate(self):
         # #430

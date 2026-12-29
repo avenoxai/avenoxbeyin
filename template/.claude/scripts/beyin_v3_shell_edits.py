@@ -35,6 +35,7 @@ _QUOTE = _pattern(r'"|\'([^\'\n]*)\'')
 _DOUBLE_BODY = _pattern(r'(?:[^"\\\n]|\\.)*+')
 _POWERSHELL_DOUBLE_BODY = _pattern(r'(?:[^"`\n]|`.)*+')
 _POWERSHELL_QUOTED_ESCAPE = _pattern(r'`(["`$])')
+_QUOTED_NOTE = _pattern(r'"([^"\n]*\.md)"|\'([^\'\n]*\.md)\'', re.I)
 _POSIX_TOKEN = _pattern(r'(?:\\.|[^\s\'"`;|&<>(),=\\])+')
 _POWERSHELL_TOKEN = _pattern(r'[^\s\'"`;|&<>(),=]+')
 _ESCAPE = _pattern(r'\\(.)')
@@ -295,6 +296,9 @@ def markdown_tokens(command, powershell=False, *, scripts=None):
     rest = ' '.join(pieces + [command[last:]])
     for match in (_POWERSHELL_TOKEN if powershell else _POSIX_TOKEN).finditer(rest):
         add(match.group(0) if powershell else _ESCAPE.sub(r'\1', match.group(0)))
+    if '\n' in command:  # the end of a longer text (`"@ | Out-File "a b.md"`) pairs its quote with that of the name
+        for match in _QUOTED_NOTE.finditer(command):
+            add(match[1] or match[2])
     return found
 
 

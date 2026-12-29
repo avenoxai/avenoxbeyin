@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 import functools
 import hashlib
 import io
-from itertools import accumulate, chain, pairwise
+from itertools import accumulate, chain, pairwise, takewhile
 import json
 import os
 from pathlib import Path
@@ -844,12 +844,17 @@ def recall_topic(query):
     return ' '.join(''.join(kept).split())
 
 
+# `## Pazar, 27 Aralık 2026` and `## 📅 27.12.2026` date an entry as well.
+_BEFORE_DATE = _pattern(r'(?i)^\W*(?:(?:pazar(?:tesi)?|sal[ıi]|[çc]ar[şs]amba|per[şs]embe|cuma(?:rtesi)?'
+                        r'|(?:mon|tues|wednes|thurs|fri|satur|sun)day)(?: günü)?\W+)?')
+
+
 def stamp(header):
     date = re.search(r'\d{4}-\d{2}-\d{2}', header)
     if not (day := date and date[0]):
         # Allow tomorrow for time zone differences, but skip plans for later dates.
         from beyin_v3_compact import LEADING, _iso
-        written = LEADING.match(unicodedata.normalize('NFC', header).lstrip('# \t'))
+        written = LEADING.match(_BEFORE_DATE.sub('', unicodedata.normalize('NFC', header), 1))
         day = _iso(written) if written else None
         if day and day > (datetime.now() + timedelta(days=1)).date().isoformat():
             day = None
@@ -863,12 +868,16 @@ _LINE_START = r'(?:^|(?<=\A\ufeff))'
 _SECTION_MARK = r'(?:\d{0,2}[^\w\s~][^\w\n~]*)?'
 _ACTIVE_THREADS = _pattern(r'(?im)' + _LINE_START + '## ' + _SECTION_MARK +
                              r'(?:Aktif[^\n]*|(?:Active|Open|A[çc][ıi]k)(?:[ \t*][^\n]*)?)\s*$')
+_SECTION_END = r'(?:[ \t]+(?:konular|i[şs]ler|threads|topics))?(?:[ \t]*\([\d ./-]+\)|[ \t]+\d+)?(?:[ \t]*:)?\**\s*$'
+# Only the whole heading counts: `Biten haftadan kalanlar` is open work.
+_FINISHED = r'(?:Tamamlan(?:an(?:lar)?|d[ıi]|m[ıi][şs])|Bit(?:en(?:ler)?|ti|mi[şs])|Done|Completed)' + _SECTION_END
+_FINISHED_THREADS = _pattern(r'(?im)' + _LINE_START + r'##[ \t]+' + _SECTION_MARK + _FINISHED)
 # `Kapanması gereken işler` and `Kapanacaklar` are open work.
-_CLOSED_THREADS = _pattern(r'(?im)' + _LINE_START + r'##[ \t]+' + _SECTION_MARK + r'(?:Closed|Kapan(?!ma\w|aca)|Kapal[ıi])')
+_CLOSED_THREADS = _pattern(r'(?im)' + _LINE_START + r'##[ \t]+' + _SECTION_MARK
+                           + r'(?:Closed|Kapan(?!ma\w|aca)|Kapal[ıi]|' + _FINISHED + ')')
 # Only explicit parked headings qualify. “Bekleyen işler” still lists active work.
 PARKED_THREADS = _pattern(
-    r'(?im)' + _LINE_START + '## ' + _SECTION_MARK + r'(?:Beklemede|Parked|On hold)(?:[ \t]+olan(?:lar)?)?'
-    r'(?:[ \t]+(?:konular|i[şs]ler|threads|topics))?(?:[ \t]*\([\d ./-]+\)|[ \t]+\d+)?(?:[ \t]*:)?\**\s*$')
+    r'(?im)' + _LINE_START + '## ' + _SECTION_MARK + r'(?:Beklemede|Parked|On hold)(?:[ \t]+olan(?:lar)?)?' + _SECTION_END)
 PARKED_NOTE = '[Beklemede (parked): {} topic(s) not shown{}; read source]\n'
 PARKED_ROOM = 500  # a question about a parked topic gets this much of it, however short the matching passage
 PARKED_DUE = _pattern(r'(?i)\b(?:son (?:tarih|gün)|teslim(?: tarihi)?|vade(?: tarihi)?|due(?: date)?|deadline)\b[ \t:*_]*')
@@ -883,15 +892,15 @@ def thread_section(text):
     return active, end
 
 
-def parked_sections(text):
+def parked_sections(text, name=PARKED_THREADS):
     starts = headings(text, 2)
-    parked = [i for i in starts if PARKED_THREADS.match(text, i)]
+    parked = [i for i in starts if name.match(text, i)]
     ends = parked and [i for i in starts + headings(text, 1) if re.compile('(?m)' + _LINE_START).match(text, i)]
     return [(start, min((i for i in ends if i > start), default=len(text))) for start in parked]
 
 
-def without_parked(text):
-    for start, end in reversed(parked_sections(text)):
+def without_parked(text, name=PARKED_THREADS):
+    for start, end in reversed(parked_sections(text, name)):
         text = text[:start] + text[end:]
     return text
 
@@ -1011,7 +1020,8 @@ def _parked_part(record, full, shown, query):
 
 def excerpt(name, text, project=None):
     if name == 'Threads.md':
-        plain = without_parked(text)
+        # `## Bekleyen işler` may follow the finished topics: only their own section goes.
+        plain = without_parked(without_parked(text), _FINISHED_THREADS)
         active, closed = thread_section(plain)
         shown = plain if active is None else plain[active:closed]
         shown = ''.join(line for line in io.StringIO(shown) if not THREAD_CHECKPOINT_MARKER.fullmatch(line))
@@ -1229,7 +1239,9 @@ def filter_scoped_rules(text, active_project=None):
     """With an active project, drop other projects’ rules together with their examples."""
     if not active_project or not isinstance(active_project, str):
         return text
-    active = scope_key(active_project)
+    # The folder lale-bahce is the project a person calls Lale Bahçe.
+    plain = lambda name: re.sub(r'[\s_-]+', ' ', scope_key(name))
+    active = plain(active_project)
     lines = text.split('\n')
     in_item = item_line_fence(lines)
     fence_end = -1
@@ -1241,7 +1253,7 @@ def filter_scoped_rules(text, active_project=None):
             # Masked as one item, so a fence is seen whole; a tag still ends with its line.
             masked = _masked_item('\n'.join(current_rule)).split('\n')
             scopes = set().union(*map(rule_scopes, masked))
-            if not scopes or active in scopes:
+            if not scopes or active in map(plain, scopes):
                 filtered_lines.extend(current_rule)
             current_rule.clear()
 
@@ -1728,7 +1740,7 @@ def compact_card_notice(store, session_id):
 
 THREAD_FIELD = _pattern(
     r'(?i)^[ \t]*(?:[-*+] )?(?:\*\*)?'
-    r'(status|durum|next(?: steps?)?|(?:sonraki|s[ıi]radaki) ad[ıi]m(?:lar)?)'
+    r'(status|durum|next(?: steps?)?|(?:sonraki|s[ıi]radaki)(?: ad[ıi]m(?:lar)?)?)'
     r'(?:[ \t]*\([^\n]*?\))?[ \t]*(?::(?:\*\*)?|\*\*[ \t]*:)[ \t]*')
 THREAD_ACTION = _pattern(
     r'(?i)(?:\ba[çc][ıi]k:|\bkalan:|\bs[ıi]radaki\b|\bilk ad[ıi]m\b|'
@@ -1773,6 +1785,19 @@ def thread_prose(text):
     return ''.join('\n' if code else line for line, code in code_lines(lines) if code != 'inside')
 
 
+def _steps_below(label, body):
+    """The list below a label that stands alone on its line, also after a blank line, as recap reads it."""
+    from beyin_v3_compact import LEADING, _following_open_list, _iso
+    lines, today = body.split('\n'), datetime.now().date().isoformat()
+    below = lines[[line.strip() for line in lines].index(label) + 1:]
+
+    def old(item):  # an entry of the history, no step
+        date = LEADING.match(unicodedata.normalize('NFC', item))
+        return (_iso(date) or '') <= today if date else re.match(r'(?i)(?:Geçmiş|History)[ \t]*:', item)
+    items = takewhile(lambda item: not old(item), _following_open_list(below, 0, range(len(below))))
+    return '\n'.join([label, *('- ' + item for item in items)])
+
+
 def thread_cards(text, brief=False):
     """(text before the first topic, [(whole card, overview card)]) or None without topics."""
     starts = headings(text, 3)
@@ -1791,10 +1816,14 @@ def thread_cards(text, brief=False):
         for field in fields:
             for paragraph in re.split(r'\n[ \t]*\n', field):
                 if match := THREAD_FIELD.match(paragraph):
-                    key = 'status' if match[1].lower() in ('status', 'durum') else 'next'
+                    label = match[1].lower()
+                    key = 'status' if label in ('status', 'durum') else 'short' if label.endswith('ki') else 'next'
                     current.setdefault(key, paragraph.strip())
+        if short := current.pop('short', None):  # `Sonraki:` of an update gives way to the topic's `Sonraki adım:`
+            current.setdefault('next', short)
         if 'next' in current:
-            selected = list(current.values())
+            selected = [_steps_below(field, body) if THREAD_FIELD.fullmatch(field) else field
+                        for field in current.values()]
         else:
             sentences = re.split(r'(?<=[.!?])\s+(?=[A-ZÇĞİÖŞÜ*0-9])', body.strip())
             actions = [s for s in sentences[1:] if THREAD_ACTION.search(s)]

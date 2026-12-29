@@ -270,6 +270,7 @@ JSON
 - Elle yazdığın son tarih `due_at` ya da `due` alanında durabilir ve `2026-12-31`, `2026/12/31`, `31.12.2026`, `31/12/2026`
   ya da `31-12-2026` olabilir. Okunamayan tarihi `sync` ve `recap --human` söyler; o görevin günü hiç gelmez. Komutlar
   yalnız `due_at` alanına yazar ve `2026-12-31` biçimini alır.
+- En üstteki `📋 Templates` ya da `Şablonlar` klasöründe duran görev kalıbı açık görev sayılmaz. Orada son tarihi olan görev sayılır.
 - Beyin, metne bakarak bir görevi tamamlandı saymaz.
 
 <a id="strict-evidence-identity-validation"></a>

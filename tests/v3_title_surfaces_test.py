@@ -32,6 +32,8 @@ TABLE = (
     ('quoted title wins', '---\ntitle: "Toplantı \\"önemli\\""\n---\n# Başka\n', 'Toplantı "önemli"', {}),
     ('word that JSON reads as a number', '---\ntitle: Infinity\n---\n# Başka\n', 'Infinity', {}),
     ('frontmatter comment', '---\n# yorum\ntags: [a]\n---\n# Başlık\n', 'Başlık', {}),
+    ('byte order mark above the H1', '\ufeff# Başlık\r\n\r\nmetin\r\n', 'Başlık', {}),
+    ('byte order mark above tags', '\ufeff#görev\n\n# Başlık\n', 'Başlık', {}),
     ('closing hashes', '# Başlık ##\n', 'Başlık', {}),
     ('name that ends in a hash', '# Neden C#\n', 'Neden C#', {}),
     ('heading without text above the H1', '#\n\n# Başlık\n', 'Başlık', dict.fromkeys(TOP_H1, STEM)),
@@ -49,6 +51,10 @@ class _Store:
     @staticmethod
     def _superseded_ids():
         return frozenset()
+
+    @staticmethod
+    def task_screen():
+        return lambda record: record
 
 
 class TitleSurfacesTest(unittest.TestCase):
