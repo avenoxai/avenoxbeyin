@@ -825,6 +825,11 @@ class RegularFileTest(LintVault):
         self.assertNotIn('notes/istanbul-alt.md', report['orphans'])
         self.assertIn('notes/kir.md', report['orphans'])
 
+    def test_a_note_beside_its_dotted_twin_is_still_read(self):
+        report = self.lint({'notes/İş.md': '[[yok-bir]]\n', 'notes/iş.md': '[[yok-iki]]\n'})
+        self.assertEqual(report['scanned_files_count'], 2)
+        self.assertEqual({item['target'] for item in report['broken_links']}, {'yok-bir', 'yok-iki'})
+
 
 class InstalledTest(LintVault):
     def setUp(self):

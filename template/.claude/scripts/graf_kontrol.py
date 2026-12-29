@@ -41,8 +41,7 @@ KIRP = 10
 
 def _anahtar(value: str) -> str:
     value = unquote(value).replace("\\", "/").strip().lstrip("/")
-    text = unicodedata.normalize("NFC", value).replace("\u0130", "i").replace("\u0131", "i")
-    return unicodedata.normalize("NFC", text.casefold().replace("i\u0307", "i"))
+    return unicodedata.normalize("NFC", value).casefold().replace("i\u0307", "i")
 
 
 def _strip_inline_code(line: str) -> str:

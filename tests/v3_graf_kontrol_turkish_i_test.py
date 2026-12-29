@@ -19,12 +19,13 @@ class GrafKontrolTurkishITest(unittest.TestCase):
             (vault / "knowledge" / "İstanbul.md").write_text("# İstanbul\n", encoding="utf-8")
             (vault / "knowledge" / "Iğdır.md").write_text("# Iğdır\n", encoding="utf-8")
             (vault / "knowledge" / "a.md").write_text(
-                "[[istanbul]] [[İSTANBUL]] [[ığdır]] [[IĞDIR]]\n", encoding="utf-8"
+                "[[istanbul]] [[İSTANBUL]] [[iğdır]] [[ığdır]]\n", encoding="utf-8"
             )
 
             total, broken, orphans = graf_kontrol.tara(vault)
             self.assertEqual(total, 3)
-            self.assertEqual(broken, [])
+            # İ is always a capital i. ı is a letter of its own on disk too: no file is called ığdır.md here.
+            self.assertEqual([target for _, target in broken], ["ığdır"])
             self.assertEqual(orphans, [])
 
     def test_missing_turkish_target_still_reported_via_cli(self):
