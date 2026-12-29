@@ -59,16 +59,18 @@ class SearchTest(unittest.TestCase):
             self.assertEqual(self.ids(prompt), [])
 
     def test_a_command_that_asks_for_rent_finds_the_note_called_my_rent(self):
+        others = {"Salim": "Elektrikçi.", "Senem": "0533 111 22 33.", "Kerem": "Kuzen.", "Yapım": "Kısa film.", "Birim": "Destek ekibi.", "Kalem": "2B."}
         for name, text in {"Kiram": "Her ay 18.500 TL, Nurten Hanım'a.", "Arabam": "Clio, 2019.", "servis": "Araba servisi: Yılmaz Oto.",
-                           "Kaskom": "Allianz.", "poliçe": "Kaskom martta bitiyor.", "Senem": "0533 111 22 33.",
-                           "gelir": "Toplam kazanç 640.000 TL.", "Bütçem": "Aylık 42.000 TL."}.items():
+                           "Kaskom": "Allianz.", "poliçe": "Kaskom martta bitiyor.", "Annem": "0505 123 12 12.", "Bütçem": "Aylık 42.000 TL.", **others}.items():
             self.write(name + ".md", text)
-        for query, wanted in {"kira ne kadar": ["Kiram"], "bütçe": ["Bütçem"], "araba": ["servis", "Arabam"],
-                              "kasko": ["Kaskom", "poliçe"], "ev-kira": ["Kiram"], "Sene'nin telefonu": []}.items():
+        for query, wanted in {"kira": ["Kiram"], "bütçe": ["Bütçem"], "araba": ["servis", "Arabam"], "kasko": ["Kaskom", "poliçe"],
+                              "anne telefonu": ["Annem"]}.items():
             with self.subTest(query=query):
                 self.assertEqual(self.ids(query, False), wanted)
-        self.assertEqual(self.ids("bu sene kazanç", False)[0], "gelir")
-        self.assertEqual(self.ids("kira ne kadar"), [])
+        self.assertEqual(self.ids("kira"), [])
+        for query in ("bu salı ne yapıyorum", "bu sene ne yaptım", "kaç kere", "yapı ruhsatı", "yapı", "biri aradı mı", "kale", "Sene'nin telefonu"):
+            with self.subTest(query=query):
+                self.assertFalse(others.keys() & self.ids(query, False))
 
     def test_a_request_not_to_use_my_notes_applies_only_to_this_automatic_turn(self):
         from beyin_v3_hook_main import prompt_context

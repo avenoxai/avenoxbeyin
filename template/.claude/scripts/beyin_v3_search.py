@@ -488,10 +488,10 @@ def _question(query, project, automatic):
     for label in _folded_identifiers(_fold(query)):
         for word in {label.partition(":")[0], label.replace(":", "")} & words.keys():  # lab 4, or lab4 as one word
             words[word][0].add(label)
-    # Asked for kira, a command also finds the note called Kiram. But Ece'nin is not Ecem's.
-    for word in () if automatic else re.findall(r"\b[a-z]{3,30}[aeiou]\b(?!['’])", _fold(query)):
-        if _stem(word) in words and word + "m" not in _ROOTS_IN_M:
-            words[_stem(word)][-1].add(_whole(word + "m"))
+    # The command "kira" also finds Kiram, "anne telefonu" Annem. But "bu sene ne yaptım" is not about Senem, nor yapı about Yapım.
+    alone = "" if automatic else _ASKED_OF.sub("", _fold(query)).strip()
+    if re.fullmatch("[a-z]{3,}[aeo]", alone) and _stem(alone) in words and alone + "m" not in _ROOTS_IN_M:
+        words[_stem(alone)][-1].add(_whole(alone + "m"))
     # The project was chosen by its name: all its notes hold that, so it says nothing about any of them.
     return {word: words[word] for word in words if word not in own}, own & terms, set(_link_topic(query, terms)[1]), second
 
