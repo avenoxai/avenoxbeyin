@@ -1598,7 +1598,9 @@ class BridgeTest(BridgeFixture):
             project_id = db.execute('SELECT project_id FROM receipt_checkpoints WHERE session=?', (session,)).fetchone()[0]
         self.assertIn('Son kayit:', bridge.project_context(self.vault, self.state, project_id, self.project.name))
         prefs.write_text('{broken', encoding='utf-8')
-        self.assertEqual(bridge.project_context(self.vault, self.state, project_id, self.project.name), '')
+        unread = bridge.project_context(self.vault, self.state, project_id, self.project.name)
+        self.assertIn('Son kayit: Deployed with [REDACTED]', unread)
+        self.assertNotIn(key[:20], unread)
         damaged_prefs = json.dumps(self.invoke(dict(self.payload, event_id='rec-dmg-pref')))
         self.assertNotIn(key[:20], damaged_prefs)
         self.assertNotIn('Son kayit:', damaged_prefs)

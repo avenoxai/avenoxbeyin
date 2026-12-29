@@ -281,21 +281,6 @@ def _one_line(value, limit):
     return (cut.rsplit(' ', 1)[0] if ' ' in cut else cut) + '...'
 
 
-def _screen_summary(vault, state, value):
-    """Mask receipt summaries when secret_filter is on, and fail closed if settings or patterns are unreadable."""
-    text = str(value or '')
-    if not text:
-        return ''
-    try:
-        from beyin_v3_preferences import read as read_preferences
-        if read_preferences(vault)['secret_filter']:
-            from beyin_v3_secrets import redact
-            text = redact(text, state, preserve_status=True)[0]
-    except (ImportError, OSError, ValueError):
-        return ''
-    return _one_line(text, 600)
-
-
 def review_notice(vault, state, store=None):
     with contextlib.suppress(Exception):
         from beyin_v3_projections import review_health
@@ -334,8 +319,10 @@ def project_context(vault, state, project_id, project_name, budget=1200, today_i
                         if 'project_id' in cols else set())
             found = (projections.current_receipt(db, vault, state, sessions)
                      if sessions and hasattr(projections, 'current_receipt') else None)
-            if found:
-                summary = _screen_summary(vault, state, found[1]['summary'])
+            if found:  # screened before the cut, like the tasks below
+                from beyin_v3 import MemoryStore
+                screen = MemoryStore(state, vault, read_only=True, busy_timeout=0.5).task_screen()
+                summary = _one_line(screen({'kind': 'task', 'title': found[1]['summary']}).get('title'), 600)
         current, other_due = [], 0
         wanted = _name_key((project_name or '').strip())
         if tasks and 'records' in tables:
