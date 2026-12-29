@@ -15,6 +15,7 @@ import hashlib
 import time
 import beyin_v3_notes
 import beyin_v3_sync
+from beyin_v3 import default_state
 from beyin_v3_sync import SyncEngine
 from beyin_v3_notes import LOCAL_DIRECTORY, NoteConflict, locked
 from v3_package_helpers import inherited_env
@@ -293,7 +294,7 @@ class NotePolicyTest(NoteFixture):
         )
         self.assertEqual(proc3.returncode, 1, proc3.stdout)
         self.assertIn('different values', json.loads(proc3.stdout)['message'])
-        create = cmd[:4] + ['note-create', '--evidence-ref', 'notes/missing.md', '--file', '-']
+        create = cmd[:6] + ['note-create', '--evidence-ref', 'notes/missing.md', '--file', '-']
         proc4 = subprocess.run(
             create, input=json.dumps(dict(source='notes/cli-created.md', text='body')), text=True,
             capture_output=True, env=env
@@ -301,6 +302,8 @@ class NotePolicyTest(NoteFixture):
         self.assertEqual(proc4.returncode, 1, proc4.stdout)
         self.assertIn('existing vault source', proc4.stderr)
         self.assertFalse((self.vault / 'notes/cli-created.md').exists())
+        # Every call names --state, so none of them writes into the user's own state folder.
+        self.assertFalse(default_state(self.vault).exists())
 
 
 class NoteEvidenceContractTest(NoteFixture):
