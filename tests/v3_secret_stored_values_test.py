@@ -533,7 +533,7 @@ class SecretLiteralOverlapTest(SecretCase):
              "key is [REDACTED] and [REDACTED]", 2),
             ("secret_1234\n1234_prod_99\n", "value=secret_1234_prod_99 end", "value=[REDACTED] end", 1),
             ("k6Sxk6Sx\nMYjk6Sx", "MYjk6Sxk6Sxk6Sx.", "[REDACTED].", 1),
-            ("Gülşen\n[REDACTED] Yılmaz", "Gülşen Yılmaz geldi", "[REDACTED] geldi", 1),
+            ("Gülşen\n[REDACTED] Yılmaz", "Gülşen Yılmaz geldi", "[REDACTED] geldi", 2),
             ("acme_token\nacme_token_prod_998877\n",
              "Toplantı notlarını güncelledik; şifresini değiştirdik ve yeni anahtarları kasaya aldık.",
              "Toplantı notlarını güncelledik; şifresini değiştirdik ve yeni anahtarları kasaya aldık.", 0),
