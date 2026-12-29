@@ -52,6 +52,12 @@ class SearchTest(unittest.TestCase):
         with closing(sqlite3.connect(self.store.state_dir / core.INDEX)) as db, db:
             return [db.execute(statement).fetchall() for statement in statements]
 
+    def test_plain_candidates_use_indexed_passages(self):
+        self.assertEqual(core.fill(self.store), 0)
+        with patch.object(core, "passages", wraps=core.passages) as split:
+            self.assertEqual([r["id"] for r in self.store.candidates("yedek anahtar")], ["c"])
+        self.assertEqual(split.call_count, 0)
+
     def test_the_right_note_first_and_silence_otherwise(self):
         self.assertEqual(self.ids("kombi bakımı ne zamandı"), ["a"])
         self.assertEqual(self.ids("KOMBİ BAKIMI kaça mal oldu"), ["a"])

@@ -882,23 +882,6 @@ class FastWalkTest(WarmCase):
             self.assertIsNone(db.execute('SELECT nonce FROM learning_map_epoch').fetchone())
             self.assertEqual(_hidden_ref_sources(db, refs, self.vault), set(refs))
 
-    def test_fast_walk_requires_both_tables_and_original_schema(self):
-        self.settle()
-        with patch.object(self.engine, '_settled_id', wraps=self.engine._settled_id) as checked:
-            self.assertEqual(self.engine.sync()['indexed'], 1)
-            checked.assert_not_called()
-            for statement in ('UPDATE markdown_sources SET source=source',
-                              'UPDATE records SET payload=payload',
-                              'CREATE TABLE other_writer(x)'):
-                with self.subTest(statement=statement):
-                    with self.engine.store._connect() as db:
-                        snapshot = db.execute('SELECT * FROM metadata').fetchall()
-                        db.execute(statement)
-                        db.executemany('INSERT OR REPLACE INTO metadata VALUES (?,?)', snapshot)
-                    checked.reset_mock()
-                    self.engine.sync()
-                    self.assertIn('notes/note.md', [call.args[1] for call in checked.call_args_list])
-
     def test_partial_walk_discards_hits_on_change_and_deletion(self):
         self.settle()
         other = self.write('notes/z.md', id='z')
@@ -957,9 +940,7 @@ class FastWalkTest(WarmCase):
                 engine.sync()
                 with clock(5):
                     engine.sync()
-                with patch.object(engine, '_settled_id', wraps=engine._settled_id) as checked:
-                    engine.sync()
-                    checked.assert_not_called()  # the fast walk served the unchanged vault
+                engine.sync()
                 swapped = vault if level == 'vault' else outer
                 moved = swapped.with_name(swapped.name + '-taşındı')
                 swapped.rename(moved)

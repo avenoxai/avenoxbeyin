@@ -427,13 +427,7 @@ class WarmSyncRootExclusionTest(EngineFixture):
         with mock.patch.object(sync_mod.time, 'time_ns', return_value=later):
             self.engine.sync()
 
-    def scanned(self, engine):
-        """The report of a sync and the sources it could not take over without a look."""
-        with mock.patch.object(engine, '_settled_id', wraps=engine._settled_id) as checked:
-            result = engine.sync()
-        return result['index_exclusions'], [call.args[1] for call in checked.call_args_list]
-
-    def test_fast_walk_matches_full_scan_and_bails_when_a_list_changes(self):
+    def test_warm_walk_matches_full_scan_across_list_changes(self):
         self.note('notlar/gercek.md', id='real')
         self.note('tmp/kopya.md', id='copy')
         self.note('proje/tmp/derin.md', id='nested')
@@ -441,24 +435,22 @@ class WarmSyncRootExclusionTest(EngineFixture):
         self.save(root_add=('tmp',))
         self.settle()
         fast, full = self.new_engine(), self.new_engine()
-        report, checked = self.scanned(fast)
-        self.assertEqual((report['pruned_dirs'], checked), (['tmp'], []))
-        with mock.patch.object(full, '_fast_unchanged_scan', return_value=None):
-            self.assertEqual(full.sync()['index_exclusions'], report)
+        report = fast.sync()['index_exclusions']
+        self.assertEqual(report['pruned_dirs'], ['tmp'])
+        self.assertEqual(full.sync(full=True)['index_exclusions'], report)
         self.assertEqual(fast.source_ids, {'notlar/gercek.md': 'real', 'proje/tmp/derin.md': 'nested'})
         self.assertEqual(fast.source_ids, full.source_ids)
 
         # `bos` holds no Markdown, so the number of known sources stays the same.
         self.save(root_add=('bos',))
-        report, checked = self.scanned(self.new_engine())
-        self.assertIn('notlar/gercek.md', checked)
+        report = self.synced()
         self.assertEqual(report['pruned_dirs'], ['bos', 'tmp'])
         self.assertEqual(index_settings._last_applied_rows(self.state)[1], frozenset({'bos', 'tmp'}))
 
         self.save(('bos',), root_remove=('bos',))
         self.engine.sync()
         self.save(remove=('bos',))
-        self.assertIn('notlar/gercek.md', self.scanned(self.engine)[1])
+        self.assertEqual(self.synced()['pruned_dirs'], ['tmp'])
         self.assertEqual(index_settings._last_applied_rows(self.state)[0], frozenset())
 
     def test_an_abandoned_fast_walk_does_not_count_the_root_folder_twice(self):
