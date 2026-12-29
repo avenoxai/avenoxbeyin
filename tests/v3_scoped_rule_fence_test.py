@@ -32,6 +32,8 @@ class ScopedRuleFenceTests(unittest.TestCase):
             '- [scope:other] Steps:\n\n  - run other deploy\n  - verify other health',
             '1. [kapsam: other] Adımlar:\n\n   - ilk alt adım\n   - ikinci alt adım',
             '- [scope:other] Steps:\n\n\t- tab indented sub-bullet',
+            '1. [scope:other] Steps:\n\n  - two spaces under a number\n\n  second paragraph',
+            '12) [scope:other] Steps:\n\n  ```bash\n  ssh other\n  ```',
         ):
             with self.subTest(block=block):
                 text = f'# Rules\n{block}\n- [scope:alpha] Keep alpha\n'
