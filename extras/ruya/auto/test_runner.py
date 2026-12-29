@@ -196,15 +196,20 @@ class Flow(unittest.TestCase):
         scope=dict(notes_scan=dict(eligible_passages=1,undated_documents=0,source_read_errors=0))
         self.now=datetime(2027,1,1,12,30,tzinfo=r.TZ)
         blocked=RuntimeError("Canlı Codex kotası bilinmiyor")
-        def run(**session):
+        def run(guard=None,**session):
             with patch.object(r,"inputs",return_value=(notes,{"n1":{"path":"x.md"}},None,[],None,scope)), \
-                 patch.object(r.notes_auto,"guard",return_value=True),self.session({"monthly","astra"}), \
+                 patch.object(r.notes_auto,"guard",side_effect=guard,return_value=True),self.session({"monthly","astra"}), \
                  patch.multiple(r.modelio,**session):
                 result=r.execute("monthly","run",self.now)
                 return result["status"],result["attempt"]
         lost=MagicMock(side_effect=RuntimeError("Codex stopped or timed out"))
         for _ in range(3):
             self.assertEqual(run(remaining=MagicMock(side_effect=blocked)),("failed",0))
+        # A thread may be open even though turn/start was never sent.
+        for checks,quota in ((None, [50, None]), ([False], []), ([True, True, False], [50, 50])):
+            result = run(guard=checks, remaining=MagicMock(side_effect=quota))
+            self.assertEqual(self.sent, [])
+            self.assertEqual(result, ("failed", 0))
         self.assertEqual(run(_ask=lost),("failed",1))
         self.assertEqual(run(remaining=lambda:None),("failed",1))
         self.assertEqual(run(_ask=lost),("failed",2))
