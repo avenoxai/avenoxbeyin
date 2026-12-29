@@ -431,6 +431,8 @@ def _create_locked(engine, request, expected, selections):
                 raise NoteConflict('selected source identity or scope changed')
             value = _fact(metadata, field)
             # Replay cannot authorize an unconfirmed change waiting on another device.
+            if _shows_value(shown, value):
+                continue
             base = binding.get('base')
             try:
                 proposed = shown if isinstance(base, str) else _binding(shown)
@@ -511,8 +513,12 @@ def _edit(engine, snapshot, old, new):
                                  edits=[dict(old=old, new=new)]))
 
 
+def _shows_value(displayed, value):
+    return displayed == _shown(_display(value)) or (value is None and not displayed)
+
+
 def _proposed(displayed, base, value):
-    if displayed == _shown(_display(value)) or (value is None and not displayed):
+    if _shows_value(displayed, value):
         return value  # both sides show the same, whatever type the fact had before
     if isinstance(base, str):
         return displayed
