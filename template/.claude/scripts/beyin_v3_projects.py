@@ -233,6 +233,9 @@ def _prune(vault, data, paths, invalid):
 
 
 def manage(vault_root, action, folder=None, project=None, shared_unscoped=None):
+    if action == "prune" and (folder is not None or project is not None):
+        raise ValueError("project-scope prune tüm eşlemeleri denetler. --folder ve --project kullanılamaz. "
+                         "Tek bir bağlantı için project-scope remove --folder <klasör> kullanın.")
     if shared_unscoped is not None and action != "add":
         raise ValueError("--shared-unscoped is only supported with project-scope add; "
                          "use project-scope add --folder <existing-folder> --project <project> "
@@ -269,6 +272,9 @@ def manage(vault_root, action, folder=None, project=None, shared_unscoped=None):
         folders = data.get("folders", {})
         key = _scope_key(folder)
         matches = [raw for raw, path in paths.items() if _scope_key(path) == key]
+        if action == "remove" and project is not None and any(folders[raw] != project.strip() for raw in matches):
+            raise ValueError("Klasörün geçerli bağlantısı --project ile eşleşmiyor. "
+                             "Bağlantıları project-scope list ile kontrol edin.")
         for raw in matches:
             del folders[raw]
         if action == "add":
