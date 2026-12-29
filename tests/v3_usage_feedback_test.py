@@ -1,6 +1,7 @@
 """Feedback follows the revision actually shown, subject to live privacy checks."""
 import unicodedata
 import unittest
+import warnings
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 import json
@@ -573,7 +574,11 @@ class TestBeyinV3UsageFeedback(unittest.TestCase):
         self.note(vega, "vega", "Vega telemetry archive: synthetic note body C", visibility="private")
         self.ok("sync")
 
-        opening = self.hook("session-d", "d-1", "", event="SessionStart")
+        # SessionStart suppresses exceptions from optional hints. A sqlite3 binding
+        # warning promoted to an error must not silently hide the feedback count.
+        with warnings.catch_warnings():
+            warnings.filterwarnings("error", category=DeprecationWarning, module="beyin_v3_usage")
+            opening = self.hook("session-d", "d-1", "", event="SessionStart")
         self.assertIn("wrong or stale more often than ok: 1", opening)
         self.assertIn("feedback --list", opening)
         listed = self.ok("feedback", "--list")
