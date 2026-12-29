@@ -734,6 +734,71 @@ class CommandLineWindowTest(ClaudeTurns, ShellEditCase):  # Bridge and Pi (#500,
         listed = self.cli('learn', '--list', '--session', digest('ag-know'), **own)
         self.assertEqual([item['session'] for item in listed['candidates']], [digest('ag-know')])
 
+    def codex_turn(self, session, turn, *notes, writer=None, ref=None):
+        """Codex: the notes with beyin.py, then an editor write that opens the window, then the receipt if `ref`."""
+        self.harness = 'codex'
+        self.event('UserPromptSubmit', session, 'codex', turn_id=turn, prompt='öğrenimi yaz')
+        for note in notes:
+            self.create(note, CODEX_THREAD_ID=writer or session)
+            os.utime(self.vault / note, (time.time() - 1,) * 2)  # past the clock step of the file system
+        self.write('notes/b.md', 'editör\n', 'a')
+        self.event('PostToolUse', session, 'codex', turn_id=turn, tool_name='apply_patch', tool_input={
+            'command': '*** Begin Patch\n*** Update File: notes/b.md\n@@\n+editör\n*** End Patch\n'})
+        if ref:
+            self.receipt(session, LEARNED, ref)
+
+    def codex_stop(self, session, turn='t1', **fields):
+        return self.event('Stop', session, 'codex', turn_id=turn, **fields).get('reason', '')
+
+    def test_codex_knows_a_note_its_turn_wrote_before_the_editor_window(self):
+        # Codex has no record of shell calls; the write log names the note, the session and the time (#3938).
+        note = 'knowledge/concepts/kireç-ölçümü.md'
+        self.codex_turn('kavram', 't1', note, ref=note)
+        self.assertEqual(self.codex_stop('kavram'), '')
+        self.assertFalse(self.window('kavram').exists())
+
+        with self.subTest('a message sent into the running turn starts no turn'):
+            note = 'knowledge/concepts/ara.md'
+            self.event('UserPromptSubmit', 'ara', 'codex', turn_id='t1', prompt='başla')
+            self.create(note, CODEX_THREAD_ID='ara')
+            os.utime(self.vault / note, (time.time() - 1,) * 2)
+            time.sleep(0.05)
+            self.codex_turn('ara', 't1', ref=note)
+            self.assertEqual(self.codex_stop('ara'), '')
+
+        with self.subTest('the receipt comes in the next turn'):
+            note = 'knowledge/concepts/sonra.md'
+            self.codex_turn('sonra', 't1', note)
+            self.assertIn('no receipt was written', self.codex_stop('sonra'))
+            self.assertEqual(self.codex_stop('sonra', stop_hook_active=True), '')
+            time.sleep(0.05)
+            self.event('UserPromptSubmit', 'sonra', 'codex', turn_id='t2', prompt='kaydı şimdi yaz')
+            self.receipt('sonra', LEARNED, note)
+            self.assertEqual(self.codex_stop('sonra', 't2'), '')
+
+    def test_codex_takes_no_old_or_foreign_note_for_the_learning_of_this_turn(self):
+        log = self.state / 'writes.sqlite3'
+
+        def unreadable():
+            log.write_bytes(b'not a database')
+
+        for name, prepare, writer in (('onceki', None, None), ('baskasi', None, 'baska-oturum'), ('turnsuz', None, None),
+                                      ('yok', log.unlink, None), ('bozuk', unreadable, None)):
+            with self.subTest(name):
+                note = f'knowledge/concepts/{name}.md'
+                if name == 'onceki':  # its own turn closed with a receipt; this turn only cites it
+                    self.codex_turn(name, 't1', note, ref=note)
+                    self.assertEqual(self.codex_stop(name), '')
+                    time.sleep(0.05)
+                    self.codex_turn(name, 't2', ref=note)
+                else:
+                    self.codex_turn(name, None if name == 'turnsuz' else 't1', note, writer=writer)
+                    self.receipt(name, LEARNED, note)
+                if prepare:
+                    prepare()
+                self.assertIn('Learnings were reported', self.codex_stop(name, 't2'))
+                self.assertEqual(self.codex_stop(name, 't2'), '')
+
     def test_a_damaged_flag_is_consumed_by_a_continued_stop(self):
         flag = self.window('ag-corrupt', 'cli')
         flag.parent.mkdir(parents=True, exist_ok=True)

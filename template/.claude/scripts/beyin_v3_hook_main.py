@@ -672,6 +672,17 @@ def _has_knowledge_update(vault, receipt, since):
     return False
 
 
+def _logged_refs(vault, state, harness, session, turn, receipts):
+    """Refs of these receipts that the session wrote with the Beyin command line since `turn` (#3938); none without a log."""
+    with suppress(Exception):
+        from beyin_v3 import MemoryStore
+        from beyin_v3_writelog import connect_log, source_key
+        with connect_log(MemoryStore(state, vault, read_only=True, busy_timeout=0.1), timeout=0.1) as log:
+            written = {key for (key,) in log.execute("SELECT source FROM write_log WHERE kind='cli' AND harness=? AND "
+                                                     "session=? AND at>=?", (harness, session, turn))}
+        return [ref for _, receipt in receipts for ref in receipt["refs"] if source_key(ref) in written]
+
+
 def _vault_anchor(resolved, root):
     """The vault as spelled on this path. Check file identity for case and Unicode aliases."""
     anchor = Path(*resolved.parts[:len(root.parts)])
@@ -884,9 +895,11 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         context_mode = gate and _defer_reminder(harness, bridge_cli)
         # The bridge can defer only after seeing a working prompt hook (#1581).
         prompt_seen = base.with_suffix(".prompt")
-        if context_mode and next_prompt and bridge_cli is not None:
+        if next_prompt and gate and (harness == "codex" or context_mode and bridge_cli is not None):
             folder.mkdir(parents=True, exist_ok=True)
-            prompt_seen.touch()
+            turn = str(payload.get("turn_id"))  # a message sent into a running Codex turn starts none
+            if not prompt_seen.is_file() or prompt_seen.read_text(encoding="utf-8") != turn:
+                prompt_seen.write_text(turn, encoding="utf-8")
         deferred = context_mode and (bridge_cli is None or prompt_seen.is_file())
         if event == "Stop" and harness in ("claude", "antigravity"):
             _queue_observed_edit(vault, state, payload, harness, grant_origin, cli_flag=base.with_suffix(".cli"))
@@ -914,7 +927,8 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
                 return None
             last = time.time()
             if not edited.exists():
-                atomic(edited, {"at": last})
+                known = prompt_seen.is_file() and prompt_seen.read_text(encoding="utf-8") == payload.get("turn_id")
+                atomic(edited, {"at": last, "turn": prompt_seen.stat().st_mtime} if known else {"at": last})
             elif vault is not None and _edits_only_session_notes(vault, payload):
                 last = edited.stat().st_mtime
             if vault is not None and _edits_knowledge(vault, payload):
@@ -993,7 +1007,9 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
                       if 'bare_none' in kinds and kinds[-1] != 'none' else None)
             if (reason and marker.get("knowledge") is not True and
                     not _has_staged_candidates(state, session, since, session_id) and
-                    not any(_has_knowledge_update(vault, receipt, since) for _, receipt in receipts)):
+                    not any(_has_knowledge_update(vault, receipt, since) for _, receipt in receipts) and
+                    not ("turn" in marker and _has_knowledge_update(vault, {"refs": _logged_refs(
+                        vault, state, harness, session, marker["turn"], receipts)}, 0))):
                 if continued:
                     return None
                 if bridge_cli is not None:
