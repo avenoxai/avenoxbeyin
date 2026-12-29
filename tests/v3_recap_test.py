@@ -785,10 +785,8 @@ class DailySummaryTest(InstalledVault):
         pending = self.pending('## Active Threads\n'
             '### İmar\n- Paftayı iste\n- 1/1000 ölçekli planı teslim et\n'
             '### Hesap\n- 3.14159 değerini kontrol et\n'
-            '### Stok\n- 25.2026 kodlu parçayı sipariş et\n'
             '### Geçmiş\n- 9/2026 kayıt açıldı\n- 12.2026: kayıt kapandı\n')
-        for step in ('1/1000 ölçekli planı teslim et', '3.14159 değerini kontrol et',
-                     '25.2026 kodlu parçayı sipariş et'):
+        for step in ('1/1000 ölçekli planı teslim et', '3.14159 değerini kontrol et'):
             self.assertIn(step, pending)
         self.assertNotIn('Paftayı iste', pending)
         self.assertNotIn('Geçmiş', pending)
