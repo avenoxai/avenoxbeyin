@@ -1521,7 +1521,7 @@ def _capture(vault, folder, existing, url, text, files, why, app, title, tool, c
         raise
     if not card:
         return {'status': 'yakalandi', 'id': path.stem, 'kaynak_turu': kind, 'path': _vault_path(vault, path)}
-    result = {'status': 'mevcut_karta_eklendi', 'id': card['id'], 'path': str(path.relative_to(vault)),
+    result = {'status': 'mevcut_karta_eklendi', 'id': card['id'], 'path': _vault_path(vault, path),
               'durum': meta.get('durum')}
     if result['durum'] in DONE_STATUSES:
         # The file name, not the id: a card named `--json` must not read as a flag.
