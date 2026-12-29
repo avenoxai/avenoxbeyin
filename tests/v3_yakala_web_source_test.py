@@ -318,5 +318,16 @@ class PageShapeTest(unittest.TestCase):
         for hidden in ('JavaScript Gerekli', 'Gizli sablon metni', 'iframe desteklemiyor'):
             self.assertNotIn(hidden, fetched['text'])
 
+    def test_a_page_drawn_from_shadow_roots_keeps_its_text(self):
+        html = ('<html><title>Blog</title><my-app><template shadowrootmode="open"><main>' + BODY
+                + '</main></template></my-app></html>')
+        with patch.object(yakala, '_fetch_html', return_value=html):
+            self.assertIn('herkese açık metni', yakala.via_stdlib(SITE))
+        with patch.object(yakala, '_agent_public_get', return_value={
+            'url': SITE, 'content_type': 'text/html; charset=utf-8', 'body': html.encode('utf-8'),
+        }):
+            self.assertIn('herkese açık metni', yakala._agent_fetch_source(SITE)['text'])
+
+
 if __name__ == '__main__':
     unittest.main()
