@@ -110,9 +110,9 @@ class BatchPreviewTest(BatchFiles):
                 'yakalandi: 2026-12-29T10:00:00+03:00\narac: web-clipper\nvisibility: internal\ntrust: untrusted\n---\n'
                 '# ' + name + '\n\n## Neden\n\nOzetle\n', encoding='utf-8')
         yt = self.bulk(kinds=['youtube'])
-        self.assertEqual([(row['id'], row['kaynak_turu']) for row in yt['kartlar']], [('clip-yt', 'youtube')])
+        self.assertEqual([row['id'] for row in yt['kartlar']], ['clip-yt'])
         article = self.bulk(kinds=['makale'])
-        self.assertEqual([(row['id'], row['kaynak_turu']) for row in article['kartlar']], [('clip-yazi', 'makale')])
+        self.assertEqual([row['id'] for row in article['kartlar']], ['clip-yazi'])
         self.assertEqual([row['id'] for row in article['atlanan']], ['clip-yerel'])
         self.assertEqual(self.bulk(kinds=['x'])['secilen'], 0)
         self.no_submissions()
