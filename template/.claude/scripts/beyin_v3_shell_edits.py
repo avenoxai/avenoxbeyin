@@ -392,7 +392,7 @@ class _Probe:
                 for count, entry in enumerate(entries):
                     if count >= MAX_LISTED or len(matches) >= MAX_STATS:
                         break
-                    if fnmatch.fnmatchcase(entry.name, path.name):
+                    if fnmatch.fnmatch(entry.name, path.name):
                         matches.append(path.parent / entry.name)
         except (OSError, ValueError):
             return matches

@@ -976,6 +976,19 @@ class NamedPathTest(unittest.TestCase):
         shell_edits.markdown_tokens('\n' + '"' * 32000 + '.md' * 10000, powershell=True)
         self.assertLess(time.monotonic() - start, 1.0)
 
+    def test_probe_expand_matches_glob_case_insensitively_on_windows(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            vault = Path(td).resolve()
+            note = vault / 'notes' / 'a.md'
+            note.parent.mkdir(parents=True)
+            note.write_text('x', encoding='utf-8')
+            probe = shell_edits._Probe(vault, vault / 'state')
+            self.assertEqual(probe.expand(vault / 'notes' / '*.MD'), [note] if os.name == 'nt' else [])
+            with patch.object(os.path, 'normcase', str.lower):
+                self.assertEqual(probe.expand(vault / 'notes' / '*.MD'), [note])
+                self.assertEqual(probe.expand(vault / 'notes' / 'A*.md'), [note])
+
     def test_receipt_views_match_case_insensitively_and_git_bash_drive_paths_map_on_windows(self):
         # A case-insensitive volume keeps the typed case in resolve(): `Daily/V3/...` is the sync's view.
         with tempfile.TemporaryDirectory(prefix='v3-shell-case-') as folder:
