@@ -507,18 +507,21 @@ def header_hides(text, allowed=('public', 'internal'), trust=False):
         except (ValueError, RecursionError) as exc:
             return True if _PRIVACY_REFUSAL.match(str(exc)) and 'private' not in allowed else None  # None: not readable
     found = hides(text)
-    if found is not None or 'private' in allowed:
+    if found is not None or ('private' in allowed and not trust):
         return bool(found)
+    if any(header_hides(side, allowed, trust) for side in _conflict_sides(text)):
+        return True
     lines = text.lstrip('\ufeff').splitlines()[1:]
     # Without a closing --- the rest of the note would count as header: a thousand lines of it are enough.
     lines = lines[:next((i for i, line in enumerate(lines) if line.rstrip() == '---'), 1000)]
     # Each property on its own, with its list: `tags:` and `- gizli` say it together.
     if any(hides(f'---\n{part}\n---\n') for part in re.split(r'\n(?=[^\s-])', '\n'.join(lines))):
         return True
-    if _header_says_private(text):
+    if 'private' not in allowed and _header_says_private(text):
         return True
     pieces = [piece for line in lines for piece in (line, *re.split(r'[,{}]', line))]  # YAML lines and JSON pairs
-    return any(_hides(piece) or trust and re.fullmatch(r'\W*trust\W+untrusted\W*', _plain(piece)) for piece in pieces)
+    return any(('private' not in allowed and _hides(piece))
+               or trust and re.fullmatch(r'\W*trust\W+untrusted\W*', _plain(piece)) for piece in pieces)
 
 
 def raw_header_hides(raw, allowed=('public', 'internal'), trust=False):
@@ -861,6 +864,8 @@ _PRIVACY_WORD = _pattern(r'(?<!\w)(?:private|gizli)(?!\w)|'
 
 
 def _header_says_private(text):
+    if any(map(_marks_private, _conflict_sides(text))):
+        return True
     lines = text.splitlines()
     if not lines or lines[0].lstrip('\ufeff').strip() != '---':
         return False
@@ -905,10 +910,12 @@ def _note_says_private(path, refused=False):
     """Check the decoded header, including Windows encodings, before naming an unindexed file."""
     with open(path, 'rb') as handle:
         utf16 = handle.read(2) in (b'\xff\xfe', b'\xfe\xff')
-    heads = [read_head(path, 'utf-16' if utf16 else 'utf-8-sig')]
-    if '\ufffd' in heads[0]:
-        heads.append(read_head(path, 'cp1254'))
-    for head in heads:
+    heads = {(code := 'utf-16' if utf16 else 'utf-8-sig'): read_head(path, code)}
+    if '\ufffd' in heads[code]:
+        heads['cp1254'] = read_head(path, 'cp1254')
+    for code, head in heads.items():
+        if '<<<<<<<' in head:  # the other side of a git conflict can start far below
+            head = read_head(path, code, SOURCE_MAX_BYTES)
         try:
             metadata = parse(head)[0]
             private = effective_visibility(metadata) not in ('public', 'internal') or _marks_private(head, metadata)
@@ -1043,6 +1050,18 @@ def _has_conflict_markers(text):
     return (any(line.startswith('<<<<<<<') for line in lines)
             and any(line.rstrip() == '=======' for line in lines)
             and any(line.startswith('>>>>>>>') for line in lines))
+
+
+def _conflict_sides(text):
+    """The note as each side of its git conflicts has it, the common ancestor in the middle; none without a conflict."""
+    marks = {'<<<<<<<': (0,), '|||||||': (1,), '=======': (2,), '>>>>>>>': (0, 1, 2)}
+    sides, held = ([], [], []), (0, 1, 2)
+    for line in text.lstrip('\ufeff').splitlines(keepends=True) if _has_conflict_markers(text) else ():
+        mark = line.rstrip() if line[0] == '=' else line[:7]
+        held = marks.get(mark, held)
+        for side in held if mark not in marks else ():
+            sides[side].append(line)
+    return [''.join(side) for side in sides if side]
 
 
 _NOTE_LINK_TARGET = _pattern(r'(?<=\[\[)[^\[\]\r\n|]+(?=\||\]\])|(?<=\]\()(?![a-zA-Z][\w+.-]*:)(?:[^()\r\n]|\([^()\r\n]*\))+(?=\))')

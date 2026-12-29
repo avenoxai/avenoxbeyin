@@ -46,7 +46,8 @@ _NEXT_LINE = (
 _NOT_A_STEP = re.compile(r'[#|>]|<!--|[^\W\d_]+(?:[ \t]+[^\W\d_]+){0,2}[ \t]*:(?:[ \t]|$)')
 
 # A list item at the margin that is not done and opens with neither a date nor a bold label.
-_PLAIN_ITEM = (r'[-*+][ \t]+(?!\[[xX-]\]|~~|✅|[-*][ \t]|\*\*[^*\n]*(?::\*\*|\*\*[ \t]*:)'
+_FINISHED_ITEM = r'\[[xX-]\](?:[ \t]|$)|~~|✅'  # [x](url) is a link, not a checked box
+_PLAIN_ITEM = (r'[-*+][ \t]+(?!' + _FINISHED_ITEM + r'|[-*][ \t]|\*\*[^*\n]*(?::\*\*|\*\*[ \t]*:)'
                r'|\W*(?:\d{4}-\d\d-|\d\d?[./](?:\d\d|\d[./])|\d\d?[ \t]+[^\W\d]+[ \t]+\d{4}))(?:\[ \][ \t]+)?(\S.*)')
 
 _PLACEHOLDER_NEXT = frozenset({'', '-', '—', 'none', '(none)', 'yok', '(yok)', 'n/a', 'tbd'})
@@ -216,7 +217,7 @@ def _below_label(lines: list[str], index: int) -> list[str]:
         below = dedent('\n'.join(below)).split('\n')
     items = _following_open_list(below, 0, range(len(below)))
     if items:
-        return [re.sub(r'^\[ \][ \t]+', '', item) for item in items if not re.match(r'\[[xX]\](?:[ \t]|$)', item)]
+        return [re.sub(r'^\[ \][ \t]+', '', item) for item in items if not re.match(_FINISHED_ITEM, item)]
     text = below[0].strip() if below else ''
     return [] if any(other.match(text) for other in (ITEM, CARD_FIELD, RULE, _NOT_A_STEP)) else [text]
 
@@ -373,8 +374,9 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
             continue
 
         title = str(record.get('title') or '').strip() or _heading_title(lines) or Path(source).stem
-        # The index holds `due_at` as ISO text; a day-first `due: 24.12.2026` is read here.
-        due_date = _parse_iso_day(record.get('due_at')) or _parse_iso_day(iso_date_text(record.get('due')))
+        # A task-update can clear the date with due_at: null while preserving a handwritten due.
+        raw_due = record.get('due_at', record.get('due'))
+        due_date = _parse_iso_day(iso_date_text(raw_due))
         task = {
             'title': plain_text(title),
             'source': plain_text(source),
@@ -385,7 +387,7 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
             continue
         unreadable = None
         if due_date is None:
-            unreadable = _unreadable_day(record.get('due_at')) or _unreadable_day(record.get('due'))
+            unreadable = _unreadable_day(raw_due)
         open_tasks[source] = dict(task, due_today=due_date == local_today, status=status, due_unreadable=unreadable)
 
     def ordered(tasks):

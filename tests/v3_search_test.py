@@ -367,6 +367,18 @@ class SearchTest(unittest.TestCase):
         self.write("2026-12-03.2.md", "Korkuluklar takılacak.")
         self.assertEqual(self.ids("3 Aralıkta korkuluklar"), ["2026-12-03.2"])
 
+    def test_a_project_code_is_not_proof_of_a_case_number(self):
+        self.write("right.md", "Dosya 2026/481. Zirkon duruşma.")
+        self.write("other.md", "Dosya 2026/512. D-68 zirkon duruşma.")
+        self.write("general.md", "D-68 zirkon duruşma.")
+        for number, expected in (("2026/481", ["right"]), ("2026-999", ["general"])):
+            with self.subTest(number=number, strict=True):  # no note of another case, but D-68 itself was asked for too
+                self.assertEqual(self.ids(number + " D-68"), expected)
+            for query, also in ((number + " D-68", None), (number, "D-68"), ("D-68", number)):
+                with self.subTest(query=query, also=also):
+                    self.assertEqual(self.ids(query, False, also=also), expected)
+        self.assertEqual(set(self.ids("D-68")), {"other", "general"})
+
     def test_codes_names_and_grouped_numbers(self):
         self.write("2026-12-01-GÖREV-42.md", "Cuma günü kapandı.")
         self.write("karar.md", "D-68: vitrin mavi kalıyor.")
@@ -540,6 +552,16 @@ class SearchTest(unittest.TestCase):
                 self.assertEqual(self.ids(query), [wanted])
         self.assertEqual(self.ids("C++", False)[:1], ["cpp"])
         self.assertEqual(self.ids("2026/999 duruşma ne zaman"), [])
+
+    def test_alternate_wording_keeps_exact_note_names(self):
+        self.write("notes/İş.md", "Vardiya pazartesi başlıyor.")
+        self.write("sayaç.md", "Fatura ay sonunda.", title="Su")
+        for name in ("İş", "İş notunu göster"):
+            for query, also in ((name, "bisiklet zinciri"), ("bisiklet zinciri", name)):
+                with self.subTest(query=query, also=also):
+                    self.assertEqual(self.ids(query, False, also=also), ["notes/İş", "b"])
+        self.assertEqual(set(self.ids("İş", False, also="Su")), {"notes/İş", "sayaç"})
+        self.assertEqual(self.ids("İş", False, also="İş notunu göster"), ["notes/İş"])
 
     def test_a_name_made_of_stopwords(self):
         self.write("notes/İş.md", "Vardiya pazartesi başlıyor.")
@@ -756,6 +778,25 @@ class SearchTest(unittest.TestCase):
                 ("atlas vergi", "atlas", "atlas", ["vergi"])):
             with self.subTest(query=query, also=also):
                 self.assertEqual(self.ids(query, False, also=also, project=project), wanted)
+
+    def test_case_number_in_a_lower_scoring_passage_still_selects_its_note(self):
+        self.write("hearing.md", "Dosya 2026/481.\n" + LONG + "\nzirkon kristal duruşma tutanak.")
+        self.write("other.md", "Dosya 2026/512. Zirkon kristal duruşma tutanak.")
+        self.write("general.md", "Zirkon kristal duruşma tutanak.")
+        query = "2026/481 zirkon kristal duruşma tutanak"
+        for strict in (True, False):
+            with self.subTest(strict=strict):
+                self.assertEqual(self.ids(query, strict), ["hearing"])
+
+    def test_code_match_survives_a_higher_scoring_alternate_wording(self):
+        self.write("hearing.md", "Dosya 2026/481.\n" + LONG + "\nzirkon kristal duruşma tutanak.")
+        terms = "zirkon kristal duruşma tutanak"
+        for query, also in (("2026/481", terms), (terms, "2026/481")):
+            for mode in ({"list_mode": True}, {"budget_chars": 900}):
+                with self.subTest(query=query, mode=mode):
+                    result = self.store.retrieve(query, explicit=True, also=also, **mode)
+                    self.assertEqual([r["id"] for r in result["records"]], ["hearing"])
+                    self.assertIn("2026/481", result["records"][0]["text"])
 
     def test_file_numbers_with_hyphen_or_underscore_stay_isolated(self):
         self.write("dava.md", "Dosya 2026/481: zirkon kristal duruşma 4 Mart.")

@@ -153,7 +153,7 @@ def _text(value):
 
 
 def _due(record):
-    return _text(record.get('due_at')) or _text(record.get('due'))
+    return _text(record.get('due_at', record.get('due')))
 
 
 def _is_open_task(record):
