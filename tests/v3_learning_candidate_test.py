@@ -399,6 +399,22 @@ class InstalledSourceTest(LearningCase):
 
 
 class ReceiptTest(LearningCase):
+    def test_a_negative_or_empty_label_does_not_hide_an_inline_lesson(self):
+        lesson = 'Günleri yerel saate göre grupla.'
+        inline = 'Tarih hatası düzeltildi. Öğrenilen: ' + lesson
+        for label in ('Öğrenilen: yok (rutin düzenleme)', 'Öğrenilen: yok', 'Öğrenilen: <tek cümle>'):
+            other = 'Başlık güncellendi.\n' + label
+            for summary in (inline + '\n' + other, other + '\n' + inline):
+                with self.subTest(summary=summary):
+                    self.assertEqual(learning.receipt_learning(summary), ('declared', (lesson,)))
+
+    def test_an_inline_non_lesson_keeps_the_standalone_label_classification(self):
+        for label, kind in (('Öğrenilen: yok (rutin düzenleme)', 'none'),
+                            ('Öğrenilen: <tek cümle>', 'empty_label')):
+            with self.subTest(label=label):
+                summary = 'Başlık güncellendi. Öğrenilen: yok\n' + label
+                self.assertEqual(learning.receipt_learning(summary), (kind, ()))
+
     def test_a_receipt_closes_only_what_its_session_staged_from_its_sources(self):
         self.stage('here', 'Match', 'notes/a.md')
         self.stage('here', 'Match too', 'notes/a.md')
