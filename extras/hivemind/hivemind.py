@@ -125,6 +125,7 @@ TEMIZLENEN = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTOR
 GIZLI_ETIKET = (r"(?:api[ _-]?key|(?:api|erişim|gizli|özel)[ _-]?anahtar|secret|passw(?:or)?d|parola|şifre|sifre"
                 r"|token(?!\w*\W*(?:\d{1,3}(?:[.,]\d{2,3})+(?:[-/]\d{1,3}(?:[.,]\d{2,3})+)?|\d{4}-\d\d-\d\d)"
                 r"(?:['’/][^\W\d]+)?[^\w\s]*(?!\S)))\w*[\"'`*_~]{0,6}\s*")
+KASADA = r"(?!1password(?:['’][^\W\d]+)?[^\w\s|]*(?:[\s|]|$))"  # değerin yeri: 1Password'de
 GIZLI = (
     ("anahtar", re.compile(  # task-management-dashboard anahtar değildir: harfe bitişik sk- yalnız 20 harf-rakamlık kesintisiz dizi varsa sayılır
         r"(?<![^\W_])sk-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{0,40}?(?=[A-Za-z]{0,19}\d)[A-Za-z0-9]{20}"
@@ -144,9 +145,9 @@ GIZLI = (
     ("adres içinde parola", re.compile(r"[a-z][a-z0-9+.-]*://[^\s/:@]+:[^\s/@]+@")),
     ("anahtar ya da parola ataması", re.compile(
         # Etiket Markdown ile de yazılır: **Şifre:** V, - `token`: V
-        r"(?i)" + GIZLI_ETIKET + r"[:=]\s*(?:[\"'`*_~]{1,6}\s*)?(?=\S*\d)\S{8,}")),
+        r"(?i)" + GIZLI_ETIKET + r"[:=]\s*(?:[\"'`*_~]{1,6}\s*)?" + KASADA + r"(?=\S*\d)\S{8,}")),
     ("anahtar ya da parola ataması", re.compile(  # tablo: | parola | V |; echo $TOKEN | sha256sum tablo değildir
-        r"(?i)\|[^|]{0,60}?" + GIZLI_ETIKET + r"\|\s*(?!(?:sha\d+|b2|md5)sum\b)(?=[^|\s]*\d)(?=[^|\s]*[^\W\d_])[^|\s]{8,}")),
+        r"(?i)\|[^|]{0,60}?" + GIZLI_ETIKET + r"\|\s*(?!(?:sha\d+|b2|md5)sum\b)" + KASADA + r"(?=[^|\s]*\d)(?=[^|\s]*[^\W\d_])[^|\s]{8,}")),
     ("kart numarası biçimi", re.compile(r"(?<!\d)(?:\d{4}([ .-])\d{4}\1\d{4}\1\d{2,4}|\d{4}[ .-]\d{6}[ .-]\d{5})(?!\d)")),
     ("IBAN biçimi", re.compile(r"(?<![A-Za-z0-9])[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,}")),
     ("uzun sayı dizisi", re.compile(r"(?<!\d)\d{11,}(?!\d)")),
