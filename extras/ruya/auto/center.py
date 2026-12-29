@@ -279,7 +279,8 @@ def _research(vault, trial, now, rows, encoder=None, shown=None):
         active = meta["mode"] == "live" and not (trial / "DUR").exists() and now.timestamp() < end
         period = meta.get("interval_hours", 12) * 3600
         next_time = start + max(0, math.floor((now.timestamp() - start) / period) + 1) * period
-        upcoming = stamp(next_time) if active and next_time < end else "Plan yok"
+        scheduled = active and next_time < end and allowed("research") and allowed("astra")
+        upcoming = stamp(next_time) if scheduled else "Plan yok"
         if not meta.get("render_pending") and (trial / "INCELEME.md").exists():
             rows["reports"].append(_report(trial / "INCELEME.md", "Araştırma kartlarını aç"))
         runs = c.execute("SELECT id,started,status,summary FROM runs ORDER BY started DESC")
