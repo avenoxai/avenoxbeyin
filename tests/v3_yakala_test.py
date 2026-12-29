@@ -392,6 +392,11 @@ class YakalaUnitTest(YakalaCase):
                'NOTE\nBu bir çok satırlı yorumdur.\nMetne girmemeli.\n\n'
                '00:00:01.000 --> 00:00:04.000\nSTYLE ve REGION konuşma içinde geçebilir.\n')
         self.assertEqual(yakala.vtt_text(raw), '**0:01** STYLE ve REGION konuşma içinde geçebilir.')
+        # What YouTube writes above coloured captions, and a note between two cues.
+        raw = ('WEBVTT\nKind: captions\nLanguage: tr\nStyle:\n::cue(c.colorCCCCCC) { color: rgb(204,204,204);\n }\n##\n\n'
+               '00:00:01.000 --> 00:00:02.000\n<c.colorCCCCCC>kaç lira</c>\n\nNOTE çeviri\nikinci satır\n\n'
+               '00:00:03.000 --> 00:00:04.000\nNOTE dedi\n')
+        self.assertEqual(yakala.vtt_text(raw), '**0:01** kaç lira NOTE dedi')
 
     def test_repair_mojibake(self):
         for word in ('pahalı şey', 'Köln', 'café', 'façade', 'señor', 'São Paulo'):

@@ -1936,27 +1936,21 @@ def via_defuddle(url, found, info=None, lang=None, state=None):
 def vtt_text(raw):
     """WebVTT to paragraphs that start with a timestamp roughly every 30 seconds; rolling duplicates removed."""
     from html import unescape
-    paragraphs, last, mark, stamp, cue, skip_block = [], None, -999, None, False, False
+    paragraphs, last, mark, stamp, cue, note = [], None, -999, None, False, False
     lines = raw.splitlines()
     for line, following in zip(lines, lines[1:] + ['']):
-        cue = cue and line != ''  # only an empty line ends a cue; YouTube puts a line with one space inside
-        if line == '':
-            skip_block = False
+        if line == '':  # only an empty line ends a cue or a note; YouTube puts a line with one space inside
+            cue = note = False
         line = line.strip()
         match = re.match(r'^(?:(\d+):)?(\d+):(\d+)[.,]\d+\s+-->', line)
         if match:
             hours, minutes, seconds = (int(part or 0) for part in match.groups())
-            stamp, cue, skip_block = hours * 3600 + minutes * 60 + seconds, True, False
+            stamp, cue, note = hours * 3600 + minutes * 60 + seconds, True, False
             continue
-        if skip_block:
+        note = note or not cue and line.split(None, 1)[:1] == ['NOTE']
+        # Headers and styles stand before the first cue, cue numbers and notes between cues; inside one, `1500` is speech.
+        if stamp is None or note or not cue and line.isdigit():
             continue
-        # Cue numbers, comments and headers stand outside a cue; inside one, `1500` and `NOTER` are speech.
-        if not cue:
-            if re.match(r'^(?:STYLE|REGION|NOTE)(?:\s|$)', line):
-                skip_block = True
-                continue
-            if line.startswith(('WEBVTT', 'Kind:', 'Language:')) or line.isdigit():
-                continue
         # With no blank separator, a number just before a timing line is the next cue ID.
         if '-->' in line or line.isdigit() and '-->' in following:
             continue
@@ -1964,9 +1958,9 @@ def vtt_text(raw):
         if not line or line == last:
             continue
         last = line
-        if stamp is not None and stamp - mark >= 30 or not paragraphs:
-            mark = stamp if stamp is not None else mark
-            label = '%d:%02d' % divmod(stamp or 0, 60) if (stamp or 0) < 3600 else '%d:%02d:%02d' % (stamp // 3600, stamp % 3600 // 60, stamp % 60)
+        if stamp - mark >= 30:
+            mark = stamp
+            label = '%d:%02d' % divmod(stamp, 60) if stamp < 3600 else '%d:%02d:%02d' % (stamp // 3600, stamp % 3600 // 60, stamp % 60)
             paragraphs.append(['**' + label + '**', line])
         else:
             paragraphs[-1].append(line)
