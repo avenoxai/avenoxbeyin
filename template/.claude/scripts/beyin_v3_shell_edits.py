@@ -267,6 +267,8 @@ def _quoted(command, powershell=False):
 
 
 _HERE_START = _pattern(r"(?:^|[ \t=;,(|])@([\"'])[ \t]*\r?$", re.M)
+_STDIN_SCRIPT = _pattern(r'[ \t]*\|[ \t]*(?:pwsh|powershell)(?:\.exe)?[ \t]+'
+                         r'(?:-(?:NoProfile|NonInteractive|NoLogo)[ \t]+)*-(?:Command|c)[ \t]+-(?=$|[\s;|&)])', re.I)
 
 
 def _powershell_outer(command):
@@ -281,8 +283,8 @@ def _powershell_outer(command):
         if end < 0:
             break
         cursor = end + 3
-        if _INLINE_FLAG.search(command[max(0, pos - 16):pos]):
-            continue  # a script argument can name real files
+        if _INLINE_FLAG.search(command[max(0, pos - 16):pos]) or _STDIN_SCRIPT.match(command, cursor):
+            continue  # a script argument or a pipeline into pwsh -Command - can name real files
         parts.append(command[start:pos])
         start = cursor
     return ' '.join([*parts, command[start:]]) if parts else command
