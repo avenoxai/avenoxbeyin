@@ -183,6 +183,27 @@ class WorkspacesTest(WorkspaceCase):
         with self.assertRaisesRegex(ValueError, 'source folder not found in vault'):
             workspaces.create_workspace(self.vault, 'missing', sources=['nowhere'])
 
+    def test_create_checks_all_sources_before_registering_any(self):
+        self.put("papers/log.md", "# Papers")
+        args = ("workspace", "create", "lab", "--source", "drafts", "--source", "papers")
+        result = self.command(*args, code=1)
+        self.assertIn("drafts", result["message"])
+        self.assertFalse(self.registry.exists())
+        self.assertFalse(self.scopes.exists())
+        self.put("drafts/log.md", "# Drafts")
+        self.assertEqual(self.command(*args)["workspace"]["sources"], ["drafts", "papers"])
+
+    def test_single_folder_operations_refuse_repeated_sources_before_editing(self):
+        for name in ("papers", "drafts", "letters"):
+            self.put(name + "/log.md", "# Log")
+        self.command("workspace", "create", "lab", "--source", "papers")
+        before = self.scopes.read_bytes()
+        for action, last in (("connect", "letters"), ("disconnect", "papers")):
+            with self.subTest(action=action):
+                result = self.command("workspace", action, "lab", "--source", "drafts", "--source", last, code=1)
+                self.assertIn("--source", result["message"])
+                self.assertEqual(self.scopes.read_bytes(), before)
+
     def test_lifecycle_keeps_user_files_and_rollback_compatible_scopes(self):
         def ws(*args):
             return self.command('workspace', *args)

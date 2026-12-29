@@ -499,6 +499,10 @@ def plan_workspace(vault_root, workspace_id, kind="general", name=None, descript
     for folder in source_list + [default_project_dir, default_note_dir]:
         bindings.setdefault(_source_key(folder), folder)
 
+    scopes, _ = _read_scopes(vault_root, write=True)
+    for folder in bindings.values():
+        _owner(scopes["folders"], folder, required=workspace_id)
+
     return {
         "workspace_id": workspace_id,
         "name": display_name,
@@ -690,10 +694,6 @@ def provision_workspace(vault_root, workspace_id, kind=None, name=None, descript
         for relative in plan['directories'] + [item['path'] for item in plan['files']]:
             checked_path(relative)
         bind_sources = plan["bindings"]
-        scopes, _ = _read_scopes(root, write=True)
-        for folder in bind_sources:
-            _owner(scopes["folders"], folder, required=workspace_id)
-
         registry = _writable_registry(root)
         token = uuid.uuid4().hex
         now = _now()
@@ -786,7 +786,11 @@ def manage(vault_root, action, workspace_id=None, name=None, kind=None, descript
     if not workspace_id or needs_source and not source:
         raise ValueError(f"workspace {action} requires workspace ID" + (" and --source" if needs_source else ""))
 
-    sources = [source] if source else None
+    sources = [source] if isinstance(source, str) else source  # an older beyin.py gives one folder
+    if needs_source:
+        if len(sources) != 1:
+            raise ValueError(f"workspace {action} takes one --source; run it once for each folder")
+        source = sources[0]
     if action == "inspect":
         return inspect_workspace(vault_root, workspace_id)
     if action == "plan":
