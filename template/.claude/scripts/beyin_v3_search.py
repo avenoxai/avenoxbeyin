@@ -745,10 +745,11 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
     wanted = set().union(*(forms for word in _tokens(alone or "") & words.keys()
                            for forms in (*words[word], fixes.get(word, ()))))
     size, at, named, held, later = 24 if dotted or doubts or asked else 8, 0, set(), 0, []
-    while at < len(found) and (limit is None or len(chosen) < limit):
+    filled = 0  # A closed task is a fallback even when the next open note is in a later batch.
+    while at < len(found) and (limit is None or filled < limit):
         _check_deadline()
         if (plenty and at >= 2 * size and project is None and statuses is None and found[at][0] < found[at - 1][0]
-                and sum(not _is_closed_task(row[1]) for row in chosen) >= plenty):
+                and filled >= plenty):
             break
         if weak and not chosen and (not dotted or at >= 2 * size):
             break
@@ -759,11 +760,16 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
                       and _look(db, row, record, asked, dotted, doubts)}
             part.sort(key=lambda row: -row[0] - BY_NAME * (row[1] in named))
         for score, id, _, number, second, share, wording in part:
-            if limit and len(chosen) >= limit and not any(_is_closed_task(row[1]) for row in chosen) and (
-                    score + BY_NAME * (id in named) < min(row[0] + BY_NAME * (row[1]["id"] in named) for row in chosen)):
-                break  # all places are taken by better ones, and only a closed task would make room
             if id not in fresh:
                 continue
+            closed = statuses is None and _is_closed_task(fresh[id])
+            if limit and len(chosen) >= limit and (closed or filled >= limit):
+                value = score + BY_NAME * (id in named)
+                worst = min(row[0] + BY_NAME * (row[1]["id"] in named) for row in chosen)
+                if filled >= limit and value < worst:
+                    break
+                if closed and value <= worst:
+                    continue  # only open tasks can win a tie by being due
             # The best note a reader may get decides, not the best one there is.
             weaker = automatic and bool(chosen) and share < 9 and score < WEAKER * chosen[0][0]
             if weaker:
@@ -788,6 +794,7 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
             line = 0 if score >= line or not called else line
             held = held if chosen else share
             chosen.append([score, fresh[id], number, second, wording])
+            filled += not closed
     if limit is None or len(chosen) < limit:
         chosen += later
     if certain and not chosen and config["floor"] < 1 and (own or _requested_name(query)):

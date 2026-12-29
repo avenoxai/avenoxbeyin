@@ -886,6 +886,18 @@ class SearchTest(unittest.TestCase):
             self.write(f"fener{i}.md", "Zirkon fener bakımı bekliyor. " + "Olağan işler sürüyor. " * (i + 3))
         self.assertEqual(self.ids("zirkon fener ne zaman konuşmuştuk"), ["fener0", "fener1", "fener2"])
 
+    def test_closed_tasks_do_not_fill_the_first_batch_before_open_notes(self):
+        for i in range(24):
+            self.write(f"tasks/fener{i}.md", "Zirkon fener bakımı.", kind="task", status="done", title=f"Zirkon fener {i}")
+        self.write("bakım.md", "Zirkon fener bakımı bekliyor.")
+        self.assertEqual(core.fill(self.store), 0)
+        with patch.object(self.store, "_source", wraps=self.store._source) as source:
+            self.assertEqual(self.ids("zirkon fener", limit=1), ["bakım"])
+            self.assertLess(source.call_count, 24)  # No need to open every closed task.
+        self.assertEqual([r["id"] for r in self.store.candidates("zirkon fener", limit=1)], ["bakım"])
+        self.assertEqual(len(self.ids("zirkon fener", limit=3)), 3)
+        self.assertEqual(self.ids("zirkon fener", statuses="done", limit=1), ["tasks/fener0"])
+
     def test_short_wording_rescues_a_service_date_from_household_chatter(self):
         self.write("ev.md", "Evde sıcak su kesilince önce vanaya baktım. Tesisatçı alt katta kaçak buldu.")
         self.write("duvar.md", "Usta evde su borusu değişimi için fiyat verdi.")
