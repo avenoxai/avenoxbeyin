@@ -726,6 +726,22 @@ class Delivery(DeliveryFixture):
             self.card.update(action=action)
             self.assertEqual(self.publish()['published'],1,action)
 
+    def test_a_rejected_c_card_keeps_cpp_and_csharp_available(self):
+        self.card.update(kind='link', target='C eğitimi', action='Örnekleri gözden geçir')
+        key, = self.publish()['ids']
+        with self.c:
+            q.respond(self.c, self.v, self.h, 'answer', key, 'reddet')
+        for language in ('C++', 'C#'):
+            with self.subTest(language=language):
+                self.card.update(target=language+' eğitimi')
+                self.assertEqual(self.publish()['published'], 1)
+                self.assertEqual(self.publish()['published'], 0)
+        self.card.update(target='C eğitimi!')
+        self.assertEqual(self.publish()['published'], 0)
+        message = self.call()
+        self.assertIn('C++ eğitimi', message)
+        self.assertIn('C Sharp eğitimi', message)
+
     def test_legacy_oppositions(self):
         for i,(first,second) in enumerate([('al','alma'),('ertele','iptal et'),('aç','kapat')]):
             self.card.update(target=f'Kayıt işlemi {i}',action=first)

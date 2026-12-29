@@ -5,6 +5,15 @@ from unittest.mock import patch
 from tempfile import TemporaryDirectory
 import trial,engine,unittest
 class TransportGate(unittest.TestCase):
+    def test_c_cpp_and_csharp_share_evidence_but_not_the_publication_key(self):
+        refs = {i: dict(doc_id=i, path=i, start=1, end=1, text=i) for i in "ab"}
+        card = dict(kind="link", target_id="a", action="Örnekleri gözden geçir", source_ids=["a", "b"], counter_ids=[])
+        candidates = [dict(card=dict(card, target=topic), status="accepted", candidate_id=str(i), success_ids=[],
+                           reviews=[dict(verdict="approve")], sufficiency=dict(sufficient_for_card=True))
+                      for i, topic in enumerate(("C eğitimi", "C# eğitimi", "C++20 eğitimi", "C++ 20 eğitimi"))]
+        ready, _ = engine.eligible(dict(candidates=candidates), refs)
+        self.assertEqual([row["target"] for _, row in ready], ["C eğitimi", "C# eğitimi", "C++20 eğitimi"])
+
     def test_existing_decision_and_independent_plan_conflict(self):
         refs={i:dict(doc_id=i,path=i,start=1,end=1,text=i) for i in 'abc'}
         card=dict(source_ids=['a','b'],target_id='a',counter_ids=['c'],target='Panel',
