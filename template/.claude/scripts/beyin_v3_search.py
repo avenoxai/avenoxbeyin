@@ -643,13 +643,23 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         # Nothing but the name of the project: its notes, the latest ones first.
         found = [[0, id, digest, 0, None, 0, query] for id, digest in db.execute(
             "SELECT id, digest FROM notes WHERE level <= ? AND NOT retired ORDER BY updated DESC, id", (LEVELS[audience],))]
+    fallback = []
     numbered = any("/" in word and word[0].isdigit() for word in asks)
     if numbered:  # another file can match all the rest of 2026/481, and D-68 beside it: the note of another case never comes
         cases = {}
         for id, word in db.execute("SELECT DISTINCT id, word FROM postings JOIN notes ON note = passage >> ? WHERE "
                                    "word > '19' AND word < '21' AND word LIKE '____/%'", (BITS,)):
             cases[id] = cases.get(id) or word in asks
-        found = [row for row in found if cases.get(row[1])] or [row for row in found if row[1] not in cases]
+        matching = [row for row in found if cases.get(row[1])]
+        general = [row for row in found if row[1] not in cases]
+        if automatic:
+            found = matching or general
+        else:
+            # Only an eligible match may displace general notes. Try a requested code before plain words.
+            found = matching
+            codes = [row for row in general if row[5] == 9]
+            plain = [row for row in general if row[5] != 9]
+            fallback = [tier for tier in (codes, plain) if tier]
     coded = [row for row in found if row[5] == 9]  # a code is certain, and then nothing else is
     if coded and numbered or automatic and (coded or numbered):
         found = coded
@@ -708,8 +718,13 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
     wanted = set().union(*(forms for word in _tokens(alone or "") & words.keys()
                            for forms in (*words[word], fixes.get(word, ()))))
     size, at, named, held, later = 24 if dotted or doubts or asked else 8, 0, set(), 0, []
-    while at < len(found) and (limit is None or len(chosen) < limit):
+    while (at < len(found) or fallback) and (limit is None or len(chosen) < limit):
         _check_deadline()
+        if at >= len(found):
+            # No match in scope. A changed source still needs a sync, not a weaker substitute.
+            if chosen or stale:
+                break
+            found, at = fallback.pop(0), 0
         if (plenty and at >= 2 * size and project is None and statuses is None and found[at][0] < found[at - 1][0]
                 and sum(not _is_closed_task(row[1]) for row in chosen) >= plenty):
             break
