@@ -773,6 +773,22 @@ class WebReadOnlyTest(WebFixture):
         self.assertIn(b'name="beyin-salt-okunur" content="1"', page)
 
 
+class WebSnippetTest(unittest.TestCase):
+    def test_late_match_keeps_the_whole_text_when_it_fits(self):
+        for count in (10, 23):
+            with self.subTest(count=count):
+                text = 'Ön bilgi. ' * count + 'Işık ayarı'
+                self.assertEqual(web._snippet(unicodedata.normalize('NFD', text), 'isik'), text)
+
+    def test_late_match_uses_the_full_snippet_width(self):
+        text = 'Ön bilgi. ' * 24 + 'Işık ayarı'
+        self.assertEqual(web._snippet(text, 'isik'), '…' + text[-240:])
+
+    def test_middle_match_keeps_its_existing_context(self):
+        text = 'Ön bilgi. ' * 20 + 'Işık ayarı' + ' Son bilgi.' * 20
+        self.assertEqual(web._snippet(text, 'isik'), '…' + text[120:360] + '…')
+
+
 class WebAssetTest(unittest.TestCase):
     def test_page_script_and_style_load_nothing_from_the_network(self):
         assets = ui.index_page('csrf', False) + ui.unlock_page(True) + ui.APP_JS + ui.APP_CSS

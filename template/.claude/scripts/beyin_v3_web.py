@@ -144,6 +144,7 @@ def _snippet(text, query, width=240):
         if match:
             break
     start = max(0, match.start() - width // 3) if match else 0
+    start = min(start, max(0, len(text) - width))
     piece = text[start:start + width]
     return ('…' if start else '') + piece + ('…' if start + width < len(text) else '')
 
