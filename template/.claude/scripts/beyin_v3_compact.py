@@ -515,8 +515,8 @@ def _checkpoint_ranges(lines, start):
 
 
 def _topic_fields(lines, start):
-    """Protect a topic's standalone status or next step. Repeated fields belong to updates."""
-    found, topic, boundary = {}, None, True
+    """Protect a topic's standalone status, next step or open work. Repeated fields belong to updates."""
+    found, topic, boundary, seen = {}, None, True, set()
     for index, bare, code in _numbered_lines(lines, start):
         if code is not None:
             boundary = False
@@ -524,12 +524,23 @@ def _topic_fields(lines, start):
         heading = HEADING.match(bare)
         if heading and len(heading[1]) <= CONTAINER['Threads.md']:
             topic = index
+            seen.clear()
+        elif OPEN_ITEM.match(bare) or (boundary and bare[:1].isalpha()
+                                       and OPEN_ITEM.match('**' + bare.replace(':', ':**', 1))):
+            label = bare.partition(':')[0]
+            if label not in seen:  # `**Açık:**` lines with no dated entry between them are one list
+                seen.add(label)
+                own = boundary and (bare.startswith('**') or bare[0].isalpha())
+                found.setdefault((topic, label), []).append(index if own else None)
         elif field := THREAD_FIELD.match(bare):
-            kind = 'status' if field[1].lower() in ('status', 'durum') else 'next'
+            label = field[1].lower()
+            kind = 'status' if label in ('status', 'durum') else 'short' if label.endswith('ki') else 'next'
             own = boundary and (bare.startswith('**') or bare[0].isalpha())
-            # Counted apart, `**Durum**:` in an update never takes the topic's own `**Durum:**` to the archive.
+            # Counted apart, `**Durum**:` or `Sonraki:` in an update never takes the topic's own field to the archive.
             other = bool(re.search(r'(?i)\*[ \t]*:|steps|ad[ıi]mlar', field[0]))
             found.setdefault((topic, kind, other), []).append(index if own else None)
+        elif seen and bare.strip() and stamp(bare):
+            seen.clear()
         boundary = not bare.strip() or bool(heading)
     return {rows[0] for rows in found.values() if len(rows) == 1 and rows[0] is not None}
 

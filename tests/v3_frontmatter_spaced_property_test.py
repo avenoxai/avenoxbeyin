@@ -20,6 +20,7 @@ class SpacedPropertyTest(unittest.TestCase):
                 ('due date:', {'due date': None}),
                 ('ilgili kişiler:\n  - Ayşe\n  - "Can"', {'ilgili kişiler': ['Ayşe', 'Can']}),
                 ('ek bilgi:\n  oda: 3', {'ek bilgi': {'oda': 3}}),
+                ('facts:\n  kira bedeli: 18500\n  oda: 3\n  son ödeme günü: "5"', {'facts': {'kira bedeli': 18500, 'oda': 3, 'son ödeme günü': '5'}}),
                 ('toplantı notu: saat 10: salon', {'toplantı notu': 'saat 10: salon'})):
             with self.subTest(header=header):
                 metadata, body = parse(f'---\n{header}\n---\nGövde.\n')
@@ -52,7 +53,9 @@ class SpacedPropertyTest(unittest.TestCase):
                        'erişim izni: Private.', 'erişim izni: "#gizli"', 'erişim izni: {{private}}',
                        'erişim izni: "\\u0070rivate"', 'erişim izni: priv\u200bate', 'erişim izni: ｐrivate', 'erişim izni: özel',
                        'ek bilgi:\n  gizli: true', 'ek bilgi:\n  durum: private', 'ek bilgi:\n  kimler: [private]',
-                       'ek bilgi:\n  private:', 'ｐrivate note: true', 'gizlidir bu: evet', 'güvenilmez kaynak: evet',
+                       'ek bilgi:\n  private:', 'facts:\n  gizli mi: evet', 'facts:\n  oda: 3\n  erişim izni: private',
+                       'facts:\n  kira bedeli: 5\nerişim: private', 'facts:\n  saat bilgisi 10:30', 'facts:\n  kira bedeli: 5\n  kira bedeli: 6',
+                       'ｐrivate note: true', 'gizlidir bu: evet', 'güvenilmez kaynak: evet',
                        'trustworthy source: no', 'remoteallowed bu: false', 'confidential note: 1', 'hassas bilgi: var',
                        'Özel not: evet', 'kişisel not: true', 'not public: true', 'public mi: hayır', 'paylaşım izni: yok',
                        'access level: none', 'sensitivity level: high', 'Uzak gönderim: hayır', 'web e gönderme: yok',

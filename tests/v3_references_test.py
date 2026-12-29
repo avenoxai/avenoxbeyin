@@ -59,6 +59,13 @@ class LinkTest(ReferenceCase):
             ('AGENTS.md', 3, 'Silinmiş Not'), ('AGENTS.md', 4, 'docs/yok.md'), ('AGENTS.md', 5, 'Gizli'),
             (COMPANION + '/Kurallar.md', 2, 'Eski Kural Notu'),])
 
+    def test_a_private_file_is_not_named_nor_its_link_targets(self):
+        for header in ('visibility: private', 'tags: [gizli]', 'visibility: gizli'):
+            for name in (COMPANION + '/Kurallar.md', '.agents/skills/ornek/SKILL.md'):
+                self.seed(name, f'---\n{header}\n---\n[[Özel Dava]] [plan](yok.md)\n')
+            self.seed('AGENTS.md', '[[Silinmiş Not]]\n')
+            self.assertEqual(self.dead(), [('AGENTS.md', 1, 'Silinmiş Not')], header)
+
     def test_code_examples_and_placeholders_are_not_links(self):
         self.seed('.claude/skills/ornek/SKILL.md', '\n'.join(['```markdown', '[[Örnek Not]] ve [bağlantı](yok.md)', '```',
             'Satır içi `[[Kod Notu]]` sayılmaz.', '[[<not-adı>]] ve [x]({yol}) de sayılmaz.',
