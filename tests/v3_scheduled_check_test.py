@@ -553,6 +553,15 @@ class ThreadCountsTest(RunCase):  # #1401
         for secret in (PRIVATE, '2026-10-01', 'Threads.md'):
             self.assertNotIn(secret, line + stored)
 
+    def test_turning_off_thread_reminders_removes_only_the_waiting_thread_line(self):
+        self.step(TROUBLED)
+        self.assertIn('threads', self.waiting())
+        with mock.patch.object(scheduled, 'thread_counts', return_value={'status': 'off'}):
+            self.step(TROUBLED)
+        self.assertNotIn('threads', self.waiting())
+        self.assertIn('sync cakismasi', scheduled.session_notice(self.state))
+        self.assertEqual(len(self.shown), 1)
+
     def test_an_unsaid_reminder_follows_the_file(self):
         self.step(HEALTHY)
         self.assertIn('Beyin: 2 acik konuda', self.waiting()['threads'])
