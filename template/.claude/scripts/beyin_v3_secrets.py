@@ -4,6 +4,7 @@ from pathlib import Path
 import base64
 import binascii
 import bisect
+import copy
 import functools
 import hashlib
 import hmac
@@ -1368,8 +1369,20 @@ def _name_below(name, above, value):
     return above if _names_a_secret(above) and not _names_a_secret(name) and _holds_a_key(value) else name
 
 
+def _without_phrases(facts):
+    """Twelve facts of one word each can be the words of a wallet; writing a note masks them the same way."""
+    shown = {'facts': copy.deepcopy(facts)}
+    runs = recovery_phrase_spans(shown, sequences=list)
+    for path, start, end in sorted((part for run in runs for part in run), key=lambda part: -part[1]):
+        held = functools.reduce(lambda node, step: node[step], path[:-1], shown)
+        held[path[-1]] = held[path[-1]][:start] + '[REDACTED]' + held[path[-1]][end:]
+    return shown['facts']
+
+
 def _redact_answer(value, read, name=''):
     """An answer about to be shown: every text in it, except the names, paths and hashes that lead to a note."""
+    if name == 'facts':
+        value = _without_phrases(value)
     if isinstance(value, dict):
         return {key: _redact_answer(item, read, str(_name_below(key, name, item))) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
@@ -1377,7 +1390,8 @@ def _redact_answer(value, read, name=''):
     if value is None or isinstance(value, bool) or _KEPT_FIELD.search(name):
         return value
     shown, count = read(value) if isinstance(value, str) else (value, 0)
-    named = not count and _names_a_secret(name) and read(f'{name}: {value}')[1]  # `wifi_sifresi: ...` in the facts
+    # `wifi_sifresi: ...` in the facts, or a field called `kurtarma_kelimeleri`.
+    named = not count and (_names_a_secret(name) or _PHRASE_LABEL.search(name)) and read(f'{name}: {value}')[1]
     return '[REDACTED]' if named else shown
 
 
