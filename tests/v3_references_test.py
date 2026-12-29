@@ -192,6 +192,20 @@ class LinkTest(ReferenceCase):
                                            f'[yeni]({new[:-3]})', '[[notlar/kira]]', '']))
         self.assertEqual(self.dead(), [('AGENTS.md', 1, old), ('AGENTS.md', 2, (self.vault / old[1:]).as_posix())])
 
+    def test_turkish_dotted_i_links_resolve_while_dotless_i_stays_distinct(self):
+        self.seed('notes/İstanbul.md', '# İstanbul\n')
+        self.seed('notes/istanbul-alt.md', '# alt\n')
+        self.seed('İşler/Rapor.md', '# Rapor\n')
+        self.seed('notes/kir.md', '# Kir\n')
+        self.seed('AGENTS.md', '\n'.join([
+            '[[istanbul]] [plan](notes/istanbul.md) [[İstanbul-Alt]] [[işler/rapor]]',
+            '[[kır]] [eksik](notes/kır.md) [[izmir]]', '']))
+        self.assertEqual(self.dead(), [
+            ('AGENTS.md', 2, 'kır'),
+            ('AGENTS.md', 2, 'izmir'),
+            ('AGENTS.md', 2, 'notes/kır.md'),
+        ])
+
 class DiscoveryTest(ReferenceCase):
     def found(self):
         return [path.relative_to(self.vault).as_posix() for path in references.instruction_files(self.vault)]

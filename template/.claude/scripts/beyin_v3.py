@@ -908,7 +908,8 @@ def _scope_path(value):
 
 
 def _scope_key(value):
-    return unicodedata.normalize("NFC", value.replace("\\", "/")).casefold()
+    """One name in any letter case. İ is always a capital i; ı stays its own letter, as on disk (kır is not kir)."""
+    return unicodedata.normalize("NFC", value.replace("\\", "/")).casefold().replace("i\u0307", "i")
 
 
 def _scope_folder_exists(vault_root, folder, scope_key=_scope_key):
@@ -1154,7 +1155,7 @@ _ROOTS_IN_N = frozenset(("altın altin kadın kadin yarın yarin yakın yakin in
 
 def _case_roots(query):
     """{stem: (second stem, spelled root)}: sitesini -> {"sites": ("site", "site")}, e-postasını spells "e-posta"."""
-    text = unicodedata.normalize("NFC", str(query)).casefold().replace("i\u0307", "i")
+    text = _scope_key(str(query))
     found = {}
     for match in _GENITIVE_ON_FOUR.finditer(text):
         stem, second = _stem(_fold(match.group())), _stem(_fold(match[1]))
@@ -1179,7 +1180,7 @@ _NOT_ROOTS_IN_S = frozenset(("kurus", "yaris", "karis", "kendis", "biris", "bask
 
 def _s_roots(query):
     """{stem: (second stem, spelled root)}: adresi -> {"adre": ("adres", "adres")}, adres -> {"adres": ("adre", "adres")}."""
-    text = unicodedata.normalize("NFC", str(query)).casefold().replace("i\u0307", "i")
+    text = _scope_key(str(query))
     found = {}
     for match in _ROOT_IN_S.finditer(text):
         root = _fold(match[1])
