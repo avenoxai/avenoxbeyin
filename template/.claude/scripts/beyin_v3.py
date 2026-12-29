@@ -2208,11 +2208,13 @@ class MemoryStore:
     def _moved_out_of_sight(self, source, hides):
         """The file now lies in a sensitive folder, or somewhere else with a header that hides it."""
         from beyin_v3_source_paths import EXCLUDED_DIRS
-        name = posixpath.basename(source)
+        name = unicodedata.normalize("NFC", posixpath.basename(source))
         for folder, folders, files in os.walk(self.vault_root):
             folders[:] = [f for f in folders if not f.startswith(".") and f.casefold() not in EXCLUDED_DIRS]
-            if name in files:
-                moved = os.path.join(folder, name)
+            for filename in files:
+                if unicodedata.normalize("NFC", filename) != name:
+                    continue
+                moved = os.path.join(folder, filename)
                 try:
                     if sensitive_source(os.path.relpath(moved, self.vault_root)) or hides(moved):
                         return True
