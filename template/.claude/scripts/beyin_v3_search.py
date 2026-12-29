@@ -98,7 +98,7 @@ _TITLE_ALSO = {"doktor": "dr", "avukat": "av", "profesor": "prof"}
 # zammı is zam and reddi ret, in a vault that writes only the other one.
 _DOUBLED = {"zamm": "zam", "zam": "zamm", "redd": "ret", "ret": "redd"}
 # hakkım is hak, hattı hat and hissi his. Not hatta, hisse and hakkında; and Hakkı is a man too, so only for a command.
-_DOUBLED_ENDING = re.compile(r"\b(hakk(?=i(?!n?m?da))|hatt(?=i)|hiss(?=i)|sirr(?=i))")
+_DOUBLED_ENDING = re.compile(r"\b(hakk(?=i(?!n?m?(?:iz)?da(?!n)))|hatt(?=i)|hiss(?=i)|sirr(?=i))")
 _ASKS = frozenset(map(_stem, "kim kimdi kimin kime kac kaca kacta kacti kadar kadardi zaman zamandi nerede nere nereye lira tl kisi".split()))
 _ASKED_OF = re.compile(r"\b(?:numarasi|telefonu|adresi|maili|ibani|\w+[iu]yor)\b")
 # A name of nothing but these says no more than a folder does; every project has its Kurallar.md (#811).
@@ -112,7 +112,7 @@ _REMEMBERED = re.compile(r"\b(?!(?:artik|plastik|klasik|otomatik|grafik|pratik|e
 INDEX = "search.sqlite3"
 # Another way to read words is another index: the version holds what this release makes of a few. Not the Unicode
 # version: with two Pythons on one computer each would build the index of the other again.
-_PROBE = "Kütüphanesindeki notlarımızı güncellediler, kutudakini; running tests İstanbul ŞEHİR 2026 kurulmalı D-68 2026_481 2026-12-03 3 ocakta lab 4 plan-2026-11-04"
+_PROBE = "Kütüphanesindeki notlarımızı güncellediler, kutudakini; running tests İstanbul ŞEHİR 2026 kurulmalı D-68 2026_481 2026-12-03 3 ocakta lab 4 plan-2026-11-04 izni"
 PASSAGE = 900  # characters
 TEXT_CHARS = 3_600_000  # leading text of a note that is searched
 BITS = 13  # a passage is note << BITS | its number
@@ -409,6 +409,7 @@ def rank(db, words, level, long=False, light=frozenset(), meant={}, aside=frozen
         return any(found for _, found in rows)
     subject = words.keys() - light - aside
     for word in sorted(words, key=lambda word: (-len(word), word)):
+        ask(word, [name for name in words[word][-1] if name.startswith("=")])  # beside the others, never instead of them
         if (not any(ask(word, sorted(spellings)) for spellings in words[word])
                 and len(fixes) < 12 and 5 <= len(word) <= 24 and word.isalpha()):
             fixes[word] = [near for near in _spelled(db, word, level) if near not in words]
@@ -448,7 +449,7 @@ def rank(db, words, level, long=False, light=frozenset(), meant={}, aside=frozen
     return list(best.values()), fixes, weights
 
 
-_ROOTS_IN_M = ("kalem", "ekim", "ilim")  # a pen is not my castle
+_ROOTS_IN_M = ("kalem", "ekim", "ilim", "izin", "hacim")  # a pen is not my castle, nor leave your trace
 
 
 def _without_my(stem, name=False):
@@ -475,6 +476,9 @@ def _question(query, project, automatic):
     words = {term: [{term, second.get(term, (term,))[0], _TITLE_ALSO.get(term, term)},
                     {_short_root(term), mine and _without_my(term), _DOUBLED.get(term), term in doubled and term[:-1]}
                     - own - {None, False}] for term in terms}
+    # Selman'ın is not "your Selma" in a vault that knows a Selman. But many people write Annem'in and Kedim'in.
+    for term in {_stem(name) for name in re.findall(r"\b[a-z]{2,29}n(?=['’][a-z])", _fold(query))} & words.keys():
+        words[term].append(set())
     grouped = _grouped_numbers(query)
     for term in terms:  # a note writes 18.500, a question 18500
         if re.fullmatch(r"[\d.]+", term):
@@ -484,6 +488,10 @@ def _question(query, project, automatic):
     for label in _folded_identifiers(_fold(query)):
         for word in {label.partition(":")[0], label.replace(":", "")} & words.keys():  # lab 4, or lab4 as one word
             words[word][0].add(label)
+    # The command "kira" also finds Kiram, "anne telefonu" Annem. But "bu sene ne yaptım" is not about Senem, nor yapı about Yapım.
+    alone = "" if automatic else _ASKED_OF.sub("", _fold(query)).strip()
+    if re.fullmatch("[a-z]{3,}[aeo]", alone) and _stem(alone) in words and alone + "m" not in _ROOTS_IN_M:
+        words[_stem(alone)][-1].add(_whole(alone + "m"))
     # The project was chosen by its name: all its notes hold that, so it says nothing about any of them.
     return {word: words[word] for word in words if word not in own}, own & terms, set(_link_topic(query, terms)[1]), second
 
@@ -527,12 +535,12 @@ def _users_words(store, db, words, audience, project):
 _PLAIN = str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU")
 
 
-def _named(query, records, project, own):
+def _named(query, records, project, own, current):
     """Those of `records` that the prompt asks for by name: "KVKK notunu göster" and "MQTT'yi aç" the only note of
-    that name, "Lale Bahçe kararlar" the notes of that project whose names hold the rest."""
+    that name, "Lale Bahçe kararlar" the notes of that project whose names hold the rest. Only `current` ones count."""
     if own and len(query) <= 160:
         rest = _question(query, project, True)[0].keys()
-        found = {r["id"] for r in records if rest and rest <= _counts(" ".join(_name_candidates(r))).keys()}
+        found = {r["id"] for r in records if rest and rest <= _counts(" ".join(_name_candidates(r))).keys() and current(r)}
         return found if len(found) <= 5 else set()  # a word many names hold asks for none of them
     name = _requested_name(query)
     if not name:
@@ -540,7 +548,7 @@ def _named(query, records, project, own):
     whole = re.compile(r"""(?<![^\s(“"'‘\[`])""" + re.escape(name.translate(_PLAIN)) + "(?=(?:['’](?:"  # MQTT is not MQTT-2
                        + "|".join(sorted(_CASE_SUFFIX)) + r""")?)?[.,:;!?…]{0,4}(?:$|[\s)\]”"`]))""")
     found = {r["id"] for r in records
-             if whole.search(unicodedata.normalize("NFC", str(r.get("title") or "")).translate(_PLAIN))}
+             if whole.search(unicodedata.normalize("NFC", str(r.get("title") or "")).translate(_PLAIN)) and current(r)}
     return found if len(found) == 1 else set()
 
 
@@ -631,6 +639,15 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         light = linked | {word for word in words if common & (words[word][0] | {word})} - written_names(wording)
         aside, person = _asked_of(wording, words, light) if automatic else (frozenset(), False)
         rows, fixes, weights = rank(db, words, LEVELS[audience], length > LONG_CHARS or len(words) > LONG_TERMS, light, meant, aside)
+        # A longer wording has more chances to score. Divide by the square root of its indexed
+        # term count, keeping both scores and stem corrections in the first wording's units.
+        if wording == query:
+            first_terms = len(weights)
+        elif best and rows:
+            scale = math.sqrt(first_terms / len(weights))
+            for row in rows:
+                row[0] *= scale
+            weights = {word: weight * scale for word, weight in weights.items()}
         spelled.append({**meant, **{word: near for word, near in fixes.items() if near}})
         doubts += [(word, stem, test, weights[stem]) for word, (stem, test) in second.items() if stem in weights]
         for row in rows:  # a note is as good as the better wording says, and better when both bring it
@@ -654,19 +671,34 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
     if coded and numbered or automatic and (coded or numbered):
         found = coded
     allowed, config = _allowed_statuses(statuses), settings(store.state_dir)
-    dotted, chosen, stale, days = _compile_dotted_patterns(tuple(names)), [], 0, {}
+    dotted, chosen, stale, days, checked = _compile_dotted_patterns(tuple(names)), [], 0, {}, {}
     left_out = tuple(map(_path_key, config["exclude"][2:]))  # by the user, behind the two defaults
 
-    def read(rows):
-        """{id: record} of those of these rows that may be delivered."""
+    def eligible(records):
         nonlocal stale
+        fresh, old = store._eligible(audience, project, records=records)
+        stale += old
+        kept = {r["id"] for r in fresh}
+        checked.update((r["id"], r["id"] in kept) for r in records)
+        return fresh
+
+    def current(record):
+        """Whether the file of a note is still the one that was indexed. On a cold disk or behind a virus scanner this is
+        the slowest step: a prompt asks it of a note that is about to be chosen, not of every match."""
+        if record["id"] not in checked:
+            eligible([record])
+        return checked[record["id"]]
+
+    def read(rows):
+        """{id: record} of those of these rows that may be delivered, once `current` agrees."""
         records = []
         for _, id, digest, *_ in rows:
             payload = (db.execute("SELECT payload FROM vault.records WHERE id=?", (id,)).fetchone() or (None,))[0]
             if payload and id not in gone and hashlib.sha256(payload.encode("utf-8", "surrogatepass")).digest() == digest:
                 records.append(stored_record(payload))
-        fresh, old = store._eligible(audience, project, records=records)
-        stale += old
+        # A homepage is made of other notes: it is put together before anything is read in it.
+        unread = automatic and not store._homepage_dependent(records)
+        fresh = records if unread else eligible(records)
         if automatic:
             seen, fresh = fresh, pool(store, fresh, statuses, config["exclude"], superseded=(), strict_keep=config.get("strict_keep", ()))
             kept = {r["id"] for r in fresh}
@@ -684,12 +716,13 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         rows = rows if project else rows[:64]  # the index does not know which of them are of the project
         fresh = read(rows)
         rows = [[*row, wording] for row in rows
-                if row[1] in fresh and _fold(name) in map(_fold, _name_candidates(fresh[row[1]]))]
-        if automatic and rows:
-            one = [[row[0], fresh[row[1]], row[3], row[4], query] for row in rows] if len(rows) == 1 else []
+                if row[1] in fresh and _fold(name) in map(_fold, _name_candidates(fresh[row[1]])) and current(fresh[row[1]])]
+        if automatic and len(rows) == 1:  # a name that two notes have is a question like any other
+            one = [[row[0], fresh[row[1]], row[3], row[4], query] for row in rows]
             return one[:limit], spelled, stale, 0 if limit is None else max(0, len(one) - limit)
-        exact.update((row[1], row) for row in rows if row[1] not in exact)
+        exact.update((row[1], row) for row in rows if not automatic and row[1] not in exact)
         stale = 0
+        checked.clear()
     for row in exact.values():
         row[0] += 2 * BY_NAME + max((other[0] for other in found), default=0)
     found = [*exact.values(), *(row for row in found if row[1] not in exact)]
@@ -723,6 +756,9 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
                       and _look(db, row, record, asked, dotted, doubts)}
             part.sort(key=lambda row: -row[0] - BY_NAME * (row[1] in named))
         for score, id, _, number, second, share, wording in part:
+            if limit and len(chosen) >= limit and not any(_is_closed_task(row[1]) for row in chosen) and (
+                    score + BY_NAME * (id in named) < min(row[0] + BY_NAME * (row[1]["id"] in named) for row in chosen)):
+                break  # all places are taken by better ones, and only a closed task would make room
             if id not in fresh:
                 continue
             # The best note a reader may get decides, not the best one there is.
@@ -731,18 +767,20 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
                 # It may hold the newer decision. That the person asks for notes is settled by now. One with the name
                 # in it stands before stronger ones, so those still get their turn.
                 if (not later and score >= CERTAIN * ratio and share >= held / 2
-                        and _later(store, fresh[id], chosen[0][1]) and (not alone or _stands(alone, wanted, fresh[id]))):
+                        and _later(store, fresh[id], chosen[0][1]) and (not alone or _stands(alone, wanted, fresh[id]))
+                        and current(fresh[id])):
                     later = [[score, fresh[id], number, second, wording]]
-                if id in named:
+                if id in named or not current(fresh[id]):
                     continue
                 at = len(found)
                 break
             if share < 9 and score < line and (share < enough or score < NAMED * ratio or called and id not in named):
-                if id in named or not chosen and score >= NAMED * ratio:  # a weaker one may hold more of what was asked
+                # a weaker one may hold more of what was asked
+                if id in named or not chosen and score >= NAMED * ratio or not current(fresh[id]):
                     continue
                 at = len(found)
                 break
-            if alone and not _stands(alone, wanted, fresh[id]):
+            if alone and not _stands(alone, wanted, fresh[id]) or not current(fresh[id]):
                 continue
             line = 0 if score >= line or not called else line
             held = held if chosen else share
@@ -751,7 +789,7 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         chosen += later
     if certain and not chosen and config["floor"] < 1 and (own or _requested_name(query)):
         fresh = read(found[:64])
-        only = _named(query, [r for r in fresh.values() if statuses or not _is_closed_task(r)], project, own)
+        only = _named(query, [r for r in fresh.values() if statuses or not _is_closed_task(r)], project, own, current)
         chosen = [[row[0], fresh[row[1]], row[3], row[4], query] for row in found[:64] if row[1] in only]
     # Closed tasks last; of two that match alike, the one that is due first.
     chosen.sort(key=lambda row: (statuses is None and _is_closed_task(row[1]), -row[0] - BY_NAME * (row[1]["id"] in named),
@@ -765,7 +803,8 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
             break
         if (id in days and share >= held / 2 and (not alone or _stands(alone, wanted, days[id])) and _later(store, days[id], chosen[0][1])
                 # Where all places are taken it does not push out a note that holds as much and is not older.
-                and (len(chosen) < limit or shares[chosen[-1][1]["id"]] < share or _later(store, days[id], chosen[-1][1]))):
+                and (len(chosen) < limit or shares[chosen[-1][1]["id"]] < share or _later(store, days[id], chosen[-1][1]))
+                and current(days[id])):
             chosen[limit - 1:] = [[score, days[id], number, number, wording]]
             break
     return chosen, spelled, stale, max(0, len(found) - at)

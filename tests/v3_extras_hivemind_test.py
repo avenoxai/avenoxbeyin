@@ -1302,7 +1302,10 @@ class HivemindPackTest(Hives, unittest.TestCase):
                    "IBAN TR33 0006 1005 1978 6457 8413 26", "API_KEY=abcd1234efgh5678", "parola: Gizli1234Sifre",
                    '{"password": "Tr0ub4dor3xyz"}', "DB_PASSWORD=Tr0ub4dor&3xyz", "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG",
                    "Authorization: Bearer " + "a1b2c3d4" * 4, "kart 3782 822463 10005", "kart 4111.1111.1111.1111",
-                   "SG." + "a1B2c3D4" * 3 + ".abcdef")
+                   "SG." + "a1B2c3D4" * 3 + ".abcdef", "API key: abcd1234efgh", "**API key:** `abcd1234efgh`", "| API key | abcd1234efgh |", "parola: 1Password!2024x", "parola: 1Password!", "parola: 1Password, yedek Qz7mKv2Lp9Wx", "| şifre | 1Password'de | Qz7mKv2Lp9Wx |", "API anahtarı: abcd1234efgh", "Erişim anahtarım = abcd1234efgh",
+                   "AQ" + ".Ab" + "a1B2" * 12, "xapp" + "-1-" + "A1B2" * 8, "gsk" + "_" + "a1B2" * 13, "xai" + "-" + "a1B2" * 20,
+                   "GOCSPX" + "-" + "a1B2" * 7, "sb_" + "secret_" + "a1B2" * 7, "lin_" + "api_" + "a1B2" * 10, "cfut" + "_" + "a1b2" * 12,
+                   "vcp" + "_" + "a1B2" * 14, "dop" + "_v1_" + "a1b2" * 16, "dckr" + "_pat_" + "a1B" * 9)
         for text in samples:
             result = self.draft(self.a, "plan", "ilk satır\n" + text, ok=False)
             self.assertNotEqual(result.returncode, 0, text)
@@ -1320,8 +1323,11 @@ class HivemindPackTest(Hives, unittest.TestCase):
             self.assertNotEqual(result.returncode, 0, text)
             self.assertIn("2. satırda anahtar ya da parola ataması var", result.stderr, text)
             self.assertNotIn("nkara1923", result.stderr + result.stdout, text)
-        self.draft(self.a, "plan", "**Token:** bu hafta 3 kez yenilendi\n**Şifre**: kasada, 1Password içinde\n| token | 1.250.000 |\n"
+        self.draft(self.a, "plan", "**Token:** bu hafta 3 kez yenilendi\n**Şifre**: kasada, 1Password içinde\nAPI anahtarı: kasada\nAPI key: 1Password'de\n| token | 1.250.000 |\n"
                                    "| parola | açıklama |\n| şifre | 2026-12-03 |\n| token | kısa1 |")
+        self.draft(self.a, "plan", "API anahtarı: 2026-12-03'te yenilendi\nAPI key: docs/v3/API.md dosyasında\nÖzel anahtar: ~/.ssh/id_ed25519 dosyasında\n"
+                                   "API key: OPENAI_API_KEY_2 değişkeninde\nAPI key: (1Password'de)\nAPI key: 1Password/Ev kasasında\n"
+                                   "API anahtarları: 1.250.000 istek/ay sınırı\n| API key | docs/v3/API.md |\n| özel anahtar | id_ed25519 |")
         self.draft(self.a, "plan", "**Token:** 1.250.000 harcandı\n- **Token**: **12.345.678**\ntoken: 1.250.000\n`token`: 2026-12-03'te yenilendi\n"
                                    "**Tokenlar:** 200.000-300.000\necho -n \"$PASSWORD\" | sha256sum\necho $TOKEN | sha256sum | cut -c1-8\n"
                                    "cat liste.txt | grep token | sha256sum")

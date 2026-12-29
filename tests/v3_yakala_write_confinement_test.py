@@ -106,5 +106,42 @@ class YakalaWriteConfinementTest(YakalaCase):
             yakala.capture(self.vault, files=[self.source], state=self.state)
         self.assertEqual(list(self.outside.iterdir()), [self.victim])
 
+    def _link_dir(self, link, target):
+        if os.name == 'nt':
+            import _winapi
+            _winapi.CreateJunction(str(target), str(link))
+            self.addCleanup(link.rmdir)
+        else:
+            self.link(link, target, folder=True)
+
+    def test_capture_never_creates_subfolder_inside_linked_starter_inbox(self):
+        self.inbox.rmdir()
+        self.inbox.parent.rmdir()
+        self._link_dir(self.inbox.parent, self.outside)
+        with self.assertRaises(ValueError):
+            yakala.capture(self.vault, text='ozel secim', state=self.state)
+        self.assertEqual(list(self.outside.iterdir()), [self.victim])
+
+    def test_finish_enqueue_and_release_refuse_linked_inbox(self):
+        self.inbox.rmdir()
+        self._link_dir(self.inbox, self.outside)
+        card_id = self.card(folder=self.outside)
+        release_id = '2026-12-10-0901-onay'
+        release_text = CARD.replace('durum: "bekliyor"', 'durum: "onay-bekliyor"')
+        release_path = self.outside / (release_id + '.md')
+        release_path.write_text(release_text, encoding='utf-8')
+        card_path = self.outside / (card_id + '.md')
+        with self.assertRaises(ValueError):
+            yakala.finish(self.vault, card_id, state=self.state)
+        self.assertEqual(card_path.read_text(encoding='utf-8'), CARD)
+        yakala.configure_agent(self.vault, self.state, 'claude')
+        with self.assertRaises(ValueError):
+            yakala.enqueue_agent(self.vault, self.state, card_id, 'Özetle.')
+        self.assertEqual(card_path.read_text(encoding='utf-8'), CARD)
+        self.assertEqual(yakala._agent_jobs(self.vault, self.state), [])
+        with self.assertRaises(ValueError):
+            yakala.release_agent_card(self.vault, self.state, release_id)
+        self.assertEqual(release_path.read_text(encoding='utf-8'), release_text)
+
 if __name__ == '__main__':
     unittest.main()

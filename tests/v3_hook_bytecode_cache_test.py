@@ -370,6 +370,37 @@ class HookBytecodeCacheTest(unittest.TestCase):
         self.assertIn('kuantum.md', self.hook('two', **app))
         self.assertVaultClean()
 
+    def test_the_adapters_of_other_clients_leave_the_cache_on(self):
+        # Hermes starts the hook from Python, the others from JavaScript; none of them may turn the cache off.
+        prompt = 'Kuantum dolanıklık notunda ne yazıyor'
+        hermes = ('import sys\nsys.path.insert(0, sys.argv[1])\nimport beyin_v3_hermes\n'
+                  'print(beyin_v3_hermes.run_hook(sys.argv[2], sys.argv[3], dict(session_id="h", '
+                  'hook_event_name="UserPromptSubmit", prompt=sys.argv[4])))')
+        done = self.python('-B', '-c', hermes, self.scripts, self.vault, self.state, prompt)
+        self.assertIn('kuantum.md', done.stdout, done.stderr[-2000:])
+        self.assertTrue(self.cached())
+        for script in ('beyin_v3_opencode.py', 'beyin_v3_omp.py', 'beyin_v3_pi.py'):
+            self.assertNotIn('PYTHONDONTWRITEBYTECODE', (self.scripts / script).read_text(encoding='utf-8'), script)
+        if shutil.which('node'):
+            shutil.rmtree(self.cache)
+            driver = ('import { pathToFileURL } from "node:url"\nconst [plugin, directory, text] = process.argv.slice(1)\n'
+                      'const hooks = await (await import(pathToFileURL(plugin).href)).BeyinV3({ directory, client: { session: '
+                      '{ get: async ({ path }) => ({ data: { id: path.id, directory } }) } } })\n'
+                      'await hooks["chat.message"]({ sessionID: "o" }, { message: {}, parts: [{ type: "text", text }] })\n')
+            subprocess.run(['node', '--input-type=module', '-e', driver, str(self.vault / '.opencode/plugins/beyin-v3.js'),
+                            str(self.vault), prompt], env=self.clean_env, cwd=self.root, timeout=120, check=True)
+            self.assertTrue(self.cached())
+        self.assertVaultClean()
+
+    def test_the_bridge_of_another_project_leaves_no_bytecode_in_the_vault(self):
+        project = self.root / 'baska-proje'
+        project.mkdir(exist_ok=True)
+        done = self.python(self.scripts / 'beyin_v3_bridge.py', '--vault', self.vault, '--state', self.state, '--harness', 'claude',
+                           '--project-root', project, '--event', 'SessionStart',
+                           payload=dict(session_id='b', hook_event_name='SessionStart', cwd=str(project)))
+        self.assertIn('Beyin bridge active', done.stdout, done.stderr[-2000:])
+        self.assertVaultClean()
+
     def test_processes_the_hook_starts_inherit_python_b(self):
         # The worker is a hook process too: without -B it would open the cache the user turned off.
         code = ('import json, runpy, subprocess, sys\n'
