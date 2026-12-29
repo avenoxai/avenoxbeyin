@@ -2864,14 +2864,9 @@ def _extracted_unicode(text):
 def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
     vault = Path(vault)
     found = tools()
-
-    def queued(meta):
-        status = meta.get('durum')
-        return status == 'bekliyor' or retry and (
-            status == 'hata' or status == 'cikarildi' and _page_missing(meta))
-
     targets = [find_card(vault, cid, state) for cid in card_ids] if card_ids else \
-        [c for c in cards(vault, state) if queued(c['meta'])]
+        [c for c in cards(vault, state) if c['meta'].get('durum') == 'bekliyor' or retry and (
+            c['meta'].get('durum') == 'hata' or c['meta'].get('durum') == 'cikarildi' and _page_missing(c['meta']))]
     results = []
     for card in targets:
         try:  # a sync can replace a listed card while earlier cards are extracted
@@ -2881,14 +2876,14 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
             results.append({'id': card['id'], 'durum': 'hata',
                             'not': 'Kart artik normal bir dosya degil ya da okunamadi; islenmedi.'})
             continue
+        if not card_ids and meta.get('durum') not in (card['meta']['durum'], *AGENT_CARD_BUSY):
+            continue  # another session finished it while earlier cards were extracted
         card = dict(card, meta=meta, body=body)
         raw_write = None
         if meta.get('durum') in AGENT_CARD_BUSY:
             results.append({'id': card['id'], 'durum': card['meta']['durum'],
                             'not': 'Ajan karti ayirdi; normal isleme icin once ajan-serbest kullan.'})
             continue
-        if not card_ids and not queued(meta):
-            continue  # another session handled it while we worked on earlier cards
         try:
             info = {}
             text, method, note = extract(vault, card, found, allow_audio, info, state)
@@ -14482,11 +14477,11 @@ def _item_file(item):
     A folder, or a full path to a file that is not there, is refused: stored as text it would be
     reported as captured while the vault holds only its path.
     """
-    address = re.fullmatch(r'file://(?:localhost)?/(?!/)\S*', item, re.I)  # what a browser shows for a local file
+    # What a browser shows for a local file, also at a page of it (#page=8).
+    address = re.fullmatch(r'file://(?:localhost)?(/(?!/)[^\s?#]*)\S*', item, re.I)
     if address:
         from urllib.request import url2pathname
-        # Split before decoding so a literal %23 still belongs to the filename.
-        item = url2pathname(urlsplit(item).path)
+        item = url2pathname(address[1])
     try:
         path = Path(item).expanduser()
     except RuntimeError:  # text that starts with `~`, not a home folder
