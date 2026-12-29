@@ -110,10 +110,12 @@ def extract_docx(raw):
                     for child in item:
                         yield from runs(child, depth + 1)
 
-            def inside(node, name=None):  # a form may wrap a block, a row, a cell or its text in a content control
+            def inside(node, name=None, depth=0):  # a form may wrap a block, a row, a cell or its text in a content control
+                if depth > 64:
+                    raise ValueError('xml_depth_limit')
                 for child in node:
                     if child.tag in (W + 'sdt', W + 'sdtContent'):
-                        yield from inside(child, name)
+                        yield from inside(child, name, depth + 1)
                     elif child.tag == W + name if name else child.tag not in (W + 'sdtPr', W + 'sdtEndPr'):
                         yield child
 

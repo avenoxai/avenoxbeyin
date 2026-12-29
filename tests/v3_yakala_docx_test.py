@@ -239,6 +239,11 @@ class DocxContentTest(unittest.TestCase):
                          {'state': 'partial', 'text': 'Kontrol paragrafı\n\nÜrün | Ocak\nElma | 30\n\nSon paragraf',
                           'issues': ['unsupported_content']})
 
+    def test_deeply_nested_sdt_hits_xml_depth_limit(self):
+        body = '<w:sdt><w:sdtContent>' * 70 + paragraph('Derin') + '</w:sdtContent></w:sdt>' * 70
+        self.assertEqual(extract_docx(docx_bytes(body)),
+                         {'state': 'failed', 'text': '', 'issues': ['xml_depth_limit']})
+
 class CopiedCliDocxTest(CopiedCliCase):
     def capture_and_process(self):
         captured = self.command('ekle', self.file('müşteri-raporu.docx', docx_bytes(paragraph('Şifre değil, Müşteri özeti'))))
