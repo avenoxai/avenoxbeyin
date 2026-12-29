@@ -83,6 +83,23 @@ class DeclarationTest(unittest.TestCase):
             with self.subTest(summary=summary):
                 self.assertEqual(learning.receipt_learning(summary), (kind, tuple(lessons)))
 
+    def test_lesson_keeps_leading_filename_and_glob_characters(self):
+        for lesson in ('_cache klasörünü atla.', 'cache klasörünü atla.',
+                       '*.log desenini hariç tut.', '.log desenini hariç tut.',
+                       '__init__.py dosyasını koru.'):
+            for prefix in ('Öğrenilen: ', '**Öğrenilen:** ', 'Done. Learned: '):
+                with self.subTest(lesson=lesson, prefix=prefix):
+                    self.assertEqual(learning.receipt_learning(prefix + lesson), ('declared', (lesson,)))
+
+    def test_label_emphasis_ends_before_the_lesson_starts(self):
+        for summary, expected in (
+                ('**Öğrenilen:** **Kilidi** önce al.', ('declared', ('**Kilidi** önce al.',))),
+                ('__Learned:__ _cache is temporary.', ('declared', ('_cache is temporary.',))),
+                ('**Öğrenilen:** **yok** (rutin)', ('none', ())),
+                ('Öğrenilen: _yok_', ('bare_none', ()))):
+            with self.subTest(summary=summary):
+                self.assertEqual(learning.receipt_learning(summary), expected)
+
     def test_numbered_lessons_keep_original_spacing_after_no(self):
         for space in (' ', '  ', '\t', '\u00a0', '\u202f'):
             lesson = 'No.' + space + '5 kablo ısınıyor.'
