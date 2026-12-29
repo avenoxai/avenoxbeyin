@@ -10,6 +10,7 @@ recognised are skipped and counted, never guessed.
 """
 import base64
 from collections import Counter
+from contextlib import suppress
 from datetime import datetime
 import hashlib
 import json
@@ -484,15 +485,20 @@ def _marker_suppressed(state, digest):
     hook sets for [kaydetme] even while chat trace is off (beyin_v3_hook.py)."""
     import beyin_v3_chat_trace as trace
     from beyin_v3_hook import reminder_opt_out
-    if reminder_opt_out(Path(state) / 'receipt-reminders', digest):
-        return True
+    keys = [digest]
     try:
-        value = trace._read(Path(state) / trace.SESSIONS / ('claude-' + digest[:24] + '.json'))
-        return isinstance(value, dict) and value.get('suppressed') is True
-    except FileNotFoundError:
-        return False
-    except (OSError, ValueError):
-        return True  # an unreadable counter must not be bypassed by a backfill
+        with suppress(FileNotFoundError):  # a bridged session is marked under the key of its project
+            keys.append(trace._read(Path(state) / 'bridged-sessions' / (digest + '.json'))['session'])
+        for key in keys:
+            if reminder_opt_out(Path(state) / 'receipt-reminders', key, strict=True):
+                return True
+            with suppress(FileNotFoundError):
+                value = trace._read(Path(state) / trace.SESSIONS / ('claude-' + key[:24] + '.json'))
+                if isinstance(value, dict) and value.get('suppressed') is True:
+                    return True
+    except (KeyError, OSError, TypeError, ValueError):
+        return True  # an unreadable record must not be bypassed by a backfill
+    return False
 
 
 def _exclusion(info, state, digest):

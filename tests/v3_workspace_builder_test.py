@@ -37,6 +37,14 @@ class WorkspaceBuilderTest(WorkspaceCase):
         self.assertFalse((self.vault / workspaces.WORKSPACES_FILE).exists())
         self.assertFalse((self.vault / "projects").exists())
 
+    def test_plan_checks_the_implicit_notes_folder_even_with_a_custom_source(self):
+        self.put("notes/alpha/topic.md", "# Topic")
+        projects.manage(self.vault, "add", folder="notes/alpha", project="beta")
+        before = snapshot(self.vault)
+        with self.assertRaisesRegex(ValueError, "notes/alpha.*beta"):
+            workspaces.plan_workspace(self.vault, "alpha", sources=["papers"])
+        self.assertEqual(snapshot(self.vault), before)
+
     def test_navigation_template_must_be_a_file_before_provision_completes(self):
         navigation = self.vault / 'projects/alpha/MOC.md'
         navigation.mkdir(parents=True)
@@ -221,6 +229,17 @@ class WorkspaceBuilderTest(WorkspaceCase):
             self.assertEqual(list(outside.iterdir()), [])
             link.unlink()
 
+    def test_previews_warn_when_a_requested_source_is_already_bound(self):
+        self.put("papers/research.md", "# Papers")
+        self.command("workspace", "create", "beta", "--source", "papers")
+        before = snapshot(self.vault)
+        for action, options in (("plan", []), ("provision", ["--dry-run"])):
+            with self.subTest(action=action):
+                result = self.command("workspace", action, "alpha", "--source", "papers", *options, code=1)
+                self.assertIn("papers", result["message"])
+                self.assertIn("beta", result["message"])
+                self.assertEqual(snapshot(self.vault), before)
+
     def test_provision_refuses_folder_owned_by_another_project_before_writing(self):
         (self.vault / 'projects/alpha').mkdir(parents=True)
         projects.manage(self.vault, 'add', folder='projects/alpha', project='beta')
@@ -246,6 +265,17 @@ class WorkspaceBuilderTest(WorkspaceCase):
         text = (self.vault / 'projects/alpha/MOC.md').read_text(encoding='utf-8')
         self.assertIn('[[projects/alpha/Kurallar|Çalışma Alanı Kuralları]]', text)
         self.assertIn('[[projects/alpha/Karar.md|Karar kaydı]]', text)
+
+    def test_repeated_source_flags_reach_the_plan_and_all_bindings(self):
+        args = ("lab", "--source", "Sera, Kuzey", "--source", "Bostan")
+        plan = self.command("workspace", "plan", *args)["plan"]
+        self.assertEqual(plan["sources"], ["Sera, Kuzey", "Bostan"])
+        preview = self.command("workspace", "provision", *args, "--dry-run")
+        self.assertEqual(preview["plan"], plan)
+        self.assertFalse(self.registry.exists())
+        result = self.command("workspace", "provision", *args)
+        self.assertCountEqual(result["workspace"]["sources"],
+                              ["Sera, Kuzey", "Bostan", "projects/lab", "notes/lab"])
 
     def test_plan_dry_run_and_provision(self):
         options = ('lab', '--name', 'Study Lab', '--kind', 'learning', '--rules', '- Daily study 30m.')

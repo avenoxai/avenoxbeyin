@@ -740,6 +740,8 @@ def ozet_yaz(a):
                 gorunen = t[:a.cevap_sinir]
                 out.append(f"[{saat}] ASISTAN: {gorunen}")
                 onceki = "" if CEKIRDEK_ISARETI in t else gorunen[-300:]
+        if not out:  # Yalnız geç yanıt var ve kullanıcı cevapları kapatmış.
+            continue
         oturum_say += 1
         satirlar.append(f"\n## Oturum {f.stem[:8]}\n" + "\n".join(out))
     not_yolu = not_ac(ruya, a.proje) if oturum_say else None  # yeni oturum yoksa not açılmaz

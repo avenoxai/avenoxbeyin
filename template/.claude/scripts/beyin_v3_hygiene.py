@@ -432,7 +432,7 @@ def file_over_cap(vault, path, cap=DEFAULT_CAP, state=None):
             or _index_excluded(state, vault)(relative)):
         return None
     try:
-        text = path.read_text(encoding='utf-8', errors='replace')
+        text = note_text(path.read_bytes())
     except (OSError, ValueError):
         return None
     if _grows_by_design(relative, text):

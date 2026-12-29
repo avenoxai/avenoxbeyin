@@ -433,7 +433,7 @@ def _create_locked(engine, request, expected, selections):
             # Replay cannot authorize an unconfirmed change waiting on another device.
             base = binding.get('base')
             try:
-                proposed = shown if isinstance(base, str) else _binding(shown)
+                proposed = _proposed(shown, base, value)
             except ValueError:
                 raise NoteConflict(UNCONFIRMED) from None
             if _json(proposed) not in (_json(base), _json(value)):

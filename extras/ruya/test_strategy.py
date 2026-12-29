@@ -146,6 +146,32 @@ class StrategyTests(unittest.TestCase):
         self.assertEqual(result["omitted_lessons"], 2)
         self.assertEqual(len(result["uncertain"]), 1)
 
+    def test_turkish_dotted_i_lesson_keeps_latest_evidence(self):
+        older = event("lesson", "2026-12-10", fact="ilk ölçümü tekrarla", source="old.md",
+                      target="knowledge/old.md", checked_source="knowledge/index.md",
+                      checked_at="2026-12-10", knowledge_match=False)
+        newer = older | dict(date="2026-12-12", fact="İlk ölçümü tekrarla", source="new.md",
+                             target="knowledge/new.md", checked_at="2026-12-13")
+        for events in ([older, newer], [newer, older]):
+            with self.subTest(first_date=events[0]["date"]):
+                result = report(dict(goals=[goal()], events=events))
+                self.assertEqual(result["lessons"], [dict(fact="İlk ölçümü tekrarla",
+                                 target="knowledge/new.md", ref="new.md · 2026-12-12",
+                                 date="2026-12-12", check="knowledge/index.md · 2026-12-13")])
+                self.assertEqual(result["omitted_lessons"], 0)
+
+    def test_turkish_dotted_i_duplicate_does_not_displace_another_lesson(self):
+        base = event("lesson", "2026-12-10", target="knowledge/concepts/a.md",
+                     checked_source="knowledge/index.md", checked_at="2026-12-16", knowledge_match=False)
+        facts = ["Sonucu kaydet", "Örneği doğrula", "Süreyi ölç", "Kaynağı belirt",
+                 "iş sırasını kaydet", "İş sırasını kaydet"]
+        events = [base | dict(date=f"2026-12-{day}", fact=fact)
+                  for day, fact in enumerate(facts, start=10)]
+        result = report(dict(goals=[goal()], events=events))
+        self.assertEqual([item["fact"] for item in result["lessons"]],
+                         ["İş sırasını kaydet", "Kaynağı belirt", "Süreyi ölç", "Örneği doğrula", "Sonucu kaydet"])
+        self.assertEqual(result["omitted_lessons"], 0)
+
     def test_explicit_input_screen(self):
         for key, value in (("source", "../secret.md"), ("source", "D:/tmp/data.md"),
                            ("target", "[[link]]"), ("target", "mail@example.org"),

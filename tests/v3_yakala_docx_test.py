@@ -200,6 +200,19 @@ class DocxContentTest(unittest.TestCase):
                 self.assertEqual(extract_docx(docx_bytes(body)),
                                  {'state': 'partial' if issues else 'ready', 'text': text, 'issues': issues})
 
+    def test_phonetic_guides_keep_only_the_base_text(self):
+        ruby = ('<w:ruby><w:rubyPr><w:rubyAlign w:val="center"/><w:hps w:val="10"/>'
+                '<w:hpsRaise w:val="20"/><w:hpsBaseText w:val="20"/><w:lid w:val="ja-JP"/></w:rubyPr>'
+                '<w:rt><w:r><w:t>とうきょう</w:t></w:r></w:rt>'
+                '<w:rubyBase><w:r><w:t>東</w:t></w:r><w:r><w:t>京</w:t></w:r></w:rubyBase></w:ruby>')
+        sentence = '<w:p><w:r><w:t>行先は</w:t>' + ruby + '<w:t>です。</w:t></w:r></w:p>'
+        cities = table(['Şehir', 'Adet'], ['Tokyo', '3']).replace('<w:t xml:space="preserve">Tokyo</w:t>', ruby)
+        for name, body, text in (('paragraph', sentence, '行先は東京です。'),
+                                 ('table cell', cities, 'Şehir | Adet\n東京 | 3')):
+            with self.subTest(name):
+                self.assertEqual(extract_docx(docx_bytes(body)),
+                                 {'state': 'partial', 'text': text, 'issues': ['unsupported_content']})
+
     def test_tracked_row_deletions_skip_only_the_deleted_rows(self):
         def tracked_row(row, change):
             return table(row).replace('<w:tr>', f'<w:tr><w:trPr><w:{change} w:id="1" w:author="Test"/></w:trPr>')

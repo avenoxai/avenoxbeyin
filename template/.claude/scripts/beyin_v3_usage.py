@@ -326,7 +326,7 @@ def record_feedback(state, target, verdict, *, session):
         if not targets:
             raise ValueError(left_out or "Bu oturumda geri bildirim verilebilecek bir not kaydı yok; "
                              "--session değerini doğrulayın.")
-        normalized = target.replace("\\", "/")
+        normalized = target.replace("\\", "/").removeprefix("./")  # a shell completes the path with it
         matches = [(note_id, source) for note_id, source in targets.items()
                    if note_id == target or source.replace("\\", "/") == normalized]
         if not matches:  # a decomposed (NFD) file name looks the same as the typed path
