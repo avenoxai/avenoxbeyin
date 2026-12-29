@@ -142,6 +142,37 @@ class CutoverTest(MigrationCase):
         self.assert_blocked('symlink')
         self.assertFalse((self.state / 'v2-preserved-state').exists())
 
+    def _link_dir(self, link, target):
+        link.parent.mkdir(parents=True, exist_ok=True)
+        if os.name == 'nt':
+            import _winapi
+            _winapi.CreateJunction(str(target), str(link))
+            self.addCleanup(lambda: link.rmdir() if os.path.lexists(link) else None)
+        else:
+            self.symlink(link, target, target_is_directory=True)
+
+    def test_legacy_state_and_vault_junction_or_symlink_never_escapes(self):
+        external = self.temp / 'external-junc'
+        external.mkdir()
+        (external / 'secret.json').write_text('{"secret": "PRIVATE"}', encoding='utf-8')
+        (external / 'outside.md').write_text('# Outside\n', encoding='utf-8')
+        # 1. Linked .claude/scripts/.state itself is rejected without copying.
+        legacy = self.root / '.claude/scripts/.state'
+        self._link_dir(legacy, external)
+        self.assert_blocked('legacy state symlink requires explicit reconciliation')
+        self.assertFalse((self.state / 'v2-preserved-state').exists())
+        legacy.rmdir() if os.name == 'nt' else legacy.unlink()
+        # 2. Vault-level and nested legacy-state links are skipped by _inventory.
+        legacy.mkdir(parents=True)
+        self._link_dir(self.root / 'ext-notes', external)
+        self._link_dir(legacy / 'sub', external)
+        sources, states = migrate._inventory(self.root)
+        self.assertNotIn('ext-notes/outside.md', sources)
+        self.assertNotIn('.claude/scripts/.state/sub/secret.json', states)
+        # 3. A linked prompt_count.*.lock directory is rejected as a symlink.
+        self._link_dir(legacy / PROMPT_LOCK, external)
+        self.assert_blocked('symlink')
+
     def install_manifest(self, content):
         self.state.mkdir(parents=True, exist_ok=True)
         (self.state / 'v3-install.json').write_text(content, encoding='utf-8')
