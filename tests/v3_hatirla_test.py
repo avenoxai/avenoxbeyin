@@ -637,6 +637,22 @@ class WindowCallbackTest(WindowCase):
         w = self.run_window(self.finish, refresh_status='kismen')
         self.assertIn('kısmen', w.label('Dizin güncelleniyor…').options['text'])
 
+    def test_refresh_search_error_does_not_leave_the_window_searching(self):
+        def script(w):
+            self.ask(w, 'rapor')
+            self.pending[0].join()  # index refresh finishes while the manual search is still running
+            timers, w.timers = w.timers, []
+            for handler, args in timers:
+                handler(*args)
+            with patch.object(hatirla, 'search', side_effect=OSError('okuma')):
+                self.finish(w)  # automatic search
+            self.finish(w)  # obsolete manual search
+            self.assertIn('Aranamadı', self.status(w))
+            w.key('<Return>')
+            self.finish(w)
+            self.assertEqual(self.listing.items, [hatirla.row_text(self.result('rapor'))])
+        self.run_window(script)
+
     def test_the_latest_query_wins_even_when_the_first_finishes_last(self):
         def script(w):
             self.finish(w)  # sync
