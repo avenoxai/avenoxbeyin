@@ -499,6 +499,12 @@ def plan_workspace(vault_root, workspace_id, kind="general", name=None, descript
     for folder in source_list + [default_project_dir, default_note_dir]:
         bindings.setdefault(_source_key(folder), folder)
 
+    # Preview the same ownership conflicts as provisioning. The writer
+    # still checks again under its lock before creating anything.
+    scopes, _ = _read_scopes(vault_root, write=True)
+    for folder in bindings.values():
+        _owner(scopes["folders"], folder, required=workspace_id)
+
     return {
         "workspace_id": workspace_id,
         "name": display_name,
