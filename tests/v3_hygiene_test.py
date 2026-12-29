@@ -125,6 +125,14 @@ class HygieneTest(HygieneCase):
         self.assertEqual([entry['source'] for entry in report['closed']], ['tasks/alt/bitti.md', 'tasks/alt/iptal.md'])
         self.assertEqual(before, {path: path.stat().st_mtime_ns for path in self.vault.rglob('*')}, 'report only, never a move')
 
+    def test_closed_task_limit_uses_exact_age_before_rounding(self):
+        for name, age in (('a', 31.25), ('z', 31.75), ('y', 31.75)):
+            self.note(f'tasks/{name}.md', '---\nstatus: done\n---\nBitti.\n', age)
+        report = hygiene.closed_tasks(self.vault, now=self.now, limit=2)
+        self.assertEqual(report['closed'], [{'source': 'tasks/y.md', 'days_old': 31},
+                                            {'source': 'tasks/z.md', 'days_old': 31}])
+        self.assertEqual((report['closed_count'], report['truncated']), (3, True))
+
     def test_only_old_tasks_closed_in_frontmatter_are_listed(self):
         self.assertEqual(hygiene.closed_tasks(self.vault)['closed_count'], 0)
         for name, status, days in (('Eski.MD', 'done', 40), ('yeni.md', 'done', 0), ('aktif.md', 'active', 90),
