@@ -75,3 +75,14 @@ Belirsizlikler: #3607 gelecekteki planı tamamen görünmez yapmaz; gerçek düz
 **#3629:** Node sürüm sorgusunun yanlış tanısını fark ettiğin için sağ ol. Komut hatası ile eski sürüm artık ayrı gösteriliyor.
 
 **#3651:** Farklı satır sonlarından kaynaklanan mesaj kaybını yakaladığın için teşekkürler. Yerel taslak ve mesaj akışında satır ayrımı doğrulandı.
+
+## 29 Aralık 06:00 UTC turu
+
+Main aynı: 2f6b73472d77e498c54d6acd76142bd68ed62602. İki yeni kapsam içi PR, ikisi de güvenlik sınırı davranışını değiştirdiği için ayrıldı. Sadece dosya kapsamı, başlık, head ve değişiklik boyutu kontrol edildi; kod birleştirme veya güvenlik açığı deneyi yok, test çalıştırılmadı. #3656 sürüm PR'ı yasak dosyalar içeriyor ve Echo kapsamında, diğer yeni PR'lar çekirdek kapsamı.
+
+- #3664 | bırak | 9fcec88d7ade496aa9cd2fbd9cb6bfb5b949ea11 | Silme onayı sınırının platforma bağlı komut yorumlamasını değiştiriyor. Bağımsız güvenlik ve yerel platform doğrulaması gerekli.
+- #3663 | bırak | 1a2a45a0edf05987b4a44a18889879c35506225a | Koruyucu komut filtresinin sarmalayıcı yorumlamasını değiştiriyor. Sıradan düşük riskli hata turuna alınmadı.
+
+**#3664:** Silme onayındaki bu ayrıntıyı fark ettiğin için teşekkürler. Onay sınırını etkilediği için ayrı güvenlik incelemesine ayırıyoruz.
+
+**#3663:** Koruma tarafındaki katkın için teşekkürler. Bu davranışı bağımsız incelemede değerlendirmek daha doğru olacak.
