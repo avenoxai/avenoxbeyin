@@ -1195,12 +1195,19 @@ def write_card(path, meta, body):
     return _atomic_text(path, _dump(meta, body, original))
 
 
-def _inbox_cards(folder, names=()):
+def _inbox_cards(folder, names=(), statuses=None):
     if not folder.is_dir():
         return
     for path in sorted(folder.glob('*.md')):
         if names and path.stem not in names and path.name not in names:
             continue
+        if statuses is not None:
+            try:
+                head_status = _card_head_status(_card_head(path))
+            except (OSError, ValueError):
+                continue
+            if head_status is not None and head_status not in statuses:
+                continue
         try:
             meta, body = read_card(path)
         except (OSError, ValueError):
@@ -1209,8 +1216,8 @@ def _inbox_cards(folder, names=()):
             yield {'path': path, 'id': path.stem, 'meta': meta, 'body': body}
 
 
-def cards(vault, state=None, folder=None):
-    return list(_inbox_cards(Path(folder) if folder else inbox(vault, state)))
+def cards(vault, state=None, folder=None, statuses=None):
+    return list(_inbox_cards(Path(folder) if folder else inbox(vault, state), statuses=statuses))
 
 
 def find_card(vault, card_id, state=None):
@@ -3021,8 +3028,9 @@ def _extracted_unicode(text):
 def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
     vault = Path(vault)
     found = tools()
+    wanted = {'bekliyor', 'hata', 'cikarildi'} if retry else {'bekliyor'}
     targets = [find_card(vault, cid, state) for cid in card_ids] if card_ids else \
-        [c for c in cards(vault, state) if c['meta'].get('durum') == 'bekliyor' or retry and (
+        [c for c in cards(vault, state, statuses=wanted) if c['meta'].get('durum') == 'bekliyor' or retry and (
             c['meta'].get('durum') == 'hata' or c['meta'].get('durum') == 'cikarildi' and _page_missing(c['meta']))]
     results = []
     for card in targets:

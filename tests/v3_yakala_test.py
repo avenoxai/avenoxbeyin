@@ -316,6 +316,18 @@ class YakalaUnitTest(YakalaCase):
         with self.assertRaises(ValueError):
             yakala.finish(self.vault, note['id'], ['knowledge/concepts/yok.md'])
 
+    def test_process_skips_full_read_for_finished_cards(self):
+        pending = yakala.capture(self.vault, text='Bekleyen not.')
+        for index in range(3):
+            done = yakala.capture(self.vault, text=f'Tamamlanan not {index}.')
+            path = self.vault / done['path']
+            meta, body = yakala.read_card(path)
+            yakala.write_card(path, dict(meta, durum='islendi'), body)
+        with patch.object(yakala, 'read_card', wraps=yakala.read_card) as read_spy:
+            processed = yakala.process(self.vault)
+        self.assertEqual([item['id'] for item in processed['kartlar']], [pending['id']])
+        self.assertEqual(read_spy.call_count, 1)
+
     def test_web_clipper_body_keeps_page_headings_and_card_sections(self):
         article = ('Giriş paragrafı. ' * 15 + '\n\n## Kurulum\n\nİlk adım.\n\n```md\n## kod içinde başlık\n```\n\n'
                    'Setext başlık\n=============\n\n# Tek diyez\n\n## Kaynaklar ve Şifre Arşivi\n\nSon cümle.')
