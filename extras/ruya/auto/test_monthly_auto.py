@@ -131,6 +131,24 @@ class Monthly(TestCase):
         self.assertEqual(info["sent"]+info["over_budget"],len(snippets))
         self.assertGreater(info["over_budget"],0)
 
+    def test_last_note_at_the_input_limit(self):
+        notes = [note(1, "sera", END, 'Ölçüm "tamam".'), note(2, "batı", END, "Yeni kayıt.")]
+        ask = Mock(return_value=EMPTY)
+        auto.build(notes, END, ask)
+        complete = ask.call_args.args[0]
+        for spare, sent in ((0, 2), (-1, 1)):
+            limit = len(complete) + spare
+            with self.subTest(limit=limit), patch.object(auto, "MAX_INPUT", limit):
+                info = {}
+                ask.reset_mock()
+                auto.build(notes, END, ask, diagnostics=info)
+                prompt = ask.call_args.args[0]
+                self.assertEqual((info["sent"], info["over_budget"]), (sent, 2 - sent))
+                self.assertEqual(len(json.loads(prompt.splitlines()[-1])), sent)
+                self.assertLessEqual(len(prompt), limit)
+                if not spare:
+                    self.assertEqual(prompt, complete)
+
     def test_model_failure_visible(self):
         with self.assertRaises(ValueError):
             auto.build(data(),END,Mock(return_value={"goals":[]}))
