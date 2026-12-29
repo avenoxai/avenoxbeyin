@@ -626,9 +626,11 @@ class DailySummaryTest(InstalledVault):
                                              '### iş takibi\n**Next:** ışığı aç\n')
         self.task('BODY CLOSED MARKER', body='Status: BİTTİ')
         self.seed('tasks/elle.md', '# HAND WRITTEN DONE\n**Durum:** Tamamlandı (24.12.2026)\n')
+        self.seed('tasks/ay.md', '# MONTH NAME DONE\nDurum: Bitti, 24 Aralık 2026\n')
         self.task('REOPENED', 'due_at: 2026-01-05', body='**Durum:** Tamamlandı')
         self.seed('tasks/bolum.md', '# TWO PARTS\n## Banyo\nDurum: Bitti\n## Mutfak\nDurum: Fayans bekleniyor\n')
         self.seed('tasks/cumle.md', '# SENTENCE\nDurum: eski vana sızdırıyor\n')
+        self.seed('tasks/gelecek.md', '# DATED SENTENCE\nDurum: Fayans 24 Aralık 2026 gelecek\n')
         self.task('RETIRED MARKER', status='superseded')
         self.task('KAPALI ISARETI', status='kapalı')
         for name, indent in (('three', '    '), ('four', '\t')):
@@ -636,10 +638,10 @@ class DailySummaryTest(InstalledVault):
                       body=f'Şablonda şu satır olacak:\n\n{indent}status: done\n\nDaha yapılmadı.')
         text = self.human()
         self.assertIn('EXAMPLE three', text)
-        for wanted in ('EXAMPLE four', 'REOPENED', 'TWO PARTS', 'SENTENCE'):
+        for wanted in ('EXAMPLE four', 'REOPENED', 'TWO PARTS', 'SENTENCE', 'DATED SENTENCE'):
             self.assertIn(wanted, text)
         self.assertEqual(text.count('sıradaki adım'), 1, text)
-        for closed in ('BODY CLOSED MARKER', 'HAND WRITTEN DONE', 'RETIRED MARKER', 'KAPALI ISARETI'):
+        for closed in ('BODY CLOSED MARKER', 'HAND WRITTEN DONE', 'MONTH NAME DONE', 'RETIRED MARKER', 'KAPALI ISARETI'):
             self.assertNotIn(closed, text)
 
     def test_open_work_lines_reach_the_summary(self):

@@ -322,6 +322,7 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
     try:
         from beyin_v3 import (CLOSED_TASK_STATUSES, RETIRED_STATUSES, _marker, _status_word, _trusted_record,
                               effective_visibility, iso_date_text)
+        from beyin_v3_compact import DATE
         from beyin_v3_hygiene import fold
         from beyin_v3_index import turkish_order
         from beyin_v3_lint import is_moc
@@ -368,7 +369,8 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
         if any(match[1].lower() == 'status' and _status_word({'status': match[2]}) in closed_statuses for match in said):
             continue
         # `Durum:` also opens a sentence or a section, and a reopened task may keep its old line.
-        said = [re.findall(r'[^\W\d_]+', _marker(match[2])) for match in said if match[1].lower() == 'durum']
+        # The month of `(24 Aralık 2026)` is no second word.
+        said = [re.findall(r'[^\W\d_]+', _marker(DATE.sub(' ', match[2]))) for match in said if match[1].lower() == 'durum']
         if _status_word(dict(record, kind='task')) in ('', 'open') and said and all(
                 len(words) == 1 and words[0] in closed_statuses for words in said):
             continue
