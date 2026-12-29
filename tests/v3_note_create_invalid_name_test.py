@@ -119,6 +119,26 @@ class PortableNameTest(unittest.TestCase):
                 self.assertEqual((code, edited['status']), (0, 'written'))
                 self.assertEqual(path.read_text(encoding='utf-8'), 'Ad güncellendi.\n')
 
+    def test_a_name_from_macos_is_found_as_it_is_typed(self):
+        # Finder stores ş as two characters; an agent types one. Linux and Windows see two different names.
+        typed = 'knowledge/Çalışma/Sipariş.md'
+        stored = self.vault / nfd(typed)
+        stored.parent.mkdir(parents=True)
+        stored.write_bytes('Zeytin alınacak.\n'.encode())
+        self.assertEqual(self.engine.sync()['status'], 'succeeded')
+        read, code = self.invoke('note-read', None, typed)
+        self.assertEqual((code, read['source'], read['content']), (0, nfd(typed), 'Zeytin alınacak.\n'))
+        edited, code = self.invoke('note-edit', {'source': typed, 'expected_sha256': read['sha256'],
+                                                 'edits': [{'old': 'Zeytin', 'new': 'Peynir'}]})
+        self.assertEqual((code, edited['source'], stored.read_bytes()), (0, nfd(typed), 'Peynir alınacak.\n'.encode()))
+        self.engine.receipt('siparis', 'Liste düzeltildi', [typed], 'claude')
+        self.assertEqual([path.name for path in stored.parent.iterdir()], [nfd('Sipariş.md')])
+        # A note that is really missing stays missing.
+        for missing in ('knowledge/Çalışma/Şişe.md', typed + '/Şişe.md'):
+            with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, 'source missing'):
+                self.assertFalse(self.invoke('note-read', None, missing)[0]['exists'])
+                self.engine.receipt('sise', 'Yok', [missing], 'claude')
+
     def test_another_unicode_form_of_an_existing_name_is_never_added(self):
         folder, tasks = 'knowledge/Çalışma', 'tasks/Çalışma'
         note = 'knowledge/Özet.md'

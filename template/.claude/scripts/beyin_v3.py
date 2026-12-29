@@ -1874,6 +1874,20 @@ def stored_record(payload):
     return record
 
 
+def _other_unicode_form(root, relative):
+    """The stored path that differs from `relative` only in its Unicode form, else None. A name from macOS can
+    hold `ş` as two characters; a person or an agent types one, and only macOS opens the file for both."""
+    found = root
+    try:
+        for part in relative.split("/"):
+            form = unicodedata.normalize("NFC", part)
+            name, = (name for name in os.listdir(found) if unicodedata.normalize("NFC", name) == form)
+            found = found / name
+    except (OSError, ValueError):  # no such folder; no such name, or two that look the same
+        return None
+    return found.relative_to(root).as_posix()
+
+
 class MemoryStore:
     def __init__(self, state_dir, vault_root, read_only=False, busy_timeout=10):
         self.read_only = bool(read_only)
@@ -2048,6 +2062,9 @@ class MemoryStore:
         if target is None:
             target = path.resolve()
         if not target.is_relative_to(self.vault_root) or not target.is_file():
+            stored = None if relative.isascii() else _other_unicode_form(self.vault_root, relative)
+            if stored not in (None, relative):  # the same name again: a folder, or a link out of the vault
+                return self._source(stored)
             raise ValueError("source missing or outside vault")
         if inside_nested_checkout(self.vault_root, target):
             raise ValueError("source belongs to a nested Git repository")
