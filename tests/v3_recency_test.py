@@ -60,5 +60,25 @@ class RecencyAliasTest(VaultCase):
         self.assertNotIn('updated_at', metadata)
         self.assertEqual(body, BODY)
 
+    def test_invalid_calendar_iso_dates_are_rejected_and_fall_through_to_valid_alias(self):
+        import beyin_v3 as runtime
+        for invalid in ('2026-02-30', '2026-13-45', '2026-00-00', '2026-02-30T10:00:00Z'):
+            self.assertIsNone(runtime.iso_date_text(invalid), invalid)
+        for valid, expected in (('2026-02-28', '2026-02-28'),
+                                ('2026-12-31T10:30:00Z', '2026-12-31T10:30:00Z'),
+                                ('2026/02/28', '2026-02-28'),
+                                ('28.02.2026', '2026-02-28')):
+            self.assertEqual(runtime.iso_date_text(valid), expected, valid)
+        self.write('notes/bad-alias.md', 'id: bad-alias\nproject: nebula\nupdated: 2026-13-45\nmodified: 2026-02-28')
+        self.write('notes/only-bad.md', 'id: only-bad\nproject: nebula\nupdated: 2026-02-30')
+        self.write('notes/newer.md', 'id: newer\nproject: nebula\nupdated_at: 2026-06-15')
+        ranked = self.ranked()
+        self.assertEqual([r['id'] for r in ranked][:2], ['newer', 'bad-alias'])
+        by_id = {r['id']: r for r in ranked}
+        self.assertEqual(by_id['bad-alias']['updated_at'], '2026-02-28')
+        self.assertNotIn('updated_at', by_id['only-bad'])
+        self.assertTrue(runtime.is_task_form({'source': '📋 Templates/Görev.md', 'kind': 'task', 'due': '2026-00-00'}))
+        self.assertFalse(runtime.is_task_form({'source': '📋 Templates/Görev.md', 'kind': 'task', 'due': '2026-06-15'}))
+
 if __name__ == '__main__':
     unittest.main()

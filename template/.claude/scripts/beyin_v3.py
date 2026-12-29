@@ -636,7 +636,13 @@ def iso_date_text(value):
         except ValueError:
             return None
         text = f"{parts[0]}-{parts[1]:0>2}-{parts[2]:0>2}{parts[3]}"
-    return text if re.match(r"^\d{4}-\d{2}-\d{2}", text) else None
+    if not re.match(r"^\d{4}-\d{2}-\d{2}", text):
+        return None
+    try:
+        date.fromisoformat(text[:10])
+    except ValueError:
+        return None
+    return text
 
 
 def unread_due_date(record):
