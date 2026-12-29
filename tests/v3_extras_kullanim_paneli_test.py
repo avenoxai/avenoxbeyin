@@ -363,7 +363,7 @@ class PanelCommandTest(PanelCase):
         self.assertIn(f'{store} olmayan bir dosyaya bağlantı', out['mesaj'])
 
     def test_deeply_nested_state_counts_as_malformed(self):
-        deep = '{"a":' * 60000 + '1' + '}' * 60000
+        deep = '{"a":' * 200000 + '1' + '}' * 200000
         for path in (self.state / 'jev-calls.jsonl', panel._running_path(self.state)):
             path.parent.mkdir(exist_ok=True)
             path.write_text(deep, encoding='utf-8')

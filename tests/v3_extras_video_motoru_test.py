@@ -40,7 +40,7 @@ def check_pipe(test, script, code, *args, error=False, **options):
 def broken_json(test, path, check, *extra):
     """Every reader must identify the bad file without echoing or overwriting its contents."""
     cases = (b"", b'{"a": 1,\n"gizli-metin', '{"a":"gizli-metin ş"}'.encode("cp1254"),
-             b'{"a":' * 60000 + b'1' + b'}' * 60000, *extra, None)
+             b'{"a":' * 200000 + b'1' + b'}' * 200000, *extra, None)
     for data in cases:
         with test.subTest(path=path.name, data=data and data[:40]):
             path.mkdir() if data is None else path.write_bytes(data)

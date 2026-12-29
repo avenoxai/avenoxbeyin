@@ -298,7 +298,7 @@ class KanitDenetcisiTest(unittest.TestCase):
                             (b'{"kurallar": [{"ad": "a", "kanit": "b", "niyet": ["("]}]}', 'deseni'),
                             (b'{"kurallar": [{"ad": "a", "kanit": "b", "niyet": "gizli"}]}', "a: 'niyet' ve 'haric' desen listesi"),
                             (b'{"kurallar": [{"ad": "a", "kanit": "b", "niyet": ["x"], "haric": "gizli"}]}', "a: 'niyet' ve 'haric' desen listesi"),
-                            (b'{"a":' * 60000 + b'1' + b'}' * 60000, 'çok derin'), (None, 'klasör')):
+                            (b'{"a":' * 200000 + b'1' + b'}' * 200000, 'çok derin'), (None, 'klasör')):
             with self.subTest(neden):
                 if veri is None:
                     self.kurallar.unlink()

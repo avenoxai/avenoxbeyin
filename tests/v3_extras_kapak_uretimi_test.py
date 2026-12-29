@@ -336,7 +336,7 @@ class JobsTest(Base):
         self.assertIn("bir dosya değil, klasör", run_main(argv)[2])
 
     def test_deeply_nested_json_and_a_manifest_folder_do_not_trace_back(self):
-        deep = '{"a":' * 60000 + "1" + "}" * 60000
+        deep = '{"a":' * 200000 + "1" + "}" * 200000
         out, jobs = self.folder("o"), self.tmp / "jobs.jsonl"
         jobs.write_text(deep, encoding="utf-8")
         argv = ["api", "--jobs", str(jobs), "--out", str(out)]
