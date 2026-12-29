@@ -497,7 +497,6 @@ def pool(store, eligible, statuses=None, exclude=DEFAULT_EXCLUDE, superseded=Non
     return result
 
 
-_NOTE_NAME = re.compile(r"(?:(?:bana|şu|lütfen|peki)\s+)*(\S.*?)(?:\.md)?\s+(?:notum?(?:n?[ua]|n?dan?)?|dosyas[ıi](?:n(?:[ıia]|dan?))?)((?:\s+\w+)*)", re.I)
 _REQUEST_WORDS = frozenset("""
     notu notum notunu notumu notuna notuma notunda notumda notundan notumdan dosyasına dosyasında dosyasından
     tamam peki ya olur evet lütfen teşekkürler şimdi sonra yine tekrar bir biraz daha
@@ -513,18 +512,16 @@ _CASE_SUFFIX = frozenset('i ı u ü yi yı yu yü ni nı nu nü a e ya ye na ne 
                          'deki daki teki taki ndeki ndaki'.split())
 
 
+# "İzmir'deki notu aç" asks for İzmir, "Ali'nin Yeri notunu aç" for the whole name.
+_NOTE_NAME = re.compile(r"(?:(?:bana|şu|lütfen|peki)\s+)*(\S.*?)(?:['’](?:" + "|".join(_CASE_SUFFIX) + r"))?(?:\.md)?\s+(?:notum?(?:n?[ua]|n?dan?)?|dosyas[ıi](?:n(?:[ıia]|dan?))?)((?:\s+\w+)*)", re.I)
+
+
 def note_name(query):
     found = _NOTE_NAME.fullmatch(unicodedata.normalize('NFC', query[:200]).strip().rstrip('.?!…'))
     # GETİR and KISACA, GETIR and BIR: every i counts as the same letter.
     asked, known = (set(words.replace('İ', 'i').replace('ı', 'i').lower().split())
                     for words in (found[2] if found else '', ' '.join(_REQUEST_WORDS)))
-    if not (found and asked <= known):
-        return None
-    name = found[1]
-    base, mark, suffix = name.replace('’', "'").partition("'")
-    if mark and len(base) >= 2 and suffix.replace('İ', 'i').lower() in _CASE_SUFFIX:
-        return base
-    return name
+    return found[1] if found and asked <= known else None
 
 
 def _requested_name(query):

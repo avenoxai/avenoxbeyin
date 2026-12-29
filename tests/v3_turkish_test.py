@@ -493,6 +493,8 @@ class TypoToleranceTest(VaultTestCase):
         self.assertEqual(note_name("İzmir'deki notu aç"), "İzmir")
         self.assertEqual(note_name("Kira'nın notuna bak"), "Kira")
         self.assertEqual(note_name("O'Connor notuna bak"), "O'Connor")
+        self.assertEqual(note_name("O'Connor'ın notuna bak"), "O'Connor")
+        self.assertEqual(note_name("Ali'nin Yeri notunu aç"), "Ali'nin Yeri")
         self.ingest('izmir', 'Şube adresi güncellendi.', 'knowledge/Izmir.md', title='İzmir')
         self.ingest('other', 'Başka bir şehir kaydı.', 'knowledge/Diger.md', title='Diğer')
         self.answers('izmir', "İzmir'deki notu aç", "İzmir'in notunu getir")
