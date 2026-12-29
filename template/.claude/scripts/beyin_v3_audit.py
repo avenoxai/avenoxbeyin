@@ -301,11 +301,36 @@ def _capture_url(meta: dict) -> str | None:
     return canonical(str(meta.get('url') or '').strip()).partition('?')[0] or None
 
 
-def _candidate(path: Path, rel_path: str, meta: dict, body: str) -> dict:
+def _secret_filter(vault: Path, state: Path | None):
+    """Mask note text before tokenizing when secret_filter is on; invalid preferences fail closed."""
+    try:
+        from beyin_v3_preferences import read as read_preferences
+        if not read_preferences(vault)['secret_filter']:
+            return None
+    except (ImportError, OSError, ValueError):
+        pass  # invalid preferences fail closed
+    from beyin_v3_secrets import redact
+    target_state = state or vault
+    redact('', target_state, preserve_status=True)  # damaged secret-patterns.txt fails closed up front
+
+    def mask(text: str) -> str:
+        if not text:
+            return text
+        redacted, count = redact(text, target_state, preserve_status=True)
+        return redacted.replace('[REDACTED]', ' ') if count else redacted
+
+    return mask
+
+
+def _candidate(path: Path, rel_path: str, meta: dict, body: str, mask=None) -> dict:
+    if mask is not None:
+        body = mask(body)
     explicit_title = str(meta.get('title') or '').strip()
+    if explicit_title and mask is not None:
+        explicit_title = mask(explicit_title)
     if not explicit_title:
         explicit_title = _heading_title(body.splitlines(), level=1)
-    title = explicit_title or path.stem
+    title = explicit_title or (mask(path.stem) if mask is not None else path.stem)
     created_ts = next((stamp for key in ('created', 'created_at', 'date', 'tarih')
                        if (stamp := parse_date_to_timestamp(meta.get(key))) is not None), None)
     # The core's recency keys: Obsidian templates date a change as `updated`, not `updated_at`.
@@ -381,6 +406,7 @@ def scan_audit_candidates(vault: Path, state: Path | None = None) -> list[dict]:
     vault = Path(vault).resolve()
     candidates = []
     is_index_excluded = _index_excluded_predicate(state, vault)
+    mask = _secret_filter(vault, state)
 
     for root_str, dirs, files in os.walk(vault, onerror=_scan_error):
         root_path = Path(root_str)
@@ -402,7 +428,7 @@ def scan_audit_candidates(vault: Path, state: Path | None = None) -> list[dict]:
             checked = _auditable(full_path, rel_path)
             if checked is None:
                 continue
-            candidates.append(_candidate(full_path, rel_path, *checked))
+            candidates.append(_candidate(full_path, rel_path, *checked, mask=mask))
 
     return candidates
 
@@ -630,7 +656,7 @@ def audit_memory(
             checked = _auditable(given, target_rel)
             if checked is None:
                 raise ValueError("audit target is private, untrusted, retired, generated, a symlink or unreadable")
-            target_candidate = _candidate(target_path, target_rel, *checked)
+            target_candidate = _candidate(target_path, target_rel, *checked, mask=_secret_filter(vault, state))
 
     # A note another trusted note supersedes is history for every read route. The core resolver
     # matches record ids, vault paths with or without .md, [[links]] and unique file names.

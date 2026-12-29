@@ -698,6 +698,39 @@ class MemoryAuditorTest(unittest.TestCase):
         self.assertEqual((report['pairs_compared'], report['findings']), (count * (count - 1) // 2, []))
         self.assertLess(tracemalloc.get_traced_memory()[1], 3_000_000)
 
+    def test_secrets_are_masked_before_tokenizing_when_secret_filter_is_on(self):
+        key_gh = 'gh' + 'p_' + 'A1b2' * 9
+        key_aws = 'AKIA' + 'IOSFODNN7EXAMPLE'
+        custom = 'Zx9CorpSecretLiteral99'
+        (self.state / 'secret-patterns.txt').write_text(custom + '\n', encoding='utf-8')
+        (self.knowledge / 'deploy-1.md').write_text(
+            f'---\ntitle: Deploy {key_aws}\nupdated_at: 2026-09-01\n---\n{self.SHARED}anahtar: {key_aws}\n',
+            encoding='utf-8')
+        (self.knowledge / 'deploy-2.md').write_text(
+            f'---\ntitle: Deploy {key_gh}\nupdated_at: 2026-10-01\n---\n{self.SHARED}token: {key_gh} {custom} canarykelime\n',
+            encoding='utf-8')
+        # Negative control: with secret_filter off (default), raw terms remain unchanged.
+        off_report = self.audit(min_shared=3)
+        self.assertIn(key_gh[4:].lower(), json.dumps(off_report))
+
+        (self.vault / '.beyin-preferences.json').write_text('{"secret_filter": true}', encoding='utf-8')
+        report = self.audit(min_shared=3)
+        dumped = json.dumps(report) + audit_module.format_audit_human(report)
+        self.assertEqual(len(report['findings']), 1)
+        for leaked in (key_gh[4:].lower(), key_aws.lower(), custom.lower(), 'redacted'):
+            self.assertNotIn(leaked, dumped.lower())
+        self.assertIn('canarykel', dumped.lower())
+        # Target-file path outside regular scan folders (daily/) must mask secrets too.
+        daily = self.vault / 'daily' / '2026-10-02.md'
+        daily.parent.mkdir(parents=True, exist_ok=True)
+        daily.write_text(f'---\nupdated_at: 2026-10-02\n---\n{self.SHARED}token: {key_gh}\n', encoding='utf-8')
+        target_report = self.audit(target_file='daily/2026-10-02.md', min_shared=3)
+        self.assertNotIn(key_gh[4:].lower(), json.dumps(target_report).lower())
+        # Damaged secret-patterns.txt fails closed instead of exposing unmasked secrets.
+        (self.state / 'secret-patterns.txt').write_text('abc\n', encoding='utf-8')
+        with self.assertRaises(ValueError):
+            self.audit(min_shared=3)
+
 
 if __name__ == '__main__':
     unittest.main()
