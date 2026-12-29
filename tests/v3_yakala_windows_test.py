@@ -16,6 +16,7 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
+from v3_in_process import run_here
 from v3_package_helpers import ScratchDirectory, inherited_env, snapshot
 from v3_yakala_window_helpers import listen, read_packet, seen
 from v3_yakala_helpers import SCRIPTS, WINDOWS, InstalledCase, YakalaCase, yakala
@@ -33,11 +34,16 @@ def wait_until(check, seconds=30.0):
     return bool(check())
 
 class ConsoleOutputTest(InstalledCase):
+    def _entry_here(self, *args):
+        res = run_here(self.vault / 'beyin.py', ['yakala', *args], self.vault, self.env)
+        self.assertEqual(res.returncode, 0, res.stderr.decode('utf-8', errors='replace'))
+        return json.loads(res.stdout.decode('utf-8'))
+
     def test_installed_json_round_trip_on_legacy_and_utf8_streams(self):
         note = 'Şifre ve Müşteri Arşiv notu, Iğdır'
         self.env['PYTHONIOENCODING'] = 'cp1254'
-        self.assertEqual(self.entry('kur', '--kisayol-yok')['klasor'], INBOX)
-        added = self.entry('ekle', '--metin', note)
+        self.assertEqual(self._entry_here('kur', '--kisayol-yok')['klasor'], INBOX)
+        added = self._entry_here('ekle', '--metin', note)
         self.assertTrue((self.vault / added['path']).is_file())
         # Inspect bytes before decoding. A failed response after a successful save risks a duplicate.
         for encoding in ('cp1252', 'utf-8'):
@@ -48,11 +54,11 @@ class ConsoleOutputTest(InstalledCase):
             listing = json.loads(result.stdout)
             self.assertEqual(listing['bekleyen'], 1)
             self.assertEqual([row['baslik'] for row in listing['kartlar']], [note])
-        row, = self.entry('isle', '--ses-yok')['kartlar']
+        row, = self._entry_here('isle', '--ses-yok')['kartlar']
         self.assertEqual((row['id'], row['durum']), (added['id'], 'cikarildi'))
         self.assertTrue(row['ham'].startswith(INBOX + '/.ham/'))
         before = snapshot(self.vault), snapshot(self.state)
-        self.assertEqual(self.entry('durum')['klasor'], INBOX)
+        self.assertEqual(self._entry_here('durum')['klasor'], INBOX)
         self.assertEqual((snapshot(self.vault), snapshot(self.state)), before)
 
 class TerminalTest(YakalaCase):
@@ -857,6 +863,11 @@ class WindowsListenerTest(unittest.TestCase):
 
 @unittest.skipUnless(WINDOWS, 'real Win32: `kur`, `durum` and `kaldir` with the listener')
 class WindowsInstalledTest(InstalledCase):
+    def entry(self, *args, reply=''):
+        res = run_here(self.vault / 'beyin.py', ['yakala', *args], self.vault, self.env)
+        self.assertEqual(res.returncode, 0, res.stderr.decode('utf-8', errors='replace'))
+        return json.loads(res.stdout.decode('utf-8'))
+
     def setUp(self):
         super().setUp()
         self.appdata = Path(self.env['APPDATA']).resolve()

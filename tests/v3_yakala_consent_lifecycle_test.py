@@ -6,6 +6,7 @@ import tempfile
 import unittest
 import zipfile
 
+from v3_in_process import run_here
 from v3_package_helpers import build_package, inherited_env, isolated_env
 
 # Load the installed module in a fresh process, not the checkout's imported module.
@@ -54,6 +55,13 @@ class ConsentPackageLifecycleTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 return result.stdout
 
+            def run_script(script, *args):
+                result = run_here(script, list(args), root, env)
+                out = result.stdout.decode('utf-8', errors='replace')
+                err = result.stderr.decode('utf-8', errors='replace')
+                self.assertEqual(result.returncode, 0, out + err)
+                return out
+
             old = build_package(root / 'old.zip', '3.0.0', env)
             new = build_package(root / 'new.zip', '3.0.1', env)
             unpacked = root / 'package'
@@ -61,7 +69,7 @@ class ConsentPackageLifecycleTest(unittest.TestCase):
                 package.extractall(unpacked)
             vault, state = root / 'Synthetic Vault', root / 'state'
             vault.mkdir()
-            run(unpacked / 'scripts/install_v3.py', '--vault', vault, '--state', state, '--version', '3.0.0')
+            run_script(unpacked / 'scripts/install_v3.py', '--vault', vault, '--state', state, '--version', '3.0.0')
             runtime = vault / '.claude/scripts'
             approval = state / 'yakala/defuddle-approval.json'
             run('-c', PROBE, runtime, state, 'approve')
@@ -74,7 +82,7 @@ class ConsentPackageLifecycleTest(unittest.TestCase):
                     (('update', '--package', new), 'updated', '3.0.1'),
                     (('rollback',), 'rolled_back', '3.0.0')):
                 with self.subTest(operation=arguments[0]):
-                    result = json.loads(run(vault / 'beyin.py', *arguments))
+                    result = json.loads(run_script(vault / 'beyin.py', *arguments))
                     self.assertEqual(result['status'], status)
                     self.assertEqual((vault / '.beyin-version').read_text().strip(), version)
                     self.assertEqual(approval.read_bytes(), saved)

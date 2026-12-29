@@ -7,6 +7,7 @@ import sys
 import unittest
 from unittest.mock import patch
 
+from v3_in_process import run_here
 from v3_yakala_helpers import ROOT, InstalledCase, YakalaCase, yakala
 import beyin_v3_yakala_notice as reader
 with patch.object(sys, 'path', [str(ROOT / 'scripts'), *sys.path]):
@@ -79,7 +80,12 @@ class YakalaNoticeInstalledHookTest(InstalledCase):
         folder.mkdir(parents=True)
         (folder / 'kart.md').write_text('---\ntur: yakala\ndurum: bekliyor\n---\n', encoding='utf-8')
         for event in ('s1-1', 's1-2'):
-            context = json.loads(self.session_start(event))['hookSpecificOutput']['additionalContext']
+            payload = {'hook_event_name': 'SessionStart', 'session_id': 's1', 'event_id': event, 'cwd': str(self.vault)}
+            res = run_here(self.vault / '.claude/scripts/beyin_v3_hook.py',
+                           ['--vault', self.vault, '--state', self.state, '--harness', 'claude'],
+                           self.vault, self.env, payload=payload)
+            self.assertEqual(res.returncode, 0, res.stderr.decode('utf-8', errors='replace'))
+            context = json.loads(res.stdout)['hookSpecificOutput']['additionalContext']
             self.assertIn('Yakalanan 1 kaynak bekliyor (\U0001f4e5 000-Inbox/Yakala).', context)
             helper.unlink(missing_ok=True)  # a mixed install (helper missing) falls back to the standalone module
 

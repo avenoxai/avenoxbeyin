@@ -20,6 +20,7 @@ import unicodedata
 import unittest
 from unittest.mock import MagicMock, Mock, patch
 
+from v3_in_process import run_here
 from v3_yakala_pano_gizli_test import linux_clipboard
 from v3_package_helpers import ScratchDirectory, clean_environ
 from v3_yakala_helpers import (NO_TOOLS, SCRIPTS, InstalledCase, YakalaCase, approved_test_state, fake_dns,
@@ -1183,6 +1184,19 @@ class YakalaBrokenSubtitleTest(unittest.TestCase):
         self.assertTrue(yakala.bozuk_altyazi(self.transcript([ENGLISH, TURKISH] * 3, step=20), 600))
 
 class YakalaInstalledTest(InstalledCase):
+    def _here(self, script, args, payload=None):
+        res = run_here(self.vault / script, list(map(str, args)), self.vault, self.env, payload=payload)
+        self.assertEqual(res.returncode, 0, res.stderr.decode('utf-8', errors='replace'))
+        return res.stdout.decode('utf-8')
+
+    def entry(self, *args, reply=''):
+        return json.loads(self._here('beyin.py', ('yakala', *args)))
+
+    def session_start(self, event='s1-1'):
+        payload = {'hook_event_name': 'SessionStart', 'session_id': 's1', 'event_id': event, 'cwd': str(self.vault)}
+        return self._here('.claude/scripts/beyin_v3_hook.py',
+                          ['--vault', self.vault, '--state', self.state, '--harness', 'claude'], payload=payload)
+
     def test_reprocess_hint_runs_only_the_named_card(self):
         with patch.object(yakala, 'os') as windows:
             windows.name = 'nt'

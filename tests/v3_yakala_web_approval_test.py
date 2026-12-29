@@ -10,7 +10,8 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
-from v3_package_helpers import inherited_env
+from v3_in_process import run_here
+from v3_package_helpers import build_package, inherited_env
 from v3_yakala_helpers import NO_TOOLS, ROOT, TerminalInput, YakalaCase, fake_dns, yakala
 
 ARTICLE = 'Synthetic article text with no external data. ' * 8
@@ -68,11 +69,12 @@ class WebApprovalTest(YakalaCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             return json.loads(result.stdout), result.stderr
 
-        package = self.root / 'candidate.zip'
-        run(ROOT / 'scripts/build_v3_release.py', '--version', '3.1.1', '--output', package)
+        package = build_package(self.root / 'candidate.zip', '3.1.1', env)
         with zipfile.ZipFile(package) as archive:
             archive.extractall(self.root / 'package')
-        run(self.root / 'package/scripts/install_v3.py', '--vault', self.vault, '--state', self.state)
+        res = run_here(self.root / 'package/scripts/install_v3.py', ['--vault', self.vault, '--state', self.state],
+                       self.vault, env)
+        self.assertEqual(res.returncode, 0, res.stderr.decode('utf-8', errors='replace'))
         fixtures = self.root / 'fixtures'
         fixtures.mkdir()
         calls = fixtures / 'calls.jsonl'
