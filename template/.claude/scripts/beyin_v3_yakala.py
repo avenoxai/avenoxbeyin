@@ -1230,9 +1230,10 @@ def _confined_folder(vault, folder):
     return Path(folder)
 
 
-def _new_file(path):
+def _new_file(path, mode=0o666):
+    """Create, never replace; a planted link is not followed."""
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
-    return os.fdopen(os.open(str(path), flags, 0o666), 'wb')
+    return os.fdopen(os.open(str(path), flags, mode), 'wb')
 
 
 def _local_only(vault, folder):
@@ -1799,18 +1800,23 @@ def tools():
             'pdftotext': _which('pdftotext'), 'ffmpeg': _which('ffmpeg')}
 
 
+def _switch_file(path):
+    """A small settings file of schema 1; {} when it is missing, damaged, too large or not a regular file."""
+    try:
+        raw = _card_bytes(path, 4096)
+        data = json.loads(raw.decode('utf-8')) if len(raw) <= 4096 else None
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return data if isinstance(data, dict) and type(data.get('schema')) is int and data['schema'] == 1 else {}
+
+
 def _defuddle_approval_path(state):
     return Path(state) / 'yakala' / 'defuddle-approval.json'
 
 
 def _defuddle_approval_granted(state):
-    try:
-        raw = _card_bytes(_defuddle_approval_path(state), 4096)
-        data = json.loads(raw.decode('utf-8')) if len(raw) <= 4096 else None
-        return (isinstance(data, dict) and type(data.get('schema')) is int and data['schema'] == 1
-                and data.get('approved') is True and data.get('version') == DEFUDDLE)
-    except (OSError, ValueError, RecursionError):
-        return False
+    data = _switch_file(_defuddle_approval_path(state))
+    return data.get('approved') is True and data.get('version') == DEFUDDLE
 
 
 def _grant_defuddle_approval(state):
@@ -3141,31 +3147,38 @@ def _objc():
     return objc, send
 
 
-def mac_frontmost():
-    import ctypes
-    pool = None
+@contextmanager
+def _autorelease():
+    """`_objc()` with a pool for the temporary objects of this read."""
+    objc, send = _objc()
+    pool = send(send(objc.objc_getClass(b'NSAutoreleasePool'), b'alloc'), b'init')
     try:
-        objc, send = _objc()
-        pool = send(send(objc.objc_getClass(b'NSAutoreleasePool'), b'alloc'), b'init')
-        workspace = send(objc.objc_getClass(b'NSWorkspace'), b'sharedWorkspace')
-        app = send(workspace, b'frontmostApplication')
-
-        def string(value):
-            raw = send(value, b'UTF8String', ctypes.c_char_p) if value else None
-            return raw.decode('utf-8') if raw else None
-        pid = send(app, b'processIdentifier', ctypes.c_int)
-        result = {'uygulama': string(send(app, b'localizedName')),
-                  'bundle': string(send(app, b'bundleIdentifier')), 'pid': pid}
-        result.update(_mac_window_cursor(pid, objc, send))
-        # NSWorkspace and the window server are separate snapshots.
-        if send(send(workspace, b'frontmostApplication'), b'processIdentifier', ctypes.c_int) != pid:
-            return {}
-        return result
-    except Exception:
-        return {}
+        yield objc, send
     finally:
         if pool:
             send(pool, b'drain', None)
+
+
+def mac_frontmost():
+    import ctypes
+    try:
+        with _autorelease() as (objc, send):
+            workspace = send(objc.objc_getClass(b'NSWorkspace'), b'sharedWorkspace')
+            app = send(workspace, b'frontmostApplication')
+
+            def string(value):
+                raw = send(value, b'UTF8String', ctypes.c_char_p) if value else None
+                return raw.decode('utf-8') if raw else None
+            pid = send(app, b'processIdentifier', ctypes.c_int)
+            result = {'uygulama': string(send(app, b'localizedName')),
+                      'bundle': string(send(app, b'bundleIdentifier')), 'pid': pid}
+            result.update(_mac_window_cursor(pid, objc, send))
+            # NSWorkspace and the window server are separate snapshots.
+            if send(send(workspace, b'frontmostApplication'), b'processIdentifier', ctypes.c_int) != pid:
+                return {}
+            return result
+    except Exception:
+        return {}
 
 
 CHROMIUM = {'com.google.Chrome', 'com.google.Chrome.canary', 'com.brave.Browser', 'com.microsoft.edgemac',
@@ -3620,22 +3633,32 @@ def _finder_selection(out):
     return records
 
 
-def _mac_reader_main(kind):
-    try:
-        raw = sys.stdin.buffer.read(WIN_MESSAGE_LIMIT + 1)
-        if len(raw) > WIN_MESSAGE_LIMIT or sys.platform != 'darwin' or kind != 'browser':
-            raise ValueError('request-mac')
-        request = json.loads(raw)
-        front = request.get('front') if isinstance(request, dict) else None
-        if not _mac_identity(front) or front.get('bundle') not in MAC_AX_BROWSERS or \
-                not _mac_rect(front.get('mac_bounds')) or (front.get('imlec') is not None and not _mac_point(front['imlec'])):
-            raise ValueError('request-mac-context')
-        result = _mac_ax_snapshot(front)
-    except (OSError, ValueError, TypeError):
-        result = {'error': 'request-invalid'}
-    sys.stdout.buffer.write(_read_packet(result))
-    sys.stdout.buffer.flush()
-    return 0
+def _reader(read):
+    """The private pipe endpoint of a reader child: one bounded JSON request in, one packet out. It never writes
+    a card or changes clipboard/foreground state."""
+    def main(kind):
+        try:
+            raw = sys.stdin.buffer.read(WIN_MESSAGE_LIMIT + 1)
+            if len(raw) > WIN_MESSAGE_LIMIT:
+                raise ValueError('request-size')
+            result = read(kind, json.loads(raw))
+        except Exception as exc:
+            # Error classes only: provider messages may contain private page text.
+            result = {'error': type(exc).__name__}
+        sys.stdout.buffer.write(_read_packet(result))
+        sys.stdout.buffer.flush()
+        return 0
+    return main
+
+
+@_reader
+def _mac_reader_main(kind, request):
+    front = request.get('front') if isinstance(request, dict) else None
+    if sys.platform != 'darwin' or kind != 'browser' or not _mac_identity(front) or \
+            front.get('bundle') not in MAC_AX_BROWSERS or not _mac_rect(front.get('mac_bounds')) or \
+            (front.get('imlec') is not None and not _mac_point(front['imlec'])):
+        raise ValueError('request-mac-context')
+    return _mac_ax_snapshot(front)
 
 
 def windows_context(read_url=True):
@@ -5504,20 +5527,11 @@ def _linux_browser_snapshot():
             x11.close()
 
 
-def _linux_reader_main(kind):
-    try:
-        raw = sys.stdin.buffer.read(WIN_MESSAGE_LIMIT + 1)
-        if len(raw) > WIN_MESSAGE_LIMIT or not sys.platform.startswith('linux') or kind != 'browser':
-            raise ValueError('request-platform-kind')
-        request = json.loads(raw)
-        if request != {}:
-            raise ValueError('request-browser')
-        result = _linux_browser_snapshot()
-    except Exception as exc:
-        result = {'error': type(exc).__name__}
-    sys.stdout.buffer.write(_read_packet(result))
-    sys.stdout.buffer.flush()
-    return 0
+@_reader
+def _linux_reader_main(kind, request):
+    if not sys.platform.startswith('linux') or kind != 'browser' or request != {}:
+        raise ValueError('request-browser')
+    return _linux_browser_snapshot()
 
 
 def linux_browser_context():
@@ -5566,23 +5580,18 @@ def _linux_clipboard_targets():
 
 def _mac_pasteboard_types(board=None):
     import ctypes
-    pool = None
     try:
-        objc, send = _objc()
-        pool = send(send(objc.objc_getClass(b'NSAutoreleasePool'), b'alloc'), b'init')
-        board = board or send(objc.objc_getClass(b'NSPasteboard'), b'generalPasteboard')
-        listed = send(board, b'types') if board else None
-        found = set()
-        for index in range(min(send(listed, b'count', ctypes.c_ulong), 256) if listed else 0):
-            raw = send(send(listed, b'objectAtIndex:', ctypes.c_void_p, ctypes.c_ulong(index)), b'UTF8String', ctypes.c_char_p)
-            if raw:
-                found.add(raw.decode('utf-8', 'replace'))
-        return found
+        with _autorelease() as (objc, send):
+            board = board or send(objc.objc_getClass(b'NSPasteboard'), b'generalPasteboard')
+            listed = send(board, b'types') if board else None
+            found = set()
+            for index in range(min(send(listed, b'count', ctypes.c_ulong), 256) if listed else 0):
+                raw = send(send(listed, b'objectAtIndex:', ctypes.c_void_p, ctypes.c_ulong(index)), b'UTF8String', ctypes.c_char_p)
+                if raw:
+                    found.add(raw.decode('utf-8', 'replace'))
+            return found
     except Exception:
         return set()
-    finally:
-        if pool:
-            send(pool, b'drain', None)
 
 
 def _tk_clipboard_targets(root):
@@ -5953,30 +5962,33 @@ def _nsstring(objc, send, text):
 
 def _style_mac(focus=True):
     with suppress(Exception):
-        import ctypes
+        from ctypes import c_bool, c_long, c_ulong, c_void_p
         objc, send = _objc()
+
+        def call(target, selector, *values):
+            return send(target, selector, c_void_p, *values)
         app = send(objc.objc_getClass(b'NSApplication'), b'sharedApplication')
-        send(app, b'setActivationPolicy:', ctypes.c_void_p, ctypes.c_long(1))  # accessory: no Dock icon
-        dark = send(objc.objc_getClass(b'NSAppearance'), b'appearanceNamed:', ctypes.c_void_p,
-                    ctypes.c_void_p(_nsstring(objc, send, 'NSAppearanceNameDarkAqua')))
-        send(app, b'setAppearance:', ctypes.c_void_p, ctypes.c_void_p(dark))
+        call(app, b'setActivationPolicy:', c_long(1))  # accessory: no Dock icon
+        dark = call(objc.objc_getClass(b'NSAppearance'), b'appearanceNamed:',
+                    c_void_p(_nsstring(objc, send, 'NSAppearanceNameDarkAqua')))
+        call(app, b'setAppearance:', c_void_p(dark))
         windows = send(app, b'windows')
-        for index in range(send(windows, b'count', ctypes.c_ulong)):
-            window = send(windows, b'objectAtIndex:', ctypes.c_void_p, ctypes.c_ulong(index))
-            mask = send(window, b'styleMask', ctypes.c_ulong)
-            send(window, b'setStyleMask:', ctypes.c_void_p, ctypes.c_ulong(mask | (1 << 15)))  # full-size content
-            send(window, b'setTitlebarAppearsTransparent:', ctypes.c_void_p, ctypes.c_bool(True))
-            send(window, b'setTitleVisibility:', ctypes.c_void_p, ctypes.c_long(1))
+        for index in range(send(windows, b'count', c_ulong)):
+            window = call(windows, b'objectAtIndex:', c_ulong(index))
+            mask = send(window, b'styleMask', c_ulong)
+            call(window, b'setStyleMask:', c_ulong(mask | (1 << 15)))  # full-size content
+            call(window, b'setTitlebarAppearsTransparent:', c_bool(True))
+            call(window, b'setTitleVisibility:', c_long(1))
             for button in range(3):
-                handle = send(window, b'standardWindowButton:', ctypes.c_void_p, ctypes.c_long(button))
+                handle = call(window, b'standardWindowButton:', c_long(button))
                 if handle:
-                    send(handle, b'setHidden:', ctypes.c_void_p, ctypes.c_bool(True))
-            send(window, b'setMovableByWindowBackground:', ctypes.c_void_p, ctypes.c_bool(True))
-            send(window, b'setCollectionBehavior:', ctypes.c_void_p, ctypes.c_ulong(1 | 256))  # all Spaces, over full screen
-            send(window, b'setLevel:', ctypes.c_void_p, ctypes.c_long(25))
-            send(window, b'setHasShadow:', ctypes.c_void_p, ctypes.c_bool(True))
+                    call(handle, b'setHidden:', c_bool(True))
+            call(window, b'setMovableByWindowBackground:', c_bool(True))
+            call(window, b'setCollectionBehavior:', c_ulong(1 | 256))  # all Spaces, over full screen
+            call(window, b'setLevel:', c_long(25))
+            call(window, b'setHasShadow:', c_bool(True))
         if focus:
-            send(app, b'activateIgnoringOtherApps:', ctypes.c_void_p, ctypes.c_bool(True))
+            call(app, b'activateIgnoringOtherApps:', c_bool(True))
 
 
 def _round_rect(canvas, x1, y1, x2, y2, radius, **options):
@@ -7492,51 +7504,38 @@ def _windows_read(kind, request, timeout, cancel=None):
                            request, timeout, cancel)
 
 
-def _windows_reader_main(kind):
-    """Private pipe endpoint; never writes a card or changes clipboard/foreground state."""
-    try:
-        raw = sys.stdin.buffer.read(WIN_MESSAGE_LIMIT + 1)
-        if len(raw) > WIN_MESSAGE_LIMIT:
-            raise ValueError('request-size')
-        request = json.loads(raw)
-        if not isinstance(request, dict) or os.name != 'nt':
-            raise ValueError('request-platform')
-        hwnd, at = request.get('hwnd'), request.get('at')
-        if kind != 'clipboard' and (type(hwnd) is not int or hwnd <= 0):
-            raise ValueError('request-window')
-        if at is not None and not (isinstance(at, list) and len(at) == 2
-                                  and all(type(v) is int and -(2 ** 31) <= v < 2 ** 31 for v in at)):
-            raise ValueError('request-point')
-        if kind == 'uia':
-            if request.get('class') not in WIN_CHROMIUM.values():
-                raise ValueError('request-uia')
-            result = {'value': _chromium_committed_url(hwnd, request['class'])}
-        elif kind == 'opera':
-            result = _opera_snapshot(hwnd, at)
-        elif kind == 'browser_document':
-            app = request.get('app')
-            if not isinstance(app, str) or app not in WIN_GECKO | WIN_DOCUMENT_CHROMIUM:
-                raise ValueError('request-browser')
-            result = _document_browser_snapshot(hwnd, app, at)
-        elif kind == 'uia_link':
-            posts = request.get('posts', False)
-            if type(posts) is not bool:
-                raise ValueError('request-posts')
-            result = _uia_link_at_cursor(hwnd, at, posts=posts) or {}
-        elif kind == 'clipboard':
-            result = _win_clipboard_payload()
-        elif kind in ('wgc', 'printwindow'):
-            made = _win_wgc_png(hwnd, 1.5) if kind == 'wgc' else _win_window_png(hwnd)
-            result = dict(png=made[0], width=made[1], height=made[2],
-                          method='WGC' if kind == 'wgc' else 'PrintWindow') if made else {}
-        else:
-            raise ValueError('request-kind')
-    except Exception as exc:
-        # Error classes/stages only: provider messages may contain private page text.
-        result = {'error': type(exc).__name__}
-    sys.stdout.buffer.write(_read_packet(result))
-    sys.stdout.buffer.flush()
-    return 0
+@_reader
+def _windows_reader_main(kind, request):
+    if not isinstance(request, dict) or os.name != 'nt':
+        raise ValueError('request-platform')
+    hwnd, at = request.get('hwnd'), request.get('at')
+    if kind != 'clipboard' and (type(hwnd) is not int or hwnd <= 0):
+        raise ValueError('request-window')
+    if at is not None and not (isinstance(at, list) and len(at) == 2
+                              and all(type(v) is int and -(2 ** 31) <= v < 2 ** 31 for v in at)):
+        raise ValueError('request-point')
+    if kind == 'uia':
+        if request.get('class') not in WIN_CHROMIUM.values():
+            raise ValueError('request-uia')
+        return {'value': _chromium_committed_url(hwnd, request['class'])}
+    if kind == 'opera':
+        return _opera_snapshot(hwnd, at)
+    if kind == 'browser_document':
+        app = request.get('app')
+        if not isinstance(app, str) or app not in WIN_GECKO | WIN_DOCUMENT_CHROMIUM:
+            raise ValueError('request-browser')
+        return _document_browser_snapshot(hwnd, app, at)
+    if kind == 'uia_link':
+        posts = request.get('posts', False)
+        if type(posts) is not bool:
+            raise ValueError('request-posts')
+        return _uia_link_at_cursor(hwnd, at, posts=posts)
+    if kind == 'clipboard':
+        return _win_clipboard_payload()
+    if kind not in ('wgc', 'printwindow'):
+        raise ValueError('request-kind')
+    made = _win_wgc_png(hwnd, 1.5) if kind == 'wgc' else _win_window_png(hwnd)
+    return made and dict(png=made[0], width=made[1], height=made[2], method='WGC' if kind == 'wgc' else 'PrintWindow')
 
 
 # SDK ABI map: slots are zero-based including inherited IUnknown/IInspectable slots.
@@ -8490,18 +8489,11 @@ def clipper_template(inbox_path=None):
         'noteNameFormat': '{{date|date:"YYYY-MM-DD-HHmm"}}-{{title|safe_name|kebab|slice:0,48}}',
         'path': inbox_path or INBOX,
         'noteContentFormat': '# {{title}}\n\n## Neden\n\n\n\n## Kaynak\n\n{{url}}\n\n## Secim\n\n{{selection}}\n\n## Icerik\n\n{{content}}\n',
-        'properties': [
-            {'name': 'tur', 'value': 'yakala', 'type': 'text'},
-            {'name': 'durum', 'value': 'bekliyor', 'type': 'text'},
-            {'name': 'kaynak_turu', 'value': '', 'type': 'text'},
-            {'name': 'baslik', 'value': '{{title}}', 'type': 'text'},
-            {'name': 'url', 'value': '{{url}}', 'type': 'text'},
-            {'name': 'yakalandi', 'value': '{{date|date:"YYYY-MM-DDTHH:mm:ssZ"}}', 'type': 'text'},
-            {'name': 'arac', 'value': 'web-clipper', 'type': 'text'},
-            {'name': 'visibility', 'value': 'internal', 'type': 'text'},
-            # The card carries a third-party page: keep it out of automatic context.
-            {'name': 'trust', 'value': 'untrusted', 'type': 'text'},
-        ],
+        # The card carries a third-party page: `trust` keeps it out of automatic context.
+        'properties': [{'name': name, 'value': value, 'type': 'text'} for name, value in (
+            ('tur', 'yakala'), ('durum', 'bekliyor'), ('kaynak_turu', ''), ('baslik', '{{title}}'), ('url', '{{url}}'),
+            ('yakalandi', '{{date|date:"YYYY-MM-DDTHH:mm:ssZ"}}'), ('arac', 'web-clipper'), ('visibility', 'internal'),
+            ('trust', 'untrusted'))],
         'triggers': [],
     }
 
@@ -8535,19 +8527,7 @@ def read_recall_side(state):
 
     Missing, unreadable, malformed or non-boolean values fall back to False (default off).
     """
-    if state is None:
-        return False
-    path = _recall_side_path(state)
-    try:
-        if not stat.S_ISREG(path.lstat().st_mode):
-            return False
-        with path.open('rb') as handle:
-            raw = handle.read(4097)
-        data = json.loads(raw.decode('utf-8')) if len(raw) <= 4096 else None
-    except (OSError, ValueError, RecursionError):
-        return False
-    return (isinstance(data, dict) and type(data.get('schema')) is int
-            and data.get('schema') == RECALL_SIDE_SCHEMA and data.get('yaninda') is True)
+    return state is not None and _switch_file(_recall_side_path(state)).get('yaninda') is True
 
 
 def configure_recall_side(state, mode=None):
@@ -10446,7 +10426,7 @@ def _agent_publish_downloads(vault, state, job, manifest):
         job.setdefault('publication_intents', []).append(intent)
         _agent_save_job(vault, state, job)
         digest, copied = hashlib.sha256(), 0
-        with source.open('rb') as incoming, _agent_create_binary(partial) as outgoing:
+        with source.open('rb') as incoming, _new_file(partial, 0o600) as outgoing:
             info = os.fstat(outgoing.fileno())
             identity = (info.st_dev, info.st_ino)
             for block in iter(lambda: incoming.read(1024 * 1024), b''):
@@ -11012,8 +10992,7 @@ def _agent_executable(client, configured=None):
 
 
 def _agent_toast_location():
-    appdata = Path(os.environ.get('APPDATA', str(Path.home() / 'AppData/Roaming')))
-    return appdata / 'Microsoft/Windows/Start Menu/Programs' / AGENT_TOAST_LINK
+    return _windows_dirs()[0] / AGENT_TOAST_LINK
 
 
 def _agent_toast_marker(state):
@@ -11169,9 +11148,8 @@ def _agent_notify(state, card_id, event, target=None, *, vault=None):
             if not _agent_toast_registered(state):
                 log('notification=log-only reason=toast-identity-unavailable event=' + event)
                 return False
-            root = Path(os.environ.get('SystemRoot', r'C:\Windows'))
-            powershell = root / 'System32/WindowsPowerShell/v1.0/powershell.exe'
-            if not powershell.is_file():
+            powershell = _windows_powershell()
+            if not os.path.isfile(powershell):
                 log('notification=log-only reason=powershell-unavailable event=' + event)
                 return False
             launch = ''
@@ -11201,7 +11179,7 @@ if ($null -ne $setting -and [string]$setting -ne 'Enabled') { exit 2 }
 $notifier.Show($toast)
 '''
             encoded = base64.b64encode(script.encode('utf-16le')).decode('ascii')
-            command = [str(powershell), '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded]
+            command = [powershell, '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded]
             options.pop('stdin')
             options['input'] = json.dumps({'title': title, 'body': body, 'launch': launch}, ensure_ascii=True).encode('ascii')
             options['creationflags'] = getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000)
@@ -12175,12 +12153,6 @@ def _agent_discard(path, identity):
         pass
 
 
-def _agent_create_binary(path):
-    """Create, never replace. This file remains private until the worker promotes it."""
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
-    return os.fdopen(os.open(str(path), flags, 0o600), 'wb')
-
-
 def _agent_rename_noreplace(source, target):
     """OS-exclusive rename (RENAME_NOREPLACE, RENAME_EXCL; Windows refuses an existing name anyway).
 
@@ -12304,7 +12276,7 @@ def _agent_download(vault, state, job, url, filename):
         raise ValueError('A job can stage at most ten downloads.')
     path, identity = staging / filename, None
     try:
-        with _agent_create_binary(path) as handle:
+        with _new_file(path, 0o600) as handle:  # private until the worker promotes it
             info = os.fstat(handle.fileno())
             identity = (info.st_dev, info.st_ino)
             fetched = _agent_public_get(url, byte_limit=_AGENT_MEDIA_BYTES, output=handle)
@@ -14082,14 +14054,11 @@ def _send_to_refused(message):
 
 def main(argv=None, vault=None, state=None):
     arguments = list(sys.argv[1:] if argv is None else argv)
-    if len(arguments) == 2 and arguments[0] == '_win-read':
-        return _windows_reader_main(arguments[1])
+    readers = {'_win-read': _windows_reader_main, '_mac-read': _mac_reader_main, '_linux-read': _linux_reader_main}
+    if len(arguments) == 2 and arguments[0] in readers:
+        return readers[arguments[0]](arguments[1])
     if len(arguments) == 3 and arguments[0] == '_ajan-guard':
         return _agent_guard_main(int(arguments[1]), int(arguments[2]))
-    if len(arguments) == 2 and arguments[0] == '_mac-read':
-        return _mac_reader_main(arguments[1])
-    if len(arguments) == 2 and arguments[0] == '_linux-read':
-        return _linux_reader_main(arguments[1])
     def shared(default):
         # Subcommands must not reset a --vault/--json given before them, hence SUPPRESS there.
         common = argparse.ArgumentParser(add_help=False)
