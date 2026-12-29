@@ -94,8 +94,15 @@ class TurkishStemTest(unittest.TestCase):
                 for form in forms[1:]:
                     self.assertEqual(_tokens(form), root, form)
 
-        for roots, endings in [('yapılandırma çalışma araştırma konuşma tartışma', 'sını sına sı sında'),
-                               ('sözleşme görüşme düzeltme gelişme değişme üretme gösterme', 'sini sine si sinde')]:
+        # The n in front of the ending is the word's own in these, and -ması/-mesi keeps the root it had (#2753).
+        for roots, endings in [('dükkan cüzdan haziran ramazan apartman restoran argüman antrenman hayvan düşman kahraman eleman '
+                                'kurban destan kaptan ekipman kontenjan şampuan patlıcan fincan tavşan',
+                                'ın ını ına ında ından da dan daki ım ımın ımız la lar'),
+                               ('öğretmen merdiven teknisyen müzisyen diyetisyen bülten bileşen değişken domain protein eldiven',
+                                'in ini ine inde inden de den deki im imin imiz le ler'),
+                               ('veritaban', 'ı ını ının ına ında ından ındaki ları'),
+                               ('yapılandırma çalışma araştırma konuşma tartışma taşınma', 'sını sına sı sında'),
+                               ('sözleşme görüşme düzeltme gelişme değişme üretme gösterme gönderilme', 'sini sine si sinde')]:
             for noun in roots.split():
                 for suffix in endings.split():
                     self.assertEqual(_tokens(noun + suffix), _tokens(noun), noun + suffix)
@@ -111,6 +118,8 @@ class TurkishStemTest(unittest.TestCase):
             'çalıştır çalışır', 'çalıştı çalışmak', 'gönderdi göndermek', 'değiştirdi değiştirmek',
             'çalışıyor çalışmıyor', 'çalışıyor çalışma', 'başladı başlamayacak', 'güncelledi güncellemeyecek',
             'dert derdi', 'kurt kurdu', 'kanat kanadı', 'yoğurt yoğurdu', 'senet sene', 'senet senede', 'kilit kilo',
+            'danışman danışmanın', 'doküman dokümanın', 'seçmen seçmenin', 'katman katmanın', 'öğretmen öğretmesini',
+            'hazır haziranda',
             'izin iz', 'izinli izin', 'devri devrim', 'karnı karne', 'emri Emre', 'tepe tepki', 'bitki biten', 'etki eten',
             'aralarındaki ara', 'aramızdaki aramız', 'aranızdaki aranız', 'içlerindeki içler', 'dışardaki dışarı',
             'yukardaki yukarı', 'içerdeki içeri', 'ilerdeki ileri', 'sendeki send', 'bendeki bend',
@@ -385,6 +394,18 @@ class TurkishRetrievalTest(VaultTestCase):
         self.answers('davetiye', 'kağıda kaç lira verdik')
         self.answers('kapi', 'kilide yedek yaptırdık mı')
         self.answers('aidat', 'senede kaç lira aidat')
+
+    def test_a_noun_in_n_keeps_its_n(self):
+        self.notes(ders='Matematik öğretmeni Zeynep, dersi salı günü.', kira='Dükkan kirası 12 bin lira, depozito iki ay.',
+                   kayip='Cüzdan kayboldu, kartlar iptal edildi.', calisma='Ekip çalışması cuma gününe alındı.')
+        self.answers('ders', 'öğretmenin dersi ne zaman')
+        self.answers('kira', 'dükkanını kaç liraya kiraladık')
+        self.assertEqual(self.ids('cüzdanını kaybetti mi'), ['kayip'])
+        self.answers('calisma', 'ekip çalışmasını ne zamana almıştık')
+
+    def test_of_teaching_is_still_found_where_no_teacher_is_named(self):
+        self.notes(yontem='Yetişkinlere öğretme yöntemleri: tekrar ve soru.')
+        self.answers('yontem', 'öğretmenin yöntemleri neydi')
 
     def test_one_hyphenated_word_does_not_pass_the_two_term_gate(self):
         # #430

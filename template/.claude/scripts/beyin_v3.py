@@ -1047,6 +1047,11 @@ _VOWEL_LOSS_AFTER = {
 _O_ROOTS = frozenset(("video radyo studyo tablo banyo metro kargo kadro bordro senaryo portfolyo piyano palto manto lavabo "
                       "gazino disko bistro tempo dinamo avokado kakao stereo makro tiyatro kripto espresso trello intro ambargo "
                       "plato mango turbo torpido casino promo nintendo arduino tokyo").split())
+# The n is the root's own: dükkanını is dükkan+ın+ı, not dükka+nın+ı. A list and not a rule (#2753). Words that are
+# another word without it stay out: danışmanın (danışma), dokümanın (dokuma), seçmenin (seçme) and katmanın (katma).
+_NOUNS_IN_N = frozenset(("ogretmen dukkan cuzdan merdiven teknisyen muzisyen diyetisyen veritaban haziran ramazan apartman "
+                         "restoran bulten bilesen degisken arguman domain antrenman hayvan dusman kahraman eleman kurban "
+                         "destan protein kaptan ekipman kontenjan sampuan patlican fincan eldiven tavsan").split())
 # Keep pointing words intact so içindeki cannot match için.
 _POINTING_KI = frozenset(("icinde disinda ustunde uzerinde altinda arasinda yaninda onunde arkasinda ortasinda basinda "
                           "sonunda sirasinda hakkinda konusunda yukarida asagida burada orada surada arada anda iste "
@@ -1109,6 +1114,8 @@ def _stem(word):
                 continue
             stem = word[:-len(suffix)]
             if len(stem) < floor or not _attaches(stem, gate) or not _harmonizes(stem, suffix):
+                continue
+            if suffix[0] == "n" and stem + "n" in _NOUNS_IN_N:
                 continue
             if gate in ("verb", "aorist", "ed"):
                 # A case vowel after -masin/-mesin marks a verbal noun (sözleşmesini).
