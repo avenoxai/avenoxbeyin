@@ -298,11 +298,15 @@ def source_path(engine, source):
 
 
 def _fsync_parent(path):
-    # Windows has no directory fsync here. On POSIX a failed one is raised: the write is unverified.
+    # Windows has no directory fsync here, nor do some network and FUSE drives. Another failure on POSIX is raised:
+    # the write is unverified.
     if os.name != 'nt':
         directory = os.open(path.parent, os.O_RDONLY)
         try:
             os.fsync(directory)
+        except OSError as exc:
+            if exc.errno not in (errno.EINVAL, errno.ENOTSUP):
+                raise
         finally:
             os.close(directory)
 
@@ -515,6 +519,11 @@ def evidence_refs(engine, refs, own_source=None, existing=True):
 
 
 def _index_excluded(engine, source):
+    import beyin_v3_sync
+    # Yakala's file copies stay out of the index too. Older releases have no such rule (interrupted update).
+    captured = getattr(beyin_v3_sync, '_captured_files', None)
+    if captured and any(captured(engine.root / parent) for parent in Path(source).parents[:-1]):
+        return True
     from beyin_v3_index import exclusions as index_exclusions, path_excluded, root_keys
     excluded_keys, report = index_exclusions(engine.state, engine.root)
     return path_excluded(source, excluded_keys, root_keys(report))

@@ -310,6 +310,7 @@ _KEY = r'[^\W\d][\w\u0300-\u036f-]*'
 _MARK = _pattern(r'[\u0300-\u036f]')
 _SPACED_PROPERTY = _pattern(r'(%s(?: +[\w\u0300-\u036f-]+)+):(?=[ \t]|$)[ \t]*(.*)' % _KEY)
 _PROPERTY = _pattern(r'[ \t]*(%s(?: +[\w\u0300-\u036f-]+)*):(?=[ \t]|$)[ \t]*(.*)' % _KEY)
+_NESTED = _pattern(r'( +)(%s(?:(?: +[\w\u0300-\u036f-]+)+(?=:(?:[ \t]|$)))?):[ \t]*(.*)' % _KEY)
 _ITEM = _pattern(r'[ \t]*-[ \t]+(.*)')
 _ODD_PROPERTY = _pattern(r'([^\s:](?:[^:\t]*[^\s:])?):(?=[ \t]|$)[ \t]*(.*)')
 _ODD_MARKS = ('So', 'Sk', 'Mn', 'Me')  # emoji, its skin tone and its joined marks; also a decomposed letter
@@ -682,7 +683,7 @@ def _yaml_header(header_lines, offset):
                     if cur.startswith('\t'):
                         raise UnsupportedYaml(SAME_INDENT)
                     listed = re.fullmatch(r'( *)-[ ]+(.+)', cur)
-                    mapped = re.fullmatch(r'( +)(%s):[ \t]*(.*)' % _KEY, cur)
+                    mapped = _NESTED.fullmatch(cur)
                     if indent is None:
                         if not listed and not mapped:
                             raise UnsupportedYaml(LIST_LINES if cur.lstrip().startswith('-') else ONE_LINE)
@@ -694,6 +695,7 @@ def _yaml_header(header_lines, offset):
                     if found[1] != indent:
                         raise UnsupportedYaml(SAME_INDENT)
                     if mapped:
+                        fresh = fresh or ' ' in mapped[2]
                         name = _nfc(mapped[2])
                         if name in names:
                             raise UnsupportedYaml(MAP_LINES)

@@ -395,6 +395,15 @@ class DailySummaryTest(InstalledVault):
         for hidden in ('Bu örnek satır görünmemeli', 'Kapalı konu görünmemeli', 'Kapalı eski görev'):
             self.assertNotIn(hidden, text)
 
+    def test_the_form_of_a_task_is_no_open_task(self):
+        self.task('KALIP', folder='📋 Templates')
+        self.task('Fatura', 'due_at: 2020-01-01', folder='📋 Templates')
+        self.task('Teklif', folder='Projeler/Şablonlar')
+        text = self.human()
+        self.assertNotIn('KALIP', text)
+        for kept in ('Fatura', 'Teklif'):
+            self.assertIn(kept, text)
+
     def test_the_map_moc_writes_into_a_task_folder_is_no_open_task(self):
         for folder in ('tasks', 'Görevler'):
             self.task(folder + ' kira', 'updated: 2026-12-20', folder=folder)
@@ -643,6 +652,10 @@ class DailySummaryTest(InstalledVault):
         self.assertEqual(text.count('sıradaki adım'), 1, text)
         for closed in ('BODY CLOSED MARKER', 'HAND WRITTEN DONE', 'MONTH NAME DONE', 'RETIRED MARKER', 'KAPALI ISARETI'):
             self.assertNotIn(closed, text)
+
+    def test_a_fence_behind_a_line_separator_hides_no_topic(self):
+        pending = self.pending('## Active Threads\n### Pompa\n- vana\u2028```\n\n### Kira\n**Next:** dekontu gönder\n')
+        self.assertIn('"Kira" için sıradaki adım: dekontu gönder', pending)
 
     def test_open_work_lines_reach_the_summary(self):
         pending = self.pending('## Active Threads\n'

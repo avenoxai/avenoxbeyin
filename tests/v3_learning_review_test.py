@@ -211,7 +211,9 @@ class ReminderTest(LearningCase):
                 ('isaretsiz', {}, {}, False),
                 ('tek-is', {'CLAUDE_CODE_ENTRYPOINT': 'sdk-cli'}, {}, True),
                 ('telefon', {'CLAUDE_CODE_ENTRYPOINT': 'sdk-cli'}, {'transcript_path': str(remote)}, False),
-                ('codex-exec', {}, codex, True), ('codex', {}, {'harness': 'codex'}, False)):
+                ('codex-exec', {}, codex, True), ('codex', {}, {'harness': 'codex'}, False),
+                ('pi-p', {}, {'harness': 'pi', 'one_shot': True}, True),
+                ('pi', {}, {'harness': 'pi', 'one_shot': False}, False)):
             with self.subTest(name), mock.patch.dict(os.environ, env):
                 for key in {'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SESSION_ATTENDED'} - set(env):
                     os.environ.pop(key, None)
