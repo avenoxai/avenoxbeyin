@@ -812,7 +812,7 @@ def window(vault, state, ui, graphical=False):
 
     def apply(query, again, box):
         if 'error' in box:
-            if not again:
+            if not again or not found['results']:
                 clear('Aranamadı: ' + str(box['error'])[:80], P['accent'])
             return
         answer = box['answer']
