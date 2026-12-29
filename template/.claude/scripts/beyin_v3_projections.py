@@ -1044,8 +1044,7 @@ def refresh_gaps(engine, db):
         'potential_missing_receipts': len(gaps),
         'no_observed_edit': coverage['missing_no_observed_edit'],
         'receipt_coverage': coverage,
-        # Doctor shows the first ones: a session with a seen edit may hold unrecorded work, then the newest.
-        'checkpoints': sorted(gaps, key=lambda gap: ('no_observed_edit' in gap, -gap['checkpoint_at'])),
+        'checkpoints': sorted(gaps, key=lambda gap: ('no_observed_edit' in gap, -gap['checkpoint_at'])),  # doctor shows ten
         'scope_limits': {'missing_prompt_event': 'terminal_only; receipt attribution may be incomplete'},
         'meaning': 'Checkpoint without a matching structured receipt; may be trivial or deliberately omitted. No summary inferred.'
     })

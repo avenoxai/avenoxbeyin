@@ -719,8 +719,7 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         fresh = read(rows)
         rows = [[*row, wording] for row in rows
                 if row[1] in fresh and _fold(name) in map(_fold, _name_candidates(fresh[row[1]])) and current(fresh[row[1]])]
-        # Two notes called Kira are both what "Kira notuna bak" asks for. A name that more notes have than a prompt gets,
-        # or one like Kurallar that every project has, is a question like any other.
+        # Up to three notes called Kira all answer "Kira notuna bak". Kurallar, which every project has, is a question.
         if automatic and (len(rows) == 1 or len(rows) in (2, 3) and _tokens(name) - STOPWORDS - _STOCK - _LIGHT):
             called = [[row[0], fresh[row[1]], row[3], row[4], query] for row in rows]
             return called[:limit], spelled, stale, 0 if limit is None else max(0, len(called) - limit)
