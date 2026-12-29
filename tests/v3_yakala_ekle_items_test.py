@@ -98,6 +98,14 @@ class AddItemsTest(YakalaCase):
         self.refuse('bulunamadi', self.source, missing.as_uri())
         self.refuse('bulunamadi', (missing / 'sunum').as_uri())
 
+    def test_encoded_hash_is_a_filename_character_and_plain_paths_keep_it_too(self):
+        source = self.file('fatura #2.txt', 'İkinci örnek')
+        uri = source.as_uri().replace('file:///', 'file://localhost/')
+        for item in (source, uri + '?view=source#section'):
+            with self.subTest(item=item):
+                copied, = self.add(item)['meta']['ekli_dosyalar']
+                self.assertEqual((self.vault / copied).read_bytes(), source.read_bytes())
+
     def test_text_stays_text_whatever_it_looks_like(self):
         for text in ('kelime ' * 200, '~50 kişi geldi', '~yok-boyle-biri/not', '/compact komutunu dene', 'rapor.pdf geldi mi',
                      '/model v1.5', 've/veya', 'http hatası', '/plan yap/boz', 'file:// adresi nedir', '~/ klasörünü temizle', 'https adresi değil', '/clear ile başla\nsonra README.md', 'bugün/yarın'):
