@@ -426,7 +426,11 @@ def isolate_conflict(vault, mutation: dict, engine) -> str:
     payload = mutation.get('payload', {})
     text, _ = engine._protect(payload.get('text', ''))
     raw = _bytes(original)  # a regular file only: a pipe here would hang the queue lock
-    current = parse(raw.decode('utf-8'))[0] if raw is not None else None
+    unreadable = False
+    try:
+        current = parse(raw.decode('utf-8'))[0] if raw is not None else None
+    except (UnicodeDecodeError, ValueError):
+        current, unreadable = None, True
     recorded = mutation.get('target_privacy')
     recorded = recorded if isinstance(recorded, dict) else None
     requested = payload.get('metadata') or {}
@@ -434,7 +438,7 @@ def isolate_conflict(vault, mutation: dict, engine) -> str:
     metadata.update(requested)
     # The text keeps the privacy of the note it was queued for, even if that note moved away.
     metadata = _keep_privacy(metadata, (current, recorded, requested),
-                             unknown=current is None and recorded is None)
+                             unknown=unreadable or (current is None and recorded is None))
     metadata, _ = engine._protect_metadata(metadata)
     content = render(metadata, text.rstrip('\n') + '\n')
     # The queue file is not trusted input: check the copy history before any file I/O.
@@ -629,7 +633,10 @@ def _created(engine, action, path, payload):
         # A source that disappeared after is_file() must fail even if the payload cannot match.
         stored = _present_bytes(path)
         return expected is not None and stored.replace(b"\r\n", b"\n") == expected.replace(b"\r\n", b"\n")
-    fields, body = parse(_present_bytes(path).decode('utf-8'))
+    try:
+        fields, body = parse(_present_bytes(path).decode('utf-8'))
+    except (UnicodeDecodeError, ValueError):
+        return False
     meta = _stored_task_fields(engine, payload['metadata'])
     text, _ = engine._protect(payload['text'])
     return (meta is not None and meta.get('id') and fields.get('kind') == 'task' and fields.get('revision') == 1
