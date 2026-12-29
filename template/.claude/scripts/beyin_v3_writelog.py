@@ -113,16 +113,13 @@ def source_key(source):
 def scoped_session(raw, vault=None, cwd=None, *, state=None, harness=None):
     if vault is None:
         return raw
-    cwd = Path(cwd or Path.cwd()).resolve()
-    vault_root = Path(vault).resolve()
-    if cwd.is_relative_to(vault_root):
+    cwd, root = Path(cwd or Path.cwd()).resolve(), Path(vault).resolve()
+    if cwd.is_relative_to(root):
         return raw
-    with suppress(OSError):
-        vault_stat = os.stat(vault_root)
-        for candidate in (cwd, *cwd.parents):
-            with suppress(OSError):
-                if os.path.samestat(os.stat(candidate), vault_stat):
-                    return raw
+    with suppress(ImportError):  # an older beyin_v3_managed left beside this module by an interrupted update
+        from beyin_v3_managed import within
+        if within(cwd, root):  # the vault in another spelling
+            return raw
     scope = str(cwd)
     if state is not None:
         from beyin_v3_kapi import HARNESSES, linked_root, read_links
