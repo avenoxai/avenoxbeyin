@@ -305,16 +305,21 @@ def _dotted_count(value):
 _ENV_NAME = r"[A-Za-z_]\w*(?<=(?i:.key|oken|cret|word|pass|.pwd|sswd|rola|ifre))"
 _ENV_REFERENCE = _pattern(
     r"""\\{0,8}["']?(?:\$(?:env:""" + _ENV_NAME + r"""|(?=[A-Z0-9]+_[A-Z0-9_]+(?!\w))""" + _ENV_NAME + ")"
-    r"""|\$\{(?:env[:.])?""" + _ENV_NAME + r"""\}|\$\(""" + _ENV_NAME + r"""\)"""
-    r"""|(?:\w+\.)*(?i:env|environ|getenv)(?:\.get)?(?:\.""" + _ENV_NAME +
-    r"""|[\[(]\\{0,8}["']""" + _ENV_NAME + r"""\\{0,8}["'][\])]))"""
+    r"""|\$\{(?:env[:.])?""" + _ENV_NAME + r"""(?::?-)?\}|\$\(""" + _ENV_NAME + r"""\)"""
+    r"""|\$?\{\{(?:\w+\.)*""" + _ENV_NAME + r"""\}\}|%(?=[A-Z0-9]+_[A-Z0-9_]+%)""" + _ENV_NAME + r"""%"""
+    r"""|(?:\w+\.)*(?i:env|environ|getenv|getenvironmentvariable)(?:\.(?:get|fetch))?(?:\.""" + _ENV_NAME +
+    r"""|[\[(]\\{0,8}["']""" + _ENV_NAME + r"""\\{0,8}["'][\])])!?)"""
     r"""[.,;:)\]}"'\\]*""")
 _ENV_DEFAULT = _pattern(_SPACE + r"*(?:\|\||[?+]|(?:\|" + _SPACE + r"*default|or|if)\b)")
+# getenv("NAME", "") and process.env.NAME || "": the value beside the variable is empty.
+_ENV_EMPTY = _pattern(_SPACE + r"*(?:,|\|\||\?\?|or\b)" + _SPACE + r"""*(?:(\\{0,8}["'])\1|None\b|null\b)""")
 
 
 def _is_prose_token(match):
     value = match.group("value")
-    if _ENV_REFERENCE.fullmatch(_own_line(value)) and not _ENV_DEFAULT.match(match.string, match.end()):
+    line, empty = _own_line(value), _ENV_EMPTY.match(match.string, match.end())
+    if _ENV_REFERENCE.fullmatch(line + ")" if empty else line) and (
+            empty or not _ENV_DEFAULT.match(match.string, match.end())):
         return True
     if (_is_user_name(match, value) or match.re.pattern == _UNDERSCORE_SOURCE and
             (_is_masked(value) or _is_template(value.strip("\\" + _VALUE_MARKS).rstrip('.,;:!?)')))):
@@ -605,7 +610,8 @@ BUILTIN_PATTERNS = (
                + r"(?a:(?![a-z0-9_-]))" + _SPACE + r"+(?!-)(?:" + _QUOTED_VALUE + r"|(?=\S*\d)" + _backtick_span()
                + "|" + _unquoted_value(start=r"(?=[^\s,;]*\d)") + ")")),
     # URL passwords can contain @, #, ? and /. Prefer the first convincing host, then the last @.
-    _needs("://", _pattern(r"(?<=://)(?!\[)(?:"
+    # app:${DB_PASSWORD}@db only names the variable.
+    _needs("://", _pattern(r"(?<=://)(?!\[)(?![^/\s?#:@]*:(?:\$?\{" + _ENV_NAME + r"\}|\$(?=[A-Z0-9]+_[A-Z0-9_]+@)" + _ENV_NAME + r")@)(?:"
                r"[^/\s?#:@]*:(?=[^/\s?#]*[^/\s?#0-9])" + _URL_PASSWORD_RUN + r"{1,256}?(?<!/)"
                r"(?!@[^\s/?#@]*@)"
                r"(?=@(?:(?i:localhost)(?![^\s@/?#:])|[^\s@/?#:]{0,254}\.|[^\s@/?#:]{1,255}:[0-9]))"

@@ -196,7 +196,7 @@ Varsayılan kapalıdır, profil değiştirmek etkilemez. Açıkken tanınan anah
 ### Neyi tanır
 
 - Bilinen sağlayıcı anahtarları (`ghp_...`, Groq, xAI, Replicate, NVIDIA, Docker Hub, Supabase, Cloudflare, Vercel, `ya29.` ve benzeri), nerede geçerse geçsin.
-- Sonu sır adı olan atamalar: `OPENAI_API_KEY=...`, `DB_PASSWORD: ...`, `DbPassword = "..."`, `export`, `set`, `$env:`, `setx`, fish `set -x`. `API_KEY_COUNT`, `SSH_PRIVATE_KEY_PATH` ve `pad_token` gibi adlar sır sayılmaz. Yalnız değişkenin adını yazan değer de kalır: `${DB_PASSWORD}`, `os.environ["DB_PASSWORD"]`.
+- Sonu sır adı olan atamalar: `OPENAI_API_KEY=...`, `DB_PASSWORD: ...`, `DbPassword = "..."`, `export`, `set`, `$env:`, `setx`, fish `set -x`. `API_KEY_COUNT`, `SSH_PRIVATE_KEY_PATH` ve `pad_token` gibi adlar sır sayılmaz. Yalnız değişkenin adını yazan değer de kalır: `${DB_PASSWORD}`, `os.environ["DB_PASSWORD"]`, `postgres://app:${DB_PASSWORD}@db`.
 - `wp-config.php` içindeki `define('DB_PASSWORD', '...')` ve SQL'de `CREATE` ya da `ALTER` ile başlayan kullanıcı komutunun tırnaklı parolası.
 - `Authorization` başlığı, `<password>...</password>` gibi XML öğeleri (değer ayrı satırda ya da CDATA içinde olsa da), `curl -u kullanici:parola` ve `--proxy-user` (aynı seçenek üç kez yazılırsa üçüncüsü kalır).
 - `sshpass -p`, bitişik `mysql -pPAROLA`, `docker login -p`, `redis-cli -a`, `sqlcmd`, `osql` ve `bcp -P`. Başka komutların `-p` bayrağı metin kalır.
