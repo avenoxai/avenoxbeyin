@@ -89,9 +89,9 @@ class Flow(unittest.TestCase):
         project.mkdir()
         def ago(days):return (self.now-r.timedelta(days=days)).isoformat()
         (project/"demo.jsonl").write_text("".join(json.dumps(dict(type="user",timestamp=ago(days),message=dict(
-            content=f"{days} gün önce")))+"\n" for days in (15,13,6.5,2)),encoding="utf8")
+            content=f"{days} gün önce")))+"\n" for days in (29,27,15,13,6.5,2)),encoding="utf8")
         def report(days,status="ok",chat="ok"):
-            folder=self.dest/("weekly-"+ago(days)[:10])
+            folder=r.PRIVATE/("weekly-"+ago(days)[:10])
             folder.mkdir(exist_ok=True)
             (folder/"status.json").write_text(json.dumps(dict(status=status,start=ago(days),counts=dict(chat_status=chat))))
         with patch.object(r,"PROJECT",project),patch.object(r.ozet,"motor",return_value=None), \
@@ -101,6 +101,17 @@ class Flow(unittest.TestCase):
                 view=r.inputs("weekly",self.now.date(),self.now+r.timedelta(days=late))[2]
                 return notes.call_args.kwargs["days"],[float(m["text"].split()[0]) for m in view["messages"]]
             self.assertEqual(reach(),(7,[6.5,2]))  # the first report
+            # There is no earlier successful scan to tell us how far back to look.
+            with patch.object(r,"PRIVATE",self.dest/"first"):
+                r.PRIVATE.mkdir()
+                report(7,"failed")
+                self.assertEqual(reach(),(14,[13,6.5,2]))
+                self.assertEqual(reach(late=1),(14,[13,6.5,2]))
+                report(7,chat="ValueError")
+                self.assertEqual(reach(),(7,[13,6.5,2]))
+                report(7,"failed")
+                report(28,"running")
+                self.assertEqual(reach(),(28,[27,15,13,6.5,2]))
             report(14)
             for status in (None,"failed","running"):
                 if status:report(7,status)
