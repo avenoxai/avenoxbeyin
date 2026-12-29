@@ -101,6 +101,36 @@ def __getattr__(name):
     return globals()[name]
 
 
+def _retry_delay(headers, now=None):
+    now = time.time() if now is None else now
+    delays = [0.0]
+    if headers is None:
+        return 0.0
+    raw = headers.get('Retry-After')
+    if raw is not None:
+        try:
+            value = float(raw)
+            if math.isfinite(value):
+                delays.append(value)
+        except (ValueError, TypeError):
+            with suppress(ValueError, TypeError, OverflowError):
+                from datetime import timezone
+                from email.utils import parsedate_to_datetime
+                dt = parsedate_to_datetime(str(raw).strip())
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                value = dt.timestamp() - now
+                if math.isfinite(value):
+                    delays.append(value)
+    reset = headers.get('X-RateLimit-Reset')
+    if reset is not None:
+        with suppress(ValueError, TypeError):
+            value = float(reset) - now
+            if math.isfinite(value):
+                delays.append(value)
+    return max(delays)
+
+
 def request_bytes(url, limit, etag=None):
     headers = {'Accept': 'application/vnd.github+json' if url == OFFICIAL else 'application/octet-stream',
                'User-Agent': 'avenoxbeyin-updater'}
@@ -119,13 +149,7 @@ def request_bytes(url, limit, etag=None):
         with exc:
             if exc.code == 304:
                 return None, exc.headers
-            retry = 0
-            with suppress(ValueError, TypeError):
-                delay = max(float(exc.headers.get('Retry-After', 0)),
-                            float(exc.headers.get('X-RateLimit-Reset', 0)) - time.time())
-                if math.isfinite(delay):
-                    retry = delay
-            raise ReleaseError('http_' + str(exc.code), max(0, retry)) from None
+            raise ReleaseError('http_' + str(exc.code), _retry_delay(exc.headers)) from None
     except (OSError, http.client.HTTPException):
         raise ReleaseError('network_unavailable') from None
 
