@@ -295,5 +295,28 @@ class PageShapeTest(unittest.TestCase):
         for html in cases:
             self.assertIsNone(self.text(html), html[:150])
 
+    def test_template_iframe_and_noscript_title_do_not_leak(self):
+        html = ('<html><head><noscript><title>JavaScript Gerekli</title></noscript>'
+                '<title>Gercek Baslik</title></head><body><main>'
+                + BODY +
+                '<template><p>Gizli sablon metni gorunmemeli.</p></template>'
+                '<iframe>Tarayici iframe desteklemiyor.</iframe>'
+                '</main></body></html>')
+        with patch.object(yakala, '_fetch_html', return_value=html):
+            text = yakala.via_stdlib(SITE)
+        self.assertTrue(text.startswith('# Gercek Baslik\n\n'))
+        self.assertIn('herkese açık metni', text)
+        for hidden in ('JavaScript Gerekli', 'Gizli sablon metni', 'iframe desteklemiyor'):
+            self.assertNotIn(hidden, text)
+
+        with patch.object(yakala, '_agent_public_get', return_value={
+            'url': SITE, 'content_type': 'text/html; charset=utf-8', 'body': html.encode('utf-8'),
+        }):
+            fetched = yakala._agent_fetch_source(SITE)
+        self.assertEqual(fetched['title'], 'Gercek Baslik')
+        self.assertIn('herkese açık metni', fetched['text'])
+        for hidden in ('JavaScript Gerekli', 'Gizli sablon metni', 'iframe desteklemiyor'):
+            self.assertNotIn(hidden, fetched['text'])
+
 if __name__ == '__main__':
     unittest.main()
