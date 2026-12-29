@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import unicodedata
 
 from beyin_v3_hygiene import (
-    CODE_DIRS, flat_front_value, fold, inbox_report,
+    CODE_DIRS, _archive, flat_front_value, fold, inbox_report,
     iso_date_text, read_head, read_inbox_settings, sensitive_excluded, sensitive_source,
 )
 
@@ -251,7 +251,8 @@ def _notes_below(vault, state, onerror, *, tasks):
         for root, dirs, files in os.walk(folder, onerror=onerror):
             readable = []
             for name in dirs:
-                if name.startswith('.') or name in CODE_DIRS or sensitive_excluded(name) or dir_key(name) in excluded:
+                if (name.startswith('.') or name in CODE_DIRS or sensitive_excluded(name)
+                        or _archive(name) or dir_key(name) in excluded):
                     continue
                 try:
                     if stat.S_ISDIR((Path(root) / name).lstat().st_mode) and not _path_redirected(Path(root) / name):
