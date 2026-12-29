@@ -827,9 +827,10 @@ class ScanTest(WarmCase):
                 finally:
                     if path.parent.is_symlink():
                         path.parent.unlink()
-                        (self.vault / 'saved').rename(path.parent)
                     elif path.is_symlink():
                         path.unlink()
+                    if (self.vault / 'saved').exists() and not path.parent.exists():
+                        (self.vault / 'saved').rename(path.parent)
 
     def test_path_safety(self):
         path = self.write()
