@@ -261,6 +261,15 @@ class ThreadsExcerptTest(unittest.TestCase):
                 text = f'## Aktif konular\n### ACTIVE_THREAD\n## {heading}\n### OTHER\n'
                 self.assertEqual(companion.excerpt('Threads.md', text), text)
 
+    def test_open_work_below_the_finished_topics_is_still_shown(self):
+        text = '## Aktif konular\n### ACTIVE_THREAD\n## {}\n### DONE_THREAD\n## Bekleyen işler\n### WAITING_THREAD\n'
+        for heading in ('Tamamlananlar', '✅ Biten konular (3)', 'Done'):
+            with self.subTest(heading=heading):
+                excerpt = companion.excerpt('Threads.md', text.format(heading))
+                self.assertIn('ACTIVE_THREAD', excerpt)
+                self.assertIn('WAITING_THREAD', excerpt)
+                self.assertNotIn('DONE_THREAD', excerpt)
+
 class HandoffAndPersonExcerptTest(unittest.TestCase):
     def test_last_session_keeps_the_archive_pointer_and_drops_the_old_cards(self):
         latest = '## 2026-10-18 10:00 · latest · 12345678\n- **Ne yapıldı:** En son çalışma yapıldı.\n\n'

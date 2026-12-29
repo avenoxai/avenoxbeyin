@@ -869,11 +869,12 @@ _SECTION_MARK = r'(?:\d{0,2}[^\w\s~][^\w\n~]*)?'
 _ACTIVE_THREADS = _pattern(r'(?im)' + _LINE_START + '## ' + _SECTION_MARK +
                              r'(?:Aktif[^\n]*|(?:Active|Open|A[çc][ıi]k)(?:[ \t*][^\n]*)?)\s*$')
 _SECTION_END = r'(?:[ \t]+(?:konular|i[şs]ler|threads|topics))?(?:[ \t]*\([\d ./-]+\)|[ \t]+\d+)?(?:[ \t]*:)?\**\s*$'
-# `Kapanması gereken işler` and `Kapanacaklar` are open work. `Tamamlananlar` counts only as the whole
-# heading: `Biten haftadan kalanlar` is open work too.
-_CLOSED_THREADS = _pattern(
-    r'(?im)' + _LINE_START + r'##[ \t]+' + _SECTION_MARK + r'(?:Closed|Kapan(?!ma\w|aca)|Kapal[ıi]'
-    r'|(?:Tamamlan(?:an(?:lar)?|d[ıi]|m[ıi][şs])|Bit(?:en(?:ler)?|ti|mi[şs])|Done|Completed)' + _SECTION_END + ')')
+# Only the whole heading counts: `Biten haftadan kalanlar` is open work.
+_FINISHED = r'(?:Tamamlan(?:an(?:lar)?|d[ıi]|m[ıi][şs])|Bit(?:en(?:ler)?|ti|mi[şs])|Done|Completed)' + _SECTION_END
+_FINISHED_THREADS = _pattern(r'(?im)' + _LINE_START + r'##[ \t]+' + _SECTION_MARK + _FINISHED)
+# `Kapanması gereken işler` and `Kapanacaklar` are open work.
+_CLOSED_THREADS = _pattern(r'(?im)' + _LINE_START + r'##[ \t]+' + _SECTION_MARK
+                           + r'(?:Closed|Kapan(?!ma\w|aca)|Kapal[ıi]|' + _FINISHED + ')')
 # Only explicit parked headings qualify. “Bekleyen işler” still lists active work.
 PARKED_THREADS = _pattern(
     r'(?im)' + _LINE_START + '## ' + _SECTION_MARK + r'(?:Beklemede|Parked|On hold)(?:[ \t]+olan(?:lar)?)?' + _SECTION_END)
@@ -891,15 +892,15 @@ def thread_section(text):
     return active, end
 
 
-def parked_sections(text):
+def parked_sections(text, name=PARKED_THREADS):
     starts = headings(text, 2)
-    parked = [i for i in starts if PARKED_THREADS.match(text, i)]
+    parked = [i for i in starts if name.match(text, i)]
     ends = parked and [i for i in starts + headings(text, 1) if re.compile('(?m)' + _LINE_START).match(text, i)]
     return [(start, min((i for i in ends if i > start), default=len(text))) for start in parked]
 
 
-def without_parked(text):
-    for start, end in reversed(parked_sections(text)):
+def without_parked(text, name=PARKED_THREADS):
+    for start, end in reversed(parked_sections(text, name)):
         text = text[:start] + text[end:]
     return text
 
@@ -1019,7 +1020,8 @@ def _parked_part(record, full, shown, query):
 
 def excerpt(name, text, project=None):
     if name == 'Threads.md':
-        plain = without_parked(text)
+        # `## Bekleyen işler` may follow the finished topics: only their own section goes.
+        plain = without_parked(without_parked(text), _FINISHED_THREADS)
         active, closed = thread_section(plain)
         shown = plain if active is None else plain[active:closed]
         shown = ''.join(line for line in io.StringIO(shown) if not THREAD_CHECKPOINT_MARKER.fullmatch(line))
