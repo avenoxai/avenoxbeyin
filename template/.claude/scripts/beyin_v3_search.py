@@ -680,12 +680,27 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
             name = wording.strip()
         if not name:
             continue
-        rows = sorted(rank(db, {_whole(name): [{_whole(name)}]}, LEVELS[audience])[0], key=lambda row: -row[0])[:64]
-        fresh = read(rows)
-        rows = [[*row, wording] for row in rows
-                if row[1] in fresh and _fold(name) in map(_fold, _name_candidates(fresh[row[1]]))]
-        if automatic and rows:
-            one = [[row[0], fresh[row[1]], row[3], row[4], query] for row in rows] if len(rows) == 1 else []
+        ranked = rank(db, {_whole(name): [{_whole(name)}]}, LEVELS[audience])[0]
+        # Apply the cap to visible names. A second match in a later batch still makes a prompt ambiguous.
+        rows, one = [], []
+        for offset in range(0, len(ranked), 64):
+            _check_deadline()
+            batch = ranked[offset:offset + 64]
+            fresh = read(batch)
+            for row in batch:
+                record = fresh.get(row[1])
+                if record is None or _fold(name) not in map(_fold, _name_candidates(record)):
+                    continue
+                if automatic:
+                    if one:
+                        return [], spelled, stale, 0
+                    one.append([row[0], record, row[3], row[4], query])
+                else:
+                    rows.append([*row, wording])
+            if len(rows) >= 64:
+                rows = rows[:64]
+                break
+        if one:
             return one[:limit], spelled, stale, 0 if limit is None else max(0, len(one) - limit)
         exact.update((row[1], row) for row in rows if row[1] not in exact)
         stale = 0
