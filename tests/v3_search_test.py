@@ -377,6 +377,30 @@ class SearchTest(unittest.TestCase):
             self.assertTrue(core._sound(db))
             self.assertEqual(core._waiting(db), [])
 
+    def test_matching_ids_need_no_two_way_lookup_but_changes_still_wait(self):
+        self.assertEqual(core.fill(self.store), 0)
+        with core._open(self.store, "ro") as db:
+            statements = []
+            db.set_trace_callback(statements.append)
+            self.assertEqual(core._waiting(db), [])
+            self.assertFalse(any("NOT IN" in sql.upper() for sql in statements), statements)
+        self.store.update_task("a", 1, {"text": "Yeni tarih."})
+        with core._open(self.store, "ro") as db:
+            self.assertEqual(core._waiting(db), ["a"])
+
+    def test_waiting_finds_missing_ids_without_events_even_when_counts_match(self):
+        self.assertEqual(core.fill(self.store), 0)
+        self.sql("DELETE FROM notes WHERE id='a'")
+        with core._open(self.store, "ro") as db:
+            self.assertEqual(core._waiting(db), ["a"])
+        with closing(sqlite3.connect(self.store.database)) as db, db:
+            db.execute("DELETE FROM records WHERE id='b'")
+        with core._open(self.store, "ro") as db:
+            self.assertEqual(core._waiting(db), ["a", "b"])
+        self.assertEqual(core.fill(self.store), 0)
+        with core._open(self.store, "ro") as db:
+            self.assertEqual(core._waiting(db), [])
+
     def test_a_day_is_the_same_day_however_the_note_writes_it(self):
         promise = "Kamil ustaya balkon korkuluğu için söz verdik."
         for source, text in (("g.md", "Toplantı 2026-12-03. " + promise), ("g.md", "Toplantı 03.12.2026. " + promise),

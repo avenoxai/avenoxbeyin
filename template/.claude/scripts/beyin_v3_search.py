@@ -218,6 +218,13 @@ def _waiting(db):
     """The notes whose passages are missing or may be old, the latest ones first."""
     changed = [id for id, in db.execute("SELECT record_id FROM vault.events WHERE sequence > (SELECT sequence FROM state) "
                                         "GROUP BY record_id ORDER BY MAX(sequence) DESC")]
+    # Both sets have unique ids. At equal size one ordered difference suffices to prove equality.
+    # ORDER BY lets SQLite merge the two indexes instead of looking up every id in the other one.
+    if not changed and db.execute(
+            "SELECT CASE WHEN (SELECT COUNT(*) FROM vault.records) = (SELECT COUNT(*) FROM notes) "
+            "THEN NOT EXISTS (SELECT 1 FROM (SELECT id FROM vault.records EXCEPT SELECT id FROM notes ORDER BY id)) "
+            "ELSE 0 END").fetchone()[0]:
+        return []
     lost = db.execute("SELECT id FROM vault.records WHERE id NOT IN (SELECT id FROM notes) UNION ALL "
                       "SELECT id FROM notes WHERE id NOT IN (SELECT id FROM vault.records)")
     return list(dict.fromkeys([*changed, *(id for id, in lost)]))
