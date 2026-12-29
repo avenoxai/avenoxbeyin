@@ -1,4 +1,3 @@
-"""#414. Preview before submit, with real cards, jobs and queue locks."""
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import io
@@ -8,11 +7,12 @@ import threading
 import unittest
 from unittest.mock import DEFAULT, patch
 import uuid
-
 import v3_yakala_ajan_test as base_tests
 from v3_package_helpers import snapshot
 from v3_yakala_helpers import yakala
+import os
 
+# --- from v3_yakala_toplu_ajan_test.py ---
 class BatchFiles(base_tests.AgentFiles):
     def bulk(self, **options):
         options.setdefault('request', 'Bu kaynagi incele ve sonucunu kaynaklariyla not et.')
@@ -616,6 +616,30 @@ class BatchStatusAndCliTest(BatchFiles):
         shown = yakala.agent_batch_status(self.vault, self.state, result['batch_id'])
         self.assertFalse(shown['bitti'] or shown['hepsi_basarili'])
         self.assertEqual([shown['sayilar'][k] for k in ('completed', 'running', 'kayit_yok')], [0, 1, 1])
+
+# --- from v3_yakala_toplu_card_names_test.py ---
+@unittest.skipIf(os.name == 'nt', 'Windows cannot create these file names, so the card cannot exist there.')
+class BatchUnsupportedCardNameTest(BatchFiles):
+    def test_bad_names_are_skipped_unless_explicitly_selected(self):
+        self.configure()
+        _, good = self.card(why='Bu kaynagi incele.')
+        original = good['path'].read_bytes()
+        bad = [good['path'].with_name(n) for n in ('Toplanti: notlar.md', 'nul.md', 'COM1.md')]
+        for path in bad:
+            path.write_bytes(original)
+        preview = self.bulk()
+        self.assertEqual([row['id'] for row in preview['kartlar']], [good['id']])
+        skipped = {row['id']: row['neden'] for row in preview['atlanan']}
+        for path in bad:
+            self.assertIn('yeniden adlandir', skipped[path.stem])
+            with self.assertRaisesRegex(ValueError, path.stem):
+                self.bulk(ids=[path.name])
+        result = self.cli(['ajan-toplu', good['id'], '--istek', 'Ozetle', '--json'])
+        self.assertEqual([row['id'] for row in result['kartlar']], [good['id']])
+        self.no_submissions()
+        self.assertEqual([job['card_id'] for job in self.members(self.submit())], [good['id']])
+        for path in bad:
+            self.assertEqual(path.read_bytes(), original)
 
 if __name__ == '__main__':
     unittest.main()
