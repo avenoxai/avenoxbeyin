@@ -140,6 +140,21 @@ class OwnTextTest(MocVault):
                 after = os.stat(self.target)
                 self.assertEqual((before.st_ino, before.st_mtime_ns), (after.st_ino, after.st_mtime_ns))
 
+    def test_karisik_satir_sonlarinda_harita_blogunun_bicimi_korunur(self):
+        head, tail = '\ufeff# Pano\r\n', '\n## Notlarım\r\n'
+        lines = [START, '### Genel', '- [[knowledge/a.md|A]]', '', END]
+        for newline, inner in (('\n', '\n'), ('\r\n', '\r\n'), ('\r', '\r'), ('\n', '\r\n')):
+            with self.subTest(newline=newline, inner=inner):
+                self.write({'knowledge/a.md': '# A'})
+                self.target.write_bytes((head + START + newline + inner.join(lines[1:]) + tail).encode())
+                with patch.object(linter, '_replace_if_unchanged') as replace:
+                    self.assertEqual(linter.generate_moc(self.vault)['status'], 'unchanged')
+                    replace.assert_not_called()
+                self.write({'knowledge/a.md': '# Yeni'})
+                self.assertEqual(linter.generate_moc(self.vault)['status'], 'updated')
+                expected = head + newline.join(lines).replace('|A]]', '|Yeni]]') + tail
+                self.assertEqual(self.target.read_bytes(), expected.encode())
+
     def test_the_file_is_a_plain_markdown_name_in_a_regular_folder(self):
         self.write({'projects/app/Kurallar.md': '# Kurallar\n', '../outside.md': 'User text', '.claude/x.txt': ''})
         before = sorted((self.vault / 'knowledge').iterdir())
