@@ -2211,10 +2211,7 @@ class MemoryStore:
         name = unicodedata.normalize("NFC", posixpath.basename(source))
         for folder, folders, files in os.walk(self.vault_root):
             folders[:] = [f for f in folders if not f.startswith(".") and f.casefold() not in EXCLUDED_DIRS]
-            for filename in files:
-                if unicodedata.normalize("NFC", filename) != name:
-                    continue
-                moved = os.path.join(folder, filename)
+            for moved in (os.path.join(folder, file) for file in files if unicodedata.normalize("NFC", file) == name):
                 try:
                     if sensitive_source(os.path.relpath(moved, self.vault_root)) or hides(moved):
                         return True
