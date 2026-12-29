@@ -1705,15 +1705,7 @@ NOT_DISTILLATION = ('knowledge/v3/', 'knowledge/index.md', 'knowledge/log.md')
 
 
 def is_distillation_path_excluded(relative):
-    normalized = relative.replace('\\', '/')
-    parts = normalized.split('/')
-    if any(part.startswith('.') for part in parts):
-        return True
-    if len(parts) > 2:
-        from beyin_v3_hygiene import _archive
-        if any(_archive(part) for part in parts[1:-1]):
-            return True
-    folded = normalized.casefold()
+    folded = relative.casefold()
     return folded.endswith('/moc.md') or any(folded.startswith(item) if item.endswith('/') else folded == item
                                              for item in NOT_DISTILLATION)
 
@@ -1748,7 +1740,7 @@ def is_distillation(vault, relative):
 
 def knowledge_freshness(vault, db, now=None):
     now = time.time() if now is None else now
-    from beyin_v3_hygiene import note_text, private_note, sensitive_source
+    from beyin_v3_hygiene import _archive, note_text, private_note, sensitive_source
     from beyin_v3_index import path_excluded
     vault = Path(vault)
     excluded = _excluded_keys(db) if db is not None else (frozenset(), frozenset())
@@ -1757,7 +1749,7 @@ def knowledge_freshness(vault, db, now=None):
         for path in sorted((vault / root).rglob('*')):
             relative = path.relative_to(vault).as_posix()
             if (path.is_symlink() or not path.is_file() or not is_distilled_note(relative) or
-                    path_excluded(relative, *excluded)):
+                    path_excluded(relative, *excluded) or '/.' in relative or any(map(_archive, relative.split('/')[1:-1]))):
                 continue
             try:
                 mtime = path.stat().st_mtime

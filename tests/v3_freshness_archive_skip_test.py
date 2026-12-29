@@ -34,7 +34,6 @@ class FreshnessArchiveSkipTest(unittest.TestCase):
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_text("# Eski\n", encoding="utf-8")
                 os.utime(p, (now - 60,) * 2)
-                self.assertFalse(is_distilled_note(rel), rel)
 
             report = knowledge_freshness(vault, None, now=now)
             self.assertEqual(report["latest_source"], "knowledge/concepts/gercek.md")
