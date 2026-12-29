@@ -58,4 +58,39 @@ Linux Python 3.12.16, geçici boş HOME, sentetik yerel veri ve taklit model. Ge
 
 **#4082:** Türkçe ayrışık harfleri düşündüğün için teşekkürler. Gerçek bir terminal çıktısında yaşandıysa örneğini görmek isterim.
 
-Toplam 121 karar, 44 kabul (42 main, 2 bu dal), 77 bırak.
+21:00 turu sonunda 121 karar, 44 kabul (42 main, 2 bu dal), 77 bırak.
+
+
+## 22:00 turu
+
+Main aynı. 40 yeni açık PR tarandı; 35 kapsam dışı (test konsolidasyonu #4115 web-kopru'ya da dokunuyor), 5 ekler. #4041 ve #4065 aynı head ile açık. Önceki 12 bırak açık; #4069 yeni head `02a1d55edb4f84d24f84125fcf604172ff3dcecb` yine yazma koruması sınırı, ayrı değerlendirme, test yok.
+
+| PR | Karar | Commit | Neden |
+| --- | --- | --- | --- |
+| #4089 | al | 5c6bcdad11d2a84c2327bee0e5a882667bfd40fb (merge); 40c62303539114da7cd8b74b2f35ceed7dc5030a (katkıcı) | Merkezde kapalı görev de çalışacakmış gibi tarih gösteriyordu; aylık başarısız denemenin bir sonraki günlük kontrolü görünmüyordu. Yalnız görünüm, izin veya zamanlayıcı davranışı değişmedi. |
+| #4093 | bırak | 94a8a429338b1c10ce9635cd17ea0cf4667ab670 (katkıcı) | İlk rapor hatasında konuşma ve not taramasını 28 güne kadar genişletiyor. Kaynak kapsamı ve veri aktarımı etkisi ayrı değerlendirilmeli. |
+| #4097 | bırak | d50cb848eb1d457a0ddc476b008c8bf343e7bb71 (katkıcı) | Sadece büyük JSON test girdilerini değiştiriyor; iddia edilen Python 3.15 macOS ortamı yok. Native doğrulama gerekli. |
+| #4098 | bırak | fa523d0c261c8a948f452967b3c1c38f3dc7d31c (katkıcı) | Miktarı değişen önerinin önceki retle ilişkisini ve tarih normalleştirmesini değiştiriyor; karar uyumu ayrı inceleme ister. |
+| #4103 | al | bed6d25170aadb31f99028dcf2f36e642e2bb70d (merge); fe40729e9aea86f1cdb2375cffa4aba9066120a4 (katkıcı) | Git 2.53 sürümünde bildirilen geçici fetch ref hatası mevcut üç denemelik mekanizmanın dışında kalıyor. Dar hata mesajı eklendi; diğer hata yeniden denenmiyor. |
+
+### Testler
+
+- Linux Python 3.12.16 / Git 2.56.1, boş geçici HOME, sentetik yerel kovan ve test verisi, gerçek servis yok.
+- Exact main + yalnız test yamaları: `tests.v3_extras_hivemind_test.HivemindPackTest.test_a_fetch_lock_message_from_git_2_53_is_retried` RED (tek fetch, hata), mevcut gerçek yerel ref kilidi testi Git 2.56.1 ile PASS. `test_runner.Flow.test_center_shows_only_the_reports_that_can_run`, `test_center.CenterTests.test_monthly_retry_is_due_at_the_next_daily_check`, `test_research_date_disappears_when_the_next_cycle_is_no_longer_permitted` RED (yanlış takvim tarihleri), toplam 5 test/10 alt hata. Yamalar geri alındı, baseline temiz.
+- #4089 birleşik: yukarıdaki üç merkez/runner testi, `test_center.CenterTests.test_next_research_time_follows_the_cadence_and_the_continuous_grant`, #4041 iki regresyon testi, `test_relative_links` altı test: 12/12 GREEN.
+- #4103 birleşik: aynı 12 Rüya testi + `tests.v3_extras_hivemind_test.HivemindPackTest.test_a_fetch_that_meets_another_command_s_fetch_is_repeated`, `test_a_fetch_lock_message_from_git_2_53_is_retried`, `test_two_members_exchange_and_read_once`: 15/15 GREEN. Git 2.53 hata metni taklitle doğrulandı, native sürüm 2.56.1. Git diff --check temiz; uzak iki ebeveynli kod ağaçları yerelle aynı.
+- Bırakılan üç PR statik değerlendirme, test yok. Tam CI, macOS/Windows, Git 2.53 native ve Python 3.15 doğrulanmadı.
+
+### Katkıcı yanıt taslakları
+
+**#4089:** Yanlış gösterilen çalışma tarihini yakaladığın için teşekkürler. Merkez artık kapalı işi planlı göstermiyor, aylık tekrar günü de doğru görünüyor.
+
+**#4093:** İlk haftalık raporun eksik kalmasını fark ettiğin için sağ ol. Sonraki taramanın daha geniş kapsamını ayrıca doğrulamamız gerekiyor.
+
+**#4097:** Farklı Python sürümlerindeki test sonucunu paylaştığın için teşekkürler. macOS 3.15 üzerinde doğrudan doğrulama gerekiyor.
+
+**#4098:** Miktar değişikliğini fark ettiğin için teşekkürler. Önceki ret kararlarıyla uyumu ayrı inceleyelim.
+
+**#4103:** Yeni Git hata mesajını yakaladığın için sağ ol. Geçici fetch hatası sınırlı yeniden deneniyor, diğer hata normal şekilde gösteriliyor.
+
+Toplam 126 karar, 46 kabul (42 main, 4 bu dal), 80 bırak.
