@@ -353,7 +353,7 @@ import importlib.util, pathlib
 spec = importlib.util.spec_from_file_location('newer_cli', pathlib.Path(__file__).with_name('yeni_cli.py'))
 newer = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(newer)
-load_engine, resolve_state, default_state = newer.load_engine, newer.resolve_state, newer.default_state
+load_engine, default_state = newer.load_engine, newer.default_state
 def parser():
     return newer.parser()
 def main(argv=None):
@@ -377,6 +377,7 @@ def main(argv=None):
     def test_recovery_works_with_the_state_it_is_given(self):
         for args in (['recover'], ['durum']):
             with self.subTest(args=args):
+                self.beyin(*args)
                 self.beyin('--state', str(self.state), *args)
         self.assertIn('outside the vault', self.refusal('--state', str(self.vault / 'alt'), 'recover')['message'])
         if os.name != 'nt':

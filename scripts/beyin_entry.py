@@ -828,7 +828,9 @@ def main(argv=None):
                 raise ValueError('--vault bu kasayı göstermiyor: ' + str(named) +
                                  '. Başka bir kasa için o kasadaki beyin.py dosyasını çalıştırın.')
         def own_state():
-            return cli.resolve_state(vault, Path(raw_state)) if pinned_here else cli.default_state(vault)
+            if not pinned_here:
+                return cli.default_state(vault)
+            return getattr(cli, 'resolve_state', lambda vault, pinned: pinned)(vault, Path(raw_state))  # 3.10.0 took the pin as it is
 
         if '--state' in given:
             state = Path(given['--state'])  # chosen for this run: the pin is not used, so nothing to warn about
@@ -865,11 +867,10 @@ def main(argv=None):
                 cli, state = load_cli(directory), state.expanduser().resolve()
                 if getattr(cli, 'state_inside_vault', lambda state, vault: vault in (state, *state.parents))(state, vault):
                     raise ValueError('--state must be outside the vault')
-                own = own_state()
-                if (command == 'bagla' or rest[:2] == ['kapi', 'kur']) and state != own.resolve():
+                if (command == 'bagla' or rest[:2] == ['kapi', 'kur']) and state != own_state().resolve():
                     # The bridge messages and the skill Kapi writes name beyin.py without a state.
                     raise UsageError('Kapının yazdığı komutlar --state taşımaz; ' + ' '.join(rest[:2 if command == 'kapi' else 1]) +
-                                     ' yalnız bu makinede beyin.py komutunun kendi seçtiği klasörle çalışır: ' + str(own))
+                                     ' yalnız bu makinede beyin.py komutunun kendi seçtiği klasörle çalışır: ' + str(own_state()))
             if leading != 'update' or '--rebind-state' not in rest:  # the update checks a move itself
                 _refuse_other_vaults_state(cli, vault, state)
         if removing:
