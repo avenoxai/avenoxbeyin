@@ -1735,7 +1735,7 @@ def thread_cards(text, brief=False):
         for field in fields:
             for paragraph in re.split(r'\n[ \t]*\n', field):
                 if match := THREAD_FIELD.match(paragraph):
-                    label = match[1].lower()
+                    label = fold(match[1])
                     key = 'status' if label in ('status', 'durum') else 'short' if label.endswith('ki') else 'next'
                     current.setdefault(key, paragraph.strip())
         if short := current.pop('short', None):  # `Sonraki:` of an update gives way to the topic's `Sonraki adım:`
