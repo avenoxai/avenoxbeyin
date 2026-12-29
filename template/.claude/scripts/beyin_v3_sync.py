@@ -43,8 +43,7 @@ from beyin_v3_projections import (EXTERNAL_REASON_PREFIX, external_work_reason, 
                                   is_informational_sync_warning,
                                   project_receipts, quarantine_receipt_view_history, archived_receipt_view_aliases,
                                   _receipt_view_contents, receipt_view_rows,
-                                  _names_value, _record_excluded_dirs, _record_unreadable_sources, _stored_names,
-                                  EXCLUDED_DIRS_ROW, EXCLUDED_ROOT_DIRS_ROW,
+                                  _record_excluded_dirs, _record_unreadable_sources, _stored_names,
                                   LAST_SYNC_WARNINGS_ROW, RECEIPT_VIEW_SOURCES_ROW, UNREADABLE_SOURCES_ROW)
 from beyin_v3_preferences import read as read_preferences
 from beyin_v3_secret_health import OutsideSecretRefused, record as record_redactions, refusal
@@ -1121,9 +1120,8 @@ class _SignatureCache:
         except (OSError, AttributeError, KeyError, TypeError):
             epoch = None
         self.enabled = epoch is not None
-        stored = dict(db.execute("SELECT key, value FROM metadata WHERE key IN ('source_signature_epoch',?,?,?)",
-                                 (EXCLUDED_DIRS_ROW, EXCLUDED_ROOT_DIRS_ROW, self.REASONS)))
-        self.excluded = stored.get(EXCLUDED_DIRS_ROW), stored.get(EXCLUDED_ROOT_DIRS_ROW)
+        stored = dict(db.execute("SELECT key, value FROM metadata WHERE key IN ('source_signature_epoch',?)",
+                                 (self.REASONS,)))
         if epoch is not None and stored.get('source_signature_epoch') == epoch:
             try:
                 self.reasons = json.loads(stored.get(self.REASONS, '{}'))
@@ -1154,7 +1152,7 @@ class _SignatureCache:
         self.kept.add(relative)
         return id
 
-    def lookup_file(self, relative, path, view_identities=()):
+    def lookup_file(self, relative, path, view_identities):
         try:
             st = source_stat(path, follow_symlinks=False)
         except OSError:
@@ -1452,13 +1450,6 @@ class SyncEngine:
         checked = self._path(relative, existing=True)
         return checked, checked.resolve()
 
-    def _settled_id(self, cache, relative, view_identities):
-        # Without a certified map, check aliases separately before taking the signature stat.
-        path = self.root / relative
-        if view_identities and self._source_identity(path) in view_identities:
-            return None
-        return cache.lookup_file(relative, path)
-
     @staticmethod
     def _source_identity(path):
         with suppress(OSError, ValueError):
@@ -1613,11 +1604,6 @@ class SyncEngine:
                 raise ValueError('task has embedded frontmatter; reconcile metadata and body explicitly')
         return raw, metadata, body, privacy_warnings
 
-    def _fast_unchanged_scan(self, cache):
-        """A certified source map lets one fresh stat check both aliases and signatures."""
-        return (cache is not None and cache.map_kind and cache.rows and
-                cache.excluded == (_names_value(self.excluded_dir_keys), _names_value(self.excluded_root_dir_keys)))
-
     def _index_record(self, relative, resolved, raw, metadata, body):
         record = dict(metadata, source=relative, text=body)
         record.setdefault('id', 'md-' + _hash(relative)[:24])
@@ -1657,11 +1643,8 @@ class SyncEngine:
         root_excluded = self.excluded_root_dir_keys = root_applied_keys(
             root_keys(self.index_exclusions), EXCLUDED_DIRS)
         unreadable_dirs = self.unreadable_dirs = []
-        fast = self._fast_unchanged_scan(cache)
 
         def unlisted(error):
-            # The raw bytes are valid UTF-8, but a JSON escape such as "\ud800" decodes to
-            # text SQLite cannot bind: checked here, where the warning names this source.
             try:
                 relative = Path(error.filename).relative_to(self.root).as_posix()
             except (TypeError, ValueError):
@@ -1714,10 +1697,7 @@ class SyncEngine:
                     if plain_folder and relative not in view_paths:
                         row = cache.rows.get(relative)
                         if row and row[5]:
-                            if fast and original is None:
-                                id = cache.lookup_file(relative, os.path.join(directory, name), view_identities)
-                            else:
-                                id = self._settled_id(cache, relative, view_identities)
+                            id = cache.lookup_file(relative, os.path.join(directory, name), view_identities)
                     if id is None:
                         path, resolved = self._scan_path(relative)
                         if (relative in view_paths or
@@ -1839,9 +1819,8 @@ class SyncEngine:
         with suppress(OSError):  # recovery also recognizes the exact published bytes
             atomic(entry, _json(intent))
 
-    def _recover(self, db, note_locks=None, warnings=None):
+    def _recover(self, db, note_locks, warnings):
         completed, conflicts = [], []
-        warnings = [] if warnings is None else warnings
         for entry in sorted(self.journal.glob('*.json')):
             try:
                 intent = json.loads(entry.read_text(encoding='utf-8'))
@@ -1887,9 +1866,7 @@ class SyncEngine:
                         conflicts.append({'source': intent['source'], 'journal': self._set_aside(entry),
                                           'reason': 'recovery conflict; manual edit preserved; review the diverged journal'})
                         continue
-                    if note_locks is not None:
-                        # Reserve replayed notes until commit AND journal cleanup.
-                        note_locks.enter_context(guard.pop_all())
+                    note_locks.enter_context(guard.pop_all())  # hold until commit and journal cleanup
                 if intent['kind'] == 'receipt':
                     row = db.execute('SELECT payload FROM receipts WHERE id=?', (event['event_id'],)).fetchone()
                     if row:

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from datetime import date, datetime
 import functools
@@ -92,10 +92,8 @@ def _privacy_name(key):
 
 def _is_privacy_truthy(value):
     """True unless the flag is missing or an explicit no; unknown values fail closed (#963)."""
-    if value is None or value is False:
+    if value is None:
         return False
-    if value is True:
-        return True
     if isinstance(value, (int, float)):
         return value != 0
     if isinstance(value, str):
@@ -303,9 +301,7 @@ def _trust_variant(entries):
         if folded in ("trust", "status", "durum", "kind"):
             if any(_marker(item) == "untrusted" for item in _trust_items(value)):
                 return key
-            if folded == "trust" and _trust_denied(value):
-                return key
-        elif folded == "trusted" and _trust_denied(value):
+        if folded in ("trust", "trusted") and _trust_denied(value):
             return key
         elif folded == "untrusted" and _is_privacy_truthy(value):
             return key
@@ -395,43 +391,11 @@ def default_state(vault: Path) -> Path:
     return base / "beyin-v3" / key
 
 
-def _is_absolute_cross_platform(raw: str) -> bool:
-    """True if a path is absolute on any supported platform (Windows or POSIX)."""
-    return bool(re.match(r"^([A-Za-z]:[/\\]|[/\\])", raw))
-
-
-def _resolve_state_path(pinned: Path) -> Path:
-    """Validate a pin even when non-strict realpath suppresses invalid-path errors."""
-    if "\0" in str(pinned):
-        raise ValueError("embedded null character in state path")
-    resolved = Path(pinned).expanduser().resolve()
-    try:
-        resolved.stat()
-    except FileNotFoundError:
-        pass  # A valid state directory may not have been created yet.
-    return resolved
-
-
-def _relative_on_posix(pinned: Path) -> bool:
-    try:
-        return os.name != "nt" and not Path(pinned).expanduser().is_absolute()
-    except RuntimeError:  # "~name" of an unknown user
-        return True
-
-
 def resolve_state(vault: Path, pinned: Path) -> Path:
     """Resolve a foreign OS/user's conventional default; preserve custom and local pins."""
     expected = default_state(vault).resolve()
     raw = str(pinned)
-    if not raw.strip() or _relative_on_posix(pinned):
-        return expected
-    if _in_package_container(raw):
-        try:
-            resolved = _resolve_state_path(pinned)
-            if _is_absolute_cross_platform(str(resolved)):
-                return resolved
-        except (OSError, ValueError, RuntimeError):
-            pass
+    if not raw.strip() or "\0" in raw:
         return expected
     portable = raw.replace("\\", "/")
     conventional = re.fullmatch(
@@ -442,13 +406,14 @@ def resolve_state(vault: Path, pinned: Path) -> Path:
     if conventional and portable.rsplit("/", 1)[0].casefold() != local_parent:
         return expected
     try:
-        resolved = _resolve_state_path(pinned)
+        path = Path(pinned).expanduser()
+        if not path.is_absolute() and (os.name != "nt" or raw.startswith(("/", "\\")) and not _in_package_container(raw)):
+            return expected
+        resolved = path.resolve()
+        with suppress(FileNotFoundError):  # The state directory may be new.
+            resolved.stat()
     except (OSError, ValueError, RuntimeError):
         return expected
-
-    if not Path(pinned).expanduser().is_absolute():
-        if re.match(r"^[A-Za-z]:[/\\]", raw) or (sys.platform == "win32" and raw.startswith(("/", "\\"))):
-            return expected
     return resolved
 
 
@@ -616,8 +581,6 @@ def _untrusted_canonical(record):
 
 def _untrusted(record):
     """Untrusted in any spelling; also fails closed on rows indexed before the trust normalizer."""
-    if _untrusted_canonical(record):
-        return True
     if _trust_variant([(key, record[key]) for key in _gate_keys(tuple(record), _TRUST_GATE_KEYS)]) is not None:
         return True
     return _web_clipper_card(record)
@@ -2361,9 +2324,7 @@ class MemoryStore:
             "requested_sources": list(source_names), "missing_sources": missing,
             "stale_excluded": stale_count, "truncated": False})
         result.sources = verified  # the exact bytes that passed the gate, for a caller that needs more than the text
-        empty = json.loads(json.dumps(result))
-        for record in empty["records"]:
-            record["text"] = ""
+        empty = dict(result, records=[dict(record, text="") for record in chosen])
         available = budget_chars - len(_json(empty))
         if available < 0:
             return {"records": [], "citations": [], "requested_sources": list(source_names),
@@ -2392,7 +2353,6 @@ class MemoryStore:
                 result["truncated"] = True
         prefix, suffix, middle = marker + "\n", "\n" + marker, "\n" + marker + "\n"
         while any(record["text"] for record in chosen):
-            # Remove the JSON escape overhead in one cut.
             # JSON escapes can still overflow; cut the whole excess at once. One character
             # per pass re-serialized the result for every newline of a long record (#374).
             over = len(_json(result)) - budget_chars
@@ -2672,7 +2632,7 @@ def _clip_to(record, citation, room, query=None, project=None):
     remaining = room - len(_json(clipped)) - len(_json(citation))
     span = _locate_matching_passage(text, query, project, reach=remaining * 9 // 10)
     low, high = 0, min(len(text), remaining)
-    best = None
+    best = ""  # Admission reserved at least the marker and the minimum excerpt.
     while low <= high:
         length = (low + high) // 2
         start = 0
@@ -2689,9 +2649,8 @@ def _clip_to(record, citation, room, query=None, project=None):
             best, low = window, length + 1
         else:
             high = length - 1
-    if best is not None:
-        clipped["text"] = best + CONTEXT_MARKER
-        return clipped
+    clipped["text"] = best + CONTEXT_MARKER
+    return clipped
 
 
 def _clipped_size(item, chars):
@@ -2944,9 +2903,6 @@ def pack_context(records, limit=5, budget_chars=8000, stale_count=0, query=None,
         if size > room:
             wording = query[record["id"]] if isinstance(query, dict) else query
             record = _clip_to(record, citation, room, query=wording, project=project)
-            if record is None:  # unreachable while room >= floor; never overspend
-                carry = room
-                continue
             size = len(_json(record)) + len(_json(citation))
         carry = room - size
         selected.append(record)
@@ -2970,13 +2926,10 @@ def pack_context(records, limit=5, budget_chars=8000, stale_count=0, query=None,
 def pack_widened(records, wider, limit=5, budget_chars=8000, stale_count=0, *,
                  query=None, project=None, share="top", scores=None, list_mode=False):
     """Spend leftover room on complete alternatives in rank order. Retain originals for later repacking."""
-    if type(list_mode) is not bool:
-        raise ValueError("invalid budget")
-    if list_mode:
-        return pack_list_context(records, limit=limit, budget_chars=budget_chars, stale_count=stale_count,
-                                 query=query, project=project)
     packed = pack_context(records, limit, budget_chars, stale_count, query=query, project=project,
-                          share=share, scores=scores)
+                          share=share, scores=scores, list_mode=list_mode)
+    if list_mode:
+        return packed
     widened, spare, chosen = False, budget_chars - packed["used_chars"], list(records)
     whole = {r["id"] for r, s in zip(packed["records"], packed.sources) if r["text"] == s["text"]}
     for position, record in enumerate(records):

@@ -587,8 +587,10 @@ def _stands(name, wanted, record):
 def _look(db, row, record, asked, dotted, doubts):
     """What only the note itself can tell: that mavi.example.com is one name and not three words, that kulübesini is not
     kulüp, and (returned) whether its name holds all that was asked for."""
-    start, end = passages(record)[row[3]]
-    row[0] += _dotted_match_score(record, start, end, dotted)
+    if dotted or doubts:
+        start, end = passages(record)[row[3]]
+    if dotted:
+        row[0] += _dotted_match_score(record, start, end, dotted)
     text = "\n".join((*_name_candidates(record), record["text"][start:end])) if doubts else ""
     for word, stem, test, weight in doubts:
         if not test(text) and word not in _tokens(text):
@@ -680,7 +682,7 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
             name = wording.strip()
         if not name:
             continue
-        rows = sorted(rank(db, {_whole(name): [{_whole(name)}]}, LEVELS[audience])[0], key=lambda row: -row[0])
+        rows = rank(db, {_whole(name): [{_whole(name)}]}, LEVELS[audience])[0]
         rows = rows if project else rows[:64]  # the index does not know which of them are of the project
         fresh = read(rows)
         rows = [[*row, wording] for row in rows
