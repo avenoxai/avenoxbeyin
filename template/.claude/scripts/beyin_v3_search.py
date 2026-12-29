@@ -98,7 +98,7 @@ _TITLE_ALSO = {"doktor": "dr", "avukat": "av", "profesor": "prof"}
 # zammı is zam and reddi ret, in a vault that writes only the other one.
 _DOUBLED = {"zamm": "zam", "zam": "zamm", "redd": "ret", "ret": "redd"}
 # hakkım is hak, hattı hat and hissi his. Not hatta, hisse and hakkında; and Hakkı is a man too, so only for a command.
-_DOUBLED_ENDING = re.compile(r"\b(hakk(?=i(?!n?m?(?:iz)?da))|hatt(?=i)|hiss(?=i)|sirr(?=i))")
+_DOUBLED_ENDING = re.compile(r"\b(hakk(?=i(?!n?m?(?:iz)?da(?!n)))|hatt(?=i)|hiss(?=i)|sirr(?=i))")
 _ASKS = frozenset(map(_stem, "kim kimdi kimin kime kac kaca kacta kacti kadar kadardi zaman zamandi nerede nere nereye lira tl kisi".split()))
 _ASKED_OF = re.compile(r"\b(?:numarasi|telefonu|adresi|maili|ibani|\w+[iu]yor)\b")
 # A name of nothing but these says no more than a folder does; every project has its Kurallar.md (#811).
