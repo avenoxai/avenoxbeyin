@@ -2690,8 +2690,9 @@ def _holds_link(line, link):
     """The whole address counts: a longer one that only starts the same is another link."""
     if not _LIST_ITEM.match(line):
         return False
-    first = re.search(r'https?://', line, re.I)
-    starts = [first.start()] if first else []
+    # A comparison can put two addresses on one line. Do not count a URL inside another's query.
+    starts = [match.start() for index, match in enumerate(re.finditer(r'https?://', line, re.I))
+              if not index or line[match.start() - 1].isspace()]
     starts += [found.end() for found in re.finditer(r'\]\(<?', line)]
     return any(line.startswith(link, at) and re.match(r'[:,.;!?*_]*(?:[\s)>\]]|$)', line[at + len(link):]) for at in starts)
 
