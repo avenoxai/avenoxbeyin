@@ -416,7 +416,7 @@ class Flow(unittest.TestCase):
                 self.example("weekly")
             self.assertIs(r.load(self.dest/"packet.json")["automation"]["expanded_astra"],wide)
 
-    def example(self,mode,real=False,guarded=False,**coverage):
+    def example(self,mode,real=False,guarded=False,monthly_kind="progress",**coverage):
         monthly=mode=="monthly"
         note1="Kurgusal bahçede sulamayı iki bölgeye ayırmak gerekiyor."
         note2="Bahçenin ilk bölümünde vana denetimi tamamlandı."
@@ -433,7 +433,7 @@ class Flow(unittest.TestCase):
         def ask(prompt,schema):
             if monthly:
                 return dict(goals=[dict(id="aa",note="n2",target=note1)],
-                            events=[dict(goal="aa",note="n1",kind="progress",fact=note2,pattern="")],patterns=[])
+                            events=[dict(goal="aa",note="n1",kind=monthly_kind,fact=note2,pattern="")],patterns=[])
             return dict(candidates=[dict(kind="learning",topic="Ölçüm günü",action="Takvimde göster.",
                         reason="Tarihi kesinleşti.",source_ids=["msg1"],confidence="high")],audit=[])
         session=nullcontext()
@@ -531,6 +531,22 @@ class Flow(unittest.TestCase):
                 self.example("weekly")
                 self.assertIn("msg1 (2026-12-"+day+")",(self.dest/"REPORT.md").read_text("utf8"))
 
+
+    def test_unreadable_knowledge_index_keeps_the_finished_monthly_review(self):
+        index = self.dest / "knowledge/index.md"
+        index.parent.mkdir()
+        index.write_bytes("Ölçüm verileri".encode("cp1254"))
+        with patch.object(r, "VAULT", self.dest):
+            counts = self.example("monthly", monthly_kind="lesson")
+        self.assertEqual((counts["goals"], counts["lessons"], counts["uncertain"]), (1, 0, 1))
+        self.assertIn("Öğrenimin arama kanıtı", (self.dest / "REPORT.md").read_text("utf8"))
+
+    def test_knowledge_index_removed_during_read_is_unknown(self):
+        index = self.dest / "knowledge/index.md"
+        index.parent.mkdir()
+        index.touch()
+        with patch.object(r, "VAULT", self.dest), patch.object(Path, "read_text", side_effect=FileNotFoundError):
+            self.assertIsNone(r.knowledge_check("Ölçüleri ayrı yaz."))
 
     def test_knowledge_check_does_not_confirm_partial_words(self):
         index=self.dest/"knowledge/index.md"
