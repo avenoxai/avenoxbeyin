@@ -1525,9 +1525,9 @@ with locked(engine):
         def invoke(request):
             with patch.object(sys, 'stdin', io.StringIO(json.dumps(request))):
                 return cli.main(args, return_result=True)
+        self.assertEqual(invoke(self.request())[1], 0)
+        self.assertFalse((self.state / 'receipt-reminders').exists())  # no session, no marker
         with patch.object(cli, 'mark_session_edit') as mark:
-            self.assertEqual(invoke(self.request())[1], 0)
-            mark.assert_not_called()
             os.environ['CLAUDE_CODE_SESSION_ID'] = 'synthetic-note-session'
             self.assertEqual(invoke(self.request('ALPHA', 'ALPHA'))[0]['status'], 'unchanged')
             mark.assert_not_called()
