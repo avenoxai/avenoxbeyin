@@ -600,10 +600,9 @@ def _active_thread_count(lines):
     named = any(word == 'active' and not line.startswith('# ') for line, word in zip(lines, words))
     active, inside = [], not named
     for line, word in zip(lines, words):
-        closed = word is not None and word.startswith(_CLOSED_SECTIONS)
-        if line.startswith('# ') and not closed and word != 'active':
-            continue  # a file title or `# Notes` changes nothing
-        if word is not None:
+        closed = (word or '').startswith(_CLOSED_SECTIONS)
+        # A file title or `# Notes` changes nothing.
+        if word is not None and (closed or word == 'active' or not line.startswith('# ')):
             inside = word == 'active' if named else not closed
         elif inside:
             active.append(line)

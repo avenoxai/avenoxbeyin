@@ -1810,15 +1810,15 @@ def cut_line(line, size):
     """Shorten the words before a note link instead of the link: it names the note with the details."""
     whole = 0  # end of the last link that fits
     for link in re.finditer(r'(?<!!)\[\[[^\[\]\n]+\]\]', line):
+        words = size - len(link[0]) - 2
         if link.end() <= size:
             whole = link.end()
-            continue
-        words = size - len(link[0]) - 2
-        if words >= max(40, whole):
+        elif words < max(40, whole):
+            break
+        else:
             # Between words: a lost Turkish suffix can turn "do not send" into "send".
             space = line.rfind(' ', whole, words + 1)
             return line[:space if space > 0 else words].rstrip() + '… ' + link[0]
-        break
     return line[:size]
 
 
