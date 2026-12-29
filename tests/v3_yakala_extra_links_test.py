@@ -232,6 +232,28 @@ class BlockListCardTest(YakalaCase):
         self.assertEqual(meta['ek_urller'], [a, b])
         self.assertIn(f'- {a}\n{sample}- {b}\n', body)
 
+    def test_ornekteki_bolum_basliklari_gercek_baglanti_listesini_bolmez(self):
+        a, b, c = ('https://example.org/' + name for name in 'abc')
+        url = 'https://example.com/liste'
+        first = yakala.capture(self.vault, url=url, extra_urls=[a, b])
+        path = self.vault / first['path']
+        example = f'```md\n## Örnek\n- {c}\n```'
+        items = f'- {a}\n{example}\n- {b}'
+        text = path.read_text(encoding='utf-8').replace(f'- {a}\n- {b}', items)
+        path.write_text(text, encoding='utf-8', newline='\n')
+        yakala.capture(self.vault, url=url, extra_urls=[c])
+        body = yakala.read_card(path)[1]
+        self.assertIn(items + '\n- ' + c + '\n', body)
+        self.assertEqual(body.count(b), 1)
+
+    def test_ornek_baglanti_bolumu_gercek_bolumun_yerine_guncellenmez(self):
+        a, b = 'https://example.org/a', 'https://example.org/b'
+        example = '~~~md\n## Ek bağlantılar\n\n- Örnek\n~~~\n\n'
+        head = example + '## Ek bağlantılar\n\n- ' + a
+        rest = '\n\n## Sonra\n\nNot.\n'
+        self.assertEqual(yakala._update_links(head + rest, 'Ek bağlantılar', [a, b], [a]),
+                         head + '\n- ' + b + rest)
+
     def test_satir_ici_kod_sonraki_baglantiyi_gizlemez(self):
         a, b, c = ('https://example.org/' + name for name in 'abc')
         for index, example in enumerate(('```example```', '  ````örnek `x` komutu````', '```md `etiket`')):
