@@ -667,10 +667,13 @@ def _shareable_rows(sources: _Sources, text: str, skipped: list[dict[str, str]])
     same = lambda value: unicodedata.normalize("NFC", value).casefold()
     keys = same, sources.key  # "kır" names its own note before "kir"; any Turkish i counts where there is none
     notes: dict[str, list[str]] = {}
-    for path in sources.vault.rglob("*.md"):
-        rel = "/" + path.relative_to(sources.vault).as_posix()
-        if "/." not in rel:
-            notes.setdefault(sources.key(path.name).removesuffix(".md"), []).append(rel)
+    for root, dirs, names in os.walk(sources.vault):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d not in ("node_modules", "venv", "__pycache__")
+                   and not _is_link_or_junction(Path(root) / d)]
+        for name in names:
+            if name.lower().endswith(".md") and not name.startswith("."):
+                rel = "/" + (Path(root) / name).relative_to(sources.vault).as_posix()
+                notes.setdefault(sources.key(name).removesuffix(".md"), []).append(rel)
     first = re.compile(r"\[\[([^]|#\\]+)|\]\([ \t]*(?:<([^>]+)>|<?((?:\([^()]*\)|[^)])+))")
     definition = re.compile(r"\s*\[([^][]+)\]:\s*(?:<([^>]+)>|(\S+))")
     refs = {key(m[1]): m[2] or m[3] for key in reversed(keys) for m in map(definition.match, text.splitlines()) if m}

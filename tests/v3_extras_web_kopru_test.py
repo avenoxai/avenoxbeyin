@@ -298,6 +298,23 @@ class OzetTest(WebKopruCase):
         SyncEngine(self.vault, self.state).sync()
         self.assertEqual(listed(), both - {"Eski teklifi gonder"})
 
+    def test_shareable_rows_prunes_hidden_and_code_directories(self):
+        self.write("knowledge/index.md", "# Map\n- [[notes/public]]\n")
+        self.write("notes/public.md", "# Public\nVisible note.\n")
+        self.write("node_modules/pkg/dep.md", "# Dep\n")
+        self.write(".git/hooks/sample.md", "# Git\n")
+        scanned = []
+        real_scandir = os.scandir
+
+        def tracked_scandir(path="."):
+            scanned.append(Path(path))
+            return real_scandir(path)
+
+        with mock.patch("os.scandir", tracked_scandir):
+            _, text = self.ozet("--state", self.state)
+        self.assertIn("notes/public", text)
+        self.assertFalse(any(p.name in ("pkg", "hooks") for p in scanned), scanned)
+
     def test_an_archived_or_replaced_note_is_left_out_and_named(self):
         self.write(COMPANION + "/Kurallar.md", "---\nid: kural\n---\nPastane yazın satılacak.\n")
         self.write("yeni.md", "---\nvisibility: private\nsupersedes: kural\n---\nPastane kalıyor.\n")
