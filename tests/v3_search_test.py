@@ -399,6 +399,28 @@ class SearchTest(unittest.TestCase):
             with self.subTest(statuses=statuses):
                 self.assertEqual(self.ids("2026/481 D-68 duruşma", False, statuses=statuses), expected)
 
+    def test_case_fallback_waits_for_every_batch_and_does_not_replace_a_changed_source(self):
+        for n in range(10):
+            self.write(f"a{n}.md", "Dosya 2026/481. Zirkon duruşma.", project="south")
+        self.write("z.md", "Dosya 2026/481. Zirkon duruşma.", project="north")
+        self.write("guide.md", "Zirkon duruşma öncesi kontrol listesi.", project="north")
+
+        def lookup():
+            return self.store.retrieve("2026/481", also="zirkon duruşma", project="north",
+                                       explicit=True, list_mode=True, limit=1)
+
+        result = lookup()
+        self.assertEqual([r["id"] for r in result["records"]], ["z"])
+        self.assertEqual(result["omitted_count"], 0)
+        (self.vault / "z.md").write_text("Yeni tutanak.", encoding="utf-8")
+        result = lookup()
+        self.assertEqual((result["records"], result["stale_count"]), ([], 1))
+
+    def test_a_code_in_another_project_cannot_block_the_last_general_match(self):
+        self.write("guide.md", "Zirkon duruşma öncesi kontrol listesi.", project="north")
+        self.write("code.md", "D-68 duruşma.", project="south")
+        self.assertEqual(self.ids("2026/481 D-68 zirkon duruşma", False, project="north"), ["guide"])
+
     def test_codes_names_and_grouped_numbers(self):
         self.write("2026-12-01-GÖREV-42.md", "Cuma günü kapandı.")
         self.write("karar.md", "D-68: vitrin mavi kalıyor.")
