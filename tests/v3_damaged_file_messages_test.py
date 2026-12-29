@@ -71,10 +71,10 @@ class InstalledVault(unittest.TestCase):
 
 class FolderInPlaceOfAFileTest(unittest.TestCase):
     def test_windows_refuses_a_folder_with_the_code_of_a_missing_permission(self):
-        import errno
-        sys.path.insert(0, str(ROOT / 'scripts'))
-        self.addCleanup(sys.path.remove, str(ROOT / 'scripts'))
-        import beyin_v3 as cli
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('v3_damaged_file_messages_cli', ROOT / 'scripts/beyin_v3.py')
+        cli = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cli)
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp).resolve() / 'state'
             (state / 'jev.json').mkdir(parents=True)
