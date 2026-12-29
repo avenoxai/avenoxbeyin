@@ -446,7 +446,13 @@ def _visible(block):
 THREAD_CHECKPOINT_MARKER = _pattern(r"<!-- beyin-checkpoint-thread:([a-f0-9]{64}) -->(?:\r?\n)?\Z")
 
 
+# The marks `checkpoint` leaves around a card. No reader sees them, so they take no room from the cards.
+CARD_MARKS = _pattern(r'[ \t]*<!-- beyin-checkpoint:[0-9a-f]{64}:[0-9a-f]{64} -->|<!-- /beyin-checkpoint:[0-9a-f]{64} -->(?:\r?\n)?')
+
+
 def companion_chars(name, text):
+    if name == 'Last-Session.md':
+        return len(text) - sum(len(mark[0]) for mark in CARD_MARKS.finditer(text))
     if name != 'Threads.md':
         return len(text)
     text = without_parked(text)  # not opened and not moved, so not what the limit is about
@@ -462,6 +468,8 @@ def _measure(path):
     """Count CRLF as two. Only a parked section requires reading the whole file."""
     path = Path(path)
     with path.open(encoding='utf-8', errors='replace', newline='') as source:
+        if path.name == 'Last-Session.md':
+            return sum(companion_chars(path.name, line) for line in source), {}
         if path.name != 'Threads.md':
             return sum(map(len, iter(lambda: source.read(1 << 16), ''))), {}
         count, at_line_start = 0, True
@@ -1028,6 +1036,7 @@ def excerpt(name, text, project=None):
                     break
             if len(pointers) > 1:
                 text += '\n'.join(pointers) + '\n'
+        return without_card_marks(text)
     if name == 'Kurallar.md':
         return filter_scoped_rules(without_v2_window(text), active_project=project)
     return text
@@ -1653,6 +1662,15 @@ OWN_CARD_HEADER = ("This session's own handoff card (after compaction; data, not
 CHECKPOINT_HEADING_MARKER = _pattern(r'(?<![ \t])[ \t]*<!-- beyin-checkpoint:[0-9a-f]{64}:[0-9a-f]{64} -->$')
 
 
+CHECKPOINT_CARD = _pattern(r'(?ms)^(## [^\n]*?)[ \t]*<!-- beyin-checkpoint:([0-9a-f]{64}):[0-9a-f]{64} -->\n(.*?)^<!-- /beyin-checkpoint:\2 -->$\n?')
+
+
+def without_card_marks(text):
+    """The cards as a reader needs them: each pair of replay marks takes 255 characters of the opening.
+    A card with a heading of its own keeps them, they show where it ends."""
+    return CHECKPOINT_CARD.sub(lambda card: card[0] if re.search('(?m)^#', card[3]) else card[1] + '\n' + card[3], text)
+
+
 def own_card_span(text, short):
     if not isinstance(short, str) or len(short) != 8:
         return None
@@ -1685,7 +1703,7 @@ def compact_card_notice(store, session_id):
                                      source_directory=target.relative_to(store.vault_root).as_posix())
     short = hashlib.sha256(session_id.encode()).hexdigest()[:8]
     for record in snapshot['records']:
-        text = record['text'].replace('\r\n', '\n')  # as the opening shows it, so the caller finds the card there
+        text = without_card_marks(record['text'].replace('\r\n', '\n'))  # as the opening shows it, so the caller finds the card there
         if card := own_handoff_card(text, short):
             return OWN_CARD_HEADER.format(source=record['source']) + card + '\n', own_card_span(text, short)
     return '', ''

@@ -27,6 +27,7 @@ except ImportError:  # no beyin_v3_files.py beside this file (interrupted update
         Path(path).unlink(missing_ok=True)
 
 _MAX_PREVIEW_BYTES = 8 * 1024 * 1024
+_KEPT_MARKS = 10
 _EMPTY_THREADS_PLACEHOLDER = "Henüz açık bir konu kaydedilmedi."
 
 
@@ -346,6 +347,11 @@ def _topic_step(item):
             re.sub(r"^[-*+][ \t]+", "", (item.get("next_step") or "").strip()))
 
 
+def _replaces(item):
+    """True for an edit of existing text. An empty `new` takes the text out; without the field it is no edit."""
+    return bool(item.get("old") and (item.get("new") or item.get("new") == "" and not item.get("next_step")))
+
+
 def _prepare_threads(content, threads, session):
     from beyin_v3_sync import parse
     newline = _newline(content)
@@ -355,9 +361,8 @@ def _prepare_threads(content, threads, session):
     replayed = False
     placed = {}  # topic -> the step this call wrote last, so its steps keep their order
     for item in threads:
-        old, new = item.get("old"), item.get("new")
-        if old and new:
-            old, new = _receipt_lf(old), _receipt_lf(new)
+        if _replaces(item):
+            old, new = _receipt_lf(item["old"]), _receipt_lf(item["new"])
             key = _step_key(session, "thread-replace", old, new)
             anchor, result = old.replace("\n", newline), new.replace("\n", newline)
             # Reapply only a reverted edit whose anchor identifies the topic.
@@ -471,8 +476,11 @@ def _prepare_threads(content, threads, session):
     start = len(content) - len(body)
     title = re.match(r"\ufeff?(?:# [^\r\n]*\r?\n)?", body)
     start += title.end()
-    content = content[:start] + newline.join(markers) + newline + content[start:]
-    return content, replayed, not_written
+    rest = content[start:]
+    # Only a retry reads a mark, and it comes soon: without a bound every step would leave a line in the file for good.
+    if older := re.match(r"(?:<!-- beyin-checkpoint-thread:[a-f0-9]{64} -->\r?\n)+", rest):
+        rest = "".join(older[0].splitlines(keepends=True)[:max(0, _KEPT_MARKS - len(markers))]) + rest[older.end():]
+    return content[:start] + newline.join(markers) + newline + rest, replayed, not_written
 
 
 def _changed_topics(content, threads):
@@ -481,9 +489,9 @@ def _changed_topics(content, threads):
     starts = sorted(pos for level in (1, 2, 3) for pos in _line_headings(content, level))
     topics = []
     for item in threads:
-        old, heading = item.get("old"), _topic_step(item)[0]
-        if old and item.get("new"):
-            at = content.find(_receipt_lf(old).replace("\n", newline))
+        heading = _topic_step(item)[0]
+        if _replaces(item):
+            at = content.find(_receipt_lf(item["old"]).replace("\n", newline))
         else:
             line = _heading_line(content, starts, heading)
             at = next((pos for pos in starts if heading and
@@ -602,7 +610,7 @@ def _saved_and_lost(name, item):
         saved = bool(given & {"label", "title", "body"})
     elif name == "learn":
         read, saved = {"candidate", "source", "scope"}, "candidate" in given
-    elif {"old", "new"} <= given:
+    elif _replaces(item):
         read, saved = {"heading", "old", "new"}, True
     else:
         read = {"heading", "next_step"}
@@ -797,8 +805,14 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
         files_preview = preview["files"].values()
         found = {item["status"] for item in files_preview}
         if not dry_run and found & {"planned", "needs_rewrite"}:
+            topics = companion_dir and companion_dir / "Threads.md"
+            before = _read_plain_note(topics, vault).splitlines() if topics else []
             compact_res = companion_compact(vault, state, now=now_dt, protected_owners=owners)
             steps["compact"] = compact_res["status"]
+            # Open work of an archived card goes on as a topic. This session may just have finished it.
+            if topics and (moved := [line for line in _read_plain_note(topics, vault).splitlines()
+                                     if line.startswith("- ") and line not in before]):
+                details["moved_to_threads"] = moved[:10]
             if sync is not None and any(
                 entry.get("status") == "compacted" or entry.get("backup") == "written"
                 for entry in compact_res.get("files", {}).values()

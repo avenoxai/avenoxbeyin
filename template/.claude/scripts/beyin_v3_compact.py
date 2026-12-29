@@ -703,7 +703,10 @@ def plan(text, name, limit, pointer, active_sessions=None, protected_owners=None
         pointer_line = newline + ADDED_HISTORY[name] + newline * 2 + pointer_line
         extra = len(pointer_line)
 
-    moved_chars = sum(len(lines[i]) for i in moved_lines)
+    def length(line):
+        return companion_chars(name, line) if name == 'Last-Session.md' else len(line)
+
+    moved_chars = sum(length(lines[i]) for i in moved_lines)
     moved_entries = 0
     for p in sorted(order.keys() - protected, key=order.get):
         needs_lf = not histories and not text.endswith('\n') and len(lines) - 1 not in moved_lines
@@ -713,7 +716,7 @@ def plan(text, name, limit, pointer, active_sessions=None, protected_owners=None
         for i in range(parsed[p]['start'], parsed[p]['end']):
             if i not in marker_lines:
                 moved_lines.add(i)
-                moved_chars += len(lines[i])
+                moved_chars += length(lines[i])
     if not moved_lines:
         return None
     archive, label = [], None

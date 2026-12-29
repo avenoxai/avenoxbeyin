@@ -117,7 +117,7 @@ class OpenItemCarryTest(CarryBase):
         running = set()
         with mock.patch('beyin_v3_parallel.active_session_keys', return_value=running):
             for turn in range(6):  # each checkpoint also compacts
-                request = {'card': {'label': 'Teklif', 'body': f'Adım {turn}.  \n' + FILLER * 5},
+                request = {'card': {'label': 'Teklif', 'body': f'Adım {turn}.  \n' + FILLER * 6},
                            'now': f'2026-09-24T1{turn}:00:00'}
                 checkpoint_module.run_checkpoint(sync, self.vault, self.state, request, session='one')
                 live = self.read(self.last)

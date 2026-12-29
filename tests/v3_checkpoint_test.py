@@ -195,7 +195,7 @@ class CheckpointTest(CheckpointFixture):
         swap = {"old": "- ilk adım", "new": "- ilk adım bitti"}
         cases = [("learn", lesson, item) for item in ({"text": "B"}, {"candidate": "İkinci", "not": "B"}, {"source": "notes/b.md"})]
         cases += [("threads", step, item) for item in (
-            {"next_step": "B"}, {"heading": "B"}, {"old": "- ilk adım", "new": ""}, {**swap, "next_step": "B"},
+            {"next_step": "B"}, {"heading": "B"}, {"old": "- ilk adım"}, {"old": "- ilk adım", "new": None}, {**swap, "next_step": "B"},
             {"heading": "Kira", "next_step": "sor", "old": "B"})]
         for name, whole, item in cases:
             for dry in (True, False):
@@ -210,6 +210,58 @@ class CheckpointTest(CheckpointFixture):
         result = self.save({"learn": [lesson, {"candidate": "B"}, {"candidate": "", "text": " "}],
                             "threads": [step, {**swap, "heading": "Aktif İşler"}, {}]}, session="eksik")
         self.assertEqual((result["status"], result["steps"]["learn"]), ("succeeded", {"status": "recorded", "count": 1}))
+
+    def test_an_empty_new_takes_the_text_out_as_in_note_edit(self):
+        self.save({"threads": [{"heading": "Aktif İşler", "next_step": "bayat adım"}, {"heading": "Kira", "next_step": "sor"}]}, session="sil")
+        request = {"threads": [{"old": "- bayat adım\n", "new": ""}, {"old": "- sor", "new": "- soruldu"}]}
+        for _ in range(2):  # a retry changes nothing
+            result = self.save(request, session="sil")
+            self.assertEqual(result["status"], "succeeded", result)
+            text = self.thread_text()
+            self.assertNotIn("bayat adım", text)
+            self.assertIn("### Aktif İşler", text)
+            self.assertIn("- soruldu", text)
+        self.assertEqual(self.save({"threads": [{"old": "hiç yok", "new": ""}]}, session="sil")["status"], "failed")
+
+    def test_the_retry_marks_of_threads_stay_few(self):
+        for number in range(14):
+            self.save({"threads": [{"heading": "Kira", "next_step": f"adım {number}"}]}, session="iz")
+        text = self.thread_text()
+        self.assertEqual(text.count("<!-- beyin-checkpoint-thread:"), 10)
+        self.assertTrue(all(f"- adım {number}\n" in text for number in range(14)))
+        self.save({"threads": [{"heading": "Kira", "next_step": "adım 13"}]}, session="iz")
+        self.assertEqual(self.thread_text(), text)  # the last request is still known as a retry
+        self.save({"threads": [{"heading": "Çok", "next_step": f"madde {number}"} for number in range(12)]}, session="iz")
+        self.assertEqual(self.thread_text().count("<!-- beyin-checkpoint-thread:"), 12)
+
+    def test_the_marks_of_a_card_take_no_room_in_the_limit_or_the_opening(self):
+        from beyin_v3_companion import companion_chars, excerpt, size
+        inner = "Gövde.\n## Kartın içindeki başlık\nSon."
+        for session, body in (("a", "Kısa."), ("b", inner)):
+            self.save({"card": {"label": session, "body": body}}, session=session)
+        text = self.card_text()
+        bare = re.sub(r"[ \t]*<!-- beyin-checkpoint:\S+ -->|<!-- /beyin-checkpoint:\S+ -->\n", "", text)
+        self.assertLess(len(bare), len(text) - 450)
+        self.assertEqual(companion_chars("Last-Session.md", text), len(bare))
+        self.assertEqual(size(self.last), len(bare))
+        shown = excerpt("Last-Session.md", text)
+        self.assertEqual(shown.count("beyin-checkpoint:"), 2)  # kept only where they show the end of the card
+        self.assertRegex(shown, r"(?m)^## \S+ \S+ · a · [0-9a-f]{8}\nKısa\.$")
+        self.assertIn(inner, shown)
+
+    def test_open_work_that_moves_with_an_archived_card_is_named(self):
+        old = "".join(f"## 2026-12-{day:02d} 09:00 · iş {day} · {day:08x}\n{'Ayrıntı. ' * 60}\n**Açık:** iş {day} bekliyor.\n\n"
+                      for day in range(9, 1, -1))
+        self.last.write_text("# Son oturum\n\n" + old, encoding="utf-8")
+        result = self.save({"card": {"label": "yeni", "body": "Bitti."}, "now": "2026-12-10T12:00:00"}, session="tasi")
+        self.assertEqual(result["steps"]["compact"], "compacted")
+        moved, text = result["moved_to_threads"], self.thread_text()
+        self.assertTrue(moved and all(line in text.splitlines() for line in moved))
+        self.assertIn("iş 2 bekliyor", "".join(moved))
+        closed = next(line for line in moved if "iş 2 bekliyor" in line)
+        again = self.save({"threads": [{"old": closed + "\n", "new": ""}]}, session="tasi")
+        self.assertEqual((again["status"], again.get("moved_to_threads")), ("succeeded", None))
+        self.assertNotIn("iş 2 bekliyor", self.thread_text())
 
     def test_a_card_never_drops_one_of_two_titles_in_silence(self):
         for title, status in ((" Etiket", "succeeded"), ("Başka başlık", "partial"), (5, "partial")):
