@@ -461,6 +461,18 @@ class ResolveTest(LintVault):
         # The wikilink in parentheses counts; prose makes no edge, even when it names a real file.
         self.assertEqual((report['total_links_count'], report['orphans']), (5, ['notes/orphan.md']))
 
+    def test_markdown_uzantisiz_eki_yalniz_tam_yolunda_bulur(self):
+        report = self.lint({
+            'LICENSE': b'Lisans metni',
+            'Arşiv/README': b'Eski belge',
+            'notlar/Rehber.md': '[Lisans](../LICENSE) [Kök](/LICENSE)\n'
+                                '[Yanlış klasör](LICENSE) [Yok](../NOTICE)\n'
+                                '[Eski](../Arşiv/README) [Not](Plan)\n',
+            'notlar/Plan.md': '# Plan\n'}, folder='notlar')
+        self.assertEqual([link['target'] for link in report['broken_links']], ['LICENSE', '../NOTICE', 'Plan'])
+        self.assertEqual(report['withheld_targets_count'], 1)
+        self.assertEqual(report['orphans'], ['notlar/Plan.md', 'notlar/Rehber.md'])
+
     def test_markdown_exact_relative_paths_and_private_targets(self):
         result = self.lint({
             'same.md': '# Root', 'sub/same.md': '# Sibling', 'only-root.md': '# Root only', 'photo.png': b'picture',
