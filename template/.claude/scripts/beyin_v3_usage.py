@@ -404,12 +404,13 @@ def flagged_notes(state, store, *, max_notes=None, max_bytes=None):
             # One statement, so the measured rows are the fetched rows. octet_length needs SQLite 3.43.
             size = "octet_length(payload)" if sqlite3.sqlite_version_info >= (3, 43) else "length(CAST(payload AS BLOB))"
             # Count replacements in the same snapshot: their payloads can exceed the budget on their own.
-            wanted = ("id IN (SELECT value FROM json_each(?1)) OR "
-                      "(NOT instr(payload, ?3) AND instr(payload, ?4))")
+            wanted = ("id IN (SELECT value FROM json_each(:ids)) OR "
+                      "(NOT instr(payload, :empty) AND instr(payload, :field))")
             rows = db.execute(
                 f"WITH total(n) AS (SELECT coalesce(sum({size}), 0) FROM records WHERE {wanted}) "
                 "SELECT n, NULL FROM total UNION ALL SELECT NULL, payload FROM records, total "
-                f"WHERE n <= ?2 AND ({wanted})", (ids, max_bytes, '"supersedes":[]', '"supersedes"')).fetchall()
+                f"WHERE n <= :budget AND ({wanted})",
+                dict(ids=ids, budget=max_bytes, empty='"supersedes":[]', field='"supersedes"')).fetchall()
             if next(n for n, _ in rows if n is not None) > max_bytes:
                 return None
             rows = [(payload,) for n, payload in rows if n is None]
