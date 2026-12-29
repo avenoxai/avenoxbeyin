@@ -444,6 +444,15 @@ class ResolveTest(LintVault):
                 report = self.lint({'notes/a.md': text, 'notes/b.md': '[[a]]\n', 'notes/Toplantı (eski).md': '[[a]]\n'})
                 self.assertEqual([link['target'] for link in report['broken_links']], broken)
 
+    def test_tirnakli_aciklamadaki_parantez_hedefin_sinirini_degistirmez(self):
+        links = [r'[x](missing.md "(title\)")', r"[y](other.md '(başlık\)')",
+                 r'[z](eski\).md "fiyat ) güncel")', r'[geçerli](Plan.md "deneme (")']
+        report = self.lint({'Dizin.md': '\n'.join(links), 'Plan.md': '# Plan\n'})
+        self.assertEqual([item['raw'] for item in report['broken_links']], links[:3])
+        self.assertEqual([item['target'] for item in report['broken_links']],
+                         ['missing.md', 'other.md', 'eski).md'])
+        self.assertEqual((report['total_links_count'], report['orphans']), (4, []))
+
     def test_markdown_hedefindeki_kacisli_parantezler_dosya_adina_aittir(self):
         links = [r'[Plan](Plan%20\(ilk\).md#Notlar "Dönem")', r'![](çizim\).png)',
                  r'[Ek](<Plan \(ilk\).md>)', r'[Bulunmuyor](eksik\)ad.md)',
