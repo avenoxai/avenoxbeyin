@@ -8603,6 +8603,16 @@ def _windows_listener_running(vault):
         return bool(handle)
 
 
+def _windows_start_listener(command, folder):
+    """Null handles and a folder of its own: the listener outlives this command and must hold neither the
+    caller's pipes nor the vault folder. It also leaves the caller's job: some agents end every process of
+    the job when their command returns."""
+    try:
+        return subprocess.Popen(command, cwd=folder, creationflags=NO_WINDOW | 0x01000000, **_QUIET)  # BREAKAWAY_FROM_JOB
+    except PermissionError:  # this job cannot be left
+        return subprocess.Popen(command, cwd=folder, creationflags=NO_WINDOW, **_QUIET)
+
+
 def _windows_listener_ok(vault, process, timeout=8.0):
     """True once the key is held and the capture window answered READY; False as soon as the
     listener has exited (the key is taken) or when the wait runs out."""
@@ -9024,9 +9034,7 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
         for other in startup.glob(WIN_LISTENER + '*.lnk'):
             if other != own:
                 remove_file(other)
-        # Null handles and a folder of its own: the listener outlives this command and must hold
-        # neither the caller's pipes nor the vault folder.
-        listener = subprocess.Popen([str(target)] + command, cwd=str(runner.parent), creationflags=NO_WINDOW, **_QUIET)
+        listener = _windows_start_listener([str(target)] + command, str(runner.parent))
         done.update(kisayol=label, gonder_menusu=True)
         done['kisayol_calisiyor'] = _windows_listener_ok(vault, listener)
     state.mkdir(parents=True, exist_ok=True)
