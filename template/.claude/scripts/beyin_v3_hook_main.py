@@ -171,7 +171,7 @@ BRIDGE_RECEIPT_REMINDER = (
     + RECEIPT_LEARNING_GUIDANCE
     + " If the edits left nothing worth keeping or the user asked for no memory, nothing more is needed."
 )
-# `claude -p`, `codex exec` and `pi -p` show only the last message, so the answer has to be in it.
+# `claude -p`, `codex exec`, `pi -p` and _folds_answer show only the last message, so the answer has to be in it.
 ONE_SHOT_CLOSING = (
     " This check is not from the user: end with your full answer to their message. If the check made you create or "
     "change a note, name it there in one short line; otherwise do not mention the check."
@@ -830,6 +830,13 @@ def _defer_reminder(harness, bridge_cli=None):
     return harness == "claude" and (bridge_cli is not None or os.environ.get("BEYIN_V3_RECEIPT_REMINDER") == "context")
 
 
+def _folds_answer(harness, payload):
+    """Client windows that fold all but a turn's last message (#3938). Another client goes here once it is measured."""
+    with suppress(ImportError):  # an older chat trace beside this file (interrupted update)
+        from beyin_v3_chat_trace import codex_meta
+        return harness == "codex" and codex_meta(payload).get("originator") in ("Codex Desktop", "codex_work_desktop", "codex_vscode")
+
+
 def _receipt_reminder_result(marker, pending, event, deferred, reason, harness=None, window=None, payload=None):
     if deferred and event == "Stop":
         pending.touch(exist_ok=False)
@@ -844,7 +851,7 @@ def _receipt_reminder_result(marker, pending, event, deferred, reason, harness=N
         remove_file(pending)
         return {"context": "Reminder from the previous turn: " + reason}
     from beyin_v3_corrections import _automated
-    reason += ONE_SHOT_CLOSING if _automated(harness, payload or {}) else CHAT_CLOSING
+    reason += ONE_SHOT_CLOSING if _automated(harness, payload or {}) or _folds_answer(harness, payload or {}) else CHAT_CLOSING
     decision = "continue" if harness == "antigravity" else "block"
     return {"decision": decision, "reason": reason}
 

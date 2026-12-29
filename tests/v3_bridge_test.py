@@ -478,6 +478,21 @@ class BridgeTest(BridgeFixture):
         self.assertIn('receipt --harness codex', reason)
         self.assertIn('note-create', reason)
 
+    def test_a_codex_client_that_shows_only_the_last_message_is_known_outside_the_vault_too(self):
+        # The bridge names the session after its project; the file Codex writes keeps the plain ID (#3938).
+        for client, session, closing in (('Codex Desktop', 'pencere', 'end with your full answer'),
+                                         ('codex_exec', 'tek-is', 'end with your full answer'),
+                                         ('codex-tui', 'terminal', 'end with only "Tamam."'),
+                                         ('Codex Desktop', 'yabanci', 'end with only "Tamam."')):
+            with self.subTest(client=client, session=session):
+                log = self.root / (session + '.jsonl')
+                log.write_text(json.dumps({'type': 'session_meta', 'payload': {
+                    'id': 'baska' if session == 'yabanci' else session, 'originator': client}}) + '\n', encoding='utf-8')
+                own = dict(self.payload, session_id=session, transcript_path=str(log))
+                self.invoke(dict(own, hook_event_name='PostToolUse', event_id=session, tool_name='apply_patch', tool_input={
+                    'command': '*** Begin Patch\n*** Update File: app.py\n@@\n-a\n+b\n*** End Patch\n'}))
+                self.assertIn(closing, self.invoke(dict(own, hook_event_name='Stop', event_id=session + '-stop'))['reason'])
+
     def test_edit_observer_respects_scope_opt_outs_and_selected_events(self):
         edit = dict(self.payload, hook_event_name='PostToolUse', tool_name='Edit',
                     tool_input={'file_path': str(self.project / 'app.py')})
