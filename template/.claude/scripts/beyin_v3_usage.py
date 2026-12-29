@@ -403,21 +403,19 @@ def flagged_notes(state, store, *, max_notes=None, max_bytes=None):
         else:
             # One statement, so the measured rows are the fetched rows. octet_length needs SQLite 3.43.
             size = "octet_length(payload)" if sqlite3.sqlite_version_info >= (3, 43) else "length(CAST(payload AS BLOB))"
+            # Count replacements in the same snapshot: their payloads can exceed the budget on their own.
+            wanted = ("id IN (SELECT value FROM json_each(?1)) OR "
+                      "(NOT instr(payload, ?3) AND instr(payload, ?4))")
             rows = db.execute(
-                f"WITH total(n) AS (SELECT coalesce(sum({size}), 0) FROM records "
-                "WHERE id IN (SELECT value FROM json_each(?1))) "
+                f"WITH total(n) AS (SELECT coalesce(sum({size}), 0) FROM records WHERE {wanted}) "
                 "SELECT n, NULL FROM total UNION ALL SELECT NULL, payload FROM records, total "
-                "WHERE n <= ?2 AND id IN (SELECT value FROM json_each(?1))", (ids, max_bytes)).fetchall()
+                f"WHERE n <= ?2 AND ({wanted})", (ids, max_bytes, '"supersedes":[]', '"supersedes"')).fetchall()
             if next(n for n, _ in rows if n is not None) > max_bytes:
                 return None
             rows = [(payload,) for n, payload in rows if n is None]
         records = [json.loads(row[0]) for row in rows]
-        # The whole index would slow every opening: there, only the notes that replace another are read.
-        newer = [json.loads(row[0]) for row in db.execute(
-            "SELECT payload FROM records WHERE id NOT IN (SELECT value FROM json_each(?)) "
-            "AND NOT instr(payload, ?) AND instr(payload, ?)", (ids, '"supersedes":[]', '"supersedes"'))]
     from beyin_v3 import ReadBudgetExceeded, _status_allowed
-    replaced = store._superseded_ids(None if max_bytes is None else records + newer)
+    replaced = store._superseded_ids(None if max_bytes is None else records)
     records = [record for record in records if record.get("id") in counts and record["id"] not in replaced
                and _status_allowed(record, None)
                and isinstance(record.get("source"), str) and not _is_private_or_sensitive(record)]
