@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+from unittest.mock import patch
 
 from v3_package_helpers import install, isolated_env, patient_hook, run_python
 import v3_yakala_ajan_test as fixtures
@@ -220,6 +221,26 @@ class AgentNoteGatesTest(fixtures.AgentFiles):
             handle.truncate(65 * 1024 * 1024)
         job = self.job_for(saved['id'])
         self.assertEqual(self.read(job, store + 'hesap-ozeti.txt')['text'], 'IBAN-KANARYA\n')
+
+    def test_oversized_inbox_note_is_never_read_whole_during_attachment_check(self):
+        saved, store = self.private_card_with_files()
+        folder = (self.vault / saved['path']).parent
+        huge = folder / '2025-01-01-0000-buyuk-sayfa.md'
+        huge.write_bytes(b'---\ntur: yakala\ndurum: islendi\n---\n# Sayfa\n\n' + b'x' * 32768)
+        job = self.job_for(saved['id'])
+        real_open = open
+        reads = []
+
+        def spy_open(file, mode='r', *args, **kwargs):
+            handle = real_open(file, mode, *args, **kwargs)
+            if not isinstance(file, int) and Path(file) == huge:
+                orig_read = handle.read
+                handle.read = lambda n=-1: reads.append(n) or orig_read(n)
+            return handle
+
+        with patch.object(yakala, 'CARD_BYTES', 4096), patch('builtins.open', spy_open):
+            self.assertEqual(self.read(job, store + 'hesap-ozeti.txt')['text'], 'IBAN-KANARYA\n')
+        self.assertFalse(any(n == -1 or (isinstance(n, int) and n > 4097) for n in reads), reads)
 
     def test_a_note_sync_reads_as_private_is_closed_whatever_its_opening(self):
         bom = b'\xef\xbb\xbf'

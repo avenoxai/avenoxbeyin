@@ -11504,15 +11504,15 @@ def _agent_attachment_elsewhere(vault, card, target, text):
                 continue
             try:
                 info = entry.stat(follow_symlinks=False)
-                if not stat.S_ISREG(info.st_mode) or os.path.samestat(info, own):
+                if not stat.S_ISREG(info.st_mode) or os.path.samestat(info, own) or info.st_size > CARD_BYTES:
                     continue
                 with open(entry.path, 'rb') as handle:
-                    data = handle.read()
+                    data = handle.read(CARD_BYTES + 1)
             except FileNotFoundError:
                 continue
             except OSError as exc:
                 raise ValueError('The attachment owner could not be verified.') from exc
-            if not any(marker in data for marker in markers):
+            if len(data) > CARD_BYTES or not any(marker in data for marker in markers):
                 continue  # a clipped page or a plain card: no claim, no decoding
             other = data.decode('utf-8-sig', 'replace')
             rival_ids, rival_stamp = _agent_capture_identity(_agent_card_text(other)[0])
