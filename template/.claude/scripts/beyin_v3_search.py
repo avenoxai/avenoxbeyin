@@ -887,11 +887,12 @@ def search(store, query, project=None, audience="internal", statuses=None, limit
 def _originals(chosen):
     """Without the sync copy ("Kira 2.md") of a note that came too: only a command shows both sides of a clash. A person
     names notes like that as well, so a copy says nearly the same; "Toplantı 2" with a text of its own stays."""
+    from beyin_v3_index import dir_key
     lines = {row[1]["source"]: set(filter(str.strip, row[1]["text"].splitlines())) for row in chosen}
-    folded = {source.casefold(): source for source in lines}  # "kira.md" is the original of "Kira 2.md" too
+    folded = {dir_key(source): source for source in lines}  # "kira.md" is the original of "Kira 2.md" too
 
     def copied(source):
-        name = source.casefold()
+        name = dir_key(source)
         if not any(other != name and name.startswith(other[:-3]) for other in folded):
             return False
         from beyin_v3_sync import numbered_copy_of

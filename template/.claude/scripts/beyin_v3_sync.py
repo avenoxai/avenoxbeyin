@@ -1083,7 +1083,10 @@ _NUMBERED_COPY = _pattern(r'(.+?)(?: (?:[2-9]|[1-9][0-9])| \((?:[1-9]|[1-9][0-9]
 def numbered_copy_of(name, siblings):
     """Look up a possible original by casefolded sibling name."""
     match = _NUMBERED_COPY.fullmatch(name)
-    return siblings.get((match[1] + '.md').casefold()) if match else None
+    if not match:
+        return None
+    original = match[1] + '.md'
+    return siblings.get(original.casefold()) or siblings.get(dir_key(original))
 
 
 # Two reads a tick apart protect against same-size edits on coarse or remote clocks.
@@ -1664,7 +1667,7 @@ class SyncEngine:
                                  'reason': NAME_NOT_UTF8})
             if excluded or root_excluded:
                 dirs[:] = prune_excluded(self.root, directory, dirs, excluded, self.index_exclusions, root_excluded)
-            siblings = {name.casefold(): name for name in files}
+            siblings = {dir_key(name): name for name in files}
             relative_directory = None
             plain_folder = files and cache is not None and not cache.full and not any(
                 _path_redirected(parent) for parent in (Path(directory), *Path(directory).parents))
@@ -1680,7 +1683,7 @@ class SyncEngine:
                                               'then move the copy out of the vault', Path(directory) / name)
                     # The copy can be older than the private mark: also ask the note whose name it carries.
                     stems = [name[:mark.start()] for mark in re.finditer(r' ?\(|\.sync-|_conflict-', name)]
-                    keys = {unicodedata.normalize(form, stem + '.md').casefold() for stem in stems for form in ('NFC', 'NFD')}
+                    keys = {dir_key(unicodedata.normalize(form, stem + '.md')) for stem in stems for form in ('NFC', 'NFD')}
                     if any(self._name_hidden(Path(directory), siblings[key]) for key in keys & siblings.keys()):
                         warning['hidden'] = True
                     warnings.append(warning)
