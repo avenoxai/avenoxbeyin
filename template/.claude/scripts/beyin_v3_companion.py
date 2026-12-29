@@ -2110,14 +2110,18 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                 # A person note is not a companion source: its lines never read as a label.
                 body = inert_labels(record['text']).strip()
                 if body:
-                    with suppress(Exception):
+                    with suppress(Exception):  # also a damaged secret-patterns.txt: no facts then
+                        from beyin_v3_preferences import read as preferences
                         from beyin_v3_sync import parse
                         # In the note's own order, from the bytes the gate checked: the file may be private by now.
                         facts = parse(p_snapshot.sources[record['source']].decode('utf-8', 'replace'))[0].get('facts')
                         if isinstance(facts, dict):
-                            fact_items = [one_line(f'{k}: {v}') for k, v in facts.items() if v and isinstance(v, (str, int))]
-                            if fact_items:
-                                body = f'{body}\n[Bilgiler: {" · ".join(fact_items)}]'
+                            lines = '\n'.join(one_line(f'{k}: {v}') for k, v in facts.items() if v and isinstance(v, (str, int)))
+                            if lines and preferences(store.vault_root)['secret_filter']:
+                                from beyin_v3_secrets import redact
+                                lines = redact(lines, store.state_dir, preserve_status=True)[0]
+                            if lines:
+                                body = f'{body}\n[Bilgiler: {lines.replace(chr(10), " · ")}]'
                     sections.append((f"\n[{one_line(record['source'])}]\n", clip(body, 400), 'Kisi.md'))
 
     def no_room(header):

@@ -217,6 +217,30 @@ class AutomaticReview(CommandReview):
             self.prepare_close()
             self.assertEqual(self.invoke()["messages"], 1)
 
+    def test_a_transcript_the_client_deleted_after_the_scan_does_not_hold_the_packet(self):
+        self.add("Seçime girmeyen eski ileti", path=self.proj/"old.jsonl", age=5)
+        self.packet["batch"] = self.view()["batch"]
+        self.meta["scanned"] = [m["id"] for m in self.view()["messages"]]
+        self.resave()
+        (self.proj/"old.jsonl").unlink()
+        self.prepare_close()
+        self.assertEqual(self.invoke()["messages"], 1)
+        self.assertEqual(self.history()[-1]["batch"], self.packet["batch"])  # the center closes the report by it
+
+    def test_only_a_missing_transcript_is_forgiven(self):
+        self.meta["scanned"] = [m["id"] for m in self.initial["messages"]]
+        self.resave()
+        kept = self.path.read_bytes()
+        for path in (self.path, self.proj/"new.jsonl"):
+            self.add("Geç gelen", path=path, age=2)
+            with self.assertRaisesRegex(ValueError, "Changed automatic review"):
+                self.invoke()
+            path.unlink()
+            self.path.write_bytes(kept)
+        self.path.unlink()
+        with self.assertRaises(PermissionError):  # the selected message itself is gone
+            self.invoke()
+
     def test_guard_rechecked_under_lock(self):
         self.prepare_close()
         self.check.guard.side_effect=[True,False]
@@ -230,6 +254,19 @@ class AutomaticReview(CommandReview):
         self.check.guard.return_value=False
         with self.assertRaises(PermissionError):
             self.invoke()
+
+    def test_a_packet_that_covers_a_skipped_week_can_be_closed(self):
+        self.add("Atlanan haftanın iletisi", age=10)
+        since = (self.at - timedelta(days=14)).isoformat()
+        view = self.view(since=since)
+        self.assertEqual(len(view["messages"]), 3)
+        self.packet["batch"] = view["batch"]
+        self.meta["since"] = since
+        self.resave()
+        self.prepare_close()
+        self.assertEqual(self.invoke()["messages"], 1)
+        remaining = weekly.preview(self.proj, self.state, enabled=True)
+        self.assertEqual([m["text"] for m in remaining["messages"]], ["Atlanan haftanın iletisi", "Test iletisi -1", "Test iletisi 1"])
 
     def previous_packet(self, old):
         self.meta.update(version=old, settings=review.digest(dict(self.settings, version=old)))

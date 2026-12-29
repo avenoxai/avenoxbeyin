@@ -688,6 +688,21 @@ class ShortAnswerTest(NotesCase):
                                  ('degraded', 5, 60, True))
                 self.assertLess(len(json.dumps(answer, ensure_ascii=False)), 2500)
 
+    def test_every_other_answer_names_a_few_of_them_too(self):
+        for index in range(30):
+            self.write(f'eski/not {index}.md', header('meta: {a: 1}'))
+            self.write(f'eski/a {index}.md', header('gizli: evet\nmeta: {a: 1}'))  # not named to agents
+        self.write('notes/yeni.md', 'Zirkon yeni not.\n')
+        receipt = self.engine.receipt('kisa', 'Zirkon.', ['notes/yeni.md'], 'claude')
+        answers = {'receipt': receipt, **{args[0]: json.loads(self.cli(*args).stdout) for args in (('context', 'zirkon'), ('recap',))}}
+        for command, answer in answers.items():
+            with self.subTest(command=command):
+                report = answer['source_sync']
+                self.assertEqual((len(report['warnings']), report['warning_count'], report['truncated']), (5, 60, True))
+                if command != 'recap':  # recap gives only the kinds
+                    self.assertTrue(all(w['source'].startswith('eski/not ') for w in report['warnings']))
+                    self.assertLess(len(json.dumps(report)), 1200)
+
     def test_a_warning_about_the_new_note_is_kept(self):
         self.write('notes/Plan.md', 'Zirkon plan.\n')
         answer = self.engine.note_create('notes/Plan 2.md', 'Zirkon başka plan.')

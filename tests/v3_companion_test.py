@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import unittest
 import zipfile
 
@@ -219,6 +220,20 @@ class CompanionTest(unittest.TestCase):
         (target / 'Journal.md').unlink()
         self.run_process(hook, '--vault', self.vault, '--state', self.state, '--harness', 'codex', '--drain-queue')
         self.assertFalse((target / 'Journal.md').exists())
+
+    def test_a_vault_started_over_at_the_same_path_gets_its_identity_notes(self):
+        for uninstall in (False, True):
+            with self.subTest(uninstall=uninstall):
+                self.install()
+                if uninstall:
+                    done = run_installer(self.vault, self.state, self.env, '--uninstall', cwd=self.base)
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                shutil.rmtree(self.vault)
+                self.vault.mkdir()
+                self.assertIn('Core.md', self.install()['companion'].get('created', ()))
+        shutil.rmtree(self.vault / COMPANION)  # in a vault that is installed, a deleted note stays deleted
+        self.assertEqual(self.install()['companion'], {'status': 'existing'})
+        self.assertFalse((self.vault / COMPANION).exists())
 
     def test_minimum_budget_remains_bounded_and_symlinks_are_not_followed(self):
         self.seed()

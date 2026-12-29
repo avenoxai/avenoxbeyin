@@ -90,6 +90,34 @@ class PersonNoteTest(SourcesTest):
         self.assertIn('[Bilgiler: yakinlik: eş · is: Doktor]', text)  # in the note's own order
         self.assertNotIn('Betül', self.opening(8000))
 
+    def test_person_note_facts_apply_secret_filter_and_fail_closed(self):
+        token = 'ghp_' + 'A1b2C3d4E5' * 3 + 'abcdef'
+        self.write('.beyin-preferences.json', json.dumps({'secret_filter': True}))
+        self.write(
+            'notes/kisiler/ali.md',
+            '---\nkind: person\ntitle: Ali\nfacts:\n'
+            '  rol: DevOps\n'
+            f'  api_key: {token}\n'
+            '  wifi_sifre: EvWifi99!\n'
+            '---\n# Ali\nDevOps.\n',
+        )
+        self.sync()
+        text = self.opening(8000)
+        self.assertNotIn(token, text)
+        self.assertNotIn('EvWifi99!', text)
+        self.assertIn('rol: DevOps', text)
+        patterns = self.state / 'secret-patterns.txt'
+        patterns.write_text('abc\n', encoding='utf-8')
+        damaged = self.opening(8000)
+        self.assertNotIn(token, damaged)
+        self.assertNotIn('EvWifi99!', damaged)
+        self.assertNotIn('[Bilgiler:', damaged)
+        patterns.unlink()
+        self.write('.beyin-preferences.json', json.dumps({'secret_filter': False}))
+        off = self.opening(8000)
+        self.assertIn('rol: DevOps', off)
+        self.assertIn('EvWifi99!', off)
+
     def test_private_candidates_do_not_hide_visible_person(self):
         for i in range(6):
             visibility = 'private' if i < 5 else 'internal'

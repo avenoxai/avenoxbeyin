@@ -402,7 +402,7 @@ def mesajlar(since, proje, kok=None, sayac=None):
         with akis:
             for sira, line in enumerate(akis, 1):
                 try:
-                    d = json.loads(line)
+                    d = json.loads(line.removeprefix("\ufeff"))
                 except ValueError:
                     continue
                 except RecursionError:

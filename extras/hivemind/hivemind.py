@@ -11,6 +11,7 @@ import base64
 import getpass
 import hashlib
 import hmac
+import io
 import json
 import os
 import plistlib
@@ -28,7 +29,7 @@ import threading
 import time
 import unicodedata
 import urllib.parse
-from contextlib import suppress
+from contextlib import redirect_stderr, redirect_stdout, suppress
 from datetime import datetime, timezone
 from itertools import groupby
 from pathlib import Path
@@ -2389,6 +2390,22 @@ def gunluk(metin):
     sys.stdout.flush()
 
 
+class NobetAkisi(io.TextIOBase):
+    """Nöbetçinin çıktısını günlük dosyasına da yazar. pythonw ile çalışan süreçte sys.stdout ve sys.stderr yoktur."""
+
+    def __init__(self, akis, dosya):
+        self.hedefler = [dosya]
+        with suppress(AttributeError, OSError, ValueError):  # launchd çıktıyı zaten bu dosyaya bağlar
+            if os.path.samestat(os.fstat(akis.fileno()), os.fstat(dosya.fileno())):
+                return
+        self.hedefler += [akis] if akis else []
+
+    def write(self, metin):
+        for hedef in self.hedefler:
+            hedef.write(metin)
+            hedef.flush()
+
+
 def oturum_izi(kovan):
     """Oturumdaki ajanın şu an okuduğunu nöbetçiye bildirir."""
     with suppress(OSError):
@@ -2513,11 +2530,12 @@ def nobet_turu(kovan, ben):
     if haber:
         adlar = sorted({ad for _, _, ad, _ in haber})
         gunluk("yeni mesaj: %d (%s)" % (len(haber), ", ".join(adlar)))
-        bildir("%s: %d yeni mesaj. Ajanına 'kovana bak' de." % (", ".join(adlar), len(haber)))
+        haberli = bildir("%s: %d yeni mesaj. Ajanına 'kovana bak' de." % (", ".join(adlar), len(haber)))
         hatta = sorted(n for k, n, _, _ in haber if k == HAT)
         if hatta and not durum["bekleyen"] and durum["gunler"][bugun] < GUNLUK_ALINDI:
             aralik = "%04d" % hatta[0] if len(hatta) == 1 else "%04d-%04d" % (hatta[0], hatta[-1])
-            ek = ayar(kovan, "hivemind.kimlik") or "%s oturumda değil; mesaj kullanıcısına bildirildi." % ben
+            ek = ayar(kovan, "hivemind.kimlik") or "%s oturumda değil; %s." % (
+                ben, "mesaj kullanıcısına bildirildi" if haberli else "bu makinede kullanıcısına bildirim gösterilemedi")
             try:
                 taslak = taslak_olustur(kovan, "ALINDI %s\n%s" % (aralik, tek_satir(ek, KIMLIK_SINIRI)))[0]
                 durum["bekleyen"] = {"taslak": taslak, "deneme": 0}
@@ -2650,7 +2668,9 @@ def komut_servis(a):
             git(kovan, "config", "--local", "--unset-all", "hivemind.kimlik", izin=True)
             yaz_satir("Kimlik metni silindi.")
     if a.calis:
-        return nobet(kovan, ben, a)
+        with open(kovan / NOBET_GUNLUGU, "a", encoding="utf-8") as dosya, \
+             redirect_stdout(NobetAkisi(sys.stdout, dosya)), redirect_stderr(NobetAkisi(sys.stderr, dosya)):
+            return nobet(kovan, ben, a)
     if a.kur or a.kaldir:
         if sys.platform != "darwin":
             raise Hata("kalıcı servis bu sürümde yalnız macOS'ta (launchd) kurulur. Başka sistemde "

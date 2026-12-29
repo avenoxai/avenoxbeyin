@@ -8,8 +8,8 @@ KULLANICI_SOZU='kullanmadığım eski kopyaları sil' rm -r ~/yedek-kopya
 ```
 
 Kanca oturumda bu sözü bulamazsa komut çalışmaz. Alıntı en az dört harf ve tam sözcükler
-içermelidir. “Yedekleri silme” içinde “yedekleri sil” geçmez. Boşluk ve büyük harf farkı
-önemsizdir. I, İ, ı ve i aynı sayılır.
+içermelidir. “Yedekleri silme” içinde “yedekleri sil” geçmez. Boşluk, büyük harf ve
+kıvrık tırnak farkı önemsizdir. I, İ, ı ve i aynı sayılır.
 
 **Bu bir güvenlik sınırı değildir.** Alıntı, hedefin doğru olduğunu kanıtlamaz.
 “Başla” veya “yedekleri” gibi genel bir söz yetebilir. Ajan aynı alıntıyı tekrar kullanabilir.
@@ -53,7 +53,8 @@ Geçici SQLite dosyasındaki işlem ve `/tmp` altında tam yolla verilen Git ça
   Döküm biçimi değişirse alıntı doğrulanamayabilir. İsteği ana oturumda düz mesaj olarak yazın.
 - `claude -p` isteminde yazar bilgisi yoktur. `claude --bg` ilk istemini ajan yazsa da sizden gelmiş görünebilir.
 - Commit mesajı ve `grep` deseni geçer, `echo "rm x" | bash` durur. Tanınmayan programa yazı olarak
-  verilen komut da durabilir. Betik içini, MCP'yi, `unlink`, `rsync --delete` ve `wsl` gibi yolları görmez.
+  verilen komut da durabilir. Betik içini, MCP'yi, `unlink`, `rsync --delete`, `wsl` ve `git reset --har`
+  gibi kısaltılmış seçenekleri görmez.
 - `gtimeout`, `caffeinate`, `lxc exec`, `adb shell`, `docker run`, `truncate` ve `>` ile boşaltma
   kapsam dışındadır. `git checkout klasor` sonunda `/` yoksa geçebilir. `/tmp` altına taşınan
   eski dosya da geçici sayılır.

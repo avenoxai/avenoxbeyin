@@ -84,6 +84,33 @@ class Flow(unittest.TestCase):
             scope=r.inputs("weekly",self.now.date(),self.now)[-1]
         self.assertEqual((scope["chat_status"],scope["messages_seen"]),("ok",1))
 
+    def test_what_no_report_covered_is_in_the_next_one(self):
+        project=self.dest/"-Bahce"
+        project.mkdir()
+        def ago(days):return (self.now-r.timedelta(days=days)).isoformat()
+        (project/"demo.jsonl").write_text("".join(json.dumps(dict(type="user",timestamp=ago(days),message=dict(
+            content=f"{days} gün önce")))+"\n" for days in (15,13,6.5,2)),encoding="utf8")
+        def report(days,status="ok",chat="ok"):
+            folder=self.dest/("weekly-"+ago(days)[:10])
+            folder.mkdir(exist_ok=True)
+            (folder/"status.json").write_text(json.dumps(dict(status=status,start=ago(days),counts=dict(chat_status=chat))))
+        with patch.object(r,"PROJECT",project),patch.object(r.ozet,"motor",return_value=None), \
+             patch.object(r.notes_auto,"filter_messages",side_effect=lambda v,s,p,rows:rows), \
+             patch.object(r.notes_auto,"collect",return_value=([],{},{})) as notes:
+            def reach(late=0):
+                view=r.inputs("weekly",self.now.date(),self.now+r.timedelta(days=late))[2]
+                return notes.call_args.kwargs["days"],[float(m["text"].split()[0]) for m in view["messages"]]
+            self.assertEqual(reach(),(7,[6.5,2]))  # the first report
+            report(14)
+            for status in (None,"failed","running"):
+                if status:report(7,status)
+                self.assertEqual(reach(),(14,[13,6.5,2]),status)
+            report(7,chat="ValueError")  # that report had only the notes
+            self.assertEqual(reach(),(7,[13,6.5,2]))
+            report(7)
+            self.assertEqual(reach(),(7,[6.5,2]))
+            self.assertEqual(reach(late=1),(7,[6.5,2]))  # the computer was off on Sunday
+
     def test_a_too_deep_trace_keeps_its_cause(self):
         project,state=self.dest/"p",self.dest/"h"
         project.mkdir()
@@ -162,6 +189,27 @@ class Flow(unittest.TestCase):
                 self.assertEqual(result["status"],"failed")
                 self.assertNotIn("Sensitive",str(result))
             self.assertEqual(fn.call_count,2)
+
+    def test_a_run_that_sent_nothing_uses_up_no_retry(self):
+        # A CLI that updated itself, a signed out account, no network or no quota stops the job before its request.
+        notes=[dict(id="n1",date="2026-12-10",project="p1",text="Bahçenin ilk bölümünde vana denetimi tamamlandı.")]
+        scope=dict(notes_scan=dict(eligible_passages=1,undated_documents=0,source_read_errors=0))
+        self.now=datetime(2027,1,1,12,30,tzinfo=r.TZ)
+        blocked=RuntimeError("Canlı Codex kotası bilinmiyor")
+        def run(**session):
+            with patch.object(r,"inputs",return_value=(notes,{"n1":{"path":"x.md"}},None,[],None,scope)), \
+                 patch.object(r.notes_auto,"guard",return_value=True),self.session({"monthly","astra"}), \
+                 patch.multiple(r.modelio,**session):
+                result=r.execute("monthly","run",self.now)
+                return result["status"],result["attempt"]
+        lost=MagicMock(side_effect=RuntimeError("Codex stopped or timed out"))
+        for _ in range(3):
+            self.assertEqual(run(remaining=MagicMock(side_effect=blocked)),("failed",0))
+        self.assertEqual(run(_ask=lost),("failed",1))
+        self.assertEqual(run(remaining=lambda:None),("failed",1))
+        self.assertEqual(run(_ask=lost),("failed",2))
+        self.assertEqual(run(_ask=lost),("failed",2))
+        self.assertEqual(lost.call_count,2)
 
     def test_stop(self):
         (self.dest/"DUR").touch()
@@ -274,7 +322,8 @@ class Flow(unittest.TestCase):
         cases=(("quiet",None,None,True),("later message","ask",later,True),("message without text","ask",row("",minutes=6),True),
                ("while scanning","scan",later,True),
                ("during every scan","every",later,True),("while a transcript is read","read",later,True),("new session","new",later,True),
-               ("late arrival","ask",row("Vazgeçtim, cuma olsun.",hours=-3),False),("damaged row","ask","{\n",False))
+               ("late arrival","ask",row("Vazgeçtim, cuma olsun.",hours=-3),False),("damaged row","ask","{\n",False),
+               ("an old transcript the client deletes","old",None,True),("the quoted transcript is gone","gone",None,False))
         for name,when,line,kept in cases:
             with self.subTest(name),tempfile.TemporaryDirectory() as tmp:
                 project=Path(tmp).resolve()/"-Bahce"
@@ -282,6 +331,7 @@ class Flow(unittest.TestCase):
                 file=project/"demo.jsonl"
                 file.write_text(row("Vana ölçümü her pazartesi yapılacak.",days=-2),encoding="utf8")
                 for old in ("REPORT.md","packet.json"):(self.dest/old).unlink(missing_ok=True)
+                if when in ("old","gone"):(project/"old.jsonl").write_text(row("Modele gitmeyen eski ileti",days=-3),encoding="utf8")
                 def write():
                     with (project/"next.jsonl" if when=="new" else file).open("a",encoding="utf8") as out:out.write(line)
                 real,scans=r.weekly.preview,[]
@@ -294,12 +344,13 @@ class Flow(unittest.TestCase):
                 reader=MagicMock(stats=[dict(seconds=3)])
                 def ask(prompt,schema):
                     if when in ("ask","new","read"):write()
+                    if when in ("old","gone"):(project/"old.jsonl" if when=="old" else file).unlink()
                     return dict(candidates=[dict(kind="learning",topic="Ölçüm günü",action="Takvimde göster.",
                                 reason="Günü kesinleşti.",source_ids=["msg1"],confidence="high")],audit=[])
                 reader.ask.side_effect=ask
                 with patch.object(r,"PROJECT",project),patch.object(r.ozet,"motor",return_value=None),patch.object(r.weekly,"LIMIT",1), \
                      patch.object(r.notes_auto,"collect",return_value=([],{},dict(eligible_passages=0,undated_documents=0,source_read_errors=0))), \
-                     patch.object(r.notes_auto,"filter_messages",side_effect=lambda v,s,p,rows:[dict(m) for m in rows]), \
+                     patch.object(r.notes_auto,"filter_messages",side_effect=lambda v,s,p,rows:[dict(m) for m in rows if "eski" not in m["text"]]), \
                      patch.object(r.notes_auto,"guard",return_value=True),patch.object(r.weekly,"preview",side_effect=preview), \
                      patch.object(r.modelio,"Session",return_value=reader),patch.object(r,"sleep",create=True):
                     if kept:
@@ -309,14 +360,16 @@ class Flow(unittest.TestCase):
                     self.assertEqual((self.dest/"REPORT.md").exists(),kept)
                     if kept:  # the packet can still be closed, and what came later is left for the next week
                         saved=r.load(self.dest/"packet.json")
-                        self.assertEqual(real(project,self.dest/"history",enabled=True,now=self.now,allow_large=True)["batch"],saved["batch"])
+                        found=real(project,self.dest/"history",enabled=True,now=self.now,allow_large=True)
+                        self.assertEqual(found["batch"]==saved["batch"],when!="old")
+                        self.assertLessEqual({m["id"] for m in found["messages"]},set(saved["automation"]["scanned"]))
 
     def test_a_changed_batch_stays_refused_after_an_optional_reader_swallowed_the_first_refusal(self):
         # The Jev meter turns a refusal into "stopped" and the run goes on to its last look at the sources.
         with tempfile.TemporaryDirectory() as tmp:
             file=Path(tmp)/"demo.jsonl"
             file.write_text("{}\n",encoding="utf8")
-            views=iter([dict(batch="scanned",messages=[],project="p",skipped_private=0,skipped_links=0,sessions=1)])
+            views=iter([dict(batch="scanned",since=None,messages=[],project="p",skipped_private=0,skipped_links=0,sessions=1)])
             answers=[]
             def build(view,notes,ask,jev,**_):
                 file.write_text("{}\n{}\n",encoding="utf8")
@@ -324,7 +377,7 @@ class Flow(unittest.TestCase):
                 raise PermissionError("stop here")
             with patch.object(r,"PROJECT",Path(tmp).resolve()),patch.object(r.notes_auto,"collect",return_value=([],{},{})), \
                  patch.object(r.notes_auto,"filter_messages",return_value=[]),patch.object(r.notes_auto,"guard",return_value=True), \
-                 patch.object(r.weekly,"preview",side_effect=lambda *a,**k:next(views,dict(batch="changed"))), \
+                 patch.object(r.weekly,"preview",side_effect=lambda *a,**k:next(views,dict(batch="changed",messages=[dict(id="n",session="s")]))), \
                  patch.object(r.weekly_jev,"Meter",side_effect=lambda v,s,guard,**k:MagicMock(guard=guard)), \
                  patch.object(r.config,"permitted",return_value=True),patch.object(r.config,"allowed",return_value=r.notes_auto.EXPANDED), \
                  patch.object(r.weekly_auto,"build",side_effect=build),self.assertRaisesRegex(PermissionError,"stop here"):
@@ -372,7 +425,7 @@ class Flow(unittest.TestCase):
         mapping={"n1":{"path":"x.md"},"n2":{"path":"y.md"}}
         raw=[dict(id="a"*64,session="b"*20,role="user",at="2026-12-19T14:30:00+00:00",
                   text="İkinci vana için ölçüm tarihi 24 Aralık olarak kesinleşti. Takvime yazılmadı.")]
-        view=dict(batch="c"*64,messages=[dict(raw[0],id="msg1")],rejected=[],accepted=[],pending=[],project="test")
+        view=dict(batch="c"*64,since=None,scanned=["a"*64],messages=[dict(raw[0],id="msg1")],rejected=[],accepted=[],pending=[],project="test")
         scope=dict(notes_scan=dict(eligible_passages=2,undated_documents=0,source_read_errors=0),
                    chat_status="ok",messages_seen=1,eligible_messages=1)
         scope.update(coverage)

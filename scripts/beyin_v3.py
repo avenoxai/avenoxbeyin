@@ -1158,8 +1158,8 @@ def degraded_sync(engine, refreshed, allowed=None):
     warnings, withheld = engine.agent_sync_warnings(refreshed.get('warnings', []))
     if allowed is not None:
         warnings = [{'kind': w.get('kind')} for w in warnings if allowed(w.get('source') or '')]
-    report = {'status': 'degraded', 'warnings': warnings[:20],
-              'warning_count': len(warnings), 'truncated': len(warnings) > 20}
+    report = {'status': 'degraded', 'warnings': warnings[:5],
+              'warning_count': len(warnings), 'truncated': len(warnings) > 5}
     if withheld:
         report['privacy_frontmatter_count'] = withheld
     return report
@@ -1477,7 +1477,9 @@ def hook_paths(vault: Path, state: Path | None = None, *, limit: int | None = 20
             stale = [*first.values(), *(item for item in stale if item not in first.values())][:limit]
         result["stale"] = stale
         result["stale_files"] = result["files"] = sorted(first)
-        result["hint"] = ("Hook commands point to another install location (vault moved, or hook files synced "
+        result["hint"] = ("A hook file cannot be read: fix the typing error in it or its access rights."
+                          if all(item["reason"] == "unreadable" for item in stale) else
+                          "Hook commands point to another install location (vault moved, or hook files synced "
                           "from another machine). Run the installer again on this machine with this vault; if the "
                           "vault moved from another account or folder, pass the old state folder (or a copy) with "
                           "--state, and --rebind-state when the installer asks for it. Keep hook files out of sync: "
@@ -1800,9 +1802,10 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
     manifest_path = state / "v3-install.json"
     if manifest_path.is_file() and (all_new_commands or reconciled_files):
         try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+            recorded = manifest_path.read_bytes()
+            manifest = json.loads(recorded.decode("utf-8-sig"))
             manifest["commands"] = sorted({*manifest.get("commands", []), *all_new_commands})
-            files = manifest.get("files", {})
+            files, renewed = manifest.get("files", {}), {}
             for name, original in reconciled_originals.items():
                 info = files.get(name)
                 if not isinstance(info, dict):
@@ -1827,6 +1830,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                     if isinstance(base_data, dict) and rewrite(name, base_data):
                         content = _hook_json(base_data)
                 if content is not None:
+                    renewed[name] = baseline, content
                     info.update(installed_hash=hashlib.sha256(content).hexdigest(),
                                 installed_content=base64.b64encode(content).decode("ascii"))
             try:
@@ -1843,7 +1847,17 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                                    ("reconciled files left changed: " + ", ".join(kept) + "; fix the cause, then run "
                                     "beyin.py hook-reconcile --force" if kept else
                                     "nothing changed; fix the cause, then run beyin.py hook-reconcile again")) from exc
-        except (OSError, ValueError, UnicodeError):
+            renewed["v3-install.json"] = recorded, manifest_path.read_bytes()
+            backup = state / "last-update.json"
+            if backup.is_file():  # or a rollback takes Beyin's own rewrite for the user's edit
+                updater = _load_script_module("beyin_v3_update.py", "beyin_reconcile_backup")
+                record = updater._read_journal(backup)
+                for item in record["operations"]:
+                    old, new = renewed.get(item["name"], (None, None))
+                    if old and updater.unchanged(updater.decode(item["new"]), old):  # not a file the user edited
+                        item["new"] = updater.encode(new)
+                updater.atomic(backup, updater.jbytes(record))
+        except (OSError, ValueError, UnicodeError, ImportError, AttributeError):  # or an older updater beside this CLI
             pass
 
     done = restored + reconciled_files

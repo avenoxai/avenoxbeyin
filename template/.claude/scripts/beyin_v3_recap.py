@@ -46,7 +46,8 @@ _NEXT_LINE = (
 _NOT_A_STEP = re.compile(r'[#|>]|<!--|[^\W\d_]+(?:[ \t]+[^\W\d_]+){0,2}[ \t]*:(?:[ \t]|$)')
 
 # A list item at the margin that is not done and opens with neither a date nor a bold label.
-_PLAIN_ITEM = (r'[-*+][ \t]+(?!\[[xX-]\]|~~|✅|[-*][ \t]|\*\*[^*\n]*(?::\*\*|\*\*[ \t]*:)'
+_FINISHED_ITEM = r'\[[xX-]\](?:[ \t]|$)|~~|✅'  # [x](url) is a link, not a checked box
+_PLAIN_ITEM = (r'[-*+][ \t]+(?!' + _FINISHED_ITEM + r'|[-*][ \t]|\*\*[^*\n]*(?::\*\*|\*\*[ \t]*:)'
                r'|\W*(?:\d{4}-\d\d-|\d\d?[./](?:\d\d|\d[./])|\d\d?[ \t]+[^\W\d]+[ \t]+\d{4}))(?:\[ \][ \t]+)?(\S.*)')
 
 _PLACEHOLDER_NEXT = frozenset({'', '-', '—', 'none', '(none)', 'yok', '(yok)', 'n/a', 'tbd'})
@@ -128,7 +129,8 @@ def _ensure_period(sentence: str) -> str:
 def source_filter(vault: Path, state: Path | None, *, index_walk_skips=()):
     """Authorize live evidence against privacy and index exclusions, accounting for any supplied scan skips."""
     from beyin_v3 import sensitive_source
-    from beyin_v3_index import dir_key, exclusions, root_keys
+    from beyin_v3_index import dir_key, exclusions, path_excluded, root_keys
+    from beyin_v3_sync import raw_header_hides
     from beyin_v3_triage import _scan_allowed
 
     vault = Path(vault).resolve()
@@ -138,7 +140,7 @@ def source_filter(vault: Path, state: Path | None, *, index_walk_skips=()):
         with about(Path(state) / ('index-root.json' if str(report['error']).startswith('index-root.json') else 'index.json')):
             raise ValueError('Dizin gizlilik ayarları okunamadı.')
 
-    def allowed(source, *, reference=False):
+    def allowed(source, *, reference=False, broken=False):
         relative = Path(source)
         if not relative.parts or relative.is_absolute() or relative.drive:
             return False
@@ -148,6 +150,11 @@ def source_filter(vault: Path, state: Path | None, *, index_walk_skips=()):
         if reference and dir_key(relative.parts[0]) == 'receipts':
             return False
         path = vault / relative
+        if broken:  # only to name a note whose header cannot be read: no line of it may ask to stay private
+            with suppress(OSError):
+                return (_safe_regular_file(path, vault) and not path_excluded(source, keys, rkeys)
+                        and not raw_header_hides(path.read_bytes(), trust=True))
+            return False
         return _safe_regular_file(path, vault) and _scan_allowed(
             path, vault, keys, index_walk_skips=index_walk_skips, root_excluded=rkeys)
 
@@ -210,7 +217,7 @@ def _below_label(lines: list[str], index: int) -> list[str]:
         below = dedent('\n'.join(below)).split('\n')
     items = _following_open_list(below, 0, range(len(below)))
     if items:
-        return [re.sub(r'^\[ \][ \t]+', '', item) for item in items if not re.match(r'\[[xX]\](?:[ \t]|$)', item)]
+        return [re.sub(r'^\[ \][ \t]+', '', item) for item in items if not re.match(_FINISHED_ITEM, item)]
     text = below[0].strip() if below else ''
     return [] if any(other.match(text) for other in (ITEM, CARD_FIELD, RULE, _NOT_A_STEP)) else [text]
 
@@ -367,8 +374,9 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
             continue
 
         title = str(record.get('title') or '').strip() or _heading_title(lines) or Path(source).stem
-        # The index holds `due_at` as ISO text; a day-first `due: 24.12.2026` is read here.
-        due_date = _parse_iso_day(record.get('due_at')) or _parse_iso_day(iso_date_text(record.get('due')))
+        # A task-update can clear the date with due_at: null while preserving a handwritten due.
+        raw_due = record.get('due_at', record.get('due'))
+        due_date = _parse_iso_day(iso_date_text(raw_due))
         task = {
             'title': plain_text(title),
             'source': plain_text(source),
@@ -379,7 +387,7 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
             continue
         unreadable = None
         if due_date is None:
-            unreadable = _unreadable_day(record.get('due_at')) or _unreadable_day(record.get('due'))
+            unreadable = _unreadable_day(raw_due)
         open_tasks[source] = dict(task, due_today=due_date == local_today, status=status, due_unreadable=unreadable)
 
     def ordered(tasks):
@@ -445,7 +453,8 @@ def _collect_unreadable_notes(sync_result: dict | None, allowed) -> list[dict]:
     kinds = {}
     for warning in visible:
         source = warning.get('source') if isinstance(warning, dict) else None
-        if not isinstance(source, str) or not source.strip() or not allowed(source):
+        if not isinstance(source, str) or not source.strip() or not (
+                allowed(source) or allowed(source, broken=True)):
             continue
         kind = _classify_warning_kind(warning)
         if kind is not None:

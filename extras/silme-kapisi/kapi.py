@@ -29,6 +29,9 @@ EN_IC = 20  # iç içe kabuk metni (bash -c "ssh ev '...'") sınırı
 GECICI = ('/tmp/', '/private/tmp/')
 MKTEMP = '/tmp/mktemp.XXXXXXXXXX'  # $(mktemp) yerine geçen yol; uzak makinede de yeni yaratılmıştır
 EV = os.path.expanduser('~').replace('\\', '/')
+ARALIK = re.compile(r'\{\w+\.\.\w+\}')  # {1..5}
+TARIH = re.compile(r'date(?: -u)? \+(?:%[sNYymdjHMSFT]|[\w-])+')  # boşluk ve / vermeyen biçimler
+SIRA = re.compile(r'seq(?: (?:-?\d+|\$))+')
 SOZ = re.compile(r"""^\s*KULLANICI_SOZU=(?:'((?:[^']|'\\'')*)'|"([^"$`\\]*)")\s+""")
 ATAMA = re.compile(r'([A-Za-z_]\w*)(?:\[[^\]]*\])?(\+?)=')
 SQL = re.compile(r'\b(?:DROP\s+(?:TABLE|DATABASE)|DELETE\s+FROM|TRUNCATE\s+TABLE)\b', re.IGNORECASE)
@@ -48,7 +51,7 @@ SARMAL = {ad: set(secenekler.split()) for ad, secenekler in {
     'timeout': '-k -s --signal --kill-after', 'nice': '-n --adjustment', 'ionice': '-c -n -p', 'stdbuf': '-i -o -e', 'exec': '-a',
     'xargs': '-I -n -P -L -s -d -E -a --max-args --max-procs --replace --delimiter --arg-file', 'parallel': '-j --jobs -a --colsep',
     'watch': '-n --interval', 'flock': '-w -E', 'systemd-run': '-p -u -E -M -H --unit --property --setenv', 'chroot': '', 'command': '',
-    'builtin': '', 'sshpass': '-p -f -d', 'runuser': '-u -g -G', 'time': '-f -o', 'nohup': '', 'setsid': '', 'busybox': ''}.items()}
+    'builtin': '', 'sshpass': '-p -f -d', 'runuser': '-u -g -G', 'time': '-f -o', 'nohup': '', 'setsid': '', 'busybox': '', 'winpty': ''}.items()}
 ONCE_ARGUMAN = {'timeout', 'flock', 'chroot'}  # komuttan önce bir argüman alır
 SSH_DEGERLI = {'-' + h for h in 'BbcDEeFIiJLlmOoPpQRSWw'}
 KAP_DEGERLI = {'-u', '-w', '-e', '-n', '-c', '-H', '--user', '--workdir', '--env', '--env-file', '--index', '--namespace', '--container', '--context'}
@@ -75,6 +78,7 @@ class Durum:
 
     def __init__(self, taban):
         self.taban, self.degisken, self.akis, self.yaratilan = taban, {}, {}, set()
+        self.kok = taban  # komutun başladığı klasör
         self.uzak, self.derinlik = False, 0
         self.kosullu = False  # && || if döngü işlev: bu bölüm hiç çalışmayabilir
 
@@ -82,7 +86,7 @@ class Durum:
         yeni = Durum(bilinmeyen_klasor() if uzak else self.taban)
         yeni.degisken, yeni.akis = dict(self.degisken), dict(self.akis)
         yeni.yaratilan = set() if uzak else self.yaratilan  # dosya alt kabuktan sonra da durur
-        yeni.uzak, yeni.derinlik, yeni.kosullu = self.uzak or uzak, self.derinlik, self.kosullu
+        yeni.uzak, yeni.derinlik, yeni.kosullu, yeni.kok = self.uzak or uzak, self.derinlik, self.kosullu, self.kok
         return yeni
 
 
@@ -120,9 +124,12 @@ def bilinmeyen_klasor():
     return f'{BILINMEYEN_KLASOR}{next(SAYAC)}'
 
 
+DUZ_TIRNAK = str.maketrans('‘’“”', '\'\'""')  # telefon ve macOS kesme işaretini kendiliğinden kıvrık yazar
+
+
 def norm(yazi):
-    """Büyük-küçük harf ve boşluk farkını yok sayar; I, İ, ı ve i aynı harf sayılır."""
-    return ' '.join(unicodedata.normalize('NFC', str(yazi)).casefold().replace('\u0307', '').replace('ı', 'i').split())
+    """Büyük-küçük harf, boşluk ve kıvrık tırnak farkını yok sayar; I, İ, ı ve i aynı harf sayılır."""
+    return ' '.join(unicodedata.normalize('NFC', str(yazi)).translate(DUZ_TIRNAK).casefold().replace('\u0307', '').replace('ı', 'i').split())
 
 
 # --- yollar ---
@@ -146,6 +153,7 @@ def gecici_mi(yol):
 
 def silinebilir(yazi, d):
     """Hedef geçici mi ya da bu komutta mı yaratıldı. Bilinmeyen değişken ve uzak makine geçici sayılmaz."""
+    yazi = ARALIK.sub('0', yazi)
     if '$' in yazi or '{' in yazi and ('..' in yazi or yazi.startswith('{') and '/' in yazi):
         return False
     yol = tam_yol(yazi, d.taban)
@@ -161,12 +169,16 @@ def yaratildi(yazi, d, vardi=True):
 
 # --- sözcükler ---
 
-def mktemp_mi(liste):
-    """$(mktemp ...) geçici klasörde mi yaratıyor."""
-    if len(liste) != 1 or len(liste[0][0]) != 1 or getattr(liste[0][0][0], 'sozcukler', None) is None:
-        return False
-    s = [''.join(p[1] for p in w.parcalar) if all(p[0] == 'duz' for p in w.parcalar) else '$'
-         for w in liste[0][0][0].sozcukler]
+def tek_komut(liste):
+    """$(...) içindeki tek komutun sözcükleri; birden çok komut varsa boş liste."""
+    if len(liste) != 1 or len(liste[0][0]) != 1:
+        return []
+    return [''.join(p[1] for p in w.parcalar) if all(p[0] == 'duz' for p in w.parcalar) else '$'
+            for w in getattr(liste[0][0][0], 'sozcukler', None) or ()]
+
+
+def mktemp_mi(s):
+    """mktemp ... geçici klasörde mi yaratıyor."""
     if s[:1] != ['mktemp'] or any(a.startswith(('-p', '--tmpdir')) or '$' in a for a in s):
         return False
     kalip = [a for a in s[1:] if not a.startswith('-')]
@@ -182,13 +194,19 @@ def degerlendir(sozcuk, d):
         if tur == 'duz':
             yazi += deger
         elif tur == 'ic':
-            if mktemp_mi(deger):
+            komut = tek_komut(deger)
+            if mktemp_mi(komut):
                 yazi += MKTEMP
+            elif TARIH.fullmatch(' '.join(komut)):
+                yazi += '?dongu'
+            elif SIRA.fullmatch(' '.join(komut)):
+                yazi += '?dongu ?dongu'  # tırnaksızsa ayrı sözcüklerdir
+                bol |= not tirnakli and not atama
             else:
                 akis += listeyi_denetle(deger, d.kopya(), Akis())
                 yazi += '$'
         else:
-            bilinen = d.degisken.get(deger, {'HOME': EV, 'PWD': d.taban}.get(deger))
+            bilinen = d.degisken.get(deger, {'HOME': EV, 'PWD': d.taban, '$': '?dongu', 'RANDOM': '?dongu'}.get(deger))
             yazi += '$' + deger if bilinen is None else bilinen
             akis += d.akis.get(deger)
             bol |= bilinen is not None and not tirnakli and not atama
@@ -362,6 +380,8 @@ def komutu_denetle(sozler, d, giris):
     if re.search(r'\s', program.yazi):
         yaziyi_denetle(program.yazi, d)
     ad = posixpath.basename(program.yazi).removesuffix('.exe')
+    if (kucuk := ad.lower().removesuffix('.exe')) in WINDOWS:
+        ad = kucuk
     if re.fullmatch(r'python[\d.]*|py', ad):
         if ad == 'py' and args and re.match(r'-(?:\d|V:)', args[0].yazi):  # Windows: py -3.12 beyin.py
             args = args[1:]
@@ -370,7 +390,7 @@ def komutu_denetle(sozler, d, giris):
             ad, args = args[1].yazi if len(args) > 1 else '', args[2:]
         elif kalan and kalan[0].yazi.endswith('.py'):
             ad, args = posixpath.basename(kalan[0].yazi), kalan[1:]
-    kural = KOMUTLAR.get(ad) or (ps_silme if ad.lower() == 'remove-item' else None)
+    kural = KOMUTLAR.get(ad)
     if kural:
         if dis is not d and kural in (oku, cd, popd, bildir):  # IFS= read -r f
             kural(args, dis, giris)
@@ -609,7 +629,8 @@ def git(args, d, giris):
     secenekler, args = ayir(args, GIT_DEGERLI)
     if not args:
         return
-    taban = d.taban
+    # cd "$DEPO" && git checkout a.py: nereye gidildiği bilinmiyorsa yol, komutun başladığı klasörde aranır
+    taban = re.sub(re.escape(BILINMEYEN_KLASOR) + r'\d+', lambda _: d.kok, d.taban)
     for a, b in zip(secenekler, secenekler[1:]):
         if a.yazi == '-C' and '$' not in b.yazi:  # git -C depo checkout a.py: yol depoya göredir
             taban = tam_yol(b.yazi, taban) or taban
@@ -649,8 +670,10 @@ def git(args, d, giris):
         kaynak_yerel = not adlar or YEREL_KAYNAK.match(adlar[0])
         # git checkout a.py de dalsız biçimdir. Klasör adı dal adı olabilir; yalnız / ile bitiyorsa yol sayılır. --ours çakışma çözer
         # Dal adında * ? [ olamaz (?dongu, for değişkenidir). İlk ad yolsa kalanlar da yoldur
-        ilk = adlar[0] if adlar and not d.uzak and not uzun & {'--ours', '--theirs'} else ''
-        dosya = ilk and (re.search(r'[*[]|\?(?!dongu)', ilk) or (os.path.isdir if ilk.endswith('/') else os.path.isfile)(tam_yol(ilk, taban) or ''))
+        # for f in a.py b.py: değerler akıştadır. $(echo x | sed 's/[^a-z]//g') akışında ise sed deseni de durur, ona bakılmaz
+        ilk = adlar[:1] + [y for s in once if s.yazi in adlar[:1] and re.fullmatch(r'\$\w+|\?dongu', s.yazi) for y in s.akis.yazilar]
+        dosya = not d.uzak and not uzun & {'--ours', '--theirs'} and any(
+            re.search(r'[*[]|\?(?!dongu)', y) or (os.path.isdir if y.endswith('/') else os.path.isfile)(tam_yol(y, taban) or '') for y in ilk)
         if zorla or dosya or adlar and posixpath.normpath(adlar[0]) in ('.', ':/', ':') or kaynak_yerel and (son is not None or len(adlar) > 1):
             raise Durdu('git değişiklik atma')
     elif alt == 'switch' and (zorla or '--discard-changes' in uzun):
@@ -742,7 +765,7 @@ def dongu(args, d, giris):
     if degerler and not any('$' in a for a in degerler):
         if all(gecici_mi(posixpath.normpath(a)) for a in degerler):
             d.degisken[args[0].yazi] = degerler[0]
-        elif all(re.fullmatch(r'[\w-][\w.-]*', a) for a in degerler):
+        elif all(re.fullmatch(r'(?:[\w-]|\?dongu)[\w.-]*', ARALIK.sub('0', a)) for a in degerler):
             d.degisken[args[0].yazi] = '?dongu'  # /tmp/$W/x
 
 
@@ -824,7 +847,8 @@ def cmd(args, d, giris):
     giris.calissin(d, govde=False)
 
 
-KOMUTLAR.update({'powershell': powershell, 'pwsh': powershell, 'cmd': cmd})
+WINDOWS = {'powershell': powershell, 'pwsh': powershell, 'cmd': cmd, 'remove-item': ps_silme}  # büyük-küçük harf fark etmez
+KOMUTLAR.update(WINDOWS)
 
 
 def neden(komut, cwd=None):

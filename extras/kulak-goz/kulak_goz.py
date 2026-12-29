@@ -609,7 +609,7 @@ def _kaynak_bitti_mi(ffprobe, kaynak, bilgi, tur, bas):
 def _kayit_oku(ne, yol):
     """Yarım kalan JSON yeniden üretilir. Disk hatasında dosyanın üstüne yazılmaz."""
     try:
-        return json.loads(yol.read_text(encoding="utf-8"))
+        return json.loads(yol.read_text(encoding="utf-8-sig"))
     except ValueError:
         return {}
     except OSError as hata:
@@ -1431,7 +1431,8 @@ def incele(komut, args):
         yol = sonuc_kok / f"{ad}.json"
         if yol.is_dir():  # çağrı yapıldıktan sonra cevap yazılamazdı
             raise dosya_hatasi("Kayıtlı cevap", yol, None)
-        if yol.is_file() and not args.yeniden:
+        eski = okunan = None
+        if yol.is_file():
             try:
                 eski = _kayit_oku("Kayıtlı cevap", yol)
                 okunan = bulgulari_cikar(eski, dilim, plan["saatli"]) if eski.get("durum") == "tamam" else None
@@ -1440,20 +1441,31 @@ def incele(komut, args):
                     for alan in ("input_tokens", "output_tokens"):
                         int(kullanim.get(alan) or 0)
                     [a.get("ad") for a in eski.get("ihlal") or []]
-                    return dilim, eski, okunan
+                    if not args.yeniden:
+                        return dilim, eski, okunan
+                else:
+                    okunan = None
             except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
-                raise Hata(f"Kayıtlı cevap okunamadı: {yol}: beklenen biçimde değil. Dosyayı başka yere taşıyıp yeniden "
-                           "çalıştır; yalnız o dilim yeniden sorulur.") from None
+                okunan = None
+                if not args.yeniden:
+                    raise Hata(f"Kayıtlı cevap okunamadı: {yol}: beklenen biçimde değil. Dosyayı başka yere taşıyıp "
+                               "yeniden çalıştır; yalnız o dilim yeniden sorulur.") from None
+
+        def eskisi(neden):  # başarısız --yeniden eldeki cevabı silmez
+            return dilim, {**eski, "durum": "yenilenemedi", "hata": f"{neden}; eski cevap kullanıldı"}, okunan
         if dur.is_set():
-            return dilim, {"durum": "atlandi", "hata": "kota dolduğu için çağrılmadı"}, None
+            neden = "kota dolduğu için çağrılmadı"
+            return eskisi(neden) if okunan else (dilim, {"durum": "atlandi", "hata": neden}, None)
         istem = istem_kur(govde, dilim["dosya"], plan, dilim, args.dil, tarz, motor)
         kayit = tek_cagri(program, model, istem, klasor, dilim["dosya"], sonuc_kok,
                           ad, args.zaman_asimi, **ek)
         if kayit.get("kota"):
             dur.set()
-        yol.write_text(json.dumps(kayit, ensure_ascii=False, indent=1), encoding="utf-8")
         with kilit:
             print(f"  dilim {dilim['no']}: {kayit['durum']}" + (" (IHLAL)" if kayit["ihlal"] else ""), flush=True)
+        if okunan and (kayit["durum"] != "tamam" or bulgulari_cikar(kayit, dilim, plan["saatli"])[0] is None):
+            return eskisi(kayit.get("hata") or "yeni cevap okunamadı")
+        yol.write_text(json.dumps(kayit, ensure_ascii=False, indent=1), encoding="utf-8")
         return dilim, kayit, None
 
     with _caffeinate(), ThreadPoolExecutor(max(1, args.paralel)) as havuz:
@@ -1469,7 +1481,7 @@ def incele(komut, args):
             satir["hata"] = kayit["hata"]
         kullanim = kayit.get("kullanim") or {}
         token += int(kullanim.get("input_tokens") or 0) + int(kullanim.get("output_tokens") or 0)
-        if satir["durum"] == "tamam":
+        if okunan or satir["durum"] == "tamam":
             bulgular, ozet = okunan or bulgulari_cikar(kayit, dilim, plan["saatli"])
             if bulgular is None:
                 satir["durum"] = "cevap_okunamadi"
@@ -1481,7 +1493,14 @@ def incele(komut, args):
     rapor = {"surum": 1, "kaynak": plan["kaynak"], "tur": tur, "istek": istek_adi, "model": model,
              "motor": motor, "dil": args.dil, "tarz": bool(tarz), "olusturma": datetime.now().isoformat(timespec="seconds"),
              "token": token, "dilimler": dilim_raporu, "bulgular": birlestir(tum)}
-    (sonuc_kok / "bulgular.json").write_text(json.dumps(rapor, ensure_ascii=False, indent=1), encoding="utf-8")
+    rapor_yolu = sonuc_kok / "bulgular.json"
+    if rapor_yolu.is_file():
+        with suppress(AttributeError, TypeError):  # denetlenen bulgunun `dogru` / `yanlis` işareti silinmesin
+            isaretler = {(b.get("an_sn"), b.get("tur"), b.get("not")): b.get("dogrulama")
+                         for b in _kayit_oku("Bulgu raporu", rapor_yolu).get("bulgular", [])}
+            for b in rapor["bulgular"]:
+                b["dogrulama"] = isaretler.get((b["an_sn"], b["tur"], b["not"])) or b["dogrulama"]
+    rapor_yolu.write_text(json.dumps(rapor, ensure_ascii=False, indent=1), encoding="utf-8")
     (sonuc_kok / "bulgular.md").write_text(bulgular_md(rapor), encoding="utf-8")
     basarisiz = [d for d in dilim_raporu if d["durum"] != "tamam"]
     print(f"{len(rapor['bulgular'])} bulgu, yaklaşık {token} token. Rapor: {sonuc_kok / 'bulgular.md'}")
@@ -1560,6 +1579,19 @@ def komut_sor(args):
 
 # ---------------------------------------------------------------- kare
 
+def _ekrandaki_kare(ffprobe, video, bilgi, t):
+    """t anında ekranda duran karenin başladığı an; okunamazsa t. ffmpeg `-ss` sonraki kareyi verir: yalnız ekran
+    değişince kare yazan kayıtta bu, saniyeler sonrasının görüntüsüdür."""
+    bas = bilgi.get("baslangic", 0.0)
+    # B kareleri dosyada sıra dışı durur: t geçildikten sonra 16 paket daha okunur.
+    _, cikti = calistir([ffprobe, "-v", "quiet", "-select_streams", "v:0", "-read_intervals",
+                         f"{bas + t:.3f}%{bas + t + 0.1:.3f},%+#16", "-show_entries", "packet=pts_time",
+                         "-of", "csv=p=0", *kaynak_girdisi(video, bilgi.get("bicim"))], zaman_asimi=120)
+    kareler = [float(an) - bas for an in re.findall(r"^-?\d+\.\d+", cikti, re.M)]
+    # Komuttaki zaman milisaniyeye yuvarlanır; bir milisaniye pay kareyi atlatmaz.
+    return max((an - 0.001 for an in kareler if an <= t + 0.001), default=t)
+
+
 def kare_cikar(video, anlar, hedef, cevre=0.0):
     ffmpeg, ffprobe = ffmpeg_gerekli()
     video = Path(video).expanduser().resolve()
@@ -1575,14 +1607,15 @@ def kare_cikar(video, anlar, hedef, cevre=0.0):
         for t in ([an - cevre, an, an + cevre] if cevre else [an]):
             t = min(max(0.0, t), max(0.0, bilgi["sure"] - 0.05))
             dakika, sn = divmod(t, 60)
-            yol = hedef / f"kare-{int(dakika):02d}m{sn:04.1f}s.png"
+            yol = hedef / f"kare-{int(dakika):02d}m{sn:05.2f}s.png"
             try:
                 yol.unlink(missing_ok=True)  # önceki çalışmanın karesi yeni sonuç sayılmasın
             except OSError as hata:
                 raise Hata(f"Eski kare silinemedi: {yol} ({hata.strerror})") from None
             # Sesten kısa görüntüde ffmpeg dosya yazmadan başarılı dönebilir. Son kareyi geriye doğru ara.
             son = t if bilgi["goruntu_sonu"] is None else min(t, bilgi["goruntu_sonu"])
-            for bas, secim in ((t, ("-frames:v", "1")), *((son - geri, ("-update", "1")) for geri in (1, 5, 60))):
+            ilk = _ekrandaki_kare(ffprobe, video, bilgi, t)
+            for bas, secim in ((ilk, ("-frames:v", "1")), *((son - geri, ("-update", "1")) for geri in (1, 5, 60))):
                 kod, cikti = calistir([ffmpeg, "-v", "error", "-y", "-ss", f"{max(0.0, bas):.3f}",
                                        *kaynak_girdisi(video, bilgi.get("bicim")), *secim, str(yol)],
                                       zaman_asimi=120)

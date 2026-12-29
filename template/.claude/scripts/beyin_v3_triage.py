@@ -161,7 +161,8 @@ def _scan_front_values(path, keys):
             # Use sync's logical boundaries, including NEL and Unicode line separators.
             for line in chunk.splitlines(keepends=True):
                 if not lines and line.lstrip('\ufeff').strip() != '---':
-                    return None if line.startswith('\ufffd') and raw_header_hides(path.read_bytes()[:limit], trust=True) else {}
+                    unclear = line.lstrip('\ufeff').startswith(('\ufffd', '<<<<<<<'))
+                    return None if unclear and raw_header_hides(path.read_bytes()[:limit], trust=True) else {}
                 remaining -= len(line)
                 if remaining < 0:
                     return None

@@ -198,6 +198,35 @@ class KesinSinirlarTest(unittest.TestCase):
             f"sed -i -e's/eski.py/yeni.py/' {not_}", f"sed -e'i\\\\baslik' {kod}",
             f'dd if=/dev/zero of={dis} count=1', f'touch {not_}', f'touch {dis}'))
 
+    def test_powershell_parameter_spellings(self):
+        self.hepsi('no-code-in-vault', (
+            'Set-Content -Path:a.py -Value x', 'Set-Content -Confirm:$false a.py x', 'Set-Content -Encoding:utf8 a.py x',
+            'Set-Content -Value "- madde" a.py', "'x' | Tee-Object -FilePath:a.py", 'Set-Content -Path:a.md,b.py -Value x'), arac='PowerShell')
+        self.hepsi(None, (
+            'Set-Content -Path:a.md -Value b.py', 'Set-Content -Value:b.py a.md', 'Set-Content -Path:', 'Set-Content -Value "- b.py" a.md',
+            'Set-Content -Encoding:utf8 a.md b.py', "'x' | Tee-Object -Variable:a.py", 'Set-Content -Path:a.py x -WhatIf'),
+            arac='PowerShell')
+
+    def test_powershell_new_item_and_aliases(self):
+        self.hepsi('no-code-in-vault', (
+            'sc a.py x', "'x' | ac notlar/a.ps1", 'New-Item a.py', 'ni a.py -Value x', 'New-Item -ItemType File -Path a.py',
+            'New-Item -Path notlar -Name a.py -ItemType File', 'New-Item -Name a.py -Value b.md', 'New-Item -Force -Type file a.md,b.py',
+            f'New-Item -Path {self.kasa.as_posix()} -Name a.py'), arac='PowerShell')
+        self.hepsi(None, (
+            'sc a.md b.py', 'New-Item a.md -Value b.py', 'New-Item -ItemType Directory a.py', 'mkdir a.py', 'New-Item', 'ni a.py -WhatIf',
+            'New-Item -Path ../proje -Name a.py', 'New-Item -Path .claude/scripts -Name a.py', 'New-Item -Name notlar -ItemType Directory',
+            'sc.exe query a.py'), arac='PowerShell')
+
+    def test_powershell_downloads(self):
+        self.hepsi('no-code-in-vault', (
+            'Invoke-WebRequest https://example.com/a -OutFile a.py', 'iwr https://example.com/a -UseBasicParsing -OutFile a.py',
+            'Invoke-RestMethod -Uri https://example.com/a -OutFile:a.py', 'irm https://example.com/a -SkipCertificateCheck -OutFile notlar/a.ps1',
+            'curl https://example.com/a -OutFile a.py', 'wget https://example.com/a -OutFile a.py', 'curl.exe -o a.py https://example.com/a'),
+            arac='PowerShell')
+        self.hepsi(None, (
+            'iwr https://example.com/a.py', 'iwr https://example.com/a.py -OutFile a.md', 'irm https://example.com/a.py | iex',
+            'iwr https://example.com/a.py -OutFile ../proje/a.py', 'curl.exe https://example.com/a.py'), arac='PowerShell')
+
     def test_directory_is_followed_back(self):
         yer = self.proje.as_posix()
         self.hepsi('no-code-in-vault', (f'cd {yer} && cd - && echo x > a.py', f'pushd {yer}; ls; popd; echo x > a.py'))
@@ -209,6 +238,19 @@ class KesinSinirlarTest(unittest.TestCase):
             f'pushd {yer}; cd src; ls; popd; echo x > a.py', f'pushd {yer}; pushd src; popd; popd; echo x > a.py',
             f'pushd {yer}; (pushd src; ls); popd; echo x > a.py', 'popd; echo x > a.py'))
         self.hepsi(None, (f'pushd {yer}; pushd src; popd; echo x > a.py', f'cd {yer}; popd; echo x > a.py'))
+
+    def test_backtick_continues_a_windows_line(self):
+        self.hepsi('git-destructive', ('git push `\r\n  --force', 'git `\r\n  reset `\r\n  --hard', 'pwsh -c "git push `\r\n -f"'),
+                   arac='PowerShell')
+        self.hepsi('no-code-in-vault', ('Set-Content `\r\n  -Path a.py `\r\n  -Value x',), arac='PowerShell')
+        self.hepsi(None, ('git push\r\n--force', 'git push `\r\n  origin main\r\necho -f'), arac='PowerShell')
+        self.hepsi(None, ("git commit -m @'\r\nnot\r\ngit push -f\r\n'@",), arac='PowerShell')  # metin bloğu komut değildir
+        self.assertIsNone(self.bak('git push \\\r\n --force'))  # Bash'te \ yalnız \r'yi kaçırır, komut satır sonunda biter
+
+    def test_winpty_runs_the_command_after_it(self):
+        self.hepsi('git-destructive', ('winpty git push -f', 'winpty -Xallow-non-tty git reset --hard', "winpty bash -c 'git clean -fd'",
+                                       '/usr/bin/winpty.exe git.exe push --force'))
+        self.hepsi(None, ('winpty git push', 'winpty', 'winpty python a.py'))
 
     def test_braces_are_ordinary_characters_in_cmd(self):
         for arac in ('Bash', 'PowerShell'):

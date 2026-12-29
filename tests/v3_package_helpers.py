@@ -1,4 +1,5 @@
 """Offline product fixture helpers. Never downloads a release or reads user state."""
+import contextlib
 from functools import cache
 import hashlib
 import importlib.util
@@ -59,6 +60,9 @@ def clean_environ(**extra):
     return patch.dict(os.environ, inherited_env(**extra), clear=True)
 
 
+_PY_LAUNCHER = None  # the folder py_launcher() puts on every PATH
+
+
 def isolated_path(*first):
     """PATH for a cleared test environment: the given folders, then os.defpath. Windows adds
     its own folders because cmd.exe resolves AutoRun commands (doskey) through PATH alone;
@@ -67,7 +71,25 @@ def isolated_path(*first):
     if sys.platform == 'win32':
         win = os.environ.get('SYSTEMROOT') or os.environ.get('WINDIR') or r'C:\Windows'
         entries.extend([os.path.join(win, 'System32'), win])
+        if _PY_LAUNCHER:
+            entries.append(_PY_LAUNCHER)
     return os.pathsep.join(entries + [os.defpath])
+
+
+@contextlib.contextmanager
+def py_launcher():
+    """A machine with the Windows py launcher, for this process and for every isolated_path. The real one
+    is in C:\\Windows only when Python was installed for all users; a per-user one is in a folder that also
+    holds other tools, and Conda, uv and Scoop bring none. The stand-in is found, never run."""
+    global _PY_LAUNCHER
+    with tempfile.TemporaryDirectory(prefix='v3-py-launcher-') as folder:
+        Path(folder, 'py.exe').touch()
+        with patch.dict(os.environ, PATH=folder + os.pathsep + os.environ.get('PATH', '')):
+            _PY_LAUNCHER = folder
+            try:
+                yield
+            finally:
+                _PY_LAUNCHER = None
 
 
 def isolated_env(home):

@@ -231,9 +231,9 @@ class Hives:
         module.pano_yaz, module.pano_oku = copied.append, lambda: clipboard
         with mock.patch.object(module.getpass, "getpass", lambda prompt="": next(answers)):
             return (*self.invoke(module, kovan, *args, env=env), copied)
-    def sentinel(self, kovan, *args, patch=None):
+    def sentinel(self, kovan, *args, patch=None, shown=True):
         module, notes = self.module("hivemind_sentinel"), []
-        module.bildir = lambda text: notes.append(text) or True
+        module.bildir = lambda text: notes.append(text) or shown
         with mock.patch.multiple(module, **patch) if patch else contextlib.nullcontext():
             _, out, err = self.invoke(module, kovan, "servis", *(args or ("--calis", "--bir-kez")))
         return notes, out, err
@@ -433,6 +433,12 @@ class HivemindPackTest(Hives, unittest.TestCase):
                          "ALINDI 0001\nYankı, Bora'nın ajanı. Bora akşamları bakar.\n")
         self.hive(self.b, "servis", "--kimlik", "")
         self.assertIn("verilmemiş", self.hive(self.b, "servis").stdout)
+    def test_the_sentinel_does_not_claim_a_note_that_was_not_shown(self):
+        self.sentinel(self.b)
+        self.send(self.a, "plan", "orada mısın")
+        self.sentinel(self.b, shown=False)  # Windows, or a Linux without notify-send
+        self.assertEqual(self.raw("konular/hat/0002-bora.md").decode().split("---\n\n")[1],
+                         "ALINDI 0001\nbora oturumda değil; bu makinede kullanıcısına bildirim gösterilemedi.\n")
     def test_the_sentinel_has_a_daily_cap_and_never_answers_what_it_cannot_read(self):
         self.key(self.a, self.b)
         self.sentinel(self.b)
@@ -469,6 +475,22 @@ class HivemindPackTest(Hives, unittest.TestCase):
         stale["yasam"] -= 7200
         record.write_text(json.dumps(stale), encoding="utf-8")
         self.assertIn("Nöbetçi: çalışmıyor (son yaşam işareti 2 sa önce)", self.hive(self.b, "servis").stdout)
+    def test_the_sentinel_writes_its_log_without_launchd(self):
+        log, run = self.b / "hivemind-nobet.log", ("servis", "--kovan", str(self.b), "--calis", "--bir-kez")
+        out = self.sentinel(self.b)[1]
+        self.assertEqual((out.count("\n"), log.read_text(encoding="utf-8")), (2, out))
+        self.remote.rename(self.base / "uzak-yok.git")
+        # pythonw gives a process no streams: the log is all that is left of the error
+        subprocess.run([sys.executable, "-I", "-c", "import runpy, sys; sys.stdout = sys.stderr = None; sys.argv = sys.argv[1:]; "
+                        "runpy.run_path(sys.argv[0], run_name='__main__')", str(SCRIPT), *run], check=True, env=self.env)
+        text = log.read_text(encoding="utf-8")
+        self.assertIn("kovan indirilemedi", text)
+        self.assertIn(str(log), self.hive(self.b, "servis").stdout)
+        with open(log, "a", encoding="utf-8") as stream:  # as launchd starts it: every line once
+            subprocess.run([sys.executable, "-I", str(SCRIPT), *run], check=True, env=self.env, stdout=stream, stderr=stream)
+        added = log.read_text(encoding="utf-8")[len(text):]
+        self.assertEqual((added.count("nöbetçi başladı"), added.count("kovan indirilemedi")), (1, 1))
+
     def test_a_first_round_that_fails_does_not_announce_the_whole_history_later(self):
         self.line("bir")
         away = self.base / "uzak-yok.git"

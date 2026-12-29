@@ -88,6 +88,20 @@ class StrategyTests(unittest.TestCase):
         self.assertTrue(report(data)["trajectory"])
         self.assertFalse(report(data)["stalled"])
 
+    def test_pattern_compares_the_whole_reference_before_the_date(self):
+        left = "Notlar · Sera.md#L5"
+        right = "Notlar · Kanal.md#L7"
+        data = dict(goals=[goal(), goal() | {"project":"beta","id":"h"}],
+                    patterns=[dict(id="pair",relation="Ortak ölçüm hatası")],
+                    events=[event("error","2026-12-01",pattern="pair",source=left),
+                            event("error","2026-12-02",pattern="pair",source=right,goal="h")])
+        result = report(data)
+        self.assertEqual(len(result["patterns"]), 1)
+        for source in (left, right):
+            self.assertIn(source, result["memory"]["answer"])
+        data["events"][1]["source"] = left
+        self.assertFalse(report(data)["patterns"])
+
     def test_missing_evidence_and_unsupported_relation(self):
         data = dict(goals=[goal(), goal() | {"project":"beta","id":"h"}],
                     events=[event("problem","2026-12-01",pattern="pair"),

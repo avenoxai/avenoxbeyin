@@ -520,7 +520,10 @@ _CASE_SUFFIX = frozenset('i ı u ü yi yı yu yü ni nı nu nü a e ya ye na ne 
 
 def note_name(query):
     found = _NOTE_NAME.fullmatch(unicodedata.normalize('NFC', query[:200]).strip().rstrip('.?!…'))
-    return found[1] if found and set(found[2].lower().split()) <= _REQUEST_WORDS else None
+    # GETİR and KISACA, GETIR and BIR: every i counts as the same letter.
+    asked, known = (set(words.replace('İ', 'i').replace('ı', 'i').lower().split())
+                    for words in (found[2] if found else '', ' '.join(_REQUEST_WORDS)))
+    return found[1] if found and asked <= known else None
 
 
 def _requested_name(query):

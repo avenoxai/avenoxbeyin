@@ -572,7 +572,7 @@ class Cikti:
             try:
                 old = json.loads(path.read_text(encoding='utf-8-sig'))
                 self.rows = {r['id']: r for r in old.get('isler', []) if isinstance(r, dict) and r.get('id')}
-                self.runs = list(old.get('kosular', []))
+                self.runs = [k for k in old.get('kosular', []) if isinstance(k, dict)]
             except RecursionError:  # yenisi yazılsaydı biten işlerin kaydı silinirdi
                 raise SystemExit(f'uret: {path} okunamadı (geçerli JSON değil, çok derin iç içe); üzerine yazılmadı. '
                                  'Dosyayı başka yere taşı ya da yeni bir --out ver') from None
@@ -603,6 +603,10 @@ class Cikti:
 
     def kaydet(self, row=None):
         if row is not None and row.get('durum') == 'hata':
+            if row['hata'].startswith(('gönderilmedi', 'başlatılmadı')):  # eski görselin ölçüsü ve ödenen tutar kalsın
+                row = {**row, **self.rows.get(row['id'], {}), 'durum': 'hata', 'hata': row['hata']}
+                if row['id'] in self.elle:
+                    row.pop('onizleme', None)
             md5 = self.dosya_md5(row['id'])  # hata anında duran dosya; sonradan konan bundan ayrılsın
             row['md5'] = None if md5 == self.elle.get(row['id']) else md5  # kişinin dosyası: korunan_md5 yine korusun
         with self.lock:
@@ -614,7 +618,7 @@ class Cikti:
         rows = [self.rows[k] for k in sorted(self.rows)]
         manifest = {
             'surum': 1, 'guncellendi': time.strftime('%Y-%m-%dT%H:%M:%S%z'),
-            'usd_toplam': round(sum(r.get('usd') or 0 for r in rows), 4),
+            'usd_toplam': round(sum(k.get('usd') or 0 for k in self.runs), 4),  # yeniden üretilenin ilki de ödendi
             'fiyat_1m_token': FIYAT, 'olcum': OLCUM,
             'kopyalar': sorted(r['id'] for r in rows if r.get('durum') == 'kopya'),
             'kosular': self.runs, 'isler': rows,
@@ -785,7 +789,7 @@ def _kosu(jobs, cikti, yol, paralel, force, worker, run_info):
         todo.append(job)
     started = time.monotonic()
     run = {'yol': yol, 'baslangic': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'is_sayisi': len(jobs),
-           'uretilecek': len(todo), **run_info}
+           'uretilecek': len(todo), 'usd': 0, **run_info}
     cikti.runs.append(run)
     cikti.kaydet()
     results = []
@@ -812,6 +816,7 @@ def _kosu(jobs, cikti, yol, paralel, force, worker, run_info):
             biten, bekleyen = cf.wait(bekleyen, timeout=0.2, return_when=cf.FIRST_COMPLETED)
             for future in [f for f in futures if f in biten]:
                 row = future.result()
+                run['usd'] = round(run['usd'] + (row.get('usd') or 0), 4)
                 cikti.kaydet(row)
                 results.append(row)
                 tail = row.get('hata') or f"{row.get('sure_sn', 0)} sn" + (
@@ -834,10 +839,7 @@ def _kosu(jobs, cikti, yol, paralel, force, worker, run_info):
             for job, future in zip(todo, futures):  # durdurma sırasında biten işler de manifest'e girsin
                 if future.cancelled():
                     if force:  # eski görsel duruyor: sonraki koşu bu işi bitmiş saymasın
-                        row = dict(cikti.rows.get(job['id']) or satir(job, yol))  # ölçüsü ve ödenen tutar kalsın
-                        if job['id'] in cikti.elle:
-                            row.pop('onizleme', None)
-                        cikti.kaydet(_hata(row, 'gönderilmedi: koşu durduruldu'))
+                        cikti.kaydet(_hata(satir(job, yol), 'gönderilmedi: koşu durduruldu'))
                 elif future.done():
                     row = future.result()
                     if id(row) not in kayitli:
@@ -919,12 +921,7 @@ def api_call(job, key, base, timeout, durdur):
                                      headers={'Authorization': 'Bearer ' + key, 'Content-Type': kind})
         try:
             with ac(req, timeout) as resp:
-                try:
-                    data = resp.read()
-                except (OSError, http.client.HTTPException) as exc:  # görsel üretildi: kendiliğinden ikinci kez istenmez
-                    return None, (f'yanıt yolda kesildi ({type(exc).__name__}); görsel ücretlendirilmiş olabilir. '
-                                  'Yeniden üretilirse yeniden ücret yazılabilir')
-                return json.loads(data), None
+                return json.loads(resp.read()), None
         except urllib.error.HTTPError as exc:
             try:
                 err = json.loads(exc.read()).get('error')
@@ -945,8 +942,12 @@ def api_call(job, key, base, timeout, durdur):
                 return None, last
             if exc.code not in RETRY_STATUS:
                 return None, last
-        except (OSError, ValueError, http.client.HTTPException) as exc:
+        except urllib.error.URLError as exc:  # istek gönderilemedi
             last = f'bağlantı hatası ({type(exc).__name__})'
+        except (OSError, ValueError, http.client.HTTPException) as exc:
+            # İstek gitti, görsel üretilmiş olabilir: kendiliğinden ikinci kez istenmez.
+            return None, (f'yanıt yolda kesildi ({type(exc).__name__}); görsel ücretlendirilmiş olabilir. '
+                          'Yeniden üretilirse yeniden ücret yazılabilir')
         if attempt < len(BACKOFF) and KESILDI.wait(BACKOFF[attempt]):
             return None, 'gönderilmedi: koşu durduruldu (Ctrl-C)'
     return None, last

@@ -11,9 +11,13 @@ import unittest
 
 from v3_ilk_kullanim_kurucu_test import ROOT, SCRIPTS, VERSION, load
 from v3_in_process import run_here
-from v3_package_helpers import ScratchDirectory, build_package, isolated_env, run_installer
+from v3_package_helpers import ScratchDirectory, build_package, isolated_env, py_launcher, run_installer
 
 PY = 'py -3' if sys.platform == 'win32' else 'python3'
+
+
+def setUpModule():
+    unittest.enterModuleContext(py_launcher())
 
 
 class TogetherTest(unittest.TestCase):
