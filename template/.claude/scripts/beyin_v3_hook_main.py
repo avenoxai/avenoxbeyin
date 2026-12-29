@@ -480,8 +480,8 @@ def _opening_key(session):
 
 def _opening_said(vault, receipt):
     from beyin_v3_companion import NAMES, directory
-    target = directory(vault)
-    files = [target / name for name in NAMES] if target is not None else []
+    companion = directory(vault)  # None while it is off
+    files = [companion / name for name in NAMES] if companion else []
     return receipt + ''.join(hashlib.sha256(path.read_bytes()).hexdigest() for path in files if path.is_file())
 
 
@@ -493,10 +493,10 @@ def _opening_holds(vault, store, harness, session, receipt, topic, folder):
         from beyin_v3_dedupe import receipt_delivered
         from beyin_v3_projects import resolve_active_project, resolve_project_from_query
         if receipt_delivered(store.state_dir, harness, _opening_key(session), _opening_said(vault, receipt)):
-            target = directory(vault)
-            threads = target / 'Threads.md' if target is not None else None
+            companion = directory(vault)
+            threads = companion and companion / 'Threads.md'
             return not (any(char.isalnum() for char in topic)
-                        and (threads is not None and threads.is_file() and parked_topics(threads.read_text(encoding='utf-8'))
+                        and (threads and threads.is_file() and parked_topics(threads.read_text(encoding='utf-8'))
                              or resolve_project_from_query(vault, topic, store=store))
                         or resolve_active_project(vault, folder))
     return False
