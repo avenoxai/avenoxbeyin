@@ -315,6 +315,70 @@ class EnabledBackfillTest(BackfillFixture):
         self.assertEqual(self.pending(), [self.s1])
         self.assert_refused(self.s5, 'kaydetme')
 
+    def test_unreadable_opt_out_marker_fails_closed(self):
+        optout = self.state / 'receipt-reminders' / (hashlib.sha256(self.latest.stem.encode()).hexdigest() + '.optout')
+        optout.parent.mkdir(parents=True, exist_ok=True)
+        optout.touch()
+        real_lstat = os.lstat
+
+        def deny_optout(path, *args, **kwargs):
+            if Path(path).name == optout.name:
+                raise PermissionError('denied')
+            return real_lstat(path, *args, **kwargs)
+
+        with patch.object(os, 'lstat', side_effect=deny_optout):
+            self.assertEqual(self.pending(), [self.s1])
+            self.assertGreaterEqual(self.plan()['counts']['suppressed'], 2)
+            self.assert_refused(self.s5, 'kaydetme')
+
+    def test_bridged_session_opt_out_markers_block_backfill(self):
+        from beyin_v3_writelog import remember_bridged
+        repo = self.root / 'dis-proje'
+        ext_folder = self.root / 'claude-dis-proje'
+        repo.mkdir()
+        ext_folder.mkdir()
+        self.trace.configure(self.state, True)
+
+        def add_session(sid):
+            Transcript(sid, repo, '2026-09-12').user('Dış proje sorusu.').assistant('Yanıt.').save(ext_folder, self.base)
+            return hashlib.sha256(sid.encode()).hexdigest()
+
+        sid_optout = '88888888-aaaa-4aaa-8aaa-000000000001'
+        sid_trace = '88888888-aaaa-4aaa-8aaa-000000000002'
+        sid_corrupt = '88888888-aaaa-4aaa-8aaa-000000000003'
+        sid_normal = '88888888-aaaa-4aaa-8aaa-000000000004'
+        for sid in (sid_optout, sid_trace, sid_normal):
+            remember_bridged(self.state, 'claude', sid, json.dumps([str(repo), sid]))
+        raw_corrupt = add_session(sid_corrupt)
+        raw_optout = add_session(sid_optout)
+        raw_trace = add_session(sid_trace)
+        raw_normal = add_session(sid_normal)
+
+        scoped_optout = hashlib.sha256(json.dumps([str(repo), sid_optout]).encode()).hexdigest()
+        scoped_trace = hashlib.sha256(json.dumps([str(repo), sid_trace]).encode()).hexdigest()
+        marker = self.state / 'receipt-reminders' / (scoped_optout + '.optout')
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch()
+        counter = self.state / self.trace.SESSIONS / ('claude-' + scoped_trace[:24] + '.json')
+        counter.parent.mkdir(parents=True, exist_ok=True)
+        counter.write_text(json.dumps({'suppressed': True}), encoding='utf-8')
+        corrupt = self.state / 'bridged-sessions' / (raw_corrupt + '.json')
+        corrupt.parent.mkdir(parents=True, exist_ok=True)
+        corrupt.write_text('{bozuk', encoding='utf-8')
+
+        plan = self.backfill.plan(self.vault, self.state, projects_dir=ext_folder)
+        self.assertEqual([item['session'] for item in plan['pending']], [raw_normal[:24]])
+        self.assertEqual(plan['counts']['suppressed'], 3)
+        for digest in (raw_optout, raw_trace, raw_corrupt):
+            session = digest[:24]
+            for call in (
+                lambda s=session: self.backfill.show(self.vault, self.state, s, projects_dir=ext_folder),
+                lambda s=session: self.backfill.write(self.vault, self.state, s, 'Sentetik özet.', projects_dir=ext_folder),
+                lambda s=session: self.backfill.skip(self.vault, self.state, s, projects_dir=ext_folder),
+            ):
+                with self.subTest(session=session), self.assertRaisesRegex(ValueError, 'kaydetme'):
+                    call()
+
     def test_messages_typed_while_the_assistant_works_are_part_of_the_digest(self):
         sid = '66666666-aaaa-4aaa-8aaa-000000000010'
         chat = Transcript(sid, self.vault, '2026-09-22').user('İlk istek').assistant('Başladım.')
