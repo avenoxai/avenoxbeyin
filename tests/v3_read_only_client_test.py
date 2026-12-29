@@ -282,7 +282,7 @@ class DoctorRefusalTest(_Case):
                 self.assertIn(folder.name, line)
                 self.assertTrue(entry.turkish_to_ascii(line).isascii(), line)
                 self.assertIn(line, entry.human_result(result, 'doctor'))
-                self.assertEqual(entry._human_texts().doctor_attention_count(result), entry._human_texts().doctor_attention_count(healthy) + 1)
+                self.assertEqual(entry._human_texts().doctor_report(result)[0], entry._human_texts().doctor_report(healthy)[0] + 1)
         self.assertEqual(self.tree(), before)
 
     @unittest.skipIf(ROOTED, 'POSIX permissions and a non-root user')
