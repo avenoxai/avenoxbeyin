@@ -420,6 +420,26 @@ class InboxReportTest(HygieneCase):
         row = self.inbox('000-Inbox')
         self.assertEqual((row['notes'], row['oldest_days'], row['attention']), (1, 0, False))
 
+    def test_skips_yakala_captured_files_and_nested_git_folders(self):
+        import beyin_v3_yakala as yakala
+        source_dir = self.root / 'yakala-src'
+        source_dir.mkdir()
+        old_md = source_dir / 'ek-not.md'
+        old_md.write_text('# Eski ek\n', encoding='utf-8')
+        old_time = self.now - 20 * 86400
+        os.utime(old_md, (old_time, old_time))
+        captured = yakala.capture(self.vault, files=[str(old_md)], state=self.state)
+        inbox_name = Path(captured['path']).parts[0]
+        row = self.inbox(inbox_name)
+        self.assertEqual((row['notes'], row['oldest_days']), (1, 0) if inbox_name != '📥 000-Inbox' else (3, 12))
+        yakala.finish(self.vault, captured['id'], state=self.state)
+        row = self.inbox(inbox_name)
+        self.assertEqual((row['notes'], row['oldest_days']), (0, None) if inbox_name != '📥 000-Inbox' else (2, 12))
+        (self.vault / '000-Inbox' / 'repo' / '.git').mkdir(parents=True)
+        self.note('000-Inbox/repo/README.md', '# Repo README\n', 30)
+        self.note('000-Inbox/repo/nested/doc.md', '# Nested\n', 30)
+        self.assertEqual((self.inbox('000-Inbox')['notes'], self.inbox('000-Inbox')['oldest_days']), (0, None))
+
     def test_doctor_shows_it_only_after_opt_in_and_keeps_hygiene_json_untouched(self):
         default = self.cli('doctor')
         self.assertEqual(default['inbox'], {'enabled': False})
