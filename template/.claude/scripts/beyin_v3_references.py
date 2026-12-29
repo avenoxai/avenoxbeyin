@@ -65,8 +65,8 @@ def instruction_files(vault):
 
 
 def _key(text):
-    """Obsidian ignores case; macOS may store names in NFD."""
-    return unicodedata.normalize('NFC', text).casefold()
+    """Obsidian ignores case (including Turkish İ/i); macOS may store names in NFD."""
+    return unicodedata.normalize('NFC', text).casefold().replace('i\u0307', 'i')
 
 
 def _note_index(vault):
