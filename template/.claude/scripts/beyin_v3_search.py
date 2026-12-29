@@ -449,7 +449,7 @@ def rank(db, words, level, long=False, light=frozenset(), meant={}, aside=frozen
     return list(best.values()), fixes, weights
 
 
-_ROOTS_IN_M = ("kalem", "ekim", "ilim")  # a pen is not my castle
+_ROOTS_IN_M = ("kalem", "ekim", "ilim", "izin", "hacim")  # a pen is not my castle, nor leave your trace
 _FAMILY = frozenset("annem babam ablam abim halam teyzem dedem ninem yengem amcam dayim kocam hocam esim kardesim".split())
 
 

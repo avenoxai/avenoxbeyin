@@ -118,6 +118,11 @@ class SearchTest(unittest.TestCase):
         self.write("Ek.md", "Sözleşmenin eki.")
         self.write("daily/2026-10-02.md", "Ekim planı yapıldı.")
         self.assertEqual((self.ids("ekim"), self.ids("ekim", False)), ([], ["daily/2026-10-02"]))
+        self.write("İz.md", "Karda ayı gördük.")
+        self.write("Hacı.md", "Emlakçı, 0533 000 11 22.")
+        for query in ("iznim ne kadar", "izin", "hacmi ne kadar"):  # my leave is no trace, and a volume no Hacı
+            with self.subTest(query=query):
+                self.assertEqual((self.ids(query), self.ids(query, False)), ([], []))
 
     def test_a_diary_line_with_a_name_does_not_bring_a_shorter_name(self):
         for name, text in {"Selma": "Terzi, 0544 222 33 44.", "Ece": "Mimar, 0533 111 22 33.", "Anne": "0505 123 12 12.",
