@@ -527,12 +527,12 @@ def _users_words(store, db, words, audience, project):
 _PLAIN = str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU")
 
 
-def _named(query, records, project, own):
+def _named(query, records, project, own, current):
     """Those of `records` that the prompt asks for by name: "KVKK notunu göster" and "MQTT'yi aç" the only note of
-    that name, "Lale Bahçe kararlar" the notes of that project whose names hold the rest."""
+    that name, "Lale Bahçe kararlar" the notes of that project whose names hold the rest. Only `current` ones count."""
     if own and len(query) <= 160:
         rest = _question(query, project, True)[0].keys()
-        found = {r["id"] for r in records if rest and rest <= _counts(" ".join(_name_candidates(r))).keys()}
+        found = {r["id"] for r in records if rest and rest <= _counts(" ".join(_name_candidates(r))).keys() and current(r)}
         return found if len(found) <= 5 else set()  # a word many names hold asks for none of them
     name = _requested_name(query)
     if not name:
@@ -540,7 +540,7 @@ def _named(query, records, project, own):
     whole = re.compile(r"""(?<![^\s(“"'‘\[`])""" + re.escape(name.translate(_PLAIN)) + "(?=(?:['’](?:"  # MQTT is not MQTT-2
                        + "|".join(sorted(_CASE_SUFFIX)) + r""")?)?[.,:;!?…]{0,4}(?:$|[\s)\]”"`]))""")
     found = {r["id"] for r in records
-             if whole.search(unicodedata.normalize("NFC", str(r.get("title") or "")).translate(_PLAIN))}
+             if whole.search(unicodedata.normalize("NFC", str(r.get("title") or "")).translate(_PLAIN)) and current(r)}
     return found if len(found) == 1 else set()
 
 
@@ -654,19 +654,34 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
     if coded and numbered or automatic and (coded or numbered):
         found = coded
     allowed, config = _allowed_statuses(statuses), settings(store.state_dir)
-    dotted, chosen, stale, days = _compile_dotted_patterns(tuple(names)), [], 0, {}
+    dotted, chosen, stale, days, checked = _compile_dotted_patterns(tuple(names)), [], 0, {}, {}
     left_out = tuple(map(_path_key, config["exclude"][2:]))  # by the user, behind the two defaults
 
-    def read(rows):
-        """{id: record} of those of these rows that may be delivered."""
+    def eligible(records):
         nonlocal stale
+        fresh, old = store._eligible(audience, project, records=records)
+        stale += old
+        kept = {r["id"] for r in fresh}
+        checked.update((r["id"], r["id"] in kept) for r in records)
+        return fresh
+
+    def current(record):
+        """Whether the file of a note is still the one that was indexed. On a cold disk or behind a virus scanner this is
+        the slowest step: a prompt asks it of a note that is about to be chosen, not of every match."""
+        if record["id"] not in checked:
+            eligible([record])
+        return checked[record["id"]]
+
+    def read(rows):
+        """{id: record} of those of these rows that may be delivered, once `current` agrees."""
         records = []
         for _, id, digest, *_ in rows:
             payload = (db.execute("SELECT payload FROM vault.records WHERE id=?", (id,)).fetchone() or (None,))[0]
             if payload and id not in gone and hashlib.sha256(payload.encode("utf-8", "surrogatepass")).digest() == digest:
                 records.append(stored_record(payload))
-        fresh, old = store._eligible(audience, project, records=records)
-        stale += old
+        # A homepage is made of other notes: it is put together before anything is read in it.
+        unread = automatic and not store._homepage_dependent(records)
+        fresh = records if unread else eligible(records)
         if automatic:
             seen, fresh = fresh, pool(store, fresh, statuses, config["exclude"], superseded=(), strict_keep=config.get("strict_keep", ()))
             kept = {r["id"] for r in fresh}
@@ -684,12 +699,13 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         rows = rows if project else rows[:64]  # the index does not know which of them are of the project
         fresh = read(rows)
         rows = [[*row, wording] for row in rows
-                if row[1] in fresh and _fold(name) in map(_fold, _name_candidates(fresh[row[1]]))]
+                if row[1] in fresh and _fold(name) in map(_fold, _name_candidates(fresh[row[1]])) and current(fresh[row[1]])]
         if automatic and rows:
             one = [[row[0], fresh[row[1]], row[3], row[4], query] for row in rows] if len(rows) == 1 else []
             return one[:limit], spelled, stale, 0 if limit is None else max(0, len(one) - limit)
         exact.update((row[1], row) for row in rows if row[1] not in exact)
         stale = 0
+        checked.clear()
     for row in exact.values():
         row[0] += 2 * BY_NAME + max((other[0] for other in found), default=0)
     found = [*exact.values(), *(row for row in found if row[1] not in exact)]
@@ -731,18 +747,20 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
                 # It may hold the newer decision. That the person asks for notes is settled by now. One with the name
                 # in it stands before stronger ones, so those still get their turn.
                 if (not later and score >= CERTAIN * ratio and share >= held / 2
-                        and _later(store, fresh[id], chosen[0][1]) and (not alone or _stands(alone, wanted, fresh[id]))):
+                        and _later(store, fresh[id], chosen[0][1]) and (not alone or _stands(alone, wanted, fresh[id]))
+                        and current(fresh[id])):
                     later = [[score, fresh[id], number, second, wording]]
-                if id in named:
+                if id in named or not current(fresh[id]):
                     continue
                 at = len(found)
                 break
             if share < 9 and score < line and (share < enough or score < NAMED * ratio or called and id not in named):
-                if id in named or not chosen and score >= NAMED * ratio:  # a weaker one may hold more of what was asked
+                # a weaker one may hold more of what was asked
+                if id in named or not chosen and score >= NAMED * ratio or not current(fresh[id]):
                     continue
                 at = len(found)
                 break
-            if alone and not _stands(alone, wanted, fresh[id]):
+            if alone and not _stands(alone, wanted, fresh[id]) or not current(fresh[id]):
                 continue
             line = 0 if score >= line or not called else line
             held = held if chosen else share
@@ -751,7 +769,7 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         chosen += later
     if certain and not chosen and config["floor"] < 1 and (own or _requested_name(query)):
         fresh = read(found[:64])
-        only = _named(query, [r for r in fresh.values() if statuses or not _is_closed_task(r)], project, own)
+        only = _named(query, [r for r in fresh.values() if statuses or not _is_closed_task(r)], project, own, current)
         chosen = [[row[0], fresh[row[1]], row[3], row[4], query] for row in found[:64] if row[1] in only]
     # Closed tasks last; of two that match alike, the one that is due first.
     chosen.sort(key=lambda row: (statuses is None and _is_closed_task(row[1]), -row[0] - BY_NAME * (row[1]["id"] in named),
@@ -765,7 +783,8 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
             break
         if (id in days and share >= held / 2 and (not alone or _stands(alone, wanted, days[id])) and _later(store, days[id], chosen[0][1])
                 # Where all places are taken it does not push out a note that holds as much and is not older.
-                and (len(chosen) < limit or shares[chosen[-1][1]["id"]] < share or _later(store, days[id], chosen[-1][1]))):
+                and (len(chosen) < limit or shares[chosen[-1][1]["id"]] < share or _later(store, days[id], chosen[-1][1]))
+                and current(days[id])):
             chosen[limit - 1:] = [[score, days[id], number, number, wording]]
             break
     return chosen, spelled, stale, max(0, len(found) - at)

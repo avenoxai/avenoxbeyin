@@ -4,6 +4,7 @@ from ctypes import wintypes
 import json
 import os
 from pathlib import Path
+import random
 import sqlite3
 import sys
 import time
@@ -253,6 +254,92 @@ class PromptSignatureTest(VaultCase):
         result = self.store.context_for('claude', 'bahçe sulama domates biber', strict=True)
         self.assertTrue(result['records'])
         self.assertFalse(self.ids(result) & {f'other-{number}' for number in range(6)})
+
+    def opened(self, prompt):
+        """(ids that a prompt brings, notes whose files it opened)."""
+        original, read = Path.read_bytes, []
+
+        def counted(path):
+            if path.suffix == '.md':
+                read.append(path.stem)
+            return original(path)
+        with patch.object(Path, 'read_bytes', counted):
+            return self.ids(self.store.context_for('claude', prompt, strict=True)), set(read)
+
+    def test_a_prompt_opens_only_the_notes_it_may_bring(self):
+        # On a busy disk or behind a virus scanner every opened file costs a prompt some of its few seconds (#1534).
+        words = 'çorba masa duvar yangın ölçü müzik kamp hedef renk gübre poster fener liman köprü saksı'.split()
+        for number in range(60):
+            self.write(f'kalabalik-{number}', ' '.join(words[(number + step) % len(words)] for step in (0, 3, 7)) + ' listesi.')
+        self.sync()
+        long = ' '.join(words) + ' sonra yine baktım ama kimse bir şey söylemedi, sen ne dersin bu işe'
+        shown, read = self.opened(long)
+        self.assertEqual(shown, set())
+        self.assertLessEqual(len(read), 1)
+        shown, read = self.opened(QUERY)
+        self.assertEqual(shown, {'target', 'second'})
+        self.assertLessEqual(len(read - shown), 1)
+
+    def test_a_note_that_changed_gives_its_place_to_the_next_one(self):
+        folder = self.vault / 'konu'
+        for number in range(6):
+            self.write(f'konu/sira-{number}', f'Nebula kalibrasyon planı {number}: ayna, mercek ve filtre sırası.')
+        self.sync()
+        self.sync()
+        first = self.ids(self.search())
+        self.assertEqual(len(first), 3)
+        changes = {'edited': lambda path: self.rewrite(path, 'kalibrasyon', 'kalibrasyom'), 'deleted': lambda path: path.unlink(),
+                   'private': lambda path: self.rewrite(path, 'visibility: internal', 'visibility: private ')}
+        gone = set()
+        for name, change in changes.items():
+            top = sorted(self.ids(self.search()))[0]
+            with self.subTest(name):
+                change(next(path for path in self.vault.rglob('*.md') if f'\nid: {top}\n' in path.read_text(encoding='utf-8')))
+                gone.add(top)
+                shown = self.ids(self.search())
+                self.assertEqual(len(shown), 3)
+                self.assertFalse(shown & gone)
+        os.replace(folder, self.vault / 'tasindi')
+        self.assertEqual(self.ids(self.search()), {'target', 'second'} - gone)
+
+    def test_reading_a_note_late_changes_no_answer(self):
+        """Notes of one small vocabulary, a third of them changed since the sync: the answer is the one that reading
+        every match at once gives."""
+        chance = random.Random(5)  # meets the later note, the diary and the notes of a project asked for by name too
+        words = sorted({''.join(chance.choice(('ba', 'ko', 'zi', 'tur', 'men', 'şe', 'lağ', 'dö')) for _ in range(3)) for _ in range(40)})
+        projects = [word.title() for word in words[:3]]
+        for number in range(90):
+            some, folder = chance.sample(words, 5), chance.choice(('isler', 'ev', 'daily', 'arsiv'))
+            name = f'2026-0{1 + number % 9}-{10 + number // 9}' if folder == 'daily' else f'{some[0].title()} {some[1]} {number}'
+            self.seed(f'{folder}/{name}.md', f'---\nid: n{number}\nvisibility: internal\nproject: {chance.choice(projects)}\n'
+                      f'updated_at: 2026-0{1 + number % 9}-01\n---\n# {name}\n\n{" ".join(some)} {some[0]}.example.com '
+                      f'2026/{400 + number}\n\n{" ".join(chance.sample(words, 6))}.\n')
+        self.sync()
+        self.sync()
+        paths = sorted(path for folder in ('isler', 'ev', 'daily', 'arsiv') for path in (self.vault / folder).glob('*.md'))
+        for number, path in enumerate(chance.sample(paths, 30)):
+            if number % 3 == 0:
+                path.unlink()
+            else:
+                self.rewrite(path, 'visibility: internal', 'visibility: private ' if number % 3 == 1 else 'visibility: internai')
+        if chance.random() < .5:
+            os.replace(self.vault / 'arsiv', self.vault / 'tasindi')
+        forms = ('{0} {1} ne zaman konuşmuştuk', '{0} hakkında ne biliyoruz', "{0}'yi aç", '{0}.example.com ne durumda', '2026/{2} neydi',
+                 '{0} {1} nerede kaldı', '{0} kimdi', '{0} notunu aç', '{0} için ne karar vermiştik', '{3} {0}')
+        prompts = [form.format(*(word.title() if chance.random() < .5 else word for word in chance.sample(words, 2)),
+                               400 + chance.randrange(90), chance.choice(projects)) for form in forms for _ in range(8)]
+        prompts += [' '.join(chance.choices(words, k=30)) for _ in range(4)]
+        brought = 0
+        for prompt in prompts:
+            for project in (None, projects[0]):
+                with self.subTest(prompt, project=project):
+                    late = self.store.context_for('claude', prompt, strict=True, project=project)
+                    with patch.object(self.store, '_homepage_dependent', lambda records: True):  # every match is read at once
+                        early = self.store.context_for('claude', prompt, strict=True, project=project)
+                    brought += bool(late['records'])
+                    late.pop('stale_count'), early.pop('stale_count')  # of the notes that were looked at
+                    self.assertEqual(late, early)
+        self.assertGreater(brought, 10)
 
     def crowd(self):
         paths = [self.write(f'crowd-{number}', 'zorblax başka konu listesi mercek filtre.') for number in range(6)]
