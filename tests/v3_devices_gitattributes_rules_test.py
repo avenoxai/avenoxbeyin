@@ -1,4 +1,6 @@
 """_gitattributes_summary recognizes combined attributes and quoted patterns."""
+import unicodedata
+
 from v3_devices_test import Base, devices
 
 class GitattributesRulesTest(Base):
@@ -46,3 +48,17 @@ class GitattributesRulesTest(Base):
                 summary = self._summary(content)
                 self.assertEqual(summary["receipts_no_text"], expected_receipts)
                 self.assertEqual(summary["archive_no_text"], expected_archive)
+
+    def test_nfd_archive_pattern_is_recognized_for_no_text_and_union_conflict(self):
+        nfd = unicodedata.normalize('NFD', '**/Arşiv/*.md')
+        for content in (f'{nfd} -text\n', f'"{nfd}" -text\n'):
+            with self.subTest(content=content):
+                summary = self._summary(content)
+                self.assertTrue(summary['archive_no_text'])
+                self.assertFalse(summary['archive_union_conflict'])
+        for content in (f'{nfd} merge=union\n', f'"{nfd}" merge=union\n'):
+            with self.subTest(content=content):
+                summary = self._summary(content)
+                self.assertTrue(summary['archive_union_conflict'])
+        override = self._summary(f'{nfd} merge=union\n**/Arşiv/*.md -merge\n')
+        self.assertFalse(override['archive_union_conflict'])

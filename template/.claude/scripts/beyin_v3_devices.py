@@ -10,6 +10,7 @@ import shlex
 import stat
 import subprocess
 import sys
+import unicodedata
 try:
     from beyin_v3_files import remove_file, write_file
 except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
@@ -339,6 +340,7 @@ def _gitattributes_summary(vault):
             pattern, values = line[1:closing], line[closing + 2:]
         else:
             pattern, _, values = line.partition(' ')
+        pattern = unicodedata.normalize('NFC', pattern)
         attributes = values.split(' ')
         if pattern == 'receipts/**':
             receipts_no_text = last(receipts_no_text, ('text', 'binary'), ('-text', 'binary'))
