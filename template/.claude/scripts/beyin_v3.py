@@ -2651,14 +2651,17 @@ def _locate_matching_passage(text, query, project=None, reach=0):
 
         # Word splitting loses the suffix of AB42.1 in a pasted product URL.
         # Keep the full identifier as a single extra term for both block and window selection.
-        variants = set(re.findall(r"(?i)(?:[?&](?:id|v)=|\s)([\w-]*[a-z][\w-]*\d(?:\.\d+)+)(?![\w.-])", query)) if '://' in query else set()
+        variants = set()
+        if '://' in query:
+            variants.update(re.findall(r"(?i)(?:[?&](?:id|v)=|\s)([a-z][\w-]*\d(?:\.\d+)+)(?![\w.-])", query))
         variant = next(iter(variants)) if len(variants) == 1 else None
         if variant:
             terms = terms | {variant}
+            pattern = re.compile(r'(?<![\w.-])' + re.escape(variant) + r'(?![\w.-])')
 
         def excerpt_terms(value):
             tokens = _tokens(value)
-            if variant and re.search(r'(?<![\w.-])' + re.escape(variant) + r'(?![\w.-])', value):
+            if variant and pattern.search(value):
                 tokens.add(variant)
             return tokens
 
