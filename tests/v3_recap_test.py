@@ -807,5 +807,30 @@ class DailySummaryTest(InstalledVault):
         self.assertIn('- Önceki oturumlardan 2 açık iş daha bulunuyor.', pending)
         self.assertNotIn('arşiv:', pending)
 
+    def test_a_key_in_threads_is_masked_as_in_context(self):
+        key_gh = 'gh' + 'p_' + 'A1b2' * 9
+        key_aws = 'AKIA' + 'IOSFODNN7EXAMPLE'
+        custom = 'Zx9CorpSecretLiteral99'
+        (self.state / 'secret-patterns.txt').write_text(custom + '\n', encoding='utf-8')
+        self.seed(COMPANION + '/Threads.md',
+                  f'# Threads\n\n## Active Threads\n### Deploy {key_aws}\n'
+                  f'**Next:** Token {key_gh} ve {custom} yenile\n')
+        # Negative control: with secret_filter off (default), raw text stays unchanged.
+        off_pending = self.section(self.human(), PENDING)
+        self.assertIn(key_aws, off_pending)
+        self.assertIn(key_gh, off_pending)
+
+        self.output('preferences', '--secret-filter', 'on')
+        pending = self.section(self.human(), PENDING)
+        for secret in (key_aws, key_gh, custom):
+            self.assertNotIn(secret, pending)
+        self.assertIn('Açık konu "Deploy [REDACTED]" için sıradaki adım: Token [REDACTED] ve [REDACTED] yenile.', pending)
+        # Damaged secret-patterns.txt fails closed instead of exposing unmasked thread items.
+        (self.state / 'secret-patterns.txt').write_text('abc\n', encoding='utf-8')
+        broken = self.section(self.human(), PENDING)
+        for secret in (key_aws, key_gh, custom):
+            self.assertNotIn(secret, broken)
+        self.assertIn('Açık konular kontrol edilemedi.', broken)
+
 if __name__ == '__main__':
     unittest.main()

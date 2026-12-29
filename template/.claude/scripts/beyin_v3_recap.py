@@ -223,6 +223,19 @@ def _below_label(lines: list[str], index: int) -> list[str]:
     return [] if any(other.match(text) for other in (ITEM, CARD_FIELD, RULE, _NOT_A_STEP)) else [text]
 
 
+def _thread_secret_filter(vault: Path, state: Path | None):
+    """Mask secrets in Threads.md when secret_filter is on; invalid preferences fail closed."""
+    try:
+        from beyin_v3_preferences import read as read_preferences
+        if not read_preferences(vault)['secret_filter']:
+            return None
+    except (ImportError, OSError, ValueError):
+        pass  # invalid preferences fail closed
+    from beyin_v3_secrets import redact
+    target_state = state or vault
+    return lambda value: redact(value, target_state, preserve_status=True)[0]
+
+
 def _collect_thread_nexts(vault: Path, state: Path | None) -> tuple[list[dict], bool]:
     """Prefer Next, then the first open item, then the last plain one. Keep every item carried over by compact."""
     try:
@@ -249,13 +262,16 @@ def _collect_thread_nexts(vault: Path, state: Path | None) -> tuple[list[dict], 
         text = unicodedata.normalize('NFC', source.read_text(encoding='utf-8').lstrip('\ufeff'))
         # Re-check full frontmatter so private/untrusted Threads.md never leaks.
         try:
-            meta, _ = parse(text)
+            meta, body = parse(text)
         except Exception:
             return [], True
         if isinstance(meta, dict):
             from beyin_v3 import _untrusted, effective_visibility
             if effective_visibility(meta) not in ('public', 'internal') or _untrusted(meta):
                 return [], False
+        screen = _thread_secret_filter(vault, state)
+        if screen is not None:
+            text = text[:len(text) - len(body)] + screen(body)
     except (OSError, ValueError, UnicodeError):
         return [], True
 
