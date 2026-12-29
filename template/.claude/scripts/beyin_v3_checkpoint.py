@@ -253,6 +253,9 @@ def _prepare_card(content, card, session, now, seen=None, saved=None):
     ours, start, stop, *known = max(cards, key=lambda card: card[0], default=(False, 0, 0))
     if ours and not body and card.get("body", "") is not None:
         body = known[1]  # a new label alone keeps the text
+    if intro := card.get("_goal_intro"):
+        if body != intro and not body.startswith(intro + "\n"):
+            body = (intro + "\n" + body).strip()
     owner, key = _step_key(session, "card-owner"), _step_key(session, "card", label, body)
     asked = (short, label, body), {key: "", owner: saved.get(owner, "")}, {owner: key}
     if seen is not None:
@@ -788,7 +791,7 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
         if review['other_named_sources']:
             lines.append('Hedefte adı geçmeyen notlar: ' + ', '.join(review['other_named_sources']))
         lines.append('Hedef tamamlandı mı? Hedef dışında neye dokunuldu?')
-        card = dict(card, body='\n'.join(lines) + '\n' + (card.get('body') or ''))
+        card = dict(card, _goal_intro='\n'.join(lines))
     for step, data, filename, kind in (("card", card, "Last-Session.md", "card"),
                                         ("threads", request.get("threads"), "Threads.md", "next step")):
         if not data:
