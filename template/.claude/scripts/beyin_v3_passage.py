@@ -132,7 +132,7 @@ def _dotted_match_score(record, start, end, patterns):
 
 
 # watch?v=... and item?id=... name the page: a pasted link must still find the note that holds it.
-_URL_PAGE_ID = _pattern(r"(?:^\?|&)(?:v|id)=([\w-]+)", re.IGNORECASE)
+_URL_PAGE_ID = _pattern(r"(?:^\?|&)(?:v|id)=([\w-]+(?:\.[\w-]+)*)", re.IGNORECASE)
 
 
 def _clean_query_urls(query, *, keep_hosts=False):
