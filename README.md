@@ -58,7 +58,7 @@
   </tr>
 </table>
 
-> **V3.44.1** Küçük bir not düzeltmesi artık izin penceresi açtırmıyor: geçici dosyayı ajan değil Beyin kaldırıyor. Aynı adlı iki not varsa ikisi de geliyor. Ajanına “beyinle neler yapabilirim?” diye sorabilirsin. [Sürüm notu](docs/v3/releases/3.44.1.md) · [Önceki sürüm](docs/v3/releases/3.44.0.md).
+> **V3.44.2** Ajanın yanlış alan adıyla gönderdiği metin artık sessizce kaybolmuyor. 3.44 ile küçük bir not düzeltmesi hızlı ve izin penceresiz. Ajanına “beyinle neler yapabilirim?” diye sorabilirsin. [Sürüm notu](docs/v3/releases/3.44.2.md) · [Önceki sürüm](docs/v3/releases/3.44.1.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum

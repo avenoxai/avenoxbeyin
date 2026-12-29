@@ -91,6 +91,41 @@ class RequestFileTest(unittest.TestCase):
         self.cli('note-edit', '--file', path, expect=1)
         self.assertTrue(path.exists())
 
+    def test_text_under_an_unknown_field_is_refused_before_anything_is_written(self):
+        self.cli('mutation-queue', '--enable')
+        self.cli('task-create', '--file', self.request(TASK))
+        note, queued = {'source': 'notes/yeni.md', 'text': 'Yeni'}, {'action': 'note_create', 'source': 'notes/sonra.md'}
+        edit = self.edit('Pazartesi', 'Salı')
+        calls = [
+            ('note-create', note, {'title': 'B'}, {'metadata': {'title': 'B'}}),
+            ('note-edit', edit, {'append': 'B'}, {}),
+            ('note-edit', edit, {'edits': [dict(edit['edits'][0], after='B')]}, {}),
+            ('task-create', dict(TASK, source='tasks/iki.md', metadata=dict(TASK['metadata'], id='iki')), {'next_action': 'B'}, {}),
+            ('task-update', {'id': 'fatura', 'expected_revision': 1, 'changes': {'status': 'done'}}, {'text': 'B'}, {}),
+            ('receipt', RECEIPT, {'learned': 'B'}, {}),
+            ('mutation-queue', dict(queued, payload={'text': 'Sonra'}), {'metadata': {'title': 'B'}}, {}),
+            ('mutation-queue', queued, {'payload': {'text': 'Sonra', 'title': 'B'}}, {'payload': {'text': 'Sonra'}}),
+        ]
+        for command, data, extra, corrected in calls:
+            with self.subTest(command=command, extra=extra):
+                more = ['--enqueue'] * (command == 'mutation-queue')
+                before = {path: path.read_bytes() for path in self.vault.glob('[nrt]*/*.md')}
+                path = self.request(dict(data, **extra))
+                error = self.cli(command, '--file', path, *more, expect=1)
+                self.assertRegex(error['message'], 'has unknown field: (title|append|after|next_action|text|learned|metadata) .*nothing was')
+                self.assertEqual({path: path.read_bytes() for path in self.vault.glob('[nrt]*/*.md')}, before)
+                self.assertTrue(path.exists())
+                # The corrected request meets no trace of the refused one; an empty extra field loses nothing.
+                if command != 'note-edit' or 'edits' in extra:
+                    self.cli(command, '--file', self.request(dict(data, **corrected, yok=None, bos='')), *more)
+                    self.assertFalse(path.exists())
+
+    def test_the_refusal_does_not_repeat_a_name_that_may_be_a_value(self):
+        secret = 'sk-ant-api03-' + 'Q7' * 12
+        path = self.request({'source': 'notes/yeni.md', 'text': 'Yeni', secret: 'x', 'Kasa şifresi 4821': 'x', 'baslik': 'x'})
+        message = self.cli('note-create', '--file', path, expect=1)['message']
+        self.assertIn('unknown field: ?, ?, baslik (known: source,', message)
+
     def test_a_file_kept_anywhere_else_is_never_touched(self):
         paths = [Path('istek.json'), self.vault.parent / 'istek.json', FOLDER / 'backups/istek.json',
                  FOLDER / 'istek.txt', Path('notes') / FOLDER / 'istek.json']
@@ -133,6 +168,21 @@ class RequestFileTest(unittest.TestCase):
         with patch.object(SyncEngine, 'note_create', slow):
             self.assertNotIn('request_file', self.cli('note-create', '--file', path))
         self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['source'], 'notes/iki.md')
+
+    def test_a_request_of_the_same_length_saved_within_one_clock_tick_stays(self):
+        path = self.request({'source': 'notes/bir.md', 'text': 'Bir'})
+        self.cli('sync')
+        from beyin_v3_sync import SyncEngine
+        create, clock = SyncEngine.note_create, path.stat()
+
+        def slow(engine, *args, **kwargs):
+            self.request({'source': 'notes/iki.md', 'text': 'Iki'}, path)
+            os.utime(path, ns=(clock.st_atime_ns, clock.st_mtime_ns))  # as HFS+ and exFAT round it
+            return create(engine, *args, **kwargs)
+        with patch.object(SyncEngine, 'note_create', slow):
+            self.assertNotIn('request_file', self.cli('note-create', '--file', path))
+        self.assertEqual((path.stat().st_ino, path.stat().st_size), (clock.st_ino, clock.st_size))
+        self.assertIn('Iki', path.read_text(encoding='utf-8'))
 
     def test_the_same_request_sent_again_is_answered_without_a_second_write(self):
         edit = self.edit('Pazartesi', 'Salı', idempotency_key='bir-kez')

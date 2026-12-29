@@ -187,8 +187,46 @@ class CheckpointTest(CheckpointFixture):
         self.assertEqual((result["status"], result["steps"]["card"]), ("partial", "written"))
         result = self.save({"card": {"title": "başlık", "body": "gövde"},
                             "threads": [{"heading": "Aktif İşler", "next_step": "adım"}, {"heading": "eksik"}]})
-        self.assertEqual(result["status"], "succeeded")
+        self.assertEqual((result["status"], result["steps"]["card"]), ("partial", "written"))
         self.assertIn("adım", self.thread_text())
+
+    def test_an_item_left_out_is_named_while_the_others_are_written(self):
+        step, lesson = {"heading": "Aktif İşler", "next_step": "ilk adım"}, {"candidate": "Birinci ders"}
+        swap = {"old": "- ilk adım", "new": "- ilk adım bitti"}
+        cases = [("learn", lesson, item) for item in ({"text": "B"}, {"candidate": "İkinci", "not": "B"}, {"source": "notes/b.md"})]
+        cases += [("threads", step, item) for item in (
+            {"next_step": "B"}, {"heading": "B"}, {"old": "- ilk adım", "new": ""}, {**swap, "next_step": "B"},
+            {"heading": "Kira", "next_step": "sor", "old": "B"})]
+        for name, whole, item in cases:
+            for dry in (True, False):
+                with self.subTest(step=name, item=item, dry=dry):
+                    result = self.save({name: [{}, whole, item]}, session="eksik", dry_run=dry)
+                    self.assertEqual((result["status"], result["steps"][name]["status"]), ("partial", "needs_attention"))
+                    self.assertIn(f"text in {name} item 3 was not saved: every {name} item needs", result["steps"][name]["message"])
+        self.assertIn("- ilk adım bitti", self.thread_text())
+        learned = (self.state / "learning-state.jsonl").read_text(encoding="utf-8")
+        self.assertTrue("Birinci ders" in learned and "İkinci" in learned)
+        # The corrected request adds only what was missing; an empty item or field holds nothing to lose.
+        result = self.save({"learn": [lesson, {"candidate": "B"}, {"candidate": "", "text": " "}],
+                            "threads": [step, {**swap, "heading": "Aktif İşler"}, {}]}, session="eksik")
+        self.assertEqual((result["status"], result["steps"]["learn"]), ("succeeded", {"status": "recorded", "count": 1}))
+
+    def test_a_card_never_drops_one_of_two_titles_in_silence(self):
+        for title, status in ((" Etiket", "succeeded"), ("Başka başlık", "partial"), (5, "partial")):
+            with self.subTest(title=title):
+                result = self.save({"card": {"label": "Etiket", "title": title, "body": f"Gövde {title}"}}, session="baslik")
+                self.assertEqual(result["status"], status)
+                self.assertIn(f"Gövde {title}", self.card_text())
+        self.assertIn('needs "label" (or "title", not both)', result["steps"]["card"]["message"])
+
+    def test_a_dropped_learning_still_withholds_the_card_from_its_private_source(self):
+        (self.vault / "notes").mkdir(exist_ok=True)
+        (self.vault / "notes/ozel.md").write_text("---\nvisibility: private\n---\nSır\n", encoding="utf-8")
+        for more in ([], [{"candidate": "Ders"}]):
+            result = self.save({"card": {"label": "k", "body": "SIR_KART"},
+                                "learn": [{"text": "x", "source": "notes/ozel.md"}, *more]}, session="ozel")
+            self.assertEqual(result["steps"]["card"]["refs"], ["notes/ozel.md"])
+            self.assertNotIn("SIR_KART", self.card_text())
 
     def test_a_card_interleaved_by_a_union_merge_is_not_overwritten(self):
         def card(text, label):

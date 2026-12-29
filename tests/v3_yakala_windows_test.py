@@ -348,6 +348,32 @@ class WindowsJobTest(unittest.TestCase):
                 finally:
                     kernel.CloseHandle(handle)
 
+    def start_listener_in_job(self, allow_breakaway):
+        """An agent's shell tool: the installing command runs in a kill job that closes when it returns."""
+        script = ('import sys, beyin_v3_yakala as yakala; '
+                  'print(yakala._windows_start_listener([sys.executable, "-c", "import time; time.sleep(60)"], None).pid)')
+        owned = yakala._OwnedProcess([sys.executable, '-c', script], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                     env=dict(os.environ, PYTHONPATH=str(MODULE.parent)), allow_breakaway=allow_breakaway)
+        with owned.process.stdout as output:
+            pid = int(output.readline())
+        kernel = ctypes.WinDLL('kernel32')
+        kernel.OpenProcess.restype = ctypes.c_void_p
+        kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        kernel.TerminateProcess.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        handle = kernel.OpenProcess(0x100001, False, pid)  # SYNCHRONIZE, PROCESS_TERMINATE
+        self.assertTrue(handle)
+        self.addCleanup(kernel.CloseHandle, handle)
+        self.addCleanup(kernel.TerminateProcess, handle, 1)
+        owned.close()
+        return kernel.WaitForSingleObject(handle, 2000) == 0x102  # WAIT_TIMEOUT: still running
+
+    def test_the_listener_outlives_the_job_of_the_command_that_started_it(self):
+        self.assertTrue(self.start_listener_in_job(allow_breakaway=True))
+
+    def test_the_listener_still_starts_in_a_job_that_cannot_be_left(self):
+        self.assertFalse(self.start_listener_in_job(allow_breakaway=False))
+
 class FakeSession:
     """Shared by listener, broker and venv tests. Model one logon session with per-thread queues."""
 
