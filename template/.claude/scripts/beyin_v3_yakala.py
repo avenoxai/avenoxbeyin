@@ -14464,10 +14464,11 @@ def _item_file(item):
     A folder, or a full path to a file that is not there, is refused: stored as text it would be
     reported as captured while the vault holds only its path.
     """
-    address = re.fullmatch(r'file://(?:localhost)?(/(?!/)\S*)', item, re.I)  # what a browser shows for a local file
+    address = re.fullmatch(r'file://(?:localhost)?/(?!/)\S*', item, re.I)  # what a browser shows for a local file
     if address:
         from urllib.request import url2pathname
-        item = url2pathname(address[1])
+        # Split before decoding so a literal %23 still belongs to the filename.
+        item = url2pathname(urlsplit(item).path)
     try:
         path = Path(item).expanduser()
     except RuntimeError:  # text that starts with `~`, not a home folder
@@ -14478,7 +14479,7 @@ def _item_file(item):
         raise ValueError('Klasor yakalanmaz; icindeki dosyalari sec: ' + item +
                          ('' if path.is_absolute() else ' (metin olarak kaydetmek icin --metin kullan)'))
     # `/compact` and `/model v1.5` are text: a path has an extension, or is one word in a folder that is there.
-    if path.is_absolute() and '\n' not in item and (
+    if address or path.is_absolute() and '\n' not in item and (
             re.fullmatch(r'\.[0-9]*[A-Za-z][A-Za-z0-9]{0,9}', path.suffix) or
             not re.search(r'\s', path.name) and path.parent != path.parent.parent and os.path.isdir(path.parent)):
         raise ValueError('Dosya ya da klasor bulunamadi: ' + item + ' (metin olarak kaydetmek icin --metin kullan)')
