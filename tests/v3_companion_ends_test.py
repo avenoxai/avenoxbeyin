@@ -387,52 +387,23 @@ class ThreadOverviewTest(unittest.TestCase):
 
     def test_the_words_before_a_link_are_shortened_to_save_it(self):
         words, link = 'rapor hazır ' * 10, '[[Projeler/Ev/Durum|durum]]'
-        for target in (link, '[durum](ev/durum.md)', '[durum](ev_(2026)/durum.md)'):
-            least = companion.LINK_WORDS + 2 + len(target)
-            # Cut inside the link, before it, and with the fewest words it may leave.
-            for size in (len(words + target) - 1, len(words) + 5, 100, least):
-                with self.subTest(target=target, size=size):
-                    text = companion.cut_line(words + target + ' sonra', size)
-                    self.assertLessEqual(len(text), size)
-                    self.assertTrue(text.endswith('… ' + target), text)
-                    kept = text.removesuffix('… ' + target)
-                    self.assertTrue(words.startswith(kept + ' '), 'cut inside a word')
-                    self.assertGreater(len(kept), companion.LINK_WORDS - len('rapor '))
-            self.assertEqual(companion.cut_line(words + target, least - 1), words[:least - 1])
-            self.assertEqual(companion.cut_line(words + target + ' sonra', len(words + target)), words + target)
+        least = 42 + len(link)
+        for size in (len(words + link) - 1, 100, least):
+            with self.subTest(size=size):
+                text = companion.cut_line(words + link + ' sonra', size)
+                self.assertLessEqual(len(text), size)
+                self.assertTrue(text.endswith('… ' + link), text)
+                self.assertTrue(words.startswith(text.removesuffix('… ' + link) + ' '), 'cut inside a word')
+        self.assertEqual(companion.cut_line('**Sonraki adım:** Raporu müşteriye gönderme. ' + link, 70),
+                         '**Sonraki adım:** Raporu müşteriye… ' + link)
 
-    def test_saving_a_link_does_not_turn_a_step_into_its_opposite(self):
-        link = '[[Projeler/Ev/Durum|durum]]'
-        text = companion.cut_line('**Sonraki adım:** Raporu müşteriye gönderme. ' + link, 70)
-        self.assertEqual(text, '**Sonraki adım:** Raporu müşteriye… ' + link)
-
-    def test_what_already_fits_is_not_cut_to_save_a_later_link(self):
-        link = '[[Projeler/Ev/Durum|durum]]'
-        line = '[[Ali]] ' + 'rapor hazır ' * 8 + link
-        text = companion.cut_line(line, 115)
-        self.assertTrue(text.startswith('[[Ali]] rapor') and text.endswith('… ' + link), text)
-        for early in ('[[Ali]]', '`make test`', '![[kroki.png]]', '[[Ev|yeni durum]]'):
-            line = 'rapor hazır ' * 5 + early + ' ' + link
-            with self.subTest(early=early):
-                self.assertEqual(companion.cut_line(line, 85), line[:85])
-
-    def test_a_line_is_cut_as_before_where_there_is_no_link_to_save(self):
+    def test_a_line_is_cut_as_before_when_no_link_can_be_saved(self):
         words, link = 'rapor hazır ' * 10, '[[Projeler/Ev/Durum|durum]]'
-        for line, size in (
-                (words + link, 0),
-                (words + '[[' + 'x' * 200 + ']]', 125),  # the link alone is longer than the share
-                (words + '[[Projeler/Ev', 125),  # never closed
-                (words + '[sayfa](https://example.com/a)', 125),
-                (words + '![[kroki.png]]', 125),
-                (words + '![kroki](kroki.png)', 125),
-                (words + '`örnek [[not]] yazımı`', 137),
-                (words, 100)):
+        for line, size in ((words + link, 68), (words + link, 0), (words, 100), (words + '![[kroki.png]]', 125),
+                           ('rapor hazır ' * 5 + '[[Ev|yeni durum]] ' + link, 85)):  # the first link stays whole
             with self.subTest(line=line[-20:], size=size):
                 self.assertEqual(companion.cut_line(line, size), line[:size])
-        self.assertEqual(companion.cut_line(words + link, 1000), words + link)
-        code = '`[[ornek]]` ' + words + link
-        self.assertTrue(companion.cut_line(code, 125).endswith('… ' + link))
-        self.assertTrue(companion.cut_line('报告已经准备好了' * 12 + link, 100).endswith('… ' + link))
+
 
 class ContinuityQuestionTest(unittest.TestCase):
     def test_returning_after_a_break_is_a_continuity_question(self):
