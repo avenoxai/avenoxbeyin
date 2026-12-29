@@ -238,6 +238,18 @@ class SearchTest(unittest.TestCase):
                 # Whoever ranks or sends the notes on asks without the diary.
                 self.assertEqual([r["id"] for r in self.store.candidates(question, strict=True)], ["eski"])
 
+    def test_a_later_diary_entry_stays_excluded_in_both_turkish_spellings(self):
+        query = "Ketenim bez torba logosu kaç cm olacak"
+        self.write("plan.md", "Bez torbalara Ketenim logosu 8 cm eninde, tam ortaya.", updated_at="2026-03-28")
+        self.write("daily/Işık/2026-04-03.md", "Ketenim torba logosu 5 santime indi, film parası almadı.", updated_at="")
+        self.assertEqual(self.ids(query), ["plan", "daily/Işık/2026-04-03"])
+        for prefix in ("daily/ışık/", "daily/IŞIK/", "daily/Işık/"):
+            with self.subTest(prefix=prefix):
+                config = {"strict_exclude": [prefix]}
+                (self.store.state_dir / "retrieval.json").write_text(json.dumps(config), encoding="utf-8")
+                self.assertEqual(self.ids(query), ["plan"])
+                self.assertIn("daily/Işık/2026-04-03", self.ids(query, False))
+
     def test_a_diary_must_be_newer_than_the_decision_it_would_replace(self):
         query = "Yelken bahar şenliği ödül töreni hangi gün?"
         decision = "Yelken bahar şenliği ödül töreni pazar."

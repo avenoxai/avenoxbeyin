@@ -477,16 +477,21 @@ def warm(store):
     return {"status": "complete" if left == 0 else "pending", "seconds": round(time.monotonic() - started, 2)}
 
 
+def _path_readings(path):
+    """Işık/ is ışık/ to a Turkish reader and işık/ to casefold(). An exclusion applies in either reading."""
+    path = unicodedata.normalize("NFC", path)
+    return _path_key(path), _path_key(path.replace("I", "ı"))
+
+
 def pool(store, eligible, statuses=None, exclude=DEFAULT_EXCLUDE, superseded=None, strict_keep=()):
     if superseded is None:
         superseded = store._superseded_ids()
-    # Işık/ is ışık/ to a Turkish reader and işık/ to casefold(): a folder is left out in either reading.
-    prefixes = tuple(_path_key(form) for prefix in exclude for form in (prefix, prefix.replace("I", "ı")))
+    prefixes = tuple(key for prefix in exclude for key in _path_readings(prefix))
     allowed_statuses = _allowed_statuses(statuses)
     result = []
     for record in eligible:
-        source = unicodedata.normalize("NFC", str(record.get("source", "")))
-        readings = _path_key(source), _path_key(source.replace("I", "ı"))
+        source = str(record.get("source", ""))
+        readings = _path_readings(source)
         key = next((key for key in readings if key.startswith(prefixes)), readings[0])
         excluded = (source.startswith(store.STRICT_EXCLUDE) or key.startswith(prefixes)
                     or blank_person_form(record))
