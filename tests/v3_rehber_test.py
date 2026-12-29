@@ -21,7 +21,8 @@ KEPT = {
                 'Gizli nottan ya da aranmayan klasörden gelen bilgiyi Last-Session.md, Threads.md veya Journal.md dosyasına yazma'),
     'kural': ('kısaltırken ve birleştirirken koşulu ve istisnayı koru', 'önce `Kurallar-Detay.md` notuna aynen kopyala'),
     'arsiv': ('yalnız uyarı açıkça önerirse çalıştır; yedek yoksa dosyayı yeniden yazma',),
-    'gorev': ('Aynı ID veya dosya zaten varsa üzerine yazma', "revision'ı tahmin ederek tekrar deneme"),
+    # The commands refuse an existing task and a stale revision themselves; every task write goes through its section.
+    'gorev': (), 'gorev-kanit': (), 'geri-al': (),
     'bilgi': ('Kullanıcının farklı bilgi düzeni varsa onu koru', 'elle değiştirme'),
     'kisi': ('hassas bilgiyi kişi notuna yazma; kullanıcı açıkça isterse notu `visibility: private` yap', 'olgu sayma'),
     'calisma-alani': ('önce `rehber calisma-alani` oku', 'bir bağlantı hedefini okuma veya yazma izni vermez'),
@@ -141,16 +142,57 @@ class RehberTest(unittest.TestCase):
         self.assertEqual(direct.returncode, 1)
         self.assertIn('beyin.py rehber', json.loads(direct.stderr)['message'])
 
-    def test_the_receipt_sample_in_the_skill_runs_as_written(self):
+    def test_a_new_note_in_a_folder_of_the_user_opens_as_the_skill_says(self):
+        self.install()
+        sample = json.loads(re.search(r'`(\{"source":"Kişiler/[^`]*\})`', self.skill)[1])
+        (self.vault / 'Kişiler').mkdir()
+        request = self.vault / '.beyin-note-write/kisi.json'
+        request.parent.mkdir(exist_ok=True)
+        request.write_text(json.dumps(sample), encoding='utf-8')
+        done = beyin_here(self.vault, self.env, 'note-edit', '--file', str(request))
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertEqual((self.vault / sample['source']).read_text(encoding='utf-8'), sample['content'])
+
+    def test_the_receipt_sample_in_the_guide_runs_as_written(self):
         self.install()
         (self.vault / 'notes').mkdir(exist_ok=True)
         (self.vault / 'notes/kaynak.md').write_text('# Kaynak\n', encoding='utf-8')
-        sample = re.search(r'```sh\n(python3 beyin\.py receipt .*?)\n```', self.skill, re.S)[1]
+        sample = re.search(r'```sh\n(python3 beyin\.py receipt .*?)\n```', self.guide.SECTIONS['kapanis'][2], re.S)[1]
         done = beyin_here(self.vault, self.env, *shlex.split(sample)[2:], '--json')
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertNotIn('hint', json.loads(done.stdout).get('learning') or {})  # its learning line is recognised
         written = ''.join(path.read_text(encoding='utf-8') for path in (self.vault / 'daily').rglob('*.md'))
         self.assertRegex(written, r'(?m)^\W*Öğrenilen: ')
+
+    def test_the_closing_request_writes_card_topic_and_receipt_beside_other_sessions(self):
+        self.install()
+        companion = self.vault / '\U0001f52e 850-Companion'
+        last, threads = companion / 'Last-Session.md', companion / 'Threads.md'
+        other = '## 2026-12-28 09:00 \u00b7 eski \u00b7 0123abcd\nBa\u015fka oturumun kart\u0131.\n'
+        last.write_text('# Son oturum\n\n' + other, encoding='utf-8')
+        threads.write_text('# Threads\n\n## Active Threads\n\n### Konu\nThreads.md i\u00e7inde tek bir kez ge\u00e7en metin\n', encoding='utf-8')
+        (self.vault / 'klasor').mkdir()
+        (self.vault / 'klasor/not.md').write_text('# Not\n', encoding='utf-8')
+        own = self.guide.SECTIONS['kapanis'][1]
+        request = json.loads(next(line for line in own.splitlines() if line.startswith('{')))
+        command = shlex.split(re.search(r'```sh\n(python3 beyin\.py checkpoint .*?)\n```', own)[1])[2:]
+        session = 'ab12' * 6
+        file = self.vault / '.beyin-note-write/kapanis.json'
+        file.parent.mkdir(exist_ok=True)
+        for body in (request['card']['body'], 'Kart\u0131n son hali.'):
+            request['card']['body'] = body
+            file.write_text(json.dumps(request), encoding='utf-8')
+            done = beyin_here(self.vault, self.env, *({'ISTEK_JSON': str(file), 'SESSION': session}.get(part, part) for part in command))
+            self.assertEqual(done.returncode, 0, done.stderr)
+            result = json.loads(done.stdout)
+            self.assertEqual((result['status'], result['steps']['receipt']), ('succeeded', 'succeeded'))
+            self.assertFalse(file.exists())
+            text = last.read_text(encoding='utf-8')
+            self.assertRegex(text, r'(?m)^## \d{4}-\d{2}-\d{2} \d{2}:\d{2} \u00b7 k\u0131sa etiket \u00b7 ' + session[:8])
+            self.assertIn(body, text)
+            self.assertIn(other, text)
+        self.assertEqual(text.count(session[:8]), 1)  # the second request renewed the card
+        self.assertIn('g\u00fcncel hali', threads.read_text(encoding='utf-8'))
 
     def test_a_small_change_done_as_the_guide_says_is_written_and_recorded(self):
         self.install()

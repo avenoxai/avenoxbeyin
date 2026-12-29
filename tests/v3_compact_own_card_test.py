@@ -15,7 +15,7 @@ from v3_package_helpers import ROOT, isolated_env, patient_hook, run_python
 SCRIPTS = ROOT / 'template/.claude/scripts'
 sys.path.insert(0, str(SCRIPTS))
 from beyin_v3_checkpoint import run_checkpoint
-from beyin_v3_companion import own_handoff_card
+from beyin_v3_companion import excerpt, own_handoff_card
 from beyin_v3_parallel import receipt_session
 from beyin_v3_sync import SyncEngine
 
@@ -49,8 +49,8 @@ def roomy_last_session():
 class OwnHandoffCardTest(unittest.TestCase):
     def test_finds_only_the_card_of_the_session_below_the_top(self):
         checkpoint_card = last_session().split('## 2026-11-27 01:05', 1)[0] + CHECKPOINT_HEADING
-        for text in (last_session(), checkpoint_card):
-            card = own_handoff_card(text, SHORT)
+        for text in (last_session(), checkpoint_card):  # the second as 3.44 wrote it
+            card = own_handoff_card(excerpt('Last-Session.md', text), SHORT)
             self.assertIsNotNone(card)
             self.assertIn(MARKER, card)
             self.assertNotIn('parallel session', card)

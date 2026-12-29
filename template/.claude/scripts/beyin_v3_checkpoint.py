@@ -4,6 +4,7 @@ from contextlib import suppress
 from datetime import datetime, timezone
 import hashlib
 import io
+from itertools import pairwise
 import json
 import os
 import re
@@ -13,20 +14,28 @@ import unicodedata
 
 from beyin_v3 import _receipt_lf, _trusted_record
 from beyin_v3_companion import FENCE, directory as locate_companion, enabled, excerpt, headings, item_line_fence, thread_section
-from beyin_v3_compact import (ITEM, LINE, REPLACED_CARD, _archive_history, _checkpoint_ranges, _close_fence, _line_starts,
-                              _open_fence, archive_directory, blocks, compact as companion_compact)
+import beyin_v3_compact
+from beyin_v3_compact import (ITEM, LINE, _archive_history, _close_fence, _line_starts, _open_fence, archive_directory,
+                              blocks, compact as companion_compact)
 from beyin_v3_notes import read as note_read, apply as note_apply, NoteConflict, locked, _index_excluded, _unlinked
 from beyin_v3_learning import stage_candidate
 from beyin_v3_writelog import _regular_bytes, receipt_evidence_for, session_key, touched
 from beyin_v3_parallel import receipt_session
 import beyin_v3_chat_trace
 try:
-    from beyin_v3_files import remove_file
+    from beyin_v3_files import remove_file, rename_file, write_file
 except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
     def remove_file(path):
         Path(path).unlink(missing_ok=True)
 
+    def write_file(path, data, **_):
+        from beyin_v3_update import atomic
+        atomic(path, data)
+    rename_file = os.rename
+
 _MAX_PREVIEW_BYTES = 8 * 1024 * 1024
+_SAVED_KEYS = 300
+_without_marks = getattr(beyin_v3_compact, "without_marks", str)  # none in an older one beside this file (interrupted update)
 _EMPTY_THREADS_PLACEHOLDER = "Henüz açık bir konu kaydedilmedi."
 
 
@@ -119,6 +128,24 @@ def _step_key(session, step, *content):
     return hashlib.sha256(data.encode("utf-8")).hexdigest()
 
 
+def _saved_keys(state, new=None):
+    """Keys of the cards and Threads edits saved on this machine, newest first: hashes in one state file, no text.
+
+    A session's own key holds the key of its last card. While an edit is being saved its key holds the hash of
+    the note it changes, and None after a refusal.
+    Without the file (another device, a reset state) no card counts as unedited, so the one in the note stays."""
+    path, keys = Path(state) / "checkpoint-saved.json", {}
+    with suppress(OSError, ValueError, TypeError, RecursionError):
+        keys = dict(json.loads(_regular_bytes(path, _MAX_PREVIEW_BYTES)))
+    if new and new != {key: keys.get(key, 0) for key in new}:
+        keys = {**new, **{key: value for key, value in keys.items() if key not in new}}
+        with suppress(OSError):  # costs a second card later, never this one
+            if path.is_dir():  # nothing of Beyin's; it would block the record for good
+                rename_file(path, path.with_name(path.name + "." + os.urandom(4).hex()))
+            write_file(path, json.dumps(dict(list(keys.items())[:_SAVED_KEYS])).encode("utf-8"), mode=0o600, durable=False)
+    return keys
+
+
 def _newline(content):
     return "\r\n" if "\r\n" in content else "\n"
 
@@ -135,8 +162,6 @@ def _update_note(sync, source, previous, updated):
     return note_apply(sync, {"source": source, "expected_sha256": previous["sha256"], **change})["status"]
 
 
-# A retry finds its card live. While no newer card sits above it, protect it again, so the
-# retry neither archives it nor plans a different archive move than the first run.
 def _confirm_replayed_note(sync, source, previous):
     # A crash after the note write can leave the index behind.
     # The key and source bytes commit together. A crash can still precede the
@@ -193,32 +218,21 @@ def _left_open(text):
     return opened[0] if opened else ""
 
 
-# A card's opening heading or closing line. A hand-written card has only a date.
-_CARD_MARKER = re.compile(r"^(?:## (?:[^\r\n]+ <!-- beyin-checkpoint:([a-f0-9]{64}):[a-f0-9]{64} -->|\d{4}-\d{2}-\d{2}[^\r\n]*)"
-                          r"|<!-- /beyin-checkpoint:([a-f0-9]{64}) -->)\r?$", re.MULTILINE)
+def _own_cards(content, short):
+    """(start, end, label, text) of the cards with this session's id, without the ones it replaced."""
+    if f" · {short}" not in content:  # an archive can be long
+        return
+    starts = _line_headings(content, "1,2")  # `#` and `##`: the card's own headings stand at `###`
+    for start, end in pairwise([*starts, len(content)]):
+        heading, _, text = content[start:end].partition("\n")
+        card = re.fullmatch(rf"## \d{{4}}-\d{{2}}-\d{{2}} \d{{2}}:\d{{2}} · (.*) · {short}\s*", heading)
+        if card and not card[1].endswith("(önceki)"):
+            yield start, end, card[1], _receipt_lf(text).strip()
 
 
-def _card_span(content, starts, owner, session):
-    """(start, end, revision, text if nobody edited it) of the live card this session wrote whole, or None."""
-    pattern = re.compile(rf"## [^\r\n]+ <!-- beyin-checkpoint:{owner}:([a-f0-9]{{64}}) -->\r?$", re.MULTILINE)
-    opening = next((match for start in starts if (match := pattern.match(content, start))), None)
-    ending = opening and re.compile(rf"^<!-- /beyin-checkpoint:{owner} -->\r?\n?", re.MULTILINE).search(content, opening.end())
-    if not ending:
-        return None  # compaction archived the other half of an interleaved card (below)
-    # A merged card may contain someone else's text. Trust nested markers only under an intact hash.
-    # A `merge=union` pull can interleave two devices' cards. Replacing such a span would delete
-    # the other card's text, so it is left as it is and the new card goes on top.
-    inside = content[opening.end():ending.start()]
-    # A card that still reads as it was saved is whole, whatever headings or markers its text holds.
-    label = re.match(r"## \S+ \S+ · (.*) · \S+ <!--", opening[0])
-    text = inside.replace("\r\n", "\n").strip("\n")
-    intact = label and opening[1] == _step_key(session, "card", label[1], text)
-    if intact or not _CARD_MARKER.search(inside):
-        return opening.start(), ending.end(), opening[1], text if intact else ""
-
-
-def _prepare_card(content, card, session, now, seen=None):
-    label = (card.get("label") or card.get("title") or "oturum").strip() or "oturum"
+def _prepare_card(content, card, session, now, seen=None, saved=None):
+    """(the note with the card, mode, the card's (id, label, text), keys to save before and after the write)."""
+    label = (card.get("label") or card.get("title") or "").strip().removesuffix("(önceki)").strip() or "oturum"
     if label.splitlines() != [label]:
         raise ValueError("checkpoint card label must be one line")
     body = _receipt_lf((card.get("body") or "").strip())
@@ -226,63 +240,52 @@ def _prepare_card(content, card, session, now, seen=None):
     # would open a new fence over the rest of the file.
     if fence := _left_open(body):
         body += "\n" + fence
-    revision = _step_key(session, "card", label, body)
-    owner = _step_key(session, "card-owner") if session else revision
-    # A legacy eight-character suffix cannot prove ownership. Preserve those cards.
-    starts = _line_headings(content, 2)
-    span = _card_span(content, starts, owner, session)
-    if span and not body and card.get("body", "") is not None:
-        body = span[3]  # a new label alone keeps the text
-        revision = _step_key(session, "card", label, body)
+    # A card ends at the next `## `, so its own `#` and `##` headings become `###`.
+    for start in reversed(_line_headings(body, "1,2")):
+        body = body[:start] + "###" + body[start:].lstrip("#")
+    short = ((session if re.fullmatch(r"[0-9a-f]{24}", session) else receipt_session(session)) if session
+             else _step_key(session, "card", label, body))[:8]
+    # The id in a heading proves no ownership, and a person may have typed into the card. Only a text that is
+    # still the one saved here is replaced. Any other stays below the new card.
+    saved = saved or {}
+    cards = [(card[2:] == (label, body) or _step_key(session, "card", *card[2:]) in saved, *card)
+             for card in _own_cards(content, short)]
+    ours, start, stop, *known = max(cards, key=lambda card: card[0], default=(False, 0, 0))
+    if ours and not body and card.get("body", "") is not None:
+        body = known[1]  # a new label alone keeps the text
+    owner, key = _step_key(session, "card-owner"), _step_key(session, "card", label, body)
+    asked = (short, label, body), {key: "", owner: saved.get(owner, "")}, {owner: key}
+    if seen is not None:
+        seen.append(content[start:stop].rstrip())
+    if known == [label, body] or cards and not ours and saved.get(owner) == key:
+        return None, "replayed", *asked
+    if cards and known[1] and card.get("body", "") is None:
+        raise ValueError("card body is null; this session's card keeps its text")
     newline = _newline(content)
-    short = (session if re.fullmatch(r"[0-9a-f]{24}", session) else receipt_session(session)) if session else owner
-    marker = f"<!-- beyin-checkpoint:{owner}:{revision} -->"
-    end = f"<!-- /beyin-checkpoint:{owner} -->"
     # Hand-written cards and the hook's now= are local wall time; an aware UTC default would
     # stamp this card hours apart from its siblings. Naive input is already local.
     local_now = now if now.tzinfo is None else now.astimezone()
-    card_text = newline.join([f"## {local_now:%Y-%m-%d %H:%M} · {label} · {short[:8]} {marker}",
-                              *([body.replace("\n", newline)] if body else ()), end, ""])
-    live = content[span[0]:span[1]] if span else None
-    if seen is not None:
-        seen.append(live)
-    if span:
-        start, stop, saved, _ = span
-        if saved == revision:
-            # Only a leading replay stays protected from compaction.
-            return None, owner if start == starts[0] else None, marker, end, "replayed"
-        live = live[:live.rindex(end)]
-        if card.get("body", "") is None and live.partition("\n")[2].strip():
-            raise ValueError("card body is null; this session's card keeps its text")
-        kept = _edited_card(live, session, owner, (saved, revision), newline)
-        return content[:start] + card_text + kept + content[stop:], owner, marker, end, "replace"
-    start = starts[0] if starts else len(content)
+    card_text = newline.join([f"## {local_now:%Y-%m-%d %H:%M} · {label} · {short}",
+                              *([body.replace("\n", newline)] if body else ()), ""])
+    # A `merge=union` pull writes the lines that two devices' cards end with only once, also the blank line
+    # between cards. So below a heading without that blank line this card may hold the end of one above it.
+    if ours and not re.search(r"\S[ \t]*\r?\n## \d{4}-\d{2}-\d{2}", content[:start + 13]):
+        rest = content[stop:]
+        return content[:start] + card_text + (newline + rest if rest else ""), "replace", *asked
+    if cards and owner in saved:
+        old = content[start:stop].replace(f" · {short}", f" (önceki) · {short}", 1)
+        if fence := _left_open(old):  # a code block typed without its end would hide the cards below
+            below = re.compile(r"^## \d{4}-\d{2}-\d{2} \d{2}:\d{2} · ", re.MULTILINE).search(old, 1)
+            end = below.start() if below else len(old)
+            old = old[:end].rstrip() + newline + fence + newline * 2 + old[end:]
+        content = content[:start] + old + content[stop:]
+    start = next(iter(_line_headings(content, 2)), len(content))
     updated = (content[:start] + _blank_line_after(content[:start], newline) + card_text +
-               (newline + content[start:] if starts else ""))
-    return updated, owner, marker, end, "prepend"
+               (newline + content[start:] if start < len(content) else ""))
+    return updated, "beside" if cards else "prepend", *asked
 
 
-def _edited_card(card, session, owner, revisions, newline):
-    """The live card (up to its end mark) to keep when a person edited it, or '' when nobody did.
-
-    Its mark holds the hash of the text the agent wrote. A card that no longer matches also holds a
-    person's words, so it stays below its replacement under a mark of its own, which no session owns."""
-    heading, _, body = card.partition("\n")
-    label = re.match(r"## \d{4}-\d{2}-\d{2} \d{2}:\d{2} · (.*) · \S+ <!-- beyin-checkpoint:", heading)
-    live = _step_key(session, "card", label[1] if label else heading, _receipt_lf(body).strip())
-    if live in revisions:
-        return ""
-    if fence := _left_open(card):  # a code block typed without its end would take the cards below as well
-        card += fence + newline
-    kept = re.sub(rf"beyin-checkpoint:{owner}:[a-f0-9]{{64}} -->\r?\n",
-                  lambda _: f"beyin-checkpoint:{live}:{live} -->{newline}{REPLACED_CARD}{newline}", card, count=1)
-    return newline + kept + f"<!-- /beyin-checkpoint:{live} -->" + newline
-
-
-def _report_previous_card(content, moves, owner, end):
-    if not any(end in moved and any(saved == owner for _, _, saved in _checkpoint_ranges(
-            LINE.findall(moved.removeprefix("\ufeff")), 0).values()) for moved, _ in moves.values()):
-        return False
+def _shareable(content):
     from beyin_v3_sync import parse
     try:
         metadata, _ = parse(content)
@@ -348,18 +351,24 @@ def _topic_step(item):
             re.sub(r"^[-*+][ \t]+", "", (item.get("next_step") or "").strip()))
 
 
-def _prepare_threads(content, threads, session):
+def _replaces(item):
+    """True for an edit of existing text. An empty `new` takes the text out; without the field it is no edit."""
+    return bool(item.get("old") and (item.get("new") or item.get("new") == "" and not item.get("next_step")))
+
+
+def _prepare_threads(content, threads, session, saved=None):
     from beyin_v3_sync import parse
     newline = _newline(content)
-    applied = set(re.findall(r"^<!-- beyin-checkpoint-thread:([a-f0-9]{64}) -->\r?$", content, re.MULTILINE))
-    markers = []
+    # A note that still reads as before an edit does not hold it: the save was cut off.
+    before = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    applied = {key for key, changed in (saved or {}).items() if changed not in (None, before)}
+    keys = {}
     original, not_written = content, []
     replayed = False
     placed = {}  # topic -> the step this call wrote last, so its steps keep their order
     for item in threads:
-        old, new = item.get("old"), item.get("new")
-        if old and new:
-            old, new = _receipt_lf(old), _receipt_lf(new)
+        if _replaces(item):
+            old, new = _receipt_lf(item["old"]), _receipt_lf(item["new"])
             key = _step_key(session, "thread-replace", old, new)
             anchor, result = old.replace("\n", newline), new.replace("\n", newline)
             # Reapply only a reverted edit whose anchor identifies the topic.
@@ -382,10 +391,16 @@ def _prepare_threads(content, threads, session):
                 continue
             if old == new:
                 continue
-            before, _, after = content.partition(anchor)
-            if anchor not in content or anchor in (anchor + after)[1:]:
+            above, _, below = content.partition(anchor)
+            if anchor not in content or anchor in (anchor + below)[1:]:
                 raise NoteConflict("Threads edit anchor must occur exactly once")
-            content = before + result + after
+            if adds:  # what stands in the topic already is not added twice, also on a machine that saved no key
+                topic = _changed_topics(content, [item])[0].splitlines()
+                added = [line for line in new.split("\n") if re.search(r"\w", line) and line not in old.split("\n")]
+                if result in content or added and all(line in topic for line in added):
+                    replayed = True
+                    continue
+            content = above + result + below
         else:
             heading, next_step = _topic_step(item)
             if not heading or not next_step:
@@ -409,8 +424,6 @@ def _prepare_threads(content, threads, session):
                 raise NoteConflict("Threads heading must occur at most once")
             line = f"- {next_step}"
             try:
-                # The keys go in with their edits, so a retry after a crash is recognized; in the preamble,
-                # where archiving a closed thread cannot move them.
                 _, body = parse(content)
             except ValueError:
                 body = content  # a later batch edit can repair intermediate frontmatter
@@ -428,6 +441,7 @@ def _prepare_threads(content, threads, session):
                 end = min((pos for pos in boundaries if pos >= start), default=len(content))
                 body = content[start:end]
                 if line in body.splitlines():
+                    replayed = True  # a save that was cut off can have left the index behind
                     continue
                 step_end = _step_end(content, matches[0].start(), end)
                 _refuse_open_fence(content[matches[0].start():step_end], heading)
@@ -463,29 +477,20 @@ def _prepare_threads(content, threads, session):
                 else:
                     content = content[:body_start] + active
                     content += _blank_line_after(content, newline) + block
-        if key not in applied:
-            applied.add(key)
-            markers.append(f"<!-- beyin-checkpoint-thread:{key} -->")
+        applied.add(key)
+        keys[key] = before
 
-    if not markers:
-        return None if content == original else content, replayed, not_written
-    _, body = parse(content)
-    start = len(content) - len(body)
-    title = re.match(r"\ufeff?(?:# [^\r\n]*\r?\n)?", body)
-    start += title.end()
-    content = content[:start] + newline.join(markers) + newline + content[start:]
-    return content, replayed, not_written
+    return None if content == original else content, replayed, not_written, keys
 
 
 def _changed_topics(content, threads):
     newline = _newline(content)
-    content = re.sub(r"(?m)^<!-- beyin-checkpoint-thread:[a-f0-9]{64} -->\r?\n", "", content)
     starts = sorted(pos for level in (1, 2, 3) for pos in _line_headings(content, level))
     topics = []
     for item in threads:
-        old, heading = item.get("old"), _topic_step(item)[0]
-        if old and item.get("new"):
-            at = content.find(_receipt_lf(old).replace("\n", newline))
+        heading = _topic_step(item)[0]
+        if _replaces(item):
+            at = content.find(_receipt_lf(item["old"]).replace("\n", newline))
         else:
             line = _heading_line(content, starts, heading)
             at = next((pos for pos in starts if heading and
@@ -495,7 +500,7 @@ def _changed_topics(content, threads):
     return topics
 
 
-def _handoff(sync, vault, path, data, session, now, preview, seen):
+def _handoff(sync, vault, state, path, data, session, now, preview, seen, saved):
     """Plan the same edit for preview and save. Only a save touches the index or checks retries."""
     source = path.relative_to(vault).as_posix()
     if preview is None:
@@ -504,41 +509,56 @@ def _handoff(sync, vault, path, data, session, now, preview, seen):
     else:
         content = _read_plain_note(path, vault)
 
-    owner, details = None, {}
-    card = path.name == "Last-Session.md"
+    details, note, card = {}, content, path.name == "Last-Session.md"
+    # The marks of 3.44 and older hold the same keys. They move to the state file with this write.
+    old_keys = dict.fromkeys(re.findall(r":([a-f0-9]{64})(?=:| -->)", note), "")
+    saved, content = {**old_keys, **saved}, _without_marks(note)
+
+    def remember(keys):
+        with locked(sync):
+            _saved_keys(state, {**old_keys, **keys})
     if card:
         name = "This session's card in Last-Session"
-        updated, owner, marker, end, mode = _prepare_card(content, data, session, now, seen)
+        updated, mode, (short, *asked), keys, done = _prepare_card(content, data, session, now, seen, saved)
         replayed = mode == "replayed"
         if preview is None:
             path = sync.root / previous["source"]
         if mode == "prepend" and content and (path.parent / archive_directory(path.parent)).is_dir():
             moves, _ = _archive_history(path.parent, path.name, vault, now=now)
-            if any(marker in moved and end in moved for moved, _ in moves.values()):
-                updated, owner, replayed = None, None, True
-            elif preview is None and session and _report_previous_card(content, moves, owner, end):
+            # An archived card has one `../` more in its links.
+            archived = [[part.replace("../", "") for part in known] for moved, _ in moves.values() if short in moved
+                        for _, _, *known in _own_cards(_without_marks(moved), short)]
+            if [part.replace("../", "") for part in asked] in archived:
+                updated, replayed = None, True
+            elif preview is None and session and archived and _shareable(content):
                 details["previous_card_archived"] = True
     else:
         name = "The topic in Threads that this step changes"
         seen.append(content)
-        updated, replayed, missing = _prepare_threads(content, data, session)
+        updated, replayed, missing, keys = _prepare_threads(content, data, session, saved)
+        done = dict.fromkeys(keys, "")
         if missing:
             details["threads_not_written"] = missing
 
     if preview is not None:
-        if updated is not None and updated != content:
+        if updated is not None:
             preview[path.name] = updated
-        return "planned", owner, details
-    if updated is None:
-        status = _confirm_replayed_note(sync, source, previous) if replayed else "unchanged"
-        return status, owner, details
+        return "planned", details
     # Someone edited the same card or topic in between. Redoing the step over it would drop that edit.
-    if seen[-1] != seen[0] and (card or _changed_topics(seen[0], data) != _changed_topics(content, data)):
+    if updated is not None and seen[-1] != seen[0] and (card or _changed_topics(seen[0], data) != _changed_topics(content, data)):
         raise NoteConflict(f"{name} was edited while this checkpoint was being saved. The edit is kept and this "
                            "step was not written; read it, take the edit into account and send the step again")
+    remember(keys)  # before the note: a save that is cut off here or right after the note is recognized
+    if updated is None:
+        if replayed:
+            remember(done)
+        return _confirm_replayed_note(sync, source, previous) if replayed else "unchanged", details
     try:
         status = _update_note(sync, source, previous, updated)
-    except ValueError as exc:
+    except Exception as exc:
+        with suppress(Exception):
+            if not card and note_read(sync, source)["content"] != updated:
+                remember(dict.fromkeys(keys))  # refused, so the next try is no repeat
         # The filter reads the whole file. A step that adds no secret must not be blamed for what is in there already.
         if not str(exc).startswith("secret_filter rejected") and type(exc).__name__ != "OutsideSecretRefused":
             raise
@@ -550,9 +570,8 @@ def _handoff(sync, vault, path, data, session, now, preview, seen):
         kind = "card" if card else "next step"
         raise HiddenThread(f"The {kind} was not written: {path.name} already holds a password or key, and this file opens in "
                            f"every session. Ask the user to take it out of that file, then send the same {kind} again.") from exc
-    if card and status != "written":
-        return status, None, {}
-    return status, owner, details
+    remember(done)
+    return status, {} if card and status != "written" else details
 
 
 def _learning_source(sync, source):
@@ -604,7 +623,7 @@ def _saved_and_lost(name, item):
         saved = bool(given & {"label", "title", "body"})
     elif name == "learn":
         read, saved = {"candidate", "source", "scope"}, "candidate" in given
-    elif {"old", "new"} <= given:
+    elif _replaces(item):
         read, saved = {"heading", "old", "new"}, True
     else:
         read = {"heading", "next_step"}
@@ -753,7 +772,10 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
     details = {}
 
     card = request.get("card")
-    owners = evidence = review = None
+    evidence = review = None
+    saved = _saved_keys(state)
+    # The hook prints one fixed key for every client that sends no session ID: a card under it is nobody's own.
+    owner = None if session in (receipt_session("unknown"), receipt_session("")) else session
     if log_key and goal_setting(state):
         with suppress(Exception):  # The optional goal must never prevent a checkpoint.
             from beyin_v3 import MemoryStore
@@ -785,28 +807,31 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
             # request carries no hash the caller could correct.
             for attempt in range(3):
                 try:
-                    steps[step], owner, extra = _handoff(
-                        sync, vault, companion_dir / filename, data, session, now_dt, overrides, seen)
+                    steps[step], extra = _handoff(
+                        sync, vault, state, companion_dir / filename, data, owner, now_dt, overrides, seen, saved)
                     break
                 except NoteConflict:
                     if dry_run or attempt == 2:
                         raise
             details.update(extra)
-            if owner:
-                owners = {owner}
         except HiddenThread as exc:
             missed(step, str(exc), "needs_attention")
         except Exception as exc:
             missed(step, str(exc))
 
     try:
-        preview = companion_compact(vault, state, dry_run=True, now=now_dt,
-                                    protected_owners=owners, overrides=overrides or None)
+        preview = companion_compact(vault, state, dry_run=True, now=now_dt, overrides=overrides or None)
         files_preview = preview["files"].values()
         found = {item["status"] for item in files_preview}
         if not dry_run and found & {"planned", "needs_rewrite"}:
-            compact_res = companion_compact(vault, state, now=now_dt, protected_owners=owners)
+            topics = companion_dir and companion_dir / "Threads.md"
+            before = _read_plain_note(topics, vault).splitlines() if topics else []
+            compact_res = companion_compact(vault, state, now=now_dt)
             steps["compact"] = compact_res["status"]
+            # Open work of an archived card goes on as a topic. This session may just have finished it.
+            if topics and (moved := [line for line in _read_plain_note(topics, vault).splitlines()
+                                     if line.startswith("- ") and line not in before]):
+                details["moved_to_threads"] = moved[:10]
             if sync is not None and any(
                 entry.get("status") == "compacted" or entry.get("backup") == "written"
                 for entry in compact_res.get("files", {}).values()

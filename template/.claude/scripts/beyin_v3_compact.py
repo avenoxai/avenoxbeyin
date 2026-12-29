@@ -31,16 +31,17 @@ except ImportError:  # no beyin_v3_files.py beside this file (interrupted update
 LINE = re.compile(r'[^\n]*\n|[^\n]+$')
 HEADING = re.compile(r'(#{1,6})[ \t]')
 FENCE = re.compile(r' {0,3}(`{3,}|~{3,})')
-# Keep the legacy suffix grammar. A Checkpoint must instead match both writer delimiters.
 CARD_SESSION_KEY = re.compile(r'·[ \t]*([0-9a-fA-F]{8})[ \t]*$')
+# 3.44 and older left HTML marks around a card. `without_marks` takes them out.
 CHECKPOINT_CARD_START = re.compile(
     r'## \d{4}-\d{2}-\d{2} \d{2}:\d{2} · [^\r\n]+ · ([a-zA-Z0-9_-]{1,8}) '
     r'<!-- beyin-checkpoint:([0-9a-f]{64}):[0-9a-f]{64} -->')
 CHECKPOINT_CARD_END = re.compile(r'<!-- /beyin-checkpoint:([0-9a-f]{64}) -->')
-# Keep edits to superseded cards in the archive only.
-# Below the heading of a card its session replaced; only a person's edit kept it. What it says is
-# outdated, so its open work and decisions are not carried.
+CARD_MARK = re.compile(r'[ \t]*<!-- beyin-checkpoint:[0-9a-f]{64}:[0-9a-f]{64} -->')
 REPLACED_CARD = '<!-- beyin-checkpoint-replaced -->'
+# The heading of a card its session replaced; only a person's edit kept it. What it says is
+# outdated, so its open work and decisions are not carried.
+REPLACED_HEADING = re.compile(r'\(önceki\) · [0-9a-fA-F]{8}[ \t]*$')
 MONTHS = {name: number for number, names in enumerate((
     ('ocak', 'january'), ('şubat', 'subat', 'february'), ('mart', 'march'), ('nisan', 'april'),
     ('mayıs', 'mayis', 'may'), ('haziran', 'june'), ('temmuz', 'july'), ('ağustos', 'agustos', 'august'),
@@ -496,15 +497,41 @@ def _checkpoint_ranges(lines, start):
     for index, bare, code in _numbered_lines(lines, start):
         if code is not None or 'beyin-checkpoint:' not in bare:
             continue
-        opening = CHECKPOINT_CARD_START.fullmatch(bare)
-        if opening:
-            pending = index, opening[1].lower(), opening[2]
+        if opening := CHECKPOINT_CARD_START.fullmatch(bare):
+            pending = index, *opening.groups()
         elif pending and (ending := CHECKPOINT_CARD_END.fullmatch(bare)):
             first, key, owner = pending
             if ending[1] == owner:
-                ranges[first] = index, key if re.fullmatch(r'[0-9a-f]{8}', key) else None, owner
+                ranges[first] = index, key, owner
             pending = None
     return ranges
+
+
+def without_marks(text):
+    """The note without the HTML marks 3.44 and older left around cards and above topics.
+
+    A marked card could hold `#` and `##` headings. They become `###`: a card ends at the next `## `."""
+    if '<!-- beyin-checkpoint' not in text:
+        return text
+    bom = '\ufeff' * text.startswith('\ufeff')
+    lines = LINE.findall(text[len(bom):])
+    cards, first, last = _checkpoint_ranges(lines, 0), 0, -1
+    for index, bare, code in _numbered_lines(lines):
+        if code is not None:
+            continue
+        if index in cards:
+            first, last = index, cards[index][0]
+        heading = HEADING.match(bare)
+        if THREAD_CHECKPOINT_MARKER.fullmatch(bare) or CHECKPOINT_CARD_END.fullmatch(bare):
+            lines[index] = ''
+        elif bare == REPLACED_CARD and index <= last:
+            lines[first] = re.sub(r'(?= · \S+\s*$)', ' (önceki)', lines[first])
+            lines[index] = ''
+        elif heading:
+            lines[index] = CARD_MARK.sub('', lines[index])
+            if first < index <= last and len(heading[1]) < 3:
+                lines[index] = '###' + lines[index].lstrip('#')
+    return bom + ''.join(lines)
 
 
 def _topic_fields(lines, start):
@@ -552,15 +579,11 @@ def blocks(lines, name):
         found.append({'kind': kind, 'start': index, 'end': None, 'container': container, 'key': key, 'level': level})
 
     start = _frontmatter_end(lines)
-    checkpoints = _checkpoint_ranges(lines, start) if name == 'Last-Session.md' else {}
     fields = _topic_fields(lines, start) if name == 'Threads.md' else ()
-    checkpoint_end = -1
     if start:
         begin('static', 0)
     begin('static', start)
     for index, bare, code in _numbered_lines(lines, start):
-        if index <= checkpoint_end:
-            continue  # All body headings are content through the matching owner close.
         if code is not None:
             boundary = False
             continue
@@ -582,10 +605,6 @@ def blocks(lines, name):
                 pass  # A deeper heading, dated or not, stays inside the card.
             elif key := stamp(bare, heading=True):
                 begin('entry', index, key, level)
-                if index in checkpoints:
-                    checkpoint_end, session_key, owner_key = checkpoints[index]
-                    found[-1]['checkpoint_session'] = session_key
-                    found[-1]['checkpoint_owner'] = owner_key
             elif found[-1]['kind'] in ('history', 'entry'):
                 begin('static', index)  # the file's own structure, not part of the old entry
             boundary = True
@@ -608,20 +627,18 @@ def blocks(lines, name):
     return [block for block in found if block['end'] > block['start']]
 
 
-def _card_session_protected(block, lines, active_sessions, protected_owners, now=None):
-    if block.get('checkpoint_owner') in {owner.lower() for owner in protected_owners or ()}:
-        return True
+def _card_session_protected(block, lines, active_sessions, now=None):
     active_keys = {key.lower() for key in active_sessions or ()}
-    below = block['start'] + 1
-    if below < block['end'] and lines[below].strip() == REPLACED_CARD:
+    heading = lines[block['start']].rstrip('\r\n')
+    if REPLACED_HEADING.search(heading):
         return False  # a session in progress uses its live card, not the ones that card replaced
     if now and f'{now - RECENT_CARD:%Y-%m-%d %H:%M}' <= ' '.join(block['key']) <= f'{now + RECENT_CARD:%Y-%m-%d %H:%M}':
         return True
-    match = CARD_SESSION_KEY.search(lines[block['start']].rstrip('\r\n'))
-    return (block.get('checkpoint_session') or match and match[1].lower()) in active_keys
+    match = CARD_SESSION_KEY.search(heading)
+    return bool(match) and match[1].lower() in active_keys
 
 
-def _deferred_active_cards(text, name, limit, active_sessions=None, protected_owners=None, now=None):
+def _deferred_active_cards(text, name, limit, active_sessions=None, now=None):
     if name != 'Last-Session.md':
         return 0
     # Match plan() so a nested dated heading cannot split the first protected card.
@@ -632,26 +649,25 @@ def _deferred_active_cards(text, name, limit, active_sessions=None, protected_ow
     # Deferral cannot resolve overflow caused by the non-card content alone.
     if len(text) - sum(len(lines[i]) for block in entries for i in range(block['start'], block['end'])) > limit:
         return 0
-    return len(entries) if all(_card_session_protected(block, lines, active_sessions, protected_owners, now) for block in entries) else 0
+    return len(entries) if all(_card_session_protected(block, lines, active_sessions, now) for block in entries) else 0
 
 
 def waits(vault, state, text, limit):
     from beyin_v3_parallel import active_session_keys
-    now, name = datetime.now(timezone.utc).astimezone(), 'Last-Session.md'
+    now, name, text = datetime.now(timezone.utc).astimezone(), 'Last-Session.md', without_marks(text)
     try:
         active = active_session_keys(state, vault=vault, now=now.timestamp())
     except Exception:
         return False
-    return (plan(text, name, limit * 7 // 10, '', active, None, now) is None
-            and _deferred_active_cards(text, name, limit, active, None, now) > 0)
+    return (plan(text, name, limit * 7 // 10, '', active, now) is None
+            and _deferred_active_cards(text, name, limit, active, now) > 0)
 
 
-def plan(text, name, limit, pointer, active_sessions=None, protected_owners=None, now=None):
+def plan(text, name, limit, pointer, active_sessions=None, now=None):
     # A leading BOM belongs to the live file, never to the first card.
     prefix = '\ufeff' if text.startswith('\ufeff') else ''
     lines = LINE.findall(text[len(prefix):])
     parsed = blocks(lines, name)
-    marker_lines = {i for i, line in enumerate(lines) if THREAD_CHECKPOINT_MARKER.fullmatch(line)} if name == 'Threads.md' else set()
     chars = companion_chars(name, text)
     newline = '\r\n' if '\r\n' in text else '\n'
     pointer_line = pointer + newline
@@ -671,7 +687,7 @@ def plan(text, name, limit, pointer, active_sessions=None, protected_owners=None
         newest_first = falling if rising != falling else name == 'Last-Session.md'
         for rank, p in enumerate(positions):
             order[p] = (parsed[p]['key'], -rank if newest_first else rank, p)
-            if name == 'Last-Session.md' and _card_session_protected(parsed[p], lines, active_sessions, protected_owners, now):
+            if name == 'Last-Session.md' and _card_session_protected(parsed[p], lines, active_sessions, now):
                 protected.add(p)
         # A topic's field stays anyway, so it takes the place of the newest update only when it is of a later day.
         protected.add(max(positions, key=lambda p: (parsed[p]['key'][0], not parsed[p].get('field'), order[p])))
@@ -690,7 +706,7 @@ def plan(text, name, limit, pointer, active_sessions=None, protected_owners=None
         pointer_line = ''
     moved_lines = set()
     for block in histories:
-        body = [i for i in range(block['start'] + 1, block['end']) if i not in kept and i not in marker_lines]
+        body = [i for i in range(block['start'] + 1, block['end']) if i not in kept]
         if any(lines[i].strip() for i in body):
             if not lines[body[-1]].strip():
                 body.pop()
@@ -711,9 +727,8 @@ def plan(text, name, limit, pointer, active_sessions=None, protected_owners=None
             break
         moved_entries += 1
         for i in range(parsed[p]['start'], parsed[p]['end']):
-            if i not in marker_lines:
-                moved_lines.add(i)
-                moved_chars += len(lines[i])
+            moved_lines.add(i)
+            moved_chars += len(lines[i])
     if not moved_lines:
         return None
     archive, label = [], None
@@ -741,27 +756,19 @@ def plan(text, name, limit, pointer, active_sessions=None, protected_owners=None
             'moved_entries': moved_entries, 'moved_history': moved_history}
 
 
-def _moved_card_lines(lines, moved, checkpoint_cards):
-    """Yield moved prose with its card heading, skipping replaced checkpoints."""
+def _moved_card_lines(lines, moved):
+    """Yield moved prose with its card heading, skipping replaced cards."""
     heading = card_level = None
-    body, replaced = set(), set()
-    if checkpoint_cards:
-        for first, (last, _, _) in _checkpoint_ranges(lines, _frontmatter_end(lines)).items():
-            body.update(range(first + 1, last + 1))
-            if lines[first + 1].strip() == REPLACED_CARD:
-                replaced.update(range(first, last + 1))
     for index, bare, code in _numbered_lines(lines):
         if code is not None:
             continue
         level = HEADING.match(bare)
         if level and len(level[1]) >= 2:
-            if index in body:
-                continue
             depth = len(level[1])
             if not card_level or depth <= card_level:
                 heading = bare.strip()
                 card_level = depth if stamp(heading, heading=True) else None
-        elif index in moved and index not in replaced:
+        elif index in moved and not REPLACED_HEADING.search(heading or ''):
             yield index, heading, bare
 
 
@@ -798,7 +805,7 @@ def _decision_block(lines, index, line, moved, dated=False):
 def decisions(text, moved_lines, checkpoint_cards=False):
     lines = LINE.findall(text.removeprefix('\ufeff'))
     moved = set(moved_lines)
-    rows = _moved_card_lines(lines, moved, checkpoint_cards)
+    rows = _moved_card_lines(lines, moved)
     return [(heading, _decision_block(lines, index, line, moved, dated=not checkpoint_cards))
             for index, heading, line in rows if DECISION.match(lines[index])]
 
@@ -881,7 +888,7 @@ def _held_text(section):
     """Index lines outside code both separately and joined as wrapped values or items."""
     lines = LINE.findall(section)
     single, values, items, indent, last = [], [], [], 0, None
-    for index, _, line in _moved_card_lines(lines, range(len(lines)), False):
+    for index, _, line in _moved_card_lines(lines, range(len(lines))):
         line, body = line.rstrip(), line.strip()
         column = _columns(line)
         follows = last == index - 1  # no heading or code between them
@@ -908,7 +915,7 @@ def open_items(text, moved_lines, now):
     lines = LINE.findall(text.removeprefix('\ufeff'))
     moved = set(moved_lines)
     found = []
-    for index, heading, line in _moved_card_lines(lines, moved, checkpoint_cards=True):
+    for index, heading, line in _moved_card_lines(lines, moved):
         match = OPEN_ITEM.match(line)
         if not match:
             continue
@@ -1238,6 +1245,7 @@ def _stopped(status, reason):
 
 
 def compact(vault, state, dry_run=False, now=None, protected_owners=None, overrides=None):
+    # `protected_owners` is read no more. An older checkpoint beside this file still names it (interrupted update).
     if overrides is not None and not dry_run:
         raise ValueError('overrides are only supported in dry_run mode')
     vault = Path(vault).resolve()
@@ -1255,7 +1263,7 @@ def compact(vault, state, dry_run=False, now=None, protected_owners=None, overri
                 'reason': 'companion-limits.json in the runtime state is invalid; nothing moved. Fix or remove it first.'}
 
     def run():
-        return _compact_files(vault, target, configured, dry_run, now, state, protected_owners, overrides)
+        return _compact_files(vault, target, configured, dry_run, now, state, overrides)
     if dry_run:
         return run()
     # The lock lives beside the files it protects: an uninitialized vault must not gain a folder for it.
@@ -1279,8 +1287,7 @@ def compact(vault, state, dry_run=False, now=None, protected_owners=None, overri
             return _stopped('needs_attention', str(exc))
 
 
-def _compact_files(vault, target, configured, dry_run=False, now=None, state=None,
-                   protected_owners=None, overrides=None):
+def _compact_files(vault, target, configured, dry_run=False, now=None, state=None, overrides=None):
     now = now or datetime.now(timezone.utc)
     # The archive month and the open-item window follow the local day, like the card headings and daily/v3 (#149).
     now = now.astimezone() if now.tzinfo else now
@@ -1308,7 +1315,7 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
         # Before the card leaves: if this fails the card stays live and the next run reuses the archive copy.
         try:
             raw = overrides[name].encode('utf-8') if preview else path.read_bytes()
-            text = raw.decode('utf-8')
+            text = without_marks(raw.decode('utf-8'))
         except PermissionError as exc:
             # One file another program holds must not cost the report for the others.
             return dict(refused(_os_reason(exc) + '; nothing moved'), limit=limit)
@@ -1341,7 +1348,7 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
 
         def planned(relative):
             """The plan whose pointer names that archive, or None when nothing can move."""
-            found = plan(text, name, goal, POINTER.format(relative), active_keys, protected_owners, now)
+            found = plan(text, name, goal, POINTER.format(relative), active_keys, now)
             return found and dict(found, after=companion_chars(name, found['live']))
 
         result = planned(archive_relative)
@@ -1352,7 +1359,7 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             report.update(chars_after=result['after'], **{key: result[key] for key in ('moved_chars', 'moved_entries', 'moved_history')},
                           within_limit_after=result['after'] <= limit)
             backup = result['live'] if result['after'] > limit else None
-        if backup is not None and (deferred := _deferred_active_cards(backup, name, limit, active_keys, protected_owners, now)):
+        if backup is not None and (deferred := _deferred_active_cards(backup, name, limit, active_keys, now)):
             report['protected_cards'] = deferred
             if result is None:
                 return dict(report, status='deferred_active_sessions',

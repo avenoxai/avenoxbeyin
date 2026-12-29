@@ -103,6 +103,7 @@ WRITE_LOG_ENV = {
     "opencode": "OPENCODE_SESSION_ID",
 }
 NOTE_JSON_COMMANDS = ("note-read", "note-edit", "homepage-create")
+AGENT_WRITES = ("note-read", "note-edit", "note-create", "task-create", "task-update", "receipt", "checkpoint")
 RECEIPT_HARNESSES = ("codex", "claude", "antigravity", "hermes", "opencode", "omp", "kiro", "pi", "dsh", "openbot")
 HOOK_CLIENTS = tuple(name for name in RECEIPT_HARNESSES if name not in ("dsh", "openbot"))
 # Commands that add caller-supplied content to the vault: run from a folder outside it while secret_filter
@@ -215,6 +216,17 @@ def mark_session_edit(state: Path, vault: Path | None = None, source: str | None
                 pass  # one unreadable sibling marker cannot drop another present client's reminder
     except Exception:
         pass  # reminder bookkeeping never costs the write that already succeeded
+
+
+# What the guides show and hooks print where a session ID belongs, and what agents write when they have none.
+SESSION_PLACEHOLDERS = {"", "session", "sessionid", "receiptsession", "unknown", "none", "null", "id", "oturum", "oturumid",
+                        "oturumkimligi", "kimlik", "hamkimlik", "deger", "anahtar"}
+
+
+def placeholder_session(value):
+    """Whether --session holds a stand-in such as SESSION or <oturum kimliği>: agents that send it share no session."""
+    plain = unicodedata.normalize("NFKD", value.casefold().replace("ı", "i"))
+    return re.sub(r"[^a-z0-9]", "", plain) in SESSION_PLACEHOLDERS
 
 
 def raw_env_session(harness=None):
@@ -2716,6 +2728,10 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 args.usage_error("argument --days: not allowed with argument --since/--until")
             if args.since is not None and args.until is not None and recap_bounds_inverted(args.since, args.until):
                 args.usage_error("argument --since: must not be after --until")
+        # As if none was given. The two write log commands only look a session up, so they answer for what they were asked.
+        if (getattr(args, "session", None) and placeholder_session(args.session)
+                and args.command not in ("session-undo", "session-writes")):
+            args.session = None
     except (ArgumentParsingError, NoteUsageError) as exc:
         note = isinstance(exc, NoteUsageError)
         error = {'status': 'usage_error', 'error': 'NoteUsageError'} if note else {'error': 'SystemExit'}
@@ -4335,7 +4351,9 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             report.write_human_output(report.format_human(result), stream=sys.stdout)
         else:
             for_prompt = args.command == "context" and args.compact_json
-            layout = {"separators": (",", ":")} if for_prompt or getattr(args, "list_mode", False) else {"indent": 2}
+            # An agent reads these through a pipe, five to ten times in a longer job.
+            piped = args.command in AGENT_WRITES and not sys.stdout.isatty()
+            layout = {"separators": (",", ":")} if for_prompt or piped or getattr(args, "list_mode", False) else {"indent": 2}
             if for_prompt:
                 utf8_output()
                 result = compact_answer(engine, result)

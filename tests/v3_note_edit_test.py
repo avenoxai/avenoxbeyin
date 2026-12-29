@@ -119,14 +119,14 @@ class NoteEditTest(unittest.TestCase):
         self.assertEqual(unchanged['status'], 'unchanged')
         self.assertNotIn('hygiene_notice', unchanged)
 
-    def test_note_edit_counts_threads_markers_after_bare_cr_like_hook(self):
+    def test_note_edit_counts_older_threads_markers_like_the_hook(self):
         from beyin_v3_companion import DEFAULT_DIRECTORY, hook_limit_notice, save_limits
 
         source = f'{DEFAULT_DIRECTORY}/Threads.md'
         path = self.write(source, b'seed')
         save_limits(self.state, {'Threads.md': 1000})
         marker = '<!-- beyin-checkpoint-thread:' + 'a' * 64 + ' -->\r\n'
-        at_limit = 'ş' * 998 + '\r' + marker + '\n'
+        at_limit = 'ş' * 998 + '\n' + marker + '\n'
         event = {'hook_event_name': 'PostToolUse', 'cwd': str(self.vault),
                  'tool_name': 'Edit', 'tool_input': {'file_path': str(path)}}
 
