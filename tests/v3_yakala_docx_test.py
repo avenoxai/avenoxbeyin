@@ -224,6 +224,15 @@ class DocxContentTest(unittest.TestCase):
         self.assertEqual(extract_docx(docx_bytes(deleted)),
                          {'state': 'partial', 'text': '', 'issues': ['no_extractable_text', 'unsupported_content']})
 
+    def test_deleted_column_does_not_restore_an_old_price(self):
+        body = table(['Ürün', 'Eski', 'Yeni'], ['Kablo', '900', '750'])
+        for word in ('Eski', '900'):
+            content = '<w:tc>' + paragraph(word)
+            change = '<w:tcPr><w:cellDel w:id="1" w:author="Test"/></w:tcPr>'
+            body = body.replace(content, '<w:tc>' + change + paragraph(word))
+        self.assertEqual(extract_docx(docx_bytes(body)),
+                         {'state': 'partial', 'text': 'Ürün | Yeni\nKablo | 750', 'issues': ['unsupported_content']})
+
     def test_deleted_text_in_a_cell_keeps_the_row_and_its_columns(self):
         deleted = '<w:del w:id="1" w:author="Test"><w:r><w:delText>Eski</w:delText></w:r></w:del>'
         body = table(['Elma', '', '3']).replace('<w:p/>', '<w:p>' + deleted + '</w:p>')
