@@ -765,29 +765,24 @@ def _print_version(as_json):
     return 0
 
 
-def _run_user_launcher(vault, args):
-    module_path = vault / '.claude/scripts/beyin_v3_user_launcher.py'
-    try:
-        _guard_scripts_folder(module_path.parent)  # its messages come from the module beside it
-    except (OSError, ValueError):
-        pass
-    spec = importlib.util.spec_from_file_location('beyin_user_launcher', module_path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.entry(vault, args)
-
-
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     vault = Path(__file__).resolve().parent
-    if argv[:1] == ['user-launch']:
-        return _run_user_launcher(vault, argv[1:])
+    plain = [arg for arg in argv if arg not in ('--human', '--json')]
+    if argv[:1] == ['user-launch'] or plain[:1] == ['launcher']:
+        module_path = vault / '.claude/scripts/beyin_v3_user_launcher.py'
+        try:
+            _guard_scripts_folder(module_path.parent)  # its messages come from the module beside it
+        except (OSError, ValueError):
+            pass
+        spec = importlib.util.spec_from_file_location('beyin_user_launcher', module_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module.entry(vault, plain if plain[:1] == ['launcher'] else argv[1:])
     force_json = '--json' in argv or '--print-config' in argv
     brief = '--human' not in argv
     human = (not brief or sys.stdout.isatty()) and not force_json
-    argv = [arg for arg in argv if arg not in ('--human', '--json')]
-    if argv[:1] == ['launcher']:
-        return _run_user_launcher(vault, argv)
+    argv = plain
     if argv == ['--version']:
         return _print_version(force_json)
     found_command, default_doctor = _scan_leading_argv(argv)
