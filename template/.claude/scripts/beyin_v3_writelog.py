@@ -414,10 +414,6 @@ def undo_plan(store, vault, key, client=None, audience='internal'):
     return result
 
 
-EVIDENCE_LIMITS = ('From the write log of this session: `written` by a Beyin command, `observed` only in an editor, `no_row` is no '
-                   'proof that nothing changed. It never shows that the work is correct.')
-
-
 def remember_receipt(store, event, session, cutoff):
     from beyin_v3 import _json
     from beyin_v3_retention import PRUNE_BATCH, window_start
@@ -468,7 +464,7 @@ def _stored_form(indexed, vault, ref):
 
 
 def receipt_evidence(store, vault, event, audience='internal'):
-    result = {'status': 'unknown', 'limits': EVIDENCE_LIMITS}
+    result = {'status': 'unknown'}
     session, harness, refs = event.get('session'), event.get('harness'), event.get('refs')
     if audience != 'internal':
         return dict(result, reason='receipts are internal')
@@ -521,26 +517,22 @@ def receipt_evidence(store, vault, event, audience='internal'):
         states[ref] = 'written' if 'cli' in kinds else 'observed' if kinds else 'no_row'
     values = set(states.values())
     status = ('verified' if values == {'written'} else 'claim_only' if values == {'no_row'} else 'partial')
-    return {'status': status, 'refs': states, 'limits': EVIDENCE_LIMITS}
+    return {'status': status, 'refs': states}
 
 
 def receipt_evidence_for(sync, vault, source, audience='internal'):
     try:
         return receipt_evidence(sync.store, vault, sync._receipt_event(source), audience)
     except Exception:
-        return {'status': 'unknown', 'reason': 'evidence unavailable', 'limits': EVIDENCE_LIMITS}
-
-
-TOUCHED_LIMITS = ('Notes this session changed, from the write log. Edits still in the hook queue and notes the audience may not '
-                  'see are left out.')
+        return {'status': 'unknown', 'reason': 'evidence unavailable'}
 
 
 def touched(store, vault, key, client, audience='internal', limit=20):
     if not isinstance(key, str) or not key or client in (None, 'manual'):
-        return {'status': 'unknown', 'reason': 'no session or client', 'limits': TOUCHED_LIMITS}
+        return {'status': 'unknown', 'reason': 'no session or client'}
     with connect_log(store) as log:
         if not _has_log(log):
-            return {'status': 'unknown', 'reason': 'no write log', 'limits': TOUCHED_LIMITS}
+            return {'status': 'unknown', 'reason': 'no write log'}
         rows = log.execute('SELECT source, kind, after_sha256 FROM write_log WHERE session=? AND harness IN (?,?) '
                            'ORDER BY at, rowid', (key, *log_clients(client))).fetchall()
     allowed = authorized(store, vault, {row[0] for row in rows}, audience)
@@ -549,7 +541,7 @@ def touched(store, vault, key, client, audience='internal', limit=20):
         if source in allowed and after in allowed[source][3]:  # this note's own revisions only
             kinds.setdefault(source, set()).add(kind)
     notes = [{'source': allowed[source][0], 'kinds': sorted(found)} for source, found in kinds.items()]
-    return {'status': 'logged_so_far', 'notes': notes[:limit], 'more': max(0, len(notes) - limit), 'limits': TOUCHED_LIMITS}
+    return {'status': 'logged_so_far', 'notes': notes[:limit], 'more': max(0, len(notes) - limit)}
 
 
 def turn_write_count(vault, state, client, event, payload, delivery, editor_keys):
