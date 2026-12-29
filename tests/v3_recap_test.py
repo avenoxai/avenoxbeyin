@@ -721,6 +721,8 @@ class DailySummaryTest(InstalledVault):
         self.assertIn('"Form" için açık kalan iş: Formu doldur.', pending)
         self.assertNotIn('Dosyayı hazırla', pending)
         self.assertNotIn('Eski işlem', pending)
+        self.assertNotIn('Geçmiş', pending)
+        self.assertNotIn('Arşiv', pending)
 
     def test_steps_below_a_label_that_stands_alone_reach_the_summary(self):
         pending = self.pending('## Active Threads\n'
