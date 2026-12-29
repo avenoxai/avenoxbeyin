@@ -175,8 +175,9 @@ class CheckpointTest(CheckpointFixture):
         cases.extend({"card": dict(card, body=body)} for body in (5, 0, False, []))
         for bad in cases:
             for action in (self.save, self.preview):
-                with self.subTest(bad=bad, action=action.__name__), self.assertRaises(ValueError):
-                    action({"card": dict(card, body="yazılmamalı"), **bad}, session=session)
+                with self.subTest(bad=bad, action=action.__name__):
+                    with self.assertRaises(ValueError):
+                        action({"card": dict(card, body="yazılmamalı"), **bad}, session=session)
                     self.assertEqual((self.last.read_bytes(), self.threads.read_bytes()), before)
 
     def test_checkpoint_creates_all_steps_and_replays_via_cli(self):

@@ -95,8 +95,9 @@ class RefusedSourceTest(BoundaryCase):
                                  ({'revision': 0}, 'positive revision required'),
                                  ({'id': 'a', 'supersedes': 'a'}, 'cannot supersede itself'),
                                  ({'supersedes': {'a': 1}}, 'supersedes must contain record ids')):
-            with self.subTest(metadata=metadata), self.assertRaisesRegex(ValueError, reason):
-                self.engine.note_create(source, 'gövde', metadata, idempotency_key=key)
+            with self.subTest(metadata=metadata):
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.engine.note_create(source, 'gövde', metadata, idempotency_key=key)
                 self.assertFalse((self.vault / source).exists() or list(self.vault.rglob('*.json')))
                 self.assertFalse(list(self.engine.journal.glob('*.json')))
                 self.assertEqual(self.engine.sync()['status'], 'succeeded')

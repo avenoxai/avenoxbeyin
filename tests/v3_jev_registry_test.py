@@ -255,9 +255,10 @@ class RegistryTest(unittest.TestCase):
         for base in ('http://example.invalid/v1', 'http://sub.localhost:8123/v1',
                      'ftp://example.invalid/v1', 'file:///tmp/v1',
                      'https://example%2einvalid/v1', 'https://\uff45xample.invalid/v1'):
-            with self.subTest(base=base), self.assertRaises(ValueError):
-                client.set_mode(self.state, 'shadow', provider='openai-compatible',
-                                laya=dict(base_url=base, model='org/test'))
+            with self.subTest(base=base):
+                with self.assertRaises(ValueError):
+                    client.set_mode(self.state, 'shadow', provider='openai-compatible',
+                                    laya=dict(base_url=base, model='org/test'))
                 self.assertFalse((self.state / 'jev.json').exists())
                 (self.state / 'jev.json').write_text(json.dumps(
                     {'mode': 'shadow', 'provider': 'openai-compatible',
@@ -322,8 +323,9 @@ class RegistryTest(unittest.TestCase):
         for form in (key, key.replace('sk-', '%73k%2d'), key.replace('sk-', '%2573k%252d')):
             for block in (dict(good, base_url='https://gateway.invalid/' + form + '/v1'),
                           dict(good, base_url='https://' + key + '.gateway.invalid/v1'), dict(good, model='org/' + key)):
-                with self.subTest(block=block), self.assertRaisesRegex(ValueError, '^credential_in_setting$'):
-                    client.set_mode(self.state, 'shadow', provider=name, laya=block)
+                with self.subTest(block=block):
+                    with self.assertRaisesRegex(ValueError, '^credential_in_setting$'):
+                        client.set_mode(self.state, 'shadow', provider=name, laya=block)
                     self.assertFalse((self.state / 'jev.json').exists())
                     (self.state / 'jev.json').write_text(json.dumps({'mode': 'shadow', 'provider': name, name: block}))
                     calls, result = self.sent()

@@ -881,8 +881,9 @@ class ReceiptTest(SyncCase):
         drive = self.vault.drive
         for ref in (drive + 'notes/task.md', drive.lower() + 'notes\\task.md',
                     str(self.vault / 'notes/task.md')[len(drive):]):
-            with self.subTest(ref=ref), self.assertRaisesRegex(ValueError, 'without a drive letter or a leading slash'):
-                self.engine.receipt('event ' + ref, 'Work done.', [self.REF, ref], 'codex')
+            with self.subTest(ref=ref):
+                with self.assertRaisesRegex(ValueError, 'without a drive letter or a leading slash'):
+                    self.engine.receipt('event ' + ref, 'Work done.', [self.REF, ref], 'codex')
                 self.assertEqual((list(self.vault.glob('receipts/*')), list(self.engine.journal.iterdir())), ([], []))
         self.assertEqual(self.submit('event-drive')['status'], 'succeeded')
 
@@ -1298,8 +1299,9 @@ class RewriteHeaderTest(SyncCase):
             revision = self.records()[0]['revision']
             for field in ('status', 'visibility'):
                 for value in (None, ['waiting']):
-                    with self.subTest(field=field, value=value), self.assertRaises(ValueError):
-                        self.engine.update_task('yaml-task', revision, {field: value})
+                    with self.subTest(field=field, value=value):
+                        with self.assertRaises(ValueError):
+                            self.engine.update_task('yaml-task', revision, {field: value})
                         self.assertEqual(source.read_bytes(), before)
             updated = self.engine.update_task('yaml-task', revision, {'status': 'waiting'})
             expected = dict(original, status='waiting', revision=revision + 1)

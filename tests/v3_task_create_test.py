@@ -84,8 +84,9 @@ class CreateTest(Base):
                 ('Task body', {'due_at': '2026-10-10 sabah'}, 'due_at must be an ISO date or timestamp'),
                 ('Task body', {'due_at': '2026-10-15T24:00:00'}, 'due_at must be an ISO date or timestamp'),
                 ('Task body', {'due_at': '2025-13-45'}, 'due_at must be an ISO date or timestamp')):
-            with self.subTest(text=text, metadata=metadata), self.assertRaisesRegex(ValueError, message):
-                self.create('tasks/bad.md', text, **metadata)
+            with self.subTest(text=text, metadata=metadata):
+                with self.assertRaisesRegex(ValueError, message):
+                    self.create('tasks/bad.md', text, **metadata)
                 self.assertFalse((self.vault / 'tasks/bad.md').exists())
                 self.assertEqual(self.engine.sync()['status'], 'succeeded')
                 self.assertFalse((self.vault / 'tasks/bad.md').exists())
@@ -189,8 +190,9 @@ class UpdateTest(Base):
                 ({'due_at': '2025-13-45'}, 'due_at must be an ISO date or timestamp'),
                 ({'updated_at': '2025-13-45'}, 'updated_at must be an ISO date or timestamp'),
                 ({'facts': {'visibility': 'internal'}}, 'nested visibility')):
-            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, message):
-                self.update(1, **changes)
+            with self.subTest(changes=changes):
+                with self.assertRaisesRegex(ValueError, message):
+                    self.update(1, **changes)
                 self.assertEqual((path.read_bytes(), self.engine.sync()['status']), (before, 'succeeded'))
                 self.assertEqual(path.read_bytes(), before)
                 with self.engine.store._connect() as db:

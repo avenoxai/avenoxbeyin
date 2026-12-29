@@ -330,8 +330,9 @@ print(json.dumps(result))
                 patch.object(self.engine, 'sync') as refresh, \
                 patch.object(os, 'replace', wraps=os.replace) as replace:
             for requested in (source, 'DAILY/2026-10-19.md'):
-                with self.subTest(source=requested), self.assertRaisesRegex(ValueError, 'managed source'):
-                    self.engine.note_read(requested)
+                with self.subTest(source=requested):
+                    with self.assertRaisesRegex(ValueError, 'managed source'):
+                        self.engine.note_read(requested)
                     with self.assertRaisesRegex(ValueError, 'managed source'):
                         self.engine.note_edit(self.request(requested))
         self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
@@ -563,8 +564,9 @@ print(json.dumps(result))
                 ('SETUP~1.MD', {'SETUP~1.MD': 'setup-client.md'})):
             actual = '/'.join(aliases.get(part, part) for part in source.split('/'))
             path = self.write(actual)
-            with self.subTest(source=source), self.alias_lookup(aliases), self.assertRaises(ValueError):
-                self.engine.note_read(source)
+            with self.subTest(source=source), self.alias_lookup(aliases):
+                with self.assertRaises(ValueError):
+                    self.engine.note_read(source)
                 with self.assertRaises(ValueError):
                     self.engine.note_edit(self.request(source))
             self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
@@ -910,8 +912,9 @@ class NoteCreateProjectPathsTest(unittest.TestCase):
                 self.assertIsNotNone(self.indexed_record(source))
         # Path boundary must hold: sibling prefix and sibling file are rejected.
         for outside in ('areas/kitchen-extra/Kurallar.md', 'areas/kitchen.md'):
-            with self.subTest(outside=outside), self.assertRaisesRegex(ValueError, 'note-edit'):
-                self.engine.note_create(outside, 'Outside workspace.\n', {})
+            with self.subTest(outside=outside):
+                with self.assertRaisesRegex(ValueError, 'note-edit'):
+                    self.engine.note_create(outside, 'Outside workspace.\n', {})
                 self.assertFalse((self.vault / outside).exists())
 
     def test_note_create_inside_single_segment_registered_workspace_folder_succeeds(self):
@@ -949,8 +952,9 @@ class NoteCreateProjectPathsTest(unittest.TestCase):
             'knowledge/v3/outcomes.md',
         )
         for source in managed:
-            with self.subTest(source=source), self.assertRaises(ValueError) as ctx:
-                self.engine.note_create(source, 'Reserved path.\n', {})
+            with self.subTest(source=source):
+                with self.assertRaises(ValueError) as ctx:
+                    self.engine.note_create(source, 'Reserved path.\n', {})
                 msg = str(ctx.exception)
                 self.assertIn('new semantic notes belong under', msg)
                 self.assertNotIn('note-edit', msg)
@@ -969,8 +973,9 @@ class NoteCreateProjectPathsTest(unittest.TestCase):
             '🔮 850-Companion/Last-Session.md',
         )
         for source in human_paths:
-            with self.subTest(source=source), self.assertRaises(ValueError) as ctx:
-                self.engine.note_create(source, 'Human path note.\n', {})
+            with self.subTest(source=source):
+                with self.assertRaises(ValueError) as ctx:
+                    self.engine.note_create(source, 'Human path note.\n', {})
                 msg = str(ctx.exception)
                 for item in ('new semantic notes belong under', 'note-edit', 'expected_sha256: null'):
                     self.assertIn(item, msg)
@@ -979,8 +984,9 @@ class NoteCreateProjectPathsTest(unittest.TestCase):
 
     def test_note_create_rejects_non_markdown_extensions(self):
         for source in ('notes/plain.txt', 'projects/kitchen/Kurallar.txt'):
-            with self.subTest(source=source), self.assertRaises(ValueError):
-                self.engine.note_create(source, 'Plain text.\n', {})
+            with self.subTest(source=source):
+                with self.assertRaises(ValueError):
+                    self.engine.note_create(source, 'Plain text.\n', {})
                 self.assertFalse((self.vault / source).exists())
         self.assert_no_journal()
 
@@ -995,8 +1001,9 @@ class NoteCreateProjectPathsTest(unittest.TestCase):
             'projects/kitchen/../../escape.md',
         )
         for source in bad:
-            with self.subTest(source=source), self.assertRaises(ValueError):
-                self.engine.note_create(source, 'Unsafe path.\n', {})
+            with self.subTest(source=source):
+                with self.assertRaises(ValueError):
+                    self.engine.note_create(source, 'Unsafe path.\n', {})
         self.assertEqual(list(self.vault.iterdir()), [])
         self.assert_no_journal()
 
@@ -1014,8 +1021,9 @@ class NoteCreateProjectPathsTest(unittest.TestCase):
             'projects/kitchen/MÜŞTERİLER/client.md',
         )
         for source in sensitive:
-            with self.subTest(source=source), self.assertRaisesRegex(ValueError, 'sensitive directory'):
-                self.engine.note_create(source, 'Sensitive body.\n', {})
+            with self.subTest(source=source):
+                with self.assertRaisesRegex(ValueError, 'sensitive directory'):
+                    self.engine.note_create(source, 'Sensitive body.\n', {})
                 self.assertFalse((self.vault / source).exists())
         self.assert_no_journal()
 
@@ -1038,8 +1046,9 @@ class NoteCreateProjectPathsTest(unittest.TestCase):
             'projects/kitchen/receipts/item.md',
         )
         for source in config_and_builtin_excluded:
-            with self.subTest(source=source), self.assertRaisesRegex(ValueError, 'excluded'):
-                self.engine.note_create(source, 'Excluded source.\n', {})
+            with self.subTest(source=source):
+                with self.assertRaisesRegex(ValueError, 'excluded'):
+                    self.engine.note_create(source, 'Excluded source.\n', {})
                 self.assertFalse((self.vault / source).exists())
         self.assert_no_journal()
 
@@ -1062,8 +1071,9 @@ class NoteCreateProjectPathsTest(unittest.TestCase):
             encoding='utf-8',
         )
         for source in ('Kurallar.md', 'tasks/x.md', 'receipts/x.md', 'daily/x.md', 'raw/x.md', '.hidden/x.md'):
-            with self.subTest(source=source), self.assertRaises(ValueError):
-                self.engine.note_create(source, 'Bypass attempt.\n', {})
+            with self.subTest(source=source):
+                with self.assertRaises(ValueError):
+                    self.engine.note_create(source, 'Bypass attempt.\n', {})
                 self.assertFalse((self.vault / source).exists())
         # Duplicate/conflicting or missing scope folders fail closed for note-create.
         (self.vault / 'areas/dup').mkdir(parents=True)
@@ -1080,8 +1090,9 @@ class NoteCreateProjectPathsTest(unittest.TestCase):
             encoding='utf-8',
         )
         for source in ('areas/dup/Kurallar.md', 'areas/missing/Kurallar.md'):
-            with self.subTest(source=source), self.assertRaisesRegex(ValueError, 'note-edit'):
-                self.engine.note_create(source, 'Blocked scope.\n', {})
+            with self.subTest(source=source):
+                with self.assertRaisesRegex(ValueError, 'note-edit'):
+                    self.engine.note_create(source, 'Blocked scope.\n', {})
                 self.assertFalse((self.vault / source).exists())
         # Corrupted workspace/scope files fail closed for custom folders without breaking notes/ or projects/.
         (self.vault / 'projects').mkdir()
@@ -1217,8 +1228,9 @@ class NoteCreateProjectPathsTest(unittest.TestCase):
         )
         before = sorted(path.relative_to(self.vault).as_posix() for path in self.vault.rglob('*'))
         for source, message in cases:
-            with self.subTest(source=source), self.assertRaisesRegex(ValueError, message + ' with another spelling'):
-                self.engine.note_create(source, 'Alias body.\n', {})
+            with self.subTest(source=source):
+                with self.assertRaisesRegex(ValueError, message + ' with another spelling'):
+                    self.engine.note_create(source, 'Alias body.\n', {})
         self.assertEqual(sorted(path.relative_to(self.vault).as_posix() for path in self.vault.rglob('*')), before)
         self.assert_no_journal()
         self.assertEqual(self.engine.note_create('Projects/Kitchen/Kurallar.md', 'Rules.\n', {})['status'], 'succeeded')
@@ -1296,8 +1308,9 @@ class NoteCreateProjectPathsTest(unittest.TestCase):
                 raise
             self.skipTest('symlink not permitted here: ' + str(exc))
         for source in ('projects/linked/private-plan.md', 'projects/linked/sub/Kurallar.md'):
-            with self.subTest(source=source), self.assertRaisesRegex(ValueError, 'symlink') as caught:
-                self.engine.note_create(source, 'Body.\n', {})
+            with self.subTest(source=source):
+                with self.assertRaisesRegex(ValueError, 'symlink') as caught:
+                    self.engine.note_create(source, 'Body.\n', {})
                 self.assertNotIn('Private-Plan', str(caught.exception))
         self.assertEqual([path.name for path in outside.iterdir()], ['Private-Plan.md'])
         self.assert_no_journal()
@@ -1603,9 +1616,10 @@ class NoteEvidenceContractTest(NoteFixture):
             (['notes/evidence.md', 'notes/./evidence.md'], 'repeat'),
         ]
         for refs, message in cases:
-            with self.subTest(refs=refs), self.assertRaisesRegex(ValueError, message):
-                self.engine.note_edit(dict(source='notes/target.md', expected_sha256=h,
-                                           edits=[dict(old='alpha', new='ALPHA')], evidence_refs=refs))
+            with self.subTest(refs=refs):
+                with self.assertRaisesRegex(ValueError, message):
+                    self.engine.note_edit(dict(source='notes/target.md', expected_sha256=h,
+                                               edits=[dict(old='alpha', new='ALPHA')], evidence_refs=refs))
         self.assertEqual((self.vault / 'notes/target.md').read_bytes(), b'alpha\n')
         self.assertFalse((self.vault / LOCAL_DIRECTORY / 'backups').exists())
         with self.assertRaisesRegex(ValueError, 'sensitive directory'):
@@ -1731,9 +1745,10 @@ class NoteRetryJournalTest(NoteFixture):
 
     def test_invalid_keys_are_rejected(self):
         for key in ('', 'a b', 'x' * 129, '../escape', 'ş', 7):
-            with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'idempotency_key'):
-                self.engine.note_edit(dict(source='notes/k.md', expected_sha256=None, content='k',
-                                           idempotency_key=key))
+            with self.subTest(key=key):
+                with self.assertRaisesRegex(ValueError, 'idempotency_key'):
+                    self.engine.note_edit(dict(source='notes/k.md', expected_sha256=None, content='k',
+                                               idempotency_key=key))
         self.assertFalse((self.vault / 'notes/k.md').exists())
 
     def test_unreadable_record_is_an_error_not_a_crash(self):

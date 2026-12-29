@@ -1091,8 +1091,9 @@ class NoteEditTest(unittest.TestCase):
         request = self.request()
         for value in (request, dict(request, expected_sha256='0' * 64),
                       dict(request, edits=[{'old': 'absent', 'new': 'new'}])):
-            with self.subTest(value=value), self.assertRaises(NoteConflict):
-                self.engine.note_edit(value)
+            with self.subTest(value=value):
+                with self.assertRaises(NoteConflict):
+                    self.engine.note_edit(value)
         self.assertEqual(path.read_bytes(), b'alpha alpha\nbeta\n')
         self.assertFalse((self.vault / LOCAL_DIRECTORY / 'backups').exists())
 
@@ -1204,8 +1205,9 @@ class NoteEditTest(unittest.TestCase):
             ('notes/yaml_surrogate.md', '---\ntitle: "\\udc80"\n---\nBody.\n'),
             ('notes/json_surrogate.md', '---\n{"title": "\\ud800"}\n---\nBody.\n'),
         ):
-            with self.subTest(source=source), self.assertRaisesRegex(ValueError, 'surrogate'):
-                self.engine.note_edit({'source': source, 'expected_sha256': None, 'content': content,})
+            with self.subTest(source=source):
+                with self.assertRaisesRegex(ValueError, 'surrogate'):
+                    self.engine.note_edit({'source': source, 'expected_sha256': None, 'content': content,})
                 self.assertFalse((self.vault / source).exists())
         emoji = self.engine.note_edit({
             'source': 'notes/valid_pair.md', 'expected_sha256': None,
@@ -1229,8 +1231,9 @@ class NoteEditTest(unittest.TestCase):
                  'a.md:stream.md', 'notes//a.md', 'notes/../a.md', 'notes./a.md',
                  'notes /a.md', 'NUL.md', 'notes/COM1/a.md', 'notes/a.txt']
         for source in cases:
-            with self.subTest(source=source), self.assertRaises(ValueError):
-                self.engine.note_read(source)
+            with self.subTest(source=source):
+                with self.assertRaises(ValueError):
+                    self.engine.note_read(source)
                 with self.assertRaises(ValueError):
                     self.engine.note_edit({'source': source, 'expected_sha256': None, 'content': 'x'})
         self.assertEqual(list(self.vault.iterdir()), [])
@@ -1260,8 +1263,9 @@ class NoteEditTest(unittest.TestCase):
         for header in headers:
             raw = ('\ufeff---\r\n' + header + '\r\n---\r\nalpha').encode('utf-8')
             path = self.write(raw=raw)
-            with self.subTest(header=header), self.assertRaises(ValueError):
-                self.engine.note_read('Threads.md')
+            with self.subTest(header=header):
+                with self.assertRaises(ValueError):
+                    self.engine.note_read('Threads.md')
                 with self.assertRaises(ValueError):
                     self.engine.note_edit({'source': 'Threads.md',
                                           'expected_sha256': hashlib.sha256(raw).hexdigest(),
@@ -1716,8 +1720,9 @@ with locked(engine):
                  ('x ' + split, r'surrogate pair U\+D83D U\+DE00 instead of U\+1F600 at character 2'),
                  ('\ude00\ud83d', r'unpaired surrogate U\+DE00 at character 0'))
         for content, message in cases:
-            with self.subTest(content=ascii(content)), self.assertRaisesRegex(Utf8InputError, message):
-                self.engine.note_edit({'source': 'broken.md', 'expected_sha256': None, 'content': content})
+            with self.subTest(content=ascii(content)):
+                with self.assertRaisesRegex(Utf8InputError, message):
+                    self.engine.note_edit({'source': 'broken.md', 'expected_sha256': None, 'content': content})
         # Rejected before the note lock: not even the local lock folder is created.
         self.assertEqual(list(self.vault.iterdir()), [])
 
@@ -1729,8 +1734,9 @@ with locked(engine):
                  ({'old': 'alpha', 'new': '\udced\udca0\udcbd\udced\udcb8\udc80'},
                   r'CESU-8 encoded U\+1F600 .* at character 0 \(undecodable input bytes\)'))
         for edit, message in cases:
-            with self.subTest(edit=ascii(edit)), self.assertRaisesRegex(Utf8InputError, message):
-                self.engine.note_edit(dict(request, edits=[{'old': 'beta', 'new': 'BETA'}, edit]))
+            with self.subTest(edit=ascii(edit)):
+                with self.assertRaisesRegex(Utf8InputError, message):
+                    self.engine.note_edit(dict(request, edits=[{'old': 'beta', 'new': 'BETA'}, edit]))
                 self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
         self.assertFalse((self.vault / LOCAL_DIRECTORY / 'backups').exists())
         # A JSON escape pair is one valid character and is written as standard UTF-8.
@@ -1760,8 +1766,9 @@ with locked(engine):
                  (('notes/a.md', 'body', {'facts': {'k\ud800': 'v'}}), r'metadata\.facts key'),
                  (('notes/a.md', 'body', {'facts': {'k': ['ok', '\ude00']}}), r'metadata\.facts\.k\[1\]'))
         for args, message in cases:
-            with self.subTest(args=ascii(args)), self.assertRaisesRegex(Utf8InputError, message):
-                self.engine.note_create(*args)
+            with self.subTest(args=ascii(args)):
+                with self.assertRaisesRegex(Utf8InputError, message):
+                    self.engine.note_create(*args)
         self.assertEqual((list(self.vault.iterdir()), list(self.state.glob('markdown-journal/*'))), ([], []))
         self.assertEqual(self.engine.note_create('notes/a.md', 'Müşteri \U0001F600')['status'], 'succeeded')
 
@@ -1773,8 +1780,9 @@ with locked(engine):
         before = sorted(item.relative_to(self.vault) for item in self.vault.rglob('*'))
         for refs, message in ((['notes/\udcff.md'], r'evidence_refs\[0\] .* \(undecodable input byte 0xFF\)'),
                               (['Threads.md', 'n/\ud800.md'], r'evidence_refs\[1\] is not valid UTF-8: unpaired surrogate U\+D800')):
-            with self.subTest(refs=ascii(refs)), self.assertRaisesRegex(Utf8InputError, message):
-                self.engine.note_edit(dict(request, evidence_refs=refs))
+            with self.subTest(refs=ascii(refs)):
+                with self.assertRaisesRegex(Utf8InputError, message):
+                    self.engine.note_edit(dict(request, evidence_refs=refs))
                 with self.assertRaisesRegex(Utf8InputError, message):
                     self.engine.note_create('notes/new.md', 'body', evidence_refs=refs)
                 with self.assertRaisesRegex(Utf8InputError, message):
@@ -1831,8 +1839,9 @@ with locked(engine):
             ({'source': 'new.md', 'expected_sha256': None, 'content': 'ok \x003_file.json\n'}, r'content .*NUL'),
             ({'source': 'new-text.md', 'expected_sha256': None, 'text': 'ok \x003_file.json\n'}, r'text .*NUL'),
         ):
-            with self.subTest(req=req), self.assertRaisesRegex(ValueError, pattern):
-                self.engine.note_edit(req)
+            with self.subTest(req=req):
+                with self.assertRaisesRegex(ValueError, pattern):
+                    self.engine.note_edit(req)
         with self.assertRaisesRegex(ValueError, r'text .*NUL'):
             self.engine.note_create('notes/bad-nul.md', 'body \x00 end')
         with self.assertRaisesRegex(ValueError, r'metadata\.title .*NUL'):
@@ -1870,9 +1879,10 @@ with locked(engine):
         from beyin_v3_notes import locked
         cases = [float('nan'), float('inf'), float('-inf'), True, -1, -5.0, '15', None]
         for timeout in cases:
-            with self.subTest(timeout=timeout), self.assertRaises(ValueError):
-                with locked(self.engine, timeout=timeout):
-                    pass
+            with self.subTest(timeout=timeout):
+                with self.assertRaises(ValueError):
+                    with locked(self.engine, timeout=timeout):
+                        pass
 
     def test_crlf_note_edit_adapts_lf_anchors_and_replacements_preserving_bom(self):
         original = b'\xef\xbb\xbf# List\r\n- bread\r\n'
