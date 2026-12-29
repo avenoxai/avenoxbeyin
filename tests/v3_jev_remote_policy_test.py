@@ -436,6 +436,29 @@ class PolicyStatusTest(unittest.TestCase):
         self.assertFalse(gate(records['Notlar/Taslak v2.md']))
         self.assertTrue(gate(records['Kök.md']))
 
+    def test_a_folder_entry_naming_a_link_or_junction_is_missing(self):
+        target, link = self.vault / 'Notlar', self.vault / 'Takma'
+        if os.name == 'nt':
+            import _winapi
+            _winapi.CreateJunction(str(target), str(link))
+            self.addCleanup(link.rmdir)
+        else:
+            try:
+                os.symlink('Notlar', link, target_is_directory=True)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest('symlinks unavailable: ' + str(exc))
+        self.policy({'local_only_folders': ['Takma', 'Notlar', 'Kök.md']})
+        self.cli('sync')
+        self.cli('jev', 'shadow')
+        self.assertEqual(self.cli('jev', 'status')['remote_policy']['missing_folders'], ['Takma', 'Kök.md'])
+        self.assertEqual(self.cli('doctor')['jev']['remote_policy']['missing_folders'], ['Takma', 'Kök.md'])
+        self.policy({'local_only_folders': ['Takma']})
+        self.assertEqual(self.status()['missing_folders'], ['Takma'])
+        store = runtime.MemoryStore(self.root / 'state', self.vault)
+        self.addCleanup(store.close)
+        records = {record['source']: record for record in store._records()}
+        self.assertTrue(advisor.remote_gate(store)(records['Notlar/Taslak v2.md']))
+
 
 if __name__ == '__main__':
     unittest.main()

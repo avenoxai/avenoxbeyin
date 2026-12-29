@@ -279,7 +279,7 @@ def build_report(data, *, as_of=None, trial_home=None, enabled=False, tz=None):
     answer = _recommend(metrics, signals, stalled, links)
     selected = {}
     for item in sorted(lessons, key=lambda x: x["date"], reverse=True):
-        selected.setdefault(item["fact"].casefold(), item)
+        selected.setdefault(item["fact"].replace("İ", "i").casefold(), item)
     return dict(start=start.isoformat(), end=end.isoformat(), trajectory=trajectory, stalled=stalled,
                 patterns=links, memory=dict(metrics=metrics, signals=signals, question=QUESTION, answer=answer),
                 lessons=list(selected.values())[:5], omitted_lessons=max(0, len(selected)-5),

@@ -302,7 +302,7 @@ def _closed_by_body(lines, closed):
     from beyin_v3_compact import DATE
     durum = []
     for line in _unfenced_thread_lines(lines):  # four spaces or a tab: a code example, not task metadata
-        if not (match := re.match(r'(?i) {0,3}\**(status|durum)\**:\**\s*(\S.*)', line)):
+        if not (match := re.match(r'(?i) {0,3}\**(status|durum)\**:\**\s*(.*)', line)):
             continue
         if match[1].lower() == 'status':
             if _status_word({'status': match[2]}) in closed:

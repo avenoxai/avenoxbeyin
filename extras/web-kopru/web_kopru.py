@@ -1124,7 +1124,7 @@ def parse_beyin_notu_blocks(
     state_dir: Path | None = None,
     rejected: list[dict[str, str]] | None = None,
 ) -> tuple[list[dict[str, object]], int]:
-    norm = raw_text.replace("\r\n", "\n").replace("\r", "\n")
+    norm = "\n".join(raw_text.splitlines())  # an editor may paste U+2028 for a new line
     block_re = re.compile(r"\\?\[BEYIN-NOTU\\?\](.*?)\\?\[/BEYIN-NOTU\\?\]", re.DOTALL | re.IGNORECASE)
     notes: list[dict[str, object]] = []
     redacted_total = 0

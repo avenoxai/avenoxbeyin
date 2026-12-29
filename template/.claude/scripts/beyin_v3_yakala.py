@@ -1313,7 +1313,8 @@ def _capture(vault, folder, existing, url, text, files, why, app, title, tool, c
         kept = _stored_list(meta.get('ek_urller')), _stored_list(meta.get('ek_urller_yerel'))
         previous = kept[0] + kept[1]
         public, local = _extra_urls(url, previous + public + local, stored=True)
-        aliases = _other_addresses(given, [meta['url']] + public + local)
+        # A new timestamp or anchor on the primary link matters on recapture too.
+        aliases = _other_addresses([url] + given, [meta['url']] + public + local)
         if aliases:
             addition += '\n\n' + SAME_PAGE + ':\n\n' + _bullets(aliases)
         # A hand-edited link can change category. Leave unchanged lists and user annotations intact.
@@ -2875,6 +2876,8 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
             results.append({'id': card['id'], 'durum': 'hata',
                             'not': 'Kart artik normal bir dosya degil ya da okunamadi; islenmedi.'})
             continue
+        if not card_ids and meta.get('durum') not in (card['meta']['durum'], *AGENT_CARD_BUSY):
+            continue  # another session finished it while earlier cards were extracted
         card = dict(card, meta=meta, body=body)
         raw_write = None
         if meta.get('durum') in AGENT_CARD_BUSY:
@@ -14474,7 +14477,8 @@ def _item_file(item):
     A folder, or a full path to a file that is not there, is refused: stored as text it would be
     reported as captured while the vault holds only its path.
     """
-    address = re.fullmatch(r'file://(?:localhost)?(/(?!/)\S*)', item, re.I)  # what a browser shows for a local file
+    # What a browser shows for a local file, also at a page of it (#page=8).
+    address = re.fullmatch(r'file://(?:localhost)?(/(?!/)[^\s?#]*)\S*', item, re.I)
     if address:
         from urllib.request import url2pathname
         item = url2pathname(address[1])
@@ -14488,7 +14492,7 @@ def _item_file(item):
         raise ValueError('Klasor yakalanmaz; icindeki dosyalari sec: ' + item +
                          ('' if path.is_absolute() else ' (metin olarak kaydetmek icin --metin kullan)'))
     # `/compact` and `/model v1.5` are text: a path has an extension, or is one word in a folder that is there.
-    if path.is_absolute() and '\n' not in item and (
+    if address or path.is_absolute() and '\n' not in item and (
             re.fullmatch(r'\.[0-9]*[A-Za-z][A-Za-z0-9]{0,9}', path.suffix) or
             not re.search(r'\s', path.name) and path.parent != path.parent.parent and os.path.isdir(path.parent)):
         raise ValueError('Dosya ya da klasor bulunamadi: ' + item + ' (metin olarak kaydetmek icin --metin kullan)')
@@ -14510,9 +14514,8 @@ def _add_items(vault, args, state):
             else:
                 texts.append(item)
     text = '\n'.join(filter(None, [args.metin] + texts))
-    # The first link goes along with the others: on an existing card its own `t=` or `#` part is noted too.
     return capture(vault, url=url, text=text, files=files, why=args.neden, title=args.baslik, tool=args.arac,
-                   state=state, extra_urls=[url] + links if url else ())
+                   state=state, extra_urls=links)
 
 
 def _send_to_refused(message):

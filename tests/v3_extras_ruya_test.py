@@ -371,6 +371,36 @@ class RuyaPackTest(RuyaCase):
         self.close(second)
         self.assertEqual(self.summary(since=None)["oturum"], 0)
 
+    def test_hidden_late_reply_does_not_create_an_empty_review_note(self):
+        folder = self.projects / KASA
+        write_rows(folder, "cccccccc3333", [row("user", "2026-02-01T11:00:00Z", "Toplantı ne zaman?")])
+        self.close(self.summary())
+        before = tree(self.ruya)
+        write_rows(folder, "cccccccc3333", [row("assistant", "2026-02-01T11:05:00Z", "Salı günü.")])
+
+        info = self.summary("--cevap-sinir", "0", since=None)
+        self.assertEqual((info["oturum"], info["not"]), (0, None))
+        self.assertNotIn("## Oturum", Path(info["yol"]).read_text(encoding="utf-8"))
+        self.assertEqual(tree(self.ruya), before)
+        self.close(info, "--temizle")
+
+        visible = self.summary(since=None)
+        self.assertEqual(visible["oturum"], 1)
+        self.assertIn("ASISTAN: Salı günü.", Path(visible["yol"]).read_text(encoding="utf-8"))
+
+    def test_hidden_late_reply_does_not_inflate_the_visible_session_count(self):
+        folder = self.projects / KASA
+        write_session(folder, "cccccccc3333", "Yeni bir soru.", hour=11)
+        info = self.summary("--cevap-sinir", "0", since="2026-02-01T10:00:00Z")
+        text = Path(info["yol"]).read_text(encoding="utf-8")
+        self.assertEqual(info["oturum"], 1)
+        self.assertTrue(Path(info["not"]).is_file())
+        self.assertNotIn("## Oturum aaaaaaaa", text)
+        self.assertIn("## Oturum cccccccc", text)
+        self.assertIn("KULLANICI: Yeni bir soru.", text)
+        self.assertNotIn("ASISTAN:", text)
+        self.assertEqual(self.close(info)["iz"]["zaman"], "2026-02-01T11:00:30Z")
+
     def test_same_day_rerun_keeps_the_earlier_note(self):
         first = self.summary()
         Path(first["not"]).write_text("ILK INCELEME", encoding="utf-8")

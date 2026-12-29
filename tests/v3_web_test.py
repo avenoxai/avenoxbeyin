@@ -284,6 +284,40 @@ class WebGuardTest(WebFixture):
         self.assertFalse(self.server.idle_expired())
 
 
+class InventoryTimerTest(WebCase):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.object(Path, 'home', return_value=self.root))
+        self.system = self.enterContext(patch('beyin_v3_web_inventory.os', wraps=os))
+        self.system.environ = {'SystemRoot': str(self.root)}
+        self.runtime = self.enterContext(patch('beyin_v3_web_inventory.sys'))
+        self.enterContext(patch('beyin_v3_web_inventory.scheduled.doctor', return_value={'status': 'ok'}))
+
+    def timer_names(self, platform, os_name):
+        self.runtime.platform = platform
+        self.system.name = os_name
+        rows = inventory(self.vault, self.state)['kategoriler']['Zamanlanmış işler']
+        return [row['ad'] for row in rows if row['grup'] == 'Zamanlayıcı tanımları']
+
+    def test_windows_lists_tasks_with_dots_in_their_names(self):
+        folder = self.root / 'System32/Tasks'
+        folder.mkdir(parents=True)
+        for name in ('Rapor', 'Rapor 09.30', 'Yedekleme v2.1'):
+            (folder / name).write_text('<Task/>', encoding='utf-8')
+        (folder / 'Ekip.1').mkdir()
+        self.assertEqual(self.timer_names('win32', 'nt'), ['Rapor', 'Rapor 09.30', 'Yedekleme v2.1'])
+
+    def test_macos_and_linux_still_require_the_timer_extension(self):
+        for platform, relative, expected in (('darwin', 'Library/LaunchAgents', 'rapor.plist'),
+                                             ('linux', '.config/systemd/user', 'rapor.timer')):
+            with self.subTest(platform=platform):
+                folder = self.root / relative
+                folder.mkdir(parents=True)
+                for name in ('rapor', 'rapor.plist', 'rapor.timer', 'rapor.service'):
+                    (folder / name).write_text('Fixture text', encoding='utf-8')
+                self.assertEqual(self.timer_names(platform, 'posix'), [expected])
+
+
 class InventoryTest(WebFixture):
     def seed(self):
         self.client = self.root / 'client'
@@ -783,6 +817,22 @@ class WebReadOnlyTest(WebFixture):
 
 
 class WebSnippetTest(unittest.TestCase):
+    def test_full_date_takes_precedence_over_an_earlier_year_match(self):
+        text = '2026-02-10: Ön görüşme. ' + 'Görüşme notları. ' * 30 + '2026-04-15: Teslim günü.'
+        snippet = web._snippet(text, '2026-04-15')
+        self.assertIn('2026-04-15: Teslim günü.', snippet)
+        self.assertNotIn('2026-02-10', snippet)
+
+    def test_full_turkish_phrase_takes_precedence_over_an_earlier_word_match(self):
+        text = 'Sergi açılışı ertelendi. ' + 'Etkinlik bilgileri. ' * 30 + 'Şube açılışı cuma günü.'
+        snippet = web._snippet(text, 'sube acilisi')
+        self.assertIn('Şube açılışı cuma günü.', snippet)
+        self.assertNotIn('Sergi açılışı', snippet)
+
+    def test_missing_phrase_still_uses_the_longest_matching_word(self):
+        text = 'Şube bilgileri. ' + 'Etkinlik notları. ' * 30 + 'Sergi açılışı cuma günü.'
+        self.assertEqual(web._snippet(text, 'sube acilisi'), web._snippet(text, 'acilisi'))
+
     def test_late_match_keeps_the_whole_text_when_it_fits(self):
         for count in (10, 23):
             with self.subTest(count=count):
@@ -810,6 +860,19 @@ class WebAssetTest(unittest.TestCase):
 
     def test_csrf_value_is_escaped_into_the_page(self):
         self.assertIn('content="a&quot;b"', ui.index_page('a"b', False))
+
+    def test_task_creation_only_clears_the_unchanged_draft(self):
+        handler = ui.APP_JS.split('async function gorevOlustur(event) {', 1)[1].split('\n  }', 1)[0]
+        before, after = handler.split("await api('/api/gorev', veri);", 1)
+        success = after.split('} catch', 1)[0]
+        for field in ('baslik', 'aciklama'):
+            with self.subTest(field=field):
+                self.assertIn(f'{field}: form.{field}.value', before)
+                self.assertEqual(success.count(f"form.{field}.value = '';"), 1)
+        self.assertRegex(success, (
+            r'if\s*\(form\.baslik\.value === veri\.baslik\s*&&\s*'
+            r'form\.aciklama\.value === veri\.aciklama\)\s*\{\s*'
+            r"form\.baslik\.value = '';\s*form\.aciklama\.value = '';\s*\}"))
 
     def test_hidden_elements_stay_hidden_whatever_their_display_rule(self):
         self.assertRegex(ui.APP_CSS, r'\[hidden\]\s*\{\s*display:\s*none\s*!important')

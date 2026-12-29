@@ -7,6 +7,30 @@ from unittest.mock import patch
 
 from v3_yakala_helpers import NO_TOOLS, YakalaCase, offline_completeness, yakala
 
+class RecaptureAddressTest(YakalaCase):
+    def test_popup_keeps_the_selected_timestamp_on_an_existing_video_card(self):
+        first = 'https://youtu.be/aaaaaaaaaaa?t=60'
+        second = 'https://www.youtube.com/watch?v=aaaaaaaaaaa&t=900'
+        saved = yakala.capture(self.vault, url=first)
+        sources = yakala.windows_sources({'url': second}, '', fresh=False)
+        again = yakala.capture(self.vault, **yakala._source_arguments(sources), why='İkinci bölüm')
+        self.assertEqual(again['id'], saved['id'])
+        card = yakala.find_card(self.vault, saved['id'])
+        self.assertEqual(card['meta']['url'], first)
+        self.assertNotIn('ek_urller', card['meta'])
+        self.assertIn('- ' + second, card['body'].splitlines())
+
+    def test_text_link_keeps_sheet_tab_without_duplicating_it_as_an_extra(self):
+        sheet = 'https://docs.google.com/spreadsheets/d/example/edit'
+        first = yakala.capture(self.vault, text=sheet + '#gid=0')
+        tab, other = sheet + '#gid=77', 'https://example.org/reference'
+        again = yakala.capture(self.vault, text=tab, extra_urls=[other])
+        self.assertEqual(again['id'], first['id'])
+        card = yakala.find_card(self.vault, first['id'])
+        self.assertEqual(card['meta']['ek_urller'], [other])
+        self.assertEqual(card['body'].splitlines().count('- ' + tab), 1)
+
+
 class LocalExtraLinkTest(YakalaCase):
     """#486: a local or private extra address never cancels the capture; it keeps the card private."""
 

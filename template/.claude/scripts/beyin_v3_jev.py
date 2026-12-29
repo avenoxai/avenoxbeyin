@@ -16,7 +16,7 @@ import time
 from beyin_v3_jev_client import names_file, write_file
 import beyin_v3_jev_client as client
 from beyin_v3_secrets import redact
-from beyin_v3 import (MemoryStore, PackedContext, _scope_folder_exists, _scope_key, _scope_path, _status_allowed,
+from beyin_v3 import (MemoryStore, PackedContext, _scope_key, _scope_path, _status_allowed,
                       effective_visibility, normalize_privacy_metadata, pack_context, pack_widened)
 
 
@@ -342,8 +342,7 @@ def remote_policy_status(vault_root):
 
     named = {name: kinds(name) for name in policy['local_only_files']}
     return dict(status='ok', **policy,
-                missing_folders=[folder for folder in policy['local_only_folders']
-                                 if not _scope_folder_exists(vault_root, folder, _policy_key)],
+                missing_folders=[folder for folder in policy['local_only_folders'] if 'folder' not in kinds(folder)],
                 missing_files=[name for name in policy['local_only_files'] if 'file' not in named[name]],
                 files_naming_folders=[name for name in policy['local_only_files'] if named[name] == {'folder'}])
 
