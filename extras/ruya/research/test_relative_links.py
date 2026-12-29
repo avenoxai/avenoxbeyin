@@ -39,6 +39,13 @@ class RelativeLinks(VaultFixture):
         self.assertEqual(self.linked_paths("Sera/Yeni Plan.md"), {"Sera/Gun/Odak.md"})
         self.assertEqual(self.linked_paths("Bostan/Yeni Plan.md"), set())
 
+    def test_exact_folder_beats_a_suffix_but_two_exact_paths_stay_ambiguous(self):
+        self.note("Sera/Odak.md", "# Odak\n\n[[Program/Saat]] ve [[Program/Plan]] kayıtları.")
+        for path in ("Program/Saat", "Arsiv/Program/Saat", "Program/Plan", "Sera/Program/Plan"):
+            self.note(path + ".md", "# Kayıt\n\nProgram güncellendi.")
+        self.corpus.refresh()
+        self.assertEqual(self.linked_paths("Sera/Odak.md"), {"Program/Saat.md"})
+
     def test_missing_relative_target_does_not_fall_back_to_a_distant_basename(self):
         self.note("Sera/Gun/Odak.md", "# Odak\n\nTakvim kaydı.\n\n[plan](../Plan.md)")
         self.note("Bostan/Plan.md", "# Program\n\nSulama akşam yapılacak.")
