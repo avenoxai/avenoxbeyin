@@ -775,6 +775,9 @@ def manage(vault_root, action, workspace_id=None, name=None, kind=None, descript
            rules=None, source=None, dry_run=False, include_archived=False):
     """Dispatcher for beyin.py workspace actions."""
     vault_root = Path(vault_root)
+    if source and action in ("list", "inspect", "archive", "unarchive"):
+        raise ValueError(f"workspace {action} --source ile sınırlanamaz. "
+                         "Bu seçenek create, plan, provision, connect ve disconnect için geçerlidir.")
     if action == "list":
         workspaces = list_workspaces(vault_root, include_archived=include_archived, kind=kind)
         return {"status": "ok", "action": "list", "workspaces": workspaces, "count": len(workspaces)}
