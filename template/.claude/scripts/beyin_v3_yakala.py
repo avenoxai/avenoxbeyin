@@ -1302,7 +1302,7 @@ def _capture(vault, folder, existing, url, text, files, why, app, title, tool, c
             raise ValueError('Dosya yolu tam olmali: ' + str(source))
     if not (url or text or files):
         raise ValueError('Yakalanacak bir sey yok: URL, metin ya da dosya ver.')
-    folder.mkdir(parents=True, exist_ok=True)
+    _confined_folder(vault, folder)
     stamp = now()
     card = _matching_card(existing, url) if url else None
     if card:
@@ -2996,6 +2996,7 @@ def finish(vault, card_id, sources=(), summary=None, state=None):
     vault = Path(vault).resolve()
     with _WindowsCommitLock(vault):
         card = find_card(vault, card_id, state)
+        _confined_folder(vault, card['path'].parent)
         if card['meta'].get('durum') in AGENT_CARD_BUSY:
             raise ValueError('Ajan karti ayirdi; once is durumunu incele ve ajan-serbest kullan.')
         meta, body = dict(card['meta']), card['body'].rstrip()
@@ -10071,6 +10072,7 @@ def _agent_update_card(vault, job, status, reason='', **fields):
 
 def _agent_queue_job(vault, state, card, job):
     """Record the prepared job, hand it the card, then mark it queued; a crash between leaves 'preparing'."""
+    _confined_folder(vault, card['path'].parent)
     _agent_save_job(vault, state, job)
     meta = dict(card['meta'])
     meta.update(durum='ajanda', ajan=job['client'], ajan_isi=job['id'], ajan_oturum=job['session_id'],
@@ -10124,6 +10126,7 @@ def enqueue_agent(vault, state, card_id, request, delivery_id=None, *, music=Non
             raise ValueError('Bu kart icin bir is zaten sirada veya calisiyor; yeni not kartta saklandi.')
         with _WindowsCommitLock(vault):
             card = find_card(vault, card_id, state)
+            _confined_folder(vault, card['path'].parent)
             if card['meta'].get('durum') == 'ajanda':
                 raise ValueError('Kartta tamamlanmamis ajan isi var; once ajan-devam veya kart durumunu incele.')
             job_id = str(uuid.uuid4())
@@ -13851,6 +13854,7 @@ def release_agent_card(vault, state, card_id):
             raise ValueError('Is hala aktif; once ajan-devam ile durumu incele. Calisan kart serbest birakilamaz.')
         with _WindowsCommitLock(vault):
             card = find_card(vault, card_id, state)
+            _confined_folder(vault, card['path'].parent)
             if card['meta'].get('durum') == 'ajanda':
                 raise ValueError('Kartta sonucu bilinmeyen is var; ajan-devam ile kurtarmayi calistir.')
             if card['meta'].get('durum') not in ('onay-bekliyor', 'hata'):
