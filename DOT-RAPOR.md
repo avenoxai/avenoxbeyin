@@ -50,3 +50,13 @@ Linux Python 3.12.16, yalnız sentetik durum dosyası ve yerel sahte API. Exact 
 **#3929:** Bozuk günlük kaydının paneli kapattığını yakaladığın için teşekkürler. Düzeltmeni doğruladım ve çok büyük tam sayı için de küçük bir koruma ekledim.
 
 Toplam 97 karar, 43 kabul (41 main, 2 bu dal), 54 bırak.
+
+## 29 Aralık 16:00 UTC kontrolü
+
+Main değişmedi: 93e6e304561c8ff8d096506f74d6b9269a30ff8b. Yeni açık PR yok. #3861 aynı head ile açık; #3929 birleşmeden kapatıldı. Repo sahibi [kararında](https://github.com/avenoxai/avenoxbeyin/pull/3929#issuecomment-8191207009) testin hatayı gösterdiğini, ancak bu günlüğü yalnız Beyin'in güncel saatle yazdığını ve gerçek kullanımda bu değerin ancak elle değişiklikle ortaya çıkacağını belirtti. Gerçek kullanıcı etkisi gösterilmediği için kabul geri çekildi; dar sentetik durum için ek kod alınmamalı. Tamamlayıcı commit de bu geri çekmenin parçasıdır.
+
+#3929: bırak (katkıcı head 64c469ec8d0efe388c52d869a734d4d86d904556). Önceki test sonucu değişmedi, ürünün önceliği doğrultusunda karar değişti. Katkıcıya yeni taslak: Bozuk kayıt davranışını ayrıntılı gösterdiğin için teşekkürler. Günlük normal kullanımda bu değeri üretmediği için şimdilik kodu küçük tutalım.
+
+Dot/ekler-5 artık rapor arşividir; geçmişinde geri çekilen #3929 ve tamamlayıcı commit var, bütünü main'e merge etmeyin. #3861 kendi PR'ı üzerinden Echo tarafından ayrı değerlendirilebilir. Yeni uygun PR gelirse güncel main'den temiz dot/ekler-6 açılır; yeni iş yokken dal açılmaz. Diğer önceki bıraklar aynı head'de açık. Yeni test/ürün kodu yok.
+
+Toplam 97 karar, 42 kabul (41 main, 1 açık), 55 bırak.
