@@ -531,6 +531,9 @@ def _tool_args(req, budgets):
     if not doc:
         return None, "empty_doc_id", f"{name} için doc_id gerekli."
     args = {"doc_id": doc}
+    if name == "related" and limit > 0:
+        # Preserve ToolsRead's default for unspecified (zero) limits.
+        args["limit"] = min(limit, 30)
     if name == "read":
         count = min(limit if limit > 0 else 500, budgets["max_read_limit"])
         args.update(start=max(0, req["start"]), limit=count, offset=max(0, req["offset"]))
