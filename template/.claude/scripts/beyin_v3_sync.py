@@ -1443,14 +1443,14 @@ class SyncEngine:
             raise ValueError('source missing')
         return path
 
-    def _scan_path(self, relative):
+    def _scan_path(self, relative, redirected=None):
         path = self._relative_path(relative)
         if os.name != 'posix' and not path.is_relative_to(self.root):
             raise ValueError('source outside vault')
         # All parents, also those above the vault: a link put there changes the real path.
         parent = os.path.dirname(path)
         while (above := os.path.dirname(parent)) != parent:
-            if _path_redirected(parent):
+            if _path_redirected(parent) if redirected is None else redirected(parent):
                 break
             parent = above
         else:
@@ -1637,13 +1637,21 @@ class SyncEngine:
         duplicate = set()
         source_ids = {}
         unreadable = self.unreadable_sources = set()
+        redirect_cache = {}
+
+        def is_redirected(path):
+            key = os.path.normcase(os.fspath(path))
+            if key not in redirect_cache:
+                redirect_cache[key] = _path_redirected(path)
+            return redirect_cache[key]
+
         # Recognize edited views by proven path or file identity, never by their editable header.
         view_paths = self.receipt_view_sources = set(receipt_views)
         self.discovered_receipt_views = {}
         view_identities = set(alias_identities)
         for relative in view_paths:
             with suppress(ValueError, OSError):
-                _, resolved = self._scan_path(relative)
+                _, resolved = self._scan_path(relative, redirected=is_redirected)
                 view_identities.add(self._source_identity(resolved))
         self.copy_candidates = []
         excluded, self.index_exclusions = index_exclusions(self.state, self.root)
@@ -1675,7 +1683,7 @@ class SyncEngine:
             siblings = {key(name): name for key in (dir_key, str.casefold) for name in files}
             relative_directory = None
             plain_folder = files and cache is not None and not cache.full and not any(
-                _path_redirected(parent) for parent in (Path(directory), *Path(directory).parents))
+                is_redirected(parent) for parent in (Path(directory), *Path(directory).parents))
             for name in sorted(files):
                 if scan_skips_file(name):
                     continue
@@ -1714,7 +1722,7 @@ class SyncEngine:
                         if row and row[5]:
                             id = cache.lookup_file(relative, os.path.join(directory, name), view_identities)
                     if id is None:
-                        path, resolved = self._scan_path(relative)
+                        path, resolved = self._scan_path(relative, redirected=is_redirected)
                         if (relative in view_paths or
                                 (view_identities and self._source_identity(resolved) in view_identities)):
                             view_paths.add(relative)  # retain proven aliases for historical cleanup
@@ -2169,7 +2177,13 @@ class SyncEngine:
             if gate is None:  # A worker already has the switches for this drain.
                 from beyin_v3_preferences import receipt_gate_enabled
                 gate = receipt_gate_enabled(self.root)
-            desired_views = {} if not gate or layout_issue else projections.receipt_view_plan(self, db, receipt_warnings)
+            receipt_events = None
+            if gate and not layout_issue:
+                # Read once per sync; _scan_receipts already finished, so the table stays fixed below.
+                receipt_events = [json.loads(payload) for _, payload in db.execute('SELECT id, payload FROM receipts ORDER BY id')]
+                desired_views = projections.receipt_view_plan(self, db, receipt_warnings, events=receipt_events)
+            else:
+                desired_views = {}
             view_paths = set(desired_views)
             # Edited stale views stay excluded even when no receipt produces them now; an unexpected
             # tracking path is never authority to hide an ordinary note.
@@ -2309,7 +2323,7 @@ class SyncEngine:
             _record_unreadable_sources(self, db)
             if gate and not index_only and not layout_issue:
                 # Use this scan’s privacy decisions when rendering the planned views.
-                rendered = _receipt_view_contents(self, db)
+                rendered = _receipt_view_contents(self, db, events=receipt_events, redirected={})
                 desired_views = {path: rendered.get(path, content) for path, content in desired_views.items()}
             view_issues = []
             if gate:
