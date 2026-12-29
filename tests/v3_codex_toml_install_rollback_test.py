@@ -73,6 +73,22 @@ class CodexTomlInstallRollbackTest(unittest.TestCase):
             reverted = cfg.read_text(encoding='utf-8')
             self.assertEqual(tomllib.loads(reverted), {'features': {'other': True, 'extra': 1}})
 
+    def test_hooks_true_in_other_table_does_not_mask_features_hooks_false(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            vault, state = root / 'vault', root / 'state'
+            vault.mkdir()
+            installer.install(vault, state)
+            cfg = vault / '.codex/config.toml'
+            edited = '[features]\nhooks = false\n\n[other]\nhooks = true\n'
+            cfg.write_text(edited, encoding='utf-8')
+            with self.assertRaises(ValueError):
+                installer.install(vault, state)
+            self.assertEqual(cfg.read_text(encoding='utf-8'), edited)
+            result = installer.install(vault, state, uninstall=True, restore_changed=True)
+            self.assertEqual(result['status'], 'uninstalled')
+            self.assertEqual(cfg.read_text(encoding='utf-8'), edited)
+
     def test_negative_control_inline_features_table_still_refused(self):
         inline = 'features = { other = true }\n'
         with self.assertRaises(ValueError):
