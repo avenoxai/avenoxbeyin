@@ -55,6 +55,26 @@ def decrypt(module, root, path, previous, raw):
     module.sifre_dogrula(root, path, previous, parts)
     return module.sifre_ac(root, parts), parts[4]
 
+class MessageLineEndingsTest(unittest.TestCase):
+    def setUp(self):
+        self.module = load("hivemind_line_endings", SCRIPT)
+        self.addCleanup(atexit.unregister, self.module.hooksuz_kaldir)
+
+    def test_a_draft_preserves_lines_ending_in_carriage_return(self):
+        text = "Birinci madde\rİkinci madde\r\rSon bölüm"
+        expected = "Birinci madde\nİkinci madde\n\nSon bölüm"
+        with tempfile.TemporaryDirectory() as tmp:
+            hive = Path(tmp)
+            draft, body, removed = self.module.taslak_olustur(hive, text.encode("utf-8"), "plan")
+            self.assertEqual((body, removed), (expected, 0))
+            saved = self.module.taslak_oku(hive / self.module.TASLAKLAR / (draft + ".json"), draft)
+            self.assertEqual(saved, ("mesaj", expected, "plan", None))
+
+    def test_mixed_line_endings_preserve_blank_lines_and_control_count(self):
+        raw = "---\r\nbaslik: plan\r\n---\r\n\r\nbir\riki\r\n\r\nüç\ndört\u2028beş\x0caltı\x00son"
+        self.assertEqual(self.module.duz_govde(raw.encode("utf-8")),
+                         ("bir\niki\n\nüç\ndört\nbeş\naltıson", 1, "plan"))
+
 class KeyInputFeedbackTest(unittest.TestCase):
     def test_rejected_input_explains_the_last_attempt_without_echoing_it(self):
         module, options = load("hivemind_input", SCRIPT), mock.Mock(pano=False, dosya=None)
