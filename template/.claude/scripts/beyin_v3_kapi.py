@@ -61,6 +61,10 @@ _real = os.path.realpath
 _I_FOLD = str.maketrans({'İ': 'i', 'I': 'i', 'ı': 'i'})
 
 
+def _target(path):
+    return os.path.expanduser(os.fspath(path)) if path is not None else os.getcwd()
+
+
 def _nfc(text):
     return unicodedata.normalize('NFC', text)
 
@@ -430,7 +434,7 @@ def project_block(vault, state, link):
 
 
 def folder_context(vault, state, target=None):
-    folder = _real(target if target is not None else os.getcwd())
+    folder = _real(_target(target))
     owner_guard(vault, state)
     links, problem = _read_registry(state, vault)
     if problem:
@@ -605,7 +609,7 @@ def _covers(outer, inner):
 def link(vault, state, target=None, name=None, confirm=ask_window):
     """Confirm a new grant locally. A path cannot inherit the previous project’s history."""
     vault, state = Path(vault), Path(state)
-    folder = _real(target if target is not None else os.getcwd())
+    folder = _real(_target(target))
     if not os.path.isdir(folder):
         raise KapiError('missing', 'Klasör bulunamadı: ' + folder)
     root = _project_root(folder)
@@ -706,7 +710,7 @@ def link(vault, state, target=None, name=None, confirm=ask_window):
 
 def unlink(state, target=None, vault=None):
     """Remove the covering grant. For a missing folder accept only the exact recorded path."""
-    raw = os.fspath(target) if target is not None else os.getcwd()
+    raw = _target(target)
     folder = _real(raw)
 
     def change(current):
@@ -807,7 +811,7 @@ def status(vault, state, target=None, everything=False):
     links, problem = _read_registry(state, vault)
     if _other_installed_vault(record.get('vault'), vault):
         links, problem = [], 'other_vault'
-    folder = _real(target if target is not None else os.getcwd())
+    folder = _real(_target(target))
     rows = []
     for entry in links if everything else ():
         current = fs_id(entry['root'])
