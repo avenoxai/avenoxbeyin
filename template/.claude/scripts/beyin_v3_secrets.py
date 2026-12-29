@@ -1503,6 +1503,7 @@ def _redact_secrets(text, literals, preserve_status, collect=None, *, prepared=N
         result, matches = _restore_original(result, basic_spans, collect)
         count += matches
     literal_probe = basic if not basic_spans else None
+    literal_spans = []
     for literal in literals:
         normalized = _without_format(literal, kept=kept)
         if (len(normalized) >= 4 and '[REDACTED]' not in normalized
@@ -1510,18 +1511,17 @@ def _redact_secrets(text, literals, preserve_status, collect=None, *, prepared=N
             if literal_probe is None:
                 literal_probe = _prepare(result, kept)
             # The literal as written too: its last letter may stand before a mark in the text.
-            pattern = re.compile(re.escape(normalized) + '|' + re.escape(literal))
-            result, matches = _redact(result, (pattern,), collect=collect, prepared=literal_probe)
+            pattern = re.compile(re.escape(literal) + '|' + re.escape(normalized))
+            for reading, positions in _readings(result, literal_probe):
+                for match in pattern.finditer(reading):
+                    literal_spans.append((*_span_bounds(positions, match.start(), match.end()), '[REDACTED]'))
         else:
             # Unsafe normalized values must retain only their original exact match.
-            matches = result.count(literal)
-            if matches:
-                if collect is not None:
-                    collect([(m.start(), m.end(), '[REDACTED]')
-                             for m in re.finditer(re.escape(literal), result)])
-                result = result.replace(literal, '[REDACTED]')
-        if matches:
-            literal_probe = None
+            for match in re.finditer(re.escape(literal), result):
+                literal_spans.append((match.start(), match.end(), '[REDACTED]'))
+    if literal_spans:
+        result, matches = _restore_original(result, literal_spans, collect)
+        literal_probe = None
         count += matches
     if not late:
         return result, count
