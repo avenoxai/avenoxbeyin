@@ -1245,6 +1245,27 @@ class PrivacyAliasAgentOutputTest(unittest.TestCase):
         self.assertEqual({w['source'] for w in shown['warnings'] if 'source' in w}, {*copies[3:]})
         self.assertNotIn('Doktor Randevusu', (self.vault / 'notes/MOC.md').read_text(encoding='utf-8'))
 
+    def test_uppercase_conflict_stamp_on_older_copy_of_private_note_is_also_hidden(self):
+        private_copies = (
+            'notes/Terapi.SYNC-CONFLICT-20261104-101010-ABCDEF1.md',
+            'notes/Terapi_Conflict-20261104-101010.md',
+        )
+        open_copy = 'notes/open.SYNC-CONFLICT-20261104-101010-ABCDEF1.md'
+        for name in (*private_copies, open_copy):
+            (self.vault / name).write_text('Zirkon.\n', encoding='utf-8', newline='\n')
+        (self.vault / 'notes/Terapi.md').write_text('---\nvisibility: private\n---\nZirkon.\n',
+                                                    encoding='utf-8', newline='\n')
+        warnings = json.loads(self.cli('sync').stdout)['warnings']
+        self.assertLessEqual({*private_copies, open_copy}, {w['source'] for w in warnings})
+        agent, _ = beyin_v3.agent_sync_warnings(warnings)
+        self.assertEqual({w['source'] for w in agent if 'source' in w}, {open_copy})
+        for args in (('context', 'Zirkon'), ('recap',), ('doctor',)):
+            with self.subTest(command=args[0]):
+                proc = self.cli(*args)
+                self.assertNotIn('Terapi', proc.stdout + proc.stderr)
+        shown = json.loads(self.cli('context', 'Zirkon').stdout)['source_sync']
+        self.assertEqual({w['source'] for w in shown['warnings'] if 'source' in w}, {open_copy})
+
     def test_only_sync_names_a_private_note_refused_for_another_reason(self):
         held = {
             'notes/Bosanma Davasi.md': '---\nvisibility: private\nproject: [a, b]\n---\nZirkon.\n'.encode(),
