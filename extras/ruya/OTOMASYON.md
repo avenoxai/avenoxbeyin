@@ -85,6 +85,10 @@ Kullanıcının açık yanıtı bir uygulama talimatı değilse `close KART not 
 
 Değerlendirme dosyasındaki `decisions` ve `outcomes` olayları sayar. Aynı kartı önce bekletip sonra kabul etmek iki olaydır. `latest_card_decisions` ve `latest_card_outcomes` her kart için yalnız son kaydı sayar. `archived_feedback` önceki sürüm ve taslaklara verilen yanıtları kartlardan ayırır.
 
+`delivery.outcome_coverage`, ilk hafta raporunda son kararı `uygula`, `düzenle` veya `duzenle` olan kartları birer kez sayar (`action_cards`). Raporun kesim anına kadar en az bir sonuç bildirilen kart sayısı `with_outcome`, kalan sayı `pending` alanındadır. `ratio`, sonuç bildirilen kartların toplam karar kartlarına oranıdır. Örneğin dört karttan ikisine sonuç girildiyse oran 0,5 olur. Uygulama veya düzenleme kararı yoksa oran `null` olur.
+
+`belirsiz` dahil her sonuç bildirimi sayılır. Bu oran ne kadar geri bildirim toplandığını gösterir. Bir işlemin yapıldığını veya fayda sağladığını tek başına kanıtlamaz. Bu bölümde yalnız toplamlar ve oran yer alır.
+
 ## Durdurma ve geri dönüş
 
 Önce zamanlayıcılarınızı durdurun. Araştırma için trial, dönemler için private altına boş DUR dosyası koyun. Başlamış çağrı tamamlanabilir. İzinleri kapatın. Kasa dışındaki kaynak dizininden `upgrade.py KASA --rollback` ile önce planı okuyun, sonra --apply ekleyin. Özgün yedekler satır sonları açısından birbirinden farklıysa otomatik geri dönüş durur. Bu durumda yükseltmede bildirilen yedeği kontrol edin. Geri dönüş özgün beceri dosyalarını getirir, kararları, raporları veya yönetim sayfalarını silmez. Merkezi dışlamayan eski araştırma işçisini bu sayfalar dururken yeniden çalıştırmayın. Eski özel kurulumu olanlar dışlama düzeltmesini korumalıdır.
