@@ -750,6 +750,7 @@ class AyristirTest(WebKopruCase):
         cut = "[BEYIN-NOTU]\ntarih: 2026-12-24\nbaslik: Yarım\nozet: Cevap burada kesil"
         for text, count, left_out in (
             (good + cut, 1, ["unclosed_block"]),
+            ("[BEYIN-NOTU]\n[/BEYIN-NOTU]\n" + good, 1, ["unreadable_block"]),
             (cut.replace("[BEYIN-NOTU]", r"\[BEYIN-NOTU\]"), 0, ["unclosed_block"]),
             # The spellings that a closed block may have, cut short.
             ("[BEYIN-NOTU]\n**Tarih:** 2026-12-24\n**Özet:** Cevap burada kesil", 0, ["unclosed_block"]),
@@ -819,6 +820,16 @@ class AyristirTest(WebKopruCase):
         for block in ("TARİH: 2026-12-25\n" + head + "- Bir\n", head + "- Bir\nproje: B\n",
                       bullets + "- Bir\n- tarih: 2026-12-25\n- proje: Depo\n- ozet:\n- Raf\n"):
             self.assertEqual(self.notes(block), [], block)
+
+    def test_turkish_fields_survive_unicode_line_and_paragraph_separators(self):
+        lines = ("Tarih: 2026-12-24", "Proje: Sera", "Tür: karar", "Başlık: Vana seçimi", "Özet:",
+                 "- İki teklif alındı", "- Fiyatlar karşılaştırıldı", "Kararlar:", "- B teklifi seçildi")
+        names = ("tarih", "proje", "tur", "baslik", "ozet", "kararlar")
+        want = ("2026-12-24", "Sera", "karar", "Vana seçimi", ["İki teklif alındı", "Fiyatlar karşılaştırıldı"],
+                ["B teklifi seçildi"])
+        for separator in ("\n", "\u2028", "\u2029"):
+            with self.subTest(separator=repr(separator)):
+                self.assertEqual(self.fields(separator.join(lines), *names), [want])
 
     def test_field_names_written_in_turkish_or_bold_are_read(self):
         names = ("tarih", "proje", "tur", "baslik", "ozet", "kararlar", "sonraki_adim", "ilgili_not")
