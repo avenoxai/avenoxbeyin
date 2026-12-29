@@ -251,6 +251,17 @@ class NoteEditTest(unittest.TestCase):
         self.note_edit_cli(source, (encrypt + '\n', ''), (badges, badges + '\n' + archive))
         self.assertNotIn(archive, self.rule_counts())
 
+    def test_rewording_after_a_heading_edit_keeps_the_repeat_count(self):
+        source = 'companion/Kurallar.md'
+        old = '- Haftalık raporu cuma günü ekibe gönder.'
+        new = old.replace('cuma', 'pazartesi')
+        self.write(source, ('# Plan\n' + old + '\n').encode())
+        self.counted_once(source, old)
+        result = self.note_edit_cli(source, ('# Plan', '# Ekip'),
+                                    ('# Ekip\n' + old, '# Ekip\n' + new))
+        self.assertEqual(result['status'], 'written')
+        self.assertEqual(self.rule_counts(), {new: 2})
+
     def test_a_rule_replaced_in_the_same_edit_hands_its_count_to_the_new_wording(self):
         # The old line replaced by the new one inside one edit is the explicit evidence; the
         # count moves and does not grow.
