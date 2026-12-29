@@ -358,9 +358,9 @@ def _grows_by_design(relative, text):
 
 
 def _excluded(relative, companions):
-    from beyin_v3_source_paths import scan_skips_file  # AGENTS.md and the like are no notes
+    from beyin_v3_source_paths import scan_skips_file, stamped_copy  # AGENTS.md and the like are no notes
     *folders, name = _nfc(relative).replace('\\', '/').split('/')
-    return (scan_skips_file(name) or name in companions or
+    return (scan_skips_file(name) or stamped_copy(name) or name in companions or
             SKILL_OR_INDEX.search(name) or
             any(part in CAP_EXCLUDED_DIRS or part in companions or _archive(part) or
                 SKILL_OR_INDEX.search(part) or part in CODE_DIRS or part.startswith('.') or
@@ -735,6 +735,7 @@ def closed_tasks(vault, days=30, limit=20, now=None, state=None):
     A report, not a move. A private task is counted (`closed_private_count`), never named.
     """
     from beyin_v3 import CLOSED_TASK_STATUSES, _status_word
+    from beyin_v3_source_paths import stamped_copy
     from beyin_v3_sync import parse
     vault = Path(vault).resolve()
     now = time.time() if now is None else now
@@ -746,7 +747,7 @@ def closed_tasks(vault, days=30, limit=20, now=None, state=None):
     skipped = _index_excluded(state, vault)
     for path in _markdown_files(folder):
         source = path.relative_to(vault).as_posix()
-        if skipped(source):
+        if skipped(source) or stamped_copy(path.name):
             continue
         try:
             modified = path.stat().st_mtime

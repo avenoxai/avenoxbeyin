@@ -371,6 +371,7 @@ def _index_excluded_predicate(state: Path | None, vault: Path):
 
 def scan_audit_candidates(vault: Path, state: Path | None = None) -> list[dict]:
     """Scan eligible notes; an unreadable file or folder is an error, not a shorter list."""
+    from beyin_v3_source_paths import stamped_copy
     vault = Path(vault).resolve()
     candidates = []
     is_index_excluded = _index_excluded_predicate(state, vault)
@@ -387,7 +388,7 @@ def scan_audit_candidates(vault: Path, state: Path | None = None) -> list[dict]:
             # A hidden .note is skipped like the cap scan skips it.
             if not f.lower().endswith('.md') or f.startswith('.'):
                 continue
-            if fold(f) in SYSTEM_EXCLUDED_FILES:
+            if fold(f) in SYSTEM_EXCLUDED_FILES or stamped_copy(f):  # sync reports a conflict copy
                 continue
 
             full_path = root_path / f

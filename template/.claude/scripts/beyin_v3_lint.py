@@ -13,7 +13,7 @@ import unicodedata
 import urllib.parse
 
 from beyin_v3_index import dir_key, turkish_order
-from beyin_v3_source_paths import EXCLUDED_DIRS as EXCLUDED_DIR_NAMES, EXCLUDED_FILES as EXCLUDED_FILE_NAMES
+from beyin_v3_source_paths import EXCLUDED_DIRS as EXCLUDED_DIR_NAMES, EXCLUDED_FILES as EXCLUDED_FILE_NAMES, stamped_copy
 try:
     from beyin_v3_files import write_file
 except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
@@ -329,8 +329,8 @@ def build_vault_index(vault_root):
             if not full_path.is_symlink():
                 (withheld_attachments if _withheld_path(rel_path) else attachments)[_norm_key(f)].append(rel_path)
             continue
-        if f.casefold() in EXCLUDED_FILE_NAMES:
-            # Never read here, but a link to an existing AGENTS.md or Codex.md is not broken.
+        if f.casefold() in EXCLUDED_FILE_NAMES or stamped_copy(f):
+            # Never read here, but a link to an existing AGENTS.md, Codex.md or conflict copy is not broken.
             if full_path.is_file() and not full_path.is_symlink():
                 withheld_paths.append(rel_path)
             continue

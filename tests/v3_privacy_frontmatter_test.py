@@ -1,10 +1,12 @@
 """Privacy frontmatter casing and alias handling tests (#963)."""
 from contextlib import closing
 import json
+import os
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unicodedata
 import unittest
 from pathlib import Path
@@ -1215,6 +1217,32 @@ class PrivacyAliasAgentOutputTest(unittest.TestCase):
         shown = json.loads(self.cli('context', 'Zirkon').stdout)['source_sync']
         self.assertEqual({w['source'] for w in shown['warnings'] if 'source' in w}, {*named})
         self.assertEqual(shown['warning_count'], 7)
+
+    def test_a_conflict_copy_older_than_the_private_mark_is_not_named_either(self):
+        text = '# Doktor Randevusu\n\nZirkon seans, [[Yok Boyle]] nafaka velayet avukat takvim.\n'
+        copies = [f'notes/{note}{stamp}.md' for note in ('Doktor Randevusu', 'open')
+                  for stamp in (' (Ali-PC conflicted copy 2026-11-04)', '.sync-conflict-20261104-101010-ABCDEF1',
+                                '_conflict-20261104-101010')]
+        for name in copies:
+            (self.vault / name).write_text(text if 'Doktor' in name else 'Zirkon.\n', encoding='utf-8', newline='\n')
+        (self.vault / 'notes/Doktor Randevusu.md').write_text('---\nvisibility: private\n---\n' + text, encoding='utf-8', newline='\n')
+        (self.vault / 'notes/Taraflar.md').write_text(text.partition('\n')[2], encoding='utf-8', newline='\n')
+        (self.vault / 'tasks').mkdir()
+        task = self.vault / 'tasks/Doktor Randevusu_conflict-20261104-101010.md'
+        task.write_text('---\nkind: task\nstatus: done\n---\nZirkon.\n', encoding='utf-8', newline='\n')
+        os.utime(task, (time.time() - 60 * 86400,) * 2)  # doctor lists tasks closed a month ago
+        (self.vault / 'tasks/Doktor Randevusu.md').write_text(
+            '---\nid: dr\nkind: task\nstatus: done\nowner: ben\nvisibility: private\n---\nZirkon.\n', encoding='utf-8', newline='\n')
+        self.assertLessEqual({*copies}, {w['source'] for w in json.loads(self.cli('sync').stdout)['warnings']})
+        self.cli('preferences', '--word-cap-warning', 'on', '--max-words', '10')
+        self.cli('moc', '--folder', 'notes')
+        for args in (('context', 'Zirkon'), ('recap',), ('history', 'yok'), ('doctor',), ('lint',), ('audit',)):
+            with self.subTest(command=args[0]):
+                proc = self.cli(*args)
+                self.assertNotIn('Doktor Randevusu', proc.stdout + proc.stderr)
+        shown = json.loads(self.cli('context', 'Zirkon').stdout)['source_sync']
+        self.assertEqual({w['source'] for w in shown['warnings'] if 'source' in w}, {*copies[3:]})
+        self.assertNotIn('Doktor Randevusu', (self.vault / 'notes/MOC.md').read_text(encoding='utf-8'))
 
     def test_only_sync_names_a_private_note_refused_for_another_reason(self):
         held = {
