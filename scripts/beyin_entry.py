@@ -857,12 +857,13 @@ def main(argv=None):
         if leading in _ENTRY_COMMANDS:
             argv = rest
             if '--state' in given:
-                # These commands bypass cli.main and must also work during an interrupted update.
-                cli = load_cli(directory)
-                if cli._foreign_windows_drive_state(given['--state']):
+                # These commands bypass cli.main and must also work during an interrupted update, beside the CLI of any release.
+                import os
+                import re
+                if os.name != 'nt' and re.match(r'(?:[A-Za-z]:|\\|%\w+%(?:$|[\\/]))', given['--state']):
                     raise ValueError('--state cannot be a Windows drive or network path on POSIX. Pass a local --state path.')
-                state = state.expanduser().resolve()
-                if cli.state_inside_vault(state, vault):
+                cli, state = load_cli(directory), state.expanduser().resolve()
+                if getattr(cli, 'state_inside_vault', lambda state, vault: vault in (state, *state.parents))(state, vault):
                     raise ValueError('--state must be outside the vault')
                 own = own_state()
                 if (command == 'bagla' or rest[:2] == ['kapi', 'kur']) and state != own.resolve():
