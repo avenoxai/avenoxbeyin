@@ -11422,7 +11422,7 @@ def _agent_safe_note(vault, path, job=None, *, state=None, store_cache=None, lis
         raise ValueError('Note is missing or is not a regular file.')
     # A harmless-looking alias (a Windows 8.3 name, `ſecrets/` on a case-insensitive volume) must not open a
     # sensitive folder. Windows resolve expands it, POSIX can keep it, so the names on disk are judged too.
-    canonical = list(target.resolve().relative_to(Path(vault).resolve()).parts)
+    canonical = parts if listed else list(target.resolve().relative_to(Path(vault).resolve()).parts)
     resolved = requested if canonical == parts else check_names(canonical)
     if not listed:
         entries = _agent_disk_parts(vault, canonical)

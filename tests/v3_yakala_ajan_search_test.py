@@ -1,3 +1,4 @@
+from pathlib import Path
 from unittest.mock import patch
 
 from v3_yakala_helpers import YakalaCase, yakala
@@ -76,3 +77,13 @@ class AgentTurkishSearchTest(YakalaCase):
             yakala._agent_dispatch_tool(self.vault, self.state, job['id'], 'read_note', {'path': 'not.md'})
         with self.assertRaises(ValueError):
             yakala._agent_note_search(self.vault, 'Normal konu', self.state)
+
+    def test_search_skips_redundant_path_resolve_for_listed_walk(self):
+        for rel in ('a.md', 'sub/b.md', 'sub/c.md'):
+            p = self.vault / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text('Zirkon notu.\n', encoding='utf-8')
+        with patch.object(Path, 'resolve', autospec=True, side_effect=Path.resolve) as resolved:
+            found = yakala._agent_note_search(self.vault, 'Zirkon', self.state)
+        self.assertEqual(len(found['matches']), 3)
+        self.assertLessEqual(resolved.call_count, 7)
