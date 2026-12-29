@@ -184,6 +184,9 @@ class RehberTest(unittest.TestCase):
         self.assertNotIn('mevcut metin', note.read_text(encoding='utf-8'))
         # The second message of a longer job left the card of the first one behind in 3 of 6 sessions.
         self.assertIn('bu oturumda kart yazdıysan değişikliği o karta da işle', self.guide.SECTIONS['kucuk'][1])
+        # A rule is kept in Kurallar.md: named as a lesson too, Stop asked for a knowledge note and the answer came twice.
+        rule = re.search(r'Kurallar\.md.*`(Öğrenilen: [^`]+)`', self.guide.SECTIONS['kucuk'][1])[1]
+        self.assertEqual(load_script(SCRIPTS / 'beyin_v3_learning.py').receipt_learning(rule), ('none', ()))
         # Larger work is sent to the full steps, a deliberate choice of this section.
         self.assertIn('`rehber kapanis`', guide)
 
