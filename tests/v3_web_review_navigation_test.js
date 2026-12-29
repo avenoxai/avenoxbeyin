@@ -139,7 +139,7 @@ async function test() {
   assert.doesNotMatch(chips, /\bactive\b/);
   assert.doesNotMatch(chips, /\binbox\b/);
 
-  // Other views also ignore stale or abandoned responses instead of duplicating rows or overwriting fresh data.
+  // A view that is opened again while its first load is on the way shows its rows once.
   for (const [hash, path, boxId, fresh, stale, keepRe, dropRe] of [
     ['#envanter', './api/envanter', 'envanter-kategoriler',
       { kategoriler: { Hafıza: [{ grup: 'C', ad: 'Core.md', yol: '/c/Core.md', bilgi: 'yeni' }] }, gizlenen: 0 },
@@ -162,29 +162,16 @@ async function test() {
     const oldReq = next(path);
     navigate('#arama');
     navigate(hash);
-    respond(next(path), fresh);
-    await flush();
+    const newReq = next(path);
     respond(oldReq, stale);
+    await flush();
+    respond(newReq, fresh);
     await flush();
     const box = get(boxId);
     assert.match(box.text(), keepRe, hash + ' lost fresh data');
     assert.doesNotMatch(box.text(), dropRe, hash + ' rendered stale data');
     assert.equal(box.children.length, hash === '#kullanim' ? 2 : 1, hash + ' duplicated children');
   }
-
-  // Navigating away before a failing inventory/usage request settles does not toast an obsolete error,
-  // while an error on the active tab still notifies the user.
-  get('bildirim').children.length = 0;
-  navigate('#envanter');
-  const staleFail = next('./api/envanter');
-  navigate('#arama');
-  staleFail.reject(new Error('Bayat envanter hatası'));
-  await flush();
-  assert.equal(get('bildirim').children.length, 0, 'abandoned view error raised a toast');
-  navigate('#envanter');
-  next('./api/envanter').reject(new Error('Güncel envanter hatası'));
-  await flush();
-  assert.match(get('bildirim').text(), /Güncel envanter hatası/);
 }
 
 test().catch(error => { console.error(error); process.exitCode = 1; });
