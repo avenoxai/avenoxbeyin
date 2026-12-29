@@ -2,6 +2,31 @@ import unittest
 
 from v3_hatirla_test import WindowCase, hatirla
 
+class ChangedResultTest(WindowCase):
+    def copy(self, vault, state, result):
+        if result['id'] == 'eski':
+            raise hatirla.Changed()
+        return super().copy(vault, state, result)
+
+    def test_enter_after_changed_warning_can_search_again_without_editing(self):
+        def script(w):
+            self.finish(w)
+            self.answers['karar'] = ['eski']
+            self.ask(w, 'karar')
+            self.finish(w)
+            self.answers['karar'] = ['yeni']
+            w.key('<Return>')
+            self.assertIn('yeniden ara', self.status(w))
+            w.key('<Return>')
+            self.assertEqual(len(self.pending), 1)
+            self.finish(w)
+            self.assertEqual(self.asked, ['karar', 'karar'])
+            self.assertEqual(self.copied, [])
+            w.key('<Return>')
+            self.assertEqual(self.copied, ['yeni'])
+        self.run_window(script)
+
+
 class InFlightQueryTest(WindowCase):
     def change_query(self, w):
         self.finish(w)  # the first index refresh
