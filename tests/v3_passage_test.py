@@ -53,6 +53,20 @@ class Vault(unittest.TestCase):
         (self.store.state_dir / passage.CONFIG_NAME).write_text(json.dumps(values), encoding='utf-8')
 
 
+class CaseSpanTest(unittest.TestCase):
+    def test_original_offsets_and_number_boundaries(self):
+        prefix = "I\u0307s\u0327 " * 150 + "X2026/481 2026/4810 2026/481B "
+        for spelling in ("2026 / 481", "2026_481", "2026-481"):
+            text = prefix + spelling + " Cuma"
+            span = passage.case_span(text, "dosya 2026/481")
+            self.assertEqual(text[slice(*span)], spelling)
+
+    def test_dates_other_identifiers_and_ambiguous_requests_keep_normal_centering(self):
+        for query in ("2026/12", "2026/2027", "2026-12-03", "E.42/13", "2026/481 ve 2026/512"):
+            self.assertIsNone(passage.case_span(query, query), query)
+        self.assertIsNone(passage.case_span("Dosya 2026/512", "2026/481"))
+
+
 class SplitTest(unittest.TestCase):
     def test_spans_are_verbatim_and_heading_aware(self):
         text = '# Başlık\r\n\r\nİlk paragraf.\r\n#etiket satırı\r\n\r\n## Alt\n```python\n# yorum\n\nx = 1\n```\n\nSon.\n'
