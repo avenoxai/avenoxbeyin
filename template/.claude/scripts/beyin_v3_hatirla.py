@@ -880,9 +880,6 @@ def window(vault, state, ui, graphical=False):
         try:
             done = copy(vault, state, result)
         except Changed:
-            # A refresh started before the refusal must not restore the stale selection.
-            asked['number'] += 1
-            found['query'] = None
             clear('Not bulunduktan sonra değişti; yeniden ara.', P['accent'])
             return 'break'
         except Exception as exc:
