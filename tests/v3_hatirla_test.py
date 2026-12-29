@@ -677,6 +677,21 @@ class WindowCallbackTest(WindowCase):
         entry = json.loads(hatirla.log_path(self.state).read_text(encoding='utf-8'))
         self.assertEqual(entry['eylem'], hatirla.COPIED)
 
+    def test_failed_copy_is_retryable_and_incomplete_logging_is_still_a_copy(self):
+        def script(w):
+            self.finish(w)
+            self.ask(w, 'karar')
+            self.finish(w)
+            w.key('<Return>')
+            self.assertIn('Kopyalanmadı', self.status(w))
+            w.key('<Return>')
+            self.assertIn('Panoda', self.status(w))
+            w.key('<KP_Enter>')
+
+        with patch.object(self, 'copy', side_effect=[OSError('meşgul'), {'kayit_hatasi': 'hata'}]) as release:
+            self.run_window(script)
+        self.assertEqual(release.call_count, 2)
+
     def test_exit_by_click_or_escape(self):
         def close(w):
             if self.windows:
