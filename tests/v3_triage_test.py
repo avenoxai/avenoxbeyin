@@ -320,6 +320,12 @@ class TaskExampleTest(TriageCase):
             with self.subTest(body=body):
                 self.assertEqual(self.scan('# Tadilat\n' + body + '\n')['open_count'], 0)
 
+    def test_completed_subsection_under_a_status_heading_is_not_the_task_status(self):
+        for heading in ('Tamamlandı:', '**Tamamlandı:**', '**Bitti**:', 'Bitti：'):
+            with self.subTest(heading=heading):
+                body = '# Tadilat\nDurum:\n' + heading + '\n- Banyo\n**Bekleyen:**\n- Mutfak\n'
+                self.assertOpen(self.scan(body), 'Tadilat')
+
     def test_a_status_section_is_not_closed_by_a_later_unrelated_marker(self):
         for value in ('- Fayans bekleniyor', '#### Bitti', '    Bitti', '> Bitti', 'Bitti sanıldı'):
             body = '# Tadilat\n**Durum:**\n' + value + '\nDurum: Kapandı\n'

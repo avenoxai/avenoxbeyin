@@ -316,7 +316,8 @@ def _closed_by_body(lines, closed):
             pending = False
             # A bare value can finish its label. A heading, list, quote or code
             # example keeps a section open even when a different section closed.
-            if re.match(r' {4}|\s*\t| {0,3}(?:[#>|]|[-*+]\s|\d+[.)]\s)', line):
+            if (line.rstrip(' \t*_').endswith((':', '：'))
+                    or re.match(r' {4}|\s*\t| {0,3}(?:[#>|]|[-*+]\s|\d+[.)]\s)', line)):
                 durum.append(False)
                 continue
             value = line
