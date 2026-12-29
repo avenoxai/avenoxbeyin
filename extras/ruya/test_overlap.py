@@ -36,6 +36,22 @@ class Overlap(unittest.TestCase):
         self.assertEqual(suggest([self.card, generic, generic], [different]), [])
         self.assertEqual(suggest([], [different, different]), [])
 
+    def test_project_codes_in_titles_match_only_in_full(self):
+        card = dict(target="PROJE1042", reason="Pompa arızası", action="Filtreyi değiştir")
+        same = dict(topic="Proje1042", reason=card["reason"], action=card["action"])
+        different = dict(same, topic="PROJE1043")
+        rows = suggest([card], [different, same])
+        self.assertEqual([(d["right"], d["reason"], d["shared_title"]) for d in rows],
+                         [(1, "same_title", 1)])
+
+    def test_project_code_counts_as_shared_context(self):
+        card = dict(target="Pompa", reason="PROJE1042", action="Debiyi ölç")
+        same = dict(topic="Pompa", reason="Proje1042", action="Contayı değiştir")
+        different = dict(same, reason="PROJE1043")
+        rows = suggest([card], [same, different])
+        self.assertEqual([(d["right"], d["reason"], d["shared_terms"]) for d in rows],
+                         [(0, "same_title", 2)])
+
     def test_context_including_contradiction_needs_human_review(self):
         same = dict(topic="Sera serinletme", reason="Bitki sıcakta kuruyor",
                     action="Fan hızını azalt")
