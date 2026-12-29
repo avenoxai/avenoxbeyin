@@ -217,7 +217,7 @@ def _below_label(lines: list[str], index: int) -> list[str]:
         below = dedent('\n'.join(below)).split('\n')
     items = _following_open_list(below, 0, range(len(below)))
     if items:
-        return [re.sub(r'^\[ \][ \t]+', '', item) for item in items if not re.match(_FINISHED_ITEM, item)]
+        return items
     text = below[0].strip() if below else ''
     return [] if any(other.match(text) for other in (ITEM, CARD_FIELD, RULE, _NOT_A_STEP)) else [text]
 
@@ -266,12 +266,18 @@ def _collect_thread_nexts(vault: Path, state: Path | None) -> tuple[list[dict], 
     def steps(pattern, body):
         lines = body.splitlines()
         for index, line in enumerate(lines):
+            # Do not offer a discarded label again as the last plain bullet.
+            if pattern == _PLAIN_ITEM and (re.match(_NEXT_LINE, line) or re.match(open_line, line)):
+                continue
             match = re.match(pattern, line)
             if not match:
                 continue
             step = match.group(1).strip()
             for step in [step] if step.strip('*') else _below_label(lines, index):
                 step = plain_text(re.sub(r'\*\*(?=\S)(.+?)(?<=\S)\*\*', r'\1', step).strip())
+                step = re.sub(r'^\[ \][ \t]+', '', step)
+                if re.match(_FINISHED_ITEM, step):
+                    continue
                 if step.casefold() not in _PLACEHOLDER_NEXT and not _placeholder(step):
                     yield step
 
