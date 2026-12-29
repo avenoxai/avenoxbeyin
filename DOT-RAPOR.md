@@ -93,4 +93,35 @@ Main aynı. 40 yeni açık PR tarandı; 35 kapsam dışı (test konsolidasyonu #
 
 **#4103:** Yeni Git hata mesajını yakaladığın için sağ ol. Geçici fetch hatası sınırlı yeniden deneniyor, diğer hata normal şekilde gösteriliyor.
 
-Toplam 126 karar, 46 kabul (42 main, 4 bu dal), 80 bırak.
+22:00 turu sonunda 126 karar, 46 kabul (42 main, 4 bu dal), 80 bırak.
+
+
+## 23:00 turu
+
+Main aynı; #4041, #4065, #4089, #4103 açık ve önceki head'lerde. 26 yeni açık PR tarandı; 21 kapsam dışı, 5 ekler. Bu turda yeni kabul yok.
+
+| PR | Karar | Commit | Neden |
+| --- | --- | --- | --- |
+| #4132 | bırak | e380b9e738c84d1cd9b9ba7b8f0c266ea1436f2f | Panel oturum açma belirtecinin eşzamanlı tüketimi, kimlik doğrulama sınırı. Ayrı güvenlik incelemesi gerekli. |
+| #4142 | bırak | 4a784ca8f193861b39b3c81ffdfe35b546a71355 | Windows süreç ağacı sonlandırma ve kill yedeği üç modülde değişiyor. Native işlem temizliği doğrulanmadı. |
+| #4160 | bırak | db373c004ed4d62f4ae15376ba275f2dc897adbb | Kurulum, skill-import ve araştırma döngüsünü zamanla kesiyor; gerçek askıda kalma örneği eksik, geçerli uzun işlem ve yarım kurulum etkisi değerlendirilmeli. |
+| #4164 | bırak | d8205bca650d19987087b8591778e3f1e19bcf6e | Şema yardımcılarının refactor'u. Kullanıcı hatası veya veri kaybı için düzeltme değil. |
+| #4166 | bırak | c033e09e668c3c6514283e5309462f70e710af3d | SQL sorgu sayısı optimizasyonu; gerçek süre etkisi gösterilmemiş, eski/ilişkisiz olayların toplu okunması davranışı değiştirebilir. |
+
+### Testler
+
+Beş PR için yalnız statik değerlendirme; #4132 ve #4142 metadata, diğer üçü kod yaması. Yeni kod/test koşusu yok; mevcut dalın önceki 15/15 sonucu kendi kapsamıyla sınırlıdır. Main'e yazılmadı.
+
+### Katkıcı yanıt taslakları
+
+**#4132:** Oturum belirteci ayrıntısını bildirdiğin için teşekkürler. Kimlik doğrulamasıyla ilgili bu değişikliği ayrı güvenlik incelemesine bıraktım.
+
+**#4142:** Windows'ta süreç temizliğine dikkat ettiğin için sağ ol. Gerçek Windows ortamında süreç ağacının doğru kapandığını doğrulamak gerekiyor.
+
+**#4160:** Bekleyen alt süreçleri düşündüğün için teşekkürler. Kesilen kurulum ve uzun araştırma işlemlerinin durumunu koruyan çözümü ayrı değerlendirelim.
+
+**#4164:** Yinelenen yardımcıları fark ettiğin için sağ ol. Şimdilik işlevsel hata düzeltmelerine öncelik veriyoruz.
+
+**#4166:** Sorgu sayısını ölçtüğün için teşekkürler. Kullanıcı tarafındaki süre etkisini ve eski kayıtların davranışını ayrı görmek isterim.
+
+Toplam 131 karar, 46 kabul (42 main, 4 bu dal), 85 bırak.
