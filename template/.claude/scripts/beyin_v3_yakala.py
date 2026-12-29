@@ -3710,11 +3710,22 @@ WIN_DOCUMENT_BROWSERS = WIN_GECKO | WIN_DOCUMENT_CHROMIUM | {'opera'}
 ADDRESS_TIMEOUT = 1.0  # seconds; a cold first read takes ~0.5 s, a hung browser must not hold the listener longer
 
 
-def _com_call(obj, index, *args, argtypes=(), restype=None):
-    """Call slot `index` of a COM interface's vtable (IUnknown takes 0-2)."""
-    import ctypes
-    vtable = ctypes.cast(ctypes.cast(obj, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.POINTER(ctypes.c_void_p))
-    return ctypes.WINFUNCTYPE(restype or ctypes.HRESULT, ctypes.c_void_p, *argtypes)(vtable[index])(obj, *args)
+def _com_call(obj, slot, *args, result='i'):
+    """Call one slot of a COM interface's vtable (IUnknown takes 0-2); a failed HRESULT ('i') raises OSError.
+
+    An argument is passed as what it is: byref() and None as a pointer, an int as 32 bits, a str as a wide string,
+    a ctypes value or structure as its own type.
+    """
+    import ctypes as C
+    if not obj:
+        raise OSError('NULL COM interface')
+    kinds = {int: C.c_int32, str: C.c_wchar_p, type(None): C.c_void_p, type(C.byref(C.c_int32())): C.c_void_p}
+    types = [kinds.get(type(arg), type(arg)) for arg in args]
+    table = C.cast(obj, C.POINTER(C.POINTER(C.c_void_p))).contents
+    returned = C.WINFUNCTYPE(_c_kinds()[result], C.c_void_p, *types)(table[slot])(obj, *args)
+    if result == 'i' and returned < 0:
+        raise OSError('COM HRESULT 0x%08X' % (returned & 0xffffffff))
+    return returned
 
 
 class _UIAutomation:
@@ -3723,7 +3734,7 @@ class _UIAutomation:
     def __enter__(self):
         import ctypes
         self.C = C = ctypes
-        self.VARIANT, self.client, self.owned = _win_abi_types().VARIANT, None, []
+        self.VARIANT, self.client, self.scope = _win_abi_types().VARIANT, None, _ComScope()
         self.auto, self.ole = _native(C.windll.oleaut32), _native(C.windll.ole32)
         self.started = self.ole.CoInitializeEx(None, 0) >= 0  # MTA; even S_FALSE requires CoUninitialize
         return self
@@ -3731,58 +3742,51 @@ class _UIAutomation:
     def __exit__(self, *_):
         if self.started:
             try:
-                for obj in reversed(self.owned):
-                    if obj:
-                        _com_call(obj, 2)  # Release
+                self.scope.close()
             finally:
                 self.ole.CoUninitialize()
 
-    def _output(self):
-        self.owned.append(self.C.c_void_p())
-        return self.owned[-1]
-
-    def _get(self, obj, slot, *args, argtypes):
+    def _get(self, obj, slot, *args):
         """Call a method whose last argument receives a new interface; null when there is none."""
-        out = self._output()
-        _com_call(obj, slot, *args, self.C.byref(out), argtypes=(*argtypes, self.C.POINTER(self.C.c_void_p)))
+        out = self.scope.out()
+        _com_call(obj, slot, *args, self.C.byref(out))
         return out
 
     def open(self, window):
         from ctypes import wintypes
         if not self.started:
             return None
-        self.client = self._output()
+        self.client = self.scope.out()
         self.C.oledll.ole32.CoCreateInstance(
             self.C.byref(_abi_guid('ff48dba4-60ef-4201-aa87-54103eef594e')), None, 1,
             self.C.byref(_abi_guid('30cbe57d-d9d0-452a-ab13-7ac5ac4825ee')), self.C.byref(self.client))
-        return self._get(self.client, 6, wintypes.HWND(window), argtypes=(wintypes.HWND,))  # ElementFromHandle
+        return self._get(self.client, 6, wintypes.HWND(window))  # ElementFromHandle
 
     def condition(self, ident, value):
         """CreatePropertyCondition: property `ident` equals a text or an integer."""
         kind, held = (8, self.auto.SysAllocString(value)) if isinstance(value, str) else (3, value)  # VT_BSTR, VT_I4
         wanted = self.VARIANT(vt=kind, v1=held)
         try:
-            return self._get(self.client, 23, ident, wanted, argtypes=(self.C.c_int, self.VARIANT))
+            return self._get(self.client, 23, ident, wanted)
         finally:
             self.auto.VariantClear(self.C.byref(wanted))
 
     def first(self, element, condition):
-        return self._get(element, 5, 4, condition, argtypes=(self.C.c_int, self.C.c_void_p))  # FindFirst, descendants
+        return self._get(element, 5, 4, condition)  # FindFirst, descendants
 
     def every(self, element, condition):
-        C = self.C
-        found, count = self._get(element, 6, 4, condition, argtypes=(C.c_int, C.c_void_p)), C.c_int()
+        found, count = self._get(element, 6, 4, condition), self.C.c_int()
         if found:
-            _com_call(found, 3, C.byref(count), argtypes=(C.POINTER(C.c_int),))  # get_Length
+            _com_call(found, 3, self.C.byref(count))  # get_Length
         for index in range(min(count.value, 4000)):
-            item = self._get(found, 4, index, argtypes=(C.c_int,))  # GetElement
+            item = self._get(found, 4, index)  # GetElement
             if item:
                 yield item
 
     def read(self, element, ident, convert):
         value = self.VARIANT()
         try:
-            _com_call(element, 10, ident, self.C.byref(value), argtypes=(self.C.c_int, self.C.POINTER(self.VARIANT)))
+            _com_call(element, 10, ident, self.C.byref(value))
             return convert(value)
         finally:
             self.auto.VariantClear(self.C.byref(value))
@@ -3974,7 +3978,7 @@ def _msaa_document(window):
     def integer(slot):
         value = VARIANT()
         try:
-            hr = _com_call(obj, slot, child, C.byref(value), argtypes=(VARIANT, C.POINTER(VARIANT)))
+            hr = _com_call(obj, slot, child, C.byref(value))
             return int(value.v1 or 0) & 0xffffffff if hr >= 0 and value.vt == 3 else None
         finally:
             auto.VariantClear(C.byref(value))
@@ -3982,7 +3986,7 @@ def _msaa_document(window):
     def text(slot):
         value = C.c_void_p()
         try:
-            hr = _com_call(obj, slot, child, C.byref(value), argtypes=(VARIANT, C.POINTER(C.c_void_p)))
+            hr = _com_call(obj, slot, child, C.byref(value))
             return C.wstring_at(value) if hr >= 0 and value else ''
         finally:
             if value:
@@ -4085,7 +4089,7 @@ class _WindowsMSAA:
     def __init__(self):
         import ctypes as C
         self.C, self.T = C, _win_abi_types()
-        self.owned, self.identities = [], {}
+        self.scope, self.identities = _ComScope(), {}
         self.ole, self.auto, self.access = _native('ole32'), _native('oleaut32'), _native('oleacc')
         self.iid = _abi_guid('618736e0-3c3d-11cf-810c-00aa00389b71')
         self.unknown_iid = _abi_guid('00000000-0000-0000-c000-000000000046')
@@ -4094,32 +4098,20 @@ class _WindowsMSAA:
             raise OSError('msaa-init')
 
     def close(self):
-        for obj in reversed(self.owned):
-            with suppress(Exception):
-                if obj:
-                    _com_call(obj, 2, restype=self.C.c_uint32)  # IUnknown::Release returns ULONG, not HRESULT.
-        self.owned.clear()
+        self.scope.close()
         if self.started >= 0:
             self.ole.CoUninitialize()
             self.started = -1
 
-    def _output(self):
-        obj = self.C.c_void_p()
-        self.owned.append(obj)  # Record before the native call, including partial-output failures.
-        return obj
-
     def _query(self, dispatch, iid=None):
-        C = self.C
-        obj = self._output()
-        hr = _com_call(dispatch, 0, C.byref(iid or self.iid), C.byref(obj),
-                       argtypes=(C.POINTER(self.T.GUID), C.POINTER(C.c_void_p)))
+        obj = self.scope.out()
+        hr = _com_call(dispatch, 0, self.C.byref(iid or self.iid), self.C.byref(obj))
         if hr != 0 or not obj:
             raise OSError('msaa-interface')
         return obj
 
     def root(self, window):
-        C = self.C
-        obj = self._output()
+        C, obj = self.C, self.scope.out()
         hr = self.access.AccessibleObjectFromWindow(window, 0xfffffffc, C.byref(self.iid), C.byref(obj))
         if hr != 0 or not obj:
             raise OSError('msaa-window')
@@ -4137,8 +4129,7 @@ class _WindowsMSAA:
     def integer(self, node, slot):
         C, value = self.C, self.T.VARIANT()
         try:
-            hr = _com_call(node[0], slot, self._child(node[1]), C.byref(value),
-                           argtypes=(self.T.VARIANT, C.POINTER(self.T.VARIANT)))
+            hr = _com_call(node[0], slot, self._child(node[1]), C.byref(value))
             if hr != 0 or value.vt != 3:
                 raise OSError('msaa-integer')
             return int(value.v1 or 0) & 0xffffffff
@@ -4148,8 +4139,7 @@ class _WindowsMSAA:
     def text(self, node, slot):
         C, value = self.C, self.C.c_void_p()
         try:
-            hr = _com_call(node[0], slot, self._child(node[1]), C.byref(value),
-                           argtypes=(self.T.VARIANT, C.POINTER(C.c_void_p)))
+            hr = _com_call(node[0], slot, self._child(node[1]), C.byref(value))
             if hr not in (0, 1):
                 raise OSError('msaa-text')
             length = self.auto.SysStringLen(value) if value else 0
@@ -4164,8 +4154,7 @@ class _WindowsMSAA:
         if node[1]:  # MSAA child IDs are simple elements and cannot have children.
             return []
         C, count = self.C, self.C.c_int32()
-        if _com_call(node[0], 8, C.byref(count), argtypes=(C.POINTER(C.c_int32),)) != 0 \
-                or count.value < 0 or count.value > remaining:
+        if _com_call(node[0], 8, C.byref(count)) != 0 or not 0 <= count.value <= remaining:
             raise ValueError('msaa-tree-limit')
         if not count.value:
             return []
@@ -4189,7 +4178,7 @@ class _WindowsMSAA:
                 self.auto.VariantClear(C.byref(value))  # Also releases each returned IDispatch.
 
     def at_point(self, at):
-        C, child, obj = self.C, self.T.VARIANT(), self._output()
+        C, child, obj = self.C, self.T.VARIANT(), self.scope.out()
         try:
             hr = self.access.AccessibleObjectFromPoint(self.T.POINT(*at), C.byref(obj), C.byref(child))
             if hr != 0 or not obj or child.vt != 3:
@@ -4201,17 +4190,15 @@ class _WindowsMSAA:
     def parent(self, node):
         if node[1]:
             return node[0], 0
-        C, dispatch = self.C, self._output()
-        hr = _com_call(node[0], 7, C.byref(dispatch), argtypes=(C.POINTER(C.c_void_p),))
+        dispatch = self.scope.out()
+        hr = _com_call(node[0], 7, self.C.byref(dispatch))
         if hr != 0 or not dispatch:
             raise OSError('msaa-parent')
         return self._query(dispatch), 0
 
     def rectangle(self, node):
-        C = self.C
-        values = [C.c_int32() for _ in range(4)]
-        if _com_call(node[0], 22, *(C.byref(value) for value in values), self._child(node[1]),
-                     argtypes=(*([C.POINTER(C.c_int32)] * 4), self.T.VARIANT)) != 0:
+        values = [self.C.c_int32() for _ in range(4)]
+        if _com_call(node[0], 22, *map(self.C.byref, values), self._child(node[1])) != 0:
             raise OSError('msaa-rectangle')
         return tuple(value.value for value in values)
 
@@ -5776,13 +5763,13 @@ def _win_resize_png(data, width, height):
             encoder = _abi_guid('557cf406-1a04-11d3-9a73-0000f81ef32e')  # PNG
             if g.GdipSaveImageToStream(bitmap, out, C.byref(encoder), None):
                 return None
-            size, seek = C.c_uint64(), (C.c_int64, C.c_uint32, C.POINTER(C.c_uint64))  # IStream: 5 Seek, 3 Read
-            if _abi_call(out, 5, seek, (0, 2, C.byref(size))) or not 0 < size.value <= IMAGE_LIMIT:  # 2 = from the end
+            size, start = C.c_uint64(), C.c_int64(0)  # IStream: 5 Seek, 3 Read
+            if _com_call(out, 5, start, 2, C.byref(size)) or not 0 < size.value <= IMAGE_LIMIT:  # 2 = from the end
                 return None
-            if _abi_call(out, 5, seek, (0, 0, None)):
+            if _com_call(out, 5, start, 0, None):
                 return None
             buffer, got = C.create_string_buffer(size.value), C.c_uint32()
-            _abi_call(out, 3, (vp, C.c_uint32, C.POINTER(C.c_uint32)), (buffer, size.value, C.byref(got)))
+            _com_call(out, 3, C.byref(buffer), size.value, C.byref(got))
             return buffer.raw if got.value == size.value else None
         except (AttributeError, OSError, ValueError):
             return None
@@ -7565,18 +7552,6 @@ def _win_abi_types():
                            MAPPED=_structure(pData='P', RowPitch='I', DepthPitch='I'), POINT=_structure(x='i', y='i'))
 
 
-def _abi_call(obj, slot, types=(), args=(), result='hr'):
-    import ctypes as C
-    if not obj:
-        raise OSError('NULL COM interface')
-    restype = C.c_int32 if result == 'hr' else (C.c_uint32 if result == 'ulong' else None)
-    table = C.cast(obj, C.POINTER(C.POINTER(C.c_void_p))).contents
-    returned = C.WINFUNCTYPE(restype, C.c_void_p, *types)(table[slot])(obj, *args)
-    if result == 'hr' and returned < 0:
-        raise OSError('COM HRESULT 0x%08X' % (returned & 0xffffffff))
-    return returned
-
-
 def _abi_guid(text):
     import uuid
     return _win_abi_types().GUID.from_buffer_copy(uuid.UUID(text).bytes_le)
@@ -7585,8 +7560,7 @@ def _abi_guid(text):
 def _abi_query(obj, iid):
     import ctypes as C
     out = C.c_void_p()
-    guid = _abi_guid(iid)
-    _abi_call(obj, 0, (C.c_void_p, C.POINTER(C.c_void_p)), (C.byref(guid), C.byref(out)))
+    _com_call(obj, 0, C.byref(_abi_guid(iid)), C.byref(out))
     if not out:
         raise OSError('NULL QueryInterface result')
     return out
@@ -7617,14 +7591,14 @@ class _ComScope:
                 if closable:
                     closer = _abi_query(obj, WGC_IIDS['IClosable'])
                     try:
-                        _abi_call(closer, WGC_SLOTS['Close'])
+                        _com_call(closer, WGC_SLOTS['Close'])
                     finally:
-                        _abi_call(closer, 2, result='ulong')
+                        _com_call(closer, 2, result='I')
             except OSError:
                 pass  # one failed Close must not skip any remaining Release
             finally:
                 try:
-                    _abi_call(obj, 2, result='ulong')
+                    _com_call(obj, 2, result='I')  # Release returns the count, not an HRESULT
                 except OSError:
                     pass
 
@@ -7677,13 +7651,12 @@ class _WGCSession:
         import ctypes as C
         self.types = T = _win_abi_types()
         self.combase, D = _native('combase'), _native('d3d11')
-        void, out = C.c_void_p, C.POINTER(C.c_void_p)
         try:
             self._check(self.combase.RoInitialize(1))  # RO_INIT_MULTITHREADED, including S_FALSE
             self.started = True
             supported = self._factory('Windows.Graphics.Capture.GraphicsCaptureSession', 'IGraphicsCaptureSessionStatics')
             available = C.c_ubyte()
-            _abi_call(supported, WGC_SLOTS['IsSupported'], (C.POINTER(C.c_ubyte),), (C.byref(available),))
+            _com_call(supported, WGC_SLOTS['IsSupported'], C.byref(available))
             if not available.value:
                 raise OSError('WGC unsupported')
             self.device, self.context = self.scope.out(), self.scope.out()
@@ -7697,20 +7670,18 @@ class _WGCSession:
             interop = self._factory('Windows.Graphics.Capture.GraphicsCaptureItem', 'IGraphicsCaptureItemInterop')
             self.item = self.scope.out()
             iid = _abi_guid(WGC_IIDS['IGraphicsCaptureItem'])
-            _abi_call(interop, WGC_SLOTS['CreateForWindow'], (void, C.POINTER(T.GUID), out),
-                      (self.hwnd, C.byref(iid), C.byref(self.item)))
+            _com_call(interop, WGC_SLOTS['CreateForWindow'], C.c_void_p(self.hwnd), C.byref(iid), C.byref(self.item))
             size = T.SIZE()
-            _abi_call(self.item, WGC_SLOTS['ItemSize'], (C.POINTER(T.SIZE),), (C.byref(size),))
+            _com_call(self.item, WGC_SLOTS['ItemSize'], C.byref(size))
             if size.width <= 0 or size.height <= 0 or size.width * size.height > IMAGE_PIXEL_LIMIT:
                 raise ValueError('WGC pencere boyutu desteklenmiyor.')
             factory = self._factory('Windows.Graphics.Capture.Direct3D11CaptureFramePool', 'IDirect3D11CaptureFramePoolStatics2')
             self.pool = self.scope.out(True)
             # B8G8R8A8UIntNormalized = DXGI_FORMAT_B8G8R8A8_UNORM (87), two buffers.
-            _abi_call(factory, WGC_SLOTS['CreateFreeThreaded'], (void, C.c_int32, C.c_int32, T.SIZE, out),
-                      (self.rt_device, 87, 2, size, C.byref(self.pool)))
+            _com_call(factory, WGC_SLOTS['CreateFreeThreaded'], self.rt_device, 87, 2, size, C.byref(self.pool))
             self.session = self.scope.out(True)
-            _abi_call(self.pool, WGC_SLOTS['CreateCaptureSession'], (void, out), (self.item, C.byref(self.session)))
-            _abi_call(self.session, WGC_SLOTS['StartCapture'])
+            _com_call(self.pool, WGC_SLOTS['CreateCaptureSession'], self.item, C.byref(self.session))
+            _com_call(self.session, WGC_SLOTS['StartCapture'])
             return self
         except BaseException:
             self.close()
@@ -7719,41 +7690,39 @@ class _WGCSession:
     def capture(self, timeout):
         import ctypes as C
         import struct
-        T, void, out = self.types, C.c_void_p, C.POINTER(C.c_void_p)
+        T = self.types
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             with _ComScope() as frame_scope:
                 frame = frame_scope.out(True)
-                _abi_call(self.pool, WGC_SLOTS['TryGetNextFrame'], (out,), (C.byref(frame),))
+                _com_call(self.pool, WGC_SLOTS['TryGetNextFrame'], C.byref(frame))
                 if not frame:
                     time.sleep(0.01)
                     continue
                 size = T.SIZE()
-                _abi_call(frame, WGC_SLOTS['ContentSize'], (C.POINTER(T.SIZE),), (C.byref(size),))
+                _com_call(frame, WGC_SLOTS['ContentSize'], C.byref(size))
                 surface = frame_scope.out()
-                _abi_call(frame, WGC_SLOTS['Surface'], (out,), (C.byref(surface),))
+                _com_call(frame, WGC_SLOTS['Surface'], C.byref(surface))
                 access = frame_scope.own(_abi_query(surface, WGC_IIDS['IDirect3DDxgiInterfaceAccess']))
                 texture = frame_scope.out()
                 iid = _abi_guid(WGC_IIDS['ID3D11Texture2D'])
-                _abi_call(access, WGC_SLOTS['GetInterface'], (C.POINTER(T.GUID), out), (C.byref(iid), C.byref(texture)))
+                _com_call(access, WGC_SLOTS['GetInterface'], C.byref(iid), C.byref(texture))
                 desc = T.TEXTURE()
-                _abi_call(texture, WGC_SLOTS['GetDesc'], (C.POINTER(T.TEXTURE),), (C.byref(desc),), result='void')
+                _com_call(texture, WGC_SLOTS['GetDesc'], C.byref(desc), result='v')
                 if (desc.Format != 87 or desc.MipLevels != 1 or desc.ArraySize != 1 or desc.SampleDesc.Count != 1
                         or not 0 < size.width <= desc.Width or not 0 < size.height <= desc.Height
                         or desc.Width * desc.Height > IMAGE_PIXEL_LIMIT):
                     return None  # resized/malformed/HDR-incompatible surface: never read outside it
                 desc.Usage, desc.BindFlags, desc.CPUAccessFlags, desc.MiscFlags = 3, 0, 0x20000, 0
                 staging = frame_scope.out()
-                _abi_call(self.device, WGC_SLOTS['CreateTexture2D'], (C.POINTER(T.TEXTURE), void, out),
-                          (C.byref(desc), None, C.byref(staging)))
-                _abi_call(self.context, WGC_SLOTS['CopyResource'], (void, void), (staging, texture), result='void')
+                _com_call(self.device, WGC_SLOTS['CreateTexture2D'], C.byref(desc), None, C.byref(staging))
+                _com_call(self.context, WGC_SLOTS['CopyResource'], staging, texture, result='v')
                 mapped = T.MAPPED()
-                _abi_call(self.context, WGC_SLOTS['Map'], (void, C.c_uint32, C.c_uint32, C.c_uint32, C.POINTER(T.MAPPED)),
-                          (staging, 0, 1, 0, C.byref(mapped)))  # D3D11_MAP_READ; parent enforces the hard deadline
+                _com_call(self.context, WGC_SLOTS['Map'], staging, 0, 1, 0, C.byref(mapped))  # D3D11_MAP_READ; parent enforces the hard deadline
                 try:
                     pixels = _mapped_rows(mapped.pData, mapped.RowPitch, size.width, size.height, desc.Width, desc.Height)
                 finally:
-                    _abi_call(self.context, WGC_SLOTS['Unmap'], (void, C.c_uint32), (staging, 0), result='void')
+                    _com_call(self.context, WGC_SLOTS['Unmap'], staging, 0, result='v')
                 header = struct.pack('<IiiHHIIiiII', 40, size.width, -size.height, 1, 32, 0, len(pixels), 0, 0, 0, 0)
                 return dib_to_png(header + pixels)
         return None
@@ -10973,10 +10942,6 @@ def _agent_write_toast_shortcut(path, target, arguments, working_directory):
     PropVariantClear must not free that Python-owned buffer.
     """
     import ctypes as C
-    text = C.c_wchar_p
-
-    def guid(value):
-        return C.byref(_abi_guid(value))
     property_key = _structure(fmtid=_win_abi_types().GUID, pid='I')
     prop_variant = _structure(vt='H', reserved='3H', text='P', rest='P')  # `text` starts a union of two pointers
     ole = _native('ole32')
@@ -10986,23 +10951,23 @@ def _agent_write_toast_shortcut(path, target, arguments, working_directory):
     try:
         with _ComScope() as owned:
             link = owned.out()
-            created = ole.CoCreateInstance(guid('00021401-0000-0000-c000-000000000046'), None, 1,
-                                           guid('000214f9-0000-0000-c000-000000000046'), C.byref(link))
+            created = ole.CoCreateInstance(C.byref(_abi_guid('00021401-0000-0000-c000-000000000046')), None, 1,
+                                           C.byref(_abi_guid('000214f9-0000-0000-c000-000000000046')), C.byref(link))
             if created < 0:
                 raise OSError('COM HRESULT 0x%08X' % (created & 0xFFFFFFFF))
-            _abi_call(link, 20, (text,), (str(target),))  # IShellLinkW.SetPath
-            _abi_call(link, 11, (text,), (str(arguments),))  # SetArguments
-            _abi_call(link, 9, (text,), (str(working_directory),))  # SetWorkingDirectory
-            _abi_call(link, 7, (text,), ('Beyin Yakala ajan bildirimleri',))  # SetDescription
-            _abi_call(link, 15, (C.c_int32,), (7,))  # SetShowCmd: SW_SHOWMINNOACTIVE
+            _com_call(link, 20, str(target))  # IShellLinkW.SetPath
+            _com_call(link, 11, str(arguments))  # SetArguments
+            _com_call(link, 9, str(working_directory))  # SetWorkingDirectory
+            _com_call(link, 7, 'Beyin Yakala ajan bildirimleri')  # SetDescription
+            _com_call(link, 15, 7)  # SetShowCmd: SW_SHOWMINNOACTIVE
             store = owned.own(_abi_query(link, '886d8eeb-8cf2-4446-8d02-cdba1dbdcf99'))  # IPropertyStore
             key = property_key(_abi_guid('9f4c2855-9f79-4b39-a8d0-e1d42de1d5f3'), 5)
             name = C.create_unicode_buffer(AGENT_TOAST_AUMID)
             value = prop_variant(vt=31, text=C.addressof(name))  # VT_LPWSTR
-            _abi_call(store, 6, (C.POINTER(property_key), C.POINTER(prop_variant)), (C.byref(key), C.byref(value)))
-            _abi_call(store, 7)  # Commit
+            _com_call(store, 6, C.byref(key), C.byref(value))
+            _com_call(store, 7)  # Commit
             persist = owned.own(_abi_query(link, '0000010b-0000-0000-c000-000000000046'))  # IPersistFile
-            _abi_call(persist, 6, (text, C.c_int32), (str(path), 1))  # Save
+            _com_call(persist, 6, str(path), 1)  # Save
     finally:
         if result >= 0:
             ole.CoUninitialize()
