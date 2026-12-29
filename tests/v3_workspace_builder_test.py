@@ -37,6 +37,14 @@ class WorkspaceBuilderTest(WorkspaceCase):
         self.assertFalse((self.vault / workspaces.WORKSPACES_FILE).exists())
         self.assertFalse((self.vault / "projects").exists())
 
+    def test_plan_checks_the_implicit_notes_folder_even_with_a_custom_source(self):
+        self.put("notes/alpha/topic.md", "# Topic")
+        projects.manage(self.vault, "add", folder="notes/alpha", project="beta")
+        before = snapshot(self.vault)
+        with self.assertRaisesRegex(ValueError, "notes/alpha.*beta"):
+            workspaces.plan_workspace(self.vault, "alpha", sources=["papers"])
+        self.assertEqual(snapshot(self.vault), before)
+
     def test_navigation_template_must_be_a_file_before_provision_completes(self):
         navigation = self.vault / 'projects/alpha/MOC.md'
         navigation.mkdir(parents=True)
