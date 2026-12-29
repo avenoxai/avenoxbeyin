@@ -632,7 +632,7 @@ def _note_title(stem, metadata, body, content):
                     if re.fullmatch(r'[|>][-+]?', raw):
                         title = title or ""
                     elif not (raw[:1] in ('"', "'") and isinstance(title, str)):
-                        title = raw.strip('"').strip("'")
+                        title = raw  # a final quote in a plain label is literal, as in Monitor 27"
                     break
     if isinstance(title, (int, float)) and not isinstance(title, bool):
         title = str(title)
