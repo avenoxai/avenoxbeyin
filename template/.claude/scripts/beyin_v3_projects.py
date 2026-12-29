@@ -317,13 +317,14 @@ def candidate_project_folders(vault_root=None) -> list[str]:
 
 
 def _vault_spelling(parent, name):
-    """Exact names matter even on case-insensitive or Unicode-normalizing volumes."""
+    """The one entry with this name. Exact names matter even on case-insensitive or Unicode-normalizing volumes."""
     try:
         names = os.listdir(parent)
     except OSError:
         return name
     key = _scope_key(name)
-    return name if name in names else next((entry for entry in names if _scope_key(entry) == key), name)
+    same = [entry for entry in names if _scope_key(entry) == key]
+    return same[0] if len(same) == 1 else name
 
 
 def _optional_scopes(vault):
@@ -351,20 +352,10 @@ def resolve_active_project(vault, cwd):
                 return next(iter(mapped)) if len(mapped) == 1 else None
             if parents is None:
                 parents = candidate_project_folders(vault_root)
-            folded_cand = cand_key.replace("i\u0307", "i")
             for folder in parents:
-                try:
-                    with os.scandir(vault_root / folder) as listing:
-                        matches = [entry.name for entry in listing
-                                   if entry.is_dir(follow_symlinks=False)
-                                   and _scope_key(entry.name).replace("i\u0307", "i") == folded_cand]
-                except OSError:
-                    continue
-                if len(matches) == 1:
-                    return matches[0]
-                if len(matches) > 1:
-                    exact = [name for name in matches if name == cand]
-                    return exact[0] if len(exact) == 1 else None
+                target = vault_root / folder / _vault_spelling(vault_root / folder, cand)
+                if target.is_dir() and not target.is_symlink():
+                    return target.name
         return None
 
     rel_path = current.relative_to(vault_root).as_posix()
