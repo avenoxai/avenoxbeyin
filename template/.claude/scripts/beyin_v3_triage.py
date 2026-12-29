@@ -599,15 +599,15 @@ def _active_thread_count(lines):
                 inside = word == 'active'
             elif inside:
                 active.append(line)
-        labelled = active
     else:
         end = next((index for index, word in enumerate(words)
                     if word and word.startswith(('closed', 'kapan', 'kapal', 'onceki', 'arsiv'))), len(lines))
-        active, labelled = lines[:end], lines
-    titles = re.findall(r'(?m)^###[ \t]+(\S.*?)[ \t]*$', '\n'.join(active))
+        active = lines[:end]
+    active_text = '\n'.join(active)
+    titles = re.findall(r'(?m)^###[ \t]+(\S.*?)[ \t]*$', active_text)
     if not all(map(_carried, titles)):
         return len(titles)
-    labels = len(re.findall(r'(?i)\*\*(?:status|durum):\*\*[ \t]*(?:[^\w\n]*)[ \t]*(?:active|aktif)', '\n'.join(labelled)))
+    labels = len(re.findall(r'(?i)\*\*(?:status|durum):\*\*[ \t]*(?:[^\w\n]*)[ \t]*(?:active|aktif)', active_text))
     return labels + len(titles) if labels else sum(1 for _ in _thread_topics('\n'.join(lines)))
 
 
