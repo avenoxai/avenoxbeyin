@@ -484,15 +484,36 @@ def _marker_suppressed(state, digest):
     hook sets for [kaydetme] even while chat trace is off (beyin_v3_hook.py)."""
     import beyin_v3_chat_trace as trace
     from beyin_v3_hook import reminder_opt_out
-    if reminder_opt_out(Path(state) / 'receipt-reminders', digest):
-        return True
+    digests = [digest]
     try:
-        value = trace._read(Path(state) / trace.SESSIONS / ('claude-' + digest[:24] + '.json'))
-        return isinstance(value, dict) and value.get('suppressed') is True
+        known = trace._read(Path(state) / 'bridged-sessions' / (digest + '.json'))
     except FileNotFoundError:
-        return False
+        known = None
     except (OSError, ValueError):
-        return True  # an unreadable counter must not be bypassed by a backfill
+        return True  # an unreadable or linked bridge record must not hide a bridged opt-out
+    if known is not None:
+        if not isinstance(known, dict):
+            return True
+        if known.get('harness') == 'claude':
+            scoped = known.get('session')
+            if not isinstance(scoped, str) or not re.fullmatch(r'[0-9a-f]{64}', scoped):
+                return True
+            digests.append(scoped)
+    for candidate in dict.fromkeys(digests):
+        try:
+            if reminder_opt_out(Path(state) / 'receipt-reminders', candidate, strict=True):
+                return True
+        except (OSError, ValueError):
+            return True
+        try:
+            value = trace._read(Path(state) / trace.SESSIONS / ('claude-' + candidate[:24] + '.json'))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            return True  # an unreadable counter must not be bypassed by a backfill
+        if isinstance(value, dict) and value.get('suppressed') is True:
+            return True
+    return False
 
 
 def _exclusion(info, state, digest):
