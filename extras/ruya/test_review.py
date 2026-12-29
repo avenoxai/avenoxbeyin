@@ -48,6 +48,13 @@ class Review(unittest.TestCase):
                     result = review.check(self.view, [row], notes)
                     self.assertEqual(result["excluded"], [dict(index=0, code="insufficient_evidence")])
 
+    def test_evidence_comparison_preserves_letter_differences_and_raw_source_keys(self):
+        notes = {"a": "Kolu yesile boya", "b": "Kolu yes\u0327ile boya"}
+        row = dict(self.item, kind="merge", source_ids=["a", "b"])
+        self.assertEqual(review.check(self.view, [row], notes)["proposals"], [row])
+        self.assertEqual(notes["b"], "Kolu yes\u0327ile boya")
+        self.assertNotEqual(review.note_key("b", notes["b"]), review.note_key("b", "Kolu yeşile boya"))
+
     def test_request_typed_again_on_three_days_makes_a_skill(self):
         def excluded(ids, kind="skill"):
             row = dict(self.item, kind=kind, topic="Durum özeti", source_ids=ids)
