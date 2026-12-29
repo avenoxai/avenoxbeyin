@@ -723,9 +723,12 @@ def note_text(raw):
 
 
 def _markdown_files(folder, onerror=None):
-    """The visible notes below folder, sorted; no link is followed and no kasa-class folder is entered."""
+    """The visible notes below folder, sorted; no link is followed, no kasa-class folder and no `dosyalar/` of Yakala entered."""
+    import beyin_v3_sync
+    captured = getattr(beyin_v3_sync, '_captured_files', lambda directory: False)  # as in cap_scan
     for directory, folders, files in os.walk(folder, onerror=onerror):
-        folders[:] = sorted(name for name in folders if not name.startswith('.') and not sensitive_excluded(name))
+        folders[:] = sorted(name for name in folders if not name.startswith('.') and not sensitive_excluded(name)
+                            and not captured(os.path.join(directory, name)))
         for name in sorted(files):
             path = Path(directory) / name
             if name.lower().endswith('.md') and not name.startswith('.') and not path.is_symlink():

@@ -272,6 +272,23 @@ class AgentNoteGatesTest(fixtures.AgentFiles):
         expected.update({'web/sade.md': 'vault-data', clipped_path: 'untrusted'})
         self.assertEqual(labels, expected)
 
+    def test_quoted_and_cased_yaml_receipt_notes_are_refused_in_read_and_search(self):
+        job = self.running()
+        blocked = {
+            'r_double.md': '---\nkind: "receipt"\n---\nMAKBUZ_KANARYA\n',
+            'r_single.md': "---\nkind: 'receipt-index'\n---\nMAKBUZ_KANARYA\n",
+            'r_upper.md': '---\nkind: Receipt\n---\nMAKBUZ_KANARYA\n',
+            'r_comment.md': '---\nkind: receipt # otomatik\n---\nMAKBUZ_KANARYA\n',
+        }
+        for relative, content in blocked.items():
+            self.note(relative, content)
+        self.note('acik_kavram.md', '---\nkind: "concept"\n---\nMAKBUZ_KANARYA normal kavram.\n')
+        for relative in blocked:
+            with self.subTest(relative=relative), self.assertRaisesRegex(ValueError, 'Receipts|repeat other notes'):
+                self.read(job, relative)
+        self.assertEqual([m['path'] for m in self.search(job, 'MAKBUZ_KANARYA')['matches']], ['acik_kavram.md'])
+        self.assertIn('normal kavram.', self.read(job, 'acik_kavram.md')['text'])
+
     def test_frontmatterless_projection_note_is_refused_in_read_and_search(self):
         job = self.running()
         self.note('Pano.md', '# Pano\n\n<!-- beyin-field:durum -->\nGIZLI_YANSITMA_KANARYA\n<!-- /beyin-field -->\n')
@@ -280,3 +297,27 @@ class AgentNoteGatesTest(fixtures.AgentFiles):
             self.read(job, 'Pano.md')
         self.assertEqual([m['path'] for m in self.search(job, 'GIZLI_YANSITMA_KANARYA')['matches']], ['Acik.md'])
         self.assertIn('normal not.', self.read(job, 'Acik.md')['text'])
+
+    def test_excluded_dirs_stay_closed_to_agent_read_and_search(self):
+        import beyin_v3_index as index_cfg
+        job = self.running()
+        other_card = yakala.capture(self.vault, url='https://example.com/diger', why='diger', state=self.state)
+        self.note('Günlük/terapi.md', '# Terapi\n\nDISLANMIS_KANARYA kok gunluk.\n')
+        self.note('Projeler/Günlük/ic.md', '# Ic\n\nDISLANMIS_KANARYA ic gunluk.\n')
+        self.note('Arsiv/eski.md', '# Eski\n\nDISLANMIS_KANARYA kok arsiv.\n')
+        self.note('Projeler/Arsiv/acik.md', '# Acik Arsiv\n\nDISLANMIS_KANARYA alt arsiv.\n')
+        self.note('Notlar/acik.md', '# Acik\n\nDISLANMIS_KANARYA normal not.\n')
+        inbox_root = Path(job['card_path']).parts[0]
+        index_cfg.save(self.state, self.vault, add=['Günlük'], root_add=['Arsiv', inbox_root])
+
+        for hidden in ('Günlük/terapi.md', 'Projeler/Günlük/ic.md', 'Arsiv/eski.md', other_card['path']):
+            with self.subTest(hidden=hidden), self.assertRaisesRegex(ValueError, 'Hidden and sensitive'):
+                self.read(job, hidden)
+        found = [m['path'] for m in self.search(job, 'DISLANMIS_KANARYA')['matches']]
+        self.assertEqual(found, ['Notlar/acik.md', 'Projeler/Arsiv/acik.md'])
+        self.assertIn('normal not.', self.read(job, 'Notlar/acik.md')['text'])
+        self.assertIn('alt arsiv.', self.read(job, 'Projeler/Arsiv/acik.md')['text'])
+        # The job's own card and result note stay readable even when the inbox root is excluded.
+        self.assertIn('example.com/makale', self.read(job, job['card_path'])['text'])
+        written = self.write(job, 'Ozet', 'DISLANMIS_KANARYA kendi sonuc notu.')['path']
+        self.assertIn('kendi sonuc notu.', self.read(job, written)['text'])

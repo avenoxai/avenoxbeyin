@@ -94,6 +94,18 @@ class WebKopruTest(HomeCase):
                     self.assertIn('index_exclusions_invalid', report['error'])
                 self.assertFalse(self.out.exists())
 
+    def test_invalid_secret_patterns_under_tilde_state_reports_real_error(self):
+        patterns = self.state / 'secret-patterns.txt'
+        patterns.write_text('ab\n', encoding='utf-8')
+        report = self.summary(code=1)
+        self.assertEqual(report['error'], 'secret_patterns_invalid')
+        self.assertIn(str(patterns), report['mesaj'])
+        self.assertIn('beklenen biçimde değil', report['mesaj'])
+        self.assertNotIn('bulunamadı', report['mesaj'])
+        self.assertFalse(self.out.exists())
+        patterns.write_text('ORNEK-SIR-1234\n', encoding='utf-8')
+        self.assertEqual(self.summary()['out'], str(self.out))
+
 
 bridge = load(SCRIPT, 'web_kopru_partial_test')
 

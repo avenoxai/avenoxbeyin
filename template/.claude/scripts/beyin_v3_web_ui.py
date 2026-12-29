@@ -474,19 +474,20 @@ APP_JS = r"""
     return el('li', {}, bilgi, el('div', { class: 'ozet', text: m.ozet_gizli ? 'Özet ' + neden + ' bir kaynağa bağlı; gösterilmiyor.' : m.ozet }));
   }
   async function makbuzlar() {
-    const liste = bosalt($('makbuz-listesi'));
+    const liste = $('makbuz-listesi');
     try {
       const veri = await api('/api/makbuzlar');
+      bosalt(liste);  // after the wait: two loads at once must not both append
       const kalan = veri.toplam > veri.makbuzlar.length ? ' En yeni ' + veri.makbuzlar.length + ' tanesi gösteriliyor.' : '';
       $('makbuz-notu').textContent = 'Son ' + veri.gun + ' gün, ' + veri.toplam + ' receipt.' + kalan + ' Özetler ajan beyanıdır; kaynaklarla doğrula.';
       listele(liste, veri.makbuzlar, makbuzSatiri, 'Receipt yok.');
-    } catch (error) { liste.append(el('li', { class: 'bos', text: error.message })); }
+    } catch (error) { bosalt(liste).append(el('li', { class: 'bos', text: error.message })); }
   }
 
   // --- hafıza -----------------------------------------------------------
   async function kullanim() {
-    const alan = bosalt($('kullanim-kurulum'));
     const veri = await api('/api/kullanim');
+    const alan = bosalt($('kullanim-kurulum'));
     if (!veri.kurulu) {
       alan.append(el('p', { text: 'Kurmak için kaynak depodaki extras/kullanim-paneli klasörünün tamamını şu konuma kopyalayın, ardından bu sekmeyi yeniden açın.' }),
         el('pre', { class: 'onizleme', text: veri.hedef }));
@@ -497,8 +498,8 @@ APP_JS = r"""
       el('p', { text: 'Paneli çalıştırınca özet sayaçlar bu SQLite dosyasında birikir: ' + veri.ambar }));
   }
   async function envanter() {
-    const alan = bosalt($('envanter-kategoriler'));
     const veri = await api('/api/envanter');
+    const alan = bosalt($('envanter-kategoriler'));
     Object.entries(veri.kategoriler).forEach(function ([ad, ogeler]) {
       const kart = el('details', { class: 'kart' }, el('summary', { text: ad + ' (' + ogeler.length + ')' }));
       const gruplar = new Map();
@@ -538,9 +539,10 @@ APP_JS = r"""
   });
 
   async function hafiza() {
-    const liste = bosalt($('hafiza-listesi'));
+    const liste = $('hafiza-listesi');
     try {
       const veri = await api('/api/hafiza');
+      bosalt(liste);
       $('hafiza-notu').textContent = (veri.dizin ? veri.dizin + ': ' : '') + (HAFIZA[veri.durum] || veri.durum || '') + (veri.neden ? ' · ' + veri.neden : '');
       if (!veri.dosyalar.length) { liste.append(el('li', { class: 'bos', text: 'Sınırı olan hafıza dosyası yok.' })); }
       veri.dosyalar.forEach(function (f) {
@@ -550,7 +552,7 @@ APP_JS = r"""
           el('div', { class: 'ust-bilgi' }, el('span', { text: (f.karakter ?? 0) + ' / ' + (f.sinir || 'sınırsız') + ' karakter' + tasinacak }),
             el('span', { class: 'rozet', text: HAFIZA[f.durum] || f.durum || '' })), olcu));
       });
-    } catch (error) { liste.append(el('li', { class: 'bos', text: error.message })); }
+    } catch (error) { bosalt(liste).append(el('li', { class: 'bos', text: error.message })); }
   }
   async function sikistir() {
     if (!window.confirm('Eski Last-Session/Threads girdileri arşive aynen taşınacak; hiçbir şey silinmez. Devam edilsin mi?')) { return; }

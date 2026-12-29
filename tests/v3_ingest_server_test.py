@@ -228,6 +228,27 @@ class CaptureTest(IngestCase):
         self.assertIsNone(saved(['!!!']))
         self.assertLessEqual(len(saved(['ş' * 5000])[0]), 100)
 
+    def test_blank_url_source_and_null_tags_stay_clean(self):
+        note = self.save({'text': 'Kısa not', 'url': '   ', 'source': '   ', 'tags': ['iş', None, '  ', 2026]})
+        fields, body = parse(note.read_text(encoding='utf-8'))
+        self.assertEqual(fields['source'], 'mobile-ingest')
+        self.assertNotIn('url', fields)
+        self.assertEqual(fields['tags'], ['iş', '2026'])
+        self.assertNotIn('Kaynak:', body)
+        self.assertIsNone(parse(self.save({'text': 'Not', 'tags': [None]}).read_text(encoding='utf-8'))[0].get('tags'))
+
+        # Pasted URLs with surrounding spaces are trimmed and not duplicated when already in the body.
+        deduped = self.save({'text': 'Bkz: https://example.com/a', 'url': '  https://example.com/a  ', 'source': ' iPhone '})
+        fields, body = parse(deduped.read_text(encoding='utf-8'))
+        self.assertEqual((fields['url'], fields['source']), ('https://example.com/a', 'iPhone'))
+        self.assertNotIn('Kaynak:', body)
+
+        # Negative control: a real URL absent from the body is kept in both header and body.
+        kept = self.save({'text': 'Sadece özet', 'url': ' https://example.com/b '})
+        fields, body = parse(kept.read_text(encoding='utf-8'))
+        self.assertEqual(fields['url'], 'https://example.com/b')
+        self.assertIn('Kaynak: https://example.com/b\n', body)
+
     def test_the_file_name_is_readable_and_carries_the_local_time(self):
         class IstanbulNow(datetime):  # UTC+3 whatever zone the test machine is in
             def astimezone(self, tz=None):

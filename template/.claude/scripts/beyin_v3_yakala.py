@@ -3029,7 +3029,8 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
             results.append({'id': card['id'], 'durum': 'hata',
                             'not': 'Kart artik normal bir dosya degil ya da okunamadi; islenmedi.'})
             continue
-        if not card_ids and meta.get('durum') not in (card['meta']['durum'], *AGENT_CARD_BUSY):
+        if not card_ids and (meta.get('durum') not in (card['meta']['durum'], *AGENT_CARD_BUSY) or
+                             meta.get('durum') == 'cikarildi' and not _page_missing(meta)):
             continue  # another session finished it while earlier cards were extracted
         card = dict(card, meta=meta, body=body)
         raw_write = None
@@ -9700,7 +9701,7 @@ def _agent_open_network(config):
     return config.get('ag') == 'acik'
 
 
-def configure_agent(vault, state, client, config_file=None, view=None, network=None):
+def configure_agent(vault, state, client, config_file=None, view=None, network=None, save=True):
     try:
         config = agent_settings(vault, state)
     except ValueError:
@@ -9727,6 +9728,8 @@ def configure_agent(vault, state, client, config_file=None, view=None, network=N
     if network:
         config['ag'] = network
     _agent_validate_settings(config, vault)
+    if not save:
+        return
     _agent_json(_agent_root(state) / 'config.json', config)
     registered = _agent_register_toast(state, vault) if client != 'kapali' and os.name == 'nt' else None
     hint = ('Enter kaydeder; Ctrl+Enter kaydeder ve ajana verir' +
@@ -11375,8 +11378,19 @@ def _agent_attachment_store(vault, parts, job=None, state=None, cache=None):
     return None
 
 
-def _agent_safe_note(vault, path, job=None, *, state=None, store_cache=None, listed=False):
+def _agent_index_excluded(vault, state):
+    """Whether a vault path lies in a folder the user keeps out of the index; without a state none does."""
+    if state is None:
+        return lambda source: False
+    from beyin_v3_index import exclusions, path_excluded, root_keys
+    keys, report = exclusions(state, vault)
+    roots = root_keys(report)
+    return lambda source: path_excluded(source, keys, roots)
+
+
+def _agent_safe_note(vault, path, job=None, *, state=None, store_cache=None, listed=False, excluded=None):
     """`listed`: the path was taken from a directory walk, so its names are the entries' own."""
+    excluded = excluded or _agent_index_excluded(vault, state)
     parts = _agent_parts(path)
     controls = ('AGENTS.md', 'CLAUDE.md', '.agents/skills/beyin-yakala/SKILL.md',
                 '.claude/skills/beyin-yakala/SKILL.md')
@@ -11386,10 +11400,12 @@ def _agent_safe_note(vault, path, job=None, *, state=None, store_cache=None, lis
         if job:
             raw = raw or names == card_parts[:-1] + [RAW, job['card_id'] + '.md']
             source = source or raw or names == card_parts or names[:-1] == card_parts[:-1] + [FILES]
+        own = source or bool(job) and names[:-1] == card_parts[:-1] + ['Ajan', job['id']]
         if '/'.join(names) not in controls:
             # Only source filenames are exempt. Attachment links are checked below.
             if (any(name.startswith('.') and not (raw and name == RAW) for name in names) or
-                    any(_agent_private_name(name) for name in (names[:-1] if source else names))):
+                    any(_agent_private_name(name) for name in (names[:-1] if source else names)) or
+                    not own and excluded('/'.join(names))):
                 raise ValueError('Hidden and sensitive notes are not available to this job.')
         if Path(names[-1]).suffix.lower() not in ('.md', '.txt'):
             raise ValueError('Only Markdown and plain-text notes can be read.')
@@ -11609,7 +11625,7 @@ def _agent_read_note(path, own=False, trust=None):
         indexed = None
         if not own:
             indexed = _agent_visible_header(metadata, text, header)
-            if metadata.get('kind') in ('receipt', 'receipt-index'):
+            if _agent_marker_scalar(str(metadata.get('kind'))).casefold() in ('receipt', 'receipt-index'):
                 # Written while the source was open; every other door asks the source again.
                 raise ValueError('Receipts and workspace homepages repeat other notes, which can be private by now.')
         if trust is not None:
@@ -11753,7 +11769,7 @@ def _agent_note_search(vault, query, state=None):
     from beyin_v3_source_paths import stamped_copy
     needle, matches, scanned, byte_count = _agent_search_fold(query.strip()), [], 0, 0
     vault = Path(vault).resolve()
-    store_cache = {}
+    store_cache, excluded = {}, _agent_index_excluded(vault, state)
 
     def answer(truncated, seen):
         return {'matches': matches, 'truncated': truncated, 'scanned': seen}
@@ -11762,6 +11778,7 @@ def _agent_note_search(vault, query, state=None):
         for name in sorted(folders):
             with suppress(OSError, ValueError):
                 if (not name.startswith('.') and not _agent_private_name(name) and
+                        not excluded(_vault_path(vault, Path(directory) / name) + '/') and
                         not _agent_reparse(Path(directory) / name) and
                         not (name.casefold() == FILES.casefold() and
                              _agent_capture_folder(vault, directory, state=state, cache=store_cache,
@@ -11779,7 +11796,7 @@ def _agent_note_search(vault, query, state=None):
             path, trust = Path(directory) / name, {}
             try:
                 text = _agent_read_note(_agent_safe_note(vault, _vault_path(vault, path), state=state,
-                                                       store_cache=store_cache, listed=True), trust=trust)
+                                                       store_cache=store_cache, listed=True, excluded=excluded), trust=trust)
             except (OSError, ValueError, UnicodeError):
                 continue
             byte_count += len(text.encode('utf-8'))
@@ -13519,12 +13536,12 @@ def _agent_batch_plan(vault, state, ids=(), request=None, use_why=False, kinds=(
         meta = card['meta']
         if meta.get('durum') != 'bekliyor' or (ids and card['id'] not in selected_ids):
             continue
-        if kinds and meta.get('kaynak_turu') not in kinds:
-            continue
         source = meta.get('url') or ''
         try:
             if not isinstance(source, str):
                 raise ValueError('Kartin URL alani gecersiz.')
+            if kinds and (meta.get('kaynak_turu') or kind_of(source)) not in kinds:  # Web Clipper leaves it empty
+                continue
             if source:
                 _safe_source_url(source)
             host = _site(urlparse(source).hostname)
@@ -14177,7 +14194,7 @@ def main(argv=None, vault=None, state=None):
     elif command == 'kur':
         if args.ajan:
             client, selection = _agent_select_client(args.ajan, as_json)
-            _agent_validate_settings(dict(agent_settings(vault, state), client=client), vault)
+            configure_agent(vault, state, client, view=args.ajan_gorunum, save=False)
         # No flag keeps the saved choice: the after-update refresh must not undo --kisayol-yok.
         hotkey = False if args.kisayol_yok else True if args.tus else None
         result = install(vault, state, hotkey=hotkey, spec=args.tus, folder_spec=args.klasor)
