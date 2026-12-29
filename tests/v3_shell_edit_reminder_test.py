@@ -1130,6 +1130,26 @@ class ProbeTest(unittest.TestCase):
                 self.assertEqual(observed, {expected})
 
     @unittest.skipUnless(os.name == 'nt', 'Windows PowerShell backslash paths')
+    def test_powershell_here_string_keeps_the_unquoted_target_only(self):
+        for path in ('notes/gunluk.md', 'notes/ornek.md', 'diger/notes/gunluk.md'):
+            self.note(path)
+        for quote in ('"', "'"):
+            for newline in ('\n', '\r\n'):
+                with self.subTest(quote=quote, newline=newline):
+                    command = newline.join((
+                        '@' + quote, 'Set-Location diger', 'Out-File "notes/ornek.md"',
+                        quote + '@ | Out-File notes/gunluk.md -Encoding ' + quote + 'utf8' + quote))
+                    rows = claude_turn(command, self.issued, self.issued + 6, 'PowerShell', self.vault)
+                    observed = set()
+                    self.assertEqual(self.probe(rows, observed_paths=observed), self.seen)
+                    self.assertEqual(observed, {'notes/gunluk.md'})
+
+    def test_powershell_here_string_example_does_not_make_a_note_edit(self):
+        self.note('notes/ornek.md')
+        command = 'Write-Output @"\nAdd-Content notes/ornek.md text\n"@'
+        rows = claude_turn(command, self.issued, self.issued + 6, 'PowerShell', self.vault)
+        self.assertIsNone(self.probe(rows))
+
     def test_powershell_double_quoted_edits_are_seen(self):
         note = self.note('Kasa Adim/İş Notu.md')
         os.utime(note, (self.issued + 3, self.issued + 3))
