@@ -1,4 +1,5 @@
 import io
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -78,6 +79,23 @@ class YakalaDocxTest(YakalaCase):
         row, _ = self.isle(card_id)
         self.assertNotIn('not', row)
         self.assertNotIn('uyari', yakala.find_card(self.vault, card_id)['meta'])
+
+    def test_unreadable_docx_attachment_warns_and_preserves_sibling_text(self):
+        captured = yakala.capture(self.vault, files=[
+            self.file('rapor.docx', docx_bytes(paragraph('Rapor'))),
+            self.file('gecerli.txt', 'Kardeş metin')])
+        real_open = Path.open
+
+        def fail_docx(self_path, *args, **kwargs):
+            if self_path.name == 'rapor.docx':
+                raise PermissionError('locked docx')
+            return real_open(self_path, *args, **kwargs)
+
+        with patch.object(Path, 'open', fail_docx):
+            row, raw = self.isle(captured['id'])
+        self.assertEqual((row['durum'], row['yontem']), ('cikarildi', 'dosya'))
+        self.assertIn('Kardeş metin', raw)
+        self.assertIn('rapor.docx', row['not'])
 
 class DocxLimitTest(unittest.TestCase):
     SAFE = docx_bytes(paragraph('safe ' * 500))

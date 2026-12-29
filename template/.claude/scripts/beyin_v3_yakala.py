@@ -2947,8 +2947,12 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
                 if reader is None:
                     document_issues.append(path.name + ': docx_reader_missing')
                     continue
-                with path.open('rb') as source:
-                    result = reader.extract_docx(source.read(reader.MAX_SOURCE + 1))
+                try:
+                    with path.open('rb') as source:
+                        result = reader.extract_docx(source.read(reader.MAX_SOURCE + 1))
+                except OSError as exc:
+                    document_issues.append(f'{path.name}: {type(exc).__name__}')
+                    continue
                 if result['text']:
                     keep(path, result['text'])
                 if result['state'] != 'ready':
