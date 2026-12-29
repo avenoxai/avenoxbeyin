@@ -1777,7 +1777,8 @@ def result_text(result, command, installed_version, brief):
             *('Etiketsiz kayıt. ' + plain_text(source) for source in result['missing_sources']),
             *['İnceleme veya gösterilen liste sınırlı.'] * bool(result['truncated']),
             *_line(result, 'next_step', '{next_step}')])
-    if (command in ('devices', 'chat-trace') or (command == 'learn' and 'candidates' in result)
+    if (command in ('devices', 'chat-trace', 'goal', 'jev-review', 'jev-answer', 'jev-memory')
+            or (command == 'learn' and 'candidates' in result)
             or (command == 'workspace' and result.get('action') not in ('create', 'connect', 'disconnect', 'archive', 'unarchive'))):
         # No text form: the generic one-line summary would drop the list or setting that was asked for.
         return json.dumps(result, ensure_ascii=False, indent=2)
