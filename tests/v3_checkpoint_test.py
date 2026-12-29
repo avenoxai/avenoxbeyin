@@ -4,6 +4,7 @@ import tempfile
 import hashlib
 import itertools
 import json
+import os
 import re
 import runpy
 import shutil
@@ -1757,6 +1758,14 @@ class CheckpointTest(CheckpointFixture):
             text = self.write_card("engel", word, "2026-11-22T10:10:00")
         self.assertEqual([text.count(word) for word in ("sıfır.", "bir.", "iki.", "üç.")], [1, 0, 0, 1])
         self.assertEqual([path.read_text(encoding="utf-8") for path in self.state.glob("checkpoint-saved.json.*/yabanci.txt")], ["dursun"])
+
+    @unittest.skipIf(sys.platform == "win32" or getattr(os, "geteuid", int)() == 0, "needs POSIX permissions")
+    def test_an_unreadable_record_costs_one_card_not_one_per_save(self):
+        self.write_card("izin", "sıfır.", "2026-11-22T10:00:00")
+        (self.state / "checkpoint-saved.json").chmod(0)
+        for word in ("bir.", "iki.", "üç."):
+            text = self.write_card("izin", word, "2026-11-22T10:10:00")
+        self.assertEqual([text.count(word) for word in ("sıfır.", "bir.", "iki.", "üç.")], [1, 0, 0, 1])
 
     def test_dry_run_leaves_entire_tree_unchanged(self):
         root = Path(self.test_dir)
