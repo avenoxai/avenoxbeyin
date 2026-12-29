@@ -77,9 +77,13 @@ def check_node(report):
                        NODE_HINT.get(platform.system(), "Node.js kur"))
     code, output = run([binary, "--version"])
     version = first_line(output)
+    if code != 0:
+        detail = f"komut çalışmadı (çıkış {code})" if code is not None else "komut çalıştırılamadı veya zaman aşımına uğradı"
+        return _record(report, "node", "error", version or detail,
+                       "Node.js kurulumunu kontrol et ve node --version komutunu yeniden dene.")
     match = re.match(r"v(\d+)\.", version)
     major = int(match.group(1)) if match else 0
-    if code == 0 and major >= MIN_NODE:
+    if major >= MIN_NODE:
         return _record(report, "node", "ok", version)
     _record(report, "node", "outdated", version or "sürüm okunamadı",
             f"Node.js {MIN_NODE}+ gerekli. {NODE_HINT.get(platform.system(), '')}".strip())
