@@ -282,19 +282,27 @@ def _research(vault, trial, now, rows, encoder=None, shown=None):
         upcoming = stamp(next_time) if active and next_time < end else "Plan yok"
         if not meta.get("render_pending") and (trial / "INCELEME.md").exists():
             rows["reports"].append(_report(trial / "INCELEME.md", "Araştırma kartlarını aç"))
+        model_events = {}
+        for run_id, v in c.execute("SELECT run,data FROM events WHERE event='model'"):
+            model_events.setdefault(run_id, []).append(json.loads(v))
+        last_events = dict(c.execute("SELECT run,max(at) FROM events GROUP BY run"))
+        log_counts = {}
+        for run_id, kind, n in c.execute(
+                "SELECT json_extract(data,'$.run'),kind,count(*) FROM delivery_log "
+                "WHERE kind IN ('quarantined','published') GROUP BY 1,2"):
+            log_counts.setdefault(run_id, {})[kind] = n
         runs = c.execute("SELECT id,started,status,summary FROM runs ORDER BY started DESC")
         for run, started, state, summary in runs:
             data = json.loads(summary or "{}")
-            usage = [json.loads(v) for (v,) in c.execute(
-                "SELECT data FROM events WHERE run=? AND event='model'", (run,))]
-            last_event, = c.execute("SELECT max(at) FROM events WHERE run=?", (run,)).fetchone()
+            usage = model_events.get(run, ())
+            last_event = last_events.get(run)
             last_activity = datetime.fromtimestamp(max(started, last_event or 0), now.tzinfo)
             release = data.get("release", meta["version"])
             if not re.fullmatch(r"\d+\.\d+\.\d+", release):
                 release = "?"
-            counts = dict(c.execute("SELECT kind,count(*) FROM delivery_log WHERE kind IN ('quarantined','published') AND json_extract(data,'$.run')=? GROUP BY kind",(run,)))
-            delivered = max(int(data.get("published") or 0), counts.get("published",0))
-            held = counts.get("quarantined",0)
+            counts = log_counts.get(run, {})
+            delivered = max(int(data.get("published") or 0), counts.get("published", 0))
+            held = counts.get("quarantined", 0)
             rows["runs"].append(f"{stamp(started)} · {release} · {_status(state, last_activity, now)} · "
                                 f"kart {delivered} · karantina olayı {held} · Jev istekleri {_num(data.get('jev'))} · "
                                 f"puanlanan {_num(data.get('jev_scored'))} · Astra tokenları {_tokens(usage)}")

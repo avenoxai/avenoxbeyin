@@ -790,6 +790,40 @@ class CenterTests(unittest.TestCase):
         (path / "copy").hardlink_to(path / "REPORT.md")
         self.assertNotIn("REPORT.md", self.all_pages())
 
+    def test_research_preaggregates_run_queries_in_constant_queries(self):
+        start = self.trial_db()
+        with closing(sqlite3.connect(self.trial / "trial.db")) as c, c:
+            for i in range(20):
+                run_id = f"run-{i:02d}"
+                c.execute("INSERT INTO runs VALUES(?,?,?,?)",
+                          (run_id, start + i, "ok", json.dumps({"published": i % 2, "jev": 3, "jev_scored": 1})))
+                c.execute("INSERT INTO events VALUES(?,?,?,?)",
+                          (start + i + 5, run_id, "model", json.dumps({"input": 100 + i, "output": 10})))
+                c.execute("INSERT INTO delivery_log VALUES(?,?,?)",
+                          (start + i + 2, "published", json.dumps({"id": f"{i:016x}", "run": run_id})))
+                if i % 3 == 0:
+                    c.execute("INSERT INTO delivery_log VALUES(?,?,?)",
+                              (start + i + 3, "quarantined", json.dumps({"id": f"{i:016x}", "run": run_id})))
+        queries = [0]
+        real_connect = sqlite3.connect
+        class CountingConn:
+            def __init__(self, conn):
+                self._conn = conn
+            def execute(self, *args, **kwargs):
+                queries[0] += 1
+                return self._conn.execute(*args, **kwargs)
+            def __getattr__(self, name):
+                return getattr(self._conn, name)
+            def close(self):
+                self._conn.close()
+        rows = {k: [] for k in ("reports", "runs", "reviews", "review_groups", "outcomes", "closed", center.REJECT)}
+        with patch.object(center.sqlite3, "connect", lambda *a, **kw: CountingConn(real_connect(*a, **kw))):
+            center._research(self.vault, self.trial, self.now, rows, shown=lambda *_: True)
+        self.assertEqual(len(rows["runs"]), 20)
+        self.assertIn("kart 1 · karantina olayı 1", rows["runs"][-1])  # run-00 (oldest)
+        self.assertIn("kart 1 · karantina olayı 0", rows["runs"][-2])  # run-01
+        self.assertLessEqual(queries[0], 15, f"expected O(1) queries, got {queries[0]}")
+
 
 if __name__ == "__main__":
     unittest.main()
