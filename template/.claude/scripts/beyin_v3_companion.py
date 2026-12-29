@@ -562,12 +562,10 @@ def _front_matter_fault(path):
 
 
 def _can_be_read(path):
-    try:
-        with Path(path).open('rb') as handle:
-            handle.read(1)
-    except OSError:
-        return False
-    return True
+    with suppress(OSError), Path(path).open('rb') as handle:
+        handle.read(1)
+        return True
+    return False
 
 
 def _withheld_sources(vault, state, sources):
@@ -641,9 +639,8 @@ def hygiene(vault, state=None, names=NAMES, target=None, include_projects=False)
 
 
 def _is_vault_entry(path, vault_resolved, is_kind):
-    try:
-        return (not path.is_symlink() and is_kind(os.lstat(path).st_mode)
-                and path.resolve().is_relative_to(vault_resolved))
+    try:  # a link has a mode of its own, so it is neither a folder nor a file here
+        return is_kind(os.lstat(path).st_mode) and path.resolve().is_relative_to(vault_resolved)
     except (OSError, ValueError, RuntimeError):
         return False
 
@@ -1003,7 +1000,7 @@ def excerpt(name, text, project=None):
             index = len(entries) - 1
         else:
             index = max(range(len(entries)), key=lambda i: (moments[i] or (), i))
-        return text[entries[index]:entries[index + 1] if index + 1 < len(entries) else len(text)]
+        return text[entries[index]:[*entries, len(text)][index + 1]]
 
     if name == 'Last-Session.md':
         history = re.compile('(?i)## ' + _SECTION_MARK + '(?:Previous|Önceki)')
@@ -1284,18 +1281,16 @@ def _item_lines(item):
     fence = None
     for raw_line in item.split('\n'):
         line = raw_line.rstrip('\r')
-        if fence:
+        match = ITEM_FENCE.match(line)
+        fenced = fence is not None
+        if fenced:
             closing = line.strip(' \t')
             if closing.startswith(fence) and not closing.strip(fence[0]):
                 fence = None
-            yield raw_line, True
-            continue
-        match = ITEM_FENCE.match(line)
-        if match and not (match[1][0] == '`' and '`' in match[2]):
+        elif match and not (match[1][0] == '`' and '`' in match[2]):
             fence = match[1]
-            yield raw_line, line.lstrip()[0] in '`~'  # beside a list marker the line is read as before
-            continue
-        yield raw_line, False
+            fenced = line.lstrip()[0] in '`~'  # beside a list marker the line is read as before
+        yield raw_line, fenced
 
 
 def _pin_match(item):
@@ -1650,18 +1645,14 @@ def own_card_span(text, short):
     if not isinstance(short, str) or len(short) != 8:
         return None
     starts = headings(text, 2)
-    for index, start in enumerate(starts):
+    for index, (start, end) in enumerate(pairwise([*starts, len(text)])):
         # Limit the search to one card even with non-LF separators.
-        end = starts[index + 1] if index + 1 < len(starts) else len(text)
         stop = text.find('\n', start, end)
-        line = text[start:stop] if stop >= 0 else (text[start:end].splitlines() or [''])[0]
+        line = text[start:stop] if stop >= 0 else text[start:end].splitlines()[0]
         line = CHECKPOINT_HEADING_MARKER.sub('', line.rstrip())
-        if not stamp(line) or not line.endswith('· ' + short):
-            continue
-        if index == 0:
-            return None  # already the card the opening shows
-        return text[start:_card_end(text, starts, index)].rstrip()
-    return None
+        if stamp(line) and line.endswith('· ' + short):
+            # The first card is already the one the opening shows.
+            return text[start:_card_end(text, starts, index)].rstrip() if index else None
 
 
 def own_handoff_card(text, short, limit=OWN_CARD_LIMIT):
@@ -1680,16 +1671,12 @@ def compact_card_notice(store, session_id):
         return '', ''
     snapshot = store.source_snapshot(['Last-Session.md'], budget_chars=200000,
                                      source_directory=target.relative_to(store.vault_root).as_posix())
-    if not snapshot['records']:
-        return '', ''
-    record = snapshot['records'][0]
     short = hashlib.sha256(session_id.encode()).hexdigest()[:8]
-    text = record.get('text', '').replace('\r\n', '\n')  # as the opening shows it, so the caller finds the card there
-    span = own_card_span(text, short)
-    if span is None:
-        return '', ''
-    card = own_handoff_card(text, short)
-    return OWN_CARD_HEADER.format(source=record['source']) + card + '\n', span
+    for record in snapshot['records']:
+        text = record['text'].replace('\r\n', '\n')  # as the opening shows it, so the caller finds the card there
+        if card := own_handoff_card(text, short):
+            return OWN_CARD_HEADER.format(source=record['source']) + card + '\n', own_card_span(text, short)
+    return '', ''
 
 
 THREAD_FIELD = _pattern(
@@ -1894,14 +1881,12 @@ ROUTING_CARDS = tuple(dict.fromkeys(
 
 def knowledge_map(store):
     """Use the first verified routing card or fall back to index.md in the same snapshot."""
-    try:
-        cards = sorted((path.name for path in (Path(store.vault_root) / 'knowledge').iterdir()
-                        if path.name in ROUTING_CARDS), key=ROUTING_CARDS.index)
-    except OSError:
-        cards = []
-    records = store.source_snapshot([*cards, 'index.md'], source_directory='knowledge',
-                                    budget_chars=4000 * (1 + len(cards)))['records']
-    return records[0] if records else None  # records keep the requested order: a card comes first
+    names = ['index.md']
+    with suppress(OSError):
+        present = {path.name for path in (Path(store.vault_root) / 'knowledge').iterdir()}
+        names = [*filter(present.__contains__, ROUTING_CARDS), 'index.md']
+    # The records keep the requested order: a card comes first.
+    return next(iter(store.source_snapshot(names, source_directory='knowledge', budget_chars=4000 * len(names))['records']), None)
 
 
 def _is_file(path):
@@ -1935,16 +1920,12 @@ def project_rule_record(store, rules_project, budget=200000):
     folders += [f'{folder}/{name}' for folder in candidate_project_folders(vault)]
     for folder in filter(None, (project_rule_directory(vault, item) for item in dict.fromkeys(folders))):
         for file_name in _rule_files(folder, vault):
-            try:
-                snapshot = store.source_snapshot(
-                    [file_name], source_directory=folder.relative_to(vault).as_posix(), budget_chars=budget,
-                    text_transform=lambda _, text: without_v2_window(text))
-            except (ValueError, OSError):
-                continue
-            for record in snapshot['records']:
-                if record['text'].strip():
-                    return record
-    return None
+            with suppress(ValueError, OSError):
+                for record in store.source_snapshot(
+                        [file_name], source_directory=folder.relative_to(vault).as_posix(), budget_chars=budget,
+                        text_transform=lambda _, text: without_v2_window(text))['records']:
+                    if record['text'].strip():
+                        return record
 
 
 def _codex_hooks_bytes(path):
@@ -1992,13 +1973,12 @@ def codex_identity_bytes(vault, state):
 
 def separate_identity(records, room, report):
     """Use only the verified snapshot. If it cannot fit whole, keep normal allocation."""
-    name = 'Core.md' if any(Path(r['source']).name == 'Core.md' for r in records) else 'Soul.md'
-    for record in records:
-        if Path(record['source']).name == name:
-            block = f"\n[{record['source']}]\n{record['text']}"
-            if record['text'].strip() and len(block.encode('utf-8')) <= room:
-                report['identity_block'] = block
-                return [r for r in records if r is not record]
+    named = {Path(record['source']).name: record for record in records}
+    if record := named.get('Core.md') or named.get('Soul.md'):
+        block = f"\n[{record['source']}]\n{record['text']}"
+        if record['text'].strip() and len(block.encode('utf-8')) <= room:
+            report['identity_block'] = block
+            return [r for r in records if r is not record]
     return records
 
 
@@ -2166,7 +2146,8 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                 spare -= added
         return lengths
 
-    def share(available, sizes, protect=False):
+    def share(available, bodies, protect=False):
+        sizes = list(map(len, bodies))
         # Project and global rules share the same floor.
         floor = [min(size, int(available * floors.get(name, 0) / names.count(name))) for name, size in zip(names, sizes)]
         if not protect:
@@ -2225,22 +2206,22 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
 
     def companion(available):
         bodies = originals
-        lengths = share(available, list(map(len, bodies)))
+        lengths = share(available, bodies)
         if any(name == 'Kurallar.md' and length < len(body) for name, length, body in zip(names, lengths, bodies)):
             bodies = without  # reasons go before any rule is cut
-            lengths = share(available, list(map(len, bodies)))
+            lengths = share(available, bodies)
         if sum(map(len, bodies)) > available:
             if sum(len(body) if name == 'Kurallar.md' else need for name, body, need in zip(names, bodies, needs)) > available:
                 bodies = without  # and before the protected overview and handoff
             bodies = bodies.copy()
-            lengths = share(available, list(map(len, bodies)), protect=True)
+            lengths = share(available, bodies, protect=True)
             for i, body in enumerate(bodies):
                 if names[i] == 'Threads.md' and lengths[i] < len(body):
                     # Return space a whole topic cannot use to the other sources.
                     view = thread_view(body, lengths[i], brief)
                     if needs[i] <= len(view) < lengths[i]:
                         bodies[i] = view
-                        lengths = share(available, list(map(len, bodies)), protect=True)
+                        lengths = share(available, bodies, protect=True)
         stubs = {}
         spare = 0
         sizes = list(map(len, bodies))
