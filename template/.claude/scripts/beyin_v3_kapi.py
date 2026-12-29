@@ -16,7 +16,7 @@ import secrets
 import stat
 import unicodedata
 try:
-    from beyin_v3_files import explain, names_file, remove_file, write_file
+    from beyin_v3_files import advisory_lock, explain, names_file, remove_file, write_file
 except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
     def remove_file(path, **_):
         Path(path).unlink(missing_ok=True)
@@ -295,36 +295,9 @@ def _locked(state):
     never deleted: a waiter could otherwise lock a file nobody else sees."""
     path = os.path.join(os.fspath(state), LOCK)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, 'a+b') as handle:
-        if os.name == 'nt':  # pragma: no cover - Windows only
-            import msvcrt
-            take, free = msvcrt.LK_NBLCK, msvcrt.LK_UNLCK
-
-            def switch(mode):
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), mode, 1)
-        else:
-            import fcntl
-            take, free = fcntl.LOCK_EX | fcntl.LOCK_NB, fcntl.LOCK_UN
-
-            def switch(mode):
-                fcntl.flock(handle.fileno(), mode)
-        deadline = time.monotonic() + 10.0
-        while True:
-            try:
-                switch(take)
-                break
-            except OSError:
-                if time.monotonic() > deadline:
-                    raise KapiError('busy', 'Kapı kaydı başka bir işlemde açık; biraz sonra yeniden dene.')
-                time.sleep(0.02)
-        try:
-            yield
-        finally:
-            try:
-                switch(free)
-            except OSError:
-                pass
+    with advisory_lock(path, timeout=10.0, step=0.02,
+                       timeout_error=lambda: KapiError('busy', 'Kapı kaydı başka bir işlemde açık; biraz sonra yeniden dene.')):
+        yield
 
 
 def _stored_vault(state, name):

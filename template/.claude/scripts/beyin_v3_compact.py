@@ -23,7 +23,7 @@ from beyin_v3_companion import (LIMITS, PARKED_THREADS, STARTERS, THREAD_CHECKPO
 from beyin_v3_note_metadata import NoteReplacementRefused, atomic_note as _write, staged_note
 from beyin_v3_notes import NoteConflict, vault_locked
 try:
-    from beyin_v3_files import remove_file
+    from beyin_v3_files import advisory_lock, remove_file
 except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
     def remove_file(path, **_):
         Path(path).unlink(missing_ok=True)
@@ -1203,41 +1203,18 @@ def _inside(path, vault):
 def _compact_lock(target, timeout=10.0, step=0.1):
     """Never unlink the lock. Another writer could lock a different inode."""
     lock_path = Path(target).resolve() / LOCK_NAME
-    try:
-        if lock_path.is_symlink():
-            raise OSError('compaction lock must not be a symlink')
-        handle = lock_path.open('a+b')
-    except OSError as exc:
-        raise _LockError(f'cannot open compaction lock {lock_path}: {exc}') from exc
 
-    deadline = time.monotonic() + timeout
-    acquired = False
-    def lock(posix, windows):
-        if os.name == 'nt':
-            import msvcrt
-            handle.seek(0)
-            msvcrt.locking(handle.fileno(), getattr(msvcrt, windows), 1)
-        else:
-            import fcntl
-            fcntl.flock(handle.fileno(), getattr(fcntl, posix) | fcntl.LOCK_NB)
-    try:
-        while not acquired:
-            try:
-                lock('LOCK_EX', 'LK_NBLCK')
-                acquired = True
-            except OSError as exc:
-                if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
-                    raise _LockError(f'cannot use compaction lock {lock_path}: {exc}') from exc
-                if time.monotonic() >= deadline:
-                    raise TimeoutError('vault compaction lock busy; wait for completion') from None
-                time.sleep(step)
+    def open_err(exc):
+        return _LockError(f'cannot open compaction lock {lock_path}: {exc}')
+
+    def lock_err(exc):
+        if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+            raise _LockError(f'cannot use compaction lock {lock_path}: {exc}') from exc
+
+    with advisory_lock(lock_path, timeout=timeout, step=step, refuse_symlink=True,
+                       on_open_error=open_err, on_lock_error=lock_err,
+                       timeout_error=lambda: TimeoutError('vault compaction lock busy; wait for completion')):
         yield
-    finally:
-        with suppress(OSError):
-            if acquired:
-                lock('LOCK_UN', 'LK_UNLCK')
-        with suppress(OSError):
-            handle.close()
 
 
 def _stopped(status, reason):

@@ -20,7 +20,7 @@ import time
 
 sys.dont_write_bytecode = True  # importing the engine must not write __pycache__ into the vault
 try:
-    from beyin_v3_files import _patiently, remove_file
+    from beyin_v3_files import _patiently, advisory_lock, remove_file
 except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
     def _patiently(operation, *paths, **_):
         return operation(*paths)
@@ -184,35 +184,10 @@ def _locked(path):
     if not path.parent.is_dir():
         path.parent.mkdir(parents=True, exist_ok=True)
         _fsync_directory(path.parent.parent)  # the new folder's entry survives a crash too
-    handle = open(path.with_name(path.name + '.lock'), 'a+b')
-    try:
-        deadline = time.monotonic() + LOCK_SECONDS
-        while True:
-            try:
-                if os.name == 'nt':
-                    import msvcrt
-                    handle.seek(0)
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except (BlockingIOError, PermissionError):
-                if time.monotonic() > deadline:
-                    raise TimeoutError('Hatirla kaydi baska bir pencerede kilitli.')
-                time.sleep(0.05)
-        try:
-            yield
-        finally:
-            if os.name == 'nt':
-                import msvcrt
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-    finally:
-        handle.close()
+    with advisory_lock(path.with_name(path.name + '.lock'), timeout=LOCK_SECONDS, step=0.05,
+                       busy_errors=(BlockingIOError, PermissionError),
+                       timeout_error=lambda: TimeoutError('Hatirla kaydi baska bir pencerede kilitli.')):
+        yield
 
 
 def _kept(lines, now):

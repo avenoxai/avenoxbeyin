@@ -4,6 +4,7 @@ import errno
 from functools import wraps
 import json
 import os
+from pathlib import Path
 import re
 import stat
 import time
@@ -316,3 +317,52 @@ def explain(exc, state=None):
             problem, step = "daha yeni bir Beyin sürümünden (şema " + str(schema)[:12] + ')', UPDATE
     problem = problem or 'geçersiz ya da eksik bir değer içeriyor'
     return {'file': str(path), 'hint': f'{name} {problem}. {step}'}
+
+
+@contextmanager
+def advisory_lock(lock_path, *, timeout=10.0, step=0.05, timeout_error=None, refuse_symlink=False,
+                  busy_errors=OSError, on_open_error=None, on_lock_error=None):
+    """Exclusive non-blocking advisory lock (msvcrt on Windows, flock on POSIX); never unlinks the lock."""
+    lock_path = os.fspath(lock_path)
+    try:
+        if refuse_symlink and os.path.islink(lock_path):
+            raise OSError('lock must not be a symlink')
+        handle = Path(lock_path).open('a+b')
+    except OSError as exc:
+        if on_open_error:
+            raise on_open_error(exc) from exc
+        raise
+    deadline = time.monotonic() + timeout
+    acquired = False
+
+    def switch(posix, windows):
+        if os.name == 'nt':
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), getattr(msvcrt, windows), 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), getattr(fcntl, posix) | fcntl.LOCK_NB)
+
+    try:
+        while not acquired:
+            try:
+                switch('LOCK_EX', 'LK_NBLCK')
+                acquired = True
+            except busy_errors as exc:
+                if on_lock_error:
+                    on_lock_error(exc)
+                if time.monotonic() >= deadline:
+                    raise (timeout_error() if timeout_error else TimeoutError(f'lock busy: {lock_path}')) from None
+                time.sleep(step)
+        yield
+    finally:
+        try:
+            if acquired:
+                switch('LOCK_UN', 'LK_UNLCK')
+        except OSError:
+            pass
+        try:
+            handle.close()
+        except OSError:
+            pass
