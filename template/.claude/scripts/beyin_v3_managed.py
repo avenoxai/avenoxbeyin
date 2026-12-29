@@ -390,8 +390,8 @@ def without_block(text, name="AGENTS.md"):
 
 FEATURES_HEADER = _pattern(r"""(?m)^[ \t]*\[[ \t]*(?:features|"features"|'features')[ \t]*\][ \t]*(?:#[^\r\n]*)?\r?$""")
 TABLE_HEADER = _pattern(r"""(?m)^[ \t]*\[\[?[ \t]*[\w"'-][^\r\n\]]*\]\]?[ \t]*(?:#[^\r\n]*)?\r?$""")
-HOOKS_LINE = _pattern(r"(?m)^[ \t]*hooks[ \t]*=[^\r\n]*(?:\r?\n|$)")
-HOOKS_ON = _pattern(r"(?m)^[ \t]*hooks[ \t]*=[ \t]*true[ \t]*(#[^\r\n]*)?(?:\r?\n|$)")
+HOOKS_LINE = _pattern(r"(?m)^[ \t]*hooks\s*=.*(?:\r?\n|$)")
+HOOKS_ON = _pattern(r"(?m)^[ \t]*hooks\s*=\s*true[ \t]*(#[^\r\n]*)?(?:\r?\n|$)")
 DOTTED_HOOKS = _pattern(r"""(?m)^[ \t]*(?:features|"features"|'features')[ \t]*\.[ \t]*hooks[ \t]*=[^\r\n]*(?:\r?\n|$)""")
 DOTTED_HOOKS_ON = _pattern(r"""(?m)^[ \t]*(?:features|"features"|'features')[ \t]*\.[ \t]*hooks[ \t]*=[ \t]*true[ \t]*(#[^\r\n]*)?(?:\r?\n|$)""")
 
@@ -451,29 +451,20 @@ def unmanaged_toml(text, original):
     """config.toml with the installer's `hooks = true` undone in place; None when that line is gone."""
     table, before = features_table(text), features_table(original)
     line = table and HOOKS_ON.search(text, table[0].end(), table[1])
-    if not line:
-        # The dotted form, written where the table has no header: the original's own line comes back.
-        dotted = DOTTED_HOOKS_ON.search(text)
-        if dotted is None:
+    if line:
+        found = before and HOOKS_LINE.search(original, before[0].end(), before[1])
+    else:  # the dotted form, written where the table has no header
+        table, line, found = None, DOTTED_HOOKS_ON.search(text), DOTTED_HOOKS.search(original)
+        if line is None:
             return None
-        prior = DOTTED_HOOKS.search(original)
-        prior_line = prior.group(0) if prior else ""
-        comment = text[dotted.start(1):dotted.end()] if dotted[1] else ""
-        if prior_line and not prior_line.endswith("\n"):
-            eol = dotted[0][len(dotted[0].rstrip("\r\n")):]
-            prior_line += eol or ("\n" if comment else "")
-        return with_lines_apart(text[:dotted.start()] + prior_line + comment, text[dotted.end():],
-                                dotted.group(0))
-    section, stop = table
-    found = before and HOOKS_LINE.search(original, before[0].end(), before[1])
-    prior = found[0] if found else ""
+    prior = found[0] if found else ""  # the original's own line comes back
     if prior and not prior.endswith("\n"):
         prior += line[0][len(line[0].rstrip("\r\n")):]  # the line break the following text relies on
     comment = text[line.start(1):line.end()] if line[1] else ""  # the user's, on a line of its own
-    body = text[section.end():line.start()] + prior + comment + text[line.end():stop]
-    if before is None and not body.strip():
-        return text[:section.start()] + text[stop:]
-    return text[:section.end()] + body + text[stop:]
+    head, tail = text[:line.start()] + prior + comment, text[line.end():]
+    if table and before is None and not (head[table[0].end():] + text[line.end():table[1]]).strip():
+        return text[:table[0].start()] + text[table[1]:]
+    return head + tail
 
 
 def hooks_undone(text, reverted, original):
