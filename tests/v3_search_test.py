@@ -798,6 +798,17 @@ class SearchTest(unittest.TestCase):
                     self.assertEqual([r["id"] for r in result["records"]], ["hearing"])
                     self.assertIn("2026/481", result["records"][0]["text"])
 
+    def test_short_excerpts_show_the_requested_case_even_with_more_terms_elsewhere(self):
+        self.write("hearing.md", "Dosya 2026/512 zirkon kristal duruşma tutanak.\n" + LONG + "\nDosya 2026/481. Cuma.")
+        for number in ("2026/481", "2026-481", "2026_481"):
+            for mode in ({"list_mode": True}, {"budget_chars": 900}):
+                with self.subTest(number=number, mode=mode):
+                    result = self.store.retrieve(number + " zirkon kristal duruşma tutanak", explicit=True, **mode)
+                    self.assertEqual([r["id"] for r in result["records"]], ["hearing"])
+                    excerpt = result["records"][0]["text"]
+                    self.assertIn("2026/481", excerpt)
+                    self.assertNotIn("2026/512", excerpt)
+
     def test_file_numbers_with_hyphen_or_underscore_stay_isolated(self):
         self.write("dava.md", "Dosya 2026/481: zirkon kristal duruşma 4 Mart.")
         self.write("dava2.md", "Dosya 2026/512: zirkon kristal duruşma 9 Mart.")
