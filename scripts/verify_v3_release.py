@@ -18,7 +18,9 @@ from beyin_v3_update import validate_package
 
 def verified(package):
     package = Path(package).expanduser().resolve()
-    checksum = package.with_name(package.name + '.sha256').read_text(encoding='ascii').split()
+    lines = package.with_name(package.name + '.sha256').read_text(encoding='utf-8-sig').splitlines()
+    line = lines[0] if len(lines) == 1 else ''
+    checksum = line.split('  ', 1) if '  ' in line else line.split(None, 1)
     if len(checksum) != 2 or checksum[1] != package.name or checksum[0] != hashlib.sha256(package.read_bytes()).hexdigest():
         raise ValueError('candidate/baseline outer checksum mismatch')
     return validate_package(package)[0]

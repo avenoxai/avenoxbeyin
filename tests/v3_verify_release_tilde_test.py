@@ -40,6 +40,23 @@ class VerifyReleaseTildeTest(HomeCase):
             self.assertEqual(verify_v3_release.verified('~/release.zip')['version'], '9.9.9')
         validate.assert_called_once_with(pkg)
 
+    def test_verified_accepts_utf8_bom_and_spaced_package_names(self):
+        for name, encoding in (('beyin-ölçüm-3.45.2.zip', 'utf-8-sig'), ('beyin 3.45.2.zip', 'utf-8')):
+            with self.subTest(name=name):
+                pkg = self.home / name
+                pkg.write_bytes(b'synthetic')
+                digest = hashlib.sha256(pkg.read_bytes()).hexdigest()
+                pkg.with_name(name + '.sha256').write_text(f'{digest}  {name}\n', encoding=encoding)
+                with patch.object(verify_v3_release, 'validate_package', return_value=({'version': '3.45.2'}, {})):
+                    self.assertEqual(verify_v3_release.verified(pkg)['version'], '3.45.2')
+        pkg = self.home / 'bad.zip'
+        pkg.write_bytes(b'synthetic')
+        digest = hashlib.sha256(pkg.read_bytes()).hexdigest()
+        for content in (f'{digest}  bad.zip\nextra\n', f'{digest}  other.zip\n'):
+            pkg.with_name('bad.zip.sha256').write_text(content, encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'candidate/baseline outer checksum mismatch'):
+                verify_v3_release.verified(pkg)
+
     def test_verify_expands_tilde_candidate_and_baseline(self):
         self.check_pair(verify_v3_release, verify_v3_release.verify)
         self.check_pair(verify_v3_jev_package, verify_v3_jev_package.check)
