@@ -649,6 +649,26 @@ class WindowCallbackTest(WindowCase):
             self.assertEqual(self.listing.items, [hatirla.row_text(self.result('yeni'))])
         self.run_window(script)
 
+    def test_changed_tail_of_a_pasted_query_is_not_copy_confirmation(self):
+        prefix = 'Festival ekibi baskı öncesi kartları inceleyecek. ' * 6
+        query = hatirla.clean_query(prefix)
+        self.assertEqual(len(query), hatirla.QUERY_CHARS)
+        self.answers[query] = ['karar']
+
+        def script(w):
+            self.finish(w)  # sync
+            self.ask(w, prefix + 'Teslim tarihi?')
+            self.finish(w)
+            self.assertEqual(self.listing.chosen, (0,))
+            self.ask(w, prefix + 'Sorumlu kim?')
+            self.assertEqual(self.copied, [])
+            self.assertEqual(self.listing.items, [])
+            self.finish(w)
+            self.assertEqual(self.asked, [query, query])
+            self.ask(w, prefix + 'Sorumlu   kim?')
+            self.assertEqual(self.copied, ['karar'])
+        self.run_window(script)
+
     def test_the_query_cannot_leave_through_copy_or_cut(self):
         def script(w):
             entry = w.widget(w.Entry)
