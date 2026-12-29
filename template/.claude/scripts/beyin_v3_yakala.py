@@ -1439,7 +1439,7 @@ def _capture(vault, folder, existing, url, text, files, why, app, title, tool, c
     text = (text or '').strip() or None
     if url:
         _safe_source_url(url)
-    elif text and re.fullmatch(r'https?://\S+', text):
+    elif text and re.fullmatch(r'https?://\S+', text, re.I):
         with suppress(ValueError):  # A local or malformed link stays plain text.
             url, text = _safe_source_url(text), None
     public, local = _extra_urls(url, given)
@@ -14009,10 +14009,12 @@ def _add_items(vault, args, state):
     """`ekle`: the first link is the source, further links join its card, files are copied, the rest is text."""
     url, links, files, texts = None, [], [], []
     for item in args.items:
-        if re.match(r'^https?://', item) and not url:
-            url = item.strip()
-        elif re.fullmatch(r'https?://\S+', item):
-            links.append(item)
+        stripped = item.strip()
+        if re.fullmatch(r'https?://\S+', stripped, re.I):
+            if not url:
+                url = stripped
+            else:
+                links.append(stripped)
         else:
             path = _item_file(item)
             if path:
