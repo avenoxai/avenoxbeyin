@@ -364,6 +364,25 @@ class FollowUpTopicTest(ContinuityCase):
             self.remember('quartz rollback switch', early)
         self.assertInherits('Onu da yap.', wanted=DEPLOYMENT, other=ROLLBACK)
 
+    def test_parenthesized_literal_names_keep_the_delivered_passage(self):
+        for ident, query, body in (
+                ('optic', 'ONU kontrol et', 'Optical Network Unit (ONU). Cihaz ayarı mavi.'),
+                ('slides', 'Sunu aç', 'Dosya türü (Sunu) olarak seçildi. Kapak turuncu.')):
+            with self.subTest(query=query):
+                row = self.note(ident, body, title=ident)
+                self.remember(query, runtime.pack_context([row]), now=101)
+                self.assertInherits('Onu da yap.', wanted=body, other=ROLLBACK)
+
+    def test_parentheses_do_not_turn_pronouns_or_compounds_into_literal_names(self):
+        for ident, query, body in (
+                ('pronoun', 'ONU kontrol et', 'Komut (Onu) ile başlıyor.'),
+                ('model', 'ONU kontrol et', 'Cihaz modeli (ONU-12).'),
+                ('file', 'Sunu aç', 'Dosya adı (Sunu.md).')):
+            with self.subTest(query=query):
+                row = self.note(ident, body, title=ident)
+                self.remember(query, runtime.pack_context([row]), now=101)
+                self.assertFalse(self.resolve('Onu da yap.')[1])
+
     def test_only_the_delivered_text_can_confirm_a_literal_topic(self):
         self.note('cable', 'Onu kontrol et.\n\n' + 'Ara not. ' * 700 + '\n\nONU cihazı.', title='ONU')
         cable = next(r for r in self.store._records() if r['id'] == 'cable')
