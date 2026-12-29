@@ -220,6 +220,18 @@ class NotifyTest(RunCase):
         self.assertFalse(notice.exists(), 'recovery takes back the unsaid line')
         self.assertFalse(any(PRIVATE in text or '.md' in text for text in self.shown))
 
+    def test_waiting_notice_tracks_the_remaining_issues_without_another_notification(self):
+        self.step(TROUBLED)
+        one = {'sync': {'status': 'conflict', 'conflicts': [{'id': 'a'}]}, 'doctor': HEALTHY['doctor']}
+        self.step(one)
+        self.assertEqual(len(self.shown), 1)
+        text = scheduled.session_notice(self.state)
+        self.assertIn('sync cakismasi (1)', text)
+        self.assertNotIn('hook uyarisi', text)
+        self.assertNotIn('skill/talimat', text)
+        self.step(one)
+        self.assertFalse(scheduled.session_notice(self.state))
+
     def test_a_new_kind_speaks_once_while_another_problem_is_open(self):
         skill = {'sync': HEALTHY['sync'], 'doctor': {'status': 'needs_attention', 'skill_conflicts': [PRIVATE]}}
         both = {'sync': {'status': 'conflict', 'conflicts': [{'id': 'a'}]}, 'doctor': skill['doctor']}
