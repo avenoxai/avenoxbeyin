@@ -284,6 +284,38 @@ class CheckpointTest(CheckpointFixture):
                 self.assertNotIn("İş sürüyor.", saved)
                 self.assertEqual(saved.count("· older ·"), 1)
 
+    def test_a_fenced_example_does_not_prevent_a_real_thread_step(self):
+        request = {"threads": [{"heading": "Fatura", "next_step": "Dekontu gönder"}]}
+        for opening, closing, newline in (("```md", "```", "\n"), ("~~~~markdown", "~~~~", "\r\n")):
+            with self.subTest(opening=opening, newline=newline):
+                example = f"Örnek:\n\n{opening}\n- Dekontu gönder\n{closing}\n"
+                original = "# Threads\n\n### Fatura\n" + example
+                self.threads.write_bytes(original.replace("\n", newline).encode())
+                result = self.save(request, session="fatura")
+                self.assertEqual(result["steps"]["threads"], "written")
+                saved = self.threads.read_bytes()
+                expected = "### Fatura\n" + example + "- Dekontu gönder\n"
+                self.assertTrue(saved.endswith(expected.replace("\n", newline).encode()))
+                retry = self.save(request, session="fatura")
+                self.assertEqual(retry["steps"]["threads"], "unchanged")
+                self.assertNotIn("threads_not_written", retry)
+                self.assertEqual(self.threads.read_bytes(), saved)
+
+    def test_a_fenced_copy_does_not_hide_a_removed_thread_step_on_retry(self):
+        step = "Dekontu gönder"
+        request = {"threads": [{"heading": "Aktif İşler", "next_step": step}]}
+        self.assertEqual(self.save(request, session="fatura")["steps"]["threads"], "written")
+        line = f"- {step}\n"
+        saved = self.thread_text()
+        self.assertIn(line, saved)
+        edited = saved.replace(line, f"\nÖrnek:\n\n```md\n{line}```\n", 1)
+        self.threads.write_text(edited, encoding="utf-8", newline="\n")
+        before = self.threads.read_bytes()
+        retry = self.save(request, session="fatura")
+        self.assertEqual(retry["steps"]["threads"], "unchanged")
+        self.assertEqual(retry.get("threads_not_written"), [step])
+        self.assertEqual(self.threads.read_bytes(), before)
+
     def test_a_step_is_not_written_into_a_code_block_that_threads_never_closes(self):
         self.threads.write_text("# Threads\n\n### Sera\n- eski adım\n\n### Hata\n```\nTraceback\n\n### Fatura\n- KDV\n", encoding="utf-8")
         before = self.threads.read_bytes()
