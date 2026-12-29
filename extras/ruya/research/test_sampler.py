@@ -114,6 +114,15 @@ class TestGardenSampler(unittest.TestCase):
         plan = next(s for s in busy["selections"] if s["id"] == "plan")
         self.assertIn("karar_gecersizlesme_riski", plan["signals"])
 
+    def test_temperature_crossing_zero_is_a_meaningful_change(self):
+        reading = _row("reading", "Serada gece sıcaklığı +4 derece ölçüldü.")
+        _, _, history = select([reading], "2026-05-01")
+        for sign in ("-", "−"):
+            with self.subTest(sign=sign):
+                cold = dict(reading, text=f"Serada gece sıcaklığı {sign}4 derece ölçüldü.")
+                _, report, _ = select([cold], "2026-05-02", history)
+                self.assertEqual(report["signals"]["meaningful_change_docs"], 1)
+
     def test_quiet_and_busy_budgets(self):
         areas = ["sera", "meyvelik", "bostan", "kompost", "fidanlik", "tohumluk"]
         rows, scores = [], {}
