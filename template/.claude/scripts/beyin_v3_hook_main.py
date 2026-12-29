@@ -350,9 +350,10 @@ def screened(text, vault, state, settings=None, harness=None):
         from beyin_v3_companion import fit_client
         from beyin_v3_secrets import redact
         start, parts = text.find('{"records": ['), [text]
-        with suppress(ValueError):  # the notes of a prompt stand in JSON, which hides where a line starts
-            found, end = json.JSONDecoder().raw_decode(text, max(start, 0))
-            parts = [text[:start], found, text[end:]]
+        if start >= 0:
+            with suppress(ValueError):  # the notes of a prompt stand in JSON, which hides where a line starts
+                found, end = json.JSONDecoder().raw_decode(text, start)
+                parts = [text[:start], found, text[end:]]
         shown = [redact(part, state, preserve_status=True)[0] for part in parts]
         # A mask can be longer than what it covers; the client's own limit stays.
         return fit_client(harness, "".join(part if isinstance(part, str) else json.dumps(part, ensure_ascii=False)

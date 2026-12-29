@@ -463,7 +463,27 @@ class HookInstallerTest(unittest.TestCase):
         # A summary longer than its share is masked before the cut: half of a key is not recognized.
         prefs.write_text('{"secret_filter": true}', encoding='utf-8')
         engine.receipt('long', 'x' * 1000 + ' ' + key, ['notes/task.md'], 'codex')
-        self.assertNotIn(key[:20], self.hook.receipt_context(self.vault, self.state))
+        long_context = self.hook.receipt_context(self.vault, self.state)
+        self.assertNotIn(key[:20], long_context)
+        self.assertNotIn('V3 secret filter is on but cannot run', long_context)
+        self.assertIn('x' * 40, long_context)
+
+    def test_screened_leaves_non_record_json_starts_intact(self):
+        key = 'ghp_' + 'A1b2' * 9
+        cases = (
+            ('2026-12-29T10:00:00 · refs: notes/a.md\nNormal özet.',
+             '2026-12-29T10:00:00 · refs: notes/a.md\nNormal özet.'),
+            ('"Merhaba" dedi.', '"Merhaba" dedi.'),
+            ('[1] madde', '[1] madde'),
+            ('{"a": 1} notu', '{"a": 1} notu'),
+            ('2026-12-29T10:00:00 · api_key: ' + key, '2026-12-29T10:00:00 · [REDACTED]'),
+        )
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                out = self.hook.screened(raw, self.vault, self.state, settings={'secret_filter': True})
+                self.assertEqual(out, expected)
+                self.assertNotIn('V3 secret filter is on but cannot run', out)
+        self.assertFalse((self.state / 'hook-error.json').exists())
 
     def test_the_context_of_a_prompt_is_masked_as_a_whole(self):
         engine = self.seed()
