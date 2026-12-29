@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """A session gets each note, receipt and notice once (#363): the installed hook's turns, and the ledger itself."""
+from contextlib import closing
 import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
+import sqlite3
 import sys
 import tempfile
 import time
@@ -33,16 +36,33 @@ ZEBRA = 'Receipt marker zebra-one: the ferry handoff is finished.'
 COVERAGE = 'Prior checkpoints may lack structured receipts'
 
 class ContextDedupeHookTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._cls_tmp = tempfile.TemporaryDirectory(prefix='v3-dedupe-base-')
+        base = Path(cls._cls_tmp.name)
+        cls._launcher = patient_hook(base, HOOK)
+        cls._base_vault, cls._base_state = base / 'vault', base / 'state'
+        (cls._base_vault / 'knowledge').mkdir(parents=True)
+        (cls._base_vault / A).write_text(NOTE_A, encoding='utf-8')
+        (cls._base_vault / B).write_text(NOTE_B, encoding='utf-8')
+        SyncEngine(cls._base_vault, cls._base_state).sync()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._cls_tmp.cleanup()
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix='v3-dedupe-hook-')
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.vault, self.state = self.root / 'vault', self.root / 'state'
+        shutil.copytree(self._base_vault, self.vault)
+        shutil.copytree(self._base_state, self.state)
+        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db, db:
+            db.execute("UPDATE metadata SET value=? WHERE key='vault_root'", (str(self.vault),))
         self.env = isolated_env(self.root / 'home')
-        self.launcher = patient_hook(self.root, HOOK)
+        self.launcher = self._launcher
         self.note_a, self.note_b = self.vault / A, self.vault / B
-        self.note_a.parent.mkdir(parents=True)
-        self.save(NOTE_A, NOTE_B)
 
     def save(self, text_a, text_b=None):
         self.note_a.write_text(text_a, encoding='utf-8')
@@ -89,10 +109,10 @@ class ContextDedupeHookTest(unittest.TestCase):
     def test_a_note_comes_once_until_the_session_forgets_or_ends(self):
         self.dedupe('on')
         anchor = self.anchor()
-        for forget in (lambda: self.event('PreCompact', run=run_python),
-                       lambda: self.event('SessionStart', source='compact', run=run_python),
-                       lambda: self.event('SessionEnd', run=run_python)):
-            self.assertTurn(ASK_A, [A], run=run_python)
+        for forget in (lambda: self.event('PreCompact'),
+                       lambda: self.event('SessionStart', source='compact'),
+                       lambda: self.event('SessionEnd')):
+            self.assertTurn(ASK_A, [A])
             self.assertTrue(anchor.is_file())
             self.assertEqual(self.turn(ASK_A), '')
             self.assertTrue(anchor.is_file(), 'an all-duplicate turn must not erase the topic anchor')
@@ -219,7 +239,7 @@ hook.run_installed()"""), encoding='utf-8')
         self.assertEqual(saved['status'], 'succeeded')
 
     def test_off_repeats_notes_but_only_new_receipts_follow_the_session(self):
-        self.write_receipt('receipt-one', ZEBRA, run=run_python)
+        self.write_receipt('receipt-one', ZEBRA)
         self.assertTurn(ASK_A, [A], 'zebra-one')
         self.assertTurn(ASK_A, [A])
         self.assertTurn(ASK_B, [B])

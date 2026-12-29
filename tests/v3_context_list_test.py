@@ -222,11 +222,8 @@ class ListOfManyNotesTest(unittest.TestCase):
         if done.returncode:
             raise AssertionError(done.stderr)
 
-    def context(self, *args, real=False):
-        if real:
-            result = run_python(self.vault / 'beyin.py', ['context', *args], self.vault, self.env)
-        else:
-            result = beyin_here(self.vault, self.env, 'context', *args)
+    def context(self, *args):
+        result = beyin_here(self.vault, self.env, 'context', *args)
         self.assertEqual(result.returncode, 0, result.stderr)
         return as_text(result).stdout
 
@@ -235,7 +232,7 @@ class ListOfManyNotesTest(unittest.TestCase):
         full = json.loads(self.context(QUERY, '--limit', '30'))
         self.assertLess(len(full['records']), 30)
         self.assertGreater(full['omitted_count'], 5)
-        stdout = self.context(QUERY, '--list', '--limit', '30', real=True)
+        stdout = self.context(QUERY, '--list', '--limit', '30')
         self.assertLess(len(stdout), 10000)
         data = json.loads(stdout)
         self.assertEqual((len(data['records']), data['omitted_count']), (30, 5))

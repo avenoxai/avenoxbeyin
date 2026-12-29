@@ -7,7 +7,8 @@ from unittest.mock import patch
 from urllib.parse import unquote
 
 from v3_homepage_boundaries_test import PageCase, SyncEngine, parse, render
-from v3_package_helpers import install, run_python
+from v3_in_process import run_here
+from v3_package_helpers import install
 from beyin_v3_homepages import CELL, CREATION, create
 
 
@@ -72,7 +73,7 @@ class HomepageCreateTest(Applications):
         install(self.vault, self.state, self.env).check_returncode()
 
         def installed(*args):
-            run = run_python(self.vault / 'beyin.py', ['--json', *args], self.vault, self.env)
+            run = run_here(self.vault / 'beyin.py', ['--json', *args], self.vault, self.env)
             self.assertEqual(run.returncode, 0, run.stderr)
             return json.loads(run.stdout)
 

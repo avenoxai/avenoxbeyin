@@ -3,6 +3,7 @@ from pathlib import Path
 from contextlib import closing
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -10,6 +11,9 @@ import tempfile
 import time
 import unittest
 from unittest.mock import patch
+
+from v3_in_process import run_here
+from v3_package_helpers import isolated_env
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "template/.claude/scripts"))
@@ -28,15 +32,40 @@ NOTES = {
 
 
 class SearchTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._cls_tmp = tempfile.TemporaryDirectory(prefix="v3-search-base-")
+        cls._base_vault = Path(cls._cls_tmp.name) / "vault"
+        cls._base_vault.mkdir()
+        cls._base_state = Path(cls._cls_tmp.name) / "state"
+        base_store = runtime.MemoryStore(cls._base_state, cls._base_vault)
+        try:
+            for source, text in NOTES.items():
+                (cls._base_vault / source).parent.mkdir(parents=True, exist_ok=True)
+                (cls._base_vault / source).write_text(text, encoding="utf-8")
+                base_store.ingest({
+                    "id": source[:-3], "source": source, "text": text, "facts": {}, "kind": "note",
+                    "status": "active", "updated_at": "2026-10-11T10:00:00Z",
+                    "visibility": "private" if source == "gizli.md" else "internal",
+                })
+        finally:
+            base_store.close()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._cls_tmp.cleanup()
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="v3-search-")
         self.addCleanup(self.tmp.cleanup)
         self.vault = Path(self.tmp.name) / "vault"
-        self.vault.mkdir()
-        self.store = runtime.MemoryStore(Path(self.tmp.name) / "state", self.vault)
+        state = Path(self.tmp.name) / "state"
+        shutil.copytree(self._base_vault, self.vault)
+        shutil.copytree(self._base_state, state)
+        with closing(sqlite3.connect(state / "memory.sqlite3")) as db, db:
+            db.execute("UPDATE metadata SET value=? WHERE key='vault_root'", (str(self.vault),))
+        self.store = runtime.MemoryStore(state, self.vault)
         self.addCleanup(self.store.close)
-        for source, text in NOTES.items():
-            self.write(source, text, visibility="private" if source == "gizli.md" else "internal")
 
     def write(self, source, text, **fields):
         (self.vault / source).parent.mkdir(parents=True, exist_ok=True)
@@ -562,12 +591,14 @@ class SearchTest(unittest.TestCase):
     def test_the_worker_finishes_an_index_that_was_stopped_and_never_runs_twice(self):
         for n in range(30):
             self.write(f"n{n}.md", f"Karavan{n} aküsü değişti.")
-        command = [sys.executable, str(ROOT / "template/.claude/scripts/beyin_v3_hook.py"), "--vault", str(self.vault), "--state",
-                   str(self.store.state_dir), "--harness", "claude", "--worker", "--warm-passages"]
+        hook_script = ROOT / "template/.claude/scripts/beyin_v3_hook.py"
+        hook_args = ["--vault", str(self.vault), "--state", str(self.store.state_dir),
+                     "--harness", "claude", "--worker", "--warm-passages"]
+        hook_env = {**isolated_env(Path(self.tmp.name) / "home"), "BEYIN_V3_INTERNAL": "1"}
 
         def worker():
-            done = subprocess.run(command, capture_output=True, text=True, timeout=60, env={**os.environ, "BEYIN_V3_INTERNAL": "1"})
-            self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
+            done = run_here(hook_script, hook_args, ROOT, hook_env)
+            self.assertEqual((done.returncode, done.stdout, done.stderr), (0, b"", b""))
         with patch.object(core, "STEP", 0):
             core.fill(self.store, 0)  # stopped after its first part
         self.assertTrue(core.missing(self.store))

@@ -129,16 +129,16 @@ class ContextFillTest(ContextFillFixture):
                 append(user('first turn'), used(10000, cache_read_input_tokens=140001))
                 append(used(1), isSidechain=True)
                 append(used(1), sessionId='another')
-                self.assertEqual(send('Stop', run_python), 'block')
+                self.assertEqual(send('Stop'), 'block')
                 self.assertIsNone(send('Stop'))
                 append(used(225001))
                 self.assertEqual(send('Stop'), 'block')
                 append(user('[kaydetme]'), used(400000))
                 self.assertIsNone(send('Stop'))
-                send('PreCompact', run_python)
+                send('PreCompact')
                 append(user('new turn'), used(150001))
                 self.assertEqual(send('Stop'), 'block')
-                send('SessionEnd', run_python)
+                send('SessionEnd')
         self.assertEqual(list((state / 'context-fill').glob('*.json')), [])
 
     def test_concurrent_stops_claim_a_threshold_once(self):
@@ -337,7 +337,7 @@ class ContextTimeoutsTest(unittest.TestCase):
             return result.stdout.decode('utf-8')
 
         def prompt(number, script, *args):
-            return run_ok(script, *args, *common, run=run_python, payload={
+            return run_ok(script, *args, *common, payload={
                 'hook_event_name': 'UserPromptSubmit', 'session_id': 'one', 'event_id': f'prompt-{number}',
                 'cwd': str(vault), 'prompt': 'Nebula calibration owner kim?'})
 

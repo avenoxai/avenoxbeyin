@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import shutil
 import socket
 import subprocess
@@ -16,7 +17,7 @@ import sys
 import threading
 import time
 import unicodedata
-from functools import cached_property
+from functools import cached_property, lru_cache
 from urllib.parse import urlencode, urlsplit
 import unittest
 from unittest.mock import patch
@@ -27,8 +28,10 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import beyin_v3_web as web  # noqa: E402
 import beyin_v3_web_ui as ui  # noqa: E402
+from v3_in_process import run_here
 from v3_package_helpers import ScratchDirectory, clean_environ, inherited_env, install, isolated_env, build_package, run_python
-from v3_update_test import load_updater
+from v3_update_test import load, load_updater
+from v3_verify_release_tilde_test import HomeCase
 from beyin_v3_web_inventory import client_root, inventory, preview
 
 CLI = web.load_cli()
@@ -56,6 +59,7 @@ def wait_for(predicate, seconds=60):
     raise AssertionError('timed out')
 
 
+@lru_cache(1)
 def dead_pid():
     child = subprocess.run([sys.executable, '-c', 'import os; print(os.getpid())'], capture_output=True,
                            text=True, check=True)
@@ -1060,7 +1064,7 @@ class WebInstalledEntryTest(WebCase):
         for encoding in ('utf-8', 'utf-8-sig'):
             (self.vault / '.beyin-runtime.json').write_text(json.dumps(dict(state=str(self.state))), encoding=encoding)
             args = ['--vault', self.vault, '--json', 'durum']
-            result = run_python(SCRIPTS / 'beyin_v3_web.py', args, self.vault, isolated_env(self.root / 'home'))
+            result = run_here(SCRIPTS / 'beyin_v3_web.py', args, self.vault, isolated_env(self.root / 'home'))
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout), {'durum': 'calismiyor', 'eski_kayit': True})
             self.assertTrue(running.is_file())
@@ -1077,14 +1081,14 @@ class WebInstalledEntryTest(WebCase):
             if launcher.is_file() and launcher.suffix in ('.command', '.cmd', '.bat', '.sh', '.desktop', '.lnk'):
                 self.assertNotIn(b' web', launcher.read_bytes())
 
-        def run(*args, code=0):
-            result = run_python(vault / 'beyin.py', ['web', *args], vault, env)
+        def run(*args, code=0, runner=run_here):
+            result = runner(vault / 'beyin.py', ['web', *args], vault, env)
             self.assertEqual(result.returncode, code, result.stderr)
             return result.stdout.decode()
 
         self.assertEqual(json.loads(run('durum', '--json')), {'durum': 'calismiyor', 'eski_kayit': False})
         env['PYTHONIOENCODING'] = 'cp1252'
-        self.assertIn('çalışmıyor', run('durum'))
+        self.assertIn('çalışmıyor', run('durum', runner=run_python))
         server = subprocess.Popen([sys.executable, str(vault / 'beyin.py'), 'web', 'ac', '--no-browser'],
                                   cwd=vault, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.addCleanup(lambda: server.poll() is None and server.kill())
@@ -1306,6 +1310,435 @@ class UsagePanelPowerShellQuoteTest(WebCase):
                 panel = str(core.vault / 'scripts/kullanim-paneli/panel.py')
                 self.assertEqual(json.loads(out.read_text(encoding='utf-8')), [panel, 'ac', '--state', str(core.state)])
                 self.assertFalse((self.root / 'PWNED').exists())
+
+
+SECRET_TOK = 'ghp_1234567890abcdef1234567890abcdef1234'
+CUSTOM_TOK = 'CUSTOM_SECRET_PATTERN_998877'
+
+
+def _filter_answer(core, handler, *arguments):
+    from types import SimpleNamespace
+    request, sent = web.Handler.__new__(web.Handler), []
+    request.server, request._json = SimpleNamespace(core=core), lambda *given: sent.append(given)
+    request._route(handler, *arguments)
+    return sent[0]
+
+
+class WebSecretFilterTests(unittest.TestCase):
+    def _seed(self, vault, state):
+        (vault / 'notes').mkdir(parents=True, exist_ok=True)
+        (vault / 'tasks').mkdir(parents=True, exist_ok=True)
+        (vault / 'notes' / 'n1.md').write_text(
+            f'---\nid: n1\ntitle: Note {SECRET_TOK}\nstatus: taslak\nvisibility: internal\n---\n\n'
+            f'Visible text {SECRET_TOK} and {CUSTOM_TOK}\n',
+            encoding='utf-8',
+        )
+        (vault / 'tasks' / 't1.md').write_text(
+            f'---\nid: t1\ntitle: Task {SECRET_TOK}\nkind: task\nstatus: active\nowner: owner1\n---\n\n'
+            f'Task details {CUSTOM_TOK}\n',
+            encoding='utf-8',
+        )
+
+    def test_web_endpoints_redact_when_secret_filter_enabled(self):
+        with ScratchDirectory() as tmp:
+            vault, state = Path(tmp) / 'vault', Path(tmp) / 'state'
+            vault.mkdir()
+            state.mkdir()
+            self._seed(vault, state)
+            core = web.Core(vault, state)
+            core.run('preferences', '--secret-filter', 'on')
+            (state / 'secret-patterns.txt').write_text(CUSTOM_TOK + '\n', encoding='utf-8')
+            core.sync()
+
+            for handler, *arguments in (
+                (core.tasks,),
+                (core.search, 'Visible'),
+                (core.record, 'n1'),
+                (core.record, 't1'),
+                (core.receipts,),
+                (core.review,),
+                (core.create_task, {'baslik': f'New {SECRET_TOK}', 'sorumlu': 'owner1', 'aciklama': CUSTOM_TOK}),
+            ):
+                status, payload = _filter_answer(core, handler, *arguments)
+                self.assertEqual(status, 200, payload)
+                serialized = json.dumps(payload, ensure_ascii=False)
+                self.assertNotIn(SECRET_TOK, serialized)
+                self.assertNotIn(CUSTOM_TOK, serialized)
+
+    def test_web_endpoints_fail_closed_on_corrupt_patterns(self):
+        with ScratchDirectory() as tmp:
+            vault, state = Path(tmp) / 'vault', Path(tmp) / 'state'
+            vault.mkdir()
+            state.mkdir()
+            self._seed(vault, state)
+            core = web.Core(vault, state)
+            core.run('preferences', '--secret-filter', 'on')
+            core.sync()
+            (state / 'secret-patterns.txt').write_bytes(b'\xff\xfe\x00invalid')
+            status, payload = _filter_answer(core, core.record, 'n1')
+            self.assertEqual(status, 500)
+            self.assertNotIn(SECRET_TOK, json.dumps(payload))
+            with patch.object(Path, 'read_text', side_effect=PermissionError(13, 'Permission denied')):
+                status, payload = _filter_answer(core, core.record, 'n1')
+            self.assertEqual(status, 500)
+            self.assertIn('secret-patterns.txt okunamadı', payload['mesaj'])
+            self.assertIn('okuma iznini geri verin', payload['mesaj'])
+
+    def test_web_endpoints_keep_text_when_secret_filter_disabled(self):
+        with ScratchDirectory() as tmp:
+            vault, state = Path(tmp) / 'vault', Path(tmp) / 'state'
+            vault.mkdir()
+            state.mkdir()
+            self._seed(vault, state)
+            core = web.Core(vault, state)
+            core.sync()
+            self.assertIn(SECRET_TOK, _filter_answer(core, core.record, 'n1')[1]['metin'])
+
+
+RACE_NODE_SCRIPT = r"""
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+class Element {
+  constructor() {
+    this.children = [];
+    this.value = this.textContent = '';
+    this.events = {};
+    this.classList = { add() {}, toggle() {} };
+  }
+  get firstChild() { return this.children[0]; }
+  append(...items) { this.children.push(...items.filter(Boolean)); }
+  removeChild(child) { this.children.splice(this.children.indexOf(child), 1); }
+  setAttribute() {}
+  addEventListener(name, handler) { (this.events[name] ??= []).push(handler); }
+  dispatch(name) { for (const f of this.events[name]) f({ preventDefault() {} }); }
+  text() { return [this.textContent, ...this.children.map(c => c.text ? c.text() : c)].join(' '); }
+}
+const nodes = {};
+const get = id => nodes[id] ??= Object.assign(new Element(), { id });
+function listen(name, handler) { this[name] = handler; }
+const window = { location: { hash: '#arama', replace() {} }, addEventListener: listen };
+const document = {
+  querySelector: () => ({ content: '1' }),
+  querySelectorAll: s => s === '.gorunum' ? ['gorunum-arama', 'gorunum-makbuzlar'].map(get) : [],
+  getElementById: get, createElement: () => new Element(), addEventListener: listen,
+  createTextNode: text => Object.assign(new Element(), { textContent: String(text) }),
+};
+const pending = new Map();
+const fetch = url => url === './api/durum'
+  ? Promise.resolve({ ok: true, json: async () => ({ kasa: 'sentetik', bosta_kapanma_dk: 30 }) })
+  : new Promise(resolve => pending.set(url, resolve));
+vm.runInNewContext(fs.readFileSync(0, 'utf8'), { Node: Element, window, document, fetch, setTimeout, clearTimeout });
+document.DOMContentLoaded();
+
+function next(prefix) {
+  const url = [...pending.keys()].find(key => key.startsWith('./api/' + prefix));
+  assert.ok(url, prefix);
+  const resolve = pending.get(url);
+  pending.delete(url);
+  return async data => {
+    resolve({ ok: true, status: 200, json: async () => data });
+    await new Promise(done => setImmediate(done));
+  };
+}
+function search(query) {
+  get('arama-sorgu').value = query;
+  get('arama-formu').dispatch('submit');
+  return next('ara?q=' + query);
+}
+async function main() {
+  const results = get('arama-sonuclari');
+  const note = (id, baslik) => ({ id, baslik, kaynak: 'notes/' + id + '.md', tur: 'note', ozet: baslik });
+  const a = note('a', 'Yeni Kayıt'), b = note('b', 'Diğer Kayıt');
+  const old = search('eski'), recent = search('yeni');
+  await recent({ sonuclar: [a, b] });
+  await old({ sonuclar: [note('c', 'Eski Kayıt')] });
+  assert.equal(results.children.length, 2);
+  assert.match(results.text(), /Yeni Kayıt/);
+  assert.doesNotMatch(results.text(), /Eski Kayıt/);
+
+  results.children[0].dispatch('click');
+  results.children[1].dispatch('click');
+  await next('kayit?id=b')({ ...b, metin: 'GÜNCEL METİN' });
+  await next('kayit?id=a')({ ...a, metin: 'BAYAT METİN' });
+  assert.match(get('onizleme-baslik').textContent, /Diğer Kayıt/);
+  assert.equal(get('onizleme').textContent, 'GÜNCEL METİN');
+
+  async function navigate(hash) {
+    window.location.hash = hash;
+    window.hashchange();
+    if (hash === '#makbuzlar') await next('makbuzlar')({ makbuzlar: [], toplam: 0, gun: 14 });
+  }
+  const izmir = search('izmir');
+  await navigate('#makbuzlar');
+  await izmir({ sonuclar: [note('izmir', 'İzmir')] });
+  await navigate('#arama');
+  assert.match(results.text(), /İzmir/);
+  results.children[0].dispatch('click');
+  const detail = next('kayit?id=izmir');
+  await navigate('#makbuzlar');
+  await navigate('#arama');
+  await detail({ baslik: 'İzmir', kaynak: 'İzmir.md', metin: 'Çeşme' });
+  assert.equal(get('onizleme').textContent, 'Çeşme');
+}
+main().catch(err => { console.error(err); process.exit(1); });
+"""
+
+
+@unittest.skipUnless(shutil.which('node'), 'node is required for web UI JS test')
+class WebSearchRaceTest(unittest.TestCase):
+    def test_search_and_preview_ignore_stale_responses(self):
+        result = subprocess.run(['node', '-e', RACE_NODE_SCRIPT], input=ui.APP_JS, encoding='utf-8',
+                                capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+KOPRU_SCRIPT = ROOT / 'extras/web-kopru/web_kopru.py'
+kopru_bridge = load(KOPRU_SCRIPT, 'web_kopru_partial_test')
+
+
+class WebKopruTest(HomeCase):
+    def setUp(self):
+        super().setUp()
+        self.vault, self.state = self.home / 'kasa-Şule', self.home / 'state'
+        self.out, self.config = self.home / 'ozet.md', self.home / 'kopru.json'
+        self.state.mkdir()
+        self.config.write_text('{}', encoding='utf-8')
+        self.note('🔮 850-Companion/Core.md', 'Merhaba')
+
+    def note(self, name, text, visibility='public'):
+        path = self.vault / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f'---\nvisibility: {visibility}\n---\n{text}\n', encoding='utf-8')
+
+    def bridge(self, *args, code=0):
+        result = run_here(KOPRU_SCRIPT, [*args, '--json'], self.work, isolated_env(self.home))
+        self.assertEqual(result.returncode, code, result.stderr or result.stdout)
+        return json.loads(result.stdout)
+
+    def summary(self, code=0):
+        return self.bridge('ozet', '--vault', '~/kasa-Şule', '--config', '~/kopru.json', '--state', '~/state',
+                           '--out', '~/ozet.md', code=code)
+
+    def test_kontrol_and_ozet_find_vault_config_state_and_output(self):
+        info = self.bridge('kontrol', '--vault', '~/kasa-Şule', '--config', '~/kopru.json')
+        self.assertTrue(info['vault_ok'])
+        self.assertEqual(info['config'], 'valid')
+        self.assertEqual(self.summary()['out'], str(self.out))
+        self.assertIn('Merhaba', self.out.read_text(encoding='utf-8'))
+
+    def test_unknown_user_home_is_still_answered_as_json(self):
+        self.assertEqual(self.bridge('ozet', '--vault', '~yokboylebiri/kasa', '--dry-run', code=1),
+                         {'status': 'error', 'error': 'invalid_vault'})
+
+    def test_ayristir_expands_tilde_file_and_dir(self):
+        inbox = self.home / 'gelen notlar'
+        inbox.mkdir()
+        (inbox / 'not.md').write_text('icerik', encoding='utf-8')
+        for flag, path in (('--file', '~/gelen notlar/not.md'), ('--dir', '~/gelen notlar')):
+            with self.subTest(flag=flag):
+                self.assertEqual(self.bridge('ayristir', flag, path, '--state', '~/state')['files_scanned'], 1)
+
+    def test_excluded_notes_are_absent_from_both_report_and_file(self):
+        for folder, rule in (('gunluk-notlar', 'gunluk-notlar'), ('KİŞİSEL', 'kişisel')):
+            with self.subTest(folder=folder):
+                hidden, public = folder + '/ic-not.md', 'public-notes/acik.md'
+                self.note(hidden, 'GIZLI-HARIC-ICERIK', 'internal')
+                self.note(public, 'PAYLASILABILIR-ICERIK')
+                self.config.write_text(json.dumps({'ek_notlar': [hidden, public]}), encoding='utf-8')
+                (self.state / 'index.json').write_text(json.dumps({'excluded_dirs': [rule]}), encoding='utf-8')
+                report = self.summary()
+                summary = self.out.read_text(encoding='utf-8')
+                self.assertNotIn('GIZLI-HARIC-ICERIK', summary)
+                self.assertIn('PAYLASILABILIR-ICERIK', summary)
+                self.assertIn({'source': hidden, 'reason': 'excluded_dir'}, report['skipped'])
+                self.assertNotIn(hidden, report['included'])
+
+    def test_root_only_exclusion_keeps_the_same_name_deeper(self):
+        root, deeper = 'gunluk-notlar/ic.md', 'public-notes/gunluk-notlar/derin.md'
+        self.note(root, 'GIZLI-HARIC-ICERIK', 'internal')
+        self.note(deeper, 'DERIN-ICERIK')
+        self.config.write_text(json.dumps({'ek_notlar': [root, deeper]}), encoding='utf-8')
+        (self.state / 'index-root.json').write_text('{"root_excluded_dirs":["gunluk-notlar"]}', encoding='utf-8')
+        self.summary()
+        summary = self.out.read_text(encoding='utf-8')
+        self.assertNotIn('GIZLI-HARIC-ICERIK', summary)
+        self.assertIn('DERIN-ICERIK', summary)
+
+    def test_open_tasks_leave_out_the_files_the_index_never_reads(self):
+        for name in ('ev/kira.md', 'ev/kira (Ayşe conflicted copy 2026-10-06).md', 'AGENTS.md', '.taslak.md'):
+            self.note('tasks/' + name, '# Başlık')
+        self.assertEqual([p for p in self.summary()['included'] if p.startswith('tasks/')], ['tasks/ev/kira.md'])
+
+    def test_invalid_exclusions_never_write_a_summary(self):
+        self.note('tasks/gizli-gorev.md', '# GIZLI-GOREV', 'internal')
+        for config in ('{"excluded_dirs":["tasks"]}', '{broken-json'):
+            with self.subTest(config=config):
+                (self.state / 'index.json').write_text(config, encoding='utf-8')
+                report = self.summary(code=1)
+                self.assertEqual(report['status'], 'error')
+                if 'tasks' in config:
+                    self.assertIn('index_exclusions_invalid', report['error'])
+                self.assertFalse(self.out.exists())
+
+    def test_invalid_secret_patterns_under_tilde_state_reports_real_error(self):
+        patterns = self.state / 'secret-patterns.txt'
+        patterns.write_text('ab\n', encoding='utf-8')
+        report = self.summary(code=1)
+        self.assertEqual(report['error'], 'secret_patterns_invalid')
+        self.assertIn(str(patterns), report['mesaj'])
+        self.assertIn('beklenen biçimde değil', report['mesaj'])
+        self.assertNotIn('bulunamadı', report['mesaj'])
+        self.assertFalse(self.out.exists())
+        patterns.write_text('ORNEK-SIR-1234\n', encoding='utf-8')
+        self.assertEqual(self.summary()['out'], str(self.out))
+
+
+class WebKopruPartialDocsBlockTest(unittest.TestCase):
+    def check_note(self, raw, rejected=None, **expected):
+        notes, _ = kopru_bridge.parse_beyin_notu_blocks(raw, 'notes.md', rejected=rejected)
+        note, = notes
+        for key, value in dict(expected, trust='untrusted').items():
+            self.assertEqual(note[key], value, key)
+
+    def test_collapsed_fields_around_a_multiline_summary(self):
+        self.check_note(r"\[BEYIN-NOTU\] tarih: 2026-12-11 proje: OSS tur: durum baslik: PR \#42"
+                        "\nozet:\n- FastAPI \\+ PostgreSQL\n"
+                        r"kararlar: - yok sonraki\_adim: Takip et ilgili\_not: yok \[/BEYIN-NOTU\]",
+                        tarih='2026-12-11', proje='OSS', tur='durum', baslik='PR #42',
+                        ozet=['FastAPI + PostgreSQL'], kararlar=['yok'], sonraki_adim='Takip et', ilgili_not='yok')
+        self.check_note("[BEYIN-NOTU] tarih: 2026-12-15 proje: Demo tur: karar baslik: Mimari Secim\n"
+                        "ozet:\n- Ilk madde\n- Ikinci madde\n"
+                        "kararlar: - Onaylandi sonraki_adim: Uygula ilgili_not: mimari-not [/BEYIN-NOTU]",
+                        proje='Demo', baslik='Mimari Secim', sonraki_adim='Uygula', ilgili_not='mimari-not')
+
+    def test_unclosed_tag_is_reported_and_the_real_note_is_kept(self):
+        skipped = []
+        self.check_note("Ornek etiket: [BEYIN-NOTU] tarih: YYYY-MM-DD\n\n[BEYIN-NOTU]\ntarih: 2026-12-26\n"
+                        "proje: Alpha\ntur: karar\nbaslik: Gercek not\nozet:\n- Madde 1\n[/BEYIN-NOTU]\n[BEYIN-NOTU] tarih: 2026-12-27",
+                        skipped, tarih='2026-12-26', proje='Alpha', baslik='Gercek not', ozet=['Madde 1'])
+        self.assertEqual(skipped, [dict(file='notes.md', reason='unclosed_block')])
+
+    def test_inline_tag_and_field_mentions_are_part_of_the_value(self):
+        for prefix, text in (('\n- ', '[BEYIN-NOTU] satir ici ornek olarak gecti'),
+                             (' ', 'proje: Gamma ve baslik: Kontrol degerleri onaylandi')):
+            self.check_note("[BEYIN-NOTU]\ntarih: 2026-12-26\nproje: Gamma\ntur: gorev\nbaslik: Kontrol\n"
+                            f"ozet:{prefix}{text}\nkararlar:\n- Devam\n[/BEYIN-NOTU]\n",
+                            proje='Gamma', ozet=[text])
+
+
+class SlowClientTest(WebFixture):
+    def seed(self):
+        self.write('notes/a.md', '---\ntitle: A\n---\nbody\n')
+
+    def setUp(self):
+        super().setUp()
+        self.dripping = threading.Event()
+        self.addCleanup(self.dripping.set)
+
+    def get(self, path='/app.css', timeout=8):
+        response, body = self.request('GET', path, timeout=timeout)
+        return response.status, body
+
+    def drip(self, head, seconds=15.0, step=0.25):
+        connection = socket.create_connection(('127.0.0.1', self.server.port), timeout=5)
+        self.addCleanup(connection.close)
+        result = {}
+        opened = threading.Event()
+
+        def run():
+            start = time.monotonic()
+            try:
+                connection.sendall(head)
+                opened.set()
+                while not self.dripping.is_set() and time.monotonic() - start < seconds:
+                    readable, _, _ = select.select([connection], [], [], step)
+                    if readable and not connection.recv(4096):
+                        result['closed'] = time.monotonic() - start
+                        return
+                    connection.sendall(b'X')
+            except OSError:
+                result['closed'] = time.monotonic() - start
+            finally:
+                opened.set()
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        opened.wait(5)
+        time.sleep(0.05)
+        return worker, result
+
+    def test_slow_client_does_not_monopolize_requests_or_outlive_deadline(self):
+        for head, deadline in [
+            (b'GET /app.css HTTP/1.1\r\n', 1),
+            (f'GET /app.css HTTP/1.1\r\nHost: {self.host}\r\nX-Dolgu: '.encode(), 1),
+            (f'POST /api/kapat HTTP/1.1\r\nHost: {self.host}\r\nContent-Type: application/json\r\n'
+             'Content-Length: 4000\r\n\r\n'.encode(), 3),
+        ]:
+            with self.subTest(head=head), patch.object(web, 'REQUEST_SECONDS', deadline):
+                worker, result = self.drip(head, seconds=12)
+                for _ in range(2):
+                    status, body = self.get(timeout=6)
+                    self.assertEqual(status, 200)
+                    self.assertIn(b'{', body)
+                worker.join(15)
+                self.assertLess(result['closed'], deadline + 7)
+                self.assertEqual(self.get()[0], 200)
+
+    def test_stopping_is_not_held_by_a_dripping_client(self):
+        self.drip(b'GET /app.css HTTP/1.1\r\n')
+        stopping = threading.Thread(target=self.server.shutdown, daemon=True)
+        stopping.start()
+        stopping.join(6)
+        self.assertFalse(stopping.is_alive(), 'shutdown waited for a client that never finished its request')
+
+    def test_request_work_still_runs_one_at_a_time(self):
+        original, lock = web.Handler.do_GET, threading.Lock()
+        active, peak = [0], [0]
+
+        def counted(handler):
+            with lock:
+                active[0] += 1
+                peak[0] = max(peak[0], active[0])
+            try:
+                time.sleep(0.05)
+                return original(handler)
+            finally:
+                with lock:
+                    active[0] -= 1
+        statuses = []
+        with patch.object(web.Handler, 'do_GET', counted):
+            workers = [threading.Thread(target=lambda: statuses.append(self.get(timeout=20)[0])) for _ in range(4)]
+            for worker in workers:
+                worker.start()
+            for worker in workers:
+                worker.join(30)
+        self.assertEqual(statuses, [200] * 4)
+        self.assertEqual(peak[0], 1)
+
+    def test_closing_lets_running_work_finish(self):
+        original, entered, release = web.Handler.do_GET, threading.Event(), threading.Event()
+
+        def slow(handler):
+            entered.set()
+            release.wait(20)
+            return original(handler)
+        answers = []
+        with patch.object(web.Handler, 'do_GET', slow):
+            client = threading.Thread(target=lambda: answers.append(self.get(timeout=30)[0]), daemon=True)
+            client.start()
+            self.assertTrue(entered.wait(10))
+            self.server.shutdown()
+            closing = threading.Thread(target=self.server.server_close, daemon=True)
+            closing.start()
+            closing.join(0.15)
+            self.assertTrue(closing.is_alive(), 'the server closed under running work')
+            release.set()
+            closing.join(10)
+            client.join(10)
+        self.assertEqual(answers, [200])
+        self.assertFalse(self.thread.is_alive())
 
 
 if __name__ == '__main__':

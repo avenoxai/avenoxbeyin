@@ -203,7 +203,7 @@ class InstalledRecapRangeTest(InstalledVault):
 
     def test_local_day_matches_the_daily_file(self):
         args = '--since', DAY, '--until', DAY
-        result = self.result(*args, run=run_python)
+        result = self.result(*args)
         expected = ['day-2359', TURKISH, 'day-0001']
         self.assertEqual([item['summary'] for item in result['items']], expected)
         self.assertEqual([item['created_at'] for item in result['items']], [self.stamps[name] for name in expected])
@@ -855,6 +855,21 @@ class DailySummaryTest(InstalledVault):
         for secret in (key_aws, key_gh, custom):
             self.assertNotIn(secret, broken)
         self.assertIn('secret-patterns.txt', broken)
+
+class PendingTopicsTest(InstalledVault):
+    def setUp(self):
+        super().setUp()
+        self.seed(COMPANION + '/Threads.md', '## Active Threads\n' + ''.join(
+            f'### Konu {n:02d}\n**Next:** adım {n:02d}\n\n' for n in range(20)))
+
+    def test_open_topics_past_the_shown_limit_are_counted_not_printed(self):
+        text = self.output('recap', '--human')
+        pending = text[text.index('## Bekleyenler') + 14:text.index('## Sizden beklenen')]
+        self.assertEqual(pending.count('- Açık konu "'), 15, pending)
+        self.assertIn('- Açık konu "Konu 00" için sıradaki adım: adım 00.', pending)
+        self.assertIn('- Ayrıca 5 açık konu daha bulunuyor.', pending)
+        self.assertNotIn('Konu 15', pending)
+
 
 if __name__ == '__main__':
     unittest.main()
