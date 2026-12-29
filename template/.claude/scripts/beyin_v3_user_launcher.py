@@ -65,9 +65,13 @@ def register_windows_path(registry, directory, data, config, remove=False):
         registry.SetValueEx(key, 'Path', 0, kind, ';'.join(parts))
 
 
-def update_path(directory, data, config, remove=False):
+def _on_exec_path(directory):
     same = _norm_windows_path if os.name == 'nt' else str
-    if not remove and not data.get('path_setup') and same(str(directory)) in map(same, os.get_exec_path()):
+    return same(str(directory)) in map(same, os.get_exec_path())
+
+
+def update_path(directory, data, config, remove=False):
+    if not remove and not data.get('path_setup') and _on_exec_path(directory):
         return
     if os.name == 'nt':
         import winreg
@@ -448,7 +452,7 @@ def manage_locked(vault, opt, directory, config, report):
     print(str(command))
     if data.get('path_setup'):
         print('Yeni oturumda beyin komutunu kullanabilirsiniz.')
-    elif str(directory) not in os.get_exec_path():
+    elif not _on_exec_path(directory):
         print('Kullanıcı PATH değişkenine bu klasörü ekleyin: ' + str(directory))
     return 0
 
