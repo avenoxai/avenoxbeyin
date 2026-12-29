@@ -279,6 +279,11 @@ class PromptSignatureTest(VaultCase):
         shown, read = self.opened(QUERY)
         self.assertEqual(shown, {'target', 'second'})
         self.assertLessEqual(len(read - shown), 1)
+        for number in range(9):
+            self.write(f'nebula-{number}', f'Nebula kalibrasyon planı {number}: ' + 'ayna ölçümü tamam. ' * number)
+        self.sync()
+        shown, read = self.opened(QUERY)
+        self.assertEqual((len(shown), read), (3, shown))
 
     def test_a_note_that_changed_gives_its_place_to_the_next_one(self):
         folder = self.vault / 'konu'

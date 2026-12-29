@@ -815,6 +815,12 @@ class SearchTest(unittest.TestCase):
             self.write(f"tasks/elma{i}.md", "Elma ağacı elma ağacı." + " iş" * i, kind="task", status="done", title="Elma ağacı")
         self.assertEqual(self.ids("elma ağacı", strict=False), [r["id"] for r in found["records"]])
 
+    def test_closed_tasks_leave_their_places_to_open_notes_in_a_prompt(self):
+        for i in range(3):
+            self.write(f"tasks/fener{i}.md", "Zirkon fener bakımı." + " iş" * i, kind="task", status="done", title=f"Zirkon fener {i}")
+            self.write(f"fener{i}.md", "Zirkon fener bakımı bekliyor. " + "Olağan işler sürüyor. " * (i + 3))
+        self.assertEqual(self.ids("zirkon fener ne zaman konuşmuştuk"), ["fener0", "fener1", "fener2"])
+
     def test_two_wordings_bring_the_notes_of_both(self):
         self.assertEqual(set(self.ids("bisiklet zinciri", False, also="kombi ustası")), {"a", "b"})
         self.write("dava.md", "Dosya 2026/481: zirkon kristal platin duruşma.")

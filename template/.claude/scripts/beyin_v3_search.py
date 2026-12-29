@@ -748,6 +748,9 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
                       and _look(db, row, record, asked, dotted, doubts)}
             part.sort(key=lambda row: -row[0] - BY_NAME * (row[1] in named))
         for score, id, _, number, second, share, wording in part:
+            if limit and len(chosen) >= limit and not any(_is_closed_task(row[1]) for row in chosen) and (
+                    score + BY_NAME * (id in named) < min(row[0] + BY_NAME * (row[1]["id"] in named) for row in chosen)):
+                break  # all places are taken by better ones, and only a closed task would make room
             if id not in fresh:
                 continue
             # The best note a reader may get decides, not the best one there is.
