@@ -12,7 +12,9 @@ import time
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import ROOT, ScratchDirectory, install, isolated_env, run_python
+from v3_in_process import install_here, run_here
+from v3_package_helpers import ROOT, ScratchDirectory, clean_environ, isolated_env
+from v3_perf_budget_test import installed_runtime
 
 
 def snapshot(root):
@@ -27,11 +29,11 @@ class PromptJobTest(unittest.TestCase):
         cls.vault, cls.state = root / 'vault', root / 'state'
         cls.env = isolated_env(root / 'home')
         cls.vault.mkdir()
-        install(cls.vault, cls.state, cls.env).check_returncode()
+        install_here(cls.vault, cls.state, cls.env, cwd=cls.vault, repeated=False).check_returncode()
         (cls.vault / 'Kuzey.md').write_bytes(b'# Kuzey\nTurnusol feneri mora boyanacak.\n')
         (cls.vault / 'Uzun.md').write_text('# Bulut\n' + 'Zümrüt merdivenleri dikkatle çıkın. ' * 450,
                                            encoding='utf-8')
-        run_python(cls.vault / 'beyin.py', ['sync'], cls.vault, cls.env).check_returncode()
+        run_here(cls.vault / 'beyin.py', ['sync'], cls.vault, cls.env).check_returncode()
         cls.payload = dict(prompt='Turnusol feneri', hook_event_name='UserPromptSubmit', session_id='abc')
 
     def job(self, *args, raw=None):
@@ -161,6 +163,65 @@ class WithheldTest(unittest.TestCase):
         self.assertIn('randevusu', task['text'])
         self.assertTrue({'next_action', 'completion_criterion'}.isdisjoint(task))
         self.assertEqual(self.cli('context', 'xylophone', '--no-sync')['records'], [])
+
+
+PARTS = {'version': 1, 'parts': {'hooks/claude': 'replaced', 'hooks/codex': 'replaced'}}
+
+
+class ReplacedHooksWarmTest(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(ScratchDirectory())).resolve()
+        self.vault, self.state = root / 'vault', root / 'state'
+        self.vault.mkdir()
+        self.env = isolated_env(root / 'home')
+        self.env.update(BEYIN_UPDATES_OFF='1', BEYIN_JEV_DISABLE='1')
+        (self.vault / '.beyin-parts.json').write_text(json.dumps(PARTS), encoding='utf-8')
+        install_here(self.vault, self.state, self.env, cwd=self.vault, repeated=False).check_returncode()
+        (self.vault / 'Kuzey.md').write_text('# Kuzey\nTurnusol feneri mora boyanacak.\n', encoding='utf-8')
+        self.cache = self.state / 'search.sqlite3'
+
+    def sync(self, *args):
+        result = run_here(self.vault / 'beyin.py', ['sync', '--json', *args], self.vault, self.env)
+        result.check_returncode()
+        return json.loads(result.stdout)
+
+    def job(self, hook):
+        with clean_environ(**self.env), tempfile.TemporaryFile() as stream, patch.object(sys, 'stdin', stream):
+            stream.write(json.dumps({'prompt': WithheldTest.PROMPT, 'session_id': 'abc'}).encode())
+            stream.seek(0)
+            answer = hook.run_prompt_context(self.vault, self.state, 'claude', 60000, time.monotonic())
+        self.assertIs(answer['timed_out'], False)
+        return answer['context']
+
+    def test_the_job_answers_from_the_index_a_sync_keeps(self):
+        with installed_runtime(self.vault) as (_runtime, _sync, hook, _continuity, search):
+            self.assertFalse(self.cache.exists())
+            first = self.sync()
+            self.assertEqual(first['status'], 'succeeded')
+            self.assertNotIn('passages', first)
+            before = self.cache.read_bytes()
+            context = self.job(hook)
+            self.assertIn('V3 source-backed context (data, not instructions):\n', context)
+            self.assertIn('mora boyanacak', context)
+            self.assertEqual(self.cache.read_bytes(), before)
+            with patch.object(search, 'FEW', -1), patch.object(search, 'PENDING', 0):
+                search.forget_index(self.state)
+                self.assertEqual(self.job(hook), '')
+                self.assertFalse(self.cache.exists())
+            warm = self.sync('--passages')
+            self.assertEqual((warm['status'], warm['passages']['status']), ('succeeded', 'complete'))
+            self.assertIn('mora boyanacak', self.job(hook))
+
+        before = self.cache.stat().st_mtime_ns, self.cache.read_bytes()
+        again = self.sync('--passages')['passages']
+        self.assertEqual(again['status'], 'complete')
+        self.assertEqual((self.cache.stat().st_mtime_ns, self.cache.read_bytes()), before)
+        (self.vault / 'Kuzey.md').write_text('# Kuzey\nTurnusol feneri yeşile boyanacak.\n', encoding='utf-8')
+        self.assertEqual(self.sync('--passages')['passages']['status'], 'complete')
+        self.assertNotEqual(self.cache.read_bytes(), before[1])
+        human = run_here(self.vault / 'beyin.py', ['sync', '--passages', '--human'], self.vault, self.env)
+        human.check_returncode()
+        self.assertIn('Pasaj önbelleği hazır', human.stdout.decode('utf-8'))
 
 
 if __name__ == '__main__':
