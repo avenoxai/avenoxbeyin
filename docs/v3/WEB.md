@@ -33,7 +33,7 @@ güncellenir ya da geri alınırsa sunucu bir sonraki istekte kapanır; yeniden 
 | Görevler | `kind: task` kayıtları, en çok 500 | yeni görev (`task-create`), durum değişikliği (`task-update`) |
 | Gözden geçir | Gelen Kutusu klasör sayıları, bayat ve tarihsiz konular/görevler, taslaklar | yok |
 | Arama | ajanların bağlam için kullandığı dizin; en çok 20 sonuç | yok |
-| Receipt'ler | son 14 günden en yeni 30 receipt; daha çoksa toplam sayı da yazar | yok |
+| Receipt'ler | bugün dahil son 14 yerel günün en yeni 30 kaydı, daha çoksa toplam sayı | yok |
 | Hafıza | `companion-compact --dry-run` planı | `companion-compact` (eski girdileri arşive aynen taşır, silmez) |
 | Envanter | kurallar, skill'ler, hook'lar, MCP, zamanlanmış işler | yok |
 | Kullanım | bağımsız kullanım panelini açma komutu | yok |

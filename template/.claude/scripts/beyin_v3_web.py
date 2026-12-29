@@ -307,6 +307,7 @@ class Core:
 
     def receipts(self):
         store = self.store()
+        from datetime import datetime, timedelta
         from beyin_v3_projections import recent_receipts
         from beyin_v3_recap import source_filter
         from beyin_v3_source_paths import EXCLUDED_DIRS
@@ -316,9 +317,10 @@ class Core:
             name = Path(getattr(exc, 'beyin_file', 'index.json ya da index-root.json')).name
             raise WebError(503, f'Dizin gizlilik ayarları okunamadı: state klasöründeki {name} bozuk. Dosyayı düzelt, '
                                 'sonra sayfayı yenile. Ayrıntı için: beyin.py doctor') from exc
+        today = datetime.now().date()
         with store._connect() as db:
-            result = recent_receipts(db, days=RECEIPT_DAYS, limit=RECEIPT_LIMIT, vault=self.vault,
-                                     source_allowed=allowed)
+            result = recent_receipts(db, since=today - timedelta(days=RECEIPT_DAYS - 1), until=today,
+                                     limit=RECEIPT_LIMIT, vault=self.vault, source_allowed=allowed)
         items = [{'zaman': item.get('created_at'), 'ozet': str(item.get('summary') or '')[:2000],
                   'ozet_gizli': bool(item.get('summary_withheld')), 'kaynaklar': list(item.get('refs') or [])[:20],
                   'gizlenen': item.get('refs_withheld') or {}} for item in result.get('items', [])]
