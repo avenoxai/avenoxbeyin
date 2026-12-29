@@ -673,7 +673,7 @@ def _shareable_rows(sources: _Sources, text: str, skipped: list[dict[str, str]])
     first = re.compile(r"\[\[([^]|#\\]+)|\]\([ \t]*(?:<([^>]+)>|<?((?:\([^()]*\)|[^)])+))")
     definition = re.compile(r"\s*\[([^][]+)\]:\s*(?:<([^>]+)>|(\S+))")
     refs = {m[1].casefold(): m[2] or m[3] for m in map(definition.match, text.splitlines()) if m}
-    opens = re.compile(r"[\s>]*(?:(#{1,6}\s)|\||(?:[-*+]|\d+[.)])\s|[*_!]*\[)")
+    opens = re.compile(r"[\s>]*(?:(#{1,6}\s)|\||(?:[-*+]|\d+[.)])\s|[^\w[]*\[)")
 
     def inline(m):
         target = refs.get((m[2] or m[1]).casefold())
@@ -684,12 +684,12 @@ def _shareable_rows(sources: _Sources, text: str, skipped: list[dict[str, str]])
         line = re.sub(r"(?<!\[)\[([^][]+)\](?:\[([^][]*)\]|(?![(\]]))", inline, line)
         return re.sub(r"(?:\]\(<?)?obsidian:[^)>\s]*?[?&]file=((?:\([^()&#\s]*\)|(?!%23)[^)>&#\s])+)", r"](<\1>)", line)
 
-    kept, blocked, titled, above = [], None, False, ""
+    kept, blocked, titled, above = [], None, 0, ""
     for line in text.splitlines():
         link, new = first.search(line), opens.match(line)
-        heading = bool(new and new[1])
-        if blocked and not (link and new) and (line[:1].isspace() or not line or not link and (
-                not heading if titled else above and not new)):
+        heading = len(new[1]) if new and new[1] else 0
+        if blocked and not (link and new) and (line[:1].isspace() or not line or (
+                not heading or heading > titled if titled else above and not link and not new)):
             above = line
             continue  # the rest of an entry that was left out: wrapped, below a blank line or under its heading
         blocked, titled, above = None, heading, line
