@@ -710,6 +710,20 @@ class DailySummaryTest(InstalledVault):
         self.assertIn('"Taşınma" için sıradaki adım: kolileri say', pending)
         self.assertNotIn('kapalı konu', pending)
 
+    def test_blank_paragraph_after_a_step_label_does_not_revive_an_older_item(self):
+        pending = self.pending('## Active Threads\n'
+            '### Teklif\n- Dosyayı hazırla\n\n**Sonraki adım:**\n\nMüşteriye gönder\n'
+            '### Fatura\nAçık:\n  \nDekontu iste\n'
+            '### Form\nNext:\n\n**Açık:** Formu doldur\n'
+            '### Arşiv\nNext:\n\n#### Geçmiş\nEski işlem\n')
+        self.assertIn('"Teklif" için sıradaki adım: Müşteriye gönder.', pending)
+        self.assertIn('"Fatura" için açık kalan iş: Dekontu iste.', pending)
+        self.assertIn('"Form" için açık kalan iş: Formu doldur.', pending)
+        self.assertNotIn('Dosyayı hazırla', pending)
+        self.assertNotIn('Eski işlem', pending)
+        self.assertNotIn('Geçmiş', pending)
+        self.assertNotIn('Arşiv', pending)
+
     def test_steps_below_a_label_that_stands_alone_reach_the_summary(self):
         pending = self.pending('## Active Threads\n'
             '### Kalın etiket\n**Durum:** 🟢 Aktif\n\n'

@@ -219,7 +219,7 @@ def _below_label(lines: list[str], index: int) -> list[str]:
     items = _following_open_list(below, 0, range(len(below)))
     if items:
         return items
-    text = below[0].strip() if below else ''
+    text = next((line.strip() for line in below if line.strip()), '')
     return [] if any(other.match(text) for other in (ITEM, CARD_FIELD, RULE, _NOT_A_STEP)) else [text]
 
 
