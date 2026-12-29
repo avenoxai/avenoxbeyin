@@ -1356,7 +1356,8 @@ def doctor_report(result, installed_version=None, brief=False):
     homepages = _part(result, 'workspace_homepages')
     lines += homepage_lines(homepages)
     # Another sync settles no value on a page; it can when the refresh itself failed (a row without a page).
-    told = homepages and all(row.get('homepage') or row.get('private') for key in ('conflicts', 'warnings') for row in _rows(homepages, key))
+    problems = [row for key in ('conflicts', 'warnings') for row in _rows(homepages, key)]
+    told = problems and all(row.get('homepage') or row.get('private') for row in problems)
     sync_status, left_out = doctor_sync_status(result), unreadable_notes_lines(result)
     # The sync line and the unreadable-notes block report one fault, whichever sync recorded it.
     sync_fault = bool(left_out) or sync_status in ('conflict', 'degraded', 'error')
