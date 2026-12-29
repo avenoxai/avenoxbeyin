@@ -37,12 +37,10 @@ LEARNING_LOCK_FILE = "learning-state.lock"
 _LEARNING_LABEL = _pattern(
     r"^[\s*#_\-\u2022]*(?:öğrenilen(?:ler)?|ogrenilen(?:ler)?|kalici\s+(?:öğrenim|ogrenim)(?:ler)?|"
     r"ders(?:ler)?|learned|lessons?(?:\s+learned)?|learnings?)[\s*_]*[:\u2014\u2013=][*_]*\s*(.*)$", re.I)
-# Only a sentence boundary introduces an inline label. "Ders: matematik" needs its own line.
+# Only a capital after a sentence introduces an inline label. "Ders: matematik" needs its own line.
 _INLINE_LABEL = _pattern(
-    r"(?<=[.!?…;)\]\"”»`*])[ \t]+(?=[*_]{0,3}(?:Öğrenilen(?:ler)?|ÖĞRENİLEN(?:LER)?|"
-    r"Ogrenilen(?:ler)?|OGRENILEN(?:LER)?|Kal[ıi]c[ıi][ \t]+(?:öğrenim|ogrenim)(?:ler)?|"
-    r"KALICI[ \t]+(?:ÖĞRENİM|OGRENIM)(?:LER)?|Learned|LEARNED|"
-    r"Lessons?[ \t]+learned|LESSONS?[ \t]+LEARNED)[*_]{0,3}:)")
+    r"(?<=[.!?…;)\]\"”»`*])[ \t]+(?=[*_]{0,3}(?=[ÖOKL])"
+    r"(?i:(?:[öo][ğg]renilen|kalici[ \t]+[öo][ğg]renim)(?:ler)?|(?:lessons?[ \t]+)?learned)[*_]{0,3}:)")
 # "yok, rutin iş" ends the answer, "yok, ama ..." and "No. 5" do not.
 _NO_LEARNING = _pattern(
     r"(?:(?:kalici\s+)?(?:öğrenim|ogrenim|ders)(?:ler)?\s+)?"

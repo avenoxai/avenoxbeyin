@@ -63,6 +63,7 @@ class DeclarationTest(unittest.TestCase):
                 ('Done. LEARNED: lock first', 'declared', 'lock first'),
                 ('Done! LESSONS LEARNED: lock first', 'declared', 'lock first'),
                 ('İş bitti. ÖĞRENİLEN: YOK', 'bare_none'),
+                ('İş bitti. Kalıcı Öğrenim: ayarı değiştir.', 'declared', 'ayarı değiştir.'),
                 ('Yedek alındı. Öğrenilen: yok (rutin)', 'none'),
                 ('Yedek alındı. Öğrenilen: yok', 'bare_none'),
                 # A label on its own line still decides alone.
@@ -70,6 +71,7 @@ class DeclarationTest(unittest.TestCase):
                 # Prose, code and a lower-case word are no declaration.
                 ('Model kuruldu, machine learning: iyi', 'missing_label'),
                 ('Program çıktı; ders: matematik', 'missing_label'),
+                ('Kursu bitirdim; öğrenilen: temel kavramlar', 'missing_label'),
                 ('Örnek: `Bitti. Öğrenilen: x`', 'missing_label'),
                 ('```\nBitti. Öğrenilen: x\n```', 'missing_label'),
                 # "No lesson" before another sentence of the same line stays no lesson.
