@@ -459,12 +459,15 @@ def _changes(rows, clusters, docs, today, has_history):
                 mark(max(sources, key=lambda r: (r.date_str, r.id)), score)
             continue
 
-        dated = [r for r in sources if r.parsed_date]
+        # A future date is not evidence of a recent change. Keep the complete
+        # snapshot above so actual edits still compare against every paragraph.
+        eligible = [r for r in sources if not r.parsed_date or r.parsed_date <= today]
+        dated = [r for r in eligible if r.parsed_date]
         last = max((r.parsed_date for r in dated), default=None)
         age = (today - last).days if last else 0
         if has_history:
             if age <= 7:
-                for row in sources:
+                for row in eligible:
                     if row.hashes:
                         mark(row, 0.70 if age <= 1 else 0.55)
         elif dated and age <= 3:
@@ -555,8 +558,8 @@ def _recurrence(clusters, sizes, previous, today):
         if c.recurrence_count >= 2:
             c.pattern = best
             age = (today - c.latest_date).days if c.latest_date else math.inf
-            recent += age <= 3
-            bonus = 0.30 if age <= 3 else 0.15 if age <= 14 else 0.0
+            recent += 0 <= age <= 3
+            bonus = 0.30 if 0 <= age <= 3 else 0.15 if 0 <= age <= 14 else 0.0
             base = 0.35 + 0.18 * math.log1p(c.recurrence_count)
             c.recurrence_score = min(1.0, base + bonus + (0.25 if c.has_outcome else 0.0))
     return counts, recent
