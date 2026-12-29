@@ -257,7 +257,9 @@ class SearchTest(unittest.TestCase):
                     calls.append(1)
                     return result
                 with patch.object(self.store, "_eligible", eligible):
-                    self.assertEqual(self.ids("sauna sobası oulu"), [])
+                    result = self.store.retrieve("sauna sobası oulu", strict=True)
+                    self.assertEqual(result["records"], [])
+                    self.assertEqual(result["stale_count"], 1)
                 self.assertGreater(len(calls), 1)
 
     def test_one_letter_wrong_in_the_explicit_search(self):
@@ -562,6 +564,19 @@ class SearchTest(unittest.TestCase):
                     self.assertEqual(self.ids(query, False, also=also), ["notes/İş", "b"])
         self.assertEqual(set(self.ids("İş", False, also="Su")), {"notes/İş", "sayaç"})
         self.assertEqual(self.ids("İş", False, also="İş notunu göster"), ["notes/İş"])
+
+    def test_changed_sources_are_counted_once_across_title_and_word_matches(self):
+        self.write("water.md", "Fatura ay sonunda.", title="Su", aliases=["At"])
+        self.write("shift.md", "Vardiya salı günü.", title="İş")
+        self.assertEqual(self.ids("Su", False), ["water"])
+        (self.vault / "water.md").write_text("Yeni fatura", encoding="utf-8")
+        (self.vault / "shift.md").unlink()
+        for query, also, count in (("Su", None, 1), ("Su", "At", 1), ("Su", "İş", 2),
+                                   ("Su", "fatura", 1), ("fatura", "Su", 1)):
+            with self.subTest(query=query, also=also):
+                result = self.store.retrieve(query, explicit=True, also=also, write_passages=False)
+                self.assertEqual(result["records"], [])
+                self.assertEqual(result["stale_count"], count)
 
     def test_a_name_made_of_stopwords(self):
         self.write("notes/İş.md", "Vardiya pazartesi başlıyor.")
