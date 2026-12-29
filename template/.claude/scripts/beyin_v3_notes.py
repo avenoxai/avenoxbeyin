@@ -298,11 +298,15 @@ def source_path(engine, source):
 
 
 def _fsync_parent(path):
-    # Windows has no directory fsync here. On POSIX a failed one is raised: the write is unverified.
+    # Windows has no directory fsync here, nor do some network and FUSE drives. Another failure on POSIX is raised:
+    # the write is unverified.
     if os.name != 'nt':
         directory = os.open(path.parent, os.O_RDONLY)
         try:
             os.fsync(directory)
+        except OSError as exc:
+            if exc.errno not in (errno.EINVAL, errno.ENOTSUP):
+                raise
         finally:
             os.close(directory)
 

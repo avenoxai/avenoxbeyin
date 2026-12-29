@@ -1,4 +1,5 @@
 """PR #412 regressions: competing writers, committed writes, aliases and usage."""
+import errno
 import hashlib
 import importlib.util
 import io
@@ -476,6 +477,20 @@ print(json.dumps(result))
         self.assertIs(caught.exception.write_occurred, True)
         self.assertEqual(path.read_bytes(), b'ALPHA\nbeta\n')
         refresh.assert_not_called()
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX directory fsync')
+    def test_a_drive_without_directory_fsync_still_takes_notes(self):
+        self.write()
+        original = os.fsync
+
+        def fsync(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError(errno.ENOTSUP, 'Operation not supported')
+            return original(fd)
+
+        with patch.object(os, 'fsync', side_effect=fsync):
+            self.assertEqual(self.engine.note_edit(self.request())['status'], 'written')
+            self.assertEqual(self.engine.note_create('notes/yeni.md', '# Yeni\n')['status'], 'succeeded')
 
     def test_a_backup_gets_its_name_only_when_it_is_whole(self):
         path = self.write()
