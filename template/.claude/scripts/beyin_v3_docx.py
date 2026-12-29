@@ -102,6 +102,11 @@ def extract_docx(raw):
             def runs(item, depth=0):
                 if depth > 64:
                     raise ValueError('xml_depth_limit')
+                if item.tag == W + 'r':
+                    hidden = item.find(W + 'rPr/' + W + 'vanish')
+                    if hidden is not None and hidden.get(W + 'val') not in ('0', 'false', 'off'):
+                        issues.add('unsupported_content')
+                        return
                 if item.tag == W + 't':
                     yield item.text or ''
                 elif item.tag in symbols:
