@@ -792,6 +792,16 @@ class WebAssetTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which('node'), 'Node.js is only needed for this browser-side test')
     def test_a_date_without_a_time_is_shown_as_that_day(self):
         function = re.search(r'  function zaman\(value\).*?\n  }\n', ui.APP_JS, re.S).group(0)
+        # Check calendar rollover in the existing browser-side test, without another Node invocation.
+        function += """
+for (const value of ['2026-02-29', '2026-04-31', '2100-02-29']) {
+  if (zaman(value) !== value) { throw new Error('Unexpected calendar rollover: ' + value); }
+}
+for (const value of ['2024-02-29', '2000-02-29', '2026-04-30']) {
+  const expected = new Date(value).toLocaleDateString('tr-TR', { dateStyle: 'medium', timeZone: 'UTC' });
+  if (zaman(value) !== expected) { throw new Error('Valid calendar day changed: ' + value); }
+}
+"""
         values = ['2026-12-24', '2026-12-24T12:30:00+00:00', 'bir ara', '']
         for zone, clock in (('Europe/Istanbul', '15:30'), ('America/New_York', '07:30')):
             with self.subTest(zone=zone):
