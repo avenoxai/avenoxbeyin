@@ -679,6 +679,18 @@ class SearchTest(unittest.TestCase):
             with self.subTest(query=query):
                 self.assertEqual(sorted(self.ids(query)), ["projeler/Alfa/Toplantı planı", "projeler/Beta/Toplantı planı"])
 
+    def test_matching_note_names_are_not_lost_to_a_reminder_that_mentions_them(self):
+        self.write("Alfa/Kira.md", "Ödeme günü cuma.")
+        self.write("Beta/Kira.md", "Dekont bankada.")
+        wanted = ["Alfa/Kira", "Beta/Kira"]
+        self.assertEqual(sorted(self.ids("Kira notuna bak")), wanted)
+
+        question = "Kira notunda ne yazıyor"
+        self.write("Yapılacaklar.md", question + "?")
+        self.assertEqual(sorted(self.ids(question)), wanted)
+        self.assertIn("Yapılacaklar", self.ids(question, False))
+        self.assertIn(self.ids(question, limit=1)[0], wanted)
+
     def test_exact_title_limit_applies_after_project_filtering(self):
         for n in range(64):
             self.write(f"archive-{n}/Su.md", "Eski sayaç.", project="archive")
