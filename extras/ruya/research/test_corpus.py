@@ -388,6 +388,22 @@ class TestCorpus(VaultFixture):
             for value in ("45200","594823","gizliyumurta","30241"):
                 self.assertNotIn(value,output)
 
+    def test_remote_terms_hides_turkish_alias_and_private_tagged_headings(self):
+        (self.base / "remote-identities.json").write_text(
+            '{"hard":[],"aliases":["Gülşen"]}', encoding="utf-8")
+        self.note("knowledge/TakmaBaslik.md", "# Gülşen Planı\n\nSera sulaması yarın yapılacak.")
+        self.note("knowledge/EtiketBaslik.md", "# Sera\n\n## Gizlibölüm #özel\n\nSerbestfide ekildi.")
+        self.note("knowledge/AcikBaslik.md", "# Sulama Takvimi\n\n## Damla Hattı\n\nVana açık kaldı.")
+        self.corpus.refresh()
+        titles = " ".join(row["title"] for row in self.corpus.db.execute("SELECT title FROM remote_terms"))
+        self.assertNotIn("gulsen", titles)
+        self.assertNotIn("gizlibolum", titles)
+        self.assertIn("[operator]", titles)
+        self.assertIn("sulama takvimi", titles)
+        self.assertFalse(self.corpus._fts_ids("Gülşen", 10, True))
+        self.assertFalse(self.corpus._fts_ids("Gizlibölüm", 10, True))
+        self.assertTrue(self.corpus._fts_ids("Sulama", 10, True))
+
     def test_inline_opt_out_and_sensitive_tag_stay_local(self):
         self.note("knowledge/Shared.md", "# Paylaşım\n\nortakkanarya Müşteri Arşiv")
         self.note("knowledge/Inline.md", "# Şifre\n\nsatirkanarya [private] Müşteri")

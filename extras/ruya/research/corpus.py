@@ -26,7 +26,7 @@ from delivery import _ruya3_headings, _ruya3_loose
 
 
 SCHEMA = 1
-INDEX_POLICY = 15
+INDEX_POLICY = 16
 NOTE_SUFFIXES = {".md", ".markdown", ".txt", ".canvas"}
 FILE_SUFFIX = re.compile(r"\.(?:[a-z][a-z0-9]{1,3}|markdown|canvas)")  # ".pdf", but not the ".12 toplantısı" of a date
 LINK_RE = re.compile(r"!?\[\[([^\]\n]+)\]\]|\[[^\]\n]*\]\(([^)\n]+)\)")
@@ -1392,14 +1392,15 @@ class Corpus(Permissions):
                 # Unresolved lines are still recoverable through authorized semantic candidates.
                 heading = row["title"] + " " + section
                 hard, aliases = identities
-                safe_title = "" if (LINK_RE.search(heading) or PERSONAL.search(heading)
+                safe_title = "" if (LINK_RE.search(heading) or self.exclusions.protected(heading)
+                                    or tagged_lines([heading]) or PERSONAL.search(heading)
                                     or PERSONAL_TOPIC.search(heading) or ACCESS_RISK.search(heading)
                                     or (hard and hard.search(heading)) or self.redact(
-                                        heading, self.state)[1]) else values[1]
+                                        heading, self.state)[1]) else (
+                    self.policy.sensitive_fold(aliases.sub("[operator]", heading) if aliases else heading))
                 safe_body = "\n".join(fragment(lines, i, i + 1, offset, stop) for i in range(start, end)
                                       if i not in blocked and not LINK_RE.search(lines[i]))
                 if aliases:
-                    safe_title = self.policy.sensitive_fold(aliases.sub("[operator]", safe_title))
                     safe_body = aliases.sub("[operator]", safe_body)
                 if safe_body.strip():
                     self.db.execute("INSERT INTO remote_terms VALUES (?, ?, ?)",
