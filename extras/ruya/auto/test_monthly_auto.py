@@ -131,6 +131,26 @@ class Monthly(TestCase):
         self.assertEqual(info["sent"]+info["over_budget"],len(snippets))
         self.assertGreater(info["over_budget"],0)
 
+    def test_shorter_note_keeps_project_first_turn(self):
+        notes = [note(i,f"sera{i}",f"2026-12-{32-i:02d}","Sebze "*650)
+                 for i in range(1,19)]
+        notes.append(note(19,"sera1","2026-12-12","Sulama "*300))
+        for fallback in (True,False):
+            with self.subTest(fallback=fallback):
+                snippets = notes.copy()
+                if fallback:
+                    snippets.append(note(20,"sera18","2026-12-13","Dikim "*350))
+                ask = Mock(return_value=EMPTY)
+                info = {}
+                auto.build(snippets,END,ask,diagnostics=info)
+                prompt = ask.call_args.args[0]
+                rows = json.loads(prompt.splitlines()[-1])
+                self.assertLessEqual(len(prompt),auto.MAX_INPUT)
+                self.assertEqual(len(rows),18)
+                self.assertEqual(info["verified_projects"],18 if fallback else 17)
+                self.assertEqual(info["sent"]+info["over_budget"],len(snippets))
+                self.assertEqual(rows[-1]["text"],("Dikim "*350 if fallback else "Sulama "*300).strip())
+
     def test_model_failure_visible(self):
         with self.assertRaises(ValueError):
             auto.build(data(),END,Mock(return_value={"goals":[]}))
