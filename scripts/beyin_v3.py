@@ -2670,10 +2670,6 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                              typed=args_list)
     try:
         args = argument_parser.parse_args(args_list, namespace=args)
-        # As if none was given. The two write log commands only look a session up, so they answer for what they were asked.
-        if (getattr(args, "session", None) and placeholder_session(args.session)
-                and args.command not in ("session-undo", "session-writes")):
-            args.session = None
         receipt_flags = args.command == "receipt" and any(
             getattr(args, name) is not None for name in ("event_id", "summary", "summary_file", "ref", "link", "session", "evidence", "reason"))
         if receipt_flags:
@@ -2719,6 +2715,10 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 args.usage_error("argument --days: not allowed with argument --since/--until")
             if args.since is not None and args.until is not None and recap_bounds_inverted(args.since, args.until):
                 args.usage_error("argument --since: must not be after --until")
+        # As if none was given. The two write log commands only look a session up, so they answer for what they were asked.
+        if (getattr(args, "session", None) and placeholder_session(args.session)
+                and args.command not in ("session-undo", "session-writes")):
+            args.session = None
     except (ArgumentParsingError, NoteUsageError) as exc:
         note = isinstance(exc, NoteUsageError)
         error = {'status': 'usage_error', 'error': 'NoteUsageError'} if note else {'error': 'SystemExit'}
