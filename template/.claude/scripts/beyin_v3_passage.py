@@ -89,7 +89,7 @@ def _query_dotted_names(query):
     if "." not in text:
         return ()
     if "?" in text or "#" in text:
-        text = _clean_query_urls(text, keep_hosts=True)
+        text = _strip_url_metadata(text)
     if "://" in text and "@" in text:
         text = _URL_USERINFO.sub(r"\1", text)
     out = []
@@ -133,6 +133,10 @@ def _dotted_match_score(record, start, end, patterns):
 
 # watch?v=... and item?id=... name the page: a pasted link must still find the note that holds it.
 _URL_PAGE_ID = _pattern(r"(?:^\?|&)(?:v|id)=([\w-]+(?:\.[\w-]+)*)", re.IGNORECASE)
+
+
+def _strip_url_metadata(query):
+    return _clean_query_urls(query, keep_hosts=True)
 
 
 def _clean_query_urls(query, *, keep_hosts=False):

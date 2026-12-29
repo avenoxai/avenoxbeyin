@@ -905,8 +905,11 @@ def _excerpt_query(words):
     """An excerpt of a matching note should not prefer a different page that shares tracking parameters."""
     if "?" not in words and "#" not in words:
         return words
-    from beyin_v3_passage import _clean_query_urls
-    return _clean_query_urls(words, keep_hosts=True)
+    try:
+        from beyin_v3_passage import _strip_url_metadata
+    except ImportError:  # an older passage module can only clean a query by removing host labels
+        return words
+    return _strip_url_metadata(words)
 
 
 def context_for(store, harness, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000,

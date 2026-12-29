@@ -834,6 +834,14 @@ class SearchTest(unittest.TestCase):
             self.assertEqual(self.ids(question + " safir.com"), [])
             self.assertLess(source.call_count, 60)
 
+    def test_an_older_url_cleaner_does_not_break_excerpt_selection(self):
+        from types import SimpleNamespace
+        old = SimpleNamespace(_clean_query_urls=lambda query: query)
+        with patch.dict(sys.modules, beyin_v3_passage=old):
+            for query in ("Kombi bakımı ne zaman?", "https://catalog.example.com?id=AB42"):
+                with self.subTest(query=query):
+                    self.assertEqual(core._excerpt_query(query), query)
+
     def test_a_dotted_name_can_lift_a_weak_match(self):
         self.write("adres.md", "Müşteri paneli zirkon.com adresinde.")
         self.assertEqual(self.ids("zirkon.com faturası"), ["adres"])
