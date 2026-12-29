@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from v3_product_test import InstalledVault, VaultCase, load_script
-from v3_in_process import beyin_here, run_here
+from v3_in_process import run_here
 from v3_package_helpers import ROOT, clean_environ, inherited_env, isolated_env, run_python
 
 sys.path.insert(0, str(ROOT / 'scripts'))
@@ -510,29 +510,6 @@ class ReceiptScopeTest(InstalledVault):
             with self.subTest(session=session):
                 self.check_edit(session, {'command': '*** Begin Patch\n' + headers + '\n*** End Patch'},
                                 expected, harness='codex', cwd=str(self.vault))
-
-    def patch_edit(self, session, *headers):
-        self.invoke('PostToolUse', session, 'codex', tool_name='apply_patch', cwd=str(self.vault),
-                    tool_input={'command': '\n'.join(('*** Begin Patch', *headers, '*** End Patch'))})
-
-    def test_codex_clearing_its_request_files_after_the_receipt_is_no_later_edit(self):
-        (self.vault / 'note.md').write_text('# synthetic note', encoding='utf-8')
-        add = ('*** Add File: .beyin-note-write/a.json', '+{}')
-        clear = '*** Delete File: .beyin-note-write/a.json'
-        for session, after, receipt, asked in (
-                ('cleared', (clear, '*** Delete File: ' + str(self.vault / '.beyin-note-write/b.json')), True, False),
-                ('no-receipt', (clear,), False, True),
-                ('cleared-with-a-note', (clear, '*** Delete File: old.md'), True, True),
-                ('next-request', (clear, '*** Add File: .beyin-note-write/c.json', '+{}'), True, True)):
-            with self.subTest(session=session):
-                self.patch_edit(session, *add)
-                if receipt:
-                    beyin_here(self.vault, self.env, 'receipt', '--harness', 'codex', '--session', sha(session)[:24],
-                               '--event-id', session, '--ref', 'note.md', '--summary', 'Tarih düzeltildi.\nÖğrenilen: yok (küçük değişiklik)')
-                self.patch_edit(session, *after)
-                self.assertEqual(self.invoke('Stop', session, 'codex').get('decision') == 'block', asked)
-        self.patch_edit('only-cleared', clear)
-        self.assertEqual(self.invoke('Stop', 'only-cleared', 'codex'), {})
 
     def test_outside_edits_do_not_close_or_prevent_a_real_edit_window(self):
         outside = {'file_path': str(self.outside / 'output.txt')}

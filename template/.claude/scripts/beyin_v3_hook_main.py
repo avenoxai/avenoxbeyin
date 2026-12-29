@@ -721,18 +721,6 @@ def _edits_only_outside_vault(vault, payload):
         return False
 
 
-def _clears_only_requests(vault, payload):
-    """Codex deletes the request files of note-edit and task-update with a patch, after the receipt: no edit of a note."""
-    from beyin_v3_hygiene import edited_paths
-    try:
-        folder = Path(vault).resolve() / '.beyin-note-write'
-        paths = edited_paths(payload, limit=None, include_deleted=True)
-        return (bool(paths) and not edited_paths(payload, limit=None)
-                and all(path.parent.resolve() == folder for path in paths))
-    except (TypeError, ValueError, OSError, RuntimeError):
-        return False
-
-
 def _bridge_cli(command):
     command = str(command)
     return command if len(command) <= BRIDGE_CLI_LIMIT else "beyin.py in the Beyin vault folder"
@@ -890,7 +878,7 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         if reminder_opt_out(folder, digest):
             return None
         if event == "PostToolUse":
-            if bridge_cli is None and (_edits_only_outside_vault(vault, payload) or _clears_only_requests(vault, payload)):
+            if bridge_cli is None and _edits_only_outside_vault(vault, payload):
                 return None
             last = time.time()
             if not edited.exists():
