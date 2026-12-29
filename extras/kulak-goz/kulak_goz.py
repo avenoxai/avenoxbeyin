@@ -1588,7 +1588,7 @@ def kare_cikar(video, anlar, hedef, cevre=0.0):
         for t in ([an - cevre, an, an + cevre] if cevre else [an]):
             t = min(max(0.0, t), max(0.0, bilgi["sure"] - 0.05))
             dakika, sn = divmod(t, 60)
-            yol = hedef / f"kare-{int(dakika):02d}m{sn:05.2f}s.png"
+            yol = hedef / f"kare-{int(dakika):02d}m{sn:06.3f}s.png"
             try:
                 yol.unlink(missing_ok=True)  # önceki çalışmanın karesi yeni sonuç sayılmasın
             except OSError as hata:
