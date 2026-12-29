@@ -1017,7 +1017,8 @@ _SUFFIXES_BY_LAST = {
 # Vowel loss (#430): a few roots drop their last vowel before a vowel suffix, so peeling
 # "metni" stops at "metn" while "metin" stays whole. The peeled short form is mapped back
 # to the root, on both sides. Forms that are often another word stay out: resmi (official)
-# for resim, emre (the name Emre) for emir, and al-in (take) for alin.
+# for resim, emre (the name Emre) for emir, and al-in (take) for alin;
+# so do sabri (Sabri) for sabir, sahsi (personal) for sahis and zehra (Zehra) for zehir.
 _VOWEL_LOSS = {
     "sehr": "sehir", "fikr": "fikir", "beyn": "beyin", "metn": "metin", "kism": "kisim",
     "hukm": "hukum", "nehr": "nehir", "zihn": "zihin", "vakt": "vakit", "nesl": "nesil",
@@ -1029,12 +1030,15 @@ _VOWEL_LOSS = {
     "oglun": "ogul", "omru": "omur", "omrun": "omur", "emri": "emir", "emrin": "emir",
     "izni": "izin", "iznin": "izin", "iznim": "izin", "izne": "izin", "hacm": "hacim", "nakl": "nakil",
     "vakf": "vakif", "kesf": "kesif", "omzu": "omuz", "omzun": "omuz", "omzum": "omuz", "omza": "omuz",
+    "nabz": "nabiz", "tavr": "tavir",
 }
 # A t that softens before a vowel suffix (kağıdı → kagid → kagit). A list and not a rule, because a past tense
 # ends in d too: denedi is not denetim (#209). Words that read two ways stay out: derdi (also "used to say"),
 # kurdu (also "set up"), kanadı (also "bled") and yoğurdu (also "kneaded").
 _VOWEL_LOSS.update((word, word[:-1] + "t") for word in ("kagid kilid sened aded armud simid gecid maksad yurd umud "
                                                         "umid cild vucud taahhud mevcud").split())
+# kağıda is kağıd+a, not kağı+da. senede stays out (also "in a year"); adede, yurda, umuda and cilde need no help.
+_SOFTENED_DATIVES = frozenset("kagida kilide armuda simide gecide maksada vucuda taahhude mevcuda".split())
 # Only the suffix distinguishes devri from devre and devrim.
 _VOWEL_LOSS_AFTER = {
     "devr": ("devir", frozenset(("i", "in", "iniz"))),
@@ -1046,6 +1050,11 @@ _VOWEL_LOSS_AFTER = {
 _O_ROOTS = frozenset(("video radyo studyo tablo banyo metro kargo kadro bordro senaryo portfolyo piyano palto manto lavabo "
                       "gazino disko bistro tempo dinamo avokado kakao stereo makro tiyatro kripto espresso trello intro ambargo "
                       "plato mango turbo torpido casino promo nintendo arduino tokyo").split())
+# The n is the root's own: dükkanını is dükkan+ın+ı, not dükka+nın+ı. A list and not a rule (#2753). Words that are
+# another word without it stay out: danışmanın (danışma), dokümanın (dokuma), seçmenin (seçme) and katmanın (katma).
+_NOUNS_IN_N = frozenset(("ogretmen dukkan cuzdan merdiven teknisyen muzisyen diyetisyen veritaban haziran ramazan apartman "
+                         "restoran bulten bilesen degisken arguman domain antrenman hayvan dusman kahraman eleman kurban "
+                         "destan protein kaptan ekipman kontenjan sampuan patlican fincan eldiven tavsan").split())
 # Keep pointing words intact so içindeki cannot match için.
 _POINTING_KI = frozenset(("icinde disinda ustunde uzerinde altinda arasinda yaninda onunde arkasinda ortasinda basinda "
                           "sonunda sirasinda hakkinda konusunda yukarida asagida burada orada surada arada anda iste "
@@ -1100,11 +1109,16 @@ def _stem(word):
         # The name itself ends in a locative suffix.
         if word == "claude":
             break
+        if word in _SOFTENED_DATIVES:
+            word = word[:-1]
+            break
         for suffix, floor, gate in _SUFFIXES_BY_LAST.get(word[-1], ()):
             if not word.endswith(suffix):
                 continue
             stem = word[:-len(suffix)]
             if len(stem) < floor or not _attaches(stem, gate) or not _harmonizes(stem, suffix):
+                continue
+            if suffix[0] == "n" and stem + "n" in _NOUNS_IN_N:
                 continue
             if gate in ("verb", "aorist", "ed"):
                 # A case vowel after -masin/-mesin marks a verbal noun (sözleşmesini).
