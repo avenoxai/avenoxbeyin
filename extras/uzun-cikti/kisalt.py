@@ -16,6 +16,7 @@ import shlex
 import stat
 import sys
 import time
+import unicodedata
 
 ESIK, BAS, SON = 12_000, 4_000, 2_000  # karakter
 HATA_PAYI = 4_000  # aradaki hata satırları bundan uzunsa çıktı hiç kısaltılmaz
@@ -98,7 +99,9 @@ def kaydet(klasor, veri):
 def hatalar(orta):
     """Hata satırları, bir önceki ve iki sonraki satırla."""
     satirlar = orta.splitlines()
-    sira = sorted({n + k for n, s in enumerate(satirlar) if HATA.search(s.replace('İ', 'i').replace('I', 'ı') + ' ' + s)
+    sira = sorted({n + k for n, s in enumerate(satirlar)
+                   for norm in (unicodedata.normalize('NFC', s),)
+                   if HATA.search(norm.replace('İ', 'i').replace('I', 'ı') + ' ' + norm)
                    for k in (-1, 0, 1, 2) if 0 <= n + k < len(satirlar)})
     return ''.join(satirlar[n] + '\n' for n in sira)
 

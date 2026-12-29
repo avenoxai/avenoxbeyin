@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -98,6 +99,14 @@ class UzunCikti(unittest.TestCase):
             with self.subTest(hata):
                 gorunen = self.kanca(yanit(UZUN[:9000] + '\n' + hata + '\nsonraki satır\n' + UZUN[9000:]))
                 self.assertIn(hata, gorunen)
+                self.assertIn('sonraki satır', gorunen)
+
+    def test_nfd_turkish_error_lines_in_the_middle_stay_visible(self):
+        for hata in ('İZİN VERİLMEDİ', 'GEÇERSİZ parametre', 'İŞLEM BAŞARISIZ', 'Bağlantıda zaman aşımı'):
+            nfd_hata = unicodedata.normalize('NFD', hata)
+            with self.subTest(hata=hata):
+                gorunen = self.kanca(yanit(UZUN[:9000] + '\n' + nfd_hata + '\nsonraki satır\n' + UZUN[9000:]))
+                self.assertIn(nfd_hata, gorunen)
                 self.assertIn('sonraki satır', gorunen)
 
     def test_too_many_error_lines_leave_the_output_alone(self):
