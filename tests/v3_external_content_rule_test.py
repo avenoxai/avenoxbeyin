@@ -156,3 +156,23 @@ class AgentsBomInstallTest(unittest.TestCase):
             self.assertIn('# Kendi kuralim', agents.read_text(encoding='utf-8-sig'))
             self.assertTrue(claude.exists())
             self.assertIn('Kendi notum.', claude.read_text(encoding='utf-8-sig'))
+
+
+class ExternalProjectBoundaryTest(unittest.TestCase):
+    GUIDANCE = 'check that the target is outside the vault, even when cwd is the vault; if the user points inside it, ask first.'
+
+    def test_install_and_reinstall_distribute_guidance_preserving_user_text(self):
+        with ScratchDirectory() as folder:
+            base = Path(folder)
+            vault, state = base / 'vault', base / 'state'
+            vault.mkdir()
+            user_text = '# Kullanıcının talimatı\nKendi notlarımı koru.\n'
+            (vault / 'AGENTS.md').write_text(user_text, encoding='utf-8')
+            env = inherited_env(BEYIN_V3_NO_SPAWN='1', PYTHONDONTWRITEBYTECODE='1')
+            for _ in range(2):
+                result = install_here(vault, state, env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                agents = (vault / 'AGENTS.md').read_text(encoding='utf-8')
+                self.assertTrue(agents.startswith(user_text))
+                self.assertEqual(agents.count(self.GUIDANCE), 1)
+                self.assertIn('@AGENTS.md', (vault / 'CLAUDE.md').read_text(encoding='utf-8'))

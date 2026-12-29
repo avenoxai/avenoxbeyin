@@ -1,0 +1,686 @@
+"""Consolidated tail unit tests: os.link, locale, kapak, hook fuzz, kulak_goz, embedded data, human texts, freshness, graf, lint, managed, lazy sync, brief lock."""
+import base64
+import contextlib
+from contextlib import closing, redirect_stderr, redirect_stdout
+import errno
+import hashlib
+import importlib.util
+import io
+import json
+import locale
+import os
+from pathlib import Path
+import runpy
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+from v3_entry_test import InstalledCase
+from v3_extras_kulak_goz_test import kg
+from v3_in_process import fresh_runtime, install_here, run_here
+from v3_package_helpers import ROOT, ScratchDirectory, clean_environ, inherited_env, isolated_env
+from v3_releases_test import fixture as release_fixture
+
+SCRIPTS = ROOT / 'template/.claude/scripts'
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+
+import beyin_v3 as core  # noqa: E402
+import beyin_v3_continuity as continuity  # noqa: E402
+import beyin_v3_dedupe  # noqa: E402
+import beyin_v3_hygiene  # noqa: E402
+import beyin_v3_lint  # noqa: E402
+import beyin_v3_managed as managed  # noqa: E402
+import beyin_v3_preferences  # noqa: E402
+from beyin_v3_projections import is_distilled_note, knowledge_freshness  # noqa: E402
+import beyin_v3_releases as releases  # noqa: E402
+import beyin_v3_search as search  # noqa: E402
+import beyin_v3_sync as sync  # noqa: E402
+import beyin_v3_update  # noqa: E402
+import beyin_v3_usage  # noqa: E402
+import beyin_v3_workspaces  # noqa: E402
+import beyin_v3_yakala  # noqa: E402
+import graf_kontrol  # noqa: E402
+
+
+@contextlib.contextmanager
+def without_os_link():
+    saved = os.__dict__.pop('link', None)
+    try:
+        yield
+    finally:
+        if saved is not None:
+            os.link = saved
+
+
+class MissingOsLinkTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def test_note_edit_on_a_fresh_state_finishes_and_adopts_homepages(self):
+        from beyin_v3_homepages import SELECTIONS
+        from beyin_v3_sync import SyncEngine
+
+        vault, state = self.root / 'vault', self.root / 'state'
+        vault.mkdir()
+        engine = SyncEngine(vault, state)
+        self.addCleanup(engine.store.close)
+        note = vault / 'Threads.md'
+        note.write_bytes(b'alpha\nbeta\n')
+        request = {'source': 'Threads.md', 'expected_sha256': engine.note_read('Threads.md')['sha256'],
+                   'edits': [{'old': 'alpha', 'new': 'ALPHA'}]}
+        with without_os_link():
+            engine.note_edit(request)
+        self.assertEqual(note.read_bytes(), b'ALPHA\nbeta\n')
+        json.loads((state / SELECTIONS).read_text(encoding='utf-8'))
+        self.assertEqual([p.name for p in state.iterdir() if p.name.startswith('.beyin-')], [])
+
+    def test_preferences_keep_an_exclusive_copy_beside_the_file(self):
+        from beyin_v3_preferences import _keep_beside
+
+        path = self.root / 'preferences.json'
+        path.write_bytes(b'{"bad": ')
+        with without_os_link():
+            kept = _keep_beside(path)
+        self.assertEqual((kept.read_bytes(), path.read_bytes()), (b'{"bad": ', b'{"bad": '))
+
+    @unittest.skipUnless(hasattr(os, 'link'), 'this Python has no os.link')
+    def test_a_platform_with_hard_links_still_creates_the_file_through_one(self):
+        from beyin_v3_homepages import SELECTIONS, adopt_existing
+        from beyin_v3_preferences import _keep_beside
+        from beyin_v3_sync import SyncEngine
+
+        (self.root / 'vault').mkdir()
+        engine = SyncEngine(self.root / 'vault', self.root / 'state')
+        self.addCleanup(engine.store.close)
+        path = self.root / 'preferences.json'
+        path.write_bytes(b'{"bad": ')
+        with patch.object(os, 'link', wraps=os.link) as link:
+            self.assertIsNone(adopt_existing(engine))
+            kept = _keep_beside(path)
+        self.assertEqual([Path(call.args[1]) for call in link.call_args_list], [engine.state / SELECTIONS, kept])
+
+    def test_write_log_move_refuses_and_keeps_the_source(self):
+        from beyin_v3_writelog import _move_without_replace
+
+        source, destination = self.root / 'source.md', self.root / 'archive.md'
+        source.write_bytes(b'kept\n')
+        with without_os_link(), self.assertRaises(OSError) as raised:
+            _move_without_replace(source, destination, hashlib.sha256(b'kept\n').hexdigest())
+        self.assertEqual(raised.exception.errno, errno.ENOSYS)
+        self.assertEqual(source.read_bytes(), b'kept\n')
+        self.assertFalse(destination.exists())
+
+    def test_changed_receipt_stays_available_for_the_owner(self):
+        from beyin_v3_receipt_forget import PreviewError, _remove_checked
+
+        path, pending = self.root / 'receipt.md', self.root / 'pending'
+        for links in ([True, False] if hasattr(os, 'link') else [False]):
+            with self.subTest(links=links), contextlib.nullcontext() if links else without_os_link():
+                path.write_bytes(b'changed since the preview\n')
+                with self.assertRaisesRegex(PreviewError, 'inspect the pending receipt'):
+                    _remove_checked(path, hashlib.sha256(b'previewed\n').digest(), pending)
+                if links:
+                    self.assertEqual(list(self.root.iterdir()), [path])
+                kept = path if links else pending / 'source'
+                self.assertEqual(kept.read_bytes(), b'changed since the preview\n')
+
+    def test_yakala_publishes_with_the_exclusive_rename_and_never_replaces(self):
+        root = self.root.resolve()
+        target, taken = root / 'result.json', root / 'taken.json'
+        taken.write_bytes(b'owner')
+        with without_os_link():
+            beyin_v3_yakala._agent_create_bytes(target, b'complete')
+            with self.assertRaises(FileExistsError):
+                beyin_v3_yakala._agent_create_bytes(taken, b'complete')
+        self.assertEqual((target.read_bytes(), taken.read_bytes()), (b'complete', b'owner'))
+        self.assertEqual(sorted(p.name for p in root.iterdir()), ['result.json', 'taken.json'])
+
+    def test_user_launcher_create_refuses_and_leaves_no_file(self):
+        from beyin_v3_user_launcher import write_file
+
+        path = self.root / 'beyin'
+        with without_os_link(), self.assertRaises(OSError) as raised:
+            write_file(path, b'#!/bin/sh\n', create=True)
+        self.assertEqual(raised.exception.errno, errno.ENOSYS)
+        self.assertEqual(list(self.root.iterdir()), [])
+
+
+class TurkishLocaleTest(unittest.TestCase):
+    def setUp(self):
+        previous = locale.setlocale(locale.LC_CTYPE)
+        try:
+            locale.setlocale(locale.LC_CTYPE, 'tr_TR.UTF-8')
+        except locale.Error:
+            self.skipTest('tr_TR.UTF-8 locale is not installed')
+        self.addCleanup(locale.setlocale, locale.LC_CTYPE, previous)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.vault = self.root / 'vault'
+        self.vault.mkdir()
+        self.state = self.root / 'state'
+
+    def test_reopening_the_index_keeps_the_write_log_in_place(self):
+        sync.SyncEngine(self.vault, self.state).store.close()
+        (self.state / 'writes.sqlite3').touch()
+        engine = sync.SyncEngine(self.vault, self.state)
+        self.addCleanup(engine.store.close)
+        self.assertIsNone(engine.store.write_log_generation)
+
+    def test_a_repeated_turn_counts_one_injection(self):
+        self.state.mkdir()
+        records = [{'id': 'note1', 'source': 'knowledge/note1.md', 'visibility': 'public'}]
+        for _ in range(2):
+            beyin_v3_usage.record_injected(self.state, records, session='session', turn='one')
+        with closing(sqlite3.connect(self.state / beyin_v3_usage.DATABASE)) as db:
+            self.assertEqual(db.execute("SELECT injected FROM notes WHERE id='note1'").fetchone(), (1,))
+
+    def test_a_release_is_announced_once(self):
+        (self.vault / '.beyin-version').write_text('3.0.2')
+        self.enterContext(clean_environ(BEYIN_V3_NO_SPAWN='1'))
+        with patch.object(releases, 'fetch_metadata',
+                          return_value=(releases.release_metadata(release_fixture('3.1.0')), '"synthetic-etag"')):
+            releases.refresh(self.state, now=1000)
+        self.assertIn('3.1.0', releases.notification(self.vault, self.state, now=1001))
+        self.assertEqual(releases.notification(self.vault, self.state, now=1001), '')
+
+
+_kapak_spec = importlib.util.spec_from_file_location('uret', ROOT / 'extras/kapak-uretimi/uret.py')
+uret = importlib.util.module_from_spec(_kapak_spec)
+_kapak_spec.loader.exec_module(uret)
+KAPAK_IMAGE = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGMQ0bCBIwbiOADAtAeBXFuxlwAAAABJRU5ErkJggg==')
+
+
+class KapakAtomicWriteTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def test_api_accepts_auto_size_and_empty_usage(self):
+        uret.check_size('auto')
+        self.assertEqual(uret.cost({}), 0)
+
+    def test_paid_image_and_gallery_are_replaced_and_a_retry_is_free(self):
+        prompt = self.root / ('istanbul-' * 26 + 'ışık.txt')
+        prompt.write_text('Boğazda gün doğumu', encoding='utf-8')
+        out = self.root / 'kapak'
+        args = ['api', '--prompts', str(prompt), '--out', str(out)]
+        image = out / (prompt.stem + '.png')
+        response = {'data': [{'b64_json': base64.b64encode(KAPAK_IMAGE).decode()}]}
+        with (patch.object(uret, 'api_key', return_value=None),
+              patch.object(uret, 'api_call', return_value=(response, None)) as call,
+              patch.object(uret, 'donusturucu', return_value=(None, None)),
+              patch.object(os, 'replace', wraps=os.replace) as replace):
+            self.assertEqual(uret.main(args), 0)
+            self.assertEqual(image.read_bytes(), KAPAK_IMAGE)
+            replaced = {Path(c.args[1]) for c in replace.call_args_list}
+            self.assertLessEqual({image, out / 'index.html'}, replaced)
+            self.assertEqual(uret.main(args), 0)
+            call.assert_called_once()
+
+    def test_failed_png_replacement_leaves_the_previous_image(self):
+        src, dst = self.root / 'src.png', self.root / 'dst.png'
+        src.write_bytes(KAPAK_IMAGE)
+        dst.write_bytes(b'previous')
+        with patch.object(os, 'replace', side_effect=OSError('full')):
+            with self.assertRaises(OSError):
+                uret.png_yap(src, dst)
+        self.assertEqual(dst.read_bytes(), b'previous')
+        ok, error = uret.png_yap(src, dst)
+        self.assertTrue(ok, error)
+        self.assertEqual(dst.read_bytes(), KAPAK_IMAGE)
+
+    def test_windows_manifest_is_read_by_writer_and_audit(self):
+        from argparse import Namespace
+        job = dict(id='kapak-1', dosya='kapak-1.png', durum='tamam', istek_hash='abc123')
+        data = dict(kosular=[dict(yol='api', tarih='2026-12-25')], isler=[job])
+        (self.root / 'manifest.json').write_text(json.dumps(data), encoding='utf-8-sig')
+        with redirect_stderr(io.StringIO()) as err, redirect_stdout(io.StringIO()):
+            output = uret.Cikti(self.root, 'api')
+            self.assertIn('kapak-1', output.rows)
+            self.assertEqual(len(output.runs), 1)
+            uret.cmd_denetle(Namespace(klasor=str(self.root), json=False))
+        self.assertNotIn('manifest.json okunamadı', err.getvalue())
+
+
+class HookFuzzingTest(unittest.TestCase):
+    def test_hook_malformed_inputs_never_crash(self):
+        hook_script = SCRIPTS / 'beyin_v3_hook.py'
+        with tempfile.TemporaryDirectory() as tmp:
+            vault, state = Path(tmp) / 'vault', Path(tmp) / 'state'
+            vault.mkdir()
+            state.mkdir()
+            command = [sys.executable, hook_script, '--vault', vault, '--state', state, '--harness', 'codex']
+            for payload in (b'', b'{', b'\xef\xbb\xbf{}', b'{"foo": "' + b'a' * 1100000 + b'"}'):
+                with self.subTest(size=len(payload)):
+                    result = subprocess.run(command, input=payload, capture_output=True, env=inherited_env(), timeout=60)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIsInstance(json.loads(result.stdout), dict)
+
+
+class KulakGozStateTest(unittest.TestCase):
+    def test_birlestir_preserves_ihlal_from_later_merged_finding(self):
+        clean = {'an_sn': 10, 'tur': 'sorun', 'not': 'ilk', 'guven': 'orta', 'dilim': [1]}
+        violating = dict(clean, an_sn=11, dilim=[2], ihlal=True)
+        merged = kg.birlestir([clean, violating])
+        self.assertEqual(len(merged), 1)
+        self.assertEqual(merged[0]['dilim'], [1, 2])
+        self.assertTrue(merged[0].get('ihlal'), 'ihlal taint must survive merge into clean finding')
+
+
+PICTURE = base64.b64encode(bytes(range(256)) * 90).decode()
+DRAWING = '\n\n'.join(PICTURE[i:i + 256] for i in range(0, 8000, 256))
+EMBEDDED_NOTES = {
+    'sera.md': f'# Sera\n\nNem sensörü tezgahın altında.\n\n![şema](data:image/png;base64,{PICTURE})\n\nVana 06:30 saatinde açılacak.\n',
+    'bodrum.md': f'# Bodrum\n\n![][image1]\n\nZemin epoksi kaplanacak.\n\n[image1]: <data:image/png;base64,{PICTURE}>\n',
+    'Ağ planı.excalidraw.md': f'# Ağ planı\n\nSwitch depoda duruyor ^kL9mN\n\n%%\n## Drawing\n```compressed-json\n{DRAWING}\n```\n%%\n',
+}
+
+
+class EmbeddedDataTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.vault, self.state = Path(temp.name) / 'vault', Path(temp.name) / 'state'
+        (self.vault / 'notes').mkdir(parents=True)
+        for name, text in EMBEDDED_NOTES.items():
+            (self.vault / 'notes' / name).write_text(text, encoding='utf-8', newline='')
+        for number in range(12):
+            (self.vault / f'notes/diger{number}.md').write_text(f'# Diğer {number}\n\nBahçe işleri ve notlar {number}.\n', encoding='utf-8')
+        self.assertEqual(sync.SyncEngine(self.vault, self.state).sync()['status'], 'succeeded')
+        self.store = core.MemoryStore(self.state, self.vault)
+
+    def check(self, records, source, answer):
+        found = {record['source']: record['text'] for record in records}
+        self.assertIn('notes/' + source, found)
+        text = found['notes/' + source]
+        self.assertIn(answer, text)
+        self.assertNotIn(PICTURE[:60], text)
+
+    def test_the_command_and_the_hook_bring_the_text_around_the_picture(self):
+        for query, source, answer in (('sera vana', 'sera.md', '06:30'), ('bodrum zemin', 'bodrum.md', 'epoksi'),
+                                      ('ağ planı switch', 'Ağ planı.excalidraw.md', 'depoda')):
+            with self.subTest(source=source, way='context'):
+                self.check(self.store.retrieve(query, explicit=True)['records'], source, answer)
+            with self.subTest(source=source, way='hook'):
+                self.check(search.context_for(self.store, 'claude', query, strict=True)['records'], source, answer)
+
+    def test_a_follow_up_gets_the_same_lines_again(self):
+        query = 'sera vana'
+        shown = search.context_for(self.store, 'claude', query, strict=True)
+        continuity.remember(self.store, 'claude', 's', query, shown, now=100)
+        again, inherited = continuity.resolve(self.store, 'claude', 's', 'bunu detaylandır', core.pack_context([]), budget_chars=3000, now=101)
+        self.assertTrue(inherited)
+        self.check(again['records'], 'sera.md', '06:30')
+
+    def test_the_note_and_its_stored_row_keep_the_picture(self):
+        with sqlite3.connect(self.state / 'memory.sqlite3') as db:
+            rows = [json.loads(row[0]) for row in db.execute('SELECT payload FROM records')]
+        db.close()
+        stored = {row['source']: row['text'] for row in rows}
+        self.assertIn(PICTURE, stored['notes/sera.md'])
+        for name, text in EMBEDDED_NOTES.items():
+            self.assertEqual((self.vault / 'notes' / name).read_text(encoding='utf-8'), text)
+
+    def test_only_long_data_is_left_out(self):
+        for text, expected in (
+                ('a ![](data:image/png;base64,' + 'A' * 400 + ') b', 'a ![](data:image/png;base64,…) b'),
+                ('![](data:image/gif;base64,R0lGODlhAQABAAAAACw=)', None),
+                ('Basic;base64, bir sözcük ' + 'A' * 400, None),
+                ('sha ' + 'a1' * 300, None),
+                ('```compressed-json\nN4Kg\n```\nson', None),
+                ('```compressed-json\n' + 'N4Kg' * 90 + '\n', None),
+                ('```compressed-json\r\n' + 'N4Kg' * 90 + '\r\n```\r\nson', '```compressed-json…```\r\nson')):
+            with self.subTest(text=text[:40]):
+                self.assertEqual(core.stored_record(json.dumps({'id': 'x', 'text': text}))['text'],
+                                 text if expected is None else expected)
+
+
+LOADED_HUMAN = ('import runpy, sys; sys.argv = sys.argv[1:]\n'
+                'try: runpy.run_path(sys.argv[0], run_name="__main__")\n'
+                'except SystemExit: pass\n'
+                'print("beyin_v3_human" in sys.modules, file=sys.stderr)')
+
+
+class HumanTextsTest(InstalledCase):
+    def setUp(self):
+        super().setUp()
+        self.texts = self.vault / '.claude/scripts/beyin_v3_human.py'
+
+    def run_beyin(self, *args):
+        return run_here(self.vault / 'beyin.py', args, self.vault, self.env)
+
+    def test_only_a_person_loads_them_and_an_update_command_never_does(self):
+        for args, expected in ((['doctor', '--human'], 'True'), (['doctor', '--json'], 'False'),
+                               (['context', 'kuantum'], 'False'), (['recover', '--human'], 'False'),
+                               (['context', '--limit', 'x', '--human'], 'False')):
+            with self.subTest(args):
+                done = subprocess.run([sys.executable, '-c', LOADED_HUMAN, str(self.vault / 'beyin.py'), *args],
+                                      capture_output=True, cwd=self.vault, env=self.env, timeout=120)
+                self.assertEqual(done.stderr.decode().split()[-1], expected)
+
+    def test_a_missing_damaged_or_other_release_prints_the_json(self):
+        whole = self.texts.read_text(encoding='utf-8')
+        cases = {'missing': None, 'empty': '', 'half': whole[:len(whole) // 2],
+                 'cut before connect': whole[:whole.index('\n_FROM_ENTRY')], 'not text': '\0\0',
+                 'asks for a name this beyin.py lacks': whole.replace("_FROM_ENTRY = (", "_FROM_ENTRY = ('later', "),
+                 'does not know the result': whole.replace('def result_text(', 'def result_text(gone, ')}
+        for name, text in cases.items():
+            with self.subTest(name):
+                self.texts.unlink(missing_ok=True)
+                if text is not None:
+                    self.texts.write_text(text, encoding='utf-8')
+                done = self.run_beyin('preferences', '--human')
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertIn('preferences', json.loads(done.stdout))
+                done = self.run_beyin('recover', '--human')
+                self.assertEqual((done.returncode, done.stdout.decode().split(':')[0]), (0, 'Beyin güncel'), done.stderr)
+
+    def test_the_way_back_speaks_without_the_scripts_folder(self):
+        self.texts.unlink()
+        for command in ('update', 'recover', 'rollback'):
+            with self.subTest(command):
+                done = self.run_beyin(command, '--human', *(['--package', 'yok.zip'] if command == 'update' else []))
+                self.assertNotIn('beyin_v3_human', (done.stdout + done.stderr).decode())
+        self.assertFalse((self.vault / 'beyin.py').exists())
+
+    def test_preferences_human_output_includes_client_context_notice(self):
+        done_json = self.run_beyin('preferences', '--context-chars', '12000', '--json')
+        self.assertEqual(done_json.returncode, 0, done_json.stderr)
+        expected = json.loads(done_json.stdout)['client_context_notice']
+        self.assertIn('9500', expected)
+        done_human = self.run_beyin('preferences', '--context-chars', '12000', '--human')
+        self.assertEqual(done_human.returncode, 0, done_human.stderr)
+        self.assertIn(expected, done_human.stdout.decode('utf-8'))
+
+
+class FreshnessArchiveSkipTest(unittest.TestCase):
+    def test_knowledge_freshness_skips_archive_and_hidden_subdirs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = Path(tmp)
+            now = time.time()
+            active = vault / 'knowledge' / 'concepts' / 'gercek.md'
+            active.parent.mkdir(parents=True)
+            active.write_text('# Gercek kavram\n', encoding='utf-8')
+            os.utime(active, (now - 30 * 86400,) * 2)
+
+            for rel in (
+                'knowledge/Arşiv/eski.md',
+                'knowledge/Archive/old.md',
+                '500-Knowledge/📦 900-Arşiv/eski.md',
+                'knowledge/.trash/silinen.md',
+                'knowledge/.draft.md',
+            ):
+                p = vault / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text('# Eski\n', encoding='utf-8')
+                os.utime(p, (now - 60,) * 2)
+
+            report = knowledge_freshness(vault, None, now=now)
+            self.assertEqual(report['latest_source'], 'knowledge/concepts/gercek.md')
+            self.assertEqual(report['days_ago'], 30)
+
+    def test_note_named_archive_outside_archive_dir_still_counts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = Path(tmp)
+            now = time.time()
+            note = vault / 'knowledge' / 'concepts' / 'archive-strategy.md'
+            note.parent.mkdir(parents=True)
+            note.write_text('# Archive Strategy\n', encoding='utf-8')
+            os.utime(note, (now - 2 * 86400,) * 2)
+
+            self.assertTrue(is_distilled_note('knowledge/concepts/archive-strategy.md'))
+            report = knowledge_freshness(vault, None, now=now)
+            self.assertEqual(report['latest_source'], 'knowledge/concepts/archive-strategy.md')
+            self.assertEqual(report['days_ago'], 2)
+
+
+class GrafKontrolTurkishITest(unittest.TestCase):
+    def test_turkish_i_wikilinks_resolve_and_clear_orphans(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = Path(tmp) / 'vault'
+            (vault / 'knowledge').mkdir(parents=True)
+            (vault / 'knowledge' / 'İstanbul.md').write_text('# İstanbul\n', encoding='utf-8')
+            (vault / 'knowledge' / 'Iğdır.md').write_text('# Iğdır\n', encoding='utf-8')
+            (vault / 'knowledge' / 'a.md').write_text(
+                '[[istanbul]] [[İSTANBUL]] [[iğdır]] [[ığdır]]\n', encoding='utf-8'
+            )
+
+            total, broken, orphans = graf_kontrol.tara(vault)
+            self.assertEqual(total, 3)
+            self.assertEqual([target for _, target in broken], ['ığdır'])
+            self.assertEqual(orphans, [])
+
+    def test_missing_turkish_target_still_reported_via_cli(self):
+        script = SCRIPTS / 'graf_kontrol.py'
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = Path(tmp) / 'vault'
+            (vault / 'knowledge').mkdir(parents=True)
+            (vault / 'knowledge' / 'İstanbul.md').write_text('# İstanbul\n', encoding='utf-8')
+            (vault / 'knowledge' / 'a.md').write_text(
+                '[[istanbul]] [[olmayan-istanbul]]\n', encoding='utf-8'
+            )
+
+            proc = run_here(script, ['--tam'], vault, inherited_env())
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            out = proc.stdout.decode('utf-8')
+            self.assertIn('kirik baglanti: 1', out)
+            self.assertIn('[[olmayan-istanbul]]', out)
+            self.assertNotIn('[[istanbul]]', out)
+
+
+class LintYakalaAjanTest(unittest.TestCase):
+    def test_yakala_ajan_journal_not_reported_as_orphan_or_unlinked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = Path(tmp)
+            ajan_dir = vault / 'Gelen Kutusu' / 'Yakala' / 'Ajan'
+            ajan_dir.mkdir(parents=True)
+            (vault / 'knowledge').mkdir()
+
+            journal = ajan_dir / 'Gunluk-2026-12.md'
+            journal.write_text(
+                '---\ntur: yakala-ajan-gunlugu\nvisibility: internal\n---\n# Yakala ajan gunlugu\n',
+                encoding='utf-8')
+            target = vault / 'knowledge' / 'hedef.md'
+            target.write_text('# Hedef\n', encoding='utf-8')
+            orphan = vault / 'knowledge' / 'yetim.md'
+            orphan.write_text('# Yetim\n', encoding='utf-8')
+
+            report = beyin_v3_lint.lint_vault(vault)
+            self.assertEqual(report['orphans'], ['knowledge/hedef.md', 'knowledge/yetim.md'])
+            self.assertEqual(report['unlinked'], [])
+
+            journal.write_text(
+                '---\ntur: yakala-ajan-gunlugu\nvisibility: internal\n---\n'
+                '# Yakala ajan gunlugu\n- [[knowledge/hedef]]\n',
+                encoding='utf-8')
+            report_linked = beyin_v3_lint.lint_vault(vault)
+            self.assertEqual(report_linked['orphans'], ['knowledge/yetim.md'])
+            self.assertEqual(report_linked['unlinked'], [])
+
+
+class ManagedInstalledVaultTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.state = root / 'state'
+        self.state.mkdir()
+        self.vault_a = root / 'vault-a'
+        self.vault_b = root / 'vault-b'
+        self.vault_a.mkdir()
+        self.vault_b.mkdir()
+
+    def write_owner(self, vault):
+        (self.state / 'last-update.json').write_text(
+            json.dumps({'vault': str(vault)}), encoding='utf-8'
+        )
+
+    def test_preserves_owner_when_v3_install_json_missing_corrupt_or_nondict(self):
+        self.write_owner(self.vault_a)
+        self.assertEqual(managed.installed_vault(self.state, self.vault_b), str(self.vault_a))
+        for raw in ('{bad', '[]', '"text"'):
+            with self.subTest(raw=raw):
+                (self.state / 'v3-install.json').write_text(raw, encoding='utf-8')
+                self.assertEqual(managed.installed_vault(self.state, self.vault_b), str(self.vault_a))
+
+    def test_preserves_owner_and_reads_repointed_command_with_utf8_bom(self):
+        self.write_owner(self.vault_a)
+        install_file = self.state / 'v3-install.json'
+        install_file.write_text(json.dumps({'commands': []}), encoding='utf-8-sig')
+        self.assertEqual(managed.installed_vault(self.state, self.vault_b), str(self.vault_a))
+
+        repointed = managed.hook_commands(['python3', 'hook.py', '--vault', str(self.vault_b)])[0]
+        install_file.write_text(json.dumps({'commands': [repointed]}), encoding='utf-8-sig')
+        self.assertEqual(managed.installed_vault(self.state, self.vault_b), str(self.vault_b))
+
+    def test_preserved_behavior_without_owner_or_plain_utf8_repoint(self):
+        self.assertIsNone(managed.installed_vault(self.state, self.vault_b))
+        (self.state / 'last-update.json').write_text('{broken', encoding='utf-8')
+        self.assertIsNone(managed.installed_vault(self.state, self.vault_b))
+
+        self.write_owner(self.vault_a)
+        repointed = managed.hook_commands(['python3', 'hook.py', '--vault', str(self.vault_b)])[0]
+        (self.state / 'v3-install.json').write_text(json.dumps({'commands': [repointed]}), encoding='utf-8')
+        self.assertEqual(managed.installed_vault(self.state, self.vault_b), str(self.vault_b))
+
+
+class LazySyncImportTest(unittest.TestCase):
+    def test_commands_and_hooks(self):
+        root = Path(self.enterContext(ScratchDirectory()))
+        vault, state, env = root / 'vault', root / 'state', isolated_env(root / 'home')
+        args = ['--vault', str(vault), '--state', str(state)]
+        vault.mkdir()
+        installed = install_here(vault, state, env)
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        (vault / 'notes').mkdir()
+        (vault / 'notes/lazy.md').write_text(
+            '---\nid: lazy-note\nkind: fact\n---\nQuartzlazyanchor karari kesinlesti.\n', encoding='utf-8')
+        (vault / 'notes/review.md').write_text(
+            '---\nid: lazy-review\nkind: idea\nreview_at: 2020-01-02\n---\nRevisit the idea.\n', encoding='utf-8')
+
+        def command(*argv, sync_loaded=False):
+            with fresh_runtime(ROOT, env, ROOT / 'scripts'):
+                main = runpy.run_path(str(ROOT / 'scripts/beyin_v3.py'))['main']
+                result, code = main([*args, *argv], return_result=True)
+                self.assertEqual(code, 0, result)
+                if sync_loaded is not None:
+                    self.assertEqual('beyin_v3_sync' in sys.modules, sync_loaded, argv)
+                engines = [name for name, module in sys.modules.items()
+                           if getattr(module, '__file__', None) == str(SCRIPTS / 'beyin_v3.py')]
+                self.assertEqual(engines, ['beyin_v3'], argv)
+                return result
+
+        def hook(event='UserPromptSubmit', **payload):
+            stdin = json.dumps(dict(payload, session_id='lazy-sync', hook_event_name=event))
+            with fresh_runtime(ROOT, env, SCRIPTS), patch.object(sys, 'stdin', io.StringIO(stdin)):
+                import beyin_v3_hook
+                beyin_v3_hook.HOOK_BUDGET = 60
+                sys.argv = ['hook', *args, '--harness', 'claude']
+                with redirect_stdout(io.StringIO()) as out:
+                    beyin_v3_hook.main()
+                self.assertNotIn('beyin_v3_sync', sys.modules)
+                return out.getvalue()
+
+        command('sync', sync_loaded=True)
+        self.assertIn('context_mode', command('preferences')['preferences'])
+        self.assertIn('synced', command('skill-sync'))
+        command('companion-compact', '--dry-run')
+        command('jev', 'status')
+        limits = command('preferences', '--threads-chars', '7000', sync_loaded=None)['companion_limits']
+        self.assertEqual(limits['Threads.md'], 7000)
+        self.assertNotIn('error', command('doctor', sync_loaded=None)['task_completion'])
+        prompt = 'quartzlazyanchor karari neydi'
+        self.assertIn('lazy-note', hook(prompt=prompt))
+        command('receipt', '--event-id', 'lazy-receipt', '--harness', 'claude', '--session', 'lazy-author',
+                '--summary', 'Calibration was checked.', '--ref', 'notes/lazy.md', sync_loaded=None)
+        receipt = hook(prompt=prompt)
+        self.assertIn('Calibration was checked.', receipt)
+        self.assertIn('Referenced writes at submission:', receipt)
+        command('sync', sync_loaded=True)
+        self.assertIn('Due reviews: 1; oldest 2020-01-02.', hook('SessionStart', source='startup'))
+
+    def test_sync_engine_loads_the_secret_scanner_only_to_scan(self):
+        root = Path(self.enterContext(ScratchDirectory()))
+        with fresh_runtime(ROOT, isolated_env(root / 'home'), SCRIPTS):
+            import beyin_v3_sync
+            self.assertNotIn('beyin_v3_secrets', sys.modules)
+            text, count = beyin_v3_sync.redact_secrets('token: ' + 'ghp_' + 'A' * 36, root / 'state')
+            self.assertIn('beyin_v3_secrets', sys.modules)
+            self.assertEqual(count, 1)
+            self.assertNotIn('A' * 36, text)
+
+
+class BrieflyLockedTargetTest(unittest.TestCase):
+    def writers(self, root):
+        state = root / 'state'
+        state.mkdir()
+        return {
+            'card': (root / 'card.md', lambda: beyin_v3_yakala._atomic_text(root / 'card.md', 'x')),
+            'yakala bytes': (root / 'a.bin', lambda: beyin_v3_yakala.write_file(root / 'a.bin', b'x')),
+            'install': (root / 'b.bin', lambda: beyin_v3_update.atomic(root / 'b.bin', b'x')),
+            'preferences': (beyin_v3_preferences.preferences_path(root),
+                            lambda: beyin_v3_preferences.save(root, {}, 'normal')),
+            'daily layout': (beyin_v3_preferences._daily_layout_path(root),
+                             lambda: beyin_v3_preferences.save_daily_layout(root, 'v3')),
+            'hygiene': (state / 'hygiene.json', lambda: beyin_v3_hygiene.save_settings(state, {})),
+            'inbox': (state / 'inbox-report.json', lambda: beyin_v3_hygiene.save_inbox_settings(state, {})),
+            'dedupe': (state / 'context-dedupe.json', lambda: beyin_v3_dedupe.save_settings(state, True)),
+            'release state': (state / 'r.json', lambda: releases.atomic_json(state / 'r.json', {})),
+            'workspaces': (root / beyin_v3_workspaces.WORKSPACES_FILE,
+                           lambda: beyin_v3_workspaces._save_registry(root, {'schema_version': 1})),
+        }
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows sharing semantics')
+    def test_write_waits_for_a_target_held_open_briefly(self):
+        import ctypes
+        from ctypes import wintypes
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel.CreateFileW.restype = wintypes.HANDLE
+        kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                       wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        with tempfile.TemporaryDirectory() as temporary:
+            for name, (path, write) in self.writers(Path(temporary)).items():
+                with self.subTest(writer=name):
+                    write()
+                    handle = kernel.CreateFileW(str(path), 0x80000000, 3, None, 3, 0, None)
+                    self.assertNotEqual(handle, wintypes.HANDLE(-1).value)
+                    timer = threading.Timer(0.05, kernel.CloseHandle, (handle,))
+                    timer.start()
+                    try:
+                        write()
+                    finally:
+                        timer.join()
+
+    def test_the_hotkey_copy_keeps_the_original_refusal(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            copy = Path(temporary) / 'beyin_v3_yakala.py'
+            copy.write_bytes(Path(beyin_v3_yakala.__file__).read_bytes())
+            lone = importlib.util.spec_from_file_location('v3_brief_lock_copy', copy)
+            alone = importlib.util.module_from_spec(lone)
+            lone.loader.exec_module(alone)
+            refused = PermissionError(errno.EACCES, 'denied')
+            refused.winerror = 5
+            with patch.dict(sys.modules, {'beyin_v3_sync': None}), \
+                    patch.object(os, 'replace', side_effect=refused), self.assertRaises(PermissionError) as caught:
+                alone._atomic_text(Path(temporary) / 'card.md', 'x')
+            self.assertIs(caught.exception, refused)
+            self.assertEqual([entry.name for entry in Path(temporary).iterdir() if entry.is_file()], [copy.name])
+
+    def test_posix_refusal_is_not_retried(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            for name, (path, write) in self.writers(Path(temporary)).items():
+                with self.subTest(writer=name):
+                    with patch.object(os, 'replace', side_effect=PermissionError(errno.EACCES, 'denied')), \
+                            patch.object(time, 'sleep') as sleep, self.assertRaises(PermissionError):
+                        write()
+                    sleep.assert_not_called()
+                    self.assertFalse(path.exists())
+
+
+if __name__ == '__main__':
+    unittest.main()
