@@ -155,6 +155,14 @@ class HeadingLinkTest(LintVault):
         self.assertEqual([row['line'] for row in report['broken_links']], [4, 5, 6])
         self.assertEqual([row['raw'] for row in report['broken_links']], broken)
 
+    def test_markdown_destinations_keep_code_in_heading_fragments(self):
+        note = '## Use `x` now\n## `run`\n'
+        links = ['[guide](<b.md#Use `x` now>)', '[run](b.md#`run` "command")',
+                 '[other](<b.md#Use `y` now>)', '[absent](b.md#`absent`)']
+        report = self.lint({'a.md': '\n'.join(links + ['`[skip](missing.md)`']), 'b.md': note})
+        self.assertEqual([r['line'] for r in report['broken_links']], [3, 4])
+        self.assertEqual([r['raw'] for r in report['broken_links']], links[2:])
+
     def test_table_row_escaped_alias_pipe_is_not_part_of_the_target(self):
         # Obsidian writes [[note#heading\|alias]] inside a table so the pipe does not split the cell.
         table = ('| a | b |\n|---|---|\n| [[b\\|kisa]] | [[b#Var Olan\\|bölüm]] |\n'

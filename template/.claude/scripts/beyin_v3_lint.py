@@ -199,9 +199,9 @@ def _extract(text, *, wiki=True, markdown=True):
 
         for match in MARKDOWN_LINK_PATTERN.finditer(line) if markdown else ():
             if match.group(3) is not None:
-                target = match.group(3).strip()
+                target = shown[match.start(3):match.end(3)].strip()
             else:
-                target = match.group(4).strip()
+                target = shown[match.start(4):match.end(4)].strip()
                 # An unclosed <draft.md is not a destination in CommonMark (an unfinished edit).
                 if target.startswith("<"):
                     continue
@@ -216,7 +216,8 @@ def _extract(text, *, wiki=True, markdown=True):
             file_target = file_target.strip().partition("?")[0]
             if file_target:
                 anchor = urllib.parse.unquote(heading.strip()) if fragment else None
-                markdown_links.append(link(match[0], urllib.parse.unquote(file_target), anchor, match[2].strip()))
+                raw = shown[match.start():match.end()]
+                markdown_links.append(link(raw, urllib.parse.unquote(file_target), anchor, match[2].strip()))
     return wikilinks, markdown_links
 
 
