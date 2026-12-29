@@ -287,7 +287,7 @@ class _UnionFind:
         return True
 
 
-def _groups(rows):
+def _groups(rows, today):
     uf = _UnionFind(rows)
     events, full, dated = {}, {}, {}
     for i, row in enumerate(rows):
@@ -351,11 +351,11 @@ def _groups(rows):
     for i, row in enumerate(rows):
         groups[uf.find(i)].append(row)
     for root in sorted(groups):
-        yield _Cluster(groups[root], uf.cluster_eid[root])
+        yield _Cluster(groups[root], uf.cluster_eid[root], today)
 
 
 class _Cluster:
-    def __init__(self, members, event):
+    def __init__(self, members, event, today):
         self.size = len(members)
         self.primary = row = min(members, key=_Row.priority)
         self.decision = min((r for r in members if r.is_decision), key=_Row.priority, default=None)
@@ -367,7 +367,10 @@ class _Cluster:
         self.has_reversal = any(r.has_reversal for r in members)
         self.has_outcome = any(r.has_outcome for r in members)
         self.score = max((r.score for r in members if r.score is not None), default=None)
-        latest = max((r for r in members if r.parsed_date), key=lambda r: r.parsed_date, default=None)
+        # A scheduled follow-up must not move an existing event into the future.
+        # Keep the latest future date when the cluster consists entirely of plans.
+        latest = max((r for r in members if r.parsed_date),
+                     key=lambda r: (r.parsed_date <= today, r.parsed_date), default=None)
         self.latest_date = latest.parsed_date if latest else None
         self.date_str = latest.date_str if latest else next((r.date_str for r in members if r.date_str), "")
         stems = set()
@@ -1046,7 +1049,7 @@ def select(
                     clean[key] = score
 
     parsed = list(_rows(rows, clean))
-    clusters = list(_groups(parsed))
+    clusters = list(_groups(parsed, today))
     areas = {}
     for c in clusters:
         areas.setdefault(c.area_norm, c.area)
