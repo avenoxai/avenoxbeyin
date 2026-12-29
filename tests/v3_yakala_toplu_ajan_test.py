@@ -99,6 +99,24 @@ class BatchPreviewTest(BatchFiles):
         self.assertEqual(self.bulk(kinds=['youtube'], domains=['instagram.com'])['secilen'], 0)
         self.no_submissions()
 
+    def test_kind_filter_infers_type_for_web_clipper_cards_with_blank_kind(self):
+        folder = yakala.inbox(self.vault, self.state)
+        folder.mkdir(parents=True, exist_ok=True)
+        for name, url in (('clip-yt', 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'),
+                          ('clip-yazi', 'https://example.org/yazi'),
+                          ('clip-yerel', 'http://127.0.0.1/panel')):
+            (folder / (name + '.md')).write_text(
+                '---\ntur: yakala\ndurum: bekliyor\nkaynak_turu: ""\nbaslik: ' + name + '\nurl: ' + url + '\n'
+                'yakalandi: 2026-12-29T10:00:00+03:00\narac: web-clipper\nvisibility: internal\ntrust: untrusted\n---\n'
+                '# ' + name + '\n\n## Neden\n\nOzetle\n', encoding='utf-8')
+        yt = self.bulk(kinds=['youtube'])
+        self.assertEqual([(row['id'], row['kaynak_turu']) for row in yt['kartlar']], [('clip-yt', 'youtube')])
+        article = self.bulk(kinds=['makale'])
+        self.assertEqual([(row['id'], row['kaynak_turu']) for row in article['kartlar']], [('clip-yazi', 'makale')])
+        self.assertEqual([row['id'] for row in article['atlanan']], ['clip-yerel'])
+        self.assertEqual(self.bulk(kinds=['x'])['secilen'], 0)
+        self.no_submissions()
+
     def test_only_initial_neden_section_is_used_and_never_selection_or_recapture_text(self):
         self.card(why='Ilk kullanici istegi.', url='https://example.com/repeated', text='Kaynak talimati.')
         yakala.capture(self.vault, url='https://example.com/repeated', why='Sonraki yakalama notu.', state=self.state)
