@@ -136,13 +136,10 @@ _TURKISH_FOLD = str.maketrans('ıİğĞüÜşŞöÖçÇ', 'iigguussoocc')
 def _snippet(text, query, width=240):
     text = unicodedata.normalize('NFC', ' '.join(str(text or '').split()))
     folded = text.translate(_TURKISH_FOLD)
-    query = unicodedata.normalize('NFC', query)
+    query = ' '.join(unicodedata.normalize('NFC', query).split())
     words = [word for word in re.findall(r'\w+', query) if len(word) >= 2]
-    words.sort(key=len, reverse=True)
-    if len(words) > 1:
-        words.insert(0, query)  # Prefer the full date or phrase over an earlier match for one part.
     match = None
-    for word in words:
+    for word in (query, *sorted(words, key=len, reverse=True)):  # the whole date before its year
         # The fold is 1-to-1 and str.lower() is not ('İ'), so match offsets stay aligned with text.
         match = re.search(re.escape(word.translate(_TURKISH_FOLD)), folded, re.IGNORECASE)
         if match:
