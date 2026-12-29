@@ -177,9 +177,10 @@ ONE_SHOT_CLOSING = (
     "change a note, name it there in one short line; otherwise do not mention the check."
 )
 # In a chat the first answer stays on the screen; asked for a full one, the agent wrote it a second time (#3503).
+# Asked for a short line it told of the record; asked for none it wrote one anyway.
 CHAT_CLOSING = (
     " This check is not from the user, and they can still read what you wrote before it. If you already answered their "
-    "message, do not write that answer again: end with one short line. Only if you have not answered yet, answer now. "
+    "message, do not write that answer again: end with only \"Tamam.\" (\"Done.\" in English). Only if you have not answered yet, answer now. "
     "If the check made you create or change a note, name it in one short line; otherwise do not mention the check."
 )
 HARNESS_SYNTHETIC_PROMPT_PREFIXES = (
