@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import time
 import unicodedata
 
@@ -86,24 +87,45 @@ def reference_only(query):
         ' '.join(content[1:]) in _ACTIONS or (len(content) == 1 and words[-1] in ('da', 'de'))))
 
 
+def _is_link_or_reparse(path):
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_reparse_tag', 0))
+
+
 def _path(store, harness, session, create=False):
     if harness not in HARNESSES or not isinstance(session, str) or session in ('', 'unknown') or len(session) > 512:
         return None
+    if _is_link_or_reparse(store.state_dir):
+        return None
     folder = store.state_dir / 'topic-refs'
-    if folder.is_symlink():
+    if _is_link_or_reparse(folder):
         return None
     if create:
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if _is_link_or_reparse(folder):
+            return None
     digest = hashlib.sha256((harness + '\0' + session).encode()).hexdigest()
     path = folder / (digest + '.json')
-    return None if path.is_symlink() else path
+    return None if _is_link_or_reparse(path) else path
 
 
 def _read(path, now):
     try:
-        if path is None or path.stat().st_size > 16000:
+        if path is None:
             return None
-        value = json.loads(path.read_text(encoding='utf-8'))
+        info = os.lstat(path)
+        if not stat.S_ISREG(info.st_mode) or getattr(info, 'st_reparse_tag', 0) or info.st_size > 16000:
+            return None
+        with path.open('r', encoding='utf-8') as handle:
+            raw = handle.read(16001)
+        if len(raw) > 16000:
+            return None
+        value = json.loads(raw)
         if (not isinstance(value, dict) or value.get('version') != 2 or
                 type(value.get('at')) not in (int, float) or not 0 <= now - value['at'] < TTL_SECONDS or
                 'project' not in value or (value['project'] is not None and not isinstance(value['project'], str)) or
@@ -276,9 +298,18 @@ def remember(store, harness, session, query, delivered, *, inherited=False, now=
         path = _path(store, harness, session, create=True)
         if path is None:
             return
-        files = sorted((p for p in path.parent.glob('*.json') if not p.is_symlink() and p != path),
-                       key=lambda p: p.stat().st_mtime, reverse=True)
-        for candidate in files[MAX_SESSIONS - 1:]:
+        candidates = []
+        for candidate in path.parent.glob('*.json'):
+            if candidate == path:
+                continue
+            try:
+                info = candidate.lstat()
+            except OSError:
+                continue
+            if stat.S_ISREG(info.st_mode) and not getattr(info, 'st_reparse_tag', 0):
+                candidates.append((info.st_mtime, candidate))
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        for _, candidate in candidates[MAX_SESSIONS - 1:]:
             remove_file(candidate)
         write_file(path, json.dumps(value).encode('utf-8'), mode=0o600, durable=False)
     except (OSError, ValueError):
