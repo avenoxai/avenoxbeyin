@@ -1311,6 +1311,53 @@ class AgentPlatformTest(unittest.TestCase):
             self.assertFalse(yakala._agent_register_toast(state, vault))
             self.assertEqual(link.read_bytes(), b'other user shortcut')
 
+    def test_toast_setup_accepts_windows_app_execution_alias_and_rejects_bad_executable(self):
+        state, vault, link = self.root / 'state', self.root / 'vault', self.root / 'StartMenu' / yakala.AGENT_TOAST_LINK
+        vault.mkdir()
+        alias = self.file('WindowsApps/python3.exe')
+        real_resolve = Path.resolve
+        targets = []
+
+        def save(path, target, args, cwd):
+            targets.append(target)
+            path.write_bytes(b'fake link with AUMID')
+
+        def alias_resolve(path, strict=False):
+            if strict and path == alias:
+                err = OSError('The file cannot be accessed by the system')
+                err.winerror = 1920
+                raise err
+            return real_resolve(path, strict=strict)
+
+        with mock.patch.object(yakala.sys, 'platform', 'win32'), \
+                mock.patch.object(yakala.sys, 'executable', str(alias)), \
+                mock.patch.object(Path, 'resolve', alias_resolve), \
+                mock.patch.object(yakala, '_agent_toast_location', return_value=link), \
+                mock.patch.object(yakala, '_agent_write_toast_shortcut', side_effect=save):
+            self.assertTrue(yakala._agent_register_toast(state, vault))
+            self.assertEqual(targets, [alias.resolve()])
+            self.assertTrue(yakala._agent_toast_registered(state))
+
+        def denied_resolve(path, strict=False):
+            if strict and path == alias:
+                err = OSError('Access is denied')
+                err.winerror = 5
+                raise err
+            return real_resolve(path, strict=strict)
+
+        for bad_exec, resolver in (
+                (str(self.root / 'missing-python.exe'), real_resolve),
+                (str(vault), real_resolve),
+                (str(alias), denied_resolve)):
+            other_state, other_link = self.root / 'bad-state', self.root / 'BadStartMenu' / yakala.AGENT_TOAST_LINK
+            with mock.patch.object(yakala.sys, 'platform', 'win32'), \
+                    mock.patch.object(yakala.sys, 'executable', bad_exec), \
+                    mock.patch.object(Path, 'resolve', resolver), \
+                    mock.patch.object(yakala, '_agent_toast_location', return_value=other_link), \
+                    mock.patch.object(yakala, '_agent_write_toast_shortcut', side_effect=save):
+                self.assertFalse(yakala._agent_register_toast(other_state, vault))
+                self.assertFalse(other_link.exists())
+
 class AgentBridgeCase(unittest.TestCase):
     def setUp(self):
         base = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='yakala-agent-bridge-'))).resolve()

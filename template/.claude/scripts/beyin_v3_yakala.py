@@ -11065,7 +11065,15 @@ def _agent_register_toast(state, vault):
         _make_parent(path)
         marker = _agent_toast_marker(state)
         _make_parent(marker)
-        target = Path(sys.executable).resolve(strict=True)
+        executable = Path(sys.executable)
+        try:
+            target = executable.resolve(strict=True)
+        except OSError as error:
+            if getattr(error, 'winerror', None) != 1920 or not executable.is_file():
+                return False
+            target = executable.resolve(strict=False)
+        if not target.is_file():
+            return False
         script = Path(__file__).resolve(strict=True)
         arguments = subprocess.list2cmdline([str(script), '--vault', str(vault), 'ajan'])
         fd, name = tempfile.mkstemp(prefix='.yakala-agent-', suffix='.lnk', dir=path.parent)
