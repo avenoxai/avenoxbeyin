@@ -233,12 +233,20 @@ class ResearchLibraryTests(unittest.TestCase):
                                 [reply("candidates"), reply("verdicts", approvals)])
         self.assertEqual([card["action"] for card in result["cards"]], [first["action"], other["action"]])
 
+    def test_the_same_action_applies_to_each_approved_scope(self):
+        first = _candidate("a", "link", self.sources, target_id="ev_s1", scope="Kuzey sera")
+        other = dict(first, local_id="b", scope="Güney sera")
+        approvals = [_verdict(f"{A}:{key}", "approve", "İki kayıt da destekliyor.") for key in "ab"]
+        result = self.rehearse([reply("candidates", [first, other])],
+                                [reply("candidates"), reply("verdicts", approvals)])
+        self.assertEqual([card["scope"] for card in result["cards"]], ["Kuzey sera", "Güney sera"])
+
     def test_unapproved_duplicate_does_not_suppress_approved_candidate(self):
         state = self.state()
         for chunk in self.seed:
             state.register_chunk(chunk, source="seed", shown_to=[A])
         rejected, draft, approved, repeated = candidates = [
-            dict(author=A, kind="link", target="Sera sulaması", action="Basıncı ölç",
+            dict(author=A, kind="link", target="Sera sulaması", action="Basıncı ölç", scope="Kuzey sera",
                  source_ids=["ev_s1", "ev_s2"], candidate_id=ident, status=status,
                  rejection_reasons=[], decision_reasons=[])
             for ident, status in [("original", "rejected"), ("provisional", "draft"),
