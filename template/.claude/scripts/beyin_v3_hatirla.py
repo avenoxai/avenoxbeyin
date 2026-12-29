@@ -745,7 +745,7 @@ def window(vault, state, ui, graphical=False):
         pill.bind('<Button-1>', lambda event: do_copy(event))
     else:
         button.pack(side='right')
-    found = {'query': None, 'results': [], 'shown': False, 'searching': False}
+    found = {'query': None, 'results': [], 'shown': False, 'searching': False, 'copied': False}
 
     def say(text, colour=None):
         status.configure(text=text, fg=colour or P['muted'])
@@ -874,6 +874,8 @@ def window(vault, state, ui, graphical=False):
             run_search(found['query'])
 
     def do_copy(_event=None):
+        if found['copied']:  # the window stays visible for 700 ms after success
+            return 'break'
         result = selected()
         if not result:
             return 'break'
@@ -885,6 +887,7 @@ def window(vault, state, ui, graphical=False):
         except Exception as exc:
             say('Kopyalanmadı: ' + str(exc)[:90], P['accent'])
             return 'break'
+        found['copied'] = True
         if done.get('kayit_hatasi'):
             say('Panoda · kayıt tamamlanamadı', P['accent'])
         else:
