@@ -188,6 +188,8 @@ class SecretWriteTest(SecretCase):
         result = self.task('nested', facts={'wifi_sifresi': {'ev': 'Kx7mQ2vLp9', 'kat': {'alt': 'Zr4tBn8Wd3'}}, 'telefon': {'ev': 'Kx7mQ2vLp9'}})
         self.assertEqual(result['facts'], {'wifi_sifresi': {'ev': '[REDACTED]', 'kat': {'alt': '[REDACTED]'}},
                                            'telefon': {'ev': 'Kx7mQ2vLp9'}})
+        about = {'parola': {'son_degisim': '2026-12-29', 'sorumlu': 'mehmet.kaya', 'uzunluk': 12}}
+        self.assertEqual(self.task('about', facts=about)['facts'], about)
 
     def test_structural_fields_keep_their_value(self):
         self.filter_on()

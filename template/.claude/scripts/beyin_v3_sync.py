@@ -1289,11 +1289,11 @@ class SyncEngine:
                   and (field != 'facts' or isinstance(protected[field], dict))]
         if fields:
             _find_siblings()
+            import beyin_v3_secrets
             from beyin_v3_secrets import recovery_phrase_spans
             by_itself = {}
-
-            def names(word):
-                return redact_secrets(f'{word}: "Zq7Xw9Kt2Lm4"', self.state)[1]
+            # An older one beside this file (interrupted update) reads every field under its own name.
+            name_below = getattr(beyin_v3_secrets, '_name_below', lambda name, above, value: name)
 
             def _redact_scalar(value, key, prose):
                 if not isinstance(value, str):  # `modem_sifre: 12345678`; under `token` a number is a count
@@ -1309,17 +1309,15 @@ class SyncEngine:
                 quoted = json.dumps(value, ensure_ascii=False)
                 _, fallback = redact_secrets(f'{key}: {quoted}', self.state, preserve_status=prose, late=late)
                 # In prose ignore a match introduced by quoting unless the name contributed.
-                if fallback > 0 and (not prose or names(key)
+                if fallback > 0 and (not prose or redact_secrets(f'{key}: "Zq7Xw9Kt2Lm4"', self.state)[1]
                                      or not redact_secrets(f'x: {quoted}', self.state, late=late)[1]):
                     return '[REDACTED]', fallback
                 return redacted, count
 
             def _walk(value, key, prose):
                 nonlocal total_redacted
-                if isinstance(value, dict):  # `api_key: {prod: ...}`: a name of its own, else the one above
-                    above = key if names(key) else None
-                    return {name: _walk(item, above if above and not names(name) else name, prose)
-                            for name, item in value.items()}
+                if isinstance(value, dict):
+                    return {name: _walk(item, name_below(name, key, item), prose) for name, item in value.items()}
                 if isinstance(value, list):
                     return [_walk(item, key, prose) for item in value]
                 if prose is None:  # replay the mask without the field name

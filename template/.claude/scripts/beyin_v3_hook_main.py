@@ -340,13 +340,14 @@ def output_context(harness, event, text):
     return {"injectSteps": [{"ephemeralMessage": text}]} if harness == "antigravity" else {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}
 
 
-def screened(text, vault, state, settings=None):
+def screened(text, vault, state, settings=None, harness=None):
     """The last step of every text for a client: with the secret filter on, without the secrets the notes still hold."""
     from beyin_v3_preferences import read
     with suppress(OSError, ValueError):  # an unreadable setting never turns the filter off
         if not (settings or read(vault))["secret_filter"]:
             return text
     try:
+        from beyin_v3_companion import fit_client
         from beyin_v3_secrets import redact
         start, parts = text.find('{"records": ['), [text]
         with suppress(ValueError):  # the notes of a prompt stand in JSON, which hides where a line starts
@@ -354,7 +355,8 @@ def screened(text, vault, state, settings=None):
             parts = [text[:start], found, text[end:]]
         shown = [redact(part, state, preserve_status=True)[0] for part in parts]
         # A mask can be longer than what it covers; the client's own limit stays.
-        return "".join(part if isinstance(part, str) else json.dumps(part, ensure_ascii=False) for part in shown)[:len(text)]
+        return fit_client(harness, "".join(part if isinstance(part, str) else json.dumps(part, ensure_ascii=False)
+                                           for part in shown))
     except (ImportError, OSError, ValueError) as exc:
         record_error(state, exc)
         return ("V3 secret filter is on but cannot run, so automatic vault context is paused. Run `beyin.py doctor`: "
@@ -1854,7 +1856,7 @@ def run_prompt_context(vault, state, harness, budget_ms, started):
             if turn.delivered.get('records') or turn.abstained:
                 text += turn.text
             shown = fit_client(harness, text[:turn.limit])
-            result.update(context=screened(_CLIENT_TAG.sub('[', shown), vault, state, settings),
+            result.update(context=screened(_CLIENT_TAG.sub('[', shown), vault, state, settings, harness),
                           truncated=bool(turn.delivered.get('truncated') or shown != text))
 
     if time.monotonic() < deadline:
@@ -2008,7 +2010,7 @@ def main(*, grant_origin=None, gate=None):
     copilot = harness == 'claude' and 'COPILOT_HOOK_DEPTH' in os.environ
 
     def response(text):
-        result = output_context(harness, event, screened(text, vault, state, settings))
+        result = output_context(harness, event, screened(text, vault, state, settings, harness))
         if copilot and event in ('SessionStart', 'PostToolUse'):
             return {'additionalContext': result['hookSpecificOutput']['additionalContext']}
         if warnings and harness in ('claude', 'codex'):

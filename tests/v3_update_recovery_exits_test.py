@@ -453,6 +453,17 @@ class PendingJournalEntryTest(InstalledUpdate):
         self.assertIn(RECOVER.encode(), human.stderr)
         return error
 
+    def test_an_older_secret_filter_beside_the_new_commands_names_the_recovery(self):
+        (self.vault / '.beyin-preferences.json').write_text('{"secret_filter": true}', encoding='utf-8')
+        with (self.scripts / 'beyin_v3_secrets.py').open('a', encoding='utf-8') as f:
+            f.write("\n_new = redact\n\n\ndef redact(text, *args, **options):\n    if not isinstance(text, str):\n"
+                    "        raise ValueError('secret filter input must be text')\n    return _new(text, *args, **options)\n")
+        for command in ('doctor', 'recap'):
+            result = run_python(self.vault / 'beyin.py', [command, '--json'], self.vault, self.env)
+            error = json.loads(result.stderr.strip().splitlines()[-1])
+            self.assertEqual((result.returncode, error['status']), (1, 'recovery_required'), error)
+            self.assertIn(RECOVER, error['hint'])
+
     def hook(self, event):
         payload = {'hook_event_name': event, 'session_id': 'pending-journal', 'cwd': str(self.vault),
                    'prompt': 'proje durumu nedir'}

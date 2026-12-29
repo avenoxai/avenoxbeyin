@@ -1355,15 +1355,23 @@ def _names_a_secret(name):
     return isinstance(name, str) and _redact_text(name + ': Zq7Xw9Kt2Lm4', (), False, True)[1] > 0
 
 
-def _name_below(name, above):
-    """`api_key: {prod: ...}`: a field that names no secret of its own takes the name it stands under."""
-    return above if _names_a_secret(above) and not _names_a_secret(name) else name
+def _holds_a_key(value):
+    """Whether an unbroken run of letters and digits stands in it: not the date, the owner or the model of a key."""
+    if isinstance(value, (list, tuple)):
+        return any(map(_holds_a_key, value))
+    return isinstance(value, dict) or isinstance(value, str) and any(
+        len(run) >= 10 and not run.isalpha() and not run.isdigit() for run in re.findall(r'[^\W_]+', value))
+
+
+def _name_below(name, above, value):
+    """`api_key: {prod: ...}`: a key in a field that names no secret of its own takes the name it stands under."""
+    return above if _names_a_secret(above) and not _names_a_secret(name) and _holds_a_key(value) else name
 
 
 def _redact_answer(value, read, name=''):
     """An answer about to be shown: every text in it, except the names, paths and hashes that lead to a note."""
     if isinstance(value, dict):
-        return {key: _redact_answer(item, read, str(_name_below(key, name))) for key, item in value.items()}
+        return {key: _redact_answer(item, read, str(_name_below(key, name, item))) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
         return [_redact_answer(item, read, name) for item in value]
     if value is None or isinstance(value, bool) or _KEPT_FIELD.search(name):
@@ -1551,7 +1559,7 @@ def _secret_field(value, state, field, key=None):
                 # Never echo a secret used as a key.
                 return (field or 'the request') + ' (an object key)'
             found = _secret_field(item, state, (field + '.' if field else '') + (str(name) or "''"),
-                                  _name_below(name if isinstance(name, str) else None, key))
+                                  _name_below(name if isinstance(name, str) else None, key, item))
             if found:
                 return found
     elif isinstance(value, (list, tuple)):

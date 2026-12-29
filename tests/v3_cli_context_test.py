@@ -154,6 +154,7 @@ class ContextRefreshTest(unittest.TestCase):
             self.assertIn('secret-patterns.txt', refused.stderr)
         self.assertEqual(snapshot(self.vault), saved)
         self.ok('note-read', 'notes/decision.md')
+        self.ok('preferences', '--interval-minutes', '5')  # a setting that was written is not reported as a failure
         self.ok('preferences', '--secret-filter', 'off')
         self.assertIn(key, json.dumps(self.ok('context', 'calibration')))
 

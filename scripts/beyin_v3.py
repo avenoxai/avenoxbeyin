@@ -4342,7 +4342,8 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 result["request_file"] = REQUEST_REMOVED
             except OSError:
                 pass  # held open or a read-only folder: the write itself succeeded
-        if args.command != "note-read":  # its text goes back into note-edit, which compares it exactly
+        # The text of note-read goes back into note-edit, which compares it exactly. A saved setting holds no note text.
+        if args.command not in ("note-read", "preferences"):
             result = screened(result, vault, state)
         if return_result:
             return result, exit_code
@@ -4402,7 +4403,8 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             error["hint"] = ERROR_HINTS[str(exc)]
         elif args.command != "doctor" and state is not None and state_write_refused(exc, state):  # doctor only reads
             error.setdefault("hint", STATE_WRITE_REFUSED_HINT)
-        elif isinstance(exc, ImportError) and state is not None and os.path.lexists(state / "update-journal.json"):
+        elif ((isinstance(exc, ImportError) or str(exc) == "secret filter input must be text")  # said by an older filter
+              and state is not None and os.path.lexists(state / "update-journal.json")):
             for key, value in RECOVERY_REQUIRED.items():
                 error.setdefault(key, value)  # a note command keeps its status: error contract
             error["hint"] = RECOVERY_REQUIRED_HINT

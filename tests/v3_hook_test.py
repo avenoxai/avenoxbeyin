@@ -482,6 +482,10 @@ class HookInstallerTest(unittest.TestCase):
             self.assertEqual([secret in text for secret in secrets], [setting == 'false'] * 4, text)
             record, = json.loads(text[text.index('{"records"'):text.rindex('}') + 1])['records'][:1]
             self.assertEqual(record['source'], 'knowledge/kuvars.md')
+        # A mask is longer than a short value of the user's own: the end of the text still arrives.
+        (self.state / 'secret-patterns.txt').write_text('1907\n', encoding='utf-8')
+        self.assertEqual(self.hook.screened('kilit 1907 ' * 40 + 'SON', self.vault, self.state, harness='claude'),
+                         'kilit [REDACTED] ' * 40 + 'SON')
 
     def test_latest_receipt_follows_created_at_not_file_mtime(self):
         # #112: git pull and sync clients rewrite mtimes; the receipt's own stamp decides.
