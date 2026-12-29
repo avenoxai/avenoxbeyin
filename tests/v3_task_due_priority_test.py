@@ -68,6 +68,20 @@ class TaskDuePriorityTest(SearchCase):
         self.assertEqual(ids(self.store.due_tasks_context(today=TODAY)), ['tarihli'])
         self.assertNotIn('{{title}}', self.opening())
 
+    def test_the_opening_comes_beside_an_engine_older_than_the_due_list(self):
+        # An interrupted update from 3.10.0 or a rollback to it: the companion file is newer than beyin_v3.py.
+        self.task('kargo', due_at=TODAY)
+        opening = self.opening(ambient_snapshot=False)
+        self.assertIn('tasks/kargo.md', opening)
+        class Older(type(self.store)):
+            @property
+            def due_tasks_context(self):
+                raise AttributeError('due_tasks_context')
+        self.store.__class__ = Older
+        older = self.opening(ambient_snapshot=False)
+        self.assertNotIn('tasks/kargo.md', older)
+        self.assertIn('V3 source-backed context', older)
+
     def test_opening_shows_the_longest_overdue_task_first(self):
         for rid, due, updated in (('kargo', TODAY, '2026-10-21T08:00:00Z'), ('dis', TODAY, '2026-10-20T08:00:00Z'),
                                   ('kasko', '2026-10-16T09:00:00+03:00', '2026-09-02T08:00:00Z'),

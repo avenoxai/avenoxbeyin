@@ -15,6 +15,7 @@ sys.path.insert(0, str(SCRIPTS))  # the guide loads its neighbours when it is ca
 SKILL = ROOT / 'template/.agents/skills/beyin/SKILL.md'
 # What an agent has to know even when it never asks for a section: each rule in the skill's own words.
 KEPT = {
+    'kucuk': (),
     'kapanis': ('yalnız kendi oturumunun kartını yaz; başka oturumların kartlarını ezme, dosyanın tamamını yeniden yazma',
                 'beklemeye alınan konuyu gövdesiyle `## Beklemede` bölümüne taşı',
                 'Gizli nottan ya da aranmayan klasörden gelen bilgiyi Last-Session.md, Threads.md veya Journal.md dosyasına yazma'),
@@ -91,7 +92,7 @@ class RehberTest(unittest.TestCase):
         self.assertGreaterEqual(len(samples), 6)
         for sample in samples:
             json.loads(sample)
-        known = set(re.findall(r'add_parser\(\s*"([a-z-]+)"', (ROOT / 'scripts/beyin_v3.py').read_text(encoding='utf-8')))
+        known = set(load_script(ROOT / 'scripts/beyin_v3.py').parser()._subparsers._group_actions[0].choices)
         self.assertLessEqual(set(re.findall(r'beyin\.py ([a-z-]+)', text)), known | {'rehber', 'update'})
 
     def test_an_idea_note_written_as_the_guide_says_arrives_with_the_request(self):
@@ -150,6 +151,40 @@ class RehberTest(unittest.TestCase):
         self.assertNotIn('hint', json.loads(done.stdout).get('learning') or {})  # its learning line is recognised
         written = ''.join(path.read_text(encoding='utf-8') for path in (self.vault / 'daily').rglob('*.md'))
         self.assertRegex(written, r'(?m)^\W*Öğrenilen: ')
+
+    def test_a_small_change_done_as_the_guide_says_is_written_and_recorded(self):
+        self.install()
+        guide = self.guide.SECTIONS['kucuk'][2]
+        note = self.vault / 'klasor/not.md'
+        note.parent.mkdir()
+        note.write_text('# Not\n\nmevcut metin\n', encoding='utf-8')
+        task = {'source': 'tasks/gorev.md', 'text': 'Fatura.', 'metadata': {'id': 'gorev-id', 'title': 'Fatura', 'kind': 'task',
+                'revision': 1, 'status': 'active', 'owner': 'Deniz', 'visibility': 'internal'}}
+        request = self.vault / '.beyin-note-write/istek.json'
+        request.parent.mkdir(exist_ok=True)
+
+        def run(*args):
+            done = beyin_here(self.vault, self.env, *args, '--json')
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return json.loads(done.stdout)
+        request.write_text(json.dumps(task), encoding='utf-8')
+        run('task-create', '--file', str(request))
+        edit, close = (json.loads(line) for line in guide.splitlines() if line.startswith('{'))
+        edit['expected_sha256'] = run('note-read', edit['source'])['sha256']
+        steps = [shlex.split(step)[2:] for step in re.search(r'```sh\n(.*)\n```', guide)[1].split(' && ')]
+        self.assertEqual([step[0] for step in steps if step], ['note-edit', 'receipt'])
+        for command, sample in (('note-edit', edit), ('task-update', close)):
+            request.write_text(json.dumps(sample), encoding='utf-8')
+            run(command, *[str(request) if part == 'ISTEK_JSON' else part for part in steps[0][1:]])
+        record = run(*steps[-1])
+        self.assertNotIn('hint', record.get('learning') or {})  # its learning line is recognised
+        self.assertIn('yeni metin', note.read_text(encoding='utf-8'))
+        self.assertIn('"status": "done"', (self.vault / 'tasks/gorev.md').read_text(encoding='utf-8'))
+        self.assertNotIn('mevcut metin', note.read_text(encoding='utf-8'))
+        # The second message of a longer job left the card of the first one behind in 3 of 6 sessions.
+        self.assertIn('bu oturumda kart yazdıysan değişikliği o karta da işle', self.guide.SECTIONS['kucuk'][1])
+        # Larger work is sent to the full steps, a deliberate choice of this section.
+        self.assertIn('`rehber kapanis`', guide)
 
     def test_switched_off_identity_protocol_is_not_handed_out(self):
         self.switch_identity_off()

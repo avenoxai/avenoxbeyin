@@ -58,13 +58,14 @@ def _local(corpus, embedding, focus_ids, retry_ids):
         for name in (_link_key(title), "/" + _link_key(path), *("/".join(parts[i:]) for i in range(len(parts)))):
             path_docs[name].add(ident)
 
-    def key(source, path):
-        if path.startswith(("./", "../")):  # from the folder of this note, never a note of that name elsewhere
-            return "/" + _link_key(posixpath.normpath(posixpath.join(posixpath.dirname(source), path)))
-        return _link_key(path)
+    def targets(source, path):
+        # As in Corpus._link_targets: the file at that path, from this folder or from the vault, before a namesake.
+        name = _link_key(path)
+        nearby = path_docs["/" + _link_key(posixpath.normpath(posixpath.join(posixpath.dirname(source), path)))]
+        return nearby if path.startswith(("./", "../")) else nearby | path_docs["/" + name] or path_docs[name]
 
     for chunk in chunks.values():
-        found = (path_docs.get(key(chunk.path, path), ()) for target in chunk.links if (path := path_link(target)))
+        found = (targets(chunk.path, path) for target in chunk.links if (path := path_link(target)))
         links[chunk.id] = {ident for idents in found if len(idents) == 1 for ident in idents}
 
     width = max(8, min(24, round(len(chunks) ** .30)))

@@ -9,7 +9,7 @@ import unicodedata
 
 from beyin_v3 import (STOPWORDS, _allowed_statuses, _explicit_query_tokens, _fold, _name_candidates, _pattern, _query_compounds, _question_roots,
                       _status_allowed, _stem, _strict_terms, _tokens, asks_about_topic, blank_person_form, drop_name_endings,
-                      empty_question, strip_query_fillers)
+                      empty_question, strip_query_fillers, _scope_key as _path_key)
 
 FLOOR = 0.20  # strict_floor where nobody set one; CERTAIN moves with it
 COVERAGE_CAP = 4
@@ -268,10 +268,6 @@ def _heading(bare, shown=None):
     if body != title and body[-1:] in (" ", "\t"):  # a closing sequence needs a space before it
         title = body.rstrip(" \t")
     return len(match.group(1)), title.strip()
-
-
-def _path_key(value):
-    return unicodedata.normalize("NFC", value.replace("\\", "/")).casefold()
 
 
 def _matches_keep(path_key, prefixes):

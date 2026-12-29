@@ -54,12 +54,12 @@ DEFAULTS = dict(mode='off', model='jev-1.13.0', provider='typesafe',
                 max_input_chars=24000, cache_ttl=3600,
                 features=['context', 'review', 'answer'])
 FEATURES = ('context', 'review', 'answer', 'auto_context')
-# Only an explicit provider choice may route notes to a new service. CLI model patterns must agree.
+# Only an explicit provider choice may route notes to a new service.
 # Every service below receives note text, so it is used only when chosen with `jev ... --provider NAME`;
 # a key in the environment never selects it, and base_url or TYPESAFE_BASE_URL never redirect it. The
 # choice is saved as a block of its own name: a release that predates the service rejects the file after
-# a rollback (advisor off) instead of sending to TypeSafe. scripts/beyin_v3.py mirrors the three model
-# patterns for argument parsing (tests pin both).
+# a rollback (advisor off) instead of sending to TypeSafe. scripts/beyin_v3.py reads the three model
+# patterns below to tell a name no service knows from one its provider refused.
 GOOGLE_MODEL = re.compile(r'gemini-decision-[0-9]{1,3}(?:-[0-9a-z]{1,32})?')
 OPENAI_MODEL = re.compile(r'gpt-[0-9]{1,2}(?:\.[0-9]{1,2})?-luna(?:-[0-9]{4}-[0-9]{2}-[0-9]{2})?')
 OPENAI_TYPES = dict(noul='predicate', score='score', choice='choice')

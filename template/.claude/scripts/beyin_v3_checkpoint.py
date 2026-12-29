@@ -117,15 +117,20 @@ def _step_key(session, step, *content):
     return hashlib.sha256(data.encode("utf-8")).hexdigest()
 
 
+def _newline(content):
+    return "\r\n" if "\r\n" in content else "\n"
+
+
+def _blank_line_after(text, newline):
+    """What `text` needs so that the next line stands below an empty one."""
+    return "" if text in ("", "\ufeff") or text.endswith(newline * 2) else newline if text.endswith(newline) else newline * 2
+
+
 def _update_note(sync, source, previous, updated):
     if updated == previous["content"]:
         return "unchanged"
-    request = {"source": source, "expected_sha256": previous["sha256"]}
-    if previous["content"] is None:
-        request["content"] = updated
-    else:
-        request["edits"] = [{"old": previous["content"], "new": updated}]
-    return note_apply(sync, request)["status"]
+    change = {"content": updated} if previous["content"] is None else {"edits": [{"old": previous["content"], "new": updated}]}
+    return note_apply(sync, {"source": source, "expected_sha256": previous["sha256"], **change})["status"]
 
 
 # A retry finds its card live. While no newer card sits above it, protect it again, so the
@@ -180,7 +185,7 @@ def _left_open(text):
     for index, line in enumerate(lines):
         mark = FENCE.match(line)
         if not opened:
-            opened = None if in_item(index) else mark
+            opened = not in_item(index) and mark
         elif mark and mark[1].startswith(opened[1]) and not line[mark.end():].strip():
             opened = None
     return opened[0] if opened else ""
@@ -193,26 +198,21 @@ _CARD_MARKER = re.compile(r"^(?:## (?:[^\r\n]+ <!-- beyin-checkpoint:([a-f0-9]{6
 
 def _card_span(content, starts, owner, session):
     """(start, end, revision, text if nobody edited it) of the live card this session wrote whole, or None."""
-    pattern = re.compile(rf"## [^\r\n]+ <!-- beyin-checkpoint:{owner}:([a-f0-9]{{64}}) -->\r?$",
-                         re.MULTILINE)
+    pattern = re.compile(rf"## [^\r\n]+ <!-- beyin-checkpoint:{owner}:([a-f0-9]{{64}}) -->\r?$", re.MULTILINE)
     opening = next((match for start in starts if (match := pattern.match(content, start))), None)
-    if not opening:
-        return None
-    ending = re.search(rf"^{re.escape(f'<!-- /beyin-checkpoint:{owner} -->')}\r?\n?", content[opening.end():], re.MULTILINE)
+    ending = opening and re.compile(rf"^<!-- /beyin-checkpoint:{owner} -->\r?\n?", re.MULTILINE).search(content, opening.end())
     if not ending:
         return None  # compaction archived the other half of an interleaved card (below)
     # A merged card may contain someone else's text. Trust nested markers only under an intact hash.
     # A `merge=union` pull can interleave two devices' cards. Replacing such a span would delete
     # the other card's text, so it is left as it is and the new card goes on top.
-    inside = content[opening.end():opening.end() + ending.start()]
+    inside = content[opening.end():ending.start()]
     # A card that still reads as it was saved is whole, whatever headings or markers its text holds.
-    label = re.match(r"## \S+ \S+ · (.*) · \S+ <!--", opening.group())
+    label = re.match(r"## \S+ \S+ · (.*) · \S+ <!--", opening[0])
     text = inside.replace("\r\n", "\n").strip("\n")
-    if label and opening.group(1) == _step_key(session, "card", label[1], text):
-        return opening.start(), opening.end() + ending.end(), opening.group(1), text
-    if _CARD_MARKER.search(inside):
-        return None
-    return opening.start(), opening.end() + ending.end(), opening.group(1), ""
+    intact = label and opening[1] == _step_key(session, "card", label[1], text)
+    if intact or not _CARD_MARKER.search(inside):
+        return opening.start(), ending.end(), opening[1], text if intact else ""
 
 
 def _prepare_card(content, card, session, now, seen=None):
@@ -232,19 +232,15 @@ def _prepare_card(content, card, session, now, seen=None):
     if span and not body and card.get("body", "") is not None:
         body = span[3]  # a new label alone keeps the text
         revision = _step_key(session, "card", label, body)
-    newline = "\r\n" if "\r\n" in content else "\n"
-    short = owner[:8]
-    if session:
-        receipt_key = session if re.fullmatch(r"[0-9a-f]{24}", session) else receipt_session(session)
-        short = receipt_key[:8]
+    newline = _newline(content)
+    short = (session if re.fullmatch(r"[0-9a-f]{24}", session) else receipt_session(session)) if session else owner
     marker = f"<!-- beyin-checkpoint:{owner}:{revision} -->"
-    suffix = f" · {label} · {short} {marker}"
     end = f"<!-- /beyin-checkpoint:{owner} -->"
     # Hand-written cards and the hook's now= are local wall time; an aware UTC default would
     # stamp this card hours apart from its siblings. Naive input is already local.
     local_now = now if now.tzinfo is None else now.astimezone()
-    card_text = (f"## {local_now:%Y-%m-%d %H:%M}{suffix}" + newline
-                 + (body.replace("\n", newline) + newline if body else "") + end + newline)
+    card_text = newline.join([f"## {local_now:%Y-%m-%d %H:%M} · {label} · {short[:8]} {marker}",
+                              *([body.replace("\n", newline)] if body else ()), end, ""])
     live = content[span[0]:span[1]] if span else None
     if seen is not None:
         seen.append(live)
@@ -259,10 +255,8 @@ def _prepare_card(content, card, session, now, seen=None):
         kept = _edited_card(live, session, owner, (saved, revision), newline)
         return content[:start] + card_text + kept + content[stop:], owner, marker, end, "replace"
     start = starts[0] if starts else len(content)
-    preamble = content[:start]
-    if preamble not in ("", "\ufeff") and not preamble.endswith(newline * 2):
-        preamble += newline if preamble.endswith(newline) else newline * 2
-    updated = preamble + card_text + (newline + content[start:] if starts else "")
+    updated = (content[:start] + _blank_line_after(content[:start], newline) + card_text +
+               (newline + content[start:] if starts else ""))
     return updated, owner, marker, end, "prepend"
 
 
@@ -284,12 +278,8 @@ def _edited_card(card, session, owner, revisions, newline):
 
 
 def _report_previous_card(content, moves, owner, end):
-    for moved, _ in moves.values():
-        if end in moved:
-            lines = LINE.findall(moved.removeprefix("\ufeff"))
-            if any(saved == owner for _, _, saved in _checkpoint_ranges(lines, 0).values()):
-                break
-    else:
+    if not any(end in moved and any(saved == owner for _, _, saved in _checkpoint_ranges(
+            LINE.findall(moved.removeprefix("\ufeff")), 0).values()) for moved, _ in moves.values()):
         return False
     from beyin_v3_sync import parse
     try:
@@ -358,9 +348,8 @@ def _topic_step(item):
 
 def _prepare_threads(content, threads, session):
     from beyin_v3_sync import parse
-    newline = "\r\n" if "\r\n" in content else "\n"
-    applied = set(re.findall(r"^<!-- beyin-checkpoint-thread:([a-f0-9]{64}) -->\r?$",
-                             content, re.MULTILINE))
+    newline = _newline(content)
+    applied = set(re.findall(r"^<!-- beyin-checkpoint-thread:([a-f0-9]{64}) -->\r?$", content, re.MULTILINE))
     markers = []
     original, not_written = content, []
     replayed = False
@@ -391,10 +380,10 @@ def _prepare_threads(content, threads, session):
                 continue
             if old == new:
                 continue
-            start = content.find(anchor)
-            if start < 0 or content.find(anchor, start + 1) >= 0:
+            before, _, after = content.partition(anchor)
+            if anchor not in content or anchor in (anchor + after)[1:]:
                 raise NoteConflict("Threads edit anchor must occur exactly once")
-            content = content.replace(anchor, result, 1)
+            content = before + result + after
         else:
             heading, next_step = _topic_step(item)
             if not heading or not next_step:
@@ -471,9 +460,7 @@ def _prepare_threads(content, threads, session):
                     content = content[:body_start] + "".join(active_lines) + newline + block + newline + rest
                 else:
                     content = content[:body_start] + active
-                    if content and not content.endswith(newline * 2):
-                        content += newline if content.endswith(newline) else newline * 2
-                    content += block
+                    content += _blank_line_after(content, newline) + block
         if key not in applied:
             applied.add(key)
             markers.append(f"<!-- beyin-checkpoint-thread:{key} -->")
@@ -489,7 +476,7 @@ def _prepare_threads(content, threads, session):
 
 
 def _changed_topics(content, threads):
-    newline = "\r\n" if "\r\n" in content else "\n"
+    newline = _newline(content)
     content = re.sub(r"(?m)^<!-- beyin-checkpoint-thread:[a-f0-9]{64} -->\r?\n", "", content)
     starts = sorted(pos for level in (1, 2, 3) for pos in _line_headings(content, level))
     topics = []
@@ -685,8 +672,7 @@ def _private_text(kind, refs, seen="opens in every session"):
 
 
 def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_run=False, *, write_session=...):
-    vault = Path(vault).resolve()
-    state = Path(state).resolve()
+    vault, state = Path(vault).resolve(), Path(state).resolve()
     if not isinstance(request, dict):
         raise ValueError("checkpoint request must be an object")
     _known_fields(request, _REQUEST_FIELDS, "request", state)
@@ -716,51 +702,49 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
         if value and (not isinstance(value, kind) or
                       (kind is list and not all(isinstance(item, dict) for item in value))):
             raise ValueError(f"checkpoint {name} must be {expected}; nothing was written")
-    card = request.get("card") or {}
+    request = {key: value for key, value in request.items() if key != "now" and value}
+    card, threads = request.get("card") or {}, request.get("threads") or []
     for name, items, fields in (("card", [card], ("label" if card.get("label") else "title", "body")),
-                                ("threads item", request.get("threads") or [], ("heading", "next_step"))):
+                                ("threads item", threads, ("heading", "next_step"))):
         for field in fields:
             if any(item.get(field) is not None and not isinstance(item[field], str) for item in items):
                 raise ValueError(f"checkpoint {name} {field} must be a text; nothing was written")
 
     steps = {}
-    evidence = None
-    request = {key: value for key, value in request.items() if key != "now" and value}
+
+    def missed(step, message, status="error"):
+        steps[step] = {"status": status, "message": message}
+
     for name, needs in _STEP_NEEDS.items():
         if name in request and _empty_step(name, request[name]):
-            steps[name] = {"status": "needs_attention", "message": needs + "; nothing was written"}
+            missed(name, needs + "; nothing was written", "needs_attention")
             del request[name]
 
     # Handoff notes, searchable chat traces and listed learnings must not expose a withheld source.
-    private_refs = []
-    if request.keys() - {"receipt"}:
-        # Last-Session.md and Threads.md open every session in plain text. The receipt of private work is
-        # withheld there; its card must not say the same thing in the open. A chat trace is a searchable note.
-        private_refs = _withheld_refs(vault, state, _cited_sources(request))
+    # Last-Session.md and Threads.md open every session in plain text. The receipt of private work is
+    # withheld there; its card must not say the same thing in the open. A chat trace is a searchable note.
+    private_refs = _withheld_refs(vault, state, _cited_sources(request)) if request.keys() - {"receipt"} else []
 
     companion_dir = locate_companion(vault, strict=False)
-    owners = None
     overrides = {} if dry_run else None
     details = {}
 
-    card_data = request.get("card")
-    review = None
+    card = request.get("card")
+    owners = evidence = review = None
     if log_key and goal_setting(state):
         with suppress(Exception):  # The optional goal must never prevent a checkpoint.
             from beyin_v3 import MemoryStore
             goal_store = sync.store if sync is not None else MemoryStore(state, vault, read_only=True)
-            goal = session_goal(goal_store, harness, log_key)
-            if goal:
-                observed = touched(goal_store, vault, log_key, harness)
-                review = goal_review(goal, observed)
-    if review and card_data and card_data.get('include_goal') is True:
+            if goal := session_goal(goal_store, harness, log_key):
+                review = goal_review(goal, touched(goal_store, vault, log_key, harness))
+    if review and card and card.get('include_goal') is True:
         # Sharing private machine-local text into a portable card is a separate choice.
         lines = ['Oturum hedefi: ' + review['text']]
         if review['other_named_sources']:
             lines.append('Hedefte adı geçmeyen notlar: ' + ', '.join(review['other_named_sources']))
         lines.append('Hedef tamamlandı mı? Hedef dışında neye dokunuldu?')
-        card_data = dict(card_data, body='\n'.join(lines) + '\n' + (card_data.get('body') or ''))
-    for step, data, filename, kind in (("card", card_data, "Last-Session.md", "card"),
+        card = dict(card, body='\n'.join(lines) + '\n' + (card.get('body') or ''))
+    for step, data, filename, kind in (("card", card, "Last-Session.md", "card"),
                                         ("threads", request.get("threads"), "Threads.md", "next step")):
         if not data:
             continue
@@ -768,31 +752,29 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
             steps[step] = _private_text(kind, private_refs)
             continue
         if companion_dir is None:
-            steps[step] = {"status": "needs_attention", "message": f"The {kind} was not written: " + (
+            missed(step, f"The {kind} was not written: " + (
                 "more than one folder looks like the companion folder; ask the user which one to keep." if enabled(vault)
-                else "the companion notes (seed/companion) are off or unreadable in .beyin-parts.json.")}
+                else "the companion notes (seed/companion) are off or unreadable in .beyin-parts.json."), "needs_attention")
             continue
-        if dry_run:
-            steps[step] = "planned"
         try:
             seen = []
             # Another session may save the note after this step read it. Rebuild the edit from a new read: the
             # request carries no hash the caller could correct.
             for attempt in range(3):
                 try:
-                    result = _handoff(sync, vault, companion_dir / filename, data, session, now_dt, overrides, seen)
+                    steps[step], owner, extra = _handoff(
+                        sync, vault, companion_dir / filename, data, session, now_dt, overrides, seen)
                     break
                 except NoteConflict:
                     if dry_run or attempt == 2:
                         raise
-            steps[step], owner, extra = result
             details.update(extra)
             if owner:
                 owners = {owner}
         except HiddenThread as exc:
-            steps[step] = {"status": "needs_attention", "message": str(exc)}
+            missed(step, str(exc), "needs_attention")
         except Exception as exc:
-            steps[step] = {"status": "error", "message": str(exc)}
+            missed(step, str(exc))
 
     try:
         preview = companion_compact(vault, state, dry_run=True, now=now_dt,
@@ -816,26 +798,22 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
             steps["compact"] = next((status for status in ("planned", "deferred_active_sessions") if status in found),
                                     "skipped_within_limit")
     except Exception as exc:
-        steps["compact"] = {"status": "error", "message": str(exc)}
+        missed("compact", str(exc))
 
     # A receipt distills earlier candidates, never those from this same request.
     for step in ("receipt", "learn", "chat_trace"):
         data = request.get(step)
         if not data:
             continue
-        if step == "chat_trace" and private_refs:
-            steps[step] = _private_text("chat trace", private_refs, "every search can find")
-            continue
-        if step == "learn" and private_refs:
-            steps[step] = {"status": "error", "message": (
-                "The learning was not kept: this request cites a private or excluded note, and later sessions list it "
-                "in plain text. Take what that note says out of it, then send it in a request that does not cite the note.")}
-            continue
-        if dry_run:
-            steps[step] = "planned"
-            continue
         try:
-            if step == "receipt":
+            if step == "chat_trace" and private_refs:
+                steps[step] = _private_text("chat trace", private_refs, "every search can find")
+            elif step == "learn" and private_refs:
+                missed(step, "The learning was not kept: this request cites a private or excluded note, and later sessions list it "
+                       "in plain text. Take what that note says out of it, then send it in a request that does not cite the note.")
+            elif dry_run:
+                steps[step] = "planned"
+            elif step == "receipt":
                 sess_id = session or None
                 if isinstance(sess_id, str) and not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", sess_id):
                     # A raw ID the receipt cannot store (#1415) takes the card's key, the hook's
@@ -850,9 +828,7 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
                 for item in data:
                     src = (item.get("source") or "").strip()
                     if item.get("candidate"):
-                        if src:
-                            src = _learning_source(sync, src)
-                        result = stage_candidate(state, session or "cli", item["candidate"], source=src,
+                        result = stage_candidate(state, session or "cli", item["candidate"], source=src and _learning_source(sync, src),
                                                  scope=item.get("scope", "global"), deduplicate=True, vault=vault)
                         recorded += not result.get("idempotent")
                 steps[step] = {"status": "recorded" if recorded else "unchanged", "count": recorded}
@@ -863,9 +839,7 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
                                                   secret_policy=getattr(sync, 'secret_policy', None))
                 steps[step] = trace.get("status", "written")
         except Exception as exc:
-            message = ("Learning candidate was not confirmed; check its text and source visibility."
-                       if step == "learn" else str(exc))
-            steps[step] = {"status": "error", "message": message}
+            missed(step, "Learning candidate was not confirmed; check its text and source visibility." if step == "learn" else str(exc))
 
     failures = {"error", "conflict", "needs_attention", "needs_rewrite"}
     statuses = {value["status"] if isinstance(value, dict) else value for value in steps.values()}
