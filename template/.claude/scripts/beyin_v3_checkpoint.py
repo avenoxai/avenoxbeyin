@@ -100,7 +100,13 @@ def session_goal(store, harness, key, text=None, *, replace=False, history=False
             db.execute("INSERT INTO session_goals VALUES (?,?,?,?,CAST(strftime('%s','now') AS INTEGER))",
                        (harness, key, revision, text))
             return text
-        return [row[1] for row in reversed(rows)] if history else rows[0][1] if rows else None
+        if not rows:
+            return None
+        try:
+            screened = [redact(row[1], store.state_dir)[0] for row in (reversed(rows) if history else rows[:1])]
+        except (OSError, ValueError):
+            return None
+        return screened if history else screened[0]
 
 
 def goal_review(goal, observations):
