@@ -241,6 +241,38 @@ class NotifyTest(RunCase):
         self.step(both)
         self.assertEqual(len(self.shown), 7, 'a recovery forgets what was said')
 
+    def test_an_unsaid_health_line_drops_resolved_issues_without_notifying_again(self):
+        skill = {'sync': HEALTHY['sync'], 'doctor': {'status': 'needs_attention', 'skill_conflicts': [PRIVATE]}}
+        first, _ = self.step(TROUBLED)
+        record, code = self.step(skill)
+        self.assertEqual((code, record['issues']), (4, {'skill_or_instruction': 1}))
+        self.assertEqual(record['told_at'], first['told_at'])
+        self.assertEqual(record['told_issues'], first['told_issues'])
+        self.assertTrue(record['session_notice_pending'])
+        self.assertEqual(len(self.shown), 1)
+        line = scheduled.session_notice(self.state)
+        self.assertIn('Beyin: skill/talimat cakismasi (1) - ayrinti: beyin.py doctor', line)
+        self.assertNotIn('sync cakismasi', line)
+        self.assertNotIn('hook uyarisi', line)
+        self.step(TROUBLED)
+        self.assertEqual((len(self.shown), scheduled.session_notice(self.state)), (1, ''))
+        self.step(skill, days=5)
+        self.assertEqual(len(self.shown), 2)
+        self.assertIn('hatirlatma', self.shown[1])
+
+    def test_an_unsaid_weekly_reminder_keeps_its_label_and_updates_the_count(self):
+        one = dict(TROUBLED, sync=dict(TROUBLED['sync'], conflicts=[{'id': 'a'}]))
+        self.step(TROUBLED, notify=False)
+        self.assertTrue(scheduled.session_notice(self.state))
+        weekly, _ = self.step(TROUBLED, notify=False, days=7)
+        record, _ = self.step(one, notify=False)
+        self.assertEqual(record['told_at'], weekly['told_at'])
+        line = scheduled.session_notice(self.state)
+        self.assertIn('Beyin (hatirlatma): sync cakismasi (1)', line)
+        self.assertNotIn('sync cakismasi (2)', line)
+        self.assertEqual(self.shown, [])
+        self.assertEqual(scheduled.session_notice(self.state), '')
+
     def test_the_hook_error_a_conflict_leaves_is_not_a_second_problem(self):
         conflict = {'sync': {'status': 'conflict', 'conflicts': [{'id': 'a'}]}, 'doctor': {'status': 'needs_attention'}}
         hook = dict(conflict['doctor'], **{'hook-error.json': {'error': 'RuntimeError'}})
