@@ -2700,7 +2700,8 @@ def _list_blocks(lines):
     """Outer items, insertion point and visible lines. Keep offsets into the original text."""
     visible, fence = list(lines), None
     for index, line in enumerate(lines):
-        mark = re.match(r'\s*(```+|~~~+)', line)
+        # A backtick fence cannot have another backtick in its info string.
+        mark = re.match(r'\s*(`{3,}(?=[^`]*$)|~{3,})', line)
         if fence:
             visible[index] = ''
             if mark and mark[1].startswith(fence) and not line[mark.end():].strip():
