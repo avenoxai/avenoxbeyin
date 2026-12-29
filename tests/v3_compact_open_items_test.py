@@ -522,6 +522,28 @@ class OpenItemReadingTest(CarryBase):
         self.assertEqual([decision for _, decision in found],
                          ['**Karar:**\n- Postgres,\nve Redis.\n- Yedek pazar günü.'])
 
+    def test_an_inline_decision_stops_at_the_next_moved_thread_update(self):
+        decision = '**Karar:** Pilot iller Ankara, İzmir,'
+        for update in ('2026-09-21: Antalya da önerildi.', '21 Eylül 2026: Antalya da önerildi.'):
+            with self.subTest(update=update):
+                text = in_topic('2026-09-20: Planlama.\n' + decision + '\n' + update
+                                + '\n2026-09-22: Değerlendirme sürüyor.')
+                result = compact_module.plan(text, 'Threads.md', 1, 'Arşivlenen metin: `x.md`', now=NOW)
+                self.assertEqual(result['moved_entries'], 2)
+                self.assertIn(decision + '\n' + update, result['archive'])
+                self.assertIn('2026-09-22: Değerlendirme sürüyor.', result['live'])
+                found = compact_module.decisions(text, result['moved_lines'])
+                self.assertEqual([line for _, line in found], [decision])
+
+    def test_a_date_can_still_continue_a_card_or_an_indented_decision(self):
+        first = '**Karar:** İlk ödeme 1 Ekim 2026,'
+        continuation = '15 Ekim 2026 ikinci ödeme.'
+        for checkpoint_cards, indent in ((True, ''), (False, '  ')):
+            with self.subTest(checkpoint_cards=checkpoint_cards, indent=indent):
+                text = first + '\n' + indent + continuation + '\n'
+                found = compact_module.decisions(text, range(2), checkpoint_cards=checkpoint_cards)
+                self.assertEqual([line for _, line in found], [first + ' ' + continuation])
+
     def test_a_dated_update_after_a_comma_is_no_part_of_the_decision(self):
         text = '# Threads\n\n### Konu\n**Karar:**\n- Postgres,\n2026-12-11: sunucu taşındı.\n'
         found = compact_module.decisions(text, range(len(compact_module.LINE.findall(text))))
